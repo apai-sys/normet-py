@@ -95,6 +95,7 @@ class MainWindow(
         #: Chronos-2's covariate-sensitivity check of the model loaded: (numbers, verdict).
         self.chronos_check: tuple[dict, tuple[str, str]] | None = None
         self._scm_window = None
+        self._network_window = None
         self._data_window = None
         self._transport_window = None
         self._polar_window = None

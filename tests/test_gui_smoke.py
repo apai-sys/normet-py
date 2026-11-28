@@ -1552,3 +1552,79 @@ def test_benchmark_scores_with_the_shuffle_control(qapp, monkeypatch):
         assert seen.get("col") == "normalised"
     finally:
         win.close()
+
+
+def test_network_studio_fits_a_pooled_table(qapp, monkeypatch):
+    """Analysis → Network Studio: map the columns, fit, read the regional split."""
+    import numpy as np
+    import pandas as pd
+
+    from normet.gui.main_window import MainWindow
+    from normet.gui.network_window import network_call, site_shares
+
+    win = MainWindow()
+    try:
+        win.open_network_studio()
+        studio = win._network_window
+        try:
+            rng = np.random.default_rng(4)
+            n = 24 * 30
+            idx = pd.date_range("2023-01-01", periods=n, freq="h")
+            t = np.arange(n, dtype=float)
+            ws = np.clip(3 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.3, n), 0.3, 10)
+            blh = np.clip(
+                600 + 200 * np.sin(2 * np.pi * (t - 6) / 24) + rng.normal(0, 25, n), 100, 1600
+            )
+            dilution = 25 * np.exp(-ws / 3)
+            rows = []
+            for i, site in enumerate(["A", "B", "C"]):
+                y = np.maximum(1.0, 20 + 3 * i + 0.6 * dilution + rng.normal(0, 0.5, n))
+                rows.append(
+                    pd.DataFrame({"date": idx, "site": site, "value": y, "ws": ws, "blh": blh})
+                )
+            panel = pd.concat(rows, ignore_index=True)
+
+            studio._ingest(panel, "<test>")
+            assert studio.unit_col.currentText() == "site"
+            assert studio.value_col.currentText() == "value"
+            checked = [
+                studio.met_list.item(i).text()
+                for i in range(studio.met_list.count())
+                if studio.met_list.item(i).checkState().value == 2
+            ]
+            assert set(checked) == {"ws", "blh"}
+            assert studio.run_btn.isEnabled()
+
+            captured = {}
+
+            def fake_submit(label, fn, on_done, on_err, *args, **kwargs):
+                captured.update(label=label, fn=fn, args=args, kwargs=kwargs)
+                return True
+
+            monkeypatch.setattr(studio.runner, "submit", fake_submit)
+            studio.samples_spin.setValue(5)
+            studio._run_fit()
+            assert captured["label"] == "network world model"
+            dec = captured["fn"](*captured["args"], **captured["kwargs"])
+            shares = site_shares(dec)
+            assert set(shares["site"]) == {"A", "B", "C"}
+            assert ((shares["regional_share"] >= 0) & (shares["regional_share"] <= 1)).all()
+            studio._fit_done(dec)
+            assert studio.export_btn.isEnabled()
+
+            # The menu entry exists.
+            labels = []
+            for top in win.menuBar().actions():
+                sub = top.menu()
+                if sub is None:
+                    continue
+                for act in sub.actions():
+                    try:
+                        labels.append(act.text())
+                    except RuntimeError:
+                        continue
+            assert any("network studio" in label.lower() for label in labels)
+        finally:
+            studio.close()
+    finally:
+        win.close()

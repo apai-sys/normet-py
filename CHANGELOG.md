@@ -407,6 +407,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   - **`jepa` in SCM Studio**: the latent synthetic control (`nm.jepa_scm`), with the
     covariates it needs, reporting its ATT, HAC standard error and pre-period RMSPE
     through the same dashboard as the other backends.
+  - **Analysis → Network Studio…**: a pooled table of stations in, the multisite world
+    model out (`nm.MultisiteWorldModel`). It maps date/site/value and the meteorology,
+    fits one separable model per site and splits the de-weathered panel into a
+    rank-``k`` shared regional plume and station-local residuals; the three panels
+    show the network mean, each site's share of de-weathered variance and the shared
+    factor, and the components export as one long CSV. The window had no panel-unit
+    view at all before this, so a network analysis was reachable only from Python.
 
 ### Fixed
 - **The window's command log and `Save as Script` now record every de-weathering

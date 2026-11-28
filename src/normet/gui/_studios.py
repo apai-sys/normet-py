@@ -39,6 +39,18 @@ class StudiosMixin(QMainWindow):
         if self._scm_window is not None:
             self._scm_window.load_example()
 
+    def open_network_studio(self) -> None:
+        """Analysis -> Network Studio: the multisite world model over a pooled table."""
+        from .network_window import NetworkWindow
+
+        if self._network_window is None:
+            self._network_window = NetworkWindow(parent=self)
+        if self.df_raw is not None:
+            self._network_window.offer_main_data(self.df_raw)
+        self._network_window.show()
+        self._network_window.raise_()
+        self._network_window.activateWindow()
+
     def open_polar_plot(self) -> None:
         """Analysis -> Polar Plot: the open table's target by wind direction and speed."""
         from .polar_window import PolarWindow

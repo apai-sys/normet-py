@@ -197,6 +197,11 @@ class ShellMixin(QMainWindow):
         am = mb.addMenu("&Analysis")
         act = am.addAction("Synthetic Control (SCM) Studio…", self.open_scm_studio)
         act.setShortcut("Ctrl+Shift+S")
+        act = am.addAction("&Network Studio…", self.open_network_studio)
+        act.setToolTip(
+            "A pooled table of stations: one latent model per site, split into a\n"
+            "shared regional plume and station-local residuals."
+        )
         am.addAction("&Polar Plot…", self.open_polar_plot)
 
         wm = mb.addMenu("&Window")

@@ -345,6 +345,13 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
         "SeparableWorldModel.normalise; the returned observed/normalised/factual "
         "frame is what the tab plots.",
     ),
+    "normet.gui.network_window.network_call": (
+        "Fit the network",
+        "network",
+        "from normet.gui.network_window import network_call",
+        "The GUI's own helper around normet.world_model.MultisiteWorldModel; the value "
+        "is its decomposition, which the Network Studio draws.",
+    ),
     "normet.gui._run_analyse.separability_call": (
         "Separability check",
         "diagnostics",
