@@ -381,7 +381,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     the default `traj_*` column set is unchanged; Transport Studio passes it.
 
 ### Fixed
-- **A second first-principles audit, of the surfaces the first round skipped**
+- **The window's command log and `Save as Script` now record every de-weathering
+  and decomposition engine.** The Ox–NOx, regime-conditioned, DML and world-model
+  normalisers and the ICN / Shapley-interaction decomposers ran as closures, and
+  `commandlog` names a task by its function, so each was silently left out: the
+  log stopped after the standard call and the saved script repeated a different
+  engine from the one that produced the result. They are module-level calls now
+  (`normalise_ox_frame`, `normalise_regime_frame`, `dml_normalise_frame`,
+  `world_model_frame`, `icn_decompose_frame`, `shapley_interactions_frame`),
+  registered like the Chronos-2 helpers, and the Methods paragraph names the
+  engine that ran with its settings.
+- **The window's worker thread gets an 8 MB stack.** Qt's default on macOS is
+  the 512 KB pthread stack; the world model's fold projector solves a
+  (96, 7000) system through LAPACK, which overflowed it and killed the process
+  with SIGBUS part-way through the fit (Qt's default and 2 MB crash; 4 MB and
+  8 MB complete — measured 2026-11-28). 8 MB is what a Python thread gets, so a
+  fit no longer depends on which thread it is handed.
+
   (agent/MCP, CLI, GUI session, reporting, io adapters, event and trend
   statistics, harmonic counterfactual, world model). Defects fixed:
   - **The world model rebuilt its calendar design from the window being

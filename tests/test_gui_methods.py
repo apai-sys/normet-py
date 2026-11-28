@@ -197,3 +197,73 @@ def test_methods_info_reports_accurate_time_step(qapp, freq, periods, expected_e
         assert f"{periods} 个{expected_zh}观测值" in para_zh
     finally:
         w.close()
+
+
+@pytest.mark.parametrize(
+    ("key", "call", "needle_en", "needle_zh"),
+    [
+        (
+            "world_model_frame",
+            {"args": [None, "NO2", ["ws", "blh"]], "n_samples": 300, "seed": 1},
+            "separable latent world model",
+            "潜空间世界模型",
+        ),
+        (
+            "normalise_ox_frame",
+            {"args": [None], "n_samples": 300, "seed": 1},
+            "conserved Ox–NOx",
+            "守恒 Ox–NOx",
+        ),
+        (
+            "normalise_regime_frame",
+            {"args": [None, "O3", ["NOx", "CO"]], "n_samples": 100, "seed": 1},
+            "regime-conditioned",
+            "体制条件化",
+        ),
+        (
+            "dml_normalise_frame",
+            {"args": [None], "n_samples": 300, "cutoff_days": 30.0, "n_splits": 5},
+            "Double-ML",
+            "Double-ML",
+        ),
+    ],
+)
+def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needle_zh):
+    """A run made by an engine task is described, not left out."""
+    info = {**INFO, "ran": {"build_model": INFO["ran"]["build_model"], key: call}}
+    assert needle_en in methods_paragraph(info, "en")
+    assert needle_zh in methods_paragraph(info, "zh")
+
+
+def test_the_paragraph_names_the_decomposition_engine():
+    base = {"build_model": INFO["ran"]["build_model"]}
+    icn = methods_paragraph(
+        {
+            **INFO,
+            "ran": {
+                **base,
+                "icn_decompose_frame": {"args": [None, None], "met_features": ["ws", "blh"]},
+            },
+        },
+        "en",
+    )
+    assert "in-context group-Shapley" in icn
+    zh = methods_paragraph(
+        {
+            **INFO,
+            "ran": {
+                **base,
+                "icn_decompose_frame": {"args": [None, None], "met_features": ["ws", "blh"]},
+            },
+        },
+        "zh",
+    )
+    assert "上下文内分组 Shapley" in zh
+    inter = methods_paragraph(
+        {
+            **INFO,
+            "ran": {**base, "shapley_interactions_frame": {"args": [None, None]}},
+        },
+        "en",
+    )
+    assert "pairwise Shapley interactions" in inter

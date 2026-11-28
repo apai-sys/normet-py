@@ -212,8 +212,92 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 "the meteorology resampled from the record."
             )
 
+    elif "world_model_frame" in ran:
+        call = ran["world_model_frame"]
+        args = call.get("args") or []
+        n = call.get("n_samples")
+        met = [str(m) for m in (args[2] if len(args) > 2 else [])]
+        if zh:
+            out.append(
+                f"归一化序列来自可分离潜空间世界模型：气象动作（{_names(met, 'zh')}）在潜空间中"
+                f"拟合并按 {n} 次抽样重采样，模型同时给出事实基线。"
+            )
+        else:
+            out.append(
+                "The normalised series came from the separable latent world model: the "
+                f"meteorological action ({_names(met, 'en')}) was fitted in latent space "
+                f"and resampled over {n} draws, with the factual baseline returned beside it."
+            )
+    elif "normalise_ox_frame" in ran:
+        call = ran["normalise_ox_frame"]
+        n = call.get("n_samples")
+        if zh:
+            out.append(
+                "归一化序列来自守恒 Ox–NOx 去气象化：Ox = O3 + NO2 与 NOx = NO + NO2 分别"
+                f"去气象化，再按气象边缘化的 NO2 比例重新分配 Ox（{n} 次抽样）。"
+            )
+        else:
+            out.append(
+                "The normalised series was the conserved Ox–NOx de-weathering: Ox = O3 + NO2 "
+                "and NOx = NO + NO2 were de-weathered and Ox was repartitioned by the "
+                f"meteorology-marginalised NO2 fraction ({n} draws)."
+            )
+    elif "normalise_regime_frame" in ran:
+        call = ran["normalise_regime_frame"]
+        args = call.get("args") or []
+        n = call.get("n_samples")
+        target = args[1] if len(args) > 1 else info.get("target")
+        precursors = [str(p) for p in (args[2] if len(args) > 2 else [])]
+        if zh:
+            out.append(
+                f"归一化序列为体制条件化的：在 {_names(precursors, 'zh')} 的去气象化轨迹"
+                f"固定的条件下对 {target} 去气象化（{n} 次抽样）。"
+            )
+        else:
+            out.append(
+                f"The normalised series was regime-conditioned: {target} was de-weathered "
+                f"with the de-weathered trajectories of {_names(precursors, 'en')} held "
+                f"fixed ({n} draws)."
+            )
+    elif "dml_normalise_frame" in ran:
+        call = ran["dml_normalise_frame"]
+        n = call.get("n_samples")
+        cutoff = call.get("cutoff_days")
+        splits = call.get("n_splits")
+        if zh:
+            out.append(
+                f"归一化序列来自 Double-ML 去气象化：低频干扰基（cutoff {cutoff} 天）被"
+                f"partial out，{splits} 个连续块各自样本外预测，共 {n} 次抽样。"
+            )
+        else:
+            out.append(
+                "The normalised series was the Double-ML de-weathering: a low-frequency "
+                f"nuisance basis (cutoff {cutoff} d) was partialled out and each of {splits} "
+                f"contiguous blocks predicted out of fold, over {n} draws."
+            )
+
     # -- decomposition ---------------------------------------------------------------
-    if "decompose" in ran:
+    if "icn_decompose_frame" in ran:
+        call = ran["icn_decompose_frame"]
+        met = [str(m) for m in (call.get("met_features") or [])]
+        if zh:
+            out.append(
+                f"分解用的是 Chronos-2 上下文内分组 Shapley，气象变量为 {_names(met, 'zh')}。"
+            )
+        else:
+            out.append(
+                "The decomposition was the in-context group-Shapley decomposition with "
+                f"Chronos-2 over the meteorology ({_names(met, 'en')})."
+            )
+    elif "shapley_interactions_frame" in ran:
+        if zh:
+            out.append("气象归因被拆成主效应与两两 Shapley 交互，闭合到 met_explained。")
+        else:
+            out.append(
+                "Meteorological attribution was split into main effects and pairwise "
+                "Shapley interactions, closing to met_explained row by row."
+            )
+    elif "decompose" in ran:
         call = ran["decompose"]
         n = call.get("n_samples")
         if call.get("method") == "emission":

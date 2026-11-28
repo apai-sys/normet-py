@@ -1362,7 +1362,7 @@ def test_world_model_engine_returns_a_normalised_frame(qapp, monkeypatch):
 
         def fake_submit(label, fn, on_done, on_err, *args, **kwargs):
             captured["label"] = label
-            captured["frame"] = fn()
+            captured["frame"] = fn(*args, **kwargs)
             return True
 
         monkeypatch.setattr(win.runner, "submit", fake_submit)

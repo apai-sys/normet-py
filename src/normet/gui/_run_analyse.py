@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 import pandas as pd
@@ -72,6 +73,217 @@ def events_call(
     scores = anomaly_scores(series, method=method, seed=seed)
     events = detect_events(series, method=method, k=k, min_length=min_length, seed=seed)
     return scores, events
+
+
+# -- the de-weathering engines -------------------------------------------------------------
+
+
+def normalise_ox_frame(
+    frame: pd.DataFrame,
+    *,
+    o3_col: str,
+    no2_col: str,
+    no_col: str | None,
+    covariates: Sequence[str],
+    variables_resample: Sequence[str] | None = None,
+    unit: str = "ug_m3",
+    method: str = "dml",
+    backend: str = "lightgbm",
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    n_samples: int = 300,
+    n_cores: int | None = None,
+    seed: int = 7_654_321,
+) -> pd.DataFrame:
+    """Conserved Ox–NOx de-weathering as one worker task (``normalise_ox_invariant``).
+
+    Returns the O3 block as the ``observed`` / ``normalised`` columns the
+    Normalise tab plots. A module-level call rather than a closure, so the
+    command log can name it and ``Save as Script`` repeats the engine that ran
+    with the settings it ran with.
+    """
+    from normet import normalise_ox_invariant
+
+    res = normalise_ox_invariant(
+        frame,
+        o3_col=o3_col,
+        no2_col=no2_col,
+        no_col=no_col,
+        covariates=list(covariates),
+        variables_resample=list(variables_resample) if variables_resample else None,
+        unit=unit,
+        method=method,
+        backend=backend,
+        cutoff_days=cutoff_days,
+        n_splits=n_splits,
+        n_samples=n_samples,
+        n_cores=n_cores,
+        seed=seed,
+        verbose=True,
+    )
+    species = res.species.copy()
+    species["observed"] = species[f"{o3_col}_observed"]
+    species["normalised"] = species[f"{o3_col}_normalised"]
+    return species
+
+
+def normalise_regime_frame(
+    frame: pd.DataFrame,
+    target: str,
+    precursors: Sequence[str],
+    *,
+    covariates: Sequence[str],
+    variables_resample: Sequence[str] | None = None,
+    method: str = "dml",
+    backend: str = "lightgbm",
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    n_samples: int = 300,
+    n_cores: int | None = None,
+    seed: int = 7_654_321,
+) -> pd.DataFrame:
+    """Regime-conditioned de-weathering as one worker task (``normalise_regime_conditioned``).
+
+    Module-level for the same reason as :func:`normalise_ox_frame`: the command
+    log records the call, not a closure the script could not repeat.
+    """
+    from normet import normalise_regime_conditioned
+
+    res = normalise_regime_conditioned(
+        frame,
+        target,
+        list(precursors),
+        covariates=list(covariates),
+        variables_resample=list(variables_resample) if variables_resample else None,
+        method=method,
+        backend=backend,
+        cutoff_days=cutoff_days,
+        n_splits=n_splits,
+        n_samples=n_samples,
+        n_cores=n_cores,
+        seed=seed,
+        verbose=True,
+    )
+    return res.normalised
+
+
+def dml_normalise_frame(
+    frame: pd.DataFrame,
+    *,
+    covariates: Sequence[str],
+    variables_resample: Sequence[str] | None = None,
+    backend: str = "lightgbm",
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    n_samples: int = 300,
+    n_cores: int | None = None,
+    seed: int = 7_654_321,
+    return_quantiles: Sequence[float] | None = None,
+    control_variates: bool = False,
+    block_mode: str = "independent",
+    block_hours: int | None = None,
+) -> pd.DataFrame:
+    """Double-ML de-weathering as one worker task (``dml_normalise``).
+
+    Targets the prepared frame's ``value`` column, which is what the window's
+    other steps hand the de-weathering engines.
+    """
+    from normet import dml_normalise
+
+    res = dml_normalise(
+        frame,
+        "value",
+        covariates=list(covariates),
+        variables_resample=list(variables_resample) if variables_resample else None,
+        backend=backend,
+        cutoff_days=cutoff_days,
+        n_splits=n_splits,
+        n_samples=n_samples,
+        n_cores=n_cores,
+        seed=seed,
+        return_quantiles=tuple(return_quantiles) if return_quantiles else None,
+        control_variates=control_variates,
+        block_mode=block_mode,
+        block_hours=block_hours,
+        verbose=True,
+    )
+    return res.normalised
+
+
+def world_model_frame(
+    frame: pd.DataFrame,
+    target: str,
+    met_vars: Sequence[str],
+    *,
+    met_head: str = "gam",
+    model_backend: str = "separable",
+    n_samples: int = 100,
+    seed: int = 7_654_321,
+) -> pd.DataFrame:
+    """The separable latent world model as one worker task.
+
+    Fits :class:`~normet.world_model.SeparableWorldModel` on *frame*, de-weathers
+    it, and returns the observed/normalised/factual frame the Normalise tab
+    expects. The model brings its own fit, so the trained tabular model is not
+    an argument; the meteorology the tab has ticked is.
+    """
+    from normet.world_model import WorldModelConfig, fit_world_model
+
+    fitted = fit_world_model(
+        frame,
+        [target],
+        list(met_vars),
+        config=WorldModelConfig(met_head=met_head, backend=model_backend, seed=seed),
+    )
+    norm = fitted.normalise(frame, n_samples=n_samples, seed=seed)
+    return norm.to_normet_frame(target)
+
+
+def icn_decompose_frame(
+    model: Any,
+    frame: pd.DataFrame,
+    *,
+    met_features: Sequence[str],
+    groups: dict[str, list[str]] | None = None,
+    attribution: str | None = None,
+    return_interactions: bool = False,
+) -> tuple[pd.DataFrame, dict[str, Any] | None]:
+    """ICN group-Shapley decomposition as one worker task (``icn_decompose``).
+
+    Returns the decomposition and, when interactions were asked for, the
+    summary the Shapley tab reads. A module-level call so the command log can
+    name it -- a closure left ``decompose (icn)`` out of the saved script.
+    """
+    from normet import icn_decompose
+    from normet.foundation import add_calendar_covariates, to_indexed_frame
+
+    res = icn_decompose(
+        model,
+        add_calendar_covariates(to_indexed_frame(frame)),
+        "value",
+        met_features=list(met_features),
+        groups=groups,
+        attribution=attribution,
+        return_interactions=return_interactions,
+    )
+    if return_interactions:
+        return res.decomposition, res.summary
+    return res, None
+
+
+def shapley_interactions_frame(
+    frame: pd.DataFrame, model: Any, **kwargs: Any
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Second-order Shapley interactions as one worker task.
+
+    ``kwargs`` are ``shapley_interactions``' own (``target``, ``covariates``,
+    ``n_samples``, ``seed``, ``groups``); they are what the command log
+    renders, so the saved script repeats the same coalition evaluation.
+    """
+    from normet import shapley_interactions
+
+    res = shapley_interactions(frame, model, **kwargs)
+    return res.decomposition, res.summary
 
 
 def _event_stamp(value: Any, fmt: str) -> str:
@@ -224,19 +436,16 @@ class AnalyseRunMixin(QMainWindow):
                 )
                 return
 
-            def run_world_model() -> pd.DataFrame:
-                from normet.world_model import fit_world_model
-
-                fitted = fit_world_model(self.df_raw, [target], met_covariates)
-                norm = fitted.normalise(
-                    self.df_raw,
-                    n_samples=self.norm_samples.value(),
-                    seed=self.seed_spin.value(),
-                )
-                return norm.to_normet_frame(target)
-
             self.runner.submit(
-                "normalise (world model)", run_world_model, self._normalise_done, self._show_error
+                "normalise (world model)",
+                world_model_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                target,
+                met_covariates,
+                n_samples=self.norm_samples.value(),
+                seed=self.seed_spin.value(),
             )
             return
 
@@ -310,8 +519,6 @@ class AnalyseRunMixin(QMainWindow):
         met_covariates = [f for f in self.trained_features if f not in TIME_VARS]
         backend = self.backend_combo.currentText()
         if engine == "ox_invariant":
-            from normet import normalise_ox_invariant
-
             o3_col = self.ox_o3_combo.currentText()
             no2_col = self.ox_no2_combo.currentText()
             # "(none)" is the explicit "no NO leg" choice; the old fallback
@@ -320,34 +527,28 @@ class AnalyseRunMixin(QMainWindow):
             no_col = None if no_text in ("", "(none)") else no_text
             unit = self.ox_unit_combo.currentText()
 
-            def run_ox() -> pd.DataFrame:
-                res = normalise_ox_invariant(
-                    self.df_raw,
-                    o3_col=o3_col,
-                    no2_col=no2_col,
-                    no_col=no_col,
-                    covariates=met_covariates,
-                    variables_resample=resample_vars,
-                    unit=unit,
-                    method="dml",
-                    backend=backend,
-                    cutoff_days=float(self.norm_dml_cutoff.value()),
-                    n_splits=int(self.norm_dml_splits.value()),
-                    n_samples=self.norm_samples.value(),
-                    n_cores=self._n_cores(self.norm_cores),
-                    seed=self.seed_spin.value(),
-                    verbose=True,
-                )
-                species = res.species.copy()
-                species["observed"] = species[f"{o3_col}_observed"]
-                species["normalised"] = species[f"{o3_col}_normalised"]
-                return species
-
-            self.runner.submit("normalise (Ox-NOx)", run_ox, self._normalise_done, self._show_error)
+            self.runner.submit(
+                "normalise (Ox-NOx)",
+                normalise_ox_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                o3_col=o3_col,
+                no2_col=no2_col,
+                no_col=no_col,
+                covariates=met_covariates,
+                variables_resample=resample_vars,
+                unit=unit,
+                method="dml",
+                backend=backend,
+                cutoff_days=float(self.norm_dml_cutoff.value()),
+                n_splits=int(self.norm_dml_splits.value()),
+                n_samples=self.norm_samples.value(),
+                n_cores=self._n_cores(self.norm_cores),
+                seed=self.seed_spin.value(),
+            )
             return
         if engine == "regime_conditioned":
-            from normet import normalise_regime_conditioned
-
             precursors = _checked_items(self.regime_precursors)
             if not precursors:
                 self.notify(
@@ -357,56 +558,44 @@ class AnalyseRunMixin(QMainWindow):
                 return
             target = self.target_combo.currentText()
 
-            def run_regime() -> pd.DataFrame:
-                res = normalise_regime_conditioned(
-                    self.df_raw,
-                    target,
-                    precursors,
-                    covariates=met_covariates,
-                    variables_resample=resample_vars,
-                    method="dml",
-                    backend=backend,
-                    cutoff_days=float(self.norm_dml_cutoff.value()),
-                    n_splits=int(self.norm_dml_splits.value()),
-                    n_samples=self.norm_samples.value(),
-                    n_cores=self._n_cores(self.norm_cores),
-                    seed=self.seed_spin.value(),
-                    verbose=True,
-                )
-                return res.normalised
-
             self.runner.submit(
-                "normalise (regime)", run_regime, self._normalise_done, self._show_error
+                "normalise (regime)",
+                normalise_regime_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                target,
+                precursors,
+                covariates=met_covariates,
+                variables_resample=resample_vars,
+                method="dml",
+                backend=backend,
+                cutoff_days=float(self.norm_dml_cutoff.value()),
+                n_splits=int(self.norm_dml_splits.value()),
+                n_samples=self.norm_samples.value(),
+                n_cores=self._n_cores(self.norm_cores),
+                seed=self.seed_spin.value(),
             )
             return
         if engine == "dml":
-            from normet import dml_normalise
-
-            def run_dml() -> pd.DataFrame:
-                res = dml_normalise(
-                    self.df_prep,
-                    "value",
-                    covariates=covariates,
-                    variables_resample=resample_vars,
-                    backend=backend,
-                    cutoff_days=float(self.norm_dml_cutoff.value()),
-                    n_splits=int(self.norm_dml_splits.value()),
-                    n_samples=self.norm_samples.value(),
-                    n_cores=self._n_cores(self.norm_cores),
-                    seed=self.seed_spin.value(),
-                    return_quantiles=quantiles,
-                    control_variates=control_vars,
-                    block_mode=block_mode,
-                    block_hours=block_hours,
-                    verbose=True,
-                )
-                return res.normalised
-
             self.runner.submit(
                 "normalise (dml)",
-                run_dml,
+                dml_normalise_frame,
                 self._normalise_done,
                 self._show_error,
+                self.df_prep,
+                covariates=covariates,
+                variables_resample=resample_vars,
+                backend=backend,
+                cutoff_days=float(self.norm_dml_cutoff.value()),
+                n_splits=int(self.norm_dml_splits.value()),
+                n_samples=self.norm_samples.value(),
+                n_cores=self._n_cores(self.norm_cores),
+                seed=self.seed_spin.value(),
+                return_quantiles=quantiles,
+                control_variates=control_vars,
+                block_mode=block_mode,
+                block_hours=block_hours,
             )
             return
         self.runner.submit(
@@ -561,51 +750,36 @@ class AnalyseRunMixin(QMainWindow):
                     key="icn-decompose-needs-chronos",
                 )
                 return
-            from normet import icn_decompose
-            from normet.foundation import add_calendar_covariates, to_indexed_frame
-
-            def run_icn() -> pd.DataFrame:
-                res = icn_decompose(
-                    self.model,
-                    add_calendar_covariates(to_indexed_frame(self.df_prep)),
-                    "value",
-                    met_features=met,
-                    groups=options.get("groups"),
-                    attribution=options.get("attribution"),
-                    return_interactions=interactions,
-                )
-                if interactions:
-                    self._interaction_summary = res.summary
-                    return res.decomposition
-                return res
-
-            self.runner.submit("decompose (icn)", run_icn, self._decompose_done, self._show_error)
+            self.runner.submit(
+                "decompose (icn)",
+                icn_decompose_frame,
+                self._decompose_with_summary,
+                self._show_error,
+                self.model,
+                self.df_prep,
+                met_features=met,
+                groups=options.get("groups"),
+                attribution=options.get("attribution"),
+                return_interactions=interactions,
+            )
             return
         if interactions and not self._is_chronos() and method == "meteorology":
-            from normet import shapley_interactions
-
             interaction_options = {
                 key: value for key, value in options.items() if key != "attribution"
             }
 
-            def run_interactions() -> pd.DataFrame:
-                res = shapley_interactions(
-                    self.df_prep,
-                    self.model,
-                    target="value",
-                    covariates=self.trained_features + list(TIME_VARS),
-                    n_samples=self.decom_samples.value(),
-                    seed=self.seed_spin.value(),
-                    **interaction_options,
-                )
-                self._interaction_summary = res.summary
-                return res.decomposition
-
             self.runner.submit(
                 "decompose (shapley interactions)",
-                run_interactions,
-                self._decompose_done,
+                shapley_interactions_frame,
+                self._decompose_with_summary,
                 self._show_error,
+                self.df_prep,
+                self.model,
+                target="value",
+                covariates=self.trained_features + list(TIME_VARS),
+                n_samples=self.decom_samples.value(),
+                seed=self.seed_spin.value(),
+                **interaction_options,
             )
             return
         if self._is_chronos():
@@ -628,6 +802,12 @@ class AnalyseRunMixin(QMainWindow):
             seed=self.seed_spin.value(),
             **options,
         )
+
+    def _decompose_with_summary(self, result: tuple[pd.DataFrame, dict[str, Any] | None]) -> None:
+        """A decomposition task that also returned its interaction summary."""
+        frame, summary = result
+        self._interaction_summary = summary
+        self._decompose_done(frame)
 
     def _decompose_done(self, result: pd.DataFrame) -> None:
         self.results["decompose"] = result

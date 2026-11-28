@@ -317,6 +317,48 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
         "on the series the window holds ('long-term' is its separated long-term "
         "component, not a table column).",
     ),
+    "normet.gui._run_analyse.normalise_ox_frame": (
+        "Normalise (Ox–NOx)",
+        "normalised",
+        "from normet.gui._run_analyse import normalise_ox_frame",
+        "The GUI's own helper around normet.normalise_ox_invariant; returns the O3 "
+        "block as the observed/normalised columns the tab plots.",
+    ),
+    "normet.gui._run_analyse.normalise_regime_frame": (
+        "Normalise (regime)",
+        "normalised",
+        "from normet.gui._run_analyse import normalise_regime_frame",
+        "The GUI's own helper around normet.normalise_regime_conditioned.",
+    ),
+    "normet.gui._run_analyse.dml_normalise_frame": (
+        "Normalise (DML)",
+        "normalised",
+        "from normet.gui._run_analyse import dml_normalise_frame",
+        "The GUI's own helper around normet.dml_normalise; the prepared frame's "
+        "'value' column is the target.",
+    ),
+    "normet.gui._run_analyse.world_model_frame": (
+        "Normalise (world model)",
+        "normalised",
+        "from normet.gui._run_analyse import world_model_frame",
+        "The GUI's own helper around normet.world_model.fit_world_model and "
+        "SeparableWorldModel.normalise; the returned observed/normalised/factual "
+        "frame is what the tab plots.",
+    ),
+    "normet.gui._run_analyse.icn_decompose_frame": (
+        "Decompose (ICN)",
+        "decomposition, icn_summary",
+        "from normet.gui._run_analyse import icn_decompose_frame",
+        "The GUI's own helper around normet.icn_decompose; the second value is its "
+        "interaction summary.",
+    ),
+    "normet.gui._run_analyse.shapley_interactions_frame": (
+        "Shapley interactions",
+        "decomposition, interaction_summary",
+        "from normet.gui._run_analyse import shapley_interactions_frame",
+        "The GUI's own helper around normet.shapley_interactions; the second value is "
+        "its interaction summary.",
+    ),
     "normet.analysis.uncertainty.decompose_uncertainty": (
         "Uncertainty decomposition",
         "uncertainty",

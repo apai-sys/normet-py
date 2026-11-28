@@ -75,6 +75,16 @@ class FunctionWorker(QObject):
             self.done.emit()
 
 
+#: Stack for the worker thread, in bytes. Qt's default on macOS is the pthread
+#: default (512 KB); a LAPACK/BLAS call with a wide right-hand side -- the world
+#: model's fold projector solves a (96, 7000) system -- overflows it and the
+#: process dies with SIGBUS, while the same call on the main thread or a Python
+#: thread (both 8 MB) completes. Measured 2026-11-28: Qt's default and 2 MB
+#: crash; 4 MB and 8 MB return. 8 MB matches a Python thread's default, so a
+#: fit behaves the same whichever thread it is given.
+WORKER_STACK_BYTES = 8 * 1024 * 1024
+
+
 class TaskRunner(QObject):
     """Owns the active worker thread plus any abandoned ("zombie") threads.
 
@@ -123,6 +133,7 @@ class TaskRunner(QObject):
             return False
         self._commit = self.record(fn, args, kwargs) if self.record is not None else None
         thread = QThread()
+        thread.setStackSize(WORKER_STACK_BYTES)
         worker = FunctionWorker(fn, *args, **kwargs)
         worker.moveToThread(thread)
 

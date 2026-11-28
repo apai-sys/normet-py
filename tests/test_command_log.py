@@ -207,3 +207,24 @@ def test_a_csv_across_a_daylight_saving_change_loads_and_trains(win, tmp_path):
     ns: dict = {}
     exec(compile(win.command_log.script(), "session.py", "exec"), ns)
     pd.testing.assert_frame_equal(ns["df"], win.df_raw)
+
+
+def test_the_world_model_engine_is_logged_and_the_script_repeats_it(win, qapp):
+    """An engine run is a call in the log, not a closure the script cannot name."""
+    pytest.importorskip("lightgbm")
+    win.load_example()
+    win.backend_combo.setCurrentText("lightgbm")
+    win.budget_spin.setValue(3)
+    win.norm_samples.setValue(5)
+    _run(qapp, win, win._run_train)
+    win.norm_engine.setCurrentText("world_model")
+    _run(qapp, win, win._run_normalise)
+
+    assert "Normalise (world model)" in [e.title for e in win.command_log.entries]
+    script = win.command_log.script()
+    assert "from normet.gui._run_analyse import world_model_frame" in script
+    assert "world_model_frame(" in script
+
+    ns: dict = {}
+    exec(compile(script, "session.py", "exec"), ns)
+    pd.testing.assert_frame_equal(ns["normalised"], win.results["normalise"])
