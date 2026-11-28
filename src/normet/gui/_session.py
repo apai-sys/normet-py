@@ -128,6 +128,7 @@ class SessionMixin(QMainWindow):
             (self.results.get("decompose"), "decomposition"),
         ]
         if normalised is not None and "normalised" in normalised:
+            names.append((normalised, "normalised"))
             names.append((normalised["normalised"], "normalised['normalised']"))
         entry = commandlog.task(fn, args, kwargs, [(o, n) for o, n in names if o is not None])
         call = _plain_call(args, kwargs)

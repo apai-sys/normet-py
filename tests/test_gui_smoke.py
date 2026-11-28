@@ -1374,3 +1374,181 @@ def test_world_model_engine_returns_a_normalised_frame(qapp, monkeypatch):
         assert len(out) == n
     finally:
         win.close()
+
+
+def _dated_frame(n: int = 24 * 20):
+    """A record with the columns the latent and diagnostic paths read."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(17)
+    idx = pd.date_range("2023-01-01", periods=n, freq="h")
+    t = np.arange(n, dtype=float)
+    ws = np.clip(3.0 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.4, n), 0.3, 11.0)
+    blh = np.clip(600 + 200 * np.sin(2 * np.pi * (t - 6) / 24) + rng.normal(0, 30, n), 100, 1700)
+    value = np.maximum(1.0, 45 + 30 * np.exp(-ws / 3.0) + rng.normal(0, 0.6, n))
+    return pd.DataFrame({"date": idx, "value": value, "ws": ws, "blh": blh})
+
+
+def test_events_offers_the_latent_method_and_dispatches_it(qapp, monkeypatch):
+    """`jepa` is a method of the Events tab, and it is given the meteorology."""
+    from normet.gui._run_analyse import jepa_events_call
+    from normet.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        assert win.events_method.findText("jepa") >= 0
+        frame = _dated_frame()
+        win.df_prep = frame
+        win.model = object()
+        win.trained_features = ["ws", "blh"]
+        win.events_series.setCurrentText("observed target")
+        win.events_method.setCurrentText("jepa")
+
+        captured = {}
+
+        def fake_submit(label, fn, on_done, on_err, *args, **kwargs):
+            captured.update(label=label, fn=fn, args=args, kwargs=kwargs)
+            return True
+
+        monkeypatch.setattr(win.runner, "submit", fake_submit)
+        win._run_events()
+        assert captured["label"] == "events (jepa)"
+        assert captured["fn"] is jepa_events_call
+        assert list(captured["args"][2]) == ["ws", "blh"]
+
+        # Without the covariates the run is refused, not started on nothing.
+        win.trained_features = []
+        captured.clear()
+        win._run_events()
+        assert captured == {}
+    finally:
+        win.close()
+
+
+def test_file_menu_checks_the_separability_certificate(qapp, monkeypatch):
+    """File → Check separability runs the audit on the normalised series."""
+    import numpy as np
+    import pandas as pd
+
+    from normet.gui import _run_analyse
+    from normet.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        frame = _dated_frame()
+        win.df_prep = frame
+        win.df_raw = frame
+        win.model = object()
+        win.trained_features = ["ws", "blh"]
+        indexed = frame.set_index("date")
+        win.results["normalise"] = pd.DataFrame(
+            {
+                "observed": indexed["value"],
+                "normalised": indexed["value"] - 1.5,
+                "factual": indexed["value"] - 1.2,
+            }
+        )
+
+        captured = {}
+
+        def fake_submit(label, fn, on_done, on_err, *args, **kwargs):
+            captured.update(label=label, fn=fn, args=args, kwargs=kwargs)
+            return True
+
+        monkeypatch.setattr(win.runner, "submit", fake_submit)
+        win._run_separability()
+        assert captured["label"] == "separability check"
+        assert captured["fn"] is _run_analyse.separability_call
+
+        diag = captured["fn"](*captured["args"], **captured["kwargs"])
+        assert np.isfinite(diag.wrf_linear)
+        text = _run_analyse.separability_report(diag, "en")
+        assert "Weather removed" in text
+        assert "Counterfactual separability" in text
+        zh = _run_analyse.separability_report(diag, "zh")
+        assert "气象去除比" in zh and "反事实可分离性" in zh
+
+        # The File menu entry exists, in the analyst's own words.
+        labels: list[str] = []
+        for top in win.menuBar().actions():
+            sub = top.menu()
+            if sub is None:
+                continue
+            for act in sub.actions():
+                try:  # a rebuilt submenu (Open Recent) lets its action go
+                    labels.append(act.text())
+                except RuntimeError:
+                    continue
+        assert any("separability" in label.lower() for label in labels)
+    finally:
+        win.close()
+
+
+def test_scm_studio_offers_the_latent_backend(qapp):
+    """`jepa` is a backend of SCM Studio, and it is the covariates it needs."""
+    from normet.gui.main_window import MainWindow
+    from normet.gui.scm_window import BACKEND_TIPS
+
+    win = MainWindow()
+    try:
+        assert "jepa" in BACKEND_TIPS
+        win.open_scm_example()
+        studio = win._scm_window
+        try:
+            names = [studio.backend_combo.itemText(i) for i in range(studio.backend_combo.count())]
+            assert "jepa" in names
+            studio.backend_combo.setCurrentText("jepa")
+            studio._backend_changed("jepa")
+            assert studio.scm_covariates.isEnabled()
+            assert not studio.deweather_method_combo.isEnabled()
+            studio.backend_combo.setCurrentText("deweathered")
+            studio._backend_changed("deweathered")
+            assert studio.scm_covariates.isEnabled()
+        finally:
+            studio.close()
+    finally:
+        win.close()
+
+
+def test_benchmark_scores_with_the_shuffle_control(qapp, monkeypatch):
+    """Scoring offers the shuffle control and passes it, rather than silently using it."""
+    import numpy as np
+    import pandas as pd
+    from PySide6.QtWidgets import QMessageBox
+
+    from normet.eval import benchmarks as bench_module
+    from normet.eval.benchmarks import make_synthetic_benchmark
+    from normet.gui import _panel_inputs
+    from normet.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        bench = make_synthetic_benchmark("F6_interaction_dial", n_days=60, seed=3)
+        win._benchmark = bench
+        win.results["normalise"] = pd.DataFrame(
+            {
+                "date": pd.date_range("2023-01-01", periods=len(bench.df), freq="h"),
+                "observed": np.asarray(bench.df[bench.target], dtype=float),
+                "normalised": np.asarray(bench.df[bench.target], dtype=float),
+            }
+        )
+        seen = {}
+
+        def fake_scores(benchmark, result, **kwargs):
+            seen.update(kwargs)
+            return {"nrmse": 0.1, "bias": 0.0}
+
+        # The method imports the scorer itself, so the module it comes from is patched.
+        monkeypatch.setattr(bench_module, "evaluate_benchmark", fake_scores)
+        monkeypatch.setattr(
+            _panel_inputs.QMessageBox,
+            "question",
+            lambda *a, **k: QMessageBox.StandardButton.Yes,
+        )
+        monkeypatch.setattr(_panel_inputs.QMessageBox, "information", lambda *a, **k: None)
+        win.score_benchmark()
+        assert seen.get("shuffle_control") is True
+        assert seen.get("col") == "normalised"
+    finally:
+        win.close()

@@ -695,3 +695,42 @@ def test_jepa_anomaly_scores_cover_tail_remainder_when_not_stride_multiple() -> 
     )
     assert not events.empty
     assert events.iloc[0]["end"] == frame.index[-1]
+
+
+def test_jepa_scm_result_feeds_the_scm_dashboard() -> None:
+    """The latent SCM's output is shaped like every other backend's.
+
+    The SCM Studio hands whatever a backend returns straight to `scm_diagnostics`
+    and `scm_dashboard`; a latent estimator whose frames differed in column or
+    index would fail there, not here, which is why this is pinned.
+    """
+    from normet.causal import scm_diagnostics
+    from normet.world_model import jepa_scm
+
+    rng = np.random.default_rng(2)
+    n = 24 * 70
+    idx = pd.date_range("2023-01-01", periods=n, freq="h")
+    t = np.arange(n, dtype=float)
+    ws = np.clip(3 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.4, n), 0.3, 11.0)
+    blh = np.clip(600 + 200 * np.sin(2 * np.pi * (t - 6) / 24) + rng.normal(0, 30, n), 100, 1700)
+    dilution = 25 * np.exp(-ws / 3)
+    rows = []
+    for i, site in enumerate(["A", "B", "C", "D"]):
+        y = np.maximum(1.0, 20 + 3 * i + 0.6 * dilution + rng.normal(0, 0.6, n))
+        if site == "A":
+            y[-24 * 20 :] *= 0.72
+        rows.append(pd.DataFrame({"date": idx, "ID": site, "value": y, "ws": ws, "blh": blh}))
+    panel = pd.concat(rows, ignore_index=True)
+    cutoff = idx[-24 * 20]
+
+    res = jepa_scm(panel, met_cols=["ws", "blh"], treated_unit="A", cutoff_date=cutoff)
+    payload = {
+        "synthetic": res.synthetic,
+        "weights": res.weights,
+        "att": res.att,
+        "att_se_total": res.att_hac_se,
+    }
+    diag = scm_diagnostics(payload, cutoff_date=cutoff)
+    assert {"pre_n", "pre_rmse", "att", "post_n"} <= set(diag)
+    assert set(res.synthetic.columns) >= {"observed", "synthetic"}
+    assert isinstance(res.synthetic.index, pd.DatetimeIndex)

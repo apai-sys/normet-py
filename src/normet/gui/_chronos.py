@@ -130,13 +130,23 @@ def deweather(
     surprise_tau: float = 0.0,
     save_bank: str | Path | None = None,
     bank_path: str | Path | None = None,
+    paired_mode: str = "auto",
+    point_estimate: str = "median",
+    debias: bool = False,
 ) -> pd.DataFrame:
     """De-weather on normet's schema so the existing plot and report paths apply.
 
     ``n_samples`` is the dominant cost here -- see :data:`DEFAULT_SAMPLES`.
     ``method="icn"`` routes through In-Context Normalisation (ICN-v1) and
     supports ``estimate="level"|"paired"``, ``log_transform=True`` and
-    ``surprise_tau > 0`` (anchor-error gating). ``save_bank`` writes the raw
+    ``surprise_tau > 0`` (anchor-error gating). ``paired_mode`` /
+    ``point_estimate`` reach :class:`ICNDesign` as overrides of the frozen v1
+    preset, so ``"auto"`` / ``"median"`` keep the frozen design's own
+    resolution. ``debias=True`` applies :func:`debias_icn_residuals` to the
+    result before it is reshaped: an out-of-fold residual corrector is fitted
+    on the factual residuals and the action contrast it finds is removed from
+    ``level`` / ``paired`` / ``factual`` -- a CPU pass, no second model run.
+    ``save_bank`` writes the raw
     draws of that run; ``bank_path`` re-aggregates such a file instead of
     running the model (GPU once, CPU afterwards). On the bank path a
     ``surprise_tau > 0`` re-weights the stored draws; 0 keeps the bank's own.
@@ -161,6 +171,8 @@ def deweather(
             seed=0,
             log_transform=bool(log_transform),
             surprise_tau=float(surprise_tau),
+            paired_mode=str(paired_mode),
+            point_estimate=str(point_estimate),
         )
         df_icn = add_calendar_covariates(indexed)
         if bank_path is not None and str(bank_path):
@@ -195,6 +207,10 @@ def deweather(
                 met_features=met_features,
                 quantiles=quantiles,
             )
+        if debias:
+            from normet.foundation import debias_icn_residuals
+
+            res = debias_icn_residuals(res, df_icn, met_cols=list(met_features))
         out = res.to_normet_frame(estimate=estimate_norm)
         out.index.name = "date"
         return out

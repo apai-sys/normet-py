@@ -194,6 +194,24 @@ class AnalysePanelMixin(QMainWindow):
             "For ICN-v1: counterfactual 'level' or event-preserving 'paired'."
         )
         cn_form.addRow("ICN estimate", self.chronos_norm_estimate)
+        self.chronos_norm_pairing = NoWheelComboBox()
+        self.chronos_norm_pairing.addItems(["auto", "additive", "ratio", "log_ratio", "rank"])
+        self.chronos_norm_pairing.setToolTip(
+            "For ICN-v1: how each anchor's factual and counterfactual are paired.\n"
+            "auto: from the data; additive: level; ratio: multiplicative;\n"
+            "log_ratio: ratio in log1p space; rank: move the observed value\n"
+            "through the anchor's quantile fan (keeps a multiplicative shock\n"
+            "without clipping)."
+        )
+        cn_form.addRow("ICN pairing", self.chronos_norm_pairing)
+        self.chronos_norm_point = NoWheelComboBox()
+        self.chronos_norm_point.addItems(["median", "quantile_mean"])
+        self.chronos_norm_point.setToolTip(
+            "For ICN-v1: the point estimate over each anchor's fan.\n"
+            "median: the fan's median; quantile_mean: its mean, which removes\n"
+            "the median's downward bias on a skewed fan."
+        )
+        cn_form.addRow("ICN point", self.chronos_norm_point)
         self.chronos_norm_log = QCheckBox("Log-space (log1p)")
         self.chronos_norm_log.setToolTip(
             "For ICN-v1: run in log1p space (additive pairing, non-negative)."
@@ -210,6 +228,15 @@ class AnalysePanelMixin(QMainWindow):
             "high-error anchors contribute less. off = unweighted (ICN-v1)."
         )
         cn_form.addRow("Surprise tau", self.chronos_norm_surprise)
+        self.chronos_norm_debias = QCheckBox("Debias residual (out-of-fold)")
+        self.chronos_norm_debias.setToolTip(
+            "For ICN-v1: fit an out-of-fold residual corrector on the factual\n"
+            "residuals and shift level/paired/factual by the action contrast.\n"
+            "Costs a second pass over the record on CPU; the correction is\n"
+            "gated, so a record whose residuals carry no meteorological\n"
+            "structure is left as it is."
+        )
+        cn_form.addRow(self.chronos_norm_debias)
         self.chronos_norm_bank = QLineEdit()
         self.chronos_norm_bank.setPlaceholderText(
             "optional draw-bank file (.json.gz); Save writes it, Load re-aggregates it"
@@ -249,6 +276,9 @@ class AnalysePanelMixin(QMainWindow):
     def _chronos_norm_method_changed(self, method: str) -> None:
         is_icn = method == "icn"
         self.chronos_norm_estimate.setEnabled(is_icn)
+        self.chronos_norm_pairing.setEnabled(is_icn)
+        self.chronos_norm_point.setEnabled(is_icn)
+        self.chronos_norm_debias.setEnabled(is_icn)
         self.chronos_norm_log.setEnabled(is_icn)
         self.chronos_norm_surprise.setEnabled(is_icn)
         self.chronos_norm_bank.setEnabled(is_icn)
@@ -665,7 +695,7 @@ class AnalysePanelMixin(QMainWindow):
         )
         ef.addRow("Series", self.events_series)
         self.events_method = NoWheelComboBox()
-        self.events_method.addItems(["iqr", "isolation", "stl_residual"])
+        self.events_method.addItems(["iqr", "isolation", "stl_residual", "jepa"])
         self.events_method.setToolTip(
             "iqr: |value - median| / IQR, the robust univariate score; the "
             "threshold below is in multiples of it.\n"

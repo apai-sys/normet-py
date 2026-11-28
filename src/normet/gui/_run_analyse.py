@@ -286,6 +286,174 @@ def shapley_interactions_frame(
     return res.decomposition, res.summary
 
 
+def separability_call(
+    df_norm: pd.DataFrame,
+    df_met: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    model: Any = None,
+    seed: int = 7_654_321,
+) -> Any:
+    """The counterfactual separability certificate of a normalised series.
+
+    One worker task around :func:`normet.diagnose_normalisation`: the weather
+    removal fraction, the correlations that flip sign (over-correction), the
+    support and extrapolation of the resampling pool, and -- when a factual
+    baseline can be built, from a ``factual`` column or the fitted ``model`` --
+    the residual-correction score and the interaction bounds. It is a second
+    pass over the record, which is why it is a task of its own rather than part
+    of every normalisation.
+    """
+    from normet import diagnose_normalisation
+
+    return diagnose_normalisation(
+        df_norm,
+        df_met,
+        met_cols=list(met_cols),
+        model=model,
+        seed=seed,
+    )
+
+
+def jepa_events_call(
+    frame: pd.DataFrame,
+    target: str,
+    met_cols: Sequence[str],
+    *,
+    k: float = 3.0,
+    min_length: int = 1,
+    seed: int = 7_654_321,
+) -> tuple[pd.Series, pd.DataFrame]:
+    """AC-JEPA episodes as one worker task: per-timestamp innovations, then the
+    stretches above ``k``.
+
+    The score is the JEPA's latent innovation -- what the meteorology patch does
+    not explain -- so a stagnation window the model saw in training scores low
+    while an emission burst under ordinary weather scores high. The model is
+    fitted on the record as it stands, so the scores are in-sample; that is the
+    reading the Events tab makes with its other methods too (STL and isolation
+    forests also see the whole record), and it is why a burst that dominates
+    the fit can be under-stated.
+    """
+    from normet.world_model import LatentJEPA, detect_jepa_events
+
+    work = frame.copy()
+    if "date" in work.columns:
+        work = work.set_index(pd.to_datetime(work.pop("date")))
+    work = work[[target, *[c for c in met_cols if c in work.columns]]].dropna()
+    if len(work) < 30:
+        raise ValueError("the record is too short for the latent model: 30 rows at least")
+    model = LatentJEPA(seed=seed)
+    model.fit(work, [target], list(met_cols))
+    scores = model.anomaly_scores(work)
+    scores.name = "score"
+    events = detect_jepa_events(
+        work,
+        [target],
+        list(met_cols),
+        threshold=float(k),
+        min_length=int(min_length),
+        jepa=model,
+    )
+    return scores, events
+
+
+def separability_report(diag: Any, lang: str = "en") -> str:
+    """The separability certificate as text, from :func:`diagnose_normalisation`.
+
+    The window shows this after a normalisation because no single number in the
+    normalised series says whether its counterfactual can be trusted: the
+    weather-removal fraction can be high while the factual residual still
+    carries meteorological structure, and it is that residual structure that
+    turns into action-contrast bias. The library's own warnings are quoted as
+    they are; the verdict line only classifies them.
+    """
+    zh = lang == "zh"
+    lines: list[str] = []
+    wrf = float(diag.wrf_linear)
+    wrf_nl = diag.wrf_nonlinear
+    if zh:
+        lines.append(
+            f"气象去除比（线性）：{wrf:.3f}"
+            + (f"；非线性：{float(wrf_nl):.3f}" if wrf_nl is not None else "")
+        )
+    else:
+        lines.append(
+            f"Weather removed (linear): {wrf:.3f}"
+            + (f"; nonlinear: {float(wrf_nl):.3f}" if wrf_nl is not None else "")
+        )
+    r2o, r2n = float(diag.r2_met_observed_linear), float(diag.r2_met_normalised_linear)
+    if zh:
+        lines.append(f"气象可解释的方差：观测 {r2o:.3f} → 归一化后 {r2n:.3f}")
+    else:
+        lines.append(
+            f"Variance the meteorology explains: observed {r2o:.3f} → normalised {r2n:.3f}"
+        )
+    if diag.support_fraction is not None:
+        support = float(diag.support_fraction)
+        extrap = diag.extrapolation_rate
+        if zh:
+            text = f"气象支撑：{support:.3f}"
+            if extrap is not None:
+                text += f"；kNN 外推率 {float(extrap):.3f}"
+        else:
+            text = f"Marginal support: {support:.3f}"
+            if extrap is not None:
+                text += f"; kNN extrapolation rate {float(extrap):.3f}"
+        lines.append(text)
+    cf = diag.counterfactual_diagnostics
+    if isinstance(cf, dict) and cf:
+        keys = [
+            ("rc_score_linear", "RC 得分（线性）" if zh else "RC score (linear)"),
+            ("rc_score_linear_upper95", "RC 得分 95% 上界" if zh else "RC score 95% upper bound"),
+            ("rc_score_last_block", "最后一块 RC 得分" if zh else "RC score, last block"),
+            (
+                "interaction_rho_lb_raw",
+                "交互下界（原始）" if zh else "Interaction bound (raw)",
+            ),
+            ("interaction_rho_lb_log", "交互下界（log）" if zh else "Interaction bound (log)"),
+            ("optimal_power_gamma", "推荐幂次" if zh else "Recommended power"),
+            ("floor_saturation_rate", "下限饱和率" if zh else "Floor saturation"),
+            ("ceiling_saturation_rate", "上限饱和率" if zh else "Ceiling saturation"),
+            ("residual_fresh_share", "非持续残差占比" if zh else "Non-persistent residual share"),
+        ]
+        shown = [(label, cf[key]) for key, label in keys if cf.get(key) is not None]
+        if shown:
+            lines.append("")
+            lines.append("反事实可分离性：" if zh else "Counterfactual separability:")
+            width = max(len(label) for label, _ in shown)
+            for label, value in shown:
+                try:
+                    lines.append(f"  {label.ljust(width)}  {float(value):.3f}")
+                except (TypeError, ValueError):
+                    lines.append(f"  {label.ljust(width)}  {value}")
+    else:
+        lines.append(
+            "没有反事实基线：无法计算残差可分离性（标准归一化会按模型取事实预测）。"
+            if zh
+            else "No factual baseline: the residual separability could not be computed."
+        )
+    warns = list(diag.warnings)
+    if warns:
+        lines.append("")
+        lines.append("需要注意：" if zh else "Warnings:")
+        lines.extend(f"  - {w}" for w in warns)
+        verdict = (
+            "读趋势前先处理上面这些：残差里仍有气象结构时，反事实会带偏。"
+            if zh
+            else "Read the trend only after these: residual meteorological structure biases "
+            "the counterfactual."
+        )
+    else:
+        verdict = (
+            "没有触发任何检查：在这条记录上，反事实是站得住的。"
+            if zh
+            else "No check fired: on this record the counterfactual holds up."
+        )
+    lines += ["", verdict]
+    return "\n".join(lines)
+
+
 def _event_stamp(value: Any, fmt: str) -> str:
     """An event boundary to the stamp the table shows: a timestamp from
     Python, whatever string form the bridge handed back."""
@@ -465,6 +633,19 @@ class AnalyseRunMixin(QMainWindow):
                 log_tf = bool(
                     hasattr(self, "chronos_norm_log") and self.chronos_norm_log.isChecked()
                 )
+                pairing = (
+                    self.chronos_norm_pairing.currentText()
+                    if hasattr(self, "chronos_norm_pairing")
+                    else "auto"
+                )
+                point = (
+                    self.chronos_norm_point.currentText()
+                    if hasattr(self, "chronos_norm_point")
+                    else "median"
+                )
+                debias = bool(
+                    hasattr(self, "chronos_norm_debias") and self.chronos_norm_debias.isChecked()
+                )
                 bank = (
                     self.chronos_norm_bank.text().strip()
                     if hasattr(self, "chronos_norm_bank")
@@ -487,6 +668,9 @@ class AnalyseRunMixin(QMainWindow):
                     surprise_tau=float(self.chronos_norm_surprise.value()),
                     save_bank=None if use_bank else (bank or None),
                     bank_path=bank if use_bank else None,
+                    paired_mode=pairing,
+                    point_estimate=point,
+                    debias=debias,
                 )
                 self._icn_bank_load = False
             else:
@@ -1153,6 +1337,72 @@ class AnalyseRunMixin(QMainWindow):
             return None
         return frame, column
 
+    def _run_separability(self) -> None:
+        """File → Check separability: can the normalised series' counterfactual be trusted?"""
+        result = self.results.get("normalise")
+        if result is None or not isinstance(result, pd.DataFrame):
+            self.notify(
+                "Run the normalisation first: the check reads its observed and normalised columns.",
+                key="sep-needs-normalise",
+            )
+            return
+        met = [f for f in self.trained_features if f not in TIME_VARS]
+        if not met:
+            self.notify(
+                "The check needs the meteorological covariates: tick them on the Model "
+                "page and train once.",
+                key="sep-needs-covariates",
+            )
+            return
+        self.runner.submit(
+            "separability check",
+            separability_call,
+            self._separability_done,
+            self._show_error,
+            result,
+            self.df_prep,
+            met,
+            model=self.model,
+            seed=self.seed_spin.value(),
+        )
+
+    def _separability_done(self, diag: Any) -> None:
+        """The certificate, as text, in a dialog the analyst can copy from."""
+        from PySide6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QDialogButtonBox,
+            QLabel,
+            QPlainTextEdit,
+            QVBoxLayout,
+        )
+
+        from . import uilang
+
+        text = separability_report(diag, uilang.language())
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Separability check")
+        dlg.resize(720, 560)
+        lay = QVBoxLayout(dlg)
+        note = QLabel(
+            "Whether the normalised series' counterfactual holds up: how much weather was "
+            "removed, whether the meteorology still explains what is left, and the residual "
+            "separability bounds. The warnings are normet's own thresholds."
+        )
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        view = QPlainTextEdit(text)
+        view.setReadOnly(True)
+        view.setProperty("normetKeepText", True)
+        lay.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        copy = buttons.addButton("Copy", QDialogButtonBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        self._separability_dialog = dlg
+        dlg.open()
+
     def _run_events(self) -> None:
         """Flag the record's event windows on a worker: score every
         timestamp, then the consecutive stretches above the threshold
@@ -1176,6 +1426,28 @@ class AnalyseRunMixin(QMainWindow):
         # Spoken at submit, like the trend's note: the panel's combos stay
         # live while the task runs, and the result must say what was asked.
         self._events_spec = (method, self.events_k.value(), self.events_min_len.value(), name)
+        if method == "jepa":
+            met_cols = [f for f in self.trained_features if f not in TIME_VARS]
+            if not met_cols:
+                self.notify(
+                    "The latent (JEPA) method needs the meteorological covariates: tick "
+                    "them on the Model page and train once.",
+                    key="jepa-needs-covariates",
+                )
+                return
+            self.runner.submit(
+                "events (jepa)",
+                jepa_events_call,
+                self._events_done,
+                self._show_error,
+                self.df_prep,
+                self.target_combo.currentText(),
+                met_cols,
+                k=self.events_k.value(),
+                min_length=self.events_min_len.value(),
+                seed=self.seed_spin.value(),
+            )
+            return
         self.runner.submit(
             f"events ({method})",
             events_call,

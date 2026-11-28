@@ -134,6 +134,12 @@ class ShellMixin(QMainWindow):
         fm.addAction("Load Session S&cript…", lambda: self.load_session_script())
         fm.addSeparator()
         fm.addAction("&Methods Paragraph…", self.show_methods_paragraph)
+        act = fm.addAction("Check &separability…", self._run_separability)
+        act.setToolTip(
+            "After a normalisation: how much weather was removed, whether the\n"
+            "meteorology still explains the residual, and the counterfactual\n"
+            "separability bounds (normet.diagnose_normalisation)."
+        )
         # The exports have one home, the action bar's Export menu (the user,
         # 2026-11-12): the result table and the report's languages side by side
         # there, not in File and on two buttons as well.

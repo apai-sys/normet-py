@@ -36,7 +36,7 @@ from . import _settings, commandlog
 from ._constants import MET_DEFAULTS
 from ._errors import read_error
 from ._lists import ALL_TIP, _checked_items, _fill_checklist, _toggle_all
-from ._widgets import NoWheelComboBox, hint_label
+from ._widgets import NoWheelComboBox, NoWheelDoubleSpinBox, hint_label
 
 log = logging.getLogger(__name__)
 
@@ -335,11 +335,13 @@ class InputsMixin(QMainWindow):
                 "F3_titration",
                 "F4_nonstationary",
                 "F5_transport",
+                "F6_interaction_dial",
             ]
         )
         family.setToolTip(
             "F1 additive weather; F2 multiplicative; F3 nonlinear titration;\n"
-            "F4 non-stationary; F5 intermittent transport."
+            "F4 non-stationary; F5 intermittent transport; F6 a meteorological\n"
+            "x emission interaction dial (0 separable, 1 strongly interacting)."
         )
         days = QSpinBox()
         days.setRange(30, 3650)
@@ -347,9 +349,38 @@ class InputsMixin(QMainWindow):
         seed = QSpinBox()
         seed.setRange(0, 2_147_483_647)
         seed.setValue(42)
+        interaction = NoWheelDoubleSpinBox()
+        interaction.setRange(0.0, 1.0)
+        interaction.setDecimals(2)
+        interaction.setSingleStep(0.1)
+        interaction.setValue(0.5)
+        interaction.setToolTip(
+            "F6 only: how strongly the weather multiplies the emission term.\n"
+            "0 is additive (a method should recover the event), 1 is strongly\n"
+            "interacting (every method should struggle)."
+        )
+        floor_clip = NoWheelDoubleSpinBox()
+        floor_clip.setRange(0.0, 1.0)
+        floor_clip.setDecimals(2)
+        floor_clip.setSingleStep(0.05)
+        floor_clip.setValue(0.0)
+        floor_clip.setToolTip(
+            "F6 only: quantile of the record at which concentrations are\n"
+            "clipped, so part of the series sits on a floor (0 = no clipping)."
+        )
+
+        def _f6_only(enabled: bool) -> None:
+            """The interaction dial's own knobs matter only for F6."""
+            interaction.setEnabled(enabled)
+            floor_clip.setEnabled(enabled)
+
+        family.currentTextChanged.connect(lambda text: _f6_only(text == "F6_interaction_dial"))
+        _f6_only(False)
         form.addRow("Family", family)
         form.addRow("Days", days)
         form.addRow("Seed", seed)
+        form.addRow("Interaction λ", interaction)
+        form.addRow("Floor clip q", floor_clip)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -359,7 +390,11 @@ class InputsMixin(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         bench = make_synthetic_benchmark(
-            family.currentText(), n_days=days.value(), seed=seed.value()
+            family.currentText(),
+            n_days=days.value(),
+            seed=seed.value(),
+            interaction_lambda=interaction.value(),
+            floor_clip_quantile=floor_clip.value(),
         )
         self._data_path = None
         self._ingest(bench.df, f"Synthetic benchmark {bench.family}")
@@ -393,8 +428,21 @@ class InputsMixin(QMainWindow):
                 "Run the normalisation first; its 'normalised' column is scored.",
             )
             return
+        answer = QMessageBox.question(
+            self,
+            "Shuffle control",
+            "Also run the shuffle control?\n\n"
+            "A second scoring pass with the weather shuffled: what the method reaches "
+            "with no real weather signal is the baseline its score should beat.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
         try:
-            scores = evaluate_benchmark(bench, result, col="normalised")
+            scores = evaluate_benchmark(
+                bench,
+                result,
+                col="normalised",
+                shuffle_control=answer == QMessageBox.StandardButton.Yes,
+            )
         except (KeyError, ValueError) as exc:
             QMessageBox.warning(self, "Benchmark", str(exc))
             return

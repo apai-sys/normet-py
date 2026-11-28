@@ -89,6 +89,8 @@ BACKEND_TIPS = {
     "chronos": "Zero-shot Chronos-2 SCM (covariate-conditioned foundation model) — needs foundation extra.",
     "deweathered": "Two-stage deweather-then-SCM, propagating meteorological and matching uncertainty.",
     "transport": "SCM corrected for downwind spillover onto donors (needs an exposure column).",
+    "jepa": "AC-JEPA latent SCM: donors ranked in weather-invariant latent space and each unit "
+    "de-weathered with a pre-cutoff meteorological action (needs the covariates).",
 }
 
 
@@ -478,7 +480,7 @@ class SCMWindow(QMainWindow):
         self.scm_covariates.setMaximumHeight(110)
         self.scm_covariates.setToolTip(
             "Predictors used by the stage-1 deweathering of every unit.\n"
-            "Used by the deweathered backend only."
+            "Used by the deweathered and jepa backends."
         )
         ef.addRow(self.scm_covariates)
         self.deweather_method_combo = NoWheelComboBox()
@@ -873,7 +875,7 @@ class SCMWindow(QMainWindow):
         self.ml_backend_combo.setEnabled(is_ml)
         self.ml_budget.setEnabled(is_ml)
         self.bayes_draws.setEnabled(is_bayes)
-        self.scm_covariates.setEnabled(backend == "deweathered")
+        self.scm_covariates.setEnabled(backend in ("deweathered", "jepa"))
         self.deweather_method_combo.setEnabled(backend == "deweathered")
         self.spillover_combo.setEnabled(backend == "transport")
         for b in (self.placebo_space_btn, self.placebo_time_btn, self.unc_btn, self.all_btn):
@@ -1115,6 +1117,30 @@ class SCMWindow(QMainWindow):
                     "weights": None,
                     "att": res.att,
                     "att_se_total": res.att_se_total,
+                }, None
+            if backend == "jepa":
+                from normet.world_model import jepa_scm
+
+                covariates = self._scm_covariates()
+                if not covariates:
+                    raise ValueError("the jepa backend needs the covariates ticked")
+                res = jepa_scm(
+                    design["df"],
+                    date_col=design["date_col"],
+                    unit_col=design["unit_col"],
+                    outcome_col=design["outcome_col"],
+                    met_cols=covariates,
+                    treated_unit=design["treated_unit"],
+                    donors=design["donors"],
+                    cutoff_date=design["cutoff_date"],
+                )
+                return {
+                    "synthetic": res.synthetic,
+                    "weights": res.weights,
+                    "att": res.att,
+                    "att_se_total": res.att_hac_se,
+                    "att_pct": res.att_pct,
+                    "pre_rmspe": res.pre_rmspe,
                 }, None
             if backend == "transport":
                 from normet.causal import transport_adjusted_scm

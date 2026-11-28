@@ -380,6 +380,34 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     integrated rain, physical footprints) only with the new `physics=True`, so
     the default `traj_*` column set is unchanged; Transport Studio passes it.
 
+### Added
+- **The rest of the new methods are in the window.** Five gaps closed, each where the
+  question it answers is already asked:
+  - **File → Check separability…** runs `nm.diagnose_normalisation` on the current
+    normalisation and shows the certificate: the weather-removal fraction, whether the
+    meteorology still explains the residual, the RC score and its bootstrap and
+    last-block variants, the raw/log interaction bounds, the recommended power,
+    boundary saturation and the non-persistent residual share, with the engine's own
+    warnings and a verdict. A high RC score or a wide interaction bound is the reason
+    a de-weathered trend may be biased; it is now readable without a notebook.
+  - **ICN pairing and point estimate**: the Normalise page's ICN branch gains
+    `paired_mode` (`auto`/`additive`/`ratio`/`log_ratio`/`rank`) and
+    `point_estimate` (`median`/`quantile_mean`), forwarded to `ICNDesign` as overrides
+    of the frozen v1 preset, plus a **debias** checkbox that applies
+    `nm.debias_icn_residuals` to the result before it is plotted.
+  - **JEPA events**: the Events tab's method list gains `jepa`, the latent-innovation
+    detector (`nm.LatentJEPA` + `detect_jepa_events`), scored on the meteorology
+    ticked on the Model page. Its scores are in-sample, like the STL and isolation
+    methods already offered.
+  - **F6 and the shuffle control**: the benchmark dialog offers
+    `F6_interaction_dial` with its `interaction_lambda` and `floor_clip_quantile`, and
+    scoring asks whether to run the shuffle control, so a method's score is read
+    against what it reaches with no weather signal. `cf_r2` and `factual_copy_r2`
+    appear in the score list when the result carries them.
+  - **`jepa` in SCM Studio**: the latent synthetic control (`nm.jepa_scm`), with the
+    covariates it needs, reporting its ATT, HAC standard error and pre-period RMSPE
+    through the same dashboard as the other backends.
+
 ### Fixed
 - **The window's command log and `Save as Script` now record every de-weathering
   and decomposition engine.** The Ox–NOx, regime-conditioned, DML and world-model

@@ -388,6 +388,10 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     assert w.chronos_norm_estimate.isEnabled() and w.chronos_norm_log.isEnabled()
     w.chronos_norm_estimate.setCurrentText("paired")
     w.chronos_norm_log.setChecked(True)
+    assert w.chronos_norm_pairing.isEnabled() and w.chronos_norm_point.isEnabled()
+    w.chronos_norm_pairing.setCurrentText("rank")
+    w.chronos_norm_point.setCurrentText("quantile_mean")
+    w.chronos_norm_debias.setChecked(True)
 
     seen_norm = {}
 
@@ -402,6 +406,12 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     assert seen_norm["method"] == "icn"
     assert seen_norm["estimate"] == "paired"
     assert seen_norm["log_transform"] is True
+    # The pairing and point estimate reach ICNDesign as overrides; the debias
+    # pass is what the checkbox asks for, not a hidden default.
+    assert seen_norm["paired_mode"] == "rank"
+    assert seen_norm["point_estimate"] == "quantile_mean"
+    assert seen_norm["debias"] is True
+    w.chronos_norm_debias.setChecked(False)
 
     # Reset back to default deweather, switch backend away & back -> box toggles cleanly
     w.chronos_norm_method.setCurrentText("deweather")

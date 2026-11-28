@@ -345,6 +345,20 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
         "SeparableWorldModel.normalise; the returned observed/normalised/factual "
         "frame is what the tab plots.",
     ),
+    "normet.gui._run_analyse.separability_call": (
+        "Separability check",
+        "diagnostics",
+        "from normet.gui._run_analyse import separability_call",
+        "The GUI's own helper around normet.diagnose_normalisation; its report is the "
+        "counterfactual certificate, not a result the later steps read.",
+    ),
+    "normet.gui._run_analyse.jepa_events_call": (
+        "Events (latent)",
+        "scores, events",
+        "from normet.gui._run_analyse import jepa_events_call",
+        "The GUI's own helper around normet.world_model.LatentJEPA; the scores are "
+        "in-sample latent innovations, so a burst that dominates the fit is under-stated.",
+    ),
     "normet.gui._run_analyse.icn_decompose_frame": (
         "Decompose (ICN)",
         "decomposition, icn_summary",
