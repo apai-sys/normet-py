@@ -60,6 +60,7 @@ struct RootView: View {
         case .network: NetworkPanel(model: model)
         case .transport: TransportPanel(model: model)
         case .dataStudio: DataStudioPanel(model: model)
+        case .assistant: AssistantPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -400,6 +401,52 @@ struct WorldModelPanel: View {
             }
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Assistant
+
+struct AssistantPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(model.language.text(
+                "Ask about the table or the analysis. The assistant works through the engine's "
+                    + "tools; it needs a model, NORMET_LLM=provider:model, the same spelling the "
+                    + "agent plugin uses.",
+                "就表格或分析提问。助手通过引擎的工具作答；需要配置模型 NORMET_LLM=provider:model，"
+                    + "与 agent 插件同一写法。"))
+                .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.messages) { message in
+                        HStack {
+                            if message.role == "you" { Spacer() }
+                            Text(message.text)
+                                .padding(8)
+                                .background(
+                                    message.role == "you"
+                                        ? Color.accentColor.opacity(0.18)
+                                        : Color.secondary.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 8))
+                                .textSelection(.enabled)
+                            if message.role != "you" { Spacer() }
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: 260)
+            HStack {
+                TextField(model.language.text("Ask…", "提问…"), text: $model.draft)
+                    .onSubmit { Task { await model.sendMessage() } }
+                Button(model.language.text("Send", "发送")) {
+                    Task { await model.sendMessage() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.draft.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
             }
         }
     }

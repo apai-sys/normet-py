@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark, polar, report, network, transport, dataStudio
+    case scm, benchmark, polar, report, network, transport, dataStudio, assistant
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -28,6 +28,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .network: language.text("Network", "网络")
         case .transport: language.text("Transport", "输送")
         case .dataStudio: language.text("Data Studio", "数据工作台")
+        case .assistant: language.text("Assistant", "助手")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -53,6 +54,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .network: "point.3.filled.connected.trianglepath.dotted"
         case .transport: "wind.circle"
         case .dataStudio: "antenna.radiowaves.left.and.right"
+        case .assistant: "bubble.left.and.text.bubble.right"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -102,6 +104,10 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // The assistant's conversation
+    var messages: [ChatMessage] = []
+    var draft: String = ""
 
     // Fetching meteorology for a station
     var metSite: String = ""
@@ -346,6 +352,25 @@ final class AppModel {
         }
     }
 
+    // MARK: - Assistant
+
+    func sendMessage() async {
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { return }
+        draft = ""
+        messages.append(ChatMessage(role: "you", text: question))
+        await perform {
+            let raw = try await self.call("ask", ["question": .string(question)])
+            if let note = raw["note"]?.stringValue, !note.isEmpty {
+                self.messages.append(ChatMessage(role: "assistant", text: note))
+                return
+            }
+            self.messages.append(
+                ChatMessage(role: "assistant", text: raw["text"]?.stringValue ?? "")
+            )
+        }
+    }
+
     // MARK: - Data Studio
 
     func fetchMeteo() async {
@@ -567,4 +592,12 @@ final class AppModel {
             errorText = error.localizedDescription
         }
     }
+}
+
+
+/// One line of the assistant's conversation.
+struct ChatMessage: Identifiable, Sendable, Equatable {
+    let id = UUID()
+    var role: String
+    var text: String
 }
