@@ -464,6 +464,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   works on a machine that has neither this repository nor Python. The `--dest`
   flag puts the bundle where the installer would (the default stays
   `dist/Normet.app`, the small app that refers to the checkout).
+- **A disk image for handing the app over.** `native-mac/tools/build_dmg.sh`
+  stages the built app with an `/Applications` link on the boot volume (hdiutil
+  copies file-by-file from exFAT and would drop the link) and writes a compressed
+  UDZO image, 2.5 GB → 1.4 GB, named after the app and its
+  `CFBundleShortVersionString`; it verifies the image, mounts it and checks that
+  the copy inside has a runnable executable. The app is ad-hoc signed, so the
+  first open of a downloaded image still asks to be allowed — a Developer ID and
+  notarization are a separate step.
+### Added
+- **A disk image to hand the app over.** `native-mac/tools/build_dmg.sh` stages the
+  built app with a link to /Applications on the boot volume, writes
+  `dist/Normet-<version>.dmg` (UDZO: 2.5 GB → **1.3 GB**), and verifies it — the
+  checksum, then the app inside, mounted again for its signature and executable.
+  `dist/Normet-standalone.app` links to the built app rather than copying it: a
+  copy on exFAT is 21 GB, because conda's package cache is a hardlink farm and
+  exFAT has no hardlinks (measured; the copy took 44 minutes).
 ### Fixed
 - **The assistant's answer, and the table it answers about.** `llm.Turn` carries
   the events, the usage and why it stopped — not the answer, which is the text of
@@ -477,7 +493,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the two files. Measured end to end: "how many rows… how many timestamps are
   missing" called `inspect_data` and answered **5,793 rows, 63 timestamps
   missing**.
- is read from the agent, so it no longer goes
+- **A command-line agent's model list is read from the agent, so it no longer goes
   stale.** agy's models were a hand-written table pinned to `agy models` of
   2026-10, so a model the plan gained afterwards (Neon, Carbon, Hydrogen) never
   appeared — in the window or in the native app, since both read that table. The
@@ -487,7 +503,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   it; the bridge re-reads when the app's refresh button asks). Codex was already
   read from its own cache; Claude Code's and Copilot's lists are aliases, and stay
   as they are.
- Three defects found by
+- **The native app's bridge link, and its sidebar.** Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran
   on a task that was never scheduled under `open`, so the app connected, wrote its
   first request and waited for an answer already in the pipe (the reply is now

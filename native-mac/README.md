@@ -60,6 +60,23 @@ and the composer's stop button reaches the running answer.
 window. Buttons and tables, which AppKit backs, come out as placeholders there;
 the live window is the check for those.
 
+## The disk image
+
+    tools/build_dmg.sh                      # ~/Applications/Normet.app → dist/Normet-<version>.dmg
+    tools/build_dmg.sh --app <path> --out <dmg>
+
+The image holds the app and a link to /Applications, is staged on the boot volume
+(hdiutil on an exFAT source copies file by file) and verified before it is
+reported: `hdiutil verify`, then the app inside is mounted again, its signature
+checked and its executable found. 2.5 GB of bundle become **1.3 GB**. Install by
+dragging the app to /Applications; running it from the image works but macOS
+re-verifies a 2.5 GB bundle on every launch from a read-only volume.
+
+`dist/Normet-standalone.app` is a **link** to the built app, not a copy: on exFAT
+a copy of the environment is 21 GB rather than 2.5 GB, because conda's package
+cache is a hardlink farm and exFAT has no hardlinks. The image is the shippable
+form; the link keeps the built app reachable from `dist/`.
+
 ## A standalone app
 
     tools/build_app.sh --embed-engine --dest ~/Applications/Normet.app
@@ -99,6 +116,20 @@ open "dist/Normet.app"
 `--embed-engine` copies `src/`, `native-mac/bridge/` and a Python environment
 into `Normet.app/Contents/Resources/engine` and writes `engine-manifest.json`;
 without it the app refers to the checkout.
+
+A disk image, as the app is handed over (the self-contained app above goes in):
+
+```bash
+native-mac/tools/build_dmg.sh     # ~/Applications/Normet.app -> dist/Normet-<version>.dmg
+```
+
+stages the app and an `/Applications` link on the boot volume (hdiutil copies
+file-by-file from exFAT and would drop the link), writes a compressed UDZO image
+named after the app and its `CFBundleShortVersionString` (2.5 GB → 1.4 GB),
+verifies the image, then mounts it and checks that the copy inside has a runnable
+executable, reporting whether its signature verifies. The app is ad-hoc signed, so
+a downloaded image still asks to be allowed once; a Developer ID and notarization
+are a separate step.
 
 ## Tests
 

@@ -804,6 +804,13 @@ def decompose(
     if model is None and _cfg.backend is None:
         raise ConfigError("When training a model, `backend` must be specified.")
 
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel) or (
+        model is None and str(_cfg.backend).strip().lower() == "world_model"
+    ):
+        return _decompose_world_model(df=df, model=model, cfg=_cfg)
+
     if _cfg.backend == CHRONOS_BACKEND:
         if _cfg.method == "emission":
             raise ConfigError(
@@ -835,6 +842,68 @@ def decompose(
         f"Unsupported decomposition method: '{_cfg.method}'. "
         "Must be one of 'emission' or 'meteorology'."
     )
+
+
+def _decompose_world_model(
+    df: pd.DataFrame,
+    model: object | None,
+    cfg: DecomposeConfig,
+) -> pd.DataFrame:
+    """Fast analytical emission/meteorology decomposition via SeparableWorldModel(method='exact')."""
+    from ..world_model._common import _ensure_datetime_frame
+    from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
+    from .normalise import _is_time_feature
+
+    df_s = _ensure_datetime_frame(df)
+    target_col = cfg.target if cfg.target in df_s.columns else "value"
+    if isinstance(model, SeparableWorldModel):
+        wm = model
+        target_col = wm._species[0]
+    else:
+        met_cols = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns]
+        wm_cfg = WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed))
+        wm = fit_world_model(df_s, target_cols=[target_col], met_cols=met_cols, config=wm_cfg)
+
+    # Exact paired & unpaired normalisation via deterministic quantile quadrature
+    res_paired = wm.normalise(df_s, paired=True, method="exact")
+    res_unpaired = wm.normalise(df_s, paired=False, method="exact")
+
+    obs = res_paired.df["observed"].to_numpy(dtype=float)
+    emi_total = res_paired.df["normalised"].to_numpy(dtype=float)
+    emi_cal = res_unpaired.df["normalised"].to_numpy(dtype=float)
+    factual = res_paired.df["factual"].to_numpy(dtype=float)
+    met_total = obs - emi_total
+
+    if cfg.method == "meteorology":
+        out = pd.DataFrame(
+            {
+                "observed": obs,
+                "normalised": emi_total,
+                "factual": factual,
+                "met_total": met_total,
+            },
+            index=df_s.index,
+        )
+        out.attrs["method"] = "world_model_exact"
+        out.attrs["separability_gain"] = res_paired.separability_gain
+        return out
+
+    # Emission decomposition: observed = base + emi_cal_delta + emi_noise + met_total
+    base_val = float(np.nanmean(emi_cal))
+    out = pd.DataFrame(
+        {
+            "observed": obs,
+            "base": np.full(len(df_s), base_val, dtype=float),
+            "emi_base": emi_cal - base_val,
+            "emi_noise": emi_total - emi_cal,
+            "emi_total": emi_total,
+            "met_total": met_total,
+        },
+        index=df_s.index,
+    )
+    out.attrs["method"] = "world_model_exact"
+    out.attrs["separability_gain"] = res_paired.separability_gain
+    return out
 
 
 def _decom_met_zero_shot(

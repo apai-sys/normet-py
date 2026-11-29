@@ -1095,9 +1095,29 @@ class SeparableWorldModel:
         pool_df: pd.DataFrame | None = None,
         quantiles: Sequence[float] | None = None,
         seed: int | None = None,
+        method: str = "mc",
+        n_quad: int = 64,
     ) -> WorldModelNormaliseResult:
-        """De-weather all modeled species via counterfactual weather resampling in latent space."""
+        """De-weather all modeled species via counterfactual weather resampling in latent space.
+
+        Parameters
+        ----------
+        method : {"mc", "exact"}, default "mc"
+            ``"mc"`` draws ``n_samples`` random weather trajectories from the pool.
+            ``"exact"`` exploits the strict monotonicity of the power-warp decoder to
+            compute exact full-pool quantiles analytically (zero Monte Carlo variance)
+            and deterministic ``n_quad``-point quantile quadrature for the mean.
+            Supported for non-torch backends with single-species models or
+            ``coord_order="warp_then_mix"``.
+        n_quad : int, default 64
+            Number of deterministic quantile-quadrature nodes used for the mean when
+            ``method="exact"``.
+        """
         self._require_fitted()
+        method_norm = str(method).strip().lower()
+        if method_norm not in {"mc", "exact"}:
+            raise ValueError(f"`method` must be 'mc' or 'exact', got {method!r}.")
+
         df_s = _ensure_datetime_frame(df)
         n = len(df_s)
         pool_src = _ensure_datetime_frame(pool_df) if pool_df is not None else df_s
@@ -1121,42 +1141,151 @@ class SeparableWorldModel:
         _, met_pool = self._predict_latent_components(
             np.zeros((len(pool_src), self._n_cal), dtype=float), X_met_pool, X_met_raw_pool
         )
-        rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
         m_dim = len(self._species)
-        ns = max(2, int(n_samples))
-        draws_phys = np.full((ns, n, m_dim), np.nan, dtype=float)
         resid_lat = S_obs - S_fact
+        anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
-        for k in range(ns):
-            idx_draw = rng.integers(0, len(pool_src), size=n)
-            S_cf = base_lat + met_pool[idx_draw]
-            if paired:
-                S_k = S_cf + resid_lat
-                valid_k = np.all(np.isfinite(S_k), axis=1)
-                if np.any(valid_k):
-                    draws_phys[k, valid_k] = self.decode(S_k[valid_k])
-            else:
-                draws_phys[k] = self.decode(S_cf)
-
-        mean_phys = np.nanmean(draws_phys, axis=0)
         out_cols: dict[str, np.ndarray] = {}
-        if m_dim == 1:
-            out_cols["observed"] = Y_arr[:, 0]
-            out_cols["normalised"] = mean_phys[:, 0]
-            out_cols["factual"] = Y_fact[:, 0]
+        ns_meta: int
+
+        if method_norm == "exact":
+            if self.config.backend == "torch":
+                raise ValueError("`method='exact'` is not supported for backend='torch'; use method='mc'.")
+            if m_dim > 1 and self._coord_order == "mix_then_warp":
+                raise ValueError(
+                    "`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'."
+                )
+            nq = max(4, int(n_quad))
+            ns_meta = nq
+            valid_anchor = np.all(np.isfinite(anchor_lat), axis=1)
+            quad_u = (np.arange(nq, dtype=float) + 0.5) / float(nq)
+
+            mean_phys = np.full((n, m_dim), np.nan, dtype=float)
+            q_arrays: dict[float, np.ndarray] = {}
             if quantiles:
                 for q in quantiles:
-                    q_tag = f"q{int(round(1000 * float(q))):03d}"
-                    out_cols[q_tag] = np.nanquantile(draws_phys[:, :, 0], float(q), axis=0)
-        else:
-            for j, sp in enumerate(self._species):
-                out_cols[f"{sp}_observed"] = Y_arr[:, j]
-                out_cols[f"{sp}_normalised"] = mean_phys[:, j]
-                out_cols[f"{sp}_factual"] = Y_fact[:, j]
+                    q_arrays[float(q)] = np.full((n, m_dim), np.nan, dtype=float)
+
+            if self._coord_order == "mix_then_warp":
+                # Single-species case (m_dim == 1)
+                w_sign = float(self._W_inv[0, 0])
+                z_anchor = anchor_lat * self._z_sd[None, :] + self._z_mu[None, :]
+                z_pool = met_pool * self._z_sd[None, :]
+                if np.any(valid_anchor):
+                    z_quad_delta = np.nanquantile(z_pool[:, 0], quad_u)
+                    z_grid = z_anchor[valid_anchor, 0:1] + z_quad_delta[None, :]
+                    c_grid = self._apply_power_decode(z_grid.reshape(-1, 1)).reshape(-1, nq)
+                    mean_phys[valid_anchor, 0] = np.mean(c_grid * w_sign, axis=1)
+                    if quantiles:
+                        z_sorted = np.sort(z_pool[np.isfinite(z_pool[:, 0]), 0])
+                        n_s = len(z_sorted)
+                        for q in quantiles:
+                            qf = float(q)
+                            q_eff = qf if w_sign >= 0 else (1.0 - qf)
+                            pos = q_eff * (n_s - 1)
+                            lo = int(np.floor(pos))
+                            hi = min(lo + 1, n_s - 1)
+                            alpha = pos - lo
+                            c_lo = self._apply_power_decode(z_anchor[valid_anchor, 0:1] + z_sorted[lo])[:, 0]
+                            if hi == lo:
+                                q_arrays[qf][valid_anchor, 0] = c_lo * w_sign
+                            else:
+                                c_hi = self._apply_power_decode(z_anchor[valid_anchor, 0:1] + z_sorted[hi])[:, 0]
+                                q_arrays[qf][valid_anchor, 0] = ((1.0 - alpha) * c_lo + alpha * c_hi) * w_sign
+            else:
+                # warp_then_mix: Zn = (anchor + met_pool) @ W_inv.T is additive per species
+                zn_anchor = anchor_lat @ self._W_inv.T
+                zn_pool = met_pool @ self._W_inv.T
+                if np.any(valid_anchor):
+                    # Quadrature nodes per species: shape (nq, m_dim)
+                    zn_quad = np.column_stack(
+                        [np.nanquantile(zn_pool[:, j], quad_u) for j in range(m_dim)]
+                    )
+                    zn_grid = zn_anchor[valid_anchor, None, :] + zn_quad[None, :, :]
+                    z_grid = zn_grid * self._z_sd[None, None, :] + self._z_mu[None, None, :]
+                    y_grid = self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(-1, nq, m_dim)
+                    mean_phys[valid_anchor] = np.mean(y_grid, axis=1)
+                    if quantiles:
+                        zn_sorted = [np.sort(zn_pool[np.isfinite(zn_pool[:, j]), j]) for j in range(m_dim)]
+                        for q in quantiles:
+                            qf = float(q)
+                            lo_deltas = np.empty(m_dim, dtype=float)
+                            hi_deltas = np.empty(m_dim, dtype=float)
+                            alphas = np.empty(m_dim, dtype=float)
+                            for j in range(m_dim):
+                                n_s = len(zn_sorted[j])
+                                pos = qf * (n_s - 1)
+                                lo = int(np.floor(pos))
+                                hi = min(lo + 1, n_s - 1)
+                                lo_deltas[j] = zn_sorted[j][lo]
+                                hi_deltas[j] = zn_sorted[j][hi]
+                                alphas[j] = pos - lo
+                            z_lo = (
+                                (zn_anchor[valid_anchor] + lo_deltas[None, :]) * self._z_sd[None, :]
+                                + self._z_mu[None, :]
+                            )
+                            z_hi = (
+                                (zn_anchor[valid_anchor] + hi_deltas[None, :]) * self._z_sd[None, :]
+                                + self._z_mu[None, :]
+                            )
+                            y_lo = self._apply_power_decode(z_lo)
+                            y_hi = self._apply_power_decode(z_hi)
+                            q_arrays[qf][valid_anchor] = (1.0 - alphas[None, :]) * y_lo + alphas[None, :] * y_hi
+
+            if m_dim == 1:
+                out_cols["observed"] = Y_arr[:, 0]
+                out_cols["normalised"] = mean_phys[:, 0]
+                out_cols["factual"] = Y_fact[:, 0]
                 if quantiles:
                     for q in quantiles:
-                        q_tag = f"{sp}_q{int(round(1000 * float(q))):03d}"
-                        out_cols[q_tag] = np.nanquantile(draws_phys[:, :, j], float(q), axis=0)
+                        qf = float(q)
+                        q_tag = f"q{int(round(1000 * qf)):03d}"
+                        out_cols[q_tag] = q_arrays[qf][:, 0]
+            else:
+                for j, sp in enumerate(self._species):
+                    out_cols[f"{sp}_observed"] = Y_arr[:, j]
+                    out_cols[f"{sp}_normalised"] = mean_phys[:, j]
+                    out_cols[f"{sp}_factual"] = Y_fact[:, j]
+                    if quantiles:
+                        for q in quantiles:
+                            qf = float(q)
+                            q_tag = f"{sp}_q{int(round(1000 * qf)):03d}"
+                            out_cols[q_tag] = q_arrays[qf][:, j]
+        else:
+            rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
+            ns = max(2, int(n_samples))
+            ns_meta = ns
+            draws_phys = np.full((ns, n, m_dim), np.nan, dtype=float)
+
+            for k in range(ns):
+                idx_draw = rng.integers(0, len(pool_src), size=n)
+                S_cf = base_lat + met_pool[idx_draw]
+                if paired:
+                    S_k = S_cf + resid_lat
+                    valid_k = np.all(np.isfinite(S_k), axis=1)
+                    if np.any(valid_k):
+                        draws_phys[k, valid_k] = self.decode(S_k[valid_k])
+                else:
+                    draws_phys[k] = self.decode(S_cf)
+
+            mean_phys = np.nanmean(draws_phys, axis=0)
+            if m_dim == 1:
+                out_cols["observed"] = Y_arr[:, 0]
+                out_cols["normalised"] = mean_phys[:, 0]
+                out_cols["factual"] = Y_fact[:, 0]
+                if quantiles:
+                    for q in quantiles:
+                        q_tag = f"q{int(round(1000 * float(q))):03d}"
+                        out_cols[q_tag] = np.nanquantile(draws_phys[:, :, 0], float(q), axis=0)
+            else:
+                for j, sp in enumerate(self._species):
+                    out_cols[f"{sp}_observed"] = Y_arr[:, j]
+                    out_cols[f"{sp}_normalised"] = mean_phys[:, j]
+                    out_cols[f"{sp}_factual"] = Y_fact[:, j]
+                    if quantiles:
+                        for q in quantiles:
+                            q_tag = f"{sp}_q{int(round(1000 * float(q))):03d}"
+                            out_cols[q_tag] = np.nanquantile(draws_phys[:, :, j], float(q), axis=0)
 
         out_df = pd.DataFrame(out_cols, index=df_s.index)
         audit_res = self.audit(df_s)
@@ -1168,8 +1297,9 @@ class SeparableWorldModel:
             separability_gain=audit_res["separability_gain"],
             metadata={
                 **self.fit_metadata_,
-                "n_samples": ns,
+                "n_samples": ns_meta,
                 "paired": bool(paired),
+                "method": method_norm,
             },
         )
 

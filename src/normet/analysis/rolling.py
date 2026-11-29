@@ -215,6 +215,97 @@ def rolling(
     df_work = _maybe_add_time_vars(df_work)
     result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
 
+    from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
+
+    is_wm = isinstance(model, SeparableWorldModel) or (
+        model is None and str(_cfg.backend).strip().lower() == "world_model"
+    )
+    if is_wm:
+        df_wm_base = df_work.set_index("date")
+        if model is None:
+            if not _cfg.covariates:
+                raise ValueError("When `model` is None you must provide `covariates` for training.")
+            met_cols_wm = [f for f in _cfg.covariates if not _is_time_feature(f)]
+            wm_cfg = WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed))
+            model = fit_world_model(
+                df_wm_base,
+                target_cols=["value"],
+                met_cols=met_cols_wm,
+                config=wm_cfg,
+            )
+        else:
+            met_cols_wm = list(model._met_cols)
+
+        d_floor = df_work["date"].dt.floor("D")
+        min_day = d_floor.min()
+        max_day = d_floor.max()
+        last_start = max_day - pd.Timedelta(days=_cfg.window_days - 1)
+        if last_start < min_day:
+            raise ValueError("Window is larger than the entire time span of `df`.")
+        start_days = pd.date_range(min_day, last_start, freq=f"{_cfg.rolling_every}D")
+
+        total = len(start_days)
+        small_pools = 0
+        for i, start_day in enumerate(start_days, start=1):
+            progress.report(i - 1, total)
+            end_excl = start_day + pd.Timedelta(days=_cfg.window_days)
+            mask = (d_floor >= start_day) & (d_floor < end_excl)
+            dfa = df_work.loc[mask]
+            name = window_column(i, total)
+            if len(dfa) < 2:
+                continue
+            if len(dfa) < int(_cfg.min_pool_rows):
+                small_pools += 1
+            try:
+                dfa_idx = dfa.set_index("date")
+                win_wm = model
+                if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
+                    wm_cfg_w = WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997))
+                    win_wm = fit_world_model(
+                        dfa_idx,
+                        target_cols=["value"],
+                        met_cols=met_cols_wm,
+                        config=wm_cfg_w,
+                    )
+                wm_res = win_wm.normalise(
+                    dfa_idx,
+                    paired=bool(_cfg.paired),
+                    method="exact",
+                )
+                result[name] = wm_res.df["normalised"]
+            except Exception as e:
+                start_str = start_day.strftime("%Y-%m-%d")
+                end_str = (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+                log.warning(
+                    "%s: error in %s [%s..%s]: %s",
+                    pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    name,
+                    start_str,
+                    end_str,
+                    e,
+                )
+
+        if small_pools:
+            log.warning(
+                "%d/%d rolling window(s) had fewer than min_pool_rows=%d rows in their local resample pool.",
+                small_pools,
+                total,
+                int(_cfg.min_pool_rows),
+            )
+        result = result.sort_index()
+        if _cfg.include_summary:
+            win_cols = window_columns(result)
+            if win_cols:
+                vals_df = result[win_cols]
+                result["rolling_mean"] = vals_df.mean(axis=1, skipna=True)
+                result["rolling_std"] = vals_df.std(axis=1, skipna=True)
+                result["n_windows"] = vals_df.notna().sum(axis=1).astype(int)
+            else:
+                result["rolling_mean"] = float("nan")
+                result["rolling_std"] = float("nan")
+                result["n_windows"] = 0
+        return result
+
     if _cfg.log_transform:
         df_work = log1p_target(df_work, "value")
 

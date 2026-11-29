@@ -320,6 +320,21 @@ def _met_matrix(
     across members a common-random number rather than an extra, uncorrelated
     Monte-Carlo draw.
     """
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel):
+        nq = max(4, int(n_samples))
+        quad_u = [(i + 0.5) / float(nq) for i in range(nq)]
+        wm_res = model.normalise(
+            df,
+            paired=False,
+            pool_df=resample_df,
+            quantiles=quad_u,
+            method="exact",
+        )
+        q_cols = [f"q{int(round(1000 * q)):03d}" for q in quad_u]
+        return wm_res.df[q_cols].to_numpy(dtype=float).T  # (nq, n_dates)
+
     res = normalise(
         df,
         model,
