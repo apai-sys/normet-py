@@ -3,6 +3,7 @@
 #
 #   tools/build_app.sh                  # the app refers to this checkout
 #   tools/build_app.sh --embed-engine   # the engine (src, bridge, python) goes inside
+#   tools/build_app.sh --embed-engine --dest ~/Applications/Normet.app
 #
 # With --embed-engine the app is self-contained: it carries a copy of `src/`,
 # `native-mac/bridge/` and the Python environment named by NORMET_PYTHON, else the
@@ -13,10 +14,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$here/.." && pwd)"
 embed=0
-for arg in "$@"; do
-    case "$arg" in
-        --embed-engine) embed=1 ;;
-        *) echo "unknown argument: $arg" >&2; exit 2 ;;
+dest=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --embed-engine) embed=1; shift ;;
+        --dest) dest="$2"; shift 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 
@@ -25,7 +28,7 @@ echo "== building (release)"
 binary="$here/NormetNative/.build/release/NormetNative"
 [ -x "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
 
-app="$repo/dist/Normet.app"
+app="${dest:-$repo/dist/Normet.app}"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/NormetNative"
@@ -60,4 +63,7 @@ fi
 codesign --force --sign - --timestamp=none "$app" >/dev/null 2>&1 || \
     echo "note: ad-hoc signing failed; macOS may still run it"
 
+if [ "$embed" = 1 ]; then
+    echo "== $(du -sh "$app" | cut -f1) at $app (self-contained)"
+fi
 echo "built $app"

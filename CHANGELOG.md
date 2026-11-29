@@ -454,6 +454,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   binary (`claude -p`, `codex exec`, `agy -p`), marked `not installed` when it
   is absent; its answer is the agent's own reading, the window's tools not
   being attached to it.
+### Added
+- **A standalone macOS app.** `native-mac/tools/build_app.sh --embed-engine --dest
+  ~/Applications/Normet.app` writes a 2.5 GB app that carries its own engine — a
+  copy of `src/`, the bridge and a whole Python environment under
+  `Contents/Resources/engine/`, with `engine-manifest.json` marking it
+  self-contained — so it needs no checkout, no `NORMET_REPO` and no conda
+  environment: it starts that interpreter, runs every `normet` job with it, and
+  works on a machine that has neither this repository nor Python. The `--dest`
+  flag puts the bundle where the installer would (the default stays
+  `dist/Normet.app`, the small app that refers to the checkout).
 ### Fixed
 - **The assistant's answer, and the table it answers about.** `llm.Turn` carries
   the events, the usage and why it stopped — not the answer, which is the text of

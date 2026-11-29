@@ -60,6 +60,22 @@ and the composer's stop button reaches the running answer.
 window. Buttons and tables, which AppKit backs, come out as placeholders there;
 the live window is the check for those.
 
+## A standalone app
+
+    tools/build_app.sh --embed-engine --dest ~/Applications/Normet.app
+
+writes an app that needs nothing else: `Contents/Resources/engine/` carries a copy
+of `src/`, the bridge and a whole Python environment (2.5 GB), and
+`engine-manifest.json` tells the app it is self-contained. It starts that
+interpreter, runs every `normet` job with it, and never looks at a checkout,
+`NORMET_REPO` or a conda environment — the first launch on a machine verifies the
+bundle (about two minutes for 2.5 GB), later ones connect in ~10 s. `dist/Normet.app`
+stays the small app that refers to this checkout, for development.
+
+Measured on this machine: `open -a ~/Applications/Normet.app` with no environment
+variables connected to the bundled engine (`python=…/Resources/engine/python/bin/python3`),
+and a `normet benchmark` job run from inside it wrote its CSV into its own job folder.
+
 ## Building
 
 Development (a checkout with Python):
