@@ -381,6 +381,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     the default `traj_*` column set is unchanged; Transport Studio passes it.
 
 ### Added
+- **A macOS-native app** (`native-mac/`, SwiftUI + Swift Charts), the system's own
+  windows and menus over the unchanged engine. The app is a SwiftPM executable that
+  talks to `native-mac/bridge/normet_bridge.py`, a line-oriented JSON-RPC daemon:
+  every fit is a real `normet` CLI subprocess in its own folder, so the bridge never
+  blocks, the app polls a job's state, and the job's `job.json` is the command that
+  reproduces it. Panels cover the workflow — Data (open a table or an example; the
+  columns' roles, missing values and ranges, and the engine's reading), Model
+  (target, covariates, backend, draws, de-weathering engine), Normalise (the series
+  charted natively, with the engine's readings), Decompose, Trend (the engine's
+  Mann–Kendall/Theil–Sen result), Events, World model (with its separability
+  certificate), Jobs, Methods and Settings, in English and Chinese.
+  `native-mac/tools/build_app.sh` assembles `dist/Normet.app`, `--embed-engine`
+  makes it self-contained. `swift test` pins the wire vocabulary and the drawing
+  reduction; `tests/test_native_bridge.py` covers the bridge in the pytest suite.
+### Added
 - **The rest of the new methods are in the window.** Five gaps closed, each where the
   question it answers is already asked:
   - **File → Check separability…** runs `nm.diagnose_normalisation` on the current

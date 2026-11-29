@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Assemble dist/Normet.app around a release build of the SwiftUI front end.
+#
+#   tools/build_app.sh                  # the app refers to this checkout
+#   tools/build_app.sh --embed-engine   # the engine (src, bridge, python) goes inside
+#
+# With --embed-engine the app is self-contained: it carries a copy of `src/`,
+# `native-mac/bridge/` and the Python environment named by NORMET_PYTHON, else the
+# normet conda env. That is a large bundle (the environment is gigabytes); it is
+# what makes the app runnable on a machine without the checkout.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(cd "$here/.." && pwd)"
+embed=0
+for arg in "$@"; do
+    case "$arg" in
+        --embed-engine) embed=1 ;;
+        *) echo "unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
+
+echo "== building (release)"
+(cd "$here/NormetNative" && swift build -c release)
+binary="$here/NormetNative/.build/release/NormetNative"
+[ -x "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
+
+app="$repo/dist/Normet.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$binary" "$app/Contents/MacOS/NormetNative"
+cp "$here/Info.plist" "$app/Contents/Info.plist"
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+if [ "$embed" = 1 ]; then
+    python="${NORMET_PYTHON:-$HOME/miniforge3/envs/normet/bin/python}"
+    [ -x "$python" ] || { echo "no interpreter at $python" >&2; exit 1; }
+    prefix="$("$python" -c 'import sys; print(sys.prefix)')"
+    engine="$app/Contents/Resources/engine"
+    mkdir -p "$engine"
+    echo "== embedding the engine from $prefix"
+    ditto "$repo/src" "$engine/src"
+    mkdir -p "$engine/native-mac"
+    ditto "$repo/native-mac/bridge" "$engine/native-mac/bridge"
+    ditto "$prefix" "$engine/python"
+    cat > "$engine/engine-manifest.json" <<JSON
+{"python": "python/bin/python3", "src": "src", "bridge": "native-mac/bridge/normet_bridge.py",
+ "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+JSON
+fi
+
+# The app is unsigned; an ad-hoc signature is enough to launch it locally.
+codesign --force --sign - --timestamp=none "$app" >/dev/null 2>&1 || \
+    echo "note: ad-hoc signing failed; macOS may still run it"
+
+echo "built $app"

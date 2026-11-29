@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""Line-oriented JSON-RPC bridge between the native macOS app and normet's engine.
+
+The app launches this script once and keeps it running:
+
+    request   {"id": 7, "method": "series", "params": {...}}
+    response  {"id": 7, "ok": true, "result": {...}}
+              {"id": 7, "ok": false, "error": "..."}
+
+One request and one response per line. stdout is the protocol's alone: the bridge
+takes a private duplicate of it (`_own_stdout`) and points the process's real
+stdout at stderr, so anything a library or a child prints cannot corrupt the
+stream.
+
+No science lives here. A fit is a `normet` CLI subprocess in its own folder --
+the same command the command line runs, so its argv is its record and it can be
+reproduced without the app. The bridge only starts, polls and cancels those
+processes and hands the app numbers to draw: a result file's columns, and the
+engine's readings of it.
+
+Methods
+-------
+``ping``      version, python, repository root.
+``examples``  the bundled tables the app can load without a file.
+``materialise`` an example written as a CSV the CLI reads, so a job can use it.
+``trend``     a trend of one result column (the engine's TrendResult).
+``load``      a table (path or example), summarised: rows, span, each numeric
+              column's role/missing/range, and a preview.
+``start``     queue a `normet <command> ...` job; returns its id at once.
+``job``       a job's state, elapsed time, files and the tail of its log.
+``jobs``      the jobs, newest first.
+``cancel``    stop a job.
+``series``    a result CSV as arrays, downsampled to a drawing budget.
+``readings``  the engine's own reading of a result file (as text).
+``methods``   the Methods paragraph, from what a session ran.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+_LOCK = threading.Lock()
+_PROTOCOL: Any = None
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+#: Points a chart is given. More than this and a 900-pixel canvas draws the same
+#: pixel many times; the reduction keeps each bucket's extremes, so a spike is
+#: never the point that was dropped.
+PLOT_BUDGET = 1500
+
+_TIME_HINTS = ("date", "time", "datetime", "timestamp")
+_ROLE_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("target", ("pm2", "pm25", "pm10", "no2", "nox", "o3", "so2", "co", "value")),
+    ("met", ("ws", "wd", "u10", "v10", "blh", "t2m", "temp", "rh", "ssrd", "tcc", "tp", "sp")),
+)
+
+
+# --------------------------------------------------------------------------- io
+
+
+def _own_stdout() -> None:
+    """Give the protocol a private pipe and leave the process's stdout on stderr."""
+    global _PROTOCOL
+    if _PROTOCOL is not None:
+        return
+    protocol = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    _PROTOCOL = protocol
+
+
+def _send(payload: dict[str, Any]) -> None:
+    global _PROTOCOL
+    if _PROTOCOL is None:
+        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.flush()
+        return
+    with _LOCK:
+        _PROTOCOL.write(json.dumps(payload, default=str) + "\n")
+        _PROTOCOL.flush()
+
+
+def _python() -> str:
+    return os.environ.get("NORMET_PYTHON") or sys.executable
+
+
+def _normet_argv(args: list[str]) -> list[str]:
+    """`normet <args>` as a command, without needing the console script on PATH."""
+    return [_python(), "-m", "normet.cli", *[str(a) for a in args]]
+
+
+def _env() -> dict[str, str]:
+    env = dict(os.environ)
+    src = os.path.join(_REPO, "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["MPLBACKEND"] = "Agg"
+    env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("OMP_NUM_THREADS", "1")
+    return env
+
+
+# ------------------------------------------------------------------------ jobs
+
+
+class Jobs:
+    """`normet` processes in folders of their own, one at a time."""
+
+    def __init__(self, home: str) -> None:
+        self.home = home
+        os.makedirs(home, exist_ok=True)
+        self._procs: dict[str, subprocess.Popen[bytes]] = {}
+        self._lock = threading.Lock()
+
+    def submit(self, command: list[str], label: str = "") -> dict[str, Any]:
+        now = time.time()
+        job_id = f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(now))}-{uuid.uuid4().hex[:4]}"
+        folder = os.path.join(self.home, job_id)
+        os.makedirs(folder, exist_ok=True)
+        argv = _normet_argv(command)
+        with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "id": job_id,
+                    "label": label,
+                    "argv": command,
+                    "command": "normet " + " ".join(str(a) for a in command),
+                    "submitted": now,
+                },
+                fh,
+            )
+        # The child owns these descriptors; the parent closes its own copies at once.
+        with (
+            open(os.path.join(folder, "stdout.txt"), "wb") as out,
+            open(os.path.join(folder, "stderr.txt"), "wb") as err,
+        ):
+            proc = subprocess.Popen(  # noqa: S603 - the engine's own CLI, built here
+                argv,
+                cwd=folder,
+                env=_env(),
+                stdout=out,
+                stderr=err,
+                stdin=subprocess.DEVNULL,
+            )
+        with self._lock:
+            self._procs[job_id] = proc
+        return self.status(job_id)
+
+    def _state(self, job_id: str) -> tuple[str, float]:
+        meta = self._meta(job_id)
+        submitted = float(meta.get("submitted", 0.0))
+        with self._lock:
+            proc = self._procs.get(job_id)
+        if proc is not None:
+            code = proc.poll()
+            if code is None:
+                return "running", time.time() - submitted
+            return ("done" if code == 0 else "failed"), time.time() - submitted
+        # A job this process did not start (the app was restarted): read its marker.
+        if os.path.exists(os.path.join(self.home, job_id, "exit.json")):
+            with open(os.path.join(self.home, job_id, "exit.json"), encoding="utf-8") as fh:
+                code = int(json.load(fh).get("code", 1))
+            return ("done" if code == 0 else "failed"), time.time() - submitted
+        return "unknown", time.time() - submitted
+
+    def _meta(self, job_id: str) -> dict[str, Any]:
+        path = os.path.join(self.home, job_id, "job.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def status(self, job_id: str) -> dict[str, Any]:
+        folder = os.path.join(self.home, job_id)
+        meta = self._meta(job_id)
+        state, elapsed = self._state(job_id)
+        files = sorted(
+            os.path.join(folder, name)
+            for name in os.listdir(folder)
+            if name not in ("job.json", "stdout.txt", "stderr.txt")
+        ) if os.path.isdir(folder) else []
+        tail = ""
+        for name in ("stderr.txt", "stdout.txt"):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path):
+                try:
+                    with open(path, "rb") as fh:
+                        fh.seek(0, 2)
+                        size = fh.tell()
+                        fh.seek(max(0, size - 1200))
+                        tail = fh.read().decode("utf-8", "replace").strip()
+                except OSError:
+                    pass
+                if tail:
+                    break
+        return {
+            "id": job_id,
+            "state": state,
+            "label": meta.get("label", ""),
+            "command": meta.get("command", ""),
+            "elapsed": round(elapsed, 1),
+            "folder": folder,
+            "files": files,
+            "tail": tail,
+        }
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            proc = self._procs.get(job_id)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        return self.status(job_id)
+
+    def ids(self) -> list[str]:
+        if not os.path.isdir(self.home):
+            return []
+        return sorted(
+            (name for name in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, name))),
+            reverse=True,
+        )
+
+
+_JOBS: Jobs | None = None
+
+
+def jobs() -> Jobs:
+    global _JOBS
+    if _JOBS is None:
+        home = os.environ.get("NORMET_JOBS") or os.path.join(
+            os.path.expanduser("~"), ".normet", "native-jobs"
+        )
+        _JOBS = Jobs(home)
+    return _JOBS
+
+
+# ---------------------------------------------------------------------- tables
+
+
+def _read_table(path: str) -> Any:
+    from normet.io.tables import read_table
+
+    return read_table(path)
+
+
+def _load(params: dict[str, Any]) -> dict[str, Any]:
+    example = params.get("example")
+    if example:
+        from normet.gui._examples import EXAMPLES
+
+        spec = EXAMPLES.get(str(example))
+        if spec is None:
+            raise ValueError(f"no example {example!r}")
+        df = spec.load()
+        source = f"example:{example}"
+    else:
+        path = params.get("path")
+        if not path:
+            raise ValueError("give a path or an example")
+        df = _read_table(str(path))
+        source = str(path)
+
+    import pandas as pd
+
+    if "date" in df.columns:
+        df = df.copy()
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+
+    numeric = []
+    for column in df.columns:
+        series = df[column]
+        is_num = pd.api.types.is_numeric_dtype(series)
+        role = "time" if str(column).lower() in _TIME_HINTS else "other"
+        if is_num:
+            role = "other"
+            lowered = str(column).lower()
+            for name, tokens in _ROLE_TOKENS:
+                if any(lowered.startswith(token) or token in lowered for token in tokens):
+                    role = name
+                    break
+        finite = pd.to_numeric(series, errors="coerce").dropna() if is_num else series.dropna()
+        numeric.append(
+            {
+                "name": str(column),
+                "numeric": bool(is_num),
+                "role": role,
+                "missing": int(series.isna().sum()),
+                "min": float(finite.min()) if is_num and len(finite) else None,
+                "max": float(finite.max()) if is_num and len(finite) else None,
+            }
+        )
+    span = None
+    if "date" in df.columns:
+        dates = pd.to_datetime(df["date"], errors="coerce").dropna()
+        if len(dates):
+            span = [str(dates.min()), str(dates.max())]
+    preview = json.loads(df.head(12).to_json(orient="records", date_format="iso"))
+    return {
+        "source": source,
+        "rows": int(len(df)),
+        "columns": [str(c) for c in df.columns],
+        "span": span,
+        "fields": numeric,
+        "preview": preview,
+    }
+
+
+def _inspect(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import readings
+
+    df = _read_table(str(params["path"]))
+    return {"text": readings.data_reading(df, target=params.get("target"))}
+
+
+# -------------------------------------------------------------------- results
+
+
+def _series(params: dict[str, Any]) -> dict[str, Any]:
+    """A result CSV as arrays a chart draws, reduced to a drawing budget."""
+    import numpy as np
+    import pandas as pd
+
+    path = str(params["path"])
+    df = pd.read_csv(path)
+    date_column = next((c for c in df.columns if str(c).lower() in _TIME_HINTS), None)
+    x: list[str] = []
+    if date_column is not None:
+        stamps = pd.to_datetime(df[date_column], errors="coerce")
+        x = [("" if pd.isna(value) else value.isoformat()) for value in stamps]
+    columns = [c for c in df.columns if c != date_column]
+    total = len(df)
+    if total > PLOT_BUDGET:
+        # Bucket edges by index, keeping each bucket's first and last row: a spike
+        # inside a bucket survives as the bucket's extreme, and the line keeps its
+        # shape at the resolution a 900-pixel canvas can show.
+        edges = np.linspace(0, total, PLOT_BUDGET + 1).astype(int)
+        keep: list[int] = []
+        for start, stop in zip(edges[:-1], edges[1:], strict=False):
+            if stop <= start:
+                continue
+            keep.append(start)
+            keep.append(stop - 1)
+        keep = sorted(set(keep))
+        df = df.iloc[keep].reset_index(drop=True)
+        if x:
+            x = [x[i] for i in keep]
+    arrays: dict[str, list[float | None]] = {}
+    for column in columns:
+        values = pd.to_numeric(df[column], errors="coerce")
+        arrays[str(column)] = [None if pd.isna(v) else float(v) for v in values]
+    return {
+        "path": path,
+        "rows": int(total),
+        "shown": int(len(df)),
+        "x": x,
+        "columns": arrays,
+    }
+
+
+def _readings(params: dict[str, Any]) -> dict[str, Any]:
+    import pandas as pd
+
+    from normet.agent import readings
+
+    kind = str(params.get("kind", "normalised"))
+    df = pd.read_csv(str(params["path"]))
+    if kind in ("normalised", "do_all", "deweather"):
+        return {"text": readings.normalised_reading(df)}
+    if kind in ("decomposition", "decompose"):
+        return {"text": readings.decomposition_reading(df)}
+    if kind == "events":
+        return {"text": readings.events_reading(df)}
+    if kind == "cv":
+        return {"text": readings.cv_reading(df)}
+    return {"text": readings.data_reading(df, name=str(params["path"]).rsplit("/", 1)[-1])}
+
+
+def _methods(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.gui.methods import methods_paragraph
+
+    info = dict(params.get("info") or {})
+    text = methods_paragraph(info, str(params.get("lang", "en")))
+    return {"text": text or ""}
+
+
+def _materialise(params: dict[str, Any]) -> dict[str, Any]:
+    """An example written as a CSV the CLI can read, once, under the jobs folder."""
+    from normet.gui._examples import EXAMPLES
+
+    key = str(params.get("example"))
+    spec = EXAMPLES.get(key)
+    if spec is None:
+        raise ValueError(f"no example {key!r}")
+    folder = os.path.join(jobs().home, "examples")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{key}.csv")
+    if not os.path.exists(path):
+        frame = spec.load()
+        frame.to_csv(path + ".part", index=False)
+        os.replace(path + ".part", path)
+    return {"path": path, "rows": int(len(spec.load()))}
+
+
+def _trend(params: dict[str, Any]) -> dict[str, Any]:
+    """A trend of one result column: the engine's TrendResult, as text and numbers."""
+    import pandas as pd
+
+    from normet import trend
+
+    df = pd.read_csv(str(params["path"]), index_col=0, parse_dates=True)
+    column = str(params.get("column", "normalised"))
+    if column not in df.columns:
+        raise ValueError(f"no column {column!r} in {params['path']}")
+    result = trend(df[column], name=column)
+    return {
+        "text": str(result),
+        "slope_per_year": float(getattr(result.slope, "slope_per_year", float("nan"))),
+        "p_value": float(getattr(result.test, "p_value", float("nan"))),
+        "autocorrelated": bool(result.ar_autocorrelated),
+        "boot_ci_low": result.boot_ci_low,
+        "boot_ci_high": result.boot_ci_high,
+    }
+
+
+def _examples(_params: dict[str, Any]) -> list[dict[str, Any]]:
+    from normet.gui._examples import EXAMPLES
+
+    return [
+        {"key": key, "title": spec.title, "about": spec.description}
+        for key, spec in EXAMPLES.items()
+    ]
+
+
+def _info(_params: dict[str, Any]) -> dict[str, Any]:
+    import platform
+
+    import normet
+
+    return {
+        "version": normet.__version__,
+        "python": platform.python_version(),
+        "repo": _REPO,
+        "executable": _python(),
+        "jobs": jobs().home,
+        "commands": [
+            "do-all",
+            "decompose",
+            "deweather",
+            "normalise-ox",
+            "normalise-regime",
+            "world-model",
+            "icn-decompose",
+            "shapley-interactions",
+            "met-features",
+            "benchmark",
+            "invert-footprints",
+            "scm",
+            "cv",
+            "impute",
+            "backtest",
+            "events",
+        ],
+    }
+
+
+def _start(params: dict[str, Any]) -> dict[str, Any]:
+    command = params.get("command")
+    if not isinstance(command, list) or not command:
+        raise ValueError("`command` is the CLI subcommand and its arguments")
+    job = jobs().submit([str(a) for a in command], label=str(params.get("label", "")))
+    return {"job": job}
+
+
+def _job(params: dict[str, Any]) -> dict[str, Any]:
+    job_id = str(params.get("id"))
+    return jobs().status(job_id)
+
+
+def _jobs_list(_params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [jobs().status(job_id) for job_id in jobs().ids()[:30]]
+
+
+def _cancel(params: dict[str, Any]) -> dict[str, Any]:
+    return jobs().cancel(str(params.get("id")))
+
+
+HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "ping": lambda params: {"ok": True, "version": _info({})["version"]},
+    "info": _info,
+    "examples": _examples,
+    "materialise": _materialise,
+    "trend": _trend,
+    "load": _load,
+    "inspect": _inspect,
+    "start": _start,
+    "job": _job,
+    "jobs": _jobs_list,
+    "cancel": _cancel,
+    "series": _series,
+    "readings": _readings,
+    "methods": _methods,
+}
+
+
+# ---------------------------------------------------------------------- server
+
+
+def handle(request: dict[str, Any]) -> dict[str, Any]:
+    request_id = request.get("id")
+    method = str(request.get("method"))
+    handler = HANDLERS.get(method)
+    if handler is None:
+        return {"id": request_id, "ok": False, "error": f"unknown method {method!r}"}
+    try:
+        result = handler(dict(request.get("params") or {}))
+        return {"id": request_id, "ok": True, "result": result}
+    except Exception as exc:  # the app shows the message; the traceback goes to the log
+        traceback.print_exc()
+        return {"id": request_id, "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def serve(stdin: Any = None) -> None:
+    _own_stdout()
+    stream = stdin or sys.stdin
+    for line in stream:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except ValueError as exc:
+            _send({"id": None, "ok": False, "error": f"bad JSON: {exc}"})
+            continue
+        _send(handle(request))
+
+
+def main() -> int:
+    if "--selftest" in sys.argv:
+        print(json.dumps(_info({}), indent=2))
+        return 0
+    serve()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

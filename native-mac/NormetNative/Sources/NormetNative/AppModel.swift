@@ -1,0 +1,323 @@
+import Foundation
+import Observation
+
+/// What one panel of the workflow is.
+enum Panel: String, CaseIterable, Identifiable, Sendable {
+    case data, model, normalise, decompose, trend, events, worldModel, jobs, methods, settings
+
+    var id: String { rawValue }
+
+    func title(_ language: Language) -> String {
+        switch self {
+        case .data: language.text("Data", "数据")
+        case .model: language.text("Model", "模型")
+        case .normalise: language.text("Normalise", "归一化")
+        case .decompose: language.text("Decompose", "分解")
+        case .trend: language.text("Trend", "趋势")
+        case .events: language.text("Events", "事件")
+        case .worldModel: language.text("World model", "世界模型")
+        case .jobs: language.text("Jobs", "任务")
+        case .methods: language.text("Methods", "方法")
+        case .settings: language.text("Settings", "设置")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .data: "tablecells"
+        case .model: "function"
+        case .normalise: "waveform.path.ecg"
+        case .decompose: "chart.bar.doc.horizontal"
+        case .trend: "chart.line.uptrend.xyaxis"
+        case .events: "bolt"
+        case .worldModel: "circle.hexagongrid"
+        case .jobs: "list.bullet.rectangle"
+        case .methods: "text.quote"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+/// The session: the engine connection, the table loaded into it, the job on the
+/// engine, and the result being read.
+///
+/// Every number shown is the engine's: the app starts `normet` jobs and draws
+/// their files. Nothing is computed here beyond laying points out on a chart.
+@MainActor
+@Observable
+final class AppModel {
+    // Connection
+    var client: BridgeClient?
+    var info: EngineInfo?
+    var status: String = ""
+    var errorText: String?
+    var enginePath: String = ""
+
+    // Language
+    var language: Language = .english
+
+    // Table
+    var examples: [ExampleTable] = []
+    var table: TableSummary?
+    var tablePath: String?
+    var tableReading: String = ""
+
+    // The run's settings
+    var target: String = ""
+    var covariates: Set<String> = []
+    var backend: String = "lightgbm"
+    var samples: Int = 100
+    var decomposeMethod: String = "emission"
+    var metHead: String = "gam"
+
+    // The engine's work
+    var job: JobStatus?
+    var jobs: [JobStatus] = []
+    var series: SeriesPayload?
+    var seriesColumn: String = "normalised"
+    var reading: String = ""
+    var methodsText: String = ""
+
+    // Trend
+    var trendText: String = ""
+
+    var panel: Panel = .data
+    var busy: Bool { job.map { !$0.isFinished } ?? false }
+
+    private var pollTask: Task<Void, Never>?
+
+    // MARK: - Connection
+
+    func connect() async {
+        let config = EngineConfig.startup(saved: enginePath.isEmpty ? nil : enginePath)
+        enginePath = config.repoRoot
+        guard config.isValid else {
+            errorText = "No engine at \(config.repoRoot): expected \(config.bridgeScript)"
+            return
+        }
+        let client = BridgeClient(config: config)
+        do {
+            try await client.start()
+            self.client = client
+            let info = try await client.call("info")
+            self.info = EngineInfo(info)
+            let raw = try await client.call("examples")
+            examples = raw.arrayValue?.compactMap(ExampleTable.init) ?? []
+            status = "normet \(self.info?.version ?? "?") · \(self.info?.python ?? "")"
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    // MARK: - Table
+
+    func load(example key: String) async {
+        await perform {
+            let raw = try await self.call("load", ["example": .string(key)])
+            self.table = TableSummary(raw)
+            self.tablePath = nil
+            await self.inspectExample(key)
+        }
+    }
+
+    func load(path: String) async {
+        await perform {
+            let raw = try await self.call("load", ["path": .string(path)])
+            self.table = TableSummary(raw)
+            self.tablePath = path
+            let reading = try await self.call("inspect", ["path": .string(path)])
+            self.tableReading = reading["text"]?.stringValue ?? ""
+            self.adoptDefaults()
+        }
+    }
+
+    private func inspectExample(_ key: String) async {
+        guard let raw = try? await call("materialise", ["example": .string(key)]) else { return }
+        if let path = raw["path"]?.stringValue {
+            self.tablePath = path
+            if let reading = try? await call("inspect", ["path": .string(path)]) {
+                self.tableReading = reading["text"]?.stringValue ?? ""
+            }
+        }
+        self.adoptDefaults()
+    }
+
+    private func adoptDefaults() {
+        target = table?.targetFields.first?.name ?? table?.numericFields.first?.name ?? ""
+        covariates = Set(table?.metFields.map(\.name) ?? [])
+    }
+
+    // MARK: - Jobs
+
+    func runDoAll() async {
+        guard let path = tablePath, !target.isEmpty else { return }
+        var command = [
+            "do-all", path, "--target", target,
+            "--covariates", covariates.sorted().joined(separator: ","),
+            "--backend", backend, "--n-samples", String(samples),
+            "--out", "normalised.csv", "--run-path", "run",
+        ]
+        if decomposeMethod == "dml" { command += ["--normalise-method", "dml"] }
+        await start(command, label: "do-all")
+    }
+
+    func runDecompose() async {
+        guard let input = job?.outputPath ?? usableNormalisedPath(), !target.isEmpty else { return }
+        let command = [
+            "decompose", input, "--target", target,
+            "--covariates", covariates.sorted().joined(separator: ","),
+            "--method", decomposeMethod, "--out", "decomposition.csv",
+        ]
+        await start(command, label: "decompose")
+    }
+
+    func runEvents() async {
+        guard let input = job?.outputPath ?? usableNormalisedPath() else { return }
+        let command = [
+            "events", input, "--value-col", seriesColumn,
+            "--method", "iqr", "--out", "events.csv",
+        ]
+        await start(command, label: "events")
+    }
+
+    func runWorldModel() async {
+        guard let path = tablePath, !target.isEmpty else { return }
+        let command = [
+            "world-model", path, "--target", target,
+            "--met", covariates.sorted().joined(separator: ","),
+            "--met-head", metHead, "--n-samples", String(samples),
+            "--out", "world_model.csv", "--summary", "world_model_summary.json",
+        ]
+        await start(command, label: "world-model")
+    }
+
+    private func usableNormalisedPath() -> String? {
+        guard let job, job.isFinished else { return nil }
+        return job.files.first { $0.hasSuffix("normalised.csv") || $0.hasSuffix("world_model.csv") }
+    }
+
+    private func start(_ command: [String], label: String) async {
+        await perform {
+            let raw = try await self.call("start", [
+                "command": .array(command.map { .string($0) }),
+                "label": .string(label),
+            ])
+            self.job = JobStatus(raw["job"] ?? .null)
+            self.reading = ""
+            self.series = nil
+            self.startPolling()
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while true {
+                guard let self, let id = self.job?.id, self.job?.isFinished == false else {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(700))
+                guard let raw = try? await self.call("job", ["id": .string(id)]) else { break }
+                self.job = JobStatus(raw)
+            }
+            if let self {
+                await self.finishJob()
+            }
+        }
+    }
+
+    private func finishJob() async {
+        guard let job, job.isFinished else { return }
+        if job.state == "done", let path = job.outputPath {
+            await readResult(path)
+        }
+        await refreshJobs()
+    }
+
+    // MARK: - Results
+
+    func readResult(_ path: String) async {
+        await perform {
+            let raw = try await self.call("series", ["path": .string(path)])
+            self.series = SeriesPayload(raw)
+            let kind = path.contains("world_model") ? "world_model" : "normalised"
+            let reading = try await self.call(
+                "readings", ["path": .string(path), "kind": .string(kind)])
+            self.reading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
+    func runTrend() async {
+        guard let series else { return }
+        await perform {
+            let raw = try await self.call("trend", [
+                "path": .string(series.path), "column": .string(self.seriesColumn),
+            ])
+            self.trendText = raw["text"]?.stringValue ?? ""
+        }
+    }
+
+    func refreshJobs() async {
+        guard client != nil else { return }
+        if let raw = try? await call("jobs") {
+            jobs = raw.arrayValue?.compactMap(JobStatus.init) ?? []
+        }
+    }
+
+    func cancelJob() async {
+        guard let id = job?.id else { return }
+        if let raw = try? await call("cancel", ["id": .string(id)]) {
+            job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Methods
+
+    func buildMethods() async {
+        var ran: [String: JSONValue] = [:]
+        ran["build_model"] = .object([
+            "backend": .string(backend),
+            "covariates": .array(covariates.sorted().map { .string($0) }),
+            "split_method": .string("random"),
+            "train_fraction": .double(0.75),
+            "args": .array([.null, .string(target)]),
+        ])
+        ran["normalise"] = .object([
+            "n_samples": .int(samples),
+            "variables_resample": .array(covariates.sorted().map { .string($0) }),
+            "args": .array([.null, .null]),
+        ])
+        var infoObject: [String: JSONValue] = [
+            "version": .string(self.info?.version ?? ""),
+            "target": .string(target),
+            "ran": .object(ran),
+        ]
+        if let table {
+            infoObject["rows"] = .int(table.rows)
+            if let start = table.start { infoObject["start"] = .string(String(start.prefix(10))) }
+            if let end = table.end { infoObject["end"] = .string(String(end.prefix(10))) }
+        }
+        await perform {
+            let raw = try await self.call("methods", ["info": .object(infoObject)])
+            self.methodsText = raw["text"]?.stringValue ?? ""
+        }
+    }
+
+    // MARK: - Plumbing
+
+    private func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws
+        -> JSONValue
+    {
+        guard let client else { throw BridgeError.notStarted }
+        return try await client.call(method, params)
+    }
+
+    private func perform(_ body: @escaping @MainActor () async throws -> Void) async {
+        errorText = nil
+        do {
+            try await body()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}

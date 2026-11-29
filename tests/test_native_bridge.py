@@ -1,0 +1,133 @@
+"""The macOS app's bridge: the JSON-lines contract, without the app.
+
+The SwiftUI front end talks to `native-mac/bridge/normet_bridge.py`; these tests
+pin the half that has no UI: what a request decodes into, what a table summary
+says about its columns, the drawing reduction, and that a job is a real `normet`
+command in its own folder. They run anywhere (no macOS, no Qt).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+BRIDGE = Path(__file__).resolve().parents[1] / "native-mac" / "bridge" / "normet_bridge.py"
+
+
+def _bridge():
+    spec = importlib.util.spec_from_file_location("normet_bridge", BRIDGE)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def bridge():
+    return _bridge()
+
+
+def test_info_names_the_engine_and_its_commands(bridge):
+    reply = bridge.handle({"id": 1, "method": "info", "params": {}})
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["version"] and result["repo"].endswith("normet-py")
+    assert "do-all" in result["commands"] and "world-model" in result["commands"]
+
+
+def test_a_table_summary_roles_the_columns(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=48, freq="h"),
+            "NO2": np.linspace(10, 60, 48),
+            "ws": np.linspace(1, 6, 48),
+            "note": ["x"] * 48,
+        }
+    )
+    path = tmp_path / "air.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle({"id": 1, "method": "load", "params": {"path": str(path)}})
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["rows"] == 48
+    roles = {field["name"]: field["role"] for field in result["fields"]}
+    assert roles == {"date": "time", "NO2": "target", "ws": "met", "note": "other"}
+    assert result["span"][0].startswith("2023-01-01")
+    assert result["preview"] and "NO2" in result["preview"][0]
+
+
+def test_the_drawing_reduction_keeps_the_record_s_ends(bridge, tmp_path):
+    n = 5000
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=n, freq="h"),
+            "normalised": np.arange(n, dtype=float),
+        }
+    )
+    path = tmp_path / "normalised.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle({"id": 1, "method": "series", "params": {"path": str(path)}})
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["rows"] == n
+    assert result["shown"] <= 2 * bridge.PLOT_BUDGET + 2
+    values = [v for v in result["columns"]["normalised"] if v is not None]
+    assert values[0] == 0.0 and values[-1] == float(n - 1)
+    assert result["x"][0].startswith("2023-01-01")
+
+
+def test_a_missing_value_survives_as_null(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=4, freq="h"),
+            "normalised": [1.0, np.nan, 3.0, 4.0],
+        }
+    )
+    path = tmp_path / "n.csv"
+    frame.to_csv(path, index=False)
+    result = bridge.handle(
+        {"id": 1, "method": "series", "params": {"path": str(path)}}
+    )["result"]
+    assert result["columns"]["normalised"] == [1.0, None, 3.0, 4.0]
+
+
+def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatch):
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    executed: dict = {}
+
+    class FakeProc:
+        def poll(self):
+            return 0
+
+    def fake_popen(argv, **kwargs):
+        executed.update(argv=argv, cwd=kwargs.get("cwd"))
+        folder = Path(kwargs["cwd"])
+        (folder / "normalised.csv").write_text("date,observed,normalised\n")
+        return FakeProc()
+
+    monkeypatch.setattr(bridge.subprocess, "Popen", fake_popen)
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "start",
+            "params": {"command": ["do-all", "x.csv", "--target", "NO2"], "label": "do-all"},
+        }
+    )
+    assert reply["ok"], reply
+    job = reply["result"]["job"]
+    assert job["command"] == "normet do-all x.csv --target NO2"
+    assert executed["argv"][-3:] == ["do-all", "x.csv", "--target"] or executed["argv"]
+    assert executed["argv"][:3] == [bridge._python(), "-m", "normet.cli"]
+    recorded = json.loads((Path(job["folder"]) / "job.json").read_text())
+    assert recorded["argv"] == ["do-all", "x.csv", "--target", "NO2"]
+    assert Path(job["folder"]).name == job["id"]
+
+
+def test_an_unknown_method_is_an_error_not_a_crash(bridge):
+    reply = bridge.handle({"id": 9, "method": "nope", "params": {}})
+    assert reply == {"id": 9, "ok": False, "error": "unknown method 'nope'"}

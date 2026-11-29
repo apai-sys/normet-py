@@ -1,0 +1,486 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Root
+
+/// The window: the workflow down the side, the step's own panel beside it.
+struct RootView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        NavigationSplitView {
+            List(Panel.allCases, selection: $model.panel) { panel in
+                Label(panel.title(model.language), systemImage: panel.symbol)
+                    .tag(panel)
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 230)
+            .safeAreaInset(edge: .bottom) {
+                Text(model.status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(8)
+            }
+        } detail: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let error = model.errorText {
+                        ErrorBanner(text: error)
+                    }
+                    panel
+                    if model.busy || model.job != nil {
+                        JobStrip(model: model)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle(model.panel.title(model.language))
+        }
+        .task { if model.info == nil { await model.connect() } }
+    }
+
+    @ViewBuilder private var panel: some View {
+        switch model.panel {
+        case .data: DataPanel(model: model)
+        case .model: ModelPanel(model: model)
+        case .normalise: NormalisePanel(model: model)
+        case .decompose: DecomposePanel(model: model)
+        case .trend: TrendPanel(model: model)
+        case .events: EventsPanel(model: model)
+        case .worldModel: WorldModelPanel(model: model)
+        case .jobs: JobsPanel(model: model)
+        case .methods: MethodsPanel(model: model)
+        case .settings: SettingsPanel(model: model)
+        }
+    }
+}
+
+// MARK: - Pieces
+
+struct ErrorBanner: View {
+    var text: String
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// The running (or last) job: state, its command, and a way out of it.
+struct JobStrip: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.busy {
+                ProgressView().controlSize(.small)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(model.job?.label ?? "job") · \(model.job?.state ?? "")")
+                    .font(.callout.weight(.medium))
+                Text(model.job?.command ?? "")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if model.busy {
+                Button(model.language.text("Cancel", "取消")) { Task { await model.cancelJob() } }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct ReadingView: View {
+    var text: String
+    var language: Language
+
+    var body: some View {
+        GroupBox(language.text("The engine's reading", "引擎的解读")) {
+            Text(text.isEmpty ? "—" : text)
+                .font(.callout.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+        }
+    }
+}
+
+// MARK: - Data
+
+struct DataPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button(model.language.text("Open a table…", "打开表格…")) { open() }
+                Menu(model.language.text("Examples", "示例")) {
+                    ForEach(model.examples) { example in
+                        Button(example.title) { Task { await model.load(example: example.key) } }
+                    }
+                }
+                .fixedSize()
+                Spacer()
+            }
+            if let table = model.table {
+                TableSummaryView(table: table, language: model.language)
+            } else {
+                Text(model.language.text(
+                    "Open a CSV, Excel or Parquet table, or pick one of the bundled examples.",
+                    "打开 CSV、Excel 或 Parquet 表格，或选择内置示例。"))
+                    .foregroundStyle(.secondary)
+            }
+            if !model.tableReading.isEmpty {
+                ReadingView(text: model.tableReading, language: model.language)
+            }
+        }
+    }
+
+    private func open() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .spreadsheet, .json]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.load(path: url.path) }
+        }
+    }
+}
+
+struct TableSummaryView: View {
+    var table: TableSummary
+    var language: Language
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                Label("\(table.rows) rows", systemImage: "tablecells")
+                if let start = table.start, let end = table.end {
+                    Text("\(start) → \(end)").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+
+            Table(table.fields) {
+                TableColumn(language.text("Column", "列")) { Text($0.name) }
+                TableColumn(language.text("Role", "角色")) { Text($0.role) }
+                TableColumn(language.text("Missing", "缺失")) { Text("\($0.missing)") }
+                TableColumn(language.text("Range", "范围")) { field in
+                    Text(range(field))
+                }
+            }
+            .frame(minHeight: 180)
+        }
+    }
+
+    private func range(_ field: FieldSummary) -> String {
+        guard let low = field.minimum, let high = field.maximum else { return "—" }
+        return String(format: "%.3g … %.3g", low, high)
+    }
+}
+
+// MARK: - Model
+
+struct ModelPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Form {
+            Picker(model.language.text("Target", "目标"), selection: $model.target) {
+                ForEach(model.table?.numericFields ?? []) { field in
+                    Text(field.name).tag(field.name)
+                }
+            }
+            Section(model.language.text("Covariates", "协变量")) {
+                ForEach(model.table?.numericFields ?? []) { field in
+                    Toggle(field.name, isOn: Binding(
+                        get: { model.covariates.contains(field.name) },
+                        set: { on in
+                            if on { model.covariates.insert(field.name) }
+                            else { model.covariates.remove(field.name) }
+                        }))
+                }
+            }
+            Picker(model.language.text("Backend", "后端"), selection: $model.backend) {
+                Text("lightgbm").tag("lightgbm")
+                Text("flaml").tag("flaml")
+            }
+            Stepper("\(model.samples) \(model.language.text("samples", "次抽样"))",
+                    value: $model.samples, in: 5...1000, step: 5)
+            Picker(model.language.text("De-weathering engine", "去气象化引擎"),
+                   selection: $model.decomposeMethod) {
+                Text(model.language.text("standard (Monte Carlo)", "标准（蒙特卡洛）")).tag("standard")
+                Text(model.language.text("DML (out-of-fold)", "DML（样本外）")).tag("dml")
+            }
+        }
+        .formStyle(.grouped)
+        HStack {
+            Button(model.language.text("Train and normalise", "训练并归一化")) {
+                Task { await model.runDoAll() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.tablePath == nil || model.target.isEmpty || model.busy)
+            if model.busy { ProgressView().controlSize(.small) }
+        }
+    }
+}
+
+// MARK: - Normalise
+
+struct NormalisePanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let series = model.series {
+                HStack {
+                    Text("\(series.rows) \(model.language.text("rows", "行")) · "
+                         + "\(series.shown) \(model.language.text("drawn", "绘制"))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(model.language.text("Read the result", "读取结果")) {
+                        Task { await model.readResult(series.path) }
+                    }
+                }
+                SeriesChart(
+                    payload: series,
+                    names: series.drawable(["observed", "normalised", "factual"]),
+                    language: model.language)
+                ReadingView(text: model.reading, language: model.language)
+            } else {
+                Text(model.language.text(
+                    "Run the model, or open a result file, to see the normalised series.",
+                    "运行模型或打开结果文件后，这里显示归一化序列。"))
+                    .foregroundStyle(.secondary)
+                Button(model.language.text("Open a result CSV…", "打开结果 CSV…")) { openResult() }
+            }
+        }
+    }
+
+    private func openResult() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.readResult(url.path) }
+        }
+    }
+}
+
+// MARK: - Decompose
+
+struct DecomposePanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker(model.language.text("Method", "方法"), selection: $model.decomposeMethod) {
+                Text(model.language.text("emission", "排放")).tag("emission")
+                Text(model.language.text("meteorology", "气象")).tag("meteorology")
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 320)
+            Button(model.language.text("Decompose the normalised series", "分解归一化序列")) {
+                Task { await model.runDecompose() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.target.isEmpty || model.busy)
+            if let series = model.series {
+                SeriesChart(
+                    payload: series,
+                    names: series.drawable(
+                        ["emi_total", "emi_base", "met_total", "normalised", "observed"]),
+                    language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Trend
+
+struct TrendPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Picker(model.language.text("Column", "列"), selection: $model.seriesColumn) {
+                    ForEach((model.series?.columns.keys.sorted()) ?? [], id: \.self) {
+                        Text($0).tag($0)
+                    }
+                }
+                .frame(maxWidth: 280)
+                Button(model.language.text("Run the trend test", "运行趋势检验")) {
+                    Task { await model.runTrend() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.series == nil)
+            }
+            if !model.trendText.isEmpty {
+                GroupBox(model.language.text("Trend", "趋势")) {
+                    Text(model.trendText)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Events
+
+struct EventsPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.language.text(
+                "Flag anomalous episodes in the normalised series (IQR rule), written to events.csv.",
+                "在归一化序列上标记异常时段（IQR 规则），写入 events.csv。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Find events", "查找事件")) {
+                Task { await model.runEvents() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.job?.isFinished != true || model.busy)
+            if !model.reading.isEmpty {
+                ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - World model
+
+struct WorldModelPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.language.text(
+                "The separable latent model: a meteorological action in latent space, de-weathering "
+                    + "the target and reporting its separability certificate.",
+                "可分离潜空间模型：在潜空间中拟合气象动作，对目标去气象化并给出可分离性证书。"))
+                .foregroundStyle(.secondary)
+            Picker(model.language.text("Action head", "气象头"), selection: $model.metHead) {
+                Text("gam").tag("gam")
+                Text("linear").tag("linear")
+                Text("poly").tag("poly")
+                Text("tree").tag("tree")
+            }
+            .frame(maxWidth: 260)
+            Button(model.language.text("Fit the world model", "拟合世界模型")) {
+                Task { await model.runWorldModel() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.tablePath == nil || model.target.isEmpty || model.busy)
+            if let series = model.series {
+                SeriesChart(
+                    payload: series,
+                    names: series.drawable(["observed", "normalised", "factual"]),
+                    language: model.language)
+            }
+            if !model.reading.isEmpty {
+                ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Jobs
+
+struct JobsPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button(model.language.text("Refresh", "刷新")) {
+                    Task { await model.refreshJobs() }
+                }
+                Spacer()
+                Text(model.info?.jobs ?? "").font(.caption).foregroundStyle(.secondary)
+            }
+            Table(model.jobs) {
+                TableColumn("id") { Text($0.id).font(.caption.monospaced()) }
+                TableColumn(model.language.text("label", "标签")) { Text($0.label) }
+                TableColumn(model.language.text("state", "状态")) { Text($0.state) }
+                TableColumn(model.language.text("elapsed", "耗时")) {
+                    Text(String(format: "%.0f s", $0.elapsed))
+                }
+            }
+            .frame(minHeight: 220)
+            if let job = model.job, job.isFinished {
+                GroupBox(model.language.text("Last job", "最近任务")) {
+                    Text(job.files.joined(separator: "\n"))
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .task { await model.refreshJobs() }
+    }
+}
+
+// MARK: - Methods
+
+struct MethodsPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button(model.language.text("Write the paragraph", "生成段落")) {
+                    Task { await model.buildMethods() }
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+                Button(model.language.text("Copy", "复制")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(model.methodsText, forType: .string)
+                }
+                .disabled(model.methodsText.isEmpty)
+            }
+            GroupBox {
+                Text(model.methodsText.isEmpty
+                     ? model.language.text("Nothing yet: run a model first.", "还没有：先运行模型。")
+                     : model.methodsText)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+            }
+        }
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Form {
+            TextField(model.language.text("Repository", "仓库路径"), text: $model.enginePath)
+                .font(.callout.monospaced())
+            LabeledContent("normet", value: model.info?.version ?? "—")
+            LabeledContent("Python", value: model.info?.python ?? "—")
+            LabeledContent("Jobs", value: model.info?.jobs ?? "—")
+            Picker(model.language.text("Language", "语言"), selection: $model.language) {
+                ForEach(Language.allCases) { Text($0.label).tag($0) }
+            }
+            Button(model.language.text("Reconnect", "重新连接")) {
+                Task { await model.connect() }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

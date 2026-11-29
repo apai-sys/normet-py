@@ -173,3 +173,7 @@ logs/
 
 # A local AI assistant's workspace (WorkBuddy): its notes, not the project's.
 .workbuddy-ai/
+
+# The native macOS app
+dist/
+native-mac/NormetNative/.build/
