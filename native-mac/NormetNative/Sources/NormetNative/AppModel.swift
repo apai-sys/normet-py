@@ -4,6 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
+    case scm
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -20,6 +21,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .rolling: language.text("Rolling", "滚动")
         case .pdp: language.text("PDP", "部分依赖")
         case .uncertainty: language.text("Uncertainty", "不确定性")
+        case .scm: language.text("Synthetic control", "合成控制")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -38,6 +40,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .rolling: "calendar.badge.clock"
         case .pdp: "chart.xyaxis.line"
         case .uncertainty: "square.stack.3d.up"
+        case .scm: "point.3.connected.trianglepath.dotted"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -87,6 +90,12 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // Synthetic control on a panel table
+    var panelPath: String?
+    var treatedUnit: String = ""
+    var cutoff: String = ""
+    var scmSeries: SeriesPayload?
 
     // Steps that read a run archive (they are library calls, not CLI commands)
     var runArchive: String?
@@ -243,6 +252,7 @@ final class AppModel {
         guard let job, job.isFinished else { return }
         if job.state == "done", let path = job.outputPath {
             await readResult(path)
+            if job.label == "scm" { scmSeries = series }  // the SCM panel draws its own
         }
         await refreshJobs()
     }
@@ -282,6 +292,31 @@ final class AppModel {
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
         }
+    }
+
+    // MARK: - Synthetic control
+
+    func usePanel(_ path: String) async {
+        panelPath = path
+        scmSeries = nil
+        await perform {
+            let raw = try await self.call("load", ["path": .string(path)])
+            let table = TableSummary(raw)
+            // The unit column is the one whose values repeat: a panel is one row
+            // per unit and timestamp, so its first object column is the unit.
+            self.treatedUnit = ""
+            self.cutoff = ""
+            self.status = table.map { "\($0.rows) rows · \($0.columns.prefix(4).joined(separator: ", "))" } ?? ""
+        }
+    }
+
+    func runSCM() async {
+        guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return }
+        let command = [
+            "scm", panel, "--treated", treatedUnit, "--cutoff", cutoff,
+            "--backend", "ascm", "--out", "scm.csv",
+        ]
+        await start(command, label: "scm")
     }
 
     // MARK: - Run-archive steps

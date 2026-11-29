@@ -52,6 +52,7 @@ struct RootView: View {
         case .rolling: RollingPanel(model: model)
         case .pdp: PDPPanel(model: model)
         case .uncertainty: UncertaintyPanel(model: model)
+        case .scm: SCMPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -393,6 +394,54 @@ struct WorldModelPanel: View {
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
             }
+        }
+    }
+}
+
+// MARK: - Synthetic control
+
+struct SCMPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button(model.language.text("Open a panel table…", "打开面板表格…")) { choose() }
+                if let path = model.panelPath {
+                    Text((path as NSString).lastPathComponent)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            Text(model.language.text(
+                "One row per unit and timestamp; the counterfactual is built from the donors "
+                    + "before the cutoff, and the effect is read after it.",
+                "每行是一个单元与时间戳；反事实由断点前的供体构造，效应在断点后读取。"))
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField(model.language.text("Treated unit", "处理单元"),
+                          text: $model.treatedUnit).frame(maxWidth: 160)
+                TextField("YYYY-MM-DD", text: $model.cutoff).frame(maxWidth: 140)
+                Button(model.language.text("Fit the counterfactual", "拟合反事实")) {
+                    Task { await model.runSCM() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.panelPath == nil || model.treatedUnit.isEmpty
+                          || model.cutoff.isEmpty || model.busy)
+            }
+            if let series = model.scmSeries {
+                SeriesChart(payload: series, names: series.drawable(["observed", "synthetic"], limit: 2),
+                            language: model.language)
+            }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.usePanel(url.path) }
         }
     }
 }

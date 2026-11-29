@@ -37,6 +37,7 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 | **Rolling** | Rolling-window normalisation of a run archive: the trend that does not depend on one model. |
 | **PDP** | Partial dependence of the run's model on its own variables. |
 | **Uncertainty** | The estimate's spread split into weather resampling, model form and their interaction. |
+| **Synthetic control** | A pooled panel: treated unit and cutoff, `normet scm` (ASCM), observed against synthetic charted after it runs. |
 | **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here. |
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
 | **Settings** | Repository, interpreter, job folder, language. |
