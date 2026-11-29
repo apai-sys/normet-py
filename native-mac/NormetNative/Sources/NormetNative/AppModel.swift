@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm
+    case scm, benchmark
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -22,6 +22,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .pdp: language.text("PDP", "部分依赖")
         case .uncertainty: language.text("Uncertainty", "不确定性")
         case .scm: language.text("Synthetic control", "合成控制")
+        case .benchmark: language.text("Benchmark", "基准")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -41,6 +42,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .pdp: "chart.xyaxis.line"
         case .uncertainty: "square.stack.3d.up"
         case .scm: "point.3.connected.trianglepath.dotted"
+        case .benchmark: "testtube.2"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -90,6 +92,11 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // A synthetic benchmark: a record whose true emission trajectory is known
+    var benchFamily: String = "F1_additive"
+    var benchDays: Int = 180
+    var benchSeries: SeriesPayload?
 
     // Synthetic control on a panel table
     var panelPath: String?
@@ -253,6 +260,7 @@ final class AppModel {
         if job.state == "done", let path = job.outputPath {
             await readResult(path)
             if job.label == "scm" { scmSeries = series }  // the SCM panel draws its own
+            if job.label == "benchmark" { benchSeries = series }
         }
         await refreshJobs()
     }
@@ -292,6 +300,16 @@ final class AppModel {
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
         }
+    }
+
+    // MARK: - Benchmarks
+
+    func runBenchmark() async {
+        let command = [
+            "benchmark", "--family", benchFamily, "--n-days", String(benchDays),
+            "--out", "benchmark/benchmark.csv",
+        ]
+        await start(command, label: "benchmark")
     }
 
     // MARK: - Synthetic control

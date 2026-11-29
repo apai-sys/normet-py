@@ -53,6 +53,7 @@ struct RootView: View {
         case .pdp: PDPPanel(model: model)
         case .uncertainty: UncertaintyPanel(model: model)
         case .scm: SCMPanel(model: model)
+        case .benchmark: BenchmarkPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -393,6 +394,42 @@ struct WorldModelPanel: View {
             }
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Benchmarks
+
+struct BenchmarkPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker(model.language.text("Family", "族"), selection: $model.benchFamily) {
+                Text("F1_additive").tag("F1_additive")
+                Text("F2_multiplicative").tag("F2_multiplicative")
+                Text("F3_titration").tag("F3_titration")
+                Text("F4_nonstationary").tag("F4_nonstationary")
+                Text("F5_transport").tag("F5_transport")
+            }
+            .frame(maxWidth: 300)
+            Stepper("\(model.benchDays) \(model.language.text("days", "天"))",
+                    value: $model.benchDays, in: 30...3650, step: 30)
+            Text(model.language.text(
+                "A record whose emission trajectory is known exactly: de-weather it, then read "
+                    + "how much of the event survived.",
+                "一条排放轨迹已知的记录：对它去气象化，再看事件有多少被保留下来。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Generate the benchmark", "生成基准")) {
+                Task { await model.runBenchmark() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.busy)
+            if let series = model.benchSeries {
+                SeriesChart(payload: series,
+                            names: series.drawable(["value", "observed"], limit: 1),
+                            language: model.language)
             }
         }
     }
