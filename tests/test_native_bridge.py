@@ -251,3 +251,39 @@ def test_a_world_model_result_reads_its_certificate(bridge, tmp_path):
     assert reply["ok"], reply
     text = reply["result"]["text"]
     assert "World-model de-weathering" in text and "no2" in text
+
+
+def test_fetch_meteo_writes_the_adapter_s_frame(bridge, tmp_path, monkeypatch):
+    """Open-Meteo is the engine's adapter; the bridge only maps the sites and writes."""
+    import pandas as pd
+
+    from normet.io import openmeteo
+
+    seen: dict = {}
+
+    def fake_fetch(**kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {
+                "date": pd.date_range("2023-01-01", periods=3, freq="h"),
+                "site": ["A"] * 3,
+                "ws": [1.0, 2.0, 3.0],
+            }
+        )
+
+    monkeypatch.setattr(openmeteo, "fetch_openmeteo_timeseries", fake_fetch)
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "fetch_meteo",
+            "params": {
+                "sites": [{"site": "A", "lat": 53.5, "lon": -2.2}],
+                "date_from": "2023-01-01",
+                "date_to": "2023-01-02",
+            },
+        }
+    )
+    assert reply["ok"], reply
+    assert seen["sites"] == {"A": (53.5, -2.2)}
+    assert reply["result"]["rows"] == 3
+    assert pd.read_csv(reply["result"]["path"]).shape[0] == 3

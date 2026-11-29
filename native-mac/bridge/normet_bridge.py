@@ -27,6 +27,7 @@ Methods
 ``polar``     a table binned by wind direction and speed (the polar plot's numbers).
 ``network``   a pooled table through the multisite world model (regional/local split).
 ``inversion`` a multi-receptor inversion folder, as the engine's own reading.
+``fetch_meteo`` Open-Meteo meteorology for named sites, written as a CSV.
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -433,6 +434,36 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fetch_meteo(params: dict[str, Any]) -> dict[str, Any]:
+    """Open-Meteo meteorology for named sites, written as a CSV the app can open.
+
+    The adapter is normet's (no API key); the bridge only turns the site list
+    into the mapping it wants and writes the result beside the jobs.
+    """
+    from normet.io.openmeteo import fetch_openmeteo_timeseries
+
+    sites = params.get("sites") or []
+    mapping: dict[str, tuple[float, float]] = {}
+    for item in sites:
+        name = str(item.get("site", "")).strip()
+        if not name:
+            continue
+        mapping[name] = (float(item["lat"]), float(item["lon"]))
+    if not mapping:
+        raise ValueError("give at least one site as {site, lat, lon}")
+    frame = fetch_openmeteo_timeseries(
+        sites=mapping,
+        date_from=str(params["date_from"]),
+        date_to=str(params["date_to"]),
+        variables=list(params.get("variables") or []) or None,
+    )
+    folder = os.path.join(jobs().home, "meteo")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "openmeteo.csv")
+    frame.to_csv(path, index=False)
+    return {"path": path, "rows": int(len(frame))}
+
+
 def _inversion(params: dict[str, Any]) -> dict[str, Any]:
     """A multi-receptor inversion folder read as the engine's own summary."""
     import pandas as pd
@@ -727,7 +758,7 @@ def _cancel(params: dict[str, Any]) -> dict[str, Any]:
 
 #: Handlers that retrain or resample: seconds to minutes, so they run off the
 #: protocol thread and the app can still poll a job meanwhile.
-ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend", "network"})
+ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend", "network", "fetch_meteo"})
 
 
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -750,6 +781,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "polar": _polar,
     "network": _network,
     "inversion": _inversion,
+    "fetch_meteo": _fetch_meteo,
     "methods": _methods,
 }
 
