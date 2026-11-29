@@ -224,3 +224,30 @@ def test_an_inversion_folder_reads_as_the_engine_s_summary(bridge, tmp_path):
     )
     assert reply["ok"], reply
     assert "A" in reply["result"]["text"]
+
+
+def test_a_world_model_result_reads_its_certificate(bridge, tmp_path):
+    """The world-model reading is the per-species table plus the certificate beside it."""
+    import json
+
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=24, freq="h"),
+            "no2_observed": np.linspace(40, 60, 24),
+            "no2_normalised": np.linspace(39, 59, 24),
+        }
+    )
+    path = tmp_path / "world_model.csv"
+    frame.to_csv(path, index=False)
+    (tmp_path / "world_model_summary.json").write_text(
+        json.dumps({"separability_gain": {"rho_lb_reduction": -0.05}})
+    )
+    reply = bridge.handle(
+        {"id": 1, "method": "readings", "params": {"path": str(path), "kind": "world_model"}}
+    )
+    assert reply["ok"], reply
+    text = reply["result"]["text"]
+    assert "World-model de-weathering" in text and "no2" in text

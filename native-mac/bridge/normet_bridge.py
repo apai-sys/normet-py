@@ -525,6 +525,17 @@ def _readings(params: dict[str, Any]) -> dict[str, Any]:
         return {"text": readings.events_reading(df)}
     if kind == "cv":
         return {"text": readings.cv_reading(df)}
+    if kind == "world_model":
+        # The certificate lives beside the table; without it the reading still
+        # gives the per-species means and the meteorological part.
+        summary_path = os.path.join(
+            os.path.dirname(os.path.abspath(str(params["path"]))), "world_model_summary.json"
+        )
+        summary = None
+        if os.path.isfile(summary_path):
+            with open(summary_path, encoding="utf-8") as fh:
+                summary = json.load(fh)
+        return {"text": readings.world_model_reading(df, summary)}
     return {"text": readings.data_reading(df, name=str(params["path"]).rsplit("/", 1)[-1])}
 
 
