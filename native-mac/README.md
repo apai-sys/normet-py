@@ -73,8 +73,8 @@ without it the app refers to the checkout.
 
 ## Tests
 
-`tools/test_app.sh` runs in seconds and needs no engine: the wire models and the
-chart-point reduction. (It builds, strips the AppleDouble sidecars a checkout on
+`tools/test_app.sh` runs in seconds and needs no engine: the wire models, the chart-point
+reduction and where the engine is found. (It builds, strips the AppleDouble sidecars a checkout on
 exFAT leaves in the bundle, then tests — `codesign` refuses those sidecars, which
 is also why `build_app.sh` strips them before signing.) The bridge's own behaviour is
 covered by `tests/test_native_bridge.py` in the repository's pytest suite.

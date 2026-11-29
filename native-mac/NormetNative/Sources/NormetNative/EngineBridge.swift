@@ -31,7 +31,10 @@ struct EngineConfig: Sendable, Equatable {
         }
         let conda = NSHomeDirectory() + "/miniforge3/envs/normet/bin/python"
         if FileManager.default.isExecutableFile(atPath: conda) { return conda }
-        return "/usr/bin/env"
+        // `env` is not a Python: the bridge would be its argument and it would
+        // try to execute the script. The system interpreter is the fallback; it
+        // holds normet only when the package was pip-installed for it.
+        return "/usr/bin/python3"
     }
 
     var bridgeScript: String { repoRoot + "/native-mac/bridge/normet_bridge.py" }
