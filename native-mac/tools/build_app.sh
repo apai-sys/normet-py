@@ -30,6 +30,13 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/NormetNative"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
+# The window's own icon (packaging/assets/normet.icns is the one the Qt app and
+# the installers ship), so the Dock and the Finder show the same mark.
+icon="$here/../packaging/assets/normet.icns"
+if [ -f "$icon" ]; then
+    cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+    /usr/bin/plutil -replace CFBundleIconFile -string AppIcon "$app/Contents/Info.plist" 2>/dev/null || true
+fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 if [ "$embed" = 1 ]; then

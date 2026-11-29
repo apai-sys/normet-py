@@ -421,6 +421,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   key; the default is the agent that can answer at once (a live forward, then a
   cluster, then a local server, then a keyed provider). The list is re-read with
   the header's refresh button.
+### Added
+- **The native app's assistant streams its answer, and can be stopped.** A question
+  goes out as `ask_stream`; the bridge writes each model turn and each tool call
+  on the connection as an event while the request is still open, so the column
+  fills in — the tool chips appear as they run and the text as each turn lands —
+  instead of showing a spinner until the end. `ask_stop` (the composer's stop
+  button) sets the flag the engine checks between turns, and is answered from the
+  read loop, so it reaches a running answer. The events carry the turn's text and
+  the tool's name/arguments/output/error; the final reply carries the finished
+  text and whether it stopped early.
+- **The native app wears the Qt app's icon.** `dist/Normet.app` now carries
+  `packaging/assets/normet.icns` (the file the window, the installers and the
+  conda recipe use) as `Contents/Resources/AppIcon.icns`, with
+  `CFBundleIconFile` naming it, so the Dock and Finder show the same mark as
+  the Qt build.
 ### Fixed
 - **The native app's bridge link, and its sidebar.** Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran

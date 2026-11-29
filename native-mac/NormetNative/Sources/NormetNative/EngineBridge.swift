@@ -191,7 +191,8 @@ actor BridgeClient {
     /// that routes it by id: the app sends one request at a time (a job poll is
     /// one too), and a synchronous read needs no thread to be scheduled -- which
     /// under `open` was the whole of the trouble.
-    func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
+    func call(_ method: String, _ params: [String: JSONValue] = [:],
+              onEvent: (@Sendable (JSONValue) async -> Void)? = nil) async throws -> JSONValue {
         guard let stdin, let reading else { throw BridgeError.notStarted }
         await enter()
         // Released however the call ends: an encode or a write that throws used to
@@ -211,6 +212,13 @@ actor BridgeClient {
                 let chunk = buffer[buffer.startIndex..<newline]
                 buffer.removeSubrange(buffer.startIndex...newline)
                 let value = try JSONDecoder().decode(JSONValue.self, from: Data(chunk))
+                // A line that carries an event is progress on the running request,
+                // not its answer: the request is still in flight.
+                if value["event"] != nil {
+                    await onEvent?(value["event"] ?? .null)
+                    continue
+                }
+                if value["id"]?.intValue != id { continue }  // the stop's own reply
                 if value["ok"]?.boolValue == true {
                     return value["result"] ?? .null
                 }
@@ -220,6 +228,23 @@ actor BridgeClient {
             if more.isEmpty { throw BridgeError.exited("the engine stopped") }
             buffer.append(more)
         }
+    }
+
+    /// Writes a request and does not wait for its reply.
+    ///
+    /// For `ask_stop`: the streaming answer holds the gate, so a stop that queued
+    /// behind it would arrive after the answer ended. Its reply is skipped by the
+    /// reading loop (an id with no waiter is ignored).
+    func writeOnly(_ method: String, _ params: [String: JSONValue] = [:]) throws {
+        guard let stdin else { throw BridgeError.notStarted }
+        let id = nextID
+        nextID += 1
+        let payload: JSONValue = .object([
+            "id": .int(id), "method": .string(method), "params": .object(params),
+        ])
+        var line = try JSONEncoder().encode(payload)
+        line.append(0x0A)
+        try stdin.write(contentsOf: line)
     }
 
     private func enter() async {

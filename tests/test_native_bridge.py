@@ -340,3 +340,36 @@ def test_the_assistant_lists_agents_and_forwarded_models(bridge, monkeypatch):
     assert providers["bede"]["models"] == ["bede:hf.co/x/y:Q4"]
     assert providers["deepseek"]["key_env"] == "DEEPSEEK_API_KEY"
     assert "key" not in providers["deepseek"]  # the key itself is never sent
+
+
+def test_the_assistant_streams_events_before_its_answer(bridge, monkeypatch):
+    """ask_stream writes what it does as events, then the answer as the reply."""
+    from normet.agent import llm
+
+    lines: list[dict] = []
+    monkeypatch.setattr(bridge, "_send", lambda payload: lines.append(payload))
+    monkeypatch.setenv("NORMET_LLM", "fake:model")
+
+    def fake_converse(model, tools, system, messages, on_event=None, **kwargs):
+        on_event({"type": "tool", "name": "inspect_data", "arguments": {}, "output": "…"})
+        on_event({"type": "model", "text": "the table has 5,793 rows", "calls": []})
+
+        class Turn:
+            text = "the table has 5,793 rows"
+            events = [{"type": "tool"}, {"type": "model"}]
+
+        return Turn()
+
+    monkeypatch.setattr(llm, "converse", fake_converse)
+    monkeypatch.setattr(llm, "Model", lambda name, **kw: object())
+    reply = bridge.handle(
+        {
+            "id": 7,
+            "method": "ask_stream",
+            "params": {"question": "how many rows?", "model": "fake:model", "stream": 42},
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["text"] == "the table has 5,793 rows"
+    assert [line["event"]["type"] for line in lines] == ["tool", "model"]
+    assert all(line["stream"] == 42 for line in lines)

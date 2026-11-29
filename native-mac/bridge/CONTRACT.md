@@ -32,6 +32,8 @@ arrival order. `params` may be omitted.
 | `trend` | `path`, `column` | `{text, slope_per_year, p_value, autocorrelated, boot_ci_low, boot_ci_high}` |
 | `methods` | `info: {…}` | `{text}` — the Methods paragraph |
 | `assistant_providers` | — | `{providers: [{id, label, kind, address, key_env, key_set, models, forwards}], selected}` — the engine's providers, named servers and hpc-agent forwards |
+| `ask_stream` | `question`, `model`, `max_turns`, `stream` | events (`{"event": {...}, "stream": n}`: a model turn, or a tool call) then `{text, events, stopped}` |
+| `ask_stop` | — | `{stopped: true}` — the running `ask_stream` stops between turns |
 | `ask` | `question`, `model` (default `NORMET_LLM`), `max_turns` | `{text, note?}` — one assistant turn over the engine's tools; `note` when no model is configured |
 | `fetch_meteo` | `sites: [{site, lat, lon}]`, `date_from`, `date_to`, `variables` | `{path, rows}` — Open-Meteo meteorology written as a CSV |
 | `inversion` | `path` (the folder's summary.json) | `{text}` — the engine's reading of a multi-receptor inversion |

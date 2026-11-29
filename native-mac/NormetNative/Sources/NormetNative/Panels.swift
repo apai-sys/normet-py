@@ -764,6 +764,13 @@ struct AssistantPanel: View {
                 .onSubmit { Task { await model.sendMessage() } }
             if model.assistantSending {
                 ProgressView().controlSize(.small)
+                Button {
+                    model.stopAssistant()
+                } label: {
+                    Image(systemName: "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .help(model.language.text("Stop this answer", "停止本次回答"))
             } else {
                 Button {
                     Task { await model.sendMessage() }

@@ -49,6 +49,10 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
 | **Settings** | Repository, interpreter, job folder, language. |
 
+The assistant answers as it goes: the bridge writes each tool call and each model
+turn as an event on the open request, so the column fills in rather than waiting,
+and the composer's stop button reaches the running answer.
+
 ## Checking the layout
 
 `NormetNative --snapshot <folder> --example my1` draws every panel offscreen

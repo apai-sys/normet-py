@@ -461,33 +461,86 @@ final class AppModel {
         draft = ""
     }
 
+    /// Ask, showing the answer as the engine works on it.
+    ///
+    /// The reply carries the final text; the events before it say what was called
+    /// and what each model turn said, so the column fills in instead of waiting.
     func sendMessage() async {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !assistantSending else { return }
         draft = ""
         messages.append(ChatMessage(role: .user, text: question))
+        var answer = ChatMessage(role: .assistant, text: "")
+        let answerId = answer.id
+        messages.append(answer)
         assistantSending = true
         defer { assistantSending = false }
         do {
-            var params: [String: JSONValue] = ["question": .string(question)]
+            var params: [String: JSONValue] = [
+                "question": .string(question), "stream": .int(Int.random(in: 1...1_000_000)),
+            ]
             if !assistantModel.isEmpty { params["model"] = .string(assistantModel) }
-            let raw = try await call("ask", params)
+            let raw = try await call("ask_stream", params, onEvent: { event in
+                await self.apply(event: event, to: answerId)
+            })
             if let note = raw["note"]?.stringValue, !note.isEmpty {
-                messages.append(ChatMessage(role: .assistant, text: note, steps: ["no model"]))
+                self.setText(note, of: answerId, steps: ["no model"])
                 return
             }
             let text = raw["text"]?.stringValue ?? ""
-            var steps: [String] = []
-            if let events = raw["events"]?.intValue, events > 0 {
-                steps = ["\(events) event\(events == 1 ? "" : "s")"]
+            answer.text = text.isEmpty ? "…" : text
+            if let index = messages.firstIndex(where: { $0.id == answerId }) {
+                messages[index] = answer
             }
-            messages.append(
-                ChatMessage(role: .assistant, text: text.isEmpty ? "…" : text, steps: steps))
+            assistantProviders = assistantProviders  // a model answered: the catalogue stands
         } catch {
-            messages.append(
-                ChatMessage(role: .assistant, text: error.localizedDescription,
-                            steps: ["failed"], failed: true))
+            self.setText(error.localizedDescription, of: answerId, steps: ["failed"], failed: true)
         }
+    }
+
+    /// One event from a running answer: what it called, or what it said so far.
+    private func apply(event: JSONValue, to id: UUID) async {
+        guard let object = event.objectValue else { return }
+        switch object["type"]?.stringValue {
+        case "tool":
+            let name = object["name"]?.stringValue ?? "tool"
+            let failed = !(object["error"]?.stringValue ?? "").isEmpty
+            appendStep(failed ? "\(name) ✗" : name, to: id)
+        case "model":
+            if let text = object["text"]?.stringValue, !text.isEmpty {
+                setText(text, of: id)
+            }
+            if let calls = object["calls"]?.arrayValue, !calls.isEmpty {
+                for call in calls {
+                    if let name = call["name"]?.stringValue { appendStep(name, to: id) }
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func appendStep(_ step: String, to id: UUID) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        if messages[index].steps.last != step { messages[index].steps.append(step) }
+    }
+
+    private func setText(_ text: String, of id: UUID, steps: [String] = [],
+                         failed: Bool = false) {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        messages[index].text = text
+        messages[index].failed = failed
+        if !steps.isEmpty { messages[index].steps = steps }
+    }
+
+    /// Stop the answer that is running: the engine stops between turns.
+    func stopAssistant() {
+        Task { try? await clientWriteOnly("ask_stop") }
+    }
+
+    private func clientWriteOnly(_ method: String) async throws {
+        guard let client else { return }
+        try await client.writeOnly(method)
     }
 
     // MARK: - Data Studio
@@ -696,11 +749,12 @@ final class AppModel {
 
     // MARK: - Plumbing
 
-    private func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws
+    private func call(_ method: String, _ params: [String: JSONValue] = [:],
+                      onEvent: (@Sendable (JSONValue) async -> Void)? = nil) async throws
         -> JSONValue
     {
         guard let client else { throw BridgeError.notStarted }
-        return try await client.call(method, params)
+        return try await client.call(method, params, onEvent: onEvent)
     }
 
     private func perform(_ body: @escaping @MainActor () async throws -> Void) async {

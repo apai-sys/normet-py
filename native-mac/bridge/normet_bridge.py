@@ -508,6 +508,69 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
     return {"providers": providers, "selected": os.environ.get("NORMET_LLM", "")}
 
 
+# Set by `ask_stop`, read by a running `ask_stream`: one answer at a time, as the
+# assistant asks one question at a time.
+_STOP = threading.Event()
+
+
+def _emit(event: dict[str, Any], stream: Any) -> None:
+    """A line the client reads while its request is still running."""
+    _send({"event": event, "stream": stream})
+
+
+def _assistant_stop(_params: dict[str, Any]) -> dict[str, Any]:
+    """Ask the running answer to stop after the turn it is in."""
+    _STOP.set()
+    return {"stopped": True}
+
+
+def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
+    """One assistant turn, reporting what it does as it does it.
+
+    The reply carries the final text; before it, each model turn and each tool call
+    is written as an event on the same connection, so the column can show the
+    answer arriving and the tools behind it. `ask_stop` sets the flag this call
+    passes to the engine, which stops between turns.
+    """
+    from normet.agent import llm
+    from normet.agent.tools import Tools
+
+    name = str(params.get("model") or os.environ.get("NORMET_LLM", "")).strip()
+    stream = params.get("stream")
+    if not name:
+        return {
+            "text": "",
+            "note": "No model configured: set NORMET_LLM=provider:model "
+            "(and the provider's key) and try again.",
+        }
+    question = str(params.get("question", "")).strip()
+    if not question:
+        raise ValueError("ask a question")
+    _STOP.clear()
+    tools = Tools()
+    specs: list[Any] = []
+    for method in ("list_examples", "inspect_data", "read_result", "trend", "jobs"):
+        fn = getattr(tools, method, None)
+        if callable(fn):
+            specs.append(llm.as_tool(fn))
+    messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
+
+    def on_event(event: dict[str, Any]) -> None:
+        _emit(event, stream)
+
+    turn = llm.converse(
+        llm.Model(name),
+        specs,
+        "You are normet's assistant. Answer from the tools' results; quote their numbers. "
+        "Call a tool when the question needs one.",
+        messages,
+        max_turns=int(params.get("max_turns", 6)),
+        on_event=on_event,
+        stop=_STOP,
+    )
+    return {"text": turn.text or "", "events": len(turn.events), "stopped": _STOP.is_set()}
+
+
 def _assistant_info(_params: dict[str, Any]) -> dict[str, Any]:
     """What the assistant will answer with: the model the environment names."""
     name = str(os.environ.get("NORMET_LLM", "")).strip()
@@ -884,7 +947,21 @@ def _cancel(params: dict[str, Any]) -> dict[str, Any]:
 
 #: Handlers that retrain or resample: seconds to minutes, so they run off the
 #: protocol thread and the app can still poll a job meanwhile.
-ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend", "network", "fetch_meteo"})
+# Anything that can take longer than a poll, or that writes events while it runs:
+# the read loop stays free, so `ask_stop` answers a running `ask_stream`.
+ASYNC_METHODS = frozenset(
+    {
+        "rolling",
+        "pdp",
+        "uncertainty",
+        "trend",
+        "network",
+        "fetch_meteo",
+        "ask",
+        "assistant_providers",
+        "ask_stream",
+    }
+)
 
 
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -910,6 +987,8 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "fetch_meteo": _fetch_meteo,
     "ask": _assistant_reply,
     "assistant_info": _assistant_info,
+    "ask_stream": _assistant_stream,
+    "ask_stop": _assistant_stop,
     "assistant_providers": _assistant_providers,
     "methods": _methods,
 }
