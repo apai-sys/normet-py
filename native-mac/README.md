@@ -40,6 +40,7 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 | **Synthetic control** | A pooled panel: treated unit and cutoff, `normet scm` (ASCM), observed against synthetic charted after it runs. |
 | **Benchmark** | A synthetic record whose emission trajectory is known (F1–F5), generated ready to de-weather and score. |
 | **Polar** | The loaded table binned by wind direction and speed: each cell's mean of the chosen value, drawn as a direction × speed grid. |
+| **Transport** | A multi-receptor footprint inversion (`normet invert-footprints`): one `NAME=path` footprint per line and a wide series table, read back as the engine's own summary. |
 | **Network** | A pooled table through the multisite world model: each site's share of de-weathered variance carried by the shared regional plume. |
 | **Report** | The engine's own HTML report of a run archive (`normet report`), written beside the archive and opened in the browser. |
 | **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here. |

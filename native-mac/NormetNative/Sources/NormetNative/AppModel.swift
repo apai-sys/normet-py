@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark, polar, report, network
+    case scm, benchmark, polar, report, network, transport
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -26,6 +26,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .polar: language.text("Polar", "极坐标")
         case .report: language.text("Report", "报告")
         case .network: language.text("Network", "网络")
+        case .transport: language.text("Transport", "输送")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -49,6 +50,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .polar: "wind"
         case .report: "doc.richtext"
         case .network: "point.3.filled.connected.trianglepath.dotted"
+        case .transport: "wind.circle"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -98,6 +100,11 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // A multi-receptor footprint inversion
+    var footprintSpecs: String = ""
+    var transportSeries: String?
+    var inversionText: String = ""
 
     // A network of stations: the multisite world model's split
     var networkPanelPath: String?
@@ -282,6 +289,10 @@ final class AppModel {
             await readResult(path)
             if job.label == "scm" { scmSeries = series }  // the SCM panel draws its own
             if job.label == "benchmark" { benchSeries = series }
+            if job.label == "invert",
+               let summary = job.files.first(where: { $0.hasSuffix("summary.json") }) {
+                await readInversion(summary)
+            }
             if job.label == "report" {
                 reportPath = job.files.first { $0.hasSuffix(".html") }
             }
@@ -323,6 +334,28 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Transport
+
+    func runInversion() async {
+        guard let series = transportSeries else { return }
+        let specs = footprintSpecs
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !specs.isEmpty else { return }
+        var command = ["invert-footprints"]
+        for spec in specs { command += ["--footprint", spec] }
+        command += ["--series", series, "--out", "inversion"]
+        await start(command, label: "invert")
+    }
+
+    func readInversion(_ summary: String) async {
+        await perform {
+            let raw = try await self.call("inversion", ["path": .string(summary)])
+            self.inversionText = raw["text"]?.stringValue ?? ""
         }
     }
 

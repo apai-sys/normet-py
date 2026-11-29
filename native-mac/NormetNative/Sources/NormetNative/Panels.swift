@@ -58,6 +58,7 @@ struct RootView: View {
         case .polar: PolarPanel(model: model)
         case .report: ReportPanel(model: model)
         case .network: NetworkPanel(model: model)
+        case .transport: TransportPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -399,6 +400,56 @@ struct WorldModelPanel: View {
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
             }
+        }
+    }
+}
+
+// MARK: - Transport
+
+struct TransportPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.language.text(
+                "Joint inversion of several receptors' footprints: one source field fitted to every "
+                    + "site's series. One footprint per line, as NAME=path.",
+                "多受体足迹联合反演：一个源场同时拟合各站点序列。每行一个足迹，写作 NAME=path。"))
+                .foregroundStyle(.secondary)
+            TextEditor(text: $model.footprintSpecs)
+                .font(.callout.monospaced())
+                .frame(minHeight: 90)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            HStack {
+                Button(model.language.text("Open the wide series…", "打开宽表序列…")) { chooseSeries() }
+                if let series = model.transportSeries {
+                    Text((series as NSString).lastPathComponent)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.language.text("Invert", "反演")) {
+                    Task { await model.runInversion() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.transportSeries == nil || model.footprintSpecs.isEmpty || model.busy)
+            }
+            if !model.inversionText.isEmpty {
+                GroupBox(model.language.text("The engine's reading", "引擎的解读")) {
+                    Text(model.inversionText)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func chooseSeries() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.transportSeries = url.path
         }
     }
 }
