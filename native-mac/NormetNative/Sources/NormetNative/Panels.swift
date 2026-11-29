@@ -588,7 +588,7 @@ struct AssistantPanel: View {
                 Button {
                     Task {
                         await model.loadAssistantProviders()
-                        await model.loadAssistantModels()
+                        await model.loadAssistantModels(refresh: true)
                     }
                 } label: {
                     Image(systemName: "arrow.clockwise")

@@ -747,6 +747,10 @@ def _assistant_models(params: dict[str, Any]) -> dict[str, Any]:
             from normet.gui import assistant_cli
         except Exception as exc:  # noqa: BLE001
             return {"provider": provider, "ok": False, "error": str(exc), "models": []}
+        if params.get("refresh"):
+            # A command-line agent's own list changes with the analyst's plan (agy
+            # ships a model without a release of this package): read it again.
+            assistant_cli.forget_model_cache()
         for name in assistant_cli.models(agent):
             models.append(
                 {

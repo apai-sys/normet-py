@@ -213,6 +213,71 @@ def _codex_cache() -> list[dict[str, Any]]:
     return [m for m in models or [] if isinstance(m, dict) and m.get("slug")]
 
 
+#: The effort suffixes agy puts on a model's name in `agy models`: one entry per
+#: (model, effort), so the list is grouped back into models here.
+_AGY_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
+
+#: What `agy models` said, once per process: the command is a network call, and the
+#: list changes only when the plan does. Cleared by :func:`forget_model_cache`.
+_AGY_CATALOGUE: dict[str, tuple[str, ...]] | None = None
+
+
+def _agy_catalogue() -> dict[str, tuple[str, ...]]:
+    """Model -> the efforts agy offers it at, as `agy models` reports it now.
+
+    The CLI lists one line per (model, effort) pair -- ``gemini-4-neon-high``,
+    ``gemini-4-neon-low`` -- so the table this module used to pin by hand went
+    stale as soon as agy shipped a model. Reading the CLI is the only source that
+    cannot: a plan's models change without a release of this package.
+    """
+    global _AGY_CATALOGUE
+    if _AGY_CATALOGUE is not None:
+        return _AGY_CATALOGUE
+    command = find_cli(AGENTS["agy"][0])
+    if not command:
+        _AGY_CATALOGUE = dict(AGY_EFFORTS)
+        return _AGY_CATALOGUE
+    try:
+        done = subprocess.run(
+            [command, "models"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=_env_with(command, dict(os.environ)),
+        )
+    except (OSError, subprocess.SubprocessError):
+        _AGY_CATALOGUE = dict(AGY_EFFORTS)
+        return _AGY_CATALOGUE
+    found: dict[str, list[str]] = {}
+    for line in (done.stdout or "").splitlines():
+        slug = line.split("\t", 1)[0].strip()
+        if not slug or " " in slug:
+            continue
+        base, effort = slug, ""
+        for suffix in _AGY_SUFFIXES:
+            if slug.endswith("-" + suffix):
+                base, effort = slug[: -len(suffix) - 1], suffix
+                break
+        levels = found.setdefault(base, [])
+        if effort and effort not in levels:
+            levels.append(effort)
+    if not found:
+        _AGY_CATALOGUE = dict(AGY_EFFORTS)
+    else:
+        order = ("low", "medium", "high", "xhigh", "max")
+        _AGY_CATALOGUE = {
+            base: tuple(sorted(levels, key=order.index)) for base, levels in found.items()
+        }
+    return _AGY_CATALOGUE
+
+
+def forget_model_cache() -> None:
+    """Read the agents' model lists again on the next :func:`models` call."""
+    global _AGY_CATALOGUE
+    _AGY_CATALOGUE = None
+    _FOUND.clear()
+
+
 def models(agent: str) -> tuple[str, ...]:
     """The models an agent is offered with; "default" is the agent's own choice."""
     if agent == "claude-code":
@@ -220,7 +285,7 @@ def models(agent: str) -> tuple[str, ...]:
     if agent == "codex":
         return ("default", *(m["slug"] for m in _codex_cache() if m.get("visibility") == "list"))
     if agent == "agy":
-        return tuple(AGY_EFFORTS)
+        return tuple(_agy_catalogue())
     return COPILOT_MODELS
 
 
@@ -240,7 +305,7 @@ def efforts(agent: str, model: str) -> tuple[str, ...]:
                     return levels
         return CODEX_EFFORTS
     if agent == "agy":
-        return AGY_EFFORTS.get(model, ())
+        return _agy_catalogue().get(model, ())
     return () if model in COPILOT_MODELS else COPILOT_EFFORTS
 
 

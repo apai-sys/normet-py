@@ -455,7 +455,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is absent; its answer is the agent's own reading, the window's tools not
   being attached to it.
 ### Fixed
-- **The native app's bridge link, and its sidebar.** Three defects found by
+- **A command-line agent's model list is read from the agent, so it no longer goes
+  stale.** agy's models were a hand-written table pinned to `agy models` of
+  2026-10, so a model the plan gained afterwards (Neon, Carbon, Hydrogen) never
+  appeared — in the window or in the native app, since both read that table. The
+  list now comes from `agy models` itself, with its one line per (model, effort)
+  grouped back into a model and the efforts it takes, cached per process and
+  re-read by the model list's refresh (the window rebuilds its agent entries with
+  it; the bridge re-reads when the app's refresh button asks). Codex was already
+  read from its own cache; Claude Code's and Copilot's lists are aliases, and stay
+  as they are.
+ Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran
   on a task that was never scheduled under `open`, so the app connected, wrote its
   first request and waited for an answer already in the pipe (the reply is now

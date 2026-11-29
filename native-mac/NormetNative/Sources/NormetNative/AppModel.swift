@@ -466,13 +466,14 @@ final class AppModel {
     /// Read what the chosen agent serves now: a cluster's forwards, a local server's
     /// catalogue, the window's list for an API provider. A server that does not
     /// answer keeps its reason, so the header says why nothing is offered.
-    func loadAssistantModels() async {
+    func loadAssistantModels(refresh: Bool = false) async {
         guard client != nil, !assistantProviderId.isEmpty else { return }
         assistantReadingModels = true
         defer { assistantReadingModels = false }
         var params: [String: JSONValue] = ["provider": .string(assistantProviderId)]
         if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
         if !assistantKey.isEmpty { params["api_key"] = .string(assistantKey) }
+        if refresh { params["refresh"] = .bool(true) }
         guard let raw = try? await call("assistant_models", params) else { return }
         assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
         assistantCatalogueError = raw["error"]?.stringValue ?? ""

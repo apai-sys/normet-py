@@ -2607,9 +2607,24 @@ class AssistantDock(QDockWidget):
         self._close_cli()
 
     def _refresh_models(self) -> None:
-        """The list follows hpc-agent: a model it forwards now is in it, one it stopped
-        forwarding is not (the one chosen stays, so a typed name is never lost)."""
+        """The list follows the agents: a model hpc-agent forwards now, or one a
+        command-line agent has started offering (agy's plan changes without a release
+        of this package), is in it; one no longer offered is not. The one chosen
+        stays, so a typed name is never lost."""
         clusters, live = llm.hpc_clusters(), llm.hpc_models()
+        # Read the agents' own lists again: agy answers with what its plan has now,
+        # which no release of this package tracks. The agent entries are rebuilt
+        # from the fresh list, the API/hpc ones below follow hpc-agent.
+        from .assistant_cli import choices, forget_model_cache
+
+        forget_model_cache()
+        self.model_box.blockSignals(True)
+        for label in list(self._agents):
+            index = self.model_box.findText(label)
+            if index >= 0:
+                self.model_box.removeItem(index)
+        self._agents = {label: (agent, model) for label, agent, model in choices()}
+        self.model_box.insertItems(self.model_box.count() - 2, list(self._agents))
         current = self.model_box.currentText()
         self.model_box.blockSignals(True)
         for i in reversed(range(self.model_box.count())):

@@ -400,3 +400,37 @@ def test_a_command_line_agent_lists_its_own_models(bridge):
     assert reply["result"]["models"][0]["efforts"] == list(
         assistant_cli.efforts("claude-code", assistant_cli.models("claude-code")[0])
     )
+
+
+def test_a_command_line_agent_s_models_come_from_its_own_cli(bridge, monkeypatch):
+    """agy's list is read from `agy models`, so a new model appears without a release."""
+    from normet.gui import assistant_cli
+
+    assistant_cli.forget_model_cache()
+    monkeypatch.setattr(assistant_cli, "find_cli", lambda command: "/tmp/fake-agy")
+    monkeypatch.setattr(
+        assistant_cli.subprocess,
+        "run",
+        lambda *a, **k: type(
+            "Done",
+            (),
+            {
+                "stdout": (
+                    "Fetching available models...\n"
+                    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+                    "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+                    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n"
+                    "gemini-pro-orchestrator\tOrchestrator (Carbon)\n"
+                )
+            },
+        )(),
+    )
+    reply = bridge.handle(
+        {"id": 1, "method": "assistant_models", "params": {"provider": "cli:agy", "refresh": True}}
+    )
+    assert reply["ok"], reply
+    names = [m["name"] for m in reply["result"]["models"]]
+    assert "cli:agy:gemini-4-neon" in names and "cli:agy:gemini-4-hydrogen" in names
+    neon = next(m for m in reply["result"]["models"] if m["name"].endswith("gemini-4-neon"))
+    assert neon["efforts"] == ["low", "high"]
+    assistant_cli.forget_model_cache()
