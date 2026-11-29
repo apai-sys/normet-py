@@ -31,9 +31,15 @@ arrival order. `params` may be omitted.
 | `readings` | `path`, `kind` | `{text}` — the engine's reading of a result |
 | `trend` | `path`, `column` | `{text, slope_per_year, p_value, autocorrelated, boot_ci_low, boot_ci_high}` |
 | `methods` | `info: {…}` | `{text}` — the Methods paragraph |
+| `rolling` | `run`, `window_days`, `step_days`, `n_samples` | `{path, series}` — rolling normalisation of a run archive |
+| `pdp` | `run`, `vars` | `{path, series}` — partial dependence |
+| `uncertainty` | `run`, `n_models`, `n_samples` | `{text}` — the weather/model-form decomposition |
 
 `JobStatus` is `{id, state, label, command, elapsed, folder, files, tail}`, with
 `state` one of `running`, `done`, `failed`, `unknown`.
+
+`rolling`, `pdp`, `uncertainty` and `trend` retrain or resample and run on their
+own thread, so the bridge still answers while one is working.
 
 `readings.kind` is one of `normalised` (`do_all`/`deweather` are aliases),
 `decomposition`, `events`, `cv`, `world_model`, or anything else for a plain

@@ -129,3 +129,13 @@ def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatc
 def test_an_unknown_method_is_an_error_not_a_crash(bridge):
     reply = bridge.handle({"id": 9, "method": "nope", "params": {}})
     assert reply == {"id": 9, "ok": False, "error": "unknown method 'nope'"}
+
+
+def test_the_run_archive_steps_are_offered_and_guarded(bridge):
+    """Three steps have no CLI command: they load a run archive and call the library."""
+    for method in ("rolling", "pdp", "uncertainty"):
+        assert method in bridge.HANDLERS
+        assert method in bridge.ASYNC_METHODS
+        reply = bridge.handle({"id": 1, "method": method, "params": {}})
+        assert reply["ok"] is False  # no archive given
+        assert "KeyError" in reply["error"] or "run" in reply["error"]

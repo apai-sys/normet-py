@@ -34,6 +34,9 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 | **Trend** | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one result column. |
 | **Events** | Anomalous-episode detection on the normalised series. |
 | **World model** | The separable latent model (`normet world-model`): fit, de-weather, and the separability certificate. |
+| **Rolling** | Rolling-window normalisation of a run archive: the trend that does not depend on one model. |
+| **PDP** | Partial dependence of the run's model on its own variables. |
+| **Uncertainty** | The estimate's spread split into weather resampling, model form and their interaction. |
 | **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here. |
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
 | **Settings** | Repository, interpreter, job folder, language. |
@@ -43,10 +46,8 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 Development (a checkout with Python):
 
 ```bash
-cd native-mac/NormetNative
-swift build -c release
-swift test
-open .build/debug/NormetNative.app   # or run .build/debug/NormetNative
+native-mac/tools/build_app.sh          # dist/Normet.app
+native-mac/tools/test_app.sh           # the Swift tests
 ```
 
 The app finds the checkout it was built in, so the bridge and `src/` resolve
@@ -66,6 +67,8 @@ without it the app refers to the checkout.
 
 ## Tests
 
-`swift test` runs in seconds and needs no engine: the wire models, the
-chart-point reduction and the launch-option logic. The bridge's own behaviour is
+`tools/test_app.sh` runs in seconds and needs no engine: the wire models and the
+chart-point reduction. (It builds, strips the AppleDouble sidecars a checkout on
+exFAT leaves in the bundle, then tests — `codesign` refuses those sidecars, which
+is also why `build_app.sh` strips them before signing.) The bridge's own behaviour is
 covered by `tests/test_native_bridge.py` in the repository's pytest suite.

@@ -184,11 +184,15 @@ class Jobs:
         folder = os.path.join(self.home, job_id)
         meta = self._meta(job_id)
         state, elapsed = self._state(job_id)
-        files = sorted(
-            os.path.join(folder, name)
-            for name in os.listdir(folder)
-            if name not in ("job.json", "stdout.txt", "stderr.txt")
-        ) if os.path.isdir(folder) else []
+        files = (
+            sorted(
+                os.path.join(folder, name)
+                for name in os.listdir(folder)
+                if name not in ("job.json", "stdout.txt", "stderr.txt")
+            )
+            if os.path.isdir(folder)
+            else []
+        )
         tail = ""
         for name in ("stderr.txt", "stdout.txt"):
             path = os.path.join(folder, name)
@@ -225,7 +229,11 @@ class Jobs:
         if not os.path.isdir(self.home):
             return []
         return sorted(
-            (name for name in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, name))),
+            (
+                name
+                for name in os.listdir(self.home)
+                if os.path.isdir(os.path.join(self.home, name))
+            ),
             reverse=True,
         )
 
@@ -440,6 +448,83 @@ def _examples(_params: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _load_run(path: str) -> Any:
+    from normet.utils.provenance import load_run
+
+    run = load_run(path)
+    if run.model is None or run.df_prep is None:
+        raise ValueError("this run archive holds no model and prepared table")
+    return run
+
+
+def _write_beside(run_path: str, name: str, frame: Any) -> str:
+    folder = os.path.dirname(os.path.abspath(run_path))
+    path = os.path.join(folder, name)
+    frame.to_csv(path)
+    return path
+
+
+def _rolling(params: dict[str, Any]) -> dict[str, Any]:
+    """Rolling-window normalisation of a run archive, as a charted series."""
+    from normet import rolling
+
+    run = _load_run(str(params["run"]))
+    frame = rolling(
+        run.df_prep,
+        run.model,
+        window_days=int(params.get("window_days", 14)),
+        rolling_every=int(params.get("step_days", 7)),
+        n_samples=int(params.get("n_samples", 100)),
+    )
+    path = _write_beside(str(params["run"]), "rolling.csv", frame)
+    return {"path": path, "series": _series({"path": path})}
+
+
+def _pdp(params: dict[str, Any]) -> dict[str, Any]:
+    """Partial dependence of the run's model on its own variables."""
+    from normet import pdp
+
+    run = _load_run(str(params["run"]))
+    variables = [str(v) for v in (params.get("vars") or []) if str(v) in run.df_prep.columns]
+    frame = pdp(run.df_prep, run.model, var_list=variables or None, n_cores=1)
+    path = _write_beside(str(params["run"]), "pdp.csv", frame)
+    return {"path": path, "series": _series({"path": path})}
+
+
+def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
+    """Model-form against weather uncertainty, as the engine's own summary text."""
+    from normet import decompose_uncertainty
+
+    run = _load_run(str(params["run"]))
+    config = dict(run.metadata.get("config") or {})
+    # A prepared table carries the target as `value`; the run's config names the
+    # column it was read from, which is no longer a column after preparation.
+    target = str(params.get("target") or "value")
+    if target not in run.df_prep.columns and "value" in run.df_prep.columns:
+        target = "value"
+    # The run archive records the covariates as the CLI received them (a comma
+    # separated string); the engine wants the list.
+    raw = params.get("covariates") or config.get("covariates") or []
+    covariates = [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)
+    if not covariates:
+        raise ValueError("this run archive records no covariates; pass them explicitly")
+    result = decompose_uncertainty(
+        run.df_prep,
+        target,
+        covariates=covariates,
+        n_models=int(params.get("n_models", 5)),
+        n_samples=int(params.get("n_samples", 100)),
+        n_cores=1,
+    )
+    summary = result.summary() if hasattr(result, "summary") else result
+    if hasattr(summary, "to_csv"):
+        frame = summary if hasattr(summary, "index") else None
+        text = frame.to_string() if frame is not None else str(summary)
+    else:
+        text = str(summary)
+    return {"text": text}
+
+
 def _info(_params: dict[str, Any]) -> dict[str, Any]:
     import platform
 
@@ -493,12 +578,20 @@ def _cancel(params: dict[str, Any]) -> dict[str, Any]:
     return jobs().cancel(str(params.get("id")))
 
 
+#: Handlers that retrain or resample: seconds to minutes, so they run off the
+#: protocol thread and the app can still poll a job meanwhile.
+ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend"})
+
+
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "ping": lambda params: {"ok": True, "version": _info({})["version"]},
     "info": _info,
     "examples": _examples,
     "materialise": _materialise,
     "trend": _trend,
+    "rolling": _rolling,
+    "pdp": _pdp,
+    "uncertainty": _uncertainty,
     "load": _load,
     "inspect": _inspect,
     "start": _start,
@@ -540,7 +633,10 @@ def serve(stdin: Any = None) -> None:
         except ValueError as exc:
             _send({"id": None, "ok": False, "error": f"bad JSON: {exc}"})
             continue
-        _send(handle(request))
+        if request.get("method") in ASYNC_METHODS:
+            threading.Thread(target=lambda req=request: _send(handle(req)), daemon=True).start()
+        else:
+            _send(handle(request))
 
 
 def main() -> int:

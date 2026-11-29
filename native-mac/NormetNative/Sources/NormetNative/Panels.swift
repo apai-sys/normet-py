@@ -49,6 +49,9 @@ struct RootView: View {
         case .trend: TrendPanel(model: model)
         case .events: EventsPanel(model: model)
         case .worldModel: WorldModelPanel(model: model)
+        case .rolling: RollingPanel(model: model)
+        case .pdp: PDPPanel(model: model)
+        case .uncertainty: UncertaintyPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -389,6 +392,116 @@ struct WorldModelPanel: View {
             }
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Steps that read a run archive
+
+/// A run archive is what `do-all --run-path` wrote: the model and the table it was
+/// trained on. Each step below loads it and runs the library call that has no CLI
+/// command of its own.
+struct RunArchiveHeader: View {
+    @Bindable var model: AppModel
+    var language: Language
+
+    var body: some View {
+        HStack {
+            Button(language.text("Open a run archive…", "打开运行档案…")) { choose() }
+            if let run = model.runArchive {
+                Text((run as NSString).lastPathComponent)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.data]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.chooseRun(url.path)
+        }
+    }
+}
+
+struct RollingPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            RunArchiveHeader(model: model, language: model.language)
+            Text(model.language.text(
+                "14-day windows every 7 days, each fitted from its own starts: the trend that "
+                    + "does not depend on one model.",
+                "14 天窗口、每 7 天滚动，每个窗口独立拟合：不依赖单一模型的趋势。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Run the rolling normalisation", "运行滚动归一化")) {
+                Task { await model.runRolling() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.runArchive == nil)
+            if let series = model.rollingSeries {
+                SeriesChart(
+                    payload: series,
+                    names: series.drawable(["observed", "window_01", "window_02"], limit: 3),
+                    language: model.language)
+            }
+        }
+    }
+}
+
+struct PDPPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            RunArchiveHeader(model: model, language: model.language)
+            Text(model.language.text(
+                "What the model predicts as one covariate is moved, the others held as they are.",
+                "其他协变量保持原样时，模型随某一个协变量变化给出的预测。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Compute partial dependence", "计算部分依赖")) {
+                Task { await model.runPDP() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.runArchive == nil)
+            if let series = model.pdpSeries {
+                SeriesChart(
+                    payload: series,
+                    names: series.drawable(["pdp_mean"], limit: 1),
+                    language: model.language)
+            }
+        }
+    }
+}
+
+struct UncertaintyPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            RunArchiveHeader(model: model, language: model.language)
+            Text(model.language.text(
+                "How much of the estimate's spread is the weather resampling, how much the model "
+                    + "form, and how much their interaction.",
+                "估计值的不确定性中有多少来自气象重采样、多少来自模型形式、多少来自两者交互。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Decompose the uncertainty", "分解不确定性")) {
+                Task { await model.runUncertainty() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.runArchive == nil)
+            if !model.uncertaintyText.isEmpty {
+                GroupBox(model.language.text("Summary", "汇总")) {
+                    Text(model.uncertaintyText)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }

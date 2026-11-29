@@ -392,9 +392,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   charted natively, with the engine's readings), Decompose, Trend (the engine's
   Mann–Kendall/Theil–Sen result), Events, World model (with its separability
   certificate), Jobs, Methods and Settings, in English and Chinese.
+  Three steps that have no CLI command -- rolling normalisation, partial
+  dependence and the weather/model-form uncertainty decomposition -- load a run
+  archive (`do-all --run-path`) through the bridge and run as library calls on
+  their own thread, so the app still answers while they work.
   `native-mac/tools/build_app.sh` assembles `dist/Normet.app`, `--embed-engine`
-  makes it self-contained. `swift test` pins the wire vocabulary and the drawing
-  reduction; `tests/test_native_bridge.py` covers the bridge in the pytest suite.
+  makes it self-contained; `tools/test_app.sh` builds, strips the AppleDouble
+  sidecars a checkout on exFAT leaves in the test bundle, and runs the Swift
+  tests, which pin the wire vocabulary and the drawing reduction.
+  `tests/test_native_bridge.py` covers the bridge in the pytest suite.
 ### Added
 - **The rest of the new methods are in the window.** Five gaps closed, each where the
   question it answers is already asked:

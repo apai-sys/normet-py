@@ -3,7 +3,8 @@ import Observation
 
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
-    case data, model, normalise, decompose, trend, events, worldModel, jobs, methods, settings
+    case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
+    case jobs, methods, settings
 
     var id: String { rawValue }
 
@@ -16,6 +17,9 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .trend: language.text("Trend", "趋势")
         case .events: language.text("Events", "事件")
         case .worldModel: language.text("World model", "世界模型")
+        case .rolling: language.text("Rolling", "滚动")
+        case .pdp: language.text("PDP", "部分依赖")
+        case .uncertainty: language.text("Uncertainty", "不确定性")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -31,6 +35,9 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .trend: "chart.line.uptrend.xyaxis"
         case .events: "bolt"
         case .worldModel: "circle.hexagongrid"
+        case .rolling: "calendar.badge.clock"
+        case .pdp: "chart.xyaxis.line"
+        case .uncertainty: "square.stack.3d.up"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -80,6 +87,12 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // Steps that read a run archive (they are library calls, not CLI commands)
+    var runArchive: String?
+    var rollingSeries: SeriesPayload?
+    var pdpSeries: SeriesPayload?
+    var uncertaintyText: String = ""
 
     var panel: Panel = .data
     var busy: Bool { job.map { !$0.isFinished } ?? false }
@@ -268,6 +281,47 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Run-archive steps
+
+    func chooseRun(_ path: String) {
+        runArchive = path
+        rollingSeries = nil
+        pdpSeries = nil
+        uncertaintyText = ""
+        status = path
+    }
+
+    func runRolling() async {
+        guard let run = runArchive else { return }
+        await perform {
+            let raw = try await self.call("rolling", [
+                "run": .string(run), "window_days": .int(14), "step_days": .int(7),
+                "n_samples": .int(self.samples),
+            ])
+            self.rollingSeries = SeriesPayload(raw["series"] ?? .null)
+        }
+    }
+
+    func runPDP() async {
+        guard let run = runArchive else { return }
+        await perform {
+            let raw = try await self.call("pdp", [
+                "run": .string(run), "vars": .array(self.covariates.sorted().map { .string($0) }),
+            ])
+            self.pdpSeries = SeriesPayload(raw["series"] ?? .null)
+        }
+    }
+
+    func runUncertainty() async {
+        guard let run = runArchive else { return }
+        await perform {
+            let raw = try await self.call("uncertainty", [
+                "run": .string(run), "n_models": .int(5), "n_samples": .int(self.samples),
+            ])
+            self.uncertaintyText = raw["text"]?.stringValue ?? ""
         }
     }
 
