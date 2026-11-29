@@ -26,6 +26,7 @@ Methods
 ``trend``     a trend of one result column (the engine's TrendResult).
 ``polar``     a table binned by wind direction and speed (the polar plot's numbers).
 ``network``   a pooled table through the multisite world model (regional/local split).
+``inversion`` a multi-receptor inversion folder, as the engine's own reading.
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -432,6 +433,31 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _inversion(params: dict[str, Any]) -> dict[str, Any]:
+    """A multi-receptor inversion folder read as the engine's own summary."""
+    import pandas as pd
+
+    from normet.agent import readings
+
+    folder = os.path.dirname(os.path.abspath(str(params["path"])))
+    summary_path = os.path.join(folder, "summary.json")
+    if not os.path.isfile(summary_path):
+        raise FileNotFoundError(f"no summary.json beside {params['path']}")
+    with open(summary_path, encoding="utf-8") as fh:
+        summary = json.load(fh)
+    if not isinstance(summary, dict):
+        raise ValueError("summary.json does not hold an object")
+    site_metrics = None
+    metrics_path = os.path.join(folder, "site_metrics.csv")
+    if os.path.isfile(metrics_path):
+        site_metrics = pd.read_csv(metrics_path)
+    regions = None
+    regions_path = os.path.join(folder, "regions.csv")
+    if os.path.isfile(regions_path):
+        regions = pd.read_csv(regions_path)
+    return {"text": readings.inversion_reading(summary, site_metrics=site_metrics, regions=regions)}
+
+
 def _polar(params: dict[str, Any]) -> dict[str, Any]:
     """A table binned by wind direction and speed: the window's polar plot, as numbers.
 
@@ -712,6 +738,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "readings": _readings,
     "polar": _polar,
     "network": _network,
+    "inversion": _inversion,
     "methods": _methods,
 }
 

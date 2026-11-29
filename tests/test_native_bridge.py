@@ -203,3 +203,24 @@ def test_network_splits_a_pooled_table(bridge, tmp_path):
     shares = [site["regional_share"] for site in result["sites"]]
     assert all(0.0 <= share <= 1.0 for share in shares)
     assert result["regional_factors"] == 1
+
+
+def test_an_inversion_folder_reads_as_the_engine_s_summary(bridge, tmp_path):
+    """A finished inversion is a folder: summary.json, and side tables when present."""
+    import json
+
+    import pandas as pd
+
+    folder = tmp_path / "inversion"
+    folder.mkdir()
+    (folder / "summary.json").write_text(
+        json.dumps({"sites": ["A", "B"], "regions": ["north"], "residual": 0.12})
+    )
+    pd.DataFrame({"site": ["A", "B"], "r2": [0.8, 0.7]}).to_csv(
+        folder / "site_metrics.csv", index=False
+    )
+    reply = bridge.handle(
+        {"id": 1, "method": "inversion", "params": {"path": str(folder / "summary.json")}}
+    )
+    assert reply["ok"], reply
+    assert "A" in reply["result"]["text"]
