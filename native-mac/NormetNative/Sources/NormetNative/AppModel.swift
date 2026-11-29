@@ -95,7 +95,8 @@ enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var panels: [Panel] { Panel.allCases.filter { $0.group == self } }
+    // The assistant is not a step in the sidebar: it is the column beside the panel.
+    var panels: [Panel] { Panel.allCases.filter { $0.group == self && $0 != .assistant } }
 }
 
 /// The session: the engine connection, the table loaded into it, the job on the
@@ -144,6 +145,11 @@ final class AppModel {
     // The assistant's conversation
     var messages: [ChatMessage] = []
     var draft: String = ""
+    var assistantModel: String = ""
+    var assistantConfigured = false
+    var assistantSending = false
+    /// The assistant's column, shown beside the panel (as cume's is).
+    var showAssistant = true
 
     // Fetching meteorology for a station
     var metSite: String = ""
@@ -396,20 +402,46 @@ final class AppModel {
 
     // MARK: - Assistant
 
+    func loadAssistantInfo() async {
+        guard client != nil else { return }
+        if let raw = try? await call("assistant_info") {
+            let configured = raw["model"]?.stringValue ?? ""
+            if assistantModel.isEmpty { assistantModel = configured }
+            assistantConfigured = !assistantModel.isEmpty
+        }
+    }
+
+    func newChat() {
+        messages.removeAll()
+        draft = ""
+    }
+
     func sendMessage() async {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty, !assistantSending else { return }
         draft = ""
-        messages.append(ChatMessage(role: "you", text: question))
-        await perform {
-            let raw = try await self.call("ask", ["question": .string(question)])
+        messages.append(ChatMessage(role: .user, text: question))
+        assistantSending = true
+        defer { assistantSending = false }
+        do {
+            var params: [String: JSONValue] = ["question": .string(question)]
+            if !assistantModel.isEmpty { params["model"] = .string(assistantModel) }
+            let raw = try await call("ask", params)
             if let note = raw["note"]?.stringValue, !note.isEmpty {
-                self.messages.append(ChatMessage(role: "assistant", text: note))
+                messages.append(ChatMessage(role: .assistant, text: note, steps: ["no model"]))
                 return
             }
-            self.messages.append(
-                ChatMessage(role: "assistant", text: raw["text"]?.stringValue ?? "")
-            )
+            let text = raw["text"]?.stringValue ?? ""
+            var steps: [String] = []
+            if let events = raw["events"]?.intValue, events > 0 {
+                steps = ["\(events) event\(events == 1 ? "" : "s")"]
+            }
+            messages.append(
+                ChatMessage(role: .assistant, text: text.isEmpty ? "…" : text, steps: steps))
+        } catch {
+            messages.append(
+                ChatMessage(role: .assistant, text: error.localizedDescription,
+                            steps: ["failed"], failed: true))
         }
     }
 
@@ -637,11 +669,17 @@ final class AppModel {
 }
 
 
-/// One line of the assistant's conversation.
+/// Who said it.
+enum ChatRole: Sendable, Equatable { case user, assistant }
+
+/// One line of the assistant's conversation, as the column draws it: the answer in
+/// Markdown, what it ran first, and whether it failed.
 struct ChatMessage: Identifiable, Sendable, Equatable {
     let id = UUID()
-    var role: String
+    var role: ChatRole
     var text: String
+    var steps: [String] = []
+    var failed = false
 }
 
 

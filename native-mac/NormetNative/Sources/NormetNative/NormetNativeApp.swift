@@ -22,6 +22,9 @@ struct NormetNativeApp: App {
                     .keyboardShortcut("o", modifiers: .command)
             }
             CommandMenu("Workflow") {
+                Button("Show or hide the AI assistant") { model.showAssistant.toggle() }
+                    .keyboardShortcut("a", modifiers: [.command, .option])
+                Divider()
                 Button("Train and normalise") { Task { await model.runDoAll() } }
                     .keyboardShortcut("r", modifiers: [.command])
                 Button("Decompose") { Task { await model.runDecompose() } }

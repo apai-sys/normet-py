@@ -399,6 +399,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   lists 22. `normet benchmark` gains `F6_interaction_dial` with its
   `--interaction-lambda` and `--floor-clip-quantile`, so the interaction dial the
   library and the window already offered is reachable from a script.
+### Added
+- **The native app's AI assistant, laid out as cume's is.** It is the column on the
+  right of every panel (⌥⌘A, or the toolbar button), not a step in the sidebar:
+  a header naming the model and what the answers are given, a transcript of
+  answers rendered as Markdown in bubbles — the user's right-aligned on the accent
+  colour, the assistant's left-aligned on the window background — with each
+  answer's tool events as chips above it, and a composer that grows to five lines
+  and keeps its shape while a question is being answered. The renderer is cume's
+  own `MarkdownText` (paragraphs, lists, fenced code, headings, inline
+  emphasis). The model is named in the header (or by `NORMET_LLM`), and the
+  bridge's new `assistant_info` says what the engine will answer with.
 ### Fixed
 - **The native app's bridge link, and its sidebar.** Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran

@@ -435,6 +435,13 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _assistant_info(_params: dict[str, Any]) -> dict[str, Any]:
+    """What the assistant will answer with: the model the environment names."""
+    name = str(os.environ.get("NORMET_LLM", "")).strip()
+    provider = name.partition(":")[0] if name else ""
+    return {"model": name, "provider": provider, "configured": bool(name)}
+
+
 def _assistant_reply(params: dict[str, Any]) -> dict[str, Any]:
     """One assistant turn, over the engine's own tools.
 
@@ -829,6 +836,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "inversion": _inversion,
     "fetch_meteo": _fetch_meteo,
     "ask": _assistant_reply,
+    "assistant_info": _assistant_info,
     "methods": _methods,
 }
 

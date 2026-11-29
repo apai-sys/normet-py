@@ -32,21 +32,39 @@ struct RootView: View {
                 }
             }
         } detail: {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Design.sectionGap) {
-                        if let error = model.errorText {
-                            ErrorBanner(text: error)
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Design.sectionGap) {
+                            if let error = model.errorText {
+                                ErrorBanner(text: error)
+                            }
+                            panel
+                            if model.busy || model.job != nil {
+                                JobStrip(model: model)
+                            }
                         }
-                        panel
-                        if model.busy || model.job != nil {
-                            JobStrip(model: model)
-                        }
+                        .padding(Design.padding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(Design.padding)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    StatusBar(model: model)
                 }
-                StatusBar(model: model)
+                if model.showAssistant {
+                    Divider()
+                    AssistantPanel(model: model)
+                        .frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.showAssistant.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.right")
+                    }
+                    .help(model.language.text("Show or hide the AI assistant (⌥⌘A)",
+                                               "显示/隐藏 AI 助手（⌥⌘A）"))
+                }
             }
             .navigationTitle((model.panel ?? .data).title(model.language))
         }
@@ -467,47 +485,193 @@ struct WorldModelPanel: View {
 
 // MARK: - Assistant
 
+/// The assistant's column, designed after cume's: a header naming the agent and what
+/// the answers are given, a transcript of Markdown answers in bubbles, and a composer
+/// that holds its shape while a question is being answered.
 struct AssistantPanel: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(model.language.text(
-                "Ask about the table or the analysis. The assistant works through the engine's "
-                    + "tools; it needs a model, NORMET_LLM=provider:model, the same spelling the "
-                    + "agent plugin uses.",
-                "就表格或分析提问。助手通过引擎的工具作答；需要配置模型 NORMET_LLM=provider:model，"
-                    + "与 agent 插件同一写法。"))
+        VStack(spacing: 0) {
+            header
+            Divider()
+            transcript
+            Divider()
+            composer
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task { await model.loadAssistantInfo() }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.text.bubble.right")
+                    .foregroundStyle(.secondary)
+                Text(model.language.text("AI assistant", "AI 助手")).font(.headline)
+                Spacer()
+                Button { model.newChat() } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.messages.isEmpty)
+                .help(model.language.text("New chat", "新对话"))
+            }
+            HStack(spacing: 6) {
+                if model.assistantConfigured {
+                    Chip(text: model.assistantModel, systemImage: "cpu", tint: .blue)
+                } else {
+                    Chip(text: model.language.text("no model", "未配置模型"),
+                         systemImage: "exclamationmark.triangle", tint: .orange)
+                }
+                Spacer()
+                // cume picks the agent from its catalogue; normet's model is named by
+                // the environment, so the field shows it and can name another.
+                TextField(model.language.text("provider:model", "provider:model"),
+                          text: $model.assistantModel)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospaced())
+                    .frame(maxWidth: 190)
+                    .onSubmit { model.assistantConfigured = !model.assistantModel.isEmpty }
+                    .help(model.language.text(
+                        "The model the assistant answers with (NORMET_LLM in the engine's environment)",
+                        "助手回答所用的模型（引擎环境中的 NORMET_LLM）"))
+            }
+            contextChip
+        }
+        .padding(12)
+    }
+
+    /// What the next question is asked about: the table and the target, which is what
+    /// the engine's tools see.
+    private var contextChip: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "paperclip")
+                .font(.caption2)
                 .foregroundStyle(.secondary)
+            Text(contextLabel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.quaternary.opacity(0.4), in: Capsule())
+        .help(model.language.text("The table and target the assistant is given",
+                                   "助手所获知的表格与目标"))
+    }
+
+    private var contextLabel: String {
+        let table = model.table.map {
+            "\((($0.source) as NSString).lastPathComponent) · \($0.rows.formatted()) rows"
+        }
+        let target = model.target.isEmpty ? nil : "target \(model.target)"
+        return (table ?? model.language.text("no table", "未载入表格"))
+            + (target.map { " · " + $0 } ?? "")
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(model.messages) { message in
-                        HStack {
-                            if message.role == "you" { Spacer() }
-                            Text(message.text)
-                                .padding(8)
-                                .background(
-                                    message.role == "you"
-                                        ? Color.accentColor.opacity(0.18)
-                                        : Color.secondary.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                                .textSelection(.enabled)
-                            if message.role != "you" { Spacer() }
-                        }
+                VStack(alignment: .leading, spacing: 12) {
+                    if model.messages.isEmpty { welcome }
+                    ForEach(model.messages) { message in bubble(message) }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(12)
+            }
+            .onChange(of: model.messages.last?.text) { _, _ in
+                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+        }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.language.text(
+                "Ask the assistant to work your data through the workflow.",
+                "让助手带你的数据走完整个工作流。"))
+                .foregroundStyle(.secondary)
+            Text(model.language.text(
+                "It uses the engine's tools — inspect the table, read a result, run a trend — "
+                    + "and quotes the numbers they return.",
+                "它会调用引擎的工具——查看表格、读取结果、跑趋势——并引用这些工具返回的数字。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if model.table == nil {
+                Text(model.language.text("Tip: open a table in the Data panel first.",
+                                         "提示：先在“数据”面板打开一张表。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !model.assistantConfigured {
+                Text(model.language.text(
+                    "Name a model above (or set NORMET_LLM=provider:model in the app's environment) "
+                        + "and give it its key; the assistant then answers through the engine's tools.",
+                    "在上方填写模型（或在 app 环境中设置 NORMET_LLM=provider:model）并提供密钥，"
+                        + "助手便会通过引擎的工具作答。"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func bubble(_ message: ChatMessage) -> some View {
+        VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 4) {
+            if !message.steps.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(message.steps.enumerated()), id: \.offset) { _, step in
+                        Text(step)
+                            .font(.caption2)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
                     }
                 }
             }
-            .frame(minHeight: 260)
             HStack {
-                TextField(model.language.text("Ask…", "提问…"), text: $model.draft)
-                    .onSubmit { Task { await model.sendMessage() } }
-                Button(model.language.text("Send", "发送")) {
-                    Task { await model.sendMessage() }
+                if message.role == .user { Spacer(minLength: 24) }
+                Group {
+                    if message.role == .assistant {
+                        MarkdownText(text: message.text)
+                            .foregroundStyle(message.failed ? Color.red : Color.primary)
+                    } else {
+                        Text(message.text)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.draft.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
+                .padding(10)
+                .background(
+                    message.role == .user
+                        ? Color.accentColor.opacity(0.15)
+                        : Color(nsColor: .windowBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+                if message.role == .assistant { Spacer(minLength: 24) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+    }
+
+    private var composer: some View {
+        HStack(spacing: 8) {
+            TextField(model.language.text("Message the assistant…", "给助手发消息…"),
+                      text: $model.draft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...5)
+                .onSubmit { Task { await model.sendMessage() } }
+            if model.assistantSending {
+                ProgressView().controlSize(.small)
+            } else {
+                Button {
+                    Task { await model.sendMessage() }
+                } label: {
+                    Image(systemName: "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                .help(model.language.text("Send", "发送"))
+            }
+        }
+        .padding(10)
     }
 }
 
