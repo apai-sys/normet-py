@@ -28,6 +28,7 @@ Methods
 ``network``   a pooled table through the multisite world model (regional/local split).
 ``inversion`` a multi-receptor inversion folder, as the engine's own reading.
 ``fetch_meteo`` Open-Meteo meteorology for named sites, written as a CSV.
+``ask``       one assistant turn over the engine's tools (needs NORMET_LLM).
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -434,6 +435,51 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _assistant_reply(params: dict[str, Any]) -> dict[str, Any]:
+    """One assistant turn, over the engine's own tools.
+
+    The model is ``NORMET_LLM`` ("provider:model") -- the same spelling the agent
+    plugin and the window use; its key comes from the provider's environment
+    variable or ``~/.zshrc``. Without it the reply says so instead of failing,
+    because an unconfigured assistant is a normal state, not an error.
+    """
+    from normet.agent import llm
+    from normet.agent.tools import Tools
+
+    name = str(params.get("model") or os.environ.get("NORMET_LLM", "")).strip()
+    if not name:
+        return {
+            "text": "",
+            "note": "No model configured: set NORMET_LLM=provider:model "
+            "(and the provider's key) and try again.",
+        }
+    question = str(params.get("question", "")).strip()
+    if not question:
+        raise ValueError("ask a question")
+    tools = Tools()
+    specs: list[Any] = []
+    for method in (
+        "list_examples",
+        "inspect_data",
+        "read_result",
+        "trend",
+        "jobs",
+    ):
+        fn = getattr(tools, method, None)
+        if callable(fn):
+            specs.append(llm.as_tool(fn))
+    messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
+    turn = llm.converse(
+        llm.Model(name),
+        specs,
+        "You are normet's assistant. Answer from the tools' results; quote their numbers. "
+        "Call a tool when the question needs one.",
+        messages,
+        max_turns=int(params.get("max_turns", 6)),
+    )
+    return {"text": turn.text or "", "events": len(turn.events)}
+
+
 def _fetch_meteo(params: dict[str, Any]) -> dict[str, Any]:
     """Open-Meteo meteorology for named sites, written as a CSV the app can open.
 
@@ -782,6 +828,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "network": _network,
     "inversion": _inversion,
     "fetch_meteo": _fetch_meteo,
+    "ask": _assistant_reply,
     "methods": _methods,
 }
 

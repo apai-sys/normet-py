@@ -287,3 +287,33 @@ def test_fetch_meteo_writes_the_adapter_s_frame(bridge, tmp_path, monkeypatch):
     assert seen["sites"] == {"A": (53.5, -2.2)}
     assert reply["result"]["rows"] == 3
     assert pd.read_csv(reply["result"]["path"]).shape[0] == 3
+
+
+def test_the_assistant_says_so_when_no_model_is_configured(bridge, monkeypatch):
+    """An unconfigured assistant is a normal state: a note, not an error."""
+    monkeypatch.delenv("NORMET_LLM", raising=False)
+    reply = bridge.handle(
+        {"id": 1, "method": "ask", "params": {"question": "what is in the table?"}}
+    )
+    assert reply["ok"], reply
+    assert "No model configured" in reply["result"]["note"]
+    assert reply["result"]["text"] == ""
+
+
+def test_the_assistant_answers_through_the_engine(bridge, monkeypatch):
+    """With a model, one turn is run over the engine's tools."""
+    from normet.agent import llm
+
+    def fake_converse(model, tools, system, messages, **kwargs):
+        class Turn:
+            text = "the table has 48 rows"
+            events: list = []
+
+        return Turn()
+
+    monkeypatch.setenv("NORMET_LLM", "fake:model")
+    monkeypatch.setattr(llm, "converse", fake_converse)
+    monkeypatch.setattr(llm, "Model", lambda name, **kw: object())
+    reply = bridge.handle({"id": 1, "method": "ask", "params": {"question": "how many rows?"}})
+    assert reply["ok"], reply
+    assert reply["result"]["text"] == "the table has 48 rows"
