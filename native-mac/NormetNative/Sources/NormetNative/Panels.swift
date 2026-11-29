@@ -619,6 +619,7 @@ struct BenchmarkPanel: View {
                 Text("F3_titration").tag("F3_titration")
                 Text("F4_nonstationary").tag("F4_nonstationary")
                 Text("F5_transport").tag("F5_transport")
+                Text("F6_interaction_dial").tag("F6_interaction_dial")
             }
             .frame(maxWidth: 300)
             Stepper("\(model.benchDays) \(model.language.text("days", "天"))",
