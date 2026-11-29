@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark, polar
+    case scm, benchmark, polar, report
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -24,6 +24,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .scm: language.text("Synthetic control", "合成控制")
         case .benchmark: language.text("Benchmark", "基准")
         case .polar: language.text("Polar", "极坐标")
+        case .report: language.text("Report", "报告")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -45,6 +46,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .scm: "point.3.connected.trianglepath.dotted"
         case .benchmark: "testtube.2"
         case .polar: "wind"
+        case .report: "doc.richtext"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -94,6 +96,10 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // A rendered HTML report of a run archive
+    var reportRun: String?
+    var reportPath: String?
 
     // The polar binning of the loaded table
     var polar: PolarPayload?
@@ -269,6 +275,9 @@ final class AppModel {
             await readResult(path)
             if job.label == "scm" { scmSeries = series }  // the SCM panel draws its own
             if job.label == "benchmark" { benchSeries = series }
+            if job.label == "report" {
+                reportPath = job.files.first { $0.hasSuffix(".html") }
+            }
         }
         await refreshJobs()
     }
@@ -307,6 +316,22 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Report
+
+    func useReportRun(_ path: String) {
+        reportRun = path
+        reportPath = nil
+    }
+
+    func runReport() async {
+        guard let run = reportRun else { return }
+        let command = ["report", run, "--out", "report.html"]
+        await start(command, label: "report")
+        if let job = job, let html = job.files.first(where: { $0.hasSuffix(".html") }) {
+            reportPath = html
         }
     }
 

@@ -56,6 +56,7 @@ struct RootView: View {
         case .scm: SCMPanel(model: model)
         case .benchmark: BenchmarkPanel(model: model)
         case .polar: PolarPanel(model: model)
+        case .report: ReportPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -397,6 +398,54 @@ struct WorldModelPanel: View {
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
             }
+        }
+    }
+}
+
+// MARK: - Report
+
+struct ReportPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button(model.language.text("Open a run archive…", "打开运行档案…")) { choose() }
+                if let run = model.reportRun {
+                    Text((run as NSString).lastPathComponent)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            Text(model.language.text(
+                "The engine's own HTML report of a run: the settings, the fit and the figures, "
+                    + "written beside the archive.",
+                "引擎为一次运行生成的 HTML 报告：设置、拟合与图，写在档案旁边。"))
+                .foregroundStyle(.secondary)
+            HStack {
+                Button(model.language.text("Render the report", "生成报告")) {
+                    Task { await model.runReport() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.reportRun == nil || model.busy)
+                if let path = model.reportPath {
+                    Button(model.language.text("Open in Safari", "在 Safari 中打开")) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    }
+                }
+            }
+            if let path = model.reportPath {
+                Text(path).font(.caption.monospaced()).textSelection(.enabled)
+            }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.data]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.useReportRun(url.path)
         }
     }
 }
