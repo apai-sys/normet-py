@@ -429,8 +429,11 @@ def decompose_uncertainty(
         form varies, which is the quantity the decomposition isolates.
     train_fraction : float, default 0.75
     model_config : dict, optional
-        Backend-specific; with the lightgbm default, keep it small (the
-        ensemble is ``n_models`` fits). See the backend's docstring.
+        Backend-specific; keep it small, the ensemble is ``n_models`` fits. Left
+        at ``None`` it is a short search per member -- ``{"n_trials": 6}`` for
+        LightGBM, ``{"time_budget": 20}`` for FLAML -- because a full search per
+        member made the default call a 20-minute run (141 s a fit at LightGBM's
+        own default on 1,440 rows, 10.8 s at six trials, measured 2026-11-29).
     n_samples : int, default 300
         Met resamples per member -- the weather-draw factor.
     n_models : int, default 10
@@ -482,6 +485,14 @@ def decompose_uncertainty(
             log_transform=log_transform,
         )
     covariates = list(covariates)
+    if model_config is None:
+        # Each member is one fit, and the default call asks for ten of them: a
+        # full search per member made the default a 20-minute run (measured
+        # 2026-11-29: 141 s a fit at the LightGBM default on 1,440 rows, 10.8 s
+        # at six trials). The ensemble is about model *form*, not about tuning,
+        # so each member gets a short search; a caller who wants the full one
+        # passes `model_config` itself.
+        model_config = {"n_trials": 6} if backend == "lightgbm" else {"time_budget": 20}
 
     df_prep = prepare_data(
         df=df,

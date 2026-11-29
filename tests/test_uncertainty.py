@@ -267,3 +267,42 @@ def test_covariates_are_required(aq):
     base = {k: v for k, v in COMMON.items() if k != "covariates"}
     with pytest.raises(ConfigError, match="covariates"):
         decompose_uncertainty(aq, "PM2.5", **base)
+
+
+def test_the_ensemble_members_get_a_short_search_by_default(monkeypatch):
+    """A default call is ten fits: a full search each would be a 20-minute run."""
+    import numpy as np
+    import pandas as pd
+
+    from normet.analysis import uncertainty as U
+
+    seen: list[dict] = []
+
+    class FakeModel:
+        pass
+
+    def fake_train(**kwargs):
+        seen.append(kwargs.get("model_config") or {})
+        return FakeModel()
+
+    def fake_matrix(df, model, covariates, variables_resample, resample_df, n_samples, *a, **k):
+        return np.zeros((n_samples, len(df)))
+
+    def fake_predict(model, df, num_threads=None):
+        return np.zeros(len(df))
+
+    monkeypatch.setattr(U, "train_model", fake_train)
+    monkeypatch.setattr(U, "_met_matrix", fake_matrix)
+    monkeypatch.setattr(U, "ml_predict", fake_predict)
+
+    rng = np.random.default_rng(0)
+    n = 60
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=n, freq="h"),
+            "value": 10 + rng.normal(0, 1, n),
+            "ws": rng.normal(3, 1, n),
+        }
+    )
+    U.decompose_uncertainty(frame, "value", covariates=["ws"], n_models=2, n_samples=2, n_cores=1)
+    assert seen and all(config == {"n_trials": 6} for config in seen), seen

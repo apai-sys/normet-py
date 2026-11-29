@@ -314,6 +314,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   switch are unchanged.
 
 ### Changed
+- **`decompose_uncertainty` gives each ensemble member a short search.** It trains
+  `n_models` fits; with `model_config` left at `None` each took the backend's own
+  default, which is LightGBM's 50-trial search — **141 s a fit** on 1,440 rows,
+  so the default call (10 members) ran about 20 minutes. Left at `None` the
+  config is now `{"n_trials": 6}` for LightGBM (10.8 s a fit) or
+  `{"time_budget": 20}` for FLAML: the ensemble varies model *form*, not tuning,
+  and the same call with 3 members × 20 draws now takes 40 s. Pass
+  `model_config` for the full search.
+### Changed
 - **`crps_observed` returns the point forecast's own CRPS — its MAE, about
   20 % lower than before.** It used to return `sqrt(pi/2) * MAE` (1.253x): the
   *sigma* of the Gaussian whose MAE equals the forecast's error, documented as
