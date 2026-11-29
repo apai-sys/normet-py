@@ -455,13 +455,71 @@ def _local_models(base: str, timeout: float = 1.5) -> list[str]:
     return [str(entry["id"]) for entry in data or [] if isinstance(entry, dict) and "id" in entry]
 
 
-def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
-    """Every agent the assistant can be pointed at: the built-in providers and any
-    model hpc-agent forwards, with the models each one offers right now.
+#: The API models the Qt window offers (`normet.gui.assistant.API_MODELS`). Read
+#: from there when PySide6 is installed; the pair is pinned by a test so the two
+#: cannot drift.
+_FALLBACK_API_MODELS = (
+    "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-opus-5-5",
+    "anthropic:claude-haiku-5-5",
+    "deepseek:deepseek-chat",
+)
 
-    The list is the engine's own (``normet.agent.llm``): the providers it ships, the
-    servers an analyst named, and the clusters hpc-agent forwards from. A provider's
-    key variable and whether it is set are reported, never the key.
+
+def _api_models() -> tuple[str, ...]:
+    try:
+        from normet.gui.assistant import API_MODELS
+    except Exception:  # noqa: BLE001 - PySide6 may not be installed
+        return _FALLBACK_API_MODELS
+    return tuple(API_MODELS)
+
+
+def _efforts(provider: str, model: str) -> list[str]:
+    from normet.agent import llm
+
+    try:
+        return list(llm.reasoning_efforts(provider, model))
+    except Exception:  # noqa: BLE001 - an unknown provider takes none
+        return []
+
+
+def _cli_agents() -> list[dict[str, Any]]:
+    """The command-line agents the Qt window offers, with their models and efforts."""
+    try:
+        from normet.gui import assistant_cli
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[dict[str, Any]] = []
+    for agent, (binary, label) in assistant_cli.AGENTS.items():
+        models = []
+        for name in assistant_cli.models(agent):
+            models.append(
+                {
+                    "name": f"cli:{agent}:{name}",
+                    "label": name,
+                    "efforts": list(assistant_cli.efforts(agent, name)),
+                }
+            )
+        out.append(
+            {
+                "id": agent,
+                "label": label,
+                "binary": binary,
+                "installed": bool(assistant_cli.find_cli(binary)),
+                "models": models,
+            }
+        )
+    return out
+
+
+def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
+    """Every agent the assistant can be pointed at, with its models and efforts.
+
+    The list is the engine's own: the providers ``normet.agent.llm`` ships, the
+    servers an analyst named, the models hpc-agent forwards now, and the models
+    the Qt window offers for each API provider -- so the app and the window name
+    the same ones. Each model carries the reasoning efforts it accepts, which is
+    what the header offers beside it.
     """
     from normet.agent import llm
 
@@ -477,6 +535,11 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
                 "alive": bool(llm._listening(entry["local"])),
             }
         )
+    api_by_provider: dict[str, list[str]] = {}
+    for full in _api_models():
+        provider, _, model = full.partition(":")
+        api_by_provider.setdefault(provider, []).append(model)
+
     providers: list[dict[str, Any]] = []
     for name in llm.known_providers():
         spec = llm.provider_spec(name)
@@ -484,20 +547,31 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
             continue
         _, base, key_env = spec
         is_cluster = name in clusters
-        models = [f["full_name"] for f in by_cluster.get(name, [])]
-        if (
-            not models
-            and not is_cluster
-            and base.startswith(("http://127.0.0.1", "http://localhost"))
-        ):
-            models = [f"{name}:{model}" for model in _local_models(base)]
+        models: list[dict[str, Any]] = []
+        for model in api_by_provider.get(name, []):
+            models.append(
+                {"name": f"{name}:{model}", "label": model, "efforts": _efforts(name, model)}
+            )
+        for forward in by_cluster.get(name, []):
+            models.append(
+                {
+                    "name": forward["full_name"],
+                    "label": forward["model"],
+                    "efforts": _efforts(name, forward["model"]),
+                }
+            )
+        if not models and not is_cluster and "127.0.0.1" in base or "localhost" in base:
+            for model in _local_models(base):
+                models.append(
+                    {"name": f"{name}:{model}", "label": model, "efforts": _efforts(name, model)}
+                )
         providers.append(
             {
                 "id": name,
                 "label": name.replace("_", " ").title(),
                 "kind": "hpc"
                 if is_cluster
-                else ("local" if "localhost" in base or "127.0.0.1" in base else "api"),
+                else ("local" if ("localhost" in base or "127.0.0.1" in base) else "api"),
                 "address": base,
                 "key_env": key_env,
                 "key_set": bool(key_env and (os.environ.get(key_env) or llm._zshrc_key(key_env))),
@@ -505,7 +579,11 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
                 "forwards": by_cluster.get(name, []),
             }
         )
-    return {"providers": providers, "selected": os.environ.get("NORMET_LLM", "")}
+    return {
+        "providers": providers,
+        "agents": _cli_agents(),
+        "selected": os.environ.get("NORMET_LLM", ""),
+    }
 
 
 # Set by `ask_stop`, read by a running `ask_stream`: one answer at a time, as the
@@ -522,6 +600,77 @@ def _assistant_stop(_params: dict[str, Any]) -> dict[str, Any]:
     """Ask the running answer to stop after the turn it is in."""
     _STOP.set()
     return {"stopped": True}
+
+
+def _model_from(params: dict[str, Any], name: str) -> Any:
+    """The engine's model, with what the header was given beside its name: its key,
+    the address of a server the library does not ship, and the effort to ask for."""
+    from normet.agent import llm
+
+    kwargs: dict[str, Any] = {}
+    key = str(params.get("key") or "").strip()
+    if key:
+        kwargs["api_key"] = key
+    base = str(params.get("base_url") or "").strip()
+    if base:
+        kwargs["base_url"] = base
+    effort = str(params.get("effort") or "").strip()
+    if effort and effort != "auto":
+        kwargs["effort"] = effort
+    return llm.Model(name, **kwargs)
+
+
+def _cli_agents_models() -> dict[str, str]:
+    """The model names each CLI agent offers, by agent: what `cli:agent:model` names."""
+    try:
+        from normet.gui import assistant_cli
+    except Exception:  # noqa: BLE001
+        return {}
+    out: dict[str, str] = {}
+    for agent in assistant_cli.AGENTS:
+        for name in assistant_cli.models(agent):
+            out[f"cli:{agent}:{name}"] = agent
+    return out
+
+
+def _cli_answer(model: str, question: str, effort: str, stream: Any) -> dict[str, Any]:
+    """One question answered by a command-line agent signed in to the analyst's plan.
+
+    The agent brings its own loop and tools; the window's tools are not attached
+    here, so the answer is the agent's own reading of the question.
+    """
+    import subprocess
+
+    from normet.gui import assistant_cli
+
+    agent, _, name = model[len("cli:") :].partition(":")
+    if agent not in assistant_cli.AGENTS:
+        raise ValueError(f"unknown command-line agent {agent!r}")
+    command, label = assistant_cli.AGENTS[agent]
+    binary = assistant_cli.find_cli(command)
+    if not binary:
+        raise RuntimeError(f"{label} is not installed ({command} not on PATH)")
+    _emit(
+        {"type": "tool", "name": label, "arguments": {"model": name}, "output": "", "error": ""},
+        stream,
+    )
+    if agent == "claude-code":
+        argv = [binary, "-p", question, "--model", name]
+        if effort and effort != "auto":
+            argv += ["--effort", effort]
+    elif agent == "codex":
+        argv = [binary, "exec", question]
+    elif agent == "agy":
+        argv = [binary, "-p", question, "--model", name]
+    else:
+        argv = [binary, "-p", question]
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(f"{label} failed: {tail[-1] if tail else proc.returncode}")
+    text = (proc.stdout or "").strip()
+    _emit({"type": "model", "text": text, "calls": []}, stream)
+    return {"text": text, "events": 2, "stopped": False}
 
 
 def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
@@ -546,6 +695,10 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
     question = str(params.get("question", "")).strip()
     if not question:
         raise ValueError("ask a question")
+    if name.startswith("cli:"):
+        if name not in _cli_agents_models():
+            raise ValueError(f"{name} is not a model of a command-line agent")
+        return _cli_answer(name, question, str(params.get("effort") or ""), stream)
     _STOP.clear()
     tools = Tools()
     specs: list[Any] = []
@@ -559,7 +712,7 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
         _emit(event, stream)
 
     turn = llm.converse(
-        llm.Model(name),
+        _model_from(params, name),
         specs,
         "You are normet's assistant. Answer from the tools' results; quote their numbers. "
         "Call a tool when the question needs one.",
@@ -569,6 +722,99 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
         stop=_STOP,
     )
     return {"text": turn.text or "", "events": len(turn.events), "stopped": _STOP.is_set()}
+
+
+def _assistant_models(params: dict[str, Any]) -> dict[str, Any]:
+    """What one agent serves now, as the header's model list.
+
+    A cluster: the models hpc-agent forwards (`alive` says whether the tunnel still
+    answers). A local server: its own `/v1/models`. An API provider: the models the
+    Qt window offers for it -- the same list, so the two name the same ones. A
+    command-line agent: the models the window offers it with.
+    """
+    from normet.agent import llm
+
+    provider = str(params.get("provider") or "")
+    if not provider:
+        raise ValueError("give a provider")
+    base = str(params.get("base_url") or "")
+    models: list[dict[str, Any]] = []
+    error = ""
+
+    if provider.startswith("cli:"):
+        agent = provider[4:]
+        try:
+            from normet.gui import assistant_cli
+        except Exception as exc:  # noqa: BLE001
+            return {"provider": provider, "ok": False, "error": str(exc), "models": []}
+        for name in assistant_cli.models(agent):
+            models.append(
+                {
+                    "name": f"cli:{agent}:{name}",
+                    "label": name,
+                    "efforts": list(assistant_cli.efforts(agent, name)),
+                    "alive": True,
+                }
+            )
+        return {"provider": provider, "ok": True, "error": "", "models": models}
+
+    if provider in llm.hpc_clusters():
+        for entry in llm.hpc_forwards():
+            if entry["cluster"] != provider:
+                continue
+            models.append(
+                {
+                    "name": f"{provider}:{entry['model']}",
+                    "label": entry["model"],
+                    "efforts": _efforts(provider, entry["model"]),
+                    "alive": bool(llm._listening(entry["local"])),
+                }
+            )
+        if not models:
+            error = (
+                f"hpc-agent forwards no model from {provider}: start one "
+                f"(hpc-agent --cluster {provider} start), then read again"
+            )
+        return {"provider": provider, "ok": bool(models), "error": error, "models": models}
+
+    spec = llm.provider_spec(provider)
+    if spec is None:
+        return {
+            "provider": provider,
+            "ok": False,
+            "error": f"unknown provider {provider!r}",
+            "models": [],
+        }
+    fmt, address, _ = spec
+    local = "localhost" in (base or address) or "127.0.0.1" in (base or address)
+    if local:
+        found = _local_models(base or address)
+        for model in found:
+            models.append(
+                {
+                    "name": f"{provider}:{model}",
+                    "label": model,
+                    "efforts": _efforts(provider, model),
+                    "alive": True,
+                }
+            )
+        if not models:
+            error = (
+                "the server answers nothing at that address: check that it is running "
+                "and that the address is its OpenAI-compatible /v1 endpoint"
+            )
+        return {"provider": provider, "ok": bool(models), "error": error, "models": models}
+
+    for model in _api_models():
+        owner, _, name = model.partition(":")
+        if owner != provider:
+            continue
+        models.append(
+            {"name": model, "label": name, "efforts": _efforts(provider, name), "alive": True}
+        )
+    if not models:
+        error = f"the window offers no model for {provider}: name one yourself"
+    return {"provider": provider, "ok": bool(models), "error": error, "models": models}
 
 
 def _assistant_info(_params: dict[str, Any]) -> dict[str, Any]:
@@ -960,6 +1206,7 @@ ASYNC_METHODS = frozenset(
         "ask",
         "assistant_providers",
         "ask_stream",
+        "assistant_models",
     }
 )
 
@@ -989,6 +1236,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "assistant_info": _assistant_info,
     "ask_stream": _assistant_stream,
     "ask_stop": _assistant_stop,
+    "assistant_models": _assistant_models,
     "assistant_providers": _assistant_providers,
     "methods": _methods,
 }

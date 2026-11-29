@@ -328,16 +328,36 @@ struct NetworkPayload: Sendable, Equatable {
 }
 
 
+/// One model an agent offers, with the efforts it accepts.
+struct AssistantModel: Sendable, Equatable, Identifiable {
+    var id: String { name }
+    /// `provider:model`, or `cli:agent:model`.
+    var name: String
+    var label: String
+    /// "auto" is offered first when the model takes an effort at all.
+    var efforts: [String]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let name = object["name"]?.stringValue else {
+            return nil
+        }
+        self.name = name
+        self.label = object["label"]?.stringValue ?? name
+        self.efforts = object["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    }
+}
+
 /// An agent the assistant can be pointed at, as the engine lists it.
 struct AssistantProvider: Identifiable, Sendable, Equatable {
     var id: String
     var label: String
-    /// "api", "local" or "hpc" (an hpc-agent forward).
+    /// "api", "local", "hpc" (an hpc-agent forward) or "cli" (a command-line agent).
     var kind: String
-    /// `provider:model` names this provider offers now (empty for a remote API).
-    var models: [String]
+    var models: [AssistantModel]
     /// Whether the provider's key variable is set; the key itself is never sent.
     var keySet: Bool
+    /// For a command-line agent: whether its binary is on this machine.
+    var installed: Bool = true
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue, let id = object["id"]?.stringValue else {
@@ -346,7 +366,17 @@ struct AssistantProvider: Identifiable, Sendable, Equatable {
         self.id = id
         self.label = object["label"]?.stringValue ?? id
         self.kind = object["kind"]?.stringValue ?? "api"
-        self.models = object["models"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.models = (object["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
         self.keySet = object["key_set"]?.boolValue ?? false
+    }
+
+    init(id: String, label: String, kind: String, models: [AssistantModel], keySet: Bool,
+         installed: Bool = true) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.models = models
+        self.keySet = keySet
+        self.installed = installed
     }
 }

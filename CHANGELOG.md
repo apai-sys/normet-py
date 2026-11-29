@@ -436,6 +436,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   conda recipe use) as `Contents/Resources/AppIcon.icns`, with
   `CFBundleIconFile` naming it, so the Dock and Finder show the same mark as
   the Qt build.
+### Added
+- **The native app's assistant names the same models as the Qt window.** The
+  bridge's `assistant_providers` now lists, for every API provider, the models
+  `normet.gui.assistant.API_MODELS` offers — read from that module, so the two
+  lists cannot drift — and, for the command-line agents the window also offers
+  (Claude Code, Codex, Antigravity agy, GitHub Copilot), each model with the
+  reasoning efforts the agent accepts. `assistant_models` then reads what one
+  agent serves *now*, as the window's model box does: a cluster's live
+  hpc-agent forwards (`alive` per entry), a local server's `/v1/models`, or the
+  window's own list for an API provider, with the reason when nothing answers.
+- **The assistant's header carries the window's three controls**: agent, model
+  and reasoning effort (every effort the chosen model accepts, `auto` first), an
+  API-key field and a base-URL field for a provider the environment does not
+  key (at the top of the transcript, as cume places them), and the resolved
+  `provider:model` beside them. A command-line agent runs through its own
+  binary (`claude -p`, `codex exec`, `agy -p`), marked `not installed` when it
+  is absent; its answer is the agent's own reading, the window's tools not
+  being attached to it.
 ### Fixed
 - **The native app's bridge link, and its sidebar.** Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran

@@ -337,7 +337,7 @@ def test_the_assistant_lists_agents_and_forwarded_models(bridge, monkeypatch):
     assert reply["ok"], reply
     providers = {p["id"]: p for p in reply["result"]["providers"]}
     assert "bede" in providers and providers["bede"]["kind"] == "hpc"
-    assert providers["bede"]["models"] == ["bede:hf.co/x/y:Q4"]
+    assert [m["name"] for m in providers["bede"]["models"]] == ["bede:hf.co/x/y:Q4"]
     assert providers["deepseek"]["key_env"] == "DEEPSEEK_API_KEY"
     assert "key" not in providers["deepseek"]  # the key itself is never sent
 
@@ -373,3 +373,30 @@ def test_the_assistant_streams_events_before_its_answer(bridge, monkeypatch):
     assert reply["result"]["text"] == "the table has 5,793 rows"
     assert [line["event"]["type"] for line in lines] == ["tool", "model"]
     assert all(line["stream"] == 42 for line in lines)
+
+
+def test_the_model_lists_are_the_window_s_lists(bridge, monkeypatch):
+    """assistant_models serves what the Qt window offers, for the same agents."""
+    from normet.gui import assistant
+
+    reply = bridge.handle(
+        {"id": 1, "method": "assistant_models", "params": {"provider": "anthropic"}}
+    )
+    assert reply["ok"], reply
+    names = [m["name"] for m in reply["result"]["models"]]
+    assert names == [m for m in assistant.API_MODELS if m.startswith("anthropic:")]
+    assert reply["result"]["models"][0]["efforts"]  # what the header offers beside it
+
+
+def test_a_command_line_agent_lists_its_own_models(bridge):
+    from normet.gui import assistant_cli
+
+    reply = bridge.handle(
+        {"id": 1, "method": "assistant_models", "params": {"provider": "cli:claude-code"}}
+    )
+    assert reply["ok"], reply
+    names = [m["name"] for m in reply["result"]["models"]]
+    assert names == [f"cli:claude-code:{m}" for m in assistant_cli.models("claude-code")]
+    assert reply["result"]["models"][0]["efforts"] == list(
+        assistant_cli.efforts("claude-code", assistant_cli.models("claude-code")[0])
+    )

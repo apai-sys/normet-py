@@ -507,6 +507,10 @@ struct AssistantPanel: View {
             await model.loadAssistantInfo()
             await model.loadAssistantProviders()
         }
+        // The agent changed: read what it serves now, as the window does.
+        .task(id: model.assistantProviderId) {
+            await model.loadAssistantModels()
+        }
     }
 
     private var header: some View {
@@ -530,8 +534,7 @@ struct AssistantPanel: View {
         .padding(12)
     }
 
-    /// The agent and its model: what cume picks from its catalogue, read here from
-    /// the engine's providers and hpc-agent's forwards.
+    /// The agent, its model and its effort: the window's three boxes, in the app.
     @ViewBuilder
     private var agents: some View {
         if model.assistantProviders.isEmpty {
@@ -557,25 +560,36 @@ struct AssistantPanel: View {
                         Text(label(for: provider)).tag(provider.id)
                     }
                 }
-                .labelsHidden()
                 if !model.assistantProviderModels.isEmpty {
                     Picker("", selection: Binding(
                         get: { model.assistantModel },
-                        set: { model.assistantModel = $0 })) {
-                        ForEach(model.assistantProviderModels, id: \.self) { name in
-                            Text(short(name)).tag(name)
+                        set: { model.assistantModel = $0; model.assistantEffort = "auto" })) {
+                        ForEach(model.assistantProviderModels) { entry in
+                            Text(short(entry.label)).tag(entry.name)
                         }
                     }
-                    .labelsHidden()
                 } else {
-                    // A remote API names its model; a cluster may have none forwarded.
                     TextField(model.language.text("model", "模型"),
                               text: $model.assistantModel)
                         .textFieldStyle(.roundedBorder)
                         .font(.caption.monospaced())
                 }
+                if model.assistantEfforts.count > 1 {
+                    Picker("", selection: $model.assistantEffort) {
+                        ForEach(model.assistantEfforts, id: \.self) { Text($0).tag($0) }
+                    }
+                    .frame(maxWidth: 96)
+                    .help(model.language.text("The reasoning effort to ask the model for",
+                                               "向模型请求的推理强度"))
+                }
+                if model.assistantReadingModels {
+                    ProgressView().controlSize(.small)
+                }
                 Button {
-                    Task { await model.loadAssistantProviders() }
+                    Task {
+                        await model.loadAssistantProviders()
+                        await model.loadAssistantModels()
+                    }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -584,6 +598,36 @@ struct AssistantPanel: View {
                                            "重新读取可用的智能体与模型"))
             }
             .labelsHidden()
+            if !model.assistantCatalogueError.isEmpty {
+                Text(model.assistantCatalogueError)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
+    /// The key and the address, for a provider whose own are not in the environment:
+    /// at the top of the transcript, as cume puts them, so the header stays three
+    /// pickers wide.
+    @ViewBuilder
+    private var credentials: some View {
+        if let provider = model.assistantProviders.first(where: {
+            $0.id == model.assistantProviderId
+        }), provider.kind == "api" {
+            HStack(spacing: 6) {
+                SecureField(model.language.text("API key (for this agent)", "API 密钥（此智能体）"),
+                            text: $model.assistantKey)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+                if provider.kind == "api" {
+                    TextField(model.language.text("Base URL (optional)", "基础地址（可选）"),
+                              text: $model.assistantBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+            }
         }
     }
 
@@ -596,7 +640,7 @@ struct AssistantPanel: View {
                 Chip(text: provider.label,
                      systemImage: provider.kind == "hpc" ? "network" : "cpu",
                      tint: provider.kind == "hpc" ? .purple : .blue)
-                if provider.kind != "hpc" && provider.kind != "local" && !provider.keySet {
+                if provider.kind == "api" && !provider.keySet && model.assistantKey.isEmpty {
                     Chip(text: model.language.text("no key", "无密钥"),
                          systemImage: "key.slash", tint: .orange)
                 }
@@ -624,6 +668,7 @@ struct AssistantPanel: View {
         switch provider.kind {
         case "hpc": return provider.label + " (hpc-agent)"
         case "local": return provider.label
+        case "cli": return provider.installed ? provider.label : provider.label + " — not installed"
         default: return provider.keySet ? provider.label : provider.label + " — no key"
         }
     }
@@ -667,6 +712,7 @@ struct AssistantPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    credentials
                     if model.messages.isEmpty { welcome }
                     ForEach(model.messages) { message in bubble(message) }
                     Color.clear.frame(height: 1).id("bottom")

@@ -150,6 +150,13 @@ final class AppModel {
     var assistantSending = false
     var assistantProviders: [AssistantProvider] = []
     var assistantProviderId: String = ""
+    var assistantEffort: String = "auto"
+    /// What the chosen agent serves now; a provider's own list is the fallback.
+    var assistantCatalogue: [AssistantModel] = []
+    var assistantCatalogueError: String = ""
+    var assistantReadingModels = false
+    var assistantKey: String = ""
+    var assistantBaseURL: String = ""
     /// The assistant's column, shown beside the panel (as cume's is).
     var showAssistant = true
 
@@ -411,17 +418,37 @@ final class AppModel {
     func loadAssistantProviders() async {
         guard client != nil else { return }
         guard let raw = try? await call("assistant_providers") else { return }
-        assistantProviders = (raw["providers"]?.arrayValue ?? [])
+        var listed = (raw["providers"]?.arrayValue ?? [])
             .compactMap(AssistantProvider.init)
+        // The window lists the command-line agents beside the API providers; they are
+        // shown here too, and marked, because the app speaks to API models only.
+        for agent in raw["agents"]?.arrayValue ?? [] {
+            guard let object = agent.objectValue, let id = object["id"]?.stringValue else {
+                continue
+            }
+            listed.append(
+                AssistantProvider(
+                    id: "cli:" + id,
+                    label: (object["label"]?.stringValue ?? id) + " (CLI)",
+                    kind: "cli",
+                    models: (object["models"]?.arrayValue ?? []).compactMap(AssistantModel.init),
+                    keySet: true,
+                    installed: object["installed"]?.boolValue ?? false)
+            )
+        }
+        assistantProviders = listed
         guard assistantProviderId.isEmpty else { return }
         // What can answer now, best first: a cluster with a live forward, a cluster,
         // a local server with models, a provider whose key is set, then any.
         let ranked = assistantProviders.sorted { lhs, rhs in
             func score(_ provider: AssistantProvider) -> Int {
                 switch provider.kind {
-                case "hpc": return provider.models.isEmpty ? 3 : 4
-                case "local": return provider.models.isEmpty ? 1 : 3
-                default: return provider.keySet ? 2 : 0
+                // A live forward can answer at once; a cluster with none cannot.
+                case "hpc": return provider.models.isEmpty ? 4 : 6
+                case "local": return provider.models.isEmpty ? 2 : 5
+                // A command-line agent answers from its own plan, not from a key.
+                case "cli": return provider.installed ? 3 : 0
+                default: return provider.keySet ? 3 : 1
                 }
             }
             return score(lhs) > score(rhs)
@@ -431,14 +458,48 @@ final class AppModel {
 
     /// The models of the provider chosen in the header; empty for a remote API, which
     /// names its models itself.
-    var assistantProviderModels: [String] {
-        assistantProviders.first { $0.id == assistantProviderId }?.models ?? []
+    var assistantProviderModels: [AssistantModel] {
+        if !assistantCatalogue.isEmpty { return assistantCatalogue }
+        return assistantProviders.first { $0.id == assistantProviderId }?.models ?? []
+    }
+
+    /// Read what the chosen agent serves now: a cluster's forwards, a local server's
+    /// catalogue, the window's list for an API provider. A server that does not
+    /// answer keeps its reason, so the header says why nothing is offered.
+    func loadAssistantModels() async {
+        guard client != nil, !assistantProviderId.isEmpty else { return }
+        assistantReadingModels = true
+        defer { assistantReadingModels = false }
+        var params: [String: JSONValue] = ["provider": .string(assistantProviderId)]
+        if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
+        if !assistantKey.isEmpty { params["api_key"] = .string(assistantKey) }
+        guard let raw = try? await call("assistant_models", params) else { return }
+        assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
+        assistantCatalogueError = raw["error"]?.stringValue ?? ""
+        // Keep the chosen model if it is still served; else take the first that answers.
+        if !assistantCatalogue.contains(where: { $0.name == assistantModel }) {
+            if let first = assistantCatalogue.first(where: { $0.name.hasPrefix(assistantProviderId) })
+                ?? assistantCatalogue.first {
+                assistantModel = first.name
+                assistantConfigured = true
+                assistantEffort = "auto"
+            }
+        }
+    }
+
+    /// The efforts the chosen model accepts; "auto" always.
+    var assistantEfforts: [String] {
+        let model = assistantProviderModels.first { $0.name == assistantModel }
+        return ["auto"] + (model?.efforts ?? [])
     }
 
     func selectProvider(_ id: String) {
         assistantProviderId = id
+        assistantEffort = "auto"
+        assistantCatalogue = []
+        assistantCatalogueError = ""
         if let first = assistantProviders.first(where: { $0.id == id })?.models.first {
-            assistantModel = first
+            assistantModel = first.name
             assistantConfigured = true
         } else {
             // A remote API names its models itself; the field takes the name.
@@ -480,6 +541,9 @@ final class AppModel {
                 "question": .string(question), "stream": .int(Int.random(in: 1...1_000_000)),
             ]
             if !assistantModel.isEmpty { params["model"] = .string(assistantModel) }
+            if assistantEffort != "auto" { params["effort"] = .string(assistantEffort) }
+            if !assistantKey.isEmpty { params["key"] = .string(assistantKey) }
+            if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
             let raw = try await call("ask_stream", params, onEvent: { event in
                 await self.apply(event: event, to: answerId)
             })

@@ -31,6 +31,7 @@ arrival order. `params` may be omitted.
 | `readings` | `path`, `kind` | `{text}` — the engine's reading of a result |
 | `trend` | `path`, `column` | `{text, slope_per_year, p_value, autocorrelated, boot_ci_low, boot_ci_high}` |
 | `methods` | `info: {…}` | `{text}` — the Methods paragraph |
+| `assistant_models` | `provider`, `base_url`, `api_key` | `{provider, ok, error, models: [{name, label, efforts, alive}]}` — what one agent serves now |
 | `assistant_providers` | — | `{providers: [{id, label, kind, address, key_env, key_set, models, forwards}], selected}` — the engine's providers, named servers and hpc-agent forwards |
 | `ask_stream` | `question`, `model`, `max_turns`, `stream` | events (`{"event": {...}, "stream": n}`: a model turn, or a tool call) then `{text, events, stopped}` |
 | `ask_stop` | — | `{stopped: true}` — the running `ask_stream` stops between turns |
