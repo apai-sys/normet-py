@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Where the Python engine lives.
@@ -88,6 +89,7 @@ struct EngineConfig: Sendable, Equatable {
     {
         var env = base
         env["PYTHONPATH"] = srcPath
+        env["NORMET_BRIDGE_TRACE"] = NSHomeDirectory() + "/.normet/bridge-trace.log"
         env["MPLBACKEND"] = "Agg"
         env["PYTHONUNBUFFERED"] = "1"
         if isBundled {
@@ -123,11 +125,14 @@ enum BridgeError: LocalizedError {
 actor BridgeClient {
     private let config: EngineConfig
     private var process: Process?
+    private var inbox: Pipe?
+    private var outbox: Pipe?
+    private var reading: FileHandle?
     private var stdin: FileHandle?
     private var buffer = Data()
     private var nextID = 1
     private var waiting: [Int: CheckedContinuation<JSONValue, Error>] = [:]
-    private var readTask: Task<Void, Never>?
+
 
     init(config: EngineConfig) {
         self.config = config
@@ -143,71 +148,67 @@ actor BridgeClient {
         proc.environment = config.environment()
         let input = Pipe()
         let output = Pipe()
+        inbox = input
+        outbox = output
         proc.standardInput = input
         proc.standardOutput = output
-        proc.standardError = FileHandle.nullDevice
+        let errPath = NSHomeDirectory() + "/.normet/bridge.err"
+        FileManager.default.createFile(atPath: errPath, contents: nil)
+        proc.standardError = (try? FileHandle(forWritingTo: URL(fileURLWithPath: errPath)))
+            ?? FileHandle.nullDevice
         try proc.run()
         process = proc
         stdin = input.fileHandleForWriting
-        let handle = output.fileHandleForReading
-        readTask = Task.detached { [weak self] in
-            await self?.readLoop(handle)
-        }
+        reading = output.fileHandleForReading
     }
 
     func stop() {
-        readTask?.cancel()
-        readTask = nil
         try? stdin?.close()
         stdin = nil
         process?.terminate()
         process = nil
+        reading = nil
+        inbox = nil
+        outbox = nil
+        failWaiting("the engine was stopped")
+    }
+
+    private func failWaiting(_ reason: String) {
         for (_, continuation) in waiting {
-            continuation.resume(throwing: BridgeError.exited("the engine was stopped"))
+            continuation.resume(throwing: BridgeError.exited(reason))
         }
         waiting.removeAll()
     }
 
-    private func readLoop(_ handle: FileHandle) async {
-        do {
-            for try await line in handle.bytes.lines {
-                guard let data = line.data(using: .utf8) else { continue }
-                guard let value = try? JSONDecoder().decode(JSONValue.self, from: data)
-                else { continue }
-                let id = value["id"]?.intValue ?? -1
-                guard let continuation = waiting.removeValue(forKey: id) else { continue }
-                if value["ok"]?.boolValue == true {
-                    continuation.resume(returning: value["result"] ?? .null)
-                } else {
-                    continuation.resume(
-                        throwing: BridgeError.failed(
-                            value["error"]?.stringValue ?? "unknown error"))
-                }
-            }
-        } catch {
-            // The pipe closed; the waiters are told below.
-        }
-        let text = "bridge exited"
-        for (_, continuation) in waiting {
-            continuation.resume(throwing: BridgeError.exited(text))
-        }
-        waiting.removeAll()
-    }
-
-    /// One request, one reply.
-    func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
-        guard let stdin else { throw BridgeError.notStarted }
+    /// One request, one reply, read off the pipe in order.
+    ///
+    /// The reply is read here, in the caller, rather than by a background reader
+    /// that routes it by id: the app sends one request at a time (a job poll is
+    /// one too), and a synchronous read needs no thread to be scheduled -- which
+    /// under `open` was the whole of the trouble.
+    func call(_ method: String, _ params: [String: JSONValue] = [:]) throws -> JSONValue {
+        guard let stdin, let reading else { throw BridgeError.notStarted }
         let id = nextID
         nextID += 1
         let payload: JSONValue = .object([
             "id": .int(id), "method": .string(method), "params": .object(params),
         ])
-        let data = try JSONEncoder().encode(payload)
-        var line = data
+        var line = try JSONEncoder().encode(payload)
         line.append(0x0A)
         try stdin.write(contentsOf: line)
-        return try await withCheckedThrowingContinuation { continuation in
-            waiting[id] = continuation
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let chunk = buffer[buffer.startIndex..<newline]
+                buffer.removeSubrange(buffer.startIndex...newline)
+                let value = try JSONDecoder().decode(JSONValue.self, from: Data(chunk))
+                if value["ok"]?.boolValue == true {
+                    return value["result"] ?? .null
+                }
+                throw BridgeError.failed(value["error"]?.stringValue ?? "unknown error")
+            }
+            let more = reading.availableData
+            if more.isEmpty { throw BridgeError.exited("the engine stopped") }
+            buffer.append(more)
         }
     }
 }

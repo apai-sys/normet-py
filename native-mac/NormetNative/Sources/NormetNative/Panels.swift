@@ -10,39 +10,52 @@ struct RootView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(Panel.allCases, selection: $model.panel) { panel in
-                Label(panel.title(model.language), systemImage: panel.symbol)
-                    .tag(panel)
+            List(selection: $model.panel) {
+                ForEach(PanelGroup.allCases) { group in
+                    Section(group.title(model.language)) {
+                        ForEach(group.panels) { panel in
+                            Label(panel.title(model.language), systemImage: panel.symbol)
+                                .tag(panel)
+                        }
+                    }
+                }
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 230)
             .safeAreaInset(edge: .bottom) {
-                Text(model.status)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .padding(8)
+                if let info = model.info {
+                    Text("normet \(info.version)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
             }
         } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let error = model.errorText {
-                        ErrorBanner(text: error)
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Design.sectionGap) {
+                        if let error = model.errorText {
+                            ErrorBanner(text: error)
+                        }
+                        panel
+                        if model.busy || model.job != nil {
+                            JobStrip(model: model)
+                        }
                     }
-                    panel
-                    if model.busy || model.job != nil {
-                        JobStrip(model: model)
-                    }
+                    .padding(Design.padding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                StatusBar(model: model)
             }
-            .navigationTitle(model.panel.title(model.language))
+            .navigationTitle((model.panel ?? .data).title(model.language))
         }
-        .task { if model.info == nil { await model.connect() } }
+        // The launch's own task connects (NormetNativeApp.launch), so a second
+        // connect here started a second bridge and split the replies between them.
     }
 
     @ViewBuilder private var panel: some View {
-        switch model.panel {
+        switch model.panel ?? .data {
         case .data: DataPanel(model: model)
         case .model: ModelPanel(model: model)
         case .normalise: NormalisePanel(model: model)
@@ -69,6 +82,39 @@ struct RootView: View {
 }
 
 // MARK: - Pieces
+
+/// The bar under every panel: the engine, the table, and the job in one line.
+struct StatusBar: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let info = model.info {
+                Chip(text: "normet \(info.version)", systemImage: "shippingbox",
+                     tint: .secondary)
+            }
+            if let table = model.table {
+                Chip(text: (table.source as NSString).lastPathComponent,
+                     systemImage: "tablecells", tint: .blue)
+            }
+            if let target = model.table?.targetFields.first?.name {
+                Chip(text: model.language.text("target \(target)", "目标 \(target)"),
+                     systemImage: "scope", tint: .purple)
+            }
+            Spacer()
+            if let job = model.job {
+                Chip(text: "\(job.label) · \(job.state)", systemImage: job.isFinished
+                     ? (job.state == "done" ? "checkmark.circle" : "xmark.octagon")
+                     : "clock",
+                     tint: job.state == "done" ? .green : (job.state == "failed" ? .red : .orange))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
 
 struct ErrorBanner: View {
     var text: String
@@ -130,9 +176,10 @@ struct DataPanel: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
+        VStack(alignment: .leading, spacing: Design.sectionGap) {
+            HStack(spacing: 8) {
                 Button(model.language.text("Open a table…", "打开表格…")) { open() }
+                    .buttonStyle(.borderedProminent)
                 Menu(model.language.text("Examples", "示例")) {
                     ForEach(model.examples) { example in
                         Button(example.title) { Task { await model.load(example: example.key) } }
@@ -142,15 +189,27 @@ struct DataPanel: View {
                 Spacer()
             }
             if let table = model.table {
-                TableSummaryView(table: table, language: model.language)
+                Card(title: model.language.text("Table", "表格"), systemImage: "tablecells") {
+                    TableSummaryView(table: table, language: model.language)
+                }
+                if !model.tableReading.isEmpty {
+                    Card(title: model.language.text("The engine's reading", "引擎的解读"),
+                         systemImage: "text.alignleft") {
+                        Text(model.tableReading)
+                            .font(.callout.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             } else {
-                Text(model.language.text(
-                    "Open a CSV, Excel or Parquet table, or pick one of the bundled examples.",
-                    "打开 CSV、Excel 或 Parquet 表格，或选择内置示例。"))
-                    .foregroundStyle(.secondary)
-            }
-            if !model.tableReading.isEmpty {
-                ReadingView(text: model.tableReading, language: model.language)
+                EmptyState(
+                    systemImage: "tablecells",
+                    title: model.language.text("No table yet", "还没有表格"),
+                    detail: model.language.text(
+                        "Open a CSV, Excel or Parquet table, or pick one of the bundled "
+                            + "examples — MY1 is a London kerbside record with its meteorology.",
+                        "打开 CSV、Excel 或 Parquet 表格，或选择内置示例——MY1 是带气象的伦敦路边站记录。"),
+                    action: (model.language.text("Open a table…", "打开表格…"), open))
             }
         }
     }

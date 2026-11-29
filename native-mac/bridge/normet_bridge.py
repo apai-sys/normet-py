@@ -851,9 +851,22 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def serve(stdin: Any = None) -> None:
+    global _PROTOCOL
     _own_stdout()
+    if stdin is not None:
+        # Socket mode: the protocol is the connection, not fd 1 (which the app
+        # gives to /dev/null). Without this the replies went to /dev/null and the
+        # app waited on a socket that was never written to.
+        _PROTOCOL = stdin
+    trace = os.environ.get("NORMET_BRIDGE_TRACE")
+    if trace:
+        with open(trace, "a", encoding="utf-8") as fh:
+            fh.write(f"started pid={os.getpid()}\n")
     stream = stdin or sys.stdin
     for line in stream:
+        if trace:
+            with open(trace, "a", encoding="utf-8") as fh:
+                fh.write(f"read {line[:60]!r}\n")
         line = line.strip()
         if not line:
             continue
@@ -868,9 +881,31 @@ def serve(stdin: Any = None) -> None:
             _send(handle(request))
 
 
+def _serve_socket(port: int) -> None:
+    """Listen on localhost and answer one client until it disconnects."""
+    import socket
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", port))
+    server.listen(1)
+    print("listening", port, file=sys.stderr, flush=True)
+    connection, _ = server.accept()
+    stream = connection.makefile("rw", encoding="utf-8", buffering=1)
+    serve(stream)
+    try:
+        connection.close()
+    finally:
+        server.close()
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         print(json.dumps(_info({}), indent=2))
+        return 0
+    if "--port" in sys.argv:
+        port = int(sys.argv[sys.argv.index("--port") + 1])
+        _serve_socket(port)
         return 0
     serve()
     return 0

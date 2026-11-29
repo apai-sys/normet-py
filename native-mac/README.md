@@ -49,6 +49,13 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
 | **Settings** | Repository, interpreter, job folder, language. |
 
+## Checking the layout
+
+`NormetNative --snapshot <folder> --example my1` draws every panel offscreen
+(`ImageRenderer`, 1120×760) and exits — a quick way to see all 21 without a
+window. Buttons and tables, which AppKit backs, come out as placeholders there;
+the live window is the check for those.
+
 ## Building
 
 Development (a checkout with Python):

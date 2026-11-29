@@ -7,7 +7,10 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
     case scm, benchmark, polar, report, network, transport, dataStudio, assistant
     case jobs, methods, settings
 
-    var id: String { rawValue }
+    // `List(selection:)` matches a row by its `Identifiable` id: with a String
+    // id and a `Panel?` selection the two never compared equal, so the rows
+    // highlighted and the detail column stayed on the first panel.
+    var id: Panel { self }
 
     func title(_ language: Language) -> String {
         switch self {
@@ -32,6 +35,21 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
+        }
+    }
+
+    /// The sidebar's section, so 21 steps read as the workflow they are.
+    var group: PanelGroup {
+        switch self {
+        case .data, .model, .normalise, .decompose, .trend, .events, .rolling, .pdp,
+             .uncertainty:
+            .workflow
+        case .worldModel, .network, .transport, .scm:
+            .models
+        case .benchmark, .polar, .dataStudio:
+            .tools
+        case .report, .methods, .jobs, .assistant, .settings:
+            .session
         }
     }
 
@@ -60,6 +78,24 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .settings: "gearshape"
         }
     }
+}
+
+/// The sidebar's sections: the workflow's own order, then what extends it.
+enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
+    case workflow, models, tools, session
+
+    var id: String { rawValue }
+
+    func title(_ language: Language) -> String {
+        switch self {
+        case .workflow: language.text("Workflow", "工作流")
+        case .models: language.text("Models", "模型")
+        case .tools: language.text("Tools", "工具")
+        case .session: language.text("Session", "会话")
+        }
+    }
+
+    var panels: [Panel] { Panel.allCases.filter { $0.group == self } }
 }
 
 /// The session: the engine connection, the table loaded into it, the job on the
@@ -153,7 +189,10 @@ final class AppModel {
     var pdpSeries: SeriesPayload?
     var uncertaintyText: String = ""
 
-    var panel: Panel = .data
+    /// The sidebar's selection. Optional because `List`'s single-selection binding
+    /// is `Binding<Value?>`: with a non-optional one the rows highlight but the
+    /// detail view never changes.
+    var panel: Panel? = .data
     var busy: Bool { job.map { !$0.isFinished } ?? false }
 
     private var pollTask: Task<Void, Never>?
@@ -169,9 +208,12 @@ final class AppModel {
         }
         let client = BridgeClient(config: config)
         do {
+            trace("connect: python=\(config.pythonPath) bridge=\(config.bridgeScript)")
             try await client.start()
+            trace("connect: started")
             self.client = client
             let info = try await client.call("info")
+            trace("connect: info replied")
             self.info = EngineInfo(info)
             let raw = try await client.call("examples")
             examples = raw.arrayValue?.compactMap(ExampleTable.init) ?? []
@@ -600,4 +642,19 @@ struct ChatMessage: Identifiable, Sendable, Equatable {
     let id = UUID()
     var role: String
     var text: String
+}
+
+
+/// A line appended to `~/.normet/native-launch.log`: what the launch did, for a
+/// start-up that hangs and cannot show a banner.
+func trace(_ text: String) {
+    let url = URL(fileURLWithPath: NSHomeDirectory() + "/.normet/native-launch.log")
+    let line = text + "\n"
+    if let handle = try? FileHandle(forWritingTo: url) {
+        handle.seekToEndOfFile()
+        handle.write(Data(line.utf8))
+        try? handle.close()
+    } else {
+        try? line.write(to: url, atomically: true, encoding: .utf8)
+    }
 }

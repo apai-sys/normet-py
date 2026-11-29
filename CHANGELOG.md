@@ -399,6 +399,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   lists 22. `normet benchmark` gains `F6_interaction_dial` with its
   `--interaction-lambda` and `--floor-clip-quantile`, so the interaction dial the
   library and the window already offered is reachable from a script.
+### Fixed
+- **The native app's bridge link, and its sidebar.** Three defects found by
+  running the shipped bundle rather than the debug binary: the reply reader ran
+  on a task that was never scheduled under `open`, so the app connected, wrote its
+  first request and waited for an answer already in the pipe (the reply is now
+  read in the caller, one request at a time); the sidebar's rows highlighted but
+  never switched the panel, because `List(selection:)` matches rows by their
+  `Identifiable` id and a `String` id cannot equal a `Panel?` selection; and the
+  window opened at a size that clipped the longer panels.
+- **A design pass over the native app**: a sidebar in four sections (workflow,
+  models, tools, session) instead of 21 flat rows, cards for a panel's parts, one
+  empty state per panel with its action, and a status bar carrying the engine,
+  the table, the target and the job — the pieces each panel used to invent for
+  itself. `--snapshot <folder>` renders every panel offscreen with
+  `ImageRenderer`, so a layout change can be checked without a window.
 ### Added
 - **A macOS-native app** (`native-mac/`, SwiftUI + Swift Charts), the system's own
   windows and menus over the unchanged engine. The app is a SwiftPM executable that
