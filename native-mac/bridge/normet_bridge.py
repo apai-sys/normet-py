@@ -25,6 +25,7 @@ Methods
 ``materialise`` an example written as a CSV the CLI reads, so a job can use it.
 ``trend``     a trend of one result column (the engine's TrendResult).
 ``polar``     a table binned by wind direction and speed (the polar plot's numbers).
+``network``   a pooled table through the multisite world model (regional/local split).
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -375,6 +376,62 @@ def _series(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _network(params: dict[str, Any]) -> dict[str, Any]:
+    """A pooled table through the multisite world model: the regional/local split.
+
+    One separable model per site, then the de-weathered panel split into a
+    rank-k shared plume and station-local residuals. The shares are by variance
+    (the variation a trend reads), and are computed here only because the
+    decomposition returns frames rather than a summary.
+    """
+    import numpy as np
+
+    from normet.world_model import MultisiteWorldModel, WorldModelConfig
+
+    df = _read_table(str(params["path"]))
+    met = [str(c) for c in (params.get("met_cols") or [])]
+    if not met:
+        raise ValueError("give the meteorological columns the per-site models fit on")
+    model = MultisiteWorldModel(
+        n_regional_factors=int(params.get("factors", 1)),
+        config=WorldModelConfig(seed=int(params.get("seed", 7_654_321))),
+    )
+    model.fit(
+        df,
+        date_col=str(params.get("date_col", "date")),
+        unit_col=str(params.get("unit_col", "ID")),
+        outcome_col=str(params.get("value_col", "value")),
+        met_cols=met,
+        n_samples=int(params.get("samples", 60)),
+    )
+    dec = model.decompose()
+    regional, local = dec.regional_component, dec.local_component
+    sites = []
+    for site in regional.columns:
+        r = np.asarray(regional[site], dtype=float)
+        own = np.asarray(local[site], dtype=float) if site in local.columns else r * 0.0
+        ok = np.isfinite(r) & np.isfinite(own)
+        if not bool(ok.any()):
+            continue
+        vr, vl = float(np.var(r[ok])), float(np.var(own[ok]))
+        total = vr + vl
+        sites.append(
+            {
+                "site": str(site),
+                "regional_share": vr / total if total > 0 else None,
+                "regional_var": vr,
+                "local_var": vl,
+            }
+        )
+    variance = dec.variance_explained
+    return {
+        "sites": sites,
+        "regional_factors": int(variance.shape[0]),
+        "variance_ratio": float(variance["variance_ratio"].iloc[0]) if len(variance) else None,
+        "rows": int(len(df)),
+    }
+
+
 def _polar(params: dict[str, Any]) -> dict[str, Any]:
     """A table binned by wind direction and speed: the window's polar plot, as numbers.
 
@@ -633,7 +690,7 @@ def _cancel(params: dict[str, Any]) -> dict[str, Any]:
 
 #: Handlers that retrain or resample: seconds to minutes, so they run off the
 #: protocol thread and the app can still poll a job meanwhile.
-ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend"})
+ASYNC_METHODS = frozenset({"rolling", "pdp", "uncertainty", "trend", "network"})
 
 
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -654,6 +711,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "series": _series,
     "readings": _readings,
     "polar": _polar,
+    "network": _network,
     "methods": _methods,
 }
 

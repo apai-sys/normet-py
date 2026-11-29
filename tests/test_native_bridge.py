@@ -172,3 +172,34 @@ def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
     assert all(
         set(cell) == {"sector", "direction", "speed_band", "speed", "mean", "n"} for cell in cells
     )
+
+
+def test_network_splits_a_pooled_table(bridge, tmp_path):
+    """The multisite world model's regional/local split, per site."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(6)
+    n = 24 * 25
+    idx = pd.date_range("2023-01-01", periods=n, freq="h")
+    t = np.arange(n, dtype=float)
+    ws = np.clip(3 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.3, n), 0.3, 10)
+    rows = []
+    for i, site in enumerate(["A", "B", "C"]):
+        y = np.maximum(1.0, 20 + 3 * i + 20 * np.exp(-ws / 3) + rng.normal(0, 0.5, n))
+        rows.append(pd.DataFrame({"date": idx, "ID": site, "value": y, "ws": ws}))
+    path = tmp_path / "panel.csv"
+    pd.concat(rows, ignore_index=True).to_csv(path, index=False)
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "network",
+            "params": {"path": str(path), "met_cols": ["ws"], "samples": 5, "factors": 1},
+        }
+    )
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert {site["site"] for site in result["sites"]} == {"A", "B", "C"}
+    shares = [site["regional_share"] for site in result["sites"]]
+    assert all(0.0 <= share <= 1.0 for share in shares)
+    assert result["regional_factors"] == 1
