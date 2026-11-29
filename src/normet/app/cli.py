@@ -766,9 +766,30 @@ def _build_cli() -> Any:
     @click.option(
         "--family",
         type=click.Choice(
-            ["F1_additive", "F2_multiplicative", "F3_titration", "F4_nonstationary", "F5_transport"]
+            [
+                "F1_additive",
+                "F2_multiplicative",
+                "F3_titration",
+                "F4_nonstationary",
+                "F5_transport",
+                "F6_interaction_dial",
+            ]
         ),
         default=None,
+    )
+    @click.option(
+        "--interaction-lambda",
+        "interaction_lambda",
+        type=float,
+        default=None,
+        help="F6 only: 0 separable, 1 strongly interacting (default 0.5).",
+    )
+    @click.option(
+        "--floor-clip-quantile",
+        "floor_clip_quantile",
+        type=float,
+        default=None,
+        help="F6 only: quantile at which concentrations are clipped (default 0).",
     )
     @click.option("--n-days", "n_days", type=int, default=None)
     @click.option("--freq", default=None)
@@ -810,6 +831,8 @@ def _build_cli() -> Any:
             event_reduction_pct=_cfg_float(cfg, "event_reduction_pct", -30.0),
             trend_pct_per_year=_cfg_float(cfg, "trend_pct_per_year", -5.0),
             noise_sd=_cfg_float(cfg, "noise_sd", 1.5),
+            interaction_lambda=_cfg_float(cfg, "interaction_lambda", 0.5),
+            floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0),
             seed=_cfg_int(cfg, "seed", 42),
         )
         out_dir = Path(cfg["out_dir"])

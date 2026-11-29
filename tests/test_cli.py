@@ -998,3 +998,39 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     assert seen["uncertainty"]["covariates"] == ["ws"]
     assert seen["uncertainty"]["target"] == "value"
     assert (tmp_path / "unc.csv").is_file()
+
+
+@needs_click
+def test_cli_benchmark_offers_the_interaction_dial(tmp_path):
+    """F6 is a family of the CLI, with its own knobs."""
+    import json
+
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    out = tmp_path / "bench"
+    result = CliRunner().invoke(
+        _build_cli(),
+        [
+            "benchmark",
+            "--family",
+            "F6_interaction_dial",
+            "--interaction-lambda",
+            "0.7",
+            "--floor-clip-quantile",
+            "0.2",
+            "--n-days",
+            "30",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "benchmark.csv").is_file()
+    metadata = json.loads((out / "metadata.json").read_text())
+    # The metadata records the dial itself (it has no `family` key); the echo
+    # names the family.
+    assert float(metadata.get("interaction_lambda")) == 0.7
+    assert float(metadata.get("floor_clip_quantile")) == 0.2
+    assert "F6_interaction_dial" in result.output

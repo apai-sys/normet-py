@@ -396,7 +396,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   normalisation), and `normet pdp RUN` / `normet uncertainty RUN`, which read a run
   archive — what `do-all --run-path` writes — and compute partial dependence or the
   weather/model-form spread without refitting by hand. The manual's command table now
-  lists 22.
+  lists 22. `normet benchmark` gains `F6_interaction_dial` with its
+  `--interaction-lambda` and `--floor-clip-quantile`, so the interaction dial the
+  library and the window already offered is reachable from a script.
 ### Added
 - **A macOS-native app** (`native-mac/`, SwiftUI + Swift Charts), the system's own
   windows and menus over the unchanged engine. The app is a SwiftPM executable that
