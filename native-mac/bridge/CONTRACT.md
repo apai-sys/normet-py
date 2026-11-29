@@ -33,7 +33,7 @@ arrival order. `params` may be omitted.
 | `methods` | `info: {…}` | `{text}` — the Methods paragraph |
 | `assistant_models` | `provider`, `base_url`, `api_key` | `{provider, ok, error, models: [{name, label, efforts, alive}]}` — what one agent serves now |
 | `assistant_providers` | — | `{providers: [{id, label, kind, address, key_env, key_set, models, forwards}], selected}` — the engine's providers, named servers and hpc-agent forwards |
-| `ask_stream` | `question`, `model`, `max_turns`, `stream` | events (`{"event": {...}, "stream": n}`: a model turn, or a tool call) then `{text, events, stopped}` |
+| `ask_stream` | `question`, `model`, `effort`, `key`, `base_url`, `data_path`, `results_path`, `max_turns`, `stream` | events (`{"event": {...}, "stream": n}`: a model turn, or a tool call) then `{text, events, stopped}` |
 | `ask_stop` | — | `{stopped: true}` — the running `ask_stream` stops between turns |
 | `ask` | `question`, `model` (default `NORMET_LLM`), `max_turns` | `{text, note?}` — one assistant turn over the engine's tools; `note` when no model is configured |
 | `fetch_meteo` | `sites: [{site, lat, lon}]`, `date_from`, `date_to`, `variables` | `{path, rows}` — Open-Meteo meteorology written as a CSV |

@@ -586,6 +586,58 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _assistant_tools(params: dict[str, Any]) -> tuple[list[Any], str]:
+    """The tools one answer may call, and what the model is told about them.
+
+    The window gives its assistant the table and the results it has loaded; the app
+    passes the same two paths here, so `inspect_data` (whose `data` would
+    otherwise have to be guessed) is bound to the loaded table and the model is
+    told which files its answers are about.
+    """
+    from normet.agent import llm
+    from normet.agent.tools import Tools
+
+    data_path = str(params.get("data_path") or "")
+    results_path = str(params.get("results_path") or "")
+    roots = [os.path.expanduser("~")]
+    for path in (data_path, results_path):
+        if path:
+            folder = os.path.dirname(os.path.abspath(path))
+            if folder not in roots:
+                roots.append(folder)
+    tools = Tools(roots=roots)
+
+    def inspect_data(data: str | None = None, target: str | None = None) -> str:
+        """A table before anything is fitted: its size and span, the time step and
+        gaps, and each numeric column's role, missing values and range."""
+        return tools.inspect_data(data or data_path or None, target=target)
+
+    specs: list[Any] = [llm.as_tool(inspect_data)]
+    for method in ("list_examples", "read_result", "trend", "jobs"):
+        fn = getattr(tools, method, None)
+        if callable(fn):
+            specs.append(llm.as_tool(fn))
+    note = ""
+    if data_path:
+        note += f"The table loaded in the app is {data_path} (inspect_data uses it by default). "
+    if results_path:
+        note += f"The run whose results are open is {results_path}. "
+    return specs, note
+
+
+def _turn_text(turn: Any) -> str:
+    """What the model last said, from the turn's events.
+
+    `llm.Turn` carries the events, the usage and why it stopped -- not the answer:
+    the answer is the text of its last `model` event. Reading an attribute the
+    engine does not have raised AttributeError in the middle of a conversation.
+    """
+    for event in reversed(getattr(turn, "events", None) or []):
+        if isinstance(event, dict) and event.get("type") == "model":
+            return str(event.get("text") or "")
+    return ""
+
+
 # Set by `ask_stop`, read by a running `ask_stream`: one answer at a time, as the
 # assistant asks one question at a time.
 _STOP = threading.Event()
@@ -682,7 +734,6 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
     passes to the engine, which stops between turns.
     """
     from normet.agent import llm
-    from normet.agent.tools import Tools
 
     name = str(params.get("model") or os.environ.get("NORMET_LLM", "")).strip()
     stream = params.get("stream")
@@ -700,12 +751,7 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{name} is not a model of a command-line agent")
         return _cli_answer(name, question, str(params.get("effort") or ""), stream)
     _STOP.clear()
-    tools = Tools()
-    specs: list[Any] = []
-    for method in ("list_examples", "inspect_data", "read_result", "trend", "jobs"):
-        fn = getattr(tools, method, None)
-        if callable(fn):
-            specs.append(llm.as_tool(fn))
+    specs, note = _assistant_tools(params)
     messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
 
     def on_event(event: dict[str, Any]) -> None:
@@ -715,13 +761,17 @@ def _assistant_stream(params: dict[str, Any]) -> dict[str, Any]:
         _model_from(params, name),
         specs,
         "You are normet's assistant. Answer from the tools' results; quote their numbers. "
-        "Call a tool when the question needs one.",
+        "Call a tool when the question needs one. " + note,
         messages,
         max_turns=int(params.get("max_turns", 6)),
         on_event=on_event,
         stop=_STOP,
     )
-    return {"text": turn.text or "", "events": len(turn.events), "stopped": _STOP.is_set()}
+    return {
+        "text": _turn_text(turn),
+        "events": len(turn.events),
+        "stopped": bool(getattr(turn, "stopped", "") == "turns" or _STOP.is_set()),
+    }
 
 
 def _assistant_models(params: dict[str, Any]) -> dict[str, Any]:
@@ -837,7 +887,6 @@ def _assistant_reply(params: dict[str, Any]) -> dict[str, Any]:
     because an unconfigured assistant is a normal state, not an error.
     """
     from normet.agent import llm
-    from normet.agent.tools import Tools
 
     name = str(params.get("model") or os.environ.get("NORMET_LLM", "")).strip()
     if not name:
@@ -849,28 +898,17 @@ def _assistant_reply(params: dict[str, Any]) -> dict[str, Any]:
     question = str(params.get("question", "")).strip()
     if not question:
         raise ValueError("ask a question")
-    tools = Tools()
-    specs: list[Any] = []
-    for method in (
-        "list_examples",
-        "inspect_data",
-        "read_result",
-        "trend",
-        "jobs",
-    ):
-        fn = getattr(tools, method, None)
-        if callable(fn):
-            specs.append(llm.as_tool(fn))
+    specs, note = _assistant_tools(params)
     messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
     turn = llm.converse(
         llm.Model(name),
         specs,
         "You are normet's assistant. Answer from the tools' results; quote their numbers. "
-        "Call a tool when the question needs one.",
+        "Call a tool when the question needs one. " + note,
         messages,
         max_turns=int(params.get("max_turns", 6)),
     )
-    return {"text": turn.text or "", "events": len(turn.events)}
+    return {"text": _turn_text(turn), "events": len(turn.events)}
 
 
 def _fetch_meteo(params: dict[str, Any]) -> dict[str, Any]:

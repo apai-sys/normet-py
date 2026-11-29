@@ -543,6 +543,10 @@ final class AppModel {
             ]
             if !assistantModel.isEmpty { params["model"] = .string(assistantModel) }
             if assistantEffort != "auto" { params["effort"] = .string(assistantEffort) }
+            // What the answers are about: the window gives its assistant the same two,
+            // so `inspect_data` reads the table on screen rather than a guess.
+            if let path = tablePath { params["data_path"] = .string(path) }
+            if let run = runArchive { params["results_path"] = .string(run) }
             if !assistantKey.isEmpty { params["key"] = .string(assistantKey) }
             if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
             let raw = try await call("ask_stream", params, onEvent: { event in

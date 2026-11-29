@@ -305,11 +305,12 @@ def test_the_assistant_answers_through_the_engine(bridge, monkeypatch):
     from normet.agent import llm
 
     def fake_converse(model, tools, system, messages, **kwargs):
-        class Turn:
-            text = "the table has 48 rows"
-            events: list = []
+        from normet.agent.llm import Turn
 
-        return Turn()
+        turn = Turn()
+        turn.events = [{"type": "model", "text": "the table has 48 rows", "calls": []}]
+        turn.stopped = "answered"
+        return turn
 
     monkeypatch.setenv("NORMET_LLM", "fake:model")
     monkeypatch.setattr(llm, "converse", fake_converse)
@@ -351,14 +352,22 @@ def test_the_assistant_streams_events_before_its_answer(bridge, monkeypatch):
     monkeypatch.setenv("NORMET_LLM", "fake:model")
 
     def fake_converse(model, tools, system, messages, on_event=None, **kwargs):
-        on_event({"type": "tool", "name": "inspect_data", "arguments": {}, "output": "…"})
-        on_event({"type": "model", "text": "the table has 5,793 rows", "calls": []})
+        # The real `llm.Turn` carries events, not the answer: the answer is the
+        # last model event's text. A stub with a `.text` attribute hid that once.
+        from normet.agent.llm import Turn
 
-        class Turn:
-            text = "the table has 5,793 rows"
-            events = [{"type": "tool"}, {"type": "model"}]
-
-        return Turn()
+        for event in (
+            {"type": "tool", "name": "inspect_data", "arguments": {}, "output": "…"},
+            {"type": "model", "text": "the table has 5,793 rows", "calls": []},
+        ):
+            on_event(event)
+        turn = Turn()
+        turn.events = [
+            {"type": "tool", "name": "inspect_data"},
+            {"type": "model", "text": "the table has 5,793 rows", "calls": []},
+        ]
+        turn.stopped = "answered"
+        return turn
 
     monkeypatch.setattr(llm, "converse", fake_converse)
     monkeypatch.setattr(llm, "Model", lambda name, **kw: object())

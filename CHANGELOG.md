@@ -455,7 +455,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is absent; its answer is the agent's own reading, the window's tools not
   being attached to it.
 ### Fixed
-- **A command-line agent's model list is read from the agent, so it no longer goes
+- **The assistant's answer, and the table it answers about.** `llm.Turn` carries
+  the events, the usage and why it stopped — not the answer, which is the text of
+  its last `model` event — so reading `turn.text` raised `AttributeError` the
+  moment a model replied in the native app. It reads the event now. The tests'
+  stubs had invented that attribute, which is why they passed; they build a real
+  `llm.Turn` now.
+- **The app's assistant is given the table and the run on screen**, as the window
+  gives its assistant: the question carries their paths, `inspect_data` is bound
+  to the loaded table so the model need not guess it, and the system prompt names
+  the two files. Measured end to end: "how many rows… how many timestamps are
+  missing" called `inspect_data` and answered **5,793 rows, 63 timestamps
+  missing**.
+ is read from the agent, so it no longer goes
   stale.** agy's models were a hand-written table pinned to `agy models` of
   2026-10, so a model the plan gained afterwards (Neon, Carbon, Hydrogen) never
   appeared — in the window or in the native app, since both read that table. The
