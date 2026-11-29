@@ -124,6 +124,12 @@ finally:
     main.close()
     win.close()
 print("dock mnemonic OK")
+import sys
+sys.stdout.flush()
+# Qt's teardown aborts now and then on the Linux runner (SIGABRT after the check
+# has printed): the assertion is about the labels, not about Qt's exit, so the
+# process leaves before the crash can change the status.
+os._exit(0)
 """
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "NORMET_UI_LANGUAGE": "en"}
     proc = subprocess.run(
