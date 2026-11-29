@@ -381,6 +381,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     the default `traj_*` column set is unchanged; Transport Studio passes it.
 
 ### Added
+- **Four CLI commands for the steps that only the window and the MCP server could run**:
+  `normet trend INPUT` (Mann–Kendall, Theil–Sen and the moving-block bootstrap
+  interval, written as the engine's summary), `normet rolling INPUT` (rolling-window
+  normalisation), and `normet pdp RUN` / `normet uncertainty RUN`, which read a run
+  archive — what `do-all --run-path` writes — and compute partial dependence or the
+  weather/model-form spread without refitting by hand. The manual's command table now
+  lists 22.
+### Added
 - **A macOS-native app** (`native-mac/`, SwiftUI + Swift Charts), the system's own
   windows and menus over the unchanged engine. The app is a SwiftPM executable that
   talks to `native-mac/bridge/normet_bridge.py`, a line-oriented JSON-RPC daemon:

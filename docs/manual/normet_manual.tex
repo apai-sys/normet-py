@@ -2492,7 +2492,7 @@ normet info                     # version and the backends installed
 Every command takes \code{--config file.yaml}, whose keys are the options' names; an
 option on the command line overrides the file. \code{--run-path} also saves a
 \code{NormetRun} archive (\code{.joblib} with a \code{.meta.json} sidecar) that
-\code{normet report} turns into HTML or Markdown. The 18 subcommands:
+\code{normet report} turns into HTML or Markdown. The 22 subcommands:
 \begin{center}\small
 \begin{tabular}{@{}p{3.5cm}p{11.4cm}@{}}
 \toprule
@@ -2507,6 +2507,8 @@ Command & Does \\
 \code{impute}, \code{backtest}, \code{events} & Chronos-2 gap imputation, probabilistic backtesting, event detection \\
 \code{benchmark} & generate an F1--F5 record and score a normalised series against it \\
 \code{met-features} & derive the meteorological physics features \\
+\code{trend}, \code{rolling} & trend test with an honest interval; rolling-window normalisation \\
+\code{pdp}, \code{uncertainty} & partial dependence and the weather/model-form spread, from a run archive \\
 \code{world-model} & fit the separable latent world model and de-weather its species \\
 \code{invert-footprints} & joint multi-receptor footprint inversion \\
 \code{report}, \code{info} & HTML/Markdown from a run archive; version and installed backends \\

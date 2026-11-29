@@ -865,3 +865,136 @@ def test_cli_world_model_writes_species_blocks(tmp_path):
     )
     assert missing.exit_code == 2
     assert "--target" in missing.output
+
+
+@needs_click
+def test_cli_trend_writes_its_summary(tmp_path):
+    """`normet trend` is the library's trend test, written as its summary."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    rng = np.random.default_rng(3)
+    n = 24 * 60
+    idx = pd.date_range("2023-01-01", periods=n, freq="h")
+    frame = pd.DataFrame({"date": idx, "NO2": 50 - 0.0004 * np.arange(n) + rng.normal(0, 0.5, n)})
+    csv = tmp_path / "air.csv"
+    frame.to_csv(csv, index=False)
+    out = tmp_path / "trend.csv"
+    result = CliRunner().invoke(
+        _build_cli(),
+        ["trend", str(csv), "--value-col", "NO2", "--n-bootstrap", "100", "--out", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    written = pd.read_csv(out)
+    assert {"metric", "value"} <= set(written.columns)
+    metrics = set(written["metric"])
+    assert {"n", "slope_per_day"} <= metrics or "n" in metrics
+
+
+@needs_click
+def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
+    """`rolling`, `pdp` and `uncertainty` pass what they were asked for."""
+    import types
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+    from normet.utils import provenance
+
+    csv = tmp_path / "air.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=48, freq="h"),
+            "NO2": np.linspace(10, 60, 48),
+            "ws": np.linspace(1, 6, 48),
+        }
+    ).to_csv(csv, index=False)
+    run_path = tmp_path / "run.joblib"
+    run_path.write_bytes(b"x")
+
+    seen: dict = {}
+
+    def fake_rolling(df, **kwargs):
+        seen["rolling"] = kwargs
+        return pd.DataFrame({"observed": [1.0], "window_01": [1.0]})
+
+    def fake_pdp(df, model, **kwargs):
+        seen["pdp"] = kwargs
+        return pd.DataFrame({"variable": ["ws"], "value": [1.0], "pdp_mean": [2.0]})
+
+    class FakeResult:
+        def summary(self):
+            return pd.DataFrame({"source": ["weather"], "pct_median": [0.5]})
+
+    def fake_uncertainty(df, target, **kwargs):
+        seen["uncertainty"] = {"target": target, **kwargs}
+        return FakeResult()
+
+    monkeypatch.setattr(normet, "rolling", fake_rolling)
+    monkeypatch.setattr(normet, "pdp", fake_pdp)
+    monkeypatch.setattr(normet, "decompose_uncertainty", fake_uncertainty)
+    fake_run = types.SimpleNamespace(
+        model=object(),
+        df_prep=pd.DataFrame({"value": [1.0], "ws": [2.0]}),
+        metadata={"config": {"covariates": "ws", "target": "NO2"}},
+    )
+    monkeypatch.setattr(provenance, "load_run", lambda path: fake_run)
+
+    runner = CliRunner()
+    rolling = runner.invoke(
+        _build_cli(),
+        [
+            "rolling",
+            str(csv),
+            "--target",
+            "NO2",
+            "--covariates",
+            "ws",
+            "--window-days",
+            "20",
+            "--step-days",
+            "10",
+            "--n-samples",
+            "7",
+            "--out",
+            str(tmp_path / "rolling.csv"),
+        ],
+    )
+    assert rolling.exit_code == 0, rolling.output
+    assert seen["rolling"]["window_days"] == 20
+    assert seen["rolling"]["rolling_every"] == 10
+    assert seen["rolling"]["n_samples"] == 7
+    assert seen["rolling"]["covariates"] == ["ws"]
+
+    pdp = runner.invoke(
+        _build_cli(),
+        ["pdp", str(run_path), "--vars", "ws,nope", "--out", str(tmp_path / "pdp.csv")],
+    )
+    assert pdp.exit_code == 0, pdp.output
+    assert seen["pdp"]["var_list"] == ["ws"]  # the missing column is dropped
+    assert (tmp_path / "pdp.csv").is_file()
+
+    unc = runner.invoke(
+        _build_cli(),
+        [
+            "uncertainty",
+            str(run_path),
+            "--n-models",
+            "3",
+            "--n-samples",
+            "40",
+            "--out",
+            str(tmp_path / "unc.csv"),
+        ],
+    )
+    assert unc.exit_code == 0, unc.output
+    assert seen["uncertainty"]["n_models"] == 3
+    assert seen["uncertainty"]["covariates"] == ["ws"]
+    assert seen["uncertainty"]["target"] == "value"
+    assert (tmp_path / "unc.csv").is_file()

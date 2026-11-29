@@ -1471,6 +1471,149 @@ def _build_cli() -> Any:
             + f"; rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}"
         )
 
+    # ---- trend ----
+    @cli.command("trend")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--value-col", "--target", "value_col", required=False, help="Series column.")
+    @click.option("--date-col", "date_col", default=None, help="Timestamp column. Default: date.")
+    @click.option("--seasonal-period", "seasonal_period", type=int, default=None)
+    @click.option("--block-length", "block_length", type=int, default=None)
+    @click.option("--n-bootstrap", "n_bootstrap", type=int, default=None)
+    @click.option(
+        "--estimator",
+        type=click.Choice(["ols", "theil-sen"]),
+        default=None,
+        help="Replicate estimator for the bootstrap. Default: ols (Theil-Sen is slower).",
+    )
+    @click.option("--seed", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def trend_cmd(input: Path, **opts: Any) -> None:
+        """Trend test and honest interval for one series (``nm.trend``)."""
+        from .. import trend
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        value_col = _require_option(cfg, "value_col", "--value-col")
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        work = df.copy()
+        if date_col in work.columns:
+            work = work.set_index(pd.to_datetime(work[date_col])).drop(columns=[date_col])
+        elif not isinstance(work.index, pd.DatetimeIndex):
+            raise click.UsageError(
+                f"no {date_col!r} column and the index is not datetime; pass --date-col"
+            )
+        if value_col not in work.columns:
+            raise click.UsageError(f"missing required column: {value_col!r}")
+        series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
+        kwargs: dict[str, Any] = {
+            "name": value_col,
+            "n_bootstrap": _cfg_int(cfg, "n_bootstrap", 1000),
+            "seed": _cfg_int(cfg, "seed", 7_654_321),
+            "replicate_estimator": cfg.get("estimator") or "ols",
+        }
+        if cfg.get("seasonal_period") is not None:
+            kwargs["seasonal_period"] = int(cfg["seasonal_period"])
+        if cfg.get("block_length") is not None:
+            kwargs["block_length"] = int(cfg["block_length"])
+        result = trend(series, **kwargs)
+        _save_table(result.summary(), Path(cfg["out_path"]))
+        click.echo(f"[trend] {result!s} → {cfg['out_path']}")
+
+    # ---- rolling ----
+    @cli.command("rolling")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target column.")
+    @click.option("--covariates", required=False, help="Comma-separated covariates.")
+    @click.option("--resample-vars", "resample_vars", default=None, help="Comma-separated.")
+    @click.option("--window-days", "window_days", type=int, default=None)
+    @click.option("--step-days", "step_days", type=int, default=None)
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--backend", default=None)
+    @click.option("--coresh", "n_cores", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def rolling_cmd(input: Path, **opts: Any) -> None:
+        """Rolling-window normalisation (``nm.rolling``)."""
+        from .. import rolling
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        covariates = _split_csv(_require_option(cfg, "covariates", "--covariates")) or []
+        df = _load_table(input)
+        frame = rolling(
+            df,
+            target=target,
+            covariates=covariates,
+            backend=cfg.get("backend") or "lightgbm",
+            variables_resample=_split_csv(cfg.get("resample_vars")),
+            window_days=_cfg_int(cfg, "window_days", 14),
+            rolling_every=_cfg_int(cfg, "step_days", 7),
+            n_samples=_cfg_int(cfg, "n_samples", 300),
+            n_cores=cfg.get("n_cores"),
+            seed=_cfg_int(cfg, "seed", 7_654_321),
+        )
+        _save_table(frame.reset_index(), Path(cfg["out_path"]))
+        click.echo(f"[rolling] wrote {cfg['out_path']}")
+
+    # ---- pdp and uncertainty, from a run archive ----
+    @cli.command("pdp")
+    @click.argument("run", type=click.Path(exists=True, path_type=Path))
+    @click.option("--vars", "var_list", default=None, help="Comma-separated variables.")
+    @click.option("--grid-points", "grid_points", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    def pdp_cmd(run: Path, **opts: Any) -> None:
+        """Partial dependence of a run archive's model (``nm.pdp``)."""
+        from .. import pdp
+        from ..utils.provenance import load_run
+
+        loaded = load_run(run)
+        if loaded.model is None or loaded.df_prep is None:
+            raise click.UsageError("this run archive holds no model and prepared table")
+        variables = _split_csv(opts.get("var_list")) or []
+        variables = [v for v in variables if v in loaded.df_prep.columns]
+        frame = pdp(
+            loaded.df_prep,
+            loaded.model,
+            var_list=variables or None,
+            grid_points=opts.get("grid_points") or 50,
+        )
+        _save_table(frame, Path(opts["out_path"]))
+        click.echo(f"[pdp] wrote {opts['out_path']}")
+
+    @cli.command("uncertainty")
+    @click.argument("run", type=click.Path(exists=True, path_type=Path))
+    @click.option("--covariates", default=None, help="Comma-separated; read from the run.")
+    @click.option("--n-models", "n_models", type=int, default=None)
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    def uncertainty_cmd(run: Path, **opts: Any) -> None:
+        """Weather against model-form uncertainty of a run archive (``nm.decompose_uncertainty``)."""
+        from .. import decompose_uncertainty
+        from ..utils.provenance import load_run
+
+        loaded = load_run(run)
+        if loaded.df_prep is None:
+            raise click.UsageError("this run archive holds no prepared table")
+        config = dict(loaded.metadata.get("config") or {})
+        raw = opts.get("covariates") or config.get("covariates") or []
+        covariates = [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)
+        if not covariates:
+            raise click.UsageError("the run records no covariates; pass --covariates")
+        target = "value" if "value" in loaded.df_prep.columns else "observed"
+        result = decompose_uncertainty(
+            loaded.df_prep,
+            target,
+            covariates=covariates,
+            n_models=opts.get("n_models") or 10,
+            n_samples=opts.get("n_samples") or 300,
+            seed=opts.get("seed") or 7_654_321,
+        )
+        _save_table(result.summary(), Path(opts["out_path"]))
+        click.echo(f"[uncertainty] wrote {opts['out_path']}")
+
     # ---- scm ----
     @cli.command("scm")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
