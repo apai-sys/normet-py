@@ -24,6 +24,7 @@ Methods
 ``examples``  the bundled tables the app can load without a file.
 ``materialise`` an example written as a CSV the CLI reads, so a job can use it.
 ``trend``     a trend of one result column (the engine's TrendResult).
+``polar``     a table binned by wind direction and speed (the polar plot's numbers).
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -374,6 +375,58 @@ def _series(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _polar(params: dict[str, Any]) -> dict[str, Any]:
+    """A table binned by wind direction and speed: the window's polar plot, as numbers.
+
+    Presentation, not science: the engine's values are averaged into sectors and
+    speed bands so the app can draw the same picture the Qt polar window draws.
+    """
+    import numpy as np
+    import pandas as pd
+
+    df = _read_table(str(params["path"]))
+    value_col = str(params.get("value_col", "value"))
+    wd_col = str(params.get("wd_col", "wd"))
+    ws_col = str(params.get("ws_col", "ws"))
+    for column in (value_col, wd_col, ws_col):
+        if column not in df.columns:
+            raise KeyError(f"no column {column!r} in {params['path']}")
+    sectors = max(4, int(params.get("sectors", 16)))
+    bins = max(2, int(params.get("speed_bins", 6)))
+    wd = pd.to_numeric(df[wd_col], errors="coerce").to_numpy(dtype=float) % 360.0
+    ws = pd.to_numeric(df[ws_col], errors="coerce").to_numpy(dtype=float)
+    values = pd.to_numeric(df[value_col], errors="coerce").to_numpy(dtype=float)
+    ok = np.isfinite(wd) & np.isfinite(ws) & np.isfinite(values)
+    if not ok.any():
+        return {"cells": [], "sectors": sectors, "speed_bins": bins}
+    wd, ws, values = wd[ok], ws[ok], values[ok]
+    width = 360.0 / sectors
+    sector = np.minimum((wd // width).astype(int), sectors - 1)
+    edges = np.linspace(float(np.min(ws)), float(np.max(ws)) + 1e-9, bins + 1)
+    band = np.clip(np.digitize(ws, edges) - 1, 0, bins - 1)
+    cells = []
+    for s_i in range(sectors):
+        for b_i in range(bins):
+            mask = (sector == s_i) & (band == b_i)
+            n = int(mask.sum())
+            cells.append(
+                {
+                    "sector": s_i,
+                    "direction": round(s_i * width + width / 2.0, 1),
+                    "speed_band": b_i,
+                    "speed": round(float((edges[b_i] + edges[b_i + 1]) / 2.0), 3),
+                    "mean": float(values[mask].mean()) if n else None,
+                    "n": n,
+                }
+            )
+    return {
+        "cells": cells,
+        "sectors": sectors,
+        "speed_bins": bins,
+        "speed_edges": [round(float(e), 3) for e in edges],
+    }
+
+
 def _readings(params: dict[str, Any]) -> dict[str, Any]:
     import pandas as pd
 
@@ -600,6 +653,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "cancel": _cancel,
     "series": _series,
     "readings": _readings,
+    "polar": _polar,
     "methods": _methods,
 }
 

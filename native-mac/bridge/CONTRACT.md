@@ -31,6 +31,7 @@ arrival order. `params` may be omitted.
 | `readings` | `path`, `kind` | `{text}` — the engine's reading of a result |
 | `trend` | `path`, `column` | `{text, slope_per_year, p_value, autocorrelated, boot_ci_low, boot_ci_high}` |
 | `methods` | `info: {…}` | `{text}` — the Methods paragraph |
+| `polar` | `path`, `value_col`, `wd_col`, `ws_col`, `sectors`, `speed_bins` | `{cells: [{sector, direction, speed_band, speed, mean, n}], sectors, speed_bins, speed_edges}` — the polar plot's numbers |
 | `rolling` | `run`, `window_days`, `step_days`, `n_samples` | `{path, series}` — rolling normalisation of a run archive |
 | `pdp` | `run`, `vars` | `{path, series}` — partial dependence |
 | `uncertainty` | `run`, `n_models`, `n_samples` | `{text}` — the weather/model-form decomposition |

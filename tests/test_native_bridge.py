@@ -139,3 +139,36 @@ def test_the_run_archive_steps_are_offered_and_guarded(bridge):
         reply = bridge.handle({"id": 1, "method": method, "params": {}})
         assert reply["ok"] is False  # no archive given
         assert "KeyError" in reply["error"] or "run" in reply["error"]
+
+
+def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
+    """The polar plot's numbers: every sector x band, with its mean and count."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(5)
+    n = 240
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=n, freq="h"),
+            "value": rng.uniform(10, 40, n),
+            "wd": rng.uniform(0, 360, n),
+            "ws": rng.uniform(0.5, 9.0, n),
+        }
+    )
+    path = tmp_path / "met.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "polar",
+            "params": {"path": str(path), "sectors": 8, "speed_bins": 4},
+        }
+    )
+    assert reply["ok"], reply
+    cells = reply["result"]["cells"]
+    assert len(cells) == 8 * 4
+    assert sum(cell["n"] for cell in cells) == n
+    assert all(
+        set(cell) == {"sector", "direction", "speed_band", "speed", "mean", "n"} for cell in cells
+    )
