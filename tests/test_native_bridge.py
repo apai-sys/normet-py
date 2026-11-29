@@ -90,9 +90,7 @@ def test_a_missing_value_survives_as_null(bridge, tmp_path):
     )
     path = tmp_path / "n.csv"
     frame.to_csv(path, index=False)
-    result = bridge.handle(
-        {"id": 1, "method": "series", "params": {"path": str(path)}}
-    )["result"]
+    result = bridge.handle({"id": 1, "method": "series", "params": {"path": str(path)}})["result"]
     assert result["columns"]["normalised"] == [1.0, None, 3.0, 4.0]
 
 
