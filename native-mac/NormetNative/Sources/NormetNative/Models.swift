@@ -326,3 +326,27 @@ struct NetworkPayload: Sendable, Equatable {
         self.varianceRatio = object["variance_ratio"]?.doubleValue
     }
 }
+
+
+/// An agent the assistant can be pointed at, as the engine lists it.
+struct AssistantProvider: Identifiable, Sendable, Equatable {
+    var id: String
+    var label: String
+    /// "api", "local" or "hpc" (an hpc-agent forward).
+    var kind: String
+    /// `provider:model` names this provider offers now (empty for a remote API).
+    var models: [String]
+    /// Whether the provider's key variable is set; the key itself is never sent.
+    var keySet: Bool
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let id = object["id"]?.stringValue else {
+            return nil
+        }
+        self.id = id
+        self.label = object["label"]?.stringValue ?? id
+        self.kind = object["kind"]?.stringValue ?? "api"
+        self.models = object["models"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.keySet = object["key_set"]?.boolValue ?? false
+    }
+}

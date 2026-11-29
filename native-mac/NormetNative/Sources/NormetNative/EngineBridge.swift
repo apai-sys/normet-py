@@ -131,6 +131,11 @@ actor BridgeClient {
     private var stdin: FileHandle?
     private var buffer = Data()
     private var nextID = 1
+    // One request on the wire at a time: the reply is read by the caller, so two
+    // callers interleaved would each read the other's answer. The panel and the
+    // launch task both ask at start-up, which is exactly that case.
+    private var inFlight = false
+    private var gate: [CheckedContinuation<Void, Never>] = []
     private var waiting: [Int: CheckedContinuation<JSONValue, Error>] = [:]
 
 
@@ -186,8 +191,13 @@ actor BridgeClient {
     /// that routes it by id: the app sends one request at a time (a job poll is
     /// one too), and a synchronous read needs no thread to be scheduled -- which
     /// under `open` was the whole of the trouble.
-    func call(_ method: String, _ params: [String: JSONValue] = [:]) throws -> JSONValue {
+    func call(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
         guard let stdin, let reading else { throw BridgeError.notStarted }
+        await enter()
+        // Released however the call ends: an encode or a write that throws used to
+        // leave the gate shut, and every later request waited on a bridge that was
+        // answering.
+        defer { leave() }
         let id = nextID
         nextID += 1
         let payload: JSONValue = .object([
@@ -209,6 +219,22 @@ actor BridgeClient {
             let more = reading.availableData
             if more.isEmpty { throw BridgeError.exited("the engine stopped") }
             buffer.append(more)
+        }
+    }
+
+    private func enter() async {
+        if !inFlight {
+            inFlight = true
+            return
+        }
+        await withCheckedContinuation { gate.append($0) }
+    }
+
+    private func leave() {
+        if gate.isEmpty {
+            inFlight = false
+        } else {
+            gate.removeFirst().resume()
         }
     }
 }

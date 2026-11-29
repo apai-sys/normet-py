@@ -500,7 +500,13 @@ struct AssistantPanel: View {
             composer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task { await model.loadAssistantInfo() }
+        // Keyed on the connection: the column appears with the window, which is
+        // before the bridge has answered, so a task that ran once stayed empty.
+        .task(id: model.info?.version) {
+            guard model.isConnected else { return }
+            await model.loadAssistantInfo()
+            await model.loadAssistantProviders()
+        }
     }
 
     private var header: some View {
@@ -517,29 +523,115 @@ struct AssistantPanel: View {
                 .disabled(model.messages.isEmpty)
                 .help(model.language.text("New chat", "新对话"))
             }
+            agents
+            statusRow
+            contextChip
+        }
+        .padding(12)
+    }
+
+    /// The agent and its model: what cume picks from its catalogue, read here from
+    /// the engine's providers and hpc-agent's forwards.
+    @ViewBuilder
+    private var agents: some View {
+        if model.assistantProviders.isEmpty {
             HStack(spacing: 6) {
-                if model.assistantConfigured {
-                    Chip(text: model.assistantModel, systemImage: "cpu", tint: .blue)
-                } else {
-                    Chip(text: model.language.text("no model", "未配置模型"),
-                         systemImage: "exclamationmark.triangle", tint: .orange)
-                }
-                Spacer()
-                // cume picks the agent from its catalogue; normet's model is named by
-                // the environment, so the field shows it and can name another.
                 TextField(model.language.text("provider:model", "provider:model"),
                           text: $model.assistantModel)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption.monospaced())
-                    .frame(maxWidth: 190)
                     .onSubmit { model.assistantConfigured = !model.assistantModel.isEmpty }
-                    .help(model.language.text(
-                        "The model the assistant answers with (NORMET_LLM in the engine's environment)",
-                        "助手回答所用的模型（引擎环境中的 NORMET_LLM）"))
+                Button {
+                    Task { await model.loadAssistantProviders() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
             }
-            contextChip
+        } else {
+            HStack(spacing: 6) {
+                Picker("", selection: Binding(
+                    get: { model.assistantProviderId },
+                    set: { model.selectProvider($0) })) {
+                    ForEach(model.assistantProviders) { provider in
+                        Text(label(for: provider)).tag(provider.id)
+                    }
+                }
+                .labelsHidden()
+                if !model.assistantProviderModels.isEmpty {
+                    Picker("", selection: Binding(
+                        get: { model.assistantModel },
+                        set: { model.assistantModel = $0 })) {
+                        ForEach(model.assistantProviderModels, id: \.self) { name in
+                            Text(short(name)).tag(name)
+                        }
+                    }
+                    .labelsHidden()
+                } else {
+                    // A remote API names its model; a cluster may have none forwarded.
+                    TextField(model.language.text("model", "模型"),
+                              text: $model.assistantModel)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+                Button {
+                    Task { await model.loadAssistantProviders() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help(model.language.text("Read the agents and models again",
+                                           "重新读取可用的智能体与模型"))
+            }
+            .labelsHidden()
         }
-        .padding(12)
+    }
+
+    /// What will answer, and whether its key is there.
+    private var statusRow: some View {
+        HStack(spacing: 6) {
+            if let provider = model.assistantProviders.first(where: {
+                $0.id == model.assistantProviderId
+            }) {
+                Chip(text: provider.label,
+                     systemImage: provider.kind == "hpc" ? "network" : "cpu",
+                     tint: provider.kind == "hpc" ? .purple : .blue)
+                if provider.kind != "hpc" && provider.kind != "local" && !provider.keySet {
+                    Chip(text: model.language.text("no key", "无密钥"),
+                         systemImage: "key.slash", tint: .orange)
+                }
+            } else if !model.assistantModel.isEmpty {
+                Chip(text: model.assistantModel, systemImage: "cpu", tint: .blue)
+            } else {
+                Chip(text: model.language.text("no agent", "未选智能体"),
+                     systemImage: "exclamationmark.triangle", tint: .orange)
+            }
+            Spacer()
+            if !model.assistantModel.isEmpty {
+                Text(model.assistantModel)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
+    /// A provider as the picker says it: a cluster is marked, and one whose key is
+    /// missing says so — a local server without a key is normal, a cloud one is not
+    /// configured.
+    private func label(for provider: AssistantProvider) -> String {
+        switch provider.kind {
+        case "hpc": return provider.label + " (hpc-agent)"
+        case "local": return provider.label
+        default: return provider.keySet ? provider.label : provider.label + " — no key"
+        }
+    }
+
+    /// `bede:hf.co/unsloth/GLM-5.3-Flash-GGUF:UD-Q4_K_XL` reads as its last part.
+    private func short(_ name: String) -> String {
+        let parts = name.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count > 2 ? String(parts.last ?? "") : name
     }
 
     /// What the next question is asked about: the table and the target, which is what
@@ -604,12 +696,24 @@ struct AssistantPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !model.assistantConfigured {
-                Text(model.language.text(
-                    "Name a model above (or set NORMET_LLM=provider:model in the app's environment) "
-                        + "and give it its key; the assistant then answers through the engine's tools.",
-                    "在上方填写模型（或在 app 环境中设置 NORMET_LLM=provider:model）并提供密钥，"
-                        + "助手便会通过引擎的工具作答。"))
-                    .font(.caption).foregroundStyle(.orange)
+                Group {
+                    if let provider = model.assistantProviders.first(where: {
+                        $0.id == model.assistantProviderId
+                    }), provider.models.isEmpty {
+                        Text(model.language.text(
+                            "This agent offers no model right now — start one (hpc-agent for a "
+                                + "cluster) and press the refresh button, or name a provider:model.",
+                            "此智能体当前没有可用的模型——先启动一个（集群用 hpc-agent），"
+                                + "再点刷新按钮，或直接填写 provider:model。"))
+                    } else {
+                        Text(model.language.text(
+                            "Name the model this agent serves (for an API: provider:model), "
+                                + "and give it its key.",
+                            "填写此智能体提供的模型（API 服务写作 provider:model），并提供对应密钥。"))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.orange)
             }
         }
     }

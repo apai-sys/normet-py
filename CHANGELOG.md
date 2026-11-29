@@ -410,6 +410,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   own `MarkdownText` (paragraphs, lists, fenced code, headings, inline
   emphasis). The model is named in the header (or by `NORMET_LLM`), and the
   bridge's new `assistant_info` says what the engine will answer with.
+### Added
+- **The native app's assistant chooses its agent from a catalogue, as cume's
+  does.** The bridge's new `assistant_providers` lists what the engine can
+  answer with — the providers `normet.agent.llm` ships, the servers an analyst
+  named, and the models hpc-agent forwards — each with the models it offers now
+  (a cluster's live forwards, a local server's `/v1/models`) and whether its key
+  variable is set, never the key. The assistant's header draws that as two
+  pickers, a chip naming the agent and a warning when a cloud provider has no
+  key; the default is the agent that can answer at once (a live forward, then a
+  cluster, then a local server, then a keyed provider). The list is re-read with
+  the header's refresh button.
 ### Fixed
 - **The native app's bridge link, and its sidebar.** Three defects found by
   running the shipped bundle rather than the debug binary: the reply reader ran

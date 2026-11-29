@@ -317,3 +317,26 @@ def test_the_assistant_answers_through_the_engine(bridge, monkeypatch):
     reply = bridge.handle({"id": 1, "method": "ask", "params": {"question": "how many rows?"}})
     assert reply["ok"], reply
     assert reply["result"]["text"] == "the table has 48 rows"
+
+
+def test_the_assistant_lists_agents_and_forwarded_models(bridge, monkeypatch):
+    """The catalogue: the engine's providers, and hpc-agent's forwards as models."""
+    from normet.agent import llm
+
+    monkeypatch.setenv("NORMET_LLM", "")
+    monkeypatch.setattr(
+        llm,
+        "hpc_forwards",
+        lambda *a, **k: [
+            {"cluster": "bede", "model": "hf.co/x/y:Q4", "local": 11440},
+        ],
+    )
+    monkeypatch.setattr(llm, "hpc_clusters", lambda *a, **k: ("csf3", "bede"))
+    monkeypatch.setattr(llm, "_listening", lambda port: True)
+    reply = bridge.handle({"id": 1, "method": "assistant_providers", "params": {}})
+    assert reply["ok"], reply
+    providers = {p["id"]: p for p in reply["result"]["providers"]}
+    assert "bede" in providers and providers["bede"]["kind"] == "hpc"
+    assert providers["bede"]["models"] == ["bede:hf.co/x/y:Q4"]
+    assert providers["deepseek"]["key_env"] == "DEEPSEEK_API_KEY"
+    assert "key" not in providers["deepseek"]  # the key itself is never sent

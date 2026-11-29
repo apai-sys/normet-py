@@ -148,6 +148,8 @@ final class AppModel {
     var assistantModel: String = ""
     var assistantConfigured = false
     var assistantSending = false
+    var assistantProviders: [AssistantProvider] = []
+    var assistantProviderId: String = ""
     /// The assistant's column, shown beside the panel (as cume's is).
     var showAssistant = true
 
@@ -401,6 +403,49 @@ final class AppModel {
     }
 
     // MARK: - Assistant
+
+    /// Whether the bridge has answered: the assistant's header reads its agents only
+    /// once it has.
+    var isConnected: Bool { info != nil && client != nil }
+
+    func loadAssistantProviders() async {
+        guard client != nil else { return }
+        guard let raw = try? await call("assistant_providers") else { return }
+        assistantProviders = (raw["providers"]?.arrayValue ?? [])
+            .compactMap(AssistantProvider.init)
+        guard assistantProviderId.isEmpty else { return }
+        // What can answer now, best first: a cluster with a live forward, a cluster,
+        // a local server with models, a provider whose key is set, then any.
+        let ranked = assistantProviders.sorted { lhs, rhs in
+            func score(_ provider: AssistantProvider) -> Int {
+                switch provider.kind {
+                case "hpc": return provider.models.isEmpty ? 3 : 4
+                case "local": return provider.models.isEmpty ? 1 : 3
+                default: return provider.keySet ? 2 : 0
+                }
+            }
+            return score(lhs) > score(rhs)
+        }
+        if let best = ranked.first { selectProvider(best.id) }
+    }
+
+    /// The models of the provider chosen in the header; empty for a remote API, which
+    /// names its models itself.
+    var assistantProviderModels: [String] {
+        assistantProviders.first { $0.id == assistantProviderId }?.models ?? []
+    }
+
+    func selectProvider(_ id: String) {
+        assistantProviderId = id
+        if let first = assistantProviders.first(where: { $0.id == id })?.models.first {
+            assistantModel = first
+            assistantConfigured = true
+        } else {
+            // A remote API names its models itself; the field takes the name.
+            assistantModel = assistantModel.hasPrefix(id + ":") ? assistantModel : id + ":"
+            assistantConfigured = false
+        }
+    }
 
     func loadAssistantInfo() async {
         guard client != nil else { return }

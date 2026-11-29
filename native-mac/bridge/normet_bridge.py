@@ -435,6 +435,79 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _local_models(base: str, timeout: float = 1.5) -> list[str]:
+    """What a local server serves, from its OpenAI-compatible /v1/models.
+
+    Only for a server on this machine: a remote provider's catalogue would need its
+    key, and answering with an empty list is honest while a wrong one is not.
+    """
+    import urllib.request
+
+    address = base.rstrip("/")
+    if not address.endswith("/v1"):
+        address += "/v1"
+    try:
+        with urllib.request.urlopen(address + "/models", timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return [str(entry["id"]) for entry in data or [] if isinstance(entry, dict) and "id" in entry]
+
+
+def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
+    """Every agent the assistant can be pointed at: the built-in providers and any
+    model hpc-agent forwards, with the models each one offers right now.
+
+    The list is the engine's own (``normet.agent.llm``): the providers it ships, the
+    servers an analyst named, and the clusters hpc-agent forwards from. A provider's
+    key variable and whether it is set are reported, never the key.
+    """
+    from normet.agent import llm
+
+    clusters = set(llm.hpc_clusters())
+    forwards = llm.hpc_forwards()
+    by_cluster: dict[str, list[dict[str, Any]]] = {}
+    for entry in forwards:
+        by_cluster.setdefault(entry["cluster"], []).append(
+            {
+                "model": entry["model"],
+                "full_name": f"{entry['cluster']}:{entry['model']}",
+                "port": entry["local"],
+                "alive": bool(llm._listening(entry["local"])),
+            }
+        )
+    providers: list[dict[str, Any]] = []
+    for name in llm.known_providers():
+        spec = llm.provider_spec(name)
+        if spec is None:
+            continue
+        _, base, key_env = spec
+        is_cluster = name in clusters
+        models = [f["full_name"] for f in by_cluster.get(name, [])]
+        if (
+            not models
+            and not is_cluster
+            and base.startswith(("http://127.0.0.1", "http://localhost"))
+        ):
+            models = [f"{name}:{model}" for model in _local_models(base)]
+        providers.append(
+            {
+                "id": name,
+                "label": name.replace("_", " ").title(),
+                "kind": "hpc"
+                if is_cluster
+                else ("local" if "localhost" in base or "127.0.0.1" in base else "api"),
+                "address": base,
+                "key_env": key_env,
+                "key_set": bool(key_env and (os.environ.get(key_env) or llm._zshrc_key(key_env))),
+                "models": models,
+                "forwards": by_cluster.get(name, []),
+            }
+        )
+    return {"providers": providers, "selected": os.environ.get("NORMET_LLM", "")}
+
+
 def _assistant_info(_params: dict[str, Any]) -> dict[str, Any]:
     """What the assistant will answer with: the model the environment names."""
     name = str(os.environ.get("NORMET_LLM", "")).strip()
@@ -837,6 +910,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "fetch_meteo": _fetch_meteo,
     "ask": _assistant_reply,
     "assistant_info": _assistant_info,
+    "assistant_providers": _assistant_providers,
     "methods": _methods,
 }
 
