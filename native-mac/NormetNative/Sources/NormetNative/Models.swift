@@ -268,3 +268,37 @@ struct ChartPoint: Identifiable, Sendable, Equatable {
     var index: Int
     var value: Double
 }
+
+
+/// One cell of the polar binning: a direction sector and a speed band.
+struct PolarCell: Sendable, Identifiable, Equatable {
+    var id: String { "\(sector)#\(band)" }
+    var sector: Int
+    var direction: Double
+    var band: Int
+    var speed: Double
+    var mean: Double?
+    var count: Int
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let sector = object["sector"]?.intValue,
+              let band = object["speed_band"]?.intValue
+        else { return nil }
+        self.sector = sector
+        self.band = band
+        self.direction = object["direction"]?.doubleValue ?? 0
+        self.speed = object["speed"]?.doubleValue ?? 0
+        self.mean = object["mean"]?.doubleValue
+        self.count = object["n"]?.intValue ?? 0
+    }
+}
+
+struct PolarPayload: Sendable, Equatable {
+    var cells: [PolarCell]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue else { return nil }
+        self.cells = object["cells"]?.arrayValue?.compactMap(PolarCell.init) ?? []
+    }
+}

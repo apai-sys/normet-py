@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark
+    case scm, benchmark, polar
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -23,6 +23,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .uncertainty: language.text("Uncertainty", "不确定性")
         case .scm: language.text("Synthetic control", "合成控制")
         case .benchmark: language.text("Benchmark", "基准")
+        case .polar: language.text("Polar", "极坐标")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -43,6 +44,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .uncertainty: "square.stack.3d.up"
         case .scm: "point.3.connected.trianglepath.dotted"
         case .benchmark: "testtube.2"
+        case .polar: "wind"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -92,6 +94,12 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // The polar binning of the loaded table
+    var polar: PolarPayload?
+    var polarValue: String = "value"
+    var polarWindDirection: String = "wd"
+    var polarWindSpeed: String = "ws"
 
     // A synthetic benchmark: a record whose true emission trajectory is known
     var benchFamily: String = "F1_additive"
@@ -299,6 +307,21 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Polar
+
+    func runPolar() async {
+        guard let path = tablePath else { return }
+        await perform {
+            let raw = try await self.call("polar", [
+                "path": .string(path),
+                "value_col": .string(self.polarValue),
+                "wd_col": .string(self.polarWindDirection),
+                "ws_col": .string(self.polarWindSpeed),
+            ])
+            self.polar = PolarPayload(raw)
         }
     }
 

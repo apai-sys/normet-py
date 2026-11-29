@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -54,6 +55,7 @@ struct RootView: View {
         case .uncertainty: UncertaintyPanel(model: model)
         case .scm: SCMPanel(model: model)
         case .benchmark: BenchmarkPanel(model: model)
+        case .polar: PolarPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -394,6 +396,51 @@ struct WorldModelPanel: View {
             }
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
+            }
+        }
+    }
+}
+
+// MARK: - Polar
+
+struct PolarPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Picker(model.language.text("Value", "数值"), selection: $model.polarValue) {
+                    ForEach(model.table?.numericFields ?? []) { Text($0.name).tag($0.name) }
+                }
+                Picker("wd", selection: $model.polarWindDirection) {
+                    ForEach(model.table?.numericFields ?? []) { Text($0.name).tag($0.name) }
+                }
+                Picker("ws", selection: $model.polarWindSpeed) {
+                    ForEach(model.table?.numericFields ?? []) { Text($0.name).tag($0.name) }
+                }
+                Button(model.language.text("Bin it", "分箱")) {
+                    Task { await model.runPolar() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.tablePath == nil)
+            }
+            .frame(maxWidth: 720)
+            Text(model.language.text(
+                "Each cell is a direction sector and a speed band; the colour is the mean of "
+                    + "the chosen value in it.",
+                "每个格子是一个风向扇区与风速分箱；颜色是该格内所选数值的平均。"))
+                .foregroundStyle(.secondary)
+            if let polar = model.polar, !polar.cells.isEmpty {
+                Chart(polar.cells.filter { $0.count > 0 && $0.mean != nil }) { cell in
+                    RectangleMark(
+                        x: .value("direction", cell.direction),
+                        y: .value("speed", cell.speed)
+                    )
+                    .foregroundStyle(by: .value("mean", cell.mean ?? 0))
+                }
+                .chartXAxisLabel(model.language.text("direction (°)", "风向（°）"))
+                .chartYAxisLabel(model.language.text("wind speed", "风速"))
+                .frame(minHeight: 320)
             }
         }
     }
