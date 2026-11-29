@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark, polar, report
+    case scm, benchmark, polar, report, network
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -25,6 +25,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .benchmark: language.text("Benchmark", "基准")
         case .polar: language.text("Polar", "极坐标")
         case .report: language.text("Report", "报告")
+        case .network: language.text("Network", "网络")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -47,6 +48,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .benchmark: "testtube.2"
         case .polar: "wind"
         case .report: "doc.richtext"
+        case .network: "point.3.filled.connected.trianglepath.dotted"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -96,6 +98,11 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // A network of stations: the multisite world model's split
+    var networkPanelPath: String?
+    var networkSamples: Int = 60
+    var networkSites: NetworkPayload?
 
     // A rendered HTML report of a run archive
     var reportRun: String?
@@ -316,6 +323,26 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Network
+
+    func useNetworkPanel(_ path: String) {
+        networkPanelPath = path
+        networkSites = nil
+    }
+
+    func runNetwork() async {
+        guard let path = networkPanelPath else { return }
+        await perform {
+            let raw = try await self.call("network", [
+                "path": .string(path),
+                "met_cols": .array(self.covariates.sorted().map { .string($0) }),
+                "samples": .int(self.networkSamples),
+                "factors": .int(1),
+            ])
+            self.networkSites = NetworkPayload(raw)
         }
     }
 

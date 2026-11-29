@@ -302,3 +302,27 @@ struct PolarPayload: Sendable, Equatable {
         self.cells = object["cells"]?.arrayValue?.compactMap(PolarCell.init) ?? []
     }
 }
+
+
+/// One site of a network fit: its share of de-weathered variance.
+struct NetworkSite: Sendable, Identifiable, Equatable {
+    var id: String { site }
+    var site: String
+    var regionalShare: Double
+}
+
+struct NetworkPayload: Sendable, Equatable {
+    var sites: [NetworkSite]
+    var varianceRatio: Double?
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue else { return nil }
+        self.sites = (object["sites"]?.arrayValue ?? []).compactMap { raw in
+            guard let site = raw["site"]?.stringValue,
+                  let share = raw["regional_share"]?.doubleValue
+            else { return nil }
+            return NetworkSite(site: site, regionalShare: share)
+        }
+        self.varianceRatio = object["variance_ratio"]?.doubleValue
+    }
+}

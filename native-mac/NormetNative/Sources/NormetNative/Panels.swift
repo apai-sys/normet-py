@@ -57,6 +57,7 @@ struct RootView: View {
         case .benchmark: BenchmarkPanel(model: model)
         case .polar: PolarPanel(model: model)
         case .report: ReportPanel(model: model)
+        case .network: NetworkPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -398,6 +399,65 @@ struct WorldModelPanel: View {
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
             }
+        }
+    }
+}
+
+// MARK: - Network
+
+struct NetworkPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button(model.language.text("Open a pooled table…", "打开面板表格…")) { choose() }
+                if let path = model.networkPanelPath {
+                    Text((path as NSString).lastPathComponent)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Stepper("\(model.networkSamples) \(model.language.text("draws", "抽样"))",
+                        value: $model.networkSamples, in: 10...300, step: 10)
+                Spacer()
+            }
+            Text(model.language.text(
+                "One latent model per site, then the panel split into a shared regional plume and "
+                    + "station-local residuals. The bar is each site's share of the variance the "
+                    + "plume carries; the covariate ticks on Model are what each site is fitted on.",
+                "每站一个潜模型，再把面板分解为共享区域羽流与站点局地残差。条形是该站方差中"
+                    + "由羽流承担的比例；用 Model 页勾选的气象变量逐站拟合。"))
+                .foregroundStyle(.secondary)
+            Button(model.language.text("Fit the network", "拟合网络")) {
+                Task { await model.runNetwork() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.networkPanelPath == nil || model.covariates.isEmpty || model.busy)
+            if let payload = model.networkSites {
+                Chart(payload.sites) { site in
+                    BarMark(
+                        x: .value("share", site.regionalShare),
+                        y: .value("site", site.site)
+                    )
+                    .foregroundStyle(.blue)
+                }
+                .chartXScale(domain: 0...1)
+                .chartXAxisLabel(model.language.text("regional share of variance",
+                                                     "区域方差份额"))
+                .frame(minHeight: 240)
+                if let ratio = payload.varianceRatio {
+                    Text(String(format: "regional factor 1: %.0f%% of the panel", 100 * ratio))
+                        .font(.callout)
+                }
+            }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        if panel.runModal() == .OK, let url = panel.url {
+            model.useNetworkPanel(url.path)
         }
     }
 }
