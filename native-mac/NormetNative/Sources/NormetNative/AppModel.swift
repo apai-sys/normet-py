@@ -4,7 +4,7 @@ import Observation
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
-    case scm, benchmark, polar, report, network, transport
+    case scm, benchmark, polar, report, network, transport, dataStudio
     case jobs, methods, settings
 
     var id: String { rawValue }
@@ -27,6 +27,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .report: language.text("Report", "报告")
         case .network: language.text("Network", "网络")
         case .transport: language.text("Transport", "输送")
+        case .dataStudio: language.text("Data Studio", "数据工作台")
         case .jobs: language.text("Jobs", "任务")
         case .methods: language.text("Methods", "方法")
         case .settings: language.text("Settings", "设置")
@@ -51,6 +52,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .report: "doc.richtext"
         case .network: "point.3.filled.connected.trianglepath.dotted"
         case .transport: "wind.circle"
+        case .dataStudio: "antenna.radiowaves.left.and.right"
         case .jobs: "list.bullet.rectangle"
         case .methods: "text.quote"
         case .settings: "gearshape"
@@ -100,6 +102,13 @@ final class AppModel {
 
     // Trend
     var trendText: String = ""
+
+    // Fetching meteorology for a station
+    var metSite: String = ""
+    var metLat: String = ""
+    var metLon: String = ""
+    var metFrom: String = "2020-01-01"
+    var metTo: String = "2020-12-31"
 
     // A multi-receptor footprint inversion
     var footprintSpecs: String = ""
@@ -334,6 +343,29 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    // MARK: - Data Studio
+
+    func fetchMeteo() async {
+        guard let lat = Double(metLat), let lon = Double(metLon), !metSite.isEmpty else { return }
+        await perform {
+            let raw = try await self.call("fetch_meteo", [
+                "sites": .array([
+                    .object([
+                        "site": .string(self.metSite),
+                        "lat": .double(lat),
+                        "lon": .double(lon),
+                    ])
+                ]),
+                "date_from": .string(self.metFrom),
+                "date_to": .string(self.metTo),
+            ])
+            if let path = raw["path"]?.stringValue {
+                await self.load(path: path)
+                self.panel = .data
+            }
         }
     }
 

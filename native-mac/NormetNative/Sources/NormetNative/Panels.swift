@@ -59,6 +59,7 @@ struct RootView: View {
         case .report: ReportPanel(model: model)
         case .network: NetworkPanel(model: model)
         case .transport: TransportPanel(model: model)
+        case .dataStudio: DataStudioPanel(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)
@@ -400,6 +401,41 @@ struct WorldModelPanel: View {
             if !model.reading.isEmpty {
                 ReadingView(text: model.reading, language: model.language)
             }
+        }
+    }
+}
+
+// MARK: - Data Studio
+
+struct DataStudioPanel: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(model.language.text(
+                "Hourly ERA5-derived meteorology from Open-Meteo (no key). It is written as a "
+                    + "CSV and opened as the working table, so a station without its own weather "
+                    + "can still be de-weathered.",
+                "从 Open-Meteo 取 ERA5 逐时气象（无需 key），写成 CSV 并作为当前表格打开——"
+                    + "没有自带气象的站点也能去气象化。"))
+                .foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow {
+                    TextField(model.language.text("Site", "站点"), text: $model.metSite)
+                    TextField("lat", text: $model.metLat).frame(width: 90)
+                    TextField("lon", text: $model.metLon).frame(width: 90)
+                }
+                GridRow {
+                    TextField(model.language.text("From", "起"), text: $model.metFrom)
+                    TextField(model.language.text("To", "止"), text: $model.metTo)
+                }
+            }
+            Button(model.language.text("Fetch the weather", "取气象")) {
+                Task { await model.fetchMeteo() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.metSite.isEmpty || Double(model.metLat) == nil
+                      || Double(model.metLon) == nil || model.busy)
         }
     }
 }
