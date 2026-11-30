@@ -52,7 +52,7 @@ def plot_separability_landscape(
     if X_met.shape[1] > 0:
         fin &= np.all(np.isfinite(X_met), axis=1)
     Yv, Xmv, Xcv = Y[fin], X_met[fin], X_cal[fin]
-    folds = _day_interleaved_folds(len(Yv), block_len=24, n_splits=3)
+    folds = _day_interleaved_folds(len(Yv), block_len=24, n_splits=3, embargo=6)
 
     g_grid = np.asarray(gammas if gammas is not None else np.linspace(0.0, 1.0, 9), dtype=float)
     rhos: list[float] = []

@@ -41,7 +41,7 @@ from ._common import (
     _ensure_datetime_frame,
     _fast_oof_separability_proj,
     _FoldProjector,
-    _inv_shifted_power,
+    _inv_shifted_power_checked,
     _ridge_cv_fit,
     _ridge_fit,
     _ridge_predict,
@@ -315,6 +315,7 @@ class SeparableWorldModel:
         self._torch_net: Any = None
         self._torch_device: str = "cpu"
         self._train_met_mean_latent: np.ndarray = np.empty(0, dtype=float)
+        self._last_decode_clamp_fraction: float = 0.0
         self._is_fitted: bool = False
         self.fit_metadata_: dict[str, Any] = {}
 
@@ -374,8 +375,12 @@ class SeparableWorldModel:
 
     def _apply_power_decode(self, Z: np.ndarray) -> np.ndarray:
         Y = np.empty_like(Z, dtype=float)
+        clamped_total = 0
         for m in range(Z.shape[1]):
-            Y[:, m] = _inv_shifted_power(Z[:, m], float(self._gammas[m]))
+            col_y, n_clamped = _inv_shifted_power_checked(Z[:, m], float(self._gammas[m]))
+            Y[:, m] = col_y
+            clamped_total += n_clamped
+        self._last_decode_clamp_fraction = float(clamped_total) / float(max(Z.size, 1))
         return Y
 
     def encode(self, Y: np.ndarray | pd.DataFrame) -> np.ndarray:
@@ -571,6 +576,16 @@ class SeparableWorldModel:
                 if float(np.std(a)) > 1e-12 and float(np.std(b)) > 1e-12:
                     phis[j] = float(np.clip(np.corrcoef(a, b)[0, 1], 0.0, 0.98))
         self._phi = phis
+        base_met_r2 = 0.0
+        if X_met_raw.shape[1] > 0 and n >= 10:
+            xm_clean = np.nan_to_num(X_met_raw, nan=0.0)
+            coef_bm, b_mu, bm_mu, bm_sd = _ridge_fit(xm_clean, base_tr, alpha=1.0)
+            base_pred = _ridge_predict(xm_clean, coef_bm, b_mu, bm_mu, bm_sd)
+            sst_b = float(np.sum((base_tr - np.mean(base_tr, axis=0, keepdims=True)) ** 2))
+            if sst_b > 1e-12:
+                sse_b = float(np.sum((base_tr - base_pred) ** 2))
+                base_met_r2 = float(max(0.0, 1.0 - sse_b / sst_b))
+
         self.fit_metadata_ = {
             "n_train": int(n),
             "backend": self.config.backend,
@@ -578,6 +593,7 @@ class SeparableWorldModel:
             "coordinate_order": self._coord_order,
             "gammas": [float(g) for g in self._gammas],
             "latent_phi1": [float(p) for p in phis],
+            "base_met_collinearity_r2": base_met_r2,
         }
         return self
 
@@ -637,7 +653,7 @@ class SeparableWorldModel:
         from scipy.optimize import minimize
 
         n, m_dim = Y.shape
-        folds = _day_interleaved_folds(n, block_len=24, n_splits=3)
+        folds = _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6)
         proj = _build_fold_projector(X_cal, X_met, X_met_raw, folds)
         has_met = bool(X_met.shape[1] > 0)
         order_cfg = self.config.coordinate_order
@@ -1065,7 +1081,7 @@ class SeparableWorldModel:
 
         raw_per_sp: dict[str, dict[str, Any]] = {}
         lat_per_dim: dict[str, dict[str, Any]] = {}
-        folds = _day_interleaved_folds(len(df_v), block_len=24, n_splits=3)
+        folds = _day_interleaved_folds(len(df_v), block_len=24, n_splits=3, embargo=6)
         for j, sp in enumerate(self._species):
             raw_per_sp[sp] = counterfactual_separability_audit(
                 Y[:, j],
@@ -1155,7 +1171,7 @@ class SeparableWorldModel:
                     yo,
                     yf,
                     Xm_h,
-                    folds=_day_interleaved_folds(len(yo), block_len=24, n_splits=3),
+                    folds=_day_interleaved_folds(len(yo), block_len=24, n_splits=3, embargo=6),
                     nonlinear=False,
                     met_names=self._met_cols,
                     n_boot=0,
@@ -1555,6 +1571,7 @@ class SeparableWorldModel:
             S_cf_ep = S_cf_ep + delta_s
 
         Y_cf_ep = self.decode(S_cf_ep)
+        decode_clamp_frac = float(self._last_decode_clamp_fraction)
 
         p10_df: pd.DataFrame | None = None
         p90_df: pd.DataFrame | None = None
@@ -1609,6 +1626,7 @@ class SeparableWorldModel:
             "pct_change": float(100.0 * (m_cf - m_act) / max(abs(m_act), 1e-12)),
             "peak_actual": float(actual_df[primary].max()),
             "peak_counterfactual": float(cf_df[primary].max()),
+            "decode_clamp_fraction": decode_clamp_frac,
         }
         return TrajectoryRolloutResult(
             start=pd.Timestamp(df_ep.index[0]),

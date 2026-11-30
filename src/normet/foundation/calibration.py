@@ -75,6 +75,11 @@ DEFAULT_TOLERANCE = 0.10
 #: names itself ``constant`` in the result, which the table carries.
 _MIN_MULTIPLES_PER_LEVEL = 30
 
+#: Minimum number of distinct forecast-origin blocks needed before step-level
+#: conformal multiples are smoothed across levels by PAVA. A single 168-step
+#: block carries 168 correlated steps but only 1 independent forecast origin.
+_MIN_INDEPENDENT_BLOCKS = 3
+
 #: The reference half-width the errors are measured in: the model's own
 #: 5th-to-95th percentile span, halved, at each forecast step.
 _SPAN = (0.05, 0.95)
@@ -464,13 +469,46 @@ def calibrate_quantiles(
             + (f" (the last error: {last_error})." if last_error is not None else ".")
         ) from last_error
     n_points = int(sum(e.shape[0] for e in errors))
+    n_blocks_eff = len(errors)
     if n_points < 6:
         raise ConfigError(
             f"the held-out span gave {n_points} scored errors; the calibration needs "
             "more than two blocks of usable spread."
         )
-    if method == "isotonic" and (n_points // len(bands)) < _MIN_MULTIPLES_PER_LEVEL:
-        method = "constant"  # a fit of one sample per level is not a split: the table says so
+    if method == "isotonic" and (
+        (n_points // len(bands)) < _MIN_MULTIPLES_PER_LEVEL
+        or n_blocks_eff < _MIN_INDEPENDENT_BLOCKS
+    ):
+        if (
+            n_blocks_eff < _MIN_INDEPENDENT_BLOCKS
+            and (n_points // len(bands)) >= _MIN_MULTIPLES_PER_LEVEL
+        ):
+            log.warning(
+                "calibration: only %d held-out block(s) (< %d independent forecast origins); "
+                "falling back from 'isotonic' to 'constant' because within-block steps are "
+                "serially correlated.",
+                n_blocks_eff,
+                _MIN_INDEPENDENT_BLOCKS,
+            )
+        method = "constant"  # a fit of too few blocks/steps is not a split: the table says so
+
+    if n_blocks_eff >= 4:
+        half_idx = n_blocks_eff // 2
+        early_errs = np.concatenate([np.abs(e[:, 0]) for e in errors[:half_idx] if e.size > 0])
+        late_errs = np.concatenate([np.abs(e[:, 0]) for e in errors[half_idx:] if e.size > 0])
+        if early_errs.size >= 3 and late_errs.size >= 3:
+            s_early = float(np.quantile(early_errs, 0.9))
+            s_late = float(np.quantile(late_errs, 0.9))
+            if min(s_early, s_late) > 1e-12:
+                drift_ratio = max(s_early, s_late) / min(s_early, s_late)
+                if drift_ratio >= 2.0:
+                    log.warning(
+                        "calibration: 90th-percentile error scale shifted by %.2fx across "
+                        "held-out blocks (%.3g -> %.3g); conformal exchangeability may be violated.",
+                        drift_ratio,
+                        s_early,
+                        s_late,
+                    )
 
     # The corrected coverage, cross-validated: each scoring pass scores its
     # blocks with thresholds fitted without them.

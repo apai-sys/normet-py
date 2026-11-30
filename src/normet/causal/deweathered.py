@@ -403,6 +403,11 @@ def deweathered_scm(
                 "mean_observed": float(np.nanmean(obs_vals)),
                 "mean_deweathered": float(np.nanmean(est_vals)),
                 "median_mc_se": float(np.nanmedian(mc_se_s)),
+                "uncertainty_basis": (
+                    "exact_zero_mc"
+                    if deweather_method == "world_model"
+                    else "mc_weather_resampling"
+                ),
             }
         )
 

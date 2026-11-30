@@ -347,6 +347,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   (`standard`/`dml`), `--method` picks the integration method inside it
   (`auto`/`fast`/`exact`/`mc`). The native macOS app needed no change — its
   bridge forwards CLI argv.
+- **Architectural centralisation & first-principles inference hardening**:
+  - Zero-LAPACK Newey–West / Andrews (1991) AR(1) adaptive HAC variance
+    estimators (`normet.core.hac`) and `stable` / `experimental` module
+    classification (`normet.core.stability`) are now centralised in `normet.core`
+    (with backward-compatible re-exports from `normet.causal._common`), and
+    `normet.analysis._normalise_fast` isolates the pure-NumPy fast-track
+    discretisation kernel alongside AST architectural boundary tests enforcing
+    that core scientific packages never import GUI, CLI/MCP, or agent shells.
+  - `calibrate_quantiles` now enforces a minimum independent forecast-origin
+    block count (`_MIN_INDEPENDENT_BLOCKS = 3`) before smoothing with isotonic
+    PAVA and logs warnings when error dispersion drifts >= 2× across held-out
+    blocks.
+  - `SeparableWorldModel` now runs 24 h block cross-validation with a 6-step
+    embargo gap (`_day_interleaved_folds(..., embargo=6)`), guards mixing
+    matrices `W` with condition number > 1e6, exposes
+    `audit(..., nonlinear=...)`, reports `decode_clamp_fraction` in rollout
+    summaries, and records `base_met_collinearity_r2` in `fit_metadata_`.
+  - `conformal_inference` vectorizes permutation statistic evaluation across
+    chunked shifts, reuses cached `p(tau)` points during interval expansion,
+    and selects a contiguous accepted interval covering the point estimate
+    (`ci_connected` flag in result).
+  - `deweathered_scm` records `uncertainty_basis` in `unit_diagnostics`, and
+    `transport_adjusted_scm` preserves missing donor exposure as `NaN` rather
+    than treating gaps as zero exposure or zero-padding HAC score sequences.
+  - `jepa_select_donors` aligns candidate donors on overlapping calendar patch
+    timestamps before similarity scoring and simplex donor weighting.
 
 ### Added
 - **`normalise()` returns every fitted pollutant when the world model covers

@@ -507,13 +507,32 @@ def conformal_inference(
             pvals = np.concatenate(parts_p)
 
     accepted = np.flatnonzero(np.isfinite(pvals) & (pvals > alpha))
+    ci_connected = True
     if accepted.size == 0:
         idx_max = int(np.nanargmax(pvals)) if np.any(np.isfinite(pvals)) else n_pts // 2
         ci_low = float(taus[idx_max])
         ci_high = float(taus[idx_max])
     else:
-        lo_i = int(accepted[0])
-        hi_i = int(accepted[-1])
+        splits = np.flatnonzero(np.diff(accepted) > 1)
+        runs = np.split(accepted, splits + 1)
+        if len(runs) > 1:
+            ci_connected = False
+            containing = [
+                r for r in runs if float(taus[int(r[0])]) <= att <= float(taus[int(r[-1])])
+            ]
+            if containing:
+                chosen_run = max(containing, key=lambda r: int(r.size))
+            else:
+                chosen_run = min(
+                    runs,
+                    key=lambda r: abs(
+                        0.5 * (float(taus[int(r[0])]) + float(taus[int(r[-1])])) - att
+                    ),
+                )
+        else:
+            chosen_run = runs[0]
+        lo_i = int(chosen_run[0])
+        hi_i = int(chosen_run[-1])
         ci_low = float(taus[lo_i])
         ci_high = float(taus[hi_i])
 
@@ -567,6 +586,7 @@ def conformal_inference(
         "n_perm": n_perm_eff,
         "permutation": perm_mode,
         "refit": True,
+        "ci_connected": ci_connected,
         "grid": grid_df,
         "pointwise": pointwise_df,
     }

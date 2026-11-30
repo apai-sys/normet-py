@@ -221,39 +221,55 @@ def _ridge_cv_fit(
     return coef, y_mu, mu, sd, best_alpha
 
 
-def _blocked_folds(n: int, n_splits: int = 3) -> list[tuple[np.ndarray, np.ndarray]]:
+def _blocked_folds(
+    n: int, n_splits: int = 3, *, embargo: int = 0
+) -> list[tuple[np.ndarray, np.ndarray]]:
     if n < 9:
         idx = np.arange(n)
         return [(idx, idx)]
     k = max(2, min(int(n_splits), n // 5))
     edges = np.linspace(0, n, k + 1, dtype=int)
+    emb = min(max(0, int(embargo)), max(0, n // (2 * k) - 1))
     all_idx = np.arange(n)
     folds: list[tuple[np.ndarray, np.ndarray]] = []
     for s_i, e_i in zip(edges[:-1], edges[1:], strict=True):
         te = np.arange(s_i, e_i)
-        tr = np.concatenate([all_idx[:s_i], all_idx[e_i:]])
+        tr = np.concatenate([all_idx[: max(0, s_i - emb)], all_idx[min(n, e_i + emb) :]])
+        if len(tr) == 0:
+            tr = np.concatenate([all_idx[:s_i], all_idx[e_i:]])
         if len(tr) > 0 and len(te) > 0:
             folds.append((tr, te))
     return folds or [(all_idx, all_idx)]
 
 
 def _day_interleaved_folds(
-    n: int, *, block_len: int = 24, n_splits: int = 3
+    n: int, *, block_len: int = 24, n_splits: int = 3, embargo: int = 0
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """24h-block interleaved folds so events and trends appear across all folds."""
+    """24h-block interleaved folds with optional boundary embargo against AR leakage."""
     b = max(1, int(block_len))
     k = max(2, int(n_splits))
     if n < b * k * 2:
-        return _blocked_folds(n, n_splits=k)
+        return _blocked_folds(n, n_splits=k, embargo=embargo)
     idx = np.arange(n)
     block_ids = (idx // b) % k
+    emb = min(max(0, int(embargo)), max(0, (k - 1) * b // 2 - 2))
     folds: list[tuple[np.ndarray, np.ndarray]] = []
     for f in range(k):
-        te = idx[block_ids == f]
-        tr = idx[block_ids != f]
+        te_mask = block_ids == f
+        te = idx[te_mask]
+        if emb > 0:
+            emb_mask = te_mask.copy()
+            for off in range(1, emb + 1):
+                emb_mask[:-off] |= te_mask[off:]
+                emb_mask[off:] |= te_mask[:-off]
+            tr = idx[~emb_mask]
+            if len(tr) == 0:
+                tr = idx[~te_mask]
+        else:
+            tr = idx[~te_mask]
         if len(tr) > 0 and len(te) > 0:
             folds.append((tr, te))
-    return folds or _blocked_folds(n, n_splits=k)
+    return folds or _blocked_folds(n, n_splits=k, embargo=embargo)
 
 
 def _met_feature_matrix(
@@ -399,16 +415,27 @@ def _shifted_power(y: np.ndarray, gamma: float) -> np.ndarray:
     return (np.power(pos + 1.0, g) - 1.0) / g
 
 
-def _inv_shifted_power(s: np.ndarray, gamma: float) -> np.ndarray:
-    """Exact inverse of :func:`_shifted_power` on valid latent domain."""
+def _inv_shifted_power_checked(s: np.ndarray, gamma: float) -> tuple[np.ndarray, int]:
+    """Inverse of :func:`_shifted_power`, returning ``(decoded, n_clamped)``."""
     arr = np.asarray(s, dtype=float)
     g = float(gamma)
     if abs(g - 1.0) <= 1e-6:
-        return arr.copy()
+        return arr.copy(), 0
     if abs(g) <= 1e-6:
-        return np.maximum(np.expm1(np.clip(arr, -30.0, 30.0)), 0.0)
-    inner = np.maximum(1.0 + g * arr, 1e-12)
-    return np.maximum(np.power(inner, 1.0 / g) - 1.0, 0.0)
+        clipped_exp = (arr < -30.0) | (arr > 30.0)
+        ex = np.expm1(np.clip(arr, -30.0, 30.0))
+        clamped = int(np.sum(np.isfinite(arr) & (clipped_exp | (ex < 0.0))))
+        return np.maximum(ex, 0.0), clamped
+    raw_inner = 1.0 + g * arr
+    raw_y = np.power(np.maximum(raw_inner, 1e-12), 1.0 / g) - 1.0
+    clamped = int(np.sum(np.isfinite(arr) & ((raw_inner <= 1e-12) | (raw_y < 0.0))))
+    return np.maximum(raw_y, 0.0), clamped
+
+
+def _inv_shifted_power(s: np.ndarray, gamma: float) -> np.ndarray:
+    """Exact inverse of :func:`_shifted_power` on valid latent domain."""
+    decoded, _ = _inv_shifted_power_checked(s, gamma)
+    return decoded
 
 
 def _fast_oof_separability(
