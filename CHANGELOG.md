@@ -314,6 +314,153 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   switch are unchanged.
 
 ### Changed
+- **Meteorological normalisation is deterministic and much more accurate by
+  default** — and the numbers move, so re-read any result you cached before.
+  `NormaliseConfig.method` is new and defaults to `"auto"`, which takes a
+  deterministic fast track wherever it applies and falls back to Monte Carlo
+  only for the options that track cannot express (`aggregate=False`,
+  `return_mc_se=True`, `memory_save=True`, `replace=False`,
+  `sampling="balanced"`, `control_variates=True`, `block_hours`,
+  `conditional_k`, `resample_pools`, `stratify_by`, an explicit
+  `batch_size`). `"mc"` restores the old engine exactly; `"fast"` /
+  `"quantized"` force the fast track and raise rather than silently ignore an
+  incompatible option.
+  - **The fast track** selects `n_strata` representative real weather states
+    (default **160**, denser in the tails), predicts every row under each,
+    and takes weighted quantiles. It has **zero Monte Carlo variance**, so
+    repeated runs and different seeds give identical results.
+  - **Measured accuracy** against a model with an analytic answer
+    (`y = 2 + 3 sin w + 0.1 w²`, 8 760 hourly rows), error of the mean versus
+    the exact pool expectation: **0.056 % on a skew gamma pool, 0.0057 % on
+    a lognormal one, 0.00095 % on a uniform one**. The mean is invariant to
+    the strata count to machine precision — `n_strata=40` and `160` agree to
+    15 significant figures — so the knob buys quantile resolution only.
+  - **`n_strata` default changed from 40 to 160.** With the representative
+    correction, 40 and 160 give the same mean but 160 resolves the quantiles
+    far better (`q010`/`q990`), for 2.5–4.2× the runtime of 40 — still faster
+    than the 300-draw Monte Carlo it replaced: measured on 8 760 hourly rows
+    with a single resampled covariate, the default takes **24 ms against
+    91 ms** for `method="mc", n_samples=300`.
+- **`--method` and `--n-strata` on `do-all`, plus the same two on the MCP
+  tool, the agent tools and the Qt panel.** These are a different axis from
+  the existing `--normalise-method`: that one picks the engine
+  (`standard`/`dml`), `--method` picks the integration method inside it
+  (`auto`/`fast`/`exact`/`mc`). The native macOS app needed no change — its
+  bridge forwards CLI argv.
+
+### Added
+- **`normalise()` returns every fitted pollutant when the world model covers
+  several.** A `SeparableWorldModel` fitted over two pollutants previously
+  exported only the first; a joint fit now produces a wide frame
+  (`O3_normalised`, `NO2_normalised`, …) *and* keeps the documented
+  `observed`/`normalised`/`factual` columns for the first species, so code
+  written before multi-species support still works. `to_normet_frame()` with
+  no argument returns all species; one name keeps the historical unprefixed
+  schema; a list selects a subset.
+- **`do_all(target=[...])`** fits one joint world model over several
+  pollutants. Measured on a synthetic panel with one shared latent emission,
+  separate per-pollutant fits left `corr(O3, NO2)` at −0.3147 and the joint
+  fit at −0.3431, against −0.7664 observed. A list on any other backend
+  raises `ConfigError` rather than silently fitting one column.
+- **`NormaliseConfig.return_discretisation_band`** adds a
+  `discretisation_band` column: the standard error of the weighted mean of
+  the per-stratum means, built from contributions the fast track already
+  computes (no second pass). It is a **sensitivity diagnostic, not an error
+  estimate** — measured against the analytic answer it exceeds the actual
+  error by 12× on the gamma pool, 300–430× on lognormal, up to 2 600× on
+  uniform, because a fine stratification cancels much of its own error. Its
+  reliable reading is comparison: it roughly halves from 40 strata to 160.
+  Off by default; when the pool is no larger than `n_strata` it is 0.
+- **`pdp()`, `ale()` and `permutation_importance()` accept a
+  `SeparableWorldModel`.** They route through the model's own
+  `decode(calendar + met)` split, re-running only the meteorological head
+  when a column is permuted. `ale()` gained a `target` argument for the
+  species to explain.
+- **`_causal_ema(..., exact_order=True)`** walks a segment one element at a
+  time in the original evaluation order, reproducing a pre-2026-11-30
+  `photochemical_dose` / `wet_scavenging_memory` value **bit for bit**. The
+  default fast path (`scipy.signal.lfilter` on a constant-decay segment) is
+  the same filter but rounds differently: over 400 randomised segments it
+  differs on 285 by at most **4.5e-13** absolute. It is ~45× faster at
+  100 000 rows (0.55 ms vs 24.5 ms) and ~39× at 1 000 000 (6.2 ms vs
+  245 ms).
+
+### Fixed
+- **Two OpenMP runtimes no longer segfault a process that imports torch and
+  then LightGBM.** `torch` ships its own `libomp.dylib` while
+  `lib_lightgbm.dylib` links the conda one; the second runtime's setup
+  segfaults the moment it forms a team (macOS arm64: exit 139), which took
+  whole merged pytest runs with it and read as a mystery regression.
+  `tests/conftest.py` pins `OMP_NUM_THREADS=1` ahead of any import, which
+  stops either runtime forming a team at all.
+  `KMP_DUPLICATE_LIB_OK` does not help (Intel-OpenMP only) and
+  `torch.set_num_threads(1)` runs after the second runtime is loaded.
+- **The fast track's strata jitter is gone, and its bias with it.** The fast
+  track's error used to wander rather than converge (10 local increases over
+  24 steps of a dense `n_strata` sweep). Two causes: the edge grid was
+  redrawn at every `k` (`k_tail = max(2, k // 5)` moved every edge when `k`
+  crossed a multiple of 5, and the midpoint rounding moved representative
+  rows by ~26 positions on average between consecutive `k`), and the
+  representative row sat at the stratum's row-count midpoint rather than its
+  mass midpoint, which is a first-order bias wherever the pool is unevenly
+  dense. Edges now come from one fixed tail-weighted density (the `k` set is
+  a subset of the `2k` set), the row is picked at the mass midpoint, and a
+  free first-order correction aligns it with the stratum's mean score. On the
+  gamma / lognormal / uniform pools the error went from `0.741 → 0.087 %` /
+  `0.293 → 0.016 %` / `0.069 → 0.014 %` (wandering) to a flat
+  `0.056393 %` / `0.005732 %` / `0.000946 %`.
+- **`normalise()` keeps its documented columns on a joint fit.** A world
+  model fitted over several pollutants exported only prefixed columns, so
+  every reader that predates multi-species support — `rolling`,
+  `decomposition`, `chemistry`, the GUI — raised `KeyError` on
+  `["normalised"]`.
+- **The Qt assistant reads `agy models` as agy spells it.** The catalogue
+  stripped only a `-` effort suffix, but the current CLI writes
+  `model:high`; the colon left a phantom model beside the real one whose own
+  effort list came out empty, so the effort dropdown could be blank.
+  `agy_model()` now consults the live catalogue before the static table, so a
+  model agy has dropped no longer produces a name it never took.
+- **`MainWindow.closeEvent` survives a half-built window.** It called
+  `self.assistant.shutdown()` unguarded; a window whose construction stopped
+  before the assistant dock still reaches `close()`, and the `AttributeError`
+  fired inside a Qt override during teardown, masking the real test failure.
+
+### Performance
+- **`prepare.py` copies the frame far less.** `prepare_data` runs
+  `dropna(...).reset_index()` only when the target actually has an NA and
+  `reset_index()` only when the index is not already a clean `RangeIndex`;
+  `split_into_sets` works in `uint8` state codes and maps them to strings
+  once at the exit (the old code wrote an object column per (year, month)
+  group); `_contiguous_runs` and the `time_interp` segmentation are
+  vectorised; `add_date_variables`, `impute_values` and `split_into_sets`
+  take a private `_copy=False` so the pipeline stops copying the whole table
+  between stages. RNG consumption order is unchanged, so a split is
+  identical to before.
+- **`featureeng` builds lag/rolling columns in one `concat`** instead of
+  assigning into the frame per column (which reallocated the block manager
+  once per assignment), and writes through preallocated float arrays keyed by
+  row position rather than `.loc` per group.
+- **`screen_aq_data` flatline detection is vectorised.** One `diff` over the
+  adjacent-pair mask finds candidate spans; only those run the exact anchor
+  check, so slow drift stays bit-identical (0 mismatches over 200 randomised
+  panels).
+- **`_causal_ema` routes a constant-decay segment through
+  `scipy.signal.lfilter`.** 0.55 ms vs 24.5 ms at 100 000 rows, 6.2 ms vs
+  245 ms at 1 000 000; the value differs from the loop by at most 4.5e-13
+  (see `exact_order` above).
+- **`pdp`/`ale`/`permutation_importance` stop paying per-grid-point
+  overhead on a world model.** The calendar basis and its latent term are
+  built once and reused; `ale` evaluates both interval endpoints in one
+  stacked call; `permutation_importance` stacks repeats into one prediction
+  (capped at ~1e6 rows) instead of one call per (variable, repeat).
+- **`do_all_multisite` / `decompose_multisite` run `backend="world_model"`
+  in-process** instead of through a loky pool, skipping the process spawn and
+  per-site frame pickling. Both also group the panel once
+  (`df.groupby(site_col, sort=False)`) instead of re-scanning the frame per
+  site.
+- **`multisite_apply` groups once** for the same reason.
+
+### Changed
 - **`decompose_uncertainty` gives each ensemble member a short search.** It trains
   `n_models` fits; with `model_config` left at `None` each took the backend's own
   default, which is LightGBM's 50-trial search — **141 s a fit** on 1,440 rows,
