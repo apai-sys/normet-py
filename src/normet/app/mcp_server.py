@@ -226,7 +226,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         engine -- 'auto' (fast deterministic track by default, MC only for options
         it cannot express), 'fast'/'quantized' (response-guided strata),
         'exact' (world-model analytical) or 'mc' (Monte Carlo); n_strata: strata
-        count for the fast track (default 40); control_variates: reduce
+        count for the fast track (default 160); control_variates: reduce
         Monte-Carlo variance; block_mode: 'independent' or 'markov' block
         resampling (needs block_hours). Writes normalised.csv and the run
         (run.joblib); poll normet_job_status."""

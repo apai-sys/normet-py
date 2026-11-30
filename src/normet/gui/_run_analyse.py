@@ -183,7 +183,7 @@ def dml_normalise_frame(
     block_mode: str = "independent",
     block_hours: int | None = None,
     method: str = "auto",
-    n_strata: int = 40,
+    n_strata: int = 160,
 ) -> pd.DataFrame:
     """Double-ML de-weathering as one worker task (``dml_normalise``).
 

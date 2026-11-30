@@ -152,9 +152,9 @@ class SingleConfig:
     :meth:`SeparableWorldModel.normalise`: ``"auto"`` (fast deterministic track
     by default, falling back to MC only when MC-specific options are used),
     ``"fast"`` / ``"quantized"``, ``"exact"``, or ``"mc"`` (backup)."""
-    n_strata: int = 40
+    n_strata: int = 160
     """Number of tail-refined response-guided weather strata for
-    ``method="fast"`` (default 40)."""
+    ``method="fast"`` (default 160)."""
 
 
 @dataclass

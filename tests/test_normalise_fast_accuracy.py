@@ -167,3 +167,51 @@ def test_mc_specific_options_still_select_the_mc_engine() -> None:
     # A different engine (and a different draw scheme) must produce a
     # different answer; equality would mean the fallback never happened.
     assert not np.array_equal(iid_fast, balanced)
+
+
+def test_the_default_is_160_strata() -> None:
+    """The default is a documented accuracy decision, not an incidental value.
+
+    160 costs 2.5-4.2x the runtime of 40 but is ~10x more accurate on records
+    of 8 760 rows or more; a change back to 40 (or to any other number) must
+    be deliberate, so it fails here first.
+    """
+    from normet.analysis.normalise import NormaliseConfig
+
+    assert NormaliseConfig().n_strata == 160
+
+
+def test_a_larger_default_keeps_its_accuracy_on_a_real_record() -> None:
+    """At a year of hourly rows the default must clear the tighter bound.
+
+    40 strata measured 0.7552 % here and 160 measured 0.0690 %; 0.3 % sits
+    between the two, so this fails if the default ever slides back.
+    """
+    df, truth = _panel(n=8760, seed=2, pool="gamma")
+    err = _mean_error(df, truth)  # no n_strata: the default must be used
+    assert err < 0.3, f"the default n_strata gave {err:.4f}% error at 8 760 rows"
+
+
+def test_the_default_is_faster_than_the_mc_it_replaced() -> None:
+    """Whatever the default costs, it must still beat 300-draw Monte Carlo.
+
+    The fast track replaced MC(300) as the default path for ordinary calls;
+    an accuracy increase that made it slower than the engine it replaced
+    would defeat the purpose.
+    """
+    import time
+
+    df, _ = _panel(n=8760, seed=2, pool="gamma")
+    kwargs: dict[str, Any] = {
+        "covariates": ["ws"],
+        "variables_resample": ["ws"],
+        "seed": 1,
+        "n_cores": 1,
+    }
+    t0 = time.perf_counter()
+    normalise(df, _AnalyticModel(["ws"]), **kwargs)
+    fast_ms = (time.perf_counter() - t0) * 1000.0
+    t0 = time.perf_counter()
+    normalise(df, _AnalyticModel(["ws"]), method="mc", n_samples=300, **kwargs)
+    mc_ms = (time.perf_counter() - t0) * 1000.0
+    assert fast_ms < mc_ms, f"default fast track {fast_ms:.1f} ms vs MC(300) {mc_ms:.1f} ms"

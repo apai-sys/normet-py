@@ -120,9 +120,9 @@ class AnalysePanelMixin(QMainWindow):
         )
         self.norm_strata = NoWheelSpinBox()
         self.norm_strata.setRange(2, 400)
-        self.norm_strata.setValue(40)
+        self.norm_strata.setValue(160)
         self.norm_strata.setToolTip(
-            "Strata for the fast/auto track: 8 lower tail, 24 core, 8 upper tail."
+            "Strata for the fast/auto track: 32 lower tail, 96 core, 32 upper tail."
         )
         method_row = QHBoxLayout()
         method_row.addWidget(self.norm_method, 2)

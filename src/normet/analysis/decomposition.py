@@ -179,7 +179,7 @@ class DecomposeConfig:
     decomposition that must reproduce legacy Monte Carlo draws bit for bit --
     or that measures MC noise on purpose -- passes ``"mc"``.
     """
-    normalise_n_strata: int = 40
+    normalise_n_strata: int = 160
     """Strata count forwarded to :func:`normalise` when ``normalise_method``
     resolves to the quantized fast track."""
 
