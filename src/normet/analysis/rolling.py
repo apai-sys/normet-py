@@ -225,23 +225,23 @@ def rolling(
         # mypy, and the two attributes used below (``_met_cols`` and
         # ``normalise``) exist only on the world model. Rebinding to a variable
         # annotated with the concrete class keeps the narrowing visible.
-        wm_model: SeparableWorldModel | None = (
-            model if isinstance(model, SeparableWorldModel) else None
-        )
+        wm_model: SeparableWorldModel
         df_wm_base = df_work.set_index("date")
         if model is None:
             if not _cfg.covariates:
                 raise ValueError("When `model` is None you must provide `covariates` for training.")
             met_cols_wm = [f for f in _cfg.covariates if not _is_time_feature(f)]
             wm_cfg = WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed))
-            model = fit_world_model(
+            wm_model = fit_world_model(
                 df_wm_base,
                 target_cols=["value"],
                 met_cols=met_cols_wm,
                 config=wm_cfg,
             )
+            model = wm_model
         else:
-            assert wm_model is not None
+            assert isinstance(model, SeparableWorldModel)
+            wm_model = model
             met_cols_wm = list(wm_model._met_cols)
 
         d_floor = df_work["date"].dt.floor("D")
@@ -267,8 +267,6 @@ def rolling(
             try:
                 dfa_idx = dfa.set_index("date")
                 win_wm = wm_model
-                if win_wm is None:
-                    raise ValueError("A world-model fit is required to normalise this window.")
                 if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
                     wm_cfg_w = WorldModelConfig(
                         **(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)
