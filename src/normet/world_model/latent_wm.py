@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -751,7 +752,18 @@ class SeparableWorldModel:
         self._gammas = gammas_f
         self._z_mu = z_mu_f
         self._z_sd = z_sd_f
+        cond_w = float(np.linalg.cond(W_f)) if W_f.size > 0 else 1.0
+        if not np.isfinite(cond_w) or cond_w > 1e6:
+            warnings.warn(
+                f"World-model mixing matrix W is ill-conditioned (cond={cond_w:.3g}); "
+                "falling back to identity.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            W_f = np.eye(W_f.shape[0], dtype=float)
+            cond_w = 1.0
         self._W = W_f
+        self._w_cond = cond_w
         self._W_inv = np.linalg.inv(W_f)
 
         if coord_ord == "mix_then_warp":
@@ -1020,8 +1032,19 @@ class SeparableWorldModel:
                 m_eff = np.zeros_like(base)
         return base, m_eff
 
-    def audit(self, df: pd.DataFrame) -> dict[str, Any]:
-        """Run factual separability audit in raw vs learned latent coordinates."""
+    def audit(self, df: pd.DataFrame, *, nonlinear: bool = False) -> dict[str, Any]:
+        """Run factual separability audit in raw vs learned latent coordinates.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            Observation frame to audit.
+        nonlinear : bool, default False
+            When ``True``, also evaluate nonlinear residual–meteorology
+            dependence (recommended for regime-switching chemistry such as
+            O3–NOx titration). When ``False``, only linear residual–meteorology
+            projections are audited.
+        """
         self._require_fitted()
         df_s = _ensure_datetime_frame(df)
         Y_df = df_s[self._species].apply(pd.to_numeric, errors="coerce")
@@ -1049,7 +1072,7 @@ class SeparableWorldModel:
                 Y_fact[:, j],
                 X_met_raw,
                 folds=folds,
-                nonlinear=False,
+                nonlinear=nonlinear,
                 met_names=self._met_cols,
                 n_boot=0,
                 seed=self.config.seed,
@@ -1059,7 +1082,7 @@ class SeparableWorldModel:
                 S_fact[:, j],
                 X_met_raw,
                 folds=folds,
-                nonlinear=False,
+                nonlinear=nonlinear,
                 met_names=self._met_cols,
                 n_boot=0,
                 seed=self.config.seed,

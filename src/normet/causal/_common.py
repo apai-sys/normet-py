@@ -12,6 +12,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.hac import (
+    _andrews_bartlett_lags as _andrews_bartlett_lags,
+)
+from ..core.hac import (
+    _default_hac_lags as _default_hac_lags,
+)
+from ..core.hac import (
+    newey_west_se_mean,
+    newey_west_se_slope,
+)
+
 __all__ = [
     "newey_west_se_mean",
     "newey_west_se_slope",
@@ -335,66 +346,3 @@ def solve_simplex_weights(
     elif sum_to_one and abs(float(w.sum()) - 1.0) > 1e-6:
         w = w - (float(w.sum()) - 1.0) / float(J)
     return w.astype(float)
-
-
-def _default_hac_lags(n: int) -> int:
-    """Newey–West (1994) automatic plug-in lag truncation ``floor(4*(n/100)^(2/9))``."""
-    if n <= 2:
-        return 0
-    return min(max(0, int(n) - 2), int(np.floor(4.0 * (float(n) / 100.0) ** (2.0 / 9.0))))
-
-
-def newey_west_se_mean(x: np.ndarray, *, maxlags: int | None = None) -> tuple[float, int]:
-    """Zero-LAPACK Newey–West (1987) HAC standard error of the sample mean.
-
-    Uses the Bartlett kernel with ``use_correction=True`` (``n / (n - 1)``),
-    matching ``statsmodels`` OLS HAC on an intercept-only regression without
-    calling LAPACK ``linalg.inv``.
-    """
-    arr = np.asarray(x, dtype=float).ravel()
-    arr = arr[np.isfinite(arr)]
-    n = arr.size
-    if n < 2:
-        return float("nan"), 0
-    lags = _default_hac_lags(n) if maxlags is None else max(0, min(int(maxlags), n - 2))
-    u = arr - float(np.mean(arr))
-    meat = float(np.dot(u, u))
-    for lag in range(1, lags + 1):
-        w = 1.0 - float(lag) / float(lags + 1)
-        meat += 2.0 * w * float(np.dot(u[lag:], u[:-lag]))
-    # Sample variance of mean with finite-sample df correction n / (n - 1).
-    var_mean = (float(n) / float(n - 1)) * max(meat, 0.0) / float(n * n)
-    return float(np.sqrt(var_mean)), int(lags)
-
-
-def newey_west_se_slope(e: np.ndarray, *, maxlags: int | None = None) -> tuple[float, float, int]:
-    """Zero-LAPACK OLS slope and Newey–West (1987) HAC standard error for ``e_t ~ 1 + t``.
-
-    Returns ``(slope, se_slope, lags_used)``. Because centered regressors
-    ``[1, t - mean(t)]`` are mutually orthogonal, the slope variance depends
-    exclusively on the centered score ``g_t = (t - mean(t)) * resid_t`` and
-    requires no matrix inversion (safe inside macOS Qt worker threads).
-    """
-    arr = np.asarray(e, dtype=float).ravel()
-    n = arr.size
-    if n < 3:
-        return float("nan"), float("nan"), 0
-    t = np.arange(n, dtype=float)
-    t_mean = 0.5 * float(n - 1)
-    t_c = t - t_mean
-    s_tt = float(np.dot(t_c, t_c))
-    if s_tt <= 0.0:
-        return float("nan"), float("nan"), 0
-    e_mean = float(np.mean(arr))
-    slope = float(np.dot(t_c, arr - e_mean) / s_tt)
-    intercept = e_mean - slope * t_mean
-    resid = arr - (intercept + slope * t)
-
-    lags = _default_hac_lags(n) if maxlags is None else max(0, min(int(maxlags), n - 2))
-    score = t_c * resid
-    meat_11 = float(np.dot(score, score))
-    for lag in range(1, lags + 1):
-        w = 1.0 - float(lag) / float(lags + 1)
-        meat_11 += 2.0 * w * float(np.dot(score[lag:], score[:-lag]))
-    var_slope = (float(n) / float(n - 2)) * max(meat_11, 0.0) / (s_tt * s_tt)
-    return slope, float(np.sqrt(var_slope)), int(lags)

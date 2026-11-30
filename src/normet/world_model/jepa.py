@@ -26,7 +26,8 @@ import pandas as pd
 
 from ..analysis.diagnostics import counterfactual_separability_audit
 from ..analysis.events import _intervals_from_mask
-from ..causal._common import newey_west_se_mean, solve_simplex_weights_fast
+from ..causal._common import solve_simplex_weights_fast
+from ..core.hac import newey_west_se_mean
 from ..utils._config import DEFAULT_SEED
 from ._common import (
     _blocked_folds,
@@ -575,6 +576,7 @@ def jepa_select_donors(
     raw_patch_map: dict[str, np.ndarray] = {}
     w_patch_map: dict[str, np.ndarray] = {}
     c_patch_map: dict[str, np.ndarray] = {}
+    patch_times_map: dict[str, pd.DatetimeIndex] = {}
     obs_vec_map: dict[str, pd.Series] = {}
 
     # Extract shared deterministic spectral/lag patch representations per unit
@@ -603,6 +605,7 @@ def jepa_select_donors(
         raw_patch_map[u] = raw_s
         w_patch_map[u] = w_u
         c_patch_map[u] = c_u
+        patch_times_map[u] = pd.DatetimeIndex([sub.index[e - 1] for _s, e in bounds])
         obs_vec_map[u] = y_u
         all_raw_blocks.append(raw_s)
 
@@ -632,25 +635,38 @@ def jepa_select_donors(
             S_dew = S_u
         deweathered[u] = S_dew
 
-    # Align lengths smoothly via minimum common patch count (trailing pre-cutoff window)
+    # Align donor trajectories on overlapping calendar patch timestamps when available;
+    # fall back to trailing pre-cutoff window only when fewer than 3 patches overlap.
     valid_donors = [d for d in donor_list if d in deweathered]
     if not valid_donors:
         raise ValueError("No candidate donors have sufficient pre-cutoff patches.")
     min_len = min(len(deweathered[u]) for u in [treated_unit, *valid_donors])
 
     def _flat_centered(mat: np.ndarray) -> np.ndarray:
-        sub_m = mat[-min_len:]
-        return (sub_m - np.mean(sub_m, axis=0, keepdims=True)).ravel()
+        return (mat - np.mean(mat, axis=0, keepdims=True)).ravel()
 
-    t_lat = _flat_centered(deweathered[treated_unit])
-    t_norm = float(np.linalg.norm(t_lat))
+    t_mat = deweathered[treated_unit]
+    t_times = patch_times_map[treated_unit]
+    t_lat_fallback = _flat_centered(t_mat[-min_len:])
+    t_norm_fallback = float(np.linalg.norm(t_lat_fallback))
     t_obs = obs_vec_map[treated_unit]
 
     scored: list[tuple[str, float, float]] = []
     for d in valid_donors:
-        d_lat = _flat_centered(deweathered[d])
-        denom = t_norm * float(np.linalg.norm(d_lat))
-        sim = float(np.dot(t_lat, d_lat) / denom) if denom > 0.0 else 0.0
+        d_mat = deweathered[d]
+        d_times = patch_times_map[d]
+        common_pt = t_times.intersection(d_times)
+        if len(common_pt) >= 3:
+            t_idx = t_times.get_indexer(common_pt)
+            d_idx = d_times.get_indexer(common_pt)
+            t_lat = _flat_centered(t_mat[t_idx])
+            d_lat = _flat_centered(d_mat[d_idx])
+            denom = float(np.linalg.norm(t_lat)) * float(np.linalg.norm(d_lat))
+            sim = float(np.dot(t_lat, d_lat) / denom) if denom > 0.0 else 0.0
+        else:
+            d_lat = _flat_centered(d_mat[-min_len:])
+            denom = t_norm_fallback * float(np.linalg.norm(d_lat))
+            sim = float(np.dot(t_lat_fallback, d_lat) / denom) if denom > 0.0 else 0.0
 
         common_idx = t_obs.index.intersection(obs_vec_map[d].index)
         if len(common_idx) >= 5:

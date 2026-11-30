@@ -661,10 +661,11 @@ def transport_adjusted_scm(
     exp_aligned = pd.DataFrame(index=panel.index)
     for d_u in resolved_donors:
         if d_u in exp_wide.columns:
+            # Preserve NaN for missing exposure timestamps so they are excluded
+            # from the gamma regression rather than treated as zero exposure.
             exp_aligned[d_u] = (
                 pd.to_numeric(exp_wide[d_u], errors="coerce")
                 .reindex(panel.index)
-                .fillna(0.0)
                 .to_numpy(dtype=float)
             )
         else:
@@ -741,8 +742,8 @@ def transport_adjusted_scm(
         t_denom = np.sum(np.where(fin, F_w**2, 0.0), axis=1)
         ok_t = t_denom > 1e-12
         if int(ok_t.sum()) >= 3:
-            mean_denom = float(np.mean(t_denom))
-            psi = t_scores / max(mean_denom, 1e-12)
+            mean_denom = float(np.mean(t_denom[ok_t]))
+            psi = t_scores[ok_t] / max(mean_denom, 1e-12)
             gamma_se_val, _ = newey_west_se_mean(psi)
             gamma_se = float(gamma_se_val)
             gamma_p = float(2.0 * (1.0 - norm.cdf(abs(gamma) / max(gamma_se, 1e-12))))

@@ -179,6 +179,33 @@ def _stat_value(v: np.ndarray, statistic: str, q_norm: float) -> float:
     return float((np.mean(np.abs(fin) ** float(q_norm))) ** (1.0 / float(q_norm)))
 
 
+def _stat_values_2d(mat: np.ndarray, statistic: str, q_norm: float) -> np.ndarray:
+    """Vectorized row-wise equivalent of :func:`_stat_value`."""
+    if mat.size == 0:
+        return np.empty(mat.shape[0], dtype=float)
+    if np.all(np.isfinite(mat)):
+        if statistic == "mean":
+            out: np.ndarray = np.abs(np.mean(mat, axis=1))
+            return out
+        q = float(q_norm)
+        out = np.power(np.mean(np.abs(mat) ** q, axis=1), 1.0 / q)
+        return out
+    fin = np.isfinite(mat)
+    counts = fin.sum(axis=1)
+    safe = np.where(fin, mat, 0.0)
+    res = np.full(mat.shape[0], np.nan, dtype=float)
+    valid = counts > 0
+    if not np.any(valid):
+        return res
+    if statistic == "mean":
+        res[valid] = np.abs(safe[valid].sum(axis=1) / counts[valid])
+    else:
+        q = float(q_norm)
+        powered = np.where(fin[valid], np.abs(safe[valid]) ** q, 0.0)
+        res[valid] = np.power(powered.sum(axis=1) / counts[valid], 1.0 / q)
+    return res
+
+
 def conformal_inference(
     df: pd.DataFrame,
     *,
@@ -408,14 +435,25 @@ def conformal_inference(
 
         if perm_mode == "circular":
             u2 = np.concatenate([u, u])
-            stats_arr = np.empty(shifts.size, dtype=float)
-            for k, sh in enumerate(shifts):
-                stats_arr[k] = _stat_value(u2[post_pos + int(sh)], stat_mode, q_norm)
+            n_sh = int(shifts.size)
+            stats_arr = np.empty(n_sh, dtype=float)
+            # Chunk shift indexing to keep peak memory bounded for long hourly panels.
+            chunk = max(1, min(n_sh, 262_144 // max(int(post_pos.size), 1)))
+            for start in range(0, n_sh, chunk):
+                end = min(start + chunk, n_sh)
+                idx = post_pos[None, :] + shifts[start:end, None]
+                stats_arr[start:end] = _stat_values_2d(u2[idx], stat_mode, q_norm)
         else:
             assert iid_perms is not None
-            stats_arr = np.empty(len(iid_perms), dtype=float)
-            for k, p_idx in enumerate(iid_perms):
-                stats_arr[k] = _stat_value(u[p_idx][post_pos], stat_mode, q_norm)
+            n_ip = len(iid_perms)
+            stats_arr = np.empty(n_ip, dtype=float)
+            chunk = max(1, min(n_ip, 262_144 // max(int(post_pos.size), 1)))
+            for start in range(0, n_ip, chunk):
+                end = min(start + chunk, n_ip)
+                block = np.asarray(
+                    [u[p_idx][post_pos] for p_idx in iid_perms[start:end]], dtype=float
+                )
+                stats_arr[start:end] = _stat_values_2d(block, stat_mode, q_norm)
 
         fin = stats_arr[np.isfinite(stats_arr)]
         if fin.size == 0:
@@ -440,19 +478,33 @@ def conformal_inference(
             cache[key] = p_v
         return cache[key]
 
-    taus = np.linspace(att - half_span, att + half_span, n_pts)
-    pvals = np.array([_p_cached(t) for t in taus], dtype=float)
+    taus: np.ndarray = np.linspace(att - half_span, att + half_span, n_pts)
+    pvals: np.ndarray = np.array([_p_cached(t) for t in taus], dtype=float)
 
     # Expand outward if either endpoint is still accepted (p > alpha) and rejection is possible.
+    # Extend only the accepted side(s) so all previously evaluated interior points are reused.
     if n_perm_eff > int(np.ceil(1.0 / max(alpha, 1e-12))):
+        n_ext = max(4, n_pts // 2)
         for _ in range(4):
             expand_left = np.isfinite(pvals[0]) and pvals[0] > alpha
             expand_right = np.isfinite(pvals[-1]) and pvals[-1] > alpha
             if not (expand_left or expand_right):
                 break
             half_span *= 2.0
-            taus = np.linspace(att - half_span, att + half_span, n_pts)
-            pvals = np.array([_p_cached(t) for t in taus], dtype=float)
+            parts_t: list[np.ndarray] = []
+            parts_p: list[np.ndarray] = []
+            if expand_left:
+                left_t = np.linspace(att - half_span, float(taus[0]), n_ext + 1)[:-1]
+                parts_t.append(left_t)
+                parts_p.append(np.array([_p_cached(t) for t in left_t], dtype=float))
+            parts_t.append(taus)
+            parts_p.append(pvals)
+            if expand_right:
+                right_t = np.linspace(float(taus[-1]), att + half_span, n_ext + 1)[1:]
+                parts_t.append(right_t)
+                parts_p.append(np.array([_p_cached(t) for t in right_t], dtype=float))
+            taus = np.concatenate(parts_t)
+            pvals = np.concatenate(parts_p)
 
     accepted = np.flatnonzero(np.isfinite(pvals) & (pvals > alpha))
     if accepted.size == 0:
