@@ -131,9 +131,11 @@ def test_jepa_select_donors_calendar_alignment_fallback() -> None:
         cutoff_date="2024-03-04",
         patch_length=6,
         stride=6,
+        return_weights=True,
     )
     assert len(ranked) == 2
     assert set(ranked["unit"]) == {"D1", "D2"}
+    assert float(ranked["weight"].sum()) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_calibration_single_long_block_falls_back_to_constant() -> None:

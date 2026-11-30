@@ -659,10 +659,10 @@ def jepa_select_donors(
         if len(common_pt) >= 3:
             t_idx = t_times.get_indexer(common_pt)
             d_idx = d_times.get_indexer(common_pt)
-            t_lat = _flat_centered(t_mat[t_idx])
+            t_lat_pair = _flat_centered(t_mat[t_idx])
             d_lat = _flat_centered(d_mat[d_idx])
-            denom = float(np.linalg.norm(t_lat)) * float(np.linalg.norm(d_lat))
-            sim = float(np.dot(t_lat, d_lat) / denom) if denom > 0.0 else 0.0
+            denom = float(np.linalg.norm(t_lat_pair)) * float(np.linalg.norm(d_lat))
+            sim = float(np.dot(t_lat_pair, d_lat) / denom) if denom > 0.0 else 0.0
         else:
             d_lat = _flat_centered(d_mat[-min_len:])
             denom = t_norm_fallback * float(np.linalg.norm(d_lat))
