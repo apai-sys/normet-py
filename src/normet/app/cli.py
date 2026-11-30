@@ -271,7 +271,7 @@ def _build_cli() -> Any:
         "n_strata",
         type=int,
         default=None,
-        help="Strata for --method fast/auto (default 160: 32 lower tail, 96 core, 32 upper).",
+        help="Strata for --method fast/auto (default 160: 35 lower tail, 91 core, 34 upper).",
     )
     @click.option(
         "--control-variates",

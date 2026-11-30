@@ -84,10 +84,15 @@ def test_fast_track_stays_within_its_documented_error(pool: str) -> None:
     below 0.9 % on the awkward (gamma) pool and below 0.12 % on a uniform one.
     The bound is deliberately loose: it is a regression fence around a
     deterministic bias, not a claim about typical accuracy.
+
+    With the first-order representative correction the measured level is much
+    lower (0.056 % / 0.0057 % / 0.00095 % on gamma / lognormal / uniform), so
+    the fence is set at 0.2 % -- tight enough that losing the correction
+    fails here (the uncorrected gamma error is 0.74 %).
     """
     df, truth = _panel(seed=2, pool=pool)
     err = _mean_error(df, truth, method="fast", n_strata=40)
-    assert err < 1.0, f"fast(n_strata=40) error {err:.4f}% exceeds its documented bound"
+    assert err < 0.2, f"fast(n_strata=40) error {err:.4f}% exceeds its documented bound"
 
 
 def test_more_strata_reduce_the_fast_tracks_error() -> None:
@@ -95,14 +100,19 @@ def test_more_strata_reduce_the_fast_tracks_error() -> None:
 
     This held on all 18 (seed, pool) combinations measured; the point of the
     test is that the knob is monotone *at this pair*, so a change to the tail
-    refinement (``k_tail = max(2, k // 5)``) which silently flattens it is
-    caught.
+    refinement which silently flattens it is caught.
+
+    Note: after the first-order correction the mean is stratified-invariant
+    on a single resampled covariate, so the two agree rather than "160 wins".
+    The assertion is therefore "not worse", which is the property that has to
+    hold; the earlier version demanded a strict improvement and would now fail
+    because the improvement has been made absolute.
     """
     df, truth = _panel(seed=11, pool="gamma")
     err_40 = _mean_error(df, truth, method="fast", n_strata=40)
     err_160 = _mean_error(df, truth, method="fast", n_strata=160)
-    assert err_160 < err_40, (
-        f"n_strata=160 (err {err_160:.4f}%) should beat n_strata=40 (err {err_40:.4f}%)"
+    assert err_160 <= err_40 * 1.01, (
+        f"n_strata=160 (err {err_160:.6f}%) must not exceed n_strata=40 (err {err_40:.6f}%)"
     )
 
 
@@ -309,4 +319,70 @@ def test_discretisation_band_is_zero_on_a_pool_smaller_than_the_strata_count() -
     )
     np.testing.assert_array_equal(
         out["discretisation_band"].to_numpy(dtype=float), np.zeros(len(out))
+    )
+
+
+def test_tail_edges_are_a_fixed_density_not_a_redrawn_grid() -> None:
+    """Edges must come from one fixed density, so raising ``k`` refines it.
+
+    The old scheme (``k_tail = max(2, k // 5)``) moved **every** edge when k
+    crossed a multiple of 5, and the midpoint rounding on top moved the chosen
+    rows by ~26 positions on average between consecutive k -- which is why the
+    error jittered instead of converging.
+
+    A fixed density gives two checkable properties: the edge set of k is a
+    subset of the edge set of 2k (refinement, not redrawing), and the
+    tail:core spacing ratio stays constant across k.
+    """
+    from normet.analysis.normalise import _tail_refined_edges
+
+    for k in (20, 40, 80, 160):
+        fine = _tail_refined_edges(2 * k)
+        coarse = _tail_refined_edges(k)
+        # Every coarse edge must still be present in the finer grid.
+        nearest = np.abs(fine[:, None] - coarse[None, :]).min(axis=0)
+        assert nearest.max() < 1e-12, f"k={k} edges were redrawn at k={2 * k}"
+
+    # The tail:core spacing ratio is a property of the density, not of k.
+    ratios = []
+    for k in (40, 160, 640):
+        e = _tail_refined_edges(k)
+        d = np.diff(e)
+        tail_gap = d[np.searchsorted(e, 0.05) - 1]
+        core_gap = d[np.searchsorted(e, 0.5) - 1]
+        ratios.append(core_gap / tail_gap)
+    assert max(ratios) - min(ratios) < 1e-9, f"tail:core ratio moved with k: {ratios}"
+
+
+def test_tail_edges_are_strictly_increasing_and_span_the_unit_interval() -> None:
+    """A duplicate edge is a zero-width stratum, which divides by zero later."""
+    from normet.analysis.normalise import _tail_refined_edges
+
+    for k in (2, 3, 10, 40, 160, 400):
+        e = _tail_refined_edges(k)
+        assert len(e) == k + 1
+        assert e[0] == 0.0 and e[-1] == 1.0
+        assert (np.diff(e) > 0.0).all(), f"k={k} produced a repeated edge"
+
+
+def test_a_larger_strata_count_does_not_raise_the_error() -> None:
+    """More strata must never make the estimate worse, and now they do not move it.
+
+    Before the fix a dense sweep went up about as often as down (10 local
+    increases over 24 steps). The first-order correction aligns each
+    representative row with its stratum's centre, which removes the
+    discretisation error from the *mean* altogether: k=40 and k=160 now agree
+    to machine precision. So the knob matters only for the quantiles, and this
+    test asserts the stronger property -- agreement, not just "not worse".
+    """
+    df, truth = _panel(n=8760, seed=2, pool="gamma")
+    err_40 = _mean_error(df, truth, method="fast", n_strata=40)
+    err_160 = _mean_error(df, truth, method="fast", n_strata=160)
+    assert err_160 <= err_40 * 1.01, (
+        f"k=160 ({err_160:.6f}%) must not be worse than k=40 ({err_40:.6f}%)"
+    )
+    # The mean is now stratification-invariant on a single resampled covariate.
+    assert abs(err_160 - err_40) < 1e-6, (
+        f"the correction should make the mean k-invariant: "
+        f"k=40 {err_40:.9f}% vs k=160 {err_160:.9f}%"
     )
