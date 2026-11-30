@@ -182,6 +182,8 @@ def dml_normalise_frame(
     control_variates: bool = False,
     block_mode: str = "independent",
     block_hours: int | None = None,
+    method: str = "auto",
+    n_strata: int = 40,
 ) -> pd.DataFrame:
     """Double-ML de-weathering as one worker task (``dml_normalise``).
 
@@ -205,6 +207,8 @@ def dml_normalise_frame(
         control_variates=control_variates,
         block_mode=block_mode,
         block_hours=block_hours,
+        method=method,
+        n_strata=int(n_strata),
         verbose=True,
     )
     return res.normalised
@@ -219,6 +223,8 @@ def world_model_frame(
     model_backend: str = "separable",
     n_samples: int = 100,
     seed: int = 7_654_321,
+    method: str = "auto",
+    met_interactions: bool = False,
 ) -> pd.DataFrame:
     """The separable latent world model as one worker task.
 
@@ -233,9 +239,14 @@ def world_model_frame(
         frame,
         [target],
         list(met_vars),
-        config=WorldModelConfig(met_head=met_head, backend=model_backend, seed=seed),
+        config=WorldModelConfig(
+            met_head=met_head,
+            backend=model_backend,
+            met_interactions=met_interactions,
+            seed=seed,
+        ),
     )
-    norm = fitted.normalise(frame, n_samples=n_samples, seed=seed)
+    norm = fitted.normalise(frame, n_samples=n_samples, seed=seed, method=method)
     return norm.to_normet_frame(target)
 
 
@@ -614,6 +625,7 @@ class AnalyseRunMixin(QMainWindow):
                 met_covariates,
                 n_samples=self.norm_samples.value(),
                 seed=self.seed_spin.value(),
+                method=self.norm_method.currentText(),
             )
             return
 
@@ -780,6 +792,8 @@ class AnalyseRunMixin(QMainWindow):
                 control_variates=control_vars,
                 block_mode=block_mode,
                 block_hours=block_hours,
+                method=self.norm_method.currentText(),
+                n_strata=int(self.norm_strata.value()),
             )
             return
         self.runner.submit(
@@ -799,6 +813,8 @@ class AnalyseRunMixin(QMainWindow):
             block_mode=block_mode,
             block_hours=block_hours,
             verbose=True,
+            method=self.norm_method.currentText(),
+            n_strata=int(self.norm_strata.value()),
         )
 
     def _normalise_done(self, result: pd.DataFrame) -> None:

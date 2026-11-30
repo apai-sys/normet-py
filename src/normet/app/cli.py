@@ -257,6 +257,23 @@ def _build_cli() -> Any:
         "orthogonal Double-ML estimator (blocked out-of-fold).",
     )
     @click.option(
+        "--method",
+        "method",
+        type=click.Choice(["auto", "fast", "exact", "mc"]),
+        default=None,
+        help="Integration method inside that engine: 'auto' (fast deterministic track "
+        "by default, MC only for options it cannot express), 'fast'/'quantized' "
+        "(response-guided strata), 'exact' (SeparableWorldModel analytical), or "
+        "'mc' (Monte Carlo). Distinct from --normalise-method, which picks the engine.",
+    )
+    @click.option(
+        "--n-strata",
+        "n_strata",
+        type=int,
+        default=None,
+        help="Strata for --method fast/auto (default 40: 8 lower tail, 24 core, 8 upper).",
+    )
+    @click.option(
         "--control-variates",
         "control_variates",
         is_flag=True,
@@ -1425,6 +1442,20 @@ def _build_cli() -> Any:
         help="'separable' (NumPy, the default) or 'torch' (differentiable).",
     )
     @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option(
+        "--method",
+        "wm_method",
+        type=click.Choice(["auto", "exact", "mc"]),
+        default=None,
+        help="Normalisation method: 'auto' (exact analytical when supported, default), 'exact', or 'mc'.",
+    )
+    @click.option(
+        "--met-interactions",
+        "met_interactions",
+        is_flag=True,
+        default=None,
+        help="Augment meteorological features with physics interactions (u/v, ws*blh, temp*ssrd).",
+    )
     @click.option("--unpaired", is_flag=True, default=None, help="Skip the paired/ratio pairing.")
     @click.option("--seed", type=int, default=None)
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
@@ -1458,9 +1489,12 @@ def _build_cli() -> Any:
             raise click.UsageError("--met must name at least one column")
 
         df = _load_table(input)
+        wm_method = str(cfg.get("wm_method") or "auto")
+        met_interactions = bool(cfg.get("met_interactions"))
         config = WorldModelConfig(
             met_head=str(cfg.get("met_head") or "gam"),
             backend=str(cfg.get("wm_backend") or "separable"),
+            met_interactions=met_interactions,
             seed=_cfg_int(cfg, "seed", 7_654_321),
         )
         model = fit_world_model(df, targets, met_vars, config=config)
@@ -1469,6 +1503,7 @@ def _build_cli() -> Any:
             n_samples=_cfg_int(cfg, "n_samples", 100),
             paired=not bool(cfg.get("unpaired")),
             seed=_cfg_int(cfg, "seed", 7_654_321),
+            method=wm_method,
         )
         out = res.df.rename_axis("date").reset_index()
         _save_table(out, Path(cfg["out_path"]))
@@ -1480,6 +1515,8 @@ def _build_cli() -> Any:
             "rows": int(len(res.df)),
             "met_head": config.met_head,
             "backend": config.backend,
+            "method": wm_method,
+            "met_interactions": met_interactions,
             "n_samples": _cfg_int(cfg, "n_samples", 100),
             "paired": not bool(cfg.get("unpaired")),
             "separability_gain": gain,

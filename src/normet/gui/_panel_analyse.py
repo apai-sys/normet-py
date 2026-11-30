@@ -104,6 +104,30 @@ class AnalysePanelMixin(QMainWindow):
         )
         self.norm_engine.currentTextChanged.connect(self._norm_engine_changed)
         nf.addRow("Engine", self.norm_engine)
+        # The engine (standard/dml/...) is a different axis from the integration
+        # method inside it: "auto" takes the deterministic fast track and only
+        # falls back to Monte Carlo for options it cannot express.
+        self.norm_method = NoWheelComboBox()
+        self.norm_method.addItems(["auto", "fast", "exact", "mc"])
+        self.norm_method.setToolTip(
+            "auto: fast deterministic track where it applies, MC only for options it\n"
+            "cannot express (aggregate=False, return_mc_se, memory_save, balanced\n"
+            "sampling, control variates, block resampling, conditional_k).\n"
+            "fast: response-guided tail-refined weather strata (~8-10x faster than\n"
+            "300-draw MC, zero MC variance, better P01-P99 accuracy).\n"
+            "exact: analytical quantiles + quadrature (world model only).\n"
+            "mc: legacy Monte Carlo resampling, kept as the backup method."
+        )
+        self.norm_strata = NoWheelSpinBox()
+        self.norm_strata.setRange(2, 400)
+        self.norm_strata.setValue(40)
+        self.norm_strata.setToolTip(
+            "Strata for the fast/auto track: 8 lower tail, 24 core, 8 upper tail."
+        )
+        method_row = QHBoxLayout()
+        method_row.addWidget(self.norm_method, 2)
+        method_row.addWidget(self.norm_strata, 1)
+        nf.addRow("Method", wrap_row(method_row))
         self.norm_control_vars = QCheckBox("Control variates (variance reduction)")
         self.norm_control_vars.setToolTip(
             "Subtract the Monte-Carlo mean of the resampled prediction and add the\n"

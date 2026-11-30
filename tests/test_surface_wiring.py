@@ -217,6 +217,39 @@ def test_tools_start_do_all_argv_carries_new_options(monkeypatch: pytest.MonkeyP
     assert argv[argv.index("--dml-cutoff-days") + 1] == "21.0"
 
 
+def test_tools_start_do_all_argv_carries_method_and_strata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The integration method is a separate axis from the engine, and both
+    reach the CLI: ``--normalise-method`` picks standard/dml, ``--method``
+    picks auto/fast/exact/mc, ``--n-strata`` sizes the fast track."""
+    tools = Tools()
+    captured: dict = {}
+    monkeypatch.setattr(tools, "_source", lambda data, example: "in.csv")
+    monkeypatch.setattr(
+        tools, "_start", lambda kind, argv, label: captured.update(kind=kind, argv=argv) or "ok"
+    )
+    tools.start_do_all(
+        "value",
+        ["t2m"],
+        normalise_method="standard",
+        method="fast",
+        n_strata=32,
+    )
+    argv = captured["argv"]
+    assert argv[argv.index("--normalise-method") + 1] == "standard"
+    assert argv[argv.index("--method") + 1] == "fast"
+    assert argv[argv.index("--n-strata") + 1] == "32"
+
+
+def test_tools_start_do_all_rejects_unknown_method() -> None:
+    tools = Tools()
+    with pytest.raises(ValueError, match="method is"):
+        tools.start_do_all("value", ["t2m"], method="quantized-ish")
+    with pytest.raises(ValueError, match="n_strata"):
+        tools.start_do_all("value", ["t2m"], n_strata=1)
+
+
 def test_tools_start_deweather_argv_carries_surprise_and_bank(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

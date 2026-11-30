@@ -279,6 +279,8 @@ class Tools:
         split_method: str | None = None,
         train_fraction: float | None = None,
         normalise_method: str | None = None,
+        method: str | None = None,
+        n_strata: int | None = None,
         control_variates: bool = False,
         block_mode: str | None = None,
         block_hours: int | None = None,
@@ -291,6 +293,10 @@ class Tools:
             raise ValueError("give the covariates (predictor columns) to train on")
         if normalise_method not in (None, "standard", "dml"):
             raise ValueError("normalise_method is 'standard' or 'dml'")
+        if method not in (None, "auto", "fast", "quantized", "exact", "mc"):
+            raise ValueError("method is 'auto', 'fast', 'quantized', 'exact', or 'mc'")
+        if n_strata is not None and int(n_strata) < 2:
+            raise ValueError("n_strata must be >= 2")
         if block_mode not in (None, "independent", "markov"):
             raise ValueError("block_mode is 'independent' or 'markov'")
         if block_mode == "markov" and (block_hours is None or int(block_hours) <= 1):
@@ -304,6 +310,8 @@ class Tools:
             split_method=split_method,
             train_fraction=train_fraction,
             normalise_method=normalise_method,
+            method=method,
+            n_strata=n_strata,
             block_mode=block_mode,
             block_hours=block_hours,
             dml_cutoff_days=dml_cutoff_days,

@@ -206,6 +206,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         split_method: str | None = None,
         train_fraction: float | None = None,
         normalise_method: str | None = None,
+        method: str | None = None,
+        n_strata: int | None = None,
         control_variates: bool = False,
         block_mode: str | None = None,
         block_hours: int | None = None,
@@ -220,9 +222,14 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         (faster); split_method: 'random', 'ts', 'month_ts', 'season_ts';
         train_fraction: share of rows trained on (0.75). normalise_method: 'standard'
         (Monte-Carlo resampling) or 'dml' (orthogonal Double-ML with blocked
-        out-of-fold prediction); control_variates: reduce Monte-Carlo variance;
-        block_mode: 'independent' or 'markov' block resampling (needs block_hours).
-        Writes normalised.csv and the run (run.joblib); poll normet_job_status."""
+        out-of-fold prediction); method: the integration method *inside* that
+        engine -- 'auto' (fast deterministic track by default, MC only for options
+        it cannot express), 'fast'/'quantized' (response-guided strata),
+        'exact' (world-model analytical) or 'mc' (Monte Carlo); n_strata: strata
+        count for the fast track (default 40); control_variates: reduce
+        Monte-Carlo variance; block_mode: 'independent' or 'markov' block
+        resampling (needs block_hours). Writes normalised.csv and the run
+        (run.joblib); poll normet_job_status."""
         return t.start_do_all(
             target,
             covariates,
@@ -234,6 +241,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
             split_method=split_method,
             train_fraction=train_fraction,
             normalise_method=normalise_method,
+            method=method,
+            n_strata=n_strata,
             control_variates=control_variates,
             block_mode=block_mode,
             block_hours=block_hours,

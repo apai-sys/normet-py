@@ -1,5 +1,6 @@
 """Tests for the multi-platform AI agent plugin bundle and installer."""
 
+import inspect
 import json
 import os
 import subprocess
@@ -302,6 +303,24 @@ def test_mcp_server_exports_core_toolset_without_torch():
     assert data["core"] == 14
     for name in ("normet_inspect_data", "normet_start_do_all", "normet_job_status"):
         assert name in data["names"]
+
+
+def test_start_do_all_tool_exposes_method_and_strata() -> None:
+    """`--method`/`--n-strata` are separate from `--normalise-method`.
+
+    `normalise_method` chooses the engine (standard/dml); `method` chooses the
+    integration method inside it (auto/fast/exact/mc). A caller who can only
+    reach the engine cannot ask for the deterministic fast track, so both must
+    remain on the tool's signature.
+    """
+    from normet.agent.tools import Tools
+    from normet.app import mcp_server as m
+
+    tool_sig = inspect.signature(Tools.start_do_all)
+    assert {"normalise_method", "method", "n_strata"} <= set(tool_sig.parameters)
+    src = inspect.getsource(m)
+    assert "method: str | None = None" in src
+    assert "n_strata: int | None = None" in src
 
 
 def test_build_server_core_toolset_registers_only_core(monkeypatch):
