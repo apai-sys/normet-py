@@ -2130,6 +2130,12 @@ def _normalise_quantized_fast(
     # loop); it is None when every pool row is its own stratum, because there
     # the representative *is* the stratum and no correction is needed.
     score_mean_arr: np.ndarray | None = None
+    # Declared here so both branches agree on the shape type: numpy 2.x stubs
+    # infer ``ndarray[tuple[int]]`` from ``arange``/``full`` but
+    # ``ndarray[tuple[int, ...]]`` from ``asarray(list)``, and mypy refuses to
+    # unify them at the assignment.
+    rep_idx_arr: np.ndarray
+    weights_arr: np.ndarray
     if n_pool <= k_req:
         rep_idx_arr = np.arange(n_pool, dtype=np.intp)
         weights_arr = np.full(n_pool, 1.0 / float(n_pool), dtype=np.float64)
@@ -2200,7 +2206,6 @@ def _normalise_quantized_fast(
         weights_arr = np.asarray(weights, dtype=np.float64)
         weights_arr /= float(weights_arr.sum())
         score_mean_arr = np.asarray(stratum_score_mean, dtype=np.float64)
-
     k_eff = len(rep_idx_arr)
     (log.info if _cfg.verbose else log.debug)(
         "Fast-track normalisation: %d weather strata from pool of %d rows (n_cores=%d).",
@@ -2358,7 +2363,7 @@ def _normalise_quantized_fast(
         if z_buf is not None:
             q_arr = sorted({float(q) for q in (_cfg.return_quantiles or ())})
             q_cols = _quantile_column_names(q_arr)
-            q_out = np.empty((len(q_arr), len(df_out)), dtype=np.float64)
+            q_out: np.ndarray = np.empty((len(q_arr), len(df_out)), dtype=np.float64)
             date_groups = pd.Series(np.arange(n_rows, dtype=np.intp)).groupby(dates_arr, sort=True)
             for di, (_dt, pos_s) in enumerate(date_groups):
                 pos = pos_s.to_numpy()

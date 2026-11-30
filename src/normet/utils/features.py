@@ -457,6 +457,11 @@ def permutation_importance(
                 perm_idx_all[j * n : (j + 1) * n] = _perm_index()
             X_stack[col] = col_vals[perm_idx_all]
 
+            # Annotated once here: numpy 2.x stubs give the world-model branch
+            # ``ndarray[tuple[int]]`` (reshape(-1)) and the tree branch
+            # ``ndarray[tuple[int, ...]]`` (asarray), which mypy would not
+            # unify at two separate assignments.
+            y_stack: np.ndarray
             if is_world_model:
                 assert wm_model is not None and wm_cal is not None and wm_base_lat is not None
                 X_met_b, X_met_raw_b = wm_model._build_met_features(X_stack, fit_state=False)

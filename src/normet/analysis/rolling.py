@@ -221,6 +221,13 @@ def rolling(
         model is None and str(_cfg.backend).strip().lower() == "world_model"
     )
     if is_wm:
+        # ``isinstance`` in the expression above does not narrow ``model`` for
+        # mypy, and the two attributes used below (``_met_cols`` and
+        # ``normalise``) exist only on the world model. Rebinding to a variable
+        # annotated with the concrete class keeps the narrowing visible.
+        wm_model: SeparableWorldModel | None = (
+            model if isinstance(model, SeparableWorldModel) else None
+        )
         df_wm_base = df_work.set_index("date")
         if model is None:
             if not _cfg.covariates:
@@ -234,7 +241,8 @@ def rolling(
                 config=wm_cfg,
             )
         else:
-            met_cols_wm = list(model._met_cols)
+            assert wm_model is not None
+            met_cols_wm = list(wm_model._met_cols)
 
         d_floor = df_work["date"].dt.floor("D")
         min_day = d_floor.min()
@@ -258,7 +266,9 @@ def rolling(
                 small_pools += 1
             try:
                 dfa_idx = dfa.set_index("date")
-                win_wm = model
+                win_wm = wm_model
+                if win_wm is None:
+                    raise ValueError("A world-model fit is required to normalise this window.")
                 if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
                     wm_cfg_w = WorldModelConfig(
                         **(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)
