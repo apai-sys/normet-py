@@ -427,7 +427,9 @@ def test_decom_emi_shapley_separates_event_interaction_from_seasonality():
     model = _InteractionTimeModel(t_mid=float(np.median(t_unix)))
     df["value"] = model.predict(df)
 
-    res = decom_emi_shapley(df, model, n_samples=8, include_interactions=True)
+    res = decom_emi_shapley(
+        df, model, n_samples=8, include_interactions=True, normalise_method="mc"
+    )
     np.testing.assert_allclose(
         res["emi_base"] + res["date_unix"] + res["day_julian"] + res["hour"] + res["emi_noise"],
         res["emi_total"],
@@ -990,8 +992,22 @@ def test_multiplicative_exact_base_converges_to_the_monte_carlo_limit():
     )
     model = _CountingLinearModel(["date_unix"], {"date_unix": 0.05}, bias=2.0)
 
-    exact = decom_emi(df, model, scale="multiplicative", n_samples=1000, exact_base=True)
-    mc = decom_emi(df, model, scale="multiplicative", n_samples=1000, exact_base=False)
+    exact = decom_emi(
+        df,
+        model,
+        scale="multiplicative",
+        n_samples=1000,
+        exact_base=True,
+        normalise_method="mc",
+    )
+    mc = decom_emi(
+        df,
+        model,
+        scale="multiplicative",
+        n_samples=1000,
+        exact_base=False,
+        normalise_method="mc",
+    )
 
     expected_base = float(np.mean(model.predict(df)))
     np.testing.assert_allclose(exact["emi_base"].iloc[0], expected_base, rtol=1e-12)

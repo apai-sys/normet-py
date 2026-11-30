@@ -59,6 +59,7 @@ def _eval_one_run(
     *,
     n_samples: int,
     seed: int,
+    normalise_method: str = "auto",
 ) -> dict[str, Any]:
     wm = _make_wm_for_method(method, seed=seed)
     if bm.family == "F3_titration" and method in ("separable_wm", "torch_wm"):
@@ -67,7 +68,13 @@ def _eval_one_run(
         targets = [bm.target]
 
     wm.fit(bm.df, targets, bm.met_covariates)
-    norm_res = wm.normalise(bm.df, n_samples=n_samples, paired=True, seed=seed)
+    norm_res = wm.normalise(
+        bm.df,
+        n_samples=n_samples,
+        paired=True,
+        seed=seed,
+        method=normalise_method,
+    )
     norm_frame = norm_res.to_normet_frame(species=bm.target)
     scores = evaluate_benchmark(bm, norm_frame, shuffle_control=True, seed=seed)
     sim_diag = benchmark_interaction_diagnostics(
@@ -107,6 +114,7 @@ def benchmark_world_models(
     n_samples: int = 80,
     noise_sd: float = 1.2,
     seed: int = DEFAULT_SEED,
+    normalise_method: str = "auto",
 ) -> pd.DataFrame:
     """Compare coordinate-fixed baselines against :class:`SeparableWorldModel` across F1–F6."""
     rows: list[dict[str, Any]] = []
@@ -119,7 +127,15 @@ def benchmark_world_models(
             seed=int(seed),
         )
         for method in methods:
-            rows.append(_eval_one_run(bm, method, n_samples=int(n_samples), seed=int(seed)))
+            rows.append(
+                _eval_one_run(
+                    bm,
+                    method,
+                    n_samples=int(n_samples),
+                    seed=int(seed),
+                    normalise_method=normalise_method,
+                )
+            )
     return pd.DataFrame(rows)
 
 
@@ -131,6 +147,7 @@ def benchmark_interaction_sweep(
     n_samples: int = 80,
     methods: Sequence[str] = ("raw_linear", "log1p_linear", "separable_wm"),
     seed: int = DEFAULT_SEED,
+    normalise_method: str = "auto",
 ) -> pd.DataFrame:
     """Sweep ``F6_interaction_dial`` coupling ``interaction_lambda`` and evaluate coordinate discovery."""
     rows: list[dict[str, Any]] = []
@@ -144,7 +161,13 @@ def benchmark_interaction_sweep(
             seed=int(seed),
         )
         for method in methods:
-            row = _eval_one_run(bm, method, n_samples=int(n_samples), seed=int(seed))
+            row = _eval_one_run(
+                bm,
+                method,
+                n_samples=int(n_samples),
+                seed=int(seed),
+                normalise_method=normalise_method,
+            )
             row["interaction_lambda"] = float(lam)
             row["floor_clip_quantile"] = float(floor_clip_quantile)
             rows.append(row)

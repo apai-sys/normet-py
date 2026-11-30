@@ -232,9 +232,10 @@ def deweathered_scm(
 
     if not treated_unit:
         raise ConfigError("`treated_unit` must be a non-empty string.")
-    if deweather_method not in ("dml", "crossfit", "standard"):
+    if deweather_method not in ("dml", "crossfit", "standard", "world_model"):
         raise ConfigError(
-            f"`deweather_method` must be 'dml', 'crossfit', or 'standard', got {deweather_method!r}."
+            "`deweather_method` must be 'dml', 'crossfit', 'standard', or 'world_model', "
+            f"got {deweather_method!r}."
         )
     if not (0.0 < float(confidence_level) < 1.0):
         raise ConfigError(f"`confidence_level` must lie in (0, 1), got {confidence_level!r}.")
@@ -294,7 +295,17 @@ def deweathered_scm(
         df_u = work[work[unit_col] == unit].copy()
         if date_col != "date":
             df_u = df_u.rename(columns={date_col: "date"})
-        if deweather_method == "dml":
+        if deweather_method == "world_model" or str(ml_backend).lower() == "world_model":
+            from ..world_model.latent_wm import WorldModelConfig, fit_world_model
+
+            wm_kwargs = dict(model_config or {})
+            wm_kwargs.setdefault("seed", int(seed) + 31 * u_idx)
+            wm = fit_world_model(
+                df_u, [outcome_col], res_list, config=WorldModelConfig(**wm_kwargs)
+            )
+            wm_res = wm.normalise(df_u, paired=bool(use_paired), method="auto")
+            res_u = wm_res.to_normet_frame(outcome_col)
+        elif deweather_method == "dml":
             res_u = dml_normalise(
                 df_u,
                 target=outcome_col,

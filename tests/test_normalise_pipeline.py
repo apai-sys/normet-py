@@ -1193,12 +1193,17 @@ def test_balanced_sampling_reduces_variance_and_zeroes_on_exact_cycle():
             sampling="balanced",
             seed=s,
             n_cores=1,
+            method="mc",
         )["normalised"].to_numpy()
         for s in (1, 2, 3, 4)
     ]
     for arr in bal_full:
         np.testing.assert_allclose(arr, pop_mean, atol=1e-11)
 
+    # This test measures Monte Carlo variance across seeds and the
+    # balanced-sampling finite-population factor, so it asks for the MC engine
+    # explicitly: method="auto" is deterministic and would make the iid
+    # comparison a comparison of two identical arrays.
     # Half-cycle: strictly lower per-row MC variance across seeds than iid (finite-population factor)
     iid_mat = np.vstack(
         [
@@ -1211,6 +1216,7 @@ def test_balanced_sampling_reduces_variance_and_zeroes_on_exact_cycle():
                 sampling="iid",
                 seed=s,
                 n_cores=1,
+                method="mc",
             )["normalised"].to_numpy()
             for s in range(10, 40)
         ]
@@ -1226,6 +1232,7 @@ def test_balanced_sampling_reduces_variance_and_zeroes_on_exact_cycle():
                 sampling="balanced",
                 seed=s,
                 n_cores=1,
+                method="mc",
             )["normalised"].to_numpy()
             for s in range(10, 40)
         ]

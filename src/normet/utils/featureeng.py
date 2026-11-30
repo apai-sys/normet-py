@@ -107,19 +107,25 @@ def add_lag_features(
     out = _ensure_sorted_by_date(df, date_col=date_col)
     if freq is None:
         grouped = out.groupby(group_col, sort=False) if group_col else None
+        new_cols: dict[str, Any] = {}
         for c in cols:
             for k in lags:
                 name = f"{c}{suffix}{int(k)}"
-                out[name] = (
+                new_cols[name] = (
                     grouped[c].shift(int(k)) if grouped is not None else out[c].shift(int(k))
                 )
+        if new_cols:
+            out = pd.concat([out, pd.DataFrame(new_cols, index=out.index)], axis=1)
         return out
 
     col_list = list(dict.fromkeys(cols))
     slices = [sub for _, sub in out.groupby(group_col, sort=False)] if group_col else [out]
-    for k in lags:
-        for c in col_list:
-            out[f"{c}{suffix}{int(k)}"] = np.nan
+    n_total = len(out)
+    lag_arrays: dict[str, np.ndarray] = {
+        f"{c}{suffix}{int(k)}": np.full(n_total, np.nan, dtype=float)
+        for k in lags
+        for c in col_list
+    }
 
     for sub in slices:
         if sub.empty:
@@ -131,10 +137,13 @@ def add_lag_features(
         orig_dates = pd.Index(sub[date_col])
         full_idx = pd.date_range(orig_dates.min(), orig_dates.max(), freq=freq)
         grid = sub.set_index(date_col)[col_list].reindex(full_idx)
+        pos = sub.index.to_numpy(dtype=np.intp)
         for c in col_list:
             for k in lags:
-                vals = grid[c].shift(int(k)).reindex(orig_dates).to_numpy()
-                out.loc[sub.index, f"{c}{suffix}{int(k)}"] = vals
+                vals = grid[c].shift(int(k)).reindex(orig_dates).to_numpy(dtype=float)
+                lag_arrays[f"{c}{suffix}{int(k)}"][pos] = vals
+    if lag_arrays:
+        out = pd.concat([out, pd.DataFrame(lag_arrays, index=out.index)], axis=1)
     return out
 
 
@@ -199,6 +208,7 @@ def add_rolling_features(
     out = _ensure_sorted_by_date(df, date_col=date_col)
     if freq is None:
         grouped = out.groupby(group_col, sort=False) if group_col else None
+        new_roll: dict[str, Any] = {}
         for c in cols:
             for w in windows:
                 w_int = int(w)
@@ -213,15 +223,22 @@ def add_rolling_features(
                     # When grouped, rolling returns a multi-index Series; align back.
                     if grouped is not None:
                         vals = vals.reset_index(level=0, drop=True).sort_index()
-                    out[name] = vals.to_numpy() if hasattr(vals, "to_numpy") else np.asarray(vals)
+                    new_roll[name] = (
+                        vals.to_numpy() if hasattr(vals, "to_numpy") else np.asarray(vals)
+                    )
+        if new_roll:
+            out = pd.concat([out, pd.DataFrame(new_roll, index=out.index)], axis=1)
         return out
 
     col_list = list(dict.fromkeys(cols))
     slices = [sub for _, sub in out.groupby(group_col, sort=False)] if group_col else [out]
-    for c in col_list:
-        for w in windows:
-            for agg in aggs:
-                out[f"{c}{suffix}{int(w)}_{agg}"] = np.nan
+    n_total = len(out)
+    roll_arrays: dict[str, np.ndarray] = {
+        f"{c}{suffix}{int(w)}_{agg}": np.full(n_total, np.nan, dtype=float)
+        for c in col_list
+        for w in windows
+        for agg in aggs
+    }
 
     for sub in slices:
         if sub.empty:
@@ -233,6 +250,7 @@ def add_rolling_features(
         orig_dates = pd.Index(sub[date_col])
         full_idx = pd.date_range(orig_dates.min(), orig_dates.max(), freq=freq)
         grid = sub.set_index(date_col)[col_list].reindex(full_idx)
+        pos = sub.index.to_numpy(dtype=np.intp)
         for c in col_list:
             for w in windows:
                 w_int = int(w)
@@ -240,8 +258,10 @@ def add_rolling_features(
                 roll = grid[c].rolling(window=w_int, min_periods=mp, center=not causal)
                 for agg in aggs:
                     name = f"{c}{suffix}{w_int}_{agg}"
-                    vals = getattr(roll, agg)().reindex(orig_dates).to_numpy()
-                    out.loc[sub.index, name] = vals
+                    vals = getattr(roll, agg)().reindex(orig_dates).to_numpy(dtype=float)
+                    roll_arrays[name][pos] = vals
+    if roll_arrays:
+        out = pd.concat([out, pd.DataFrame(roll_arrays, index=out.index)], axis=1)
     return out
 
 
@@ -313,16 +333,74 @@ def _causal_ema(
     out = np.empty(n, dtype=np.float64)
     if n == 0:
         return out
+
+    x_arr = np.asarray(values, dtype=np.float64)
+    scalar_decay = np.ndim(decay) == 0
     d_arr = np.broadcast_to(np.asarray(decay, dtype=np.float64), (n,))
-    r_arr = np.zeros(n, dtype=bool) if reset is None else np.asarray(reset, dtype=bool)
-    acc = float("nan")
-    for t in range(n):
-        if t == 0 or r_arr[t]:
-            acc = float(values[t])
+
+    # Partition into contiguous segments delimited by reset flags.
+    if reset is None:
+        starts = [0]
+        stops = [n]
+    else:
+        r_arr = np.asarray(reset, dtype=bool)
+        if r_arr.size != n:
+            raise ValueError(f"`reset` length ({r_arr.size}) must match `values` length ({n}).")
+        cut_pts = np.flatnonzero(r_arr)
+        if cut_pts.size == 0 or int(cut_pts[0]) != 0:
+            cut_pts = np.concatenate(([0], cut_pts))
+        starts = [int(s) for s in cut_pts]
+        stops = starts[1:] + [n]
+
+    lfilter_fn: Any = None
+    for seg_start, seg_stop in zip(starts, stops, strict=True):
+        seg_len = seg_stop - seg_start
+        if seg_len <= 0:
+            continue
+        x_seg = x_arr[seg_start:seg_stop]
+        if seg_len == 1:
+            out[seg_start] = x_seg[0]
+            continue
+
+        # Fast C path via scipy.signal.lfilter whenever decay is constant and
+        # finite across the segment (photochemical_dose, wet_scavenging_memory,
+        # scalar decay).
+        d_seg = d_arr[seg_start:seg_stop]
+        if scalar_decay:
+            d_const = float(d_seg[1])
+            const_ok = np.isfinite(d_const)
         else:
-            d_t = float(d_arr[t])
-            acc = d_t * acc + (1.0 - d_t) * float(values[t])
-        out[t] = acc
+            d_tail = d_seg[1:]
+            d_first = float(d_tail[0])
+            const_ok = bool(np.isfinite(d_first) and np.all(d_tail == d_first))
+            d_const = d_first
+
+        if const_ok and bool(np.isfinite(x_seg).all()):
+            if lfilter_fn is None:
+                from scipy.signal import lfilter as _lfilter
+
+                lfilter_fn = _lfilter
+            out[seg_start] = x_seg[0]
+            y_tail, _ = lfilter_fn(
+                [1.0 - d_const], [1.0, -d_const], x_seg[1:], zi=[d_const * float(x_seg[0])]
+            )
+            out[seg_start + 1 : seg_stop] = y_tail
+            continue
+
+        # General time-varying decay (or NaN-bearing segment): native Python
+        # list iteration avoids per-step NumPy scalar boxing while preserving
+        # exact floating-point evaluation order.
+        x_list = x_seg.tolist()
+        d_list = d_seg.tolist()
+        seg_out = [0.0] * seg_len
+        acc = x_list[0]
+        seg_out[0] = acc
+        for i in range(1, seg_len):
+            d_t = d_list[i]
+            acc = d_t * acc + (1.0 - d_t) * x_list[i]
+            seg_out[i] = acc
+        out[seg_start:seg_stop] = seg_out
+
     return out
 
 
@@ -651,18 +729,30 @@ def screen_aq_data(
             v_ord = vals[pos_ord]
             f_ord = np.isfinite(v_ord)
             n_ord = pos_ord.size
+            # Vectorised pre-filter: a flatline of length >= w_min requires at least
+            # (w_min - 1) consecutive adjacent pairs within 1e-12. Only candidate
+            # spans run the exact anchor check (preserves bit-identity on slow drift).
+            same_adj = f_ord[:-1] & f_ord[1:] & (np.abs(v_ord[1:] - v_ord[:-1]) <= 1e-12)
+            if not bool(same_adj.any()):
+                continue
+            edges = np.diff(np.concatenate(([0], same_adj.view(np.int8), [0])))
+            c_starts = np.flatnonzero(edges == 1)
+            c_stops = np.flatnonzero(edges == -1)
+            long_mask = (c_stops - c_starts) >= (w_min - 1)
+            if not bool(long_mask.any()):
+                continue
             flat_ord = np.zeros(n_ord, dtype=bool)
-            i = 0
-            while i < n_ord:
-                if not f_ord[i]:
-                    i += 1
-                    continue
-                j = i + 1
-                while j < n_ord and f_ord[j] and abs(v_ord[j] - v_ord[i]) <= 1e-12:
-                    j += 1
-                if j - i >= w_min:
-                    flat_ord[i:j] = True
-                i = j
+            for cs, ce in zip(c_starts[long_mask], c_stops[long_mask], strict=True):
+                i = int(cs)
+                end_span = int(ce) + 1
+                while i < end_span:
+                    j = i + 1
+                    vi = v_ord[i]
+                    while j < end_span and abs(v_ord[j] - vi) <= 1e-12:
+                        j += 1
+                    if j - i >= w_min:
+                        flat_ord[i:j] = True
+                    i = j
             flag_flat[pos_ord] = flat_ord
 
     flag_iqr = np.zeros(n, dtype=bool)

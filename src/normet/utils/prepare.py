@@ -126,7 +126,11 @@ def prepare_data(
     df_out = df.pipe(process_date).pipe(
         check_data, covariates=covariates, target=target, strict_covariates=strict_covariates
     )
-    if dropna and "value" in df_out.columns:
+    # `check_data` already handed back a private frame, so the target drop and
+    # its index reset only happen when there is something to drop: on a clean
+    # panel the old unconditional `dropna(...).reset_index()` copied the whole
+    # table for no change.
+    if dropna and "value" in df_out.columns and bool(df_out["value"].isna().any()):
         before = len(df_out)
         df_out = df_out.dropna(subset=["value"]).reset_index(drop=True)
         dropped = before - len(df_out)
@@ -153,13 +157,14 @@ def prepare_data(
                 n_dup,
             )
     df_out = (
-        df_out.pipe(add_date_variables, local_time=local_time)
+        add_date_variables(df_out, local_time=local_time, _copy=False)
         .pipe(
             split_into_sets,
             split_method=split_method,
             train_fraction=train_fraction,
             seed=seed,
             embargo=embargo,
+            _copy=False,
         )
         .pipe(
             impute_values,
@@ -168,9 +173,11 @@ def prepare_data(
             max_gap=max_gap,
             circular_cols=circular_cols,
             within_split=split_method != "random",
+            _copy=False,
         )
-        .reset_index(drop=True)
     )
+    if not _has_clean_range_index(df_out):
+        df_out = df_out.reset_index(drop=True)
     log.info("Prepared data: %d rows, %d columns", len(df_out), df_out.shape[1])
     return df_out
 
@@ -397,20 +404,64 @@ def _interp_segment_1d(vals: np.ndarray, *, max_gap: int | None, is_circular: bo
     return out_vals
 
 
+def _has_clean_range_index(df: pd.DataFrame) -> bool:
+    """True when ``df`` already carries the canonical ``RangeIndex(0, n, 1)``.
+
+    The pipeline only needs ``reset_index(drop=True)`` for a frame that does
+    not already look like a freshly read table; each unnecessary call copies
+    every column of a multi-year panel.
+    """
+    return (
+        isinstance(df.index, pd.RangeIndex)
+        and df.index.start == 0
+        and df.index.step == 1
+        and df.index.stop == len(df)
+    )
+
+
 def _contiguous_runs(mask: np.ndarray) -> list[tuple[int, int]]:
     """Return maximal contiguous ``[start, stop)`` intervals where *mask* is True."""
-    runs: list[tuple[int, int]] = []
-    n = len(mask)
-    i = 0
-    while i < n:
-        if not mask[i]:
-            i += 1
-            continue
-        start = i
-        while i < n and mask[i]:
-            i += 1
-        runs.append((start, i))
-    return runs
+    m = np.asarray(mask, dtype=bool)
+    if m.size == 0 or not bool(m.any()):
+        return []
+    edges = np.diff(np.concatenate(([0], m.view(np.int8), [0])))
+    starts = np.flatnonzero(edges == 1)
+    stops = np.flatnonzero(edges == -1)
+    return [(int(s), int(e)) for s, e in zip(starts, stops, strict=True)]
+
+
+#: ``split_into_sets`` writes integer codes and maps them once at the exit;
+#: this is the only place the labels themselves are materialised.
+_SET_LABELS = np.array(["training", "testing", "embargo"], dtype=object)
+
+#: Alphabetical rank of each season label, indexed by month: ``groupby`` with
+#: ``sort=True`` orders "DJF" < "JJA" < "MAM" < "SON", not calendar order.
+_SEASON_RANK = np.array([0, 0, 0, 2, 2, 2, 1, 1, 1, 3, 3, 3, 0], dtype=np.intp)
+
+
+def _sorted_group_positions(keys: np.ndarray) -> list[np.ndarray]:
+    """Row positions per group of *keys*, in the order ``groupby(sort=True)`` yields.
+
+    ``split_into_sets`` always holds a date-sorted frame, so a month or
+    season group is one contiguous run and its positions are that slice;
+    ordering the run-start keys reproduces pandas' sorted group order, so the
+    RNG is consumed in exactly the same sequence. A non-contiguous group (an
+    unsorted frame) falls back to ``groupby`` so the split stays identical.
+    """
+    key_arr = np.asarray(keys)
+    n = key_arr.size
+    if n == 0:
+        return []
+    change = np.flatnonzero(key_arr[1:] != key_arr[:-1]) + 1
+    starts = np.r_[0, change]
+    stops = np.r_[change, n]
+    if np.unique(key_arr[starts]).size == starts.size:
+        order = np.argsort(key_arr[starts], kind="stable")
+        return [np.arange(int(starts[i]), int(stops[i]), dtype=np.intp) for i in order]
+    return [
+        grp.to_numpy()
+        for _, grp in pd.Series(np.arange(n, dtype=np.intp)).groupby(key_arr, sort=True)
+    ]
 
 
 def _fill_numeric_median(out: pd.DataFrame, col: str, ref_mask: np.ndarray) -> None:
@@ -443,6 +494,7 @@ def impute_values(
     max_gap: int | None = 6,
     circular_cols: Sequence[str] | None = None,
     within_split: bool = True,
+    _copy: bool = True,
 ) -> pd.DataFrame:
     """
     Impute or drop missing values in predictors and target.
@@ -496,7 +548,7 @@ def impute_values(
     if max_gap is not None and int(max_gap) < 0:
         raise ValueError(f"`max_gap` must be non-negative or None, got {max_gap!r}.")
 
-    out = df.copy()
+    out = df.copy() if _copy else df
 
     if dropna and "value" in out.columns:
         before = len(out)
@@ -518,9 +570,8 @@ def impute_values(
     circular_set = set(circular_cols or ())
 
     if strategy == "time_interp":
-        order_idx = (
-            out["date"].sort_values(kind="stable").index if "date" in out.columns else out.index
-        )
+        already_sorted = "date" not in out.columns or bool(out["date"].is_monotonic_increasing)
+        order_idx = out.index if already_sorted else out["date"].sort_values(kind="stable").index
         limit_val = int(max_gap) if max_gap is not None else None
         if limit_val is None or limit_val > 0:
             # A random split alternates the labels, so contiguous same-label
@@ -529,28 +580,46 @@ def impute_values(
             # (within_split=False) the whole sorted series is one segment,
             # as it was before split-aware interpolation was introduced.
             if "set" in out.columns and within_split:
-                split_series = out.loc[order_idx, "set"].astype(str).to_numpy()
-                segments: list[tuple[int, int]] = []
-                for split_label in dict.fromkeys(split_series):
-                    segments.extend(_contiguous_runs(split_series == split_label))
+                split_arr = (
+                    out["set"].to_numpy()
+                    if already_sorted
+                    else out.loc[order_idx, "set"].to_numpy()
+                )
+                # One pass over the label sequence gives every maximal run of
+                # one label. It used to be a masked scan per distinct label,
+                # which re-walked the whole column once per split.
+                codes = pd.factorize(split_arr, sort=False)[0]
+                change = (
+                    np.flatnonzero(codes[1:] != codes[:-1]) + 1 if codes.size else np.empty(0, int)
+                )
+                starts = np.r_[0, change]
+                stops = np.r_[change, codes.size]
+                segments = list(zip(starts.tolist(), stops.tolist(), strict=True))
             else:
                 segments = [(0, len(order_idx))]
 
             for col in out.select_dtypes(include=[np.number]).columns:
                 if not out[col].isna().any() or col in exclude_interp:
                     continue
-                vals = out.loc[order_idx, col].astype(float).to_numpy(copy=True)
+                vals = (
+                    out[col].to_numpy(dtype=float, copy=True)
+                    if already_sorted
+                    else out.loc[order_idx, col].astype(float).to_numpy(copy=True)
+                )
                 is_circ = col in circular_set
                 for start, stop in segments:
                     if stop - start >= 3:
                         vals[start:stop] = _interp_segment_1d(
                             vals[start:stop], max_gap=limit_val, is_circular=is_circ
                         )
-                try:
-                    out.loc[order_idx, col] = vals
-                except (TypeError, ValueError):
-                    out[col] = out[col].astype(float)
-                    out.loc[order_idx, col] = vals
+                if already_sorted:
+                    out[col] = vals
+                else:
+                    try:
+                        out.loc[order_idx, col] = vals
+                    except (TypeError, ValueError):
+                        out[col] = out[col].astype(float)
+                        out.loc[order_idx, col] = vals
 
     for col in out.select_dtypes(include=[np.number]).columns:
         if out[col].isna().any():
@@ -571,7 +640,9 @@ def impute_values(
     return out
 
 
-def add_date_variables(df: pd.DataFrame, *, local_time: bool = False) -> pd.DataFrame:
+def add_date_variables(
+    df: pd.DataFrame, *, local_time: bool = False, _copy: bool = True
+) -> pd.DataFrame:
     """
     Add basic date/time-derived features from ``date``.
 
@@ -613,7 +684,7 @@ def add_date_variables(df: pd.DataFrame, *, local_time: bool = False) -> pd.Data
     pandas.DataFrame
         Copy of dataset with added time-derived variables.
     """
-    out = df.copy()
+    out = df.copy() if _copy else df
     dt_in = pd.DatetimeIndex(out["date"])
     if dt_in.tz is not None:
         dt_utc = dt_in.tz_convert("UTC").tz_localize(None)
@@ -636,25 +707,25 @@ def add_date_variables(df: pd.DataFrame, *, local_time: bool = False) -> pd.Data
 
 
 def _mark_random_window_training(
-    out: pd.DataFrame, group_index: pd.Index, train_fraction: float, rng: np.random.Generator
+    is_train: np.ndarray, group_pos: np.ndarray, train_fraction: float, rng: np.random.Generator
 ) -> None:
-    """Mark one group's rows "training" outside a random contiguous test window.
+    """Mark one group's rows as training outside a random contiguous test window.
 
-    The window (size ``n - int(train_fraction * n)``) is placed at a random
-    start position within the group, drawn from ``rng`` -- unlike a fixed
-    trailing slice, this doesn't anchor the held-out block to the same
-    relative calendar position in every period instance. See
-    :func:`split_into_sets` for why this matters. Mutates ``out["set"]`` in
-    place for this group's rows; ``out["set"]`` must already default to
-    "testing".
+    ``group_pos`` holds the group's row positions (contiguous for a
+    date-sorted frame), so the training rows are written by slicing this
+    integer array; the caller's ``uint8`` code array is left at
+    ``0``/``1`` and gets its final labels once, at the exit of
+    :func:`split_into_sets`.
     """
-    n = len(group_index)
+    n = len(group_pos)
     cut = int(train_fraction * n)
     test_len = n - cut
     max_start = max(n - test_len, 0)
     start = int(rng.integers(0, max_start + 1)) if max_start > 0 else 0
-    train_idx = group_index[:start].append(group_index[start + test_len :])
-    out.loc[train_idx, "set"] = "training"
+    if start > 0:
+        is_train[group_pos[:start]] = 0
+    if start + test_len < n:
+        is_train[group_pos[start + test_len :]] = 0
 
 
 def split_into_sets(
@@ -664,6 +735,7 @@ def split_into_sets(
     seed: int,
     *,
     embargo: int = 0,
+    _copy: bool = True,
 ) -> pd.DataFrame:
     """
     Split dataset into training/testing subsets.
@@ -736,16 +808,25 @@ def split_into_sets(
     if emb < 0:
         raise ValueError(f"`embargo` must be >= 0, got {embargo!r}.")
 
-    out = df.sort_values("date").reset_index(drop=True)
+    already_ordered = bool(df["date"].is_monotonic_increasing) and _has_clean_range_index(df)
+    if already_ordered:
+        out = df.copy() if _copy else df
+    else:
+        out = df.sort_values("date").reset_index(drop=True)
+
+    n = len(out)
+    # ``0`` training, ``1`` testing, ``2`` embargo. Every branch below marks
+    # positions on this small integer array; the string column is written once
+    # at the exit instead of being re-assigned per group (an ``object`` column
+    # write per (year, month) was the dominant cost of a multi-year split).
+    code = np.ones(n, dtype=np.uint8)
 
     if split_method == "random":
-        out["set"] = "testing"
-        out.loc[out.sample(frac=train_fraction, random_state=seed).index, "set"] = "training"
+        train_pos = out.sample(frac=train_fraction, random_state=seed).index.to_numpy()
+        code[train_pos] = 0
 
     elif split_method == "ts":
-        n = len(out)
-        cut = int(train_fraction * n)
-        out["set"] = np.where(np.arange(n) < cut, "training", "testing")
+        code[: int(train_fraction * n)] = 0
 
     elif split_method == "month_ts":
         # Chronological split within each individual (year, month) instance:
@@ -758,12 +839,12 @@ def split_into_sets(
         # contributes training rows) -- avoiding the trend-feature
         # extrapolation failure a single global "ts" cutoff causes for
         # monotonic features like a Unix-time trend.
-        out["ym"] = out["date"].dt.to_period("M")
-        out["set"] = "testing"
+        code[:] = 1
+        dt_idx = pd.DatetimeIndex(out["date"])
+        ym_key = dt_idx.year.to_numpy(dtype=np.int64) * 12 + dt_idx.month.to_numpy(dtype=np.int64)
         rng = np.random.default_rng(seed)
-        for _, grp in out.groupby("ym"):
-            _mark_random_window_training(out, grp.index, train_fraction, rng)
-        out = out.drop(columns=["ym"])
+        for grp_pos in _sorted_group_positions(ym_key):
+            _mark_random_window_training(code, grp_pos, train_fraction, rng)
 
     elif split_method == "season_ts":
         # Chronological split within each individual (climatological year,
@@ -774,71 +855,43 @@ def split_into_sets(
         # block (standard meteorological-year convention), so each DJF
         # group is a single contiguous Dec-Jan-Feb span rather than being
         # split across two groups.
-        season_map = {
-            12: "DJF",
-            1: "DJF",
-            2: "DJF",
-            3: "MAM",
-            4: "MAM",
-            5: "MAM",
-            6: "JJA",
-            7: "JJA",
-            8: "JJA",
-            9: "SON",
-            10: "SON",
-            11: "SON",
-        }
-        out["season"] = out["date"].dt.month.map(season_map)
-        out["season_year"] = out["date"].dt.year
-        out.loc[out["date"].dt.month == 12, "season_year"] += 1
-        out["set"] = "testing"
+        code[:] = 1
+        dt_idx = pd.DatetimeIndex(out["date"])
+        months = dt_idx.month.to_numpy()
+        season_year = dt_idx.year.to_numpy(dtype=np.int64)
+        season_year[months == 12] += 1
+        season_key = season_year * 4 + _SEASON_RANK[months]
         rng = np.random.default_rng(seed)
-        for _, grp in out.groupby(["season_year", "season"]):
-            _mark_random_window_training(out, grp.index, train_fraction, rng)
-        out = out.drop(columns=["season", "season_year"])
+        for grp_pos in _sorted_group_positions(season_key):
+            _mark_random_window_training(code, grp_pos, train_fraction, rng)
 
     elif split_method == "blocked":
-        n = len(out)
         if n <= 1 or train_fraction >= 1.0:
-            out["set"] = "training"
+            code[:] = 0
         elif train_fraction <= 0.0:
-            out["set"] = "testing"
+            code[:] = 1
         else:
+            # Start from "training"; only the drawn blocks become testing.
+            code[:] = 0
             n_blocks = min(n, max(4, min(10, n // 24)))
             blocks = np.array_split(np.arange(n, dtype=np.int64), n_blocks)
             n_test = max(
                 1, min(len(blocks) - 1, int(round((1.0 - float(train_fraction)) * len(blocks))))
             )
             rng = np.random.default_rng(seed)
-            test_ids = set(rng.choice(len(blocks), size=n_test, replace=False).tolist())
-            labels = np.full(n, "training", dtype=object)
-            for bid in test_ids:
-                labels[blocks[bid]] = "testing"
-            out["set"] = labels
+            for bid in rng.choice(len(blocks), size=n_test, replace=False).tolist():
+                code[blocks[bid]] = 1
 
     else:
         raise ValueError(f"Unknown split_method '{split_method}'.")
 
-    if emb > 0 and len(out) > 0:
-        labels = out["set"].to_numpy(dtype=object).copy()
-        n = len(labels)
-        is_test = labels == "testing"
-        i = 0
-        while i < n:
-            if not is_test[i]:
-                i += 1
-                continue
-            start = i
-            while i < n and is_test[i]:
-                i += 1
-            stop = i
-            for k in range(max(0, start - emb), start):
-                if labels[k] == "training":
-                    labels[k] = "embargo"
-            for k in range(stop, min(n, stop + emb)):
-                if labels[k] == "training":
-                    labels[k] = "embargo"
-        n_train = int(np.sum(labels == "training"))
+    if emb > 0 and n > 0:
+        embargo_mask = np.zeros(n, dtype=bool)
+        for start, stop in _contiguous_runs(code == 1):
+            embargo_mask[max(0, start - emb) : start] = True
+            embargo_mask[stop : min(n, stop + emb)] = True
+        code[embargo_mask & (code == 0)] = 2
+        n_train = int(np.sum(code == 0))
         if n_train == 0:
             raise ValueError(f"`embargo={emb}` excludes all training rows across {n} samples.")
         # A scattered ("random") test set purges ``emb`` rows on *both* sides of
@@ -849,7 +902,7 @@ def split_into_sets(
         # here, where the cause is still visible, and warn when the run is
         # legal but the purge has eaten half the record.
         if split_method == "random":
-            n_test = int(np.sum(labels == "testing"))
+            n_test = int(np.sum(code == 1))
             if n_train < max(20, n // 20):
                 raise ValueError(
                     f"`embargo={emb}` leaves only {n_train} of {n} rows for training: with "
@@ -866,8 +919,7 @@ def split_into_sets(
                     UserWarning,
                     stacklevel=2,
                 )
-        out["set"] = labels
-
+    out["set"] = _SET_LABELS[code]
     return out
 
 

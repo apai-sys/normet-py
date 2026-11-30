@@ -260,7 +260,9 @@ def rolling(
                 dfa_idx = dfa.set_index("date")
                 win_wm = model
                 if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
-                    wm_cfg_w = WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997))
+                    wm_cfg_w = WorldModelConfig(
+                        **(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)
+                    )
                     win_wm = fit_world_model(
                         dfa_idx,
                         target_cols=["value"],

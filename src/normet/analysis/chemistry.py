@@ -277,6 +277,20 @@ def _deweather_series(
         )
         res = icn_res.to_normet_frame("level", include_factual=True)
         res["paired"] = icn_res.paired.reindex(res.index).to_numpy(dtype=float)
+    elif method == "world_model" or str(backend).lower() == "world_model":
+        from ..world_model.latent_wm import WorldModelConfig, fit_world_model
+        from .normalise import _is_time_feature
+
+        met_cols = (
+            [str(c) for c in variables_resample if c in df.columns]
+            if variables_resample is not None
+            else [str(c) for c in covariates if c in df.columns and not _is_time_feature(str(c))]
+        )
+        wm_kwargs = dict(model_config or {})
+        wm_kwargs.setdefault("seed", int(seed))
+        wm = fit_world_model(df, [target_col], met_cols, config=WorldModelConfig(**wm_kwargs))
+        wm_res = wm.normalise(df, paired=bool(use_paired), method="auto")
+        res = wm_res.to_normet_frame(target_col)
     elif method == "dml":
         res = dml_normalise(
             df,

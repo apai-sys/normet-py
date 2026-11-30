@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import numbers
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -48,6 +49,192 @@ def _back_transform_preds(
     if back_transform == "smearing":
         return np.clip(smearing_factor * np.exp(yhat) - 1.0, 0.0, None)
     return np.clip(np.expm1(yhat), 0.0, None)
+
+
+def _training_rows(df: pd.DataFrame, training_only: bool) -> pd.DataFrame:
+    """Restrict to ``set == "training"`` the way the tree-model path does."""
+    if "set" in df.columns and training_only:
+        sub = df.loc[df["set"] == "training"]
+        if not sub.empty:
+            return sub
+    return df
+
+
+def _wm_pdp(
+    df: pd.DataFrame,
+    model: Any,
+    *,
+    var_list: list[str] | None,
+    grid_points: int,
+    quantile_range: tuple[float, float],
+    target: str | None,
+    training_only: bool,
+    verbose: bool,
+) -> pd.DataFrame:
+    """Fast Partial Dependence for :class:`~normet.world_model.SeparableWorldModel`."""
+    from ..world_model._common import _ensure_datetime_frame
+
+    model._require_fitted()
+    df_s = _ensure_datetime_frame(_training_rows(df, training_only))
+    all_met = [c for c in model._met_cols if c in df_s.columns]
+    vars_eval = all_met if var_list is None else [v for v in var_list if v in all_met]
+    empty_cols = ["variable", "value", "pdp_mean", "pdp_std"]
+    if not vars_eval or df_s.empty:
+        return pd.DataFrame(columns=empty_cols)
+
+    sp_idx = 0
+    if target is not None and target in model._species:
+        sp_idx = list(model._species).index(target)
+
+    X_cal = model._calendar_basis(pd.DatetimeIndex(df_s.index))
+    X_met_base, X_met_raw_base = model._build_met_features(df_s, fit_state=False)
+    base_lat, _ = model._predict_latent_components(X_cal, X_met_base, X_met_raw_base)
+    # Reuse base_lat across every grid evaluation (calendar term does not change!)
+    pieces: list[pd.DataFrame] = []
+    work = df_s[all_met].copy()
+    for var in vars_eval:
+        s = pd.to_numeric(df_s[var], errors="coerce").to_numpy(dtype=float)
+        fin = s[np.isfinite(s)]
+        if fin.size == 0:
+            continue
+        lo, hi = np.quantile(fin, quantile_range)
+        if not np.isfinite(lo) or not np.isfinite(hi) or lo == hi:
+            v = lo if np.isfinite(lo) else hi
+            if not np.isfinite(v):
+                continue
+            grid = np.array([float(v)])
+        else:
+            grid = np.linspace(float(lo), float(hi), int(max(2, grid_points)))
+
+        orig_col = work[var].copy()
+        means: list[float] = []
+        stds: list[float] = []
+        for gval in grid:
+            work[var] = float(gval)
+            X_m, X_mr = model._build_met_features(work, fit_state=False)
+            _, met_lat = model._predict_latent_components(X_cal, X_m, X_mr)
+            y_phys = model.decode(base_lat + met_lat)[:, sp_idx]
+            if y_phys.size == 0 or not np.isfinite(y_phys).any():
+                means.append(np.nan)
+                stds.append(np.nan)
+            else:
+                means.append(float(np.nanmean(y_phys)))
+                stds.append(float(np.nanstd(y_phys)))
+        work[var] = orig_col
+        pieces.append(
+            pd.DataFrame({"variable": var, "value": grid, "pdp_mean": means, "pdp_std": stds})
+        )
+    return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=empty_cols)
+
+
+def _wm_ale(
+    df: pd.DataFrame,
+    model: Any,
+    *,
+    var_list: list[str] | None,
+    n_bins: int,
+    quantile_range: tuple[float, float],
+    target: str | None,
+    training_only: bool,
+    verbose: bool,
+) -> pd.DataFrame:
+    """Fast Accumulated Local Effects for :class:`~normet.world_model.SeparableWorldModel`."""
+    from ..world_model._common import _ensure_datetime_frame
+
+    model._require_fitted()
+    df_s = _ensure_datetime_frame(_training_rows(df, training_only))
+    all_met = [c for c in model._met_cols if c in df_s.columns]
+    vars_eval = all_met if var_list is None else [v for v in var_list if v in all_met]
+    empty_cols = ["variable", "value", "ale", "bin_low", "bin_high", "n_bin"]
+    if not vars_eval or df_s.empty:
+        return pd.DataFrame(columns=empty_cols)
+
+    sp_idx = 0
+    if target is not None and target in model._species:
+        sp_idx = list(model._species).index(target)
+
+    X_cal_all = model._calendar_basis(pd.DatetimeIndex(df_s.index))
+    X_met_all, X_met_raw_all = model._build_met_features(df_s, fit_state=False)
+    base_lat_all, _ = model._predict_latent_components(X_cal_all, X_met_all, X_met_raw_all)
+
+    q_lo, q_hi = float(quantile_range[0]), float(quantile_range[1])
+    pieces: list[pd.DataFrame] = []
+    for var in vars_eval:
+        s = pd.to_numeric(df_s[var], errors="coerce").to_numpy(dtype=float)
+        valid_mask = np.isfinite(s)
+        if int(valid_mask.sum()) < 2:
+            continue
+        edges = np.unique(np.quantile(s[valid_mask], np.linspace(q_lo, q_hi, n_bins + 1)))
+        if len(edges) < 2:
+            continue
+        in_range = valid_mask & (s >= edges[0]) & (s <= edges[-1])
+        if not np.any(in_range):
+            continue
+        sub_df = df_s.loc[in_range, all_met]
+        x_in = s[in_range]
+        base_in = base_lat_all[in_range]
+        x_cal_in = X_cal_all[in_range]
+
+        n_intervals = len(edges) - 1
+        bin_idx = np.clip(np.searchsorted(edges, x_in, side="left") - 1, 0, n_intervals - 1)
+
+        # Both interval endpoints go through the met head in one call: the
+        # two blocks share every other column, so a stacked design matrix
+        # costs one feature build and one decode instead of two.
+        m_in = len(sub_df)
+        X_pair = pd.concat([sub_df, sub_df], ignore_index=True)
+        pair_vals = X_pair[var].to_numpy(dtype=float, copy=True)
+        pair_vals[:m_in] = edges[bin_idx]
+        pair_vals[m_in:] = edges[bin_idx + 1]
+        X_pair[var] = pair_vals
+
+        Xm_pair, Xmr_pair = model._build_met_features(X_pair, fit_state=False)
+        _, met_pair = model._predict_latent_components(
+            np.vstack([x_cal_in, x_cal_in]), Xm_pair, Xmr_pair
+        )
+        y_pair = model.decode(np.vstack([base_in, base_in]) + met_pair)[:, sp_idx]
+        diffs = y_pair[m_in:] - y_pair[:m_in]
+
+        deltas: list[float] = []
+        bin_lows: list[float] = []
+        bin_highs: list[float] = []
+        values: list[float] = []
+        n_bin_list: list[int] = []
+        for k in range(n_intervals):
+            mask_k = bin_idx == k
+            n_k = int(mask_k.sum())
+            if n_k == 0:
+                continue
+            d_k = diffs[mask_k]
+            if not np.isfinite(d_k).any():
+                continue
+            lo_k = float(edges[k])
+            hi_k = float(edges[k + 1])
+            deltas.append(float(np.nanmean(d_k)))
+            bin_lows.append(lo_k)
+            bin_highs.append(hi_k)
+            values.append(0.5 * (lo_k + hi_k))
+            n_bin_list.append(n_k)
+
+        if not deltas:
+            continue
+        f_edge = np.concatenate([[0.0], np.cumsum(np.asarray(deltas, dtype=float))])
+        ale_raw = 0.5 * (f_edge[:-1] + f_edge[1:])
+        n_arr = np.asarray(n_bin_list, dtype=float)
+        ale_centered = ale_raw - float(np.sum(n_arr * ale_raw) / np.sum(n_arr))
+        pieces.append(
+            pd.DataFrame(
+                {
+                    "variable": var,
+                    "value": values,
+                    "ale": ale_centered,
+                    "bin_low": bin_lows,
+                    "bin_high": bin_highs,
+                    "n_bin": n_bin_list,
+                }
+            )
+        )
+    return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=empty_cols)
 
 
 def _resolve_model_and_data(
@@ -172,6 +359,20 @@ def pdp(
         and ``pdp_upper`` quantile bands for Chronos-2).
     """
     # --- model type guard ---
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel):
+        return _wm_pdp(
+            df,
+            model,
+            var_list=var_list,
+            grid_points=grid_points,
+            quantile_range=quantile_range,
+            target=target,
+            training_only=training_only,
+            verbose=verbose,
+        )
+
     model_type = getattr(model, "backend", None)
     if not model_type or not backend_registry.has(model_type):
         from ..foundation.estimator import Chronos2Estimator, to_indexed_frame
@@ -310,6 +511,7 @@ def ale(
     smearing_factor: float = 1.0,
     n_cores: int | None = None,
     verbose: bool = False,
+    target: str | None = None,
 ) -> pd.DataFrame:
     """
     Compute first-order Accumulated Local Effects (ALE; Apley & Zhu 2020).
@@ -370,6 +572,20 @@ def ale(
     ):
         raise ValueError(
             f"`quantile_range` must satisfy 0 <= q_lo < q_hi <= 1, got {quantile_range!r}."
+        )
+
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel):
+        return _wm_ale(
+            df,
+            model,
+            var_list=var_list,
+            n_bins=n_bins_int,
+            quantile_range=(q_lo, q_hi),
+            target=target,
+            training_only=training_only,
+            verbose=verbose,
         )
 
     X_df, vars_for_ale = _resolve_model_and_data(df, model, var_list, training_only, verbose)

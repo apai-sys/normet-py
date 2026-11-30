@@ -238,7 +238,17 @@ def _log_frame() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def _log_run(**kw) -> pd.DataFrame:
-    kw = {"covariates": ["w"], "n_samples": 12, "seed": 3, "n_cores": 1, **kw}
+    # These tests pin the Monte Carlo inversion (per-draw expm1 vs expm1 of the
+    # mean, and quantile equivariance against a wide per-seed table), so they
+    # ask for the MC engine explicitly instead of inheriting method="auto".
+    kw = {
+        "covariates": ["w"],
+        "n_samples": 12,
+        "seed": 3,
+        "n_cores": 1,
+        "method": "mc",
+        **kw,
+    }
     _, df_log = _log_frame()
     return normalise(df_log, _LogModel(), **kw)
 

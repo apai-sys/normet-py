@@ -107,17 +107,20 @@ def multisite_apply(
     if on_error not in ("warn", "raise"):
         raise ValueError(f"`on_error` must be 'warn' or 'raise', got {on_error!r}.")
 
-    sites = list(pd.unique(df[site_col]))
-    if not sites:
+    site_slices = [
+        (site_val, sub.copy())
+        for site_val, sub in df.groupby(site_col, sort=False, dropna=False)
+        if not sub.empty
+    ]
+    if not site_slices:
         return pd.DataFrame()
 
     n_workers = _resolve_workers(n_cores)
-    log.info("multisite_apply: %d sites × workers=%d", len(sites), n_workers)
+    log.info("multisite_apply: %d sites × workers=%d", len(site_slices), n_workers)
 
-    def _run(site_value: Any) -> tuple[Any, pd.DataFrame | None, Exception | None]:
-        sub = df[df[site_col] == site_value]
-        if sub.empty:
-            return site_value, None, None
+    def _run(
+        site_value: Any, sub: pd.DataFrame
+    ) -> tuple[Any, pd.DataFrame | None, Exception | None]:
         try:
             extra = {site_kwarg: site_value} if site_kwarg else {}
             call_kwargs = dict(kwargs)
@@ -140,8 +143,8 @@ def multisite_apply(
     # joblib is ~100 ms of `import normet`; only this driver needs it.
     from joblib import Parallel, delayed
 
-    raw = Parallel(n_jobs=n_workers, batch_size=dispatch_batch_size(len(sites), n_workers))(
-        delayed(_run)(s) for s in sites
+    raw = Parallel(n_jobs=n_workers, batch_size=dispatch_batch_size(len(site_slices), n_workers))(
+        delayed(_run)(s, sub) for s, sub in site_slices
     )
     pieces: list[pd.DataFrame] = []
     failed: dict[Any, str] = {}
@@ -444,18 +447,24 @@ def do_all_multisite(
             on_error=on_error,
         )
 
-    sites = list(pd.unique(df[site_col]))
+    site_slices = [
+        (site_val, sub.drop(columns=[site_col]))
+        for site_val, sub in df.groupby(site_col, sort=False, dropna=False)
+        if not sub.empty
+    ]
     n_workers = _resolve_workers(n_cores)
-    inner_cores = _inner_site_cores(len(sites))
-    log.info("do_all_multisite: %d sites × workers=%d | backend=%s", len(sites), n_workers, backend)
+    inner_cores = _inner_site_cores(len(site_slices))
+    log.info(
+        "do_all_multisite: %d sites × workers=%d | backend=%s",
+        len(site_slices),
+        n_workers,
+        backend,
+    )
 
-    def _run(site_value: Any) -> tuple[Any, Any, Any, Exception | None]:
-        sub = df[df[site_col] == site_value]
-        if sub.empty:
-            return site_value, None, None, None
+    def _run(site_value: Any, sub_df: pd.DataFrame) -> tuple[Any, Any, Any, Exception | None]:
         try:
             out, model, _df_prep = do_all(
-                df=sub.drop(columns=[site_col]),
+                df=sub_df,
                 target=target,
                 backend=backend,
                 covariates=covariates,
@@ -467,11 +476,16 @@ def do_all_multisite(
             log.warning("Site %s failed in do_all: %s", site_value, e)
             return site_value, None, None, e
 
-    from joblib import Parallel, delayed
+    if str(backend).lower() == "world_model":
+        # SeparableWorldModel + exact normalisation is millisecond-fast in-process;
+        # avoid loky process-spawn overhead.
+        raw = [_run(s, sub) for s, sub in site_slices]
+    else:
+        from joblib import Parallel, delayed
 
-    raw = Parallel(n_jobs=n_workers, batch_size=dispatch_batch_size(len(sites), n_workers))(
-        delayed(_run)(s) for s in sites
-    )
+        raw = Parallel(
+            n_jobs=n_workers, batch_size=dispatch_batch_size(len(site_slices), n_workers)
+        )(delayed(_run)(s, sub) for s, sub in site_slices)
 
     pieces = []
     models: dict[Any, Any] = {}
@@ -619,6 +633,35 @@ def decompose_multisite(
         )
 
     from ..analysis.decomposition import decompose
+
+    if str(backend).lower() == "world_model":
+        # Same in-process fast path as do_all_multisite: the world model plus
+        # exact normalisation is cheap enough that a loky pool only adds
+        # process spawn and per-site frame pickling.
+        wm_kw = dict(decompose_kwargs)
+        wm_kw.setdefault("n_cores", 1)
+        wm_pieces: list[pd.DataFrame] = []
+        for site_val, sub in df.groupby(site_col, sort=False, dropna=False):
+            if sub.empty:
+                continue
+            res = decompose(
+                method=method,
+                df=sub.drop(columns=[site_col]),
+                target=target,
+                covariates=covariates,
+                backend=backend,
+                **wm_kw,
+            )
+            if len(res) == 0:
+                continue
+            out = res.copy()
+            if isinstance(out.index, pd.DatetimeIndex):
+                out = out.reset_index().rename(columns={out.index.name or "index": "date"})
+            out[site_col] = site_val
+            wm_pieces.append(out)
+        if not wm_pieces:
+            raise RuntimeError("All per-site runs failed.")
+        return pd.concat(wm_pieces, ignore_index=True)
 
     if site_col in df.columns and df[site_col].nunique() > 1:
         # The outer pool spans sites; a decompose() that resolved

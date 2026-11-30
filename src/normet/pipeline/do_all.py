@@ -51,7 +51,24 @@ __all__ = ["CHRONOS_BACKEND", "SingleConfig", "UncConfig", "do_all", "do_all_unc
 class SingleConfig:
     """Configuration for :func:`do_all`."""
 
-    target: str = "value"
+    target: str | list[str] = "value"
+    """Target column, or several for a joint multi-species fit.
+
+    A list reaches ``backend="world_model"`` only, where one
+    :class:`~normet.world_model.SeparableWorldModel` is fitted over all of
+    them at once: its latent space is additive per species, so a shared
+    meteorological action is estimated once and the species' residual
+    cross-correlation is the fitted one, not two independent fits'. Every
+    other backend trains on a single column and expects a string.
+    """
+
+    @property
+    def target_cols(self) -> list[str]:
+        """The target(s) as a list, whatever form ``target`` was given in."""
+        if isinstance(self.target, str):
+            return [self.target]
+        return [str(t) for t in self.target]
+
     backend: str = "flaml"
     covariates: list[str] | None = None
     variables_resample: list[str] | None = None
@@ -130,6 +147,14 @@ class SingleConfig:
     dml_n_harmonics: int | None = None
     """Number of low-frequency cosine terms for ``normalise_method="dml"``;
     ``None`` chooses it from the record span and ``dml_cutoff_days``."""
+    method: str = "auto"
+    """Normalisation integration method forwarded to :func:`normalise` /
+    :meth:`SeparableWorldModel.normalise`: ``"auto"`` (fast deterministic track
+    by default, falling back to MC only when MC-specific options are used),
+    ``"fast"`` / ``"quantized"``, ``"exact"``, or ``"mc"`` (backup)."""
+    n_strata: int = 40
+    """Number of tail-refined response-guided weather strata for
+    ``method="fast"`` (default 40)."""
 
 
 @dataclass
@@ -241,7 +266,7 @@ def _do_all_zero_shot(
 
     df_prep = prepare_data(
         df,
-        target=cfg.target,
+        target=cfg.target_cols[0],
         covariates=kept,
         split_method=cfg.split_method,
         train_fraction=cfg.train_fraction,
@@ -422,7 +447,7 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
     )
     res = dml_normalise(
         df,
-        target=cfg.target,
+        target=cfg.target_cols[0],
         covariates=list(cfg.covariates or []),
         variables_resample=cfg.variables_resample,
         backend=cfg.backend,
@@ -447,6 +472,8 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
         control_variates=bool(cfg.control_variates),
         block_hours=cfg.block_hours,
         block_mode=cfg.block_mode,
+        method=cfg.method,
+        n_strata=int(cfg.n_strata),
         seed=int(cfg.seed),
         n_cores=cfg.n_cores,
         memory_save=bool(cfg.memory_save),
@@ -457,7 +484,7 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
     )
     df_prep = prepare_data(
         df,
-        target=cfg.target,
+        target=cfg.target_cols[0],
         covariates=list(cfg.covariates or []),
         split_method=cfg.split_method,
         train_fraction=cfg.train_fraction,
@@ -538,7 +565,7 @@ def _stats_for_member(
 
 def do_all(
     df: pd.DataFrame,
-    target: str | None = None,
+    target: str | list[str] | None = None,
     *,
     config: SingleConfig | None = None,
     backend: str | None = None,
@@ -579,6 +606,8 @@ def do_all(
     block_mode: str | None = None,
     dml_cutoff_days: float | None = None,
     dml_n_harmonics: int | None = None,
+    method: str | None = None,
+    n_strata: int | None = None,
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     r"""Run the standard pipeline: prepare → build_model → normalise.
@@ -687,11 +716,18 @@ def do_all(
         block_mode=block_mode,
         dml_cutoff_days=dml_cutoff_days,
         dml_n_harmonics=dml_n_harmonics,
+        method=method,
+        n_strata=n_strata,
         **kwargs,
     )
 
     if _cfg.target is None:
         raise ValueError("`target` must be provided either directly or via config.")
+    if len(_cfg.target_cols) > 1 and str(_cfg.backend).lower() != "world_model":
+        raise ConfigError(
+            f"Several targets ({_cfg.target_cols}) need backend='world_model', which fits "
+            f"one joint model over them; backend={_cfg.backend!r} trains on one column."
+        )
 
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     if _cfg.normalise_method not in ("standard", "dml"):
@@ -734,6 +770,48 @@ def do_all(
     if _cfg.normalise_method == "dml":
         return _do_all_dml(df, _cfg)
 
+    if str(_cfg.backend).lower() == "world_model":
+        from ..analysis.normalise import _is_time_feature
+        from ..world_model.latent_wm import WorldModelConfig, fit_world_model
+
+        met_cols = (
+            [str(c) for c in _cfg.variables_resample if c in df.columns]
+            if _cfg.variables_resample is not None
+            else [
+                str(c) for c in _cfg.covariates if c in df.columns and not _is_time_feature(str(c))
+            ]
+        )
+        # A list of targets fits one joint model over all of them: the latent
+        # space is additive per species, so a shared meteorological action is
+        # estimated once and the species' residual cross-correlation is the
+        # fitted one rather than two independent fits'. A single target keeps
+        # the historical single-species frame.
+        target_cols = list(_cfg.target_cols)
+        wm_kwargs = dict(_cfg.model_config or {})
+        wm_kwargs.setdefault("seed", int(_cfg.seed))
+        wm = fit_world_model(df, target_cols, met_cols, config=WorldModelConfig(**wm_kwargs))
+        wm_method = (
+            "mc"
+            if str(_cfg.method).lower() == "mc"
+            else ("exact" if str(_cfg.method).lower() in ("exact", "fast", "quantized") else "auto")
+        )
+        wm_res = wm.normalise(
+            df,
+            n_samples=int(_cfg.n_samples),
+            paired=bool(_cfg.paired),
+            quantiles=_cfg.return_quantiles,
+            seed=int(_cfg.seed),
+            method=wm_method,
+        )
+        out = wm_res.to_normet_frame(target_cols[0] if len(target_cols) == 1 else None)
+        log.info(
+            "do_all (world_model %s) finished: %d timestamps, %d species",
+            wm_method,
+            len(out),
+            len(target_cols),
+        )
+        return out, wm, df
+
     if _cfg.cross_fit:
         paired_opt: bool | str = (
             ("log_ratio" if _cfg.log_transform else "additive")
@@ -742,7 +820,7 @@ def do_all(
         )
         cf_res = crossfit_normalise(
             df,
-            target=_cfg.target,
+            target=_cfg.target_cols[0],
             covariates=list(_cfg.covariates),
             variables_resample=_cfg.variables_resample,
             backend=_cfg.backend,
@@ -765,6 +843,8 @@ def do_all(
             block_hours=_cfg.block_hours,
             control_variates=_cfg.control_variates,
             block_mode=_cfg.block_mode,
+            method=_cfg.method,
+            n_strata=int(_cfg.n_strata),
             seed=int(_cfg.seed),
             n_cores=_cfg.n_cores,
             memory_save=bool(_cfg.memory_save),
@@ -775,7 +855,7 @@ def do_all(
         )
         df_prep_cf = prepare_data(
             df,
-            target=_cfg.target,
+            target=_cfg.target_cols[0],
             covariates=_cfg.covariates,
             split_method="ts",
             train_fraction=1.0,
@@ -797,7 +877,7 @@ def do_all(
     # makes the fitted frame and the returned one the same frame.
     df_prep, model = build_model(
         df=df,
-        target=_cfg.target,
+        target=_cfg.target_cols[0],
         backend=_cfg.backend,
         covariates=_cfg.covariates,
         split_method=_cfg.split_method,
@@ -847,6 +927,8 @@ def do_all(
         block_hours=_cfg.block_hours,
         control_variates=_cfg.control_variates,
         block_mode=_cfg.block_mode,
+        method=_cfg.method,
+        n_strata=int(_cfg.n_strata),
         cache=_cfg.cache,
     )
 
@@ -896,6 +978,8 @@ def do_all_unc(
     block_mode: str | None = None,
     dml_cutoff_days: float | None = None,
     dml_n_harmonics: int | None = None,
+    method: str | None = None,
+    n_strata: int | None = None,
     unc_method: str | None = None,
     ci_method: str | None = None,
     block_length: int | None = None,
@@ -956,6 +1040,8 @@ def do_all_unc(
         block_mode=block_mode,
         dml_cutoff_days=dml_cutoff_days,
         dml_n_harmonics=dml_n_harmonics,
+        method=method,
+        n_strata=n_strata,
         unc_method=unc_method,
         ci_method=ci_method,
         block_length=block_length,
@@ -1012,7 +1098,7 @@ def do_all_unc(
             raise ValueError("covariates must be provided for `unc_method='block_bootstrap'`.")
         df_base = prepare_data(
             df,
-            target=_cfg.target,
+            target=_cfg.target_cols[0],
             covariates=_cfg.covariates,
             dropna=True,
             split_method="ts",
@@ -1103,6 +1189,8 @@ def do_all_unc(
                 block_hours=_cfg.block_hours,
                 control_variates=_cfg.control_variates,
                 block_mode=_cfg.block_mode,
+                method=_cfg.method,
+                n_strata=int(_cfg.n_strata),
                 cache=_cfg.cache,
             )
             if observed_ref is None:
@@ -1143,7 +1231,7 @@ def do_all_unc(
             )
             cf_i = crossfit_normalise(
                 df,
-                target=_cfg.target,
+                target=_cfg.target_cols[0],
                 covariates=list(_cfg.covariates),
                 variables_resample=_cfg.variables_resample,
                 backend=_cfg.backend,
@@ -1164,6 +1252,8 @@ def do_all_unc(
                 block_hours=_cfg.block_hours,
                 control_variates=_cfg.control_variates,
                 block_mode=_cfg.block_mode,
+                method=_cfg.method,
+                n_strata=int(_cfg.n_strata),
                 seed=int(s),
                 n_cores=_cfg.n_cores,
                 memory_save=bool(_cfg.memory_save),
@@ -1241,6 +1331,8 @@ def do_all_unc(
                 block_mode=_cfg.block_mode,
                 dml_cutoff_days=_cfg.dml_cutoff_days,
                 dml_n_harmonics=_cfg.dml_n_harmonics,
+                method=_cfg.method,
+                n_strata=int(_cfg.n_strata),
             )
 
             if is_chronos and shared_chronos is None:

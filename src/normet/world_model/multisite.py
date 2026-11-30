@@ -71,6 +71,7 @@ class MultisiteWorldModel:
         outcome_col: str = "value",
         met_cols: Sequence[str],
         n_samples: int = 60,
+        method: str = "auto",
     ) -> MultisiteWorldModel:
         """Fit per-site world models and extract shared regional transport factors."""
         for col in (date_col, unit_col, outcome_col):
@@ -99,7 +100,13 @@ class MultisiteWorldModel:
             if len(sub) < 20:
                 continue
             wm = SeparableWorldModel(self.config).fit(sub, outcome_col, mcols)
-            norm = wm.normalise(sub, n_samples=n_samples, paired=True, seed=self.config.seed)
+            norm = wm.normalise(
+                sub,
+                n_samples=n_samples,
+                paired=True,
+                seed=self.config.seed,
+                method=method,
+            )
             obs_ser = pd.Series(
                 pd.to_numeric(sub[outcome_col], errors="coerce").to_numpy(dtype=float),
                 index=pd.DatetimeIndex(sub.index),

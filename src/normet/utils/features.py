@@ -20,6 +20,13 @@ __all__ = ["extract_features", "model_feature_names", "permutation_importance"]
 
 def model_feature_names(model: Any) -> list[str]:
     """Extract predictor column names in the model's exact training order."""
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel):
+        if getattr(model, "_met_cols", None) is not None:
+            return [str(c) for c in model._met_cols]
+        raise AttributeError("SeparableWorldModel must be fitted before extracting features.")
+
     model_type = getattr(model, "backend", None)
 
     if model_type == "flaml":
@@ -104,6 +111,11 @@ def extract_features(model: Any, importance_ascending: bool = False) -> list[str
     TypeError
         If ``backend`` is unsupported.
     """
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    if isinstance(model, SeparableWorldModel):
+        return model_feature_names(model)
+
     model_type = getattr(model, "backend", None)
 
     # -------------------------
@@ -348,6 +360,8 @@ def permutation_importance(
         if not sub_df.empty:
             work = sub_df
     work = work.copy()
+    if "date" not in work.columns and isinstance(work.index, pd.DatetimeIndex):
+        work["date"] = work.index
     if "date" in work.columns and pd.api.types.is_datetime64_any_dtype(work["date"]):
         work = work.sort_values("date", kind="stable")
     work = work.reset_index(drop=True)
@@ -356,7 +370,27 @@ def permutation_importance(
     y_true = np.expm1(y_raw) if log_transform else y_raw
     n_cores_eff = resolve_workers(n_cores)
 
+    from ..world_model.latent_wm import SeparableWorldModel
+
+    is_world_model = isinstance(model, SeparableWorldModel)
+    wm_frame: pd.DataFrame | None = None
+    wm_cal: np.ndarray | None = None
+    wm_base_lat: np.ndarray | None = None
+    wm_species_idx = 0
+
     def _predict_orig(frame: pd.DataFrame) -> np.ndarray:
+        if isinstance(model, SeparableWorldModel):
+            from ..world_model._common import _ensure_datetime_frame
+
+            df_s = _ensure_datetime_frame(frame)
+            X_cal = model._calendar_basis(pd.DatetimeIndex(df_s.index))
+            X_met, X_met_raw = model._build_met_features(df_s, fit_state=False)
+            base_lat, met_lat = model._predict_latent_components(X_cal, X_met, X_met_raw)
+            y_hat_all = model.decode(base_lat + met_lat)
+            sp_idx = 0
+            if target in model._species:
+                sp_idx = list(model._species).index(target)
+            return np.asarray(y_hat_all[:, sp_idx], dtype=float).reshape(-1)
         yhat = np.asarray(ml_predict(model, frame, num_threads=n_cores_eff), dtype=float)
         if not log_transform:
             return yhat
@@ -365,6 +399,23 @@ def permutation_importance(
         # "arithmetic" and "geometric" coincide for per-row predictions: a
         # geometric mean of one value is that value (see the docstring).
         return np.clip(np.expm1(yhat), 0.0, None)
+
+    if is_world_model:
+        # The calendar basis and its latent contribution do not change when a
+        # meteorological column is permuted, so they are built once here and
+        # reused by every repeat: only the met head needs re-evaluating.
+        from ..world_model._common import _ensure_datetime_frame
+
+        # ``isinstance`` narrows ``model`` only inside this branch, and the
+        # prediction loop below is a separate scope; rebinding to a variable
+        # annotated as the concrete class keeps the narrowing visible there.
+        wm_model: SeparableWorldModel = model  # type: ignore[assignment]
+        wm_frame = _ensure_datetime_frame(work)
+        wm_cal = wm_model._calendar_basis(pd.DatetimeIndex(wm_frame.index))
+        X_met0, X_met_raw0 = wm_model._build_met_features(wm_frame, fit_state=False)
+        wm_base_lat, _ = wm_model._predict_latent_components(wm_cal, X_met0, X_met_raw0)
+        if target in wm_model._species:
+            wm_species_idx = list(wm_model._species).index(target)
 
     base_score = _eval_metric_score(_predict_orig(work), y_true, metric_key)
     higher_is_better = metric_key in ("NSE", "R2")
@@ -380,20 +431,61 @@ def permutation_importance(
         if b_len > 1
         else []
     )
+
+    def _perm_index() -> np.ndarray:
+        if b_len == 1 or len(blocks) <= 1:
+            return rng.permutation(n)
+        b_order = rng.permutation(len(blocks))
+        return np.concatenate([blocks[j] for j in b_order])
+
+    # Predictions are stacked and read back per repeat. A tree backend pays
+    # its frame -> matrix conversion and dispatch once per block instead of
+    # once per (variable, repeat), while a world-model repeat only re-runs the
+    # met head. The stack is capped at ~1e6 rows so a large frame is not
+    # inflated by the whole repeat count.
+    per_block = max(1, 1_000_000 // max(n, 1))
+    X_perm = work.copy()
     for col in eval_vars:
         diffs: list[float] = []
-        col_vals = work[col].to_numpy()
-        X_perm = work.copy()
-        for _ in range(repeats):
-            if b_len == 1 or len(blocks) <= 1:
-                perm_idx = rng.permutation(n)
+        col_orig = work[col].copy()
+        col_vals = col_orig.to_numpy()
+        for start in range(0, repeats, per_block):
+            n_blk = min(per_block, repeats - start)
+            X_stack = pd.concat([X_perm] * n_blk, ignore_index=True)
+            perm_idx_all = np.empty(n_blk * n, dtype=np.intp)
+            for j in range(n_blk):
+                perm_idx_all[j * n : (j + 1) * n] = _perm_index()
+            X_stack[col] = col_vals[perm_idx_all]
+
+            if is_world_model:
+                assert wm_model is not None and wm_cal is not None and wm_base_lat is not None
+                X_met_b, X_met_raw_b = wm_model._build_met_features(X_stack, fit_state=False)
+                # The stacked frame is ``n_blk`` copies of the same rows, so the
+                # calendar basis and its latent term -- both unchanged by a
+                # permutation -- are tiled to line up with it row for row.
+                cal_b = np.tile(wm_cal, (n_blk, 1)) if wm_cal.ndim == 2 else np.tile(wm_cal, n_blk)
+                base_b = (
+                    np.tile(wm_base_lat, (n_blk, 1))
+                    if wm_base_lat.ndim == 2
+                    else np.tile(wm_base_lat, n_blk)
+                )
+                _, met_b = wm_model._predict_latent_components(cal_b, X_met_b, X_met_raw_b)
+                yhat_all = wm_model.decode(base_b + met_b)[:, wm_species_idx]
+                y_stack = np.asarray(yhat_all, dtype=float).reshape(-1)
             else:
-                b_order = rng.permutation(len(blocks))
-                perm_idx = np.concatenate([blocks[j] for j in b_order])
-            X_perm[col] = col_vals[perm_idx]
-            perm_score = _eval_metric_score(_predict_orig(X_perm), y_true, metric_key)
-            imp = (base_score - perm_score) if higher_is_better else (perm_score - base_score)
-            diffs.append(float(imp))
+                y_stack = np.asarray(
+                    ml_predict(model, X_stack, num_threads=n_cores_eff), dtype=float
+                )
+                if log_transform:
+                    y_stack = (
+                        np.clip(sf * np.exp(y_stack) - 1.0, 0.0, None)
+                        if back_transform == "smearing"
+                        else np.clip(np.expm1(y_stack), 0.0, None)
+                    )
+            for j in range(n_blk):
+                perm_score = _eval_metric_score(y_stack[j * n : (j + 1) * n], y_true, metric_key)
+                imp = (base_score - perm_score) if higher_is_better else (perm_score - base_score)
+                diffs.append(float(imp))
         arr_d = np.asarray(diffs, dtype=float)
         rows.append(
             {

@@ -171,6 +171,17 @@ class DecomposeConfig:
     to average covariate sensitivity over when ordering meteorological features
     (``1`` = latest accepted anchor, matching legacy single-anchor behaviour;
     ``> 1`` evenly spans valid anchors across the record)."""
+    normalise_method: str = "auto"
+    """Integration method forwarded to every internal :func:`normalise` call.
+
+    ``"auto"`` (default) takes the deterministic fast track where it applies
+    and falls back to Monte Carlo for the options it cannot express. A
+    decomposition that must reproduce legacy Monte Carlo draws bit for bit --
+    or that measures MC noise on purpose -- passes ``"mc"``.
+    """
+    normalise_n_strata: int = 40
+    """Strata count forwarded to :func:`normalise` when ``normalise_method``
+    resolves to the quantized fast track."""
 
 
 @dataclass
@@ -860,7 +871,9 @@ def _decompose_world_model(
         wm = model
         target_col = wm._species[0]
     else:
-        met_cols = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns]
+        met_cols = [
+            c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns
+        ]
         wm_cfg = WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed))
         wm = fit_world_model(df_s, target_cols=[target_col], met_cols=met_cols, config=wm_cfg)
 
@@ -1519,6 +1532,8 @@ def decom_emi(
                 log_transform=norm_log_flag,
                 memory_save=_cfg.memory_save,
                 cache=_cfg.cache,
+                method=_cfg.normalise_method,
+                n_strata=_cfg.normalise_n_strata,
             )
         vals = _normet_draws_array(df_norm, result.index, want_draws=False)
         if _cfg.scale == "multiplicative" and not is_log_space:
@@ -1635,6 +1650,8 @@ def decom_emi_shapley(
             log_transform=norm_log_flag,
             memory_save=_cfg.memory_save,
             cache=_cfg.cache,
+            method=_cfg.normalise_method,
+            n_strata=_cfg.normalise_n_strata,
         )
         vals = _normet_draws_array(df_norm, result.index, want_draws=False)
         if _cfg.scale == "multiplicative" and not is_log_space:
@@ -1943,6 +1960,8 @@ def _run_met_attribution(
                 log_transform=False if want_draws else norm_log_flag,
                 memory_save=cfg.memory_save,
                 cache=cfg.cache,
+                method=cfg.normalise_method,
+                n_strata=cfg.normalise_n_strata,
             )
             arr = _normet_draws_array(df_norm, result.index, want_draws=want_draws)
             if not want_draws:

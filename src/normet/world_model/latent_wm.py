@@ -66,6 +66,7 @@ class WorldModelConfig:
     met_head: str = "gam"  # "gam" | "linear" | "poly" | "tree"
     n_knots: int = 6
     met_degree: int = 1
+    met_interactions: bool = False
     n_harmonics: int = 2
     coordinate_order: str = "auto"  # "auto" | "warp_then_mix" | "mix_then_warp"
     lambda_rc: float = 1.0
@@ -94,11 +95,54 @@ class WorldModelNormaliseResult:
     separability_gain: dict[str, float]
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    def to_normet_frame(self, species: str | None = None) -> pd.DataFrame:
-        """Return standard ``observed/normalised/factual`` frame for a species."""
-        sp = self.species[0] if species is None else species
-        if sp not in self.species:
-            raise KeyError(f"Species {sp!r} not found in {self.species}.")
+    def to_normet_frame(self, species: str | Sequence[str] | None = None) -> pd.DataFrame:
+        """Return the standard ``observed/normalised/factual`` frame.
+
+        Parameters
+        ----------
+        species : str, sequence of str, or None
+            ``None`` (default) returns **every modelled species at once** as a
+            wide frame -- ``O3_normalised``, ``NO2_normalised``, ... -- when
+            more than one was fitted, and the plain single-species frame when
+            exactly one was. A name (or list of names) selects a subset.
+            Passing one species of a multi-species model keeps the historical
+            unprefixed columns, so an existing caller still works unchanged.
+
+        Notes
+        -----
+        The joint fit is the point of the multi-species model: ``normalise``
+        estimates one shared meteorological action in a latent space per
+        species, so the returned columns are internally consistent (their
+        residual cross-correlation is the fitted one, not two independent
+        fits'). Exporting one species at a time used to throw that away.
+        """
+        if species is None:
+            selected = list(self.species)
+        elif isinstance(species, str):
+            selected = [species]
+        else:
+            selected = [str(s) for s in species]
+        missing = [s for s in selected if s not in self.species]
+        if missing:
+            raise KeyError(f"Species {missing} not found in {self.species}.")
+
+        # One species (of any model) keeps the historical unprefixed schema.
+        if len(selected) == 1:
+            return self._one_species_frame(selected[0])
+
+        out = pd.DataFrame(index=self.df.index)
+        for sp in selected:
+            for part in ("observed", "normalised", "factual"):
+                col = f"{sp}_{part}"
+                if col in self.df.columns:
+                    out[col] = self.df[col]
+            for c in self.df.columns:
+                if c.startswith(f"{sp}_q") and c[len(sp) + 1 :][1:].isdigit():
+                    out[c] = self.df[c]
+        return out
+
+    def _one_species_frame(self, sp: str) -> pd.DataFrame:
+        """The historical single-species schema, unprefixed."""
         if len(self.species) == 1 and "normalised" in self.df.columns:
             cols = [c for c in ("observed", "normalised", "factual") if c in self.df.columns]
             q_cols = [c for c in self.df.columns if c.startswith("q") and c[1:].isdigit()]
@@ -365,27 +409,68 @@ class SeparableWorldModel:
         Z = Zn * self._z_sd[None, :] + self._z_mu[None, :]
         return self._apply_power_decode(Z)
 
+    @staticmethod
+    def _augment_met_physics(
+        df: pd.DataFrame, met_cols: Sequence[str]
+    ) -> tuple[pd.DataFrame, list[str]]:
+        """Derive physics-based meteorological interaction terms when base columns exist."""
+        cols = list(met_cols)
+        col_set = set(cols)
+        extra: dict[str, np.ndarray] = {}
+
+        # 1. Wind vector components (u, v) from (ws, wd) if not already supplied
+        if "ws" in col_set and "wd" in col_set and not ({"u10", "v10"} <= col_set):
+            ws = pd.to_numeric(df["ws"], errors="coerce").to_numpy(dtype=float)
+            wd_rad = np.deg2rad(pd.to_numeric(df["wd"], errors="coerce").to_numpy(dtype=float))
+            extra["_phys_u"] = -ws * np.sin(wd_rad)
+            extra["_phys_v"] = -ws * np.cos(wd_rad)
+
+        # 2. Ventilation coefficient: ws * blh
+        if "ws" in col_set and "blh" in col_set:
+            ws = pd.to_numeric(df["ws"], errors="coerce").to_numpy(dtype=float)
+            blh = pd.to_numeric(df["blh"], errors="coerce").to_numpy(dtype=float)
+            extra["_phys_vent"] = ws * blh
+
+        # 3. Photochemical interaction: temperature * solar radiation
+        temp_col = "temp" if "temp" in col_set else ("t2m" if "t2m" in col_set else None)
+        if temp_col is not None and "ssrd" in col_set:
+            t_val = pd.to_numeric(df[temp_col], errors="coerce").to_numpy(dtype=float)
+            ssrd = pd.to_numeric(df["ssrd"], errors="coerce").to_numpy(dtype=float)
+            extra["_phys_photo"] = t_val * ssrd
+
+        if not extra:
+            return df, cols
+        df_aug = df.copy()
+        for k, v in extra.items():
+            df_aug[k] = v
+            cols.append(k)
+        return df_aug, cols
+
     def _build_met_features(
         self, df: pd.DataFrame, *, fit_state: bool
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return ``(X_met_design, X_met_raw)`` aligned to ``df``."""
+        if self.config.met_interactions and self._met_cols:
+            df_use, cols_use = self._augment_met_physics(df, self._met_cols)
+        else:
+            df_use, cols_use = df, list(self._met_cols)
         X_raw = (
-            df[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
-            if self._met_cols
-            else np.empty((len(df), 0), dtype=float)
+            df_use[cols_use].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+            if cols_use
+            else np.empty((len(df_use), 0), dtype=float)
         )
         if fit_state:
             design_head = "gam" if self.config.met_head == "tree" else self.config.met_head
             X_des, st = _build_met_design(
-                df,
-                self._met_cols,
+                df_use,
+                cols_use,
                 met_head=design_head,
                 degree=self.config.met_degree,
                 n_knots=self.config.n_knots,
             )
             self._met_design_state = st
             return X_des, X_raw
-        X_des, _ = _build_met_design(df, self._met_cols, state=self._met_design_state)
+        X_des, _ = _build_met_design(df_use, cols_use, state=self._met_design_state)
         return X_des, X_raw
 
     def _predict_latent_components(
@@ -1095,28 +1180,29 @@ class SeparableWorldModel:
         pool_df: pd.DataFrame | None = None,
         quantiles: Sequence[float] | None = None,
         seed: int | None = None,
-        method: str = "mc",
+        method: str = "auto",
         n_quad: int = 64,
     ) -> WorldModelNormaliseResult:
         """De-weather all modeled species via counterfactual weather resampling in latent space.
 
         Parameters
         ----------
-        method : {"mc", "exact"}, default "mc"
-            ``"mc"`` draws ``n_samples`` random weather trajectories from the pool.
+        method : {"auto", "exact", "mc"}, default "auto"
+            ``"auto"`` uses ``"exact"`` whenever supported (non-torch backends with
+            single-species models or ``coordinate_order="warp_then_mix"``) and falls
+            back to ``"mc"`` otherwise.
             ``"exact"`` exploits the strict monotonicity of the power-warp decoder to
             compute exact full-pool quantiles analytically (zero Monte Carlo variance)
             and deterministic ``n_quad``-point quantile quadrature for the mean.
-            Supported for non-torch backends with single-species models or
-            ``coord_order="warp_then_mix"``.
+            ``"mc"`` draws ``n_samples`` random weather trajectories from the pool.
         n_quad : int, default 64
             Number of deterministic quantile-quadrature nodes used for the mean when
             ``method="exact"``.
         """
         self._require_fitted()
         method_norm = str(method).strip().lower()
-        if method_norm not in {"mc", "exact"}:
-            raise ValueError(f"`method` must be 'mc' or 'exact', got {method!r}.")
+        if method_norm not in {"auto", "mc", "exact"}:
+            raise ValueError(f"`method` must be 'auto', 'exact', or 'mc', got {method!r}.")
 
         df_s = _ensure_datetime_frame(df)
         n = len(df_s)
@@ -1148,9 +1234,17 @@ class SeparableWorldModel:
         out_cols: dict[str, np.ndarray] = {}
         ns_meta: int
 
+        can_exact = self.config.backend != "torch" and (
+            m_dim == 1 or self._coord_order != "mix_then_warp"
+        )
+        if method_norm == "auto":
+            method_norm = "exact" if can_exact else "mc"
+
         if method_norm == "exact":
             if self.config.backend == "torch":
-                raise ValueError("`method='exact'` is not supported for backend='torch'; use method='mc'.")
+                raise ValueError(
+                    "`method='exact'` is not supported for backend='torch'; use method='mc'."
+                )
             if m_dim > 1 and self._coord_order == "mix_then_warp":
                 raise ValueError(
                     "`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'."
@@ -1186,12 +1280,18 @@ class SeparableWorldModel:
                             lo = int(np.floor(pos))
                             hi = min(lo + 1, n_s - 1)
                             alpha = pos - lo
-                            c_lo = self._apply_power_decode(z_anchor[valid_anchor, 0:1] + z_sorted[lo])[:, 0]
+                            c_lo = self._apply_power_decode(
+                                z_anchor[valid_anchor, 0:1] + z_sorted[lo]
+                            )[:, 0]
                             if hi == lo:
                                 q_arrays[qf][valid_anchor, 0] = c_lo * w_sign
                             else:
-                                c_hi = self._apply_power_decode(z_anchor[valid_anchor, 0:1] + z_sorted[hi])[:, 0]
-                                q_arrays[qf][valid_anchor, 0] = ((1.0 - alpha) * c_lo + alpha * c_hi) * w_sign
+                                c_hi = self._apply_power_decode(
+                                    z_anchor[valid_anchor, 0:1] + z_sorted[hi]
+                                )[:, 0]
+                                q_arrays[qf][valid_anchor, 0] = (
+                                    (1.0 - alpha) * c_lo + alpha * c_hi
+                                ) * w_sign
             else:
                 # warp_then_mix: Zn = (anchor + met_pool) @ W_inv.T is additive per species
                 zn_anchor = anchor_lat @ self._W_inv.T
@@ -1203,10 +1303,14 @@ class SeparableWorldModel:
                     )
                     zn_grid = zn_anchor[valid_anchor, None, :] + zn_quad[None, :, :]
                     z_grid = zn_grid * self._z_sd[None, None, :] + self._z_mu[None, None, :]
-                    y_grid = self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(-1, nq, m_dim)
+                    y_grid = self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
+                        -1, nq, m_dim
+                    )
                     mean_phys[valid_anchor] = np.mean(y_grid, axis=1)
                     if quantiles:
-                        zn_sorted = [np.sort(zn_pool[np.isfinite(zn_pool[:, j]), j]) for j in range(m_dim)]
+                        zn_sorted = [
+                            np.sort(zn_pool[np.isfinite(zn_pool[:, j]), j]) for j in range(m_dim)
+                        ]
                         for q in quantiles:
                             qf = float(q)
                             lo_deltas = np.empty(m_dim, dtype=float)
@@ -1220,17 +1324,17 @@ class SeparableWorldModel:
                                 lo_deltas[j] = zn_sorted[j][lo]
                                 hi_deltas[j] = zn_sorted[j][hi]
                                 alphas[j] = pos - lo
-                            z_lo = (
-                                (zn_anchor[valid_anchor] + lo_deltas[None, :]) * self._z_sd[None, :]
-                                + self._z_mu[None, :]
-                            )
-                            z_hi = (
-                                (zn_anchor[valid_anchor] + hi_deltas[None, :]) * self._z_sd[None, :]
-                                + self._z_mu[None, :]
-                            )
+                            z_lo = (zn_anchor[valid_anchor] + lo_deltas[None, :]) * self._z_sd[
+                                None, :
+                            ] + self._z_mu[None, :]
+                            z_hi = (zn_anchor[valid_anchor] + hi_deltas[None, :]) * self._z_sd[
+                                None, :
+                            ] + self._z_mu[None, :]
                             y_lo = self._apply_power_decode(z_lo)
                             y_hi = self._apply_power_decode(z_hi)
-                            q_arrays[qf][valid_anchor] = (1.0 - alphas[None, :]) * y_lo + alphas[None, :] * y_hi
+                            q_arrays[qf][valid_anchor] = (1.0 - alphas[None, :]) * y_lo + alphas[
+                                None, :
+                            ] * y_hi
 
             if m_dim == 1:
                 out_cols["observed"] = Y_arr[:, 0]
