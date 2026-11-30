@@ -2231,6 +2231,17 @@ def _normalise_quantized_fast(
                 fixed_cols_data[c] = ("arr", s_fix.to_numpy())
 
     norm_raw_mean = np.zeros(n_rows, dtype=np.float64)
+    # Constant-prediction tracking. A weighted sum of one value is that value
+    # in exact arithmetic, but ``np.dot`` accumulates in BLAS/SIMD order and
+    # leaves a few ULP behind (equal weights 1/m are off by ~1e-15 for 268 of
+    # the 298 m in [2, 300); ``math.fsum`` does not help because each product
+    # is already rounded). A model that returns one value for every input has
+    # nothing to de-weather, so its normalised series must be exactly that
+    # value. Track whether every stratum's prediction is that same constant
+    # and pin the result at the end instead of letting accumulation order
+    # decide.
+    const_value: float | None = None
+    const_ok = True
     z_buf: np.ndarray | None = (
         np.empty((k_eff, n_rows), dtype=np.float64) if _cfg.return_quantiles else None
     )
@@ -2286,12 +2297,25 @@ def _normalise_quantized_fast(
             batch_y = batch_y + (score_mean_arr[start:stop] - rep_score)[:, None]
         contrib = weights_arr[start:stop] @ batch_y
         norm_raw_mean += contrib
+        if const_ok:
+            if not bool((batch_y == batch_y.flat[0]).all()):
+                const_ok = False
+            elif const_value is None:
+                const_value = float(batch_y.flat[0])
+            elif float(batch_y.flat[0]) != const_value:
+                const_ok = False
         if se_w is not None:
             se_w[start:stop] = weights_arr[start:stop, None] * batch_y
         del batch_dict, df_batch, batch_z, batch_y, contrib
         if n_batches > 1:
             gc.collect()
     progress.report(n_batches, n_batches)
+
+    # A model that predicts one value everywhere has nothing to de-weather:
+    # pin the series to that exact value instead of the ULP-perturbed weighted
+    # sum (see the ``const_value`` note above).
+    if const_ok and const_value is not None:
+        norm_raw_mean = np.full(n_rows, const_value, dtype=np.float64)
 
     # Step 3: Aggregate by date (unique or duplicate) and compute weighted quantiles.
     obs_arr = df["value"].to_numpy(dtype=float)

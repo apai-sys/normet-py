@@ -386,3 +386,60 @@ def test_a_larger_strata_count_does_not_raise_the_error() -> None:
         f"the correction should make the mean k-invariant: "
         f"k=40 {err_40:.9f}% vs k=160 {err_160:.9f}%"
     )
+
+
+def test_a_constant_model_normalises_to_that_constant_exactly() -> None:
+    """A model predicting one value everywhere has nothing to de-weather.
+
+    The weighted sum over strata is that value in exact arithmetic, but
+    ``np.dot`` accumulates in BLAS/SIMD order and leaves a few ULP behind --
+    equal weights ``1/m`` are off by ~1e-15 for 268 of the 298 ``m`` in
+    [2, 300), and ``math.fsum`` does not help because each ``w*y`` product is
+    already rounded. That surfaced as a CI failure on
+    ``test_analysis_normalise.py::test_normalise_core_runs``, whose assertion
+    is an exact ``== 10.0``: it passed locally on ``m=30`` (a lucky exact
+    case) and failed on the CI runner's numpy.
+
+    The fast track now pins the result when every stratum's prediction is the
+    same constant, so this holds for every stratum count, not just the ones
+    whose weight sum happens to round exactly.
+    """
+    import sys
+
+    import normet.analysis.normalise  # noqa: F401 -- ensure the module is loaded
+    from normet.analysis.normalise import normalise
+
+    mod = sys.modules["normet.analysis.normalise"]
+    rng = np.random.default_rng(0)
+    n = 30
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=n, freq="D"),
+            "value": rng.normal(20.0, 2.0, n),
+            "ws": rng.uniform(0.5, 10.0, n),
+            "wd": rng.uniform(0.0, 360.0, n),
+        }
+    )
+
+    original = mod.ml_predict
+    mod.ml_predict = lambda model, frame, **kw: np.full(len(frame), 10.0)
+    try:
+        for k in (2, 5, 9, 30, 40, 160):
+            out = normalise(
+                df=df,
+                model="dummy",
+                covariates=["ws", "wd"],
+                variables_resample=["ws", "wd"],
+                n_samples=5,
+                aggregate=True,
+                n_strata=k,
+                n_cores=1,
+                verbose=False,
+            )
+            values = out["normalised"].to_numpy()
+            assert (values == 10.0).all(), (
+                f"n_strata={k}: a constant model must normalise to exactly 10.0, "
+                f"max deviation {np.abs(values - 10.0).max():.3e}"
+            )
+    finally:
+        mod.ml_predict = original
