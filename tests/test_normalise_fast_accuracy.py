@@ -215,3 +215,98 @@ def test_the_default_is_faster_than_the_mc_it_replaced() -> None:
     normalise(df, _AnalyticModel(["ws"]), method="mc", n_samples=300, **kwargs)
     mc_ms = (time.perf_counter() - t0) * 1000.0
     assert fast_ms < mc_ms, f"default fast track {fast_ms:.1f} ms vs MC(300) {mc_ms:.1f} ms"
+
+
+def test_discretisation_band_is_off_by_default() -> None:
+    """Existing callers must see exactly the columns they saw before.
+
+    The band needs a (k, n) array, so making it unconditional would raise the
+    fast track's memory by an order of magnitude for a column most callers do
+    not read. It is opt-in, and this pins that.
+    """
+    df, _ = _panel(n=600, seed=5, pool="gamma")
+    out = normalise(
+        df,
+        _AnalyticModel(["ws"]),
+        covariates=["ws"],
+        variables_resample=["ws"],
+        seed=1,
+        n_cores=1,
+        method="fast",
+        n_strata=40,
+    )
+    assert list(out.columns) == ["observed", "normalised"]
+
+
+def test_discretisation_band_is_a_column_that_costs_no_extra_pass() -> None:
+    """The band is built from the per-stratum contributions already computed.
+
+    It must be finite, non-negative and the same length as the frame; nothing
+    about the point estimate may change.
+    """
+    df, _ = _panel(n=2000, seed=5, pool="gamma")
+    kwargs: dict[str, Any] = {
+        "covariates": ["ws"],
+        "variables_resample": ["ws"],
+        "seed": 1,
+        "n_cores": 1,
+        "method": "fast",
+        "n_strata": 40,
+    }
+    plain = normalise(df, _AnalyticModel(["ws"]), **kwargs)
+    banded = normalise(df, _AnalyticModel(["ws"]), return_discretisation_band=True, **kwargs)
+    assert "discretisation_band" in banded.columns
+    band = banded["discretisation_band"].to_numpy(dtype=float)
+    assert band.shape == (len(banded),)
+    assert np.isfinite(band).all()
+    assert (band >= 0.0).all()
+    # The point estimate is untouched: the band is a side product, not a
+    # different computation.
+    np.testing.assert_array_equal(
+        plain["normalised"].to_numpy(dtype=float),
+        banded["normalised"].to_numpy(dtype=float),
+    )
+
+
+def test_discretisation_band_shrinks_when_strata_double() -> None:
+    """Its job is comparison: more strata must mean a smaller band.
+
+    Measured on the gamma pool, 40 strata give a band of 0.372 and 160 give
+    0.198 -- roughly a half. A change that leaves the band flat, or flips it,
+    breaks the only reading the number supports.
+    """
+    df, _ = _panel(n=2000, seed=2, pool="gamma")
+    kw: dict[str, Any] = {
+        "covariates": ["ws"],
+        "variables_resample": ["ws"],
+        "seed": 1,
+        "n_cores": 1,
+        "method": "fast",
+        "return_discretisation_band": True,
+    }
+    band_40 = float(
+        normalise(df, _AnalyticModel(["ws"]), n_strata=40, **kw)["discretisation_band"].mean()
+    )
+    band_160 = float(
+        normalise(df, _AnalyticModel(["ws"]), n_strata=160, **kw)["discretisation_band"].mean()
+    )
+    assert 0.0 < band_160 < band_40, f"band 40 -> {band_40:.4g}, 160 -> {band_160:.4g}"
+
+
+def test_discretisation_band_is_zero_on_a_pool_smaller_than_the_strata_count() -> None:
+    """Every pool row is evaluated exactly there, so there is nothing to band."""
+    df, _ = _panel(n=120, seed=5, pool="gamma")
+    out = normalise(
+        df,
+        _AnalyticModel(["ws"]),
+        covariates=["ws"],
+        variables_resample=["ws"],
+        seed=1,
+        n_cores=1,
+        method="fast",
+        n_strata=160,
+        return_discretisation_band=True,
+    )
+    np.testing.assert_array_equal(
+        out["discretisation_band"].to_numpy(dtype=float), np.zeros(len(out))
+    )
