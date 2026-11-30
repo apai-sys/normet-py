@@ -1344,6 +1344,14 @@ def normalise(
                 column each; a request such as ``[0.05, 0.0501]`` -- two values
                 that both format to ``q050`` -- raises ``ValueError`` rather
                 than returning one band for two requested ones.
+
+            When ``model`` is a :class:`~normet.world_model.SeparableWorldModel`
+            fitted over **several** pollutants, every species keeps its own
+            prefixed columns (``O3_normalised``, ``NO2_normalised``, …) so the
+            joint fit is not thrown away, **and** the three unprefixed columns
+            above are also present for the model's first species. Code written
+            before multi-species support therefore keeps working, while a
+            caller that wants the other species reads its prefixed column.
         If ``aggregate=False``:
             Indexed by ``date`` with columns:
               - observed
@@ -1459,6 +1467,17 @@ def normalise(
         # would keep the historical unprefixed schema -- but there is no
         # reason to throw the joint fit's other species away here.
         out = wm_res.to_normet_frame()
+        # This function documents ``observed`` / ``normalised`` / ``factual``
+        # as its columns, and a lot of code reads them (rolling, decomposition,
+        # chemistry, the GUI). A multi-species export is wide, so those three
+        # would simply be absent. Add them for the first species -- the joint
+        # fit's other species stay in their prefixed columns, and the promise
+        # holds for every caller that predates multi-species support.
+        first = wm_res.species[0]
+        for part in ("observed", "normalised", "factual"):
+            prefixed = f"{first}_{part}"
+            if part not in out.columns and prefixed in out.columns:
+                out[part] = out[prefixed]
         out.index.name = "date"
         return out
 

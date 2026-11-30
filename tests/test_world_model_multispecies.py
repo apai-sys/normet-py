@@ -177,3 +177,60 @@ def test_do_all_rejects_several_targets_on_other_backends(joint) -> None:
     _, df = joint
     with pytest.raises(Exception, match="world_model"):
         do_all(df, ["O3", "NO2"], backend="lightgbm", covariates=["ws", "blh"])
+
+
+def test_normalise_keeps_the_documented_columns_for_a_joint_fit(joint) -> None:
+    """``normalise()`` documents ``observed``/``normalised``/``factual``.
+
+    A world model fitted over two pollutants exports a wide frame
+    (``O3_normalised``/``NO2_normalised``). The three documented columns were
+    simply absent there, so every reader that predates multi-species support
+    -- rolling, decomposition, chemistry, the GUI -- would raise KeyError on a
+    joint fit. They are now also provided for the first species, while the
+    other species keep their prefixed columns.
+    """
+    from normet.analysis.normalise import normalise
+
+    wm, df = joint
+    out = normalise(
+        df,
+        model=wm,
+        covariates=["ws", "blh"],
+        variables_resample=["ws", "blh"],
+        n_cores=1,
+    )
+    # The promise holds.
+    assert {"observed", "normalised", "factual"} <= set(out.columns)
+    assert np.isfinite(out["normalised"].to_numpy(dtype=float)).all()
+    # The joint fit's own columns survive too.
+    for sp in ("O3", "NO2"):
+        assert f"{sp}_normalised" in out.columns
+    # The unprefixed columns are the first species', not an average.
+    np.testing.assert_array_equal(
+        out["normalised"].to_numpy(dtype=float),
+        out["O3_normalised"].to_numpy(dtype=float),
+    )
+    assert out.index.name == "date"
+
+
+def test_normalise_single_species_schema_is_unchanged(joint) -> None:
+    """A one-species fit must keep exactly its historical three columns.
+
+    The compatibility shim only fills columns that are *missing*; on a
+    single-species export they are already there, so nothing is duplicated and
+    no prefixed twin appears.
+    """
+    from normet.analysis.normalise import normalise
+    from normet.world_model import WorldModelConfig, fit_world_model
+
+    _, df = joint
+    wm_one = fit_world_model(df, ["O3"], ["ws", "blh"], config=WorldModelConfig(seed=3))
+    out = normalise(
+        df,
+        model=wm_one,
+        covariates=["ws", "blh"],
+        variables_resample=["ws", "blh"],
+        n_cores=1,
+    )
+    assert list(out.columns) == ["observed", "normalised", "factual"]
+    assert not any(c.startswith("O3_") for c in out.columns)
