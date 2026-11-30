@@ -395,6 +395,20 @@ noisier. \code{normalise\_auto} chooses $N$ for you: it adds batches of 100 draw
 for three checks in a row, 95\,\% of the timestamps have a Monte-Carlo relative standard
 error below 3\,\%, or 5000 draws have been made (a warning says when the cap was hit).
 
+\paragraph{Deterministic fast track (default).} By default (\code{method="auto"}),
+\code{normalise} and \code{do\_all} take a deterministic stratified quadrature path
+when no Monte-Carlo-only option (\code{return\_mc\_se}, \code{control\_variates},
+\code{block\_hours}, \code{stratify\_by}, etc.) is requested. It partitions the pool
+along a sensitivity-ordered score using a fixed tail-weighted density (35/91/34 split at
+the default \code{n\_strata=160}), evaluates every row at each stratum's mass midpoint
+with a zero-cost first-order mean correction, and removes all Monte-Carlo variance while
+matching the exact pool mean across strata counts. Setting
+\code{return\_discretisation\_band=True} attaches \code{discretisation\_band}, a
+stratification-sensitivity diagnostic (not a formal error bound) that roughly halves from
+40 to 160 strata. Pass \code{method="mc"} to run the classic stochastic path, or
+\code{do\_all(target=[...])} with the world-model backend for joint multi-species
+normalisation.
+
 \paragraph{Reference pools.} \code{resample\_df} draws the weather from another table ---
 2019's weather, for example, to ask what 2020 would have looked like under 2019's
 meteorology. \code{conditional\_on} restricts the pool to rows meeting a condition --- a value, a list
@@ -815,9 +829,14 @@ is made of.}
         the effect gives a pointwise band. A result carried by one donor shows here.
   \item[Bootstrap bands] The fit is repeated $B$ times on random subsets of the donors
         (80\,\% by default), optionally with the pre-cutoff period resampled in blocks.
-  \item[Conformal interval] \code{conformal\_effect\_interval} gives a finite-sample
-        interval for the average post-period effect (Chernozhukov, W\"uthrich and Zhu,
-        2021); \code{rmspe\_ratio\_test} gives Abadie's post/pre RMSPE-ratio test.
+  \item[Conformal interval] \code{conformal\_effect\_interval} gives a Student-$t$
+        interval with Newey--West HAC standard errors (supporting
+        \code{bandwidth="andrews"} for strongly autocorrelated hourly series), while
+        \code{conformal\_inference} runs Chernozhukov, W\"uthrich and Zhu (2021)
+        full-horizon refitting and returns a contiguous accepted interval
+        (\code{ci\_connected}); \code{rmspe\_ratio\_test} gives Abadie's post/pre
+        RMSPE-ratio test, and \code{transport\_adjusted\_scm} excludes missing donor
+        exposure timestamps rather than zero-filling gaps.
 \end{description}
 
 \subsection{Staggered adoption}\label{sec:scmstaggered}
@@ -906,7 +925,10 @@ The integrals are causal and stateful, so on a panel \code{group\_col} must name
 site: the state then resets per site and rows are ordered by site then date. Without
 it the frame is treated as one record and one site's air mass feeds the next site's
 features. Decay is applied per elapsed hour, so hourly, daily and irregular records
-share the same physical kernel.
+share the same physical kernel. Constant-decay segments run vectorised via C
+\code{lfilter} by default (up to 45$\times$ faster at $10^5$ rows, agreeing within
+$5 \times 10^{-13}$); pass \code{exact\_order=True} to \code{\_causal\_ema} when
+strict sequential floating-point parity is needed.
 
 \section{Counterfactual separability and hindsight}\label{sec:separability}
 A de-weathering is only as good as the counterfactual behind it, and that cannot be read
@@ -998,11 +1020,18 @@ network spanning more than one airshed needs more.
 
 The output carries its own certificate, and it can fail: \code{normalise}
 returns \code{separability\_gain}, whose \code{rho\_lb\_reduction} compares the
-interaction lower bound in latent space with the raw series. A negative
-reduction means the split did not separate emission from weather better than
-raw chemistry on that record, and a trend read from it inherits that. The same
-caution applies to \code{jepa\_scm}: a large \code{pre\_rmspe} says the donor
-pool does not track the treated site, and the ATT should not be quoted.
+interaction lower bound in latent space with the raw series. Cross-validation inside
+fitting and \code{audit(..., nonlinear=True)} uses 24\,h block folds with a 6-hour
+embargo gap to prevent autoregressive leakage across fold edges, while
+\code{fit\_metadata\_} records \code{base\_met\_collinearity\_r2} and
+\code{counterfactual\_rollout} tracks \code{decode\_clamp\_fraction}; ill-conditioned
+mixing matrices ($\kappa > 10^6$) fall back to the identity with a warning, and
+\code{jepa\_select\_donors} matches candidate donors on overlapping calendar patch
+timestamps before computing similarity and weights. A negative reduction means the split
+did not separate emission from weather better than raw chemistry on that record, and a
+trend read from it inherits that. The same caution applies to \code{jepa\_scm}: a large
+\code{pre\_rmspe} says the donor pool does not track the treated site, and the ATT
+should not be quoted.
 
 % ============================ 4. GETTING STARTED ==============================
 \chapter{Getting started}\label{ch:start}
@@ -1484,7 +1513,10 @@ on the spinner keeps the bank's stored value).
         out); unticked ones keep their observed values. After training the list is set
         to \emph{Met only} --- the usual de-weathering --- and \emph{All} ticks
         everything, which removes the trend and the seasonal and weekly cycles as well.
-  \item[Samples] Monte-Carlo draws, 300 by default (8 on Chronos-2;
+  \item[Method \& strata] \code{auto} (default) selects the deterministic stratified
+        fast track (\code{n\_strata=160} by default, or \code{exact} for compatible
+        world-model fits); choose \code{mc} to run Monte-Carlo sampling.
+  \item[Samples] Monte-Carlo draws, 300 by default when \code{method="mc"} (8 on Chronos-2;
         Section~\ref{sec:normalise} on how many are enough). Under Chronos-2's
         \code{icn} method the count is the counterfactual weather trajectories per
         anchor.

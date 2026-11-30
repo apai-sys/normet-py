@@ -334,6 +334,16 @@ $R^2$ 只是一个上界。对若干小时内保持不变的预测变量，这�
 直到连续三次检查都有 95\,\% 的时刻蒙特卡洛相对标准误低于 3\,\%，或到 5000 次为止（到顶时
 会警告）。
 
+\paragraph{确定性快轨（默认）。}在默认 \code{method="auto"} 且未开启蒙特卡洛专属选项
+（如 \code{return\_mc\_se}、\code{control\_variates}、\code{block\_hours}、
+\code{stratify\_by}）时，\code{normalise} 与 \code{do\_all} 会走确定性分层求积快轨：
+按敏感度序将天气池按固定尾部加密密度切分为 \code{n\_strata} 层（默认 \textbf{160}，呈 35/91/34
+分布），在每层质量中点预测并附带零额外开销的一阶均值修正，既消除蒙特卡洛抽样方差，又让均值
+在不同分层数间达到机器精度一致。开启 \code{return\_discretisation\_band=True} 可输出
+\code{discretisation\_band} 敏感度诊断列（非正式误差界，从 40 加密到 160 时约减半）。
+需要传统随机抽样可传 \code{method="mc"}；世界模型后端支持 \code{do\_all(target=[...])}
+多物种联合拟合与宽表输出。
+
 \paragraph{参考池。}\code{resample\_df} 从另一张表里抽天气——例如用 2019 年的天气，问 2020 年
 在 2019 年那样的气象下会是什么样子。\code{conditional\_on} 把池限制在满足条件的行上——一个
 值、一组值，或该列上的一个函数，例如 \code{\{"ws": lambda v: v < 2\}} 只从静风时段抽。
@@ -643,9 +653,12 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
         的结果会在这里现形。
   \item[自助法区间] 在供体的随机子集上（默认 80\,\%）重复拟合 $B$ 次，可选对干预前时段
         做分块重采样。
-  \item[保形区间] \code{conformal\_effect\_interval} 给出干预后平均效应的有限样本区间
-        （Chernozhukov、W\"uthrich 和 Zhu，2021）；\code{rmspe\_ratio\_test} 给出 Abadie
-        的干预后/干预前 RMSPE 比值检验。
+  \item[保形区间] \code{conformal\_effect\_interval} 用 Newey--West HAC 标准误构造
+        Student-$t$ 区间（强自相关逐时序列可选 \code{bandwidth="andrews"}）；
+        \code{conformal\_inference} 按 Chernozhukov、W\"uthrich 和 Zhu（2021）在全时段
+        对称重拟合并反转出包含点估计的连通接受区间（附 \code{ci\_connected} 标记）；
+        \code{rmspe\_ratio\_test} 给出 Abadie 的 RMSPE 比值检验，
+        \code{transport\_adjusted\_scm} 会剔除缺失暴露时间戳而不补零填充。
 \end{description}
 
 \subsection{交错采用}\label{sec:scmstaggered}
@@ -712,7 +725,9 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
 这些积分是因果、带状态的，所以面板数据必须用 \code{group\_col} 指明站点：状态在每个
 站点重置，行按站点再按日期排序。不给的话整张表被当作一条记录，一个站点的气团会串进
 下一个站点的特征。衰减按实际经过的小时计算，逐时、逐日和不规则的记录因此共享同一个
-物理核。
+物理核。恒定衰减片段默认经 C 级 \code{lfilter} 向量化计算（十万行约快 34--45 倍，误差在
+$5 \times 10^{-13}$ 以内）；若需与历史逐行浮点累加逐位对齐，可向 \code{\_causal\_ema}
+传 \code{exact\_order=True}。
 
 \section{反事实可分离性与事后对照}\label{sec:separability}
 去气象化能做到多好，取决于它背后的反事实，而这一点读拟合本身是看不出来的。
@@ -778,8 +793,13 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 就是一条羽流，跨多个气团的网络需要更多。
 
 输出自带一份证书，而且它可能不合格：\code{normalise} 返回 \code{separability\_gain}，
-其中 \code{rho\_lb\_reduction} 把潜空间的交互下界与原始序列相比。归约值为负，说明在这条
-记录上潜空间拆分并不比原始化学组分更好地分开排放与气象，从它读出的趋势继承这一点。
+其中 \code{rho\_lb\_reduction} 把潜空间的交互下界与原始序列相比。拟合与审计（支持
+\code{audit(..., nonlinear=True)} 检验滴定等非线性依赖）均使用带 6 小时禁带的 24 小时
+分块交叉验证，防止邻接折泄漏；\code{fit\_metadata\_} 额外记录基线与气象的共线性
+\code{base\_met\_collinearity\_r2}，\code{counterfactual\_rollout} 记录解码截断比例
+\code{decode\_clamp\_fraction}；病态混合矩阵（$\kappa > 10^6$）会自动警告并回退单位阵，
+\code{jepa\_select\_donors} 则按重叠日历 patch 对齐供体相似度与权重。归约值为负，说明在
+这条记录上潜空间拆分并不比原始化学组分更好地分开排放与气象，从它读出的趋势继承这一点。
 \code{jepa\_scm} 同理：\code{pre\_rmspe} 大，说明供体池跟不住处理站点，ATT 不该引用。
 
 % ============================ 4. GETTING STARTED ==============================
@@ -1161,7 +1181,9 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
   \item[重采样变量] 模型训练用到的每个变量，连四个日历变量一起列出。勾上的被重采样（影响
         被平均掉），没勾的保持观测值。训练完列表默认设为\emph{仅气象}——通常的去气象化；
         \emph{全部}则全勾，趋势以及季节和星期循环也一起去掉。
-  \item[样本数] 蒙特卡洛抽样次数，默认 300（Chronos-2 为 8；抽多少才够，见
+  \item[方法与分层数] 默认 \code{auto} 自动选择确定性分层求积快轨（\code{n\_strata}
+        默认 160，或兼容世界模型的 \code{exact} 积分）；选 \code{mc} 可回退蒙特卡洛抽样。
+  \item[样本数] 走 \code{mc} 方法时的蒙特卡洛抽样次数，默认 300（Chronos-2 为 8；抽多少才够，见
         第~\ref{sec:normalise}~节）。走 Chronos-2 的 \code{icn} 方法时，这个数是每个
         锚点的反事实气象轨迹条数。
   \item[CPU 核心数] \emph{auto} 用除一个以外的全部核心。
