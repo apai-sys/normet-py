@@ -224,7 +224,13 @@ class MainWindow(
             settings.setValue("panel_page", self.param_panel.names[i])
         settings.setValue("result_tab", self.tabs.tabText(self.tabs.currentIndex()))
         logging.getLogger("normet").removeHandler(self._log_handler)
-        self.assistant.shutdown()
+        # A window whose construction stopped before the assistant dock (a test
+        # building it in stages, an import error mid-`__init__`) still reaches
+        # close(), and an AttributeError here masks the real failure: it fires
+        # inside a Qt override, during teardown, after the test's own error.
+        assistant = getattr(self, "assistant", None)
+        if assistant is not None:
+            assistant.shutdown()
         self.runner.shutdown()
         if self._scm_window is not None:
             self._scm_window.close()

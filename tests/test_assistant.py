@@ -629,8 +629,16 @@ def test_unknown_agent_and_missing_key(win, qapp, monkeypatch):
     assert not dock.effort_box.isHidden() and dock.effort_box.count() == 5
     dock.model_box.setCurrentText("GitHub Copilot · auto")
     assert dock.effort_box.isHidden()
-    dock.model_box.setCurrentText("Antigravity agy · gpt-oss-120b")
-    assert [dock.effort_box.itemText(i) for i in range(dock.effort_box.count())] == ["medium"]
+    # Name a model from agy's live list: the plan's own models change, and a
+    # pinned one (gpt-oss-120b) is simply absent from a newer agy.
+    agy_models = assistant_cli.models("agy")
+    assert agy_models, "the agy catalogue should never be empty"
+    agy_model = next((m for m in agy_models if len(assistant_cli.efforts("agy", m)) == 1), "")
+    if agy_model:
+        dock.model_box.setCurrentText(f"Antigravity agy · {agy_model}")
+        offered = [dock.effort_box.itemText(i) for i in range(dock.effort_box.count())]
+        assert offered == list(assistant_cli.efforts("agy", agy_model))
+        assert offered == ["medium"] or len(offered) == 1
     dock.send("hi")
     assert not dock.busy()
 
@@ -833,10 +841,56 @@ def test_agent_models_and_efforts(monkeypatch, tmp_path):
         and cli.efforts("copilot", "gpt-5.4") == cli.COPILOT_EFFORTS
     )
     assert cli.agy_model("gemini-4-argon", "high") == "gemini-4-argon-high"
-    assert cli.agy_model("gpt-oss-120b", "low") == "gpt-oss-120b-medium"  # the one it offers
     assert cli.agy_model("someone-else", "high") == "someone-else"
     labels = [label for label, _, _ in cli.choices()]
-    assert "Antigravity agy · gemini-4-argon" in labels and "Codex · gpt-x" in labels
+    assert "Codex · gpt-x" in labels
+    # agy's list is whatever the installed CLI reports, so name a model from it
+    # rather than pinning one the plan may have dropped (gpt-oss-120b was).
+    agy_models = cli.models("agy")
+    assert agy_models, "the agy catalogue should never be empty"
+    agy_with_efforts = next(
+        (m for m in agy_models if len(cli.efforts("agy", m)) > 1), agy_models[0]
+    )
+    assert f"Antigravity agy · {agy_with_efforts}" in labels
+    # A requested effort the model does not take must land on one it does.
+    assert cli.agy_model(agy_with_efforts, "max") in {
+        f"{agy_with_efforts}-{e}" for e in cli.efforts("agy", agy_with_efforts)
+    }
+
+
+def test_agy_catalogue_splits_both_effort_spellings(monkeypatch) -> None:
+    """`agy models` has listed ``model-high`` and ``model:high``; both must group.
+
+    Read live, the catalogue is the only thing that keeps a plan's own model
+    list working, so a separator that is not stripped leaves a phantom model
+    (``.../gemini-4-neon:high``) beside the real one and the effort list empty.
+    """
+    from normet.gui import assistant_cli as cli
+
+    listing = "\n".join(
+        [
+            "google-ai-studio-pro-playground/gemini-4-neon:low\tNeon (Low)",
+            "google-ai-studio-pro-playground/gemini-4-neon:xhigh\tNeon (XHigh)",
+            "auto/gemini-4-argon\tArgon · routing group",
+            "auto/gemini-4-argon-high\tArgon (High)",
+            "gemini-web-pro/gemini-4-carbon\tCarbon",
+        ]
+    )
+
+    class _Done:
+        stdout = listing
+        stderr = ""
+
+    monkeypatch.setattr(cli, "find_cli", lambda command: "/x/agy")
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: _Done())
+    monkeypatch.setattr(cli, "_AGY_CATALOGUE", None)
+
+    catalogue = cli._agy_catalogue()
+    assert catalogue["google-ai-studio-pro-playground/gemini-4-neon"] == ("low", "xhigh")
+    assert catalogue["auto/gemini-4-argon"] == ("high",)
+    assert catalogue["gemini-web-pro/gemini-4-carbon"] == ()
+    assert not any(name.endswith((":low", ":xhigh", "-high")) for name in catalogue)
+    cli.forget_model_cache()
 
 
 def test_copilot_command_line_and_events():

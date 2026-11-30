@@ -213,20 +213,36 @@ def _codex_cache() -> list[dict[str, Any]]:
     return [m for m in models or [] if isinstance(m, dict) and m.get("slug")]
 
 
-#: The effort suffixes agy puts on a model's name in `agy models`: one entry per
-#: (model, effort), so the list is grouped back into models here.
+#: The effort levels agy offers. One `agy models` line per (model, effort), so
+#: the list is grouped back into models here.
 _AGY_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
+
+#: The separators agy has put between a model and its effort: ``-`` in the
+#: first listings, ``:`` in the current one. The separator, not just the
+#: level, has to come off before a base name can be matched against the one a
+#: user picked -- left on, ``.../gemini-4-neon:high`` became a phantom model
+#: beside the real one, whose own effort list then came out empty.
+_AGY_SEPARATORS = ("-", ":")
 
 #: What `agy models` said, once per process: the command is a network call, and the
 #: list changes only when the plan does. Cleared by :func:`forget_model_cache`.
 _AGY_CATALOGUE: dict[str, tuple[str, ...]] | None = None
 
 
+def _agy_split(slug: str) -> tuple[str, str]:
+    """``(base model, effort)`` from one ``agy models`` line, or ``(slug, "")``."""
+    for separator in _AGY_SEPARATORS:
+        for suffix in _AGY_SUFFIXES:
+            if slug.endswith(separator + suffix):
+                return slug[: -len(suffix) - len(separator)], suffix
+    return slug, ""
+
+
 def _agy_catalogue() -> dict[str, tuple[str, ...]]:
     """Model -> the efforts agy offers it at, as `agy models` reports it now.
 
     The CLI lists one line per (model, effort) pair -- ``gemini-4-neon-high``,
-    ``gemini-4-neon-low`` -- so the table this module used to pin by hand went
+    ``.../gemini-4-neon:low`` -- so the table this module used to pin by hand went
     stale as soon as agy shipped a model. Reading the CLI is the only source that
     cannot: a plan's models change without a release of this package.
     """
@@ -253,11 +269,7 @@ def _agy_catalogue() -> dict[str, tuple[str, ...]]:
         slug = line.split("\t", 1)[0].strip()
         if not slug or " " in slug:
             continue
-        base, effort = slug, ""
-        for suffix in _AGY_SUFFIXES:
-            if slug.endswith("-" + suffix):
-                base, effort = slug[: -len(suffix) - 1], suffix
-                break
+        base, effort = _agy_split(slug)
         levels = found.setdefault(base, [])
         if effort and effort not in levels:
             levels.append(effort)
@@ -310,8 +322,14 @@ def efforts(agent: str, model: str) -> tuple[str, ...]:
 
 
 def agy_model(name: str, effort: str) -> str:
-    """agy's name for a model at an effort: ``gemini-4-argon-high``."""
-    offered = AGY_EFFORTS.get(name)
+    """agy's name for a model at an effort: ``gemini-4-argon-high``.
+
+    The offered efforts come from the same live catalogue the panel's list is
+    built from -- pinning them here as well is what let a model agy had since
+    dropped keep a suffix it never took (``gpt-oss-120b-medium``).
+    """
+    catalogue = _agy_catalogue()
+    offered = catalogue.get(name) or AGY_EFFORTS.get(name)
     if not offered:
         return name
     return f"{name}-{effort if effort in offered else offered[len(offered) // 2]}"
