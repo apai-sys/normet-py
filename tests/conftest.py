@@ -102,7 +102,23 @@ def pytest_configure(config):
 
     The file's path is worked out here, once: some tests move ``$HOME`` to a folder of
     their own, and a run interrupted inside one would otherwise look for the file there.
+
+    OpenMP is pinned to one thread here for a different reason. ``torch`` ships
+    its own ``libomp.dylib`` and ``lib_lightgbm.dylib`` links the conda one, so
+    a process that imports torch first and lightgbm second loads **two OpenMP
+    runtimes**; the second one's setup segfaults the moment it forms a team.
+    Measured on macOS arm64: ``import torch; import lightgbm; train`` exits 139,
+    while the reverse import order is fine. ``KMP_DUPLICATE_LIB_OK`` and
+    ``torch.set_num_threads(1)`` do not help (the first is Intel-OpenMP only,
+    the second runs after the second runtime is already loaded);
+    ``OMP_NUM_THREADS=1`` does, because it stops either runtime from forming a
+    team at all. It also has to be set *before* the runtimes load, which is
+    what this hook runs ahead of -- a ``conftest`` module-level assignment
+    would be too late once a test module imports torch at collection time.
     """
+    # Set the OpenMP pin on every platform, ahead of any import below.
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     if not _MACOS:
         return
     _kill_cfprefsd()
