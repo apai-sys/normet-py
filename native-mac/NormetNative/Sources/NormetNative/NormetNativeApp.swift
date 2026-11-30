@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-@main
 struct NormetNativeApp: App {
     @State private var model = AppModel()
 
@@ -17,21 +16,7 @@ struct NormetNativeApp: App {
         }
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Open Table…") { openTable() }
-                    .keyboardShortcut("o", modifiers: .command)
-            }
-            CommandMenu("Workflow") {
-                Button("Show or hide the AI assistant") { model.showAssistant.toggle() }
-                    .keyboardShortcut("a", modifiers: [.command, .option])
-                Divider()
-                Button("Train and normalise") { Task { await model.runDoAll() } }
-                    .keyboardShortcut("r", modifiers: [.command])
-                Button("Decompose") { Task { await model.runDecompose() } }
-                Button("Find events") { Task { await model.runEvents() } }
-                Divider()
-                Button("Write the Methods paragraph") { Task { await model.buildMethods() } }
-            }
+            NormetCommands(model: model)
         }
     }
 
@@ -64,8 +49,6 @@ struct NormetNativeApp: App {
             if let panel = options.panel { model.panel = panel }
             return
         }
-        // The panels read a table, a result and a job: fill what can be filled
-        // without a long fit, then render every panel and leave.
         if model.table == nil, let first = model.examples.first {
             await model.load(example: first.key)
         }
@@ -73,13 +56,5 @@ struct NormetNativeApp: App {
         let written = Snapshot.writeAll(model, to: folder)
         print("wrote \(written) panels to \(folder)")
         exit(0)
-    }
-
-    private func openTable() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .spreadsheet]
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await model.load(path: url.path) }
-        }
     }
 }

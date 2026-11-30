@@ -1,0 +1,63 @@
+import Foundation
+import Testing
+
+@testable import NormetNative
+
+@Suite("palette, chart lookup, and launch flags")
+struct UXAndChartTests {
+    @Test func palette_search_prefers_prefix_and_matches_bilingual_terms() {
+        let cmds = [
+            PaletteCommand(id: "a", title: "世界模型", altTitle: "World model", detail: "模型") { _ in },
+            PaletteCommand(id: "b", title: "归一化", altTitle: "Normalise", detail: "工作流") { _ in },
+            PaletteCommand(id: "c", title: "事件", altTitle: "Events", detail: "世界事件") { _ in },
+        ]
+        #expect(PaletteSearch.matches(cmds, query: "world").map(\.id) == ["a"])
+        #expect(PaletteSearch.matches(cmds, query: "归一化").map(\.id) == ["b"])
+        // Both "世界模型" (title prefix match) and "事件" (detail match) contain "世界",
+        // and title prefix ranks first.
+        #expect(PaletteSearch.matches(cmds, query: "世界").map(\.id) == ["a", "c"])
+    }
+
+    @Test func chart_lookup_clamps_indices_and_formats_iso_readout() throws {
+        let raw = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(
+                """
+                {"path":"/tmp/n.csv","rows":3,"shown":3,
+                 "x":["2023-01-01T00:00:00","2023-01-01T01:00:00","2023-01-01T02:00:00"],
+                 "columns":{"observed":[10.5,20.0,30.25],"normalised":[12.0,18.5,25.0]}}
+                """.utf8
+            )
+        )
+        let payload = try #require(SeriesPayload(raw))
+        #expect(SeriesChartLookup.nearestIndex(to: -4.2, count: 3) == 0)
+        #expect(SeriesChartLookup.nearestIndex(to: 1.4, count: 3) == 1)
+        #expect(SeriesChartLookup.nearestIndex(to: 99.0, count: 3) == 2)
+        #expect(SeriesChartLookup.nearestIndex(to: .nan, count: 3) == nil)
+        #expect(SeriesChartLookup.xLabel(payload, at: 1) == "2023-01-01 01:00")
+        let readout = SeriesChartLookup.readout(payload, names: ["observed", "normalised"], at: 1)
+        #expect(readout.contains("2023-01-01 01:00"))
+        #expect(readout.contains("observed: 20"))
+        #expect(readout.contains("normalised: 18.5"))
+    }
+
+    @Test func launch_options_parses_selftest_and_panel_flags() {
+        let opts = LaunchOptions(arguments: [
+            "NormetNative", "--panel", "worldModel", "--selftest", "/tmp/repo",
+        ])
+        #expect(opts.panel == .worldModel)
+        #expect(opts.selftest)
+        #expect(opts.selftestRepo == "/tmp/repo")
+
+        let noRepo = LaunchOptions(arguments: ["NormetNative", "--selftest"])
+        #expect(noRepo.selftest)
+        #expect(noRepo.selftestRepo == nil)
+    }
+
+    @Test func file_drop_extension_filter_accepts_tabular_formats_only() {
+        #expect(NormetFileActions.isSupportedDropURL(URL(fileURLWithPath: "/tmp/a.csv")))
+        #expect(NormetFileActions.isSupportedDropURL(URL(fileURLWithPath: "/tmp/a.PARQUET")))
+        #expect(!NormetFileActions.isSupportedDropURL(URL(fileURLWithPath: "/tmp/a.png")))
+        #expect(!NormetFileActions.isSupportedDropURL(URL(string: "https://example.com/a.csv")!))
+    }
+}

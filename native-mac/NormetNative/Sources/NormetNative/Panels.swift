@@ -4,9 +4,11 @@ import UniformTypeIdentifiers
 
 // MARK: - Root
 
-/// The window: the workflow down the side, the step's own panel beside it.
+/// The window: the workflow down the side, the step's own panel beside it,
+/// native inspector assistant, drag-and-drop file loading, and ⌘K command palette.
 struct RootView: View {
     @Bindable var model: AppModel
+    @State private var dropTargeted = false
 
     var body: some View {
         NavigationSplitView {
@@ -20,7 +22,7 @@ struct RootView: View {
                     }
                 }
             }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 230)
+            .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 240)
             .safeAreaInset(edge: .bottom) {
                 if let info = model.info {
                     Text("normet \(info.version)")
@@ -32,41 +34,86 @@ struct RootView: View {
                 }
             }
         } detail: {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: Design.sectionGap) {
-                            if let error = model.errorText {
-                                ErrorBanner(text: error)
-                            }
-                            panel
-                            if model.busy || model.job != nil {
-                                JobStrip(model: model)
-                            }
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Design.sectionGap) {
+                        if let error = model.errorText {
+                            ErrorBanner(text: error)
                         }
-                        .padding(Design.padding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        panel
+                        if model.busy || model.job != nil {
+                            JobStrip(model: model)
+                        }
                     }
-                    StatusBar(model: model)
+                    .padding(Design.padding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if model.showAssistant {
-                    Divider()
-                    AssistantPanel(model: model)
-                        .frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
-                }
+                StatusBar(model: model)
             }
+            .background(Theme.canvas)
+            .foregroundStyle(Theme.text)
+            .tint(Theme.accent)
+            .navigationTitle((model.panel ?? .data).title(model.language))
+            .navigationSubtitle(
+                model.table.map { ($0.source as NSString).lastPathComponent } ?? ""
+            )
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        model.showPalette = true
+                    } label: {
+                        Label(
+                            model.language.text("Command Palette…", "命令面板…"),
+                            systemImage: "magnifyingglass"
+                        )
+                    }
+                    .help(model.language.text("Command Palette (⌘K)", "命令面板（⌘K）"))
+
                     Button {
                         model.showAssistant.toggle()
                     } label: {
-                        Image(systemName: "sidebar.right")
+                        Label(
+                            model.language.text("AI assistant", "AI 助手"),
+                            systemImage: "sidebar.right"
+                        )
                     }
-                    .help(model.language.text("Show or hide the AI assistant (⌥⌘A)",
-                                               "显示/隐藏 AI 助手（⌥⌘A）"))
+                    .help(
+                        model.showAssistant
+                            ? model.language.text("Hide the AI assistant (⌥⌘A)", "隐藏 AI 助手（⌥⌘A）")
+                            : model.language.text("Show the AI assistant (⌥⌘A)", "显示 AI 助手（⌥⌘A）")
+                    )
                 }
             }
-            .navigationTitle((model.panel ?? .data).title(model.language))
+        }
+        .inspector(isPresented: $model.showAssistant) {
+            AssistantPanel(model: model)
+                .inspectorColumnWidth(min: 320, ideal: 360, max: 520)
+        }
+        .onChange(of: model.showAssistant) { _, shown in
+            guard shown, let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                window.frame.width < 1200
+            else { return }
+            var frame = window.frame
+            frame.size.width = 1200
+            window.setFrame(frame, display: true, animate: true)
+        }
+        .sheet(isPresented: $model.showPalette) {
+            CommandPalette(model: model)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let first = urls.first(where: { NormetFileActions.isSupportedDropURL($0) }) else {
+                return false
+            }
+            Task { await model.load(path: first.path) }
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
         }
         // The launch's own task connects (NormetNativeApp.launch), so a second
         // connect here started a second bridge and split the replies between them.

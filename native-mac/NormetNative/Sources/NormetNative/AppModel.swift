@@ -78,6 +78,21 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
         case .settings: "gearshape"
         }
     }
+
+    var shortcutNumber: Int? {
+        switch self {
+        case .data: 1
+        case .model: 2
+        case .normalise: 3
+        case .decompose: 4
+        case .trend: 5
+        case .events: 6
+        case .worldModel: 7
+        case .rolling: 8
+        case .scm: 9
+        default: nil
+        }
+    }
 }
 
 /// The sidebar's sections: the workflow's own order, then what extends it.
@@ -159,6 +174,7 @@ final class AppModel {
     var assistantBaseURL: String = ""
     /// The assistant's column, shown beside the panel (as cume's is).
     var showAssistant = true
+    var showPalette = false
 
     // Fetching meteorology for a station
     var metSite: String = ""
@@ -369,6 +385,7 @@ final class AppModel {
                 reportPath = job.files.first { $0.hasSuffix(".html") }
             }
         }
+        JobNotice.callBack(language.text("\(job.label) · \(job.state)", "\(job.label) · \(job.state)"))
         await refreshJobs()
     }
 

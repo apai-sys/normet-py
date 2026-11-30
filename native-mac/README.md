@@ -53,12 +53,20 @@ The assistant answers as it goes: the bridge writes each tool call and each mode
 turn as an event on the open request, so the column fills in rather than waiting,
 and the composer's stop button reaches the running answer.
 
-## Checking the layout
+## Checking the layout and smoke tests
 
-`NormetNative --snapshot <folder> --example my1` draws every panel offscreen
-(`ImageRenderer`, 1120×760) and exits — a quick way to see all 21 without a
-window. Buttons and tables, which AppKit backs, come out as placeholders there;
-the live window is the check for those.
+- `NormetNative --selftest [repo-root]` runs a headless end-to-end check against
+  the Python bridge (interpreter, ping, `info`, bundled examples, load,
+  inspect, series, jobs, and unknown-method rejection) and exits non-zero on any
+  failure.
+- `NormetNative --snapshot <folder> --example my1` renders all 21 panels into
+  an offscreen borderless `NSWindow` (`cacheDisplay(in:to:)`, 1120×760) so
+  AppKit-backed controls, tables, and Swift Charts are captured faithfully,
+  then exits.
+- Shortcuts inside the app: `⌘K` opens the bilingual command palette, `⌘1`–`⌘9`
+  jump between core panels, `⌥⌘A` toggles the native assistant inspector,
+  `⇧⌘/` opens the shortcut sheet, `⌘P` prints the active window, and dropping
+  a CSV/TSV/Excel/Parquet/Feather file onto the window loads it directly.
 
 ## The disk image
 
@@ -133,8 +141,9 @@ are a separate step.
 
 ## Tests
 
-`tools/test_app.sh` runs in seconds and needs no engine: the wire models, the chart-point
-reduction and where the engine is found. (It builds, strips the AppleDouble sidecars a checkout on
-exFAT leaves in the bundle, then tests — `codesign` refuses those sidecars, which
-is also why `build_app.sh` strips them before signing.) The bridge's own behaviour is
-covered by `tests/test_native_bridge.py` in the repository's pytest suite.
+`tools/test_app.sh` runs in seconds and needs no engine: wire models, chart
+lookup/reduction, command palette search, launch flags, file-drop filters, and
+engine discovery. (It builds into an APFS `--scratch-path` under `$TMPDIR` so
+exFAT AppleDouble sidecars never interfere with `codesign`.) The bridge's own
+behaviour is covered by `tests/test_native_bridge.py` in the repository's
+pytest suite.

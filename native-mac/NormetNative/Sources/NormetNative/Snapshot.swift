@@ -2,19 +2,14 @@ import AppKit
 import Foundation
 import SwiftUI
 
-/// What the app was launched with.
-///
-/// Three switches, all optional: a panel to open on, a table to load, and a
-/// folder to render every panel into. The last is the visual check — it draws
-/// the panels offscreen, so a screenshot of the app's own views needs no window,
-/// no focus and no screen recording permission:
-///
-///     NormetNative --snapshot /tmp/shots --example my1
+/// Launch flags: optional panel, data path/example, offscreen snapshot folder, or `--selftest`.
 struct LaunchOptions: Sendable, Equatable {
     var panel: Panel?
     var open: String?
     var example: String?
     var snapshot: String?
+    var selftest = false
+    var selftestRepo: String?
 
     init(arguments: [String] = CommandLine.arguments) {
         var index = 1
@@ -34,6 +29,14 @@ struct LaunchOptions: Sendable, Equatable {
             case "--snapshot":
                 snapshot = value
                 index += 2
+            case "--selftest":
+                selftest = true
+                if let value, !value.hasPrefix("--") {
+                    selftestRepo = value
+                    index += 2
+                } else {
+                    index += 1
+                }
             default:
                 index += 1
             }
@@ -41,12 +44,12 @@ struct LaunchOptions: Sendable, Equatable {
     }
 }
 
-/// Draws one panel at a fixed size and writes it as a PNG.
+/// Draws every panel offscreen via an NSWindow + `cacheDisplay` so AppKit-backed controls
+/// (`Table`, `Slider`, buttons) render cleanly instead of placeholders.
 @MainActor
 enum Snapshot {
     static let size = CGSize(width: 1120, height: 760)
 
-    /// Every panel, in the sidebar's order, as `<folder>/<index>_<panel>.png`.
     static func writeAll(_ model: AppModel, to folder: String) -> Int {
         let url = URL(fileURLWithPath: folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -55,24 +58,41 @@ enum Snapshot {
             model.panel = panel
             let view = PanelCanvas(model: model, panel: panel)
                 .frame(width: size.width, height: size.height)
-                .background(Color(nsColor: .windowBackgroundColor))
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            guard let image = renderer.nsImage,
-                  let tiff = image.tiffRepresentation,
-                  let bitmap = NSBitmapImageRep(data: tiff),
-                  let png = bitmap.representation(using: .png, properties: [:])
-            else { continue }
+                .background(Theme.canvas)
+                .foregroundStyle(Theme.text)
+                .tint(Theme.accent)
+            guard let png = renderPNG(view, size: size) else { continue }
             let name = String(format: "%02d_%@.png", index, panel.rawValue)
             try? png.write(to: url.appendingPathComponent(name))
             written += 1
         }
         return written
     }
+
+    private static func renderPNG(_ view: some View, size: CGSize) -> Data? {
+        let rect = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: rect,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view)
+        host.frame = rect
+        window.contentView = host
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        guard let targetView = window.contentView,
+            let rep = targetView.bitmapImageRepForCachingDisplay(in: targetView.bounds)
+        else { return nil }
+        targetView.cacheDisplay(in: targetView.bounds, to: rep)
+        return rep.representation(using: .png, properties: [:])
+    }
 }
 
-/// One panel with the window's chrome around it, so a snapshot reads as the app
-/// does: the section's title above, the panel's own content below.
+/// One panel with the window's chrome around it, so a snapshot reads as the app does.
 struct PanelCanvas: View {
     @Bindable var model: AppModel
     var panel: Panel
@@ -90,10 +110,6 @@ struct PanelCanvas: View {
             .padding(.top, 18)
             .padding(.bottom, 10)
             Divider()
-            // No ScrollView here: `ImageRenderer` draws one as its own empty
-            // box, so the panel's content would not appear at all. The panels fit
-            // the snapshot size; a long one is clipped, which is what a review
-            // of the layout needs anyway.
             PanelBody(model: model, panel: panel)
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
