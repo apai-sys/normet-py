@@ -702,8 +702,24 @@ def jepa_select_donors(
 
     out_df = pd.DataFrame(rows)
     if return_weights and selected_units:
-        X_mat = np.column_stack([_flat_centered(deweathered[u]) for u in selected_units])
-        w_sol = solve_simplex_weights_fast(X_mat, t_lat, l2_penalty=float(l2_penalty))
+        common_all = t_times
+        for u in selected_units:
+            common_all = common_all.intersection(patch_times_map[u])
+        if len(common_all) >= 3:
+            t_vec = _flat_centered(t_mat[t_times.get_indexer(common_all)])
+            X_mat = np.column_stack(
+                [
+                    _flat_centered(deweathered[u][patch_times_map[u].get_indexer(common_all)])
+                    for u in selected_units
+                ]
+            )
+        else:
+            sel_min = min(len(deweathered[u]) for u in [treated_unit, *selected_units])
+            t_vec = _flat_centered(t_mat[-sel_min:])
+            X_mat = np.column_stack(
+                [_flat_centered(deweathered[u][-sel_min:]) for u in selected_units]
+            )
+        w_sol = solve_simplex_weights_fast(X_mat, t_vec, l2_penalty=float(l2_penalty))
         w_map = dict(zip(selected_units, w_sol, strict=True))
         out_df["weight"] = out_df["unit"].map(lambda u: float(w_map.get(u, 0.0)))
     return out_df

@@ -57,7 +57,7 @@ def test_transport_adjusted_scm_missing_exposure_is_dropped_and_hac_valid(
 
 
 def test_separable_world_model_ill_conditioned_mixing_matrix_fallback(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rng = np.random.default_rng(0)
     df = pd.DataFrame(
@@ -68,7 +68,7 @@ def test_separable_world_model_ill_conditioned_mixing_matrix_fallback(
         }
     ).set_index("date")
 
-    model = SeparableWorldModel(species=["y1", "y2"])
+    model = SeparableWorldModel()
 
     import normet.world_model.latent_wm as lwm
 
@@ -76,9 +76,9 @@ def test_separable_world_model_ill_conditioned_mixing_matrix_fallback(
         return 1e8
 
     monkeypatch.setattr(lwm.np.linalg, "cond", fake_cond)
-    model.fit(df, target_cols=["y1", "y2"], met_cols=[])
+    with pytest.warns(RuntimeWarning, match="ill-conditioned"):
+        model.fit(df, target_cols=["y1", "y2"], met_cols=[])
 
-    assert "ill-conditioned" in caplog.text
     # W should be fallback identity
     np.testing.assert_array_equal(model._W, np.eye(2))
 
