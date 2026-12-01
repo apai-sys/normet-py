@@ -59,8 +59,7 @@ OUT = os.path.join(HERE, "figures" if LANG == "en" else f"figures_{LANG}")
 os.makedirs(OUT, exist_ok=True)
 SIZE = (1320, 860)
 
-#: MY1's meteorology: every column but the target. atmos_pres is not among the
-#: names the window recognises as meteorological, so it is ticked by hand.
+#: MY1's meteorology: every column but the target.
 MY1_MET = ["ws", "wd", "temp", "RH", "atmos_pres", "blh", "tcc", "tp", "ssrd"]
 
 
@@ -170,7 +169,7 @@ def main_figures(app):
 
     print("normalise")
     win.show_panel_page("Normalise")  # the panel's page for the step
-    tick(win.norm_vars, MY1_MET)  # Met only leaves atmos_pres out; it is meteorology
+    tick(win.norm_vars, MY1_MET)
     win.norm_quantiles.setChecked(True)
     win.norm_samples.setValue(300)
     win._run_normalise()

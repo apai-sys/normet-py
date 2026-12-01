@@ -6,7 +6,82 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+- **The macOS app is redesigned** in the style of its sibling apps: centred
+  pages of cards, an accent-wash sidebar with the open table and Settings pinned
+  at its foot, a new Overview page, empty states that lead to the next step,
+  stat tiles, a job card and a status bar, a restyled command palette and
+  assistant column, and a Settings window, in light and dark, English and
+  Chinese. The polar bins are drawn as a wind rose and partial dependence as one
+  chart a variable on a shared y axis. World model is listed under Workflow,
+  after Events. `--snapshot` renders the whole window and takes `--appearance`,
+  `--language` and `--assistant`.
+- **Fits from the macOS app include the calendar.** `date_unix`, `day_julian`,
+  `weekday` and `hour` join the ticked covariates and by default only the
+  covariates are resampled, as in the Qt window, so the app's results differ from
+  earlier ones. Each of the four can be unticked under the covariates; an emission
+  decomposition needs at least one, and the Methods paragraph names only those the
+  model saw.
+- **The macOS app trains on Model and normalises on Normalise.** Model fits and
+  saves the model and shows its held-out R², RMSE and bias. Normalise chooses the
+  method (Monte Carlo or Double-ML), the variables to resample, whether they are
+  drawn from the open table or from a dataset of your own, and the number of draws.
+  "Weather draws" is now "Resample draws" and "De-weathering" is "Normalisation".
+- **The macOS app shows the backend's parameters** under the backend selector:
+  LightGBM's search trials, folds, boosting rounds, early stopping, learning-rate
+  and leaf ranges and fold type; FLAML's search trials, learners, metric and
+  validation; and the data split, training share and seed. Decompose and
+  Double-ML use the same settings. The defaults are the library's.
+
+### Fixed
+- macOS app: the normalised series was constant. The model was fitted on the
+  weather alone and all of it was resampled, so no trend or event could be read.
+- macOS app: the trend step never showed a result. The bridge read a missing
+  p-value attribute and wrote `NaN`, which the app cannot decode; replies are now
+  strict JSON (`null` for an undefined number), and the slope's 95 % interval per
+  year is shown (block bootstrap when it ran, else Theil–Sen's).
+- macOS app: decompose now reads the data table rather than `normalised.csv`;
+  the benchmark and multi-receptor inversion results are read from where the
+  engine writes them; a later job no longer replaces the normalised series; the
+  target cannot remain a covariate; the trend and polar pickers stay on columns
+  that exist; the Jobs list no longer shows the exported examples as a job; and
+  partial dependence is charted per variable instead of as one line.
+- macOS app: the Methods paragraph no longer reports a search of "None" trials,
+  describes the Double-ML engine when it is chosen (fitted fold by fold, with no
+  held-out split to claim), says when the draws came from another dataset, names
+  the record's time step and follows the interface language.
+- macOS app: the Rolling page drew only the first two windows and said each was
+  fitted on its own. It now says what runs (one model, each window resampled from
+  its own period) and charts the mean of the windows covering each time step.
+- macOS app: the sidebar keeps the selected page in view, and a failed job's long
+  error lines wrap instead of running off the card.
+- macOS app: a finished job's time kept growing on the Jobs page, and every earlier
+  job read as "unknown" after the app restarted. The bridge now records each job's
+  end.
+- macOS app: reopening the window, or reconnecting, left the earlier engine
+  process running. The app now starts once, keeps one engine and stops the one it
+  replaces; reconnecting waits until a running job or answer has finished.
+- `native-mac/tools/build_app.sh` failed to sign the app bundle on an exFAT volume:
+  `codesign` rejected the `._*` sidecar beside the executable. The script now removes
+  the sidecars inside the assembled bundle before signing.
+- **`atmos_pres` and other meteorology under longer names are preselected.** The
+  macOS app, the window and the assistant's readings now share one list of column
+  names (`normet.utils.columns`), matched as whole names: it adds `atmos_pres`,
+  `air_temp`, `dew_point`, `wind_speed`, `cloud_cover` and the like, and `*_era5`
+  columns. The window and the app therefore tick, and resample, more columns by
+  default than before, so default results on such tables differ. The app matched
+  name fragments, which also offered `cloud_cover`, `count` or `concentration` as
+  the target and took `species` for meteorology.
+
 ### Added
+- **`normet train` and `normet normalise`** run the two steps of `do-all` on their
+  own: `train` fits one model and saves it as a run archive, and `normalise`
+  applies a saved model, with the same numbers as `do-all` under the same
+  settings. `normalise` and `do-all` accept `--resample-data`, a table to draw the
+  resampled variables from instead of the record.
+- **`--model-config`** on `do-all`, `train` and `decompose` passes the backend's
+  settings as a JSON object, and `decompose` gains `--split-method` and
+  `--train-fraction`.
 - **Optional Rust kernels for Theil–Sen, CRPS and trajectory angles**:
   `nm.theil_sen(..., backend="rust")` runs the same estimator through the
   `normet_rust` extension built from `rust/normet-python` on top of the pure

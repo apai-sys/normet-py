@@ -67,6 +67,33 @@ def test_the_paragraph_in_chinese():
     assert "R² = 0.88" in text and "Shapley 值归因" in text and "参考文献" in text
 
 
+@pytest.mark.parametrize(
+    ("calendar", "said_en", "said_zh"),
+    [
+        (
+            ["hour", "weekday", "day_julian", "date_unix"],
+            "temp) and the calendar (trend, day of year, weekday and hour). 75%",
+            "和日历变量（趋势、年内日序、星期、小时）为预测变量，",
+        ),
+        (
+            ["hour", "date_unix"],
+            "temp) and the calendar (trend and hour). 75%",
+            "和日历变量（趋势、小时）为预测变量，",
+        ),
+        (
+            [],
+            "temp), with no calendar predictors. 75%",
+            "为预测变量（不含日历变量），",
+        ),
+    ],
+)
+def test_the_paragraph_claims_only_the_calendar_the_model_saw(calendar, said_en, said_zh):
+    call = {**INFO["ran"]["build_model"], "covariates": ["ws", "wd", "temp", *calendar]}
+    info = {**INFO, "ran": {"build_model": call}}
+    assert said_en in methods_paragraph(info, "en")
+    assert said_zh in methods_paragraph(info, "zh")
+
+
 @pytest.fixture(scope="module")
 def qapp():
     pytest.importorskip("PySide6")
@@ -233,6 +260,43 @@ def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needl
     info = {**INFO, "ran": {"build_model": INFO["ran"]["build_model"], key: call}}
     assert needle_en in methods_paragraph(info, "en")
     assert needle_zh in methods_paragraph(info, "zh")
+
+
+@pytest.mark.parametrize("key", ["normalise", "dml_normalise_frame"])
+def test_the_paragraph_says_when_another_dataset_was_resampled(key):
+    step = {
+        "n_samples": 50,
+        "variables_resample": ["ws", "wd"],
+        "resample_rows": 8760,
+        "resample_start": "2019-01-01",
+        "resample_end": "2019-12-31",
+    }
+    info = {**INFO, "ran": {"build_model": INFO["ran"]["build_model"], key: step}}
+    en, zh = methods_paragraph(info, "en"), methods_paragraph(info, "zh")
+    assert "a separate dataset of 8,760 rows, 2019-01-01 to 2019-12-31" in en
+    assert "from the record itself" not in en
+    assert "另一份数据集（8,760 行，2019-01-01 至 2019-12-31）" in zh
+    assert "None" not in en and "None" not in zh
+
+    # A dataset without dates has no span to name.
+    undated = {k: v for k, v in step.items() if k not in ("resample_start", "resample_end")}
+    info = {**INFO, "ran": {"build_model": INFO["ran"]["build_model"], key: undated}}
+    assert "a separate dataset of 8,760 rows" in methods_paragraph(info, "en")
+    assert "（8,760 行）" in methods_paragraph(info, "zh")
+
+
+def test_a_fold_by_fold_model_claims_no_held_out_rows():
+    build = {**INFO["ran"]["build_model"], "out_of_fold": True}
+    info = {
+        **INFO,
+        "test": {},
+        "ran": {"build_model": build, "dml_normalise_frame": {"n_samples": 50}},
+    }
+    en, zh = methods_paragraph(info, "en"), methods_paragraph(info, "zh")
+    assert "fitted fold by fold" in en and "held out" not in en
+    assert "模型逐折拟合" in zh and "留作检验" not in zh
+    # Neither named, so the engine's defaults are what ran.
+    assert "cutoff 30.0 d" in en and "each of 5 contiguous blocks" in en
 
 
 def test_the_paragraph_names_the_decomposition_engine():

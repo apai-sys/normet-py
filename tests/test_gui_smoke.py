@@ -37,6 +37,36 @@ def _no_map_tiles(monkeypatch):
     monkeypatch.setattr(_basemap, "tile_mosaic", lambda *args, **kwargs: None)
 
 
+def test_a_loaded_table_ticks_meteorology_under_its_longer_names(qapp):
+    import pandas as pd
+    from PySide6.QtCore import Qt
+
+    from normet.gui.main_window import MainWindow
+
+    frame = pd.DataFrame({"date": pd.date_range("2023-01-01", periods=48, freq="h")})
+    for name in ("count", "NO2", "ws", "atmos_pres", "air_temp", "temp_era5", "species"):
+        frame[name] = range(48)
+
+    win = MainWindow()
+    try:
+        win._ingest(frame, "names")
+        ticked = [
+            win.feature_list.item(i).text()
+            for i in range(win.feature_list.count())
+            if win.feature_list.item(i).checkState() == Qt.CheckState.Checked
+        ]
+        assert win.target_combo.currentText() == "NO2"
+        assert ticked == ["ws", "atmos_pres", "air_temp", "temp_era5"]
+        win._check_met_only()
+        assert [
+            win.feature_list.item(i).text()
+            for i in range(win.feature_list.count())
+            if win.feature_list.item(i).checkState() == Qt.CheckState.Checked
+        ] == ticked
+    finally:
+        win.close()
+
+
 def test_main_window_example_flow(qapp):
     from normet.gui.main_window import MainWindow
 

@@ -45,7 +45,7 @@ MCP server for AI assistants and a desktop app build on the same API.
 | `nm.HarmonicCounterfactual` / `nm.HarmonicCounterfactualResult` | Econometric harmonic/calendar counterfactual for policy evaluation — 168-D day-of-week × hour, fleet-renewal trend, Fourier harmonics, optional meteorological covariates, time-blocked `alpha_ridge="auto"` CV, parametric or moving-block bootstrap p10/p90 bands |
 | `nm.placebo_in_space` / `nm.placebo_in_time` / `nm.rmspe_ratio_test` | Placebo significance tests (with pre-MSPE screening & strict pre-cutoff slicing) and Abadie's RMSPE-ratio test |
 | `nm.uncertainty_bands` | Rescaled subsampling / cloned replacement / moving-block bootstrap and jackknife confidence intervals |
-| `nm.do_all` | End-to-end pipeline in one call |
+| `nm.do_all` | End-to-end pipeline in one call; on the command line, `normet train` and `normet normalise` run its two steps on their own, so one saved model can be normalised again with other resampled variables or another dataset (`--resample-data`) |
 | `nm.do_all_unc` | End-to-end pipeline with model-ensemble uncertainty bands |
 | `nm.do_all_multisite` | Parallel per-site pipelines |
 | `nm.pdp` / `nm.pdp_grid` | Partial-dependence values (`nm.pdp`, including Chronos-2 quantile envelopes) and their plot grid (`nm.pdp_grid`) |

@@ -13,8 +13,13 @@ from __future__ import annotations
 
 from typing import Any
 
-#: The calendar variables normet adds to every model.
+#: The calendar variables normet derives from the timestamps.
 CALENDAR = ("date_unix", "day_julian", "weekday", "hour")
+
+_CALENDAR_WORDS = {
+    "en": ("trend", "day of year", "weekday", "hour"),
+    "zh": ("趋势", "年内日序", "星期", "小时"),
+}
 
 REFERENCES = {
     "en": [
@@ -60,12 +65,41 @@ def _met(covariates: list[str] | None) -> list[str]:
     return [c for c in (covariates or []) if c not in CALENDAR]
 
 
+def _calendar_words(covariates: list[str] | None, lang: str) -> list[str]:
+    """The calendar variables a model was given, in words.
+
+    The macOS app lets each one be left out, and a paragraph must not claim a
+    predictor the model never saw. A call that recorded no covariates keeps all four.
+    """
+    return [
+        word
+        for name, word in zip(CALENDAR, _CALENDAR_WORDS[lang], strict=True)
+        if not covariates or name in covariates
+    ]
+
+
+def _pool_words(call: dict[str, Any], lang: str) -> str | None:
+    """A resample dataset other than the record, in words; None for the record itself."""
+    rows = call.get("resample_rows")
+    if not rows:
+        return None
+    start, end = call.get("resample_start"), call.get("resample_end")
+    if lang == "zh":
+        span = f"，{start} 至 {end}" if start and end else ""
+        return f"另一份数据集（{int(rows):,} 行{span}）"
+    span = f", {start} to {end}" if start and end else ""
+    return f"a separate dataset of {int(rows):,} rows{span}"
+
+
 def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
     """The Methods paragraph of a session, or None when no model has been made.
 
     ``info``: ``version``; ``rows``, ``start``, ``end``, ``step`` (the record's time step
     in words: "hourly", "daily"...); ``target``; ``ran`` -- each step's call as it ran,
-    by function name, its keyword arguments and ``args`` its positional ones; ``test`` --
+    by function name, its keyword arguments and ``args`` its positional ones (a
+    ``build_model`` call marked ``out_of_fold`` had no train/test split, and a
+    normalisation with ``resample_rows`` drew from a dataset other than the record);
+    ``test`` --
     the held-out ``r2``, ``rmse`` and ``n``; ``chronos_pct`` -- the forecast's shift, as a
     share of the prediction, when the weather is shuffled (Chronos-2)."""
     ran: dict[str, dict[str, Any]] = info.get("ran") or {}
@@ -123,35 +157,61 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             cites.append(REFERENCES["lightgbm"])
             how_en = f"with LightGBM (Ke et al., 2017), its hyperparameters chosen by a random search of {trials} trials"
             how_zh = f"用 LightGBM（Ke 等，2017）构建，超参数经 {trials} 次随机搜索选定"
+        words = _calendar_words(call.get("covariates"), "zh" if zh else "en")
+        # DML fits a model per fold and holds no test set out.
+        folded = bool(call.get("out_of_fold"))
         if zh:
-            out.append(
-                f"以 {len(met)} 个气象变量（{_names(met, 'zh')}）和日历变量（趋势、年内日序、"
-                f"星期、小时）为预测变量，{how_zh}，建立了 {target} 的梯度提升树模型。"
-                f"{frac:.0%} 的数据行（{_SPLITS['zh'].get(split, split)}"
-                + (f"，随机种子 {seed}" if seed is not None else "")
-                + "）用于训练，其余留作检验"
-                + (
-                    f"，模型在留出集上的 R² = {test['r2']:.2f}，RMSE = {test['rmse']:.2f}"
-                    f"（n = {int(test['n']):,}）。"
-                    if test
-                    else "。"
-                )
+            predictors = (
+                f"和日历变量（{_names(words, 'zh')}）为预测变量"
+                if words
+                else "为预测变量（不含日历变量）"
             )
+            fitted = (
+                f"以 {len(met)} 个气象变量（{_names(met, 'zh')}）{predictors}，"
+                f"{how_zh}，建立了 {target} 的梯度提升树模型"
+            )
+            if folded:
+                out.append(f"{fitted}；模型逐折拟合，每个时刻由未见过它的模型预测。")
+            else:
+                out.append(
+                    f"{fitted}。{frac:.0%} 的数据行（{_SPLITS['zh'].get(split, split)}"
+                    + (f"，随机种子 {seed}" if seed is not None else "")
+                    + "）用于训练，其余留作检验"
+                    + (
+                        f"，模型在留出集上的 R² = {test['r2']:.2f}，RMSE = {test['rmse']:.2f}"
+                        f"（n = {int(test['n']):,}）。"
+                        if test
+                        else "。"
+                    )
+                )
         else:
-            out.append(
-                f"A gradient-boosted tree model of {target} was trained {how_en}, on "
-                f"{len(met)} meteorological predictors ({_names(met, 'en')}) and the calendar "
-                f"(trend, day of year, weekday and hour). {frac:.0%} of the rows, "
-                f"{_SPLITS['en'].get(split, split)}"
-                + (f" (seed {seed})" if seed is not None else "")
-                + ", were used for training and the rest held out"
-                + (
-                    f"; on the held-out rows the model reached R² = {test['r2']:.2f} and "
-                    f"RMSE = {test['rmse']:.2f} (n = {int(test['n']):,})."
-                    if test
-                    else "."
-                )
+            predictors = (
+                f" and the calendar ({_names(words, 'en')})"
+                if words
+                else ", with no calendar predictors"
             )
+            fitted = (
+                f"A gradient-boosted tree model of {target} was trained {how_en}, on "
+                f"{len(met)} meteorological predictors ({_names(met, 'en')}){predictors}"
+            )
+            if folded:
+                out.append(
+                    f"{fitted}; it was fitted fold by fold, each point being predicted by a "
+                    "model that had not seen it."
+                )
+            else:
+                out.append(
+                    f"{fitted}. {frac:.0%} of the rows, "
+                    f"{_SPLITS['en'].get(split, split)}"
+                    + (f" (seed {seed})" if seed is not None else "")
+                    + ", were used for training and the rest held out"
+                    + (
+                        f"; on the held-out rows the model reached R² = {test['r2']:.2f} and "
+                        f"RMSE = {test['rmse']:.2f} (n = {int(test['n']):,})."
+                        if test
+                        else "."
+                    )
+                )
     else:
         call = ran["load_estimator"]
         args = call.get("args") or []
@@ -182,10 +242,12 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         n = call.get("n_samples")
         res = list(call.get("variables_resample") or [])
         q = call.get("return_quantiles")
+        pool = _pool_words(call, "zh" if zh else "en")
         if zh:
+            source = pool + "中" if pool else "记录本身"
             out.append(
-                f"归一化序列为 {n} 次预测的平均：每次将 {_names(res, 'zh')} 整体替换为从记录"
-                f"本身随机（有放回）抽取的一行，其余预测变量保持观测值（Grange 等，2018；"
+                f"归一化序列为 {n} 次预测的平均：每次将 {_names(res, 'zh')} 整体替换为从{source}"
+                f"随机（有放回）抽取的一行，其余预测变量保持观测值（Grange 等，2018；"
                 f"Grange 和 Carslaw，2019）"
                 + ("，并保留各次预测的 5%、25%、75% 和 95% 分位数。" if q else "。")
             )
@@ -193,7 +255,8 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             out.append(
                 f"The normalised series was the mean of {n} predictions, in each of which "
                 f"{_names(res, 'en')} were replaced together by a row drawn at random, with "
-                "replacement, from the record itself, the other predictors keeping their "
+                f"replacement, from {pool or 'the record itself'}, "
+                "the other predictors keeping their "
                 "observed values (Grange et al., 2018; Grange and Carslaw, 2019)"
                 + (
                     "; the 5th, 25th, 75th and 95th percentiles of the predictions were kept."
@@ -262,18 +325,22 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
     elif "dml_normalise_frame" in ran:
         call = ran["dml_normalise_frame"]
         n = call.get("n_samples")
-        cutoff = call.get("cutoff_days")
-        splits = call.get("n_splits")
+        # A call that named neither ran with the engine's defaults.
+        cutoff = call.get("cutoff_days", 30.0)
+        splits = call.get("n_splits", 5)
+        pool = _pool_words(call, "zh" if zh else "en")
         if zh:
             out.append(
-                f"归一化序列来自 Double-ML 去气象化：低频干扰基（cutoff {cutoff} 天）被"
+                f"归一化序列来自 Double-ML 归一化：低频干扰基（cutoff {cutoff} 天）被"
                 f"partial out，{splits} 个连续块各自样本外预测，共 {n} 次抽样。"
+                + (f"重采样变量取自{pool}。" if pool else "")
             )
         else:
             out.append(
-                "The normalised series was the Double-ML de-weathering: a low-frequency "
+                "The normalised series was the Double-ML normalisation: a low-frequency "
                 f"nuisance basis (cutoff {cutoff} d) was partialled out and each of {splits} "
                 f"contiguous blocks predicted out of fold, over {n} draws."
+                + (f" The resampled variables were drawn from {pool}." if pool else "")
             )
 
     # -- decomposition ---------------------------------------------------------------

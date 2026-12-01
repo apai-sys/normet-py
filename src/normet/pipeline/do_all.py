@@ -875,22 +875,35 @@ def do_all(
     # ``impute="none"`` caller had its gaps filled behind its back. Letting
     # ``build_model`` do the single preparation, with the settings forwarded,
     # makes the fitted frame and the returned one the same frame.
+    df_prep, model = _fit_single(df, _cfg)
+    out = _normalise_single(df_prep, model, _cfg)
+
+    log.info("do_all finished: %d timestamps", len(out))
+    return out, model, df_prep
+
+
+def _fit_single(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object]:
+    """Prepare and train as :func:`do_all`'s standard path does.
+
+    ``normet train`` calls this too, so a model fitted on its own is the model
+    ``do_all`` would have fitted.
+    """
     df_prep, model = build_model(
         df=df,
-        target=_cfg.target_cols[0],
-        backend=_cfg.backend,
-        covariates=_cfg.covariates,
-        split_method=_cfg.split_method,
-        train_fraction=_cfg.train_fraction,
-        model_config=_cfg.model_config,
-        seed=_cfg.seed,
-        n_cores=_cfg.n_cores,
-        verbose=_cfg.verbose,
-        cache=_cfg.cache,
-        impute=_cfg.impute,
-        max_gap=_cfg.max_gap,
-        embargo=_prepare_embargo(_cfg.embargo),
-        log_transform=bool(_cfg.log_transform),
+        target=cfg.target_cols[0],
+        backend=cfg.backend,
+        covariates=cfg.covariates,
+        split_method=cfg.split_method,
+        train_fraction=cfg.train_fraction,
+        model_config=cfg.model_config,
+        seed=cfg.seed,
+        n_cores=cfg.n_cores,
+        verbose=cfg.verbose,
+        cache=cfg.cache,
+        impute=cfg.impute,
+        max_gap=cfg.max_gap,
+        embargo=_prepare_embargo(cfg.embargo),
+        log_transform=bool(cfg.log_transform),
     )
     log.info(
         "Data prepared: %d rows (%d training, %d testing)",
@@ -898,42 +911,47 @@ def do_all(
         int((df_prep["set"] == "training").sum()) if "set" in df_prep.columns else len(df_prep),
         int((df_prep["set"] == "testing").sum()) if "set" in df_prep.columns else 0,
     )
-    log.info("Model trained with backend=%s", _cfg.backend)
+    log.info("Model trained with backend=%s", cfg.backend)
+    return df_prep, model
 
-    out = normalise(
+
+def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -> pd.DataFrame:
+    """Normalise a prepared frame with its model as :func:`do_all`'s standard path does.
+
+    ``normet normalise`` calls this too, so normalising a saved model gives the
+    series ``do_all`` would have written under the same settings.
+    """
+    return normalise(
         df=df_prep,
         model=model,
-        covariates=_cfg.covariates or [c for c in df_prep.columns if c not in {"value"}],
-        variables_resample=_cfg.variables_resample,
-        n_samples=_cfg.n_samples,
-        aggregate=_cfg.aggregate,
-        seed=_cfg.seed,
-        n_cores=_cfg.n_cores,
-        resample_df=_cfg.resample_df,
-        memory_save=_cfg.memory_save,
-        verbose=_cfg.verbose,
-        log_transform=_cfg.log_transform,
-        back_transform=_cfg.back_transform,
-        smearing_factor=_cfg.smearing_factor,
-        paired=_cfg.paired,
-        paired_floor=_cfg.paired_floor,
-        return_quantiles=_cfg.return_quantiles,
-        return_mc_se=_cfg.return_mc_se,
-        stratify_by=_cfg.stratify_by,
-        conditional_k=_cfg.conditional_k,
-        conditional_on=_cfg.conditional_on,
-        resample_pools=_cfg.resample_pools,
-        sampling=_cfg.sampling,
-        block_hours=_cfg.block_hours,
-        control_variates=_cfg.control_variates,
-        block_mode=_cfg.block_mode,
-        method=_cfg.method,
-        n_strata=int(_cfg.n_strata),
-        cache=_cfg.cache,
+        covariates=cfg.covariates or [c for c in df_prep.columns if c not in {"value"}],
+        variables_resample=cfg.variables_resample,
+        n_samples=cfg.n_samples,
+        aggregate=cfg.aggregate,
+        seed=cfg.seed,
+        n_cores=cfg.n_cores,
+        resample_df=cfg.resample_df,
+        memory_save=cfg.memory_save,
+        verbose=cfg.verbose,
+        log_transform=cfg.log_transform,
+        back_transform=cfg.back_transform,
+        smearing_factor=cfg.smearing_factor,
+        paired=cfg.paired,
+        paired_floor=cfg.paired_floor,
+        return_quantiles=cfg.return_quantiles,
+        return_mc_se=cfg.return_mc_se,
+        stratify_by=cfg.stratify_by,
+        conditional_k=cfg.conditional_k,
+        conditional_on=cfg.conditional_on,
+        resample_pools=cfg.resample_pools,
+        sampling=cfg.sampling,
+        block_hours=cfg.block_hours,
+        control_variates=cfg.control_variates,
+        block_mode=cfg.block_mode,
+        method=cfg.method,
+        n_strata=int(cfg.n_strata),
+        cache=cfg.cache,
     )
-
-    log.info("do_all finished: %d timestamps", len(out))
-    return out, model, df_prep
 
 
 def do_all_unc(

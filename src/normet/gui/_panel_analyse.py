@@ -28,7 +28,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ._constants import MET_DEFAULTS, TIME_VARS
+from normet.utils.columns import is_met
+
+from ._constants import TIME_VARS
 from ._lists import ALL_TIP, _checked_items, _fill_checklist, _toggle_all
 from ._widgets import (
     NoWheelComboBox,
@@ -876,8 +878,8 @@ class AnalysePanelMixin(QMainWindow):
     def _set_norm_vars_met_only(self) -> None:
         for i in range(self.norm_vars.count()):
             item = self.norm_vars.item(i)
-            is_met = item.text().lower() in MET_DEFAULTS or item.text() in MET_DEFAULTS
-            item.setCheckState(Qt.CheckState.Checked if is_met else Qt.CheckState.Unchecked)
+            met = is_met(item.text())
+            item.setCheckState(Qt.CheckState.Checked if met else Qt.CheckState.Unchecked)
 
     def _selected_norm_vars(self) -> list[str]:
         return _checked_items(self.norm_vars)
@@ -892,11 +894,7 @@ class AnalysePanelMixin(QMainWindow):
         for i in range(self.pdp_vars.count()):
             item = self.pdp_vars.item(i)
             text = item.text()
-            matches = (
-                text in names
-                if names is not None
-                else (text.lower() in MET_DEFAULTS or text in MET_DEFAULTS)
-            )
+            matches = text in names if names is not None else is_met(text)
             if matches:
                 item.setCheckState(state)
 

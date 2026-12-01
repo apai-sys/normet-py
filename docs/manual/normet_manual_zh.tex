@@ -1069,18 +1069,25 @@ PDP      & 每个变量一幅部分依赖图 & 计算 PDP \\
 可以当目标或预测变量。目标预设为第一个名字像污染物的列（\PMtwo{}、PM10、\NOtwo{}、O3、SO2、
 CO、NOx），预测变量预设为被认作气象的列：
 \begin{center}\small
-\code{u10 v10 d2m t2m blh sp ssrd tcc tp rh2m ws wd temp rh pressure}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.68\linewidth}@{}}
+\toprule
+风 & \code{ws wd u10 v10 ws10 wd10 wspd wdir wspm \mbox{wind\_speed} windspeed \mbox{wind\_speed\_10m} \mbox{wind\_dir} winddir \mbox{wind\_direction} \mbox{wind\_direction\_10m}} \\
+温度与湿度 & \code{t2m temp temperature \mbox{temperature\_2m} \mbox{air\_temp} \mbox{air\_temperature} d2m dewp dewpoint \mbox{dew\_point} \mbox{dew\_point\_2m} rh rh2m humidity \mbox{relative\_humidity} \mbox{relative\_humidity\_2m}} \\
+边界层与气压 & \code{blh pblh \mbox{boundary\_layer\_height} mixdepth sp msl slp pres pressure \mbox{surface\_pressure} \mbox{atmos\_pres}} \\
+天空与降水 & \code{ssr ssrd srad solar \mbox{shortwave\_radiation} tcc cloud \mbox{cloud\_cover} \mbox{ceil\_hgt} visibility tp rain rainfall precip precipitation} \\
+\bottomrule
+\end{tabular}
 \end{center}
-（匹配不区分大小写）。\emph{全部}把预测变量全勾上——已全勾时再点一次就全取消——\emph{仅
+按完整列名匹配，不区分大小写；这些名字后面带 \code{\_era5} 也认。\emph{全部}把预测变量全勾上——已全勾时再点一次就全取消——\emph{仅
 气象}只勾气象变量。目标即便勾上，也从不作为预测变量。四个日历变量自动进每个模型，不在列表
 里出现。
 
-\note{换了名字的气象列认不出来，得手动勾——MY1 里就是 \code{atmos\_pres}。\tab{归一化}页
-上的\emph{仅气象}也一样（第\ref{ch:normalise}章）。}
+\note{换了名字的气象列认不出来，得手动勾。\tab{归一化}页上的\emph{仅气象}也一样
+（第\ref{ch:normalise}章）。}
 
 \screenshot{ui_data.png}{从\tab{文件 $\rightarrow$ 载入示例}打开 MY1：2020-01-01 至
 2020-08-31 共 5,793 个逐时行、11 列，无缺失值。示例设好了论文的目标 \NOtwo{} 及其九个气象
-预测变量（其中 \code{atmos\_pres} 的名字窗口不认识）。\tab{概览}页把每一列画成热图（各自
+预测变量。\tab{概览}页把每一列画成热图（各自
 按自身范围缩放），下方是所选的序列（此处为 \NOtwo{} 日均）。}{fig:data}
 
 \tab{数据}标签页有四个子页。\tab{概览}一眼看全整条记录：在图上拖选一段时间，或点选光标下

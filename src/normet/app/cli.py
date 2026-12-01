@@ -5,6 +5,8 @@ Command-line interface for ``normet``.
 Subcommands wrap the most common library entry points:
 
 - ``normet do-all <input.csv> ...``
+- ``normet train <input.csv> ...``
+- ``normet normalise <run.joblib> ...``
 - ``normet decompose <input.csv> ...``
 - ``normet deweather <input.csv> ...``
 - ``normet impute <input.csv> ...``
@@ -15,9 +17,10 @@ Subcommands wrap the most common library entry points:
 - ``normet report <run.joblib> ...``
 - ``normet info``
 
-The data subcommands (``do-all``, ``decompose``, ``deweather``, ``impute``,
-``backtest``, ``events``, ``scm``, ``cv``) can read their options from a YAML
-file via ``--config foo.yaml``; CLI flags take precedence over file values.
+The data subcommands (``do-all``, ``train``, ``normalise``, ``decompose``,
+``deweather``, ``impute``, ``backtest``, ``events``, ``scm``, ``cv``) can read
+their options from a YAML file via ``--config foo.yaml``; CLI flags take
+precedence over file values.
 """
 
 from __future__ import annotations
@@ -33,6 +36,9 @@ from ..utils._lazy import require
 from ..utils.logging import enable_default_logging, get_logger
 
 log = get_logger(__name__)
+
+#: The calendar predictors the engine derives from the timestamps.
+_CALENDAR = ("date_unix", "day_julian", "weekday", "hour")
 
 
 # ---------- helpers ----------
@@ -99,6 +105,20 @@ def _load_yaml(path: Path | None) -> dict[str, Any]:
     return data
 
 
+def _parse_model_config(value: Any) -> dict[str, Any] | None:
+    """The backend's settings: a mapping from a YAML file, or JSON text from the flag."""
+    if value is None or isinstance(value, dict):
+        return value
+    click = require("click", hint="pip install click")
+    try:
+        parsed = json.loads(str(value))
+    except json.JSONDecodeError as exc:
+        raise click.UsageError(f"--model-config is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise click.UsageError("--model-config must be a JSON object, e.g. '{\"n_trials\": 6}'")
+    return parsed
+
+
 def _parse_groups(spec: Any) -> dict[str, list[str]] | None:
     """Parse ``name=col1,col2;name2=col3`` into an ordered mapping of groups."""
     if not spec:
@@ -116,6 +136,88 @@ def _parse_groups(spec: Any) -> dict[str, list[str]] | None:
             raise ValueError(f"group must name a group and at least one column, got {part!r}")
         groups[name.strip()] = members
     return groups or None
+
+
+def _single_config(cfg: dict[str, Any]) -> Any:
+    """The :class:`~normet.pipeline.do_all.SingleConfig` that CLI and YAML settings name."""
+    from dataclasses import fields
+
+    from ..pipeline.do_all import SingleConfig
+
+    known = {f.name for f in fields(SingleConfig)}
+    explicit = {"target", "covariates", "variables_resample", "resample_df"}
+    given = {k: v for k, v in cfg.items() if k in known and k not in explicit and v is not None}
+    given["target"] = cfg.get("target") or "value"
+    given["covariates"] = _split_csv(cfg.get("covariates"))
+    given["variables_resample"] = _split_csv(cfg.get("resample_vars")) or _split_csv(
+        cfg.get("variables_resample")
+    )
+    given.setdefault("backend", "flaml")
+    # A YAML file may hand a number over as a string.
+    for name, kind in (("seed", int), ("n_samples", int), ("train_fraction", float)):
+        if name in given:
+            given[name] = kind(given[name])
+    given["verbose"] = True
+    return SingleConfig(**given)
+
+
+def _load_pool(
+    path: Path, variables: list[str], command: str, *, need_date: bool = False
+) -> tuple[pd.DataFrame, int]:
+    """A weather dataset of the user's own, ready to draw the resampled variables from.
+
+    Calendar variables that are resampled but not stored are derived from the
+    file's ``date`` column. Rows missing any resampled variable are left out, so
+    that every draw is a complete observation (the record's own pool has had its
+    gaps filled by the preparation, which this file has not been through).
+    Returns the pool and the number of rows left out.
+    """
+    from ..io.tables import read_table
+    from ..utils.prepare import add_date_variables
+
+    click = require("click", hint="pip install click")
+    pool = read_table(path)
+    rows = len(pool)
+    if need_date and "date" not in pool.columns:
+        raise click.UsageError(
+            f"{path.name} needs a 'date' column: the DML and cross-fitted engines read it"
+        )
+    derive = [v for v in variables if v in _CALENDAR and v not in pool.columns]
+    if derive:
+        if "date" not in pool.columns:
+            raise click.UsageError(
+                f"{path.name} needs a 'date' column to derive {', '.join(derive)} from"
+            )
+        dated = pool.assign(date=pd.to_datetime(pool["date"], errors="coerce"))
+        dated = dated.dropna(subset=["date"])
+        calendar = add_date_variables(dated)
+        pool = dated.assign(**{v: calendar[v] for v in derive})
+    elif "date" in pool.columns:
+        pool = pool.assign(date=pd.to_datetime(pool["date"], errors="coerce"))
+    missing = [v for v in variables if v not in pool.columns]
+    if missing:
+        raise click.UsageError(
+            f"{path.name} has no column for the resampled variable(s): {', '.join(missing)}"
+        )
+    complete = pool.dropna(subset=variables).reset_index(drop=True)
+    if complete.empty:
+        raise click.UsageError(f"{path.name} has no row with every resampled variable present")
+    dropped = rows - len(complete)
+    note = f", {dropped} incomplete row(s) left out" if dropped else ""
+    click.echo(f"[{command}] weather drawn from {path.name}: {len(complete)} rows{note}")
+    return complete, dropped
+
+
+def _pool_record(path: Path, pool: pd.DataFrame, dropped: int) -> dict[str, Any]:
+    """What a run archive keeps about the weather dataset it was normalised with."""
+    from ..utils.cache import dataframe_hash
+
+    return {
+        "resample_data": str(path),
+        "resample_rows": len(pool),
+        "resample_rows_dropped": dropped,
+        "resample_hash": dataframe_hash(pool),
+    }
 
 
 def _cfg_float(cfg: dict[str, Any], key: str, default: float) -> float:
@@ -249,6 +351,12 @@ def _build_cli() -> Any:
     @click.option("--train-fraction", "train_fraction", type=float, default=None)
     @click.option("--seed", type=int, default=None)
     @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help='Backend settings as a JSON object, e.g. \'{"n_trials": 6, "nrounds": 400}\'.',
+    )
+    @click.option(
         "--normalise-method",
         "normalise_method",
         type=click.Choice(["standard", "dml"]),
@@ -291,6 +399,13 @@ def _build_cli() -> Any:
     @click.option("--dml-cutoff-days", "dml_cutoff_days", type=float, default=None)
     @click.option("--dml-n-harmonics", "dml_n_harmonics", type=int, default=None)
     @click.option(
+        "--resample-data",
+        "resample_data",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Table to draw the resampled variables from, instead of the record itself.",
+    )
+    @click.option(
         "--out",
         "out_path",
         type=click.Path(path_type=Path),
@@ -318,6 +433,7 @@ def _build_cli() -> Any:
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
+        cfg["model_config"] = _parse_model_config(cfg.get("model_config"))
         if cfg.get("block_mode") == "markov" and not (
             cfg.get("block_hours") is not None and int(cfg["block_hours"]) > 1
         ):
@@ -345,13 +461,29 @@ def _build_cli() -> Any:
         forwarded = {
             k: v for k, v in cfg.items() if k in known and k not in explicit and v is not None
         }
+        variables = _split_csv(cfg.get("resample_vars")) or _split_csv(
+            cfg.get("variables_resample")
+        )
+        pool_record: dict[str, Any] | None = None
+        if cfg.get("resample_data"):
+            if cfg.get("backend") == CHRONOS_BACKEND:
+                raise click.UsageError(
+                    "--resample-data needs a trained model; chronos-2 draws from the record"
+                )
+            drawn = variables or [
+                c for c in _split_csv(cfg.get("covariates")) or [] if c not in _CALENDAR
+            ]
+            pool_path = Path(cfg["resample_data"])
+            own_folds = cfg.get("normalise_method") == "dml" or bool(cfg.get("cross_fit"))
+            pool, dropped = _load_pool(pool_path, drawn, "do-all", need_date=own_folds)
+            forwarded["resample_df"] = pool
+            pool_record = _pool_record(pool_path, pool, dropped)
 
         out, model, df_prep = do_all(
             df=df,
             target=target,
             covariates=_split_csv(cfg.get("covariates")),
-            variables_resample=_split_csv(cfg.get("resample_vars"))
-            or _split_csv(cfg.get("variables_resample")),
+            variables_resample=variables,
             backend=cfg.get("backend") or "flaml",
             n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
             split_method=cfg.get("split_method") or "random",
@@ -372,9 +504,207 @@ def _build_cli() -> Any:
                 kind="do_all",
                 config=cfg,
                 seed=cfg.get("seed"),
+                extra=pool_record,
             )
             paths = save_run(run, cfg["run_path"])
             click.echo(f"[do-all] archived run → {paths['artifact']}")
+
+    # ---- train, then normalise: do-all's two steps on their own ----
+    @cli.command("train")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", help="Target column name (e.g., PM2.5).")
+    @click.option("--covariates", help="Comma-separated predictor columns.")
+    @click.option("--backend", type=backend_choice, default=None)
+    @click.option(
+        "--split-method",
+        "split_method",
+        type=click.Choice(["random", "ts", "month_ts", "season_ts"]),
+        default=None,
+    )
+    @click.option("--train-fraction", "train_fraction", type=float, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help='Backend settings as a JSON object, e.g. \'{"n_trials": 6, "nrounds": 400}\'.',
+    )
+    @click.option(
+        "--run-path",
+        "run_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Where to save the run archive (.joblib + .meta.json) holding the model.",
+    )
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Optional table of the model's statistics on each split.",
+    )
+    @click.option(
+        "--config",
+        "config_path",
+        type=click.Path(exists=True, path_type=Path),
+        help="YAML config that supplies any of the above options.",
+    )
+    def train_cmd(input: Path, **opts: Any) -> None:
+        """Prepare the data and fit one model, without normalising (``nm.build_model``)."""
+        from .. import make_run, save_run
+        from ..pipeline.do_all import _fit_single, _stats_for_member
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        _require_option(cfg, "target", "--target")
+        _require_option(cfg, "covariates", "--covariates")
+        _require_option(cfg, "run_path", "--run-path")
+        cfg["model_config"] = _parse_model_config(cfg.get("model_config"))
+        if cfg.get("normalise_method") == "dml" or cfg.get("cross_fit"):
+            raise click.UsageError(
+                "train fits one model; DML and cross-fitting fit their own inside do-all"
+            )
+        single = _single_config(cfg)
+        if single.backend not in backend_registry.available:
+            raise click.UsageError(
+                f"train fits one of {', '.join(backend_registry.available)}, not {single.backend!r}"
+            )
+        if len(single.target_cols) > 1:
+            raise click.UsageError("train fits one target column at a time")
+        df = _load_table(input)
+        df_prep, model = _fit_single(df, single)
+        stats = _stats_for_member(
+            df_prep,
+            model,
+            log_transform=bool(single.log_transform),
+            back_transform=single.back_transform,
+            seed_val=single.seed,
+        )
+        if stats is not None:
+            stats = stats.drop(columns="seed")
+        run = make_run(
+            result=stats,
+            model=model,
+            df_prep=df_prep,
+            df=df,
+            kind="train",
+            config={**cfg, "backend": single.backend},
+            seed=single.seed,
+        )
+        paths = save_run(run, cfg["run_path"])
+        click.echo(f"[train] archived model → {paths['artifact']}")
+        if cfg.get("out_path"):
+            if stats is None:
+                raise click.ClickException("the model's statistics could not be computed")
+            _save_table(stats, Path(cfg["out_path"]))
+            click.echo(f"[train] wrote {cfg['out_path']}")
+
+    @cli.command("normalise")
+    @click.argument("run", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--resample-vars",
+        "resample_vars",
+        help="Comma-separated predictors to resample; every non-calendar one by default.",
+    )
+    @click.option(
+        "--resample-data",
+        "resample_data",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Table to draw the resampled variables from, instead of the record itself.",
+    )
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--method",
+        "method",
+        type=click.Choice(["auto", "fast", "exact", "mc"]),
+        default=None,
+        help="Integration method: see do-all --method.",
+    )
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path),
+        required=True,
+        help="Output table for the normalised series.",
+    )
+    @click.option(
+        "--run-path",
+        "run_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Optional. If set, also save a run archive holding the model and this result.",
+    )
+    @click.option(
+        "--config",
+        "config_path",
+        type=click.Path(exists=True, path_type=Path),
+        help="YAML config that supplies any of the above options.",
+    )
+    def normalise_cmd(run: Path, **opts: Any) -> None:
+        """Normalise a saved model's record (``nm.normalise``).
+
+        RUN is an archive written by ``train`` or ``do-all --run-path``. The
+        settings it was trained with are the defaults, so a ``train`` followed by
+        ``normalise`` gives what ``do-all`` gives under the same settings.
+        """
+        from .. import make_run, save_run
+        from ..foundation.estimator import resolve_n_samples
+        from ..pipeline.do_all import _normalise_single
+        from ..utils.features import extract_features
+        from ..utils.provenance import load_run
+
+        loaded = load_run(run)
+        if loaded.df_prep is None or not hasattr(loaded.model, "predict"):
+            raise click.UsageError(
+                "this run archive holds no fitted model to normalise with "
+                "(DML, cross-fitted and zero-shot runs keep none)"
+            )
+        # What the model was trained with, less where it was read from and written to.
+        base = {
+            k: v
+            for k, v in dict(loaded.metadata.get("config") or {}).items()
+            if k not in ("out_path", "run_path", "config_path", "resample_data")
+        }
+        base.update(_load_yaml(opts.pop("config_path", None)))
+        cfg = _merge_cli_over_yaml(base, opts)
+        single = _single_config(cfg)
+        features = [str(f) for f in extract_features(loaded.model)]
+        single.covariates = single.covariates or features
+        drawn = single.variables_resample or [c for c in features if c not in _CALENDAR]
+        unknown = [v for v in drawn if v not in features]
+        if unknown:
+            raise click.UsageError(
+                f"the model has no predictor named {', '.join(unknown)}; "
+                f"it was trained on {', '.join(features)}"
+            )
+        single.n_samples = resolve_n_samples(single.n_samples, single.backend)
+        pool_record: dict[str, Any] = {}
+        if cfg.get("resample_data"):
+            pool_path = Path(cfg["resample_data"])
+            pool, dropped = _load_pool(pool_path, drawn, "normalise")
+            single.resample_df = pool
+            pool_record = _pool_record(pool_path, pool, dropped)
+
+        out = _normalise_single(loaded.df_prep, loaded.model, single)
+        _save_table(out.reset_index(), Path(cfg["out_path"]))
+        click.echo(f"[normalise] wrote {cfg['out_path']}")
+
+        if cfg.get("run_path"):
+            archive = make_run(
+                result=out,
+                model=loaded.model,
+                df_prep=loaded.df_prep,
+                kind="normalise",
+                config=cfg,
+                seed=single.seed,
+                extra={"model_run": str(run), **pool_record},
+            )
+            for key in ("data_hash", "data_shape"):
+                if key in loaded.metadata:
+                    archive.metadata[key] = loaded.metadata[key]
+            paths = save_run(archive, cfg["run_path"])
+            click.echo(f"[normalise] archived run → {paths['artifact']}")
 
     # ---- decompose ----
     @cli.command("decompose")
@@ -385,11 +715,32 @@ def _build_cli() -> Any:
     @click.option("--backend", type=zero_shot_backend_choice, default=None)
     @click.option("--n-samples", "n_samples", type=int, default=None)
     @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--split-method",
+        "split_method",
+        type=click.Choice(["random", "ts", "month_ts", "season_ts"]),
+        default=None,
+    )
+    @click.option("--train-fraction", "train_fraction", type=float, default=None)
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help='Backend settings as a JSON object, e.g. \'{"n_trials": 6, "nrounds": 400}\'.',
+    )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def decompose_cmd(input: Path, **opts: Any) -> None:
         from .. import decompose
 
+        # The training settings count only when given as flags: a config file's
+        # have never reached decompose, and its results must not move.
+        training = {
+            name: opts.pop(name) for name in ("split_method", "train_fraction", "model_config")
+        }
+        training = {k: v for k, v in training.items() if v is not None}
+        if "model_config" in training:
+            training["model_config"] = _parse_model_config(training["model_config"])
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
         df = _load_table(input)
@@ -403,6 +754,7 @@ def _build_cli() -> Any:
             n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
             seed=_cfg_int(cfg, "seed", 7_654_321),
             verbose=True,
+            **training,
         )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[decompose] wrote {cfg['out_path']}")

@@ -17,32 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-#: Column names read as meteorological predictors (as the GUI preselects them).
-MET_NAMES = frozenset(
-    {
-        "u10",
-        "v10",
-        "d2m",
-        "t2m",
-        "blh",
-        "sp",
-        "ssrd",
-        "tcc",
-        "tp",
-        "rh2m",
-        "ws",
-        "wd",
-        "temp",
-        "rh",
-        "pressure",
-        "atmos_pres",
-    }
-)
-
-#: Column names read as pollutants.
-POLLUTANTS = frozenset(
-    {"PM2.5", "PM25", "PM10", "NO2", "NO", "NOX", "O3", "SO2", "CO", "NH3", "BC", "OX"}
-)
+from ..utils.columns import is_met, is_pollutant
 
 #: Time features normet adds to every model.
 TIME_FEATURES = ("date_unix", "day_julian", "weekday", "hour")
@@ -76,9 +51,9 @@ def table(header: Sequence[str], rows: Iterable[Sequence[Any]]) -> str:
 
 def role(column: str) -> str:
     """What a column's name says it is: ``pollutant``, ``met`` or ``other``."""
-    if column.upper() in POLLUTANTS:
+    if is_pollutant(column):
         return "pollutant"
-    if column in MET_NAMES or column.lower() in MET_NAMES:
+    if is_met(column):
         return "met"
     return "other"
 

@@ -31,9 +31,9 @@ from PySide6.QtWidgets import (
 )
 
 from normet.io.tables import TABLE_SUFFIXES
+from normet.utils.columns import is_met
 
 from . import _settings, commandlog
-from ._constants import MET_DEFAULTS
 from ._errors import read_error
 from ._lists import ALL_TIP, _checked_items, _fill_checklist, _toggle_all
 from ._widgets import NoWheelComboBox, NoWheelDoubleSpinBox, hint_label
@@ -261,7 +261,7 @@ class InputsMixin(QMainWindow):
         if old_target and self.target_combo.findText(old_target) >= 0:
             self.target_combo.setCurrentText(old_target)
         available = [self.feature_list.item(i).text() for i in range(self.feature_list.count())]
-        new_met = {c for c in new_cols if c.lower() in MET_DEFAULTS or c in MET_DEFAULTS}
+        new_met = {c for c in new_cols if is_met(c)}
         ticked = old_features | new_met
         ticked.discard(self.target_combo.currentText())
         _fill_checklist(self.feature_list, available, ticked)
@@ -575,7 +575,7 @@ class InputsMixin(QMainWindow):
             self.target_combo.setCurrentText(pollutant)
         self.target_combo.blockSignals(False)
 
-        met = {c for c in numeric if c.lower() in MET_DEFAULTS or c in MET_DEFAULTS}
+        met = {c for c in numeric if is_met(c)}
         _fill_checklist(self.feature_list, numeric, met or set(numeric))
         self._refresh_chem_columns(numeric)
         self.pdp_vars.clear()
@@ -596,8 +596,8 @@ class InputsMixin(QMainWindow):
     def _check_met_only(self) -> None:
         for i in range(self.feature_list.count()):
             item = self.feature_list.item(i)
-            is_met = item.text().lower() in MET_DEFAULTS or item.text() in MET_DEFAULTS
-            item.setCheckState(Qt.CheckState.Checked if is_met else Qt.CheckState.Unchecked)
+            met = is_met(item.text())
+            item.setCheckState(Qt.CheckState.Checked if met else Qt.CheckState.Unchecked)
 
     def _draw_data_preview(self) -> None:
         """The Data tab over the table as loaded and the rows kept: the overview (daily
