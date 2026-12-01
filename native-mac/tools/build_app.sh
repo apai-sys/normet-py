@@ -59,6 +59,11 @@ if [ "$embed" = 1 ]; then
 JSON
 fi
 
+# On exFAT, macOS keeps extended attributes in `._*` sidecar files, and
+# `codesign` rejects the one beside the executable as an unsigned subcomponent.
+# Only the bundle assembled above is cleaned.
+find "$app" -name '._*' -type f -delete
+
 # The app is unsigned; an ad-hoc signature is enough to launch it locally.
 codesign --force --sign - --timestamp=none "$app" >/dev/null 2>&1 || \
     echo "note: ad-hoc signing failed; macOS may still run it"

@@ -1,8 +1,10 @@
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// What one panel of the workflow is.
 enum Panel: String, CaseIterable, Identifiable, Sendable {
+    case overview
     case data, model, normalise, decompose, trend, events, worldModel, rolling, pdp, uncertainty
     case scm, benchmark, polar, report, network, transport, dataStudio, assistant
     case jobs, methods, settings
@@ -14,6 +16,7 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
 
     func title(_ language: Language) -> String {
         switch self {
+        case .overview: language.text("Overview", "概览")
         case .data: language.text("Data", "数据")
         case .model: language.text("Model", "模型")
         case .normalise: language.text("Normalise", "归一化")
@@ -41,20 +44,25 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
     /// The sidebar's section, so 21 steps read as the workflow they are.
     var group: PanelGroup {
         switch self {
-        case .data, .model, .normalise, .decompose, .trend, .events, .rolling, .pdp,
-             .uncertainty:
+        case .overview:
+            .home
+        case .data, .model, .normalise, .decompose, .trend, .events, .worldModel,
+             .rolling, .pdp, .uncertainty:
             .workflow
-        case .worldModel, .network, .transport, .scm:
+        case .network, .transport, .scm:
             .models
         case .benchmark, .polar, .dataStudio:
             .tools
-        case .report, .methods, .jobs, .assistant, .settings:
+        case .report, .methods, .jobs, .assistant:
             .session
+        case .settings:
+            .app
         }
     }
 
     var symbol: String {
         switch self {
+        case .overview: "rectangle.3.group"
         case .data: "tablecells"
         case .model: "function"
         case .normalise: "waveform.path.ecg"
@@ -95,18 +103,21 @@ enum Panel: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The sidebar's sections: the workflow's own order, then what extends it.
+/// The sidebar's sections: the front page, the workflow's own order, what extends
+/// it, and the app's settings at the foot.
 enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
-    case workflow, models, tools, session
+    case home, workflow, models, tools, session, app
 
     var id: String { rawValue }
 
     func title(_ language: Language) -> String {
         switch self {
+        case .home: language.text("Start", "开始")
         case .workflow: language.text("Workflow", "工作流")
-        case .models: language.text("Models", "模型")
+        case .models: language.text("Models", "扩展模型")
         case .tools: language.text("Tools", "工具")
         case .session: language.text("Session", "会话")
+        case .app: language.text("App", "应用")
         }
     }
 
@@ -127,6 +138,9 @@ final class AppModel {
     var info: EngineInfo?
     var status: String = ""
     var errorText: String?
+    /// True while the bridge is being started.
+    var connecting = false
+    private var launched = false
     var enginePath: String = ""
 
     // Language
@@ -141,8 +155,26 @@ final class AppModel {
     // The run's settings
     var target: String = ""
     var covariates: Set<String> = []
+    /// The calendar predictors ticked for the next fit.
+    var timeVariables: Set<String> = Set(AppModel.calendarVariables)
     var backend: String = "lightgbm"
+    /// The training settings. They are the analyst's preference, so a new table
+    /// keeps them.
+    var lightgbm = LightGBMSettings()
+    var flaml = FlamlSettings()
+    var split = SplitSettings()
     var samples: Int = 100
+    /// How Normalise works: "standard" (Monte Carlo over the trained model) or
+    /// "dml" (its own out-of-fold models).
+    var normaliseEngine: String = "standard"
+    /// Where the analyst's choice of resampled variables differs from the engine's
+    /// default, which is every predictor but the calendar.
+    var resampleOverrides: [String: Bool] = [:]
+    /// Where the draws come from: the "record" itself or a "custom" dataset.
+    var poolSource: String = "record"
+    var poolPath: String?
+    var poolTable: TableSummary?
+    /// Which part `decompose` attributes: "emission" or "meteorology".
     var decomposeMethod: String = "emission"
     var metHead: String = "gam"
 
@@ -153,9 +185,31 @@ final class AppModel {
     var seriesColumn: String = "normalised"
     var reading: String = ""
     var methodsText: String = ""
+    /// The last normalised (or world-model) table a job wrote or the analyst opened.
+    var normalisedPath: String?
+    /// The labels of the jobs that finished successfully on this table.
+    var completed: Set<String> = []
+    /// The model the last training saved, and its statistics on each split.
+    var trained: TrainedModel?
+    var fitStatistics: [FitStatistic] = []
+    /// What made the normalised series on screen, when a Normalise run of this window did.
+    var normalisation: NormaliseRecord?
+    /// The newest run archive holding a fitted model.
+    var latestRun: String?
+    /// The newest archive holding a normalised result.
+    var latestResultRun: String?
+    /// A failed job whose notice the analyst closed.
+    var dismissedJobID: String?
+
+    // The other steps' own results
+    var decompositionSeries: SeriesPayload?
+    var decompositionReading: String = ""
+    var eventsTable: TableSummary?
+    var eventsReading: String = ""
 
     // Trend
     var trendText: String = ""
+    var trendResult: TrendNumbers?
 
     // The assistant's conversation
     var messages: [ChatMessage] = []
@@ -217,39 +271,78 @@ final class AppModel {
     // Steps that read a run archive (they are library calls, not CLI commands)
     var runArchive: String?
     var rollingSeries: SeriesPayload?
-    var pdpSeries: SeriesPayload?
+    var pdpCurves: [PDPCurve] = []
+    var pdpPath: String?
     var uncertaintyText: String = ""
 
     /// The sidebar's selection. Optional because `List`'s single-selection binding
     /// is `Binding<Value?>`: with a non-optional one the rows highlight but the
     /// detail view never changes.
-    var panel: Panel? = .data
+    var panel: Panel? = .overview
     var busy: Bool { job.map { !$0.isFinished } ?? false }
 
     private var pollTask: Task<Void, Never>?
+    /// What the running `train` or `normalise` job was given, kept until it finishes.
+    private var pendingFit: FitSettings?
+    private var pendingNormalise: NormaliseRecord?
 
     // MARK: - Connection
 
+    /// True the first time only. A window's `.task` runs again each time the
+    /// window is reopened, and the launch's work belongs to the app.
+    func beginLaunch() -> Bool {
+        if launched { return false }
+        launched = true
+        return true
+    }
+
+    /// Start an engine and make it the one the app talks to; the one it replaces
+    /// is stopped.
     func connect() async {
+        guard !connecting else { return }
+        connecting = true
+        defer { connecting = false }
+        // A job is followed by the engine that started it, and an answer is read
+        // from it: replacing a live engine would leave the job running with nothing
+        // to record its end, or cut the answer off.
+        if busy || assistantSending, let current = client, await current.isRunning {
+            errorText = busy
+                ? language.text(
+                    "A job is running. Reconnect after it has finished.",
+                    "有任务正在运行，请在任务结束后重新连接。")
+                : language.text(
+                    "The assistant is answering. Stop it, or reconnect after it has finished.",
+                    "助手正在回答，请先停止，或在回答结束后重新连接。")
+            return
+        }
         let config = EngineConfig.startup(saved: enginePath.isEmpty ? nil : enginePath)
         enginePath = config.repoRoot
         guard config.isValid else {
             errorText = "No engine at \(config.repoRoot): expected \(config.bridgeScript)"
             return
         }
-        let client = BridgeClient(config: config)
+        let next = BridgeClient(config: config)
+        errorText = nil
         do {
             trace("connect: python=\(config.pythonPath) bridge=\(config.bridgeScript)")
-            try await client.start()
+            try await next.start()
             trace("connect: started")
-            self.client = client
-            let info = try await client.call("info")
+            let info = try await next.call("info")
             trace("connect: info replied")
+            let raw = try await next.call("examples")
+            // Not awaited: a request still on the old engine finishes first.
+            if let old = client { Task { await old.stop() } }
+            client = next
+            // The engine that was following an unfinished job has stopped.
+            if busy {
+                pollTask?.cancel()
+                job = nil
+            }
             self.info = EngineInfo(info)
-            let raw = try await client.call("examples")
             examples = raw.arrayValue?.compactMap(ExampleTable.init) ?? []
             status = "normet \(self.info?.version ?? "?") · \(self.info?.python ?? "")"
         } catch {
+            await next.stop()
             errorText = error.localizedDescription
         }
     }
@@ -259,6 +352,7 @@ final class AppModel {
     func load(example key: String) async {
         await perform {
             let raw = try await self.call("load", ["example": .string(key)])
+            self.resetResults()
             self.table = TableSummary(raw)
             self.tablePath = nil
             await self.inspectExample(key)
@@ -268,12 +362,38 @@ final class AppModel {
     func load(path: String) async {
         await perform {
             let raw = try await self.call("load", ["path": .string(path)])
+            self.resetResults()
             self.table = TableSummary(raw)
             self.tablePath = path
+            self.tableReading = ""
             let reading = try await self.call("inspect", ["path": .string(path)])
             self.tableReading = reading["text"]?.stringValue ?? ""
             self.adoptDefaults()
         }
+    }
+
+    /// A new table: what was read from the last one no longer describes anything.
+    private func resetResults() {
+        series = nil
+        reading = ""
+        normalisedPath = nil
+        completed = []
+        trained = nil
+        fitStatistics = []
+        normalisation = nil
+        resampleOverrides = [:]
+        // A resample dataset belongs to a site: it does not carry over to another table.
+        poolSource = "record"
+        poolPath = nil
+        poolTable = nil
+        decompositionSeries = nil
+        decompositionReading = ""
+        eventsTable = nil
+        eventsReading = ""
+        trendText = ""
+        trendResult = nil
+        methodsText = ""
+        polar = nil
     }
 
     private func inspectExample(_ key: String) async {
@@ -290,34 +410,250 @@ final class AppModel {
     private func adoptDefaults() {
         target = table?.targetFields.first?.name ?? table?.numericFields.first?.name ?? ""
         covariates = Set(table?.metFields.map(\.name) ?? [])
+        timeVariables = Set(Self.calendarVariables)
+        ensurePolarColumns()
+    }
+
+    /// The calendar predictors the engine derives from the timestamps.
+    static let calendarVariables = ["date_unix", "day_julian", "weekday", "hour"]
+
+    /// The ticked covariates, without the target and the calendar.
+    var covariateList: [String] {
+        covariates.subtracting([target] + Self.calendarVariables).sorted()
+    }
+
+    /// The ticked calendar predictors, in the engine's order.
+    var timeList: [String] { Self.calendarVariables.filter(timeVariables.contains) }
+
+    /// What a model is fitted on: the ticked covariates and calendar predictors; all
+    /// of the calendar by default, as the Qt window fits it. Without any of it a model
+    /// has only the covariates to learn from, and resampling all of them leaves a nearly
+    /// flat series with no trend or events.
+    var predictorList: [String] { covariateList + timeList }
+
+    /// Whether a model can be fitted now: a table, a target, a covariate, usable
+    /// training settings and no job.
+    var canFit: Bool {
+        tablePath != nil && !target.isEmpty && !covariateList.isEmpty && !busy
+            && trainingProblem == nil
+    }
+
+    /// What is wrong with the training settings of the chosen backend, if anything.
+    var trainingProblem: (String, String)? {
+        (backend == "flaml" ? flaml.problem : lightgbm.problem) ?? split.problem
+    }
+
+    /// Put the chosen backend's settings and the data split back to the defaults.
+    func restoreTrainingDefaults() {
+        if backend == "flaml" { flaml = FlamlSettings() } else { lightgbm = LightGBMSettings() }
+        split = SplitSettings()
+    }
+
+    var trainingIsDefault: Bool {
+        let backendIsDefault =
+            backend == "flaml" ? flaml == FlamlSettings() : lightgbm == LightGBMSettings()
+        return backendIsDefault && split == SplitSettings()
+    }
+
+    /// An emission decomposition attributes the signal to the calendar predictors,
+    /// so it needs at least one of them.
+    var canDecompose: Bool {
+        canFit && (decomposeMethod != "emission" || !timeList.isEmpty)
+    }
+
+    /// Keep the polar pickers on columns the table has.
+    func ensurePolarColumns() {
+        let names = table?.numericFields.map(\.name) ?? []
+        guard !names.isEmpty else { return }
+        func pick(_ current: String, _ preferred: [String]) -> String {
+            if names.contains(current) { return current }
+            return preferred.first { names.contains($0) } ?? names[0]
+        }
+        polarValue = pick(polarValue, [target])
+        polarWindDirection = pick(polarWindDirection, ["wd", "wind_direction"])
+        polarWindSpeed = pick(polarWindSpeed, ["ws", "wind_speed"])
+    }
+
+    /// Keep the trend's column on one the current series has.
+    func ensureSeriesColumn() {
+        guard let columns = series?.columns.keys.sorted(), !columns.isEmpty,
+              !columns.contains(seriesColumn)
+        else { return }
+        seriesColumn = columns.first { $0 == "normalised" }
+            ?? columns.first { $0.contains("normalised") } ?? columns[0]
+    }
+
+    // MARK: - Normalise settings
+
+    /// What a fit started now would be given.
+    var fitSettings: FitSettings {
+        FitSettings(
+            table: tablePath ?? "", target: target, covariates: covariateList,
+            timeVariables: timeList, backend: backend, split: split,
+            modelConfig: backend == "flaml" ? flaml.modelConfig : lightgbm.modelConfig)
+    }
+
+    /// The trained model's statistics on one split: "training" or "testing".
+    func statistic(_ split: String) -> FitStatistic? {
+        fitStatistics.first { $0.split == split }
+    }
+
+    /// The trained model no longer matches what is ticked on Model.
+    var modelIsStale: Bool { trained.map { $0.settings != fitSettings } ?? false }
+
+    /// The series on screen came from a model that has since been replaced.
+    var seriesIsFromEarlierModel: Bool {
+        guard let used = normalisation?.modelRun, let current = trained?.runPath else {
+            return false
+        }
+        return used != current
+    }
+
+    /// The predictors a normalisation can resample: the trained model's, or, for DML,
+    /// which fits its own, the ones ticked on Model. DML keeps the slow calendar in its
+    /// own baseline, so its trees never see it.
+    var normalisePredictors: [String] {
+        if normaliseEngine == "dml" {
+            return predictorList.filter { !["date_unix", "day_julian"].contains($0) }
+        }
+        return trained?.settings.predictors ?? []
+    }
+
+    func resamples(_ name: String) -> Bool {
+        resampleOverrides[name] ?? !Self.calendarVariables.contains(name)
+    }
+
+    var resampleList: [String] { normalisePredictors.filter(resamples) }
+
+    /// Tick all or none of the predictors, or (nil) go back to the engine's default.
+    func resampleAll(_ on: Bool?) {
+        guard let on else { return resampleOverrides = [:] }
+        for name in normalisePredictors { resampleOverrides[name] = on }
+    }
+
+    /// Ticked variables the resample dataset cannot supply: absent from its columns,
+    /// and not a calendar variable it can derive from its dates.
+    var poolMissing: [String] {
+        guard poolSource == "custom", let pool = poolTable else { return [] }
+        let dated = pool.columns.contains("date")
+        return resampleList.filter {
+            !pool.columns.contains($0) && !(dated && Self.calendarVariables.contains($0))
+        }
+    }
+
+    /// DML reads the resample dataset's dates.
+    var poolNeedsDate: Bool {
+        guard normaliseEngine == "dml", poolSource == "custom", let pool = poolTable else {
+            return false
+        }
+        return !pool.columns.contains("date")
+    }
+
+    private var poolReady: Bool {
+        poolSource == "record" || (poolTable != nil && poolMissing.isEmpty && !poolNeedsDate)
+    }
+
+    /// Whether Normalise can run now: a model (or, for DML, the means to fit one),
+    /// something to resample, a dataset that can supply it, and no job.
+    var canNormalise: Bool {
+        let model = normaliseEngine == "dml" ? canFit : trained != nil
+        return model && !busy && !resampleList.isEmpty && poolReady
+    }
+
+    /// The formats the engine reads a resample dataset from.
+    static let poolTypes: [UTType] =
+        [.commaSeparatedText, .tabSeparatedText, .plainText, .spreadsheet]
+        + ["parquet", "feather"].compactMap { UTType(filenameExtension: $0) }
+
+    func choosePool(_ path: String) async {
+        await perform {
+            let raw = try await self.call("load", ["path": .string(path)])
+            self.poolTable = TableSummary(raw)
+            self.poolPath = path
+            self.poolSource = "custom"
+        }
+    }
+
+    /// The chosen dataset, as a record of what is resampled from.
+    private var chosenPool: PoolRecord? {
+        guard poolSource == "custom", let path = poolPath, let pool = poolTable else {
+            return nil
+        }
+        return PoolRecord(
+            path: path, rows: pool.rows,
+            start: pool.start.map { String($0.prefix(10)) },
+            end: pool.end.map { String($0.prefix(10)) })
     }
 
     // MARK: - Jobs
 
-    func runDoAll() async {
-        guard let path = tablePath, !target.isEmpty else { return }
-        var command = [
-            "do-all", path, "--target", target,
-            "--covariates", covariates.sorted().joined(separator: ","),
-            "--backend", backend, "--n-samples", String(samples),
-            "--out", "normalised.csv", "--run-path", "run",
-        ]
-        if decomposeMethod == "dml" { command += ["--normalise-method", "dml"] }
-        await start(command, label: "do-all")
+    /// Fit one model and save it; nothing is normalised yet.
+    func runTrain() async {
+        guard canFit, let path = tablePath else { return }
+        let fit = fitSettings
+        pendingFit = fit
+        let command =
+            ["train", path, "--target", fit.target,
+             "--covariates", fit.predictors.joined(separator: ",")]
+            + fit.options
+            + ["--run-path", "model", "--out", "model_statistics.csv"]
+        await start(command, label: "train")
     }
 
-    func runDecompose() async {
-        guard let input = job?.outputPath ?? usableNormalisedPath(), !target.isEmpty else { return }
-        let command = [
-            "decompose", input, "--target", target,
-            "--covariates", covariates.sorted().joined(separator: ","),
-            "--method", decomposeMethod, "--out", "decomposition.csv",
+    /// The command Normalise runs, and the record of it; nil while it cannot run.
+    func normaliseRequest() -> (command: [String], record: NormaliseRecord)? {
+        guard canNormalise else { return nil }
+        let dml = normaliseEngine == "dml"
+        let fit: FitSettings
+        var command: [String]
+        if dml {
+            guard let path = tablePath else { return nil }
+            fit = fitSettings
+            command =
+                ["do-all", path, "--target", fit.target,
+                 "--covariates", fit.predictors.joined(separator: ",")]
+                + fit.options + ["--normalise-method", "dml"]
+        } else {
+            guard let trained else { return nil }
+            fit = trained.settings
+            command = ["normalise", trained.runPath]
+        }
+        command += [
+            "--resample-vars", resampleList.joined(separator: ","),
+            "--n-samples", String(samples),
+            "--out", "normalised.csv", "--run-path", "run",
         ]
+        let pool = chosenPool
+        if let pool { command += ["--resample-data", pool.path] }
+        let record = NormaliseRecord(
+            engine: normaliseEngine, fit: fit, modelRun: dml ? nil : trained?.runPath,
+            samples: samples, variables: resampleList, pool: pool)
+        return (command, record)
+    }
+
+    func runNormalise() async {
+        guard let request = normaliseRequest() else { return }
+        pendingNormalise = request.record
+        await start(request.command, label: "normalise")
+    }
+
+    /// `normet decompose` fits its own model, so it reads the data table (with the
+    /// target and covariates), not a normalised result.
+    func runDecompose() async {
+        guard canDecompose, let path = tablePath else { return }
+        let fit = fitSettings
+        let command =
+            ["decompose", path, "--target", fit.target,
+             "--covariates", fit.predictors.joined(separator: ",")]
+            + fit.options
+            + ["--method", decomposeMethod, "--n-samples", String(samples),
+               "--out", "decomposition.csv"]
         await start(command, label: "decompose")
     }
 
     func runEvents() async {
-        guard let input = job?.outputPath ?? usableNormalisedPath() else { return }
+        guard let input = normalisedPath else { return }
+        ensureSeriesColumn()
         let command = [
             "events", input, "--value-col", seriesColumn,
             "--method", "iqr", "--out", "events.csv",
@@ -326,19 +662,14 @@ final class AppModel {
     }
 
     func runWorldModel() async {
-        guard let path = tablePath, !target.isEmpty else { return }
+        guard let path = tablePath, !target.isEmpty, !covariateList.isEmpty else { return }
         let command = [
             "world-model", path, "--target", target,
-            "--met", covariates.sorted().joined(separator: ","),
+            "--met", covariateList.joined(separator: ","),
             "--met-head", metHead, "--n-samples", String(samples),
             "--out", "world_model.csv", "--summary", "world_model_summary.json",
         ]
         await start(command, label: "world-model")
-    }
-
-    private func usableNormalisedPath() -> String? {
-        guard let job, job.isFinished else { return nil }
-        return job.files.first { $0.hasSuffix("normalised.csv") || $0.hasSuffix("world_model.csv") }
     }
 
     private func start(_ command: [String], label: String) async {
@@ -348,8 +679,7 @@ final class AppModel {
                 "label": .string(label),
             ])
             self.job = JobStatus(raw["job"] ?? .null)
-            self.reading = ""
-            self.series = nil
+            self.clearResult(of: label)
             self.startPolling()
         }
     }
@@ -362,7 +692,11 @@ final class AppModel {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(700))
+                // Cancelled when its engine is replaced: the new one knows nothing
+                // of this job and must not be asked about it.
+                if Task.isCancelled { return }
                 guard let raw = try? await self.call("job", ["id": .string(id)]) else { break }
+                if Task.isCancelled { return }
                 self.job = JobStatus(raw)
             }
             if let self {
@@ -371,44 +705,153 @@ final class AppModel {
         }
     }
 
+    /// The result a new job of this label replaces.
+    private func clearResult(of label: String) {
+        completed.remove(label)
+        switch label {
+        case "train":
+            trained = nil
+            fitStatistics = []
+        case "normalise", "world-model":
+            series = nil
+            reading = ""
+            normalisedPath = nil
+            normalisation = nil
+            trendText = ""
+            trendResult = nil
+        case "decompose":
+            decompositionSeries = nil
+            decompositionReading = ""
+        case "events":
+            eventsTable = nil
+            eventsReading = ""
+        case "scm": scmSeries = nil
+        case "benchmark": benchSeries = nil
+        case "invert": inversionText = ""
+        case "report": reportPath = nil
+        default: break
+        }
+    }
+
+    /// Read what a finished job wrote into the panel that asked for it.
     private func finishJob() async {
         guard let job, job.isFinished else { return }
-        if job.state == "done", let path = job.outputPath {
-            await readResult(path)
-            if job.label == "scm" { scmSeries = series }  // the SCM panel draws its own
-            if job.label == "benchmark" { benchSeries = series }
-            if job.label == "invert",
-               let summary = job.files.first(where: { $0.hasSuffix("summary.json") }) {
-                await readInversion(summary)
-            }
-            if job.label == "report" {
-                reportPath = job.files.first { $0.hasSuffix(".html") }
-            }
+        if job.state == "done" {
+            await adopt(job)
         }
         JobNotice.callBack(language.text("\(job.label) · \(job.state)", "\(job.label) · \(job.state)"))
         await refreshJobs()
     }
 
+    private func adopt(_ job: JobStatus) async {
+        func file(_ suffix: String) -> String? { job.files.first { $0.hasSuffix(suffix) } }
+        switch job.label {
+        case "train":
+            // A model of a table that is no longer open describes nothing here.
+            guard let fit = pendingFit, fit.table == tablePath, let run = file(".joblib")
+            else { return }
+            trained = TrainedModel(runPath: run, settings: fit)
+            latestRun = run
+            latestResultRun = nil
+            if let path = file("/model_statistics.csv") { await readStatistics(path) }
+        case "normalise":
+            guard var record = pendingNormalise, record.fit.table == tablePath else { return }
+            if let path = file("/normalised.csv") { await readResult(path) }
+            if let run = file(".joblib") {
+                latestResultRun = run
+                // A DML archive keeps no model the run-archive steps can use.
+                if record.engine != "dml" { latestRun = run }
+            }
+            if let meta = file(".meta.json"),
+                let data = FileManager.default.contents(atPath: meta),
+                let metadata = try? JSONDecoder().decode(JSONValue.self, from: data)
+            {
+                record.pool?.adopt(archive: metadata)
+            }
+            normalisation = record
+        case "world-model":
+            if let path = file("/world_model.csv") ?? job.outputPath { await readResult(path) }
+        case "decompose":
+            if let path = job.outputPath { await readDecomposition(path) }
+        case "events":
+            if let path = job.outputPath { await readEvents(path) }
+        case "scm":
+            if let path = job.outputPath { scmSeries = await readSeries(path) }
+        case "benchmark":
+            // `benchmark --out` names a folder holding the table and its truth.
+            benchSeries = await readSeries(job.folder + "/benchmark/benchmark.csv")
+        case "invert":
+            await readInversion(job.folder + "/inversion/summary.json")
+        case "report":
+            reportPath = file(".html")
+        default:
+            if let path = job.outputPath { await readResult(path) }
+        }
+        completed.insert(job.label)
+    }
+
     // MARK: - Results
 
+    private func readStatistics(_ path: String) async {
+        await perform {
+            let raw = try await self.call("load", ["path": .string(path)])
+            self.fitStatistics = TableSummary(raw)?.preview.compactMap(FitStatistic.init) ?? []
+        }
+    }
+
+    /// A normalised table: a `normalise` or `world-model` output, or one opened by hand.
     func readResult(_ path: String) async {
         await perform {
             let raw = try await self.call("series", ["path": .string(path)])
             self.series = SeriesPayload(raw)
-            let kind = path.contains("world_model") ? "world_model" : "normalised"
+            if path != self.normalisedPath { self.normalisation = nil }
+            self.normalisedPath = path
+            self.ensureSeriesColumn()
+            let kind = path.hasSuffix("world_model.csv") ? "world_model" : "normalised"
             let reading = try await self.call(
                 "readings", ["path": .string(path), "kind": .string(kind)])
             self.reading = reading["text"]?.stringValue ?? ""
         }
     }
 
+    private func readSeries(_ path: String) async -> SeriesPayload? {
+        var payload: SeriesPayload?
+        await perform {
+            payload = SeriesPayload(try await self.call("series", ["path": .string(path)]))
+        }
+        return payload
+    }
+
+    private func readDecomposition(_ path: String) async {
+        await perform {
+            let raw = try await self.call("series", ["path": .string(path)])
+            self.decompositionSeries = SeriesPayload(raw)
+            let reading = try await self.call(
+                "readings", ["path": .string(path), "kind": .string("decomposition")])
+            self.decompositionReading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
+    private func readEvents(_ path: String) async {
+        await perform {
+            let raw = try await self.call("load", ["path": .string(path)])
+            self.eventsTable = TableSummary(raw)
+            let reading = try await self.call(
+                "readings", ["path": .string(path), "kind": .string("events")])
+            self.eventsReading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
     func runTrend() async {
         guard let series else { return }
+        ensureSeriesColumn()
         await perform {
             let raw = try await self.call("trend", [
                 "path": .string(series.path), "column": .string(self.seriesColumn),
             ])
             self.trendText = raw["text"]?.stringValue ?? ""
+            self.trendResult = TrendNumbers(raw, column: self.seriesColumn)
+            self.completed.insert("trend")
         }
     }
 
@@ -686,7 +1129,7 @@ final class AppModel {
         await perform {
             let raw = try await self.call("network", [
                 "path": .string(path),
-                "met_cols": .array(self.covariates.sorted().map { .string($0) }),
+                "met_cols": .array(self.covariateList.map { .string($0) }),
                 "samples": .int(self.networkSamples),
                 "factors": .int(1),
             ])
@@ -730,7 +1173,7 @@ final class AppModel {
     func runBenchmark() async {
         let command = [
             "benchmark", "--family", benchFamily, "--n-days", String(benchDays),
-            "--out", "benchmark/benchmark.csv",
+            "--out", "benchmark",
         ]
         await start(command, label: "benchmark")
     }
@@ -765,7 +1208,8 @@ final class AppModel {
     func chooseRun(_ path: String) {
         runArchive = path
         rollingSeries = nil
-        pdpSeries = nil
+        pdpCurves = []
+        pdpPath = nil
         uncertaintyText = ""
         status = path
     }
@@ -785,9 +1229,10 @@ final class AppModel {
         guard let run = runArchive else { return }
         await perform {
             let raw = try await self.call("pdp", [
-                "run": .string(run), "vars": .array(self.covariates.sorted().map { .string($0) }),
+                "run": .string(run), "vars": .array(self.covariateList.map { .string($0) }),
             ])
-            self.pdpSeries = SeriesPayload(raw["series"] ?? .null)
+            self.pdpCurves = raw["curves"]?.arrayValue?.compactMap(PDPCurve.init) ?? []
+            self.pdpPath = raw["path"]?.stringValue
         }
     }
 
@@ -803,32 +1248,77 @@ final class AppModel {
 
     // MARK: - Methods
 
-    func buildMethods() async {
+    /// What the Methods paragraph is written from: the normalisation that made the
+    /// series on screen, else the trained model and the settings ticked now.
+    func methodsInfo() -> [String: JSONValue] {
+        let fit = normalisation?.fit ?? trained?.settings ?? fitSettings
+        let engine = normalisation?.engine ?? normaliseEngine
+        let draws = normalisation?.samples ?? samples
+        let pool = normalisation == nil ? chosenPool : normalisation?.pool
         var ran: [String: JSONValue] = [:]
-        ran["build_model"] = .object([
-            "backend": .string(backend),
-            "covariates": .array(covariates.sorted().map { .string($0) }),
-            "split_method": .string("random"),
-            "train_fraction": .double(0.75),
-            "args": .array([.null, .string(target)]),
-        ])
-        ran["normalise"] = .object([
-            "n_samples": .int(samples),
-            "variables_resample": .array(covariates.sorted().map { .string($0) }),
-            "args": .array([.null, .null]),
-        ])
+        // DML's trees never see the slow calendar, and it holds no test set out.
+        let seen =
+            engine == "dml"
+            ? fit.predictors.filter { !["date_unix", "day_julian"].contains($0) }
+            : fit.predictors
+        var build: [String: JSONValue] = [
+            "backend": .string(fit.backend),
+            "covariates": .array(seen.map { .string($0) }),
+            "split_method": .string(fit.split.method),
+            "train_fraction": .double(fit.split.trainFraction),
+            "seed": .int(fit.split.seed),
+            "model_config": .object(fit.modelConfig),
+            "args": .array([.null, .string(fit.target)]),
+        ]
+        if engine == "dml" { build["out_of_fold"] = .bool(true) }
+        ran["build_model"] = .object(build)
+        var step: [String: JSONValue] = ["n_samples": .int(draws)]
+        if let pool {
+            step["resample_rows"] = .int(pool.rows)
+            if let start = pool.start { step["resample_start"] = .string(start) }
+            if let end = pool.end { step["resample_end"] = .string(end) }
+        }
+        if engine == "dml" {
+            ran["dml_normalise_frame"] = .object(step)
+        } else {
+            let variables =
+                normalisation?.variables ?? (resampleList.isEmpty ? fit.covariates : resampleList)
+            step["variables_resample"] = .array(variables.map { .string($0) })
+            step["args"] = .array([.null, .null])
+            ran["normalise"] = .object(step)
+        }
         var infoObject: [String: JSONValue] = [
             "version": .string(self.info?.version ?? ""),
-            "target": .string(target),
+            "target": .string(fit.target),
             "ran": .object(ran),
         ]
+        // The held-out scores belong to the saved model, which DML does not use.
+        if engine != "dml", trained?.settings == fit,
+            let test = statistic("testing"),
+            let r2 = test.r2, let rmse = test.rmse, let rows = test.rows
+        {
+            infoObject["test"] = .object([
+                "r2": .double(r2), "rmse": .double(rmse), "n": .int(rows),
+            ])
+        }
         if let table {
             infoObject["rows"] = .int(table.rows)
             if let start = table.start { infoObject["start"] = .string(String(start.prefix(10))) }
             if let end = table.end { infoObject["end"] = .string(String(end.prefix(10))) }
+            if table.step.count == 2 {
+                infoObject["step"] = .string(table.step[0])
+                infoObject["step_zh"] = .string(table.step[1])
+            }
         }
+        return infoObject
+    }
+
+    func buildMethods() async {
+        let infoObject = methodsInfo()
         await perform {
-            let raw = try await self.call("methods", ["info": .object(infoObject)])
+            let raw = try await self.call("methods", [
+                "info": .object(infoObject), "lang": .string(self.language.rawValue),
+            ])
             self.methodsText = raw["text"]?.stringValue ?? ""
         }
     }

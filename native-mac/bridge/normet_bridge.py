@@ -42,7 +42,9 @@ Methods
 
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -63,10 +65,8 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 PLOT_BUDGET = 1500
 
 _TIME_HINTS = ("date", "time", "datetime", "timestamp")
-_ROLE_TOKENS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("target", ("pm2", "pm25", "pm10", "no2", "nox", "o3", "so2", "co", "value")),
-    ("met", ("ws", "wd", "u10", "v10", "blh", "t2m", "temp", "rh", "ssrd", "tcc", "tp", "sp")),
-)
+# `train_flaml`'s own search; it is local to that function, and a test pins it.
+_FLAML_SEARCH: dict[str, Any] = {"max_iter": 30, "estimator_list": ["lgbm"]}
 
 
 # --------------------------------------------------------------------------- io
@@ -83,14 +83,37 @@ def _own_stdout() -> None:
     _PROTOCOL = protocol
 
 
+def _finite(value: Any) -> Any:
+    """*value* with every non-finite number replaced by None."""
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _encode(payload: dict[str, Any]) -> str:
+    """One reply line as strict JSON.
+
+    ``json.dumps`` writes a missing statistic as ``NaN``, which the app's decoder
+    rejects, so the whole reply was lost to one undefined number.
+    """
+    try:
+        return json.dumps(payload, default=str, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(payload), default=str, allow_nan=False)
+
+
 def _send(payload: dict[str, Any]) -> None:
     global _PROTOCOL
     if _PROTOCOL is None:
-        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.write(_encode(payload) + "\n")
         sys.stdout.flush()
         return
     with _LOCK:
-        _PROTOCOL.write(json.dumps(payload, default=str) + "\n")
+        _PROTOCOL.write(_encode(payload) + "\n")
         _PROTOCOL.flush()
 
 
@@ -114,6 +137,16 @@ def _env() -> dict[str, str]:
 
 
 # ------------------------------------------------------------------------ jobs
+
+
+def _read_object(path: str) -> dict[str, Any]:
+    """A JSON object from a file, or nothing if it is absent or not one."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 class Jobs:
@@ -157,33 +190,46 @@ class Jobs:
             )
         with self._lock:
             self._procs[job_id] = proc
+        # Time the end as it happens, whether or not anyone is asking then.
+        threading.Thread(target=lambda: self._record(job_id, proc.wait()), daemon=True).start()
         return self.status(job_id)
 
-    def _state(self, job_id: str) -> tuple[str, float]:
-        meta = self._meta(job_id)
-        submitted = float(meta.get("submitted", 0.0))
+    def _record(self, job_id: str, code: int) -> dict[str, Any]:
+        """A finished job's exit code and end time, written the first time it is seen.
+
+        The marker stops the job's clock, and is all a restarted app has to go on.
+        """
+        path = os.path.join(self.home, job_id, "exit.json")
+        with self._lock:
+            marker = _read_object(path)
+            if not marker:
+                marker = {"code": code, "finished": time.time()}
+                # A job folder deleted under us still has a state to report.
+                with contextlib.suppress(OSError), open(path, "w", encoding="utf-8") as fh:
+                    json.dump(marker, fh)
+        return marker
+
+    def _state(self, job_id: str) -> tuple[str, float | None]:
+        """The job's state and the seconds it ran, ``None`` where that is not known."""
+        submitted = float(self._meta(job_id).get("submitted", 0.0))
         with self._lock:
             proc = self._procs.get(job_id)
         if proc is not None:
             code = proc.poll()
             if code is None:
                 return "running", time.time() - submitted
-            return ("done" if code == 0 else "failed"), time.time() - submitted
-        # A job this process did not start (the app was restarted): read its marker.
-        if os.path.exists(os.path.join(self.home, job_id, "exit.json")):
-            with open(os.path.join(self.home, job_id, "exit.json"), encoding="utf-8") as fh:
-                code = int(json.load(fh).get("code", 1))
-            return ("done" if code == 0 else "failed"), time.time() - submitted
-        return "unknown", time.time() - submitted
+            marker = self._record(job_id, code)
+        else:
+            # A job this process did not start (the app was restarted): read its marker.
+            marker = _read_object(os.path.join(self.home, job_id, "exit.json"))
+        if "code" not in marker:
+            return "unknown", None
+        state = "done" if int(marker["code"]) == 0 else "failed"
+        finished = marker.get("finished")
+        return state, None if finished is None else float(finished) - submitted
 
     def _meta(self, job_id: str) -> dict[str, Any]:
-        path = os.path.join(self.home, job_id, "job.json")
-        try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return _read_object(os.path.join(self.home, job_id, "job.json"))
 
     def status(self, job_id: str) -> dict[str, Any]:
         folder = os.path.join(self.home, job_id)
@@ -193,7 +239,7 @@ class Jobs:
             sorted(
                 os.path.join(folder, name)
                 for name in os.listdir(folder)
-                if name not in ("job.json", "stdout.txt", "stderr.txt")
+                if name not in ("job.json", "exit.json", "stdout.txt", "stderr.txt")
             )
             if os.path.isdir(folder)
             else []
@@ -217,7 +263,7 @@ class Jobs:
             "state": state,
             "label": meta.get("label", ""),
             "command": meta.get("command", ""),
-            "elapsed": round(elapsed, 1),
+            "elapsed": None if elapsed is None else round(elapsed, 1),
             "folder": folder,
             "files": files,
             "tail": tail,
@@ -231,13 +277,19 @@ class Jobs:
         return self.status(job_id)
 
     def ids(self) -> list[str]:
+        """The submitted jobs, newest first.
+
+        Only a folder holding ``job.json`` is a job: the same home also keeps the
+        exported example tables, which would otherwise be listed as a job in an
+        unknown state, timed from 1970.
+        """
         if not os.path.isdir(self.home):
             return []
         return sorted(
             (
                 name
                 for name in os.listdir(self.home)
-                if os.path.isdir(os.path.join(self.home, name))
+                if os.path.isfile(os.path.join(self.home, name, "job.json"))
             ),
             reverse=True,
         )
@@ -265,6 +317,39 @@ def _read_table(path: str) -> Any:
     return read_table(path)
 
 
+_CADENCES = {
+    1800: ("half-hourly", "半小时"),
+    3600: ("hourly", "逐时"),
+    10800: ("3-hourly", "每 3 小时"),
+    21600: ("6-hourly", "每 6 小时"),
+    43200: ("12-hourly", "每 12 小时"),
+    86400: ("daily", "逐日"),
+    604800: ("weekly", "逐周"),
+}
+
+
+def _cadence(seconds: float) -> tuple[str, str]:
+    """A record's time step in words, English and Chinese, as the Qt window puts it.
+
+    Repeated here because the window's own helper sits in a module that imports Qt.
+    """
+    exact = _CADENCES.get(round(seconds))
+    if exact is not None:
+        return exact
+    if 28 * 86400 <= seconds <= 31 * 86400:
+        return ("monthly", "逐月")
+    if 365 * 86400 <= seconds <= 366 * 86400:
+        return ("annual", "逐年")
+    if seconds < 3600:
+        minutes = round(seconds / 60)
+        if minutes >= 1 and abs(seconds - minutes * 60) < 1:
+            return (f"{minutes}-minute", f"每 {minutes} 分钟")
+        return (f"{seconds:g}-second", f"每 {seconds:g} 秒")
+    if seconds < 86400:
+        return (f"{seconds / 3600:g}-hourly", f"每 {seconds / 3600:g} 小时")
+    return (f"{seconds / 86400:g}-day", f"每 {seconds / 86400:g} 天")
+
+
 def _load(params: dict[str, Any]) -> dict[str, Any]:
     example = params.get("example")
     if example:
@@ -284,6 +369,8 @@ def _load(params: dict[str, Any]) -> dict[str, Any]:
 
     import pandas as pd
 
+    from normet.utils.columns import is_met, is_pollutant
+
     if "date" in df.columns:
         df = df.copy()
         df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -294,12 +381,14 @@ def _load(params: dict[str, Any]) -> dict[str, Any]:
         is_num = pd.api.types.is_numeric_dtype(series)
         role = "time" if str(column).lower() in _TIME_HINTS else "other"
         if is_num:
-            role = "other"
-            lowered = str(column).lower()
-            for name, tokens in _ROLE_TOKENS:
-                if any(lowered.startswith(token) or token in lowered for token in tokens):
-                    role = name
-                    break
+            name = str(column)
+            # "value" is what normet itself calls a prepared target.
+            if is_pollutant(name) or name.lower() == "value":
+                role = "target"
+            elif is_met(name):
+                role = "met"
+            else:
+                role = "other"
         finite = pd.to_numeric(series, errors="coerce").dropna() if is_num else series.dropna()
         numeric.append(
             {
@@ -311,17 +400,23 @@ def _load(params: dict[str, Any]) -> dict[str, Any]:
                 "max": float(finite.max()) if is_num and len(finite) else None,
             }
         )
-    span = None
+    span = step = None
     if "date" in df.columns:
         dates = pd.to_datetime(df["date"], errors="coerce").dropna()
         if len(dates):
             span = [str(dates.min()), str(dates.max())]
+        # The median gap between distinct stamps, so a pooled table (several rows
+        # a timestamp) still reads as hourly or daily.
+        gaps = pd.Series(dates.sort_values().unique()).diff().dropna()
+        if len(gaps):
+            step = list(_cadence(gaps.median().total_seconds()))
     preview = json.loads(df.head(12).to_json(orient="records", date_format="iso"))
     return {
         "source": source,
         "rows": int(len(df)),
         "columns": [str(c) for c in df.columns],
         "span": span,
+        "step": step,
         "fields": numeric,
         "preview": preview,
     }
@@ -1050,9 +1145,34 @@ def _readings(params: dict[str, Any]) -> dict[str, Any]:
 def _methods(params: dict[str, Any]) -> dict[str, Any]:
     from normet.gui.methods import methods_paragraph
 
-    info = dict(params.get("info") or {})
+    info = _with_engine_defaults(dict(params.get("info") or {}))
     text = methods_paragraph(info, str(params.get("lang", "en")))
     return {"text": text or ""}
+
+
+def _with_engine_defaults(info: dict[str, Any]) -> dict[str, Any]:
+    """*info* with the settings the app left to the engine written in.
+
+    The app names neither the hyperparameter search nor the Double-ML folds, so
+    the engine's defaults ran; without them the paragraph reads "a random search
+    of None trials".
+    """
+    ran = {step: dict(call) for step, call in (info.get("ran") or {}).items()}
+    fit = ran.get("build_model")
+    if fit is not None and not fit.get("model_config"):
+        if fit.get("backend") == "lightgbm":
+            from normet.backends.lgb_backend import _DEFAULT_CONFIG
+
+            fit["model_config"] = {"n_trials": _DEFAULT_CONFIG["n_trials"]}
+        else:
+            fit["model_config"] = dict(_FLAML_SEARCH)
+    dml = ran.get("dml_normalise_frame")
+    if dml is not None:
+        from normet.pipeline.do_all import SingleConfig
+
+        dml.setdefault("cutoff_days", SingleConfig.dml_cutoff_days)
+        dml.setdefault("n_splits", SingleConfig.cv_folds)
+    return {**info, "ran": ran}
 
 
 def _materialise(params: dict[str, Any]) -> dict[str, Any]:
@@ -1084,13 +1204,23 @@ def _trend(params: dict[str, Any]) -> dict[str, Any]:
     if column not in df.columns:
         raise ValueError(f"no column {column!r} in {params['path']}")
     result = trend(df[column], name=column)
+    slope = result.slope
+    # The interval that goes with the per-year slope: the block bootstrap's when
+    # it ran, else Theil-Sen's. Bootstrap bounds are per day, as the slope is.
+    low, high, source = slope.ci_low_per_year, slope.ci_high_per_year, "theil-sen"
+    boot_low, boot_high = result.boot_ci_low, result.boot_ci_high
+    if slope.slope_per_year is not None and boot_low is not None and boot_high is not None:
+        low, high, source = boot_low * 365.25, boot_high * 365.25, "bootstrap"
     return {
         "text": str(result),
-        "slope_per_year": float(getattr(result.slope, "slope_per_year", float("nan"))),
-        "p_value": float(getattr(result.test, "p_value", float("nan"))),
+        "slope_per_year": slope.slope_per_year,
+        "p_value": result.test.p,
         "autocorrelated": bool(result.ar_autocorrelated),
-        "boot_ci_low": result.boot_ci_low,
-        "boot_ci_high": result.boot_ci_high,
+        "boot_ci_low": boot_low,
+        "boot_ci_high": boot_high,
+        "ci_low_per_year": low,
+        "ci_high_per_year": high,
+        "ci_source": source,
     }
 
 
@@ -1130,6 +1260,8 @@ def _rolling(params: dict[str, Any]) -> dict[str, Any]:
         window_days=int(params.get("window_days", 14)),
         rolling_every=int(params.get("step_days", 7)),
         n_samples=int(params.get("n_samples", 100)),
+        # The mean over the windows covering each time step: what the app charts.
+        include_summary=True,
     )
     path = _write_beside(str(params["run"]), "rolling.csv", frame)
     return {"path": path, "series": _series({"path": path})}
@@ -1143,7 +1275,20 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     variables = [str(v) for v in (params.get("vars") or []) if str(v) in run.df_prep.columns]
     frame = pdp(run.df_prep, run.model, var_list=variables or None, n_cores=1)
     path = _write_beside(str(params["run"]), "pdp.csv", frame)
-    return {"path": path, "series": _series({"path": path})}
+    return {"path": path, "series": _series({"path": path}), "curves": _curves(frame)}
+
+
+def _curves(frame: Any) -> list[dict[str, Any]]:
+    """The long partial-dependence table as one curve per variable, in file order."""
+    return [
+        {
+            "variable": str(name),
+            "x": [float(v) for v in part["value"]],
+            "mean": [float(v) for v in part["pdp_mean"]],
+            "std": [float(v) for v in part["pdp_std"]],
+        }
+        for name, part in frame.groupby("variable", sort=False)
+    ]
 
 
 def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
@@ -1193,6 +1338,8 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
         "jobs": jobs().home,
         "commands": [
             "do-all",
+            "train",
+            "normalise",
             "decompose",
             "deweather",
             "normalise-ox",

@@ -9,12 +9,16 @@ command in its own folder. They run anywhere (no macOS, no Qt).
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
+import threading
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+
+from normet.backends import flaml_backend
 
 BRIDGE = Path(__file__).resolve().parents[1] / "native-mac" / "bridge" / "normet_bridge.py"
 
@@ -61,6 +65,26 @@ def test_a_table_summary_roles_the_columns(bridge, tmp_path):
     assert result["preview"] and "NO2" in result["preview"][0]
 
 
+def test_columns_are_roled_by_their_whole_names(bridge, tmp_path):
+    expected = {
+        "value": "target",
+        "NO2_obs": "target",
+        "atmos_pres": "met",
+        "d2m": "met",
+        "cloud_cover": "met",
+        "temp_era5": "met",
+        "count": "other",
+        "concentration": "other",
+        "species": "other",
+    }
+    path = tmp_path / "names.csv"
+    pd.DataFrame({name: [1.0, 2.0] for name in expected}).to_csv(path, index=False)
+    reply = bridge.handle({"id": 1, "method": "load", "params": {"path": str(path)}})
+    assert reply["ok"], reply
+    roles = {field["name"]: field["role"] for field in reply["result"]["fields"]}
+    assert roles == expected
+
+
 def test_the_drawing_reduction_keeps_the_record_s_ends(bridge, tmp_path):
     n = 5000
     frame = pd.DataFrame(
@@ -102,6 +126,9 @@ def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatc
         def poll(self):
             return 0
 
+        def wait(self):
+            return 0
+
     def fake_popen(argv, **kwargs):
         executed.update(argv=argv, cwd=kwargs.get("cwd"))
         folder = Path(kwargs["cwd"])
@@ -126,6 +153,57 @@ def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatc
     assert Path(job["folder"]).name == job["id"]
 
 
+def test_a_finished_job_keeps_its_time_and_outlives_the_app(bridge, tmp_path, monkeypatch):
+    clock = [1_000.0]
+    monkeypatch.setattr(bridge.time, "time", lambda: clock[0])
+    code: list[int | None] = [None]
+    ended = threading.Event()
+
+    class FakeProc:
+        def poll(self):
+            return code[0]
+
+        def wait(self):
+            ended.wait()
+            return code[0]
+
+    monkeypatch.setattr(bridge.subprocess, "Popen", lambda argv, **kwargs: FakeProc())
+    jobs = bridge.Jobs(str(tmp_path / "jobs"))
+    job_id = jobs.submit(["trend", "x.csv"], "trend")["id"]
+
+    clock[0] = 1_004.0
+    assert (jobs.status(job_id)["state"], jobs.status(job_id)["elapsed"]) == ("running", 4.0)
+    clock[0] = 1_005.0
+    code[0] = 0
+    assert jobs.status(job_id)["elapsed"] == 5.0
+    ended.set()
+
+    clock[0] = 9_000.0
+    again = bridge.Jobs(str(tmp_path / "jobs")).status(job_id)
+    for status in (jobs.status(job_id), again):
+        assert (status["state"], status["elapsed"], status["files"]) == ("done", 5.0, [])
+
+
+def test_a_job_that_left_no_marker_has_no_time(bridge, tmp_path):
+    jobs = bridge.Jobs(str(tmp_path / "jobs"))
+    folder = Path(jobs.home) / "20260101-000000-aaaa"
+    folder.mkdir()
+    (folder / "job.json").write_text(json.dumps({"submitted": 1.0}))
+    status = jobs.status(folder.name)
+    assert (status["state"], status["elapsed"]) == ("unknown", None)
+
+
+def test_only_a_submitted_job_is_listed(bridge, tmp_path):
+    jobs = bridge.Jobs(str(tmp_path / "jobs"))
+    home = Path(jobs.home)
+    (home / "examples").mkdir()
+    (home / "examples" / "my1.csv").write_text("date,NO2\n")
+    for job_id in ("20260101-000000-aaaa", "20260102-000000-bbbb"):
+        (home / job_id).mkdir()
+        (home / job_id / "job.json").write_text(json.dumps({"id": job_id}))
+    assert jobs.ids() == ["20260102-000000-bbbb", "20260101-000000-aaaa"]
+
+
 def test_an_unknown_method_is_an_error_not_a_crash(bridge):
     reply = bridge.handle({"id": 9, "method": "nope", "params": {}})
     assert reply == {"id": 9, "ok": False, "error": "unknown method 'nope'"}
@@ -139,6 +217,30 @@ def test_the_run_archive_steps_are_offered_and_guarded(bridge):
         reply = bridge.handle({"id": 1, "method": method, "params": {}})
         assert reply["ok"] is False  # no archive given
         assert "KeyError" in reply["error"] or "run" in reply["error"]
+
+
+def test_rolling_asks_for_the_window_mean_the_app_charts(bridge, tmp_path, monkeypatch):
+    import types
+
+    import normet
+
+    seen: dict[str, object] = {}
+
+    def fake_rolling(df, model, **kwargs):
+        seen.update(kwargs)
+        dates = pd.date_range("2023-01-01", periods=3, freq="h", name="date")
+        return pd.DataFrame(
+            {"observed": [1.0, 2.0, 3.0], "window_1": 2.0, "rolling_mean": 2.0}, index=dates
+        )
+
+    run = types.SimpleNamespace(df_prep=None, model=None)
+    monkeypatch.setattr(bridge, "_load_run", lambda path: run)
+    monkeypatch.setattr(normet, "rolling", fake_rolling)
+    archive = str(tmp_path / "run.joblib")
+    reply = bridge._rolling({"run": archive})
+
+    assert seen["include_summary"] is True
+    assert reply["series"]["columns"]["rolling_mean"] == [2.0, 2.0, 2.0]
 
 
 def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
@@ -443,3 +545,78 @@ def test_a_command_line_agent_s_models_come_from_its_own_cli(bridge, monkeypatch
     neon = next(m for m in reply["result"]["models"] if m["name"].endswith("gemini-4-neon"))
     assert neon["efforts"] == ["low", "high"]
     assistant_cli.forget_model_cache()
+
+
+def test_an_undefined_statistic_does_not_spoil_the_reply(bridge):
+    line = bridge._encode({"ok": True, "result": {"p": float("nan"), "ci": [1.0, float("inf")]}})
+
+    def reject(token):
+        raise AssertionError(f"not JSON: {token}")
+
+    assert json.loads(line, parse_constant=reject)["result"] == {"p": None, "ci": [1.0, None]}
+
+
+def test_the_trend_reply_carries_the_engine_s_numbers(bridge, tmp_path):
+    n = 400
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=n, freq="D"),
+            "normalised": 20.0 + 0.01 * np.arange(n) + rng.normal(0.0, 0.5, n),
+        }
+    )
+    path = tmp_path / "normalised.csv"
+    frame.to_csv(path, index=False)
+    result = bridge._trend({"path": str(path), "column": "normalised"})
+    assert 0.0 <= result["p_value"] < 0.01
+    assert result["slope_per_year"] == pytest.approx(3.65, rel=0.1)
+    assert result["ci_low_per_year"] < result["slope_per_year"] < result["ci_high_per_year"]
+    assert result["ci_source"] in ("theil-sen", "bootstrap")
+
+
+def test_partial_dependence_is_split_into_one_curve_per_variable(bridge):
+    frame = pd.DataFrame(
+        {
+            "variable": ["ws", "ws", "temp"],
+            "value": [1.0, 2.0, 10.0],
+            "pdp_mean": [30.0, 28.0, 25.0],
+            "pdp_std": [4.0, 3.0, 2.0],
+        }
+    )
+    curves = bridge._curves(frame)
+    assert [curve["variable"] for curve in curves] == ["ws", "temp"]
+    assert curves[0] == {"variable": "ws", "x": [1.0, 2.0], "mean": [30.0, 28.0], "std": [4.0, 3.0]}
+
+
+def test_the_methods_paragraph_names_the_search_that_ran(bridge):
+    info = {
+        "version": "0",
+        "target": "NO2",
+        "rows": 48,
+        "step": "hourly",
+        "ran": {
+            "build_model": {"backend": "lightgbm", "covariates": ["ws", "hour"]},
+            "dml_normalise_frame": {"n_samples": 20},
+        },
+    }
+    text = bridge._methods({"info": info})["text"]
+    assert "None" not in text
+    assert "random search of 50 trials" in text
+    assert "cutoff 30.0 d" in text and "5 contiguous blocks" in text
+    info["ran"]["build_model"]["backend"] = "flaml"
+    assert "with 30 trials" in bridge._methods({"info": info})["text"]
+
+
+def test_the_flaml_search_the_bridge_quotes_is_the_backend_s(bridge):
+    source = inspect.getsource(flaml_backend.train_flaml)
+    assert f'"max_iter": {bridge._FLAML_SEARCH["max_iter"]},' in source
+    assert '"estimator_list": ["lgbm"],' in source
+
+
+def test_a_loaded_table_says_how_often_it_was_sampled(bridge, tmp_path):
+    path = tmp_path / "pooled.csv"
+    stamps = pd.date_range("2023-01-01", periods=24, freq="h")
+    pd.DataFrame({"date": list(stamps) * 2, "ID": ["a"] * 24 + ["b"] * 24, "value": 1.0}).to_csv(
+        path, index=False
+    )
+    assert bridge._load({"path": str(path)})["step"] == ["hourly", "逐时"]

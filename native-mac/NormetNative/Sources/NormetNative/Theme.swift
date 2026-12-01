@@ -1,23 +1,100 @@
 import AppKit
 import SwiftUI
 
-/// Adaptive semantic colors for light, dark, and Increase Contrast appearances.
+/// What the window looks like, in one place: every colour by the job it does, and
+/// the few sizes the panels share. A view asks for a role (`Theme.card`), never for
+/// a value, so light, dark and Increase Contrast are each decided here once.
+///
+/// The roles and values are the ones the sibling apps (claems, cume) use, so a
+/// card, a selected row or a status reads the same in all three windows.
 enum Theme {
+
+    // MARK: Surfaces
+
+    /// Behind the cards: the detail column's own background.
     static let canvas = role(0xF5F6F8, 0x1B1C1F)
+    /// A card, a chart, a table.
     static let card = role(0xFFFFFF, 0x242629)
+    /// Something set into a card: a code block, a chip, a well.
     static let inset = role(0xF0F2F5, 0x1D1F22)
+    /// The line round a card and between its rows.
     static let hairline = role(
-        Shade(0x000000, 0.09),
-        Shade(0xFFFFFF, 0.09),
-        contrast: Shade(0x000000, 0.45),
-        Shade(0xFFFFFF, 0.45)
-    )
+        Shade(0x000000, 0.09), Shade(0xFFFFFF, 0.09),
+        contrast: Shade(0x000000, 0.45), Shade(0xFFFFFF, 0.45))
+    /// What a row is washed with under the pointer.
+    static let hover = role(Shade(0x000000, 0.04), Shade(0xFFFFFF, 0.05))
+
     static let text = role(0x20252C, 0xF2F4F8)
     static let mutedText = role(0x59636E, 0xB4BDCA)
 
+    // MARK: Accent
+
+    /// Text, icons and marks. At least 4.5:1 on both surfaces, in both modes.
     static let accent = role(0x0072B2, 0x3D94D6, contrast: 0x005A8C, 0x6DB3E8)
+    /// Under white text: the dark mode's accent is too light for it, so a
+    /// prominent button is filled with a deeper step.
+    static let accentFill = role(0x0072B2, 0x2878B8, contrast: 0x005A8C, 0x1F639A)
+    /// A selected row, and the tile an icon sits on.
+    static let accentWash = role(
+        Shade(0x0072B2, 0.10), Shade(0x3D94D6, 0.18),
+        contrast: Shade(0x005A8C, 0.18), Shade(0x6DB3E8, 0.28))
+
+    // MARK: Status
+
+    /// Kept for states, never for a series, and always beside an icon and a word.
+    static let good = role(0x0AAC23, 0x0AAC23, contrast: 0x006C10, 0x53C556)
+    static let warning = role(0xFBB315, 0xFBB315, contrast: 0x8A5A00, 0xFFD061)
+    static let serious = role(0xF18A59, 0xF18A59, contrast: 0xA3410F, 0xFFAB84)
+    static let critical = role(0xDC3C3D, 0xE5605F, contrast: 0xA61B1C, 0xFF8F8E)
+
+    // MARK: Charts
+
+    /// The categorical slots, in fixed order. Validated for colour-vision
+    /// deficiency on both card surfaces.
+    static let series1 = role(0x0072B2, 0x3D94D6)
+    static let series2 = role(0xD55E00, 0xD9751F)
+    static let series3 = role(0x009E73, 0x1FA97C)
+    /// A reference series the others are read against (observed, factual).
+    static let context = role(0x8A929C, 0x7F8793)
+    static let gridline = role(0xE7E7E7, 0x36383C, contrast: 0xB8B8B8, 0x6A6D73)
+    static let baseline = role(0xB4B7BC, 0x5A5E65, contrast: 0x5C5F64, 0xA6AAB1)
+    /// The pointer's crosshair: a reading aid, so it is neither series' colour.
     static let crosshair = role(0x7B8088, 0x9A9FA8)
 
+    /// A one-hue ramp for a magnitude, from low to high. On a dark card the low end
+    /// recedes towards the surface and the high end is the bright one.
+    static func ramp(_ fraction: Double) -> Color {
+        let t = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+        return Color(
+            nsColor: NSColor(name: nil) { appearance in
+                let dark = Mode(appearance).isDark
+                let stops: [UInt32] =
+                    dark ? [0x22384E, 0x2F7FBF, 0xBFE0F8] : [0xDCEBF7, 0x4F9BCB, 0x083B6E]
+                let scaled = t * Double(stops.count - 1)
+                let low = min(Int(scaled), stops.count - 2)
+                let part = scaled - Double(low)
+                let a = Shade(stops[low]).nsColor
+                let b = Shade(stops[low + 1]).nsColor
+                return a.blended(withFraction: CGFloat(part), of: b) ?? a
+            })
+    }
+
+    // MARK: Sizes
+
+    /// The space between cards, and inside one.
+    static let gap: CGFloat = 16
+    /// The space round a page.
+    static let pagePadding: CGFloat = 20
+    static let cardRadius: CGFloat = 12
+    static let controlRadius: CGFloat = 8
+    /// Beyond this a page's lines are too long to read, so it stops growing.
+    static let pageWidth: CGFloat = 1100
+    /// A form's label column, so the labels of one card line up with the next's.
+    static let labelWidth: CGFloat = 128
+
+    // MARK: Making a role
+
+    /// A colour as it is written down: `0xRRGGBB`, and how opaque it is.
     struct Shade: Sendable, ExpressibleByIntegerLiteral {
         let rgb: UInt32
         let alpha: Double
@@ -41,8 +118,11 @@ enum Theme {
         }
     }
 
+    /// The four appearances a colour is chosen for.
     enum Mode: Sendable {
         case light, dark, lightContrast, darkContrast
+
+        var isDark: Bool { self == .dark || self == .darkContrast }
 
         init(_ appearance: NSAppearance) {
             switch appearance.bestMatch(
@@ -65,6 +145,7 @@ enum Theme {
         role(light, dark, contrast: light, dark)
     }
 
+    /// `contrast` takes the pair for Increase Contrast, light then dark.
     private static func role(
         _ light: Shade,
         _ dark: Shade,
@@ -81,5 +162,44 @@ enum Theme {
                 }
             }
         )
+    }
+}
+
+/// How something went. The colour is never the only thing that says so: every use
+/// has the symbol and a word beside it.
+enum Tone: Sendable, Equatable {
+    case good, warning, serious, critical, neutral, accent
+
+    var color: Color {
+        switch self {
+        case .good: Theme.good
+        case .warning: Theme.warning
+        case .serious: Theme.serious
+        case .critical: Theme.critical
+        case .neutral: .secondary
+        case .accent: Theme.accent
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .good: "checkmark.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .serious: "exclamationmark.circle.fill"
+        case .critical: "xmark.octagon.fill"
+        case .neutral: "circle.dashed"
+        case .accent: "info.circle.fill"
+        }
+    }
+
+    /// A job's state as the engine words it. A word it has not used before is drawn
+    /// as neutral rather than as good.
+    init(jobState: String) {
+        switch jobState {
+        case "done": self = .good
+        case "failed": self = .critical
+        case "running": self = .accent
+        default: self = .neutral
+        }
     }
 }

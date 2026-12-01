@@ -173,7 +173,7 @@ struct MarkdownText: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            .background(Theme.inset, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
         case .heading(let text, let level):
             Text(Self.inline(text))
                 .font(level <= 2 ? .headline : .subheadline.weight(.semibold))

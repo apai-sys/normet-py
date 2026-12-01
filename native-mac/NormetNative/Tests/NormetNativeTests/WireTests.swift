@@ -23,6 +23,13 @@ struct WireTests {
         #expect(job.elapsed == 12.5)
     }
 
+    @Test func a_job_of_unknown_length_shows_a_dash_not_zero() throws {
+        let raw = try value(#"{"id":"20261128-101010-ab12","state":"unknown","elapsed":null}"#)
+        let job = try #require(JobStatus(raw))
+        #expect(job.elapsed == nil)
+        #expect(DurationText.short(job.elapsed) == "—")
+    }
+
     @Test func a_table_summary_reads_roles_and_span() throws {
         let raw = try value("""
         {"source":"example:my1","rows":5793,"columns":["date","NO2","ws"],

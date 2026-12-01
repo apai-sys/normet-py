@@ -25,25 +25,31 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
 
 ## Panels
 
+The sidebar lists them in the order of the analysis, with the open table and
+Settings pinned at its foot. The layout, colours and controls follow the sibling
+macOS apps (`Theme.swift` and `Components.swift`), in light and dark, English and
+Chinese.
+
 | Panel | What it does |
 |---|---|
+| **Overview** | Where to start: open a table or a bundled example, what is loaded, and the next step. |
 | **Data** | Open a CSV/Excel/Parquet table or a bundled example; rows, span, each column's role, missing values and range; the engine's own reading of the table. |
-| **Model** | Target, covariates, backend (`lightgbm`/`flaml`), the draw count, the de-weathering engine; trains and normalises in one job. |
-| **Normalise** | The normalised series against the observed one, native chart, and the engine's readings (means overall and by year/month, the meteorological part). |
-| **Decompose** | Emission or meteorology decomposition of the normalised series, with its components charted. |
-| **Trend** | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one result column. |
+| **Model** | Trains the model (`normet train`), and only that. Target, covariates and the time variables (`date_unix`, `day_julian`, `weekday`, `hour`, ticked one by one, all by default); the backend with its parameters — LightGBM: search trials, CV folds, boosting rounds, early stopping, learning-rate and leaf ranges, random or blocked folds; FLAML: search trials, learners, metric, validation — and the data split, training share and seed. The defaults are the library's. The saved model is shown with its held-out R², RMSE, bias and row count. |
+| **Normalise** | Monte Carlo over the trained model (`normet normalise`) or Double-ML (`normet do-all --normalise-method dml`, which fits its own models with the Model page's settings). Choose the variables to resample (every predictor but the calendar by default), what to draw them from (this table, or a dataset of your own with a column for each) and the number of draws. Below, the normalised series against the observed one and the engine's reading of it. |
+| **Decompose** | Emission or meteorology decomposition of the target (it fits its own model on the table, with the Model page's settings), with its components charted. An emission decomposition needs at least one time variable. |
+| **Trend** | Mann–Kendall and the Theil–Sen slope of one result column, with its 95 % interval per year (moving-block bootstrap when the residuals are autocorrelated). |
 | **Events** | Anomalous-episode detection on the normalised series. |
-| **World model** | The separable latent model (`normet world-model`): fit, de-weather, and the separability certificate. |
-| **Rolling** | Rolling-window normalisation of a run archive: the trend that does not depend on one model. |
-| **PDP** | Partial dependence of the run's model on its own variables. |
-| **Uncertainty** | The estimate's spread split into weather resampling, model form and their interaction. |
+| **World model** | The separable latent model (`normet world-model`): fit, normalise, and the separability certificate. |
+| **Rolling** | The run's model over 14-day windows every 7 days, each resampled from its own period, charted as the mean of the windows covering each time step. |
+| **PDP** | Partial dependence of the run's model on the covariates, one chart a variable on a shared y axis. |
+| **Uncertainty** | The estimate's spread split into resampling, model form and their interaction. |
 | **Synthetic control** | A pooled panel: treated unit and cutoff, `normet scm` (ASCM), observed against synthetic charted after it runs. |
-| **Benchmark** | A synthetic record whose emission trajectory is known (F1–F5), generated ready to de-weather and score. |
-| **Polar** | The loaded table binned by wind direction and speed: each cell's mean of the chosen value, drawn as a direction × speed grid. |
+| **Benchmark** | A synthetic record whose emission trajectory is known (F1–F6), generated ready to normalise and score. |
+| **Polar** | The loaded table binned by wind direction and speed: each cell's mean of the chosen value, drawn as a wind rose. |
 | **Assistant** | A conversation over the engine's tools (needs `NORMET_LLM=provider:model`; without it the panel says what to set). |
 | **Data Studio** | Open-Meteo meteorology for a station (no key): fetched, written as a CSV and opened as the working table. |
 | **Transport** | A multi-receptor footprint inversion (`normet invert-footprints`): one `NAME=path` footprint per line and a wide series table, read back as the engine's own summary. |
-| **Network** | A pooled table through the multisite world model: each site's share of de-weathered variance carried by the shared regional plume. |
+| **Network** | A pooled table through the multisite world model: each site's share of normalised variance carried by the shared regional plume. |
 | **Report** | The engine's own HTML report of a run archive (`normet report`), written beside the archive and opened in the browser. |
 | **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here. |
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
@@ -59,10 +65,12 @@ and the composer's stop button reaches the running answer.
   the Python bridge (interpreter, ping, `info`, bundled examples, load,
   inspect, series, jobs, and unknown-method rejection) and exits non-zero on any
   failure.
-- `NormetNative --snapshot <folder> --example my1` renders all 21 panels into
-  an offscreen borderless `NSWindow` (`cacheDisplay(in:to:)`, 1120×760) so
-  AppKit-backed controls, tables, and Swift Charts are captured faithfully,
-  then exits.
+- `NormetNative --snapshot <folder> --example my1` renders all 22 panels, each
+  as the whole window (sidebar, title bar, panel, status bar), into an offscreen
+  borderless `NSWindow` (`cacheDisplay(in:to:)`, 1180×780) so AppKit-backed
+  controls, tables, and Swift Charts are captured faithfully, then exits.
+  `--appearance light|dark`, `--language en|zh` and `--assistant` (the assistant
+  column, 360 wider) choose what is drawn.
 - Shortcuts inside the app: `⌘K` opens the bilingual command palette, `⌘1`–`⌘9`
   jump between core panels, `⌥⌘A` toggles the native assistant inspector,
   `⇧⌘/` opens the shortcut sheet, `⌘P` prints the active window, and dropping

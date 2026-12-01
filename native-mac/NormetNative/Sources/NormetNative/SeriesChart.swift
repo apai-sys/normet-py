@@ -71,50 +71,138 @@ extension SeriesPayload {
     }
 }
 
+/// How one series is drawn: its colour follows its place among the series that carry
+/// the result; the series they are read against stay grey.
+struct SeriesStyle: Equatable {
+    var color: Color
+    var width: CGFloat
+    var dash: [CGFloat]
+
+    static func resolve(
+        _ names: [String], context: Set<String>, dashed: Set<String>
+    ) -> [String: SeriesStyle] {
+        let palette = [Theme.series1, Theme.series2, Theme.series3]
+        var slot = 0
+        var quiet = 0
+        var styles: [String: SeriesStyle] = [:]
+        for name in names {
+            if context.contains(name) {
+                styles[name] = SeriesStyle(
+                    color: Theme.context, width: 1.1,
+                    dash: quiet > 0 || dashed.contains(name) ? [3, 3] : [])
+                quiet += 1
+            } else {
+                styles[name] = SeriesStyle(
+                    color: palette[slot % palette.count], width: 1.6,
+                    dash: dashed.contains(name) ? [5, 3] : [])
+                slot += 1
+            }
+        }
+        return styles
+    }
+}
+
 /// A result file's series as an interactive native chart with pointer crosshair readout.
 struct SeriesChart: View {
+    /// The series a result is read against.
+    static let referenceNames: Set<String> = ["observed", "factual"]
+
     var payload: SeriesPayload
     var names: [String]
     var language: Language
+    var context: Set<String> = SeriesChart.referenceNames
+    var dashed: Set<String> = []
 
-    private var rows: [ChartRow] { payload.rows(names) }
     private var totalCount: Int { SeriesChartLookup.pointCount(payload, names: names) }
 
-    private var yTitle: String {
-        rows.contains { $0.series.contains("normalised") }
-            ? language.text("concentration", "浓度")
-            : language.text("value", "数值")
+    private var styles: [String: SeriesStyle] {
+        SeriesStyle.resolve(names, context: context, dashed: dashed)
+    }
+
+    /// The references first, so the result is drawn on top of them.
+    private var drawOrder: [String] {
+        names.filter { context.contains($0) } + names.filter { !context.contains($0) }
     }
 
     var body: some View {
-        Chart(rows) { row in
-            LineMark(
-                x: .value("index", row.index),
-                y: .value("value", row.value)
-            )
-            .foregroundStyle(by: .value("series", row.series))
-            .interpolationMethod(.linear)
-            .lineStyle(StrokeStyle(lineWidth: 1.2))
-        }
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 6)) { mark in
-                AxisGridLine()
-                AxisTick()
-                AxisValueLabel {
-                    if let idx = mark.as(Int.self) {
-                        let lbl = SeriesChartLookup.xLabel(payload, at: idx)
-                        Text(lbl.count > 10 ? String(lbl.prefix(10)) : lbl)
-                            .font(.caption2.monospacedDigit())
+        let styles = self.styles
+        VStack(alignment: .leading, spacing: 10) {
+            if names.count > 1 { legend(styles) }
+            Chart {
+                ForEach(drawOrder, id: \.self) { name in
+                    ForEach(payload.rows([name])) { row in
+                        LineMark(
+                            x: .value("index", row.index),
+                            y: .value("value", row.value),
+                            series: .value("series", name)
+                        )
+                        .foregroundStyle(styles[name]?.color ?? Theme.series1)
+                        .lineStyle(
+                            StrokeStyle(
+                                lineWidth: styles[name]?.width ?? 1.4, lineJoin: .round,
+                                dash: styles[name]?.dash ?? []))
+                        .interpolationMethod(.linear)
                     }
                 }
             }
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 6)) { mark in
+                    AxisTick(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.baseline)
+                    AxisValueLabel {
+                        if let idx = mark.as(Int.self), payload.x.indices.contains(idx) {
+                            let lbl = SeriesChartLookup.xLabel(payload, at: idx)
+                            Text(lbl.count > 10 ? String(lbl.prefix(10)) : lbl)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Theme.mutedText)
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Theme.gridline)
+                    AxisValueLabel()
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Theme.mutedText)
+                }
+            }
+            .chartXScale(domain: 0...max(totalCount - 1, 1))
+            .chartLegend(.hidden)
+            .chartOverlay { proxy in
+                SeriesChartPointer(
+                    proxy: proxy, payload: payload, names: names, count: totalCount,
+                    styles: styles)
+            }
+            .frame(minHeight: 260)
+            .accessibilityLabel(names.joined(separator: ", "))
         }
-        .chartYAxisLabel(yTitle)
-        .chartLegend(position: .top, alignment: .leading)
-        .chartOverlay { proxy in
-            SeriesChartPointer(proxy: proxy, payload: payload, names: names, count: totalCount)
+    }
+
+    private func legend(_ styles: [String: SeriesStyle]) -> some View {
+        Flow(spacing: 14) {
+            ForEach(names, id: \.self) { name in
+                HStack(spacing: 6) {
+                    LineSwatch(style: styles[name] ?? SeriesStyle(color: Theme.series1, width: 1.6, dash: []))
+                    Text(name).font(.caption).foregroundStyle(Theme.mutedText)
+                }
+                .accessibilityElement(children: .combine)
+            }
         }
-        .frame(minHeight: 240)
+    }
+}
+
+/// A short stroke drawn the way its series is, for the legend and the readout.
+struct LineSwatch: View {
+    let style: SeriesStyle
+
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 0, y: 4))
+            path.addLine(to: CGPoint(x: 18, y: 4))
+        }
+        .stroke(style.color, style: StrokeStyle(lineWidth: max(style.width, 2), dash: style.dash))
+        .frame(width: 18, height: 8)
     }
 }
 
@@ -123,6 +211,7 @@ private struct SeriesChartPointer: View {
     let payload: SeriesPayload
     let names: [String]
     let count: Int
+    let styles: [String: SeriesStyle]
     @State private var hoverIndex: Int?
 
     var body: some View {
@@ -151,11 +240,24 @@ private struct SeriesChartPointer: View {
                         .frame(width: 1, height: plot.height)
                         .position(x: plot.minX + xPos, y: plot.midY)
                         .allowsHitTesting(false)
+                    ForEach(names, id: \.self) { name in
+                        if let values = payload.columns[name], values.indices.contains(idx),
+                            let value = values[idx], let yPos = proxy.position(forY: value)
+                        {
+                            Circle()
+                                .fill(styles[name]?.color ?? Theme.series1)
+                                .frame(width: 8, height: 8)
+                                .overlay { Circle().strokeBorder(Theme.card, lineWidth: 2) }
+                                .position(x: plot.minX + xPos, y: plot.minY + yPos)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     Text(SeriesChartLookup.readout(payload, names: names, at: idx))
                         .font(.caption.monospacedDigit())
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(.regularMaterial, in: Capsule())
+                        .overlay { Capsule().strokeBorder(Theme.hairline) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(.top, 4)
                         .padding(.trailing, 6)

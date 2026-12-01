@@ -8,6 +8,11 @@ struct LaunchOptions: Sendable, Equatable {
     var open: String?
     var example: String?
     var snapshot: String?
+    /// `--appearance light|dark` and `--language en|zh`.
+    var appearance: String?
+    var language: Language?
+    /// `--assistant`: draw the assistant's column in the offscreen render.
+    var assistant = false
     var selftest = false
     var selftestRepo: String?
 
@@ -29,6 +34,15 @@ struct LaunchOptions: Sendable, Equatable {
             case "--snapshot":
                 snapshot = value
                 index += 2
+            case "--appearance":
+                appearance = value
+                index += 2
+            case "--language":
+                if let value { language = Language(rawValue: value) }
+                index += 2
+            case "--assistant":
+                assistant = true
+                index += 1
             case "--selftest":
                 selftest = true
                 if let value, !value.hasPrefix("--") {
@@ -48,20 +62,25 @@ struct LaunchOptions: Sendable, Equatable {
 /// (`Table`, `Slider`, buttons) render cleanly instead of placeholders.
 @MainActor
 enum Snapshot {
-    static let size = CGSize(width: 1120, height: 760)
+    static let size = CGSize(width: 1180, height: 780)
+    static let assistantWidth: CGFloat = 360
 
     static func writeAll(_ model: AppModel, to folder: String) -> Int {
         let url = URL(fileURLWithPath: folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var canvas = size
+        if model.showAssistant { canvas.width += assistantWidth }
         var written = 0
         for (index, panel) in Panel.allCases.enumerated() {
             model.panel = panel
-            let view = PanelCanvas(model: model, panel: panel)
-                .frame(width: size.width, height: size.height)
+            let view = WindowCanvas(model: model)
+                .frame(width: canvas.width, height: canvas.height)
                 .background(Theme.canvas)
                 .foregroundStyle(Theme.text)
                 .tint(Theme.accent)
-            guard let png = renderPNG(view, size: size) else { continue }
+                // Draw controls as the key window does, not greyed out.
+                .environment(\.controlActiveState, .key)
+            guard let png = renderPNG(view, size: canvas) else { continue }
             let name = String(format: "%02d_%@.png", index, panel.rawValue)
             try? png.write(to: url.appendingPathComponent(name))
             written += 1
@@ -78,12 +97,14 @@ enum Snapshot {
             defer: false
         )
         window.isReleasedWhenClosed = false
+        window.appearance = NSApp.appearance
         let host = NSHostingView(rootView: view)
         host.frame = rect
         window.contentView = host
         window.layoutIfNeeded()
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // Long enough for a `Table`, a chart and a view's own `.task` to settle.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
         guard let targetView = window.contentView,
             let rep = targetView.bitmapImageRepForCachingDisplay(in: targetView.bounds)
         else { return nil }
@@ -92,59 +113,36 @@ enum Snapshot {
     }
 }
 
-/// One panel with the window's chrome around it, so a snapshot reads as the app does.
-struct PanelCanvas: View {
+/// The window's three columns without the window, so a snapshot reads as the app does.
+struct WindowCanvas: View {
     @Bindable var model: AppModel
-    var panel: Panel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: panel.symbol)
-                    .foregroundStyle(.secondary)
-                Text(panel.title(model.language))
-                    .font(.title2.weight(.semibold))
-                Spacer()
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 18)
-            .padding(.bottom, 10)
+        let panel = model.panel ?? .overview
+        HStack(spacing: 0) {
+            Sidebar(model: model)
+                .frame(width: 230)
             Divider()
-            PanelBody(model: model, panel: panel)
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-}
-
-/// The switch the window's detail column uses, without the window.
-struct PanelBody: View {
-    @Bindable var model: AppModel
-    var panel: Panel
-
-    var body: some View {
-        switch panel {
-        case .data: DataPanel(model: model)
-        case .model: ModelPanel(model: model)
-        case .normalise: NormalisePanel(model: model)
-        case .decompose: DecomposePanel(model: model)
-        case .trend: TrendPanel(model: model)
-        case .events: EventsPanel(model: model)
-        case .worldModel: WorldModelPanel(model: model)
-        case .rolling: RollingPanel(model: model)
-        case .pdp: PDPPanel(model: model)
-        case .uncertainty: UncertaintyPanel(model: model)
-        case .scm: SCMPanel(model: model)
-        case .benchmark: BenchmarkPanel(model: model)
-        case .polar: PolarPanel(model: model)
-        case .report: ReportPanel(model: model)
-        case .network: NetworkPanel(model: model)
-        case .transport: TransportPanel(model: model)
-        case .dataStudio: DataStudioPanel(model: model)
-        case .assistant: AssistantPanel(model: model)
-        case .jobs: JobsPanel(model: model)
-        case .methods: MethodsPanel(model: model)
-        case .settings: SettingsPanel(model: model)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(panel.title(model.language)).font(.headline)
+                    if let table = model.table {
+                        Text((table.source as NSString).lastPathComponent)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, Theme.pagePadding)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .background(Theme.card)
+                Rule()
+                DetailColumn(model: model)
+            }
+            if model.showAssistant {
+                Divider()
+                AssistantPanel(model: model)
+                    .frame(width: Snapshot.assistantWidth)
+            }
         }
     }
 }

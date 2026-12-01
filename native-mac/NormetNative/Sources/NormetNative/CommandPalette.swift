@@ -9,6 +9,7 @@ struct PaletteCommand: Identifiable {
     let detail: String
     let altDetail: String
     let shortcut: String
+    let symbol: String
     let run: @MainActor (AppModel) -> Void
 
     init(
@@ -18,6 +19,7 @@ struct PaletteCommand: Identifiable {
         detail: String = "",
         altDetail: String = "",
         shortcut: String = "",
+        symbol: String = "arrow.right",
         run: @escaping @MainActor (AppModel) -> Void
     ) {
         self.id = id
@@ -26,6 +28,7 @@ struct PaletteCommand: Identifiable {
         self.detail = detail
         self.altDetail = altDetail
         self.shortcut = shortcut
+        self.symbol = symbol
         self.run = run
     }
 }
@@ -76,6 +79,7 @@ enum PaletteCatalog {
                     detail: model.language == .chinese ? groupZh : groupEn,
                     altDetail: model.language == .chinese ? groupEn : groupZh,
                     shortcut: panel.shortcutNumber.map { "⌘\($0)" } ?? "",
+                    symbol: panel.symbol,
                     run: {
                         if panel == .assistant {
                             $0.showAssistant = true
@@ -95,6 +99,7 @@ enum PaletteCatalog {
                 detail: model.language.text("Action", "操作"),
                 altDetail: "Action 操作",
                 shortcut: "⌥⌘A",
+                symbol: "sparkles",
                 run: { $0.showAssistant.toggle() }
             )
         )
@@ -106,6 +111,7 @@ enum PaletteCatalog {
                 detail: "CSV / Excel / Parquet",
                 altDetail: "Action 操作",
                 shortcut: "⌘O",
+                symbol: "folder",
                 run: { m in
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(120))
@@ -116,13 +122,32 @@ enum PaletteCatalog {
         )
         all.append(
             PaletteCommand(
-                id: "act-do-all",
-                title: model.language.text("Train and normalise", "训练并去气象化"),
-                altTitle: "Train and normalise 训练并去气象化",
-                detail: "do-all",
+                id: "act-train",
+                title: model.language.text("Train model", "训练模型"),
+                altTitle: "Train model 训练模型",
+                detail: "train",
                 altDetail: "Action 操作",
                 shortcut: "⌘R",
-                run: { m in Task { await m.runDoAll() } }
+                symbol: "play.fill",
+                run: { m in
+                    m.panel = .model
+                    Task { await m.runTrain() }
+                }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-normalise",
+                title: model.language.text("Normalise", "归一化"),
+                altTitle: "Normalise 归一化",
+                detail: "normalise",
+                altDetail: "Action 操作",
+                shortcut: "⇧⌘R",
+                symbol: "play.fill",
+                run: { m in
+                    m.panel = .normalise
+                    Task { await m.runNormalise() }
+                }
             )
         )
         all.append(
@@ -132,6 +157,7 @@ enum PaletteCatalog {
                 altTitle: "Decompose 因子分解",
                 detail: "decompose",
                 altDetail: "Action 操作",
+                symbol: Panel.decompose.symbol,
                 run: { m in Task { await m.runDecompose() } }
             )
         )
@@ -142,6 +168,7 @@ enum PaletteCatalog {
                 altTitle: "Fit separable world model 拟合可分离世界模型",
                 detail: "world-model",
                 altDetail: "Action 操作",
+                symbol: Panel.worldModel.symbol,
                 run: { m in Task { await m.runWorldModel() } }
             )
         )
@@ -152,6 +179,7 @@ enum PaletteCatalog {
                 altTitle: "Find events 识别异常事件",
                 detail: "events",
                 altDetail: "Action 操作",
+                symbol: Panel.events.symbol,
                 run: { m in Task { await m.runEvents() } }
             )
         )
@@ -162,6 +190,7 @@ enum PaletteCatalog {
                 altTitle: "Write the Methods paragraph 生成方法学段落",
                 detail: "methods",
                 altDetail: "Action 操作",
+                symbol: Panel.methods.symbol,
                 run: { m in Task { await m.buildMethods() } }
             )
         )
@@ -173,6 +202,7 @@ enum PaletteCatalog {
                 detail: "bridge",
                 altDetail: "Action 操作",
                 shortcut: "⌘0",
+                symbol: "arrow.clockwise",
                 run: { m in Task { await m.connect() } }
             )
         )
@@ -185,6 +215,7 @@ enum PaletteCatalog {
                     altTitle: ex.key,
                     detail: ex.about,
                     altDetail: model.language.text("Example", "示例数据"),
+                    symbol: "tablecells",
                     run: { m in Task { await m.load(example: ex.key) } }
                 )
             )
@@ -193,7 +224,7 @@ enum PaletteCatalog {
     }
 }
 
-/// Spotlight-like ⌘K sheet over all 21 panels, actions, and example datasets.
+/// Spotlight-like ⌘K sheet over every panel, action, and example dataset.
 struct CommandPalette: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -202,11 +233,11 @@ struct CommandPalette: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let commands = PaletteCatalog.commands(model)
-        let matches = PaletteSearch.matches(commands, query: query)
+        let matches = PaletteSearch.matches(PaletteCatalog.commands(model), query: query)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
+                    .font(.title3)
                     .foregroundStyle(.secondary)
                 TextField(
                     model.language.text(
@@ -239,16 +270,18 @@ struct CommandPalette: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(model.language.text("Clear", "清除"))
                 }
             }
-            .padding(14)
-            Divider()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            Rule()
             if matches.isEmpty {
-                ContentUnavailableView(
+                EmptyState(
                     model.language.text("No matching command", "没有匹配的命令"),
-                    systemImage: "magnifyingglass"
+                    symbol: "magnifyingglass"
                 )
-                .frame(height: 220)
+                .frame(maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -257,24 +290,49 @@ struct CommandPalette: View {
                                 PaletteRowView(command: cmd, selected: idx == selection)
                                     .id(idx)
                                     .contentShape(Rectangle())
+                                    .onHover { if $0 { selection = idx } }
                                     .onTapGesture {
                                         dismiss()
                                         cmd.run(model)
                                     }
                             }
                         }
-                        .padding(6)
+                        .padding(8)
                     }
-                    .frame(height: min(360, CGFloat(matches.count) * 44 + 12))
                     .onChange(of: selection) { _, idx in
-                        proxy.scrollTo(idx, anchor: .center)
+                        proxy.scrollTo(idx)
                     }
                 }
             }
+            Rule()
+            HStack(spacing: 14) {
+                hint("↑↓", model.language.text("move", "移动"))
+                hint("⏎", model.language.text("run", "执行"))
+                hint("esc", model.language.text("close", "关闭"))
+                Spacer()
+                Text(
+                    model.language.text(
+                        "\(matches.count) commands", "\(matches.count) 条命令")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .frame(width: 540)
+        .frame(width: 560, height: 440)
+        .foregroundStyle(Theme.text)
+        .tint(Theme.accent)
+        .background(Theme.card)
         .onChange(of: query) { _, _ in selection = 0 }
         .onAppear { focused = true }
+    }
+
+    private func hint(_ keys: String, _ what: String) -> some View {
+        HStack(spacing: 5) {
+            KeyCap(keys: keys)
+            Text(what).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func trigger(_ matches: [PaletteCommand]) {
@@ -290,9 +348,10 @@ private struct PaletteRowView: View {
     let selected: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            IconTile(symbol: command.symbol, size: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(command.title).font(.body.weight(selected ? .semibold : .regular))
+                Text(command.title).fontWeight(selected ? .semibold : .regular)
                 if !command.detail.isEmpty {
                     Text(command.detail)
                         .font(.caption)
@@ -302,19 +361,16 @@ private struct PaletteRowView: View {
             }
             Spacer()
             if !command.shortcut.isEmpty {
-                Text(command.shortcut)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                KeyCap(keys: command.shortcut)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
-            selected ? Color.accentColor.opacity(0.15) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6)
+            selected ? Theme.accentWash : Color.clear,
+            in: RoundedRectangle(cornerRadius: Theme.controlRadius)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

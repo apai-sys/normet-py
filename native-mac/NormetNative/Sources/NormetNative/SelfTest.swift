@@ -53,9 +53,10 @@ enum SelfTest {
             let info = EngineInfo(rawInfo)
             check("info decodes version", !(info?.version.isEmpty ?? true), info?.version ?? "—")
             check(
-                "info includes world-model & do-all commands",
-                (info?.commands.contains("do-all") ?? false)
-                    && (info?.commands.contains("world-model") ?? false)
+                "info includes the commands the panels run",
+                ["do-all", "train", "normalise", "world-model"].allSatisfy {
+                    info?.commands.contains($0) ?? false
+                }
             )
 
             let rawExamples = try await client.call("examples")

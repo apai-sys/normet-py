@@ -11,12 +11,20 @@ struct NormetNativeApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
-                .frame(minWidth: 1120, minHeight: 760)
+                .frame(minWidth: model.showAssistant ? 1200 : 1040, minHeight: 700)
                 .task { await launch() }
         }
         .windowToolbarStyle(.unified)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 1320, height: 900)
         .commands {
             NormetCommands(model: model)
+        }
+        Settings {
+            SettingsPanel(model: model)
+                .frame(width: 600, height: 560)
+                .foregroundStyle(Theme.text)
+                .tint(Theme.accent)
         }
     }
 
@@ -24,6 +32,7 @@ struct NormetNativeApp: App {
     /// or open what was named.
     @MainActor
     private func launch() async {
+        guard model.beginLaunch() else { return }
         let options = Self.options
         let log = URL(fileURLWithPath: NSHomeDirectory() + "/.normet/native-launch.log")
         func note(_ text: String) {
@@ -37,6 +46,10 @@ struct NormetNativeApp: App {
             }
         }
         note("launch options=\(String(describing: options))")
+        if let language = options.language { model.language = language }
+        if let appearance = options.appearance {
+            NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+        }
         await model.connect()
         note("connected info=\(model.info?.version ?? "-") error=\(model.errorText ?? "-")")
         if let example = options.example {
@@ -53,6 +66,7 @@ struct NormetNativeApp: App {
             await model.load(example: first.key)
         }
         await model.refreshJobs()
+        model.showAssistant = options.assistant
         let written = Snapshot.writeAll(model, to: folder)
         print("wrote \(written) panels to \(folder)")
         exit(0)

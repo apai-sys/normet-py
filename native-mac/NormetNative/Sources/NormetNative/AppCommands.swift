@@ -43,8 +43,8 @@ enum NormetAbout {
         let lang = model.language
         let lines: [String] = [
             lang.text(
-                "Meteorological normalisation, source decomposition, synthetic control, and separable world-model diagnostics.",
-                "气象归一化、排放因子分解、合成控制与可分离世界模型诊断工具。"
+                "Normalisation, source decomposition, synthetic control, and separable world-model diagnostics.",
+                "归一化、排放因子分解、合成控制与可分离世界模型诊断工具。"
             ),
             "",
             lang.text("Engine", "引擎")
@@ -123,7 +123,8 @@ struct ShortcutRow: Identifiable, Sendable {
             zh: "命令面板：快速搜索面板、操作或示例数据"
         ),
         ShortcutRow(keys: "⌘1 … ⌘9", en: "Jump to core panels", zh: "跳转到核心面板"),
-        ShortcutRow(keys: "⌘R", en: "Train and normalise", zh: "训练并去气象化"),
+        ShortcutRow(keys: "⌘R", en: "Train model", zh: "训练模型"),
+        ShortcutRow(keys: "⇧⌘R", en: "Normalise", zh: "归一化"),
         ShortcutRow(keys: "⌥⌘A", en: "Show or hide the AI assistant", zh: "显示或隐藏 AI 助手"),
         ShortcutRow(keys: "⌘P", en: "Print the panel on screen", zh: "打印当前面板"),
         ShortcutRow(keys: "⌘0", en: "Reconnect to the engine", zh: "重新连接引擎"),
@@ -227,14 +228,22 @@ struct NormetCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: .command)
             Divider()
-            Button(model.language.text("Train and normalise", "训练并去气象化")) {
-                Task { await model.runDoAll() }
+            Button(model.language.text("Train model", "训练模型")) {
+                endEditing()
+                Task { await model.runTrain() }
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(model.tablePath == nil || model.target.isEmpty || model.busy)
+            .disabled(!model.canFit)
+            Button(model.language.text("Normalise", "归一化")) {
+                endEditing()
+                Task { await model.runNormalise() }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!model.canNormalise)
             Button(model.language.text("Decompose", "因子分解")) {
                 Task { await model.runDecompose() }
             }
+            .disabled(!model.canDecompose)
             Button(model.language.text("Find events", "识别异常事件")) {
                 Task { await model.runEvents() }
             }

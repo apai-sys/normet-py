@@ -175,7 +175,11 @@ struct TableSummary: Sendable, Equatable {
     var columns: [String]
     var start: String?
     var end: String?
+    /// The record's time step in words, English then Chinese.
+    var step: [String]
     var fields: [FieldSummary]
+    /// The first rows, as the engine read them.
+    var preview: [[String: JSONValue]]
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue, let rows = object["rows"]?.intValue else {
@@ -187,7 +191,9 @@ struct TableSummary: Sendable, Equatable {
         let span = object["span"]?.arrayValue?.compactMap(\.stringValue) ?? []
         self.start = span.count == 2 ? span[0] : nil
         self.end = span.count == 2 ? span[1] : nil
+        self.step = object["step"]?.arrayValue?.compactMap(\.stringValue) ?? []
         self.fields = object["fields"]?.arrayValue?.compactMap(FieldSummary.init) ?? []
+        self.preview = object["preview"]?.arrayValue?.compactMap(\.objectValue) ?? []
     }
 
     var numericFields: [FieldSummary] { fields.filter(\.numeric) }
@@ -200,7 +206,8 @@ struct JobStatus: Sendable, Identifiable, Equatable {
     var state: String
     var label: String
     var command: String
-    var elapsed: Double
+    /// Seconds the job ran, or has run so far; nil where the engine cannot say.
+    var elapsed: Double?
     var folder: String
     var files: [String]
     var tail: String
@@ -211,7 +218,7 @@ struct JobStatus: Sendable, Identifiable, Equatable {
         self.state = object["state"]?.stringValue ?? "unknown"
         self.label = object["label"]?.stringValue ?? ""
         self.command = object["command"]?.stringValue ?? ""
-        self.elapsed = object["elapsed"]?.doubleValue ?? 0
+        self.elapsed = object["elapsed"]?.doubleValue
         self.folder = object["folder"]?.stringValue ?? ""
         self.files = object["files"]?.arrayValue?.compactMap(\.stringValue) ?? []
         self.tail = object["tail"]?.stringValue ?? ""
@@ -221,6 +228,96 @@ struct JobStatus: Sendable, Identifiable, Equatable {
     var outputPath: String? {
         files.first { $0.hasSuffix(".csv") }
     }
+}
+
+/// What a fit is given: the table, the target, the predictors and the backend.
+struct FitSettings: Sendable, Equatable {
+    var table: String
+    var target: String
+    var covariates: [String]
+    var timeVariables: [String]
+    var backend: String
+    var split = SplitSettings()
+    /// The chosen backend's settings, as the engine's `model_config`.
+    var modelConfig: [String: JSONValue] = [:]
+
+    var predictors: [String] { covariates + timeVariables }
+
+    /// The backend and how hard it searches, in a few words.
+    func summary(_ language: Language) -> String {
+        let name = backend == "flaml" ? "FLAML" : "LightGBM"
+        let key = backend == "flaml" ? "max_iter" : "n_trials"
+        guard let trials = modelConfig[key]?.intValue else { return name }
+        return language.text("\(name) · \(trials) trials", "\(name) · 搜索 \(trials) 次")
+    }
+
+    /// The command-line options that hand these settings to a fitting command.
+    var options: [String] {
+        var options = [
+            "--backend", backend, "--split-method", split.method,
+            "--train-fraction", String(split.trainFraction), "--seed", String(split.seed),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if !modelConfig.isEmpty, let data = try? encoder.encode(JSONValue.object(modelConfig)) {
+            options += ["--model-config", String(decoding: data, as: UTF8.self)]
+        }
+        return options
+    }
+}
+
+/// The model a `train` job saved, and what it was fitted on.
+struct TrainedModel: Sendable, Equatable {
+    var runPath: String
+    var settings: FitSettings
+}
+
+/// A model's statistics on one split, as `normet train --out` writes them.
+struct FitStatistic: Sendable, Equatable, Identifiable {
+    var id: String { split }
+    var split: String
+    var rows: Int?
+    var r2: Double?
+    var rmse: Double?
+    var bias: Double?
+
+    init?(_ record: [String: JSONValue]) {
+        guard let split = record["set"]?.stringValue else { return nil }
+        self.split = split
+        self.rows = record["n"]?.intValue
+        self.r2 = record["R2"]?.doubleValue
+        self.rmse = record["RMSE"]?.doubleValue
+        self.bias = record["MB"]?.doubleValue
+    }
+}
+
+/// A dataset of the analyst's own that a normalisation resampled from.
+struct PoolRecord: Sendable, Equatable {
+    var path: String
+    var rows: Int
+    /// Rows left out because a resampled variable was missing.
+    var dropped = 0
+    var start: String?
+    var end: String?
+
+    /// The archive's own count of the rows drawn from, when it kept one.
+    mutating func adopt(archive metadata: JSONValue) {
+        guard let rows = metadata["extra"]?["resample_rows"]?.intValue else { return }
+        self.rows = rows
+        self.dropped = metadata["extra"]?["resample_rows_dropped"]?.intValue ?? 0
+    }
+}
+
+/// One normalisation: the engine, the model behind it, what it resampled and from where.
+struct NormaliseRecord: Sendable, Equatable {
+    var engine: String
+    var fit: FitSettings
+    /// The saved model it used; nil for DML, which fits its own.
+    var modelRun: String?
+    var samples: Int
+    var variables: [String]
+    /// nil when the draws came from the record itself.
+    var pool: PoolRecord?
 }
 
 /// A result file's columns, reduced for drawing.
@@ -245,6 +342,9 @@ struct SeriesPayload: Sendable, Equatable {
         }
         self.columns = columns
     }
+
+    /// How many rolling windows the file holds, one `window_NN` column each.
+    var windowCount: Int { columns.keys.filter { $0.hasPrefix("window_") }.count }
 
     /// The series a chart draws, as (x, y) points with missing values dropped.
     func points(_ column: String) -> [ChartPoint] {
@@ -296,19 +396,109 @@ struct PolarCell: Sendable, Identifiable, Equatable {
 
 struct PolarPayload: Sendable, Equatable {
     var cells: [PolarCell]
+    var sectors: Int
+    var speedEdges: [Double]
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue else { return nil }
         self.cells = object["cells"]?.arrayValue?.compactMap(PolarCell.init) ?? []
+        self.sectors = object["sectors"]?.intValue ?? 16
+        self.speedEdges = object["speed_edges"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+    }
+
+    /// The range of the cell means, for the colour scale.
+    var meanRange: ClosedRange<Double>? {
+        let means = cells.compactMap(\.mean)
+        guard let low = means.min(), let high = means.max() else { return nil }
+        return low...high
+    }
+}
+
+/// The trend test's headline numbers, beside the engine's own text.
+struct TrendNumbers: Sendable, Equatable {
+    var column: String
+    var slopePerYear: Double?
+    var pValue: Double?
+    var autocorrelated: Bool
+    /// The 95 % interval of the slope per year.
+    var low: Double?
+    var high: Double?
+    /// Whether that interval is the block bootstrap's rather than Theil–Sen's.
+    var bootstrapped: Bool
+
+    init?(_ value: JSONValue, column: String) {
+        guard let object = value.objectValue else { return nil }
+        self.column = column
+        self.slopePerYear = object["slope_per_year"]?.doubleValue
+        self.pValue = object["p_value"]?.doubleValue
+        self.autocorrelated = object["autocorrelated"]?.boolValue ?? false
+        self.low = object["ci_low_per_year"]?.doubleValue
+        self.high = object["ci_high_per_year"]?.doubleValue
+        self.bootstrapped = object["ci_source"]?.stringValue == "bootstrap"
+    }
+}
+
+/// One variable's partial dependence: the model's mean prediction as it is moved, and
+/// the spread of the predictions across rows.
+struct PDPCurve: Identifiable, Sendable, Equatable {
+    var id: String { variable }
+    var variable: String
+    var x: [Double]
+    var mean: [Double]
+    var std: [Double]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let variable = object["variable"]?.stringValue,
+              let xs = object["x"]?.arrayValue,
+              let means = object["mean"]?.arrayValue
+        else { return nil }
+        let stds = object["std"]?.arrayValue ?? []
+        var x: [Double] = []
+        var mean: [Double] = []
+        var std: [Double] = []
+        // A grid point without a number is left out, with its partners.
+        for (index, pair) in zip(xs, means).enumerated() {
+            guard let at = pair.0.doubleValue, let response = pair.1.doubleValue else { continue }
+            x.append(at)
+            mean.append(response)
+            std.append(stds.indices.contains(index) ? stds[index].doubleValue ?? 0 : 0)
+        }
+        guard !x.isEmpty else { return nil }
+        self.variable = variable
+        self.x = x
+        self.mean = mean
+        self.std = std
+    }
+
+    var xDomain: ClosedRange<Double> {
+        let low = x.min() ?? 0
+        let high = x.max() ?? 1
+        return low < high ? low...high : (low - 1)...(high + 1)
+    }
+
+    func nearestIndex(to value: Double) -> Int? {
+        x.indices.min { abs(x[$0] - value) < abs(x[$1] - value) }
+    }
+
+    /// One y range for every panel, covering each mean and its spread.
+    static func sharedDomain(_ curves: [PDPCurve]) -> ClosedRange<Double> {
+        let lows = curves.flatMap { curve in zip(curve.mean, curve.std).map { $0 - $1 } }
+        let highs = curves.flatMap { curve in zip(curve.mean, curve.std).map { $0 + $1 } }
+        guard let low = lows.min(), let high = highs.max() else { return 0...1 }
+        let pad = max((high - low) * 0.04, 1e-9)
+        return (low - pad)...(high + pad)
     }
 }
 
 
-/// One site of a network fit: its share of de-weathered variance.
+/// One site of a network fit: its share of normalised variance.
 struct NetworkSite: Sendable, Identifiable, Equatable {
     var id: String { site }
     var site: String
     var regionalShare: Double
+    var regionalVariance: Double?
+    var localVariance: Double?
 }
 
 struct NetworkPayload: Sendable, Equatable {
@@ -321,7 +511,10 @@ struct NetworkPayload: Sendable, Equatable {
             guard let site = raw["site"]?.stringValue,
                   let share = raw["regional_share"]?.doubleValue
             else { return nil }
-            return NetworkSite(site: site, regionalShare: share)
+            return NetworkSite(
+                site: site, regionalShare: share,
+                regionalVariance: raw["regional_var"]?.doubleValue,
+                localVariance: raw["local_var"]?.doubleValue)
         }
         self.varianceRatio = object["variance_ratio"]?.doubleValue
     }
