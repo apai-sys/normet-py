@@ -1693,11 +1693,72 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
         name = "scm_placebo_space.csv"
     written = _write_beside(path, name, out)
     p_value = res.get("p_value")
+    # Abadie's RMSPE-ratio test is arithmetic on the same effects, so it
+    # rides on the space run instead of taking a refit of its own.
+    rmspe = None
+    if place == "space":
+        try:
+            from normet.causal import rmspe_ratio_test
+
+            test = rmspe_ratio_test(res, cutoff)
+            ratio = float(test["treated_ratio"])
+            test_p = float(test["p_value"])
+            rank = float(test["rank"])
+            rmspe = {
+                "treated_ratio": ratio if math.isfinite(ratio) else None,
+                "p_value": test_p if math.isfinite(test_p) else None,
+                "rank": int(rank) if math.isfinite(rank) else None,
+                "n_placebos": int(len(test["placebo_ratios"])),
+            }
+        except Exception:
+            rmspe = None
     return {
         "series": _series({"path": written}),
         "path": written,
         "p_value": None if p_value is None or not math.isfinite(float(p_value)) else float(p_value),
         "n_placebos": len(res.get("placebos") or {}),
+        "rmspe": rmspe,
+    }
+
+
+def _scm_pre_trend(params: dict[str, Any]) -> dict[str, Any]:
+    """The pre-trend verdict of a fitted effect path, at the chosen level.
+
+    Qt's Fit Checks tab runs ``pre_trend_test`` on its own so the analyst can
+    move the significance level; the diagnostics reading quotes the engine's
+    default. This is the same one-OLS test ``plot_event_study`` accompanies.
+    """
+    import math
+
+    import pandas as pd
+
+    from normet.causal import pre_trend_test
+
+    frame = _read_table(str(params["path"]))
+    date_col = str(params.get("date_col") or "date")
+    if date_col not in frame.columns:
+        raise KeyError(f"no column {date_col!r} in {params['path']}")
+    frame = frame.assign(**{date_col: pd.to_datetime(frame[date_col], errors="coerce")})
+    frame = frame.loc[frame[date_col].notna()].set_index(date_col).sort_index()
+    out = pre_trend_test(
+        {"synthetic": frame},
+        str(params["cutoff"]),
+        alpha=float(params.get("alpha") or 0.05),
+    )
+
+    def finite(value: float) -> float | None:
+        number = float(value)
+        return number if math.isfinite(number) else None
+
+    return {
+        "slope": finite(out.slope),
+        "p_value": finite(out.p_slope),
+        "drift": finite(out.rmpe_drift),
+        "n_pre": int(out.n_periods),
+        "verdict": out.verdict,
+        "se": finite(out.se_slope),
+        "se_type": out.se_type,
+        "hac_lags": int(out.hac_lags),
     }
 
 
@@ -2898,6 +2959,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_all": _scm_all,
     "scm_conformal": _scm_conformal,
     "scm_event_study": _scm_event_study,
+    "scm_pre_trend": _scm_pre_trend,
     "scm_loo": _scm_loo,
     "scm_uncertainty": _scm_uncertainty,
     "scm_similarity": _scm_similarity,

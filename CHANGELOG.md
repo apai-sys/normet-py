@@ -52,7 +52,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   unit (`placebo_in_space`); in time, earlier pseudo-cutoffs before the real
   one (`placebo_in_time`, at a chosen spacing) — and charts the true effect
   beside the placebo band's percentiles, with the permutation p-value and
-  the number of placebos that ran. An *All units* card runs the Qt window's
+  the number of placebos that ran; a space run also reports Abadie's
+  RMSPE-ratio test (`rmspe_ratio_test`: post/pre RMSPE, its rank among
+  the placebos and its p-value). An *All units* card runs the Qt window's
   All Units batch (`normet.causal.scm_all` through the bridge's `scm_all`):
   every unit is fitted in turn as if treated, the post-cutoff ATT is ranked
   by size, and the treated unit's pseudo-p and rank are shown over the
@@ -61,7 +63,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   Checks tab's checks: the HAC (Newey-West) conformal interval for the ATT
   (`scm_conformal`, read from the fit's effect path), the event study
   (`scm_event_study`: the same path regraphed on event time, pre-period
-  below zero and post-period above, as `plot_event_study` draws it),
+  below zero and post-period above, as `plot_event_study` draws it), the
+  pre-trend slope test at the analyst's significance level
+  (`scm_pre_trend`, with the same verdict wording; the diagnostics
+  reading quotes it only at the engine default of 0.05),
   leave-one-donor-out
   weight drift (`scm_loo`), donor-resampling uncertainty bands by jackknife
   or bootstrap (`scm_uncertainty`, with the share of post-cutoff points

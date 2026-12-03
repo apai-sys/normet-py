@@ -603,6 +603,11 @@ final class AppModel {
     var scmPlaceboPath: String?
     var scmPlaceboP: Double?
     var scmPlaceboCount: Int = 0
+    /// Abadie's RMSPE-ratio test, carried by a placebo-in-space run.
+    var scmRmspeRatio: Double?
+    var scmRmspeP: Double?
+    var scmRmspeRank: Int?
+    var scmRmspeN: Int = 0
     /// "space" refits each donor; "time" refits at earlier pseudo-cutoffs.
     var scmPlaceboPlace = "space"
     var scmPlaceboEvery = 7
@@ -618,6 +623,10 @@ final class AppModel {
     var scmLatCol = ""
     var scmLonCol = ""
     var scmConformalPerm = 1000
+    /// The significance level of the fit-checks pre-trend slope test; Qt's
+    /// spin box runs 0.001–0.5. The diagnostics reading quotes the engine's
+    /// default (0.05), so the check itself carries the analyst's level.
+    var scmPretrendAlpha = 0.05
     var scmUncertaintyMethod = "jackknife"
     var scmUncertaintyB = 200
     /// How many of the most similar units "Use as donors" takes.
@@ -635,6 +644,12 @@ final class AppModel {
     var scmEventStudyPath: String?
     var scmEventStudyPre: Int = 0
     var scmEventStudyPost: Int = 0
+    /// The fit-checks pre-trend test at the analyst's level: the fitted slope,
+    /// its p-value, the RMSPE drift and the engine's plain-language verdict.
+    var scmPretrendVerdict = ""
+    var scmPretrendP: Double?
+    var scmPretrendDrift: Double?
+    var scmPretrendN: Int = 0
     var scmLooTable: TableSummary?
     var scmLooPath: String?
     var scmUncertaintySeries: SeriesPayload?
@@ -895,6 +910,10 @@ final class AppModel {
         scmPlaceboPath = nil
         scmPlaceboP = nil
         scmPlaceboCount = 0
+        scmRmspeRatio = nil
+        scmRmspeP = nil
+        scmRmspeRank = nil
+        scmRmspeN = 0
         scmAllTable = nil
         scmAllPath = nil
         scmAllSummaryPath = nil
@@ -910,6 +929,10 @@ final class AppModel {
         scmEventStudyPath = nil
         scmEventStudyPre = 0
         scmEventStudyPost = 0
+        scmPretrendVerdict = ""
+        scmPretrendP = nil
+        scmPretrendDrift = nil
+        scmPretrendN = 0
         scmLooTable = nil
         scmLooPath = nil
         scmUncertaintySeries = nil
@@ -2181,6 +2204,10 @@ final class AppModel {
             scmPlaceboPath = nil
             scmPlaceboP = nil
             scmPlaceboCount = 0
+            scmRmspeRatio = nil
+            scmRmspeP = nil
+            scmRmspeRank = nil
+            scmRmspeN = 0
             scmAllTable = nil
             scmAllPath = nil
             scmAllSummaryPath = nil
@@ -2192,6 +2219,14 @@ final class AppModel {
             scmConformalHigh = nil
             scmConformalP = nil
             scmConformalPost = 0
+            scmEventStudySeries = nil
+            scmEventStudyPath = nil
+            scmEventStudyPre = 0
+            scmEventStudyPost = 0
+            scmPretrendVerdict = ""
+            scmPretrendP = nil
+            scmPretrendDrift = nil
+            scmPretrendN = 0
             scmLooTable = nil
             scmLooPath = nil
             scmUncertaintySeries = nil
@@ -3616,6 +3651,11 @@ final class AppModel {
             self.scmPlaceboPath = raw["path"]?.stringValue
             self.scmPlaceboP = raw["p_value"]?.doubleValue
             self.scmPlaceboCount = raw["n_placebos"]?.intValue ?? 0
+            let rmspe = raw["rmspe"]
+            self.scmRmspeRatio = rmspe?["treated_ratio"]?.doubleValue
+            self.scmRmspeP = rmspe?["p_value"]?.doubleValue
+            self.scmRmspeRank = rmspe?["rank"]?.intValue
+            self.scmRmspeN = rmspe?["n_placebos"]?.intValue ?? 0
         }
     }
 
@@ -3656,6 +3696,18 @@ final class AppModel {
             "path": .string(fit),
             "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
             "cutoff": .string(cutoff),
+        ]
+    }
+
+    /// The same fitted path as the event study; only the level is the
+    /// analyst's own, as Qt's checks let it be.
+    func scmPretrendParams() -> [String: JSONValue]? {
+        guard let fit = scmPath, !cutoff.isEmpty else { return nil }
+        return [
+            "path": .string(fit),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "cutoff": .string(cutoff),
+            "alpha": .double(min(max(scmPretrendAlpha, 0.001), 0.5)),
         ]
     }
 
@@ -3705,6 +3757,17 @@ final class AppModel {
             self.scmEventStudyPath = raw["path"]?.stringValue
             self.scmEventStudyPre = raw["n_pre"]?.intValue ?? 0
             self.scmEventStudyPost = raw["n_post"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMPretrend() async {
+        guard let params = scmPretrendParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_pre_trend", params)
+            self.scmPretrendVerdict = raw["verdict"]?.stringValue ?? ""
+            self.scmPretrendP = raw["p_value"]?.doubleValue
+            self.scmPretrendDrift = raw["drift"]?.doubleValue
+            self.scmPretrendN = raw["n_pre"]?.intValue ?? 0
         }
     }
 

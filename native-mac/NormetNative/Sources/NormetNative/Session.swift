@@ -229,6 +229,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmLatCol = ""
     var scmLonCol = ""
     var scmConformalPerm = 1000
+    var scmPretrendAlpha = 0.05
     var scmUncertaintyMethod = "jackknife"
     var scmUncertaintyB = 200
     var scmSimilarityKeep = 10
@@ -282,6 +283,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmEventStudyPath: String?
     var scmEventStudyPre = 0
     var scmEventStudyPost = 0
+    var scmPretrendVerdict = ""
+    var scmPretrendP: Double?
+    var scmPretrendDrift: Double?
+    var scmPretrendN = 0
     var scmLooPath: String?
     var scmUncertaintyPath: String?
     var scmUncertaintyMethodDone = ""
@@ -378,7 +383,7 @@ extension SessionState {
         case metFeatureGroup, metFeatureTau, metFeatureTempUnit
         case rollingCores, benchStartDate, benchFrequency
         case scmPlaceboPlace, scmPlaceboEvery
-        case scmLatCol, scmLonCol, scmConformalPerm
+        case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case receptorSeries, receptorValueCol, receptorMethod
@@ -395,6 +400,7 @@ extension SessionState {
         case scmConformalATT, scmConformalLow, scmConformalHigh
         case scmConformalP, scmConformalPost
         case scmEventStudyPath, scmEventStudyPre, scmEventStudyPost
+        case scmPretrendVerdict, scmPretrendP, scmPretrendDrift, scmPretrendN
         case scmLooPath
         case scmUncertaintyPath, scmUncertaintyMethodDone
         case scmUncertaintyPct, scmUncertaintyATT, scmUncertaintyPost
@@ -642,6 +648,7 @@ extension SessionState {
         scmLatCol = try c.decodeIfPresent(String.self, forKey: .scmLatCol) ?? ""
         scmLonCol = try c.decodeIfPresent(String.self, forKey: .scmLonCol) ?? ""
         scmConformalPerm = try c.decodeIfPresent(Int.self, forKey: .scmConformalPerm) ?? 1000
+        scmPretrendAlpha = try c.decodeIfPresent(Double.self, forKey: .scmPretrendAlpha) ?? 0.05
         scmUncertaintyMethod =
             try c.decodeIfPresent(String.self, forKey: .scmUncertaintyMethod) ?? "jackknife"
         scmUncertaintyB = try c.decodeIfPresent(Int.self, forKey: .scmUncertaintyB) ?? 200
@@ -693,6 +700,10 @@ extension SessionState {
         scmEventStudyPath = try c.decodeIfPresent(String.self, forKey: .scmEventStudyPath)
         scmEventStudyPre = try c.decodeIfPresent(Int.self, forKey: .scmEventStudyPre) ?? 0
         scmEventStudyPost = try c.decodeIfPresent(Int.self, forKey: .scmEventStudyPost) ?? 0
+        scmPretrendVerdict = try c.decodeIfPresent(String.self, forKey: .scmPretrendVerdict) ?? ""
+        scmPretrendP = try c.decodeIfPresent(Double.self, forKey: .scmPretrendP)
+        scmPretrendDrift = try c.decodeIfPresent(Double.self, forKey: .scmPretrendDrift)
+        scmPretrendN = try c.decodeIfPresent(Int.self, forKey: .scmPretrendN) ?? 0
         scmLooPath = try c.decodeIfPresent(String.self, forKey: .scmLooPath)
         scmUncertaintyPath = try c.decodeIfPresent(String.self, forKey: .scmUncertaintyPath)
         scmUncertaintyMethodDone =
@@ -962,6 +973,7 @@ extension AppModel {
             scmLatCol: scmLatCol,
             scmLonCol: scmLonCol,
             scmConformalPerm: scmConformalPerm,
+            scmPretrendAlpha: scmPretrendAlpha,
             scmUncertaintyMethod: scmUncertaintyMethod,
             scmUncertaintyB: scmUncertaintyB,
             scmSimilarityKeep: scmSimilarityKeep,
@@ -1012,6 +1024,10 @@ extension AppModel {
             scmEventStudyPath: scmEventStudyPath,
             scmEventStudyPre: scmEventStudyPre,
             scmEventStudyPost: scmEventStudyPost,
+            scmPretrendVerdict: scmPretrendVerdict,
+            scmPretrendP: scmPretrendP,
+            scmPretrendDrift: scmPretrendDrift,
+            scmPretrendN: scmPretrendN,
             scmLooPath: scmLooPath,
             scmUncertaintyPath: scmUncertaintyPath,
             scmUncertaintyMethodDone: scmUncertaintyMethodDone,
@@ -1348,6 +1364,7 @@ extension AppModel {
         scmLatCol = state.scmLatCol
         scmLonCol = state.scmLonCol
         scmConformalPerm = state.scmConformalPerm
+        scmPretrendAlpha = state.scmPretrendAlpha
         scmUncertaintyMethod = state.scmUncertaintyMethod
         scmUncertaintyB = state.scmUncertaintyB
         scmSimilarityKeep = state.scmSimilarityKeep
@@ -1398,6 +1415,10 @@ extension AppModel {
         scmEventStudyPath = state.scmEventStudyPath
         scmEventStudyPre = state.scmEventStudyPre
         scmEventStudyPost = state.scmEventStudyPost
+        scmPretrendVerdict = state.scmPretrendVerdict
+        scmPretrendP = state.scmPretrendP
+        scmPretrendDrift = state.scmPretrendDrift
+        scmPretrendN = state.scmPretrendN
         scmLooPath = state.scmLooPath
         scmUncertaintyPath = state.scmUncertaintyPath
         scmUncertaintyMethodDone = state.scmUncertaintyMethodDone

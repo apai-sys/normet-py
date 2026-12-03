@@ -195,6 +195,7 @@ struct SessionTests {
         state.scmLatCol = "lat"
         state.scmLonCol = "lon"
         state.scmConformalPerm = 500
+        state.scmPretrendAlpha = 0.01
         state.scmUncertaintyMethod = "bootstrap"
         state.scmUncertaintyB = 300
         state.scmSimilarityKeep = 5
@@ -206,6 +207,10 @@ struct SessionTests {
         state.scmEventStudyPath = "/runs/scm_event_study.csv"
         state.scmEventStudyPre = 212
         state.scmEventStudyPost = 154
+        state.scmPretrendVerdict = "ok: no significant pre-trend (p=0.886, drift=0.91)"
+        state.scmPretrendP = 0.886
+        state.scmPretrendDrift = 0.91
+        state.scmPretrendN = 212
         state.scmLooPath = "/runs/scm_loo.csv"
         state.scmUncertaintyPath = "/runs/scm_uncertainty_jackknife.csv"
         state.scmUncertaintyMethodDone = "jackknife"
@@ -293,12 +298,19 @@ struct SessionTests {
         #expect(json["scmAllUnits"] as? Int == 4)
         #expect(json["scmLatCol"] as? String == "lat")
         #expect(json["scmConformalPerm"] as? Int == 500)
+        #expect(json["scmPretrendAlpha"] as? Double == 0.01)
         #expect(json["scmUncertaintyMethod"] as? String == "bootstrap")
         #expect(json["scmSimilarityKeep"] as? Int == 5)
         #expect(json["scmConformalATT"] as? Double == -3.1)
         #expect(json["scmEventStudyPath"] as? String == "/runs/scm_event_study.csv")
         #expect(json["scmEventStudyPre"] as? Int == 212)
         #expect(json["scmEventStudyPost"] as? Int == 154)
+        #expect(
+            json["scmPretrendVerdict"] as? String
+                == "ok: no significant pre-trend (p=0.886, drift=0.91)")
+        #expect(json["scmPretrendP"] as? Double == 0.886)
+        #expect(json["scmPretrendDrift"] as? Double == 0.91)
+        #expect(json["scmPretrendN"] as? Int == 212)
         #expect(json["scmLooPath"] as? String == "/runs/scm_loo.csv")
         #expect(json["scmSimilarityUnits"] as? [String] == ["D", "B", "C"])
         #expect(json["scmSpatialPlaced"] as? Int == 3)
@@ -341,6 +353,8 @@ struct SessionTests {
         #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
         #expect(state.scmLooPath == nil && state.scmSpatialPlaced == 0)
         #expect(state.scmEventStudyPath == nil && state.scmEventStudyPre == 0)
+        #expect(state.scmPretrendAlpha == 0.05 && state.scmPretrendP == nil)
+        #expect(state.scmPretrendVerdict == "" && state.scmPretrendN == 0)
         #expect(state.trajPrefix == "traj_" && state.trajPhysics)
         #expect(state.trajMinHours == 0 && state.trajRegionFile == nil)
         #expect(state.receptorMethod == "wcwt" && state.receptorValueCol == "value")

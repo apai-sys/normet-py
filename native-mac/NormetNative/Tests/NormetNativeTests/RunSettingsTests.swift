@@ -1206,6 +1206,17 @@ struct RunSettingsTests {
         #expect(study["cutoff"] == .string("2023-04-01"))
         #expect(study["n_perm"] == nil)
 
+        // The pre-trend test reads the same fit at the analyst's level; the
+        // level is clamped to the range Qt's spin box allows.
+        let pretrend = try #require(model.scmPretrendParams())
+        #expect(pretrend["path"] == .string("/tmp/scm_fit.csv"))
+        #expect(pretrend["cutoff"] == .string("2023-04-01"))
+        #expect(pretrend["alpha"] == .double(0.05))
+        model.scmPretrendAlpha = 0.01
+        #expect(model.scmPretrendParams()?["alpha"] == .double(0.01))
+        model.scmPretrendAlpha = 5.0
+        #expect(model.scmPretrendParams()?["alpha"] == .double(0.5))
+
         #expect(model.scmSimilarityParams()?["treated"] == .string("A"))
 
         // The layout needs the coordinate columns before it can place anything.

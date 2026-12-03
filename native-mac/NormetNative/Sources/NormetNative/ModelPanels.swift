@@ -1376,6 +1376,21 @@ struct SCMPanel: View {
                     StatTile(
                         label: language.text("Placebos", "安慰剂次数"),
                         value: "\(model.scmPlaceboCount)")
+                    if let ratio = model.scmRmspeRatio {
+                        StatTile(
+                            label: language.text("RMSPE ratio", "RMSPE 比值"),
+                            value: String(format: "%.2f", ratio),
+                            detail: model.scmRmspeRank.map {
+                                language.text(
+                                    "rank \($0) of \(model.scmRmspeN + 1)",
+                                    "排名 \($0) / \(model.scmRmspeN + 1)")
+                            } ?? "")
+                        StatTile(
+                            label: language.text("Abadie p", "Abadie p 值"),
+                            value: model.scmRmspeP.map { String(format: "%.3f", $0) } ?? "—",
+                            detail: language.text(
+                                "post/pre RMSPE, in space", "空间安慰剂的后/前 RMSPE"))
+                    }
                 }
             }
         }
@@ -1457,6 +1472,44 @@ struct SCMPanel: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
+            }
+            Rule()
+            FormRow(
+                language.text("Pre-trend level", "前期趋势水平"),
+                help: language.text(
+                    "The fit-checks slope test runs at this significance level; Qt's spin box allows 0.001 to 0.5.",
+                    "拟合检查的斜率检验按此显著水平运行；Qt 的输入框允许 0.001 至 0.5。")
+            ) {
+                HStack(spacing: 10) {
+                    DecimalField(
+                        label: language.text("Level", "显著水平"), value: $model.scmPretrendAlpha)
+                    Text(language.text("significance level", "显著水平"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ActionRow(
+                title: language.text("Pre-trend test", "前期趋势检验"),
+                symbol: "checkmark.seal",
+                hint: model.scmPath == nil
+                    ? language.text("Fit the counterfactual first", "请先拟合反事实") : "",
+                running: model.busy,
+                disabled: model.scmPretrendParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMPretrend() }
+            }
+            if !model.scmPretrendVerdict.isEmpty {
+                Text(model.scmPretrendVerdict)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                Text(
+                    language.text(
+                        "\(model.scmPretrendN) pre-period points; "
+                            + "RMSPE drift \(Self.driftText(model.scmPretrendDrift))",
+                        "前期 \(model.scmPretrendN) 点；RMSPE 漂移 \(Self.driftText(model.scmPretrendDrift))")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Rule()
             FormRow(
@@ -1614,6 +1667,12 @@ struct SCMPanel: View {
     private static func intervalText(_ low: Double?, _ high: Double?) -> String {
         guard let low, let high else { return "—" }
         return String(format: "%+.3f to %+.3f", low, high)
+    }
+
+    /// The pre-trend drift, shown to two decimals like the engine's verdict.
+    private static func driftText(_ drift: Double?) -> String {
+        guard let drift else { return "—" }
+        return String(format: "%.2f", drift)
     }
 
     /// Every unit fitted in turn: the treated effect ranked against the

@@ -842,6 +842,13 @@ def test_the_placebo_refits_each_donor_and_returns_its_band(bridge, tmp_path):
     assert len(columns["effect"]) == periods
     written = Path(reply["path"])
     assert written.name == "scm_placebo_space.csv" and written.exists()
+    # Abadie's RMSPE-ratio test rides on the space run: the treated ratio,
+    # its rank over the placebo ratios and a permutation p-value.
+    rmspe = reply["rmspe"]
+    assert rmspe["n_placebos"] == 3
+    assert rmspe["treated_ratio"] >= 0
+    assert 1 <= rmspe["rank"] <= 4
+    assert 0.0 <= rmspe["p_value"] <= 1.0
 
 
 def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
@@ -861,6 +868,7 @@ def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
         }
     )
     assert reply["n_placebos"] >= 1
+    assert reply["rmspe"] is None  # Abadie's ratio reads the space run only
     assert reply["series"]["path"].endswith("scm_placebo_time.csv")
     columns = reply["series"]["columns"]
     # The in-time band has no mean line: the placebo windows are quantiled.
@@ -948,6 +956,41 @@ def test_the_event_study_counts_periods_from_the_cutoff(bridge, tmp_path):
     written = pd.read_csv(reply["path"])
     assert list(written.columns) == ["event_time", "observed", "synthetic", "effect"]
     assert written["event_time"].iloc[212] == 0
+
+
+def test_the_pre_trend_test_takes_its_significance_level(bridge, tmp_path):
+    path = _fit_csv(tmp_path)
+    reply = bridge._scm_pre_trend({"path": str(path), "date_col": "date", "cutoff": "2023-08-01"})
+    # The pre-period is flat and the planted effect starts at the cutoff.
+    assert reply["n_pre"] == 212
+    assert reply["verdict"].startswith("ok: no significant pre-trend")
+    assert reply["p_value"] > 0.5
+    assert reply["se_type"] == "ols"
+
+    # A weak drift whose p lands between 0.01 and 0.05: caution at Qt's
+    # default level, ok at a stricter one -- the level reaches the test.
+    dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
+    rng = np.random.default_rng(11)
+    drift = np.where(dates >= pd.Timestamp("2023-08-01"), -3.0, -0.00022 * np.arange(len(dates)))
+    frame = pd.DataFrame(
+        {
+            "date": dates,
+            "observed": 10.0 + drift + rng.normal(0, 0.1, len(dates)),
+            "synthetic": 10.0,
+        }
+    )
+    frame["effect"] = frame["observed"] - frame["synthetic"]
+    drift_path = tmp_path / "scm_drift.csv"
+    frame.to_csv(drift_path, index=False)
+    loose = bridge._scm_pre_trend(
+        {"path": str(drift_path), "date_col": "date", "cutoff": "2023-08-01", "alpha": 0.05}
+    )
+    strict = bridge._scm_pre_trend(
+        {"path": str(drift_path), "date_col": "date", "cutoff": "2023-08-01", "alpha": 0.01}
+    )
+    assert 0.01 < loose["p_value"] < 0.05
+    assert loose["verdict"].startswith("caution: borderline pre-trend")
+    assert strict["verdict"].startswith("ok: no significant pre-trend")
 
 
 def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
