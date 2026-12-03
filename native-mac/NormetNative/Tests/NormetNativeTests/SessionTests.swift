@@ -68,6 +68,15 @@ struct SessionTests {
         state.polarValue = "NO2"
         state.metSite = "Manchester"
         state.metFrom = "2021-01-01"
+        state.stationProvider = "eea"
+        state.stationSource = "aqe"
+        state.stationCountry = "DE"
+        state.stationKey = "secret"
+        state.stationPollutants = "PM10, NO2"
+        state.stationCodes = "DE0001"
+        state.stationFrom = "2020-01-01"
+        state.stationTo = "2020-12-31"
+        state.stationMet = "cds"
         state.runArchive = "/runs/archive.joblib"
         state.cycleColumn = "NO2"
         state.reportRun = "/runs/archive.joblib"
@@ -264,6 +273,12 @@ struct SessionTests {
         state.receptorGridCells = 240
         state.benchmarkSeriesPath = "/runs/benchmark/benchmark.csv"
         state.benchmarkScoresPath = "/runs/benchmark/scores.json"
+        state.stationListPath = "/runs/stations/stations-abcd1234.csv"
+        state.stationListRows = 42
+        state.stationDataPath = "/runs/stations/station_data-abcd1234.csv"
+        state.stationDataRows = 8760
+        state.stationDataStations = 2
+        state.stationDataPollutants = ["PM2.5", "NO2"]
         state.latestRun = "/runs/train.joblib"
         state.decompositionPath = "/runs/decomposition.csv"
         state.reportPath = "/runs/report.html"
@@ -322,6 +337,21 @@ struct SessionTests {
         #expect(json["hysplitStepH"] as? Int == 12)
         #expect(json["hysplitFeaturesRows"] as? Int == 14)
         #expect(json["gdasMissing"] as? [String] == ["gdas1.jan20.w3"])
+        #expect(json["stationProvider"] as? String == "eea")
+        #expect(json["stationSource"] as? String == "aqe")
+        #expect(json["stationCountry"] as? String == "DE")
+        #expect(json["stationKey"] as? String == "secret")
+        #expect(json["stationPollutants"] as? String == "PM10, NO2")
+        #expect(json["stationCodes"] as? String == "DE0001")
+        #expect(json["stationFrom"] as? String == "2020-01-01")
+        #expect(json["stationTo"] as? String == "2020-12-31")
+        #expect(json["stationMet"] as? String == "cds")
+        #expect(json["stationListPath"] as? String == "/runs/stations/stations-abcd1234.csv")
+        #expect(json["stationListRows"] as? Int == 42)
+        #expect(json["stationDataPath"] as? String == "/runs/stations/station_data-abcd1234.csv")
+        #expect(json["stationDataRows"] as? Int == 8760)
+        #expect(json["stationDataStations"] as? Int == 2)
+        #expect(json["stationDataPollutants"] as? [String] == ["PM2.5", "NO2"])
     }
 
     @Test func an_older_session_missing_keys_falls_back_to_the_defaults() throws {
@@ -361,6 +391,11 @@ struct SessionTests {
         #expect(state.trajectoryFeaturesPath == nil && state.receptorGridMatched == 0)
         #expect(state.hysplitExec == nil && state.hysplitStepH == 6)
         #expect(state.hysplitFeaturesPath == nil && state.gdasMissing == [])
+        #expect(state.stationProvider == "uk" && state.stationSource == "aurn")
+        #expect(state.stationPollutants == "PM2.5, NO2, O3" && state.stationMet == "openmeteo")
+        #expect(state.stationKey == "" && state.stationCodes == "")
+        #expect(state.stationListPath == nil && state.stationDataRows == 0)
+        #expect(state.stationDataPollutants == [])
     }
 
     @Test func the_window_hands_its_state_over_sorted_and_whole() {

@@ -1445,6 +1445,125 @@ def test_back_trajectories_run_each_site_in_its_own_folder(bridge, tmp_path, mon
     assert table["traj_dist_km"].tolist() == [1.0, 2.0, 1.0, 2.0]
 
 
+def test_station_list_writes_the_shared_picker_columns(bridge, tmp_path, monkeypatch):
+    import normet.io.stations as station_io
+
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    monkeypatch.setattr(bridge, "_JOBS", None)
+    picked: dict = {}
+
+    def fake_find(provider, source, country, pollutants, api_key):
+        picked.update(
+            provider=provider,
+            source=source,
+            country=country,
+            pollutants=pollutants,
+            api_key=api_key,
+        )
+        return pd.DataFrame(
+            {
+                "site": ["Alpha", "Beta"],
+                "code": ["A1", "B2"],
+                "site_type": ["Urban", "Rural"],
+                "pollutants": ["PM2.5, NO2", "PM2.5"],
+                "n": [2, 1],
+                "from": ["2015-01-01", ""],
+                "to": ["2025-01-01", "2024-06-01"],
+                "lat": [51.5, 52.0],
+                "lon": [-0.1, -1.0],
+            }
+        )
+
+    monkeypatch.setattr(station_io, "find_stations", fake_find)
+    reply = bridge._station_list({"provider": "uk", "source": "aurn", "pollutants": "NO2, PM2.5"})
+    # The ticked pollutants reach the provider in the window's own order.
+    assert picked["provider"] == "uk" and picked["source"] == "aurn"
+    assert picked["pollutants"] == ["PM2.5", "NO2"]
+    assert reply["rows"] == 2
+    assert reply["table"]["rows"] == 2
+    assert Path(reply["path"]).name.startswith("stations-")
+    written = pd.read_csv(reply["path"])
+    assert written["code"].tolist() == ["A1", "B2"]
+    assert set(written.columns) == {
+        "site",
+        "code",
+        "site_type",
+        "pollutants",
+        "n",
+        "from",
+        "to",
+        "lat",
+        "lon",
+    }
+
+
+def test_station_fetch_resolves_codes_and_reports_the_merged_panel(bridge, tmp_path, monkeypatch):
+    import normet.io.stations as station_io
+
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    monkeypatch.setattr(bridge, "_JOBS", None)
+    station_csv = tmp_path / "stations.csv"
+    pd.DataFrame(
+        {
+            "site": ["Alpha", "Beta", "Gamma"],
+            "code": ["A1", "B2", "C3"],
+            "site_type": ["Urban", "Rural", "Urban"],
+            "pollutants": ["PM2.5, NO2", "PM2.5", "NO2"],
+            "n": [2, 1, 1],
+            "from": ["", "", ""],
+            "to": ["", "", ""],
+            "lat": [51.5, 52.0, 50.0],
+            "lon": [-0.1, -1.0, 1.0],
+        }
+    ).to_csv(station_csv, index=False)
+    calls: dict = {}
+
+    def fake_fetch(
+        stations, pollutants, date_from, date_to, met_source, provider, source, country, api_key
+    ):
+        calls.update(
+            sites=stations,
+            pollutants=pollutants,
+            met=met_source,
+            provider=provider,
+            source=source,
+            country=country,
+            dates=(date_from, date_to),
+        )
+        return pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2020-01-01 00:00", "2020-01-01 00:00"]),
+                "site": ["Alpha", "Beta"],
+                "NO2": [1.0, 2.0],
+                "t2m": [280.0, 281.0],
+            }
+        )
+
+    monkeypatch.setattr(station_io, "fetch_stations", fake_fetch)
+    reply = bridge._station_fetch(
+        {
+            "stations_path": str(station_csv),
+            "codes": "A1, B2",
+            "provider": "uk",
+            "source": "aurn",
+            "pollutants": "PM2.5, NO2",
+            "date_from": "2020-01-01",
+            "date_to": "2020-01-02",
+            "met": "openmeteo",
+        }
+    )
+    # Only the chosen codes are fetched, each with its coordinates for the
+    # meteorology half; the met label is the adapter's, not the short key.
+    assert [s["code"] for s in calls["sites"]] == ["A1", "B2"]
+    assert calls["sites"][0]["lat"] == 51.5 and calls["sites"][0]["lon"] == -0.1
+    assert calls["met"] == station_io.MET_OPEN_METEO
+    assert calls["dates"] == ("2020-01-01", "2020-01-02")
+    assert reply["stations"] == 2 and reply["pollutants"] == ["NO2"]
+    assert Path(reply["path"]).name.startswith("station_data-")
+    assert reply["table"]["rows"] == 2
+    assert pd.read_csv(reply["path"])["site"].tolist() == ["Alpha", "Beta"]
+
+
 def test_trajectory_features_join_latest_arrival_within_the_window(bridge, tmp_path):
     base = tmp_path / "site.csv"
     pd.DataFrame(

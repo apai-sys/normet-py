@@ -109,6 +109,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   taking the latest trajectory that arrived before it within one release
   interval — the Qt window's "Send to main" — and ticks the added columns
   as predictors.
+- **The macOS app downloads air-quality stations.** The Data Studio page now
+  runs the Qt Data Studio's search-and-download flow through two bridge
+  methods. `station_list` normalises the six UK openair networks, the EEA
+  reporting network and OpenAQ to one picker table — site, code, site type,
+  pollutants, coverage, coordinates — written under the app's jobs folder;
+  it comes from `normet.io.stations`, the Qt-free module the Qt window now
+  imports too. `station_fetch` resolves the picked codes off that file and
+  downloads each station's hourly series, outer-joining it with the
+  station's own coordinates' meteorology — Open-Meteo ERA5 by default or
+  Copernicus CDS — then stacks the stations into one `date + pollutants +
+  met` panel, exactly as Qt's "Fetch & merge". The card carries the network
+  and source picks, the EEA/OpenAQ country, the OpenAQ key, the pollutant
+  list, codes, dates (blank takes Qt's three-years-to-three-days default)
+  and the meteorology source, previews both tables, and can open the merged
+  panel as the working table. The page's settings and both result tables
+  survive Save Session.
 - **The macOS app exports what it shows.** *Export Current Result…* (⌘E)
   copies the file behind the current page's result — the normalised series,
   decomposition, events, rolling or PDP table, SCM series, benchmark record

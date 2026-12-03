@@ -164,6 +164,18 @@ final class AppModel {
     var metAttachment: MetAttachment?
     /// The trajectory feature table last joined, and what it added.
     var trajectoryJoin: TrajectoryJoin?
+    /// The Data Studio station download: the picker table written by
+    /// `station_list` (the fetch resolves codes off this file) and the merged
+    /// AQ + met panel written by `station_fetch`. They are independent of the
+    /// working table until the analyst opens the panel.
+    var stationListTable: TableSummary?
+    var stationListPath: String?
+    var stationListRows: Int = 0
+    var stationDataTable: TableSummary?
+    var stationDataPath: String?
+    var stationDataRows: Int = 0
+    var stationDataStations: Int = 0
+    var stationDataPollutants: [String] = []
     /// Bumped whenever the working table's rows change: a model fitted at another
     /// revision was fitted on other rows.
     var tableRevision = 0
@@ -410,6 +422,23 @@ final class AppModel {
     var metLon: String = ""
     var metFrom: String = "2020-01-01"
     var metTo: String = "2020-12-31"
+
+    // The station download: one network's stations, then AQ + met merged.
+    // "uk" reads the openair archives, "eea" the EEA reporting network and
+    // "openaq" the keyed OpenAQ v3 API -- the Qt Data Studio's three families.
+    var stationProvider = "uk"
+    var stationSource = "aurn"
+    var stationCountry = ""
+    var stationKey = ""
+    /// Normet pollutant names, as the archives' own column names write them.
+    var stationPollutants = "PM2.5, NO2, O3"
+    var stationCodes = ""
+    /// Empty dates take the Qt default: three years back from today to three
+    /// days ago (the archives run whole years, trimmed to the range).
+    var stationFrom = ""
+    var stationTo = ""
+    /// "openmeteo" (ERA5, no key) or "cds" (needs ~/.cdsapirc).
+    var stationMet = "openmeteo"
 
     // A multi-receptor footprint inversion
     var footprintSpecs: String = ""
@@ -1102,6 +1131,24 @@ final class AppModel {
         }
         if let path = state.benchmarkScoresPath, exists(path) {
             await readScores(path)
+        }
+        if let path = state.stationListPath, exists(path) {
+            await perform {
+                self.stationListPath = path
+                self.stationListTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+                self.stationListRows = state.stationListRows
+            }
+        }
+        if let path = state.stationDataPath, exists(path) {
+            await perform {
+                self.stationDataPath = path
+                self.stationDataTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+                self.stationDataRows = state.stationDataRows
+                self.stationDataStations = state.stationDataStations
+                self.stationDataPollutants = state.stationDataPollutants
+            }
         }
     }
 
@@ -3223,6 +3270,92 @@ final class AppModel {
                 await self.load(path: path)
                 self.panel = .data
             }
+        }
+    }
+
+    /// The ticked pollutant names, split the way the field writes them.
+    static func stationPollutantList(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ", \n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// The station codes the fetch downloads, split at commas and newlines.
+    static func stationCodeList(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ",\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// The range the fetch uses: the two fields, or Qt's default of three
+    /// years back (Jan 1) to three days ago when both are blank.
+    func stationDateRange() -> (String, String) {
+        if !stationFrom.isEmpty && !stationTo.isEmpty { return (stationFrom, stationTo) }
+        let calendar = Calendar(identifier: .gregorian)
+        let today = calendar.startOfDay(for: Date())
+        let end = calendar.date(byAdding: .day, value: -3, to: today) ?? today
+        let year = calendar.component(.year, from: today)
+        let start = calendar.date(from: DateComponents(year: year - 3, month: 1, day: 1)) ?? end
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return (formatter.string(from: start), formatter.string(from: end))
+    }
+
+    /// The station search: the network, its filter and the ticked species.
+    func stationListParams() -> [String: JSONValue]? {
+        let pollutants = Self.stationPollutantList(stationPollutants)
+        guard !pollutants.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "provider": .string(stationProvider),
+            "pollutants": .array(pollutants.map { .string($0) }),
+        ]
+        if stationProvider == "uk" { params["source"] = .string(stationSource) }
+        if !stationCountry.isEmpty { params["country"] = .string(stationCountry) }
+        if !stationKey.isEmpty { params["api_key"] = .string(stationKey) }
+        return params
+    }
+
+    /// The fetch reads the written station list (codes resolve off it) and
+    /// takes the range, meteorology source and account key along.
+    func stationFetchParams() -> [String: JSONValue]? {
+        guard let list = stationListPath else { return nil }
+        let codes = Self.stationCodeList(stationCodes)
+        guard !codes.isEmpty, var params = stationListParams() else { return nil }
+        let (from, to) = stationDateRange()
+        params["stations_path"] = .string(list)
+        params["codes"] = .string(codes.joined(separator: ","))
+        params["date_from"] = .string(from)
+        params["date_to"] = .string(to)
+        params["met"] = .string(stationMet)
+        return params
+    }
+
+    func runStationList() async {
+        guard let params = stationListParams() else { return }
+        await perform {
+            let raw = try await self.call("station_list", params)
+            let table = TableSummary(raw["table"] ?? .null)
+            self.stationListPath = raw["path"]?.stringValue
+            self.stationListTable = table
+            self.stationListRows = raw["rows"]?.intValue ?? 0
+            // The first station is the obvious starting point; a numeric
+            // OpenAQ id comes back as a number, not a string.
+            if self.stationCodes.isEmpty, let first = table?.preview.first?["code"] {
+                self.stationCodes = first.stringValue ?? first.intValue.map { String($0) } ?? ""
+            }
+        }
+    }
+
+    func runStationFetch() async {
+        guard let params = stationFetchParams() else { return }
+        await perform {
+            let raw = try await self.call("station_fetch", params)
+            self.stationDataPath = raw["path"]?.stringValue
+            self.stationDataTable = TableSummary(raw["table"] ?? .null)
+            self.stationDataRows = raw["rows"]?.intValue ?? 0
+            self.stationDataStations = raw["stations"]?.intValue ?? 0
+            self.stationDataPollutants =
+                raw["pollutants"]?.arrayValue?.compactMap(\.stringValue) ?? []
         }
     }
 

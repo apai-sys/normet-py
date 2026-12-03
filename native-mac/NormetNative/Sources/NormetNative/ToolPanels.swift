@@ -296,6 +296,151 @@ struct DataStudioPanel: View {
     var body: some View {
         Page {
             Card(
+                language.text("Air-quality stations", "空气质量站点"),
+                subtitle: language.text(
+                    "Find stations in the UK openair networks, the EEA reporting network or OpenAQ; fetch each station's hourly series and merge it with its own meteorology — one panel-shaped table.",
+                    "在英国 openair 网络、EEA 报告网络或 OpenAQ 中查找站点；下载各站逐时序列并与其坐标处气象合并为面板式表格。")
+            ) {
+                FormRow(language.text("Network", "网络")) {
+                    Picker(language.text("Network", "网络"), selection: $model.stationProvider) {
+                        Text(language.text("UK openair networks", "英国 openair 网络")).tag("uk")
+                        Text("EEA").tag("eea")
+                        Text("OpenAQ").tag("openaq")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                }
+                if model.stationProvider == "uk" {
+                    FormRow(language.text("UK network", "英国网络")) {
+                        Picker(language.text("UK network", "英国网络"), selection: $model.stationSource) {
+                            Text("AURN").tag("aurn")
+                            Text("AQE").tag("aqe")
+                            Text("SAQN").tag("saqn")
+                            Text("WAQN").tag("waqn")
+                            Text("NI").tag("ni")
+                            Text("LMAM").tag("local")
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 260)
+                    }
+                } else {
+                    FormRow(language.text("Country (ISO-2)", "国家（ISO-2）")) {
+                        field("GB", text: $model.stationCountry, width: 120)
+                    }
+                }
+                if model.stationProvider == "openaq" {
+                    FormRow(language.text("OpenAQ key", "OpenAQ 密钥")) {
+                        TextField(
+                            language.text(
+                                "Optional if OPENAQ_API_KEY is set",
+                                "若已设置 OPENAQ_API_KEY 可留空"),
+                            text: $model.stationKey
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 320)
+                    }
+                }
+                FormRow(language.text("Pollutants", "污染物")) {
+                    field("PM2.5, NO2, O3", text: $model.stationPollutants, width: 240)
+                }
+                ActionRow(
+                    title: language.text("Find stations", "查找站点"),
+                    symbol: "magnifyingglass",
+                    hint: model.stationListParams() == nil
+                        ? language.text("Name at least one pollutant", "请至少填写一种污染物") : "",
+                    running: model.busy,
+                    disabled: model.stationListParams() == nil || model.busy
+                ) {
+                    Task { await model.runStationList() }
+                }
+                if let table = model.stationListTable {
+                    StatTile(
+                        label: language.text("Stations", "站点"),
+                        value: model.stationListRows.formatted(),
+                        detail: language.text(
+                            "measuring the named pollutants", "测量所填污染物"))
+                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    if let path = model.stationListPath {
+                        PathChip(
+                            path: path,
+                            revealLabel: language.text("Show in Finder", "在访达中显示"))
+                    }
+                }
+                Rule()
+                FormRow(language.text("Station codes", "站点代码")) {
+                    field(
+                        language.text("Codes from the table, comma separated", "表中代码，逗号分隔"),
+                        text: $model.stationCodes, width: 260)
+                }
+                FormRow(language.text("From / to", "起止日期")) {
+                    HStack(spacing: 10) {
+                        field(
+                            language.text("3 years back", "三年前"), text: $model.stationFrom,
+                            width: 130)
+                        field(
+                            language.text("3 days ago", "三天前"), text: $model.stationTo,
+                            width: 130)
+                        Text(language.text("blank: Qt's default range", "留空：Qt 默认区间"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                FormRow(language.text("Meteorology", "气象")) {
+                    Picker(
+                        language.text("Meteorology", "气象"), selection: $model.stationMet
+                    ) {
+                        Text("Open-Meteo (ERA5)").tag("openmeteo")
+                        Text("Copernicus CDS").tag("cds")
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                }
+                ActionRow(
+                    title: language.text("Fetch and merge", "下载并合并"),
+                    symbol: "square.and.arrow.down.on.square",
+                    hint: model.stationFetchParams() == nil
+                        ? language.text(
+                            "Find the stations and name their codes", "请先查找站点并填写代码")
+                        : "",
+                    running: model.busy,
+                    disabled: model.stationFetchParams() == nil || model.busy
+                ) {
+                    Task { await model.runStationFetch() }
+                }
+                if let table = model.stationDataTable {
+                    TileGrid(minimum: 160) {
+                        StatTile(
+                            label: language.text("Rows", "行数"),
+                            value: model.stationDataRows.formatted())
+                        StatTile(
+                            label: language.text("Stations", "站点"),
+                            value: "\(model.stationDataStations)")
+                        if !model.stationDataPollutants.isEmpty {
+                            StatTile(
+                                label: language.text("Pollutants", "污染物"),
+                                value: model.stationDataPollutants.joined(separator: ", "))
+                        }
+                    }
+                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    if let path = model.stationDataPath {
+                        PathChip(
+                            path: path,
+                            revealLabel: language.text("Show in Finder", "在访达中显示"))
+                        ActionRow(
+                            title: language.text("Open as the working table", "作为当前工作表打开"),
+                            symbol: "tablecells",
+                            running: model.busy,
+                            disabled: model.busy
+                        ) {
+                            Task {
+                                await model.load(path: path)
+                                model.panel = .data
+                            }
+                        }
+                    }
+                }
+            }
+            Card(
                 language.text("Station weather", "站点气象"),
                 subtitle: language.text(
                     "Hourly ERA5-derived meteorology from Open-Meteo (no key). It is written as a CSV and opened as the working table, so a station without its own meteorology can still be normalised.",

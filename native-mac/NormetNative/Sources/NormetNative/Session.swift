@@ -89,6 +89,15 @@ struct SessionState: Codable, Sendable, Equatable {
     var metLon = ""
     var metFrom = "2020-01-01"
     var metTo = "2020-12-31"
+    var stationProvider = "uk"
+    var stationSource = "aurn"
+    var stationCountry = ""
+    var stationKey = ""
+    var stationPollutants = "PM2.5, NO2, O3"
+    var stationCodes = ""
+    var stationFrom = ""
+    var stationTo = ""
+    var stationMet = "openmeteo"
     var runArchive: String?
     var cycleColumn = ""
     var reportRun: String?
@@ -318,6 +327,12 @@ struct SessionState: Codable, Sendable, Equatable {
     var gdasHave = 0
     var benchmarkSeriesPath: String?
     var benchmarkScoresPath: String?
+    var stationListPath: String?
+    var stationListRows = 0
+    var stationDataPath: String?
+    var stationDataRows = 0
+    var stationDataStations = 0
+    var stationDataPollutants: [String] = []
 }
 
 extension SessionState {
@@ -345,6 +360,8 @@ extension SessionState {
         case footprintSpecs, transportSeries, metHead, cvFolds, cvGap
         case polarValue, polarWindDirection, polarWindSpeed
         case metSite, metLat, metLon, metFrom, metTo
+        case stationProvider, stationSource, stationCountry, stationKey
+        case stationPollutants, stationCodes, stationFrom, stationTo, stationMet
         case runArchive, cycleColumn, reportRun
         case assistantProviderId, assistantModel, assistantEffort, assistantKey
         case assistantBaseURL, language, enginePath
@@ -413,6 +430,8 @@ extension SessionState {
         case hysplitFeaturesPath, hysplitFeaturesRows, hysplitFeaturesCount
         case hysplitSites, hysplitTdumps, gdasMissing, gdasKnown, gdasHave
         case benchmarkSeriesPath, benchmarkScoresPath
+        case stationListPath, stationListRows, stationDataPath
+        case stationDataRows, stationDataStations, stationDataPollutants
     }
 
     init(from decoder: Decoder) throws {
@@ -512,6 +531,16 @@ extension SessionState {
         metLon = try c.decodeIfPresent(String.self, forKey: .metLon) ?? ""
         metFrom = try c.decodeIfPresent(String.self, forKey: .metFrom) ?? "2020-01-01"
         metTo = try c.decodeIfPresent(String.self, forKey: .metTo) ?? "2020-12-31"
+        stationProvider = try c.decodeIfPresent(String.self, forKey: .stationProvider) ?? "uk"
+        stationSource = try c.decodeIfPresent(String.self, forKey: .stationSource) ?? "aurn"
+        stationCountry = try c.decodeIfPresent(String.self, forKey: .stationCountry) ?? ""
+        stationKey = try c.decodeIfPresent(String.self, forKey: .stationKey) ?? ""
+        stationPollutants =
+            try c.decodeIfPresent(String.self, forKey: .stationPollutants) ?? "PM2.5, NO2, O3"
+        stationCodes = try c.decodeIfPresent(String.self, forKey: .stationCodes) ?? ""
+        stationFrom = try c.decodeIfPresent(String.self, forKey: .stationFrom) ?? ""
+        stationTo = try c.decodeIfPresent(String.self, forKey: .stationTo) ?? ""
+        stationMet = try c.decodeIfPresent(String.self, forKey: .stationMet) ?? "openmeteo"
         runArchive = try c.decodeIfPresent(String.self, forKey: .runArchive)
         cycleColumn = try c.decodeIfPresent(String.self, forKey: .cycleColumn) ?? ""
         reportRun = try c.decodeIfPresent(String.self, forKey: .reportRun)
@@ -740,6 +769,13 @@ extension SessionState {
         gdasHave = try c.decodeIfPresent(Int.self, forKey: .gdasHave) ?? 0
         benchmarkSeriesPath = try c.decodeIfPresent(String.self, forKey: .benchmarkSeriesPath)
         benchmarkScoresPath = try c.decodeIfPresent(String.self, forKey: .benchmarkScoresPath)
+        stationListPath = try c.decodeIfPresent(String.self, forKey: .stationListPath)
+        stationListRows = try c.decodeIfPresent(Int.self, forKey: .stationListRows) ?? 0
+        stationDataPath = try c.decodeIfPresent(String.self, forKey: .stationDataPath)
+        stationDataRows = try c.decodeIfPresent(Int.self, forKey: .stationDataRows) ?? 0
+        stationDataStations = try c.decodeIfPresent(Int.self, forKey: .stationDataStations) ?? 0
+        stationDataPollutants =
+            try c.decodeIfPresent([String].self, forKey: .stationDataPollutants) ?? []
     }
 }
 
@@ -841,6 +877,15 @@ extension AppModel {
             metLon: metLon,
             metFrom: metFrom,
             metTo: metTo,
+            stationProvider: stationProvider,
+            stationSource: stationSource,
+            stationCountry: stationCountry,
+            stationKey: stationKey,
+            stationPollutants: stationPollutants,
+            stationCodes: stationCodes,
+            stationFrom: stationFrom,
+            stationTo: stationTo,
+            stationMet: stationMet,
             runArchive: runArchive,
             cycleColumn: cycleColumn,
             reportRun: reportRun,
@@ -1058,7 +1103,13 @@ extension AppModel {
             gdasKnown: gdasKnown,
             gdasHave: gdasHave,
             benchmarkSeriesPath: benchmarkSeriesPath,
-            benchmarkScoresPath: benchmarkScoresPath)
+            benchmarkScoresPath: benchmarkScoresPath,
+            stationListPath: stationListPath,
+            stationListRows: stationListRows,
+            stationDataPath: stationDataPath,
+            stationDataRows: stationDataRows,
+            stationDataStations: stationDataStations,
+            stationDataPollutants: stationDataPollutants)
     }
 
     /// Write the session where the analyst asks. Throws so the caller can say why.
@@ -1211,6 +1262,15 @@ extension AppModel {
         metLon = state.metLon
         metFrom = state.metFrom
         metTo = state.metTo
+        stationProvider = state.stationProvider
+        stationSource = state.stationSource
+        stationCountry = state.stationCountry
+        stationKey = state.stationKey
+        stationPollutants = state.stationPollutants
+        stationCodes = state.stationCodes
+        stationFrom = state.stationFrom
+        stationTo = state.stationTo
+        stationMet = state.stationMet
         runArchive = state.runArchive
         cycleColumn = state.cycleColumn
         reportRun = state.reportRun
@@ -1450,6 +1510,12 @@ extension AppModel {
         gdasHave = state.gdasHave
         benchmarkSeriesPath = state.benchmarkSeriesPath
         benchmarkScoresPath = state.benchmarkScoresPath
+        stationListPath = state.stationListPath
+        stationListRows = state.stationListRows
+        stationDataPath = state.stationDataPath
+        stationDataRows = state.stationDataRows
+        stationDataStations = state.stationDataStations
+        stationDataPollutants = state.stationDataPollutants
 
         // The result files the session was showing, through the same readers
         // the finished jobs use (defined in AppModel.swift, where they are

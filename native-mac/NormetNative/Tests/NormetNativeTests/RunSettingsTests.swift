@@ -1358,6 +1358,46 @@ struct RunSettingsTests {
             TableSummary(try json(#"{"source":"pool","rows":48,"columns":[\#(names)]}"#)))
     }
 
+    @Test func the_station_download_reads_the_network_and_the_written_list() throws {
+        let model = model()
+        // No pollutants -> nothing to search for.
+        model.stationPollutants = ""
+        #expect(model.stationListParams() == nil)
+        model.stationPollutants = "PM2.5, NO2 , O3"
+        let list = try #require(model.stationListParams())
+        #expect(list["provider"] == .string("uk"))
+        #expect(list["source"] == .string("aurn"))
+        #expect(
+            list["pollutants"] == .array([.string("PM2.5"), .string("NO2"), .string("O3")]))
+        // A non-UK provider takes the country, not the openair source.
+        model.stationProvider = "eea"
+        model.stationCountry = "DE"
+        let eea = try #require(model.stationListParams())
+        #expect(eea["source"] == nil && eea["country"] == .string("DE"))
+
+        // The fetch needs the written station list and at least one code.
+        #expect(model.stationFetchParams() == nil)
+        model.stationListPath = "/runs/stations/stations-abcd1234.csv"
+        model.stationCodes = " DE0001, DE0002 "
+        model.stationFrom = "2020-01-01"
+        model.stationTo = "2020-12-31"
+        let fetch = try #require(model.stationFetchParams())
+        #expect(fetch["stations_path"] == .string("/runs/stations/stations-abcd1234.csv"))
+        #expect(fetch["codes"] == .string("DE0001,DE0002"))
+        #expect(fetch["date_from"] == .string("2020-01-01"))
+        #expect(fetch["date_to"] == .string("2020-12-31"))
+        #expect(fetch["met"] == .string("openmeteo"))
+        model.stationMet = "cds"
+        #expect(model.stationFetchParams()?["met"] == .string("cds"))
+
+        // Blank dates fall back to Qt's default range: three years to
+        // three days before today, as ISO dates.
+        model.stationFrom = ""
+        model.stationTo = ""
+        let (from, to) = model.stationDateRange()
+        #expect(from.count == 10 && to.count == 10 && from < to)
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

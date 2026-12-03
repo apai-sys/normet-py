@@ -2312,6 +2312,147 @@ def _back_trajectories(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _station_pollutants(params: dict[str, Any]) -> list[str]:
+    """The ticked pollutants, in the Qt window's order, defaulting to its three."""
+    from normet.io import stations as station_io
+
+    raw = params.get("pollutants")
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    picked = [str(p) for p in (raw or [])]
+    if not picked:
+        return [p for p in station_io.POLLUTANTS if p in station_io.DEFAULT_POLLUTANTS]
+    ordered = [p for p in station_io.POLLUTANTS if p in picked]
+    unknown = [p for p in picked if p not in station_io.POLLUTANTS]
+    return ordered + unknown
+
+
+def _station_list(params: dict[str, Any]) -> dict[str, Any]:
+    """The stations one network reports, in the Qt Data Studio's picker columns.
+
+    ``find_stations`` normalises the three providers (six UK networks, EEA,
+    OpenAQ) to one table -- ``site, code, site_type, pollutants, n, from,
+    to, lat, lon`` -- so the app shows one list and the fetch resolves codes
+    off the same file. The table is written under the app's jobs folder so a
+    later fetch needs no second network round trip.
+    """
+    from normet.io import stations as station_io
+
+    provider = str(params.get("provider") or "uk")
+    source = params.get("source")
+    country = str(params.get("country") or "")
+    api_key = params.get("api_key")
+    pollutants = _station_pollutants(params)
+    frame = station_io.find_stations(
+        provider,
+        str(source) if source else None,
+        country,
+        pollutants,
+        str(api_key) if api_key else None,
+    )
+    path = _beside_result(
+        os.path.join(jobs().home, "stations"),
+        "stations",
+        frame,
+        {
+            "kind": "stations",
+            "provider": provider,
+            "source": source,
+            "country": country,
+            "pollutants": pollutants,
+        },
+    )
+    return {
+        "path": path,
+        "table": _load({"path": path}),
+        "rows": int(len(frame)),
+        "provider": provider,
+        "pollutants": pollutants,
+    }
+
+
+def _station_codes(params: dict[str, Any]) -> list[str]:
+    raw = params.get("codes")
+    if isinstance(raw, str):
+        raw = raw.replace("\n", ",").split(",")
+    return [str(code).strip() for code in (raw or []) if str(code).strip()]
+
+
+def _station_fetch(params: dict[str, Any]) -> dict[str, Any]:
+    """Download and merge the chosen stations' measurements with meteorology.
+
+    The station list comes from ``station_list``'s written CSV: the picked
+    codes are resolved there (site name, latitude and longitude included),
+    one station at a time, and each station's hourly series is outer-joined
+    with its own coordinates' meteorology -- Open-Meteo's ERA5 archive by
+    default, Copernicus CDS optionally -- exactly as the Qt Data Studio's
+    "Fetch & merge" does. The stack is the long-format panel the modelling
+    steps expect (``site`` carried per row), sorted by site then date.
+    """
+    from normet.io import stations as station_io
+
+    provider = str(params.get("provider") or "uk")
+    source = params.get("source")
+    country = str(params.get("country") or "")
+    api_key = params.get("api_key")
+    pollutants = _station_pollutants(params)
+    stations_path = params.get("stations_path")
+    sites: list[dict[str, Any]]
+    if stations_path:
+        frame = _read_table(str(stations_path))
+        codes = _station_codes(params)
+        if codes:
+            frame = frame.loc[frame["code"].astype(str).isin(codes)]
+        frame = frame.drop_duplicates("code")
+        sites = frame[["site", "code", "lat", "lon"]].to_dict("records")
+    elif params.get("stations"):
+        sites = [dict(station) for station in params["stations"]]
+    else:
+        raise ValueError("give the station list written by `station_list` and its codes")
+    if not sites:
+        raise ValueError("no station in the list matches the chosen codes")
+    met = str(params.get("met") or "openmeteo")
+    met_source = station_io.MET_CDS if met == "cds" else station_io.MET_OPEN_METEO
+    date_from = str(params["date_from"])
+    date_to = str(params["date_to"])
+    out = station_io.fetch_stations(
+        sites,
+        pollutants,
+        date_from,
+        date_to,
+        met_source,
+        provider,
+        str(source) if source else None,
+        country,
+        str(api_key) if api_key else None,
+    )
+    path = _beside_result(
+        os.path.join(jobs().home, "stations"),
+        "station_data",
+        out,
+        {
+            "kind": "station_data",
+            "provider": provider,
+            "source": source,
+            "country": country,
+            "pollutants": pollutants,
+            "met": met,
+            "from": date_from,
+            "to": date_to,
+            "stations": [str(s["site"]) for s in sites],
+        },
+    )
+    present = [c for c in out.columns if c in station_io.POLLUTANTS]
+    return {
+        "path": path,
+        "table": _load({"path": path}),
+        "rows": int(len(out)),
+        "stations": len({str(s["site"]) for s in sites}),
+        "pollutants": present,
+        "met": met,
+    }
+
+
 def _readings(params: dict[str, Any]) -> dict[str, Any]:
     import pandas as pd
 
@@ -2913,6 +3054,8 @@ ASYNC_METHODS = frozenset(
         "receptor_grid",
         "gdas1_fetch",
         "back_trajectories",
+        "station_list",
+        "station_fetch",
         "trend_breaks",
         "multiscale",
         "diagnose",
@@ -2969,6 +3112,8 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "hysplit_missing": _hysplit_missing,
     "gdas1_fetch": _gdas1_fetch,
     "back_trajectories": _back_trajectories,
+    "station_list": _station_list,
+    "station_fetch": _station_fetch,
     "polar": _polar,
     "network": _network,
     "inversion": _inversion,
