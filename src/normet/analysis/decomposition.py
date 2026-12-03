@@ -860,63 +860,132 @@ def _decompose_world_model(
     model: object | None,
     cfg: DecomposeConfig,
 ) -> pd.DataFrame:
-    """Fast analytical emission/meteorology decomposition via SeparableWorldModel(method='exact')."""
+    """Emission or meteorological decomposition of a SeparableWorldModel.
+
+    The columns and their identities are those of :func:`decom_emi` and
+    :func:`decom_met`, computed by quantile quadrature without random draws.
+    One difference follows from the model: its normalised series (``emi_total``)
+    keeps each row's residual, so ``emi_noise`` of the emission split holds it,
+    and the variables of the meteorological split account for all of
+    ``met_total``, which leaves ``met_noise`` equal to ``-met_base``.
+    """
     from ..world_model._common import _ensure_datetime_frame
     from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
     from .normalise import _is_time_feature
 
+    if cfg.method not in ("emission", "meteorology"):
+        raise ConfigError(
+            f"Unsupported decomposition method: '{cfg.method}'. "
+            "Must be one of 'emission' or 'meteorology'."
+        )
+    attribution_options = (cfg.groups, cfg.attribution, cfg.n_permutations)
+    if cfg.method == "meteorology":
+        _attribution_method(cfg)
+    elif any(option is not None for option in attribution_options):
+        raise ConfigError(
+            "`groups`, `n_permutations` and `attribution` apply to the meteorological "
+            "decomposition (decom_met); decom_emi fixes the time variables in its own "
+            "calendar order."
+        )
+
     df_s = _ensure_datetime_frame(df)
-    target_col = cfg.target if cfg.target in df_s.columns else "value"
     if isinstance(model, SeparableWorldModel):
         wm = model
-        target_col = wm._species[0]
     else:
+        target_col = cfg.target if cfg.target in df_s.columns else "value"
         met_cols = [
             c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns
         ]
         wm_cfg = WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed))
         wm = fit_world_model(df_s, target_cols=[target_col], met_cols=met_cols, config=wm_cfg)
-
-    # Exact paired & unpaired normalisation via deterministic quantile quadrature
-    res_paired = wm.normalise(df_s, paired=True, method="exact")
-    res_unpaired = wm.normalise(df_s, paired=False, method="exact")
-
-    obs = res_paired.df["observed"].to_numpy(dtype=float)
-    emi_total = res_paired.df["normalised"].to_numpy(dtype=float)
-    emi_cal = res_unpaired.df["normalised"].to_numpy(dtype=float)
-    factual = res_paired.df["factual"].to_numpy(dtype=float)
-    met_total = obs - emi_total
-
-    if cfg.method == "meteorology":
-        out = pd.DataFrame(
-            {
-                "observed": obs,
-                "normalised": emi_total,
-                "factual": factual,
-                "met_total": met_total,
-            },
-            index=df_s.index,
+    if len(wm._species) != 1:
+        raise ConfigError(
+            f"`decompose` needs a world model of one species; this one has {wm._species}."
         )
-        out.attrs["method"] = "world_model_exact"
-        out.attrs["separability_gain"] = res_paired.separability_gain
-        return out
 
-    # Emission decomposition: observed = base + emi_cal_delta + emi_noise + met_total
-    base_val = float(np.nanmean(emi_cal))
-    out = pd.DataFrame(
-        {
-            "observed": obs,
-            "base": np.full(len(df_s), base_val, dtype=float),
-            "emi_base": emi_cal - base_val,
-            "emi_noise": emi_total - emi_cal,
-            "emi_total": emi_total,
-            "met_total": met_total,
-        },
-        index=df_s.index,
+    # The normalised series: the weather integrated by quantile quadrature.
+    paired = wm.normalise(df_s, paired=True, method="exact")
+    result = pd.DataFrame({"observed": paired.df["observed"].to_numpy(float)}, index=df_s.index)
+    emi_total = paired.df["normalised"].to_numpy(dtype=float)
+
+    X_met, X_met_raw = wm._build_met_features(df_s, fit_state=False)
+    base, met = wm._predict_latent_components(
+        wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
     )
-    out.attrs["method"] = "world_model_exact"
-    out.attrs["separability_gain"] = res_paired.separability_gain
-    return out
+
+    if cfg.method == "emission":
+        # Every calendar term and the weather are first averaged over the record's
+        # rows; the calendar terms are then held at each row's own time in turn.
+        no_residual = wm.normalise(df_s, paired=False, method="exact")
+        calendar_only = no_residual.df["normalised"].to_numpy(dtype=float)
+        terms = wm._calendar_terms(df_s)
+        span_days = float((wm._cal_basis or {}).get("span_days", np.inf))
+        if "day_julian" in terms and span_days < 360.0:
+            log.warning(
+                "The model was fitted on %.0f days: below a year its trend (date_unix) and "
+                "annual cycle (day_julian) cannot be told apart, so read their sum.",
+                span_days,
+            )
+        names = list(terms)
+        free = sum((terms[n] for n in names), np.zeros_like(met))
+        emi_base = float(np.nanmean(wm._quadrature_mean(base - free, met + free)))
+        previous: float | np.ndarray = emi_base
+        for i, name in enumerate(names):
+            free = sum((terms[n] for n in names[i + 1 :]), np.zeros_like(met))
+            current = (
+                calendar_only
+                if i == len(names) - 1
+                else wm._quadrature_mean(base - free, met + free)
+            )
+            result[name] = current - previous
+            previous = current
+        result["emi_total"] = emi_total
+        result["emi_noise"] = emi_total - calendar_only
+        result["emi_base"] = emi_base
+    else:
+        met_terms = wm._met_terms(df_s)
+        if met_terms is None:
+            if any(o is not None for o in (*attribution_options, cfg.variable_order)):
+                raise ConfigError(
+                    "This world model's meteorological term is not a sum over single "
+                    "variables (tree or quadratic head, or met_interactions), so it cannot "
+                    "be attributed to them."
+                )
+            log.warning(
+                "This world model's meteorological term is not a sum over single variables; "
+                "only the weather's total is reported."
+            )
+            met_terms = {}
+        contributions: dict[str, np.ndarray] = {}
+        if met_terms:
+            # Largest effect first, as the tree decomposition orders by importance.
+            ranked = sorted(met_terms, key=lambda c: -float(np.std(met_terms[c])))
+            players, how = _attribution_plan(ranked, cfg, default_order=list)
+            observed = paired.df[["observed"]].to_numpy(dtype=float)
+            latent = np.full_like(base, np.nan)
+            finite = np.isfinite(observed[:, 0])
+            latent[finite] = wm.encode(observed[finite])
+            anchor = base + (latent - (base + met))
+
+            def value_of(resample: list[str]) -> np.ndarray:
+                if len(resample) == len(met_terms):
+                    return emi_total
+                pool = sum((met_terms[c] for c in resample), np.zeros_like(met))
+                return wm._quadrature_mean(anchor + (met - pool), pool)
+
+            emi_total, contributions = _attribute(
+                players,
+                value_of,
+                method=how,
+                n_permutations=cfg.n_permutations,
+                seed=cfg.seed,
+                verbose=cfg.verbose,
+            )
+        result = _met_result(result, emi_total, contributions)
+
+    result.attrs["method"] = "world_model_exact"
+    result.attrs["separability_gain"] = paired.separability_gain
+    return result
 
 
 def _decom_met_zero_shot(

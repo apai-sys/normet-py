@@ -38,6 +38,27 @@ struct ReportPanel: View {
                         }
                     }
                 }
+                FormRow(
+                    language.text("Title", "标题"),
+                    help: language.text(
+                        "A title for the report; empty uses the engine's own.",
+                        "报告标题；留空使用引擎默认标题。")
+                ) {
+                    TextField(language.text("Report title", "报告标题"), text: $model.reportTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 360)
+                }
+                FormRow(
+                    language.text("Output", "输出"),
+                    help: language.text(
+                        "The report speaks the window's language; Markdown metadata follows the file extension.",
+                        "报告使用窗口语言；Markdown 由文件扩展名决定。")
+                ) {
+                    Segments(
+                        label: language.text("Output", "输出"),
+                        selection: $model.reportFormat,
+                        options: [("html", "HTML"), ("md", "Markdown")])
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Render the report", "生成报告"),
@@ -63,6 +84,146 @@ struct ReportPanel: View {
                     Button(language.text("Show in Finder", "在访达中显示")) { revealInFinder(path) }
                 }
             }
+            Card(
+                language.text("Figure for print", "期刊排版"),
+                subtitle: language.text(
+                    "Lay a finished result out at a journal's print size. Preflight reads the guide back and names any label below its floor.",
+                    "按期刊的印刷尺寸重排一个已完成的结果。预检按该刊制图指南复查，指出低于下限的标签。")
+            ) {
+                if model.availableFigureKinds.isEmpty {
+                    Text(
+                        language.text(
+                            "Finish a normalise, decomposition, imputation or cluster result first; its files are the figure's input.",
+                            "请先完成归一化、分解、缺失填补或聚类结果；其结果文件就是排版的输入。")
+                    )
+                    .foregroundStyle(.secondary)
+                } else {
+                    FormRow(language.text("Result", "结果")) {
+                        Picker(
+                            language.text("Result", "结果"),
+                            selection: Binding(
+                                get: { model.effectiveFigureKind },
+                                set: { model.figureKind = $0 })
+                        ) {
+                            ForEach(model.availableFigureKinds, id: \.self) { kind in
+                                Text(kindLabel(kind)).tag(kind)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 260)
+                    }
+                    FormRow(
+                        language.text("Journal", "期刊"),
+                        help: language.text(
+                            "The publisher's artwork guide: column width, type floor and file rules.",
+                            "出版商的制图指南：栏宽、字号下限与文件规范。")
+                    ) {
+                        Picker(
+                            language.text("Journal", "期刊"),
+                            selection: $model.figurePreset
+                        ) {
+                            Text("Elsevier").tag("elsevier")
+                            Text("Nature").tag("nature")
+                            Text("Copernicus").tag("copernicus")
+                            Text("ACS").tag("acs")
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 200)
+                    }
+                    FormRow(
+                        language.text("Width", "宽度"),
+                        help: language.text(
+                            "Print width in millimetres; 0 takes the guide's suggested column.",
+                            "印刷宽度（毫米）；0 采用指南建议的栏宽。")
+                    ) {
+                        HStack(spacing: 8) {
+                            DecimalField(
+                                label: language.text("Width", "宽度"), value: $model.figureWidth)
+                            Text(language.text("mm · 0 uses the guide", "mm · 0 采用指南栏宽"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    FormRow(language.text("Format", "格式")) {
+                        Segments(
+                            label: language.text("Format", "格式"),
+                            selection: $model.figureFormat,
+                            options: [
+                                ("pdf", "PDF"), ("png", "PNG"), ("svg", "SVG"), ("tiff", "TIFF"),
+                            ])
+                    }
+                    FormRow(
+                        language.text("Title, resolution", "标题、分辨率"),
+                        help: language.text(
+                            "The title the journal prints above the figure; the raster resolution, used by PNG and TIFF (0 keeps 300 dpi).",
+                            "期刊在图上方印出的标题；栅格分辨率，供 PNG 与 TIFF 使用（0 保持 300 dpi）。")
+                    ) {
+                        HStack(spacing: 10) {
+                            TextField(
+                                language.text("Title (optional)", "标题（可选）"),
+                                text: $model.figureTitle
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 260)
+                            NumberStepper(
+                                label: language.text("DPI", "DPI"),
+                                value: $model.figureDPI, range: 0...1200, step: 50)
+                            Text("dpi")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if model.effectiveFigureKind == "clusters" {
+                        FormRow(
+                            language.text("Cluster table", "聚类表格"),
+                            help: language.text(
+                                "Draw the per-cluster summary next to the cluster plot, as the journal figure shows it.",
+                                "在聚类图旁绘制各簇汇总表，与期刊图一致。")
+                        ) {
+                            ToggleChip(
+                                text: "--show-tsv", on: model.figureShowTSV
+                            ) { model.figureShowTSV.toggle() }
+                        }
+                    }
+                    Rule()
+                    ActionRow(
+                        title: language.text("Lay out the figure", "开始排版"),
+                        symbol: "aspectratio",
+                        hint: language.text(
+                            "Runs as a job; the vector file carries the print size.",
+                            "作为任务运行；矢量文件带印刷尺寸。"),
+                        running: model.busy,
+                        disabled: !model.canFigure
+                    ) {
+                        endEditing()
+                        Task { await model.runFigure() }
+                    }
+                    if !model.figureReport.isEmpty {
+                        MonoBlock(text: model.figureReport, maxHeight: 120, wraps: true)
+                    }
+                }
+            }
+            if let path = model.figurePath {
+                Notice(
+                    language.text("The figure is written", "图已生成"), message: path, tone: .good
+                ) {
+                    Button(language.text("Open", "打开")) {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    }
+                    .prominent()
+                    Button(language.text("Show in Finder", "在访达中显示")) { revealInFinder(path) }
+                }
+            }
+        }
+    }
+
+    /// The result-kind names shown in the print-figure picker.
+    private func kindLabel(_ kind: String) -> String {
+        switch kind {
+        case "normalise": return language.text("Normalised series", "归一化序列")
+        case "decomposition": return language.text("Decomposition", "分解")
+        case "imputation": return language.text("Gap imputation", "缺失填补")
+        case "clusters": return language.text("Air-mass clusters", "气团聚类")
+        default: return kind
         }
     }
 }
@@ -144,6 +305,21 @@ struct JobsPanel: View {
                     } label: {
                         Label(language.text("Jobs folder", "任务目录"), systemImage: "folder")
                     }
+                }
+                Button {
+                    NormetFileActions.saveScriptDialog(model)
+                } label: {
+                    Label(language.text("Save as Script…", "保存为脚本…"), systemImage: "terminal")
+                }
+                .disabled(model.jobs.isEmpty)
+                if let script = model.scriptPath {
+                    PathChip(
+                        path: script,
+                        revealLabel: language.text("Show in Finder", "在访达中显示"))
+                    .help(
+                        language.text(
+                            "\(model.scriptCount) finished command(s) written",
+                            "已写入 \(model.scriptCount) 条已完成命令"))
                 }
                 Spacer(minLength: 0)
                 Text(

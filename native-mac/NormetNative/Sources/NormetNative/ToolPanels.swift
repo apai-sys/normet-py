@@ -45,6 +45,96 @@ struct BenchmarkPanel: View {
                     )
                     .monospacedDigit()
                 }
+                FormRow(
+                    language.text("Record", "记录"),
+                    help: language.text(
+                        "The generated record's first day and sampling frequency; empty and hourly keep the generator's 2023-01-01 hourly record.",
+                        "生成记录的首日与采样频率；留空与逐时表示沿用生成器的 2023-01-01 逐时记录。")
+                ) {
+                    HStack(spacing: 10) {
+                        TextField(
+                            "2023-01-01", text: $model.benchStartDate
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 120)
+                        Segments(
+                            label: language.text("Frequency", "频率"),
+                            selection: $model.benchFrequency,
+                            options: [
+                                ("h", language.text("hourly", "逐时")),
+                                ("30min", "30 min"), ("15min", "15 min"),
+                                ("D", language.text("daily", "逐日")),
+                            ])
+                    }
+                }
+                if model.benchFamily.hasPrefix("F6") {
+                    FormRow(
+                        language.text("Interaction strength", "交互强度"),
+                        help: language.text(
+                            "0 keeps the weather effect separable, 1 makes it strongly interacting (default 0.5).",
+                            "0 表示天气效应可分离，1 表示强交互（默认 0.5）。")
+                    ) {
+                        DecimalField(
+                            label: language.text("Interaction strength", "交互强度"),
+                            value: $model.benchLambda)
+                    }
+                    FormRow(
+                        language.text("Floor clip quantile", "地板截断分位"),
+                        help: language.text(
+                            "Concentrations are clipped at this quantile; 0 leaves them unclipped.",
+                            "浓度在该分位处截断；0 表示不截断。")
+                    ) {
+                        DecimalField(
+                            label: language.text("Floor clip quantile", "地板截断分位"),
+                            value: $model.benchFloorQuantile)
+                    }
+                }
+                FormRow(
+                    language.text("Event", "事件"),
+                    help: language.text(
+                        "When the emission step starts, how long it lasts and how far it falls; 0 keeps the family's own event.",
+                        "排放阶跃的起始日、持续天数与下降幅度；0 表示沿用该族自带的设置。")
+                ) {
+                    HStack(spacing: 14) {
+                        dial(
+                            language.text("Start, day", "起始，天"), $model.benchEventStartDay,
+                            0...3650, 10)
+                        dial(
+                            language.text("Duration, days", "持续，天"),
+                            $model.benchEventDurationDays, 0...730, 7)
+                        HStack(spacing: 6) {
+                            DecimalField(
+                                label: language.text("Reduction, percent", "降幅，百分数"),
+                                value: $model.benchEventReductionPct)
+                            Text(language.text("reduction, %", "降幅，%"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                FormRow(
+                    language.text("Trend, noise, seed", "趋势、噪声、种子"),
+                    help: language.text(
+                        "Percent per year (negative for a decline), the weather-driven noise scale, and the generator seed; leave at zero for the engine's defaults.",
+                        "每年百分比（负值为下降）、天气驱动的噪声尺度，以及生成器种子；留 0 使用引擎默认值。")
+                ) {
+                    HStack(spacing: 14) {
+                        HStack(spacing: 6) {
+                            DecimalField(
+                                label: language.text("Trend, percent per year", "趋势，百分每年"),
+                                value: $model.benchTrendPct)
+                            Text("%/y").font(.caption).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 6) {
+                            Text(language.text("Noise", "噪声")).font(.caption)
+                                .foregroundStyle(.secondary)
+                            DecimalField(
+                                label: language.text("Noise standard deviation", "噪声标准差"),
+                                value: $model.benchNoiseSD)
+                        }
+                        dial(language.text("Seed", "种子"), $model.benchSeed, 0...999_999, 1)
+                    }
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Generate the benchmark", "生成基准"),
@@ -53,6 +143,69 @@ struct BenchmarkPanel: View {
                 ) {
                     Task { await model.runBenchmark() }
                 }
+                FormRow(
+                    language.text("Null control", "零假设对照"),
+                    help: language.text(
+                        "Also score a randomly shuffled copy: an honest score sits near zero R².",
+                        "同时对随机打乱的副本打分：可信的结果 R² 应接近零。")
+                ) {
+                    ToggleChip(
+                        text: "--shuffle-control", on: model.benchShuffle,
+                        help: language.text(
+                            "Score the shuffled null alongside the real series",
+                            "在真实序列之外同时给置换零假设打分")
+                    ) {
+                        model.benchShuffle.toggle()
+                    }
+                }
+                Rule()
+                ActionRow(
+                    title: language.text("Score the normalisation", "为归一化结果打分"),
+                    symbol: "checkmark.seal",
+                    hint: model.normalisedPath == nil
+                        ? language.text(
+                            "Normalise the generated record first, then score it here",
+                            "请先对生成的记录做归一化，再在此打分")
+                        : language.text(
+                            "Compares the normalised column with the known emission trajectory",
+                            "把归一化列与已知排放轨迹对比"),
+                    running: model.busy,
+                    disabled: model.normalisedPath == nil || model.busy
+                ) {
+                    Task { await model.runBenchmarkScore() }
+                }
+            }
+            if let scores = model.benchmarkScores {
+                Card(
+                    language.text("Against the known truth", "对照已知真值"),
+                    subtitle: language.text(
+                        "\(model.benchFamily) · \(model.benchDays) days",
+                        "\(model.benchFamily) · \(model.benchDays) 天")
+                ) {
+                    TileGrid(minimum: 190) {
+                        ForEach(scores.rows) { row in
+                            StatTile(
+                                label: ScoreText.label(row.name, language),
+                                value: ScoreText.value(row.name, row.value))
+                        }
+                    }
+                    Text(
+                        language.text(
+                            "Event recovery is the share of the true emission step the normalised series keeps; weather removed is the share of the weather-driven error that went with it. The shuffled null scores a randomly permuted series: near zero R² is what an honest score looks like.",
+                            "事件恢复率是归一化序列保留的真实排放阶跃比例；天气去除率是随天气变化的误差被去除的比例。置换零假设对随机打乱的序列打分：R² 接近零才是可信的结果。")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(Theme.mutedText)
+                    .fixedSize(horizontal: false, vertical: true)
+                } accessory: {
+                    Button {
+                        revealInFinder(scores.path)
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(language.text("Show scores.json in Finder", "在访达中显示 scores.json"))
+                }
             }
             if let series = model.benchSeries {
                 SeriesCard(
@@ -60,6 +213,17 @@ struct BenchmarkPanel: View {
                     names: series.drawable(["value", "observed"], limit: 1),
                     language: language, context: [])
             }
+        }
+    }
+
+    /// A labelled integer dial: the caption says what the number is, the
+    /// stepper is the only control.
+    private func dial(
+        _ label: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, _ step: Int
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            NumberStepper(label: label, value: value, range: range, step: step)
         }
     }
 }
@@ -174,5 +338,44 @@ struct DataStudioPanel: View {
             .textFieldStyle(.roundedBorder)
             .monospacedDigit()
             .frame(width: width)
+    }
+}
+
+/// The benchmark's score keys as words and as numbers: percentages where the
+/// engine reports percentages, three decimals for a correlation or an R².
+enum ScoreText {
+    static func label(_ name: String, _ language: Language) -> String {
+        switch name {
+        case "nrmse_pct":
+            return language.text("NRMSE of the truth's mean", "NRMSE（相对真值均值）")
+        case "bias_pct":
+            return language.text("Bias", "偏差")
+        case "event_recovery_pct":
+            return language.text("Event recovery", "事件恢复")
+        case "absorption_pct":
+            return language.text("Absorption", "吸收")
+        case "wrf_linear":
+            return language.text("Weather removed", "天气去除")
+        case "pearson_r":
+            return language.text("Correlation with the truth", "与真值的相关")
+        case "cf_r2":
+            return language.text("R² against the counterfactual", "对反事实的 R²")
+        case "factual_copy_r2":
+            return language.text("R² of copying the record", "直接复制记录的 R²")
+        case "shuffle_control_r2":
+            return language.text("Shuffled null R²", "置换零假设 R²")
+        default:
+            return name
+        }
+    }
+
+    static func value(_ name: String, _ value: Double) -> String {
+        guard value.isFinite else { return "—" }
+        if name == "wrf_linear" { return String(format: "%.1f %%", value * 100) }
+        if name.hasSuffix("_pct") { return String(format: "%.1f %%", value) }
+        if name == "pearson_r" || name.hasSuffix("_r2") {
+            return String(format: "%.3f", value)
+        }
+        return String(format: "%.4g", value)
     }
 }

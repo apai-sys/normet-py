@@ -13,6 +13,18 @@ struct LaunchOptions: Sendable, Equatable {
     var language: Language?
     /// `--assistant`: draw the assistant's column in the offscreen render.
     var assistant = false
+    /// `--decomposition PATH`: a result to draw on the Decompose page.
+    var decomposition: String?
+    /// `--result PATH`: a normalised result to draw on Normalise, Trend, Events and Rolling.
+    var result: String?
+    /// `--engine standard|mc|dml|ox|regime`: the Normalise method the render shows.
+    var engine: String?
+    /// `--decompose-method emission|meteorology`: the split the Decompose page shows.
+    var decomposeMethod: String?
+    /// `--session PATH`: open a saved session before rendering or showing the window.
+    var session: String?
+    /// `--snapshot-size 1180x1400`: a render tall enough for a long page.
+    var snapshotSize: CGSize?
     var selftest = false
     var selftestRepo: String?
 
@@ -43,6 +55,28 @@ struct LaunchOptions: Sendable, Equatable {
             case "--assistant":
                 assistant = true
                 index += 1
+            case "--decomposition":
+                decomposition = value
+                index += 2
+            case "--result":
+                result = value
+                index += 2
+            case "--engine":
+                engine = value
+                index += 2
+            case "--decompose-method":
+                decomposeMethod = value
+                index += 2
+            case "--session":
+                session = value
+                index += 2
+            case "--snapshot-size":
+                if let parts = value?.split(separator: "x").compactMap({ Double($0) }),
+                    parts.count == 2
+                {
+                    snapshotSize = CGSize(width: parts[0], height: parts[1])
+                }
+                index += 2
             case "--selftest":
                 selftest = true
                 if let value, !value.hasPrefix("--") {
@@ -65,10 +99,12 @@ enum Snapshot {
     static let size = CGSize(width: 1180, height: 780)
     static let assistantWidth: CGFloat = 360
 
-    static func writeAll(_ model: AppModel, to folder: String) -> Int {
+    static func writeAll(
+        _ model: AppModel, to folder: String, size canvasSize: CGSize = Snapshot.size
+    ) -> Int {
         let url = URL(fileURLWithPath: folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        var canvas = size
+        var canvas = canvasSize
         if model.showAssistant { canvas.width += assistantWidth }
         var written = 0
         for (index, panel) in Panel.allCases.enumerated() {

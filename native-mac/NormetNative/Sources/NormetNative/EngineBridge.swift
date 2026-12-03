@@ -49,6 +49,55 @@ struct EngineConfig: Sendable, Equatable {
         return config.isBundled ? config : nil
     }
 
+    /// A copy of the checkout on the home volume, written by `tools/build_app.sh`.
+    ///
+    /// Python lists every folder on `sys.path` on each import. On the exFAT volume
+    /// this repository lives on, a directory listing blocks for tens of seconds in
+    /// a launchd context (`ls`, `find`, `ditto` and Python alike — measured
+    /// 2026-12-02), while reading files works, so the bridge runs from this copy
+    /// and the checkout is only read.
+    static var stagedRoot: String { NSHomeDirectory() + "/.normet/engine" }
+
+    var isStaged: Bool {
+        FileManager.default.fileExists(atPath: repoRoot + "/engine-source.json")
+    }
+
+    /// The checkout a staged copy was made from, recorded at build time.
+    static func sourceCheckout(of root: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: root + "/engine-source.json"),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object["source"] as? String
+    }
+
+    static var staged: EngineConfig? {
+        let config = EngineConfig(repoRoot: stagedRoot)
+        return config.isStaged && config.isValid ? config : nil
+    }
+
+    /// The interpreter's own package directory. A staged bridge runs with `-S`
+    /// (no site processing: the editable install's `.pth` names the checkout, and
+    /// the first import scan would list the exFAT volume again), so third-party
+    /// packages come in on `PYTHONPATH` instead.
+    static func purelibs(of python: String) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: python)
+        proc.arguments = [
+            "-S", "-c",
+            "import sysconfig; p = sysconfig.get_paths(); print(p['purelib']); print(p['platlib'])",
+        ]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let lines = String(decoding: data, as: UTF8.self)
+            .split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        var seen = Set<String>()
+        return lines.filter { seen.insert($0).inserted }.joined(separator: ":")
+    }
+
     /// The checkout a development binary sits in: `swift build` writes it under
     /// `native-mac/NormetNative/.build`, so the first folder above the executable
     /// holding the bridge is the checkout.
@@ -67,15 +116,26 @@ struct EngineConfig: Sendable, Equatable {
 
     static func startup(saved: String?) -> EngineConfig {
         if let bundled { return bundled }
-        if let saved, !saved.isEmpty, FileManager.default.fileExists(atPath: saved) {
+        if let saved, !saved.isEmpty {
             let remembered = EngineConfig(repoRoot: saved)
             if !remembered.isBundled, remembered.isValid { return remembered }
         }
-        if let env = ProcessInfo.processInfo.environment["NORMET_REPO"], !env.isEmpty {
-            return EngineConfig(repoRoot: env)
+        if let named = ProcessInfo.processInfo.environment["NORMET_REPO"], !named.isEmpty,
+            EngineConfig(repoRoot: named).isValid
+        {
+            return EngineConfig(repoRoot: named)
         }
-        return EngineConfig(
-            repoRoot: checkoutAroundExecutable ?? FileManager.default.currentDirectoryPath)
+        let checkout = checkoutAroundExecutable.map { EngineConfig(repoRoot: $0) }
+        // A checkout on an external volume is only read: Python's import
+        // machinery lists `sys.path` folders and that listing blocks there in a
+        // launchd context, so the bridge runs from the staged copy instead.
+        // `saved` and `NORMET_REPO` above are explicit choices and still win.
+        if let checkout, checkout.isValid, !checkout.repoRoot.hasPrefix("/Volumes/") {
+            return checkout
+        }
+        if let staged { return staged }
+        return checkout
+            ?? EngineConfig(repoRoot: FileManager.default.currentDirectoryPath)
     }
 
     var isValid: Bool {
@@ -97,6 +157,22 @@ struct EngineConfig: Sendable, Equatable {
             env["PYTHONDONTWRITEBYTECODE"] = "1"
         }
         return env
+    }
+
+    /// The bridge's command line and environment.
+    ///
+    /// A checkout bridge runs with `-S`: site would process the editable
+    /// install's `.pth`, which names this repository, and the first missing-module
+    /// scan would list it (on the exFAT volume that blocks — see `stagedRoot`).
+    /// The repository's `src/` and the interpreter's package directory go on
+    /// `PYTHONPATH` instead, and the bridge's jobs add `-S` the same way. A
+    /// bundled engine carries its own interpreter, whose site is its own.
+    func launch() -> (arguments: [String], environment: [String: String]) {
+        var env = environment()
+        guard !isBundled else { return (["-u", bridgeScript], env) }
+        let libs = Self.purelibs(of: pythonPath)
+        env["PYTHONPATH"] = [srcPath, libs].filter { !$0.isEmpty }.joined(separator: ":")
+        return (["-S", "-u", bridgeScript], env)
     }
 }
 
@@ -149,8 +225,12 @@ actor BridgeClient {
         guard process == nil else { return }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: config.pythonPath)
-        proc.arguments = ["-u", config.bridgeScript]
-        proc.environment = config.environment()
+        let launch = config.launch()
+        proc.arguments = launch.arguments
+        proc.environment = launch.environment
+        if config.isStaged {
+            proc.currentDirectoryURL = URL(fileURLWithPath: config.repoRoot)
+        }
         let input = Pipe()
         let output = Pipe()
         inbox = input

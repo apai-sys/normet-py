@@ -20,6 +20,125 @@ enum NormetFileActions {
             Task { await model.load(path: url.path) }
         }
     }
+
+    /// Pick the meteorology table to join to the working table by timestamp.
+    static func attachMetDialog(_ model: AppModel) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .spreadsheet]
+        panel.message = model.language.text(
+            "A table with a timestamp column and the met columns to add.",
+            "选择带时间戳列和待添加气象列的表格。")
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.attachMet(path: url.path) }
+        }
+    }
+
+    /// Open a session this app saved: the table, every step's settings, the results.
+    static func openSessionDialog(_ model: AppModel) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.message = model.language.text(
+            "A session written by Normet: the table, each step's settings and the results.",
+            "Normet 保存的会话：表格、各步骤设置和结果文件。")
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.loadSession(from: url.path) }
+        }
+    }
+
+    /// Write the window's state where the analyst asks.
+    static func saveSessionDialog(_ model: AppModel) {
+        guard model.tablePath != nil else {
+            model.errorText = model.language.text(
+                "Open a table first: a session says which table it analyses.",
+                "请先打开表格：会话要记录分析的是哪张表。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "session.normet.json"
+        panel.allowedContentTypes = [.json]
+        panel.message = model.language.text(
+            "The table's path, every step's settings and the result files on screen.",
+            "表格路径、各步骤设置与当前显示的结果文件。")
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try model.saveSession(to: url.path)
+            } catch {
+                model.errorText = model.language.text(
+                    "The session could not be written: \(error.localizedDescription)",
+                    "无法写入会话：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Copy the file a save panel names, keeping its own type.
+    private static func exportDialog(_ model: AppModel, source: String, suggested: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggested
+        let ext = (suggested as NSString).pathExtension.lowercased()
+        if ext == "csv" {
+            panel.allowedContentTypes = [.commaSeparatedText]
+        } else if ext == "md", let markdown = UTType(filenameExtension: "md") {
+            panel.allowedContentTypes = [markdown]
+        } else if ext == "html" {
+            panel.allowedContentTypes = [.html]
+        } else if ext == "json" {
+            panel.allowedContentTypes = [.json]
+        }
+        panel.message = model.language.text(
+            "A copy of \(suggested) is written where you choose; the original stays as it is.",
+            "在所选位置写出一份 \(suggested) 的副本；原文件保持不变。")
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try model.copyFile(from: source, to: url.path)
+            } catch {
+                model.errorText = model.language.text(
+                    "The file could not be written: \(error.localizedDescription)",
+                    "无法写出文件：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Export the result the current page shows (CSV, or the report's own type).
+    static func exportResultDialog(_ model: AppModel) {
+        guard let source = model.currentResultPath else {
+            model.errorText = model.language.text(
+                "This page has no result file yet: run its step first.",
+                "本页还没有结果文件：请先运行该步骤。")
+            return
+        }
+        exportDialog(
+            model, source: source, suggested: (source as NSString).lastPathComponent)
+    }
+
+    /// Export the working table (the copy the later steps read: exclusions
+    /// applied, attached meteorology and added features included).
+    static func exportTableDialog(_ model: AppModel) {
+        guard let source = model.tablePath else {
+            model.errorText = model.language.text(
+                "Open a table first.", "请先打开表格。")
+            return
+        }
+        exportDialog(model, source: source, suggested: "working_table.csv")
+    }
+
+    /// The job history as a bash script: every finished job's `normet` call.
+    static func saveScriptDialog(_ model: AppModel) {
+        guard !model.jobs.isEmpty else {
+            model.errorText = model.language.text(
+                "Nothing to save yet: open a table and run a step first.",
+                "还没有可保存的命令：请先打开表格并运行一个步骤。")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "normet_session.sh"
+        panel.allowedContentTypes = [.shellScript]
+        panel.message = model.language.text(
+            "The normet CLI calls behind every job, in the order they ran.",
+            "每个任务背后的 normet 命令行，按运行顺序排列。")
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.saveScript(to: url.path) }
+        }
+    }
 }
 
 enum NormetAppInfo {
@@ -127,6 +246,12 @@ struct ShortcutRow: Identifiable, Sendable {
         ShortcutRow(keys: "⇧⌘R", en: "Normalise", zh: "归一化"),
         ShortcutRow(keys: "⌥⌘A", en: "Show or hide the AI assistant", zh: "显示或隐藏 AI 助手"),
         ShortcutRow(keys: "⌘P", en: "Print the panel on screen", zh: "打印当前面板"),
+        ShortcutRow(keys: "⌘S", en: "Save the session", zh: "保存会话"),
+        ShortcutRow(
+            keys: "⌘E",
+            en: "Export the current page's result as a copy",
+            zh: "把当前页结果另存为副本"
+        ),
         ShortcutRow(keys: "⌘0", en: "Reconnect to the engine", zh: "重新连接引擎"),
         ShortcutRow(keys: "⇧⌘/", en: "Keyboard shortcuts", zh: "快捷键列表"),
         ShortcutRow(keys: "⌘W", en: "Close window", zh: "关闭窗口"),
@@ -204,6 +329,34 @@ struct NormetCommands: Commands {
                 NormetFileActions.openDialog(model)
             }
             .keyboardShortcut("o", modifiers: .command)
+        }
+        CommandGroup(after: .newItem) {
+            Button(model.language.text("Open Session…", "打开会话…")) {
+                NormetFileActions.openSessionDialog(model)
+            }
+            Button(model.language.text("Reopen Last Session", "重新打开上次会话")) {
+                Task { await model.reopenLastSession() }
+            }
+            .disabled(!model.hasLastSession)
+        }
+        CommandGroup(replacing: .saveItem) {
+            Button(model.language.text("Save Session…", "保存会话…")) {
+                NormetFileActions.saveSessionDialog(model)
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            Button(model.language.text("Save as Script…", "保存为脚本…")) {
+                NormetFileActions.saveScriptDialog(model)
+            }
+            Divider()
+            Button(model.language.text("Export Current Result…", "导出当前结果…")) {
+                NormetFileActions.exportResultDialog(model)
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            .disabled(model.currentResultPath == nil)
+            Button(model.language.text("Export the Working Table…", "导出工作表格…")) {
+                NormetFileActions.exportTableDialog(model)
+            }
+            .disabled(model.tablePath == nil)
         }
         CommandGroup(replacing: .printItem) {
             Button(model.language.text("Print…", "打印…")) {

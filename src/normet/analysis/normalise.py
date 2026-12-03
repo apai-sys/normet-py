@@ -96,6 +96,57 @@ def _is_time_feature(col: str) -> bool:
     return col in _TIME_VARS_EXACT or col in _TIME_VARS_CYCLICAL
 
 
+def _world_model_met_cols(
+    df: pd.DataFrame,
+    covariates: Sequence[str] | None,
+    variables_resample: Sequence[str] | None,
+) -> list[str]:
+    """The predictors a world model is fitted on, which are also the ones it resamples.
+
+    The model has one meteorological action, resampled whole, and a calendar
+    basis that is always held. So there is no way to hold one weather predictor
+    at its observed values: a selection that leaves one of *covariates* out used
+    to drop it from the model without a word, which answers a different question.
+    """
+    weather = [
+        str(c) for c in (covariates or []) if c in df.columns and not _is_time_feature(str(c))
+    ]
+    if variables_resample is None:
+        return weather
+    chosen = [str(c) for c in variables_resample]
+    absent = [c for c in chosen if c not in df.columns]
+    if absent:
+        raise ConfigError(
+            f"`variables_resample` names {absent}, which `df` does not hold. The world model "
+            "builds its calendar terms from the timestamps and does not resample them."
+        )
+    held = [c for c in weather if c not in chosen]
+    if held:
+        raise ConfigError(
+            "backend='world_model' resamples all of its meteorological predictors together, "
+            f"so {held} cannot be held at their observed values. Leave `variables_resample` "
+            "unset, or take them out of `covariates`; a tree backend can hold them."
+        )
+    return chosen
+
+
+def _check_world_model_selection(
+    variables_resample: Sequence[str] | None, met_cols: Sequence[str]
+) -> None:
+    """Refuse to resample only part of a fitted world model's meteorology."""
+    if variables_resample is None:
+        return
+    chosen = {str(c) for c in variables_resample}
+    held = [c for c in met_cols if c not in chosen]
+    unknown = sorted(chosen - set(met_cols))
+    if held or unknown:
+        raise ConfigError(
+            "A SeparableWorldModel resamples all of its meteorological predictors together: "
+            f"`variables_resample` must be None or exactly {list(met_cols)}. "
+            f"Left out: {held}; not a predictor of the model: {unknown}."
+        )
+
+
 def _back_transform_values(z: np.ndarray, *, smearing_factor: float = 1.0) -> np.ndarray:
     """Invert ``log1p(y)`` with optional Duan (1983) smearing multiplier ``phi``."""
     arr = np.asarray(z, dtype=float)
@@ -1377,6 +1428,12 @@ def normalise(
                 that both format to ``q050`` -- raises ``ValueError`` rather
                 than returning one band for two requested ones.
 
+            A :class:`~normet.world_model.SeparableWorldModel` resamples all of
+            its meteorological predictors together, so ``variables_resample``
+            must be ``None`` or name exactly those; it integrates them
+            deterministically unless ``method="mc"``, and ``n_samples`` then has
+            no effect.
+
             When ``model`` is a :class:`~normet.world_model.SeparableWorldModel`
             fitted over **several** pollutants, every species keeps its own
             prefixed columns (``O3_normalised``, ``NO2_normalised``, …) so the
@@ -1469,6 +1526,7 @@ def normalise(
             raise ConfigError("`return_mc_se=True` is not supported for SeparableWorldModel.")
         if not _cfg.aggregate:
             raise ConfigError("`aggregate=False` is not supported for SeparableWorldModel.")
+        _check_world_model_selection(_cfg.variables_resample, model._met_cols)
         pool_df = _cfg.resample_df
         if _cfg.conditional_on:
             base_pool = df if pool_df is None else pool_df

@@ -1,0 +1,410 @@
+import Foundation
+import Testing
+
+@testable import NormetNative
+
+/// What "Save Session" writes and "Open Session" reads back.
+@MainActor
+@Suite("session")
+struct SessionTests {
+    @Test func a_session_round_trips_through_json() throws {
+        var state = SessionState()
+        state.panel = "normalise"
+        state.tablePath = "/data/air.csv"
+        state.target = "NO2"
+        state.covariates = ["t2m", "ws"]
+        state.timeVariables = ["hour"]
+        state.backend = "world-model"
+        state.lightgbm = LightGBMSettings(trials: 7, folds: 4)
+        state.flaml = FlamlSettings(trials: 12, estimators: ["rf"])
+        state.normaliseEngine = "ox"
+        state.normaliseIntegration = "fast"
+        state.normaliseStrata = 64
+        state.resampleOverrides = ["ws": false]
+        state.poolSource = "dataset"
+        state.poolPath = "/data/pool.csv"
+        state.oxO3Column = "O3"
+        state.regimePrecursors = ["ws", "t2m"]
+        state.decomposeAttribution = "shapley"
+        state.decomposeGroups = "Wind=ws"
+        state.decomposeInteractions = true
+        state.chronosMode = "icn"
+        state.chronosModelPath = "/adapters/base"
+        state.finetuneMode = "full"
+        state.finetuneSteps = 250
+        state.finetuneOutput = "/adapters/site"
+        state.imputeColumn = "PM2.5"
+        state.imputeDirection = "forward"
+        state.imputeMaxGap = 48
+        state.imputeUseMet = false
+        state.screenMaxValue = 500
+        state.screenFlatline = 12
+        state.screenIQRRule = 3
+        state.screenMetBounds = false
+        state.screenGroup = "ID"
+        state.screenNegative = "clip"
+        state.lagDriver = "temp"
+        state.lagMaxLag = 24
+        state.lagPrewhiten = false
+        state.figureKind = "clusters"
+        state.figurePreset = "nature"
+        state.figureWidth = 89
+        state.figureFormat = "svg"
+        state.rollingWindowDays = 21
+        state.rollingStepDays = 3
+        state.multiscaleMesoDays = 60
+        state.benchFamily = "F6_interaction"
+        state.benchDays = 365
+        state.networkPanelPath = "/data/panel.csv"
+        state.networkSamples = 24
+        state.panelPath = "/data/panel.csv"
+        state.treatedUnit = "MY1"
+        state.cutoff = "2019-04-01"
+        state.footprintSpecs = "MY1=/data/fp1.csv"
+        state.transportSeries = "/data/series.csv"
+        state.metHead = "linear"
+        state.cvFolds = 7
+        state.cvGap = 3
+        state.polarValue = "NO2"
+        state.metSite = "Manchester"
+        state.metFrom = "2021-01-01"
+        state.runArchive = "/runs/archive.joblib"
+        state.cycleColumn = "NO2"
+        state.reportRun = "/runs/archive.joblib"
+        state.assistantProviderId = "openai"
+        state.assistantModel = "gpt"
+        state.language = "zh"
+        state.enginePath = "/repo"
+        state.backtestHorizon = 72
+        state.backtestStride = 24
+        state.backtestCalibrate = true
+        state.backtestCalibrationFrac = 0.6
+        state.clusterTdumps = "/data/tdump_*"
+        state.clusterMetric = "angle"
+        state.clusterUseRust = true
+        state.clusterCount = 4
+        state.clusterMinHours = 48
+        state.clusterSummarise = false
+        state.trendSegments = 2
+        state.eventsMethod = "chronos"
+        state.screenMinValue = -5
+        state.screenBounds = #"{"NO2":[0,500]}"#
+        state.lagMaxAR = 12
+        state.lagAlpha = 0.01
+        state.lagFreq = "h"
+        state.imputeQuantiles = "0.1,0.9"
+        state.imputeCalibrate = true
+        state.chronosContextLength = 512
+        state.chronosQuantiles = "0.1,0.5,0.9"
+        state.chronosSaveBank = true
+        state.chronosBankPath = "/runs/bank.pkl"
+        state.finetuneBatchSize = 8
+        state.finetuneLearningRate = 0.0002
+        state.backtestPredictions = true
+        state.figureDPI = 600
+        state.figureTitle = "Figure 1"
+        state.figureShowTSV = true
+        state.networkFactors = 3
+        state.worldTargets = "NO2"
+        state.worldModelBackend = "latent"
+        state.worldModelSamples = 200
+        state.worldModelMethod = "mcmc"
+        state.worldModelInteractions = true
+        state.worldModelUnpaired = true
+        state.worldModelSeed = 7
+        state.chemCutoffDays = 30
+        state.chemSplits = 4
+        state.chemLogTransform = true
+        state.chemUnpaired = true
+        state.chemWritePairs = true
+        state.eventsAdaptive = true
+        state.eventsContextLength = 256
+        state.eventsPredictionLength = 48
+        state.normaliseControlVariates = true
+        state.normaliseBlockMode = "markov"
+        state.normaliseBlockHours = 48
+        state.normaliseDMLCutoffDays = 30
+        state.normaliseDMLHarmonics = 2
+        state.decomposePermutations = 50
+        state.rollingSamples = 50
+        state.pdpVariables = "temp,ws"
+        state.pdpGridPoints = 80
+        state.uncertaintyModels = 8
+        state.uncertaintyBackend = "flaml"
+        state.benchLambda = 0.7
+        state.benchFloorQuantile = 0.02
+        state.benchSeed = 9
+        state.benchEventStartDay = 30
+        state.benchEventDurationDays = 14
+        state.benchEventReductionPct = 20
+        state.benchTrendPct = -1.5
+        state.benchNoiseSD = 0.8
+        state.benchShuffle = false
+        state.reportTitle = "Supplementary"
+        state.reportFormat = "markdown"
+        state.scmBackend = "deweathered"
+        state.scmDonors = "SH,SZ"
+        state.scmDateCol = "day"
+        state.scmUnitCol = "city"
+        state.scmOutcomeCol = "pm25"
+        state.scmCovariates = "ws,temp"
+        state.scmResampleVars = "ws"
+        state.scmDeweatherMethod = "crossfit"
+        state.scmSpilloverColumn = "exposure"
+        state.invertDateCol = "time"
+        state.invertUnitCol = "site"
+        state.invertValueCol = "conc"
+        state.invertRegionCols = "x,y"
+        state.invertSpatialAlpha = 0.3
+        state.invertSpatialScaleKm = 250
+        state.invertBootstraps = 200
+        state.invertSeed = 11
+        state.clusterSite = "MY1"
+        state.clusterMaxClusters = 8
+        state.clusterPoints = 36
+        state.clusterZScale = 2.5
+        state.clusterTolerance = "30min"
+        state.clusterDateCol = "time"
+        state.separabilityNonlinear = false
+        state.separabilitySeed = 7
+        state.metFeatureGroup = "site"
+        state.metFeatureTau = 24
+        state.metFeatureTempUnit = "K"
+        state.rollingCores = 6
+        state.benchStartDate = "2024-03-01"
+        state.benchFrequency = "30min"
+        state.scmPlaceboPlace = "time"
+        state.scmPlaceboEvery = 14
+        state.imputePath = "/runs/imputed.csv"
+        state.imputeFilled = 119
+        state.screenPath = "/runs/screen/cleaned.csv"
+        state.lagSummaryPath = "/runs/lag/summary.json"
+        state.clusterSummaryPath = "/runs/clusters/cluster_summary.csv"
+        state.clusterCentroidsPath = "/runs/clusters/cluster_centroids.csv"
+        state.clusterLabelsPath = "/runs/clusters/cluster_labels.csv"
+        state.clusterTSVPath = "/runs/clusters/cluster_tsv.csv"
+        state.backtestPath = "/runs/backtest_by_lead.csv"
+        state.backtestSummary = "[backtest] CRPS=6.7"
+        state.figurePath = "/runs/figure.pdf"
+        state.figureReport = "[figure] 4.9 pt"
+        state.scmPath = "/runs/scm.csv"
+        state.scmAllSummaryPath = "/runs/scm_all_att.csv"
+        state.scmAllPseudoP = 0.25
+        state.scmAllRank = 1
+        state.scmAllUnits = 4
+        state.scmLatCol = "lat"
+        state.scmLonCol = "lon"
+        state.scmConformalPerm = 500
+        state.scmUncertaintyMethod = "bootstrap"
+        state.scmUncertaintyB = 300
+        state.scmSimilarityKeep = 5
+        state.scmConformalATT = -3.1
+        state.scmConformalLow = -3.4
+        state.scmConformalHigh = -2.8
+        state.scmConformalP = 0.001
+        state.scmConformalPost = 154
+        state.scmEventStudyPath = "/runs/scm_event_study.csv"
+        state.scmEventStudyPre = 212
+        state.scmEventStudyPost = 154
+        state.scmLooPath = "/runs/scm_loo.csv"
+        state.scmUncertaintyPath = "/runs/scm_uncertainty_jackknife.csv"
+        state.scmUncertaintyMethodDone = "jackknife"
+        state.scmUncertaintyPct = 82.0
+        state.scmUncertaintyATT = -3.0
+        state.scmUncertaintyPost = 154
+        state.scmSimilarityPath = "/runs/scm_donor_similarity.csv"
+        state.scmSimilarityUnits = ["D", "B", "C"]
+        state.scmSpatialPath = "/runs/scm_donor_layout.csv"
+        state.scmSpatialOffsetKm = 12.0
+        state.scmSpatialBearing = 45.0
+        state.scmSpatialFraction = 0.375
+        state.scmSpatialPlaced = 3
+        state.scmSpatialMissing = 0
+        state.trajPrefix = "tr_"
+        state.trajPhysics = false
+        state.trajMinHours = 24
+        state.trajRegionFile = "/data/regions.geojson"
+        state.receptorSeries = "/data/series.csv"
+        state.receptorValueCol = "normalised"
+        state.receptorMethod = "wpscf"
+        state.receptorGridRes = 1.0
+        state.receptorMinCount = 3
+        state.hysplitExec = "/opt/hysplit/exec/hyts_std"
+        state.hysplitMetDir = "/data/gdas"
+        state.hysplitWorkDir = "/runs/hysplit"
+        state.hysplitFrom = "2020-01-01"
+        state.hysplitTo = "2020-01-07"
+        state.hysplitStepH = 12
+        state.hysplitLat = "46.9"
+        state.hysplitLon = "7.4"
+        state.hysplitHeight = 250.0
+        state.hysplitHoursBack = 48
+        state.hysplitWorkers = 2
+        state.hysplitMinHours = 48
+        state.gdasOnMissing = "error"
+        state.hysplitFeaturesPath = "/runs/hysplit_features.csv"
+        state.hysplitFeaturesRows = 14
+        state.hysplitFeaturesCount = 24
+        state.hysplitSites = 1
+        state.hysplitTdumps = 14
+        state.gdasMissing = ["gdas1.jan20.w3"]
+        state.gdasKnown = true
+        state.gdasHave = 2
+        state.trajectoryFeaturesPath = "/runs/trajectory_features.csv"
+        state.trajectoryFeaturesRows = 120
+        state.trajectoryFeaturesCount = 31
+        state.receptorGridPath = "/runs/receptor_grid_wpscf.csv"
+        state.receptorGridMethodDone = "wpscf"
+        state.receptorGridMatched = 118
+        state.receptorGridCells = 240
+        state.benchmarkSeriesPath = "/runs/benchmark/benchmark.csv"
+        state.benchmarkScoresPath = "/runs/benchmark/scores.json"
+        state.latestRun = "/runs/train.joblib"
+        state.decompositionPath = "/runs/decomposition.csv"
+        state.reportPath = "/runs/report.html"
+
+        let data = try JSONEncoder().encode(state)
+        let back = try JSONDecoder().decode(SessionState.self, from: data)
+        #expect(back == state)
+
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["version"] as? Int == 1)
+        #expect(json["normaliseIntegration"] as? String == "fast")
+        #expect(json["decomposeInteractions"] as? Bool == true)
+        #expect(json["resampleOverrides"] as? [String: Bool] == ["ws": false])
+        #expect(json["scmBackend"] as? String == "deweathered")
+        #expect(json["figureDPI"] as? Int == 600)
+        #expect(json["normaliseControlVariates"] as? Bool == true)
+        #expect(json["chronosBankPath"] as? String == "/runs/bank.pkl")
+        #expect(json["imputeFilled"] as? Int == 119)
+        #expect(json["clusterTSVPath"] as? String == "/runs/clusters/cluster_tsv.csv")
+        #expect(json["figureReport"] as? String == "[figure] 4.9 pt")
+        #expect(json["invertSpatialAlpha"] as? Double == 0.3)
+        #expect(json["clusterTolerance"] as? String == "30min")
+        #expect(json["separabilityNonlinear"] as? Bool == false)
+        #expect(json["metFeatureTempUnit"] as? String == "K")
+        #expect(json["rollingCores"] as? Int == 6)
+        #expect(json["benchFrequency"] as? String == "30min")
+        #expect(json["scmPlaceboPlace"] as? String == "time")
+        #expect(json["scmPlaceboEvery"] as? Int == 14)
+        #expect(json["scmAllSummaryPath"] as? String == "/runs/scm_all_att.csv")
+        #expect(json["scmAllPseudoP"] as? Double == 0.25)
+        #expect(json["scmAllRank"] as? Int == 1)
+        #expect(json["scmAllUnits"] as? Int == 4)
+        #expect(json["scmLatCol"] as? String == "lat")
+        #expect(json["scmConformalPerm"] as? Int == 500)
+        #expect(json["scmUncertaintyMethod"] as? String == "bootstrap")
+        #expect(json["scmSimilarityKeep"] as? Int == 5)
+        #expect(json["scmConformalATT"] as? Double == -3.1)
+        #expect(json["scmEventStudyPath"] as? String == "/runs/scm_event_study.csv")
+        #expect(json["scmEventStudyPre"] as? Int == 212)
+        #expect(json["scmEventStudyPost"] as? Int == 154)
+        #expect(json["scmLooPath"] as? String == "/runs/scm_loo.csv")
+        #expect(json["scmSimilarityUnits"] as? [String] == ["D", "B", "C"])
+        #expect(json["scmSpatialPlaced"] as? Int == 3)
+        #expect(json["trajPrefix"] as? String == "tr_")
+        #expect(json["receptorMethod"] as? String == "wpscf")
+        #expect(json["trajectoryFeaturesRows"] as? Int == 120)
+        #expect(json["receptorGridCells"] as? Int == 240)
+        #expect(json["hysplitMetDir"] as? String == "/data/gdas")
+        #expect(json["hysplitStepH"] as? Int == 12)
+        #expect(json["hysplitFeaturesRows"] as? Int == 14)
+        #expect(json["gdasMissing"] as? [String] == ["gdas1.jan20.w3"])
+    }
+
+    @Test func an_older_session_missing_keys_falls_back_to_the_defaults() throws {
+        let json = #"{"tablePath": "/tmp/table.csv", "target": "NO2"}"#
+        let state = try JSONDecoder().decode(SessionState.self, from: Data(json.utf8))
+        #expect(state.version == 1)
+        #expect(state.tablePath == "/tmp/table.csv")
+        #expect(state.target == "NO2")
+        #expect(state.backend == "lightgbm")
+        #expect(state.samples == 100)
+        #expect(state.timeVariables == [])
+        #expect(state.lightgbm.trials == 50)
+        #expect(state.scmBackend == "ascm")
+        #expect(state.normaliseBlockMode == "independent")
+        #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
+        #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
+        #expect(state.imputeFilled == 0 && state.figurePath == nil)
+        #expect(state.clusterSummaryPath == nil && state.backtestSummary == "")
+        #expect(state.invertSpatialAlpha == 0 && state.invertSeed == 0)
+        #expect(state.clusterDateCol == "" && state.clusterMaxClusters == 0)
+        #expect(state.separabilityNonlinear && state.separabilitySeed == 0)
+        #expect(state.metFeatureTau == 12 && state.metFeatureTempUnit == "auto")
+        #expect(state.rollingCores == 0 && state.benchStartDate == "")
+        #expect(state.benchFrequency == "h")
+        #expect(state.scmPlaceboPlace == "space" && state.scmPlaceboEvery == 7)
+        #expect(state.scmAllSummaryPath == nil && state.scmAllUnits == 0)
+        #expect(state.scmLatCol == "" && state.scmConformalPerm == 1000)
+        #expect(state.scmUncertaintyMethod == "jackknife" && state.scmUncertaintyB == 200)
+        #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
+        #expect(state.scmLooPath == nil && state.scmSpatialPlaced == 0)
+        #expect(state.scmEventStudyPath == nil && state.scmEventStudyPre == 0)
+        #expect(state.trajPrefix == "traj_" && state.trajPhysics)
+        #expect(state.trajMinHours == 0 && state.trajRegionFile == nil)
+        #expect(state.receptorMethod == "wcwt" && state.receptorValueCol == "value")
+        #expect(state.trajectoryFeaturesPath == nil && state.receptorGridMatched == 0)
+        #expect(state.hysplitExec == nil && state.hysplitStepH == 6)
+        #expect(state.hysplitFeaturesPath == nil && state.gdasMissing == [])
+    }
+
+    @Test func the_window_hands_its_state_over_sorted_and_whole() {
+        let model = AppModel()
+        model.panel = .normalise
+        model.tablePath = "/tmp/table.csv"
+        model.target = "NO2"
+        model.covariates = ["ws", "t2m", "NO2"]
+        model.timeVariables = ["hour", "date_unix"]
+        model.normaliseIntegration = "exact"
+        model.decomposeGroups = "Wind=ws"
+        model.resampleOverrides = ["ws": false]
+        model.latestRun = "/runs/train.joblib"
+        model.decompositionPath = "/runs/decomposition.csv"
+        model.lagMaxAR = 12
+        model.pdpGridPoints = 60
+        model.uncertaintyModels = 8
+        model.scmBackend = "deweathered"
+        model.figureDPI = 600
+        model.eventsAdaptive = true
+        model.normaliseControlVariates = true
+        model.invertBootstraps = 100
+        model.clusterSite = "BJ"
+        model.separabilitySeed = 3
+        model.metFeatureGroup = "site"
+
+        let state = model.sessionState()
+        #expect(state.panel == "normalise")
+        #expect(state.tablePath == "/tmp/table.csv")
+        #expect(state.covariates == ["NO2", "t2m", "ws"])
+        #expect(state.timeVariables == ["date_unix", "hour"])
+        #expect(state.normaliseIntegration == "exact")
+        #expect(state.decomposeGroups == "Wind=ws")
+        #expect(state.resampleOverrides == ["ws": false])
+        #expect(state.latestRun == "/runs/train.joblib")
+        #expect(state.decompositionPath == "/runs/decomposition.csv")
+        #expect(state.lagMaxAR == 12 && state.pdpGridPoints == 60)
+        #expect(state.uncertaintyModels == 8 && state.scmBackend == "deweathered")
+        #expect(state.figureDPI == 600 && state.eventsAdaptive)
+        #expect(state.normaliseControlVariates)
+        #expect(state.invertBootstraps == 100 && state.clusterSite == "BJ")
+        #expect(state.separabilitySeed == 3 && state.metFeatureGroup == "site")
+    }
+
+    @Test func a_written_session_is_the_file_that_reopens() throws {
+        let model = AppModel()
+        model.tablePath = "/tmp/table.csv"
+        model.target = "NO2"
+        model.panel = .events
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("session-\(UUID().uuidString).json").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try model.saveSession(to: path)
+
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let state = try JSONDecoder().decode(SessionState.self, from: data)
+        #expect(state.tablePath == "/tmp/table.csv")
+        #expect(state.target == "NO2")
+        #expect(state.panel == "events")
+    }
+}

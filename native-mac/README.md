@@ -23,6 +23,16 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
   `NormetNative/Tests` pins the wire vocabulary and the chart's drawing
   reduction — the logic a silent change would break without a build failure.
 
+The app runs the checkout's Python straight from the repository, with one
+provision: `tools/build_app.sh` also stages `src/` and `bridge/` under
+`~/.normet/engine`, and an app launched from a checkout on an external volume
+uses that copy. Python lists every `sys.path` folder on each import, and on the
+exFAT volume this repository lives on such a listing blocks for tens of seconds
+in a launchd context (`ls`, `find`, `ditto` and Python alike) while reading
+files works. For the same reason the bridge and every job start with `-S`
+(no site: the editable install's `.pth` names the checkout) and take the package
+directories on `PYTHONPATH`. A checkout on the boot volume keeps running live.
+
 ## Panels
 
 The sidebar lists them in the order of the analysis, with the open table and
@@ -33,31 +43,52 @@ Chinese.
 | Panel | What it does |
 |---|---|
 | **Overview** | Where to start: open a table or a bundled example, what is loaded, and the next step. |
-| **Data** | Open a CSV/Excel/Parquet table or a bundled example; rows, span, each column's role, missing values and range; the engine's own reading of the table. |
-| **Model** | Trains the model (`normet train`), and only that. Target, covariates and the time variables (`date_unix`, `day_julian`, `weekday`, `hour`, ticked one by one, all by default); the backend with its parameters — LightGBM: search trials, CV folds, boosting rounds, early stopping, learning-rate and leaf ranges, random or blocked folds; FLAML: search trials, learners, metric, validation — and the data split, training share and seed. The defaults are the library's. The saved model is shown with its held-out R², RMSE, bias and row count. |
-| **Normalise** | Monte Carlo over the trained model (`normet normalise`) or Double-ML (`normet do-all --normalise-method dml`, which fits its own models with the Model page's settings). Choose the variables to resample (every predictor but the calendar by default), what to draw them from (this table, or a dataset of your own with a column for each) and the number of draws. Below, the normalised series against the observed one and the engine's reading of it. |
-| **Decompose** | Emission or meteorology decomposition of the target (it fits its own model on the table, with the Model page's settings), with its components charted. An emission decomposition needs at least one time variable. |
-| **Trend** | Mann–Kendall and the Theil–Sen slope of one result column, with its 95 % interval per year (moving-block bootstrap when the residuals are autocorrelated). |
-| **Events** | Anomalous-episode detection on the normalised series. |
+| **Data** | Open a CSV/Excel/Parquet table or a bundled example; rows, span, each column's role, missing values and range; the engine's own reading of the table. A working table sits below the summary: meteorology is attached by timestamp, a trajectory feature table is joined by latest arrival (`join_trajectory_features`), meteorological physics features are added (`normet met-features`, with or without the residence-memory integrals, accumulated per group column with a chosen residence time and temperature unit), and spans (`a .. b`, a date alone means its whole day) are left out of every later step — the copy that is written, not the opened file, is what the rest of the workflow reads. Below it, a chosen variable's diurnal, weekly and seasonal cycles (mean with the 95 % confidence band, the library's `profile_axes` bins) and every column's count, missing share and spread over the rows kept. Gap imputation fills one numeric column's missing spans with the Chronos-2 checkpoint (`normet impute`, bidirectional/forward/backward, a longest gap to fill, conditioning on the ticked meteorology) and charts the filled series with its interval beside what was observed; the working table is left as it is. A QA/QC card screens the target (`normet screen-aq`) for negatives and above-maximum values, stuck sensors, IQR outliers and out-of-range meteorology, grouped by an optional column, and reports each check's count with the cleaned copy; a Lag structure card (`normet lag`) draws the ACF/PACF and, with a chosen driver, the pre-whitened CCF with its white-noise band and suggested lags. Both run as jobs and leave the working table alone. |
+| **Model** | Trains the model (`normet train`), and only that. Target, covariates and the time variables (`date_unix`, `day_julian`, `weekday`, `hour`, ticked one by one, all by default); the backend with its parameters — World model (fast track): none, it builds its own calendar terms, so no time variables are chosen; LightGBM: search trials, CV folds, boosting rounds, early stopping, learning-rate and leaf ranges, random or blocked folds; FLAML: search trials, learners, metric, validation — and the data split, training share and seed. The defaults are the library's. The saved model is shown with its held-out R², RMSE, bias and row count, and a Walk-forward validation card refits the same model fold by fold on the past (`normet cv`) and compares its R² with the random split's — a gap over 0.1 says the random split flatters the model. |
+| **Normalise** | The trained model (`normet normalise`) on the fast track, which draws nothing at random (the default), or by Monte Carlo (tree models, with a number of draws); or Double-ML (`normet do-all --normalise-method dml`, which fits its own tree models with the Model page's settings, with control variates, independent or Markov block resampling, and the seasonal cutoff and harmonics). The two chemistry engines fit their own models too: conserved Ox–NOx (`normet normalise-ox`, with the O3/NO2/optional NO columns and unit) and the regime-conditioned engine (`normet normalise-regime`, with the ticked precursors); both take the fold count, cutoff, log space, unpaired mode and the intermediate pair tables. *Chronos-2 zero-shot* trains nothing: `normet deweather` marginalises the meteorology out through the checkpoint's covariate channel, or runs ICN (level or paired estimate, log transform, anchor-error gate), with its own draw count, device and an optional saved checkpoint; *Fine-tune* on the same card adapts the checkpoint to the record (`normet finetune`, LoRA or full) into a folder the checkpoint picker then uses. Below the setup, a Probabilistic backtest card rolls the checkpoint over the record (`normet backtest`, with its own horizon and stride, and split-conformal calibration on the earlier half) and shows CRPS, the PIT KS statistic and per-lead coverage of the 80 % interval. Choose the variables to resample (every predictor but the calendar by default; a world model and the zero-shot engine resample all of their meteorology together) and, outside the chemistry and zero-shot engines, what to take them from (this table, or a dataset of your own with a column for each). Below, the normalised series against the observed one, the engine's reading of it, and the counterfactual separability check (`normet diagnose`): how much weather the normalisation removed, whether the meteorology still explains what is left, and the residual separability bounds — with the nonlinear weather-response bound and its seed chosen here; the check needs a run archive, not just a result CSV. |
+| **Decompose** | Emission or meteorology decomposition of the target (it fits its own model on the table, with the Model page's settings), with its components charted. A tree model's emission decomposition needs at least one time variable, and only its meteorological decomposition takes a number of draws. The meteorological split names its players: the attribution (auto, sequential or Shapley over every order), groups as `name=col1,col2;…` with *Suggest groups* filling the physical regimes (wind; temperature and humidity; boundary layer and pressure; sky and rain) and *Each alone* clearing them, and the pairwise Grabisch–Roubens interactions, written beside the decomposition and read on the page. The engine row also offers *Chronos-2 ICN*, which attributes the split in context through `normet icn-decompose` (estimate, device, optional checkpoint) and trains nothing. |
+| **Trend** | Mann–Kendall and the Theil–Sen slope of one result column, with its 95 % interval per year (moving-block bootstrap when the residuals are autocorrelated). The seasonal pairing (auto, none, 24, 7, 12), the bootstrap replicates and scheme (moving blocks or residuals), the replicate slope estimator (OLS or Theil–Sen), the block length and monthly aggregation are chosen here; asking for two or more segments runs the segmented fit (`normet trend-breaks`) and lists where the slope breaks, if it does. |
+| **Events** | Anomalous-episode detection on the normalised series (the CLI's `normet events`): IQR, isolation forest, STL residual or Chronos-2 weather-conditioned, with the method's k or alpha, a minimum episode length, and for Chronos-2 the covariates, direction, adaptive conformal inference and its own context/forecast window (0 falls back to the Chronos card's), written to `events.csv`. |
 | **World model** | The separable latent model (`normet world-model`): fit, normalise, and the separability certificate. |
-| **Rolling** | The run's model over 14-day windows every 7 days, each resampled from its own period, charted as the mean of the windows covering each time step. |
-| **PDP** | Partial dependence of the run's model on the covariates, one chart a variable on a shared y axis. |
-| **Uncertainty** | The estimate's spread split into resampling, model form and their interaction. |
-| **Synthetic control** | A pooled panel: treated unit and cutoff, `normet scm` (ASCM), observed against synthetic charted after it runs. |
-| **Benchmark** | A synthetic record whose emission trajectory is known (F1–F6), generated ready to normalise and score. |
+| **Rolling** | The run's model over windows (14 days every 7 by default, chosen here), each resampled from its own period with a chosen draw count and an optional parallel core count, charted as the mean of the windows covering each time step. A multi-scale card splits the record with the same model at three timescales (fast 14 / meso 90 / slow 365 days) and reports which scale carries the most of the residual variance. |
+| **PDP** | Partial dependence of the run's model on the covariates, one chart a variable on a shared y axis, with the variables and grid points chosen here. |
+| **Uncertainty** | The estimate's spread split into resampling, model form and their interaction; for tree models (a world model's archive is turned away with the reason), with the ensemble's member count and LightGBM/FLAML backend. |
+| **Synthetic control** | A pooled panel: treated unit and cutoff, a donor pool, the panel's date/unit/outcome columns, and one of eleven estimators — the augmented/robust SCM family, difference-in-differences, matrix completion, or the deweathered (covariates, resample variables, stage-1 method), transport-adjusted (exposure column) and Chronos-2 variants — `normet scm --backend …`, observed against synthetic charted after it runs, with the engine's own diagnostic reading of the fit (pre/post fit, ATT, donor concentration, pre-trend). A *Placebo test* card refits the panel as placebos — each donor in turn (in space) or earlier pseudo-cutoffs (in time) — and charts the effect against the placebo band, with its permutation p-value; an *All units* card fits every unit as if treated and ranks the post-cutoff ATT, with the treated unit's pseudo-p and rank. The inference cards add the HAC interval for the ATT and its event-study regraph, leave-one-donor-out weight drift, jackknife/bootstrap uncertainty bands and the donor layout (great-circle distance and bearing, given latitude/longitude columns); a *Donor similarity* card ranks units by Chronos-2 embeddings of the pre-period and can adopt the top N as donors. |
+| **Benchmark** | A synthetic record whose emission trajectory is known (F1–F6), generated ready to normalise, with the generator's dials: the record's start date and sampling frequency (hourly by default), F6 interaction strength and floor clip, the event's start, duration and reduction, the trend, the noise scale and the seed (0 keeps the family's own). Once normalised, *Score the normalisation* (`normet benchmark --evaluate`, with `--shuffle-control`) reports NRMSE, bias, event recovery, weather removed, the linear-fidelity bound and the shuffled-weather null, so a gain can be read against chance. |
 | **Polar** | The loaded table binned by wind direction and speed: each cell's mean of the chosen value, drawn as a wind rose. |
 | **Assistant** | A conversation over the engine's tools (needs `NORMET_LLM=provider:model`; without it the panel says what to set). |
 | **Data Studio** | Open-Meteo meteorology for a station (no key): fetched, written as a CSV and opened as the working table. |
-| **Transport** | A multi-receptor footprint inversion (`normet invert-footprints`): one `NAME=path` footprint per line and a wide series table, read back as the engine's own summary. |
+| **Transport** | A multi-receptor footprint inversion (`normet invert-footprints`): one `NAME=path` footprint per line, a wide or long series table whose date/unit/value/region columns are named here, an optional Haversine graph-Laplacian spatial penalty between neighbouring regions, and a bootstrap with its seed. Below it, *Air-mass clusters* groups HYSPLIT back-trajectories (`normet cluster-trajectories`) with Ward linkage over tangent-plane km or the Sirois–Bottenheim angle metric (the optional Rust kernel), an explicit cluster count or the TSV elbow, a shortest-path filter, a site tag, the resampling shape (curve points and vertical weight) and an optional cluster ceiling; the working table's target can be summarised within each group, matched to each path's start by a chosen date column and tolerance. The result charts each cluster's mean path from the receptor to its origin and lists its share, mean distance, inflow direction and mean height. A *HYSPLIT back-trajectories* card checks the ARL/GDAS1 folder for the weeks a receptor window needs, downloads missing GDAS1 weeks, and runs a local `hyts_std` for one receptor over every step-hour between two dates, leaving the tdumps for the cards below. Above the clusters, *Trajectory features* (`build_trajectory_features`) turns the same tdump files into one row per receptor time — distance, path length, inflow bearing, along-path weather and per-region residence, with the optional physics columns, a prefix, a shortest-path filter and a GeoJSON/Shapefile of named regions; *Receptor grid* maps the endpoints onto a WCWT or WPSCF lat/lon grid matched to a target series, with the cell size and minimum trajectory count. |
 | **Network** | A pooled table through the multisite world model: each site's share of normalised variance carried by the shared regional plume. |
-| **Report** | The engine's own HTML report of a run archive (`normet report`), written beside the archive and opened in the browser. |
-| **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here. |
+| **Report** | The engine's own HTML report of a run archive (`normet report`), written beside the archive and opened in the browser, with a title and an HTML or Markdown output. A *Figure for print* card re-draws a finished result — the normalised series, a decomposition, an imputation chart or the air-mass clusters — at a publisher's print size (`normet figure`): Elsevier, Nature, Copernicus or ACS, a width in mm or the guide's column, PDF/PNG/SVG/TIFF, with an optional title, the raster resolution, and the cluster summary table. The preflight's findings (a label below the guide's type floor) and the written path appear under the button. |
+| **Jobs** | Every job, its state, elapsed time and the tail of its log; cancel from here, and *Save as Script…* writes the history as a bash script (one `normet` call per finished job, in submission order) that re-runs the analysis. |
 | **Methods** | The Methods paragraph, written from what the session ran; copy it. |
 | **Settings** | Repository, interpreter, job folder, language. |
 
 The assistant answers as it goes: the bridge writes each tool call and each model
 turn as an event on the open request, so the column fills in rather than waiting,
 and the composer's stop button reaches the running answer.
+
+### Sessions
+
+*Save Session…* (⌘S) writes the table's path, every step's settings and the
+result files on screen to a JSON file; *Open Session…* restores them — the table
+first, then the settings, then the results that still exist, including the
+imputed series, the screening summary and cleaned copy, the lag diagnosis, the
+air-mass clusters, the backtest coverage, the generated benchmark, the SCM
+series with its inference checks and all-units ATT ranking, the trajectory
+feature table and receptor grid, and the print figure — and *Reopen Last
+Session* reads the copy the app
+keeps after each finished step at `~/.normet/last_native_session.json`, so
+closing the window loses nothing. A
+session written before a setting existed still opens: a missing key takes its
+default. The Qt window's `.normet` joblib is a different format and is not read
+here. *Save as Script…* on the Jobs page is the command log: each job's argv
+from its `job.json`, oldest first, as a `#!/usr/bin/env bash` script with
+`set -euo pipefail`; a finished job is a live `normet` call, a failed or running
+one is commented out. *Export Current Result…* (⌘E) copies the file behind the
+current page's result to a chosen path, and *Export the Working Table…* copies
+the working table as the later steps read it; both are ⌘K actions too.
 
 ## Checking the layout and smoke tests
 
@@ -70,11 +101,19 @@ and the composer's stop button reaches the running answer.
   borderless `NSWindow` (`cacheDisplay(in:to:)`, 1180×780) so AppKit-backed
   controls, tables, and Swift Charts are captured faithfully, then exits.
   `--appearance light|dark`, `--language en|zh` and `--assistant` (the assistant
-  column, 360 wider) choose what is drawn.
+  column, 360 wider) choose what is drawn. `--decomposition <result.csv>` draws
+  a decomposition on its page, `--result <normalised.csv>` fills the normalise,
+  trend, events and rolling pages (with `--open` for the table), `--engine ox`
+  (or another method name) shows that Normalise engine's controls,
+  `--decompose-method meteorology` draws the Decompose page's attribution and
+  group controls, `--session <file.json>` opens a saved session before drawing
+  (its table, settings and result files), and
+  `--snapshot-size 1180x1900` renders a taller window when a page overflows.
 - Shortcuts inside the app: `⌘K` opens the bilingual command palette, `⌘1`–`⌘9`
   jump between core panels, `⌥⌘A` toggles the native assistant inspector,
-  `⇧⌘/` opens the shortcut sheet, `⌘P` prints the active window, and dropping
-  a CSV/TSV/Excel/Parquet/Feather file onto the window loads it directly.
+  `⇧⌘/` opens the shortcut sheet, `⌘P` prints the active window, `⌘S` saves the
+  session, `⌘E` exports the current page's result, and dropping a
+  CSV/TSV/Excel/Parquet/Feather file onto the window loads it directly.
 
 ## The disk image
 

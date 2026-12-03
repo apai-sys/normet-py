@@ -24,7 +24,7 @@ from ..utils._config import DEFAULT_SEED, resolve_config, resolve_workers
 from ..utils.features import extract_features
 from ..utils.logging import _progress_str, get_logger
 from ..utils.prepare import add_date_variables, log1p_target, process_date
-from .normalise import _is_time_feature, normalise
+from .normalise import _check_world_model_selection, _is_time_feature, normalise
 
 log = get_logger(__name__)
 
@@ -221,6 +221,11 @@ def rolling(
         model is None and str(_cfg.backend).strip().lower() == "world_model"
     )
     if is_wm:
+        # A table read from CSV holds its dates as text; the world model needs times.
+        if not pd.api.types.is_datetime64_any_dtype(df_work["date"]):
+            df_work = df_work.assign(date=pd.to_datetime(df_work["date"]))
+            df_work = df_work.sort_values("date").reset_index(drop=True)
+            result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
         # ``isinstance`` in the expression above does not narrow ``model`` for
         # mypy, and the two attributes used below (``_met_cols`` and
         # ``normalise``) exist only on the world model. Rebinding to a variable
@@ -242,7 +247,13 @@ def rolling(
         else:
             assert isinstance(model, SeparableWorldModel)
             wm_model = model
+            # A model fitted under the pollutant's own name reads the same series
+            # here, where the frame calls it ``value``.
+            for species in wm_model._species:
+                if species not in df_wm_base.columns and len(wm_model._species) == 1:
+                    df_wm_base[species] = df_wm_base["value"]
             met_cols_wm = list(wm_model._met_cols)
+        _check_world_model_selection(_cfg.variables_resample, met_cols_wm)
 
         d_floor = df_work["date"].dt.floor("D")
         min_day = d_floor.min()

@@ -35,6 +35,7 @@ from ._common import (
     _build_calendar_basis,
     _build_fold_projector,
     _build_met_design,
+    _calendar_basis_groups,
     _calendar_basis_state,
     _calendar_basis_width,
     _day_interleaved_folds,
@@ -1048,6 +1049,106 @@ class SeparableWorldModel:
                 m_eff = np.zeros_like(base)
         return base, m_eff
 
+    def _factual(self, df: pd.DataFrame) -> np.ndarray:
+        """Predictions at each row's own date and weather, ``(n_rows, n_species)``.
+
+        A row with a meteorological value missing is left as ``NaN``: the design
+        matrix would otherwise stand the training mean in for it, and a held-out
+        score would count a prediction the row's weather never informed. Rows are
+        returned in time order.
+        """
+        self._require_fitted()
+        df_s = _ensure_datetime_frame(df)
+        X_cal = self._calendar_basis(pd.DatetimeIndex(df_s.index))
+        X_met, X_met_raw = self._build_met_features(df_s, fit_state=False)
+        base, met = self._predict_latent_components(X_cal, X_met, X_met_raw)
+        out = np.array(self.decode(base + met), dtype=float)
+        if self._met_cols:
+            raw = df_s[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+            out[~np.all(np.isfinite(raw), axis=1)] = np.nan
+        return out
+
+    # -- the additive latent terms, which the decompositions split ---------------
+
+    def _calendar_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray]:
+        """Latent effect of each calendar component at each row's own time.
+
+        The calendar term is linear on every non-torch backend, so these and a
+        constant intercept add up to the calendar baseline.
+        """
+        index = pd.DatetimeIndex(df_s.index)
+        X_cal = self._calendar_basis(index)
+        if self.config.met_head == "tree" and self._tree_model is not None:
+            mu, sd = self._cal_stats
+        else:
+            mu, sd = self._x_mu[: self._n_cal], self._x_sd[: self._n_cal]
+        Z = _standardize_apply(X_cal, mu, sd)
+        state = self._cal_basis or self._legacy_calendar_basis(index)
+        return {
+            name: Z[:, cols] @ self._coef_cal[cols]
+            for name, cols in _calendar_basis_groups(state).items()
+        }
+
+    def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
+        """Latent effect of each meteorological variable at each row's own weather.
+
+        ``None`` when the action head is not a sum over single variables: a tree
+        head, quadratic terms between variables, or ``met_interactions`` that
+        added a product of two of them. The variables then have no separate
+        effects to report.
+        """
+        cols = self._met_cols
+        if not cols:
+            return {}
+        state = self._met_design_state
+        head = str(state["met_head"])
+        if self.config.met_head == "tree" or (head == "poly" and len(cols) > 1):
+            return None
+        if self.config.met_interactions and len(self._augment_met_physics(df_s, cols)[1]) > len(
+            cols
+        ):
+            return None
+        X_met, _ = self._build_met_features(df_s, fit_state=False)
+        Z = _standardize_apply(X_met, self._x_mu[self._n_cal :], self._x_sd[self._n_cal :])
+        # A spline variable owns its linear column and one hinge per knot.
+        if head == "gam":
+            widths = [1 + len(knots) for knots in state["gam_state"]["knots"]]
+        else:
+            widths = [Z.shape[1] // len(cols)] * len(cols)
+        edges = np.cumsum([0, *widths])
+        return {
+            col: Z[:, edges[j] : edges[j + 1]] @ self._coef_met[edges[j] : edges[j + 1]]
+            for j, col in enumerate(cols)
+        }
+
+    def _quadrature_mean(
+        self, anchor: np.ndarray, effect: np.ndarray, n_quad: int = 64
+    ) -> np.ndarray:
+        """Mean of ``decode(anchor[t] + effect[i])`` over the pool rows ``i``, one species.
+
+        The arithmetic of :meth:`normalise`'s exact path, for an anchor and a
+        pool effect that carry only some of the terms.
+        """
+        quad_u = (np.arange(n_quad, dtype=float) + 0.5) / float(n_quad)
+        out = np.full(len(anchor), np.nan)
+        valid = np.isfinite(anchor[:, 0])
+        if not np.any(valid):
+            return out
+        if self._coord_order == "mix_then_warp":
+            z_anchor = anchor * self._z_sd[None, :] + self._z_mu[None, :]
+            delta = np.nanquantile((effect * self._z_sd[None, :])[:, 0], quad_u)
+            grid = z_anchor[valid, 0:1] + delta[None, :]
+            decoded = self._apply_power_decode(grid.reshape(-1, 1)).reshape(-1, n_quad)
+            out[valid] = np.mean(decoded * float(self._W_inv[0, 0]), axis=1)
+        else:
+            zn_anchor = anchor @ self._W_inv.T
+            delta = np.nanquantile((effect @ self._W_inv.T)[:, 0], quad_u)
+            grid = zn_anchor[valid, 0:1] + delta[None, :]
+            z = grid.reshape(-1, 1) * self._z_sd[None, :] + self._z_mu[None, :]
+            decoded = self._apply_power_decode(z).reshape(-1, n_quad)
+            out[valid] = np.mean(decoded, axis=1)
+        return out
+
     def audit(self, df: pd.DataFrame, *, nonlinear: bool = False) -> dict[str, Any]:
         """Run factual separability audit in raw vs learned latent coordinates.
 
@@ -1245,7 +1346,14 @@ class SeparableWorldModel:
 
         df_s = _ensure_datetime_frame(df)
         n = len(df_s)
-        pool_src = _ensure_datetime_frame(pool_df) if pool_df is not None else df_s
+        # Only the meteorology is read from a pool, so one without timestamps will
+        # do; one with them keeps being time-sorted, which fixes the draw order.
+        if pool_df is None:
+            pool_src = df_s
+        elif isinstance(pool_df.index, pd.DatetimeIndex) or "date" in pool_df.columns:
+            pool_src = _ensure_datetime_frame(pool_df)
+        else:
+            pool_src = pool_df
 
         Y_df = df_s[self._species].apply(pd.to_numeric, errors="coerce")
         Y_arr = Y_df.to_numpy(dtype=float)

@@ -123,6 +123,254 @@ def test_cli_deweather_refuses_without_met_vars(tmp_path):
 
 
 @needs_click
+def test_cli_finetune_saves_the_adapted_checkpoint(monkeypatch, tmp_path):
+    """`normet finetune` adapts the checkpoint and writes a directory `--model-path` reads."""
+    from pathlib import Path
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.foundation import Chronos2Estimator
+
+    src = tmp_path / "site.csv"
+    idx = pd.date_range("2024-01-01", periods=100, freq="h")
+    pd.DataFrame({"date": idx, "PM2.5": np.linspace(10.0, 20.0, 100), "t2m": 5.0}).to_csv(
+        src, index=False
+    )
+
+    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    seen = {}
+
+    class _Tuned:
+        def save(self, path):
+            path = Path(path)
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "normet_estimator.json").write_text("{}", encoding="utf-8")
+            return path
+
+    def _fake_finetune(self, df, target, **kwargs):
+        seen.update(kwargs, target=target, rows=len(df))
+        return _Tuned()
+
+    monkeypatch.setattr(Chronos2Estimator, "finetune", _fake_finetune)
+    out = tmp_path / "adapted"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "finetune",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--met-vars",
+            "t2m",
+            "--mode",
+            "lora",
+            "--steps",
+            "5",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["target"] == "PM2.5" and seen["rows"] == 100
+    assert seen["mode"] == "lora" and seen["num_steps"] == 5
+    # The trainer's own checkpoint copy goes to scratch, not the result folder.
+    assert seen["output_dir"] != str(out)
+    assert (out / "normet_estimator.json").exists()
+    assert "read it back with --model-path" in res.output
+
+
+@needs_click
+def test_cli_cluster_trajectories_writes_air_mass_groups(tmp_path):
+    """`normet cluster-trajectories` reads tdumps and writes the four cluster tables."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    def tdump(arrival, dlat, dlon):
+        head = [
+            "     1     1",
+            "    GDAS    20    10     1     0     0",
+            "     1 BACKWARD OMEGA",
+            "     1    20    10     1     0   51.500    -0.100   100.0",
+            "     1 PRESSURE",
+        ]
+        rows = []
+        for a in range(6):
+            when = arrival - pd.Timedelta(hours=a)
+            rows.append(
+                f"{1:6d}     1 {when:%y} {when.month:5d} {when.day:5d} {when.hour:5d}     0"
+                f"     0 {-a:7.1f} {51.5 + dlat * a:8.3f} {-0.1 + dlon * a:8.3f}"
+                f" {100.0 + 10 * a:8.1f}    990.0"
+            )
+        return "\n".join(head + rows) + "\n"
+
+    (tmp_path / "tdump_a").write_text(tdump(pd.Timestamp("2020-10-01"), 0.2, 0.4))
+    (tmp_path / "tdump_b").write_text(tdump(pd.Timestamp("2020-10-02"), -0.2, -0.4))
+    out = tmp_path / "clusters"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "cluster-trajectories",
+            "--tdumps",
+            str(tmp_path / "tdump_*"),
+            "--n-clusters",
+            "2",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    for name in (
+        "cluster_labels.csv",
+        "cluster_centroids.csv",
+        "cluster_summary.csv",
+        "cluster_tsv.csv",
+    ):
+        assert (out / name).exists(), name
+    summary = pd.read_csv(out / "cluster_summary.csv")
+    assert summary["n_trajectories"].sum() == 2
+    assert "trajectories in 2 cluster(s)" in res.output
+    labels = pd.read_csv(out / "cluster_labels.csv")
+    assert list(labels.columns[:2]) == ["date", "traj_cluster"]
+
+
+@needs_click
+def test_cli_screen_aq_flags_and_cleans_the_target(tmp_path):
+    """`normet screen-aq` writes a cleaned table, the flags and their counts."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    values = np.linspace(10.0, 20.0, 40)
+    values[0] = -3.0
+    values[10] = 999.0
+    values[20:28] = 15.0
+    frame = pd.DataFrame(
+        {"date": pd.date_range("2024-01-01", periods=40, freq="h"), "NO2": values, "ws": 3.0}
+    )
+    src = tmp_path / "air.csv"
+    frame.to_csv(src, index=False)
+    out = tmp_path / "screen"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "screen-aq",
+            str(src),
+            "--target",
+            "NO2",
+            "--max-value",
+            "500",
+            "--flatline-window",
+            "6",
+            "--iqr-multiplier",
+            "3",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out / "cleaned.csv").exists() and (out / "flags.csv").exists()
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["n_rows"] == 40 and summary["n_clean"] == 40
+    assert summary["counts"]["flag_negative"] == 1
+    assert summary["counts"]["flag_above_max"] == 1
+    assert summary["counts"]["flag_flatline"] == 8
+    assert summary["counts"]["flag_any"] >= 10
+    assert "flagged rows of 40" in res.output
+
+
+@needs_click
+def test_cli_lag_writes_acf_pacf_and_ccf(tmp_path):
+    """`normet lag` diagnoses a series against a driver and writes the curves."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    t = np.arange(240, dtype=float)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=240, freq="h"),
+            "NO2": np.sin(2 * np.pi * t / 24.0),
+            "temp": np.sin(2 * np.pi * (t + 6.0) / 24.0),
+        }
+    )
+    src = tmp_path / "air.csv"
+    frame.to_csv(src, index=False)
+    out = tmp_path / "lag"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "lag",
+            str(src),
+            "--target",
+            "NO2",
+            "--driver",
+            "temp",
+            "--max-lag",
+            "24",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    for name in ("acf.csv", "pacf.csv", "ccf.csv", "summary.json"):
+        assert (out / name).exists(), name
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["target"] == "NO2" and summary["driver"] == "temp"
+    assert summary["band"] > 0 and summary["n"] > 0
+    assert "suggested AR lag" in res.output
+    assert "leads at lag" in res.output
+
+
+@needs_click
+def test_cli_figure_writes_a_print_sized_pdf(tmp_path):
+    """`normet figure` lays a result out for print and writes the file."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    frame = pd.DataFrame(
+        {
+            "observed": np.linspace(10.0, 20.0, 48),
+            "normalised": np.linspace(9.0, 18.0, 48),
+        },
+        index=pd.date_range("2024-01-01", periods=48, freq="h"),
+    )
+    frame.index.name = "date"
+    src = tmp_path / "normalised.csv"
+    frame.to_csv(src)
+    out = tmp_path / "figure.pdf"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(src),
+            "--kind",
+            "normalise",
+            "--preset",
+            "elsevier",
+            "--format",
+            "pdf",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert out.exists() and out.read_bytes()[:4] == b"%PDF"
+    assert "for Elsevier" in res.output
+
+
+@needs_click
 def test_cli_info_reports_the_foundation_dependencies():
     """`normet info` is where someone checks why the chronos-2 path is unavailable."""
     import json

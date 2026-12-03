@@ -13,26 +13,33 @@ normet --help
 |---|---|
 | `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos-2` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--control-variates` and `--block-mode markov` for variance-reduced resampling |
 | `normet train INPUT` | The first half of `do-all`: prepare the data and fit one model (`nm.build_model`), saved to `--run-path`; `--out` writes its statistics on each split |
-| `normet normalise RUN` | The second half: normalise the record of a saved model (`nm.normalise`); RUN is an archive written by `train` or `do-all --run-path`, whose settings are the defaults |
+| `normet normalise RUN` | The second half: normalise the record of a saved model (`nm.normalise`); RUN is an archive written by `train` or `do-all --run-path`, whose settings are the defaults. `--method auto\|fast\|exact\|mc` chooses the integration route and `--n-strata` its strata |
 | `normet decompose INPUT` | Emission or meteorology decomposition (`nm.decompose`) |
 | `normet deweather INPUT` | Zero-shot meteorological normalisation with Chronos-2 (needs `normet[foundation]`); `--method icn` adds the in-context path, with `--surprise-tau`, and `--save-bank` / `--bank` for offline draw reuse (a supplied `--surprise-tau` re-weights the loaded draws) |
+| `normet finetune INPUT` | Adapt the Chronos-2 checkpoint to one record and save it (`--mode lora` or `full`, `--steps`; needs `normet[finetune]`); the saved directory is read back with `--model-path` by `deweather` and `icn-decompose` |
 | `normet scm INPUT` | Synthetic control on a panel table (`nm.run_scm`); `--backend deweathered` / `transport` for the staged and spillover-adjusted engines |
 | `normet cv INPUT` | Walk-forward cross-validation (`nm.cv_score`) |
 | `normet normalise-ox INPUT` | Conserved $\mathrm{O_x\text{–}NO_x}$ photochemical deweathering (`nm.normalise_ox_invariant`) |
 | `normet normalise-regime INPUT` | Precursor-regime-conditioned deweathering of a secondary pollutant (`nm.normalise_regime_conditioned`) |
 | `normet icn-decompose INPUT` | In-context group Shapley meteorological attribution with Chronos-2 (`nm.icn_decompose`; needs `normet[foundation]`) |
 | `normet shapley-interactions INPUT` | Main effects plus pairwise Grabisch–Roubens Shapley interactions (`nm.shapley_interactions`) |
-| `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it (`nm.make_synthetic_benchmark` / `nm.evaluate_benchmark`) |
+| `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it, with `--evaluate` and a shuffled-weather null (`--shuffle-control`), via `nm.make_synthetic_benchmark` / `nm.evaluate_benchmark` |
 | `normet invert-footprints` | Joint multi-receptor source-footprint inversion from per-site footprint matrices (`nm.invert_multisite_footprints`) |
+| `normet cluster-trajectories` | Group HYSPLIT back-trajectories into air-mass clusters (`nm.cluster_trajectories`): `--tdumps GLOB` reads the endpoints, `--metric euclidean` (Ward over tangent-plane km) or `angle` (Sirois–Bottenheim, with the optional `--backend rust`), `--n-clusters` or the TSV elbow, and optional `--series` with `--value-col` to summarise a target within each group; writes labels, centroids, summary and the TSV table |
+| `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
+| `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
+| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
 | `normet met-features INPUT` | Add meteorological physics features — wind components, ventilation, VPD — and, with `--include-memory`, causal ODE residence integrals per `--group-col` unit (`nm.add_met_physics_features`) |
 | `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`) |
-| `normet trend INPUT` | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one series (`nm.trend`); `--estimator theil-sen` for the slower replicate estimator |
+| `normet trend INPUT` | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one series (`nm.trend`); `--estimator theil-sen` for the slower replicate estimator, `--bootstrap-scheme residual` for residual resampling, and `--aggregate monthly` to trend the monthly means (the scale a 12-point block bootstrap is written for) |
+| `normet trend-breaks INPUT` | Segmented (piecewise) trend: where the record's slope breaks, with per-segment slopes and their intervals (`nm.detect_trend_breaks`); `--max-segments`, `--n-bootstrap`, `--alpha` |
 | `normet rolling INPUT` | Rolling-window normalisation: one model for the record, each window resampled from its own period (`nm.rolling`) |
 | `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`); the archive is what `train` or `do-all --run-path` wrote |
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
-| `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`) |
+| `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction` |
+| `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
 | `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown report |
 | `normet info` | Show the installed version and the available backends |
 
@@ -67,6 +74,16 @@ normet decompose my_site.csv --target PM2.5 \
   --covariates ws,wd,temp,RH,blh,date_unix,day_julian,weekday,hour \
   --method emission --out emission.csv
 
+# Meteorological attribution by physical group, with exact Shapley values
+normet decompose my_site.csv --target PM2.5 \
+  --covariates ws,wd,temp,RH,blh,date_unix,day_julian,weekday,hour \
+  --method meteorology --groups "wind=ws,wd; thermo=temp,RH; blh=blh" \
+  --attribution shapley --out meteorology.csv
+
+# Main effects and pairwise Grabisch-Roubens interactions (exact Shapley)
+normet decompose my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
+  --method meteorology --interactions --out met.csv
+
 # SCM
 normet scm panel.csv --treated MY1 --cutoff 2019-04-01 \
   --date-col date --unit-col code --outcome-col NO2_dw --out scm.csv
@@ -96,6 +113,54 @@ the table given by `--resample-data`. That table needs a column for each resampl
 variable; calendar variables can be derived from its `date` column, rows with a
 missing value are left out, and `do-all --normalise-method dml` requires the `date`
 column.
+
+## Meteorological attribution and its groups
+
+`decompose --method meteorology` attributes observed − normalised to each
+weather variable. `--groups "name=col1,col2; name2=col3"` counts a named group
+as one player, and every meteorological covariate the run names must appear in
+exactly one group. `--attribution sequential|shapley` chooses the split:
+sequential fixes one player at a time and depends on their order; Shapley
+averages each player's effect over every order, exactly over all 2^k coalitions
+for at most 10 players, and `--n-permutations` samples orders for more. The
+default (auto) is Shapley when groups are given and sequential otherwise.
+`--interactions` switches the run to exact Shapley and writes the
+Grabisch–Roubens main effects and pairwise indices -- each pair's joint effect
+beyond its two parts -- beside the decomposition as
+`<out>_interactions.csv` (`--interactions-out` names it). It needs an AutoML
+backend, not Chronos-2; the in-context version is `normet icn-decompose`, and
+`normet shapley-interactions` writes the same summary alone.
+
+## The world-model backend
+
+`train`, `do-all`, `decompose` and `rolling` accept `--backend world_model`: a
+separable latent world model that fits in milliseconds, has no hyperparameters to
+search and averages over the weather by quadrature, without random draws.
+
+```bash
+normet train my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
+  --backend world_model --run-path runs/my_site_wm --out model_statistics.csv
+normet normalise runs/my_site_wm.joblib --out normalised.csv
+normet decompose my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
+  --backend world_model --method meteorology --out meteorology.csv
+```
+
+- It builds its own calendar terms, so calendar covariates are ignored.
+- All of its meteorology is resampled together: `--resample-vars` may only name every
+  weather predictor. `--resample-data` is honoured.
+- `--n-samples` matters only with `--method mc`.
+- `train` saves a model fitted to all rows; its statistics come from a second fit to
+  the training rows.
+- The `--model-config` keys are those of `nm.WorldModelConfig`, not the tree keys.
+- `uncertainty` compares tree models and refuses a world model's archive, and
+  `--normalise-method dml` does not apply to it.
+- `decompose` writes the same columns as for a tree model. `--method meteorology` adds
+  `met_base`, one column per weather variable and `met_noise` (equal to `-met_base`,
+  since the variables account for all of `met_total`). `--method emission` splits the
+  normalised series into `emi_base`, `date_unix`, `day_julian` (records of 180 days or
+  more), `weekday`, `hour` and `emi_noise`. Below a year of record, read `date_unix`
+  and `day_julian` as their sum: the model cannot tell them apart. Correlated weather
+  variables share their effect between them, so read them as a group.
 
 ## Configuration files
 

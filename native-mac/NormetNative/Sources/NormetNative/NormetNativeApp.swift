@@ -52,11 +52,19 @@ struct NormetNativeApp: App {
         }
         await model.connect()
         note("connected info=\(model.info?.version ?? "-") error=\(model.errorText ?? "-")")
-        if let example = options.example {
+        if let path = options.session {
+            await model.loadSession(from: path)
+            note("session loaded table=\(model.tablePath ?? "-") error=\(model.errorText ?? "-")")
+        } else if let example = options.example {
             await model.load(example: example)
             note("loaded example rows=\(model.table?.rows ?? -1) error=\(model.errorText ?? "-")")
         } else if let path = options.open {
             await model.load(path: path)
+        }
+        if let engine = options.engine { model.normaliseEngine = engine }
+        if let method = options.decomposeMethod { model.decomposeMethod = method }
+        if let path = options.decomposition {
+            await model.readDecomposition(path)
         }
         guard let folder = options.snapshot else {
             if let panel = options.panel { model.panel = panel }
@@ -65,9 +73,16 @@ struct NormetNativeApp: App {
         if model.table == nil, let first = model.examples.first {
             await model.load(example: first.key)
         }
+        if let path = options.result {
+            await model.readResult(path)
+        }
+        if let path = options.decomposition {
+            await model.readDecomposition(path)
+        }
         await model.refreshJobs()
         model.showAssistant = options.assistant
-        let written = Snapshot.writeAll(model, to: folder)
+        let written = Snapshot.writeAll(
+            model, to: folder, size: options.snapshotSize ?? Snapshot.size)
         print("wrote \(written) panels to \(folder)")
         exit(0)
     }

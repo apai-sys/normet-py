@@ -45,6 +45,72 @@ struct WorldModelPanel: View {
                         ("tree", language.text("Tree", "树")),
                     ])
             }
+            FormRow(
+                language.text("Species", "物种"),
+                help: language.text(
+                    "A comma-separated list fits the species jointly; empty fits the page's target alone.",
+                    "逗号分隔的物种列表进行联合拟合；留空只拟合本页目标。")
+            ) {
+                TextField(
+                    model.target.isEmpty ? "NO2" : model.target, text: $model.worldTargets
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .frame(maxWidth: 260)
+            }
+            FormRow(
+                language.text("Model", "模型"),
+                help: language.text(
+                    "Separable is the audited latent model; torch is the neural action head. Auto picks the normalisation route.",
+                    "Separable 是经审计的潜模型；torch 为神经气象头。归一化路径可自动选择。")
+            ) {
+                HStack(spacing: 10) {
+                    Segments(
+                        label: language.text("Model", "模型"),
+                        selection: $model.worldModelBackend,
+                        options: [
+                            ("separable", language.text("Separable", "可分离")), ("torch", "Torch"),
+                        ])
+                    Segments(
+                        label: language.text("Normalisation", "归一化"),
+                        selection: $model.worldModelMethod,
+                        options: [
+                            ("auto", language.text("Auto", "自动")),
+                            ("exact", language.text("Exact", "精确")), ("mc", "MC"),
+                        ])
+                }
+            }
+            FormRow(
+                language.text("Draws and seed", "抽样与随机种子"),
+                help: language.text(
+                    "The Monte-Carlo draw count and random seed; 0 keeps the engine's own.",
+                    "蒙特卡洛抽样次数与随机种子；0 使用引擎默认值。")
+            ) {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Draws", "抽样"),
+                        value: $model.worldModelSamples, range: 0...2000, step: 50)
+                    NumberStepper(
+                        label: language.text("Seed", "种子"),
+                        value: $model.worldModelSeed, range: 0...9_999_999, step: 1)
+                }
+            }
+            HStack(spacing: 10) {
+                ToggleChip(
+                    text: language.text("Meteorological interactions", "气象交互项"),
+                    on: model.worldModelInteractions,
+                    help: language.text(
+                        "Adds second-order meteorological terms to the action head.",
+                        "在气象头中加入二阶气象项。")
+                ) { model.worldModelInteractions.toggle() }
+                ToggleChip(
+                    text: language.text("Unpaired", "非配对"),
+                    on: model.worldModelUnpaired,
+                    help: language.text(
+                        "Use the level series instead of the paired/ratio pairing.",
+                        "使用水平序列而非配对/比值。")
+                ) { model.worldModelUnpaired.toggle() }
+            }
             ValueRow(
                 label: language.text("Target", "目标"),
                 value: model.target.isEmpty ? "—" : model.target, mono: true)
@@ -52,9 +118,6 @@ struct WorldModelPanel: View {
                 label: language.text("Meteorology", "气象变量"),
                 value: model.covariateList.isEmpty
                     ? "—" : model.covariateList.joined(separator: ", "), mono: true)
-            FormRow(language.text("Resample draws", "重采样次数")) {
-                SamplesStepper(model: model)
-            }
             Rule()
             ActionRow(
                 title: language.text("Fit the world model", "拟合世界模型"),
@@ -105,6 +168,16 @@ struct NetworkPanel: View {
                         step: 10
                     )
                     .monospacedDigit()
+                }
+                FormRow(
+                    language.text("Regional factors", "区域因子数"),
+                    help: language.text(
+                        "The rank of the shared regional plume; the station-local residuals carry the rest.",
+                        "共享区域羽流的秩；其余由站点局地残差承载。")
+                ) {
+                    NumberStepper(
+                        label: language.text("Regional factors", "区域因子数"),
+                        value: $model.networkFactors, range: 1...6)
                 }
                 FormRow(
                     language.text("Meteorology", "气象变量"),
@@ -191,13 +264,14 @@ struct NetworkPanel: View {
 /// A share of one as a thin bar on its track.
 struct ShareBar: View {
     let fraction: Double
+    var color: Color = Theme.series1
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.accentWash)
                 Capsule()
-                    .fill(Theme.series1)
+                    .fill(color)
                     .frame(width: geometry.size.width * min(max(fraction, 0), 1))
             }
         }
@@ -262,6 +336,66 @@ struct TransportPanel: View {
                         }
                     }
                 }
+                FormRow(
+                    language.text("Panel columns", "面板列名"),
+                    help: language.text(
+                        "A long table's date, unit, value and region columns; a wide table needs only the date. Empty detects them from the header.",
+                        "长表的日期、单元、数值与区域列；宽表只需日期列。留空则按表头识别。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField("date", text: $model.invertDateCol)
+                        TextField("unit", text: $model.invertUnitCol)
+                        TextField("value", text: $model.invertValueCol)
+                        TextField(
+                            language.text("regions", "区域"), text: $model.invertRegionCols)
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 460)
+                }
+                FormRow(
+                    language.text("Spatial penalty", "空间惩罚"),
+                    help: language.text(
+                        "Pulls neighbouring regions' coefficients together over a Haversine graph Laplacian; α 0 fits each region on its own.",
+                        "用 Haversine 图拉普拉斯把相邻区域的系数拉近；α 为 0 时各区域独立拟合。")
+                ) {
+                    HStack(spacing: 8) {
+                        Text("α")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        DecimalField(
+                            label: language.text("Spatial alpha", "空间 α"),
+                            value: $model.invertSpatialAlpha)
+                        DecimalField(
+                            label: language.text("Neighbour scale, km", "邻域尺度（千米）"),
+                            value: $model.invertSpatialScaleKm)
+                        Text(language.text("km", "千米"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if model.invertSpatialAlpha == 0 {
+                            Text(language.text("independent regions", "区域独立"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                FormRow(
+                    language.text("Bootstrap", "自助抽样"),
+                    help: language.text(
+                        "Resamples for the coefficient intervals; 0 skips them, and the seed makes a run reproducible.",
+                        "系数区间的重抽样次数；0 表示跳过，种子保证结果可重复。")
+                ) {
+                    HStack(spacing: 8) {
+                        caption(language.text("resamples", "重抽样"))
+                        NumberStepper(
+                            label: language.text("Replicates", "重复次数"),
+                            value: $model.invertBootstraps, range: 0...1000)
+                        caption(language.text("seed", "种子"))
+                        NumberStepper(
+                            label: language.text("Seed", "种子"),
+                            value: $model.invertSeed, range: 0...999_999)
+                    }
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Invert", "反演"),
@@ -280,7 +414,588 @@ struct TransportPanel: View {
             ReadingCard(
                 title: language.text("The engine's reading", "引擎的解读"),
                 text: model.inversionText, language: language)
+            hysplitCard
+            trajectoryFeaturesCard
+            receptorGridCard
+            clusterCard
+            if model.completed.contains("cluster"), let summary = model.clusterSummary {
+                TrajectoryClustersCard(
+                    summary: summary, centroids: model.clusterCentroids, language: language)
+            }
         }
+    }
+
+    /// The Qt trajectory window's Generate step: run hyts_std itself, so the
+    /// cards below have tdump files to read without leaving the app.
+    private var hysplitCard: some View {
+        Card(
+            language.text("HYSPLIT back-trajectories", "HYSPLIT 后向轨迹"),
+            subtitle: language.text(
+                "Runs a local hyts_std over ARL meteorology for one receptor: every step-hour between the two dates becomes a back-trajectory, and the tdump files the cards below read are left in the work folder.",
+                "调用本机 hyts_std 与 ARL 气象文件生成单受体后向轨迹：两个日期之间每个步长小时一条，tdump 文件留在工作目录供下方卡片读取。")
+        ) {
+            FormRow(
+                language.text("Receptor", "受体"),
+                help: language.text(
+                    "The trajectory ends here; height is metres above ground level.",
+                    "轨迹终点在此；高度为离地米数。")
+            ) {
+                HStack(spacing: 8) {
+                    caption(language.text("lat", "纬度"))
+                    TextField("46.9", text: $model.hysplitLat)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 70)
+                    caption(language.text("lon", "经度"))
+                    TextField("7.4", text: $model.hysplitLon)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 70)
+                    caption(language.text("height", "高度"))
+                    DecimalField(
+                        label: language.text("Height", "高度"), value: $model.hysplitHeight)
+                    caption(language.text("m AGL", "米（离地）"))
+                }
+            }
+            FormRow(
+                language.text("Times", "时刻"),
+                help: language.text(
+                    "Arrival times run from the first date to the second; the backward window needs meteorology from the first arrival time minus the back hours.",
+                    "到达时刻从第一个日期到第二个日期；后向窗口需要从首个到达时刻回溯相应小时数的气象数据。")
+            ) {
+                HStack(spacing: 8) {
+                    TextField("2020-01-01", text: $model.hysplitFrom)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 96)
+                    caption("→")
+                    TextField("2020-01-07", text: $model.hysplitTo)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 96)
+                    caption(language.text("step h", "步长 时"))
+                    NumberStepper(
+                        label: language.text("Step", "步长"),
+                        value: $model.hysplitStepH, range: 1...48)
+                    caption(language.text("back h", "后向 时"))
+                    NumberStepper(
+                        label: language.text("Backward hours", "后向小时"),
+                        value: $model.hysplitHoursBack, range: 1...240, step: 6)
+                    caption(language.text("workers", "并行"))
+                    NumberStepper(
+                        label: language.text("Workers", "并行数"),
+                        value: $model.hysplitWorkers, range: 1...8)
+                }
+            }
+            FormRow(
+                language.text("hyts_std", "hyts_std"),
+                help: language.text(
+                    "The HYSPLIT executable; the app only writes CONTROL/SETUP.CFG and runs it.",
+                    "HYSPLIT 可执行文件；应用只写 CONTROL/SETUP.CFG 并调用它。")
+            ) {
+                HStack(spacing: 10) {
+                    Button {
+                        if let path = chooseFile([.data]) { model.hysplitExec = path }
+                    } label: {
+                        Label(language.text("Choose…", "选择…"), systemImage: "folder")
+                    }
+                    if let exe = model.hysplitExec {
+                        PathChip(path: exe)
+                        Button(language.text("Clear", "清除")) { model.hysplitExec = nil }
+                            .controlSize(.small)
+                    } else {
+                        Text(language.text("not set", "未设置"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            FormRow(
+                language.text("Meteorology", "气象文件"),
+                help: language.text(
+                    "The ARL/GDAS1 folder: every file in it is offered to HYSPLIT, and the coverage check lists the weekly files a run would still need.",
+                    "ARL/GDAS1 目录：其中的文件都会提供给 HYSPLIT，覆盖检查会列出仍缺的周文件。")
+            ) {
+                HStack(spacing: 10) {
+                    Button {
+                        if let path = chooseFolder() { model.hysplitMetDir = path }
+                    } label: {
+                        Label(language.text("Choose…", "选择…"), systemImage: "folder")
+                    }
+                    if let dir = model.hysplitMetDir {
+                        PathChip(path: dir)
+                        Button(language.text("Clear", "清除")) { model.hysplitMetDir = nil }
+                            .controlSize(.small)
+                    } else {
+                        Text(language.text("not set", "未设置"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            FormRow(
+                language.text("Work folder", "工作目录"),
+                help: language.text(
+                    "Where CONTROL files and tdumps are written (one subfolder per run site); the engine's own folder when left empty.",
+                    "CONTROL 文件与 tdump 的写入位置（每个站点一个子目录）；留空则用引擎目录。")
+            ) {
+                HStack(spacing: 10) {
+                    Button {
+                        if let path = chooseFolder() { model.hysplitWorkDir = path }
+                    } label: {
+                        Label(language.text("Choose…", "选择…"), systemImage: "folder")
+                    }
+                    if let dir = model.hysplitWorkDir {
+                        PathChip(path: dir)
+                        Button(language.text("Clear", "清除")) { model.hysplitWorkDir = nil }
+                            .controlSize(.small)
+                    } else {
+                        Text(language.text("engine folder", "引擎目录"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            ActionRow(
+                title: language.text("Check the meteorology", "检查气象覆盖"),
+                symbol: "checkmark.circle",
+                hint: model.hysplitMissingParams() == nil
+                    ? language.text("Name the dates and folder", "请填写日期与目录") : "",
+                running: model.busy,
+                disabled: model.hysplitMissingParams() == nil || model.busy
+            ) {
+                Task { await model.runHysplitMissing() }
+            }
+            if !model.gdasKnown {
+                Text(
+                    language.text(
+                        "A file's name hides the dates it covers, so coverage cannot be judged.",
+                        "有文件名不含日期，无法判断覆盖范围。")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if !model.gdasMissing.isEmpty {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Missing weeks", "缺少周文件"),
+                        value: model.gdasMissing.count.formatted(),
+                        detail: language.text(
+                            "\(model.gdasHave) cached files", "已缓存 \(model.gdasHave) 个文件"))
+                }
+                Text(
+                    model.gdasMissing.prefix(6).joined(separator: ", ")
+                        + (model.gdasMissing.count > 6 ? ", …" : "")
+                )
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            } else if model.gdasHave > 0 {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Cached weeks", "已缓存周文件"),
+                        value: model.gdasHave.formatted(),
+                        detail: language.text("no week missing", "没有缺少的周"))
+                }
+            }
+            ActionRow(
+                title: language.text("Download GDAS1", "下载 GDAS1"),
+                symbol: "arrow.down.circle",
+                hint: model.gdasFetchParams() == nil
+                    ? language.text("Name the dates and folder", "请填写日期与目录") : "",
+                running: model.busy,
+                disabled: model.gdasFetchParams() == nil || model.busy
+            ) {
+                Task { await model.runGDASDownload() }
+            }
+            ActionRow(
+                title: language.text("Run back-trajectories", "运行后向轨迹"),
+                symbol: "wind",
+                hint: model.backTrajectoryParams() == nil
+                    ? language.text(
+                        "Name the receptor, dates, executable and folder",
+                        "请填写受体、日期、可执行文件与气象目录")
+                    : "",
+                running: model.busy,
+                disabled: model.backTrajectoryParams() == nil || model.busy
+            ) {
+                Task { await model.runBackTrajectories() }
+            }
+            if let table = model.hysplitFeaturesTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Receptor times", "受体时刻"),
+                        value: model.hysplitFeaturesRows.formatted())
+                    StatTile(
+                        label: language.text("Features", "特征"),
+                        value: model.hysplitFeaturesCount.formatted())
+                    StatTile(
+                        label: language.text("Sites", "站点"),
+                        value: model.hysplitSites.formatted())
+                    StatTile(
+                        label: language.text("Tdump files", "tdump 文件"),
+                        value: model.hysplitTdumps.formatted())
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+                if let path = model.hysplitFeaturesPath {
+                    PathChip(
+                        path: path,
+                        revealLabel: language.text("Show in Finder", "在访达中显示"))
+                }
+            }
+        }
+    }
+
+    /// The Qt trajectory window's Build step: each tdump trajectory
+    /// collapsed to one row of transport and residence features.
+    private var trajectoryFeaturesCard: some View {
+        Card(
+            language.text("Trajectory features", "轨迹特征"),
+            subtitle: language.text(
+                "Each back-trajectory collapsed to distance, inflow bearing, along-path weather and per-region residence — the table other models train on. Uses the trajectories named on the cluster card.",
+                "每条后向轨迹压缩为距离、来向、沿途气象与各区域停留分数——供模型训练的表。使用聚类卡上填写的轨迹。")
+        ) {
+            FormRow(
+                language.text("Columns", "列"),
+                help: language.text(
+                    "Physics adds straightness, BLH contact, rain and the weighted per-region footprint; the prefix names every column.",
+                    "物理列加入顺直度、边界层接触、降雨与加权区域足迹；前缀命名所有列。")
+            ) {
+                HStack(spacing: 10) {
+                    ToggleChip(
+                        text: language.text("Physics columns", "物理列"),
+                        on: model.trajPhysics,
+                        help: language.text(
+                            "Layer-1 transport descriptors beside the historical column set.",
+                            "在历史列之外加入第一层输运描述符。")
+                    ) { model.trajPhysics.toggle() }
+                    caption(language.text("prefix", "前缀"))
+                    TextField("traj_", text: $model.trajPrefix)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 100)
+                    caption(language.text("shortest", "最短"))
+                    NumberStepper(
+                        label: language.text("Shortest path", "最短路径"),
+                        value: $model.trajMinHours, range: 0...720, step: 6)
+                    Text(
+                        model.trajMinHours > 0
+                            ? language.text("hours", "小时")
+                            : language.text("every path", "全部路径")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            FormRow(
+                language.text("Regions file", "区域文件"),
+                help: language.text(
+                    "Optional GeoJSON or Shapefile of named source regions; residence is counted point-in-polygon rather than by bounding box.",
+                    "可选：命名源区的 GeoJSON 或 Shapefile；按点在多边形内精确统计停留，而非外接框。")
+            ) {
+                HStack(spacing: 10) {
+                    Button {
+                        if let path = chooseFile([.json, .data]) { model.trajRegionFile = path }
+                    } label: {
+                        Label(language.text("Choose…", "选择…"), systemImage: "folder")
+                    }
+                    if let path = model.trajRegionFile {
+                        PathChip(path: path)
+                        Button(language.text("Clear", "清除")) { model.trajRegionFile = nil }
+                            .controlSize(.small)
+                    } else {
+                        Text(language.text("bounding boxes only", "仅外接框"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            ActionRow(
+                title: language.text("Build the features", "生成特征"),
+                symbol: "square.stack.3d.down.right",
+                hint: model.trajectoryFeaturesParams() == nil
+                    ? language.text(
+                        "Name the tdump files on the cluster card", "请在聚类卡上填写 tdump 文件")
+                    : "",
+                running: model.busy,
+                disabled: model.trajectoryFeaturesParams() == nil || model.busy
+            ) {
+                Task { await model.runTrajectoryFeatures() }
+            }
+            if let table = model.trajectoryFeaturesTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Receptor times", "受体时刻"),
+                        value: model.trajectoryFeaturesRows.formatted())
+                    StatTile(
+                        label: language.text("Features", "特征数"),
+                        value: "\(model.trajectoryFeaturesCount)")
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// The Qt trajectory window's receptor map: tdump endpoints weighted by
+    /// BLH contact and matched to a target series at arrival time.
+    private var receptorGridCard: some View {
+        Card(
+            language.text("Receptor grid", "受体网格"),
+            subtitle: language.text(
+                "Trajectory endpoints weighted by boundary-layer contact and mapped onto a lat/lon grid, matched to a target series at each arrival time.",
+                "按边界层接触加权的轨迹端点映射到经纬网格，并按到达时刻匹配目标序列。")
+        ) {
+            FormRow(language.text("Target series", "目标序列")) {
+                FilePickRow(
+                    button: language.text("Choose…", "选择…"),
+                    path: model.receptorSeries,
+                    placeholder: language.text(
+                        "CSV with a date and one value column", "含日期列与一个数值列的 CSV")
+                ) {
+                    if let path = chooseFile([.commaSeparatedText]) {
+                        model.receptorSeries = path
+                    }
+                }
+            }
+            FormRow(
+                language.text("Columns", "列名"),
+                help: language.text(
+                    "The target table's value and date columns; the method is WCWT (concentration weighted) or WPSCF (potential source contribution).",
+                    "目标表的数值与日期列；方法为 WCWT（浓度加权）或 WPSCF（潜在源贡献）。")
+            ) {
+                HStack(spacing: 8) {
+                    TextField("value", text: $model.receptorValueCol)
+                    TextField("date", text: $model.invertDateCol)
+                    Segments(
+                        label: language.text("Method", "方法"),
+                        selection: $model.receptorMethod,
+                        options: [("wcwt", "WCWT"), ("wpscf", "WPSCF")])
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .frame(maxWidth: 460)
+            }
+            FormRow(
+                language.text("Grid", "网格"),
+                help: language.text(
+                    "Cell size in degrees, and how many distinct trajectories a cell needs before its weighted value is kept.",
+                    "单元格度数，以及保留加权值所需的不同轨迹数。")
+            ) {
+                HStack(spacing: 10) {
+                    caption(language.text("cell °", "格宽 °"))
+                    DecimalField(
+                        label: language.text("Cell size", "格宽"), value: $model.receptorGridRes)
+                    caption(language.text("min trajectories", "最少轨迹"))
+                    NumberStepper(
+                        label: language.text("Minimum trajectories", "最少轨迹"),
+                        value: $model.receptorMinCount, range: 1...100)
+                }
+            }
+            ActionRow(
+                title: language.text("Map the receptor grid", "绘制受体网格"),
+                symbol: "map",
+                hint: model.receptorGridParams() == nil
+                    ? language.text(
+                        "Name the tdump files and choose a target series",
+                        "请填写 tdump 文件并选择目标序列")
+                    : "",
+                running: model.busy,
+                disabled: model.receptorGridParams() == nil || model.busy
+            ) {
+                Task { await model.runReceptorGrid() }
+            }
+            if let table = model.receptorGridTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Method", "方法"),
+                        value: model.receptorGridMethodDone.uppercased())
+                    StatTile(
+                        label: language.text("Trajectories matched", "匹配轨迹"),
+                        value: model.receptorGridMatched.formatted())
+                    StatTile(
+                        label: language.text("Grid cells", "网格数"),
+                        value: model.receptorGridCells.formatted())
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// The air-mass clustering: HYSPLIT trajectories grouped by their path in
+    /// tangent-plane km (Ward) or by their directional angles.
+    private var clusterCard: some View {
+        Card(
+            language.text("Air-mass clusters", "气团聚类"),
+            subtitle: language.text(
+                "HYSPLIT back-trajectories grouped by where the air came from; a target can be summarised within each group.",
+                "按气团来向对 HYSPLIT 后向轨迹分组；可汇总每组内的目标值。")
+        ) {
+            FormRow(language.text("Trajectories", "轨迹文件")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(
+                        language.text(
+                            "A tdump file or a glob, e.g. /data/tdump_*",
+                            "单个 tdump 文件或通配符，如 /data/tdump_*"),
+                        text: $model.clusterTdumps
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.callout.monospaced())
+                    .padding(8)
+                    .well()
+                    Button {
+                        chooseTrajectoryFile()
+                    } label: {
+                        Label(
+                            language.text("Choose a tdump…", "选择 tdump 文件…"),
+                            systemImage: "doc.badge.plus")
+                    }
+                    .controlSize(.small)
+                }
+            }
+            FormRow(
+                language.text("Linkage", "连接方式"),
+                help: language.text(
+                    "Ward clusters tangent-plane km positions; the angle path clusters the mean direction of each step (Sirois–Bottenheim).",
+                    "Ward 聚类切平面千米位置；角度方式聚类各步的平均方向（Sirois–Bottenheim）。")
+            ) {
+                HStack(spacing: 10) {
+                    Segments(
+                        label: language.text("Linkage", "连接方式"),
+                        selection: $model.clusterMetric,
+                        options: [
+                            ("euclidean", language.text("Ward (km)", "Ward（千米）")),
+                            ("angle", language.text("Angle", "角度")),
+                        ])
+                    if model.clusterMetric == "angle" {
+                        ToggleChip(
+                            text: language.text("Rust kernel", "Rust 内核"),
+                            on: model.clusterUseRust,
+                            help: language.text(
+                                "Needs the optional normet_rust extension; the result is identical.",
+                                "需要可选的 normet_rust 扩展；结果完全一致。")
+                        ) { model.clusterUseRust.toggle() }
+                    }
+                }
+            }
+            FormRow(
+                language.text("Clusters", "聚类数"),
+                help: language.text(
+                    "0 takes the elbow of the total within-cluster variance.",
+                    "0 表示按组内总方差肘部自动选择。")
+            ) {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Clusters", "聚类数"),
+                        value: $model.clusterCount, range: 0...12)
+                    Text(
+                        model.clusterCount > 1
+                            ? "" : language.text("auto (elbow)", "自动（肘部）")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            FormRow(
+                language.text("Shortest path", "最短路径"),
+                help: language.text(
+                    "Trajectories reaching back less than this are dropped; 0 keeps every path.",
+                    "回溯短于该值的轨迹将被丢弃；0 保留全部路径。")
+            ) {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Shortest path", "最短路径"),
+                        value: $model.clusterMinHours, range: 0...720, step: 6)
+                    Text(
+                        model.clusterMinHours > 0
+                            ? language.text("hours", "小时")
+                            : language.text("every path", "全部路径")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            FormRow(
+                language.text("Shape", "形状"),
+                help: language.text(
+                    "How each path is resampled and weighted: points per trajectory (0 keeps the shortest path's length), and height relative to horizontal km (0 ignores height). The site tags every endpoint for grouping.",
+                    "每条轨迹的重采样点数（0 取最短路径长度），以及高度相对水平千米的权重（0 忽略高度）。站点名为每个端点打标签。")
+            ) {
+                HStack(spacing: 6) {
+                    TextField(
+                        language.text("Site (optional)", "站点（可选）"),
+                        text: $model.clusterSite
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 130)
+                    caption(language.text("points", "点数"))
+                    NumberStepper(
+                        label: language.text("Points", "点数"),
+                        value: $model.clusterPoints, range: 0...720, step: 12)
+                    caption(language.text("max", "最大"))
+                    NumberStepper(
+                        label: language.text("Max clusters", "最大聚类数"),
+                        value: $model.clusterMaxClusters, range: 0...24)
+                    caption(language.text("z-scale", "z 权重"))
+                    DecimalField(
+                        label: language.text("z-scale", "z 权重"),
+                        value: $model.clusterZScale)
+                }
+            }
+            FormRow(
+                language.text("Target summary", "目标汇总"),
+                help: language.text(
+                    "The open table's date and value columns matched to each trajectory's start; the tolerance names how far apart they may be, e.g. 30min or 1h.",
+                    "把打开表格的日期与数值列匹配到每条轨迹的起点；容差给出允许的时间差，如 30min 或 1h。")
+            ) {
+                if model.tablePath != nil && !model.target.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ToggleChip(
+                            text: language.text(
+                                "Summarise \(model.target) within each cluster",
+                                "在各聚类内汇总 \(model.target)"),
+                            on: model.clusterSummarise
+                        ) { model.clusterSummarise.toggle() }
+                        if model.clusterSummarise {
+                            HStack(spacing: 8) {
+                                TextField("date", text: $model.clusterDateCol)
+                                TextField("1h", text: $model.clusterTolerance)
+                            }
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(maxWidth: 220)
+                        }
+                    }
+                } else {
+                    Pill(
+                        text: language.text("open a table to summarise its target", "打开表格后可汇总目标"),
+                        tone: .neutral)
+                }
+            }
+            Rule()
+            ActionRow(
+                title: language.text("Cluster the trajectories", "对轨迹聚类"),
+                symbol: Panel.transport.symbol,
+                hint: model.clusterProblem?.0 ?? "",
+                running: model.busy,
+                disabled: !model.canCluster
+            ) {
+                Task { await model.runClusters() }
+            }
+        }
+    }
+
+    private func chooseTrajectoryFile() {
+        if let path = chooseFile([.data]) { model.clusterTdumps = path }
+    }
+
+    /// A small inline caption for the compact number fields, whose own labels
+    /// are hidden.
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 
     private func addFootprint() {
@@ -289,6 +1004,139 @@ struct TransportPanel: View {
         var text = model.footprintSpecs
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         model.footprintSpecs = text + "\(name)=\(path)"
+    }
+}
+
+/// The cluster result: each group's share and mean movement, and the mean path
+/// the air took into the receptor (the path runs from the receptor back to the
+/// origin, labelled at its far end).
+struct TrajectoryClustersCard: View {
+    let summary: ClusterSummaryPayload
+    let centroids: ClusterCentroidPayload?
+    let language: Language
+
+    var body: some View {
+        Card(
+            language.text("Air-mass clusters", "气团聚类"),
+            subtitle: language.text(
+                "\(summary.totalTrajectories) trajectories in \(summary.rows.count) groups.",
+                "\(summary.totalTrajectories) 条轨迹分为 \(summary.rows.count) 组。")
+        ) {
+            if let centroids, !centroids.paths.isEmpty {
+                ClusterCentroidChart(paths: centroids.paths, shares: shares)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                GridRow {
+                    Text(language.text("Cluster", "聚类"))
+                    Text(language.text("Share", "占比"))
+                        .gridColumnAlignment(.trailing)
+                    Text(language.text("Distance", "距离"))
+                        .gridColumnAlignment(.trailing)
+                    Text(language.text("Inflow", "来流"))
+                        .gridColumnAlignment(.trailing)
+                    Text(language.text("Height", "高度"))
+                        .gridColumnAlignment(.trailing)
+                    if summary.hasTarget {
+                        Text(language.text("Target mean", "目标均值"))
+                            .gridColumnAlignment(.trailing)
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.mutedText)
+                Divider().gridCellUnsizedAxes(.horizontal)
+                ForEach(summary.rows) { row in
+                    GridRow {
+                        Text("C\(row.cluster)").fontWeight(.medium).monospacedDigit()
+                        Text(String(format: "%.0f %%", 100 * row.freq))
+                            .monospacedDigit()
+                            .gridColumnAlignment(.trailing)
+                        Text(measure(row.distanceKm, "%.0f km"))
+                            .monospacedDigit()
+                            .gridColumnAlignment(.trailing)
+                        Text(measure(row.inflowDeg, "%.0f°"))
+                            .monospacedDigit()
+                            .gridColumnAlignment(.trailing)
+                        Text(measure(row.heightM, "%.0f m"))
+                            .monospacedDigit()
+                            .gridColumnAlignment(.trailing)
+                        if summary.hasTarget {
+                            Text(measure(row.targetMean, "%.2f"))
+                                .monospacedDigit()
+                                .gridColumnAlignment(.trailing)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var shares: [Int: Double] {
+        Dictionary(uniqueKeysWithValues: summary.rows.map { ($0.cluster, $0.freq) })
+    }
+
+    private func measure(_ value: Double?, _ format: String) -> String {
+        value.map { String(format: format, $0) } ?? "—"
+    }
+}
+
+/// Each cluster's mean back-trajectory on a longitude–latitude plane.
+struct ClusterCentroidChart: View {
+    let paths: [ClusterPath]
+    let shares: [Int: Double]
+
+    var body: some View {
+        Chart {
+            ForEach(paths) { path in
+                ForEach(path.points) { point in
+                    LineMark(
+                        x: .value("longitude", point.lon),
+                        y: .value("latitude", point.lat),
+                        series: .value("cluster", path.cluster)
+                    )
+                    .foregroundStyle(Theme.series1)
+                    .lineStyle(StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+                }
+                if let origin = path.points.last {
+                    PointMark(
+                        x: .value("longitude", origin.lon),
+                        y: .value("latitude", origin.lat)
+                    )
+                    .foregroundStyle(Theme.series1)
+                    .symbolSize(20)
+                    .annotation(position: .top, spacing: 2) {
+                        Text(label(path.cluster))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Theme.mutedText)
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .frame(minHeight: 240)
+        .accessibilityLabel(
+            "mean back-trajectory of each air-mass cluster, longitude by latitude")
+    }
+
+    private func label(_ cluster: Int) -> String {
+        guard let share = shares[cluster] else { return "C\(cluster)" }
+        return String(format: "C%d %.0f %%", cluster, 100 * share)
     }
 }
 
@@ -333,6 +1181,109 @@ struct SCMPanel: View {
                         .monospacedDigit()
                         .frame(maxWidth: 160)
                 }
+                FormRow(
+                    language.text("Estimator", "估计量"),
+                    help: language.text(
+                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, or the deweathered, transport-adjusted and Chronos-2 variants.",
+                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，或去气象化、输运调整与 Chronos-2 变体。")
+                ) {
+                    Picker(
+                        language.text("Estimator", "估计量"), selection: $model.scmBackend
+                    ) {
+                        ForEach(
+                            [
+                                "ascm", "scm", "mlscm", "abadie", "did", "mcnnm", "robust",
+                                "sdid", "deweathered", "transport", "chronos",
+                            ], id: \.self
+                        ) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 200)
+                }
+                FormRow(
+                    language.text("Donor pool", "供体池"),
+                    help: language.text(
+                        "Comma-separated donor units; empty uses every non-treated unit.",
+                        "逗号分隔的供体单元；留空使用所有非处理单元。")
+                ) {
+                    TextField(
+                        language.text("All non-treated units", "所有非处理单元"),
+                        text: $model.scmDonors)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 300)
+                }
+                FormRow(
+                    language.text("Columns", "列名"),
+                    help: language.text(
+                        "The panel's date, unit and outcome columns; empty keeps date, ID and value.",
+                        "面板的日期、单元与结果列；留空用 date、ID、value。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField("date", text: $model.scmDateCol)
+                        TextField("ID", text: $model.scmUnitCol)
+                        TextField("value", text: $model.scmOutcomeCol)
+                        TextField(
+                            language.text("lat", "纬度"), text: $model.scmLatCol
+                        )
+                        .help(
+                            language.text(
+                                "The panel's latitude column — the donor layout reads it.",
+                                "面板的纬度列——供体布局读取它。"))
+                        TextField(
+                            language.text("lon", "经度"), text: $model.scmLonCol
+                        )
+                        .help(
+                            language.text(
+                                "The panel's longitude column — the donor layout reads it.",
+                                "面板的经度列——供体布局读取它。"))
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 470)
+                }
+                if model.scmBackend == "deweathered" || model.scmBackend == "transport" {
+                    FormRow(
+                        language.text("Covariates", "协变量"),
+                        help: language.text(
+                            "The meteorological columns the staged deweathering reads.",
+                            "分阶段去气象化所用的气象列。")
+                    ) {
+                        TextField("ws, wd, temp, blh", text: $model.scmCovariates)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 320)
+                    }
+                }
+                if model.scmBackend == "deweathered" {
+                    FormRow(language.text("Stage 1", "第一阶段")) {
+                        HStack(spacing: 10) {
+                            Segments(
+                                label: language.text("Deweather method", "去气象方法"),
+                                selection: $model.scmDeweatherMethod,
+                                options: [
+                                    ("dml", "DML"), ("crossfit", "Cross-fit"),
+                                    ("standard", "Standard"),
+                                ])
+                            TextField(
+                                language.text("Resample variables", "重采样变量"),
+                                text: $model.scmResampleVars
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 200)
+                        }
+                    }
+                }
+                if model.scmBackend == "transport" {
+                    FormRow(
+                        language.text("Exposure column", "暴露列"),
+                        help: language.text(
+                            "The column carrying each donor's transport exposure F_j(t).",
+                            "携带各供体输运暴露 F_j(t) 的列。")
+                    ) {
+                        TextField("exposure", text: $model.scmSpilloverColumn)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 240)
+                    }
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Fit the counterfactual", "拟合反事实"),
@@ -352,7 +1303,368 @@ struct SCMPanel: View {
                     language: language,
                     context: [], dashed: ["synthetic"])
             }
+            placeboCard
+            if let series = model.scmPlaceboSeries {
+                SeriesCard(
+                    title: language.text(
+                        "The effect against the placebo band", "效应与安慰剂区间"),
+                    payload: series,
+                    names: series.drawable(placeboDrawable, limit: 6),
+                    language: language,
+                    context: [], dashed: Set(placeboDrawable.dropFirst()))
+            }
+            allUnitsCard
+            inferenceCard
+            robustnessCard
+            similarityCard
+            spatialCard
+            if !model.scmReadingText.isEmpty {
+                ReadingCard(
+                    title: language.text("The fit's diagnostics", "拟合诊断"),
+                    text: model.scmReadingText, language: language)
+            }
         }
+    }
+
+    /// Placebo-in-space: every donor refitted in turn, so the effect is ranked
+    /// against a permutation reference instead of quoted on its own.
+    private var placeboCard: some View {
+        Card(
+            language.text("Placebo test", "安慰剂检验"),
+            subtitle: language.text(
+                "The true effect ranked against placebo refits — in space, each donor treated in turn; in time, earlier pseudo-cutoffs.",
+                "把真实效应与安慰剂重拟合排序——空间上依次把各供体当作处理单元；时间上改用更早的伪截断。")
+        ) {
+            FormRow(
+                language.text("Placebo", "安慰剂"),
+                help: language.text(
+                    "In space, every donor is fitted as a pseudo-treated unit; in time, the fit is repeated at earlier pseudo-cutoffs before the real one.",
+                    "空间：把每个供体依次当作处理单元重新拟合；时间：在真实截断之前的多个伪截断处重复拟合。")
+            ) {
+                HStack(spacing: 10) {
+                    Segments(
+                        label: language.text("Placebo", "安慰剂"),
+                        selection: $model.scmPlaceboPlace,
+                        options: [
+                            ("space", language.text("In space", "空间")),
+                            ("time", language.text("In time", "时间")),
+                        ])
+                    if model.scmPlaceboPlace == "time" {
+                        NumberStepper(
+                            label: language.text("Every, days", "间隔，天"),
+                            value: $model.scmPlaceboEvery, range: 1...90)
+                        Text(language.text("days", "天"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ActionRow(
+                title: language.text("Run the placebo", "运行安慰剂检验"),
+                symbol: "shuffle",
+                hint: placeboMissing,
+                running: model.busy,
+                disabled: model.scmPlaceboParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMPlacebo() }
+            }
+            if model.scmPlaceboSeries != nil {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Placebo p-value", "置换 p 值"),
+                        value: model.scmPlaceboP.map { String(format: "%.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Placebos", "安慰剂次数"),
+                        value: "\(model.scmPlaceboCount)")
+                }
+            }
+        }
+    }
+
+    /// The effect's interval and donor-resampling bands: what the fit pins
+    /// down and what it leaves to the donor pool.
+    private var inferenceCard: some View {
+        Card(
+            language.text("Inference", "推断"),
+            subtitle: language.text(
+                "The effect's own interval, and how far the bands move when the donor pool is resampled.",
+                "效应自身的区间，以及重采样供体池时区间带的移动幅度。")
+        ) {
+            FormRow(
+                language.text("HAC interval", "HAC 区间"),
+                help: language.text(
+                    "The average post-cutoff effect with a Newey-West standard error. The permutation count sets only the p-value floor.",
+                    "截断后平均效应，并用 Newey-West 标准误。置换次数只决定 p 值的下限。")
+            ) {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Permutations", "置换次数"),
+                        value: $model.scmConformalPerm, range: 100...100_000, step: 100)
+                    Text(language.text("permutations", "次"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ActionRow(
+                title: language.text("Conformal interval", "共形区间"),
+                symbol: "function",
+                hint: model.scmPath == nil
+                    ? language.text("Fit the counterfactual first", "请先拟合反事实") : "",
+                running: model.busy,
+                disabled: model.scmConformalParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMConformal() }
+            }
+            if let att = model.scmConformalATT {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("ATT", "ATT"),
+                        value: String(format: "%+.3f", att))
+                    StatTile(
+                        label: language.text("95 % interval", "95% 区间"),
+                        value: Self.intervalText(model.scmConformalLow, model.scmConformalHigh))
+                    StatTile(
+                        label: language.text("p-value", "p 值"),
+                        value: model.scmConformalP.map {
+                            $0 < 0.001 ? "< 0.001" : String(format: "%.3f", $0)
+                        } ?? "—",
+                        detail: language.text(
+                            "\(model.scmConformalPost) post-cutoff points",
+                            "\(model.scmConformalPost) 个截断后点"))
+                }
+            }
+            ActionRow(
+                title: language.text("Event study", "事件研究"),
+                symbol: "chart.xyaxis.line",
+                hint: model.scmPath == nil
+                    ? language.text("Fit the counterfactual first", "请先拟合反事实") : "",
+                running: model.busy,
+                disabled: model.scmEventStudyParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMEventStudy() }
+            }
+            if let series = model.scmEventStudySeries, series.columns["effect"] != nil {
+                SeriesChart(
+                    payload: series, names: ["effect"], language: language, context: [])
+                HStack(spacing: 8) {
+                    PathChip(
+                        path: series.path,
+                        revealLabel: language.text("Show in Finder", "在访达中显示"))
+                    Text(
+                        language.text(
+                            "\(model.scmEventStudyPre) pre-period, \(model.scmEventStudyPost) post-period points",
+                            "前期 \(model.scmEventStudyPre) 点、后期 \(model.scmEventStudyPost) 点"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            Rule()
+            FormRow(
+                language.text("Bands", "区间带"),
+                help: language.text(
+                    "Jackknife refits once per donor; bootstrap draws donor subsamples B times.",
+                    "刀切法对每个供体各重拟合一次；自助法抽取 B 次供体子样本。")
+            ) {
+                HStack(spacing: 10) {
+                    Segments(
+                        label: language.text("Bands", "区间带"),
+                        selection: $model.scmUncertaintyMethod,
+                        options: [
+                            ("jackknife", "Jackknife"), ("bootstrap", "Bootstrap"),
+                        ])
+                    if model.scmUncertaintyMethod == "bootstrap" {
+                        NumberStepper(
+                            label: language.text("Resamples", "重采样"),
+                            value: $model.scmUncertaintyB, range: 20...2_000, step: 10)
+                        Text(language.text("resamples", "次"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ActionRow(
+                title: language.text("Uncertainty bands", "不确定性区间带"),
+                symbol: "waveform.path.ecg",
+                hint: placeboMissing,
+                running: model.busy,
+                disabled: model.scmUncertaintyParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMUncertainty() }
+            }
+            if model.scmUncertaintyPct != nil {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("ATT", "ATT"),
+                        value: model.scmUncertaintyATT.map { String(format: "%+.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Bands exclude zero", "区间带不含零"),
+                        value: model.scmUncertaintyPct.map { String(format: "%.0f%%", $0) } ?? "—",
+                        detail: language.text(
+                            "\(model.scmUncertaintyPost) post-cutoff points",
+                            "\(model.scmUncertaintyPost) 个截断后点"))
+                }
+            }
+        }
+    }
+
+    /// Leave-one-donor-out: how far the remaining weights and the ATT move
+    /// when any single donor is held out.
+    private var robustnessCard: some View {
+        Card(
+            language.text("Donor robustness", "供体稳健性"),
+            subtitle: language.text(
+                "Each donor held out in turn: weight drift and the effect shift the pool carries.",
+                "依次留出每个供体：其余权重的漂移与效应偏移。")
+        ) {
+            ActionRow(
+                title: language.text("Leave one donor out", "留一供体"),
+                symbol: "person.crop.circle.badge.minus",
+                hint: placeboMissing,
+                running: model.busy,
+                disabled: model.scmLooParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMLoo() }
+            }
+            if let table = model.scmLooTable {
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// Donor similarity from Chronos-2 embeddings of the pre-period; the
+    /// ranking can become the donor pool in one action.
+    private var similarityCard: some View {
+        Card(
+            language.text("Donor similarity", "供体相似度"),
+            subtitle: language.text(
+                "Units ranked by how their pre-cutoff dynamics resemble the treated unit's (Chronos-2 embeddings).",
+                "按截断前动态与处理单元的相似度排序（Chronos-2 嵌入）。")
+        ) {
+            ActionRow(
+                title: language.text("Rank the units", "排序所有单元"),
+                symbol: "square.stack.3d.up",
+                hint: placeboMissing,
+                running: model.busy,
+                disabled: model.scmSimilarityParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMSimilarity() }
+            }
+            if let table = model.scmSimilarityTable {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Keep the top", "保留前"),
+                        value: $model.scmSimilarityKeep, range: 1...500)
+                    Text(language.text("most similar", "个最相似"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button(language.text("Use as donors", "用作供体")) {
+                        model.useSimilarDonors()
+                    }
+                    .disabled(model.scmSimilarityUnits.isEmpty || model.busy)
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// Where the donor pool sits around the treated unit: distance, bearing
+    /// and compass coverage, which the weights alone do not say.
+    private var spatialCard: some View {
+        Card(
+            language.text("Donor layout", "供体布局"),
+            subtitle: language.text(
+                "Each donor placed by great-circle distance and bearing from the treated unit — where the counterfactual is borrowed from.",
+                "按与处理单元的大圆距离和方位角放置每个供体——反事实从哪里借来。")
+        ) {
+            ActionRow(
+                title: language.text("Show the layout", "显示布局"),
+                symbol: "location.north.line",
+                hint: model.scmSpatialParams() == nil
+                    ? language.text(
+                        "Name the panel's latitude and longitude columns first",
+                        "请先填写面板的纬度与经度列") : "",
+                running: model.busy,
+                disabled: model.scmSpatialParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMSpatial() }
+            }
+            if model.scmSpatialTable != nil {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Placed", "已定位"),
+                        value: "\(model.scmSpatialPlaced) / \(model.scmSpatialPlaced + model.scmSpatialMissing)")
+                    StatTile(
+                        label: language.text("Pool centroid", "池质心"),
+                        value: model.scmSpatialOffsetKm.map { String(format: "%.0f km", $0) } ?? "—",
+                        detail: model.scmSpatialBearing.map {
+                            String(format: language.text("%.0f° from north", "北偏 %.0f°"), $0)
+                        } ?? "")
+                    StatTile(
+                        label: language.text("Compass coverage", "罗盘覆盖"),
+                        value: model.scmSpatialFraction.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
+                }
+                if let table = model.scmSpatialTable {
+                    PreviewGrid(columns: table.columns, rows: table.preview)
+                }
+            }
+        }
+    }
+
+    /// "low to high" for a tile, tolerating a one-sided or missing interval.
+    private static func intervalText(_ low: Double?, _ high: Double?) -> String {
+        guard let low, let high else { return "—" }
+        return String(format: "%+.3f to %+.3f", low, high)
+    }
+
+    /// Every unit fitted in turn: the treated effect ranked against the
+    /// pseudo-effects, the Qt window's All Units tab.
+    private var allUnitsCard: some View {
+        Card(
+            language.text("All units", "所有单元"),
+            subtitle: language.text(
+                "Every unit fitted in turn as the treated unit — the true effect ranked against the pseudo-effects.",
+                "依次把每个单元当作处理单元拟合——把真实效应与伪效应排序。")
+        ) {
+            ActionRow(
+                title: language.text("Fit every unit", "拟合所有单元"),
+                symbol: "list.number",
+                hint: placeboMissing,
+                running: model.busy,
+                disabled: model.scmAllParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMAll() }
+            }
+            if let table = model.scmAllTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Pseudo-p", "伪 p 值"),
+                        value: model.scmAllPseudoP.map { String(format: "%.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Rank", "排名"),
+                        value: model.scmAllRank.map { "\($0) / \(model.scmAllUnits)" } ?? "—")
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// The lines the placebo chart draws: the in-space band has a mean line,
+    /// the in-time band only its quantiles.
+    private var placeboDrawable: [String] {
+        model.scmPlaceboPlace == "time"
+            ? ["effect", "p10", "p90", "p2_5", "p97_5"]
+            : ["effect", "mean", "p10", "p90", "p2_5", "p97_5"]
+    }
+
+    private var placeboMissing: String {
+        if model.panelPath == nil { return language.text("Choose a panel table", "请选择面板表格") }
+        if model.treatedUnit.isEmpty {
+            return language.text("Name the treated unit", "请填写处理单元")
+        }
+        if model.cutoff.isEmpty {
+            return language.text("Give the cutoff date", "请填写截断日期")
+        }
+        return ""
     }
 
     private var missing: String {

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,11 +21,12 @@ from ..analysis.normalise import (
     _CROSSFIT_DEFAULT_EMBARGO,
     CrossFitNormaliseResult,
     _back_transform_values,
+    _world_model_met_cols,
     crossfit_normalise,
     dml_normalise,
     normalise,
 )
-from ..core.exceptions import ConfigError
+from ..core.exceptions import ConfigError, DataError
 from ..foundation.estimator import (
     CHRONOS_BACKEND,
     resolve_n_samples,
@@ -40,7 +41,10 @@ from ..utils.prepare import (
     impute_values,
     log1p_target,
     prepare_data,
+    split_into_sets,
 )
+from ..world_model._common import _ensure_datetime_frame
+from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
 
 log = get_logger(__name__)
 
@@ -502,6 +506,95 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
     return res.normalised, res, df_prep
 
 
+def _fit_world_model(
+    df: pd.DataFrame, targets: list[str], met_cols: list[str], cfg: SingleConfig
+) -> SeparableWorldModel:
+    """Fit a world model on every row of *df*, as :func:`do_all` does."""
+    settings = dict(cfg.model_config or {})
+    unknown = sorted(set(settings) - {f.name for f in fields(WorldModelConfig)})
+    if unknown:
+        raise ConfigError(
+            f"`model_config` has no world-model setting named {unknown}; "
+            f"it takes {sorted(f.name for f in fields(WorldModelConfig))}."
+        )
+    settings.setdefault("seed", int(cfg.seed))
+    return fit_world_model(df, targets, met_cols, config=WorldModelConfig(**settings))
+
+
+def _normalise_world_model(
+    df: pd.DataFrame, model: SeparableWorldModel, cfg: SingleConfig
+) -> pd.DataFrame:
+    """Normalise with a world model as :func:`do_all` does.
+
+    ``normet normalise`` calls this too. The integration is deterministic unless
+    ``method="mc"``, so ``n_samples`` and ``seed`` move nothing otherwise.
+    """
+    method = str(cfg.method).lower()
+    result = model.normalise(
+        df,
+        n_samples=int(cast(int, cfg.n_samples)),
+        paired=bool(cfg.paired),
+        pool_df=cfg.resample_df,
+        quantiles=cfg.return_quantiles,
+        seed=int(cfg.seed),
+        method=(
+            "mc"
+            if method == "mc"
+            else ("exact" if method in ("exact", "fast", "quantized") else "auto")
+        ),
+    )
+    return result.to_normet_frame(result.species[0] if len(result.species) == 1 else None)
+
+
+def _train_world_model(
+    df: pd.DataFrame, cfg: SingleConfig
+) -> tuple[pd.DataFrame, SeparableWorldModel, pd.DataFrame | None]:
+    """The prepared table, the model and its statistics, for ``normet train``.
+
+    The model returned is fitted on every row, so normalising it gives what
+    :func:`do_all` gives. A model scored on rows it was fitted to says little,
+    so the statistics come from a second fit, to the training rows alone, of
+    its predictions at each row's own date and weather.
+    """
+    target = cfg.target_cols[0]
+    work = _ensure_datetime_frame(df)
+    if target not in work.columns:
+        raise DataError(f"`df` does not contain the target column {target!r}.")
+    met_cols = _world_model_met_cols(work, cfg.covariates, cfg.variables_resample)
+    taken = [c for c in met_cols if c in ("date", "set", "value", target)]
+    if taken:
+        raise ConfigError(f"{taken} cannot be a meteorological predictor.")
+    frame = work[[target, *met_cols]].rename(columns={target: "value"})
+    frame.insert(0, "date", work.index)
+    frame = split_into_sets(
+        frame.reset_index(drop=True),
+        cfg.split_method,
+        cfg.train_fraction,
+        cfg.seed,
+        embargo=_prepare_embargo(cfg.embargo),
+        _copy=False,
+    )
+    model = _fit_world_model(frame, ["value"], met_cols, cfg)
+
+    stats: pd.DataFrame | None = None
+    try:
+        held_out = _fit_world_model(frame[frame["set"] == "training"], ["value"], met_cols, cfg)
+    except ValueError as exc:
+        log.warning("No held-out statistics: %s", exc)
+    else:
+
+        def _predict(_: object, rows: pd.DataFrame) -> np.ndarray:
+            return held_out._factual(rows)[:, 0]
+
+        stats = modStats(frame, held_out, statistic=None, predictor=_predict)
+    log.info(
+        "World model fitted on %d rows with %d meteorological predictors",
+        len(frame),
+        len(met_cols),
+    )
+    return frame, model, stats
+
+
 def _prepare_embargo(embargo: int | None) -> int:
     """Map :attr:`SingleConfig.embargo`'s ``None`` sentinel to 0 for ``prepare_data``.
 
@@ -767,50 +860,29 @@ def do_all(
     if _cfg.covariates is None:
         raise ValueError("covariates must be provided")
 
-    if _cfg.normalise_method == "dml":
-        return _do_all_dml(df, _cfg)
-
     if str(_cfg.backend).lower() == "world_model":
-        from ..analysis.normalise import _is_time_feature
-        from ..world_model.latent_wm import WorldModelConfig, fit_world_model
-
-        met_cols = (
-            [str(c) for c in _cfg.variables_resample if c in df.columns]
-            if _cfg.variables_resample is not None
-            else [
-                str(c) for c in _cfg.covariates if c in df.columns and not _is_time_feature(str(c))
-            ]
-        )
+        if _cfg.normalise_method == "dml":
+            raise ConfigError(
+                "`normalise_method='dml'` trains its own regression backend; "
+                "backend='world_model' normalises with the world model itself."
+            )
         # A list of targets fits one joint model over all of them: the latent
         # space is additive per species, so a shared meteorological action is
         # estimated once and the species' residual cross-correlation is the
         # fitted one rather than two independent fits'. A single target keeps
         # the historical single-species frame.
-        target_cols = list(_cfg.target_cols)
-        wm_kwargs = dict(_cfg.model_config or {})
-        wm_kwargs.setdefault("seed", int(_cfg.seed))
-        wm = fit_world_model(df, target_cols, met_cols, config=WorldModelConfig(**wm_kwargs))
-        wm_method = (
-            "mc"
-            if str(_cfg.method).lower() == "mc"
-            else ("exact" if str(_cfg.method).lower() in ("exact", "fast", "quantized") else "auto")
-        )
-        wm_res = wm.normalise(
-            df,
-            n_samples=int(_cfg.n_samples),
-            paired=bool(_cfg.paired),
-            quantiles=_cfg.return_quantiles,
-            seed=int(_cfg.seed),
-            method=wm_method,
-        )
-        out = wm_res.to_normet_frame(target_cols[0] if len(target_cols) == 1 else None)
+        met_cols = _world_model_met_cols(df, _cfg.covariates, _cfg.variables_resample)
+        wm = _fit_world_model(df, list(_cfg.target_cols), met_cols, _cfg)
+        out = _normalise_world_model(df, wm, _cfg)
         log.info(
-            "do_all (world_model %s) finished: %d timestamps, %d species",
-            wm_method,
+            "do_all (world_model) finished: %d timestamps, %d species",
             len(out),
-            len(target_cols),
+            len(_cfg.target_cols),
         )
         return out, wm, df
+
+    if _cfg.normalise_method == "dml":
+        return _do_all_dml(df, _cfg)
 
     if _cfg.cross_fit:
         paired_opt: bool | str = (

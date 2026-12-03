@@ -185,6 +185,84 @@ enum PaletteCatalog {
         )
         all.append(
             PaletteCommand(
+                id: "act-screen",
+                title: model.language.text("Screen the target (QA/QC)", "筛查目标（QA/QC）"),
+                altTitle: "Screen the target (QA/QC) 筛查目标（QA/QC）",
+                detail: "screen-aq",
+                altDetail: "Action 操作",
+                symbol: "checklist",
+                run: { m in
+                    m.panel = .data
+                    Task { await m.runScreen() }
+                }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-lag",
+                title: model.language.text("Diagnose the lag structure", "诊断滞后结构"),
+                altTitle: "Diagnose the lag structure 诊断滞后结构",
+                detail: "lag",
+                altDetail: "Action 操作",
+                symbol: "waveform.path",
+                run: { m in
+                    m.panel = .data
+                    Task { await m.runLag() }
+                }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-cluster",
+                title: model.language.text("Cluster the trajectories", "对轨迹聚类"),
+                altTitle: "Cluster the trajectories 对轨迹聚类",
+                detail: "cluster-trajectories",
+                altDetail: "Action 操作",
+                symbol: "wind",
+                run: { m in
+                    m.panel = .transport
+                    Task { await m.runClusters() }
+                }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-figure",
+                title: model.language.text("Lay out the figure for print", "排版期刊图"),
+                altTitle: "Lay out the figure for print 排版期刊图",
+                detail: "figure",
+                altDetail: "Action 操作",
+                symbol: "aspectratio",
+                run: { m in
+                    m.panel = .report
+                    Task { await m.runFigure() }
+                }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-export",
+                title: model.language.text("Export the current result", "导出当前结果"),
+                altTitle: "Export the current result 导出当前结果",
+                detail: "csv export",
+                altDetail: "Action 操作",
+                symbol: "square.and.arrow.down",
+                run: { m in NormetFileActions.exportResultDialog(m) }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-export-table",
+                title: model.language.text("Export the working table", "导出工作表格"),
+                altTitle: "Export the working table 导出工作表格",
+                detail: "csv export",
+                altDetail: "Action 操作",
+                symbol: "tablecells",
+                run: { m in NormetFileActions.exportTableDialog(m) }
+            )
+        )
+        all.append(
+            PaletteCommand(
                 id: "act-methods",
                 title: model.language.text("Write the Methods paragraph", "生成方法学段落"),
                 altTitle: "Write the Methods paragraph 生成方法学段落",

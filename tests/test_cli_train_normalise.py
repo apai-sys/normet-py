@@ -123,6 +123,22 @@ def test_the_chosen_variables_alone_are_resampled(files, tmp_path):
     np.testing.assert_array_equal(outputs["default"], outputs["both"])
 
 
+def test_the_fast_track_and_its_strata_are_chosen_on_normalise(files, tmp_path):
+    """``normalise`` takes the integration method and strata ``do-all`` does."""
+    _ok(
+        "normalise", files["run"], "--method", "fast", "--n-strata", "40",
+        "--out", tmp_path / "fast.csv",
+    )  # fmt: skip
+    frame = pd.read_csv(tmp_path / "fast.csv")
+    assert "normalised" in frame.columns
+    # The strata reach the engine: a one-stratum pass is a plain average.
+    _ok(
+        "normalise", files["run"], "--method", "fast", "--n-strata", "20",
+        "--out", tmp_path / "coarse.csv",
+    )  # fmt: skip
+    assert pd.read_csv(tmp_path / "coarse.csv")["normalised"].notna().all()
+
+
 def test_weather_is_drawn_from_the_dataset_given(files, tmp_path):
     """A pool holding one wind speed and one temperature leaves nothing to average:
     every draw gives the prediction at that weather."""

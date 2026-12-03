@@ -495,6 +495,102 @@ def cv_reading(scores: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
+def separability_report(diag: Any, lang: str = "en") -> str:
+    """The separability certificate as text, from :func:`diagnose_normalisation`.
+
+    The window shows this after a normalisation because no single number in the
+    normalised series says whether its counterfactual can be trusted: the
+    weather-removal fraction can be high while the factual residual still
+    carries meteorological structure, and it is that residual structure that
+    turns into action-contrast bias. The library's own warnings are quoted as
+    they are; the verdict line only classifies them.
+    """
+    zh = lang == "zh"
+    lines: list[str] = []
+    wrf = float(diag.wrf_linear)
+    wrf_nl = diag.wrf_nonlinear
+    if zh:
+        lines.append(
+            f"气象去除比（线性）：{wrf:.3f}"
+            + (f"；非线性：{float(wrf_nl):.3f}" if wrf_nl is not None else "")
+        )
+    else:
+        lines.append(
+            f"Weather removed (linear): {wrf:.3f}"
+            + (f"; nonlinear: {float(wrf_nl):.3f}" if wrf_nl is not None else "")
+        )
+    r2o, r2n = float(diag.r2_met_observed_linear), float(diag.r2_met_normalised_linear)
+    if zh:
+        lines.append(f"气象可解释的方差：观测 {r2o:.3f} → 归一化后 {r2n:.3f}")
+    else:
+        lines.append(
+            f"Variance the meteorology explains: observed {r2o:.3f} → normalised {r2n:.3f}"
+        )
+    if diag.support_fraction is not None:
+        support = float(diag.support_fraction)
+        extrap = diag.extrapolation_rate
+        if zh:
+            text = f"气象支撑：{support:.3f}"
+            if extrap is not None:
+                text += f"；kNN 外推率 {float(extrap):.3f}"
+        else:
+            text = f"Marginal support: {support:.3f}"
+            if extrap is not None:
+                text += f"; kNN extrapolation rate {float(extrap):.3f}"
+        lines.append(text)
+    cf = diag.counterfactual_diagnostics
+    if isinstance(cf, dict) and cf:
+        keys = [
+            ("rc_score_linear", "RC 得分（线性）" if zh else "RC score (linear)"),
+            ("rc_score_linear_upper95", "RC 得分 95% 上界" if zh else "RC score 95% upper bound"),
+            ("rc_score_last_block", "最后一块 RC 得分" if zh else "RC score, last block"),
+            (
+                "interaction_rho_lb_raw",
+                "交互下界（原始）" if zh else "Interaction bound (raw)",
+            ),
+            ("interaction_rho_lb_log", "交互下界（log）" if zh else "Interaction bound (log)"),
+            ("optimal_power_gamma", "推荐幂次" if zh else "Recommended power"),
+            ("floor_saturation_rate", "下限饱和率" if zh else "Floor saturation"),
+            ("ceiling_saturation_rate", "上限饱和率" if zh else "Ceiling saturation"),
+            ("residual_fresh_share", "非持续残差占比" if zh else "Non-persistent residual share"),
+        ]
+        shown = [(label, cf[key]) for key, label in keys if cf.get(key) is not None]
+        if shown:
+            lines.append("")
+            lines.append("反事实可分离性：" if zh else "Counterfactual separability:")
+            width = max(len(label) for label, _ in shown)
+            for label, value in shown:
+                try:
+                    lines.append(f"  {label.ljust(width)}  {float(value):.3f}")
+                except (TypeError, ValueError):
+                    lines.append(f"  {label.ljust(width)}  {value}")
+    else:
+        lines.append(
+            "没有反事实基线：无法计算残差可分离性（标准归一化会按模型取事实预测）。"
+            if zh
+            else "No factual baseline: the residual separability could not be computed."
+        )
+    warns = list(diag.warnings)
+    if warns:
+        lines.append("")
+        lines.append("需要注意：" if zh else "Warnings:")
+        lines.extend(f"  - {w}" for w in warns)
+        verdict = (
+            "读趋势前先处理上面这些：残差里仍有气象结构时，反事实会带偏。"
+            if zh
+            else "Read the trend only after these: residual meteorological structure biases "
+            "the counterfactual."
+        )
+    else:
+        verdict = (
+            "没有触发任何检查：在这条记录上，反事实是站得住的。"
+            if zh
+            else "No check fired: on this record the counterfactual holds up."
+        )
+    lines += ["", verdict]
+    return "\n".join(lines)
+
+
 def trend_reading(res: Any, name: str = "series") -> str:
     """A trend analysis on a series (normet.trend result): its direction and the
     Mann-Kendall test, the slope with its interval, and -- where the record is

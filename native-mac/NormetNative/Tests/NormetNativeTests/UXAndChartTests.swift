@@ -18,6 +18,18 @@ struct UXAndChartTests {
         #expect(PaletteSearch.matches(cmds, query: "世界").map(\.id) == ["a", "c"])
     }
 
+    @Test @MainActor func the_palette_offers_the_new_finished_step_actions() {
+        let model = AppModel()
+        let ids = Set(PaletteCatalog.commands(model).map(\.id))
+        // The QA/QC screen, lag diagnosis, trajectory clustering and print
+        // figure are reachable from ⌘K, not only from their cards.
+        #expect(
+            ids.isSuperset(of: [
+                "act-screen", "act-lag", "act-cluster", "act-figure", "act-export",
+                "act-export-table",
+            ]))
+    }
+
     @Test func chart_lookup_clamps_indices_and_formats_iso_readout() throws {
         let raw = try JSONDecoder().decode(
             JSONValue.self,

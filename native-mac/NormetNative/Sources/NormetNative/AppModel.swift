@@ -149,8 +149,24 @@ final class AppModel {
     // Table
     var examples: [ExampleTable] = []
     var table: TableSummary?
+    /// The working table every job reads: the file opened, or the one an attach
+    /// and the Exclude box built from it.
     var tablePath: String?
     var tableReading: String = ""
+    /// The file the working table is made from: the table opened, or the last
+    /// attach's result (before the Exclude box is applied).
+    var sourcePath: String?
+    /// The Exclude box's lines. Applying them leaves the rows out of every step.
+    var exclusionText: String = ""
+    var exclusionSpans: [ExclusionSpan] = []
+    var rowsLeftOut: Int = 0
+    /// The meteorology table last attached, and what it added.
+    var metAttachment: MetAttachment?
+    /// The trajectory feature table last joined, and what it added.
+    var trajectoryJoin: TrajectoryJoin?
+    /// Bumped whenever the working table's rows change: a model fitted at another
+    /// revision was fitted on other rows.
+    var tableRevision = 0
 
     // The run's settings
     var target: String = ""
@@ -164,9 +180,38 @@ final class AppModel {
     var flaml = FlamlSettings()
     var split = SplitSettings()
     var samples: Int = 100
-    /// How Normalise works: "standard" (Monte Carlo over the trained model) or
-    /// "dml" (its own out-of-fold models).
+    /// How Normalise was asked to work: "standard" (the trained model, averaged
+    /// without random draws: the fast track), "mc" (the trained model, random draws)
+    /// or "dml" (its own out-of-fold models). `effectiveEngine` is what would run.
     var normaliseEngine: String = "standard"
+    /// How the fast track integrates the weather: the engine's own route
+    /// ("auto"), the deterministic stratified track ("fast"), or the world
+    /// model's analytical quadrature ("exact"). Monte Carlo is its own engine.
+    var normaliseIntegration: String = "auto"
+    /// The strata the fast track averages over.
+    var normaliseStrata: Int = 160
+    /// The DML path's variance reduction and autocorrelation-aware draws.
+    var normaliseControlVariates = false
+    var normaliseBlockMode: String = "independent"
+    var normaliseBlockHours: Int = 0
+    var normaliseDMLCutoffDays: Double = 0
+    var normaliseDMLHarmonics: Int = 0
+    /// The chemistry engines read named species columns of the working table. An
+    /// empty NO column means the table has no NO leg, which the Ox engine accepts;
+    /// `oxO3Column` and `oxNO2Column` empty mean nothing can run yet.
+    var oxO3Column: String = ""
+    var oxNO2Column: String = ""
+    var oxNOColumn: String = ""
+    var oxUnit: String = "ug_m3"
+    /// The primary tracers whose de-weathered trajectories condition the regime.
+    var regimePrecursors: Set<String> = []
+    /// The DML settings the chemistry engines share; 0 keeps the engine's own.
+    var chemCutoffDays: Double = 0
+    var chemSplits: Int = 0
+    var chemLogTransform = false
+    var chemUnpaired = false
+    /// Also write the engine's intermediate pairing tables beside the result.
+    var chemWritePairs = false
     /// Where the analyst's choice of resampled variables differs from the engine's
     /// default, which is every predictor but the calendar.
     var resampleOverrides: [String: Bool] = [:]
@@ -176,7 +221,76 @@ final class AppModel {
     var poolTable: TableSummary?
     /// Which part `decompose` attributes: "emission" or "meteorology".
     var decomposeMethod: String = "emission"
+    /// How a meteorological run splits observed minus normalised among the players:
+    /// "auto" (Shapley when the group field names any, else sequential), "sequential"
+    /// (one at a time; the split depends on the order) or "shapley" (every order).
+    var decomposeAttribution: String = "auto"
+    /// Named groups as `name=col1,col2;name2=col3`, the form the CLI takes. A
+    /// ticked covariate named in no group is a player of its own; empty attributes
+    /// every covariate alone.
+    var decomposeGroups: String = ""
+    /// Also compute the second-order Grabisch–Roubens indices, from the exact
+    /// Shapley coalition bank the meteorology run already evaluates.
+    var decomposeInteractions: Bool = false
+    /// Sampled-Shapley budgets for more than ten players; 0 keeps the exact path.
+    var decomposePermutations: Int = 0
+    /// Which engine attributes a meteorological decomposition: "automl" (the
+    /// Model page's backend) or "chronos" (Chronos-2 in context, `icn-decompose`).
+    var decomposeEngine: String = "automl"
+    /// The ICN estimate a Chronos-2 decomposition attributes: the counterfactual
+    /// "level" or the event-preserving "paired" contrast.
+    var decomposeEstimate: String = "level"
+    /// The Chronos-2 zero-shot engine fits nothing, and each draw is a full
+    /// forward pass, so it keeps a draw count of its own (the library's 8) rather
+    /// than the tree default of 100. `chronosMode` is "deweather" (past and
+    /// future weather resampled) or "icn" (future-only in-context normalisation).
+    var chronosMode: String = "deweather"
+    /// The ICN estimate: the counterfactual "level" or the event-preserving
+    /// "paired" contrast.
+    var chronosEstimate: String = "level"
+    /// Run the ICN in log1p space, where the pairing is additive and the result
+    /// cannot go negative.
+    var chronosLogTransform = false
+    /// Gate anchor draws by the anchor's own error, and the scale that decides how
+    /// fast the gate closes.
+    var chronosGateSurprise = false
+    var chronosSurpriseTau: Double = 1.0
+    var chronosDraws: Int = 8
+    /// torch's device: "auto" (cuda, else mps, else cpu), or one named.
+    var chronosDevice: String = "auto"
+    /// 0 keeps the checkpoint's own context and prediction lengths.
+    var chronosContextLength: Int = 0
+    var chronosPredictionLength: Int = 0
+    /// Empty keeps the engine's interval levels.
+    var chronosQuantiles: String = ""
+    /// Keep the raw draws of an ICN run, and read a stored set back instead of
+    /// sampling again (the bank branch re-aggregates on CPU).
+    var chronosSaveBank = false
+    var chronosBankPath: String?
+    /// A saved Chronos-2 checkpoint or LoRA adapter directory; nil for the
+    /// published checkpoint.
+    var chronosModelPath: String?
+    /// Fine-tuning the checkpoint to this record: "lora" adapts low-rank
+    /// weights, "full" updates every parameter; `finetuneOutput` is the folder
+    /// the adapted estimator is written to, and becomes the checkpoint when the
+    /// job finishes.
+    var finetuneMode: String = "lora"
+    var finetuneSteps: Int = 1000
+    /// 0 keeps the trainer's own batch size and learning rate.
+    var finetuneBatchSize: Int = 0
+    var finetuneLearningRate: Double = 0
+    var finetuneOutput: String?
     var metHead: String = "gam"
+    /// The world model's joint species list; empty fits the page's target alone.
+    var worldTargets: String = ""
+    var worldModelBackend: String = "separable"
+    /// 0 keeps the engine's draw count.
+    var worldModelSamples: Int = 0
+    var worldModelMethod: String = "auto"
+    var worldModelInteractions = false
+    var worldModelUnpaired = false
+    /// 0 keeps the engine's seed.
+    var worldModelSeed: Int = 0
 
     // The engine's work
     var job: JobStatus?
@@ -204,12 +318,72 @@ final class AppModel {
     // The other steps' own results
     var decompositionSeries: SeriesPayload?
     var decompositionReading: String = ""
+    var decompositionComponents: ComponentPayload?
+    /// The main effects and pairwise interactions `--interactions` wrote beside
+    /// the decomposition, and the engine's reading of that table.
+    var decompositionInteractions: TableSummary?
+    var decompositionInteractionsReading: String = ""
+    /// The meteorological contributions that have a panel.
+    var shownContributions: Set<String> = []
     var eventsTable: TableSummary?
     var eventsReading: String = ""
+
+    // How an episode is flagged
+    var eventsMethod: String = "iqr"
+    var eventsK: Double = 3.0
+    var eventsAlpha: Double = 0.01
+    var eventsMinLength: Int = 3
+    var eventsDirection: String = "both"
+    /// Adaptive conformal inference for the Chronos-2 event method.
+    var eventsAdaptive = false
+    var eventsContextLength: Int = 0
+    var eventsPredictionLength: Int = 0
 
     // Trend
     var trendText: String = ""
     var trendResult: TrendNumbers?
+    var trendSeasonal: String = "auto"
+    var trendSegments: Int = 1
+    var trendBootstrap: Int = 1000
+    var trendAggregate: String = "none"
+    var trendScheme: String = "moving"
+    var trendEstimator: String = "ols"
+    var trendBlock: Int = 0
+    var trendBreaks: [TrendSegment] = []
+    var trendBreaksP: Double?
+    var trendBreaksSignificant = false
+    var trendBreakAt: String = ""
+
+    // Rolling and the multi-scale family
+    var rollingWindowDays: Int = 14
+    var rollingStepDays: Int = 7
+    var rollingSamples: Int = 100
+    /// Window fits in parallel; 0 lets the engine choose.
+    var rollingCores: Int = 0
+    var multiscaleSeries: SeriesPayload?
+    var multiscaleBands: [MultiscaleBand] = []
+    var multiscaleNotes: [String] = []
+    var multiscaleDominant: String?
+    var multiscaleFastDays: Int = 14
+    var multiscaleMesoDays: Int = 90
+    var multiscaleSlowDays: Int = 365
+    var multiscaleSamples: Int = 100
+
+    // The separability certificate of the normalised series
+    var separabilityText: String = ""
+    var separabilityRows: [DiagnosticRow] = []
+    var separabilityWarnings: [String] = []
+    var separabilityWrf: Double?
+    /// Whether the certificate also fits the nonlinear weather-response bound.
+    var separabilityNonlinear = true
+    var separabilitySeed: Int = 0
+    /// The physics features added to the working table, when they were.
+    var featureAddition: FeatureAddition?
+    /// The met-features job's own dials: the unit column the memory state
+    /// resets per, its time constant, and the temperature unit.
+    var metFeatureGroup = ""
+    var metFeatureTau: Double = 12
+    var metFeatureTempUnit = "auto"
 
     // The assistant's conversation
     var messages: [ChatMessage] = []
@@ -241,15 +415,138 @@ final class AppModel {
     var footprintSpecs: String = ""
     var transportSeries: String?
     var inversionText: String = ""
+    var invertDateCol = ""
+    var invertUnitCol = ""
+    var invertValueCol = ""
+    var invertRegionCols = ""
+    var invertSpatialAlpha: Double = 0
+    var invertSpatialScaleKm: Double = 0
+    var invertBootstraps: Int = 0
+    var invertSeed: Int = 0
+
+    // Air-mass clustering of back-trajectories
+    var clusterTdumps: String = ""
+    var clusterMetric = "euclidean"
+    var clusterUseRust = false
+    var clusterCount = 0
+    var clusterMinHours = 0
+    var clusterSummarise = true
+    var clusterSite = ""
+    var clusterMaxClusters = 0
+    var clusterPoints = 0
+    var clusterZScale: Double = 0
+    var clusterTolerance = ""
+    var clusterDateCol = ""
+    var clusterSummary: ClusterSummaryPayload?
+    var clusterCentroids: ClusterCentroidPayload?
+    /// The files the cluster job wrote, for the print figure.
+    var clusterCentroidsPath: String?
+    var clusterSummaryPath: String?
+    var clusterLabelsPath: String?
+    var clusterTSVPath: String?
+
+    // A result laid out at a journal's print size (normet figure).
+    var figureKind: String = "normalise"
+    var figurePreset: String = "elsevier"
+    /// 0 takes the guide's suggested column width.
+    var figureWidth: Double = 0
+    var figureFormat: String = "pdf"
+    /// 0 keeps the format's own resolution.
+    var figureDPI: Int = 0
+    var figureTitle: String = ""
+    /// Draw the clustered trajectories over their centroids (cluster figures).
+    var figureShowTSV = false
+    var figurePath: String?
+    var figureReport: String = ""
 
     // A network of stations: the multisite world model's split
     var networkPanelPath: String?
     var networkSamples: Int = 60
+    /// The rank of the shared regional plume.
+    var networkFactors: Int = 1
     var networkSites: NetworkPayload?
 
     // A rendered HTML report of a run archive
     var reportRun: String?
+    var reportTitle: String = ""
+    var reportFormat: String = "html"
     var reportPath: String?
+    /// The run's statistics CSV, and the decomposition and events CSVs on
+    /// screen: a saved session reopens them by path.
+    var runStatisticsPath: String?
+    var decompositionPath: String?
+    var eventsPath: String?
+    /// The bash script "Save as Script" wrote, and how many commands it holds.
+    var scriptPath: String?
+    var scriptCount: Int = 0
+
+    // The Data page's diagnostics of the rows kept: the chosen variable's
+    // diurnal/weekly/seasonal cycles and every column's spread.
+    var cycleColumn: String = ""
+    var cycleProfiles: [CycleProfile] = []
+    var columnStats: [ColumnStats] = []
+    var statsRows: Int = 0
+
+    // Chronos-2 gap imputation: fill one column's missing spans with the
+    // checkpoint's conditional forecast, shown beside what was observed.
+    var imputeColumn: String = ""
+    var imputeDirection: String = "bidirectional"
+    /// 0 fills every gap; otherwise only gaps no longer than this many steps.
+    var imputeMaxGap: Int = 0
+    var imputeUseMet = true
+    /// Empty keeps the engine's 0.1,0.5,0.9 interval levels.
+    var imputeQuantiles: String = ""
+    var imputeCalibrate = false
+    var imputePath: String?
+    var imputeSeries: SeriesPayload?
+    var imputeFilled: Int = 0
+
+    // QA/QC screening of the working table's target: negatives, implausible
+    // maxima, stuck sensors, IQR outliers and out-of-range meteorology, with a
+    // cleaned copy and a count per check.
+    /// 0 leaves the upper bound to the engine (off).
+    var screenMaxValue: Double = 0
+    /// 0 does not look for stuck sensors.
+    var screenFlatline: Int = 6
+    /// 0 leaves the Tukey fence off.
+    var screenIQRRule: Double = 0
+    var screenMetBounds = true
+    var screenGroup: String = ""
+    var screenNegative = "nan"
+    /// A nonzero detection floor; 0 keeps the engine's lower bound of 0.
+    var screenMinValue: Double = 0
+    /// A JSON object of per-column plausibility bounds; empty uses the defaults.
+    var screenBounds: String = ""
+    var screenSummary: ScreenSummary?
+    var screenReading: String = ""
+    var screenPath: String?
+
+    // The target's own lag structure and its lead-lag with one driver.
+    var lagDriver: String = ""
+    var lagMaxLag = 48
+    var lagPrewhiten = true
+    var lagMaxAR = 24
+    var lagAlpha: Double = 0.05
+    /// Empty keeps the record's own index; a pandas frequency reindexes it.
+    var lagFreq: String = ""
+    var lagSummary: LagSummary?
+    var lagSummaryPath: String?
+    var lagACF: [LagPoint] = []
+    var lagPACF: [LagPoint] = []
+    var lagCCF: [LagPoint] = []
+
+    // Chronos-2 rolling probabilistic backtest of the checkpoint itself:
+    // CRPS, PIT and interval coverage by forecast lead.
+    /// 0 asks the checkpoint for its own horizon and stride.
+    var backtestHorizon: Int = 0
+    var backtestStride: Int = 0
+    var backtestCalibrate = false
+    var backtestCalibrationFrac: Double = 0.5
+    /// Also write every anchor's forecast beside the by-lead summary.
+    var backtestPredictions = false
+    var backtestSummary: String = ""
+    var backtestPath: String?
+    var backtestByLead: SeriesPayload?
 
     // The polar binning of the loaded table
     var polar: PolarPayload?
@@ -260,20 +557,163 @@ final class AppModel {
     // A synthetic benchmark: a record whose true emission trajectory is known
     var benchFamily: String = "F1_additive"
     var benchDays: Int = 180
+    /// The generator's dials; the zeros keep the family's own defaults.
+    var benchLambda: Double = 0.5
+    var benchFloorQuantile: Double = 0
+    var benchSeed: Int = 0
+    var benchEventStartDay: Int = 0
+    var benchEventDurationDays: Int = 0
+    var benchEventReductionPct: Double = 0
+    var benchTrendPct: Double = 0
+    var benchNoiseSD: Double = 0
+    /// Score a shuffled copy too: the null R².
+    var benchShuffle = true
+    /// The generated record's start date and sampling frequency; empty and
+    /// "h" keep the generator's own (2023-01-01, hourly).
+    var benchStartDate = ""
+    var benchFrequency = "h"
     var benchSeries: SeriesPayload?
+    var benchmarkSeriesPath: String?
+    var benchmarkScores: BenchmarkScores?
+    var benchmarkScoresPath: String?
 
     // Synthetic control on a panel table
     var panelPath: String?
     var treatedUnit: String = ""
     var cutoff: String = ""
+    /// The estimator and the panel schema; empty fields keep the engine's
+    /// defaults (all non-treated units, columns `date`/`ID`/`value`).
+    var scmBackend: String = "ascm"
+    var scmDonors: String = ""
+    var scmDateCol: String = ""
+    var scmUnitCol: String = ""
+    var scmOutcomeCol: String = ""
+    var scmCovariates: String = ""
+    var scmResampleVars: String = ""
+    var scmDeweatherMethod: String = "dml"
+    var scmSpilloverColumn: String = ""
     var scmSeries: SeriesPayload?
+    var scmPath: String?
+    /// The fit's own diagnostics (pre/post fit, ATT), read through the
+    /// engine's SCM reading once the cutoff is known.
+    var scmReadingText = ""
+    /// The placebo-in-space reference distribution: the treated effect beside
+    /// the placebo band, its permutation p-value and how many placebos ran.
+    var scmPlaceboSeries: SeriesPayload?
+    var scmPlaceboPath: String?
+    var scmPlaceboP: Double?
+    var scmPlaceboCount: Int = 0
+    /// "space" refits each donor; "time" refits at earlier pseudo-cutoffs.
+    var scmPlaceboPlace = "space"
+    var scmPlaceboEvery = 7
+    /// Every unit fitted in turn as the treated unit: the ranked post-cutoff
+    /// ATT table, with the treated unit's rank and pseudo-p among the batch.
+    var scmAllTable: TableSummary?
+    var scmAllPath: String?
+    var scmAllSummaryPath: String?
+    var scmAllPseudoP: Double?
+    var scmAllRank: Int?
+    var scmAllUnits: Int = 0
+    /// The panel's latitude and longitude columns; the donor layout reads them.
+    var scmLatCol = ""
+    var scmLonCol = ""
+    var scmConformalPerm = 1000
+    var scmUncertaintyMethod = "jackknife"
+    var scmUncertaintyB = 200
+    /// How many of the most similar units "Use as donors" takes.
+    var scmSimilarityKeep = 10
+    // The inference checks' results. The tables are rebuilt from their paths
+    // on restore; the numbers a path cannot carry are kept beside it.
+    var scmConformalATT: Double?
+    var scmConformalLow: Double?
+    var scmConformalHigh: Double?
+    var scmConformalP: Double?
+    var scmConformalPost: Int = 0
+    /// The fitted effect path on event time: pre-period below zero, post
+    /// above, as `plot_event_study` draws it.
+    var scmEventStudySeries: SeriesPayload?
+    var scmEventStudyPath: String?
+    var scmEventStudyPre: Int = 0
+    var scmEventStudyPost: Int = 0
+    var scmLooTable: TableSummary?
+    var scmLooPath: String?
+    var scmUncertaintySeries: SeriesPayload?
+    var scmUncertaintyPath: String?
+    var scmUncertaintyMethodDone = ""
+    var scmUncertaintyPct: Double?
+    var scmUncertaintyATT: Double?
+    var scmUncertaintyPost: Int = 0
+    var scmSimilarityTable: TableSummary?
+    var scmSimilarityPath: String?
+    var scmSimilarityUnits: [String] = []
+    var scmSpatialTable: TableSummary?
+    var scmSpatialPath: String?
+    var scmSpatialOffsetKm: Double?
+    var scmSpatialBearing: Double?
+    var scmSpatialFraction: Double?
+    var scmSpatialPlaced: Int = 0
+    var scmSpatialMissing: Int = 0
+    // Trajectory preprocessing: the Qt trajectory window's Build and
+    // receptor-grid steps, reading the tdump files the cluster card names.
+    var trajPrefix = "traj_"
+    var trajPhysics = true
+    var trajMinHours = 0
+    var trajRegionFile: String?
+    var receptorSeries: String?
+    var receptorValueCol = "value"
+    var receptorMethod = "wcwt"
+    var receptorGridRes = 0.5
+    var receptorMinCount = 1
+    var trajectoryFeaturesTable: TableSummary?
+    var trajectoryFeaturesPath: String?
+    var trajectoryFeaturesRows: Int = 0
+    var trajectoryFeaturesCount: Int = 0
+    var receptorGridTable: TableSummary?
+    var receptorGridPath: String?
+    var receptorGridMethodDone = ""
+    var receptorGridMatched: Int = 0
+    var receptorGridCells: Int = 0
+    // HYSPLIT execution: the Qt trajectory window's Generate step. The app
+    // only orchestrates a local hyts_std; the executable and ARL files are
+    // the user's.
+    var hysplitExec: String?
+    var hysplitMetDir: String?
+    var hysplitWorkDir: String?
+    var hysplitFrom = ""
+    var hysplitTo = ""
+    var hysplitStepH = 6
+    var hysplitLat = ""
+    var hysplitLon = ""
+    var hysplitHeight = 500.0
+    var hysplitHoursBack = 72
+    var hysplitWorkers = 1
+    var hysplitMinHours = 0
+    var gdasOnMissing = "warn"
+    var gdasMissing: [String] = []
+    var gdasKnown = true
+    var gdasHave: Int = 0
+    var hysplitFeaturesTable: TableSummary?
+    var hysplitFeaturesPath: String?
+    var hysplitFeaturesRows: Int = 0
+    var hysplitFeaturesCount: Int = 0
+    var hysplitSites: Int = 0
+    var hysplitTdumps: Int = 0
 
     // Steps that read a run archive (they are library calls, not CLI commands)
-    var runArchive: String?
+    var runArchive: String? {
+        didSet { runArchiveBackend = runArchive.flatMap(Self.backend(ofArchive:)) }
+    }
+    /// The backend the chosen archive's sidecar names, when it has one.
+    private(set) var runArchiveBackend: String?
     var rollingSeries: SeriesPayload?
     var pdpCurves: [PDPCurve] = []
     var pdpPath: String?
+    /// Empty draws the ticked covariates; otherwise the comma-separated list.
+    var pdpVariables: String = ""
+    var pdpGridPoints: Int = 50
     var uncertaintyText: String = ""
+    var uncertaintyModels: Int = 5
+    var uncertaintyBackend: String = "lightgbm"
 
     /// The sidebar's selection. Optional because `List`'s single-selection binding
     /// is `Binding<Value?>`: with a non-optional one the rows highlight but the
@@ -284,6 +724,7 @@ final class AppModel {
     private var pollTask: Task<Void, Never>?
     /// What the running `train` or `normalise` job was given, kept until it finishes.
     private var pendingFit: FitSettings?
+    private var pendingRevision = 0
     private var pendingNormalise: NormaliseRecord?
 
     // MARK: - Connection
@@ -355,6 +796,7 @@ final class AppModel {
             self.resetResults()
             self.table = TableSummary(raw)
             self.tablePath = nil
+            self.forgetWorkingTable()
             await self.inspectExample(key)
         }
     }
@@ -365,11 +807,25 @@ final class AppModel {
             self.resetResults()
             self.table = TableSummary(raw)
             self.tablePath = path
+            self.sourcePath = path
+            self.forgetWorkingTable()
             self.tableReading = ""
             let reading = try await self.call("inspect", ["path": .string(path)])
             self.tableReading = reading["text"]?.stringValue ?? ""
             self.adoptDefaults()
+            await self.loadCycles()
+            await self.loadStats()
         }
+    }
+
+    /// A new source table: no exclusions or attachment of the last one describe it.
+    private func forgetWorkingTable() {
+        exclusionText = ""
+        exclusionSpans = []
+        rowsLeftOut = 0
+        metAttachment = nil
+        trajectoryJoin = nil
+        tableRevision += 1
     }
 
     /// A new table: what was read from the last one no longer describes anything.
@@ -388,30 +844,319 @@ final class AppModel {
         poolTable = nil
         decompositionSeries = nil
         decompositionReading = ""
+        decompositionComponents = nil
+        shownContributions = []
+        featureAddition = nil
+        separabilityText = ""
+        separabilityRows = []
+        separabilityWarnings = []
+        separabilityWrf = nil
+        multiscaleSeries = nil
+        multiscaleBands = []
+        multiscaleNotes = []
+        multiscaleDominant = nil
+        benchmarkScores = nil
+        benchmarkScoresPath = nil
+        benchSeries = nil
+        benchmarkSeriesPath = nil
+        cvScores = nil
+        cvReading = ""
         eventsTable = nil
         eventsReading = ""
+        eventsPath = nil
+        decompositionPath = nil
+        reportPath = nil
+        imputePath = nil
+        imputeSeries = nil
+        imputeFilled = 0
+        screenSummary = nil
+        screenReading = ""
+        screenPath = nil
+        lagSummary = nil
+        lagACF = []
+        lagPACF = []
+        lagCCF = []
+        lagSummaryPath = nil
+        clusterSummary = nil
+        clusterCentroids = nil
+        clusterSummaryPath = nil
+        clusterCentroidsPath = nil
+        clusterLabelsPath = nil
+        clusterTSVPath = nil
+        backtestSummary = ""
+        backtestPath = nil
+        backtestByLead = nil
+        figurePath = nil
+        figureReport = ""
+        scmSeries = nil
+        scmPath = nil
+        scmReadingText = ""
+        scmPlaceboSeries = nil
+        scmPlaceboPath = nil
+        scmPlaceboP = nil
+        scmPlaceboCount = 0
+        scmAllTable = nil
+        scmAllPath = nil
+        scmAllSummaryPath = nil
+        scmAllPseudoP = nil
+        scmAllRank = nil
+        scmAllUnits = 0
+        scmConformalATT = nil
+        scmConformalLow = nil
+        scmConformalHigh = nil
+        scmConformalP = nil
+        scmConformalPost = 0
+        scmEventStudySeries = nil
+        scmEventStudyPath = nil
+        scmEventStudyPre = 0
+        scmEventStudyPost = 0
+        scmLooTable = nil
+        scmLooPath = nil
+        scmUncertaintySeries = nil
+        scmUncertaintyPath = nil
+        scmUncertaintyMethodDone = ""
+        scmUncertaintyPct = nil
+        scmUncertaintyATT = nil
+        scmUncertaintyPost = 0
+        scmSimilarityTable = nil
+        scmSimilarityPath = nil
+        scmSimilarityUnits = []
+        scmSpatialTable = nil
+        scmSpatialPath = nil
+        scmSpatialOffsetKm = nil
+        scmSpatialBearing = nil
+        scmSpatialFraction = nil
+        scmSpatialPlaced = 0
+        scmSpatialMissing = 0
+        trajectoryFeaturesTable = nil
+        trajectoryFeaturesPath = nil
+        trajectoryFeaturesRows = 0
+        trajectoryFeaturesCount = 0
+        receptorGridTable = nil
+        receptorGridPath = nil
+        receptorGridMethodDone = ""
+        receptorGridMatched = 0
+        receptorGridCells = 0
+        gdasMissing = []
+        gdasKnown = true
+        gdasHave = 0
+        hysplitFeaturesTable = nil
+        hysplitFeaturesPath = nil
+        hysplitFeaturesRows = 0
+        hysplitFeaturesCount = 0
+        hysplitSites = 0
+        hysplitTdumps = 0
         trendText = ""
         trendResult = nil
+        trendBreaks = []
+        trendBreaksP = nil
+        trendBreaksSignificant = false
+        trendBreakAt = ""
         methodsText = ""
         polar = nil
+    }
+
+    /// Put the result files a saved session was showing back on their pages,
+    /// through the same readers the finished jobs use. A file that has since
+    /// been deleted leaves its card empty rather than failing the session.
+    func restoreSessionResults(_ state: SessionState) async {
+        let exists = { (p: String) in FileManager.default.fileExists(atPath: p) }
+        if let path = state.imputePath, exists(path) {
+            await readImputeSeries(path)
+            imputeFilled = state.imputeFilled
+        }
+        if let cleaned = state.screenPath, exists(cleaned) {
+            let summary = (cleaned as NSString).deletingLastPathComponent + "/summary.json"
+            if exists(summary) { await readScreen(summary: summary, cleaned: cleaned) }
+        }
+        if let summary = state.lagSummaryPath, exists(summary) {
+            let folder = (summary as NSString).deletingLastPathComponent
+            let acf = folder + "/acf.csv"
+            let pacf = folder + "/pacf.csv"
+            let ccf = folder + "/ccf.csv"
+            if exists(acf) && exists(pacf) {
+                await readLag(
+                    summary: summary, acf: acf, pacf: pacf,
+                    ccf: exists(ccf) ? ccf : nil)
+            }
+        }
+        if let summary = state.clusterSummaryPath, exists(summary) {
+            let centroids =
+                state.clusterCentroidsPath
+                ?? (summary as NSString).deletingLastPathComponent + "/cluster_centroids.csv"
+            if exists(centroids) {
+                await readClusters(summary: summary, centroids: centroids)
+            }
+        }
+        if let path = state.backtestPath, exists(path) {
+            await readBacktest(path)
+            backtestSummary = state.backtestSummary
+        }
+        if let path = state.figurePath, exists(path) {
+            figurePath = path
+            figureReport = state.figureReport
+        }
+        if let path = state.scmPath, exists(path) { await readSCM(path) }
+        if let summary = state.scmAllSummaryPath, exists(summary) {
+            await perform {
+                self.scmAllSummaryPath = summary
+                self.scmAllTable = TableSummary(
+                    try await self.call("load", ["path": .string(summary)]))
+            }
+            scmAllPseudoP = state.scmAllPseudoP
+            scmAllRank = state.scmAllRank
+            scmAllUnits = state.scmAllUnits
+        }
+        if state.scmEventStudyPath != nil {
+            await perform {
+                // The written CSV keeps event time as a plain integer column,
+                // which `series` would take for a label-poor numeric column;
+                // the handler rebuilds the labelled payload from the fit.
+                if let params = self.scmEventStudyParams() {
+                    let raw = try await self.call("scm_event_study", params)
+                    self.scmEventStudyPath = raw["path"]?.stringValue
+                    self.scmEventStudySeries = SeriesPayload(raw)
+                    self.scmEventStudyPre = raw["n_pre"]?.intValue ?? 0
+                    self.scmEventStudyPost = raw["n_post"]?.intValue ?? 0
+                }
+            }
+        }
+        if let path = state.scmLooPath, exists(path) {
+            await perform {
+                self.scmLooPath = path
+                self.scmLooTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmUncertaintyPath, exists(path) {
+            await perform {
+                self.scmUncertaintyPath = path
+                self.scmUncertaintySeries = SeriesPayload(
+                    try await self.call("series", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmSimilarityPath, exists(path) {
+            await perform {
+                self.scmSimilarityPath = path
+                self.scmSimilarityTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmSpatialPath, exists(path) {
+            await perform {
+                self.scmSpatialPath = path
+                self.scmSpatialTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.trajectoryFeaturesPath, exists(path) {
+            await perform {
+                self.trajectoryFeaturesPath = path
+                self.trajectoryFeaturesTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.receptorGridPath, exists(path) {
+            await perform {
+                self.receptorGridPath = path
+                self.receptorGridTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.hysplitFeaturesPath, exists(path) {
+            await perform {
+                self.hysplitFeaturesPath = path
+                self.hysplitFeaturesTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+                self.hysplitFeaturesRows = state.hysplitFeaturesRows
+                self.hysplitFeaturesCount = state.hysplitFeaturesCount
+                self.hysplitSites = state.hysplitSites
+                self.hysplitTdumps = state.hysplitTdumps
+            }
+        }
+        if let path = state.benchmarkSeriesPath, exists(path) {
+            benchSeries = await readSeries(path)
+        }
+        if let path = state.benchmarkScoresPath, exists(path) {
+            await readScores(path)
+        }
     }
 
     private func inspectExample(_ key: String) async {
         guard let raw = try? await call("materialise", ["example": .string(key)]) else { return }
         if let path = raw["path"]?.stringValue {
             self.tablePath = path
+            self.sourcePath = path
             if let reading = try? await call("inspect", ["path": .string(path)]) {
                 self.tableReading = reading["text"]?.stringValue ?? ""
             }
         }
         self.adoptDefaults()
+        await self.loadCycles()
+        await self.loadStats()
     }
 
     private func adoptDefaults() {
         target = table?.targetFields.first?.name ?? table?.numericFields.first?.name ?? ""
         covariates = Set(table?.metFields.map(\.name) ?? [])
         timeVariables = Set(Self.calendarVariables)
+        // A new table: the chemistry selectors start from its own species columns.
+        oxO3Column = ""
+        oxNO2Column = ""
+        oxNOColumn = ""
+        regimePrecursors = []
+        ensureChemistryColumns()
+        // The Ox engine takes the NO leg when the table has one; "(none)" is
+        // the analyst's explicit choice and is never overwritten.
+        if oxNOColumn.isEmpty && numericColumns.contains("NO") { oxNOColumn = "NO" }
         ensurePolarColumns()
+        cycleProfiles = []
+        columnStats = []
+        statsRows = 0
+        imputePath = nil
+        imputeSeries = nil
+        imputeFilled = 0
+        backtestSummary = ""
+        backtestPath = nil
+        backtestByLead = nil
+        ensureCycleColumn()
+    }
+
+    /// Keep the cycle picker on a numeric column the table has; a new table's
+    /// target is the natural first choice.
+    private func ensureCycleColumn() {
+        let names = table?.numericFields.map(\.name) ?? []
+        if !names.contains(cycleColumn) {
+            cycleColumn = table?.targetFields.first?.name ?? names.first ?? ""
+        }
+        if !names.contains(imputeColumn) {
+            imputeColumn = table?.targetFields.first?.name ?? names.first ?? ""
+        }
+    }
+
+    /// The chosen variable's diurnal, weekly and seasonal profiles over the rows
+    /// kept; a record whose time step shows no cycle answers none.
+    func loadCycles() async {
+        guard let path = tablePath, !cycleColumn.isEmpty else {
+            cycleProfiles = []
+            return
+        }
+        await perform {
+            let raw = try await self.call(
+                "cycles",
+                ["path": .string(path), "columns": .array([.string(self.cycleColumn)])])
+            self.cycleProfiles = (raw["cycles"]?.arrayValue ?? []).compactMap(CycleProfile.init)
+        }
+    }
+
+    /// Every column's count, missing share and spread over the rows kept.
+    func loadStats() async {
+        guard let path = tablePath else { return }
+        await perform {
+            let raw = try await self.call("stats", ["path": .string(path)])
+            self.statsRows = raw["rows"]?.intValue ?? 0
+            self.columnStats = (raw["columns"]?.arrayValue ?? []).compactMap(ColumnStats.init)
+        }
     }
 
     /// The calendar predictors the engine derives from the timestamps.
@@ -438,27 +1183,221 @@ final class AppModel {
             && trainingProblem == nil
     }
 
+    /// Whether the backend ticked on Model is the world model.
+    var usesWorldModel: Bool { backend == FitSettings.worldModel }
+
     /// What is wrong with the training settings of the chosen backend, if anything.
     var trainingProblem: (String, String)? {
-        (backend == "flaml" ? flaml.problem : lightgbm.problem) ?? split.problem
+        let own: (String, String)? =
+            switch backend {
+            case "flaml": flaml.problem
+            case "lightgbm": lightgbm.problem
+            default: nil
+            }
+        return own ?? split.problem
     }
 
     /// Put the chosen backend's settings and the data split back to the defaults.
     func restoreTrainingDefaults() {
-        if backend == "flaml" { flaml = FlamlSettings() } else { lightgbm = LightGBMSettings() }
+        switch backend {
+        case "flaml": flaml = FlamlSettings()
+        case "lightgbm": lightgbm = LightGBMSettings()
+        default: break
+        }
         split = SplitSettings()
     }
 
     var trainingIsDefault: Bool {
         let backendIsDefault =
-            backend == "flaml" ? flaml == FlamlSettings() : lightgbm == LightGBMSettings()
+            switch backend {
+            case "flaml": flaml == FlamlSettings()
+            case "lightgbm": lightgbm == LightGBMSettings()
+            default: true
+            }
         return backendIsDefault && split == SplitSettings()
     }
 
-    /// An emission decomposition attributes the signal to the calendar predictors,
-    /// so it needs at least one of them.
+    /// A tree model's emission decomposition attributes the signal to the calendar
+    /// predictors, so it needs at least one of them; the world model has its own,
+    /// and Chronos-2 in context fits nothing.
     var canDecompose: Bool {
-        canFit && (decomposeMethod != "emission" || !timeList.isEmpty)
+        if decomposeChronos {
+            return zeroShotReady && decomposeGroupsProblem == nil
+        }
+        return canFit && (decomposeMethod != "emission" || usesWorldModel || !timeList.isEmpty)
+            && decomposeGroupsProblem == nil
+    }
+
+    /// Chronos-2 in context attributes a meteorological split directly from the
+    /// met columns; it is the alternative to the Model page's AutoML backend.
+    var decomposeChronos: Bool {
+        decomposeMethod == "meteorology" && decomposeEngine == "chronos"
+    }
+
+    /// Only the tree models' meteorological decomposition samples; the others
+    /// average without random draws.
+    var decompositionDraws: Bool {
+        decomposeMethod == "meteorology" && !usesWorldModel && !decomposeChronos
+    }
+
+    /// Whether this run attributes to named meteorological players, which is where
+    /// the attribution order and the groups apply; the emission split and the
+    /// world model's own decomposition do not.
+    var decomposeNamesPlayers: Bool {
+        decomposeMethod == "meteorology" && (decomposeChronos || !usesWorldModel)
+    }
+
+    /// The groups the field names, in its order, merging repeated names; a
+    /// covariate in no group is a player of its own. Empty when the field is.
+    private var namedDecomposeGroups: [(name: String, members: [String])] {
+        var order: [String] = []
+        var byName: [String: [String]] = [:]
+        for raw in decomposeGroups.split(separator: ";", omittingEmptySubsequences: true) {
+            let part = raw.trimmingCharacters(in: .whitespaces)
+            guard let equals = part.firstIndex(of: "=") else { continue }
+            let name = String(part[..<equals]).trimmingCharacters(in: .whitespaces)
+            let members = part[part.index(after: equals)...]
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard !name.isEmpty, !members.isEmpty else { continue }
+            if byName[name] == nil { order.append(name) }
+            byName[name, default: []] += members
+        }
+        return order.map { ($0, byName[$0] ?? []) }
+    }
+
+    /// How many players the engine will attribute to: one per named group, plus
+    /// one for each ticked covariate the field leaves out.
+    var decomposePlayerCount: Int {
+        guard decomposeNamesPlayers else { return 0 }
+        let groups = namedDecomposeGroups
+        let grouped = Set(groups.flatMap { $0.members })
+        return groups.count + covariateList.filter { !grouped.contains($0) }.count
+    }
+
+    /// The attribution the engine will use: "auto" resolves to Shapley when the
+    /// field groups any player, else sequential — the library's own rule.
+    var decomposeEffectiveAttribution: String {
+        guard decomposeNamesPlayers else { return "sequential" }
+        if decomposeAttribution != "auto" { return decomposeAttribution }
+        return namedDecomposeGroups.isEmpty ? "sequential" : "shapley"
+    }
+
+    /// Why the engine would reject the group field, in words; nil when it is usable.
+    /// The library is the authority — this mirrors its checks so the run button
+    /// says why before a minute-long fit fails.
+    var decomposeGroupsProblem: String? {
+        guard decomposeNamesPlayers else { return nil }
+        let text = decomposeGroups.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            let reserved: Set<String> = [
+                "date", "observed", "predicted", "emi_total", "met_total", "met_explained",
+                "met_base", "met_noise", "residual",
+            ]
+            var owner: [String: String] = [:]
+            for raw in text.split(separator: ";", omittingEmptySubsequences: true) {
+                let part = raw.trimmingCharacters(in: .whitespaces)
+                guard let equals = part.firstIndex(of: "=") else {
+                    return language.text(
+                        "Write each group as name=column,column, groups separated by semicolons",
+                        "每组写成 名称=列,列，组之间用分号分隔")
+                }
+                let name = String(part[..<equals]).trimmingCharacters(in: .whitespaces)
+                let members = part[part.index(after: equals)...]
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                guard !name.isEmpty, !members.isEmpty else {
+                    return language.text(
+                        "Every group needs a name and at least one column",
+                        "每组都需要名称和至少一列")
+                }
+                if reserved.contains(name) {
+                    return language.text(
+                        "\(name) is a result column; rename the group",
+                        "\(name) 是结果列名，请给组换个名称")
+                }
+                for member in members {
+                    if !covariateList.contains(member) {
+                        return language.text(
+                            "\(member) is not a ticked covariate", "\(member) 不是已勾选的协变量")
+                    }
+                    if let previous = owner[member], previous != name {
+                        return language.text(
+                            "\(member) is in two groups (\(previous) and \(name))",
+                            "\(member) 同时出现在两个组（\(previous) 和 \(name)）")
+                    }
+                    owner[member] = name
+                }
+            }
+        }
+        if (decomposeEffectiveAttribution == "shapley" || decomposeInteractions)
+            && decomposePlayerCount > 10
+        {
+            return language.text(
+                "Exact Shapley over \(decomposePlayerCount) players needs "
+                    + "2^\(decomposePlayerCount) normalisations; group them into at most 10",
+                "精确 Shapley 对 \(decomposePlayerCount) 个参与者需要 2^\(decomposePlayerCount) 次"
+                    + "归一化；请分成不超过 10 个组")
+        }
+        return nil
+    }
+
+    /// Put each recognised covariate in its physical group — wind; temperature and
+    /// humidity; boundary layer and pressure; sky and rain — the preset the Qt
+    /// window's group editor uses. Unrecognised variables are left alone.
+    func suggestDecomposeGroups() {
+        let presets: [(name: String, members: Set<String>)] = [
+            (
+                "Wind",
+                ["ws", "wd", "u10", "v10", "u", "v", "wind", "ws_era5", "wd_era5", "wspd", "wdir"]
+            ),
+            (
+                "Temperature and humidity",
+                [
+                    "t2m", "temp", "d2m", "rh", "rh2m", "temp_era5", "temperature", "humidity",
+                    "q", "dewpoint",
+                ]
+            ),
+            (
+                "Boundary layer and pressure",
+                ["blh", "pblh", "sp", "msl", "pressure", "atmos_pres", "slp"]
+            ),
+            (
+                "Sky and rain",
+                ["tcc", "ssrd", "tp", "cloud", "radiation", "rain", "precip", "precipitation"]
+            ),
+        ]
+        var order: [String] = []
+        var byName: [String: [String]] = [:]
+        for column in covariateList {
+            let key = column.lowercased()
+            guard let preset = presets.first(where: { $0.members.contains(key) }) else { continue }
+            if byName[preset.name] == nil { order.append(preset.name) }
+            byName[preset.name, default: []].append(column)
+        }
+        decomposeGroups = order
+            .map { "\($0)=\((byName[$0] ?? []).joined(separator: ","))" }
+            .joined(separator: "; ")
+    }
+
+    /// The table's numeric columns, as the chemistry selectors offer them.
+    var numericColumns: [String] { table?.numericFields.map(\.name) ?? [] }
+
+    /// Keep the chemistry selectors on columns the table has, and seed the
+    /// precursor ticks with the usual primary tracers when none are ticked.
+    func ensureChemistryColumns() {
+        let names = numericColumns
+        guard !names.isEmpty else { return }
+        if !names.contains(oxO3Column) { oxO3Column = names.contains("O3") ? "O3" : "" }
+        if !names.contains(oxNO2Column) { oxNO2Column = names.contains("NO2") ? "NO2" : "" }
+        if !oxNOColumn.isEmpty && !names.contains(oxNOColumn) { oxNOColumn = "" }
+        regimePrecursors.formIntersection(names)
+        if regimePrecursors.isEmpty {
+            let usual: Set<String> = ["NO2", "NO", "NOX", "CO", "SO2"]
+            regimePrecursors = Set(names.filter { usual.contains($0.uppercased()) })
+        }
     }
 
     /// Keep the polar pickers on columns the table has.
@@ -485,12 +1424,19 @@ final class AppModel {
 
     // MARK: - Normalise settings
 
-    /// What a fit started now would be given.
+    /// What a fit started now would be given. The world model takes neither calendar
+    /// predictors nor hyperparameters.
     var fitSettings: FitSettings {
-        FitSettings(
+        let config: [String: JSONValue] =
+            switch backend {
+            case "flaml": flaml.modelConfig
+            case "lightgbm": lightgbm.modelConfig
+            default: [:]
+            }
+        return FitSettings(
             table: tablePath ?? "", target: target, covariates: covariateList,
-            timeVariables: timeList, backend: backend, split: split,
-            modelConfig: backend == "flaml" ? flaml.modelConfig : lightgbm.modelConfig)
+            timeVariables: usesWorldModel ? [] : timeList, backend: backend, split: split,
+            modelConfig: config)
     }
 
     /// The trained model's statistics on one split: "training" or "testing".
@@ -498,8 +1444,12 @@ final class AppModel {
         fitStatistics.first { $0.split == split }
     }
 
-    /// The trained model no longer matches what is ticked on Model.
-    var modelIsStale: Bool { trained.map { $0.settings != fitSettings } ?? false }
+    /// The trained model no longer matches what is ticked on Model, or was fitted
+    /// on another revision of the working table.
+    var modelIsStale: Bool {
+        trained.map { $0.settings != fitSettings || $0.tableRevision != tableRevision }
+            ?? false
+    }
 
     /// The series on screen came from a model that has since been replaced.
     var seriesIsFromEarlierModel: Bool {
@@ -509,13 +1459,123 @@ final class AppModel {
         return used != current
     }
 
-    /// The predictors a normalisation can resample: the trained model's, or, for DML,
-    /// which fits its own, the ones ticked on Model. DML keeps the slow calendar in its
-    /// own baseline, so its trees never see it.
+    /// The methods that can be chosen now. Monte Carlo is offered for a tree model;
+    /// DML, Ox–NOx and the regime engine fit tree models of their own with the
+    /// backend ticked on Model, so they need no trained model either. Chronos-2 is
+    /// zero-shot: it is never trained and can run beside any backend.
+    var normaliseEngines: [String] {
+        var engines = ["standard", "chronos"]
+        if trained?.settings.isWorldModel != true { engines.append("mc") }
+        if !usesWorldModel { engines += ["dml", "ox", "regime"] }
+        return engines
+    }
+
+    /// The method a run would use: the one asked for, where it can be had.
+    var effectiveEngine: String {
+        normaliseEngines.contains(normaliseEngine) ? normaliseEngine : "standard"
+    }
+
+    /// Chronos-2 zero-shot: nothing is trained, the checkpoint conditions on the
+    /// meteorology, and the weather is marginalised by resampling.
+    var zeroShotEngine: Bool { effectiveEngine == "chronos" }
+
+    /// Engines that take their resample values from the working table itself and
+    /// never from a separate dataset: the chemistry engines and Chronos-2.
+    var tableOnlyEngine: Bool { chemistryEngine || zeroShotEngine }
+
+    /// The zero-shot run's own readiness: a target and the meteorological
+    /// covariates to condition on, with no model to train first.
+    var zeroShotReady: Bool {
+        tablePath != nil && !fitSettings.target.isEmpty && !covariateList.isEmpty && !busy
+    }
+
+    /// What the Chronos-2 engine still needs from the table, in words.
+    var zeroShotProblem: (String, String)? {
+        guard zeroShotEngine else { return nil }
+        if fitSettings.target.isEmpty {
+            return (
+                language.text("Choose a target", "请选择目标列"),
+                language.text(
+                    "Chronos-2 forecasts the target on the Model page.",
+                    "Chronos-2 预测“模型”页选择的目标。")
+            )
+        }
+        if covariateList.isEmpty {
+            return (
+                language.text("Tick the meteorological covariates", "请勾选气象协变量"),
+                language.text(
+                    "Chronos-2 conditions on the met columns; with none, the run is a plain forecast rather than a normalisation.",
+                    "Chronos-2 以气象列为条件；一列都没有时只是普通预测而非归一化。")
+            )
+        }
+        return nil
+    }
+
+    /// Fine-tuning needs the table, the met covariates and a folder to write the
+    /// adapted checkpoint to; it does not need a trained model.
+    var canFinetune: Bool {
+        tablePath != nil && !fitSettings.target.isEmpty && !covariateList.isEmpty
+            && !(finetuneOutput ?? "").isEmpty && !busy
+    }
+
+    /// What the adaptation still needs, in words.
+    var finetuneProblem: (String, String)? {
+        if fitSettings.target.isEmpty {
+            return (
+                language.text("Choose a target", "请选择目标列"),
+                language.text(
+                    "The checkpoint adapts to this record's target.",
+                    "检查点适配当前记录的目标列。")
+            )
+        }
+        if covariateList.isEmpty {
+            return (
+                language.text("Tick the meteorological covariates", "请勾选气象协变量"),
+                language.text(
+                    "The adapted checkpoint conditions on the same meteorology.",
+                    "适配后的检查点以相同气象列为条件。")
+            )
+        }
+        if (finetuneOutput ?? "").isEmpty {
+            return (
+                language.text("Choose an output folder", "请选择输出目录"),
+                language.text(
+                    "The adapted checkpoint is written there and used from then on.",
+                    "适配后的检查点写到该目录，并在完成后直接使用。")
+            )
+        }
+        return nil
+    }
+
+    /// The integration the fast track would use: "exact" is the world model's
+    /// analytical quadrature, and a choice left from a world model falls back.
+    var effectiveIntegration: String {
+        normaliseIntegration == "exact" && trained?.settings.isWorldModel != true
+            ? "auto" : normaliseIntegration
+    }
+
+    /// The engines that fit their own models on the table instead of using the
+    /// trained one.
+    var normaliseFitsItsOwnModel: Bool { ["dml", "ox", "regime"].contains(effectiveEngine) }
+
+    /// The two engines of the chemistry module: they read species columns rather
+    /// than the model's target, and take their resample values from the table.
+    var chemistryEngine: Bool { ["ox", "regime"].contains(effectiveEngine) }
+
+    /// A world model resamples all of its meteorology together: nothing to tick.
+    var resamplesAllTogether: Bool {
+        effectiveEngine != "dml" && !zeroShotEngine && trained?.settings.isWorldModel == true
+    }
+
+    /// The predictors a normalisation can resample: the trained model's, or, for the
+    /// engines that fit their own, the ones ticked on Model. DML keeps the slow
+    /// calendar in its own baseline, so its trees never see it; the chemistry
+    /// engines and Chronos-2 take the meteorological covariates only.
     var normalisePredictors: [String] {
-        if normaliseEngine == "dml" {
+        if effectiveEngine == "dml" {
             return predictorList.filter { !["date_unix", "day_julian"].contains($0) }
         }
+        if tableOnlyEngine { return covariateList }
         return trained?.settings.predictors ?? []
     }
 
@@ -523,7 +1583,9 @@ final class AppModel {
         resampleOverrides[name] ?? !Self.calendarVariables.contains(name)
     }
 
-    var resampleList: [String] { normalisePredictors.filter(resamples) }
+    var resampleList: [String] {
+        resamplesAllTogether ? normalisePredictors : normalisePredictors.filter(resamples)
+    }
 
     /// Tick all or none of the predictors, or (nil) go back to the engine's default.
     func resampleAll(_ on: Bool?) {
@@ -543,21 +1605,72 @@ final class AppModel {
 
     /// DML reads the resample dataset's dates.
     var poolNeedsDate: Bool {
-        guard normaliseEngine == "dml", poolSource == "custom", let pool = poolTable else {
+        guard effectiveEngine == "dml", poolSource == "custom", let pool = poolTable else {
             return false
         }
         return !pool.columns.contains("date")
     }
 
     private var poolReady: Bool {
-        poolSource == "record" || (poolTable != nil && poolMissing.isEmpty && !poolNeedsDate)
+        // The chemistry engines and Chronos-2 take their resample values from the
+        // table itself; their commands have no separate dataset option.
+        if tableOnlyEngine { return true }
+        return poolSource == "record" || (poolTable != nil && poolMissing.isEmpty && !poolNeedsDate)
     }
 
-    /// Whether Normalise can run now: a model (or, for DML, the means to fit one),
-    /// something to resample, a dataset that can supply it, and no job.
+    /// What the chosen chemistry engine still needs from the table.
+    var chemistryProblem: (String, String)? {
+        switch effectiveEngine {
+        case "ox":
+            if oxO3Column.isEmpty || oxNO2Column.isEmpty {
+                return (
+                    language.text("Choose the O3 and NO2 columns", "请选择 O3 和 NO2 列"),
+                    language.text(
+                        "The conserved Ox engine reads ozone and nitrogen dioxide from the table.",
+                        "守恒 Ox 引擎从数据表读取臭氧和二氧化氮。")
+                )
+            }
+            if oxO3Column == oxNO2Column {
+                return (
+                    language.text("O3 and NO2 are the same column", "O3 与 NO2 是同一列"),
+                    language.text(
+                        "Ox is their sum, so the two species must be different columns.",
+                        "Ox 是两者之和，两个物种必须是不同的列。")
+                )
+            }
+            return nil
+        case "regime":
+            if regimePrecursors.isEmpty {
+                return (
+                    language.text("Tick at least one precursor", "请至少勾选一个前体物"),
+                    language.text(
+                        "The regime engine conditions the target on the de-weathered trajectories of its primary tracers.",
+                        "体制引擎以一次示踪物去气象化后的轨迹为条件，对目标物去气象化。")
+                )
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// The ticked precursors, in the table's column order.
+    var orderedPrecursors: [String] {
+        let inTable = numericColumns.filter(regimePrecursors.contains)
+        let rest = regimePrecursors.subtracting(inTable).sorted()
+        return inTable + rest
+    }
+
+    /// Whether Normalise can run now: a model (or, for the engines that fit their
+    /// own, the means to fit one; Chronos-2 needs none), the chemistry engine's
+    /// columns, something to resample, a dataset that can supply it, and no job.
     var canNormalise: Bool {
-        let model = normaliseEngine == "dml" ? canFit : trained != nil
-        return model && !busy && !resampleList.isEmpty && poolReady
+        let model =
+            zeroShotEngine
+            ? zeroShotReady
+            : (normaliseFitsItsOwnModel ? canFit : trained != nil)
+        return model && chemistryProblem == nil && zeroShotProblem == nil && !busy
+            && !resampleList.isEmpty && poolReady
     }
 
     /// The formats the engine reads a resample dataset from.
@@ -592,6 +1705,7 @@ final class AppModel {
         guard canFit, let path = tablePath else { return }
         let fit = fitSettings
         pendingFit = fit
+        pendingRevision = tableRevision
         let command =
             ["train", path, "--target", fit.target,
              "--covariates", fit.predictors.joined(separator: ",")]
@@ -601,9 +1715,130 @@ final class AppModel {
     }
 
     /// The command Normalise runs, and the record of it; nil while it cannot run.
+    /// The DML path's variance reduction and block resampling, in CLI form.
+    /// `normalise` of a saved model has no such options; only `do-all` does.
+    private var dmlNormaliseOptions: [String] {
+        var options: [String] = []
+        if normaliseControlVariates { options += ["--control-variates"] }
+        if normaliseBlockMode != "independent" {
+            options += ["--block-mode", normaliseBlockMode]
+        }
+        if normaliseBlockHours > 0 { options += ["--block-hours", String(normaliseBlockHours)] }
+        if normaliseDMLCutoffDays > 0 {
+            options += ["--dml-cutoff-days", String(normaliseDMLCutoffDays)]
+        }
+        if normaliseDMLHarmonics > 0 {
+            options += ["--dml-n-harmonics", String(normaliseDMLHarmonics)]
+        }
+        return options
+    }
+
+    /// The checkpoint window the page overrides, in CLI form; empty keeps the
+    /// checkpoint's own context and prediction lengths.
+    var chronosWindowOptions: [String] {
+        var options: [String] = []
+        if chronosContextLength > 0 {
+            options += ["--context-length", String(chronosContextLength)]
+        }
+        if chronosPredictionLength > 0 {
+            options += ["--prediction-length", String(chronosPredictionLength)]
+        }
+        return options
+    }
+
     func normaliseRequest() -> (command: [String], record: NormaliseRecord)? {
         guard canNormalise else { return nil }
-        let dml = normaliseEngine == "dml"
+        let engine = effectiveEngine
+        // The chemistry engines fit their own out-of-fold models on the table, so
+        // they take the Model page's settings directly, like DML, and write the
+        // result to the job folder without a run archive of their own.
+        if chemistryEngine {
+            guard let path = tablePath else { return nil }
+            let fit = fitSettings
+            var command = [engine == "ox" ? "normalise-ox" : "normalise-regime", path]
+            if engine == "ox" {
+                command += [
+                    "--o3-col", oxO3Column, "--no2-col", oxNO2Column,
+                    "--no-col", oxNOColumn.isEmpty ? "none" : oxNOColumn,
+                    "--unit", oxUnit,
+                ]
+            } else {
+                command += [
+                    "--target", fit.target,
+                    "--precursors", orderedPrecursors.joined(separator: ","),
+                ]
+            }
+            command += [
+                "--covariates", covariateList.joined(separator: ","),
+                "--resample-vars", resampleList.joined(separator: ","),
+                "--method", "dml", "--backend", fit.backend,
+            ] + fit.modelConfigOptions
+            if chemCutoffDays > 0 { command += ["--cutoff-days", String(chemCutoffDays)] }
+            if chemSplits > 0 { command += ["--n-splits", String(chemSplits)] }
+            if chemLogTransform { command += ["--log-transform"] }
+            if chemUnpaired { command += ["--unpaired"] }
+            if chemWritePairs {
+                command +=
+                    engine == "ox"
+                    ? ["--ox-out", "ox.csv", "--nox-out", "nox.csv"]
+                    : ["--precursors-out", "precursors.csv"]
+            }
+            command += [
+                "--n-samples", String(samples), "--seed", String(fit.split.seed),
+                "--out", "normalised.csv",
+            ]
+            let record = NormaliseRecord(
+                engine: engine, fit: fit, modelRun: nil, samples: samples,
+                variables: resampleList, pool: nil,
+                oxO3: engine == "ox" ? oxO3Column : nil,
+                oxNO2: engine == "ox" ? oxNO2Column : nil,
+                oxNO: engine == "ox" && !oxNOColumn.isEmpty ? oxNOColumn : nil,
+                oxUnit: engine == "ox" ? oxUnit : nil,
+                precursors: engine == "regime" ? orderedPrecursors : nil)
+            return (command, record)
+        }
+        // Chronos-2 zero-shot: no saved model and no fit of its own. The met
+        // columns are both what it conditions on and what is marginalised; the
+        // ticked covariates are exactly that list.
+        if zeroShotEngine {
+            guard let path = tablePath else { return nil }
+            let fit = fitSettings
+            var command = [
+                "deweather", path, "--target", fit.target,
+                "--met-vars", resampleList.joined(separator: ","),
+                "--method", chronosMode,
+            ]
+            if chronosMode == "icn" {
+                command += ["--estimate", chronosEstimate]
+                if chronosLogTransform { command += ["--log-transform"] }
+                if chronosGateSurprise {
+                    command += ["--surprise-tau", String(max(0.05, chronosSurpriseTau))]
+                }
+            }
+            command += ["--n-samples", String(chronosDraws)]
+            command += chronosWindowOptions
+            if !chronosQuantiles.isEmpty {
+                command += ["--quantiles", chronosQuantiles]
+            }
+            if chronosMode == "icn" {
+                // The CLI refuses both at once; a bank to read back wins.
+                if chronosSaveBank, chronosBankPath == nil {
+                    command += ["--save-bank", "draw_bank.pkl"]
+                }
+                if let bank = chronosBankPath, !bank.isEmpty { command += ["--bank", bank] }
+            }
+            if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+            if let model = chronosModelPath, !model.isEmpty {
+                command += ["--model-path", model]
+            }
+            command += ["--seed", String(fit.split.seed), "--out", "normalised.csv"]
+            let record = NormaliseRecord(
+                engine: engine, fit: fit, modelRun: nil, samples: chronosDraws,
+                variables: resampleList, pool: nil,
+                chronosMethod: chronosMode, chronosEstimate: chronosMode == "icn" ? chronosEstimate : nil)
+            return (command, record)
+        }
+        let dml = engine == "dml"
         let fit: FitSettings
         var command: [String]
         if dml {
@@ -612,24 +1847,38 @@ final class AppModel {
             command =
                 ["do-all", path, "--target", fit.target,
                  "--covariates", fit.predictors.joined(separator: ",")]
-                + fit.options + ["--normalise-method", "dml"]
+                + fit.options + ["--normalise-method", "dml"] + dmlNormaliseOptions
         } else {
             guard let trained else { return nil }
             fit = trained.settings
             command = ["normalise", trained.runPath]
         }
-        command += [
-            "--resample-vars", resampleList.joined(separator: ","),
-            "--n-samples", String(samples),
-            "--out", "normalised.csv", "--run-path", "run",
-        ]
+        if !resamplesAllTogether {
+            command += ["--resample-vars", resampleList.joined(separator: ",")]
+        }
+        if engine == "mc" {
+            command += ["--method", "mc", "--n-samples", String(samples)]
+        } else if effectiveIntegration != "auto" {
+            command += ["--method", effectiveIntegration]
+        }
+        if normaliseStrata != 160, effectiveIntegration != "exact" {
+            command += ["--n-strata", String(normaliseStrata)]
+        }
+        command += ["--out", "normalised.csv", "--run-path", "run"]
         let pool = chosenPool
         if let pool { command += ["--resample-data", pool.path] }
         let record = NormaliseRecord(
-            engine: normaliseEngine, fit: fit, modelRun: dml ? nil : trained?.runPath,
-            samples: samples, variables: resampleList, pool: pool)
+            engine: engine, fit: fit, modelRun: ownModelRun(dml: dml),
+            samples: samples, variables: resampleList, pool: pool,
+            integration: engine == "standard" && effectiveIntegration != "auto"
+                ? effectiveIntegration : nil,
+            strata: engine == "standard" && normaliseStrata != 160 ? normaliseStrata : nil)
         return (command, record)
     }
+
+    /// The trained model a non-DML normalisation used; nil for the engines that
+    /// fit their own.
+    private func ownModelRun(dml: Bool) -> String? { dml ? nil : trained?.runPath }
 
     func runNormalise() async {
         guard let request = normaliseRequest() else { return }
@@ -637,38 +1886,195 @@ final class AppModel {
         await start(request.command, label: "normalise")
     }
 
-    /// `normet decompose` fits its own model, so it reads the data table (with the
-    /// target and covariates), not a normalised result.
-    func runDecompose() async {
-        guard canDecompose, let path = tablePath else { return }
+    /// The `finetune` job's command line: adapt the checkpoint to this record
+    /// and save the adapted estimator where the page's checkpoint will read it.
+    /// The router decides the rest (draws, estimate); this step only trains.
+    func finetuneRequest() -> [String]? {
+        guard canFinetune, let path = tablePath, let output = finetuneOutput else { return nil }
         let fit = fitSettings
-        let command =
+        var command = [
+            "finetune", path, "--target", fit.target,
+            "--met-vars", covariateList.joined(separator: ","),
+            "--mode", finetuneMode, "--steps", String(finetuneSteps),
+        ]
+        if finetuneBatchSize > 0 { command += ["--batch-size", String(finetuneBatchSize)] }
+        if finetuneLearningRate > 0 {
+            command += ["--learning-rate", String(finetuneLearningRate)]
+        }
+        command += chronosWindowOptions
+        if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+        if let model = chronosModelPath, !model.isEmpty {
+            command += ["--model-path", model]
+        }
+        command += ["--seed", String(fit.split.seed), "--out", output]
+        return command
+    }
+
+    func runFinetune() async {
+        guard let command = finetuneRequest() else { return }
+        await start(command, label: "finetune")
+    }
+
+    /// The `backtest` job's command line: roll the checkpoint over the record
+    /// and score its quantiles (CRPS, PIT, coverage by lead). It scores the
+    /// model, not a normalisation, so it reads the table directly.
+    func backtestRequest() -> [String]? {
+        guard canBacktest, let path = tablePath else { return nil }
+        var command = ["backtest", path, "--target", fitSettings.target]
+        if !covariateList.isEmpty {
+            command += ["--met-vars", covariateList.joined(separator: ",")]
+        }
+        if backtestHorizon > 0 { command += ["--horizon", String(backtestHorizon)] }
+        if backtestStride > 0 { command += ["--stride", String(backtestStride)] }
+        if backtestCalibrate {
+            command += ["--calibrate", "--calibration-frac", String(backtestCalibrationFrac)]
+        }
+        if backtestPredictions {
+            command += ["--predictions-out", "backtest_predictions.csv"]
+        }
+        command += chronosWindowOptions
+        if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+        if let model = chronosModelPath, !model.isEmpty {
+            command += ["--model-path", model]
+        }
+        command += ["--out", "backtest_by_lead.csv"]
+        return command
+    }
+
+    var canBacktest: Bool {
+        tablePath != nil && !fitSettings.target.isEmpty && !busy
+    }
+
+    func runBacktest() async {
+        guard let command = backtestRequest() else { return }
+        await start(command, label: "backtest")
+    }
+
+    private func readBacktest(_ path: String) async {
+        await perform {
+            let raw = try await self.call("series", ["path": .string(path)])
+            guard let payload = SeriesPayload(raw) else { return }
+            self.backtestPath = payload.path
+            self.backtestByLead = payload
+        }
+    }
+
+    /// The `decompose` job's command line. The step fits its own model, so it
+    /// reads the data table (with the target and covariates), not a normalised
+    /// result; the attribution and group flags apply to the meteorological split
+    /// of a tree model only.
+    func decomposeRequest() -> [String]? {
+        guard canDecompose, let path = tablePath else { return nil }
+        let fit = fitSettings
+        if decomposeChronos {
+            var command = [
+                "icn-decompose", path, "--target", fit.target,
+                "--met-vars", covariateList.joined(separator: ","),
+                "--estimate", decomposeEstimate,
+                // The page's reading and component cards use these columns,
+                // which the tree path always writes.
+                "--include-diagnostics",
+            ]
+            let groups = decomposeGroups.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !groups.isEmpty { command += ["--groups", groups] }
+            if decomposeAttribution != "auto" {
+                command += ["--attribution", decomposeAttribution]
+            }
+            if decomposeInteractions { command += ["--interactions"] }
+            if decomposePermutations > 0 {
+                command += ["--n-permutations", String(decomposePermutations)]
+            }
+            command += chronosWindowOptions
+            if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+            if let model = chronosModelPath, !model.isEmpty {
+                command += ["--model-path", model]
+            }
+            command += ["--seed", String(fit.split.seed), "--out", "decomposition.csv"]
+            return command
+        }
+        var command =
             ["decompose", path, "--target", fit.target,
              "--covariates", fit.predictors.joined(separator: ",")]
             + fit.options
-            + ["--method", decomposeMethod, "--n-samples", String(samples),
-               "--out", "decomposition.csv"]
+            + ["--method", decomposeMethod]
+        if decomposeNamesPlayers {
+            let groups = decomposeGroups.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !groups.isEmpty { command += ["--groups", groups] }
+            if decomposeAttribution != "auto" { command += ["--attribution", decomposeAttribution] }
+            if decomposeInteractions { command += ["--interactions"] }
+            if decomposePermutations > 0 {
+                command += ["--n-permutations", String(decomposePermutations)]
+            }
+        }
+        if decompositionDraws { command += ["--n-samples", String(samples)] }
+        command += ["--out", "decomposition.csv"]
+        return command
+    }
+
+    func runDecompose() async {
+        guard let command = decomposeRequest() else { return }
         await start(command, label: "decompose")
     }
 
-    func runEvents() async {
-        guard let input = normalisedPath else { return }
+    /// The command the Events page runs; nil until there is a normalised series.
+    func eventsRequest() -> [String]? {
+        guard let input = normalisedPath else { return nil }
         ensureSeriesColumn()
-        let command = [
-            "events", input, "--value-col", seriesColumn,
-            "--method", "iqr", "--out", "events.csv",
+        var command = [
+            "events", input, "--value-col", seriesColumn, "--method", eventsMethod,
         ]
+        if eventsMethod == "chronos" {
+            if !covariateList.isEmpty {
+                command += ["--covariates", covariateList.joined(separator: ",")]
+            }
+            command += ["--alpha", String(eventsAlpha)]
+            if eventsAdaptive { command += ["--adaptive"] }
+            // Event detection keeps its own window; it falls back to the
+            // Chronos card's when left at zero.
+            if eventsContextLength == 0 && eventsPredictionLength == 0 {
+                command += chronosWindowOptions
+            } else {
+                if eventsContextLength > 0 {
+                    command += ["--context-length", String(eventsContextLength)]
+                }
+                if eventsPredictionLength > 0 {
+                    command += ["--prediction-length", String(eventsPredictionLength)]
+                }
+            }
+            if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+            if let model = chronosModelPath, !model.isEmpty {
+                command += ["--model-path", model]
+            }
+            command += ["--seed", String(fitSettings.split.seed)]
+        } else {
+            command += ["--k", String(eventsK)]
+        }
+        command += [
+            "--min-length", String(eventsMinLength), "--direction", eventsDirection,
+            "--out", "events.csv",
+        ]
+        return command
+    }
+
+    func runEvents() async {
+        guard let command = eventsRequest() else { return }
         await start(command, label: "events")
     }
 
     func runWorldModel() async {
         guard let path = tablePath, !target.isEmpty, !covariateList.isEmpty else { return }
-        let command = [
-            "world-model", path, "--target", target,
+        let species = worldTargets.trimmingCharacters(in: .whitespaces)
+        var command = [
+            "world-model", path, "--target", species.isEmpty ? target : species,
             "--met", covariateList.joined(separator: ","),
-            "--met-head", metHead, "--n-samples", String(samples),
-            "--out", "world_model.csv", "--summary", "world_model_summary.json",
+            "--met-head", metHead, "--model-backend", worldModelBackend,
         ]
+        if worldModelSamples > 0 { command += ["--n-samples", String(worldModelSamples)] }
+        if worldModelMethod != "auto" { command += ["--method", worldModelMethod] }
+        if worldModelInteractions { command += ["--met-interactions"] }
+        if worldModelUnpaired { command += ["--unpaired"] }
+        if worldModelSeed > 0 { command += ["--seed", String(worldModelSeed)] }
+        command += ["--out", "world_model.csv", "--summary", "world_model_summary.json"]
         await start(command, label: "world-model")
     }
 
@@ -705,6 +2111,36 @@ final class AppModel {
         }
     }
 
+    /// The file behind the result the current page shows, for *Export Current
+    /// Result*. Nil where the page holds only text (Trend, Uncertainty,
+    /// Methods) or no result yet.
+    var currentResultPath: String? {
+        switch panel {
+        case .normalise, .worldModel: return normalisedPath
+        case .decompose: return decompositionPath
+        case .events: return eventsPath
+        case .rolling: return rollingSeries?.path ?? multiscaleSeries?.path
+        case .pdp: return pdpPath
+        case .scm: return scmPath
+        case .benchmark: return benchmarkSeriesPath ?? benchmarkScoresPath
+        case .report: return reportPath
+        case .data: return imputePath ?? screenPath
+        case .transport: return clusterLabelsPath ?? clusterSummaryPath
+        default: return nil
+        }
+    }
+
+    /// Copy a file where the analyst asks. A destination that exists is
+    /// replaced: the save panel has already asked about it.
+    func copyFile(from source: String, to destination: String) throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: destination) {
+            try manager.removeItem(atPath: destination)
+        }
+        try manager.copyItem(atPath: source, toPath: destination)
+        status = destination
+    }
+
     /// The result a new job of this label replaces.
     private func clearResult(of label: String) {
         completed.remove(label)
@@ -719,15 +2155,99 @@ final class AppModel {
             normalisation = nil
             trendText = ""
             trendResult = nil
+            trendBreaks = []
+            trendBreaksP = nil
+            trendBreaksSignificant = false
+            trendBreakAt = ""
+            separabilityText = ""
+            separabilityRows = []
+            separabilityWarnings = []
+            separabilityWrf = nil
         case "decompose":
             decompositionSeries = nil
             decompositionReading = ""
+            decompositionComponents = nil
+            decompositionInteractions = nil
+            decompositionInteractionsReading = ""
+            shownContributions = []
         case "events":
             eventsTable = nil
             eventsReading = ""
-        case "scm": scmSeries = nil
-        case "benchmark": benchSeries = nil
+        case "scm":
+            scmSeries = nil
+            scmPath = nil
+            scmReadingText = ""
+            scmPlaceboSeries = nil
+            scmPlaceboPath = nil
+            scmPlaceboP = nil
+            scmPlaceboCount = 0
+            scmAllTable = nil
+            scmAllPath = nil
+            scmAllSummaryPath = nil
+            scmAllPseudoP = nil
+            scmAllRank = nil
+            scmAllUnits = 0
+            scmConformalATT = nil
+            scmConformalLow = nil
+            scmConformalHigh = nil
+            scmConformalP = nil
+            scmConformalPost = 0
+            scmLooTable = nil
+            scmLooPath = nil
+            scmUncertaintySeries = nil
+            scmUncertaintyPath = nil
+            scmUncertaintyMethodDone = ""
+            scmUncertaintyPct = nil
+            scmUncertaintyATT = nil
+            scmUncertaintyPost = 0
+            scmSimilarityTable = nil
+            scmSimilarityPath = nil
+            scmSimilarityUnits = []
+            scmSpatialTable = nil
+            scmSpatialPath = nil
+            scmSpatialOffsetKm = nil
+            scmSpatialBearing = nil
+            scmSpatialFraction = nil
+            scmSpatialPlaced = 0
+            scmSpatialMissing = 0
+        case "benchmark":
+            benchSeries = nil
+            benchmarkSeriesPath = nil
+        case "benchmark-score":
+            benchmarkScores = nil
+            benchmarkScoresPath = nil
+        case "cv":
+            cvScores = nil
+            cvReading = ""
         case "invert": inversionText = ""
+        case "cluster":
+            clusterSummary = nil
+            clusterCentroids = nil
+            clusterSummaryPath = nil
+            clusterCentroidsPath = nil
+            clusterLabelsPath = nil
+            clusterTSVPath = nil
+        case "screen":
+            screenSummary = nil
+            screenReading = ""
+            screenPath = nil
+        case "lag":
+            lagSummary = nil
+            lagACF = []
+            lagPACF = []
+            lagCCF = []
+            lagSummaryPath = nil
+        case "impute":
+            imputeSeries = nil
+            imputePath = nil
+            imputeFilled = 0
+        case "backtest":
+            backtestByLead = nil
+            backtestPath = nil
+            backtestSummary = ""
+        case "figure":
+            figurePath = nil
+            figureReport = ""
         case "report": reportPath = nil
         default: break
         }
@@ -738,6 +2258,7 @@ final class AppModel {
         guard let job, job.isFinished else { return }
         if job.state == "done" {
             await adopt(job)
+            autosaveSession()
         }
         JobNotice.callBack(language.text("\(job.label) · \(job.state)", "\(job.label) · \(job.state)"))
         await refreshJobs()
@@ -750,10 +2271,13 @@ final class AppModel {
             // A model of a table that is no longer open describes nothing here.
             guard let fit = pendingFit, fit.table == tablePath, let run = file(".joblib")
             else { return }
-            trained = TrainedModel(runPath: run, settings: fit)
+            trained = TrainedModel(runPath: run, settings: fit, tableRevision: pendingRevision)
             latestRun = run
             latestResultRun = nil
-            if let path = file("/model_statistics.csv") { await readStatistics(path) }
+            if let path = file("/model_statistics.csv") {
+                runStatisticsPath = path
+                await readStatistics(path)
+            }
         case "normalise":
             guard var record = pendingNormalise, record.fit.table == tablePath else { return }
             if let path = file("/normalised.csv") { await readResult(path) }
@@ -772,27 +2296,264 @@ final class AppModel {
         case "world-model":
             if let path = file("/world_model.csv") ?? job.outputPath { await readResult(path) }
         case "decompose":
-            if let path = job.outputPath { await readDecomposition(path) }
+            if let path = job.outputPath {
+                decompositionPath = path
+                await readDecomposition(path)
+            }
         case "events":
-            if let path = job.outputPath { await readEvents(path) }
+            if let path = job.outputPath {
+                eventsPath = path
+                await readEvents(path)
+            }
         case "scm":
-            if let path = job.outputPath { scmSeries = await readSeries(path) }
+            if let path = job.outputPath { await readSCM(path) }
         case "benchmark":
             // `benchmark --out` names a folder holding the table and its truth.
-            benchSeries = await readSeries(job.folder + "/benchmark/benchmark.csv")
+            let path = job.folder + "/benchmark/benchmark.csv"
+            benchmarkSeriesPath = path
+            benchSeries = await readSeries(path)
+        case "benchmark-score":
+            let path = job.folder + "/benchmark/scores.json"
+            benchmarkScoresPath = path
+            await readScores(path)
+        case "cv":
+            if let path = file("/cv_scores.csv") { await readCV(path) }
         case "invert":
             await readInversion(job.folder + "/inversion/summary.json")
+        case "cluster":
+            await readClusters(
+                summary: job.folder + "/clusters/cluster_summary.csv",
+                centroids: job.folder + "/clusters/cluster_centroids.csv")
         case "report":
-            reportPath = file(".html")
+            // The file is HTML or Markdown, by the page's chosen format.
+            reportPath = file("." + reportFormat) ?? file(".html") ?? file(".md")
+        case "finetune":
+            // The adapted checkpoint the job wrote becomes the page's checkpoint,
+            // so the next normalisation or decomposition reads it without a second
+            // choice (the session keeps it too).
+            if let output = finetuneOutput { chronosModelPath = output }
+        case "impute":
+            if let path = job.outputPath ?? file("/imputed.csv") {
+                await readImputeSeries(path)
+            }
+            // `is_imputed` is written as True/False, which the chart payload reads
+            // as text; the engine's own summary line carries the count.
+            if let filled = Self.filledCount(in: job.tail) { imputeFilled = filled }
+        case "backtest":
+            if let path = job.outputPath ?? file("/backtest_by_lead.csv") {
+                await readBacktest(path)
+            }
+            // The scores themselves are the console summary; the by-lead file
+            // carries the same per lead for the chart.
+            if let line = job.tail.split(separator: "\n")
+                .last(where: { $0.contains("[backtest] CRPS=") })
+            {
+                backtestSummary = String(line)
+            }
+        case "screen":
+            await readScreen(
+                summary: job.folder + "/screen/summary.json",
+                cleaned: job.folder + "/screen/cleaned.csv")
+        case "lag":
+            await readLag(
+                summary: job.folder + "/lag/summary.json",
+                acf: job.folder + "/lag/acf.csv",
+                pacf: job.folder + "/lag/pacf.csv",
+                ccf: file("/lag/ccf.csv"))
+        case "figure":
+            figurePath = file("." + figureFormat) ?? job.outputPath
+            // The preflight warnings and the written line are the console summary.
+            figureReport =
+                job.tail.split(separator: "\n")
+                .filter { $0.contains("[figure]") }
+                .joined(separator: "\n")
         default:
             if let path = job.outputPath { await readResult(path) }
         }
         completed.insert(job.label)
     }
 
+    // MARK: - Working table
+
+    /// The Exclude box's lines applied: jobs from now on read a table without those
+    /// rows. The bridge writes the rows kept as a file of its own, with a record of
+    /// the source and the spans beside it.
+    func applyExclusions() async {
+        guard let source = sourcePath else { return }
+        await perform {
+            let lines = self.exclusionLines
+            let raw = try await self.call(
+                "curate",
+                ["path": .string(source), "exclude": .array(lines.map { .string($0) })])
+            self.adoptCurated(raw, source: source)
+            await self.refreshWorkingTable()
+        }
+    }
+
+    /// Back to the whole record.
+    func clearExclusions() async {
+        exclusionText = ""
+        await applyExclusions()
+    }
+
+    /// Join a second table's columns to the working table by timestamp. A column
+    /// the table already has keeps the table's own value; the added ones are ticked
+    /// on Model, since attaching them is why they are here.
+    func attachMet(path: String) async {
+        guard let source = sourcePath else { return }
+        await perform {
+            let raw = try await self.call(
+                "attach_met", ["base": .string(source), "met": .string(path)])
+            guard let merged = raw["path"]?.stringValue else { return }
+            self.metAttachment = MetAttachment(raw)
+            self.sourcePath = merged
+            self.tablePath = merged
+            self.tableRevision += 1
+            self.resetResults()
+            for name in (raw["added"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            where !AppModel.calendarVariables.contains(name) && name != self.target {
+                self.covariates.insert(name)
+            }
+            if !self.exclusionLines.isEmpty {
+                let curated = try await self.call(
+                    "curate",
+                    [
+                        "path": .string(merged),
+                        "exclude": .array(self.exclusionLines.map { .string($0) }),
+                    ])
+                self.adoptCurated(curated, source: merged)
+            }
+            await self.refreshWorkingTable()
+        }
+    }
+
+    /// Join a trajectory feature table to the working table, each row taking
+    /// the latest trajectory to have arrived before it (the Qt window's
+    /// "Send to main" step). The added columns are ticked on Model.
+    func joinTrajectoryFeatures(path: String) async {
+        guard let source = sourcePath else { return }
+        await perform {
+            let dateCol =
+                self.table?.fields.first(where: { $0.role == "time" })?.name ?? "date"
+            let raw = try await self.call(
+                "trajectory_join",
+                [
+                    "base": .string(source),
+                    "features": .string(path),
+                    "date_col": .string(dateCol),
+                ])
+            guard let merged = raw["path"]?.stringValue else { return }
+            self.trajectoryJoin = TrajectoryJoin(raw)
+            self.sourcePath = merged
+            self.tablePath = merged
+            self.tableRevision += 1
+            self.resetResults()
+            for name in (raw["added"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            where !AppModel.calendarVariables.contains(name) && name != self.target {
+                self.covariates.insert(name)
+            }
+            if !self.exclusionLines.isEmpty {
+                let curated = try await self.call(
+                    "curate",
+                    [
+                        "path": .string(merged),
+                        "exclude": .array(self.exclusionLines.map { .string($0) }),
+                    ])
+                self.adoptCurated(curated, source: merged)
+            }
+            await self.refreshWorkingTable()
+        }
+    }
+
+    private var exclusionLines: [String] {
+        exclusionText.split(whereSeparator: \.isNewline).map { String($0) }
+    }
+
+    var exclusionLinesAreEmpty: Bool {
+        exclusionText.split(whereSeparator: \.isNewline).allSatisfy {
+            $0.trimmingCharacters(in: .whitespaces).isEmpty || $0.hasPrefix("#")
+        }
+    }
+
+    private func adoptCurated(_ raw: JSONValue, source: String) {
+        let path = raw["path"]?.stringValue ?? source
+        let left = raw["left_out"]?.intValue ?? 0
+        if path != tablePath || left != rowsLeftOut { tableRevision += 1 }
+        tablePath = path
+        exclusionSpans = (raw["spans"]?.arrayValue ?? []).compactMap { ExclusionSpan($0) }
+        rowsLeftOut = left
+        if let lines = raw["lines"]?.arrayValue?.compactMap(\.stringValue), !lines.isEmpty {
+            exclusionText = lines.joined(separator: "\n")
+        }
+    }
+
+    /// The table's summary and the engine's reading, after its rows changed.
+    private func refreshWorkingTable() async {
+        guard let path = tablePath else { return }
+        if let raw = try? await call("load", ["path": .string(path)]) {
+            table = TableSummary(raw)
+        }
+        if let reading = try? await call("inspect", ["path": .string(path)]) {
+            tableReading = reading["text"]?.stringValue ?? tableReading
+        }
+        ensurePolarColumns()
+        ensureCycleColumn()
+        await loadCycles()
+        await loadStats()
+    }
+
+    // MARK: - Walk-forward validation
+
+    var cvScores: SeriesPayload?
+    var cvReading: String = ""
+    var cvFolds: Int = 5
+    var cvGap: Int = 0
+
+    /// The folds' held-out R², in order.
+    var cvR2: [Double] { (cvScores?.columns["R2"] ?? []).compactMap { $0 } }
+
+    var cvMedianR2: Double? {
+        let values = cvR2.sorted()
+        guard !values.isEmpty else { return nil }
+        let middle = values.count / 2
+        return values.count % 2 == 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle]
+    }
+
+    /// The random split's held-out R², which a walk-forward fold should match.
+    var cvHoldoutR2: Double? { statistic("testing")?.r2 }
+
+    /// Over 0.1 R² the split flatters the model: neighbours of a test hour were in
+    /// its training rows, and the folds are the honest number.
+    var cvFlattersModel: Bool {
+        guard let median = cvMedianR2, let holdout = cvHoldoutR2 else { return false }
+        return holdout - median > 0.1
+    }
+
+    func runCV() async {
+        guard canFit, let path = tablePath, !usesWorldModel else { return }
+        let fit = fitSettings
+        let command =
+            ["cv", path, "--target", fit.target,
+             "--covariates", fit.predictors.joined(separator: ",")]
+            + fit.cvOptions
+            + ["--n-splits", String(cvFolds), "--gap", String(cvGap),
+               "--out", "cv_scores.csv"]
+        await start(command, label: "cv")
+    }
+
+    private func readCV(_ path: String) async {
+        await perform {
+            let raw = try await self.call("series", ["path": .string(path)])
+            self.cvScores = SeriesPayload(raw)
+            let reading = try await self.call(
+                "readings", ["path": .string(path), "kind": .string("cv")])
+            self.cvReading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
     // MARK: - Results
 
-    private func readStatistics(_ path: String) async {
+    func readStatistics(_ path: String) async {
         await perform {
             let raw = try await self.call("load", ["path": .string(path)])
             self.fitStatistics = TableSummary(raw)?.preview.compactMap(FitStatistic.init) ?? []
@@ -822,18 +2583,56 @@ final class AppModel {
         return payload
     }
 
-    private func readDecomposition(_ path: String) async {
+    /// A synthetic-control fit: the charted series and the engine's own
+    /// diagnostic reading of it (pre/post fit, ATT, donor concentration).
+    func readSCM(_ path: String) async {
         await perform {
-            let raw = try await self.call("series", ["path": .string(path)])
-            self.decompositionSeries = SeriesPayload(raw)
-            let reading = try await self.call(
-                "readings", ["path": .string(path), "kind": .string("decomposition")])
-            self.decompositionReading = reading["text"]?.stringValue ?? ""
+            self.scmPath = path
+            self.scmSeries = SeriesPayload(try await self.call("series", ["path": .string(path)]))
+            self.scmReadingText = ""
+            let cutoff = self.cutoff.trimmingCharacters(in: .whitespaces)
+            if !cutoff.isEmpty {
+                let raw = try await self.call("readings", [
+                    "path": .string(path), "kind": .string("scm"),
+                    "cutoff": .string(cutoff),
+                ])
+                self.scmReadingText = raw["text"]?.stringValue ?? ""
+            }
         }
     }
 
-    private func readEvents(_ path: String) async {
+    func readDecomposition(_ path: String) async {
         await perform {
+            self.decompositionPath = path
+            let raw = try await self.call("series", ["path": .string(path)])
+            self.decompositionSeries = SeriesPayload(raw)
+            let parts = ComponentPayload(
+                try await self.call("components", ["path": .string(path)]))
+            self.decompositionComponents = parts
+            self.shownContributions = parts?.defaultSelection ?? []
+            let reading = try await self.call(
+                "readings", ["path": .string(path), "kind": .string("decomposition")])
+            self.decompositionReading = reading["text"]?.stringValue ?? ""
+            // `--interactions` writes its summary beside the decomposition
+            // (`<stem>_interactions.csv`); one left by an earlier run must not
+            // describe this one, so a missing file clears the cards.
+            let summary = (path as NSString).deletingPathExtension + "_interactions.csv"
+            self.decompositionInteractions = nil
+            self.decompositionInteractionsReading = ""
+            if FileManager.default.fileExists(atPath: summary) {
+                self.decompositionInteractions = TableSummary(
+                    try await self.call("load", ["path": .string(summary)]))
+                let text = try await self.call(
+                    "readings",
+                    ["path": .string(summary), "kind": .string("shapley_interactions")])
+                self.decompositionInteractionsReading = text["text"]?.stringValue ?? ""
+            }
+        }
+    }
+
+    func readEvents(_ path: String) async {
+        await perform {
+            self.eventsPath = path
             let raw = try await self.call("load", ["path": .string(path)])
             self.eventsTable = TableSummary(raw)
             let reading = try await self.call(
@@ -845,13 +2644,299 @@ final class AppModel {
     func runTrend() async {
         guard let series else { return }
         ensureSeriesColumn()
+        if trendSegments > 1 {
+            await runTrendBreaks(series.path)
+        } else {
+            await perform {
+                var params: [String: JSONValue] = [
+                    "path": .string(series.path), "column": .string(self.seriesColumn),
+                    "n_bootstrap": .int(self.trendBootstrap),
+                    "aggregate": .string(self.trendAggregate),
+                    "bootstrap_scheme": .string(self.trendScheme),
+                    "estimator": .string(self.trendEstimator),
+                ]
+                // "auto" and "none" both leave the engine to decide; the old
+                // `?? 24` silently turned None into a daily-cycle test.
+                if let period = Int(self.trendSeasonal) {
+                    params["seasonal_period"] = .int(period)
+                }
+                if self.trendBlock > 0 { params["block_length"] = .int(self.trendBlock) }
+                let raw = try await self.call("trend", params)
+                self.trendText = raw["text"]?.stringValue ?? ""
+                self.trendResult = TrendNumbers(raw, column: self.seriesColumn)
+                self.trendBreaks = []
+                self.trendBreaksP = nil
+                self.trendBreaksSignificant = false
+                self.trendBreakAt = ""
+                self.completed.insert("trend")
+            }
+        }
+    }
+
+    private func runTrendBreaks(_ path: String) async {
         await perform {
-            let raw = try await self.call("trend", [
-                "path": .string(series.path), "column": .string(self.seriesColumn),
+            let raw = try await self.call("trend_breaks", [
+                "path": .string(path), "column": .string(self.seriesColumn),
+                "max_segments": .int(self.trendSegments),
+                "n_bootstrap": .int(self.trendBootstrap),
             ])
             self.trendText = raw["text"]?.stringValue ?? ""
-            self.trendResult = TrendNumbers(raw, column: self.seriesColumn)
+            self.trendResult = nil
+            self.trendBreaks =
+                raw["segments"]?.arrayValue?.compactMap { TrendSegment($0) } ?? []
+            self.trendBreaksP = raw["p_value"]?.doubleValue
+            self.trendBreaksSignificant = raw["significant"]?.boolValue ?? false
+            self.trendBreakAt = raw["best_break"]?.stringValue ?? ""
             self.completed.insert("trend")
+        }
+    }
+
+    func runMultiscale() async {
+        guard let run = runArchive, let result = normalisedPath else { return }
+        await perform {
+            var params: [String: JSONValue] = [
+                "run": .string(run), "result": .string(result),
+                "fast_days": .int(self.multiscaleFastDays),
+                "meso_days": .int(self.multiscaleMesoDays),
+                "slow_days": .int(self.multiscaleSlowDays),
+                "n_samples": .int(self.multiscaleSamples),
+            ]
+            if !self.resamplesAllTogether {
+                params["variables"] = .array(self.resampleList.map { .string($0) })
+            }
+            let raw = try await self.call("multiscale", params)
+            self.multiscaleSeries = SeriesPayload(raw["series"] ?? .null)
+            self.multiscaleBands =
+                raw["bands"]?.arrayValue?.compactMap { MultiscaleBand($0) } ?? []
+            self.multiscaleNotes =
+                raw["notes"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.multiscaleDominant = raw["dominant"]?.stringValue
+            self.completed.insert("multiscale")
+        }
+    }
+
+    /// The archive the separability check reads: the chosen one, else the one the
+    /// normalisation or the training run wrote.
+    var separabilityRun: String? {
+        // The chemistry engines save no run archive of their own; an archive
+        // chosen in the panel still counts.
+        if let normalisation, ["ox", "regime"].contains(normalisation.engine) {
+            return runArchive
+        }
+        return runArchive ?? normalisation?.modelRun ?? trained?.runPath
+    }
+
+    /// The diagnose call's parameters; nil until a run archive and a
+    /// normalised result are chosen. The seed is left out when 0 to keep the
+    /// engine's own default.
+    func diagnoseParams() -> [String: JSONValue]? {
+        guard let run = separabilityRun, let result = normalisedPath else { return nil }
+        var params: [String: JSONValue] = [
+            "run": .string(run), "result": .string(result),
+            "met_cols": .array(covariateList.map { .string($0) }),
+            "no_nonlinear": .bool(!separabilityNonlinear),
+        ]
+        if separabilitySeed > 0 { params["seed"] = .int(separabilitySeed) }
+        return params
+    }
+
+    func runDiagnose() async {
+        guard let params = diagnoseParams() else { return }
+        await perform {
+            let raw = try await self.call("diagnose", params)
+            self.separabilityText = raw["text"]?.stringValue ?? ""
+            self.separabilityRows =
+                raw["summary"]?.arrayValue?.compactMap { DiagnosticRow($0) } ?? []
+            self.separabilityWarnings =
+                raw["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.separabilityWrf = raw["wrf_linear"]?.doubleValue
+            self.completed.insert("diagnose")
+        }
+    }
+
+    /// Add the physics (and optionally memory) features the met columns allow to
+    /// the working table, and tick them on Model.
+    /// The met-features call's parameters; nil until a table is open. The
+    /// group, tau and unit are sent only when they differ from the engine's
+    /// defaults, so an untouched page asks for exactly the default features.
+    func metFeaturesParams(includeMemory: Bool) -> [String: JSONValue]? {
+        guard let source = sourcePath else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(source), "include_memory": .bool(includeMemory),
+        ]
+        let group = metFeatureGroup.trimmingCharacters(in: .whitespaces)
+        if !group.isEmpty { params["group_col"] = .string(group) }
+        if metFeatureTau > 0, metFeatureTau != 12.0 {
+            params["residence_tau_hours"] = .double(metFeatureTau)
+        }
+        if metFeatureTempUnit != "auto" {
+            params["temp_unit"] = .string(metFeatureTempUnit)
+        }
+        return params
+    }
+
+    func runMetFeatures(includeMemory: Bool) async {
+        guard let params = metFeaturesParams(includeMemory: includeMemory) else { return }
+        await perform {
+            let raw = try await self.call("met_features", params)
+            guard let merged = raw["path"]?.stringValue else { return }
+            self.featureAddition = FeatureAddition(raw)
+            self.sourcePath = merged
+            self.tablePath = merged
+            self.tableRevision += 1
+            self.resetResults()
+            for name in (raw["added"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            where !AppModel.calendarVariables.contains(name) && name != self.target {
+                self.covariates.insert(name)
+            }
+            if !self.exclusionLines.isEmpty {
+                let curated = try await self.call("curate", [
+                    "path": .string(merged),
+                    "exclude": .array(self.exclusionLines.map { .string($0) }),
+                ])
+                self.adoptCurated(curated, source: merged)
+            }
+            await self.refreshWorkingTable()
+        }
+    }
+
+    // MARK: - Gap imputation (Chronos-2)
+
+    /// The `impute` job's command line: fill one column's missing spans with
+    /// the checkpoint's covariate-conditioned forecast. Reaches the same device
+    /// and checkpoint as Normalise and Decompose.
+    func imputeRequest() -> [String]? {
+        guard canImpute, let path = tablePath else { return nil }
+        var command = [
+            "impute", path, "--target", imputeColumn, "--direction", imputeDirection,
+        ]
+        if imputeUseMet, !covariateList.isEmpty {
+            command += ["--met-vars", covariateList.joined(separator: ",")]
+        }
+        if imputeMaxGap > 0 { command += ["--max-gap", String(imputeMaxGap)] }
+        if !imputeQuantiles.isEmpty { command += ["--quantiles", imputeQuantiles] }
+        if imputeCalibrate { command += ["--calibrate"] }
+        command += chronosWindowOptions
+        if chronosDevice != "auto" { command += ["--device", chronosDevice] }
+        if let model = chronosModelPath, !model.isEmpty {
+            command += ["--model-path", model]
+        }
+        command += ["--out", "imputed.csv"]
+        return command
+    }
+
+    var canImpute: Bool {
+        tablePath != nil && !imputeColumn.isEmpty && !busy
+    }
+
+    func runImpute() async {
+        guard let command = imputeRequest() else { return }
+        await start(command, label: "impute")
+    }
+
+    /// Draw the imputed series beside the observed one. The filled-row count is
+    /// the file's own `is_imputed` flags, not the console text.
+    private func readImputeSeries(_ path: String) async {
+        await perform {
+            let raw = try await self.call("series", ["path": .string(path)])
+            guard let payload = SeriesPayload(raw) else { return }
+            self.imputePath = payload.path
+            self.imputeSeries = payload
+            self.imputeFilled =
+                payload.columns["is_imputed"]?.compactMap { $0 }.filter { $0 > 0.5 }.count ?? 0
+        }
+    }
+
+    /// The filled-row count from the engine's `[impute] filled N rows` line.
+    private static func filledCount(in tail: String) -> Int? {
+        guard let range = tail.range(of: #"filled [\d,]+ rows"#, options: .regularExpression)
+        else { return nil }
+        return Int(tail[range].filter(\.isNumber))
+    }
+
+    // MARK: - Data screening and lag structure
+
+    /// The QA/QC screen reads the working table directly: it writes a cleaned
+    /// copy and a flags table, and leaves the table the later steps use alone.
+    var canScreen: Bool {
+        tablePath != nil && !target.isEmpty && !busy
+    }
+
+    func screenRequest() -> [String]? {
+        guard canScreen, let path = tablePath else { return nil }
+        var command = [
+            "screen-aq", path, "--target", target, "--negative-action", screenNegative,
+        ]
+        if screenMaxValue > 0 { command += ["--max-value", String(screenMaxValue)] }
+        if screenMinValue != 0 { command += ["--min-value", String(screenMinValue)] }
+        let bounds = screenBounds.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !bounds.isEmpty { command += ["--bounds", bounds] }
+        command +=
+            screenFlatline > 0
+            ? ["--flatline-window", String(screenFlatline)] : ["--no-flatline"]
+        if screenIQRRule > 0 { command += ["--iqr-multiplier", String(screenIQRRule)] }
+        if screenMetBounds { command += ["--met-bounds"] }
+        let group = screenGroup.trimmingCharacters(in: .whitespaces)
+        if !group.isEmpty { command += ["--group-col", group] }
+        command += ["--out", "screen"]
+        return command
+    }
+
+    func runScreen() async {
+        guard let command = screenRequest() else { return }
+        await start(command, label: "screen")
+    }
+
+    private func readScreen(summary: String, cleaned: String) async {
+        await perform {
+            let raw = try await self.call("json", ["path": .string(summary)])
+            self.screenSummary = ScreenSummary(raw)
+            self.screenPath = cleaned
+            let reading = try await self.call(
+                "readings", ["path": .string(cleaned), "kind": .string("data")])
+            self.screenReading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
+    /// The lag diagnosis needs only the table; a driver adds the CCF.
+    var canLag: Bool {
+        tablePath != nil && !target.isEmpty && !busy
+    }
+
+    func lagRequest() -> [String]? {
+        guard canLag, let path = tablePath else { return nil }
+        var command = ["lag", path, "--target", target, "--max-lag", String(lagMaxLag)]
+        let driver = lagDriver.trimmingCharacters(in: .whitespaces)
+        if !driver.isEmpty { command += ["--driver", driver] }
+        if !lagPrewhiten { command += ["--no-prewhiten"] }
+        if lagMaxAR != 24 { command += ["--max-ar", String(lagMaxAR)] }
+        if lagAlpha != 0.05 { command += ["--alpha", String(lagAlpha)] }
+        let freq = lagFreq.trimmingCharacters(in: .whitespaces)
+        if !freq.isEmpty { command += ["--freq", freq] }
+        command += ["--out", "lag"]
+        return command
+    }
+
+    func runLag() async {
+        guard let command = lagRequest() else { return }
+        await start(command, label: "lag")
+    }
+
+    private func readLag(summary: String, acf: String, pacf: String, ccf: String?) async {
+        await perform {
+            let raw = try await self.call("json", ["path": .string(summary)])
+            self.lagSummary = LagSummary(raw)
+            self.lagSummaryPath = summary
+            self.lagACF = LagPoint.decode(
+                try await self.call("series", ["path": .string(acf)]))
+            self.lagPACF = LagPoint.decode(
+                try await self.call("series", ["path": .string(pacf)]))
+            if let ccf {
+                self.lagCCF = LagPoint.decode(
+                    try await self.call("series", ["path": .string(ccf)]))
+            } else {
+                self.lagCCF = []
+            }
         }
     }
 
@@ -866,6 +2951,17 @@ final class AppModel {
         guard let id = job?.id else { return }
         if let raw = try? await call("cancel", ["id": .string(id)]) {
             job = JobStatus(raw)
+        }
+    }
+
+    /// Write the job history as a bash script the analyst can keep and re-run.
+    /// The bridge reads each job's `job.json`, so the script covers runs this
+    /// launch did not start; the confirmation is the path the Jobs panel shows.
+    func saveScript(to path: String) async {
+        await perform {
+            let raw = try await self.call("script", ["path": .string(path)])
+            self.scriptPath = raw["path"]?.stringValue ?? path
+            self.scriptCount = raw["commands"]?.intValue ?? 0
         }
     }
 
@@ -1097,16 +3193,39 @@ final class AppModel {
 
     // MARK: - Transport
 
-    func runInversion() async {
-        guard let series = transportSeries else { return }
+    /// The joint inversion's command line; nil until footprints and an
+    /// observed series are chosen. The optional flags describe the panel
+    /// schema and the regionalisation the inversion fits.
+    func invertRequest() -> [String]? {
+        guard let series = transportSeries else { return nil }
         let specs = footprintSpecs
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        guard !specs.isEmpty else { return }
+        guard !specs.isEmpty else { return nil }
         var command = ["invert-footprints"]
         for spec in specs { command += ["--footprint", spec] }
-        command += ["--series", series, "--out", "inversion"]
+        command += ["--series", series]
+        if !invertDateCol.isEmpty { command += ["--date-col", invertDateCol] }
+        if !invertUnitCol.isEmpty { command += ["--unit-col", invertUnitCol] }
+        if !invertValueCol.isEmpty { command += ["--value-col", invertValueCol] }
+        if !invertRegionCols.isEmpty { command += ["--region-cols", invertRegionCols] }
+        if invertSpatialAlpha != 0 {
+            command += ["--spatial-alpha", String(invertSpatialAlpha)]
+        }
+        if invertSpatialScaleKm > 0 {
+            command += ["--spatial-scale-km", String(invertSpatialScaleKm)]
+        }
+        if invertBootstraps > 0 {
+            command += ["--n-bootstrap", String(invertBootstraps)]
+        }
+        if invertSeed > 0 { command += ["--seed", String(invertSeed)] }
+        command += ["--out", "inversion"]
+        return command
+    }
+
+    func runInversion() async {
+        guard let command = invertRequest() else { return }
         await start(command, label: "invert")
     }
 
@@ -1114,6 +3233,74 @@ final class AppModel {
         await perform {
             let raw = try await self.call("inversion", ["path": .string(summary)])
             self.inversionText = raw["text"]?.stringValue ?? ""
+        }
+    }
+
+    /// Cluster the back-trajectories into air-mass groups: a tdump glob, the
+    /// linkage (Ward over km, or Sirois–Bottenheim angles), and — when the
+    /// working table has a target — the target summarised within each group.
+    var canCluster: Bool {
+        !clusterTdumps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !busy
+    }
+
+    var clusterProblem: (String, String)? {
+        if clusterTdumps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (
+                language.text("Choose the trajectory files", "请选择轨迹文件"),
+                language.text(
+                    "One HYSPLIT tdump file, or a glob over several, e.g. /data/tdump_*.",
+                    "可选择单个 HYSPLIT tdump 文件，或用通配符匹配多个，如 /data/tdump_*。")
+            )
+        }
+        return nil
+    }
+
+    func clusterRequest() -> [String]? {
+        guard canCluster else { return nil }
+        var command = [
+            "cluster-trajectories",
+            "--tdumps", clusterTdumps.trimmingCharacters(in: .whitespacesAndNewlines),
+            "--metric", clusterMetric,
+        ]
+        if clusterMetric == "angle", clusterUseRust { command += ["--backend", "rust"] }
+        if clusterCount > 1 { command += ["--n-clusters", String(clusterCount)] }
+        if clusterMinHours > 0 { command += ["--min-hours", String(clusterMinHours)] }
+        let site = clusterSite.trimmingCharacters(in: .whitespaces)
+        if !site.isEmpty { command += ["--site", site] }
+        if clusterMaxClusters > 0 {
+            command += ["--max-clusters", String(clusterMaxClusters)]
+        }
+        if clusterPoints > 0 { command += ["--n-points", String(clusterPoints)] }
+        if clusterZScale != 0 { command += ["--z-scale", String(clusterZScale)] }
+        if clusterSummarise, let path = tablePath, !target.isEmpty {
+            command += ["--series", path, "--value-col", target]
+            if !clusterTolerance.isEmpty {
+                command += ["--tolerance", clusterTolerance]
+            }
+            if !clusterDateCol.isEmpty { command += ["--date-col", clusterDateCol] }
+        }
+        command += ["--out", "clusters"]
+        return command
+    }
+
+    func runClusters() async {
+        guard let command = clusterRequest() else { return }
+        await start(command, label: "cluster")
+    }
+
+    /// The cluster tables the job wrote, kept as the drawing and reading payloads
+    /// and as the paths the print figure reads.
+    private func readClusters(summary: String, centroids: String) async {
+        await perform {
+            let summaryRaw = try await self.call("series", ["path": .string(summary)])
+            self.clusterSummary = ClusterSummaryPayload(summaryRaw)
+            let centroidRaw = try await self.call("series", ["path": .string(centroids)])
+            self.clusterCentroids = ClusterCentroidPayload(centroidRaw)
+            let folder = (summary as NSString).deletingLastPathComponent
+            self.clusterSummaryPath = summary
+            self.clusterCentroidsPath = centroids
+            self.clusterLabelsPath = folder + "/cluster_labels.csv"
+            self.clusterTSVPath = folder + "/cluster_tsv.csv"
         }
     }
 
@@ -1131,7 +3318,7 @@ final class AppModel {
                 "path": .string(path),
                 "met_cols": .array(self.covariateList.map { .string($0) }),
                 "samples": .int(self.networkSamples),
-                "factors": .int(1),
+                "factors": .int(self.networkFactors),
             ])
             self.networkSites = NetworkPayload(raw)
         }
@@ -1144,13 +3331,81 @@ final class AppModel {
         reportPath = nil
     }
 
+    func reportRequest() -> [String]? {
+        guard let run = reportRun else { return nil }
+        var command = ["report", run]
+        let title = reportTitle.trimmingCharacters(in: .whitespaces)
+        if !title.isEmpty { command += ["--title", title] }
+        // The report speaks the window's language, as the Qt export does.
+        command += ["--lang", language == .chinese ? "zh" : "en"]
+        command += ["--out", "report." + reportFormat]
+        return command
+    }
+
     func runReport() async {
-        guard let run = reportRun else { return }
-        let command = ["report", run, "--out", "report.html"]
+        guard let command = reportRequest() else { return }
         await start(command, label: "report")
-        if let job = job, let html = job.files.first(where: { $0.hasSuffix(".html") }) {
-            reportPath = html
+        if let job = job, let written = job.files.first(where: { $0.hasSuffix("." + reportFormat) }) {
+            reportPath = written
         }
+    }
+
+    // MARK: - Figure for print
+
+    /// The results on screen that can be laid out for print, in the page's order.
+    var availableFigureKinds: [String] {
+        var kinds: [String] = []
+        if normalisedPath != nil { kinds.append("normalise") }
+        if decompositionPath != nil { kinds.append("decomposition") }
+        if imputePath != nil { kinds.append("imputation") }
+        if clusterCentroidsPath != nil { kinds.append("clusters") }
+        return kinds
+    }
+
+    var effectiveFigureKind: String {
+        availableFigureKinds.contains(figureKind)
+            ? figureKind : (availableFigureKinds.first ?? "normalise")
+    }
+
+    private var figureInputPath: String? {
+        switch effectiveFigureKind {
+        case "normalise": return normalisedPath
+        case "decomposition": return decompositionPath
+        case "imputation": return imputePath
+        case "clusters": return clusterCentroidsPath
+        default: return nil
+        }
+    }
+
+    var canFigure: Bool {
+        guard figureInputPath != nil, !busy else { return false }
+        if effectiveFigureKind == "clusters" { return clusterSummaryPath != nil }
+        return true
+    }
+
+    func figureRequest() -> [String]? {
+        guard canFigure, let input = figureInputPath else { return nil }
+        var command = [
+            "figure", input, "--kind", effectiveFigureKind, "--preset", figurePreset,
+            "--format", figureFormat,
+        ]
+        if figureWidth > 0 { command += ["--width-mm", String(figureWidth)] }
+        if figureDPI > 0 { command += ["--dpi", String(figureDPI)] }
+        let title = figureTitle.trimmingCharacters(in: .whitespaces)
+        if !title.isEmpty { command += ["--title", title] }
+        if effectiveFigureKind == "clusters" {
+            if let summary = clusterSummaryPath { command += ["--summary", summary] }
+            if let labels = clusterLabelsPath { command += ["--labels", labels] }
+            if let tsv = clusterTSVPath { command += ["--tsv", tsv] }
+            if figureShowTSV { command += ["--show-tsv"] }
+        }
+        command += ["--out", "figure." + figureFormat]
+        return command
+    }
+
+    func runFigure() async {
+        guard let command = figureRequest() else { return }
+        await start(command, label: "figure")
     }
 
     // MARK: - Polar
@@ -1170,12 +3425,64 @@ final class AppModel {
 
     // MARK: - Benchmarks
 
+    /// The generator dials, in CLI form; the zero values are the engine's own.
+    private var benchmarkOptions: [String] {
+        var options: [String] = []
+        if benchFamily.hasPrefix("F6") {
+            options += ["--interaction-lambda", String(benchLambda)]
+            if benchFloorQuantile > 0 {
+                options += ["--floor-clip-quantile", String(benchFloorQuantile)]
+            }
+        }
+        if benchEventStartDay > 0 { options += ["--event-start-day", String(benchEventStartDay)] }
+        if benchEventDurationDays > 0 {
+            options += ["--event-duration-days", String(benchEventDurationDays)]
+        }
+        if benchEventReductionPct > 0 {
+            options += ["--event-reduction-pct", String(benchEventReductionPct)]
+        }
+        if benchTrendPct != 0 { options += ["--trend-pct-per-year", String(benchTrendPct)] }
+        if benchNoiseSD > 0 { options += ["--noise-sd", String(benchNoiseSD)] }
+        if benchSeed > 0 { options += ["--seed", String(benchSeed)] }
+        let start = benchStartDate.trimmingCharacters(in: .whitespaces)
+        if !start.isEmpty { options += ["--start-date", start] }
+        if benchFrequency != "h" { options += ["--freq", benchFrequency] }
+        return options
+    }
+
+    /// The command the Benchmark page runs. `evaluate` scores the normalised
+    /// series on screen against the generated truth; it needs that series.
+    func benchmarkRequest(evaluate: Bool = false) -> [String]? {
+        var command =
+            ["benchmark", "--family", benchFamily, "--n-days", String(benchDays)]
+            + benchmarkOptions
+        if evaluate {
+            guard let result = normalisedPath else { return nil }
+            command += ["--evaluate", result, "--col", seriesColumn]
+            if benchShuffle { command += ["--shuffle-control"] }
+        }
+        command += ["--out", "benchmark"]
+        return command
+    }
+
     func runBenchmark() async {
-        let command = [
-            "benchmark", "--family", benchFamily, "--n-days", String(benchDays),
-            "--out", "benchmark",
-        ]
+        guard let command = benchmarkRequest() else { return }
         await start(command, label: "benchmark")
+    }
+
+    /// Score the normalisation on screen against the benchmark's known truth: how
+    /// much of the event survived and how far the level moved. The benchmark is
+    /// generated with the settings on the panel, so normalise that record first.
+    func runBenchmarkScore() async {
+        guard let command = benchmarkRequest(evaluate: true) else { return }
+        await start(command, label: "benchmark-score")
+    }
+
+    private func readScores(_ path: String) async {
+        await perform {
+            let raw = try await self.call("json", ["path": .string(path)])
+            self.benchmarkScores = BenchmarkScores(raw)
+        }
     }
 
     // MARK: - Synthetic control
@@ -1194,12 +3501,40 @@ final class AppModel {
         }
     }
 
-    func runSCM() async {
-        guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return }
-        let command = [
+    func scmRequest() -> [String]? {
+        guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return nil }
+        var command = [
             "scm", panel, "--treated", treatedUnit, "--cutoff", cutoff,
-            "--backend", "ascm", "--out", "scm.csv",
+            "--backend", scmBackend,
         ]
+        let donors = scmDonors.trimmingCharacters(in: .whitespaces)
+        if !donors.isEmpty { command += ["--donors", donors] }
+        if !scmDateCol.isEmpty { command += ["--date-col", scmDateCol] }
+        if !scmUnitCol.isEmpty { command += ["--unit-col", scmUnitCol] }
+        if !scmOutcomeCol.isEmpty { command += ["--outcome-col", scmOutcomeCol] }
+        if scmBackend == "deweathered" || scmBackend == "transport" {
+            if !scmCovariates.isEmpty { command += ["--covariates", scmCovariates] }
+        }
+        if scmBackend == "deweathered" {
+            if !scmResampleVars.isEmpty {
+                command += ["--resample-vars", scmResampleVars]
+            }
+            if scmDeweatherMethod != "dml" {
+                command += ["--deweather-method", scmDeweatherMethod]
+            }
+        }
+        if scmBackend == "transport", !scmSpilloverColumn.isEmpty {
+            command += ["--spillover-exposure", scmSpilloverColumn]
+        }
+        if scmBackend == "chronos", let model = chronosModelPath, !model.isEmpty {
+            command += ["--model-path", model]
+        }
+        command += ["--out", "scm.csv"]
+        return command
+    }
+
+    func runSCM() async {
+        guard let command = scmRequest() else { return }
         await start(command, label: "scm")
     }
 
@@ -1211,36 +3546,404 @@ final class AppModel {
         pdpCurves = []
         pdpPath = nil
         uncertaintyText = ""
+        multiscaleSeries = nil
+        multiscaleBands = []
+        multiscaleNotes = []
+        multiscaleDominant = nil
         status = path
     }
 
+    /// The rolling call's parameters; nil until a run archive is chosen. The
+    /// core count is sent only when the page asks for one.
+    func rollingParams() -> [String: JSONValue]? {
+        guard let run = runArchive else { return nil }
+        var params: [String: JSONValue] = [
+            "run": .string(run), "window_days": .int(rollingWindowDays),
+            "step_days": .int(rollingStepDays),
+            "n_samples": .int(rollingSamples),
+        ]
+        if rollingCores > 0 { params["n_cores"] = .int(rollingCores) }
+        return params
+    }
+
     func runRolling() async {
-        guard let run = runArchive else { return }
+        guard let params = rollingParams() else { return }
         await perform {
-            let raw = try await self.call("rolling", [
-                "run": .string(run), "window_days": .int(14), "step_days": .int(7),
-                "n_samples": .int(self.samples),
-            ])
+            let raw = try await self.call("rolling", params)
             self.rollingSeries = SeriesPayload(raw["series"] ?? .null)
+        }
+    }
+
+    /// The panel, schema, treated unit and cutoff every SCM check shares;
+    /// nil until all are named. An empty donor pool lets the engine take
+    /// every non-treated unit, as the page promises.
+    private func scmCheckParams() -> [String: JSONValue]? {
+        guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(panel),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "unit_col": .string(scmUnitCol.isEmpty ? "ID" : scmUnitCol),
+            "outcome_col": .string(scmOutcomeCol.isEmpty ? "value" : scmOutcomeCol),
+            "treated": .string(treatedUnit),
+            "cutoff": .string(cutoff),
+            "backend": .string(scmBackend),
+        ]
+        let donors = scmDonors
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !donors.isEmpty {
+            params["donors"] = .array(donors.map { .string($0) })
+        }
+        return params
+    }
+
+    /// The placebo card's parameters. Every donor is refitted once, so the
+    /// bridge runs it off the protocol thread.
+    func scmPlaceboParams() -> [String: JSONValue]? {
+        guard var params = scmCheckParams() else { return nil }
+        params["post_agg"] = .string("mean")
+        params["place"] = .string(scmPlaceboPlace)
+        params["placebo_every"] = .int(scmPlaceboEvery)
+        return params
+    }
+
+    func runSCMPlacebo() async {
+        guard let params = scmPlaceboParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_placebo", params)
+            self.scmPlaceboSeries = SeriesPayload(raw["series"] ?? .null)
+            self.scmPlaceboPath = raw["path"]?.stringValue
+            self.scmPlaceboP = raw["p_value"]?.doubleValue
+            self.scmPlaceboCount = raw["n_placebos"]?.intValue ?? 0
+        }
+    }
+
+    /// The All-Units batch's parameters: every unit is fitted in turn, so it
+    /// takes the same panel, treated unit and cutoff the placebo does.
+    func scmAllParams() -> [String: JSONValue]? {
+        scmCheckParams()
+    }
+
+    func runSCMAll() async {
+        guard let params = scmAllParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_all", params)
+            self.scmAllTable = TableSummary(raw["table"] ?? .null)
+            self.scmAllPath = raw["path"]?.stringValue
+            self.scmAllSummaryPath = raw["summary_path"]?.stringValue
+            self.scmAllPseudoP = raw["pseudo_p"]?.doubleValue
+            self.scmAllRank = raw["rank"]?.intValue
+            self.scmAllUnits = raw["n_units"]?.intValue ?? 0
+        }
+    }
+
+    /// The fit's CSV is enough for the HAC interval: no refit is needed.
+    func scmConformalParams() -> [String: JSONValue]? {
+        guard let fit = scmPath, !cutoff.isEmpty else { return nil }
+        return [
+            "path": .string(fit),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "cutoff": .string(cutoff),
+            "n_perm": .int(scmConformalPerm),
+        ]
+    }
+
+    /// The event study reads the same fitted path the HAC interval does.
+    func scmEventStudyParams() -> [String: JSONValue]? {
+        guard let fit = scmPath, !cutoff.isEmpty else { return nil }
+        return [
+            "path": .string(fit),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "cutoff": .string(cutoff),
+        ]
+    }
+
+    func scmLooParams() -> [String: JSONValue]? {
+        scmCheckParams()
+    }
+
+    func scmUncertaintyParams() -> [String: JSONValue]? {
+        guard var params = scmCheckParams() else { return nil }
+        params["method"] = .string(scmUncertaintyMethod)
+        params["B"] = .int(scmUncertaintyB)
+        return params
+    }
+
+    func scmSimilarityParams() -> [String: JSONValue]? {
+        scmCheckParams()
+    }
+
+    /// The donor layout needs the panel's coordinates; without them there is
+    /// no reading to draw.
+    func scmSpatialParams() -> [String: JSONValue]? {
+        guard var params = scmCheckParams(), !scmLatCol.isEmpty, !scmLonCol.isEmpty else {
+            return nil
+        }
+        params["lat_col"] = .string(scmLatCol)
+        params["lon_col"] = .string(scmLonCol)
+        return params
+    }
+
+    func runSCMConformal() async {
+        guard let params = scmConformalParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_conformal", params)
+            self.scmConformalATT = raw["att"]?.doubleValue
+            self.scmConformalLow = raw["low"]?.doubleValue
+            self.scmConformalHigh = raw["high"]?.doubleValue
+            self.scmConformalP = raw["p_value"]?.doubleValue
+            self.scmConformalPost = raw["n_post"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMEventStudy() async {
+        guard let params = scmEventStudyParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_event_study", params)
+            self.scmEventStudySeries = SeriesPayload(raw)
+            self.scmEventStudyPath = raw["path"]?.stringValue
+            self.scmEventStudyPre = raw["n_pre"]?.intValue ?? 0
+            self.scmEventStudyPost = raw["n_post"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMLoo() async {
+        guard let params = scmLooParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_loo", params)
+            self.scmLooTable = TableSummary(raw["table"] ?? .null)
+            self.scmLooPath = raw["path"]?.stringValue
+        }
+    }
+
+    func runSCMUncertainty() async {
+        guard let params = scmUncertaintyParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_uncertainty", params)
+            self.scmUncertaintySeries = SeriesPayload(raw["series"] ?? .null)
+            self.scmUncertaintyPath = raw["path"]?.stringValue
+            self.scmUncertaintyMethodDone = raw["method"]?.stringValue ?? ""
+            self.scmUncertaintyPct = raw["pct_excluded"]?.doubleValue
+            self.scmUncertaintyATT = raw["att"]?.doubleValue
+            self.scmUncertaintyPost = raw["n_post"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMSimilarity() async {
+        guard let params = scmSimilarityParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_similarity", params)
+            self.scmSimilarityTable = TableSummary(raw["table"] ?? .null)
+            self.scmSimilarityPath = raw["path"]?.stringValue
+            self.scmSimilarityUnits = raw["units"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+    }
+
+    /// Adopt the ranking's first units as the donor pool: the similarity
+    /// table is only a suggestion until it is in the fit's own donor list.
+    func useSimilarDonors() {
+        let keep = scmSimilarityUnits.prefix(max(1, scmSimilarityKeep))
+        guard !keep.isEmpty else { return }
+        scmDonors = keep.joined(separator: ", ")
+    }
+
+    /// The trajectory feature build's parameters; nil until the cluster
+    /// card names the tdump files (or their glob).
+    func trajectoryFeaturesParams() -> [String: JSONValue]? {
+        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
+        guard !tdumps.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "tdumps": .string(tdumps),
+            "prefix": .string(trajPrefix.isEmpty ? "traj_" : trajPrefix),
+            "physics": .bool(trajPhysics),
+        ]
+        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        if let region = trajRegionFile, !region.isEmpty {
+            params["region_file"] = .string(region)
+        }
+        return params
+    }
+
+    /// The receptor grid needs both the trajectories and a target series to
+    /// weight them by; a wide series table keeps only the named value column.
+    func receptorGridParams() -> [String: JSONValue]? {
+        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
+        guard !tdumps.isEmpty, let series = receptorSeries, !series.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "tdumps": .string(tdumps),
+            "series": .string(series),
+            "value_col": .string(receptorValueCol.isEmpty ? "value" : receptorValueCol),
+            "date_col": .string(invertDateCol.isEmpty ? "date" : invertDateCol),
+            "method": .string(receptorMethod),
+            "grid_res": .double(receptorGridRes),
+            "min_count": .int(receptorMinCount),
+        ]
+        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        return params
+    }
+
+    func runTrajectoryFeatures() async {
+        guard let params = trajectoryFeaturesParams() else { return }
+        await perform {
+            let raw = try await self.call("trajectory_features", params)
+            self.trajectoryFeaturesTable = TableSummary(raw["table"] ?? .null)
+            self.trajectoryFeaturesPath = raw["path"]?.stringValue
+            self.trajectoryFeaturesRows = raw["rows"]?.intValue ?? 0
+            self.trajectoryFeaturesCount = raw["features"]?.intValue ?? 0
+        }
+    }
+
+    func runReceptorGrid() async {
+        guard let params = receptorGridParams() else { return }
+        await perform {
+            let raw = try await self.call("receptor_grid", params)
+            self.receptorGridTable = TableSummary(raw["table"] ?? .null)
+            self.receptorGridPath = raw["path"]?.stringValue
+            self.receptorGridMethodDone = raw["method"]?.stringValue ?? ""
+            self.receptorGridMatched = raw["n_matched"]?.intValue ?? 0
+            self.receptorGridCells = raw["n_cells"]?.intValue ?? 0
+        }
+    }
+
+    /// The GDAS coverage check: what the receptor window needs that the
+    /// meteorology folder lacks. Cheap enough to answer while typing.
+    func hysplitMissingParams() -> [String: JSONValue]? {
+        guard let metDir = hysplitMetDir, !metDir.isEmpty,
+            !hysplitFrom.isEmpty, !hysplitTo.isEmpty
+        else { return nil }
+        return [
+            "met_dir": .string(metDir),
+            "date_from": .string(hysplitFrom),
+            "date_to": .string(hysplitTo),
+            "hours_back": .int(hysplitHoursBack),
+        ]
+    }
+
+    func gdasFetchParams() -> [String: JSONValue]? {
+        guard let metDir = hysplitMetDir, !metDir.isEmpty,
+            !hysplitFrom.isEmpty, !hysplitTo.isEmpty
+        else { return nil }
+        return [
+            "cache_dir": .string(metDir),
+            "date_from": .string(hysplitFrom),
+            "date_to": .string(hysplitTo),
+            "on_missing": .string(gdasOnMissing),
+        ]
+    }
+
+    /// The back-trajectory run: one receptor, every step-hour between the
+    /// two dates. The executable and the ARL folder are the user's, so the
+    /// card stays disabled until both are named.
+    func backTrajectoryParams() -> [String: JSONValue]? {
+        guard let exe = hysplitExec, !exe.isEmpty,
+            let metDir = hysplitMetDir, !metDir.isEmpty,
+            !hysplitFrom.isEmpty, !hysplitTo.isEmpty,
+            let lat = Double(hysplitLat), let lon = Double(hysplitLon)
+        else { return nil }
+        var params: [String: JSONValue] = [
+            "met_dir": .string(metDir),
+            "hysplit_exec": .string(exe),
+            "date_from": .string(hysplitFrom),
+            "date_to": .string(hysplitTo),
+            "step_h": .int(max(1, hysplitStepH)),
+            "lat": .double(lat),
+            "lon": .double(lon),
+            "height_m": .double(hysplitHeight),
+            "hours_back": .int(hysplitHoursBack),
+            "prefix": .string(trajPrefix.isEmpty ? "traj_" : trajPrefix),
+            "physics": .bool(trajPhysics),
+            "n_workers": .int(max(1, hysplitWorkers)),
+        ]
+        if let work = hysplitWorkDir, !work.isEmpty { params["work_dir"] = .string(work) }
+        if hysplitMinHours > 0 { params["min_hours"] = .int(hysplitMinHours) }
+        return params
+    }
+
+    func runHysplitMissing() async {
+        guard let params = hysplitMissingParams() else { return }
+        await perform {
+            let raw = try await self.call("hysplit_missing", params)
+            self.gdasMissing = raw["missing"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.gdasKnown = raw["known"]?.boolValue ?? true
+            self.gdasHave = raw["have"]?.intValue ?? 0
+        }
+    }
+
+    func runGDASDownload() async {
+        guard let params = gdasFetchParams() else { return }
+        await perform {
+            _ = try await self.call("gdas1_fetch", params)
+            // The check is what the card shows; a download invalidates it.
+            await self.runHysplitMissing()
+        }
+    }
+
+    func runBackTrajectories() async {
+        guard let params = backTrajectoryParams() else { return }
+        await perform {
+            let raw = try await self.call("back_trajectories", params)
+            self.hysplitFeaturesTable = TableSummary(raw["table"] ?? .null)
+            self.hysplitFeaturesPath = raw["path"]?.stringValue
+            self.hysplitFeaturesRows = raw["rows"]?.intValue ?? 0
+            self.hysplitFeaturesCount = raw["features"]?.intValue ?? 0
+            self.hysplitSites = raw["sites"]?.intValue ?? 0
+            self.hysplitTdumps = raw["tdumps"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMSpatial() async {
+        guard let params = scmSpatialParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_spatial", params)
+            self.scmSpatialTable = TableSummary(raw["table"] ?? .null)
+            self.scmSpatialPath = raw["path"]?.stringValue
+            let summary = raw["summary"]
+            self.scmSpatialOffsetKm = summary?["centroid_offset_km"]?.doubleValue
+            self.scmSpatialBearing = summary?["centroid_bearing_deg"]?.doubleValue
+            self.scmSpatialFraction = summary?["sector_fraction"]?.doubleValue
+            self.scmSpatialPlaced = summary?["n_donors_placed"]?.intValue ?? 0
+            self.scmSpatialMissing = summary?["n_donors_missing"]?.intValue ?? 0
         }
     }
 
     func runPDP() async {
         guard let run = runArchive else { return }
         await perform {
+            let chosen = self.pdpVariables
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
             let raw = try await self.call("pdp", [
-                "run": .string(run), "vars": .array(self.covariateList.map { .string($0) }),
+                "run": .string(run),
+                "vars": .array((chosen.isEmpty ? self.covariateList : chosen).map { .string($0) }),
+                "grid_points": .int(self.pdpGridPoints),
             ])
             self.pdpCurves = raw["curves"]?.arrayValue?.compactMap(PDPCurve.init) ?? []
             self.pdpPath = raw["path"]?.stringValue
         }
     }
 
+    /// Uncertainty compares tree models with one another, which a world model's
+    /// archive cannot take part in.
+    var uncertaintyUnavailable: Bool { runArchiveBackend == FitSettings.worldModel }
+
+    /// The backend named in the `.meta.json` written beside a run archive.
+    static func backend(ofArchive path: String) -> String? {
+        let sidecar = (path as NSString).deletingPathExtension + ".meta.json"
+        guard let data = FileManager.default.contents(atPath: sidecar),
+            let metadata = try? JSONDecoder().decode(JSONValue.self, from: data)
+        else { return nil }
+        return metadata["config"]?["backend"]?.stringValue
+    }
+
     func runUncertainty() async {
-        guard let run = runArchive else { return }
+        guard let run = runArchive, !uncertaintyUnavailable else { return }
         await perform {
             let raw = try await self.call("uncertainty", [
-                "run": .string(run), "n_models": .int(5), "n_samples": .int(self.samples),
+                "run": .string(run), "n_models": .int(self.uncertaintyModels),
+                "n_samples": .int(self.samples),
+                "backend": .string(self.uncertaintyBackend),
             ])
             self.uncertaintyText = raw["text"]?.stringValue ?? ""
         }
@@ -1252,48 +3955,124 @@ final class AppModel {
     /// series on screen, else the trained model and the settings ticked now.
     func methodsInfo() -> [String: JSONValue] {
         let fit = normalisation?.fit ?? trained?.settings ?? fitSettings
-        let engine = normalisation?.engine ?? normaliseEngine
+        let engine = normalisation?.engine ?? effectiveEngine
         let draws = normalisation?.samples ?? samples
         let pool = normalisation == nil ? chosenPool : normalisation?.pool
         var ran: [String: JSONValue] = [:]
-        // DML's trees never see the slow calendar, and it holds no test set out.
+        let chemistry = engine == "ox" || engine == "regime"
+        // DML's trees never see the slow calendar, and it holds no test set out;
+        // the chemistry engines take the meteorological covariates only.
         let seen =
             engine == "dml"
             ? fit.predictors.filter { !["date_unix", "day_julian"].contains($0) }
-            : fit.predictors
-        var build: [String: JSONValue] = [
-            "backend": .string(fit.backend),
-            "covariates": .array(seen.map { .string($0) }),
-            "split_method": .string(fit.split.method),
-            "train_fraction": .double(fit.split.trainFraction),
-            "seed": .int(fit.split.seed),
-            "model_config": .object(fit.modelConfig),
-            "args": .array([.null, .string(fit.target)]),
-        ]
-        if engine == "dml" { build["out_of_fold"] = .bool(true) }
-        ran["build_model"] = .object(build)
-        var step: [String: JSONValue] = ["n_samples": .int(draws)]
+            : chemistry ? fit.covariates : fit.predictors
+        if !chemistry, engine != "chronos" {
+            var build: [String: JSONValue] = [
+                "backend": .string(fit.backend),
+                "covariates": .array(seen.map { .string($0) }),
+                "split_method": .string(fit.split.method),
+                "train_fraction": .double(fit.split.trainFraction),
+                "seed": .int(fit.split.seed),
+                "model_config": .object(fit.modelConfig),
+                "args": .array([.null, .string(fit.target)]),
+            ]
+            if engine == "dml" { build["out_of_fold"] = .bool(true) }
+            ran["build_model"] = .object(build)
+        }
+        // Only Monte Carlo draws at random; the Methods paragraph reads it from here.
+        var step: [String: JSONValue] = [:]
+        if engine == "mc" {
+            step["method"] = .string("mc")
+            step["n_samples"] = .int(draws)
+        }
         if let pool {
             step["resample_rows"] = .int(pool.rows)
             if let start = pool.start { step["resample_start"] = .string(start) }
             if let end = pool.end { step["resample_end"] = .string(end) }
         }
-        if engine == "dml" {
+        if chemistry {
+            // Named as the Qt window's helpers are, which the paragraph knows.
+            let variables = normalisation?.variables ?? resampleList
+            step["covariates"] = .array(seen.map { .string($0) })
+            step["variables_resample"] = .array(variables.map { .string($0) })
+            step["n_samples"] = .int(draws)
+            step["method"] = .string("dml")
+            step["backend"] = .string(fit.backend)
+            if engine == "ox" {
+                let o3 = normalisation?.oxO3 ?? oxO3Column
+                let no2 = normalisation?.oxNO2 ?? oxNO2Column
+                let no = normalisation == nil ? oxNOColumn : (normalisation?.oxNO ?? "")
+                step["args"] = .array([
+                    .null, .string(o3), .string(no2), no.isEmpty ? .null : .string(no),
+                ])
+                ran["normalise_ox_frame"] = .object(step)
+            } else {
+                let precursors = normalisation?.precursors ?? orderedPrecursors
+                step["args"] = .array([
+                    .null, .string(fit.target),
+                    .array(precursors.map { .string($0) }),
+                ])
+                ran["normalise_regime_frame"] = .object(step)
+            }
+        } else if engine == "dml" {
             ran["dml_normalise_frame"] = .object(step)
+        } else if engine == "chronos" {
+            // Named as the Qt window's `deweather` call is, which the paragraph
+            // knows; args[2] is the met list and args[4] the draw count. The
+            // zero-shot engine has its own draw count, not the tree default.
+            let variables = normalisation?.variables ?? resampleList
+            let method = normalisation?.chronosMethod ?? chronosMode
+            let drawn = normalisation?.samples ?? chronosDraws
+            step["args"] = .array([
+                .null, .null, .array(variables.map { .string($0) }), .null, .int(drawn),
+            ])
+            step["method"] = .string(method)
+            step["n_samples"] = .int(drawn)
+            if let estimate = normalisation?.chronosEstimate ?? (method == "icn" ? chronosEstimate : nil)
+            {
+                step["estimate"] = .string(estimate)
+            }
+            ran["deweather"] = .object(step)
+            // The paragraph's model sentence reads the zero-shot estimator, which
+            // the Qt window records as its own step. Here the checkpoint is
+            // loaded inside the deweather call, so it rides beside it.
+            ran["load_estimator"] = .object([
+                "backend": .string("chronos"),
+                "args": .array([
+                    .null, .string(fit.target),
+                    .array(fit.covariates.map { .string($0) }),
+                    .array(variables.map { .string($0) }),
+                    .string(chronosDevice),
+                ]),
+            ])
         } else {
             let variables =
                 normalisation?.variables ?? (resampleList.isEmpty ? fit.covariates : resampleList)
             step["variables_resample"] = .array(variables.map { .string($0) })
             step["args"] = .array([.null, .null])
+            let integration: String? =
+                normalisation == nil
+                ? (effectiveIntegration == "auto" ? nil : effectiveIntegration)
+                : normalisation?.integration
+            if let integration { step["method"] = .string(integration) }
+            let strata: Int? =
+                normalisation == nil
+                ? (normaliseStrata == 160 ? nil : normaliseStrata)
+                : normalisation?.strata
+            if let strata { step["n_strata"] = .int(strata) }
             ran["normalise"] = .object(step)
         }
         var infoObject: [String: JSONValue] = [
             "version": .string(self.info?.version ?? ""),
-            "target": .string(fit.target),
+            // The Ox engine normalises ozone; the record's own target is not its
+            // dependent variable.
+            "target": .string(
+                engine == "ox" ? (normalisation?.oxO3 ?? oxO3Column) : fit.target),
             "ran": .object(ran),
         ]
-        // The held-out scores belong to the saved model, which DML does not use.
-        if engine != "dml", trained?.settings == fit,
+        // The held-out scores belong to the saved model, which DML and the
+        // zero-shot engine do not use.
+        if !chemistry, engine != "dml", engine != "chronos", trained?.settings == fit,
             let test = statistic("testing"),
             let r2 = test.r2, let rmse = test.rmse, let rows = test.rows
         {

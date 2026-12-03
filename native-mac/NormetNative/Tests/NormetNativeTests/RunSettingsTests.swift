@@ -48,6 +48,88 @@ struct RunSettingsTests {
         #expect(model.canDecompose)
     }
 
+    @Test func the_meteorology_split_names_its_players_and_interactions() throws {
+        let model = model()
+        model.decomposeMethod = "meteorology"
+        #expect(model.decomposeNamesPlayers)
+        #expect(model.decomposeEffectiveAttribution == "sequential")
+        var command = try #require(model.decomposeRequest())
+        #expect(!command.contains("--groups"))
+        #expect(!command.contains("--attribution"))
+        #expect(!command.contains("--interactions"))
+
+        // The library resolves "auto" to Shapley once the field groups players.
+        model.decomposeGroups = "Wind=ws; Thermo=temp"
+        #expect(model.decomposePlayerCount == 2)
+        #expect(model.decomposeEffectiveAttribution == "shapley")
+        #expect(model.decomposeGroupsProblem == nil)
+        command = try #require(model.decomposeRequest())
+        let groups = try #require(command.firstIndex(of: "--groups"))
+        #expect(command[groups + 1] == "Wind=ws; Thermo=temp")
+        #expect(!command.contains("--attribution"))
+
+        model.decomposeAttribution = "shapley"
+        command = try #require(model.decomposeRequest())
+        let attribution = try #require(command.firstIndex(of: "--attribution"))
+        #expect(command[attribution + 1] == "shapley")
+        model.decomposeInteractions = true
+        command = try #require(model.decomposeRequest())
+        #expect(command.contains("--interactions"))
+
+        // The emission split and the world model attribute to no players.
+        model.decomposeMethod = "emission"
+        command = try #require(model.decomposeRequest())
+        #expect(!command.contains("--groups"))
+        #expect(!command.contains("--interactions"))
+        model.decomposeMethod = "meteorology"
+        model.backend = FitSettings.worldModel
+        command = try #require(model.decomposeRequest())
+        #expect(!command.contains("--groups"))
+        #expect(!command.contains("--interactions"))
+    }
+
+    @Test func a_group_field_the_engine_would_reject_stops_the_run() {
+        let model = model()
+        model.decomposeMethod = "meteorology"
+        model.decomposeGroups = "Wind ws"
+        #expect(model.decomposeGroupsProblem != nil)
+        #expect(!model.canDecompose)
+        model.decomposeGroups = "Wind=ws; Air=blh"
+        #expect(model.decomposeGroupsProblem != nil)
+        model.decomposeGroups = "Wind=ws,temp; Thermo=temp"
+        #expect(model.decomposeGroupsProblem != nil)
+        model.decomposeGroups = "met_total=ws"
+        #expect(model.decomposeGroupsProblem != nil)
+        model.decomposeGroups = "Wind=ws; Thermo=temp"
+        #expect(model.decomposeGroupsProblem == nil)
+        #expect(model.canDecompose)
+
+        // Exact Shapley over more than 10 players needs groups or a sampled run.
+        model.covariates = Set((0..<11).map { "v\($0)" })
+        model.decomposeGroups = ""
+        model.decomposeAttribution = "shapley"
+        #expect(model.decomposePlayerCount == 11)
+        #expect(model.decomposeGroupsProblem != nil)
+        model.decomposeAttribution = "sequential"
+        #expect(model.decomposeGroupsProblem == nil)
+    }
+
+    @Test func suggest_groups_puts_the_known_variables_in_physical_groups() {
+        let model = model()
+        model.covariates = ["ws", "t2m", "rh2m", "blh", "tcc", "traffic", "NO2"]
+        model.decomposeMethod = "meteorology"
+        model.suggestDecomposeGroups()
+        #expect(
+            model.decomposeGroups
+                == "Boundary layer and pressure=blh; Temperature and humidity=rh2m,t2m; "
+                + "Sky and rain=tcc; Wind=ws")
+        // Four groups plus "traffic", which no preset recognises, alone.
+        #expect(model.decomposePlayerCount == 5)
+        #expect(model.decomposeGroupsProblem == nil)
+        model.decomposeGroups = ""
+        #expect(model.decomposePlayerCount == model.covariateList.count)
+    }
+
     @Test func the_chosen_backend_s_parameters_and_the_split_go_to_the_engine() throws {
         let model = model()
         model.timeVariables = ["hour"]
@@ -111,7 +193,7 @@ struct RunSettingsTests {
         #expect(
             request.command == [
                 "normalise", "/tmp/model.joblib", "--resample-vars", "temp,ws",
-                "--n-samples", "100", "--out", "normalised.csv", "--run-path", "run",
+                "--out", "normalised.csv", "--run-path", "run",
             ])
 
         model.resampleOverrides["hour"] = true
@@ -185,6 +267,585 @@ struct RunSettingsTests {
         #expect(model.normaliseRequest()?.command.contains("--resample-data") == false)
     }
 
+    @Test func the_zero_shot_engine_needs_no_model_and_sends_its_options() throws {
+        let model = model()
+        #expect(model.covariateList == ["temp", "ws"])
+        model.normaliseEngine = "chronos"
+        #expect(model.effectiveEngine == "chronos" && model.zeroShotEngine)
+        // No trained model: the checkpoint is the model.
+        #expect(model.trained == nil && model.canNormalise)
+
+        var request = try #require(model.normaliseRequest())
+        #expect(request.command.prefix(2) == ["deweather", "/tmp/table.csv"])
+        let met = try #require(request.command.firstIndex(of: "--met-vars"))
+        #expect(request.command[met + 1] == "temp,ws")
+        let method = try #require(request.command.firstIndex(of: "--method"))
+        #expect(request.command[method + 1] == "deweather")
+        #expect(request.command.contains("--n-samples") && request.command.contains("8"))
+        #expect(!request.command.contains("--model-path"))
+        #expect(request.record.engine == "chronos" && request.record.samples == 8)
+
+        model.chronosMode = "icn"
+        model.chronosEstimate = "paired"
+        model.chronosLogTransform = true
+        model.chronosGateSurprise = true
+        model.chronosSurpriseTau = 0.5
+        model.chronosDevice = "mps"
+        model.chronosModelPath = "/tmp/adapted"
+        request = try #require(model.normaliseRequest())
+        #expect(request.command[method + 1] == "icn")
+        #expect(request.command.contains("--estimate"))
+        #expect(request.command.contains("--log-transform"))
+        #expect(request.command.contains("--surprise-tau"))
+        #expect(request.command.contains("--device") && request.command.contains("mps"))
+        #expect(request.command.contains("--model-path") && request.command.contains("/tmp/adapted"))
+        #expect(request.record.chronosMethod == "icn" && request.record.chronosEstimate == "paired")
+
+        // The Methods paragraph names the zero-shot estimator and the deweather
+        // call, not a fitted model.
+        let ran = model.methodsInfo()["ran"]
+        #expect(ran?["build_model"] == nil)
+        let estimatorArgs = ran?["load_estimator"]?["args"]?.arrayValue
+        #expect(estimatorArgs?[3].arrayValue?.first?.stringValue == "temp")
+        #expect(ran?["deweather"]?["method"]?.stringValue == "icn")
+        #expect(ran?["deweather"]?["estimate"]?.stringValue == "paired")
+        #expect(ran?["deweather"]?["n_samples"]?.intValue == 8)
+
+        // Without a met covariate there is nothing to marginalise.
+        model.covariates = []
+        #expect(!model.canNormalise)
+        #expect(model.zeroShotProblem?.0 == "Tick the meteorological covariates")
+    }
+
+    @Test func the_checkpoint_is_adapted_and_becomes_the_pages_checkpoint() throws {
+        let model = model()
+        model.normaliseEngine = "chronos"
+        // Until a folder is named there is nowhere to write the adaptation.
+        #expect(!model.canFinetune)
+        #expect(model.finetuneProblem?.0 == "Choose an output folder")
+
+        model.finetuneOutput = "/tmp/adapted"
+        model.chronosDevice = "mps"
+        model.chronosModelPath = "/tmp/base"
+        model.finetuneMode = "full"
+        model.finetuneSteps = 250
+        #expect(model.canFinetune)
+
+        let command = try #require(model.finetuneRequest())
+        #expect(command.prefix(2) == ["finetune", "/tmp/table.csv"])
+        let target = try #require(command.firstIndex(of: "--target"))
+        #expect(command[target + 1] == "NO2")
+        let met = try #require(command.firstIndex(of: "--met-vars"))
+        #expect(command[met + 1] == "temp,ws")
+        #expect(command.contains("--mode") && command.contains("full"))
+        #expect(command.contains("--steps") && command.contains("250"))
+        #expect(command.contains("--device") && command.contains("mps"))
+        #expect(command.contains("--model-path") && command.contains("/tmp/base"))
+        #expect(command[command.count - 2] == "--out" && command.last == "/tmp/adapted")
+    }
+
+    @Test func the_data_page_fills_a_columns_gaps_with_the_checkpoint() throws {
+        let model = model()
+        model.imputeColumn = "NO2"
+        model.imputeMaxGap = 12
+        model.chronosDevice = "cpu"
+        #expect(model.canImpute)
+
+        let command = try #require(model.imputeRequest())
+        #expect(command.prefix(2) == ["impute", "/tmp/table.csv"])
+        let target = try #require(command.firstIndex(of: "--target"))
+        #expect(command[target + 1] == "NO2")
+        #expect(command.contains("--direction") && command.contains("bidirectional"))
+        let met = try #require(command.firstIndex(of: "--met-vars"))
+        #expect(command[met + 1] == "temp,ws")
+        #expect(command.contains("--max-gap") && command.contains("12"))
+        #expect(command.contains("--device") && command.contains("cpu"))
+        #expect(command.last == "imputed.csv")
+
+        // With no meteorology ticked the fill is the checkpoint's own forecast.
+        model.covariates = []
+        #expect(model.imputeRequest()?.contains("--met-vars") == false)
+        // A zero maximum fills every gap, so the flag is left to the engine.
+        model.imputeMaxGap = 0
+        #expect(model.imputeRequest()?.contains("--max-gap") == false)
+    }
+
+    @Test func the_checkpoint_is_backtested_with_its_own_quantiles() throws {
+        let model = model()
+        model.backtestHorizon = 72
+        model.backtestStride = 24
+        model.backtestCalibrate = true
+        model.backtestCalibrationFrac = 0.6
+        model.chronosDevice = "mps"
+        #expect(model.canBacktest)
+
+        let command = try #require(model.backtestRequest())
+        #expect(command.prefix(2) == ["backtest", "/tmp/table.csv"])
+        let target = try #require(command.firstIndex(of: "--target"))
+        #expect(command[target + 1] == "NO2")
+        let met = try #require(command.firstIndex(of: "--met-vars"))
+        #expect(command[met + 1] == "temp,ws")
+        #expect(command.contains("--horizon") && command.contains("72"))
+        #expect(command.contains("--stride") && command.contains("24"))
+        #expect(command.contains("--calibrate"))
+        #expect(command.contains("--calibration-frac") && command.contains("0.6"))
+        #expect(command.contains("--device") && command.contains("mps"))
+        #expect(command.last == "backtest_by_lead.csv")
+
+        // Zero leaves the checkpoint's own horizon and stride to it.
+        model.backtestHorizon = 0
+        model.backtestStride = 0
+        model.backtestCalibrate = false
+        let plain = try #require(model.backtestRequest())
+        #expect(!plain.contains("--horizon") && !plain.contains("--stride"))
+        #expect(!plain.contains("--calibrate"))
+    }
+
+    @Test func the_transport_page_clusters_trajectories_with_its_settings() throws {
+        let model = model()
+        #expect(!model.canCluster)
+        #expect(model.clusterProblem?.0 == "Choose the trajectory files")
+
+        model.clusterTdumps = "/data/tdump_*"
+        model.clusterMetric = "angle"
+        model.clusterUseRust = true
+        model.clusterCount = 4
+        model.clusterMinHours = 48
+        #expect(model.canCluster)
+
+        let command = try #require(model.clusterRequest())
+        #expect(command.prefix(2) == ["cluster-trajectories", "--tdumps"])
+        let tdumps = try #require(command.firstIndex(of: "--tdumps"))
+        #expect(command[tdumps + 1] == "/data/tdump_*")
+        #expect(command.contains("--metric") && command.contains("angle"))
+        #expect(command.contains("--backend") && command.contains("rust"))
+        #expect(command.contains("--n-clusters") && command.contains("4"))
+        #expect(command.contains("--min-hours") && command.contains("48"))
+        let series = try #require(command.firstIndex(of: "--series"))
+        #expect(command[series + 1] == "/tmp/table.csv")
+        let value = try #require(command.firstIndex(of: "--value-col"))
+        #expect(command[value + 1] == "NO2")
+        #expect(command[command.count - 2] == "--out" && command.last == "clusters")
+
+        // The Euclidean path has no Rust kernel; zero counts and lengths are
+        // left to the engine's elbow and shortest-path defaults.
+        model.clusterMetric = "euclidean"
+        model.clusterCount = 0
+        model.clusterMinHours = 0
+        let plain = try #require(model.clusterRequest())
+        #expect(!plain.contains("--backend"))
+        #expect(!plain.contains("--n-clusters"))
+        #expect(!plain.contains("--min-hours"))
+
+        // With no target on the table there is nothing to summarise within a group.
+        model.target = ""
+        #expect(model.clusterRequest()?.contains("--series") == false)
+    }
+
+    @Test func the_cluster_page_shapes_paths_and_dates_its_target() throws {
+        let model = model()
+        model.clusterTdumps = "/data/tdump_*"
+        model.clusterSite = "MY1"
+        model.clusterMaxClusters = 8
+        model.clusterPoints = 36
+        model.clusterZScale = 2.5
+
+        let shaped = try #require(model.clusterRequest())
+        let site = try #require(shaped.firstIndex(of: "--site"))
+        #expect(shaped[site + 1] == "MY1")
+        #expect(shaped.contains("--max-clusters") && shaped.contains("8"))
+        #expect(shaped.contains("--n-points") && shaped.contains("36"))
+        let z = try #require(shaped.firstIndex(of: "--z-scale"))
+        #expect(shaped[z + 1] == "2.5")
+        // No target summary yet, so the series' date and tolerance stay off.
+        #expect(!shaped.contains("--tolerance") && !shaped.contains("--date-col"))
+
+        model.clusterDateCol = "time"
+        model.clusterTolerance = "30min"
+        let dated = try #require(model.clusterRequest())
+        let date = try #require(dated.firstIndex(of: "--date-col"))
+        #expect(dated[date + 1] == "time")
+        let tolerance = try #require(dated.firstIndex(of: "--tolerance"))
+        #expect(dated[tolerance + 1] == "30min")
+
+        // An untouched shape row asks for none of it.
+        model.clusterSite = ""
+        model.clusterMaxClusters = 0
+        model.clusterPoints = 0
+        model.clusterZScale = 0
+        let plain = try #require(model.clusterRequest())
+        #expect(!plain.contains("--site") && !plain.contains("--max-clusters"))
+        #expect(!plain.contains("--n-points") && !plain.contains("--z-scale"))
+    }
+
+    @Test func the_inversion_page_names_its_panel_schema_and_spatial_penalty() throws {
+        let model = model()
+        #expect(model.invertRequest() == nil)
+
+        model.footprintSpecs = "MY1=/f/MY1.nc\nBJ=/f/BJ.nc"
+        model.transportSeries = "/tmp/series.csv"
+        let plain = try #require(model.invertRequest())
+        #expect(plain.prefix(3) == ["invert-footprints", "--footprint", "MY1=/f/MY1.nc"])
+        #expect(plain.contains("BJ=/f/BJ.nc"))
+        #expect(!plain.contains("--date-col") && !plain.contains("--region-cols"))
+        #expect(!plain.contains("--spatial-alpha") && !plain.contains("--n-bootstrap"))
+        #expect(plain[plain.count - 2] == "--out" && plain.last == "inversion")
+
+        model.invertDateCol = "time"
+        model.invertUnitCol = "site"
+        model.invertValueCol = "conc"
+        model.invertRegionCols = "x,y"
+        model.invertSpatialAlpha = 0.3
+        model.invertSpatialScaleKm = 250
+        model.invertBootstraps = 200
+        model.invertSeed = 11
+        let command = try #require(model.invertRequest())
+        for (flag, value) in [
+            ("--date-col", "time"), ("--unit-col", "site"), ("--value-col", "conc"),
+            ("--region-cols", "x,y"), ("--spatial-alpha", "0.3"),
+            ("--spatial-scale-km", "250.0"), ("--n-bootstrap", "200"),
+            ("--seed", "11"),
+        ] {
+            let at = try #require(command.firstIndex(of: flag))
+            #expect(command[at + 1] == value)
+        }
+    }
+
+    @Test func the_met_features_call_carries_the_pages_physics_dials() throws {
+        let model = model()
+        #expect(model.metFeaturesParams(includeMemory: false) == nil)
+
+        model.sourcePath = "/tmp/source.csv"
+        let plain = try #require(model.metFeaturesParams(includeMemory: false))
+        #expect(plain["path"] == .string("/tmp/source.csv"))
+        #expect(plain["include_memory"] == .bool(false))
+        // The engine's own defaults are not sent: group unset, tau 12, unit auto.
+        #expect(plain["group_col"] == nil)
+        #expect(plain["residence_tau_hours"] == nil)
+        #expect(plain["temp_unit"] == nil)
+
+        model.metFeatureGroup = "site"
+        model.metFeatureTau = 24
+        model.metFeatureTempUnit = "K"
+        let tuned = try #require(model.metFeaturesParams(includeMemory: true))
+        #expect(tuned["include_memory"] == .bool(true))
+        #expect(tuned["group_col"] == .string("site"))
+        #expect(tuned["residence_tau_hours"] == .double(24))
+        #expect(tuned["temp_unit"] == .string("K"))
+    }
+
+    @Test func the_separability_check_reports_a_nonlinear_bound_when_asked() throws {
+        let model = model()
+        #expect(model.diagnoseParams() == nil)
+
+        model.runArchive = "/runs/run"
+        model.normalisedPath = "/runs/normalised.csv"
+        let plain = try #require(model.diagnoseParams())
+        #expect(plain["run"] == .string("/runs/run"))
+        #expect(plain["result"] == .string("/runs/normalised.csv"))
+        #expect(plain["met_cols"] == .array([.string("temp"), .string("ws")]))
+        // The page asks for the nonlinear bound by default; seed 0 is the engine's.
+        #expect(plain["no_nonlinear"] == .bool(false))
+        #expect(plain["seed"] == nil)
+
+        model.separabilityNonlinear = false
+        model.separabilitySeed = 7
+        let linear = try #require(model.diagnoseParams())
+        #expect(linear["no_nonlinear"] == .bool(true))
+        #expect(linear["seed"] == .int(7))
+    }
+
+    @Test func the_report_page_lays_a_finished_result_out_for_print() throws {
+        let model = model()
+        #expect(model.availableFigureKinds.isEmpty)
+        #expect(!model.canFigure && model.figureRequest() == nil)
+
+        model.normalisedPath = "/runs/normalised.csv"
+        model.decompositionPath = "/runs/decomposition.csv"
+        model.imputePath = "/runs/imputed.csv"
+        #expect(model.availableFigureKinds == ["normalise", "decomposition", "imputation"])
+
+        // A kind from a session that has no matching result falls back to the first one.
+        model.figureKind = "clusters"
+        #expect(model.effectiveFigureKind == "normalise")
+
+        model.figureKind = "normalise"
+        model.figurePreset = "nature"
+        model.figureWidth = 89
+        model.figureFormat = "svg"
+        let command = try #require(model.figureRequest())
+        #expect(command.prefix(2) == ["figure", "/runs/normalised.csv"])
+        #expect(command.contains("--kind") && command.contains("normalise"))
+        #expect(command.contains("--preset") && command.contains("nature"))
+        #expect(command.contains("--format") && command.contains("svg"))
+        let width = try #require(command.firstIndex(of: "--width-mm"))
+        #expect(command[width + 1] == "89.0")
+        #expect(command[command.count - 2] == "--out" && command.last == "figure.svg")
+
+        // Zero takes the guide's suggested column.
+        model.figureWidth = 0
+        #expect(model.figureRequest()?.contains("--width-mm") == false)
+
+        // The cluster figure reads the four tables the cluster job wrote.
+        model.clusterCentroidsPath = "/runs/clusters/cluster_centroids.csv"
+        model.clusterSummaryPath = "/runs/clusters/cluster_summary.csv"
+        model.clusterLabelsPath = "/runs/clusters/cluster_labels.csv"
+        model.clusterTSVPath = "/runs/clusters/cluster_tsv.csv"
+        model.figureKind = "clusters"
+        #expect(model.canFigure)
+        let clusters = try #require(model.figureRequest())
+        #expect(clusters[1] == "/runs/clusters/cluster_centroids.csv")
+        #expect(clusters.contains("--summary") && clusters.contains("/runs/clusters/cluster_summary.csv"))
+        #expect(clusters.contains("--labels") && clusters.contains("/runs/clusters/cluster_labels.csv"))
+        #expect(clusters.contains("--tsv") && clusters.contains("/runs/clusters/cluster_tsv.csv"))
+
+        // Centroids without a summary cannot say how many clusters there were.
+        model.clusterSummaryPath = nil
+        #expect(!model.canFigure)
+    }
+
+    @Test func the_data_page_screens_the_target_and_reads_the_lag_structure() throws {
+        let model = model()
+        #expect(model.canScreen && model.canLag)
+
+        model.screenNegative = "clip"
+        model.screenMaxValue = 500
+        model.screenFlatline = 6
+        model.screenIQRRule = 3
+        model.screenGroup = "ID"
+        let screen = try #require(model.screenRequest())
+        #expect(screen.prefix(4) == ["screen-aq", "/tmp/table.csv", "--target", "NO2"])
+        let negative = try #require(screen.firstIndex(of: "--negative-action"))
+        #expect(screen[negative + 1] == "clip")
+        let maximum = try #require(screen.firstIndex(of: "--max-value"))
+        #expect(screen[maximum + 1] == "500.0")
+        #expect(screen.contains("--flatline-window") && screen.contains("6"))
+        #expect(screen.contains("--iqr-multiplier") && screen.contains("3.0"))
+        #expect(screen.contains("--met-bounds"))
+        let group = try #require(screen.firstIndex(of: "--group-col"))
+        #expect(screen[group + 1] == "ID")
+        #expect(screen[screen.count - 2] == "--out" && screen.last == "screen")
+
+        // Zero turns a check off; an empty group screens the table as one series.
+        model.screenMaxValue = 0
+        model.screenFlatline = 0
+        model.screenIQRRule = 0
+        model.screenMetBounds = false
+        model.screenGroup = ""
+        let plain = try #require(model.screenRequest())
+        #expect(!plain.contains("--max-value") && !plain.contains("--iqr-multiplier"))
+        #expect(!plain.contains("--met-bounds") && !plain.contains("--group-col"))
+        #expect(plain.contains("--no-flatline"))
+
+        model.lagDriver = "temp"
+        model.lagMaxLag = 24
+        model.lagPrewhiten = false
+        let lag = try #require(model.lagRequest())
+        #expect(lag.prefix(4) == ["lag", "/tmp/table.csv", "--target", "NO2"])
+        let driver = try #require(lag.firstIndex(of: "--driver"))
+        #expect(lag[driver + 1] == "temp")
+        #expect(lag.contains("--max-lag") && lag.contains("24"))
+        #expect(lag.contains("--no-prewhiten"))
+        #expect(lag[lag.count - 2] == "--out" && lag.last == "lag")
+
+        model.lagDriver = ""
+        model.lagPrewhiten = true
+        let plainLag = try #require(model.lagRequest())
+        #expect(!plainLag.contains("--driver") && !plainLag.contains("--no-prewhiten"))
+    }
+
+    @Test func chronos_attributes_a_meteorological_split_in_context() throws {
+        let model = model()
+        model.decomposeMethod = "meteorology"
+        model.decomposeEngine = "chronos"
+        #expect(model.decomposeChronos && model.decomposeNamesPlayers)
+        #expect(!model.decompositionDraws)
+
+        var command = try #require(model.decomposeRequest())
+        #expect(command.first == "icn-decompose")
+        #expect(command.contains("--target") && command.contains("NO2"))
+        let met = try #require(command.firstIndex(of: "--met-vars"))
+        #expect(command[met + 1] == "temp,ws")
+        #expect(command.contains("--include-diagnostics"))
+        #expect(command.contains("--estimate") && command.contains("level"))
+        #expect(!command.contains("--method"))
+
+        model.decomposeEstimate = "paired"
+        model.decomposeGroups = "Wind=ws;Thermo=temp"
+        model.decomposeInteractions = true
+        command = try #require(model.decomposeRequest())
+        #expect(command.contains("--groups") && command.contains("Wind=ws;Thermo=temp"))
+        #expect(command.contains("--interactions"))
+        #expect(command.contains("--estimate") && command.contains("paired"))
+
+        // A world-model backend no longer hides the in-context split's players.
+        model.backend = "world_model"
+        #expect(model.decomposeChronos && model.decomposeNamesPlayers)
+        #expect(model.decomposeRequest() != nil)
+    }
+
+    @Test func only_monte_carlo_sends_a_number_of_draws() throws {
+        let model = model()
+        model.trained = TrainedModel(runPath: "/tmp/model.joblib", settings: model.fitSettings)
+        model.samples = 40
+        #expect(model.normaliseEngines == ["standard", "chronos", "mc", "dml", "ox", "regime"])
+
+        var request = try #require(model.normaliseRequest())
+        #expect(!request.command.contains("--n-samples"))
+        #expect(!request.command.contains("--method"))
+        var step = model.methodsInfo()["ran"]?["normalise"]
+        #expect(step?["method"] == nil && step?["n_samples"] == nil)
+
+        model.normaliseEngine = "mc"
+        request = try #require(model.normaliseRequest())
+        let method = try #require(request.command.firstIndex(of: "--method"))
+        #expect(
+            Array(request.command[method..<(method + 4)])
+                == ["--method", "mc", "--n-samples", "40"])
+        #expect(request.record.engine == "mc" && request.record.modelRun == "/tmp/model.joblib")
+        step = model.methodsInfo()["ran"]?["normalise"]
+        #expect(step?["method"]?.stringValue == "mc")
+        #expect(step?["n_samples"]?.intValue == 40)
+
+        model.decomposeMethod = "emission"
+        #expect(!model.decompositionDraws)
+        model.decomposeMethod = "meteorology"
+        #expect(model.decompositionDraws)
+    }
+
+    @Test func the_fast_track_sends_its_integration_method_and_strata() throws {
+        let model = model()
+        model.trained = TrainedModel(runPath: "/tmp/model.joblib", settings: model.fitSettings)
+        #expect(model.effectiveIntegration == "auto")
+        model.normaliseIntegration = "fast"
+        model.normaliseStrata = 96
+        let request = try #require(model.normaliseRequest())
+        let method = try #require(request.command.firstIndex(of: "--method"))
+        #expect(request.command[method + 1] == "fast")
+        let strata = try #require(request.command.firstIndex(of: "--n-strata"))
+        #expect(request.command[strata + 1] == "96")
+        #expect(request.record.integration == "fast" && request.record.strata == 96)
+        let step = model.methodsInfo()["ran"]?["normalise"]
+        #expect(step?["method"]?.stringValue == "fast")
+        #expect(step?["n_strata"]?.intValue == 96)
+
+        // Exact quadrature belongs to a world model, which this tree model is not.
+        model.normaliseIntegration = "exact"
+        #expect(model.effectiveIntegration == "auto")
+        let plain = try #require(model.normaliseRequest())
+        #expect(!plain.command.contains("--method"))
+    }
+
+    @Test func the_world_model_takes_no_calendar_hyperparameters_or_selection() throws {
+        let model = model()
+        // Settings left unusable on a tree backend do not hold the world model back.
+        model.lightgbm.learningRateMax = 0.001
+        model.timeVariables = []
+        model.backend = FitSettings.worldModel
+        #expect(model.canFit && model.trainingIsDefault)
+        #expect(model.canDecompose)
+        model.decomposeMethod = "meteorology"
+        #expect(!model.decompositionDraws)
+
+        model.timeVariables = ["hour"]
+        let fit = model.fitSettings
+        #expect(fit.predictors == ["temp", "ws"] && fit.modelConfig.isEmpty)
+        #expect(fit.options.prefix(2) == ["--backend", "world_model"])
+        #expect(!fit.options.contains("--model-config"))
+        #expect(fit.summary(.english) == "World model (fast track)")
+
+        model.trained = TrainedModel(runPath: "/tmp/model.joblib", settings: fit)
+        // Choices made for a tree model give way to what this one can do.
+        model.normaliseEngine = "mc"
+        model.resampleOverrides["temp"] = false
+        #expect(model.normaliseEngines == ["standard", "chronos"])
+        #expect(model.effectiveEngine == "standard")
+        #expect(model.resamplesAllTogether)
+        #expect(model.resampleList == ["temp", "ws"])
+        let request = try #require(model.normaliseRequest())
+        #expect(
+            request.command == [
+                "normalise", "/tmp/model.joblib", "--out", "normalised.csv", "--run-path", "run",
+            ])
+        let ran = model.methodsInfo()["ran"]
+        #expect(ran?["build_model"]?["backend"]?.stringValue == "world_model")
+        #expect(
+            ran?["normalise"]?["variables_resample"]?.arrayValue?.compactMap(\.stringValue)
+                == ["temp", "ws"])
+
+        // Back on a tree backend DML returns, and the saved world model stays as it is.
+        model.backend = "lightgbm"
+        model.restoreTrainingDefaults()
+        #expect(model.normaliseEngines == ["standard", "chronos", "dml", "ox", "regime"])
+        model.normaliseEngine = "dml"
+        #expect(model.effectiveEngine == "dml" && !model.resamplesAllTogether)
+        #expect(model.resampleList == ["ws"])
+    }
+
+    @Test func a_world_model_archive_rules_out_the_uncertainty_step() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-archive-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for backend in ["world_model", "lightgbm"] {
+            try Data(#"{"config":{"backend":"\#(backend)"}}"#.utf8)
+                .write(to: folder.appendingPathComponent("\(backend).meta.json"))
+        }
+
+        let model = model()
+        model.chooseRun(folder.appendingPathComponent("world_model.joblib").path)
+        #expect(model.uncertaintyUnavailable)
+        model.chooseRun(folder.appendingPathComponent("lightgbm.joblib").path)
+        #expect(model.runArchiveBackend == "lightgbm" && !model.uncertaintyUnavailable)
+        // Without a sidecar the engine is left to judge.
+        model.chooseRun(folder.appendingPathComponent("other.joblib").path)
+        #expect(model.runArchiveBackend == nil && !model.uncertaintyUnavailable)
+    }
+
+    @Test func cross_validation_takes_the_backend_but_not_the_split() throws {
+        let model = model()
+        model.timeVariables = ["hour"]
+        model.lightgbm.trials = 7
+        model.split.method = "random"
+        model.split.trainFraction = 0.6
+        let options = model.fitSettings.cvOptions
+        #expect(options.prefix(2) == ["--backend", "lightgbm"])
+        #expect(options.contains("--seed"))
+        #expect(!options.contains("--split-method"))
+        #expect(!options.contains("--train-fraction"))
+        let flag = try #require(options.firstIndex(of: "--model-config"))
+        let config = try json(options[flag + 1]).objectValue ?? [:]
+        #expect(config["n_trials"] == .int(7))
+    }
+
+    @Test func a_model_of_another_revision_of_the_table_is_stale() {
+        let model = model()
+        model.trained = TrainedModel(
+            runPath: "/tmp/model.joblib", settings: model.fitSettings,
+            tableRevision: model.tableRevision)
+        #expect(!model.modelIsStale)
+        model.tableRevision += 1
+        #expect(model.modelIsStale)
+    }
+
+    @Test func the_fold_r2_median_and_the_split_gap_are_measured() throws {
+        let model = model()
+        let raw = try json("""
+        {"path":"/tmp/cv_scores.csv","rows":4,"shown":4,"x":[],
+         "columns":{"R2":[0.9,0.88,0.86,0.84],"RMSE":[1,1,1,1]}}
+        """)
+        model.cvScores = try #require(SeriesPayload(raw))
+        #expect(model.cvR2.count == 4)
+        #expect(model.cvMedianR2 == 0.87)
+        model.trained = TrainedModel(
+            runPath: "/tmp/model.joblib", settings: model.fitSettings,
+            tableRevision: model.tableRevision)
+        let testing = try #require(
+            FitStatistic(["set": .string("testing"), "R2": .double(0.99)]))
+        model.fitStatistics = [testing]
+        #expect(model.cvFlattersModel)
+    }
+
     @Test func the_statistics_a_training_writes_are_read_by_split() throws {
         let rows = try json(
             #"[{"set":"training","n":450,"R2":0.99,"RMSE":0.4,"MB":0.0},"#
@@ -197,8 +858,487 @@ struct RunSettingsTests {
         #expect(model.statistic("training")?.rmse == 0.4)
     }
 
+    @Test func the_ox_engine_sends_its_species_columns_and_unit() throws {
+        let model = model()
+        model.table = try numericTable(["O3", "NO2", "NO", "t2m", "ws"])
+        model.oxO3Column = "O3"
+        model.oxNO2Column = "NO2"
+        model.oxNOColumn = ""
+        model.oxUnit = "ppb"
+        model.normaliseEngine = "ox"
+        #expect(model.canNormalise)
+        // The chemistry engines resample the meteorological covariates, as the
+        // Qt window passes them, and take their values from the table itself.
+        #expect(model.normalisePredictors == ["temp", "ws"])
+        let request = try #require(model.normaliseRequest())
+        #expect(request.command.prefix(2) == ["normalise-ox", "/tmp/table.csv"])
+        let no = try #require(request.command.firstIndex(of: "--no-col"))
+        #expect(request.command[no + 1] == "none")
+        let unit = try #require(request.command.firstIndex(of: "--unit"))
+        #expect(request.command[unit + 1] == "ppb")
+        let backend = try #require(request.command.firstIndex(of: "--backend"))
+        #expect(request.command[backend + 1] == "lightgbm")
+        #expect(request.command.contains("--method"))
+        #expect(request.command.contains("--model-config"))
+        #expect(!request.command.contains("--run-path"))
+        #expect(request.record.modelRun == nil && request.record.engine == "ox")
+        #expect(request.record.oxO3 == "O3" && request.record.oxNO == nil)
+        #expect(request.record.precursors == nil)
+
+        let info = model.methodsInfo()
+        #expect(info["target"]?.stringValue == "O3")
+        #expect(info["ran"]?["normalise_ox_frame"] != nil)
+        #expect(info["ran"]?["build_model"] == nil)
+    }
+
+    @Test func the_regime_engine_conditions_on_the_ticked_precursors() throws {
+        let model = model()
+        model.table = try numericTable(["O3", "NO2", "NO", "CO", "t2m", "ws"])
+        model.normaliseEngine = "regime"
+        model.regimePrecursors = []
+        #expect(!model.canNormalise)
+        #expect(model.chemistryProblem != nil)
+
+        model.regimePrecursors = ["CO", "NO"]
+        #expect(model.orderedPrecursors == ["NO", "CO"])
+        #expect(model.canNormalise)
+        let request = try #require(model.normaliseRequest())
+        #expect(request.command.prefix(2) == ["normalise-regime", "/tmp/table.csv"])
+        let target = try #require(request.command.firstIndex(of: "--target"))
+        #expect(request.command[target + 1] == "NO2")
+        let precursors = try #require(request.command.firstIndex(of: "--precursors"))
+        #expect(request.command[precursors + 1] == "NO,CO")
+        #expect(request.record.precursors == ["NO", "CO"])
+        #expect(
+            model.methodsInfo()["ran"]?["normalise_regime_frame"]?["args"]?
+                .arrayValue?.count == 3)
+    }
+
+    @Test func a_new_table_seeds_the_ox_columns_and_the_usual_precursors() throws {
+        let model = model()
+        model.table = try numericTable(["O3", "NO2", "NO", "CO", "SO2", "t2m"])
+        model.oxO3Column = ""
+        model.oxNO2Column = ""
+        model.oxNOColumn = ""
+        model.regimePrecursors = []
+        model.ensureChemistryColumns()
+        #expect(model.oxO3Column == "O3" && model.oxNO2Column == "NO2")
+        #expect(model.regimePrecursors == Set(["NO2", "NO", "CO", "SO2"]))
+        // A column the table lost is dropped; the rest is kept.
+        model.table = try numericTable(["O3", "NO2", "t2m"])
+        model.oxNOColumn = "NO"
+        model.ensureChemistryColumns()
+        #expect(model.oxNOColumn.isEmpty)
+        #expect(model.regimePrecursors == Set(["NO2"]))
+    }
+
+    @Test func the_dml_variance_reduction_and_block_dials_reach_the_engine() throws {
+        let model = model()
+        model.normaliseEngine = "dml"
+        var command = try #require(model.normaliseRequest()?.command)
+        #expect(!command.contains("--control-variates"))
+        #expect(!command.contains("--block-mode") && !command.contains("--block-hours"))
+        #expect(!command.contains("--dml-cutoff-days"))
+        #expect(!command.contains("--dml-n-harmonics"))
+
+        model.normaliseControlVariates = true
+        model.normaliseBlockMode = "markov"
+        model.normaliseBlockHours = 48
+        model.normaliseDMLCutoffDays = 30
+        model.normaliseDMLHarmonics = 2
+        command = try #require(model.normaliseRequest()?.command)
+        #expect(command.contains("--control-variates"))
+        let block = try #require(command.firstIndex(of: "--block-mode"))
+        #expect(command[block + 1] == "markov")
+        let hours = try #require(command.firstIndex(of: "--block-hours"))
+        #expect(command[hours + 1] == "48")
+        let cutoff = try #require(command.firstIndex(of: "--dml-cutoff-days"))
+        #expect(command[cutoff + 1] == "30.0")
+        let harmonics = try #require(command.firstIndex(of: "--dml-n-harmonics"))
+        #expect(command[harmonics + 1] == "2")
+    }
+
+    @Test func the_chemistry_engines_send_their_pairing_dials() throws {
+        let model = model()
+        model.table = try numericTable(["O3", "NO2", "NO", "t2m", "ws"])
+        model.oxO3Column = "O3"
+        model.oxNO2Column = "NO2"
+        model.normaliseEngine = "ox"
+        model.chemCutoffDays = 45
+        model.chemSplits = 4
+        model.chemLogTransform = true
+        model.chemUnpaired = true
+        model.chemWritePairs = true
+        let command = try #require(model.normaliseRequest()?.command)
+        let cutoff = try #require(command.firstIndex(of: "--cutoff-days"))
+        #expect(command[cutoff + 1] == "45.0")
+        let folds = try #require(command.firstIndex(of: "--n-splits"))
+        #expect(command[folds + 1] == "4")
+        #expect(command.contains("--log-transform"))
+        #expect(command.contains("--unpaired"))
+        #expect(command.contains("--ox-out") && command.contains("--nox-out"))
+
+        model.normaliseEngine = "regime"
+        model.regimePrecursors = ["NO"]
+        let regime = try #require(model.normaliseRequest()?.command)
+        #expect(regime.contains("--precursors-out"))
+        #expect(!regime.contains("--ox-out"))
+    }
+
+    @Test func the_synthetic_control_page_names_its_backend_and_panel_schema() throws {
+        let model = model()
+        #expect(model.scmRequest() == nil)
+        model.panelPath = "/data/panel.csv"
+        model.treatedUnit = "BJ"
+        model.cutoff = "2020-01-01"
+        var command = try #require(model.scmRequest())
+        #expect(
+            command.prefix(6)
+                == ["scm", "/data/panel.csv", "--treated", "BJ", "--cutoff", "2020-01-01"])
+        let backend = try #require(command.firstIndex(of: "--backend"))
+        #expect(command[backend + 1] == "ascm")
+        #expect(!command.contains("--donors"))
+
+        model.scmBackend = "deweathered"
+        model.scmDonors = "SH,SZ"
+        model.scmDateCol = "day"
+        model.scmUnitCol = "city"
+        model.scmOutcomeCol = "pm25"
+        model.scmCovariates = "ws,temp"
+        model.scmResampleVars = "ws"
+        model.scmDeweatherMethod = "crossfit"
+        command = try #require(model.scmRequest())
+        #expect(command[backend + 1] == "deweathered")
+        let donors = try #require(command.firstIndex(of: "--donors"))
+        #expect(command[donors + 1] == "SH,SZ")
+        #expect(command.contains("--date-col") && command.contains("day"))
+        #expect(command.contains("--covariates") && command.contains("ws,temp"))
+        #expect(command.contains("--resample-vars") && command.contains("ws"))
+        let method = try #require(command.firstIndex(of: "--deweather-method"))
+        #expect(command[method + 1] == "crossfit")
+
+        // The transport backend reads its exposure column; the chronos one its checkpoint.
+        model.scmBackend = "transport"
+        model.scmSpilloverColumn = "exposure"
+        command = try #require(model.scmRequest())
+        let exposure = try #require(command.firstIndex(of: "--spillover-exposure"))
+        #expect(command[exposure + 1] == "exposure")
+        #expect(!command.contains("--resample-vars"))
+        model.scmBackend = "chronos"
+        model.chronosModelPath = "/tmp/adapted"
+        command = try #require(model.scmRequest())
+        #expect(command.contains("--model-path") && command.contains("/tmp/adapted"))
+    }
+
+    @Test func the_benchmark_dials_reach_the_generator() throws {
+        let model = model()
+        #expect(model.benchmarkRequest(evaluate: true) == nil)
+        var command = try #require(model.benchmarkRequest())
+        #expect(
+            command.prefix(5) == ["benchmark", "--family", "F1_additive", "--n-days", "180"])
+        #expect(!command.contains("--interaction-lambda"))
+
+        model.benchFamily = "F6_interaction_dial"
+        model.benchLambda = 0.8
+        model.benchFloorQuantile = 0.05
+        model.benchEventStartDay = 60
+        model.benchEventDurationDays = 30
+        model.benchEventReductionPct = 25
+        model.benchTrendPct = -2
+        model.benchNoiseSD = 1.5
+        model.benchSeed = 7
+        model.benchStartDate = "2024-03-01"
+        model.benchFrequency = "30min"
+        command = try #require(model.benchmarkRequest())
+        #expect(command.contains("--start-date") && command.contains("2024-03-01"))
+        #expect(command.contains("--freq") && command.contains("30min"))
+        #expect(command.contains("--interaction-lambda") && command.contains("0.8"))
+        #expect(command.contains("--floor-clip-quantile") && command.contains("0.05"))
+        #expect(command.contains("--event-start-day") && command.contains("60"))
+        #expect(command.contains("--event-duration-days") && command.contains("30"))
+        #expect(command.contains("--event-reduction-pct") && command.contains("25.0"))
+        #expect(command.contains("--trend-pct-per-year") && command.contains("-2.0"))
+        #expect(command.contains("--noise-sd") && command.contains("1.5"))
+        #expect(command.contains("--seed") && command.contains("7"))
+        #expect(!command.contains("--evaluate"))
+
+        model.normalisedPath = "/runs/normalised.csv"
+        let scored = try #require(model.benchmarkRequest(evaluate: true))
+        #expect(scored.contains("--evaluate") && scored.contains("/runs/normalised.csv"))
+        let col = try #require(scored.firstIndex(of: "--col"))
+        #expect(scored[col + 1] == "normalised")
+        #expect(scored.contains("--shuffle-control"))
+        model.benchShuffle = false
+        #expect(model.benchmarkRequest(evaluate: true)?.contains("--shuffle-control") == false)
+    }
+
+    @Test func the_placebo_refits_every_donor_with_the_pages_panel() throws {
+        let model = model()
+        #expect(model.scmPlaceboParams() == nil)
+
+        model.panelPath = "/tmp/panel.csv"
+        #expect(model.scmPlaceboParams() == nil)
+        model.treatedUnit = "A"
+        #expect(model.scmPlaceboParams() == nil)
+        model.cutoff = "2023-04-01"
+
+        let params = try #require(model.scmPlaceboParams())
+        #expect(params["path"] == .string("/tmp/panel.csv"))
+        #expect(params["date_col"] == .string("date"))
+        #expect(params["unit_col"] == .string("ID"))
+        #expect(params["outcome_col"] == .string("value"))
+        #expect(params["treated"] == .string("A"))
+        #expect(params["cutoff"] == .string("2023-04-01"))
+        #expect(params["backend"] == .string("ascm"))
+        #expect(params["post_agg"] == .string("mean"))
+        #expect(params["place"] == .string("space"))
+        #expect(params["placebo_every"] == .int(7))
+        // An empty donor pool lets the engine take every non-treated unit.
+        #expect(params["donors"] == nil)
+
+        model.scmDonors = "B, C"
+        #expect(
+            model.scmPlaceboParams()?["donors"] == .array([.string("B"), .string("C")]))
+
+        model.scmPlaceboPlace = "time"
+        model.scmPlaceboEvery = 14
+        let timed = try #require(model.scmPlaceboParams())
+        #expect(timed["place"] == .string("time"))
+        #expect(timed["placebo_every"] == .int(14))
+    }
+
+    @Test func trajectory_preprocessing_reads_the_clusters_tdump_files() throws {
+        let model = model()
+        #expect(model.trajectoryFeaturesParams() == nil)
+        #expect(model.receptorGridParams() == nil)
+
+        model.clusterTdumps = "/data/tdump_*"
+        let features = try #require(model.trajectoryFeaturesParams())
+        #expect(features["tdumps"] == .string("/data/tdump_*"))
+        #expect(features["prefix"] == .string("traj_"))
+        #expect(features["physics"] == .bool(true))
+        #expect(features["min_hours"] == nil)
+        model.trajMinHours = 24
+        #expect(model.trajectoryFeaturesParams()?["min_hours"] == .double(24))
+        model.trajRegionFile = "/data/regions.geojson"
+        #expect(
+            model.trajectoryFeaturesParams()?["region_file"]
+                == .string("/data/regions.geojson"))
+
+        // The grid also needs a target series to weight the endpoints by.
+        #expect(model.receptorGridParams() == nil)
+        model.receptorSeries = "/data/series.csv"
+        let grid = try #require(model.receptorGridParams())
+        #expect(grid["series"] == .string("/data/series.csv"))
+        #expect(grid["value_col"] == .string("value"))
+        #expect(grid["date_col"] == .string("date"))
+        #expect(grid["method"] == .string("wcwt"))
+        #expect(grid["grid_res"] == .double(0.5))
+        #expect(grid["min_count"] == .int(1))
+        #expect(grid["min_hours"] == .double(24))
+    }
+
+    @Test func the_hysplit_run_reads_the_receptor_dates_and_folder() throws {
+        let model = model()
+        #expect(model.hysplitMissingParams() == nil)
+        #expect(model.backTrajectoryParams() == nil)
+        model.hysplitFrom = "2020-01-01"
+        model.hysplitTo = "2020-01-07"
+        #expect(model.gdasFetchParams() == nil)
+        model.hysplitMetDir = "/data/gdas"
+        let missing = try #require(model.hysplitMissingParams())
+        #expect(missing["met_dir"] == .string("/data/gdas"))
+        #expect(missing["hours_back"] == .int(72))
+        let fetch = try #require(model.gdasFetchParams())
+        #expect(fetch["cache_dir"] == .string("/data/gdas"))
+        #expect(fetch["on_missing"] == .string("warn"))
+
+        // The run also needs the executable and the receptor coordinates.
+        #expect(model.backTrajectoryParams() == nil)
+        model.hysplitExec = "/opt/hysplit/exec/hyts_std"
+        #expect(model.backTrajectoryParams() == nil)
+        model.hysplitLat = "46.9"
+        model.hysplitLon = "7.4"
+        let run = try #require(model.backTrajectoryParams())
+        #expect(run["hysplit_exec"] == .string("/opt/hysplit/exec/hyts_std"))
+        #expect(run["lat"] == .double(46.9) && run["lon"] == .double(7.4))
+        #expect(run["step_h"] == .int(6) && run["hours_back"] == .int(72))
+        #expect(run["physics"] == .bool(true))
+        #expect(run["work_dir"] == nil && run["min_hours"] == nil)
+        model.hysplitWorkDir = "/tmp/hy"
+        model.hysplitMinHours = 72
+        let full = try #require(model.backTrajectoryParams())
+        #expect(full["work_dir"] == .string("/tmp/hy"))
+        #expect(full["min_hours"] == .int(72))
+    }
+
+    @Test func the_inference_checks_share_the_panel_and_carry_their_dials() throws {
+        let model = model()
+        #expect(model.scmLooParams() == nil)
+        model.panelPath = "/tmp/panel.csv"
+        model.treatedUnit = "A"
+        model.cutoff = "2023-04-01"
+
+        let loo = try #require(model.scmLooParams())
+        #expect(loo["treated"] == .string("A") && loo["backend"] == .string("ascm"))
+        // LOO is classic SCM: it takes no method or resample count.
+        #expect(loo["method"] == nil && loo["B"] == nil)
+
+        let bands = try #require(model.scmUncertaintyParams())
+        #expect(bands["method"] == .string("jackknife"))
+        #expect(bands["B"] == .int(200))
+        model.scmUncertaintyMethod = "bootstrap"
+        model.scmUncertaintyB = 500
+        let boot = try #require(model.scmUncertaintyParams())
+        #expect(boot["method"] == .string("bootstrap") && boot["B"] == .int(500))
+
+        // The conformal interval reads the fit's result, not the panel.
+        #expect(model.scmConformalParams() == nil)
+        model.scmPath = "/tmp/scm_fit.csv"
+        let conformal = try #require(model.scmConformalParams())
+        #expect(conformal["path"] == .string("/tmp/scm_fit.csv"))
+        #expect(conformal["cutoff"] == .string("2023-04-01"))
+        #expect(conformal["n_perm"] == .int(1000))
+
+        // The event study reads the same fitted path and cutoff.
+        let study = try #require(model.scmEventStudyParams())
+        #expect(study["path"] == .string("/tmp/scm_fit.csv"))
+        #expect(study["cutoff"] == .string("2023-04-01"))
+        #expect(study["n_perm"] == nil)
+
+        #expect(model.scmSimilarityParams()?["treated"] == .string("A"))
+
+        // The layout needs the coordinate columns before it can place anything.
+        #expect(model.scmSpatialParams() == nil)
+        model.scmLatCol = "lat"
+        model.scmLonCol = "lon"
+        let spatial = try #require(model.scmSpatialParams())
+        #expect(spatial["lat_col"] == .string("lat") && spatial["lon_col"] == .string("lon"))
+
+        model.scmSimilarityUnits = ["D", "B", "C", "A"]
+        model.scmSimilarityKeep = 2
+        model.useSimilarDonors()
+        #expect(model.scmDonors == "D, B")
+    }
+
+    @Test func the_all_units_batch_takes_the_panels_own_schema() throws {
+        let model = model()
+        #expect(model.scmAllParams() == nil)
+
+        model.panelPath = "/tmp/panel.csv"
+        model.treatedUnit = "A"
+        #expect(model.scmAllParams() == nil)
+        model.cutoff = "2023-04-01"
+        model.scmDateCol = "day"
+        model.scmUnitCol = "site"
+        model.scmOutcomeCol = "pm25"
+
+        let params = try #require(model.scmAllParams())
+        #expect(params["path"] == .string("/tmp/panel.csv"))
+        #expect(params["date_col"] == .string("day"))
+        #expect(params["unit_col"] == .string("site"))
+        #expect(params["outcome_col"] == .string("pm25"))
+        #expect(params["treated"] == .string("A"))
+        #expect(params["cutoff"] == .string("2023-04-01"))
+        #expect(params["backend"] == .string("ascm"))
+        // The batch is not a placebo: no place or spacing dial belongs here.
+        #expect(params["place"] == nil)
+        #expect(params["placebo_every"] == nil)
+        #expect(params["donors"] == nil)
+
+        model.scmDonors = "B, C"
+        #expect(model.scmAllParams()?["donors"] == .array([.string("B"), .string("C")]))
+    }
+
+    @Test func the_rolling_page_hands_its_windows_and_cores_to_the_engine() throws {
+        let model = model()
+        #expect(model.rollingParams() == nil)
+
+        model.runArchive = "/runs/run"
+        let plain = try #require(model.rollingParams())
+        #expect(plain["run"] == .string("/runs/run"))
+        #expect(plain["window_days"] == .int(14) && plain["step_days"] == .int(7))
+        #expect(plain["n_samples"] == .int(100))
+        // 0 leaves the engine's own core choice.
+        #expect(plain["n_cores"] == nil)
+
+        model.rollingCores = 6
+        let parallel = try #require(model.rollingParams())
+        #expect(parallel["n_cores"] == .int(6))
+    }
+
+    @Test func event_detection_keeps_its_own_chronos_window() throws {
+        let model = model()
+        #expect(model.eventsRequest() == nil)
+        model.normalisedPath = "/runs/normalised.csv"
+        model.eventsMethod = "iqr"
+        var command = try #require(model.eventsRequest())
+        #expect(command.prefix(2) == ["events", "/runs/normalised.csv"])
+        #expect(command.contains("--k") && !command.contains("--adaptive"))
+
+        model.eventsMethod = "chronos"
+        model.chronosContextLength = 2048
+        model.eventsAdaptive = true
+        command = try #require(model.eventsRequest())
+        #expect(command.contains("--adaptive"))
+        // Its own window is zero, so the Chronos card's is used.
+        let context = try #require(command.firstIndex(of: "--context-length"))
+        #expect(command[context + 1] == "2048")
+        #expect(!command.contains("--prediction-length"))
+
+        model.eventsContextLength = 512
+        model.eventsPredictionLength = 24
+        command = try #require(model.eventsRequest())
+        #expect(command[context + 1] == "512")
+        let prediction = try #require(command.firstIndex(of: "--prediction-length"))
+        #expect(command[prediction + 1] == "24")
+    }
+
+    @Test func the_pages_result_file_is_what_export_copies() throws {
+        let model = model()
+        model.normalisedPath = "/runs/normalised.csv"
+        model.panel = .normalise
+        #expect(model.currentResultPath == "/runs/normalised.csv")
+        model.decompositionPath = "/runs/decomposition.csv"
+        model.panel = .decompose
+        #expect(model.currentResultPath == "/runs/decomposition.csv")
+        model.panel = .trend
+        #expect(model.currentResultPath == nil)
+        model.screenPath = "/runs/screen/cleaned.csv"
+        model.panel = .data
+        #expect(model.currentResultPath == "/runs/screen/cleaned.csv")
+        model.panel = .benchmark
+        model.benchmarkScoresPath = "/runs/benchmark/scores.json"
+        #expect(model.currentResultPath == "/runs/benchmark/scores.json")
+
+        // A copy keeps the bytes and replaces an existing destination.
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.csv").path
+        let destination = folder.appendingPathComponent("copy.csv").path
+        try Data("a,b\n1,2\n".utf8).write(to: URL(fileURLWithPath: source))
+        try Data("old".utf8).write(to: URL(fileURLWithPath: destination))
+        try model.copyFile(from: source, to: destination)
+        #expect(try String(contentsOfFile: destination, encoding: .utf8) == "a,b\n1,2\n")
+        #expect(model.status == destination)
+    }
+
     private func json(_ text: String) throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+    }
+
+    /// A table whose columns are all numeric, as the chemistry selectors read them.
+    private func numericTable(_ names: [String]) throws -> TableSummary {
+        let listed = names.map { "\"\($0)\"" }.joined(separator: ",")
+        let fields = names
+            .map { #"{"name":"\#($0)","numeric":true,"role":"met"}"# }
+            .joined(separator: ",")
+        return try #require(
+            TableSummary(
+                try json(
+                    #"{"source":"t","rows":96,"columns":[\#(listed)],"fields":[\#(fields)]}"#)))
     }
 
     private func table(columns: [String]) throws -> TableSummary {

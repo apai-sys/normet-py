@@ -6,7 +6,256 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+- **The macOS app exposes the engine dials its panels used to hide.** Every
+  option the `normet` commands accept now has a control: the Q/C screen's
+  minimum and per-column bounds, the lag scan's AR order, significance and
+  reindex step, the imputer's interval levels and calibration, the DML
+  engine's control variates, block resampling mode and hours, and seasonal
+  cutoff and harmonics, the Ox–NOx / regime pairing folds, cutoff, log
+  space, unpaired mode and pair tables, the Chronos window, interval levels
+  and raw draw bank, the fine-tune batch size and learning rate, the
+  backtest's per-anchor forecast table, the world model's species, method,
+  draws and seed, the synthetic-control panel's eleven backends and its
+  panel schema (donors, date/unit/outcome columns, covariates, resample
+  variables, deweathering stage and transport exposure), the benchmark
+  generator's F6 interaction dial, event, trend, noise and seed, the PDP
+  variables and grid, the uncertainty ensemble's member count and backend,
+  the rolling step's draw count, and the print figure's title, resolution
+  and cluster table. The footprint inversion names its panel's date, unit,
+  value and region columns and takes its spatial penalty and bootstrap; the
+  trajectory clustering takes a site tag, the resampling shape, an explicit
+  cluster ceiling and the target table's date column and match tolerance;
+  the met-feature step takes a group column, residence time and temperature
+  unit; the rolling step takes its parallel core count; the benchmark
+  generator takes the record's start date and sampling frequency; and the
+  separability check reports a nonlinear bound with its own seed. Event
+  detection keeps its own Chronos window and gains
+  adaptive conformal inference. Every setting reaches the job's argv,
+  survives Save Session, and the Swift request-builder and session tests
+  cover them. A saved session also re-reads the results it was showing —
+  the imputed series, the screening summary and cleaned copy, the lag
+  diagnosis, the air-mass clusters, the backtest coverage, the generated
+  benchmark, the SCM series with its inference checks and all-units ATT
+  ranking, the trajectory feature table and receptor grid, and the print
+  figure — through the same readers a finished job uses, leaving a card empty
+  when its file has since been deleted. A Markdown report now records its own path as an HTML one did.
+- **The macOS app reads a synthetic-control fit's diagnostics.** When
+  `normet scm` finishes, the SCM page now shows the engine's own reading of
+  the fit (`normet.scm_diagnostics` through the bridge's `readings` method):
+  pre-period points, RMSE, MAE and R², the ATT and cumulative effect,
+  post-period RMSE, the number and concentration of weighted donors, the
+  treated unit's pre-period mean, and the pre-trend verdict — the same text
+  the agent writes, and the numbers the Qt window's Fit Checks tab shows.
+  A *Placebo test* card refits the panel as placebos through the bridge's
+  `scm_placebo` method — in space, every donor in turn as a pseudo-treated
+  unit (`placebo_in_space`); in time, earlier pseudo-cutoffs before the real
+  one (`placebo_in_time`, at a chosen spacing) — and charts the true effect
+  beside the placebo band's percentiles, with the permutation p-value and
+  the number of placebos that ran. An *All units* card runs the Qt window's
+  All Units batch (`normet.causal.scm_all` through the bridge's `scm_all`):
+  every unit is fitted in turn as if treated, the post-cutoff ATT is ranked
+  by size, and the treated unit's pseudo-p and rank are shown over the
+  ranked table. Both result tables are written beside the panel
+  (`scm_all_att.csv`, `scm_all_units.csv`). Four more cards run the Qt Fit
+  Checks tab's checks: the HAC (Newey-West) conformal interval for the ATT
+  (`scm_conformal`, read from the fit's effect path), the event study
+  (`scm_event_study`: the same path regraphed on event time, pre-period
+  below zero and post-period above, as `plot_event_study` draws it),
+  leave-one-donor-out
+  weight drift (`scm_loo`), donor-resampling uncertainty bands by jackknife
+  or bootstrap (`scm_uncertainty`, with the share of post-cutoff points
+  whose band excludes zero), and the donor layout by great-circle distance
+  and compass bearing when the panel names latitude and longitude columns
+  (`scm_spatial`). A *Donor similarity* card ranks every unit by Chronos-2
+  embedding similarity to the treated unit over the pre-period and can
+  adopt the top N as the donor pool. Their tables and series are written
+  beside the panel, and the section's settings and results survive Save
+  Session.
+- **The macOS app builds trajectory features and receptor grids.** The
+  Transport page now runs the Qt trajectory window's two analysis steps on
+  the tdump files its cluster card already names: *Trajectory features*
+  (`build_trajectory_features`) writes one row per receptor timestamp with
+  distance, path length, inflow bearing, along-path meteorology and
+  per-region residence, with the physics column set, a prefix, a
+  shortest-path filter and an optional GeoJSON/Shapefile of named source
+  regions; *Receptor grid* (`gridded_receptor_model` over
+  `read_trajectory_endpoints`) maps the endpoints onto a WCWT/WPSCF lat/lon
+  grid matched to a target series, with the cell size and minimum
+  trajectory count. Both are bridge methods (`trajectory_features`,
+  `receptor_grid`), write their tables beside the inputs, survive Save
+  Session, and preview their rows on the page.
+- **The macOS app can run HYSPLIT itself.** A *HYSPLIT back-trajectories*
+  card on the Transport page covers the Qt trajectory window's Generate
+  step: it checks the meteorology folder for the GDAS1 weeks a receptor
+  window needs (`hysplit_missing` over `_missing_gdas1_files`, naming the
+  missing weeks or saying the names hide their dates), downloads them
+  (`gdas1_fetch` over `fetch_gdas1`, with a warn/error choice for weeks the
+  archive lacks), and runs `hyts_std` for one receptor over every
+  step-hour between two dates (`back_trajectories` over
+  `run_back_trajectories`, one subfolder per run site so the timestamp-only
+  tdump names cannot overwrite each other). It takes the executable, the
+  ARL/GDAS1 folder, a work folder, height, backward hours, workers, a
+  shortest-path filter and the shared physics/prefix settings; the feature
+  table and tdump count are previewed, written as `hysplit_features.csv`
+  in the work folder, and survive Save Session. The Data page's *Join
+  trajectory features…* action then merges such a table onto the working
+  table (`trajectory_join` over `join_trajectory_features`), each row
+  taking the latest trajectory that arrived before it within one release
+  interval — the Qt window's "Send to main" — and ticks the added columns
+  as predictors.
+- **The macOS app exports what it shows.** *Export Current Result…* (⌘E)
+  copies the file behind the current page's result — the normalised series,
+  decomposition, events, rolling or PDP table, SCM series, benchmark record
+  or scores, screening or imputation output, cluster labels or the report —
+  to a chosen path, and *Export the Working Table…* copies the working table
+  with the exclusions, attached meteorology and added features applied. Both
+  are also ⌘K palette actions.
+- **The macOS app lays a finished result out for print.** The Report page's
+  *Figure for print* card re-draws the normalised series, the decomposition,
+  a gap-imputation chart or an air-mass cluster map through the new
+  `normet figure` command at a publisher's print size — Elsevier, Nature,
+  Copernicus or ACS — with a width in millimetres (0 takes the guide's
+  suggested column) and a PDF, PNG, SVG or TIFF output. The page presets come
+  from `normet.viz.figstyle`: `to_print` re-styles the live figure at the
+  guide's column width, `preflight` reports every label below its type floor,
+  and `save_for_print` writes the file, so the preflight findings appear
+  under the button before the vector file is saved. The QA/QC screen, lag
+  diagnosis, trajectory clustering and this print figure are also actions in
+  the ⌘K command palette.
+- **The macOS app de-weathers zero-shot with Chronos-2.** The Normalise page's
+  engine list gains *Chronos-2 zero-shot*: nothing is trained — `normet
+  deweather` marginalises the meteorology out through the checkpoint's
+  covariate channel, or runs in-context normalisation (ICN, with a level or
+  paired estimate, the log transform and the anchor-error gate) with a chosen
+  draw count, device and optional saved checkpoint. The Decompose page's
+  meteorology method gains a *Chronos-2 ICN* engine that attributes the split
+  in context through `normet icn-decompose` — groups, pairwise interactions,
+  estimate and diagnostics — again with nothing fitted. Both engines need only
+  the table and the ticked meteorological covariates, are saved in the
+  session, and the Methods paragraph describes the zero-shot model and the
+  call that ran. *Fine-tune* on the same card adapts the checkpoint to the
+  record through the new `normet finetune` command (LoRA or full, a step count
+  and an output folder) and, when the job finishes, reads the adapted folder
+  back as the page's checkpoint.
+- **The macOS app saves, reopens and scripts a session.** *Save Session…* (⌘S)
+  writes the table's path, every step's settings and the result files on
+  screen as JSON; *Open Session…* reads one back and restores the table, the
+  settings and the results that still exist, and *Reopen Last Session* reads
+  the copy the app keeps after each finished step
+  (`~/.normet/last_native_session.json`). A session file decodes missing keys
+  to their defaults, so one written by an older app version still opens. On the
+  Jobs page, *Save as Script…* writes the job history as a runnable bash
+  script — one shlex-quoted `normet` call per finished job in submission
+  order, with failed or running ones left commented out — through the bridge's
+  `script` method, which reads each job's `job.json` and so survives an app
+  restart.
+- **The macOS app backtests the checkpoint's quantiles.** Under the Chronos-2
+  controls the Normalise page runs `normet backtest` — the checkpoint rolled
+  over the record and scored as a distribution — with a horizon, stride and an
+  optional split-conformal calibration on the earlier half. The console's CRPS,
+  skill, MAE and PIT KS summary is shown with a chart of the 80 % interval's
+  coverage by forecast lead against the nominal level.
+- **The macOS app fills a column's gaps with Chronos-2.** The Data page gains
+  *Gap imputation*: choose a numeric column, the roll direction, a longest gap
+  to fill, and whether the fill conditions on the ticked meteorology; `normet
+  impute` runs as a job, and the page charts the imputed series with its
+  interval beside what was observed and counts the rows filled. The working
+  table itself is left as it is.
+- **The macOS app clusters back-trajectories into air masses.** The Transport
+  page gains *Air-mass clusters*: a HYSPLIT tdump file or glob, Ward linkage
+  over tangent-plane km or Sirois–Bottenheim directional angles (with the
+  optional Rust kernel), an explicit cluster count or the TSV elbow, a
+  shortest-path filter, and the working table's target summarised within each
+  group. The new `normet cluster-trajectories` command reads the tdumps
+  (`read_trajectory_endpoints`), writes `cluster_labels.csv`,
+  `cluster_centroids.csv`, `cluster_summary.csv` and `cluster_tsv.csv`, and
+  the page charts each cluster's mean path from the receptor back to the air's
+  origin beside its share, mean distance, inflow direction and mean height.
+- **The macOS app screens the table and reads its lag structure.** The Data
+  page adds a *QA/QC screen* — the target's negative and above-maximum
+  values, stuck-sensor plateaus, robust IQR outliers and out-of-range
+  meteorology, with the below-bound action (NaN, clip, keep or drop), an
+  optional group column, a cleaned copy and a count per check (`normet
+  screen-aq`) — and a *Lag structure* card: the target's ACF/PACF and, with a
+  chosen driver, the pre-whitened cross-correlation with its white-noise band
+  and suggested lags (`normet lag`). Both run as jobs and leave the working
+  table alone; the cards chart the curves and name the candidate lags.
+- **The macOS app shows the data's cycles and spread.** The Data page averages
+  a chosen variable by hour of day, weekday and month with the mean's 95 %
+  confidence band (the library's `cycle_profiles`/`profile_axes` bins, the Qt
+  Data tab's Cycles), and lists every column's count, missing share and spread
+  — mean, SD, min, quartiles, median, max — over the rows kept (its
+  Statistics). The bridge answers both as arrays (`cycles`, `stats`), so the
+  charts draw without a matplotlib round trip.
+- **The macOS app attributes a meteorological decomposition the library's way.**
+  The Decompose page chooses the attribution (auto, sequential or Shapley),
+  names groups (`name=col1,col2;…`; *Suggest groups* puts the recognised
+  variables in their physical group — wind, temperature and humidity, boundary
+  layer and pressure, sky and rain — and *Each alone* clears them), and computes
+  the pairwise Grabisch–Roubens interactions beside the decomposition; the
+  summary table and the engine's reading of it appear under the components.
+  `normet decompose` takes `--groups`, `--attribution`, `--n-permutations` and
+  `--interactions` for this (`--interactions-out` names the summary), and the
+  bridge's `readings` handler reads the interactions summary.
+- **The macOS app normalises with the chemistry engines.** The Normalise page
+  offers the conserved Ox–NOx engine — the O3, NO2 and optional NO columns and
+  their unit; Ox = O3 + NO2 is de-weathered and repartitioned by the
+  meteorology-marginalised NO2 fraction — and the regime-conditioned engine,
+  which de-weathers the target with the de-weathered trajectories of the ticked
+  precursors held fixed (`normet normalise-ox`, `normet normalise-regime`).
+  `normalise-ox --out` also writes the generic `observed` / `normalised`
+  columns beside the species ones, so the result charts and the later steps
+  read it like any other result. Both chemistry commands take
+  `--model-config` for the backend's search settings, and `normet normalise`
+  takes `--n-strata` beside `--method` for the fast track.
+- **The macOS app curates the table before any fit.** The Data page carries a
+  working table: meteorology is attached by timestamp (left join, many-to-one,
+  columns already present are kept), meteorological physics features are added
+  (`normet met-features`, optionally with the causal residence-memory
+  integrals), and exclusion spans (`a .. b`; a date alone means its whole day;
+  `#` comments) are left out of every later step. Applying a change writes a
+  copy and every later step reads the copy, so the opened file is untouched.
+- **The macOS app validates the model the way the future behaves.** The Model
+  page's Walk-forward validation card refits the same model fold by fold on the
+  past and tests the block that follows (`normet cv`), and compares its R² with
+  the random split's; a gap over 0.1 says the random split flatters the model.
+- **The macOS app detects events with four methods.** The Events page chooses
+  IQR, isolation forest, STL residual or Chronos-2 weather-conditioned
+  detection, with the method's k or alpha, a minimum episode length, and for
+  Chronos the covariates and direction (`normet events`).
+- **The macOS app scores a normalisation against a known emission.** The
+  Benchmark page scores the normalised column of a synthetic record
+  (`normet benchmark --evaluate --shuffle-control`): NRMSE, bias, event
+  recovery, weather removed, the linear-fidelity bound and the shuffled-weather
+  null.
+- **The macOS app's trend step is the CLI's, in full.** The Trend page chooses
+  the seasonal pairing, the bootstrap replicates and scheme (moving blocks or
+  residuals), the replicate slope estimator, the block length and monthly
+  aggregation; two or more segments run the new `normet trend-breaks` and list
+  where the slope breaks. `normet trend` gains `--bootstrap-scheme` and
+  `--aggregate`.
+- **The macOS app audits a normalisation before its trend is quoted.** The
+  Normalise page's Counterfactual separability card runs `normet diagnose` on a
+  run archive: how much weather was removed, whether the meteorology still
+  explains what is left, and the residual separability bounds, with warnings.
+- **The macOS app reads normalisation at three further scales.** The Rolling
+  page chooses the window and step, and a multi-scale card splits the record
+  with the same model at fast, meso and slow timescales and names the scale
+  that carries the most residual variance.
+
 ### Changed
+- **The macOS app charts every component of a decomposition.** The Decompose
+  page draws an emission split as one panel per time scale — the trend on its
+  baseline, the annual cycle, the weekly and diurnal cycles as their mean and
+  25th–75th percentiles, and the short-term remainder — with a warning when the
+  record is under a year and the trend and annual cycle cannot be told apart.
+  A meteorological split adds an influence ranking (the spread of every
+  contribution; click a row to show or hide its panel) and the chosen
+  contributions as panels on one shared scale, beside the total. Each line keeps
+  its bucket's lowest and highest row, so a spike survives the 1,200-point
+  budget. `--snapshot` takes `--decomposition` (a result to draw on the page)
+  and `--snapshot-size`.
 - **The macOS app is redesigned** in the style of its sibling apps: centred
   pages of cards, an accent-wash sidebar with the open table and Settings pinned
   at its foot, a new Overview page, empty states that lead to the next step,
@@ -24,16 +273,52 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   model saw.
 - **The macOS app trains on Model and normalises on Normalise.** Model fits and
   saves the model and shows its held-out R², RMSE and bias. Normalise chooses the
-  method (Monte Carlo or Double-ML), the variables to resample, whether they are
-  drawn from the open table or from a dataset of your own, and the number of draws.
-  "Weather draws" is now "Resample draws" and "De-weathering" is "Normalisation".
+  method (fast track, Monte Carlo or Double-ML), the variables to resample and
+  whether they are taken from the open table or from a dataset of your own. The
+  fast track, the library's default, draws nothing at random and was formerly
+  labelled "Monte Carlo"; the number of draws is now asked for only where it changes
+  the result (Monte Carlo normalisation, a tree model's meteorological
+  decomposition and uncertainty). "Weather draws" is now "Resample draws" and
+  "De-weathering" is "Normalisation".
 - **The macOS app shows the backend's parameters** under the backend selector:
   LightGBM's search trials, folds, boosting rounds, early stopping, learning-rate
   and leaf ranges and fold type; FLAML's search trials, learners, metric and
   validation; and the data split, training share and seed. Decompose and
   Double-ML use the same settings. The defaults are the library's.
+- **World-model decompositions use the tree decompositions' columns, split by
+  variable.** The emission split gives `observed`, `date_unix`, `day_julian` (records
+  of 180 days or more), `weekday`, `hour`, `emi_total`, `emi_noise` and `emi_base`;
+  the meteorological split gives `observed`, `emi_total`, one column per variable,
+  `met_total`, `met_base` and `met_noise`, and takes `groups`, `attribution`,
+  `variable_order` and `n_permutations`. Breaking: `emi_base` is now the constant
+  baseline (it was the time-varying calendar signal, whose parts it and the four time
+  columns now add up to), `base` is gone, the emission table no longer repeats
+  `met_total`, `normalised` is `emi_total`, and `factual` is gone. `emi_total`,
+  `emi_noise` and `met_total` keep their values. On a record shorter than a year the
+  trend and the annual cycle cannot be told apart, and a warning says to read their
+  sum. Tree or quadratic heads and `met_interactions` still report the weather's total
+  only. A model of several species is refused with a message.
+- **A world model resamples all of its meteorology together, and says so.** Naming
+  only some of its weather variables (`variables_resample` in `normalise`,
+  `rolling`, `normalise_regime_conditioned` and the de-weathered synthetic control),
+  combining it with `normalise_method="dml"` in `do_all`, or passing it an unknown
+  `model_config` key to `do_all` now raises `ConfigError`; the choice used to be
+  ignored without a word.
 
 ### Fixed
+- **The macOS app no longer hangs at start-up when its checkout is on an
+  external volume.** Python lists every `sys.path` folder on each import, and on
+  the exFAT repository volume a listing blocks for tens of seconds in a launchd
+  context (`ls`, `find` and `ditto` too) while reading files works. The build now
+  stages `src/` and `bridge/` under `~/.normet/engine`, the app launched from an
+  external checkout uses that copy, and the bridge and every job run with `-S`
+  and take the package directories on `PYTHONPATH` (the editable install's
+  `.pth` names the checkout). A checkout on the boot volume still runs live.
+- The Methods paragraph (the window and the macOS app) no longer reports "the mean
+  of N predictions" for a normalisation that ran the deterministic fast track.
+- `rolling` with `backend="world_model"` reads dates given as text, and accepts a
+  saved single-species model whose target the table calls `value`.
+- `do_all` with `backend="world_model"` draws from `resample_df` when one is given.
 - macOS app: the normalised series was constant. The model was fitted on the
   weather alone and all of it was resampled, so no trend or event could be read.
 - macOS app: the trend step never showed a result. The bridge read a missing
@@ -74,6 +359,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the target and took `species` for meteorology.
 
 ### Added
+- **The world model joins the fast track.** `normet train`, `do-all`, `decompose`
+  and `rolling` accept `--backend world_model`, and `normet normalise` applies a saved
+  world-model archive with the same numbers as `do-all`. `train` reports training and
+  testing statistics from a second fit to the training rows; the saved model is
+  fitted to all rows. In the macOS app "World model (fast track)" is a third backend
+  on Model, beside LightGBM and FLAML: Normalise, Decompose, Rolling and PDP follow
+  it, and Uncertainty, which compares tree models, says why it is unavailable.
+  `SeparableWorldModel.normalise` accepts a resample pool without timestamps.
 - **`normet train` and `normet normalise`** run the two steps of `do-all` on their
   own: `train` fits one model and saves it as a run archive, and `normalise`
   applies a saved model, with the same numbers as `do-all` under the same

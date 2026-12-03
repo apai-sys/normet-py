@@ -2,7 +2,7 @@ import Foundation
 
 /// LightGBM's search settings. The defaults are the engine's own, so a fit with
 /// nothing changed is the fit the library makes.
-struct LightGBMSettings: Sendable, Equatable {
+struct LightGBMSettings: Sendable, Equatable, Codable {
     /// Hyperparameter sets tried by the random search.
     var trials = 50
     /// Folds each trial is scored on.
@@ -57,7 +57,7 @@ struct LightGBMSettings: Sendable, Equatable {
 }
 
 /// FLAML's AutoML search settings, with the engine's defaults.
-struct FlamlSettings: Sendable, Equatable {
+struct FlamlSettings: Sendable, Equatable, Codable {
     /// The learners the search may try, in the order they are listed.
     static let learners = ["lgbm", "xgboost", "xgb_limitdepth", "rf", "extra_tree", "histgb"]
 
@@ -89,7 +89,7 @@ struct FlamlSettings: Sendable, Equatable {
 }
 
 /// How the rows are split between training and testing, and the seed.
-struct SplitSettings: Sendable, Equatable {
+struct SplitSettings: Sendable, Equatable, Codable {
     /// "random", "ts", "month_ts" or "season_ts".
     var method = "random"
     var trainFraction = 0.75

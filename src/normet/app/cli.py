@@ -273,10 +273,15 @@ def _build_cli() -> Any:
     # long after the lightgbm backend was registered. Importing the registry is
     # cheap: both backend modules defer their heavy imports to `require`.
     backend_choice = click.Choice(backend_registry.available)
+    # The world model is not in the registry either: it normalises with its own
+    # quadrature rather than through ``predict``. train fits one; cv does not.
+    train_backend_choice = click.Choice([*backend_registry.available, "world_model"])
     # do-all and decompose also accept the zero-shot backend, which is
     # deliberately absent from the registry: that contract is train/save/load
     # and Chronos-2 does none of the three. cv has no zero-shot counterpart.
-    zero_shot_backend_choice = click.Choice([*backend_registry.available, CHRONOS_BACKEND])
+    zero_shot_backend_choice = click.Choice(
+        [*backend_registry.available, "world_model", CHRONOS_BACKEND]
+    )
 
     @click.group()
     @click.version_option(package_name="normet")
@@ -514,7 +519,7 @@ def _build_cli() -> Any:
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", help="Target column name (e.g., PM2.5).")
     @click.option("--covariates", help="Comma-separated predictor columns.")
-    @click.option("--backend", type=backend_choice, default=None)
+    @click.option("--backend", type=train_backend_choice, default=None)
     @click.option(
         "--split-method",
         "split_method",
@@ -550,9 +555,14 @@ def _build_cli() -> Any:
         help="YAML config that supplies any of the above options.",
     )
     def train_cmd(input: Path, **opts: Any) -> None:
-        """Prepare the data and fit one model, without normalising (``nm.build_model``)."""
+        """Prepare the data and fit one model, without normalising (``nm.build_model``).
+
+        With ``--backend world_model`` the saved model is fitted on every row, as
+        do-all fits it, and its statistics come from a second fit to the training
+        rows alone.
+        """
         from .. import make_run, save_run
-        from ..pipeline.do_all import _fit_single, _stats_for_member
+        from ..pipeline.do_all import _fit_single, _stats_for_member, _train_world_model
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         _require_option(cfg, "target", "--target")
@@ -564,23 +574,26 @@ def _build_cli() -> Any:
                 "train fits one model; DML and cross-fitting fit their own inside do-all"
             )
         single = _single_config(cfg)
-        if single.backend not in backend_registry.available:
-            raise click.UsageError(
-                f"train fits one of {', '.join(backend_registry.available)}, not {single.backend!r}"
-            )
+        fits = list(train_backend_choice.choices)
+        if single.backend not in fits:
+            raise click.UsageError(f"train fits one of {', '.join(fits)}, not {single.backend!r}")
         if len(single.target_cols) > 1:
             raise click.UsageError("train fits one target column at a time")
         df = _load_table(input)
-        df_prep, model = _fit_single(df, single)
-        stats = _stats_for_member(
-            df_prep,
-            model,
-            log_transform=bool(single.log_transform),
-            back_transform=single.back_transform,
-            seed_val=single.seed,
-        )
-        if stats is not None:
-            stats = stats.drop(columns="seed")
+        model: object
+        if single.backend == "world_model":
+            df_prep, model, stats = _train_world_model(df, single)
+        else:
+            df_prep, model = _fit_single(df, single)
+            stats = _stats_for_member(
+                df_prep,
+                model,
+                log_transform=bool(single.log_transform),
+                back_transform=single.back_transform,
+                seed_val=single.seed,
+            )
+            if stats is not None:
+                stats = stats.drop(columns="seed")
         run = make_run(
             result=stats,
             model=model,
@@ -622,6 +635,14 @@ def _build_cli() -> Any:
         help="Integration method: see do-all --method.",
     )
     @click.option(
+        "--n-strata",
+        "n_strata",
+        type=int,
+        default=None,
+        help="Strata for the fast integration track (default 160: 35 lower tail, "
+        "91 core, 34 upper tail); rows are averaged exactly when fewer than this.",
+    )
+    @click.option(
         "--out",
         "out_path",
         type=click.Path(path_type=Path),
@@ -646,16 +667,20 @@ def _build_cli() -> Any:
 
         RUN is an archive written by ``train`` or ``do-all --run-path``. The
         settings it was trained with are the defaults, so a ``train`` followed by
-        ``normalise`` gives what ``do-all`` gives under the same settings.
+        ``normalise`` gives what ``do-all`` gives under the same settings. A world
+        model resamples all of its meteorology together, and draws at random
+        (``--n-samples``) only with ``--method mc``.
         """
         from .. import make_run, save_run
         from ..foundation.estimator import resolve_n_samples
-        from ..pipeline.do_all import _normalise_single
+        from ..pipeline.do_all import _normalise_single, _normalise_world_model
         from ..utils.features import extract_features
         from ..utils.provenance import load_run
+        from ..world_model.latent_wm import SeparableWorldModel
 
         loaded = load_run(run)
-        if loaded.df_prep is None or not hasattr(loaded.model, "predict"):
+        world = loaded.model if isinstance(loaded.model, SeparableWorldModel) else None
+        if loaded.df_prep is None or not (world or hasattr(loaded.model, "predict")):
             raise click.UsageError(
                 "this run archive holds no fitted model to normalise with "
                 "(DML, cross-fitted and zero-shot runs keep none)"
@@ -669,14 +694,24 @@ def _build_cli() -> Any:
         base.update(_load_yaml(opts.pop("config_path", None)))
         cfg = _merge_cli_over_yaml(base, opts)
         single = _single_config(cfg)
-        features = [str(f) for f in extract_features(loaded.model)]
+        if world is not None:
+            features = list(world._met_cols)
+            drawn = single.variables_resample or features
+        else:
+            features = [str(f) for f in extract_features(loaded.model)]
+            drawn = single.variables_resample or [c for c in features if c not in _CALENDAR]
         single.covariates = single.covariates or features
-        drawn = single.variables_resample or [c for c in features if c not in _CALENDAR]
         unknown = [v for v in drawn if v not in features]
         if unknown:
             raise click.UsageError(
                 f"the model has no predictor named {', '.join(unknown)}; "
                 f"it was trained on {', '.join(features)}"
+            )
+        held = [v for v in features if v not in drawn]
+        if world is not None and held:
+            raise click.UsageError(
+                "a world model resamples all of its meteorological predictors together; "
+                f"{', '.join(held)} cannot be held at observed values"
             )
         single.n_samples = resolve_n_samples(single.n_samples, single.backend)
         pool_record: dict[str, Any] = {}
@@ -686,7 +721,10 @@ def _build_cli() -> Any:
             single.resample_df = pool
             pool_record = _pool_record(pool_path, pool, dropped)
 
-        out = _normalise_single(loaded.df_prep, loaded.model, single)
+        if world is not None:
+            out = _normalise_world_model(loaded.df_prep, world, single)
+        else:
+            out = _normalise_single(loaded.df_prep, loaded.model, single)
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[normalise] wrote {cfg['out_path']}")
 
@@ -728,6 +766,38 @@ def _build_cli() -> Any:
         default=None,
         help='Backend settings as a JSON object, e.g. \'{"n_trials": 6, "nrounds": 400}\'.',
     )
+    @click.option(
+        "--groups",
+        default=None,
+        help="Named groups as name=col1,col2;name2=col3,... (meteorology only).",
+    )
+    @click.option(
+        "--attribution",
+        type=click.Choice(["auto", "sequential", "shapley"]),
+        default=None,
+        help="How the meteorological effect is split among the players (meteorology only).",
+    )
+    @click.option(
+        "--n-permutations",
+        "n_permutations",
+        type=int,
+        default=None,
+        help="Shapley from this many random orders (default: exact, all 2**k coalitions).",
+    )
+    @click.option(
+        "--interactions",
+        is_flag=True,
+        default=None,
+        help="Also fit exact pairwise Grabisch-Roubens interactions (meteorology, "
+        "AutoML backends).",
+    )
+    @click.option(
+        "--interactions-out",
+        "interactions_out",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Where the interaction summary goes (default: beside --out).",
+    )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def decompose_cmd(input: Path, **opts: Any) -> None:
@@ -743,10 +813,52 @@ def _build_cli() -> Any:
             training["model_config"] = _parse_model_config(training["model_config"])
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
+        method = cfg.get("method") or "emission"
+        groups = _parse_groups(cfg.get("groups"))
+        attribution = cfg.get("attribution")
+        if attribution in (None, "", "auto"):
+            attribution = None
+        options: dict[str, Any] = {}
+        if groups:
+            options["groups"] = groups
+        if attribution:
+            options["attribution"] = attribution
+        if cfg.get("n_permutations") is not None:
+            options["n_permutations"] = int(cfg["n_permutations"])
         df = _load_table(input)
+        out_path = Path(cfg["out_path"])
+
+        if cfg.get("interactions"):
+            # The second-order indices need the exact Shapley coalition bank,
+            # which `shapley_interactions` evaluates in one pass.
+            from .. import shapley_interactions
+
+            if method != "meteorology":
+                raise click.UsageError("--interactions applies to --method meteorology")
+            if (cfg.get("backend") or "flaml") == CHRONOS_BACKEND:
+                raise click.UsageError("--interactions needs an AutoML backend, not chronos-2")
+            res = shapley_interactions(
+                df,
+                target=target,
+                covariates=_split_csv(cfg.get("covariates")),
+                backend=cfg.get("backend") or "flaml",
+                n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
+                seed=_cfg_int(cfg, "seed", 7_654_321),
+                groups=groups,
+                **training,
+            )
+            _save_table(res.decomposition.reset_index(), out_path)
+            summary_path = (
+                Path(cfg["interactions_out"])
+                if cfg.get("interactions_out")
+                else out_path.with_name(f"{out_path.stem}_interactions.csv")
+            )
+            _save_table(res.summary, summary_path)
+            click.echo(f"[decompose] wrote {out_path} and interactions {summary_path}")
+            return
 
         out = decompose(
-            method=cfg.get("method") or "emission",
+            method=method,
             df=df,
             target=target,
             covariates=_split_csv(cfg.get("covariates")),
@@ -754,9 +866,10 @@ def _build_cli() -> Any:
             n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
             seed=_cfg_int(cfg, "seed", 7_654_321),
             verbose=True,
+            **options,
             **training,
         )
-        _save_table(out.reset_index(), Path(cfg["out_path"]))
+        _save_table(out.reset_index(), out_path)
         click.echo(f"[decompose] wrote {cfg['out_path']}")
 
     # ---- deweather (zero-shot, Chronos-2) ----
@@ -1010,6 +1123,100 @@ def _build_cli() -> Any:
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[deweather] wrote {cfg['out_path']}")
 
+    # ---- finetune (Chronos-2 adaptation) ----
+    @cli.command("finetune")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target column name (e.g. PM2.5).")
+    @click.option(
+        "--met-vars",
+        "met_vars",
+        help="Comma-separated meteorological columns the checkpoint conditions on.",
+    )
+    @click.option("--date-col", "date_col", default=None, help="Timestamp column. Default: date.")
+    @click.option(
+        "--mode",
+        type=click.Choice(["lora", "full"]),
+        default=None,
+        help="lora trains low-rank adapters on the base weights (default); full updates all.",
+    )
+    @click.option(
+        "--steps",
+        "num_steps",
+        type=int,
+        default=None,
+        help="Optimiser steps. Default: 1000.",
+    )
+    @click.option("--batch-size", "batch_size", type=int, default=None)
+    @click.option("--learning-rate", "learning_rate", type=float, default=None)
+    @click.option(
+        "--device",
+        default=None,
+        help="torch device: cpu, cuda, mps. Default: cuda, else mps, else cpu.",
+    )
+    @click.option("--context-length", "context_length", type=int, default=None)
+    @click.option("--prediction-length", "prediction_length", type=int, default=None)
+    @click.option(
+        "--model-path",
+        "model_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Start from a saved checkpoint or adapter instead of the published one.",
+    )
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path),
+        required=True,
+        help="Directory the adapted checkpoint is written to.",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def finetune_cmd(input: Path, **opts: Any) -> None:
+        """Adapt the Chronos-2 checkpoint to one record and save it.
+
+        Everything else in the Chronos-2 path is zero-shot; this is the one
+        command that trains. The adapted directory is then read back by
+        ``normet deweather --model-path`` or ``normet icn-decompose
+        --model-path``. Needs ``normet[finetune]``; LoRA also needs ``peft``.
+        """
+        import tempfile
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        met = _split_csv(cfg.get("met_vars"))
+        if not met:
+            raise click.UsageError(
+                "--met-vars is required: the checkpoint adapts to the meteorology it will "
+                "be asked to condition on."
+            )
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        df = _prepare_chronos_frame(df, date_col, [target, *met], "finetune")
+        est = _load_chronos_estimator(cfg, met, "finetune")
+        mode = cfg.get("mode") or "lora"
+        steps = int(cfg.get("num_steps") or 1000)
+        trainer_kwargs: dict[str, Any] = {}
+        if cfg.get("seed") is not None:
+            trainer_kwargs["seed"] = int(cfg["seed"])
+        # The trainer writes its own checkpoint copy; keep it in a scratch
+        # folder and save the tuned estimator itself to --out.
+        with tempfile.TemporaryDirectory(prefix="normet-finetune-") as scratch:
+            tuned = est.finetune(
+                df,
+                target,
+                mode=mode,
+                num_steps=steps,
+                batch_size=int(cfg.get("batch_size") or 32),
+                learning_rate=cfg.get("learning_rate"),
+                output_dir=scratch,
+                **trainer_kwargs,
+            )
+            tuned.save(cfg["out_path"])
+        click.echo(
+            f"[finetune] wrote {cfg['out_path']} ({mode}, {steps} steps); "
+            "read it back with --model-path"
+        )
+
     # ---- icn-decompose (in-context group Shapley) ----
     @cli.command("icn-decompose")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
@@ -1178,6 +1385,13 @@ def _build_cli() -> Any:
     )
     @click.option("--col", default=None, help="Normalised column to score (default normalised).")
     @click.option(
+        "--shuffle-control",
+        "shuffle_control",
+        is_flag=True,
+        default=None,
+        help="Also score a shuffled copy of the normalised series: the null R².",
+    )
+    @click.option(
         "--out",
         "out_dir",
         type=click.Path(path_type=Path),
@@ -1218,9 +1432,292 @@ def _build_cli() -> Any:
         click.echo(f"[benchmark] wrote {out_dir / 'benchmark.csv'} (family {bench.family})")
         if cfg.get("evaluate_path"):
             result = _load_table(Path(cfg["evaluate_path"]))
-            scores = evaluate_benchmark(bench, result, col=cfg.get("col") or "normalised")
+            scores = evaluate_benchmark(
+                bench,
+                result,
+                col=cfg.get("col") or "normalised",
+                shuffle_control=bool(cfg.get("shuffle_control")),
+                seed=_cfg_int(cfg, "seed", 42),
+            )
             (out_dir / "scores.json").write_text(json.dumps(scores, indent=2, default=str))
             click.echo(f"[benchmark] scores → {out_dir / 'scores.json'}")
+
+    # ---- screen-aq (observation QA/QC) ----
+    @cli.command("screen-aq")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=True, help="Observation column to screen.")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--min-value",
+        "min_value",
+        type=float,
+        default=None,
+        help="Lower validity bound (the engine's default is 0).",
+    )
+    @click.option("--max-value", "max_value", type=float, default=None)
+    @click.option(
+        "--negative-action",
+        "negative_action",
+        type=click.Choice(["nan", "clip", "drop", "keep"]),
+        default=None,
+        help="What to do with below-minimum values in the cleaned table.",
+    )
+    @click.option("--flatline-window", "flatline_window", type=int, default=None)
+    @click.option(
+        "--no-flatline",
+        "no_flatline",
+        is_flag=True,
+        default=False,
+        help="Do not flag stuck-sensor plateaus.",
+    )
+    @click.option(
+        "--bounds",
+        default=None,
+        help='Extra column bounds as JSON, e.g. \'{"ws": [0, 40], "temp": [-90, 60]}\'.',
+    )
+    @click.option(
+        "--met-bounds",
+        "met_bounds",
+        is_flag=True,
+        default=False,
+        help="Apply the library's default meteorological plausibility bounds.",
+    )
+    @click.option("--iqr-multiplier", "iqr_multiplier", type=float, default=None)
+    @click.option("--group-col", "group_col", default=None)
+    @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True)
+    def screen_aq_cmd(**opts: Any) -> None:
+        """Screen observations for QA/QC anomalies and write a cleaned table."""
+        from ..utils.featureeng import DEFAULT_MET_BOUNDS, screen_aq_data
+
+        cfg = _merge_cli_over_yaml({}, opts)
+        df = _load_table(Path(cfg["input"]))
+        date_col = cfg.get("date_col") or "date"
+        if date_col in df.columns:
+            df[date_col] = pd.to_datetime(df[date_col])
+        bounds: dict[str, tuple[float | None, float | None]] = {}
+        if cfg.get("met_bounds"):
+            bounds.update(DEFAULT_MET_BOUNDS)
+        if cfg.get("bounds"):
+            extra = json.loads(str(cfg["bounds"]))
+            if not isinstance(extra, dict):
+                raise click.BadParameter("--bounds must be a JSON object")
+            bounds.update({str(k): (v[0], v[1]) for k, v in extra.items()})
+        # The engine's own default lower bound is 0; passing the flag through
+        # only when given keeps that default rather than None (which disables
+        # the negative check).
+        cleaned, flags = screen_aq_data(
+            df,
+            cfg["target"],
+            date_col=date_col,
+            min_value=_cfg_float(cfg, "min_value", 0.0),
+            max_value=None if cfg.get("max_value") is None else float(cfg["max_value"]),
+            negative_action=cfg.get("negative_action") or "nan",
+            flatline_window=None if cfg.get("no_flatline") else _cfg_int(cfg, "flatline_window", 6),
+            bounds=bounds or None,
+            iqr_multiplier=None
+            if cfg.get("iqr_multiplier") is None
+            else float(cfg["iqr_multiplier"]),
+            group_col=cfg.get("group_col"),
+            return_flags=True,
+        )
+        out_dir = Path(cfg["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _save_table(cleaned, out_dir / "cleaned.csv")
+        _save_table(flags, out_dir / "flags.csv")
+        counts = {str(column): int(flags[column].sum()) for column in flags.columns}
+        summary = {
+            "target": cfg["target"],
+            "n_rows": int(len(df)),
+            "n_clean": int(len(cleaned)),
+            "counts": counts,
+            "negative_action": cfg.get("negative_action") or "nan",
+        }
+        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        click.echo(
+            f"[screen-aq] {counts.get('flag_any', 0)} flagged rows of {len(cleaned)}; "
+            f"wrote {out_dir}"
+        )
+
+    # ---- lag (ACF/PACF/CCF diagnostics) ----
+    @cli.command("lag")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=True, help="Response column.")
+    @click.option("--driver", default=None, help="Optional driver column for the CCF.")
+    @click.option("--max-lag", "max_lag", type=int, default=None)
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--prewhiten/--no-prewhiten",
+        "prewhiten",
+        default=True,
+        help="Pre-whiten the CCF (Box–Jenkins); on by default.",
+    )
+    @click.option("--max-ar", "max_ar", type=int, default=None)
+    @click.option("--alpha", type=float, default=None)
+    @click.option(
+        "--freq",
+        default=None,
+        help="Regular frequency to reindex onto before the analysis (e.g. h).",
+    )
+    @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True)
+    def lag_cmd(**opts: Any) -> None:
+        """Diagnose a series' ACF/PACF and its lead-lag with a driver (CCF)."""
+        from ..utils.featureeng import analyze_lag
+
+        cfg = _merge_cli_over_yaml({}, opts)
+        df = _load_table(Path(cfg["input"]))
+        date_col = cfg.get("date_col") or "date"
+        if date_col in df.columns:
+            df[date_col] = pd.to_datetime(df[date_col])
+        res = analyze_lag(
+            df,
+            cfg["target"],
+            cfg.get("driver") or None,
+            max_lag=_cfg_int(cfg, "max_lag", 48),
+            date_col=date_col,
+            prewhiten=bool(cfg.get("prewhiten", True)),
+            max_ar=_cfg_int(cfg, "max_ar", 24),
+            alpha=_cfg_float(cfg, "alpha", 0.05),
+            freq=cfg.get("freq") or None,
+        )
+        out_dir = Path(cfg["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _save_table(res.acf, out_dir / "acf.csv")
+        _save_table(res.pacf, out_dir / "pacf.csv")
+        summary = {
+            "target": res.target,
+            "driver": res.driver,
+            "n": res.n,
+            "alpha": res.alpha,
+            "band": res.band,
+            "target_ar_lags": res.target_ar_lags,
+            "driver_lags": res.driver_lags,
+            "peak_lag": res.peak_lag,
+            "prewhitened": res.prewhitened,
+        }
+        if res.ccf is not None:
+            _save_table(res.ccf, out_dir / "ccf.csv")
+        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        click.echo(
+            f"[lag] {res.target}: {len(res.target_ar_lags)} suggested AR lag(s)"
+            + (
+                f", driver {res.driver} leads at lag {res.peak_lag}"
+                if res.driver is not None
+                else ""
+            )
+            + f"; wrote {out_dir}"
+        )
+
+    # ---- figure (a result laid out for print) ----
+    @cli.command("figure")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--kind",
+        type=click.Choice(["normalise", "decomposition", "imputation", "clusters"]),
+        default="normalise",
+        help="Which result the figure draws.",
+    )
+    @click.option(
+        "--summary",
+        "summary_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Cluster summary CSV (with --kind clusters).",
+    )
+    @click.option(
+        "--labels",
+        "labels_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Cluster labels CSV (optional, with --kind clusters).",
+    )
+    @click.option(
+        "--tsv",
+        "tsv_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Cluster TSV CSV (optional; --show-tsv draws it).",
+    )
+    @click.option("--show-tsv", "show_tsv", is_flag=True, default=False)
+    @click.option(
+        "--preset",
+        type=click.Choice(["elsevier", "nature", "copernicus", "acs"]),
+        default="elsevier",
+        help="The publisher's artwork guide.",
+    )
+    @click.option(
+        "--width-mm",
+        "width_mm",
+        type=float,
+        default=None,
+        help="Print width in mm; omit for the guide's suggested column.",
+    )
+    @click.option(
+        "--format",
+        "fmt",
+        type=click.Choice(["pdf", "png", "svg", "tiff"]),
+        default="pdf",
+    )
+    @click.option("--dpi", type=int, default=None, help="Raster resolution for PNG/TIFF.")
+    @click.option("--title", default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    def figure_cmd(**opts: Any) -> None:
+        """Lay a result's figure out at a journal's print size and save it."""
+        import matplotlib
+
+        matplotlib.use("Agg", force=True)
+
+        from ..viz import plotting
+        from ..viz.figstyle import PRESETS, preflight, save_for_print, to_print
+
+        cfg = _merge_cli_over_yaml({}, opts)
+        df = _load_table(Path(cfg["input"]))
+        if "date" in df.columns:
+            df["date"] = pd.to_datetime(df["date"])
+            df = df.set_index("date")
+        title = cfg.get("title")
+        kind = cfg["kind"]
+        if kind == "normalise":
+            fig = plotting.normalise_plot(df, title=title).figure
+        elif kind == "decomposition":
+            fig = plotting.decomposition_stack(df, title=title).figure
+        elif kind == "imputation":
+            drawn = plotting.plot_imputation(df, title=title)
+            fig = getattr(drawn, "figure", drawn)
+        else:
+            if not cfg.get("summary_path"):
+                raise click.UsageError("--kind clusters needs --summary")
+            from ..analysis.transport import TrajectoryClusterResult
+
+            summary = _load_table(Path(cfg["summary_path"]))
+            labels = pd.Series(dtype=int)
+            if cfg.get("labels_path"):
+                frame = _load_table(Path(cfg["labels_path"]))
+                column = "traj_cluster" if "traj_cluster" in frame.columns else frame.columns[-1]
+                labels = frame.set_index(pd.to_datetime(frame["date"]))[column].astype(int)
+            tsv = _load_table(Path(cfg["tsv_path"])) if cfg.get("tsv_path") else pd.DataFrame()
+            result = TrajectoryClusterResult(
+                labels=labels,
+                centroids=df,
+                summary=summary,
+                tsv=tsv,
+                n_clusters=int(summary["cluster"].nunique()),
+            )
+            fig = plotting.plot_trajectory_clusters(
+                result, show_tsv=bool(cfg.get("show_tsv")), title=title
+            )
+        preset = PRESETS[cfg["preset"]]
+        undo = to_print(fig, preset, width=cfg.get("width_mm"))
+        try:
+            findings = preflight(fig, preset)
+            out_path = Path(cfg["out_path"])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            save_for_print(fig, out_path, preset, fmt=cfg["fmt"], dpi=cfg.get("dpi"))
+        finally:
+            undo()
+        for finding in findings:
+            if not finding.ok:
+                click.echo(f"[figure] {finding.about}: {finding.said}")
+        click.echo(f"[figure] wrote {out_path} for {preset.name}")
 
     # ---- invert-footprints (multi-receptor inversion) ----
     @cli.command("invert-footprints")
@@ -1309,6 +1806,104 @@ def _build_cli() -> Any:
         (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
         click.echo(f"[invert-footprints] wrote {out_dir}")
 
+    # ---- cluster-trajectories (back-trajectory air-mass groups) ----
+    @cli.command("cluster-trajectories")
+    @click.option(
+        "--tdumps",
+        required=True,
+        help="Glob pattern for HYSPLIT tdump files (quote it, e.g. '/data/tdump_*').",
+    )
+    @click.option(
+        "--min-hours",
+        "min_hours",
+        type=float,
+        default=None,
+        help="Drop trajectories reaching back less than this many hours.",
+    )
+    @click.option("--site", default=None, help="Tag every endpoint with this site name.")
+    @click.option(
+        "--n-clusters",
+        "n_clusters",
+        type=int,
+        default=None,
+        help="Cluster count; omit to take the TSV elbow.",
+    )
+    @click.option("--max-clusters", "max_clusters", type=int, default=None)
+    @click.option(
+        "--n-points",
+        "n_points",
+        type=int,
+        default=None,
+        help="Resampling points per trajectory (default: the shortest path).",
+    )
+    @click.option(
+        "--z-scale",
+        "z_scale",
+        type=float,
+        default=None,
+        help="Vertical weight relative to horizontal km (0 ignores height).",
+    )
+    @click.option("--metric", type=click.Choice(["euclidean", "angle"]), default=None)
+    @click.option("--backend", type=click.Choice(["python", "rust"]), default=None)
+    @click.option(
+        "--series",
+        "series_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Optional target table summarised per cluster (date, value).",
+    )
+    @click.option("--value-col", "value_col", default=None)
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--tolerance",
+        default=None,
+        help="Nearest-time match tolerance for --series (e.g. 30min, 1h).",
+    )
+    @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True)
+    def cluster_trajectories_cmd(**opts: Any) -> None:
+        """Group back-trajectories into air-mass clusters (TSV elbow, Ward or angle)."""
+        from ..analysis.transport import cluster_trajectories
+        from ..io.trajectory import read_trajectory_endpoints
+
+        cfg = _merge_cli_over_yaml({}, opts)
+        endpoints = read_trajectory_endpoints(
+            cfg["tdumps"],
+            min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]),
+            site=cfg.get("site"),
+        )
+        if endpoints.empty:
+            raise click.ClickException(f"no trajectories read from {cfg['tdumps']!r}")
+        series = None
+        if cfg.get("series_path"):
+            series = _load_table(Path(cfg["series_path"]))
+            date_col = cfg.get("date_col") or "date"
+            if date_col in series.columns:
+                series[date_col] = pd.to_datetime(series[date_col])
+        res = cluster_trajectories(
+            endpoints,
+            n_clusters=None if cfg.get("n_clusters") is None else int(cfg["n_clusters"]),
+            max_clusters=_cfg_int(cfg, "max_clusters", 8),
+            n_points=None if cfg.get("n_points") is None else int(cfg["n_points"]),
+            z_scale=_cfg_float(cfg, "z_scale", 0.0),
+            metric=cfg.get("metric") or "euclidean",
+            backend=cfg.get("backend") or "python",
+            series=series,
+            value_col=cfg.get("value_col"),
+            date_col=cfg.get("date_col") or "date",
+            tolerance=None if cfg.get("tolerance") is None else pd.Timedelta(cfg["tolerance"]),
+        )
+        out_dir = Path(cfg["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _save_table(res.labels.rename_axis("date").reset_index(), out_dir / "cluster_labels.csv")
+        _save_table(res.centroids, out_dir / "cluster_centroids.csv")
+        _save_table(res.summary, out_dir / "cluster_summary.csv")
+        _save_table(res.tsv, out_dir / "cluster_tsv.csv")
+        n_traj = int(res.summary["n_trajectories"].sum())
+        click.echo(
+            f"[cluster-trajectories] {n_traj} trajectories in "
+            f"{res.n_clusters} cluster(s); wrote {out_dir}"
+        )
+
     # ---- normalise-ox (conserved Ox-NOx deweathering) ----
     @cli.command("normalise-ox")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
@@ -1330,6 +1925,12 @@ def _build_cli() -> Any:
         help="Deweathering engine (default dml).",
     )
     @click.option("--backend", default=None, help="Regression backend (default lightgbm).")
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help="Backend settings as a JSON object, e.g. '{\"n_trials\": 6}'.",
+    )
     @click.option("--cutoff-days", "cutoff_days", type=float, default=None)
     @click.option("--n-splits", "n_splits", type=int, default=None)
     @click.option("--n-samples", "n_samples", type=int, default=None)
@@ -1363,6 +1964,7 @@ def _build_cli() -> Any:
             unit=cfg.get("unit") or "ug_m3",
             method=cfg.get("method") or "dml",
             backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
             cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
             n_splits=_cfg_int(cfg, "n_splits", 5),
             n_samples=_cfg_int(cfg, "n_samples", 300),
@@ -1371,7 +1973,16 @@ def _build_cli() -> Any:
             seed=_cfg_int(cfg, "seed", 7_654_321),
             verbose=True,
         )
-        _save_table(res.species.reset_index(), Path(cfg["out_path"]))
+        # The species frame names its columns after the species (``O3_observed``,
+        # ``O3_normalised``), whatever ``--o3-col`` was. The downstream surfaces
+        # (the Mac app's result charts, ``trend``/``events`` defaults) read the
+        # generic pair, so carry both names rather than make the caller rename.
+        species = res.species.copy()
+        if "O3_observed" in species.columns and "observed" not in species.columns:
+            species["observed"] = species["O3_observed"]
+        if "O3_normalised" in species.columns and "normalised" not in species.columns:
+            species["normalised"] = species["O3_normalised"]
+        _save_table(species.reset_index(), Path(cfg["out_path"]))
         if cfg.get("ox_out"):
             _save_table(res.ox_result.reset_index(), Path(cfg["ox_out"]))
         if cfg.get("nox_out"):
@@ -1395,6 +2006,12 @@ def _build_cli() -> Any:
         help="Deweathering engine (default dml).",
     )
     @click.option("--backend", default=None, help="Regression backend (default lightgbm).")
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help="Backend settings as a JSON object, e.g. '{\"n_trials\": 6}'.",
+    )
     @click.option("--cutoff-days", "cutoff_days", type=float, default=None)
     @click.option("--n-splits", "n_splits", type=int, default=None)
     @click.option("--n-samples", "n_samples", type=int, default=None)
@@ -1429,6 +2046,7 @@ def _build_cli() -> Any:
             variables_resample=_split_csv(cfg.get("resample_vars")),
             method=cfg.get("method") or "dml",
             backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
             cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
             n_splits=_cfg_int(cfg, "n_splits", 5),
             n_samples=_cfg_int(cfg, "n_samples", 300),
@@ -1897,6 +2515,19 @@ def _build_cli() -> Any:
         default=None,
         help="Replicate estimator for the bootstrap. Default: ols (Theil-Sen is slower).",
     )
+    @click.option(
+        "--bootstrap-scheme",
+        "bootstrap_scheme",
+        type=click.Choice(["moving", "residual"]),
+        default=None,
+        help="Resample blocks of the values (moving) or of the fitted trend's residuals.",
+    )
+    @click.option(
+        "--aggregate",
+        type=click.Choice(["none", "monthly"]),
+        default=None,
+        help="Aggregate the series to monthly means before testing.",
+    )
     @click.option("--seed", type=int, default=None)
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
@@ -1918,11 +2549,16 @@ def _build_cli() -> Any:
         if value_col not in work.columns:
             raise click.UsageError(f"missing required column: {value_col!r}")
         series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
+        if (cfg.get("aggregate") or "none") == "monthly":
+            if not isinstance(series.index, pd.DatetimeIndex):
+                raise click.UsageError("--aggregate monthly needs a datetime index")
+            series = series.resample("ME").mean().dropna()
         kwargs: dict[str, Any] = {
             "name": value_col,
             "n_bootstrap": _cfg_int(cfg, "n_bootstrap", 1000),
             "seed": _cfg_int(cfg, "seed", 7_654_321),
             "replicate_estimator": cfg.get("estimator") or "ols",
+            "bootstrap_scheme": cfg.get("bootstrap_scheme") or "moving",
         }
         if cfg.get("seasonal_period") is not None:
             kwargs["seasonal_period"] = int(cfg["seasonal_period"])
@@ -1931,6 +2567,102 @@ def _build_cli() -> Any:
         result = trend(series, **kwargs)
         _save_table(result.summary(), Path(cfg["out_path"]))
         click.echo(f"[trend] {result!s} → {cfg['out_path']}")
+
+    @cli.command("trend-breaks")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--value-col", "--target", "value_col", required=False, help="Series column.")
+    @click.option("--date-col", "date_col", default=None, help="Timestamp column. Default: date.")
+    @click.option("--max-segments", "max_segments", type=int, default=None)
+    @click.option("--n-bootstrap", "n_bootstrap", type=int, default=None)
+    @click.option("--alpha", type=float, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def trend_breaks_cmd(input: Path, **opts: Any) -> None:
+        """Segmented (piecewise) trend: where the record changes regime, if it does."""
+        from .. import detect_trend_breaks
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        value_col = _require_option(cfg, "value_col", "--value-col")
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        work = df.copy()
+        if date_col in work.columns:
+            work = work.set_index(pd.to_datetime(work[date_col])).drop(columns=[date_col])
+        elif not isinstance(work.index, pd.DatetimeIndex):
+            raise click.UsageError(
+                f"no {date_col!r} column and the index is not datetime; pass --date-col"
+            )
+        if value_col not in work.columns:
+            raise click.UsageError(f"missing required column: {value_col!r}")
+        series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
+        result = detect_trend_breaks(
+            series,
+            name=value_col,
+            max_segments=_cfg_int(cfg, "max_segments", 2),
+            n_bootstrap=_cfg_int(cfg, "n_bootstrap", 500),
+            seed=_cfg_int(cfg, "seed", 7_654_321),
+            alpha=_cfg_float(cfg, "alpha", 0.05),
+        )
+        _save_table(result.summary(), Path(cfg["out_path"]))
+        click.echo(f"[trend-breaks] {result!s} → {cfg['out_path']}")
+
+    @cli.command("diagnose")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--met",
+        "met_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Table carrying the meteorological columns (default: the input table).",
+    )
+    @click.option(
+        "--met-vars",
+        "met_vars",
+        default=None,
+        help="Comma-separated meteorological columns; inferred from --met when omitted.",
+    )
+    @click.option("--normalised-col", "normalised_col", default=None)
+    @click.option("--observed-col", "observed_col", default=None)
+    @click.option(
+        "--model",
+        "model_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Run archive holding the fitted model, for the factual baseline.",
+    )
+    @click.option("--no-nonlinear", "no_nonlinear", is_flag=True, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path),
+        required=True,
+        help="Where to write the separability report (text).",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def diagnose_cmd(input: Path, **opts: Any) -> None:
+        """Can the normalised series' counterfactual be trusted?"""
+        from .. import diagnose_normalisation, load_run
+        from ..agent.readings import separability_report
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        df_norm = _load_table(input)
+        df_met = _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else df_norm
+        met_cols = _split_csv(cfg.get("met_vars")) or None
+        model = load_run(Path(cfg["model_path"])).model if cfg.get("model_path") else None
+        diag = diagnose_normalisation(
+            df_norm,
+            df_met,
+            met_cols=met_cols,
+            normalised_col=cfg.get("normalised_col") or "normalised",
+            observed_col=cfg.get("observed_col") or "observed",
+            model=model,
+            nonlinear_wrf=not bool(cfg.get("no_nonlinear")),
+            seed=_cfg_int(cfg, "seed", 7_654_321),
+        )
+        Path(cfg["out_path"]).write_text(separability_report(diag) + "\n", encoding="utf-8")
+        click.echo(f"[diagnose] → {cfg['out_path']}")
 
     # ---- rolling ----
     @cli.command("rolling")
@@ -2009,6 +2741,15 @@ def _build_cli() -> Any:
         loaded = load_run(run)
         if loaded.df_prep is None:
             raise click.UsageError("this run archive holds no prepared table")
+        from ..world_model.latent_wm import SeparableWorldModel
+
+        if isinstance(loaded.model, SeparableWorldModel):
+            # The ensemble below is of tree models. Run on a world model's archive
+            # it would report the spread of a model nobody had fitted.
+            raise click.UsageError(
+                "uncertainty trains an ensemble of tree models, and this run holds a "
+                "world model; train a lightgbm or flaml model for it"
+            )
         config = dict(loaded.metadata.get("config") or {})
         raw = opts.get("covariates") or config.get("covariates") or []
         covariates = [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)
@@ -2134,6 +2875,13 @@ def _build_cli() -> Any:
     @click.option("--n-splits", "n_splits", type=int, default=None)
     @click.option("--gap", type=int, default=None)
     @click.option("--backend", type=backend_choice, default=None)
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help="Backend settings as a JSON object, as train takes them.",
+    )
+    @click.option("--seed", type=int, default=None)
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def cv_cmd(input: Path, **opts: Any) -> None:
@@ -2150,6 +2898,8 @@ def _build_cli() -> Any:
             split_method="ts",
             train_fraction=0.999,  # we only need date sorting + value rename here
         )
+        config = _parse_model_config(cfg.get("model_config"))
+        seed = cfg.get("seed")
         scores = cv_score(
             df_prep,
             target="value",
@@ -2157,6 +2907,8 @@ def _build_cli() -> Any:
             backend=cfg.get("backend") or "flaml",
             n_splits=cfg.get("n_splits") or 5,
             gap=cfg.get("gap") or 0,
+            model_config=config,
+            seed=7_654_321 if seed is None else int(seed),
             verbose=True,
         )
         _save_table(scores, Path(cfg["out_path"]))

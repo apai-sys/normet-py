@@ -54,11 +54,60 @@ def test_the_paragraph_says_what_ran_in_its_own_numbers():
     assert "3 meteorological predictors (ws, wd and temp)" in text
     assert "75% of the rows, drawn at random (seed 7654321)" in text
     assert "R² = 0.88 and RMSE = 8.65 (n = 1,448)" in text
-    assert "mean of 300 predictions" in text and "percentiles" in text
+    # The call named no method, so the weather was integrated, not sampled.
+    assert "averaged over the weather" in text and "split into 160 strata" in text
+    assert "300 predictions" not in text and "percentiles" in text
     assert "Shapley values among groups: wind (ws and wd) and thermo (temp)" in text
     assert "rolling" not in text.lower()  # not run, not said
     refs = text.split("References")[1]
     assert "FLAML" in refs and "Grange" in refs and "LightGBM" not in refs
+
+
+def _normalised(**call):
+    ran = dict(INFO["ran"])
+    ran["normalise"] = {**ran["normalise"], **call}
+    return {**INFO, "ran": ran}
+
+
+@pytest.mark.parametrize(
+    "call", [{"method": "mc"}, {"memory_save": True}, {"sampling": "balanced"}]
+)
+def test_a_sampled_normalisation_says_its_draws(call):
+    text = methods_paragraph(_normalised(**call), "en")
+    assert "mean of 300 predictions" in text and "strata" not in text
+    assert "300 次预测的平均" in methods_paragraph(_normalised(**call), "zh")
+
+
+def test_a_named_fast_track_stays_fast_beside_a_sampling_option():
+    text = methods_paragraph(_normalised(method="fast", sampling="balanced", n_strata=40), "en")
+    assert "split into 40 strata" in text and "300 predictions" not in text
+
+
+def test_a_world_model_is_described_as_one():
+    ran = {
+        "build_model": {**INFO["ran"]["build_model"], "backend": "world_model", "model_config": {}},
+        "normalise": INFO["ran"]["normalise"],
+    }
+    text = methods_paragraph({**INFO, "ran": ran}, "en")
+    assert "separable latent world model of NO2" in text and "fitted to all rows" in text
+    assert "second fit to 75% of the rows" in text and "R² = 0.88" in text
+    assert "64-point quantile quadrature" in text
+    for absent in ("FLAML", "LightGBM", "gradient-boosted", "strata", "300"):
+        assert absent not in text
+    zh = methods_paragraph({**INFO, "ran": ran}, "zh")
+    assert "潜空间世界模型" in zh and "64 点分位数求积" in zh and "FLAML" not in zh
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        ({}, "each averaging the weather deterministically"),
+        ({"normalise_method": "mc"}, "each of 100 draws"),
+    ],
+)
+def test_an_emission_decomposition_says_whether_it_sampled(extra, said):
+    ran = {**INFO["ran"], "decompose": {"method": "emission", "n_samples": 100, **extra}}
+    assert said in methods_paragraph({**INFO, "ran": ran}, "en")
 
 
 def test_the_paragraph_in_chinese():
@@ -260,6 +309,87 @@ def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needl
     info = {**INFO, "ran": {"build_model": INFO["ran"]["build_model"], key: call}}
     assert needle_en in methods_paragraph(info, "en")
     assert needle_zh in methods_paragraph(info, "zh")
+
+
+@pytest.mark.parametrize(
+    ("call", "needle_en", "needle_zh"),
+    [
+        (
+            {"args": [None, None, ["ws", "temp"], None, 8], "method": "deweather"},
+            "8 Chronos-2 forecasts",
+            "8 次对气象重采样后 Chronos-2",
+        ),
+        (
+            {
+                "args": [None, None, ["ws", "temp"], None, 5],
+                "method": "icn",
+                "estimate": "paired",
+            },
+            "in-context normalisation",
+            "上下文内归一化",
+        ),
+    ],
+)
+def test_the_paragraph_describes_chronos_in_its_two_modes(call, needle_en, needle_zh):
+    """The zero-shot engine speaks with its own call, in either mode.
+
+    The native app records the checkpoint beside the deweather call (it is
+    loaded inside it), as the Qt window records its own load_estimator step.
+    """
+    info = {
+        **INFO,
+        "ran": {
+            "load_estimator": {"args": [None, "NO2", ["ws", "temp"], ["ws", "temp"], "auto"]},
+            "deweather": call,
+        },
+    }
+    text = methods_paragraph(info, "en")
+    assert "No model was trained" in text and "used zero-shot" in text
+    assert needle_en in text
+    assert needle_zh in methods_paragraph(info, "zh")
+
+
+def test_the_chemistry_engines_speak_without_a_separate_build_model_step():
+    """They fit their own models inside the call, so no build_model was recorded."""
+    info = {
+        "version": "1.0.0",
+        "rows": 100,
+        "start": "2020-01-01",
+        "end": "2020-02-01",
+        "step": "hourly",
+        "step_zh": "逐时",
+        "target": "O3",
+        "ran": {
+            "normalise_ox_frame": {
+                "args": [None, "O3", "NO2", None],
+                "covariates": ["ws", "temp"],
+                "n_samples": 50,
+                "method": "dml",
+                "backend": "lightgbm",
+            }
+        },
+    }
+    en = methods_paragraph(info, "en")
+    assert "LightGBM (Ke et al., 2017) models of the species fold by fold" in en
+    assert "2 meteorological predictors (ws and temp)" in en
+    assert "conserved Ox–NOx" in en
+    zh = methods_paragraph(info, "zh")
+    assert "守恒 Ox–NOx" in zh
+    assert "气象预测变量 2 个（ws、temp）" in zh
+
+    info["ran"] = {
+        "normalise_regime_frame": {
+            "args": [None, "O3", ["NOx", "CO"]],
+            "covariates": ["ws"],
+            "n_samples": 50,
+            "method": "dml",
+            "backend": "flaml",
+        }
+    }
+    en = methods_paragraph(info, "en")
+    assert "FLAML (Wang et al., 2021) models of the species" in en
+    assert "regime-conditioned" in en
+    assert "NOx and CO" in en
 
 
 @pytest.mark.parametrize("key", ["normalise", "dml_normalise_frame"])

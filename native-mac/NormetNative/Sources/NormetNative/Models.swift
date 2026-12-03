@@ -169,6 +169,80 @@ struct FieldSummary: Sendable, Identifiable, Equatable {
     }
 }
 
+/// One variable's mean over a cycle, with the mean's 95 % confidence band.
+struct CycleSeries: Sendable, Equatable, Identifiable {
+    var name: String
+    var mean: [Double?]
+    var low: [Double?]
+    var high: [Double?]
+
+    var id: String { name }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let name = object["name"]?.stringValue else {
+            return nil
+        }
+        self.name = name
+        self.mean = object["mean"]?.arrayValue?.map(\.doubleValue) ?? []
+        self.low = object["low"]?.arrayValue?.map(\.doubleValue) ?? []
+        self.high = object["high"]?.arrayValue?.map(\.doubleValue) ?? []
+    }
+}
+
+/// A record's diurnal, weekly or seasonal profile — the Qt Data tab's Cycles.
+struct CycleProfile: Sendable, Equatable, Identifiable {
+    var cycle: String
+    var label: String
+    var x: [String]
+    var series: [CycleSeries]
+
+    var id: String { cycle }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let cycle = object["cycle"]?.stringValue else {
+            return nil
+        }
+        self.cycle = cycle
+        self.label = object["label"]?.stringValue ?? cycle
+        self.x = object["x"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.series = (object["series"]?.arrayValue ?? []).compactMap(CycleSeries.init)
+    }
+}
+
+/// A column's count, missing share and spread — the Qt Data tab's Statistics.
+struct ColumnStats: Sendable, Equatable, Identifiable {
+    var name: String
+    var values: Int
+    var missingPct: Double
+    var numeric: Bool
+    var mean: Double?
+    var sd: Double?
+    var minimum: Double?
+    var q25: Double?
+    var median: Double?
+    var q75: Double?
+    var maximum: Double?
+
+    var id: String { name }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let name = object["name"]?.stringValue else {
+            return nil
+        }
+        self.name = name
+        self.values = object["values"]?.intValue ?? 0
+        self.missingPct = object["missing_pct"]?.doubleValue ?? 0
+        self.numeric = object["numeric"]?.boolValue ?? false
+        self.mean = object["mean"]?.doubleValue
+        self.sd = object["sd"]?.doubleValue
+        self.minimum = object["min"]?.doubleValue
+        self.q25 = object["q25"]?.doubleValue
+        self.median = object["median"]?.doubleValue
+        self.q75 = object["q75"]?.doubleValue
+        self.maximum = object["max"]?.doubleValue
+    }
+}
+
 struct TableSummary: Sendable, Equatable {
     var source: String
     var rows: Int
@@ -241,10 +315,17 @@ struct FitSettings: Sendable, Equatable {
     /// The chosen backend's settings, as the engine's `model_config`.
     var modelConfig: [String: JSONValue] = [:]
 
+    /// The backend that fits in milliseconds and averages over the weather without
+    /// random draws. It has no hyperparameters and builds its own calendar terms.
+    static let worldModel = "world_model"
+
+    var isWorldModel: Bool { backend == Self.worldModel }
+
     var predictors: [String] { covariates + timeVariables }
 
     /// The backend and how hard it searches, in a few words.
     func summary(_ language: Language) -> String {
+        if isWorldModel { return language.text("World model (fast track)", "世界模型（快轨）") }
         let name = backend == "flaml" ? "FLAML" : "LightGBM"
         let key = backend == "flaml" ? "max_iter" : "n_trials"
         guard let trials = modelConfig[key]?.intValue else { return name }
@@ -257,12 +338,24 @@ struct FitSettings: Sendable, Equatable {
             "--backend", backend, "--split-method", split.method,
             "--train-fraction", String(split.trainFraction), "--seed", String(split.seed),
         ]
+        options += modelConfigOptions
+        return options
+    }
+
+    /// The flags walk-forward validation takes: the backend's settings and the
+    /// seed, not the split's (every fold splits on time).
+    var cvOptions: [String] {
+        ["--backend", backend] + modelConfigOptions + ["--seed", String(split.seed)]
+    }
+
+    /// The `--model-config` flag and its JSON, for the commands that take one.
+    var modelConfigOptions: [String] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        if !modelConfig.isEmpty, let data = try? encoder.encode(JSONValue.object(modelConfig)) {
-            options += ["--model-config", String(decoding: data, as: UTF8.self)]
-        }
-        return options
+        guard !modelConfig.isEmpty,
+            let data = try? encoder.encode(JSONValue.object(modelConfig))
+        else { return [] }
+        return ["--model-config", String(decoding: data, as: UTF8.self)]
     }
 }
 
@@ -270,6 +363,8 @@ struct FitSettings: Sendable, Equatable {
 struct TrainedModel: Sendable, Equatable {
     var runPath: String
     var settings: FitSettings
+    /// The working table's revision when it was fitted: other rows mean another model.
+    var tableRevision: Int = 0
 }
 
 /// A model's statistics on one split, as `normet train --out` writes them.
@@ -288,6 +383,196 @@ struct FitStatistic: Sendable, Equatable, Identifiable {
         self.r2 = record["R2"]?.doubleValue
         self.rmse = record["RMSE"]?.doubleValue
         self.bias = record["MB"]?.doubleValue
+    }
+}
+
+/// One span of time the analyst leaves out of the working table.
+struct ExclusionSpan: Identifiable, Sendable, Equatable {
+    var start: String
+    var end: String
+    var id: String { "\(start)/\(end)" }
+
+    init?(start: String, end: String) {
+        self.start = start
+        self.end = end
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+            let start = object["start"]?.stringValue,
+            let end = object["end"]?.stringValue
+        else { return nil }
+        self.init(start: start, end: end)
+    }
+
+    /// The span as the list shows it: the day or the minute it starts and ends on.
+    var text: String {
+        guard let from = Self.minute(start), let to = Self.minute(end) else {
+            return "\(start) .. \(end)"
+        }
+        return from == to ? from : "\(from) .. \(to)"
+    }
+
+    private static func minute(_ iso: String) -> String? {
+        let trimmed = String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// Physics and memory features derived from the working table's meteorology.
+struct FeatureAddition: Sendable, Equatable {
+    var path: String
+    var added: [String]
+    var rows: Int
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue else {
+            return nil
+        }
+        self.path = path
+        self.added = object["added"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.rows = object["rows"]?.intValue ?? 0
+    }
+}
+
+/// One regime of a segmented trend.
+struct TrendSegment: Identifiable, Sendable, Equatable {
+    var start: String
+    var end: String
+    var n: Int
+    var slopePerYear: Double?
+    var slope: Double
+    var ciLow: Double
+    var ciHigh: Double
+
+    var id: String { "\(start)/\(end)" }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+            let start = object["start"]?.stringValue,
+            let end = object["end"]?.stringValue
+        else { return nil }
+        self.start = start
+        self.end = end
+        self.n = object["n"]?.intValue ?? 0
+        self.slopePerYear = object["slope_per_year"]?.doubleValue
+        self.slope = object["slope"]?.doubleValue ?? .nan
+        self.ciLow = object["ci_low"]?.doubleValue ?? .nan
+        self.ciHigh = object["ci_high"]?.doubleValue ?? .nan
+    }
+
+    /// The segment's span as a list shows it: the day it starts and ends on.
+    var text: String {
+        let from = String(start.prefix(10))
+        let to = String(end.prefix(10))
+        return from == to ? from : "\(from) … \(to)"
+    }
+}
+
+/// One residual-scale band of the multi-scale decomposition.
+struct MultiscaleBand: Identifiable, Sendable, Equatable {
+    var key: String
+    var sigma: Double
+
+    var id: String { key }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let key = object["key"]?.stringValue else {
+            return nil
+        }
+        self.key = key
+        self.sigma = object["sigma"]?.doubleValue ?? 0
+    }
+}
+
+/// A metric of the separability certificate, as the engine printed it.
+struct DiagnosticRow: Identifiable, Sendable, Equatable {
+    var metric: String
+    var value: String
+
+    var id: String { metric }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let metric = object["metric"]?.stringValue else {
+            return nil
+        }
+        self.metric = metric
+        self.value = object["value"]?.stringValue ?? ""
+    }
+}
+
+/// A meteorology table joined to the working table: what it added, what it covered.
+struct MetAttachment: Sendable, Equatable {
+    var path: String
+    var met: String
+    var rows: Int
+    var matched: Int
+    var coverage: Double
+    var added: [String]
+    var skipped: [String]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue else {
+            return nil
+        }
+        self.path = path
+        self.met = object["met"]?.stringValue ?? ""
+        self.rows = object["rows"]?.intValue ?? 0
+        self.matched = object["matched"]?.intValue ?? 0
+        self.coverage = object["coverage"]?.doubleValue ?? 0
+        self.added = object["added"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.skipped = object["skipped"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    }
+
+    var fileName: String { (met as NSString).lastPathComponent }
+}
+
+/// Trajectory features joined to the working table: what arrived, row coverage.
+struct TrajectoryJoin: Sendable, Equatable {
+    var path: String
+    var features: String
+    var rows: Int
+    var matched: Int
+    var coverage: Double
+    var added: [String]
+    var replaced: [String]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue else {
+            return nil
+        }
+        self.path = path
+        self.features = object["features"]?.stringValue ?? ""
+        self.rows = object["rows"]?.intValue ?? 0
+        self.matched = object["matched"]?.intValue ?? 0
+        self.coverage = object["coverage"]?.doubleValue ?? 0
+        self.added = object["added"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        self.replaced = object["replaced"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    }
+
+    var fileName: String { (features as NSString).lastPathComponent }
+}
+
+/// One number a benchmark scored against its known truth.
+struct ScoreRow: Identifiable, Sendable, Equatable {
+    var id: String { name }
+    var name: String
+    var value: Double
+}
+
+/// A benchmark's scores.json, as the engine wrote it.
+struct BenchmarkScores: Sendable, Equatable {
+    var path: String
+    var rows: [ScoreRow]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue,
+            let data = object["data"]?.objectValue
+        else { return nil }
+        self.path = path
+        self.rows = data.compactMap { name, raw in
+            raw.doubleValue.map { ScoreRow(name: name, value: $0) }
+        }.sorted { $0.name < $1.name }
     }
 }
 
@@ -318,6 +603,22 @@ struct NormaliseRecord: Sendable, Equatable {
     var variables: [String]
     /// nil when the draws came from the record itself.
     var pool: PoolRecord?
+    /// The species columns the Ox engine read, and their unit; nil otherwise.
+    var oxO3: String?
+    var oxNO2: String?
+    /// nil when the table had no NO leg.
+    var oxNO: String?
+    var oxUnit: String?
+    /// The precursors the regime engine conditioned on; nil for the other engines.
+    var precursors: [String]?
+    /// The integration method the fast track was asked for, when not "auto".
+    var integration: String?
+    /// The strata the fast track averaged over, when not the engine's default.
+    var strata: Int?
+    /// The Chronos-2 run's mode ("deweather" or "icn"); nil for the other engines.
+    var chronosMethod: String?
+    /// The ICN estimate, when the Chronos-2 run was in context.
+    var chronosEstimate: String?
 }
 
 /// A result file's columns, reduced for drawing.
@@ -357,6 +658,170 @@ struct SeriesPayload: Sendable, Equatable {
             out.append(ChartPoint(label: label, index: index, value: value))
         }
         return out
+    }
+}
+
+/// One drawn point of a component: its row in the file, value and timestamp.
+struct ComponentPoint: Identifiable, Sendable, Equatable {
+    var id: Int { index }
+    var index: Int
+    var value: Double
+    var time: String
+
+    var readout: String {
+        let when =
+            time.isEmpty
+            ? "#\(index)" : String(time.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        return "\(when)  ·  \(value.formatted(.number.precision(.significantDigits(1...4))))"
+    }
+}
+
+/// One component of a decomposition, reduced for drawing. `sigma` is over every row.
+struct ComponentSeries: Identifiable, Sendable, Equatable {
+    var id: String { name }
+    var name: String
+    /// `trend`, `component`, `total`, `contribution` or `remainder`.
+    var role: String
+    var sigma: Double
+    /// A level (the trend on its base), not a departure from zero.
+    var level: Bool
+    /// In row order.
+    var points: [ComponentPoint]
+
+    init(
+        name: String, role: String, sigma: Double, level: Bool = false,
+        points: [ComponentPoint]
+    ) {
+        self.name = name
+        self.role = role
+        self.sigma = sigma
+        self.level = level
+        self.points = points
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let name = object["name"]?.stringValue else {
+            return nil
+        }
+        let index = object["index"]?.arrayValue ?? []
+        let values = object["value"]?.arrayValue ?? []
+        let time = object["time"]?.arrayValue ?? []
+        var points: [ComponentPoint] = []
+        for (position, (row, raw)) in zip(index, values).enumerated() {
+            guard let row = row.intValue, let number = raw.doubleValue else { continue }
+            points.append(
+                ComponentPoint(
+                    index: row, value: number,
+                    time: time.indices.contains(position)
+                        ? time[position].stringValue ?? "" : ""))
+        }
+        self.init(
+            name: name, role: object["role"]?.stringValue ?? "component",
+            sigma: object["sigma"]?.doubleValue ?? 0,
+            level: object["level"]?.boolValue ?? false, points: points)
+    }
+
+    /// The drawn point closest to a place on the time axis.
+    func nearest(to x: Double) -> ComponentPoint? {
+        guard x.isFinite, !points.isEmpty else { return nil }
+        var low = 0
+        var high = points.count - 1
+        while low < high {
+            let middle = (low + high) / 2
+            if Double(points[middle].index) < x { low = middle + 1 } else { high = middle }
+        }
+        if low > 0, x - Double(points[low - 1].index) < Double(points[low].index) - x {
+            return points[low - 1]
+        }
+        return points[low]
+    }
+
+    /// One y range holding every series given, with zero unless they are all levels,
+    /// and a little room above and below.
+    static func domain(_ series: [ComponentSeries]) -> ClosedRange<Double> {
+        var values = series.flatMap { $0.points.map(\.value) }
+        if !series.allSatisfy(\.level) { values.append(0) }
+        guard let low = values.min(), let high = values.max() else { return -1...1 }
+        let room = high > low ? (high - low) * 0.06 : max(abs(high) * 0.06, 1)
+        return (low - room)...(high + room)
+    }
+}
+
+/// A component's mean and quartiles by hour of day or day of week (0 is Monday).
+struct ComponentCycle: Identifiable, Sendable, Equatable {
+    var id: String { name }
+    var name: String
+    var sigma: Double
+    var bins: [Int]
+    var mean: [Double]
+    var low: [Double]
+    var high: [Double]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let name = object["name"]?.stringValue else {
+            return nil
+        }
+        let numbers = { (key: String) in
+            object[key]?.arrayValue?.compactMap(\.doubleValue) ?? []
+        }
+        self.name = name
+        self.sigma = object["sigma"]?.doubleValue ?? 0
+        self.bins = object["bins"]?.arrayValue?.compactMap(\.intValue) ?? []
+        self.mean = numbers("mean")
+        self.low = numbers("low")
+        self.high = numbers("high")
+        guard !bins.isEmpty, mean.count == bins.count, low.count == bins.count,
+            high.count == bins.count
+        else { return nil }
+    }
+
+    func nearestBin(to x: Double) -> Int? {
+        bins.min { abs(Double($0) - x) < abs(Double($1) - x) }
+    }
+}
+
+/// A decomposition file by component.
+struct ComponentPayload: Sendable, Equatable {
+    /// How many contributions have a panel before anyone chooses.
+    static let defaultPanels = 5
+
+    var path: String
+    /// `emission`, `meteorology` or `none`.
+    var kind: String
+    var rows: Int
+    /// The trend and the annual cycle are nearly collinear: read their sum.
+    var confounded: Bool
+    var components: [ComponentSeries]
+    var cycles: [ComponentCycle]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue else {
+            return nil
+        }
+        self.path = path
+        self.kind = object["kind"]?.stringValue ?? "none"
+        self.rows = object["rows"]?.intValue ?? 0
+        self.confounded = object["confounded"]?.boolValue ?? false
+        self.components = object["components"]?.arrayValue?.compactMap { ComponentSeries($0) } ?? []
+        self.cycles = object["cycles"]?.arrayValue?.compactMap { ComponentCycle($0) } ?? []
+    }
+
+    /// Every influence, largest spread first. A remainder that never moves (the
+    /// world model's) says nothing and is left out.
+    var ranked: [ComponentSeries] {
+        let scale = components.map(\.sigma).max() ?? 0
+        return components
+            .filter {
+                $0.role == "contribution"
+                    || ($0.role == "remainder" && $0.sigma > scale * 1e-6)
+            }
+            .sorted { $0.sigma > $1.sigma }
+    }
+
+    var defaultSelection: Set<String> {
+        Set(
+            components.filter { $0.role == "contribution" }.prefix(Self.defaultPanels)
+                .map(\.name))
     }
 }
 
@@ -520,6 +985,168 @@ struct NetworkPayload: Sendable, Equatable {
     }
 }
 
+
+/// One air-mass cluster: its share of the trajectories and the mean path
+/// properties the engine measured for it.
+struct ClusterRow: Sendable, Equatable, Identifiable {
+    var id: Int { cluster }
+    var cluster: Int
+    var trajectories: Int
+    var freq: Double
+    var distanceKm: Double?
+    var inflowDeg: Double?
+    var heightM: Double?
+    var targetMean: Double?
+    var targetP90: Double?
+}
+
+/// The engine's `cluster_summary.csv`, read through the bridge's `series` handler.
+struct ClusterSummaryPayload: Sendable, Equatable {
+    var rows: [ClusterRow]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let columns = object["columns"]?.objectValue,
+              let clusters = columns["cluster"]?.arrayValue,
+              let counts = columns["n_trajectories"]?.arrayValue
+        else { return nil }
+        func number(_ name: String, _ index: Int) -> Double? {
+            guard let values = columns[name]?.arrayValue, index < values.count else { return nil }
+            return values[index].doubleValue
+        }
+        var rows: [ClusterRow] = []
+        for (index, raw) in clusters.enumerated() {
+            guard index < counts.count, let cluster = raw.intValue,
+                  let count = counts[index].intValue
+            else { continue }
+            rows.append(
+                ClusterRow(
+                    cluster: cluster, trajectories: count, freq: number("freq", index) ?? 0,
+                    distanceKm: number("mean_dist_km", index),
+                    inflowDeg: number("mean_inflow_deg", index),
+                    heightM: number("mean_height_m", index),
+                    targetMean: number("target_mean", index),
+                    targetP90: number("target_p90", index)))
+        }
+        self.rows = rows.sorted { $0.cluster < $1.cluster }
+    }
+
+    var totalTrajectories: Int { rows.reduce(0) { $0 + $1.trajectories } }
+    var hasTarget: Bool { rows.contains { $0.targetMean != nil } }
+}
+
+/// One point of a cluster's mean back-trajectory in tangent-plane geographic
+/// coordinates.
+struct ClusterPathPoint: Sendable, Equatable, Identifiable {
+    var id: Int { index }
+    var index: Int
+    var lon: Double
+    var lat: Double
+}
+
+/// A cluster's mean path, ordered from the receptor back to the air's origin.
+struct ClusterPath: Sendable, Equatable, Identifiable {
+    var id: Int { cluster }
+    var cluster: Int
+    var points: [ClusterPathPoint]
+}
+
+/// The engine's `cluster_centroids.csv`, grouped into one path per cluster.
+struct ClusterCentroidPayload: Sendable, Equatable {
+    var paths: [ClusterPath]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let columns = object["columns"]?.objectValue,
+              let clusters = columns["cluster"]?.arrayValue,
+              let lons = columns["lon"]?.arrayValue,
+              let lats = columns["lat"]?.arrayValue
+        else { return nil }
+        var grouped: [Int: [ClusterPathPoint]] = [:]
+        for (index, raw) in clusters.enumerated() {
+            guard index < lons.count, index < lats.count,
+                  let cluster = raw.intValue,
+                  let lon = lons[index].doubleValue, let lat = lats[index].doubleValue
+            else { continue }
+            grouped[cluster, default: []].append(
+                ClusterPathPoint(index: index, lon: lon, lat: lat))
+        }
+        self.paths = grouped.keys.sorted().map { cluster in
+            ClusterPath(
+                cluster: cluster,
+                points: (grouped[cluster] ?? []).sorted { $0.index < $1.index })
+        }
+    }
+}
+
+/// The `screen-aq` summary: how many rows each QA/QC check flagged.
+struct ScreenSummary: Sendable, Equatable {
+    var rows: Int
+    var clean: Int
+    var counts: [String: Int]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue else { return nil }
+        self.rows = object["n_rows"]?.intValue ?? 0
+        self.clean = object["n_clean"]?.intValue ?? 0
+        var counts: [String: Int] = [:]
+        for (key, raw) in object["counts"]?.objectValue ?? [:] {
+            if let count = raw.intValue { counts[key] = count }
+        }
+        self.counts = counts
+    }
+
+    func count(_ flag: String) -> Int { counts[flag] ?? 0 }
+}
+
+/// One point of a lag curve (ACF, PACF or CCF).
+struct LagPoint: Sendable, Equatable, Identifiable {
+    var id: Double { lag }
+    var lag: Double
+    var value: Double
+
+    /// The bridge's `series` reply for a `{lag, value}` CSV.
+    static func decode(_ value: JSONValue?) -> [LagPoint] {
+        guard let object = value?.objectValue,
+              let columns = object["columns"]?.objectValue,
+              let lags = columns["lag"]?.arrayValue,
+              let values = columns["value"]?.arrayValue
+        else { return [] }
+        var out: [LagPoint] = []
+        for (index, raw) in lags.enumerated() {
+            guard index < values.count, let lag = raw.doubleValue,
+                  let value = values[index].doubleValue
+            else { continue }
+            out.append(LagPoint(lag: lag, value: value))
+        }
+        return out
+    }
+}
+
+/// The `lag` command's summary: the significance band and its suggested lags.
+struct LagSummary: Sendable, Equatable {
+    var target: String
+    var driver: String?
+    var n: Int
+    var band: Double
+    var targetARLags: [Int]
+    var driverLags: [Int]
+    var peakLag: Int?
+    var prewhitened: Bool
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let target = object["target"]?.stringValue
+        else { return nil }
+        self.target = target
+        self.driver = object["driver"]?.stringValue
+        self.n = object["n"]?.intValue ?? 0
+        self.band = object["band"]?.doubleValue ?? 0
+        self.targetARLags = object["target_ar_lags"]?.arrayValue?.compactMap(\.intValue) ?? []
+        self.driverLags = object["driver_lags"]?.arrayValue?.compactMap(\.intValue) ?? []
+        self.peakLag = object["peak_lag"]?.intValue
+        self.prewhitened = object["prewhitened"]?.boolValue ?? false
+    }
+}
 
 /// One model an agent offers, with the efforts it accepts.
 struct AssistantModel: Sendable, Equatable, Identifiable {

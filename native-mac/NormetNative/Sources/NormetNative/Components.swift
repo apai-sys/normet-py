@@ -812,3 +812,13 @@ func chooseFile(_ types: [UTType]) -> String? {
     panel.allowsMultipleSelection = false
     return panel.runModal() == .OK ? panel.url?.path : nil
 }
+
+/// The same dialog, choosing a folder (a meteorology cache or work directory).
+@MainActor
+func chooseFolder() -> String? {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    return panel.runModal() == .OK ? panel.url?.path : nil
+}

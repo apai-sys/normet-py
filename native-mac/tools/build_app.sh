@@ -42,6 +42,21 @@ if [ -f "$icon" ]; then
 fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
+# Stage the engine on the home volume. Python lists every folder on `sys.path`
+# on each import, and on this exFAT checkout a directory listing blocks in a
+# launchd context (`ls`, `find`, `ditto` and Python alike) while reading files
+# works; the app prefers this copy over the checkout (EngineConfig.staged).
+staged="$HOME/.normet/engine"
+echo "== staging the engine at $staged"
+rm -rf "$staged"
+mkdir -p "$staged/native-mac"
+ditto "$repo/src" "$staged/src"
+ditto "$repo/native-mac/bridge" "$staged/native-mac/bridge"
+cat > "$staged/engine-source.json" <<JSON
+{"source": "$repo", "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+JSON
+find "$staged" -name '._*' -type f -delete
+
 if [ "$embed" = 1 ]; then
     python="${NORMET_PYTHON:-$HOME/miniforge3/envs/normet/bin/python}"
     [ -x "$python" ] || { echo "no interpreter at $python" >&2; exit 1; }
@@ -53,6 +68,11 @@ if [ "$embed" = 1 ]; then
     mkdir -p "$engine/native-mac"
     ditto "$repo/native-mac/bridge" "$engine/native-mac/bridge"
     ditto "$prefix" "$engine/python"
+    # The copied environment's editable install still names this checkout; point
+    # it at the engine's own `src/` so the bundle never reads the build machine.
+    for pth in "$engine/python"/lib/python*/site-packages/__editable__.normet-*.pth; do
+        [ -f "$pth" ] && printf '%s\n' "$engine/src" > "$pth"
+    done
     cat > "$engine/engine-manifest.json" <<JSON
 {"python": "python/bin/python3", "src": "src", "bridge": "native-mac/bridge/normet_bridge.py",
  "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}

@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import json
+import os
+import sysconfig
 import threading
 from pathlib import Path
 
@@ -41,7 +43,17 @@ def test_info_names_the_engine_and_its_commands(bridge):
     assert reply["ok"], reply
     result = reply["result"]
     assert result["version"] and result["repo"].endswith("normet-py")
-    assert "do-all" in result["commands"] and "world-model" in result["commands"]
+    # The whole command surface is advertised, including the newest jobs.
+    for command in (
+        "do-all",
+        "world-model",
+        "cluster-trajectories",
+        "screen-aq",
+        "lag",
+        "figure",
+        "trend-breaks",
+    ):
+        assert command in result["commands"]
 
 
 def test_a_table_summary_roles_the_columns(bridge, tmp_path):
@@ -118,6 +130,17 @@ def test_a_missing_value_survives_as_null(bridge, tmp_path):
     assert result["columns"]["normalised"] == [1.0, None, 3.0, 4.0]
 
 
+def test_a_job_carries_no_site_and_the_package_dirs_on_pythonpath(bridge):
+    """A job skips site (`.pth` finders list the exFAT checkout, which blocks in
+    the app's launchd context) and takes the package and its dependencies from
+    PYTHONPATH."""
+    argv = bridge._normet_argv(["trend", "x.csv"])
+    assert argv[:4] == [bridge._python(), "-S", "-m", "normet.cli"]
+    parts = bridge._env()["PYTHONPATH"].split(os.pathsep)
+    assert str(Path(bridge._REPO) / "src") in parts
+    assert sysconfig.get_path("purelib") in parts
+
+
 def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatch):
     monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
     executed: dict = {}
@@ -147,7 +170,7 @@ def test_a_job_is_the_cli_command_in_its_own_folder(bridge, tmp_path, monkeypatc
     job = reply["result"]["job"]
     assert job["command"] == "normet do-all x.csv --target NO2"
     assert executed["argv"][-3:] == ["do-all", "x.csv", "--target"] or executed["argv"]
-    assert executed["argv"][:3] == [bridge._python(), "-m", "normet.cli"]
+    assert executed["argv"][:4] == [bridge._python(), "-S", "-m", "normet.cli"]
     recorded = json.loads((Path(job["folder"]) / "job.json").read_text())
     assert recorded["argv"] == ["do-all", "x.csv", "--target", "NO2"]
     assert Path(job["folder"]).name == job["id"]
@@ -204,6 +227,53 @@ def test_only_a_submitted_job_is_listed(bridge, tmp_path):
     assert jobs.ids() == ["20260102-000000-bbbb", "20260101-000000-aaaa"]
 
 
+def test_the_job_history_is_a_runnable_script_oldest_first(bridge, tmp_path, monkeypatch):
+    jobs = bridge.Jobs(str(tmp_path / "jobs"))
+    home = Path(jobs.home)
+    records = [
+        ("20260101-000000-aaaa", "train", ["train", "x.csv", "--target", "NO2"], {"code": 0}),
+        ("20260102-000000-bbbb", "events", ["events", "my table.csv", "--k", "3"], {"code": 1}),
+        ("20260103-000000-cccc", "trend", ["trend", "x.csv"], None),
+    ]
+    for job_id, label, argv, marker in records:
+        folder = home / job_id
+        folder.mkdir()
+        (folder / "job.json").write_text(
+            json.dumps(
+                {
+                    "id": job_id,
+                    "label": label,
+                    "argv": argv,
+                    "command": " ".join(argv),
+                    "submitted": 1_700_000_000.0,
+                }
+            )
+        )
+        if marker is not None:
+            (folder / "exit.json").write_text(json.dumps({"code": marker["code"], "finished": 1.0}))
+    monkeypatch.setattr(bridge, "_JOBS", jobs)
+    out = tmp_path / "session" / "commands.sh"
+    reply = bridge.handle({"id": 1, "method": "script", "params": {"path": str(out)}})
+    assert reply["ok"], reply
+    assert (reply["result"]["count"], reply["result"]["commands"]) == (3, 1)
+    text = out.read_text()
+    lines = text.splitlines()
+    assert lines[0] == "#!/usr/bin/env bash"
+    assert "set -euo pipefail" in lines
+    assert "Written by normet" in text
+    # Submission order, the finished job live, the failed and running ones commented.
+    live = [i for i, line in enumerate(lines) if line == "normet train x.csv --target NO2"]
+    assert len(live) == 1
+    assert "# train · " in lines[live[0] - 1] and "· done ·" in lines[live[0] - 1]
+    failed = [i for i, line in enumerate(lines) if line == "# normet events 'my table.csv' --k 3"]
+    running = [i for i, line in enumerate(lines) if line == "# normet trend x.csv"]
+    assert len(failed) == 1 and len(running) == 1
+    assert "# events · " in lines[failed[0] - 1] and "· failed ·" in lines[failed[0] - 1]
+    assert "# trend · " in lines[running[0] - 1] and "· unknown ·" in lines[running[0] - 1]
+    assert text.index("normet train") < text.index("normet events") < text.index("normet trend")
+    assert os.stat(out).st_mode & 0o111
+
+
 def test_an_unknown_method_is_an_error_not_a_crash(bridge):
     reply = bridge.handle({"id": 9, "method": "nope", "params": {}})
     assert reply == {"id": 9, "ok": False, "error": "unknown method 'nope'"}
@@ -240,7 +310,12 @@ def test_rolling_asks_for_the_window_mean_the_app_charts(bridge, tmp_path, monke
     reply = bridge._rolling({"run": archive})
 
     assert seen["include_summary"] is True
+    assert "n_cores" not in seen
     assert reply["series"]["columns"]["rolling_mean"] == [2.0, 2.0, 2.0]
+
+    # The page's core count reaches the engine; absent, the engine chooses.
+    bridge._rolling({"run": archive, "n_cores": 4})
+    assert seen["n_cores"] == 4
 
 
 def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
@@ -620,3 +695,738 @@ def test_a_loaded_table_says_how_often_it_was_sampled(bridge, tmp_path):
         path, index=False
     )
     assert bridge._load({"path": str(path)})["step"] == ["hourly", "逐时"]
+
+
+def _components_of(bridge, tmp_path, frame):
+    path = tmp_path / "decomposition.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle({"id": 1, "method": "components", "params": {"path": str(path)}})
+    assert reply["ok"], reply
+    return reply["result"]
+
+
+def test_an_emission_split_gives_series_and_cycles(bridge, tmp_path):
+    dates = pd.date_range("2023-01-02", periods=24 * 200, freq="h")
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame(
+        {
+            "date": dates,
+            "observed": rng.normal(30, 5, len(dates)),
+            "emi_total": rng.normal(30, 2, len(dates)),
+            "date_unix": np.linspace(-1, 1, len(dates)),
+            "day_julian": np.sin(np.arange(len(dates)) / 900),
+            "weekday": dates.dayofweek.to_numpy() - 3.0,
+            "hour": np.sin(2 * np.pi * dates.hour.to_numpy() / 24),
+            "emi_total_se": 1.0,
+            "emi_noise": rng.normal(0, 1, len(dates)),
+            "emi_base": 20.0,
+        }
+    )
+    result = _components_of(bridge, tmp_path, frame)
+    assert result["kind"] == "emission" and result["rows"] == len(frame)
+    series = {item["name"]: item for item in result["components"]}
+    assert list(series) == ["date_unix", "day_julian", "emi_noise"]
+    trend = series["date_unix"]
+    assert trend["level"] and trend["role"] == "trend"
+    assert trend["value"][0] == pytest.approx(19.0)
+    noise = series["emi_noise"]
+    assert noise["role"] == "remainder" and len(noise["value"]) <= 1200
+    # The reduction keeps the extremes, and each point is the row it says it is.
+    assert max(noise["value"]) == pytest.approx(frame["emi_noise"].max())
+    assert min(noise["value"]) == pytest.approx(frame["emi_noise"].min())
+    np.testing.assert_allclose(noise["value"], frame["emi_noise"].iloc[noise["index"]])
+    assert noise["time"][0].startswith("2023-01-02")
+    assert noise["sigma"] == pytest.approx(frame["emi_noise"].std())
+    cycles = {item["name"]: item for item in result["cycles"]}
+    assert list(cycles) == ["weekday", "hour"]
+    assert cycles["hour"]["bins"] == list(range(24))
+    np.testing.assert_allclose(
+        cycles["hour"]["mean"], frame.groupby(dates.hour)["hour"].mean(), atol=1e-12
+    )
+    assert cycles["weekday"]["mean"] == pytest.approx([-3, -2, -1, 0, 1, 2, 3])
+
+
+def test_a_daily_record_has_no_diurnal_cycle(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=60, freq="D"),
+            "emi_total": 1.0,
+            "weekday": np.arange(60) % 7.0,
+            "emi_noise": 0.0,
+        }
+    )
+    result = _components_of(bridge, tmp_path, frame)
+    assert [item["name"] for item in result["cycles"]] == ["weekday"]
+
+
+def test_a_meteorology_split_ranks_its_contributions(bridge, tmp_path):
+    n = 100
+    wave = np.sin(np.arange(n) / 5)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=n, freq="h"),
+            "observed": 30.0,
+            "emi_total": 30.0,
+            "temp": wave,
+            "ws": 4 * wave,
+            "ws_se": 0.1,
+            "empty": np.nan,
+            "met_total": 5 * wave,
+            "met_base": 0.5,
+            "met_noise": -0.5,
+        }
+    )
+    result = _components_of(bridge, tmp_path, frame)
+    assert result["kind"] == "meteorology" and result["cycles"] == []
+    assert [(item["name"], item["role"]) for item in result["components"]] == [
+        ("met_total", "total"),
+        ("ws", "contribution"),
+        ("temp", "contribution"),
+        ("met_noise", "remainder"),
+    ]
+    assert result["components"][1]["value"] == pytest.approx(list(4 * wave))
+
+
+def test_an_interactions_summary_reads_as_its_own_reading(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "term": ["ws", "temp", "ws × temp"],
+            "kind": ["main", "main", "interaction"],
+            "mean": [1.0, -0.5, 0.25],
+            "std": [0.1, 0.1, 0.05],
+            "mean_abs": [1.0, 0.5, 0.25],
+            "max_abs": [2.0, 1.0, 0.5],
+        }
+    )
+    path = tmp_path / "decomposition_interactions.csv"
+    frame.to_csv(path, index=False)
+    answer = bridge._readings({"path": str(path), "kind": "shapley_interactions"})
+    assert "2 main effect(s)" in answer["text"]
+    assert "1 pairwise interaction(s)" in answer["text"]
+
+
+def _placebo_panel(tmp_path):
+    rng = np.random.default_rng(7)
+    # A year: the in-time placebo needs a placebo window that ends before the
+    # true cutoff, so the pre-period must be longer than one post window.
+    dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
+    rows = []
+    for unit in ("A", "B", "C", "D"):
+        values = rng.normal(20, 1.5) + np.cumsum(rng.normal(0, 0.2, len(dates)))
+        if unit == "A":
+            values[len(values) // 2 :] -= 3.0
+        rows.append(pd.DataFrame({"date": dates, "ID": unit, "value": values}))
+    path = tmp_path / "panel.csv"
+    pd.concat(rows).to_csv(path, index=False)
+    return path, len(dates)
+
+
+def test_the_placebo_refits_each_donor_and_returns_its_band(bridge, tmp_path):
+    path, periods = _placebo_panel(tmp_path)
+    reply = bridge._scm_placebo(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-04-01",
+            "backend": "scm",
+            "n_cores": 1,
+        }
+    )
+    assert reply["n_placebos"] == 3
+    assert 0.0 <= reply["p_value"] <= 1.0
+    columns = reply["series"]["columns"]
+    assert {"effect", "mean", "p10", "p90"} <= set(columns)
+    assert len(columns["effect"]) == periods
+    written = Path(reply["path"])
+    assert written.name == "scm_placebo_space.csv" and written.exists()
+
+
+def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
+    path, periods = _placebo_panel(tmp_path)
+    reply = bridge._scm_placebo(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-09-01",
+            "backend": "scm",
+            "place": "time",
+            "placebo_every": 14,
+            "n_cores": 1,
+        }
+    )
+    assert reply["n_placebos"] >= 1
+    assert reply["series"]["path"].endswith("scm_placebo_time.csv")
+    columns = reply["series"]["columns"]
+    # The in-time band has no mean line: the placebo windows are quantiled.
+    assert {"effect", "p10", "p90", "p2_5", "p97_5"} <= set(columns)
+    assert "mean" not in columns
+    # The band runs over the treated series' own post-cutoff dates.
+    assert len(reply["series"]["x"]) == len(columns["effect"])
+    assert reply["series"]["x"][0].startswith("2023-09-01")
+    assert len(columns["effect"]) <= periods
+
+
+def test_all_units_fits_every_unit_and_ranks_the_true_one(bridge, tmp_path):
+    path, _ = _placebo_panel(tmp_path)
+    reply = bridge._scm_all(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "backend": "scm",
+            "n_cores": 1,
+        }
+    )
+    # A is the only unit with a planted effect, so it tops the |ATT| ranking
+    # and the pseudo-p is its rank over the batch — the Qt All Units reading.
+    assert reply["n_units"] == 4
+    assert reply["treated_in_batch"] is True
+    assert reply["rank"] == 1
+    assert reply["pseudo_p"] == 0.25
+    table = reply["table"]
+    assert table["columns"][:2] == ["ID", "ATT"]
+    assert table["rows"] == 4
+    assert table["preview"][0]["ID"] == "A"
+    assert Path(reply["path"]).name == "scm_all_units.csv"
+    assert Path(reply["summary_path"]).name == "scm_all_att.csv"
+    # The long fits keep every unit's series for export.
+    long = pd.read_csv(reply["path"])
+    assert set(long["ID"]) == {"A", "B", "C", "D"}
+    assert {"observed", "synthetic", "effect"} <= set(long.columns)
+
+
+def _fit_csv(tmp_path, effect=-3.0):
+    dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
+    rng = np.random.default_rng(11)
+    effect_path = np.where(dates >= pd.Timestamp("2023-08-01"), effect, 0.0)
+    frame = pd.DataFrame(
+        {
+            "date": dates,
+            "observed": 10.0 + effect_path + rng.normal(0, 0.1, len(dates)),
+            "synthetic": 10.0,
+        }
+    )
+    frame["effect"] = frame["observed"] - frame["synthetic"]
+    path = tmp_path / "scm_fit.csv"
+    frame.to_csv(path, index=False)
+    return path
+
+
+def test_the_conformal_interval_reads_the_fitted_effect_path(bridge, tmp_path):
+    path = _fit_csv(tmp_path)
+    reply = bridge._scm_conformal(
+        {"path": str(path), "date_col": "date", "cutoff": "2023-08-01", "n_perm": 100}
+    )
+    # The planted post-cutoff effect is -3; the interval must bracket it and
+    # exclude zero, and the p-value must agree with that exclusion.
+    assert reply["att"] < -2.5
+    assert reply["low"] < reply["att"] < reply["high"]
+    assert reply["high"] < 0
+    assert reply["p_value"] < 0.05
+    assert reply["n_post"] == 154
+
+
+def test_the_event_study_counts_periods_from_the_cutoff(bridge, tmp_path):
+    path = _fit_csv(tmp_path)
+    reply = bridge._scm_event_study({"path": str(path), "date_col": "date", "cutoff": "2023-08-01"})
+    # Event time is row-based, not calendar-based: 212 pre-period days and
+    # the cutoff row onward as 0, 1, 2, ... — the Qt plot's x axis.
+    assert reply["n_pre"] == 212
+    assert reply["n_post"] == 154
+    assert reply["x"][0] == "-212"
+    assert reply["x"][212] == "0"
+    assert reply["columns"]["effect"][-1] < -2.5
+    written = pd.read_csv(reply["path"])
+    assert list(written.columns) == ["event_time", "observed", "synthetic", "effect"]
+    assert written["event_time"].iloc[212] == 0
+
+
+def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
+    path, _ = _placebo_panel(tmp_path)
+    reply = bridge._scm_loo(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "donors": ["B", "C", "D"],
+            "backend": "scm",
+            "n_cores": 1,
+        }
+    )
+    assert reply["table"]["rows"] == 3
+    assert {"dropped_donor", "mean_abs_drift", "max_abs_drift", "effect_shift"} <= set(
+        reply["table"]["columns"]
+    )
+    assert Path(reply["path"]).name == "scm_loo.csv"
+
+
+def test_the_uncertainty_bands_come_from_donor_refits(bridge, tmp_path):
+    path, _ = _placebo_panel(tmp_path)
+    reply = bridge._scm_uncertainty(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "donors": ["B", "C", "D"],
+            "backend": "scm",
+            "method": "jackknife",
+            "n_cores": 1,
+        }
+    )
+    assert reply["method"] == "jackknife"
+    assert reply["n_post"] > 0
+    assert 0.0 <= reply["pct_excluded"] <= 100.0
+    assert reply["series"]["path"].endswith("scm_uncertainty_jackknife.csv")
+    assert {"effect", "low", "high"} <= set(reply["series"]["columns"])
+
+
+def test_the_donor_layout_places_units_by_distance_and_bearing(bridge, tmp_path):
+    path, _ = _placebo_panel(tmp_path)
+    frame = pd.read_csv(path)
+    fixes = {"A": (51.5, -0.1), "B": (51.6, -0.2), "C": (51.4, 0.0), "D": (51.5, 0.2)}
+    frame["lat"] = frame["ID"].map({k: v[0] for k, v in fixes.items()})
+    frame["lon"] = frame["ID"].map({k: v[1] for k, v in fixes.items()})
+    frame.to_csv(path, index=False)
+    reply = bridge._scm_spatial(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "donors": ["B", "C", "D"],
+            "lat_col": "lat",
+            "lon_col": "lon",
+        }
+    )
+    assert reply["table"]["rows"] == 3
+    assert {"donor", "distance_km", "bearing_deg", "sector"} <= set(reply["table"]["columns"])
+    assert reply["summary"]["n_donors_placed"] == 3
+    assert reply["summary"]["n_donors_missing"] == 0
+    assert 0.0 < reply["summary"]["sector_fraction"] <= 1.0
+    assert Path(reply["path"]).name == "scm_donor_layout.csv"
+
+
+def test_the_similarity_ranking_runs_the_pre_period_embedder(bridge, tmp_path, monkeypatch):
+    import normet.gui._chronos as chronos_mod
+
+    path, _ = _placebo_panel(tmp_path)
+
+    def fake_similarity(df, date_col, unit_col, outcome_col, treated, cutoff, device=None):
+        assert treated == "A" and str(cutoff) == "2023-08-01"
+        return pd.DataFrame({unit_col: ["D", "B", "C"], "similarity": [0.91, 0.82, 0.5]})
+
+    monkeypatch.setattr(chronos_mod, "donor_similarity", fake_similarity)
+    reply = bridge._scm_similarity(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "donors": ["B", "C", "D"],
+        }
+    )
+    assert reply["units"] == ["D", "B", "C"]
+    assert reply["table"]["preview"][0]["ID"] == "D"
+    assert Path(reply["path"]).name == "scm_donor_similarity.csv"
+
+
+# A minimal, format-correct HYSPLIT tdump: one backward trajectory, three
+# endpoints (age 0, -1, -2), with along-path meteorology.
+_TDUMP = """\
+     1     1
+    GDAS    20    10     1     0     0
+     1 BACKWARD OMEGA
+     1    20    10     1     0   51.520   -0.130    100.0
+     5 PRESSURE RAINFALL MIXDEPTH RELHUMID AIR_TEMP
+     1     1    20    10     1     0     0     0.0     0.0   51.520   -0.130    100.0    995.0    0.0   800.0     70.0    285.0
+     1     1    20     9    30    23     0     0.0    -1.0   51.300   -1.200    300.0    980.0    0.5   600.0     75.0    283.0
+     1     1    20     9    30    22     0     0.0    -2.0   51.000   -2.500    500.0    970.0    1.0   500.0     80.0    281.0
+"""
+
+
+def _tdump_folder(tmp_path):
+    folder = tmp_path / "traj"
+    folder.mkdir()
+    (folder / "tdump_2020100100").write_text(_TDUMP)
+    return folder
+
+
+def test_trajectory_features_build_one_row_per_receptor(bridge, tmp_path):
+    folder = _tdump_folder(tmp_path)
+    reply = bridge._trajectory_features(
+        {"tdumps": str(folder / "tdump_*"), "prefix": "traj_", "physics": True}
+    )
+    assert reply["rows"] == 1
+    assert reply["features"] > 10
+    assert Path(reply["path"]).name == "trajectory_features.csv"
+    assert "traj_dist_km" in reply["table"]["columns"]
+    assert reply["table"]["preview"][0]["date"].startswith("2020-10-01")
+
+
+def test_the_receptor_grid_maps_matched_trajectories(bridge, tmp_path):
+    folder = _tdump_folder(tmp_path)
+    series = tmp_path / "series.csv"
+    pd.DataFrame({"date": ["2020-10-01 00:00"], "value": [12.0]}).to_csv(series, index=False)
+    reply = bridge._receptor_grid(
+        {
+            "tdumps": str(folder / "tdump_*"),
+            "series": str(series),
+            "value_col": "value",
+            "date_col": "date",
+            "method": "wcwt",
+            "grid_res": 0.5,
+            "min_count": 1,
+        }
+    )
+    assert reply["method"] == "wcwt"
+    assert reply["n_matched"] == 1
+    assert reply["n_cells"] >= 1
+    assert {"lat", "lon", "weighted", "exposure"} <= set(reply["table"]["columns"])
+    assert Path(reply["path"]).name == "receptor_grid_wcwt.csv"
+
+
+def test_a_synthetic_control_fit_reads_as_its_own_reading(bridge, tmp_path):
+    dates = pd.date_range("2023-01-01", periods=90, freq="D")
+    observed = pd.Series(10.0, index=dates)
+    observed.iloc[60:] = 6.0
+    frame = pd.DataFrame(
+        {
+            "date": dates,
+            "observed": observed,
+            "synthetic": 10.0,
+            "effect": observed - 10.0,
+        }
+    )
+    path = tmp_path / "scm.csv"
+    frame.to_csv(path, index=False)
+    answer = bridge._readings({"path": str(path), "kind": "scm", "cutoff": "2023-03-02"})
+    assert "Synthetic control, cutoff 2023-03-02" in answer["text"]
+    assert "ATT (mean effect after the cutoff)" in answer["text"]
+    # Without a cutoff the fit cannot be split, and nothing is claimed.
+    assert bridge._readings({"path": str(path), "kind": "scm"})["text"] == ""
+
+
+def test_cycles_are_the_means_by_hour_weekday_and_month(bridge, tmp_path):
+    dates = pd.date_range("2023-01-01", periods=24 * 100, freq="h")
+    frame = pd.DataFrame({"date": dates, "NO2": dates.hour.astype(float) * 10.0})
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    result = bridge._cycles({"path": str(path), "columns": ["NO2"]})
+    cycles = {entry["cycle"]: entry for entry in result["cycles"]}
+    assert set(cycles) == {"hour", "weekday", "month"}
+    assert cycles["hour"]["x"][0] == "0" and cycles["hour"]["x"][-1] == "23"
+    assert cycles["hour"]["series"][0]["mean"][5] == pytest.approx(50.0)
+    assert cycles["weekday"]["x"] == ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    assert cycles["month"]["x"][0] == "Jan" and cycles["month"]["x"][-1] == "Dec"
+    # The confidence band brackets the mean where a bin has values.
+    hour = cycles["hour"]["series"][0]
+    assert hour["low"][5] <= hour["mean"][5] <= hour["high"][5]
+
+    # A daily record shows no hour of day; a column the table lacks draws none.
+    daily = pd.DataFrame({"date": pd.date_range("2023-01-01", periods=120, freq="D"), "NO2": 1.0})
+    daily.to_csv(tmp_path / "daily.csv", index=False)
+    result = bridge._cycles({"path": str(tmp_path / "daily.csv"), "columns": ["NO2"]})
+    assert [entry["cycle"] for entry in result["cycles"]] == ["weekday", "month"]
+    result = bridge._cycles({"path": str(tmp_path / "daily.csv"), "columns": ["nope"]})
+    assert result == {"cycles": []}
+
+
+def test_statistics_describe_every_column_of_the_rows_kept(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=4, freq="h"),
+            "NO2": [1.0, 2.0, np.nan, 8.0],
+            "site": ["a", "b", "c", "d"],
+        }
+    )
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    result = bridge._stats({"path": str(path)})
+    assert result["rows"] == 4
+    by_name = {column["name"]: column for column in result["columns"]}
+    assert "date" not in by_name
+    assert by_name["site"]["numeric"] is False
+    no2 = by_name["NO2"]
+    assert no2["values"] == 3
+    assert no2["missing_pct"] == 25.0
+    assert no2["mean"] == pytest.approx(11.0 / 3.0)
+    assert no2["median"] == pytest.approx(2.0)
+    assert no2["min"] == 1.0 and no2["max"] == 8.0
+
+
+def test_a_file_that_is_no_decomposition_has_no_components(bridge, tmp_path):
+    frame = pd.DataFrame({"observed": [1.0, 2.0], "normalised": [1.0, 1.5], "met_total": [0, 0.5]})
+    result = _components_of(bridge, tmp_path, frame)
+    assert result["kind"] == "none" and result["components"] == []
+
+
+def test_trend_and_season_are_marked_when_the_record_is_short(bridge, tmp_path):
+    dates = pd.date_range("2023-01-01", periods=24 * 220, freq="h")
+    linear = np.linspace(0, 1, len(dates))
+
+    def parts(season):
+        frame = pd.DataFrame(
+            {
+                "date": dates,
+                "emi_total": 1.0,
+                "date_unix": linear,
+                "day_julian": season,
+                "emi_base": 0.0,
+                "emi_noise": 0.0,
+            }
+        )
+        return _components_of(bridge, tmp_path, frame)
+
+    assert parts(linear + 0.01 * np.sin(np.arange(len(dates)) / 7))["confounded"] is True
+    full_year = np.sin(2 * np.pi * np.arange(len(dates)) / (24 * 365))
+    assert parts(full_year)["confounded"] is False
+
+
+def test_curate_writes_the_rows_kept_with_its_record(bridge, tmp_path):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=24 * 10, freq="h"),
+            "NO2": np.arange(24 * 10, dtype=float),
+        }
+    )
+    path = tmp_path / "site.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "curate",
+            "params": {"path": str(path), "exclude": ["2020-01-03 .. 2020-01-04"]},
+        }
+    )
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["source"] == str(path)
+    assert result["source_rows"] == 240 and result["rows"] == 192
+    assert result["left_out"] == 48
+    assert result["lines"] == ["2020-01-03 .. 2020-01-04"]
+    kept = pd.read_csv(result["path"])
+    assert len(kept) == 192
+    assert kept["date"].min().startswith("2020-01-01")
+    record = json.loads(Path(result["path"] + ".json").read_text())
+    assert record["source"] == str(path) and record["rows"] == 192
+
+
+def test_curate_without_a_row_inside_keeps_the_source(bridge, tmp_path):
+    frame = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=24, freq="h"), "x": 1.0})
+    path = tmp_path / "site.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle(
+        {"id": 1, "method": "curate", "params": {"path": str(path), "exclude": ["2019-01-01"]}}
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["path"] == str(path) and reply["result"]["left_out"] == 0
+
+
+def test_curate_refuses_a_bad_line_and_a_table_without_times(bridge, tmp_path):
+    bad = tmp_path / "site.csv"
+    pd.DataFrame({"date": pd.date_range("2020-01-01", periods=3, freq="h")}).to_csv(
+        bad, index=False
+    )
+    reply = bridge.handle(
+        {"id": 1, "method": "curate", "params": {"path": str(bad), "exclude": ["lockdown"]}}
+    )
+    assert not reply["ok"] and "not a time" in reply["error"]
+    timeless = tmp_path / "timeless.csv"
+    pd.DataFrame({"x": [1.0, 2.0]}).to_csv(timeless, index=False)
+    reply = bridge.handle({"id": 1, "method": "curate", "params": {"path": str(timeless)}})
+    assert not reply["ok"] and "timestamp" in reply["error"]
+
+
+def test_attach_met_joins_on_time_and_keeps_the_tables_own_columns(bridge, tmp_path):
+    base = tmp_path / "site.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=72, freq="h"),
+            "NO2": np.arange(72, dtype=float),
+            "ws": -1.0,
+        }
+    ).to_csv(base, index=False)
+    met = tmp_path / "met.csv"
+    pd.DataFrame(
+        {
+            "time": pd.date_range("2020-01-01 06:00", periods=72, freq="h"),
+            "ws": 4.0,
+            "temp": 7.0,
+        }
+    ).to_csv(met, index=False)
+    reply = bridge.handle(
+        {"id": 1, "method": "attach_met", "params": {"base": str(base), "met": str(met)}}
+    )
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["added"] == ["temp"] and result["skipped"] == ["ws"]
+    assert result["rows"] == 72 and result["matched"] == 66
+    merged = pd.read_csv(result["path"])
+    assert merged["ws"].tolist() == [-1.0] * 72
+    assert merged["temp"].iloc[0] != merged["temp"].iloc[0]  # NaN before the met's start
+    assert merged["temp"].iloc[24] == 7.0
+    assert merged["NO2"].sum() == sum(range(72))
+
+
+def test_attach_met_refuses_a_table_it_can_add_nothing_from(bridge, tmp_path):
+    base = tmp_path / "site.csv"
+    pd.DataFrame({"date": pd.date_range("2020-01-01", periods=4, freq="h"), "ws": 1.0}).to_csv(
+        base, index=False
+    )
+    met = tmp_path / "met.csv"
+    pd.DataFrame({"date": pd.date_range("2020-01-01", periods=4, freq="h"), "ws": 2.0}).to_csv(
+        met, index=False
+    )
+    reply = bridge.handle(
+        {"id": 1, "method": "attach_met", "params": {"base": str(base), "met": str(met)}}
+    )
+    assert not reply["ok"] and "already in the working table" in reply["error"]
+
+
+def test_a_benchmark_scores_file_reads_back(bridge, tmp_path):
+    path = tmp_path / "scores.json"
+    path.write_text(json.dumps({"event_recovery_pct": 93.9, "nrmse_pct": 12.5}))
+    reply = bridge.handle({"id": 1, "method": "json", "params": {"path": str(path)}})
+    assert reply["ok"], reply
+    assert reply["result"]["data"]["event_recovery_pct"] == 93.9
+
+
+def test_the_missing_gdas_list_names_the_weeks_the_window_needs(bridge, tmp_path):
+    (tmp_path / "gdas1.jan20.w1").write_text("x")
+    (tmp_path / "gdas1.jan20.w2").write_text("x")
+    reply = bridge._hysplit_missing(
+        {
+            "met_dir": str(tmp_path),
+            "date_from": "2020-01-15",
+            "date_to": "2020-01-20",
+            "hours_back": 72,
+        }
+    )
+    # The 72-hour backward window starts on the 12th, so weeks 1-3 are in
+    # scope; the cache holds 1 and 2, and week 3 (days 15-21) is missing.
+    assert reply["known"] is True
+    assert reply["have"] == 2
+    assert reply["missing"] == ["gdas1.jan20.w3"]
+    # A file whose name does not follow the convention makes coverage
+    # unknowable rather than guessed.
+    (tmp_path / "met.bin").write_text("x")
+    reply = bridge._hysplit_missing(
+        {"met_dir": str(tmp_path), "date_from": "2020-01-15", "date_to": "2020-01-20"}
+    )
+    assert reply["known"] is False and reply["missing"] is None
+
+
+def test_the_gdas_download_passes_its_dates_and_reports_the_files(bridge, tmp_path, monkeypatch):
+    import normet
+
+    calls = {}
+
+    def fake(date_from, date_to, cache_dir, **kwargs):
+        calls.update({"from": date_from, "to": date_to, "dir": cache_dir, "kwargs": kwargs})
+        return [str(tmp_path / "gdas1.jan20.w1"), str(tmp_path / "gdas1.jan20.w2")]
+
+    monkeypatch.setattr(normet, "fetch_gdas1", fake)
+    reply = bridge._gdas1_fetch(
+        {
+            "date_from": "2020-01-01",
+            "date_to": "2020-01-14",
+            "cache_dir": str(tmp_path),
+            "on_missing": "warn",
+        }
+    )
+    assert reply["count"] == 2 and len(reply["files"]) == 2
+    assert calls["from"] == "2020-01-01" and calls["to"] == "2020-01-14"
+    assert calls["kwargs"]["on_missing"] == "warn"
+
+
+def test_back_trajectories_run_each_site_in_its_own_folder(bridge, tmp_path, monkeypatch):
+    import normet
+
+    seen: list[tuple[float, float, str]] = []
+
+    def fake(times, lat, lon, *, met_files, hysplit_exec, work_dir, **kwargs):
+        seen.append((lat, lon, str(work_dir)))
+        os.makedirs(work_dir, exist_ok=True)
+        (Path(work_dir) / "tdump_20200101").write_text("x")
+        return pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=2, freq="h"),
+                "traj_dist_km": [1.0, 2.0],
+            }
+        )
+
+    monkeypatch.setattr(normet, "run_back_trajectories", fake)
+    met = tmp_path / "met"
+    met.mkdir()
+    (met / "gdas1.jan20.w1").write_text("x")
+    work = tmp_path / "work"
+    reply = bridge._back_trajectories(
+        {
+            "sites": [
+                {"site": "A", "lat": 1.0, "lon": 2.0},
+                {"site": "B", "lat": 3.0, "lon": 4.0},
+            ],
+            "met_dir": str(met),
+            "hysplit_exec": "/bin/true",
+            "date_from": "2020-01-01",
+            "date_to": "2020-01-01 01:00",
+            "hours_back": 24,
+            "work_dir": str(work),
+        }
+    )
+    # tdump names are timestamp-only, so two sites must not share a folder.
+    assert len({folder for _, _, folder in seen}) == 2
+    assert reply["sites"] == 2 and reply["tdumps"] == 2
+    assert reply["rows"] == 4 and reply["features"] >= 2
+    table = pd.read_csv(reply["path"])
+    assert set(table["site"]) == {"A", "B"}
+    assert table["traj_dist_km"].tolist() == [1.0, 2.0, 1.0, 2.0]
+
+
+def test_trajectory_features_join_latest_arrival_within_the_window(bridge, tmp_path):
+    base = tmp_path / "site.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=4, freq="3h"),
+            "value": [1.0, 2.0, 3.0, 4.0],
+        }
+    ).to_csv(base, index=False)
+    features = tmp_path / "traj.csv"
+    pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2020-01-01 00:00", "2020-01-01 06:00"]),
+            "traj_dist_km": [10.0, 80.0],
+            "traj_blh_mean": [500.0, 600.0],
+        }
+    ).to_csv(features, index=False)
+    reply = bridge._trajectory_join(
+        {"base": str(base), "features": str(features), "date_col": "date"}
+    )
+    # Each row takes the latest trajectory at or before it, within one
+    # release interval: the 00 and 03 rows share the 00 trajectory, the
+    # 06 and 09 rows the 06 one.
+    assert reply["added"] == ["traj_dist_km", "traj_blh_mean"]
+    assert reply["matched"] == 4
+    assert reply["coverage"] == 1.0
+    merged = pd.read_csv(reply["path"])
+    assert merged["traj_dist_km"].tolist() == [10.0, 10.0, 80.0, 80.0]
+    assert list(merged.columns).count("date") == 1
