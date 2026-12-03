@@ -137,6 +137,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var runStatisticsPath: String?
     var decompositionPath: String?
     var eventsPath: String?
+    var eventScorePath: String?
     var reportPath: String?
 
     // The step dials the engine accepts but the first session shape did
@@ -371,7 +372,7 @@ extension SessionState {
         case trendBootstrap, trendAggregate, trendScheme, trendEstimator, trendBlock
         case eventsMethod, eventsK, eventsAlpha, eventsMinLength, eventsDirection
         case normalisedPath, latestRun, latestResultRun, runStatisticsPath
-        case decompositionPath, eventsPath, reportPath
+        case decompositionPath, eventsPath, eventScorePath, reportPath
         case screenMinValue, screenBounds, lagMaxAR, lagAlpha, lagFreq
         case imputeQuantiles, imputeCalibrate
         case chronosContextLength, chronosPredictionLength, chronosQuantiles
@@ -584,6 +585,7 @@ extension SessionState {
         runStatisticsPath = try c.decodeIfPresent(String.self, forKey: .runStatisticsPath)
         decompositionPath = try c.decodeIfPresent(String.self, forKey: .decompositionPath)
         eventsPath = try c.decodeIfPresent(String.self, forKey: .eventsPath)
+        eventScorePath = try c.decodeIfPresent(String.self, forKey: .eventScorePath)
         reportPath = try c.decodeIfPresent(String.self, forKey: .reportPath)
         screenMinValue = try c.decodeIfPresent(Double.self, forKey: .screenMinValue) ?? 0.0
         screenBounds = try c.decodeIfPresent(String.self, forKey: .screenBounds) ?? ""
@@ -925,6 +927,7 @@ extension AppModel {
             runStatisticsPath: runStatisticsPath,
             decompositionPath: decompositionPath,
             eventsPath: eventsPath,
+            eventScorePath: eventScorePath,
             reportPath: reportPath,
             screenMinValue: screenMinValue,
             screenBounds: screenBounds,

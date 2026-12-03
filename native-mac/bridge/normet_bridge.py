@@ -2591,6 +2591,69 @@ def _trend(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _anomaly_scores(params: dict[str, Any]) -> dict[str, Any]:
+    """A column's per-timestamp anomaly scores: the Qt Events box's score strip.
+
+    The score is ``normet.anomaly_scores``' on the series the events search
+    scored -- the same date-indexed, sorted column -- so a bump on the strip
+    and a row in the episodes table are the same stretch of the record.
+    ``threshold``, when given, is written as a constant column: the chart's
+    cut-off line travels with the file rather than living in the app's spin
+    box, so a saved session reopens the strip exactly as it ran. The three
+    classical methods only; Chronos-2's conditional surprise is the events
+    job's own path, and its tail probability is not a k-scaled score.
+    """
+    import pandas as pd
+
+    from normet import anomaly_scores
+
+    path = str(params["path"])
+    column = str(params.get("column") or "")
+    method = str(params.get("method") or "iqr")
+    if method not in ("iqr", "isolation", "stl_residual"):
+        raise ValueError(f"the score strip draws the classical methods, not {method!r}")
+    frame = _read_table(path)
+    date_column = _time_column(frame)
+    if date_column is not None:
+        work = frame.drop(columns=[date_column])
+        work.index = pd.to_datetime(frame[date_column], errors="coerce")
+    elif isinstance(frame.index, pd.DatetimeIndex):
+        work = frame.copy()
+    else:
+        raise ValueError("the table has no timestamp column to score")
+    if not column or column not in work.columns:
+        raise ValueError(f"no column {column!r} in {path}")
+    work.index = pd.to_datetime(work.index, errors="coerce")
+    work = work.loc[work.index.notna()].sort_index()
+    seed = int(params["seed"]) if params.get("seed") is not None else 7_654_321
+    scores = anomaly_scores(work, value_col=column, method=method, seed=seed)
+    out = pd.DataFrame({"date": scores.index, "score": scores.to_numpy(dtype=float)})
+    threshold = None
+    if params.get("threshold") is not None:
+        threshold = float(params["threshold"])
+        out["threshold"] = threshold
+    written = _beside_result(
+        os.path.join(jobs().home, "anomaly_scores"),
+        "anomaly_scores",
+        out,
+        {
+            "kind": "anomaly_scores",
+            "source": path,
+            "column": column,
+            "method": method,
+            "seed": seed,
+            "threshold": threshold,
+        },
+    )
+    return {
+        "path": written,
+        "rows": int(len(out)),
+        "method": method,
+        "column": column,
+        "series": _series({"path": written}),
+    }
+
+
 def _trend_breaks(params: dict[str, Any]) -> dict[str, Any]:
     """A segmented trend of one result column: where it changes regime, if it does."""
     import pandas as pd
@@ -3045,6 +3108,7 @@ ASYNC_METHODS = frozenset(
         "pdp",
         "uncertainty",
         "trend",
+        "anomaly_scores",
         "scm_placebo",
         "scm_all",
         "scm_loo",
@@ -3075,6 +3139,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "examples": _examples,
     "materialise": _materialise,
     "trend": _trend,
+    "anomaly_scores": _anomaly_scores,
     "trend_breaks": _trend_breaks,
     "met_features": _met_features,
     "multiscale": _multiscale,

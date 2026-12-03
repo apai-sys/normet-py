@@ -2386,6 +2386,19 @@ struct EventsPanel: View {
             } else if model.normalisedPath == nil {
                 NeedsSeriesCard(model: model)
             }
+            if let scores = model.eventScoreSeries {
+                SeriesCard(
+                    title: language.text("Score strip", "分数条"),
+                    payload: scores,
+                    names: scores.columns["threshold"] != nil
+                        ? ["score", "threshold"] : ["score"],
+                    language: language,
+                    context: [],
+                    dashed: ["threshold"],
+                    detail: language.text(
+                        "Per-timestamp anomaly score · the dashed line is the threshold k",
+                        "每个时刻的异常分数 · 虚线为阈值 k"))
+            }
             ReadingCard(
                 title: language.text("The engine's reading", "引擎的解读"),
                 text: model.eventsReading, language: language)

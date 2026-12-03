@@ -96,6 +96,7 @@ struct SessionTests {
         state.clusterSummarise = false
         state.trendSegments = 2
         state.eventsMethod = "chronos"
+        state.eventScorePath = "/runs/anomaly_scores-abcd1234.csv"
         state.screenMinValue = -5
         state.screenBounds = #"{"NO2":[0,500]}"#
         state.lagMaxAR = 12
@@ -352,6 +353,7 @@ struct SessionTests {
         #expect(json["stationDataRows"] as? Int == 8760)
         #expect(json["stationDataStations"] as? Int == 2)
         #expect(json["stationDataPollutants"] as? [String] == ["PM2.5", "NO2"])
+        #expect(json["eventScorePath"] as? String == "/runs/anomaly_scores-abcd1234.csv")
     }
 
     @Test func an_older_session_missing_keys_falls_back_to_the_defaults() throws {
@@ -396,6 +398,7 @@ struct SessionTests {
         #expect(state.stationKey == "" && state.stationCodes == "")
         #expect(state.stationListPath == nil && state.stationDataRows == 0)
         #expect(state.stationDataPollutants == [])
+        #expect(state.eventScorePath == nil)
     }
 
     @Test func the_window_hands_its_state_over_sorted_and_whole() {
@@ -410,6 +413,7 @@ struct SessionTests {
         model.resampleOverrides = ["ws": false]
         model.latestRun = "/runs/train.joblib"
         model.decompositionPath = "/runs/decomposition.csv"
+        model.eventScorePath = "/runs/anomaly_scores-abcd1234.csv"
         model.lagMaxAR = 12
         model.pdpGridPoints = 60
         model.uncertaintyModels = 8
@@ -432,6 +436,7 @@ struct SessionTests {
         #expect(state.resampleOverrides == ["ws": false])
         #expect(state.latestRun == "/runs/train.joblib")
         #expect(state.decompositionPath == "/runs/decomposition.csv")
+        #expect(state.eventScorePath == "/runs/anomaly_scores-abcd1234.csv")
         #expect(state.lagMaxAR == 12 && state.pdpGridPoints == 60)
         #expect(state.uncertaintyModels == 8 && state.scmBackend == "deweathered")
         #expect(state.figureDPI == 600 && state.eventsAdaptive)

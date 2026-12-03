@@ -125,6 +125,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   and the meteorology source, previews both tables, and can open the merged
   panel as the working table. The page's settings and both result tables
   survive Save Session.
+- **The macOS app draws the events page's score strip.** The bridge's new
+  `anomaly_scores` method exposes `normet.anomaly_scores`: it scores the
+  same date-indexed, sorted column the events search scored, so a bump on
+  the strip and a row in the episodes table are the same stretch of the
+  record, and writes the per-timestamp scores beside the app's other
+  results. A `threshold` is written as a constant column, so the chart's
+  cut-off line travels with the file. The Events page shows the strip under
+  the episodes table — the score in the series colour, the threshold
+  dashed — for the classical methods; Chronos-2's conditional surprise is
+  not a k-scaled score, so its runs leave the strip out. The strip's path
+  survives Save Session and is re-read on restore.
 - **The macOS app exports what it shows.** *Export Current Result…* (⌘E)
   copies the file behind the current page's result — the normalised series,
   decomposition, events, rolling or PDP table, SCM series, benchmark record

@@ -1564,6 +1564,47 @@ def test_station_fetch_resolves_codes_and_reports_the_merged_panel(bridge, tmp_p
     assert pd.read_csv(reply["path"])["site"].tolist() == ["Alpha", "Beta"]
 
 
+def test_anomaly_scores_writes_the_strip_and_its_threshold(bridge, tmp_path, monkeypatch):
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    monkeypatch.setattr(bridge, "_JOBS", None)
+    # Deliberately out of order: the handler sorts the record the way the
+    # events search does, so the strip and the episodes table agree.
+    frame = pd.DataFrame(
+        {
+            "date": pd.to_datetime(
+                [
+                    "2023-01-01 02:00",
+                    "2023-01-01 00:00",
+                    "2023-01-01 01:00",
+                    "2023-01-01 03:00",
+                ]
+            ),
+            "normalised": [2.0, 10.0, 1.0, 100.0],
+        }
+    )
+    source = tmp_path / "normalised.csv"
+    frame.to_csv(source, index=False)
+    reply = bridge._anomaly_scores(
+        {"path": str(source), "column": "normalised", "method": "iqr", "threshold": 3.0}
+    )
+    assert reply["rows"] == 4 and reply["method"] == "iqr"
+    assert Path(reply["path"]).name.startswith("anomaly_scores-")
+    written = pd.read_csv(reply["path"])
+    assert written.columns.tolist() == ["date", "score", "threshold"]
+    assert written["threshold"].tolist() == [3.0] * 4
+    assert written["date"].is_monotonic_increasing
+    # The biggest departure (100 at 03:00) is the last, largest score.
+    assert written["score"].iloc[-1] == written["score"].max()
+    # The chart payload is the same strip: dates on x, score on y.
+    assert len(reply["series"]["x"]) == 4
+    assert reply["series"]["columns"]["score"][-1] == written["score"].iloc[-1]
+
+
+def test_anomaly_scores_draws_the_classical_methods_only(bridge):
+    with pytest.raises(ValueError, match="classical"):
+        bridge._anomaly_scores({"path": "unused.csv", "column": "v", "method": "chronos"})
+
+
 def test_trajectory_features_join_latest_arrival_within_the_window(bridge, tmp_path):
     base = tmp_path / "site.csv"
     pd.DataFrame(

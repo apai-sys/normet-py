@@ -339,6 +339,9 @@ final class AppModel {
     var shownContributions: Set<String> = []
     var eventsTable: TableSummary?
     var eventsReading: String = ""
+    /// The per-timestamp anomaly scores behind the episodes: the Qt Events
+    /// box's score strip, drawn under the episodes table.
+    var eventScoreSeries: SeriesPayload?
 
     // How an episode is flagged
     var eventsMethod: String = "iqr"
@@ -505,6 +508,8 @@ final class AppModel {
     var runStatisticsPath: String?
     var decompositionPath: String?
     var eventsPath: String?
+    /// The anomaly score strip written beside the events result, if one ran.
+    var eventScorePath: String?
     /// The bash script "Save as Script" wrote, and how many commands it holds.
     var scriptPath: String?
     var scriptCount: Int = 0
@@ -770,6 +775,16 @@ final class AppModel {
     private var pendingFit: FitSettings?
     private var pendingRevision = 0
     private var pendingNormalise: NormaliseRecord?
+    /// What the running `events` job was asked for: the score strip must score
+    /// the same column at the same threshold even if the pickers move meanwhile.
+    private var pendingEvents: PendingEvents?
+
+    private struct PendingEvents: Sendable {
+        var path: String
+        var column: String
+        var method: String
+        var k: Double
+    }
 
     // MARK: - Connection
 
@@ -908,6 +923,8 @@ final class AppModel {
         eventsTable = nil
         eventsReading = ""
         eventsPath = nil
+        eventScoreSeries = nil
+        eventScorePath = nil
         decompositionPath = nil
         reportPath = nil
         imputePath = nil
@@ -1149,6 +1166,9 @@ final class AppModel {
                 self.stationDataStations = state.stationDataStations
                 self.stationDataPollutants = state.stationDataPollutants
             }
+        }
+        if let path = state.eventScorePath, exists(path) {
+            await readEventScoreSeries(path)
         }
     }
 
@@ -2128,6 +2148,10 @@ final class AppModel {
 
     func runEvents() async {
         guard let command = eventsRequest() else { return }
+        if let input = normalisedPath {
+            pendingEvents = PendingEvents(
+                path: input, column: seriesColumn, method: eventsMethod, k: eventsK)
+        }
         await start(command, label: "events")
     }
 
@@ -2243,6 +2267,8 @@ final class AppModel {
         case "events":
             eventsTable = nil
             eventsReading = ""
+            eventScoreSeries = nil
+            eventScorePath = nil
         case "scm":
             scmSeries = nil
             scmPath = nil
@@ -2386,6 +2412,10 @@ final class AppModel {
             if let path = job.outputPath {
                 eventsPath = path
                 await readEvents(path)
+                if let pending = pendingEvents {
+                    pendingEvents = nil
+                    await readEventScores(pending)
+                }
             }
         case "scm":
             if let path = job.outputPath { await readSCM(path) }
@@ -2720,6 +2750,33 @@ final class AppModel {
             let reading = try await self.call(
                 "readings", ["path": .string(path), "kind": .string("events")])
             self.eventsReading = reading["text"]?.stringValue ?? ""
+        }
+    }
+
+    /// The score strip behind an events run: ``normet.anomaly_scores`` over
+    /// the column the search scored, with the run's own threshold written as
+    /// a constant column. The classical methods only: Chronos-2's conditional
+    /// surprise is not a k-scaled score, so its runs leave the strip out.
+    private func readEventScores(_ pending: PendingEvents) async {
+        guard pending.method != "chronos" else { return }
+        await perform {
+            let raw = try await self.call("anomaly_scores", [
+                "path": .string(pending.path),
+                "column": .string(pending.column),
+                "method": .string(pending.method),
+                "threshold": .double(pending.k),
+            ])
+            self.eventScorePath = raw["path"]?.stringValue
+            self.eventScoreSeries = SeriesPayload(raw["series"] ?? .null)
+        }
+    }
+
+    /// A score strip already on disk, as a saved session reopens it.
+    private func readEventScoreSeries(_ path: String) async {
+        await perform {
+            self.eventScorePath = path
+            self.eventScoreSeries = SeriesPayload(
+                try await self.call("series", ["path": .string(path)]))
         }
     }
 
