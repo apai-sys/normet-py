@@ -214,6 +214,10 @@ struct SessionTests {
         state.scmUncertaintyMethod = "bootstrap"
         state.scmUncertaintyB = 300
         state.scmSimilarityKeep = 5
+        state.scmMLBackend = "lightgbm"
+        state.scmMLBudget = 50
+        state.scmPlaceboMinPre = 45
+        state.scmConformalRefit = true
         state.scmConformalATT = -3.1
         state.scmConformalLow = -3.4
         state.scmConformalHigh = -2.8
@@ -327,6 +331,10 @@ struct SessionTests {
         #expect(json["scmPretrendAlpha"] as? Double == 0.01)
         #expect(json["scmUncertaintyMethod"] as? String == "bootstrap")
         #expect(json["scmSimilarityKeep"] as? Int == 5)
+        #expect(json["scmMLBackend"] as? String == "lightgbm")
+        #expect(json["scmMLBudget"] as? Int == 50)
+        #expect(json["scmPlaceboMinPre"] as? Int == 45)
+        #expect(json["scmConformalRefit"] as? Bool == true)
         #expect(json["scmConformalATT"] as? Double == -3.1)
         #expect(json["scmEventStudyPath"] as? String == "/runs/scm_event_study.csv")
         #expect(json["scmEventStudyPre"] as? Int == 212)
@@ -393,6 +401,8 @@ struct SessionTests {
         #expect(state.scmLatCol == "" && state.scmConformalPerm == 1000)
         #expect(state.scmUncertaintyMethod == "jackknife" && state.scmUncertaintyB == 200)
         #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
+        #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
+        #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)
         #expect(state.scmLooPath == nil && state.scmSpatialPlaced == 0)
         #expect(state.scmEventStudyPath == nil && state.scmEventStudyPre == 0)
         #expect(state.scmPretrendAlpha == 0.05 && state.scmPretrendP == nil)

@@ -637,6 +637,10 @@ final class AppModel {
     /// The estimator and the panel schema; empty fields keep the engine's
     /// defaults (all non-treated units, columns `date`/`ID`/`value`).
     var scmBackend: String = "ascm"
+    /// The mlscm AutoML dials: the backend and, for FLAML, its iteration
+    /// budget. Zero keeps the engine's own budget so old refits are unchanged.
+    var scmMLBackend: String = "flaml"
+    var scmMLBudget = 0
     var scmDonors: String = ""
     var scmDateCol: String = ""
     var scmUnitCol: String = ""
@@ -664,6 +668,9 @@ final class AppModel {
     /// "space" refits each donor; "time" refits at earlier pseudo-cutoffs.
     var scmPlaceboPlace = "space"
     var scmPlaceboEvery = 7
+    /// The shortest pre-period a time placebo's pseudo-cutoff may keep,
+    /// in periods (the engine's default is 30).
+    var scmPlaceboMinPre = 30
     /// Every unit fitted in turn as the treated unit: the ranked post-cutoff
     /// ATT table, with the treated unit's rank and pseudo-p among the batch.
     var scmAllTable: TableSummary?
@@ -676,6 +683,10 @@ final class AppModel {
     var scmLatCol = ""
     var scmLonCol = ""
     var scmConformalPerm = 1000
+    /// Refit the synthetic control at every candidate null (the full
+    /// Chernozhukov-Wüthrich-Zhu interval) instead of holding the fitted
+    /// weights. Needs the panel, not just the fit's CSV.
+    var scmConformalRefit = false
     /// The significance level of the fit-checks pre-trend slope test; Qt's
     /// spin box runs 0.001–0.5. The diagnostics reading quotes the engine's
     /// default (0.05), so the check itself carries the analyst's level.
@@ -3876,6 +3887,18 @@ final class AppModel {
         if scmBackend == "chronos", let model = chronosModelPath, !model.isEmpty {
             command += ["--model-path", model]
         }
+        if scmBackend == "mlscm" {
+            if scmMLBackend != "flaml" { command += ["--ml-backend", scmMLBackend] }
+            if scmMLBudget > 0, scmMLBackend == "flaml" {
+                // Qt's budget row: FLAML's iteration cap with the estimator
+                // and task it pairs with. Below one the engine's default stays.
+                command += [
+                    "--model-config",
+                    "{\"max_iter\": \(scmMLBudget), \"metric\": \"r2\", "
+                        + "\"estimator_list\": [\"lgbm\"], \"task\": \"regression\"}",
+                ]
+            }
+        }
         command += ["--out", "scm.csv"]
         return command
     }
@@ -3953,6 +3976,14 @@ final class AppModel {
             if metCols.isEmpty { return nil }
             params["met_cols"] = .array(metCols.map { .string($0) })
         }
+        if scmBackend == "mlscm" {
+            // The refits behind placebo, All Units and uncertainty go through
+            // run_scm, so they need the same AutoML settings as the fit.
+            params["ml_backend"] = .string(scmMLBackend)
+            if scmMLBudget > 0, scmMLBackend == "flaml" {
+                params["ml_budget"] = .int(scmMLBudget)
+            }
+        }
         return params
     }
 
@@ -3963,6 +3994,7 @@ final class AppModel {
         params["post_agg"] = .string("mean")
         params["place"] = .string(scmPlaceboPlace)
         params["placebo_every"] = .int(scmPlaceboEvery)
+        params["min_pre_period"] = .int(max(scmPlaceboMinPre, 1))
         return params
     }
 
@@ -4001,9 +4033,17 @@ final class AppModel {
         }
     }
 
-    /// The fit's CSV is enough for the HAC interval: no refit is needed.
+    /// The fit's CSV is enough for the HAC interval; the refitting variant
+    /// reads the panel and the same schema and donors the other checks use.
     func scmConformalParams() -> [String: JSONValue]? {
         guard let fit = scmPath, !cutoff.isEmpty else { return nil }
+        if scmConformalRefit {
+            guard var params = scmCheckParams(), let panel = panelPath else { return nil }
+            params["panel"] = .string(panel)
+            params["refit"] = .bool(true)
+            params["n_perm"] = .int(scmConformalPerm)
+            return params
+        }
         return [
             "path": .string(fit),
             "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),

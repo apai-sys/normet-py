@@ -7,6 +7,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The macOS app exposes the synthetic-control inference dials.**
+  `normet scm --backend mlscm` gains `--ml-backend flaml|lightgbm` and
+  `--model-config` for the AutoML settings, and the app's SCM page sends
+  them; the placebo, All Units and uncertainty refits reuse the same settings.
+  A time placebo takes the page's minimum pre-period (the engine's default is
+  30), the placebo table and chart carry the pivotal-inversion interval from
+  `effect_bands_space`/`effect_bands_time` beside the raw placebo quantiles,
+  and the conformal check can re-estimate the counterfactual at every
+  candidate null instead of holding the fitted weights. Defaults keep the
+  existing output.
 - **The macOS app exposes the ICN design axes.** `normet deweather --method
   icn` gains `--pairing auto|additive|ratio|log_ratio|rank`,
   `--point-estimate median|quantile_mean` and `--debias/--no-debias`

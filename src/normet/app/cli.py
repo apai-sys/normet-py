@@ -2943,6 +2943,19 @@ def _build_cli() -> Any:
         default=None,
         help="Saved Chronos-2 checkpoint/LoRA path (only with --backend chronos).",
     )
+    @click.option(
+        "--ml-backend",
+        "ml_backend",
+        type=click.Choice(["flaml", "lightgbm"]),
+        default=None,
+        help="AutoML backend for --backend mlscm (default flaml).",
+    )
+    @click.option(
+        "--model-config",
+        "model_config",
+        default=None,
+        help="AutoML settings as a JSON object (only with --backend mlscm).",
+    )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def scm_cmd(input: Path, **opts: Any) -> None:
@@ -2979,6 +2992,18 @@ def _build_cli() -> Any:
             if scm_backend != "chronos":
                 raise click.BadParameter("--model-path is only supported with --backend chronos")
             scm_kwargs["model_config"] = {"model_path": str(cfg["model_path"])}
+        if scm_backend == "mlscm":
+            # The AutoML dials belong to mlscm's build_model call; run_scm pops
+            # ``backend`` for mlscm and forwards ``model_config`` unchanged.
+            if cfg.get("ml_backend"):
+                scm_kwargs["backend"] = cfg["ml_backend"]
+            config = _parse_model_config(cfg.get("model_config"))
+            if config is not None:
+                scm_kwargs["model_config"] = config
+        elif cfg.get("ml_backend") or cfg.get("model_config") is not None:
+            raise click.BadParameter(
+                "--ml-backend/--model-config are only supported with --backend mlscm"
+            )
 
         out = run_scm(
             df=df,

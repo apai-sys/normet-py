@@ -1090,6 +1090,27 @@ struct RunSettingsTests {
         #expect(jepa["met_cols"] == .array([.string("ws"), .string("temp")]))
         model.scmCovariates = ""
         #expect(model.scmPlaceboParams() == nil)
+
+        // mlscm's AutoML dials reach the job and its refits. A zero budget
+        // sends nothing, so an unconfigured fit keeps the engine's defaults;
+        // the FLAML budget rides as the model config, while LightGBM takes
+        // its own config keys and gets only the backend switch.
+        model.scmBackend = "mlscm"
+        command = try #require(model.scmRequest())
+        #expect(!command.contains("--ml-backend") && !command.contains("--model-config"))
+        model.scmMLBackend = "lightgbm"
+        model.scmMLBudget = 80
+        command = try #require(model.scmRequest())
+        let mlBackend = try #require(command.firstIndex(of: "--ml-backend"))
+        #expect(command[mlBackend + 1] == "lightgbm")
+        #expect(!command.contains("--model-config"))
+        model.scmMLBackend = "flaml"
+        command = try #require(model.scmRequest())
+        let config = try #require(command.firstIndex(of: "--model-config"))
+        #expect(command[config + 1].contains("\"max_iter\": 80"))
+        let ml = try #require(model.scmPlaceboParams())
+        #expect(ml["ml_backend"] == .string("flaml"))
+        #expect(ml["ml_budget"] == .int(80))
     }
 
     @Test func the_benchmark_dials_reach_the_generator() throws {
@@ -1167,6 +1188,9 @@ struct RunSettingsTests {
         let timed = try #require(model.scmPlaceboParams())
         #expect(timed["place"] == .string("time"))
         #expect(timed["placebo_every"] == .int(14))
+        #expect(timed["min_pre_period"] == .int(30))
+        model.scmPlaceboMinPre = 45
+        #expect(model.scmPlaceboParams()?["min_pre_period"] == .int(45))
     }
 
     @Test func trajectory_preprocessing_reads_the_clusters_tdump_files() throws {
@@ -1261,6 +1285,18 @@ struct RunSettingsTests {
         #expect(conformal["path"] == .string("/tmp/scm_fit.csv"))
         #expect(conformal["cutoff"] == .string("2023-04-01"))
         #expect(conformal["n_perm"] == .int(1000))
+        #expect(conformal["refit"] == nil)
+
+        // The refitting variant reads the panel and the shared schema and
+        // donors; the fit's CSV alone cannot support a re-fit per null.
+        model.scmConformalRefit = true
+        let refit = try #require(model.scmConformalParams())
+        #expect(refit["refit"] == .bool(true))
+        #expect(refit["panel"] == .string("/tmp/panel.csv"))
+        #expect(refit["treated"] == .string("A"))
+        #expect(refit["backend"] == .string("ascm"))
+        #expect(refit["n_perm"] == .int(1000))
+        model.scmConformalRefit = false
 
         // The event study reads the same fitted path and cutoff.
         let study = try #require(model.scmEventStudyParams())

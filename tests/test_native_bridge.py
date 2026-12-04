@@ -838,7 +838,7 @@ def test_the_placebo_refits_each_donor_and_returns_its_band(bridge, tmp_path):
     assert reply["n_placebos"] == 3
     assert 0.0 <= reply["p_value"] <= 1.0
     columns = reply["series"]["columns"]
-    assert {"effect", "mean", "p10", "p90"} <= set(columns)
+    assert {"effect", "mean", "p10", "p90", "lower", "upper"} <= set(columns)
     assert len(columns["effect"]) == periods
     written = Path(reply["path"])
     assert written.name == "scm_placebo_space.csv" and written.exists()
@@ -872,7 +872,7 @@ def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
     assert reply["series"]["path"].endswith("scm_placebo_time.csv")
     columns = reply["series"]["columns"]
     # The in-time band has no mean line: the placebo windows are quantiled.
-    assert {"effect", "p10", "p90", "p2_5", "p97_5"} <= set(columns)
+    assert {"effect", "p10", "p90", "p2_5", "p97_5", "lower", "upper"} <= set(columns)
     assert "mean" not in columns
     # The band runs over the treated series' own post-cutoff dates.
     assert len(reply["series"]["x"]) == len(columns["effect"])
@@ -977,6 +977,120 @@ def test_a_jepa_backend_runs_every_scm_check_with_its_met_columns(bridge, tmp_pa
         bridge._scm_all({k: v for k, v in common.items() if k != "met_cols"})
 
 
+def test_the_mlscm_refits_reuse_the_pages_automl_settings(bridge):
+    """The mlscm backend and budget become build_model's own keywords."""
+    assert bridge._scm_ml_kwargs({}) == {}
+    assert bridge._scm_ml_kwargs({"ml_backend": "lightgbm"}) == {"backend": "lightgbm"}
+
+    budgeted = bridge._scm_ml_kwargs({"ml_backend": "flaml", "ml_budget": 50})
+    assert budgeted["backend"] == "flaml"
+    config = budgeted["model_config"]
+    # Qt's budget row pairs the iteration cap with the estimator and task
+    # build_model expects; the refits must not invent a different search.
+    assert config == {
+        "max_iter": 50,
+        "metric": "r2",
+        "estimator_list": ["lgbm"],
+        "task": "regression",
+    }
+
+    override = bridge._scm_ml_kwargs({"ml_model_config": '{"max_iter": 9}', "ml_budget": 50})
+    assert override["model_config"]["max_iter"] == 9
+    assert override["model_config"]["metric"] == "r2"
+    with pytest.raises(ValueError, match="JSON"):
+        bridge._scm_ml_kwargs({"ml_model_config": "{"})
+
+
+def test_the_placebo_carries_the_automl_settings_and_the_bands(bridge, monkeypatch, tmp_path):
+    """An mlscm placebo refit takes the page's AutoML keys and opens the band.
+
+    The handler imports the engine functions at call time, so patching the
+    module attribute is what an mlscm refit receives. The returned table also
+    carries the pivotal-inversion band; with no surviving placebos it is NaN,
+    which the series encodes as missing values.
+    """
+    from normet.causal import placebo as placebo_module
+
+    panel = tmp_path / "panel.csv"
+    pd.DataFrame({"date": ["2024-01-01"], "ID": ["A"], "value": [1.0]}).to_csv(panel, index=False)
+    seen: dict[str, object] = {}
+    index = pd.date_range("2024-01-01", periods=2, freq="D")
+
+    def fake_space(frame, **kwargs):
+        seen.update(kwargs)
+        treated = pd.DataFrame({"effect": [0.0, -1.0]}, index=index)
+        ref_band = pd.DataFrame(
+            {
+                "mean": [0.0, 0.0],
+                "p10": [0.0, 0.0],
+                "p90": [0.0, 0.0],
+                "p2_5": [0.0, 0.0],
+                "p97_5": [0.0, 0.0],
+            },
+            index=index,
+        )
+        return {"treated": treated, "placebos": {}, "ref_band": ref_band, "p_value": 1.0}
+
+    monkeypatch.setattr(placebo_module, "placebo_in_space", fake_space)
+    reply = bridge._scm_placebo(
+        {
+            "path": str(panel),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2024-01-02",
+            "backend": "mlscm",
+            "ml_backend": "lightgbm",
+            "ml_budget": 25,
+        }
+    )
+    assert seen["scm_backend"] == "mlscm"
+    assert seen["backend"] == "lightgbm"
+    assert seen["model_config"]["max_iter"] == 25
+    columns = reply["series"]["columns"]
+    assert "lower" in columns and "upper" in columns
+    assert columns["lower"] == [None, None]
+
+
+def test_the_time_placebo_sends_its_minimum_pre_period(bridge, monkeypatch, tmp_path):
+    """Qt's placebo-in-time spin box reaches the library's own threshold."""
+    from normet.causal import placebo as placebo_module
+
+    panel = tmp_path / "panel.csv"
+    pd.DataFrame({"date": ["2024-01-01"], "ID": ["A"], "value": [1.0]}).to_csv(panel, index=False)
+    seen: dict[str, object] = {}
+    index = pd.date_range("2024-01-01", periods=2, freq="D")
+
+    def fake_time(frame, **kwargs):
+        seen.update(kwargs)
+        return {
+            "treated": pd.DataFrame({"effect": [0.0, 1.0]}, index=index),
+            "placebos": {},
+            "p_value": 0.5,
+            "ref_band_event_time": None,
+        }
+
+    monkeypatch.setattr(placebo_module, "placebo_in_time", fake_time)
+    reply = bridge._scm_placebo(
+        {
+            "path": str(panel),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2024-01-02",
+            "backend": "scm",
+            "place": "time",
+            "placebo_every": 7,
+            "min_pre_period": 45,
+        }
+    )
+    assert seen["min_pre_period"] == 45
+    assert seen["placebo_every"] == 7
+    assert reply["n_placebos"] == 0
+
+
 def _fit_csv(tmp_path, effect=-3.0):
     dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
     rng = np.random.default_rng(11)
@@ -1006,6 +1120,37 @@ def test_the_conformal_interval_reads_the_fitted_effect_path(bridge, tmp_path):
     assert reply["high"] < 0
     assert reply["p_value"] < 0.05
     assert reply["n_post"] == 154
+    assert reply["refit"] is False
+
+
+def test_the_conformal_interval_can_refit_at_each_null(bridge, tmp_path):
+    """The refitting variant reads the panel and re-estimates per null.
+
+    The planted effect is -3, so the ATT keeps its sign; the interval itself
+    is wide on this random-walk panel (the symmetric refit is deliberately
+    more conservative than the fixed-weight HAC one), so the test pins the
+    plumbing and the keys rather than a verdict.
+    """
+    path, _ = _placebo_panel(tmp_path)
+    reply = bridge._scm_conformal(
+        {
+            "panel": str(path),
+            "path": str(_fit_csv(tmp_path)),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-01",
+            "backend": "scm",
+            "refit": True,
+            "n_perm": 50,
+        }
+    )
+    assert reply["refit"] is True
+    assert reply["att"] < -2.0
+    assert reply["low"] < reply["att"] < reply["high"]
+    assert 0.0 <= reply["p_value"] <= 1.0
+    assert reply["n_post"] > 0 and reply["n_perm"] >= 2
 
 
 def test_the_event_study_counts_periods_from_the_cutoff(bridge, tmp_path):

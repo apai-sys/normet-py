@@ -1284,6 +1284,31 @@ struct SCMPanel: View {
                             .frame(maxWidth: 240)
                     }
                 }
+                if model.scmBackend == "mlscm" {
+                    FormRow(
+                        language.text("AutoML", "AutoML"),
+                        help: language.text(
+                            "ML-SCM learns the donor mapping with AutoML. FLAML searches LightGBM configurations; a zero budget keeps the engine's own. The placebo, All Units and uncertainty refits reuse these settings.",
+                            "ML-SCM 用 AutoML 学习供体映射。FLAML 搜索 LightGBM 配置；预算为零时沿用引擎默认。安慰剂、全部单元与不确定性重拟合共用这些设置。")
+                    ) {
+                        HStack(spacing: 10) {
+                            Segments(
+                                label: language.text("AutoML backend", "AutoML 后端"),
+                                selection: $model.scmMLBackend,
+                                options: [("flaml", "FLAML"), ("lightgbm", "LightGBM")])
+                            NumberStepper(
+                                label: language.text("Budget, iterations", "预算，迭代"),
+                                value: $model.scmMLBudget, range: 0...10_000, step: 50)
+                            Text(
+                                language.text(
+                                    model.scmMLBudget > 0 ? "iterations" : "engine default",
+                                    model.scmMLBudget > 0 ? "次迭代" : "引擎默认")
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Fit the counterfactual", "拟合反事实"),
@@ -1356,6 +1381,12 @@ struct SCMPanel: View {
                         Text(language.text("days", "天"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        NumberStepper(
+                            label: language.text("Min pre-period", "最短前期"),
+                            value: $model.scmPlaceboMinPre, range: 1...365)
+                        Text(language.text("periods", "期"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1418,6 +1449,15 @@ struct SCMPanel: View {
                     Text(language.text("permutations", "次"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    ToggleChip(
+                        text: language.text("Refit at each null", "逐零效应重拟合"),
+                        on: model.scmConformalRefit,
+                        help: language.text(
+                            "Re-estimate the synthetic control at every candidate null effect (the full conformal method) instead of holding the fitted weights. Slower, and needs the panel.",
+                            "对每个候选零效应重新估计合成控制（完整共形方法），而不是沿用已拟合权重。更慢，且需要面板。")
+                    ) {
+                        model.scmConformalRefit.toggle()
+                    }
                 }
             }
             ActionRow(
@@ -1437,7 +1477,10 @@ struct SCMPanel: View {
                         value: String(format: "%+.3f", att))
                     StatTile(
                         label: language.text("95 % interval", "95% 区间"),
-                        value: Self.intervalText(model.scmConformalLow, model.scmConformalHigh))
+                        value: Self.intervalText(model.scmConformalLow, model.scmConformalHigh),
+                        detail: model.scmConformalRefit
+                            ? language.text("refit at each null", "逐零效应重拟合")
+                            : language.text("fitted weights", "已拟合权重"))
                     StatTile(
                         label: language.text("p-value", "p 值"),
                         value: model.scmConformalP.map {
@@ -1709,10 +1752,13 @@ struct SCMPanel: View {
 
     /// The lines the placebo chart draws: the in-space band has a mean line,
     /// the in-time band only its quantiles.
+    /// The pivotal-inversion band (`lower`/`upper`) replaces the raw 2.5/97.5
+    /// placebo quantiles on the chart; both stay in the CSV. The space run
+    /// adds the placebo mean, which the time run does not have.
     private var placeboDrawable: [String] {
         model.scmPlaceboPlace == "time"
-            ? ["effect", "p10", "p90", "p2_5", "p97_5"]
-            : ["effect", "mean", "p10", "p90", "p2_5", "p97_5"]
+            ? ["effect", "p10", "p90", "lower", "upper"]
+            : ["effect", "mean", "p10", "p90", "lower", "upper"]
     }
 
     private var placeboMissing: String {

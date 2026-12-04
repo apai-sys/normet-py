@@ -1628,6 +1628,46 @@ def _scm_met_cols(params: dict[str, Any]) -> list[str]:
     return []
 
 
+def _scm_ml_kwargs(params: dict[str, Any]) -> dict[str, Any]:
+    """The AutoML settings an mlscm refit takes, from the page's own fields.
+
+    ``mlscm`` delegates to ``build_model``, whose ``backend``/``model_config``
+    keywords are the two dials the page exposes (Qt's mlscm row: backend plus
+    a FLAML iteration budget). They are forwarded through ``run_scm``'s kwargs
+    by placebo, All Units and uncertainty, so every refit uses the same AutoML
+    settings as the fit. A budget of zero (the page's default) leaves the
+    engine's own defaults, keeping the refits bit-identical to earlier runs.
+    """
+    import json
+
+    out: dict[str, Any] = {}
+    backend = str(params.get("ml_backend") or "").strip()
+    if backend:
+        out["backend"] = backend
+    config = params.get("ml_model_config")
+    if isinstance(config, str) and config.strip():
+        try:
+            config = json.loads(config)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"ml_model_config is not valid JSON: {exc}") from exc
+    budget = params.get("ml_budget")
+    if budget is not None and int(budget) > 0:
+        # Qt sends this FLAML configuration with a non-zero budget; the keys
+        # are build_model's own, not the page's.
+        base: dict[str, Any] = {
+            "max_iter": int(budget),
+            "metric": "r2",
+            "estimator_list": ["lgbm"],
+            "task": "regression",
+        }
+        if isinstance(config, dict):
+            base.update(config)
+        config = base
+    if isinstance(config, dict) and config:
+        out["model_config"] = config
+    return out
+
+
 def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
     """The placebo-in-space reference distribution of a synthetic-control fit.
 
@@ -1640,6 +1680,7 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
 
     import pandas as pd
 
+    from normet.causal import effect_bands_space, effect_bands_time
     from normet.causal.placebo import placebo_in_space, placebo_in_time
 
     path = str(params["path"])
@@ -1658,6 +1699,7 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
         if not met_cols:
             raise ValueError("the jepa backend needs the panel's meteorological columns")
         jepa_kwargs["met_cols"] = met_cols
+    ml_kwargs = _scm_ml_kwargs(params)
     if place == "time":
         res = placebo_in_time(
             frame,
@@ -1669,14 +1711,24 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
             donors=[str(d) for d in donors] if donors else None,
             scm_backend=backend,
             post_agg=str(params.get("post_agg") or "mean"),
+            min_pre_period=int(params.get("min_pre_period") or 30),
             placebo_every=int(params.get("placebo_every") or 7),
             n_cores=n_cores,
             **jepa_kwargs,
+            **ml_kwargs,
         )
         band = res.get("ref_band_event_time")
         treated = res["treated"]
         # Event time k is the k-th post-cutoff period, so the band's x axis
-        # is the treated series' own post-cutoff dates.
+        # is the treated series' own post-cutoff dates. The effect_bands_time
+        # columns are placebo quantiles aligned to the common event horizon;
+        # they are the interval Qt's time-placebo tab draws.
+        bands = None
+        if res.get("placebos"):
+            try:
+                bands = effect_bands_time(res, level=0.95, method="quantile")["bands"]
+            except ValueError:
+                bands = None
         post = treated.loc[treated.index >= pd.Timestamp(cutoff)]
         if band is None or post.empty:
             out = post.reset_index()
@@ -1692,6 +1744,18 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
                     "p97_5": band["ci_hi"].to_numpy(dtype=float)[:span],
                 }
             )
+            if bands is not None:
+                # The common event horizon can be shorter than the treated
+                # series' post period; pad the tail with NaN rather than
+                # failing the whole placebo run.
+                for column in ("lower", "upper"):
+                    aligned = (
+                        bands[column]
+                        .reset_index(drop=True)
+                        .reindex(range(span))
+                        .to_numpy(dtype=float)
+                    )
+                    out[column] = aligned
         name = "scm_placebo_time.csv"
     else:
         res = placebo_in_space(
@@ -1707,11 +1771,18 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
             n_cores=n_cores,
             max_pre_mspe_ratio=float(max_ratio) if max_ratio is not None else None,
             **jepa_kwargs,
+            **ml_kwargs,
         )
         band = res["ref_band"][["mean", "p10", "p90", "p2_5", "p97_5"]]
         out = res["treated"].join(band, how="left").reset_index()
         if str(out.columns[0]) != "date":
             out = out.rename(columns={out.columns[0]: "date"})
+        # Pivotal inversion around the treated effect: the interval the
+        # placebo distribution supports, not the raw placebo quantiles above.
+        bands = effect_bands_space(res, level=0.95, method="quantile")
+        extra = bands[["lower", "upper"]].reset_index()
+        extra = extra.rename(columns={str(extra.columns[0]): "date"})
+        out = out.merge(extra, on="date", how="left")
         name = "scm_placebo_space.csv"
     written = _write_beside(path, name, out)
     p_value = res.get("p_value")
@@ -1823,6 +1894,7 @@ def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
         scm_backend=backend,
         n_cores=int(params["n_cores"]) if params.get("n_cores") else None,
         **jepa_kwargs,
+        **_scm_ml_kwargs(params),
     )
     long_path = _write_beside(
         path, "scm_all_units.csv", all_units.reset_index(drop=True), index=False
@@ -1889,12 +1961,52 @@ def _scm_panel(
 
 
 def _scm_conformal(params: dict[str, Any]) -> dict[str, Any]:
-    """The ATT of a fitted result with its HAC (Newey-West) interval.
+    """The ATT of a fitted result with its interval.
 
-    Reads the fit's CSV rather than refitting: the effect path already holds
-    everything the interval needs, and the pre/post split is the cutoff.
+    The default reads the fit's CSV and holds the fitted weights: the effect
+    path already holds everything the HAC (Newey-West) interval needs, and the
+    pre/post split is the cutoff. With ``refit`` the handler instead runs the
+    full Chernozhukov-Wüthrich-Zhu variant, re-estimating the synthetic control
+    at every candidate null effect; that needs the panel, not the fit's CSV,
+    and answers with the same keys plus ``refit: True``.
     """
     import pandas as pd
+
+    if bool(params.get("refit")):
+        from normet.causal import conformal_inference
+
+        frame = _read_table(str(params.get("panel") or params["path"]))
+        backend = str(params.get("backend") or "ascm")
+        donors = params.get("donors")
+        if isinstance(donors, str):
+            donors = [part.strip() for part in donors.split(",") if part.strip()]
+        kwargs = _scm_ml_kwargs(params)
+        if backend == "jepa":
+            met_cols = _scm_met_cols(params)
+            if not met_cols:
+                raise ValueError("the jepa backend needs the panel's meteorological columns")
+            kwargs["met_cols"] = met_cols
+        out = conformal_inference(
+            frame,
+            date_col=str(params.get("date_col") or "date"),
+            unit_col=str(params.get("unit_col") or "ID"),
+            outcome_col=str(params.get("outcome_col") or "value"),
+            treated_unit=str(params["treated"]),
+            cutoff_date=str(params["cutoff"]),
+            donors=[str(d) for d in donors] if donors else None,
+            scm_backend=backend,
+            n_perm=int(params.get("n_perm") or 1000),
+            **kwargs,
+        )
+        return {
+            "att": float(out["att"]),
+            "low": float(out["low"]),
+            "high": float(out["high"]),
+            "p_value": float(out["p_value"]),
+            "n_post": int(out["n_post"]),
+            "n_perm": int(out["n_perm"]),
+            "refit": True,
+        }
 
     from normet.causal import conformal_effect_interval
 
@@ -1915,6 +2027,7 @@ def _scm_conformal(params: dict[str, Any]) -> dict[str, Any]:
         "p_value": float(out["p_value"]),
         "n_post": int(out["n_post"]),
         "n_perm": int(out["n_perm"]),
+        "refit": False,
     }
 
 
@@ -2021,6 +2134,7 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
         B=int(params.get("B") or 200),
         n_cores=int(params["n_cores"]) if params.get("n_cores") else None,
         **jepa_kwargs,
+        **_scm_ml_kwargs(params),
     )
     treated = out["treated"]
     low = out.get("low")

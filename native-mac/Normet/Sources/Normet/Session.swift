@@ -246,6 +246,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmUncertaintyMethod = "jackknife"
     var scmUncertaintyB = 200
     var scmSimilarityKeep = 10
+    var scmMLBackend = "flaml"
+    var scmMLBudget = 0
+    var scmPlaceboMinPre = 30
+    var scmConformalRefit = false
     var trajPrefix = "traj_"
     var trajPhysics = true
     var trajMinHours = 0
@@ -411,6 +415,7 @@ extension SessionState {
         case scmPlaceboPlace, scmPlaceboEvery
         case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
+        case scmMLBackend, scmMLBudget, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case receptorSeries, receptorValueCol, receptorMethod
         case receptorGridRes, receptorMinCount
@@ -698,6 +703,10 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .scmUncertaintyMethod) ?? "jackknife"
         scmUncertaintyB = try c.decodeIfPresent(Int.self, forKey: .scmUncertaintyB) ?? 200
         scmSimilarityKeep = try c.decodeIfPresent(Int.self, forKey: .scmSimilarityKeep) ?? 10
+        scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
+        scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
+        scmPlaceboMinPre = try c.decodeIfPresent(Int.self, forKey: .scmPlaceboMinPre) ?? 30
+        scmConformalRefit = try c.decodeIfPresent(Bool.self, forKey: .scmConformalRefit) ?? false
         trajPrefix = try c.decodeIfPresent(String.self, forKey: .trajPrefix) ?? "traj_"
         trajPhysics = try c.decodeIfPresent(Bool.self, forKey: .trajPhysics) ?? true
         trajMinHours = try c.decodeIfPresent(Int.self, forKey: .trajMinHours) ?? 0
@@ -1044,6 +1053,10 @@ extension AppModel {
             scmUncertaintyMethod: scmUncertaintyMethod,
             scmUncertaintyB: scmUncertaintyB,
             scmSimilarityKeep: scmSimilarityKeep,
+            scmMLBackend: scmMLBackend,
+            scmMLBudget: scmMLBudget,
+            scmPlaceboMinPre: scmPlaceboMinPre,
+            scmConformalRefit: scmConformalRefit,
             trajPrefix: trajPrefix,
             trajPhysics: trajPhysics,
             trajMinHours: trajMinHours,
@@ -1455,6 +1468,10 @@ extension AppModel {
         scmUncertaintyMethod = state.scmUncertaintyMethod
         scmUncertaintyB = state.scmUncertaintyB
         scmSimilarityKeep = state.scmSimilarityKeep
+        scmMLBackend = state.scmMLBackend
+        scmMLBudget = state.scmMLBudget
+        scmPlaceboMinPre = state.scmPlaceboMinPre
+        scmConformalRefit = state.scmConformalRefit
         trajPrefix = state.trajPrefix
         trajPhysics = state.trajPhysics
         trajMinHours = state.trajMinHours
