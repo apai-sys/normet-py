@@ -7,6 +7,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The macOS app sends the last command-line dials.** A YAML config chosen
+  in Settings is passed to every job whose `normet` command reads one (the
+  page's own flags still win); the Data page names the working table's
+  timestamp column, and the jobs that read that table send `--date-col` when
+  it is not `date` (deweather, fine-tune, ICN decomposition, imputation,
+  backtest, JEPA events, screening and the lag scan). The chemistry engines
+  gain the DML / cross-fit / standard engine picker, a saved model's
+  normalisation sends the Model page's draw seed, `--interactions-out` names
+  the decomposition's summary file, and the lag scan sends the explicit
+  positive `--prewhiten` as well as its off switch.
 - **The macOS app exposes the engine dials its panels used to hide.** Every
   option the `normet` commands accept now has a control: the Q/C screen's
   minimum and per-column bounds, the lag scan's AR order, significance and

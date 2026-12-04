@@ -334,6 +334,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var stationDataRows = 0
     var stationDataStations = 0
     var stationDataPollutants: [String] = []
+    /// The working table's timestamp column when it is not `date`; empty
+    /// auto-detects it. A YAML config every config-taking job reads, if set.
+    var dateColumn = ""
+    var configPath = ""
 }
 
 extension SessionState {
@@ -433,6 +437,7 @@ extension SessionState {
         case benchmarkSeriesPath, benchmarkScoresPath
         case stationListPath, stationListRows, stationDataPath
         case stationDataRows, stationDataStations, stationDataPollutants
+        case dateColumn, configPath
     }
 
     init(from decoder: Decoder) throws {
@@ -778,6 +783,8 @@ extension SessionState {
         stationDataStations = try c.decodeIfPresent(Int.self, forKey: .stationDataStations) ?? 0
         stationDataPollutants =
             try c.decodeIfPresent([String].self, forKey: .stationDataPollutants) ?? []
+        dateColumn = try c.decodeIfPresent(String.self, forKey: .dateColumn) ?? ""
+        configPath = try c.decodeIfPresent(String.self, forKey: .configPath) ?? ""
     }
 }
 
@@ -1112,7 +1119,9 @@ extension AppModel {
             stationDataPath: stationDataPath,
             stationDataRows: stationDataRows,
             stationDataStations: stationDataStations,
-            stationDataPollutants: stationDataPollutants)
+            stationDataPollutants: stationDataPollutants,
+            dateColumn: dateColumn,
+            configPath: configPath)
     }
 
     /// Write the session where the analyst asks. Throws so the caller can say why.
@@ -1519,6 +1528,8 @@ extension AppModel {
         stationDataRows = state.stationDataRows
         stationDataStations = state.stationDataStations
         stationDataPollutants = state.stationDataPollutants
+        dateColumn = state.dateColumn
+        configPath = state.configPath
 
         // The result files the session was showing, through the same readers
         // the finished jobs use (defined in AppModel.swift, where they are

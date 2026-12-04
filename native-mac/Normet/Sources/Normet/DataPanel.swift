@@ -104,6 +104,24 @@ struct DataPanel: View {
                     value: "\(table.metFields.count)",
                     detail: table.metFields.map(\.name).joined(separator: ", "))
             }
+            FormRow(
+                language.text("Timestamp column", "时间戳列"),
+                help: language.text(
+                    "The column the engine reads timestamps from. Automatic takes date, datetime, timestamp or time, in that order; jobs pass it to the CLI when it is not `date`.",
+                    "引擎读取时间戳的列。自动模式按 date、datetime、timestamp、time 的顺序取用；不是 `date` 时任务会把它传给 CLI。")
+            ) {
+                Picker(
+                    language.text("Timestamp column", "时间戳列"), selection: $model.dateColumn
+                ) {
+                    Text(language.text("Automatic", "自动")).tag("")
+                    ForEach(table.columns, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
         }
     }
 

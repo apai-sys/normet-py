@@ -75,6 +75,8 @@ struct RunSettingsTests {
         model.decomposeInteractions = true
         command = try #require(model.decomposeRequest())
         #expect(command.contains("--interactions"))
+        let interactions = try #require(command.firstIndex(of: "--interactions-out"))
+        #expect(command[interactions + 1] == "interactions.csv")
 
         // The emission split and the world model attribute to no players.
         model.decomposeMethod = "emission"
@@ -192,7 +194,8 @@ struct RunSettingsTests {
         var request = try #require(model.normaliseRequest())
         #expect(
             request.command == [
-                "normalise", "/tmp/model.joblib", "--resample-vars", "temp,ws",
+                "normalise", "/tmp/model.joblib", "--seed", "7654321",
+                "--resample-vars", "temp,ws",
                 "--out", "normalised.csv", "--run-path", "run",
             ])
 
@@ -651,7 +654,41 @@ struct RunSettingsTests {
         model.lagDriver = ""
         model.lagPrewhiten = true
         let plainLag = try #require(model.lagRequest())
-        #expect(!plainLag.contains("--driver") && !plainLag.contains("--no-prewhiten"))
+        #expect(!plainLag.contains("--driver") && plainLag.contains("--prewhiten"))
+        #expect(!plainLag.contains("--no-prewhiten"))
+    }
+
+    @Test func a_non_default_timestamp_column_and_a_yaml_config_reach_the_jobs() throws {
+        let model = model()
+        model.table = try numericTable(["timestamp", "NO2", "ws", "temp"])
+        #expect(model.tableDateColumn == "timestamp")
+        model.eventsMethod = "jepa"
+        let events = try #require(model.eventsRequest())
+        let date = try #require(events.firstIndex(of: "--date-col"))
+        #expect(events[date + 1] == "timestamp")
+
+        // An explicit choice wins over the detected name.
+        model.dateColumn = "time"
+        #expect(model.tableDateColumn == "time")
+        let lag = try #require(model.lagRequest())
+        #expect(lag.contains("--date-col") && lag.contains("time"))
+
+        // A separate time-of-day column does not displace the date column.
+        model.dateColumn = ""
+        model.table = try numericTable(["time", "date", "NO2", "ws", "temp"])
+        #expect(model.tableDateColumn == "date")
+        let plain = try #require(model.lagRequest())
+        #expect(!plain.contains("--date-col"))
+
+        // A config is appended only where the CLI reads one.
+        model.configPath = " /tmp/run.yaml "
+        let withConfig = model.optionsForRun(events)
+        #expect(withConfig.suffix(2) == ["--config", "/tmp/run.yaml"])
+        #expect(Array(withConfig.dropLast(2)) == events)
+        let screen = model.optionsForRun(["screen-aq", "/tmp/table.csv"])
+        #expect(!screen.contains("--config"))
+        model.configPath = ""
+        #expect(model.optionsForRun(events) == events)
     }
 
     @Test func chronos_attributes_a_meteorological_split_in_context() throws {
@@ -765,7 +802,8 @@ struct RunSettingsTests {
         let request = try #require(model.normaliseRequest())
         #expect(
             request.command == [
-                "normalise", "/tmp/model.joblib", "--out", "normalised.csv", "--run-path", "run",
+                "normalise", "/tmp/model.joblib", "--seed", "7654321",
+                "--out", "normalised.csv", "--run-path", "run",
             ])
         let ran = model.methodsInfo()["ran"]
         #expect(ran?["build_model"]?["backend"]?.stringValue == "world_model")
@@ -969,7 +1007,10 @@ struct RunSettingsTests {
         model.chemLogTransform = true
         model.chemUnpaired = true
         model.chemWritePairs = true
+        model.chemMethod = "crossfit"
         let command = try #require(model.normaliseRequest()?.command)
+        let method = try #require(command.firstIndex(of: "--method"))
+        #expect(command[method + 1] == "crossfit")
         let cutoff = try #require(command.firstIndex(of: "--cutoff-days"))
         #expect(command[cutoff + 1] == "45.0")
         let folds = try #require(command.firstIndex(of: "--n-splits"))

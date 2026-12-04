@@ -1091,6 +1091,18 @@ struct NormaliseSetupCard: View {
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
+                    Text(language.text("Deweathering engine", "去气象引擎"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Segments(
+                        label: language.text("Deweathering engine", "去气象引擎"),
+                        selection: $model.chemMethod,
+                        options: [
+                            ("dml", "DML"),
+                            ("crossfit", language.text("Cross-fit", "交叉拟合")),
+                            ("standard", language.text("Standard", "标准")),
+                        ])
+                }
+                HStack(spacing: 10) {
                     NumberStepper(
                         label: language.text("Folds", "折数"),
                         value: $model.chemSplits, range: 0...10)

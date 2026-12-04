@@ -443,6 +443,28 @@ struct SettingsPanel: View {
                 ValueRow(label: "normet", value: model.info?.version ?? "—")
                 ValueRow(label: "Python", value: model.info?.python ?? "—")
                 ValueRow(label: language.text("Jobs", "任务目录"), value: model.info?.jobs ?? "—", mono: true)
+                FormRow(
+                    language.text("YAML config", "YAML 配置"),
+                    help: language.text(
+                        "A config file every config-taking job reads before the page's own settings, which take precedence. Leave empty to send none.",
+                        "每个支持配置的任务在页面设置之前读取的配置文件，页面设置优先。留空则不发送。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField(
+                            language.text("Path to a .yaml file", "YAML 文件路径"),
+                            text: $model.configPath
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 360)
+                        Button(language.text("Choose…", "选择…")) {
+                            let yaml = UTType(filenameExtension: "yaml") ?? .data
+                            if let path = chooseFile([yaml, .data]) {
+                                model.configPath = path
+                            }
+                        }
+                    }
+                }
                 Rule()
                 HStack(spacing: 10) {
                     Button {

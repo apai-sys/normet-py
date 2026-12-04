@@ -142,6 +142,9 @@ final class AppModel {
     var connecting = false
     private var launched = false
     var enginePath: String = ""
+    /// A YAML config every job that accepts one reads before the page's own
+    /// flags, which win. Empty sends none.
+    var configPath: String = ""
 
     // Language
     var language: Language = .english
@@ -152,6 +155,9 @@ final class AppModel {
     /// The working table every job reads: the file opened, or the one an attach
     /// and the Exclude box built from it.
     var tablePath: String?
+    /// The table's timestamp column when it is not named `date`; empty picks the
+    /// first name the engine recognises, and `date` is the CLI's default.
+    var dateColumn: String = ""
     var tableReading: String = ""
     /// The file the working table is made from: the table opened, or the last
     /// attach's result (before the Exclude box is applied).
@@ -220,6 +226,10 @@ final class AppModel {
     /// The DML settings the chemistry engines share; 0 keeps the engine's own.
     var chemCutoffDays: Double = 0
     var chemSplits: Int = 0
+    /// The de-weathering engine behind the chemistry species fit: "dml"
+    /// (out-of-fold), "crossfit" or "standard", as `normalise-ox` /
+    /// `normalise-regime` name them.
+    var chemMethod: String = "dml"
     var chemLogTransform = false
     var chemUnpaired = false
     /// Also write the engine's intermediate pairing tables beside the result.
@@ -1836,6 +1846,27 @@ final class AppModel {
         return options
     }
 
+    /// The working table's timestamp column: the analyst's choice, else the
+    /// first of date, datetime, timestamp and time, else the CLI default `date`.
+    var tableDateColumn: String {
+        let chosen = dateColumn.trimmingCharacters(in: .whitespaces)
+        if !chosen.isEmpty { return chosen }
+        // `date` wins over a separate time-of-day column named `time`.
+        for hint in ["date", "datetime", "timestamp", "time"] {
+            if let match = table?.columns.first(where: { $0.lowercased() == hint }) {
+                return match
+            }
+        }
+        return "date"
+    }
+
+    /// `--date-col` for the jobs that read the working table. The default is
+    /// left implicit so an ordinary table's command line is unchanged.
+    var tableDateOptions: [String] {
+        let column = tableDateColumn
+        return column == "date" ? [] : ["--date-col", column]
+    }
+
     func normaliseRequest() -> (command: [String], record: NormaliseRecord)? {
         guard canNormalise else { return nil }
         let engine = effectiveEngine
@@ -1861,7 +1892,7 @@ final class AppModel {
             command += [
                 "--covariates", covariateList.joined(separator: ","),
                 "--resample-vars", resampleList.joined(separator: ","),
-                "--method", "dml", "--backend", fit.backend,
+                "--method", chemMethod, "--backend", fit.backend,
             ] + fit.modelConfigOptions
             if chemCutoffDays > 0 { command += ["--cutoff-days", String(chemCutoffDays)] }
             if chemSplits > 0 { command += ["--n-splits", String(chemSplits)] }
@@ -1898,6 +1929,7 @@ final class AppModel {
                 "--met-vars", resampleList.joined(separator: ","),
                 "--method", chronosMode,
             ]
+            command += tableDateOptions
             if chronosMode == "icn" {
                 command += ["--estimate", chronosEstimate]
                 if chronosLogTransform { command += ["--log-transform"] }
@@ -1941,7 +1973,11 @@ final class AppModel {
         } else {
             guard let trained else { return nil }
             fit = trained.settings
-            command = ["normalise", trained.runPath]
+            // A saved model's draws otherwise inherit the archive's seed; the
+            // page's seed is what the analyst sees on Model.
+            command = [
+                "normalise", trained.runPath, "--seed", String(trained.settings.split.seed),
+            ]
         }
         if !resamplesAllTogether {
             command += ["--resample-vars", resampleList.joined(separator: ",")]
@@ -1987,6 +2023,7 @@ final class AppModel {
             "--met-vars", covariateList.joined(separator: ","),
             "--mode", finetuneMode, "--steps", String(finetuneSteps),
         ]
+        command += tableDateOptions
         if finetuneBatchSize > 0 { command += ["--batch-size", String(finetuneBatchSize)] }
         if finetuneLearningRate > 0 {
             command += ["--learning-rate", String(finetuneLearningRate)]
@@ -2011,6 +2048,7 @@ final class AppModel {
     func backtestRequest() -> [String]? {
         guard canBacktest, let path = tablePath else { return nil }
         var command = ["backtest", path, "--target", fitSettings.target]
+        command += tableDateOptions
         if !covariateList.isEmpty {
             command += ["--met-vars", covariateList.joined(separator: ",")]
         }
@@ -2065,12 +2103,15 @@ final class AppModel {
                 // which the tree path always writes.
                 "--include-diagnostics",
             ]
+            command += tableDateOptions
             let groups = decomposeGroups.trimmingCharacters(in: .whitespacesAndNewlines)
             if !groups.isEmpty { command += ["--groups", groups] }
             if decomposeAttribution != "auto" {
                 command += ["--attribution", decomposeAttribution]
             }
-            if decomposeInteractions { command += ["--interactions"] }
+            if decomposeInteractions {
+                command += ["--interactions", "--interactions-out", "interactions.csv"]
+            }
             if decomposePermutations > 0 {
                 command += ["--n-permutations", String(decomposePermutations)]
             }
@@ -2091,7 +2132,9 @@ final class AppModel {
             let groups = decomposeGroups.trimmingCharacters(in: .whitespacesAndNewlines)
             if !groups.isEmpty { command += ["--groups", groups] }
             if decomposeAttribution != "auto" { command += ["--attribution", decomposeAttribution] }
-            if decomposeInteractions { command += ["--interactions"] }
+            if decomposeInteractions {
+                command += ["--interactions", "--interactions-out", "interactions.csv"]
+            }
             if decomposePermutations > 0 {
                 command += ["--n-permutations", String(decomposePermutations)]
             }
@@ -2120,6 +2163,7 @@ final class AppModel {
                 "--covariates", covariateList.joined(separator: ","),
                 "--k", String(eventsK),
             ]
+            command += tableDateOptions
             command += [
                 "--min-length", String(eventsMinLength),
                 "--seed", String(fitSettings.split.seed),
@@ -2196,7 +2240,26 @@ final class AppModel {
         await start(command, label: "world-model")
     }
 
+    /// The commands whose CLI reads a YAML config; the others would reject the
+    /// flag. `info` takes none, and neither do the result-only renderers.
+    static let configCommands: Set<String> = [
+        "do-all", "train", "normalise", "decompose", "deweather", "finetune",
+        "icn-decompose", "benchmark", "normalise-ox", "normalise-regime",
+        "impute", "backtest", "events", "world-model", "scm", "cv",
+    ]
+
+    /// A job's command with the session's YAML config appended, when the
+    /// command reads one. The page's flags precede it and therefore win.
+    func optionsForRun(_ command: [String]) -> [String] {
+        let config = configPath.trimmingCharacters(in: .whitespaces)
+        guard !config.isEmpty, let name = command.first,
+            Self.configCommands.contains(name)
+        else { return command }
+        return command + ["--config", config]
+    }
+
     private func start(_ command: [String], label: String) async {
+        let command = optionsForRun(command)
         await perform {
             let raw = try await self.call("start", [
                 "command": .array(command.map { .string($0) }),
@@ -2749,10 +2812,16 @@ final class AppModel {
             let reading = try await self.call(
                 "readings", ["path": .string(path), "kind": .string("decomposition")])
             self.decompositionReading = reading["text"]?.stringValue ?? ""
-            // `--interactions` writes its summary beside the decomposition
-            // (`<stem>_interactions.csv`); one left by an earlier run must not
-            // describe this one, so a missing file clears the cards.
-            let summary = (path as NSString).deletingPathExtension + "_interactions.csv"
+            // `--interactions` writes its summary beside the decomposition.
+            // The app asks for `interactions.csv`; a run made outside the app
+            // may still use the CLI's `<stem>_interactions.csv`. One left by an
+            // earlier run must not describe this one, so a missing file clears
+            // the cards.
+            let folder = (path as NSString).deletingLastPathComponent
+            let explicit = (folder as NSString).appendingPathComponent("interactions.csv")
+            let summary =
+                FileManager.default.fileExists(atPath: explicit)
+                ? explicit : (path as NSString).deletingPathExtension + "_interactions.csv"
             self.decompositionInteractions = nil
             self.decompositionInteractionsReading = ""
             if FileManager.default.fileExists(atPath: summary) {
@@ -2983,6 +3052,7 @@ final class AppModel {
         var command = [
             "impute", path, "--target", imputeColumn, "--direction", imputeDirection,
         ]
+        command += tableDateOptions
         if imputeUseMet, !covariateList.isEmpty {
             command += ["--met-vars", covariateList.joined(separator: ",")]
         }
@@ -3040,6 +3110,7 @@ final class AppModel {
         var command = [
             "screen-aq", path, "--target", target, "--negative-action", screenNegative,
         ]
+        command += tableDateOptions
         if screenMaxValue > 0 { command += ["--max-value", String(screenMaxValue)] }
         if screenMinValue != 0 { command += ["--min-value", String(screenMinValue)] }
         let bounds = screenBounds.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3079,9 +3150,10 @@ final class AppModel {
     func lagRequest() -> [String]? {
         guard canLag, let path = tablePath else { return nil }
         var command = ["lag", path, "--target", target, "--max-lag", String(lagMaxLag)]
+        command += tableDateOptions
         let driver = lagDriver.trimmingCharacters(in: .whitespaces)
         if !driver.isEmpty { command += ["--driver", driver] }
-        if !lagPrewhiten { command += ["--no-prewhiten"] }
+        command += [lagPrewhiten ? "--prewhiten" : "--no-prewhiten"]
         if lagMaxAR != 24 { command += ["--max-ar", String(lagMaxAR)] }
         if lagAlpha != 0.05 { command += ["--alpha", String(lagAlpha)] }
         let freq = lagFreq.trimmingCharacters(in: .whitespaces)
