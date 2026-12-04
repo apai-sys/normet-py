@@ -268,6 +268,12 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmSimilarityMethod = "embedding"
     var scmDonutRadii = "0,25,50,100"
     var scmDonutMinDonors = 3
+    var scmScreenMinKm = ""
+    var scmScreenMaxKm = ""
+    var scmScreenSectors = ""
+    var scmScreenNSectors = 8
+    var scmPrepareMinCoverage = 0.65
+    var scmPrepareFreq = "D"
     var scmMLBackend = "flaml"
     var scmMLBudget = 0
     var scmBayesDraws = 1000
@@ -344,6 +350,13 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmSpatialMissing = 0
     var scmDonutPath: String?
     var scmDonutPoints: [SCMDonutPoint] = []
+    var scmScreenPath: String?
+    var scmScreenKept: [String] = []
+    var scmScreenDropped: [String] = []
+    var scmPreparedPath: String?
+    var scmPreparedUnits = 0
+    var scmPreparedRowsPerUnit = 0
+    var scmPreparedDonorRatio: Double?
     var trajectoryFeaturesPath: String?
     var trajectoryFeaturesRows = 0
     var trajectoryFeaturesCount = 0
@@ -448,6 +461,8 @@ extension SessionState {
         case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
         case scmSimilarityMethod, scmDonutRadii, scmDonutMinDonors
+        case scmScreenMinKm, scmScreenMaxKm, scmScreenSectors, scmScreenNSectors
+        case scmPrepareMinCoverage, scmPrepareFreq
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case receptorSeries, receptorValueCol, receptorMethod
@@ -473,6 +488,8 @@ extension SessionState {
         case scmSpatialOffsetKm, scmSpatialBearing, scmSpatialFraction
         case scmSpatialPlaced, scmSpatialMissing
         case scmDonutPath, scmDonutPoints
+        case scmScreenPath, scmScreenKept, scmScreenDropped
+        case scmPreparedPath, scmPreparedUnits, scmPreparedRowsPerUnit, scmPreparedDonorRatio
         case trajectoryFeaturesPath, trajectoryFeaturesRows, trajectoryFeaturesCount
         case receptorGridPath, receptorGridMethodDone
         case receptorGridMatched, receptorGridCells
@@ -766,6 +783,13 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .scmDonutRadii) ?? "0,25,50,100"
         scmDonutMinDonors =
             try c.decodeIfPresent(Int.self, forKey: .scmDonutMinDonors) ?? 3
+        scmScreenMinKm = try c.decodeIfPresent(String.self, forKey: .scmScreenMinKm) ?? ""
+        scmScreenMaxKm = try c.decodeIfPresent(String.self, forKey: .scmScreenMaxKm) ?? ""
+        scmScreenSectors = try c.decodeIfPresent(String.self, forKey: .scmScreenSectors) ?? ""
+        scmScreenNSectors = try c.decodeIfPresent(Int.self, forKey: .scmScreenNSectors) ?? 8
+        scmPrepareMinCoverage =
+            try c.decodeIfPresent(Double.self, forKey: .scmPrepareMinCoverage) ?? 0.65
+        scmPrepareFreq = try c.decodeIfPresent(String.self, forKey: .scmPrepareFreq) ?? "D"
         scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
         scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
         scmBayesDraws = try c.decodeIfPresent(Int.self, forKey: .scmBayesDraws) ?? 1000
@@ -843,6 +867,15 @@ extension SessionState {
         scmDonutPath = try c.decodeIfPresent(String.self, forKey: .scmDonutPath)
         scmDonutPoints =
             try c.decodeIfPresent([SCMDonutPoint].self, forKey: .scmDonutPoints) ?? []
+        scmScreenPath = try c.decodeIfPresent(String.self, forKey: .scmScreenPath)
+        scmScreenKept = try c.decodeIfPresent([String].self, forKey: .scmScreenKept) ?? []
+        scmScreenDropped = try c.decodeIfPresent([String].self, forKey: .scmScreenDropped) ?? []
+        scmPreparedPath = try c.decodeIfPresent(String.self, forKey: .scmPreparedPath)
+        scmPreparedUnits = try c.decodeIfPresent(Int.self, forKey: .scmPreparedUnits) ?? 0
+        scmPreparedRowsPerUnit =
+            try c.decodeIfPresent(Int.self, forKey: .scmPreparedRowsPerUnit) ?? 0
+        scmPreparedDonorRatio =
+            try c.decodeIfPresent(Double.self, forKey: .scmPreparedDonorRatio)
         trajectoryFeaturesPath = try c.decodeIfPresent(String.self, forKey: .trajectoryFeaturesPath)
         trajectoryFeaturesRows = try c.decodeIfPresent(Int.self, forKey: .trajectoryFeaturesRows) ?? 0
         trajectoryFeaturesCount =
@@ -1144,6 +1177,12 @@ extension AppModel {
             scmSimilarityMethod: scmSimilarityMethod,
             scmDonutRadii: scmDonutRadii,
             scmDonutMinDonors: scmDonutMinDonors,
+            scmScreenMinKm: scmScreenMinKm,
+            scmScreenMaxKm: scmScreenMaxKm,
+            scmScreenSectors: scmScreenSectors,
+            scmScreenNSectors: scmScreenNSectors,
+            scmPrepareMinCoverage: scmPrepareMinCoverage,
+            scmPrepareFreq: scmPrepareFreq,
             scmMLBackend: scmMLBackend,
             scmMLBudget: scmMLBudget,
             scmBayesDraws: scmBayesDraws,
@@ -1217,6 +1256,13 @@ extension AppModel {
             scmSpatialMissing: scmSpatialMissing,
             scmDonutPath: scmDonutPath,
             scmDonutPoints: scmDonutPoints,
+            scmScreenPath: scmScreenPath,
+            scmScreenKept: scmScreenKept,
+            scmScreenDropped: scmScreenDropped,
+            scmPreparedPath: scmPreparedPath,
+            scmPreparedUnits: scmPreparedUnits,
+            scmPreparedRowsPerUnit: scmPreparedRowsPerUnit,
+            scmPreparedDonorRatio: scmPreparedDonorRatio,
             trajectoryFeaturesPath: trajectoryFeaturesPath,
             trajectoryFeaturesRows: trajectoryFeaturesRows,
             trajectoryFeaturesCount: trajectoryFeaturesCount,
@@ -1585,6 +1631,12 @@ extension AppModel {
         scmSimilarityMethod = state.scmSimilarityMethod
         scmDonutRadii = state.scmDonutRadii
         scmDonutMinDonors = state.scmDonutMinDonors
+        scmScreenMinKm = state.scmScreenMinKm
+        scmScreenMaxKm = state.scmScreenMaxKm
+        scmScreenSectors = state.scmScreenSectors
+        scmScreenNSectors = state.scmScreenNSectors
+        scmPrepareMinCoverage = state.scmPrepareMinCoverage
+        scmPrepareFreq = state.scmPrepareFreq
         scmMLBackend = state.scmMLBackend
         scmMLBudget = state.scmMLBudget
         scmBayesDraws = state.scmBayesDraws
@@ -1658,6 +1710,13 @@ extension AppModel {
         scmSpatialMissing = state.scmSpatialMissing
         scmDonutPath = state.scmDonutPath
         scmDonutPoints = state.scmDonutPoints
+        scmScreenPath = state.scmScreenPath
+        scmScreenKept = state.scmScreenKept
+        scmScreenDropped = state.scmScreenDropped
+        scmPreparedPath = state.scmPreparedPath
+        scmPreparedUnits = state.scmPreparedUnits
+        scmPreparedRowsPerUnit = state.scmPreparedRowsPerUnit
+        scmPreparedDonorRatio = state.scmPreparedDonorRatio
         trajectoryFeaturesPath = state.trajectoryFeaturesPath
         trajectoryFeaturesRows = state.trajectoryFeaturesRows
         trajectoryFeaturesCount = state.trajectoryFeaturesCount

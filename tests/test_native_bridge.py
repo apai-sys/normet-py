@@ -55,6 +55,8 @@ def test_info_names_the_engine_and_its_commands(bridge):
         "calibration",
         "select-donors",
         "scm-donut",
+        "scm-screen",
+        "prepare-panel",
     ):
         assert command in result["commands"]
 
@@ -1702,6 +1704,92 @@ def test_the_donut_refits_drop_near_donors_and_keep_the_atts(bridge, tmp_path, m
     params["lat_col"] = ""
     with pytest.raises(ValueError, match="latitude and longitude"):
         bridge._scm_donut(params)
+
+
+def test_the_donor_screen_drops_close_units_with_their_reasons(bridge, tmp_path):
+    """The screen is geometric: near donors leave the pool and say why.
+
+    The reply's kept list is what the app's "Use kept as donors" adopts, so
+    the order and the reasons must match the library's own report.
+    """
+    path, _ = _placebo_panel(tmp_path)
+    frame = pd.read_csv(path)
+    fixes = {"A": (51.5, -0.1), "B": (51.6, -0.2), "C": (51.4, 0.0), "D": (51.5, 0.2)}
+    frame["lat"] = frame["ID"].map({k: v[0] for k, v in fixes.items()})
+    frame["lon"] = frame["ID"].map({k: v[1] for k, v in fixes.items()})
+    frame.to_csv(path, index=False)
+
+    params = {
+        "path": str(path),
+        "date_col": "date",
+        "unit_col": "ID",
+        "outcome_col": "value",
+        "treated": "A",
+        "cutoff": "2023-08-01",
+        "donors": ["B", "C", "D"],
+        "lat_col": "lat",
+        "lon_col": "lon",
+        "min_distance_km": 15.0,
+        "exclude_sectors": ["SW"],
+        "n_sectors": 8,
+    }
+    reply = bridge._scm_screen(params)
+    # B and C sit ~13 km from A; D ~21 km (NE by the 8-sector labels), so
+    # the distance window keeps it and the excluded SW sector hits none.
+    assert reply["dropped"] == ["B", "C"]
+    assert reply["kept"] == ["D"]
+    assert reply["reasons"]["B"] == ["within_donut"]
+    assert Path(reply["path"]).name == "scm_donor_screen.csv"
+    assert "drop_reason" in reply["table"]["columns"]
+    assert reply["table"]["rows"] == 3
+
+    params["lat_col"] = ""
+    with pytest.raises(ValueError, match="latitude and longitude"):
+        bridge._scm_screen(params)
+
+
+def test_the_prepared_panel_is_written_dense_and_read_back(bridge, tmp_path):
+    """A ragged panel is coverage-screened and interpolated, not fitted raw.
+
+    The write lands beside the source and the reply's counts summarise the
+    densified panel the app can adopt as the fit's table.
+    """
+    path = tmp_path / "ragged.csv"
+    dates = pd.date_range("2023-08-01", periods=8, freq="D")
+    rows = []
+    for unit in ("A", "B", "C"):
+        for ts in dates:
+            if unit == "B" and ts.day in (3, 4):
+                continue
+            rows.append(
+                {
+                    "date": ts.date().isoformat(),
+                    "ID": unit,
+                    "value": 10.0 + ts.day + (0.1 if unit == "B" else 0.0),
+                }
+            )
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+    reply = bridge._panel_prepare(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "unit_col": "ID",
+            "outcome_col": "value",
+            "treated": "A",
+            "cutoff": "2023-08-05",
+            "min_coverage": 0.5,
+            "freq": "D",
+        }
+    )
+    assert reply["units"] == 3
+    assert reply["rows_per_unit"] == 8
+    assert reply["n_donors"] == 2
+    assert reply["donor_ratio"] == pytest.approx(0.5)
+    assert Path(reply["path"]).name == "scm_prepared_panel.csv"
+    written = pd.read_csv(reply["path"])
+    assert len(written) == 24
+    assert written["value"].notna().all()
 
 
 # A minimal, format-correct HYSPLIT tdump: one backward trajectory, three

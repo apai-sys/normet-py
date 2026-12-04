@@ -40,6 +40,8 @@ normet --help
 | `normet calibration INPUT` | Reliability bins of a predictions table (`nm.calibration_curve`): mean prediction against mean outcome per quantile bin, with bias, RMSE and the observed 10-90 % spread |
 | `normet select-donors PANEL` | Rank candidate donor units by pre-cutoff similarity to the treated unit, as the app's donor-similarity card does; `--method embedding` (Chronos-2 embeddings) or `--method jepa` with `--met-vars` (`nm.jepa_select_donors`), writing the ranked table |
 | `normet scm-donut PANEL` | Donut-hole sensitivity: refit the classic SCM family after excluding every donor inside each `--radii` (km; default 0,25,50,100), with `--lat-col`/`--lon-col` and `--min-donors` (`nm.donut_hole_sensitivity`) |
+| `normet scm-screen PANEL` | Screen the donor pool for SUTVA: drop donors inside `--min-distance-km`, beyond `--max-distance-km` or in `--exclude-sectors` (with `--n-sectors` labels), writing each donor's distance, sector and drop reason (`nm.screen_donors`) |
+| `normet prepare-panel PANEL` | Densify a ragged panel before `scm`: coverage screen (`--min-coverage`), regular grid (`--freq`, `--date-from`/`--date-to`), gap interpolation with `--max-gap`; `--no-split-interpolation` interpolates across the cutoff (`nm.prepare_panel`) |
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
 | `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos|jepa` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction`; `jepa` fits the latent model on `--covariates` and writes its score strip beside `events.csv`; `--value-col long-term` scores the emission decomposition's separated long-term component (`date_unix + emi_base`) |
 | `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
@@ -96,6 +98,11 @@ normet select-donors panel.csv --treated MY1 --cutoff 2019-04-01 \
   --method jepa --met-vars ws,wd,temp,RH,blh --out donors.csv
 normet scm-donut panel.csv --treated MY1 --cutoff 2019-04-01 \
   --radii 0,25,50,100 --lat-col lat --lon-col lon --out donut.csv
+
+# Densify a ragged panel, then screen the pool the fit may borrow from
+normet prepare-panel ragged.csv --treated MY1 --cutoff 2019-04-01 --out dense.csv
+normet scm-screen dense.csv --treated MY1 --min-distance-km 5 --exclude-sectors N,NE \
+  --lat-col lat --lon-col lon --out screen.csv
 
 # Zero-shot de-weathering with Chronos-2 (needs normet[foundation])
 normet deweather my_site.csv \

@@ -1097,6 +1097,153 @@ def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
 
 
 @needs_click
+def test_cli_scm_screen_forwards_the_geometric_cuts(monkeypatch, tmp_path):
+    """`scm-screen` forwards the distance window, sectors and sector count.
+
+    The default donor pool is every non-treated unit, and the summary's
+    ``drop_reason`` column is what the app shows beside each unit.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    panel = tmp_path / "panel.csv"
+    dates = pd.date_range("2023-01-01", periods=50, freq="D")
+    pd.DataFrame(
+        {
+            "date": list(dates) * 3,
+            "ID": ["T"] * 50 + ["A"] * 50 + ["B"] * 50,
+            "value": [1.0] * 150,
+            "lat": [51.5] * 150,
+            "lon": [0.1] * 150,
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def fake_screen(df, donors, treated, **kw):
+        seen["donors"] = donors
+        seen["treated"] = treated
+        seen.update(kw)
+        return {
+            "kept_donors": ["B"],
+            "dropped_donors": ["A"],
+            "reasons": {"A": ["within_donut"]},
+            "summary": pd.DataFrame(
+                {
+                    "donor": ["A", "B"],
+                    "distance_km": [1.0, 30.0],
+                    "bearing_deg": [0.0, 90.0],
+                    "sector": ["N", "E"],
+                    "kept": [False, True],
+                    "drop_reason": ["within_donut", ""],
+                }
+            ).set_index("donor"),
+        }
+
+    monkeypatch.setattr(normet, "screen_donors", fake_screen)
+    out_csv = tmp_path / "screen.csv"
+    r = CliRunner().invoke(
+        _build_cli(),
+        [
+            "scm-screen",
+            str(panel),
+            "--treated",
+            "T",
+            "--min-distance-km",
+            "5",
+            "--max-distance-km",
+            "100",
+            "--exclude-sectors",
+            "N,NE",
+            "--n-sectors",
+            "6",
+            "--lat-col",
+            "lat",
+            "--lon-col",
+            "lon",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["donors"] == ["A", "B"]
+    assert seen["treated"] == "T"
+    assert seen["min_distance_km"] == 5.0
+    assert seen["max_distance_km"] == 100.0
+    assert seen["exclude_sectors"] == ["N", "NE"]
+    assert seen["n_sectors"] == 6
+    assert seen["lat_col"] == "lat" and seen["lon_col"] == "lon"
+    assert "kept 1/2 donors" in r.output
+    assert "dropped: A (within_donut)" in r.output
+    written = pd.read_csv(out_csv)
+    assert len(written) == 2 and "drop_reason" in written.columns
+
+
+@needs_click
+def test_cli_prepare_panel_densifies_and_reports_the_ratio(monkeypatch, tmp_path):
+    """`prepare-panel` forwards its dials and quotes the densified counts."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    panel = tmp_path / "panel.csv"
+    pd.DataFrame(
+        {
+            "date": ["2023-01-01", "2023-01-02", "2023-01-01", "2023-01-02"],
+            "ID": ["T", "T", "A", "A"],
+            "value": [1.0, 1.0, 2.0, 2.0],
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def fake_prepare(df, **kw):
+        seen.update(kw)
+        out = pd.DataFrame(
+            {
+                "date": ["2023-01-01", "2023-01-02"] * 2,
+                "ID": ["T", "T", "A", "A"],
+                "value": [1.0, 1.0, 2.0, 2.0],
+            }
+        )
+        out.attrs["donor_ratio"] = 0.25
+        return out
+
+    monkeypatch.setattr(normet, "prepare_panel", fake_prepare)
+    out_csv = tmp_path / "prepared.csv"
+    r = CliRunner().invoke(
+        _build_cli(),
+        [
+            "prepare-panel",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2023-01-02",
+            "--min-coverage",
+            "0.5",
+            "--freq",
+            "W",
+            "--no-split-interpolation",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["min_coverage"] == 0.5
+    assert seen["freq"] == "W"
+    assert seen["split_interpolation"] is False
+    assert seen["treated_unit"] == "T"
+    assert "2 units, 2 rows/unit, donor_ratio=0.25" in r.output
+    assert len(pd.read_csv(out_csv)) == 4
+
+
+@needs_click
 def test_cli_scm_mlscm_forwards_the_automl_dials(monkeypatch, tmp_path):
     """`scm --backend mlscm` sends the AutoML backend and JSON settings.
 

@@ -1484,6 +1484,44 @@ struct RunSettingsTests {
         #expect(model.scmDonutParams()?["backend"] == .string("sdid"))
     }
 
+    @Test func the_donor_screen_and_panel_preparation_carry_their_dials() throws {
+        let model = model()
+        #expect(model.scmScreenParams() == nil)
+        #expect(model.scmPrepareParams() == nil)
+        model.panelPath = "/tmp/panel.csv"
+        model.treatedUnit = "A"
+        model.cutoff = "2023-04-01"
+
+        // The screen is geometric: without the coordinates there is nothing
+        // to measure.
+        #expect(model.scmScreenParams() == nil)
+        model.scmLatCol = "lat"
+        model.scmLonCol = "lon"
+        let screen = try #require(model.scmScreenParams())
+        #expect(screen["n_sectors"] == .int(8))
+        #expect(screen["min_distance_km"] == nil && screen["max_distance_km"] == nil)
+        #expect(screen["exclude_sectors"] == nil)
+        model.scmScreenMinKm = "5"
+        model.scmScreenMaxKm = " 120 "
+        model.scmScreenSectors = "N, NE"
+        model.scmScreenNSectors = 6
+        let cut = try #require(model.scmScreenParams())
+        #expect(cut["min_distance_km"] == .double(5))
+        #expect(cut["max_distance_km"] == .double(120))
+        #expect(cut["exclude_sectors"] == .array([.string("N"), .string("NE")]))
+        #expect(cut["n_sectors"] == .int(6))
+
+        // The preparation rides the fit's schema and adds the coverage floor
+        // and grid frequency.
+        let prepare = try #require(model.scmPrepareParams())
+        #expect(prepare["min_coverage"] == .double(0.65))
+        #expect(prepare["freq"] == .string("D"))
+        model.scmPrepareMinCoverage = 0.9
+        model.scmPrepareFreq = "W"
+        #expect(model.scmPrepareParams()?["min_coverage"] == .double(0.9))
+        #expect(model.scmPrepareParams()?["freq"] == .string("W"))
+    }
+
     @Test func the_analysis_dials_reach_their_handlers() throws {
         let model = model()
 

@@ -3392,6 +3392,152 @@ def _build_cli() -> Any:
         _save_table(table, Path(cfg["out_path"]))
         click.echo(f"[scm-donut] {len(table)} specifications -> {cfg['out_path']}")
 
+    # ---- scm-screen ----
+    @cli.command("scm-screen")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--treated", required=False, help="Treated unit identifier.")
+    @click.option("--donors", help="Comma-separated donor pool. If omitted, all non-treated units.")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--unit-col", "unit_col", default=None)
+    @click.option("--outcome-col", "outcome_col", default=None)
+    @click.option("--lat-col", "lat_col", default=None, help="Latitude column (default lat).")
+    @click.option("--lon-col", "lon_col", default=None, help="Longitude column (default lon).")
+    @click.option(
+        "--min-distance-km",
+        "min_distance_km",
+        type=float,
+        default=None,
+        help="Drop donors closer than this (the donut hole).",
+    )
+    @click.option(
+        "--max-distance-km",
+        "max_distance_km",
+        type=float,
+        default=None,
+        help="Drop donors farther than this.",
+    )
+    @click.option(
+        "--exclude-sectors",
+        "exclude_sectors",
+        default=None,
+        help="Comma-separated compass sectors to drop, e.g. N,NE.",
+    )
+    @click.option(
+        "--n-sectors", "n_sectors", type=int, default=None, help="Sector count (default 8)."
+    )
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def scm_screen_cmd(input: Path, **opts: Any) -> None:
+        """Screen the donor pool for distance and compass-sector overlap."""
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        treated = _require_option(cfg, "treated", "--treated")
+        df = _load_table(input)
+        unit_col = cfg.get("unit_col") or "ID"
+        donors = _split_csv(cfg.get("donors"))
+        if not donors:
+            donors = [
+                str(u) for u in sorted(df[unit_col].astype(str).unique()) if str(u) != treated
+            ]
+        from .. import screen_donors
+
+        result = screen_donors(
+            df,
+            donors,
+            treated,
+            unit_col=unit_col,
+            lat_col=cfg.get("lat_col") or "lat",
+            lon_col=cfg.get("lon_col") or "lon",
+            min_distance_km=cfg.get("min_distance_km"),
+            max_distance_km=cfg.get("max_distance_km"),
+            exclude_sectors=_split_csv(cfg.get("exclude_sectors")) or None,
+            n_sectors=int(cfg.get("n_sectors") or 8),
+        )
+        _save_table(result["summary"].reset_index(), Path(cfg["out_path"]))
+        click.echo(
+            f"[scm-screen] kept {len(result['kept_donors'])}/{len(donors)} donors -> "
+            f"{cfg['out_path']}"
+        )
+        if result["dropped_donors"]:
+            click.echo(
+                "[scm-screen] dropped: "
+                + ", ".join(
+                    f"{d} ({','.join(result['reasons'].get(d, []))})"
+                    for d in result["dropped_donors"]
+                )
+            )
+
+    # ---- prepare-panel ----
+    @cli.command("prepare-panel")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--treated", required=False, help="Treated unit identifier (always kept).")
+    @click.option("--cutoff", required=False, help="Cutoff date (YYYY-MM-DD).")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--unit-col", "unit_col", default=None)
+    @click.option("--outcome-col", "outcome_col", default=None)
+    @click.option(
+        "--min-coverage",
+        "min_coverage",
+        type=float,
+        default=None,
+        help="Minimum non-missing fraction per window (default 0.65).",
+    )
+    @click.option(
+        "--date-from", "date_from", default=None, help="Dense grid start (default data min)."
+    )
+    @click.option("--date-to", "date_to", default=None, help="Dense grid end (default data max).")
+    @click.option("--freq", default=None, help="Dense grid frequency (default D).")
+    @click.option(
+        "--max-donor-ratio",
+        "max_donor_ratio",
+        type=float,
+        default=None,
+        help="Warn above donors/pre-period rows (default 0.3).",
+    )
+    @click.option(
+        "--max-gap",
+        "max_gap",
+        type=int,
+        default=None,
+        help="Longest interpolated gap in grid steps (default all).",
+    )
+    @click.option(
+        "--no-split-interpolation",
+        "no_split_interpolation",
+        is_flag=True,
+        default=False,
+        help="Interpolate across the cutoff instead of per segment.",
+    )
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def prepare_panel_cmd(input: Path, **opts: Any) -> None:
+        """Densify a ragged panel for the SCM fit."""
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        cutoff = _require_option(cfg, "cutoff", "--cutoff")
+        df = _load_table(input)
+        unit_col = cfg.get("unit_col") or "ID"
+        from .. import prepare_panel
+
+        kwargs: dict[str, Any] = {
+            "date_col": cfg.get("date_col") or "date",
+            "unit_col": unit_col,
+            "outcome_col": cfg.get("outcome_col") or "value",
+            "cutoff_date": cutoff,
+            "treated_unit": cfg.get("treated") or None,
+            "freq": cfg.get("freq") or "D",
+            "split_interpolation": not bool(cfg.get("no_split_interpolation")),
+        }
+        for key in ("min_coverage", "date_from", "date_to", "max_donor_ratio", "max_gap"):
+            if cfg.get(key) is not None:
+                kwargs[key] = cfg[key]
+        panel = prepare_panel(df, **kwargs)
+        _save_table(panel, Path(cfg["out_path"]))
+        units = int(panel[unit_col].nunique())
+        ratio = float(panel.attrs.get("donor_ratio", float("nan")))
+        click.echo(
+            f"[prepare-panel] {units} units, {len(panel) // max(units, 1)} rows/unit, "
+            f"donor_ratio={ratio:.2f} -> {cfg['out_path']}"
+        )
+
     # ---- cv ----
     @cli.command("cv")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

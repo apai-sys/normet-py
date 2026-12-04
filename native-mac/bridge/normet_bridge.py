@@ -2302,6 +2302,86 @@ def _scm_donut(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _scm_screen(params: dict[str, Any]) -> dict[str, Any]:
+    """Screen the donor pool for spatial proximity and sector overlap.
+
+    A donor inside ``min_distance_km`` (the donut), beyond
+    ``max_distance_km`` or in an excluded compass sector is dropped with its
+    reason, so the fit's pool honours SUTVA before the weights are trusted.
+    The reply's ``kept`` list is what "Use as donors" adopts.
+    """
+    from normet import screen_donors
+
+    path, frame, _date_col, unit_col, _outcome_col, donors, _cutoff, _backend = _scm_panel(params)
+    lat_col = str(params.get("lat_col") or "")
+    lon_col = str(params.get("lon_col") or "")
+    if not lat_col or not lon_col:
+        raise ValueError("the donor screen needs the panel's latitude and longitude columns")
+
+    def _km(key: str) -> float | None:
+        value = params.get(key)
+        return None if value is None else float(value)
+
+    sectors = [str(s) for s in (params.get("exclude_sectors") or [])]
+    result = screen_donors(
+        frame,
+        donors,
+        str(params["treated"]),
+        unit_col=unit_col,
+        lat_col=lat_col,
+        lon_col=lon_col,
+        min_distance_km=_km("min_distance_km"),
+        max_distance_km=_km("max_distance_km"),
+        exclude_sectors=sectors or None,
+        n_sectors=int(params.get("n_sectors") or 8),
+    )
+    table = result["summary"].reset_index()
+    written = _write_beside(path, "scm_donor_screen.csv", table, index=False)
+    return {
+        "path": written,
+        "table": _load({"path": written}),
+        "kept": result["kept_donors"],
+        "dropped": result["dropped_donors"],
+        "reasons": result["reasons"],
+    }
+
+
+def _panel_prepare(params: dict[str, Any]) -> dict[str, Any]:
+    """Densify a ragged panel for the SCM fit.
+
+    The ridge fit needs a dense pre-period, so this coverage-screens the
+    donors, resamples onto a regular grid and interpolates the small gaps
+    (split at the cutoff by default). The prepared long panel is written
+    beside the source and its counts replied for the card.
+    """
+    from normet import prepare_panel
+
+    path, frame, date_col, unit_col, outcome_col, _donors, cutoff, _backend = _scm_panel(params)
+    kwargs: dict[str, Any] = {
+        "date_col": date_col,
+        "unit_col": unit_col,
+        "outcome_col": outcome_col,
+        "cutoff_date": cutoff,
+        "treated_unit": str(params.get("treated") or "") or None,
+        "freq": str(params.get("freq") or "D"),
+        "split_interpolation": bool(params.get("split_interpolation", True)),
+    }
+    for key in ("min_coverage", "date_from", "date_to", "max_donor_ratio", "max_gap"):
+        if params.get(key) is not None:
+            kwargs[key] = params[key]
+    panel = prepare_panel(frame, **kwargs)
+    units = int(panel[unit_col].nunique())
+    written = _write_beside(path, "scm_prepared_panel.csv", panel, index=False)
+    return {
+        "path": written,
+        "table": _load({"path": written}),
+        "units": units,
+        "rows_per_unit": int(len(panel) // max(units, 1)),
+        "donor_ratio": float(panel.attrs.get("donor_ratio", float("nan"))),
+        "n_donors": int(panel.attrs.get("n_donors", 0)),
+    }
+
+
 def _scm_spatial(params: dict[str, Any]) -> dict[str, Any]:
     """Each donor's distance and bearing from the treated unit, and the pool's
     compass coverage — the Qt window's Spatial tab, as a table and a reading."""
@@ -3404,6 +3484,8 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "cluster-trajectories",
             "scm",
             "scm-donut",
+            "scm-screen",
+            "prepare-panel",
             "select-donors",
             "cv",
             "impute",
@@ -3521,6 +3603,8 @@ ASYNC_METHODS = frozenset(
         "scm_uncertainty",
         "scm_similarity",
         "scm_donut",
+        "scm_screen",
+        "scm_prepare",
         "trajectory_features",
         "receptor_grid",
         "gdas1_fetch",
@@ -3581,6 +3665,8 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_uncertainty": _scm_uncertainty,
     "scm_similarity": _scm_similarity,
     "scm_donut": _scm_donut,
+    "scm_screen": _scm_screen,
+    "scm_prepare": _panel_prepare,
     "scm_spatial": _scm_spatial,
     "trajectory_features": _trajectory_features,
     "receptor_grid": _receptor_grid,

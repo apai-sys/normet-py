@@ -735,6 +735,16 @@ final class AppModel {
     /// full pool) and the smallest pool a specification may keep.
     var scmDonutRadii = "0,25,50,100"
     var scmDonutMinDonors = 3
+    /// The donor screen's geometric cuts (empty fields mean no cut) and the
+    /// compass-sector count its bearing labels use.
+    var scmScreenMinKm = ""
+    var scmScreenMaxKm = ""
+    var scmScreenSectors = ""
+    var scmScreenNSectors = 8
+    /// The prepared-panel dials: the coverage floor and the dense grid's
+    /// frequency (the other knobs stay at prepare_panel's defaults).
+    var scmPrepareMinCoverage = 0.65
+    var scmPrepareFreq = "D"
     // The inference checks' results. The tables are rebuilt from their paths
     // on restore; the numbers a path cannot carry are kept beside it.
     var scmConformalATT: Double?
@@ -777,6 +787,19 @@ final class AppModel {
     var scmDonutTable: TableSummary?
     var scmDonutPath: String?
     var scmDonutPoints: [SCMDonutPoint] = []
+    /// The donor screen's result: the summary table (each donor's distance,
+    /// sector and drop reason) and the two pools it sorted.
+    var scmScreenTable: TableSummary?
+    var scmScreenPath: String?
+    var scmScreenKept: [String] = []
+    var scmScreenDropped: [String] = []
+    /// The densified panel the prepare action wrote, ready to become the
+    /// fit's panel table.
+    var scmPreparedPath: String?
+    var scmPreparedTable: TableSummary?
+    var scmPreparedUnits = 0
+    var scmPreparedRowsPerUnit = 0
+    var scmPreparedDonorRatio: Double?
     // Trajectory preprocessing: the Qt trajectory window's Build and
     // receptor-grid steps, reading the tdump files the cluster card names.
     var trajPrefix = "traj_"
@@ -1089,6 +1112,15 @@ final class AppModel {
         scmDonutTable = nil
         scmDonutPath = nil
         scmDonutPoints = []
+        scmScreenTable = nil
+        scmScreenPath = nil
+        scmScreenKept = []
+        scmScreenDropped = []
+        scmPreparedPath = nil
+        scmPreparedTable = nil
+        scmPreparedUnits = 0
+        scmPreparedRowsPerUnit = 0
+        scmPreparedDonorRatio = nil
         trajectoryFeaturesTable = nil
         trajectoryFeaturesPath = nil
         trajectoryFeaturesRows = 0
@@ -1218,6 +1250,25 @@ final class AppModel {
                 self.scmDonutPath = path
                 self.scmDonutPoints = state.scmDonutPoints
                 self.scmDonutTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmScreenPath, exists(path) {
+            await perform {
+                self.scmScreenPath = path
+                self.scmScreenKept = state.scmScreenKept
+                self.scmScreenDropped = state.scmScreenDropped
+                self.scmScreenTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmPreparedPath, exists(path) {
+            await perform {
+                self.scmPreparedPath = path
+                self.scmPreparedUnits = state.scmPreparedUnits
+                self.scmPreparedRowsPerUnit = state.scmPreparedRowsPerUnit
+                self.scmPreparedDonorRatio = state.scmPreparedDonorRatio
+                self.scmPreparedTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -2609,6 +2660,15 @@ final class AppModel {
             scmDonutTable = nil
             scmDonutPath = nil
             scmDonutPoints = []
+            scmScreenTable = nil
+            scmScreenPath = nil
+            scmScreenKept = []
+            scmScreenDropped = []
+            scmPreparedPath = nil
+            scmPreparedTable = nil
+            scmPreparedUnits = 0
+            scmPreparedRowsPerUnit = 0
+            scmPreparedDonorRatio = nil
         case "benchmark":
             benchSeries = nil
             benchmarkSeriesPath = nil
@@ -4361,6 +4421,39 @@ final class AppModel {
         return params
     }
 
+    /// The donor screen's cuts are all optional; the screen still lists each
+    /// donor's distance and sector. The coordinates, however, are the
+    /// screen's whole geometry, so an empty field keeps it off.
+    func scmScreenParams() -> [String: JSONValue]? {
+        guard var params = scmCheckParams(), !scmLatCol.isEmpty, !scmLonCol.isEmpty else {
+            return nil
+        }
+        if let minKm = Double(scmScreenMinKm.trimmingCharacters(in: .whitespaces)) {
+            params["min_distance_km"] = .double(minKm)
+        }
+        if let maxKm = Double(scmScreenMaxKm.trimmingCharacters(in: .whitespaces)) {
+            params["max_distance_km"] = .double(maxKm)
+        }
+        let sectors = scmScreenSectors
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !sectors.isEmpty {
+            params["exclude_sectors"] = .array(sectors.map { .string($0) })
+        }
+        params["n_sectors"] = .int(scmScreenNSectors)
+        return params
+    }
+
+    /// The panel preparation reads the same schema and cutoff as the fit;
+    /// the coverage floor and grid frequency are the two dials it adds.
+    func scmPrepareParams() -> [String: JSONValue]? {
+        guard var params = scmCheckParams() else { return nil }
+        params["min_coverage"] = .double(scmPrepareMinCoverage)
+        params["freq"] = .string(scmPrepareFreq.isEmpty ? "D" : scmPrepareFreq)
+        return params
+    }
+
     /// The donor layout needs the panel's coordinates; without them there is
     /// no reading to draw.
     func scmSpatialParams() -> [String: JSONValue]? {
@@ -4446,6 +4539,44 @@ final class AppModel {
             self.scmDonutPath = raw["path"]?.stringValue
             self.scmDonutPoints = raw["points"]?.arrayValue?.compactMap(SCMDonutPoint.init) ?? []
         }
+    }
+
+    func runSCMSCREEN() async {
+        guard let params = scmScreenParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_screen", params)
+            self.scmScreenTable = TableSummary(raw["table"] ?? .null)
+            self.scmScreenPath = raw["path"]?.stringValue
+            self.scmScreenKept = raw["kept"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.scmScreenDropped = raw["dropped"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+    }
+
+    /// Adopt the screen's surviving units as the donor pool: as with the
+    /// ranking, the table only advises until the pool names them.
+    func useScreenedDonors() {
+        guard !scmScreenKept.isEmpty else { return }
+        scmDonors = scmScreenKept.joined(separator: ", ")
+    }
+
+    func runSCMPREPARE() async {
+        guard let params = scmPrepareParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_prepare", params)
+            self.scmPreparedTable = TableSummary(raw["table"] ?? .null)
+            self.scmPreparedPath = raw["path"]?.stringValue
+            self.scmPreparedUnits = raw["units"]?.intValue ?? 0
+            self.scmPreparedRowsPerUnit = raw["rows_per_unit"]?.intValue ?? 0
+            self.scmPreparedDonorRatio = raw["donor_ratio"]?.doubleValue
+        }
+    }
+
+    /// Adopt the prepared panel as the fit's panel table. Densification
+    /// keeps the schema and the treated unit, so neither is cleared.
+    func usePreparedPanel() {
+        guard let path = scmPreparedPath else { return }
+        panelPath = path
+        scmSeries = nil
     }
 
     /// Adopt the ranking's first units as the donor pool: the similarity

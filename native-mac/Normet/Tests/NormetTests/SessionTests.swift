@@ -237,6 +237,12 @@ struct SessionTests {
         state.scmSimilarityMethod = "jepa"
         state.scmDonutRadii = "0,30"
         state.scmDonutMinDonors = 4
+        state.scmScreenMinKm = "5"
+        state.scmScreenMaxKm = "120"
+        state.scmScreenSectors = "N,NE"
+        state.scmScreenNSectors = 6
+        state.scmPrepareMinCoverage = 0.8
+        state.scmPrepareFreq = "W"
         state.scmMLBackend = "lightgbm"
         state.scmMLBudget = 50
         state.scmBayesDraws = 400
@@ -275,6 +281,13 @@ struct SessionTests {
             SCMDonutPoint(
                 spec: "donut>=25km", radiusKm: 25, att: -2.6, nDonors: 2, nDropped: 1),
         ]
+        state.scmScreenPath = "/runs/scm_donor_screen.csv"
+        state.scmScreenKept = ["B", "C"]
+        state.scmScreenDropped = ["D"]
+        state.scmPreparedPath = "/runs/scm_prepared_panel.csv"
+        state.scmPreparedUnits = 4
+        state.scmPreparedRowsPerUnit = 456
+        state.scmPreparedDonorRatio = 0.02
         state.trajPrefix = "tr_"
         state.trajPhysics = false
         state.trajMinHours = 24
@@ -384,6 +397,12 @@ struct SessionTests {
         #expect(json["scmSimilarityMethod"] as? String == "jepa")
         #expect(json["scmDonutRadii"] as? String == "0,30")
         #expect(json["scmDonutMinDonors"] as? Int == 4)
+        #expect(json["scmScreenMinKm"] as? String == "5")
+        #expect(json["scmScreenMaxKm"] as? String == "120")
+        #expect(json["scmScreenSectors"] as? String == "N,NE")
+        #expect(json["scmScreenNSectors"] as? Int == 6)
+        #expect(json["scmPrepareMinCoverage"] as? Double == 0.8)
+        #expect(json["scmPrepareFreq"] as? String == "W")
         #expect(json["scmMLBackend"] as? String == "lightgbm")
         #expect(json["scmMLBudget"] as? Int == 50)
         #expect(json["scmBayesDraws"] as? Int == 400)
@@ -407,6 +426,11 @@ struct SessionTests {
         #expect(donut?.last?["spec"] as? String == "donut>=25km")
         #expect(donut?.last?["att"] as? Double == -2.6)
         #expect(donut?.last?["nDropped"] as? Int == 1)
+        #expect(json["scmScreenKept"] as? [String] == ["B", "C"])
+        #expect(json["scmScreenDropped"] as? [String] == ["D"])
+        #expect(json["scmPreparedUnits"] as? Int == 4)
+        #expect(json["scmPreparedRowsPerUnit"] as? Int == 456)
+        #expect(json["scmPreparedDonorRatio"] as? Double == 0.02)
         #expect(json["trajPrefix"] as? String == "tr_")
         #expect(json["receptorMethod"] as? String == "wpscf")
         #expect(json["trajectoryFeaturesRows"] as? Int == 120)
@@ -472,6 +496,14 @@ struct SessionTests {
             state.scmSimilarityMethod == "embedding" && state.scmDonutRadii == "0,25,50,100")
         #expect(state.scmDonutMinDonors == 3 && state.scmDonutPath == nil)
         #expect(state.scmDonutPoints.isEmpty)
+        #expect(
+            state.scmScreenMinKm == "" && state.scmScreenMaxKm == ""
+                && state.scmScreenSectors == "" && state.scmScreenNSectors == 8)
+        #expect(state.scmPrepareMinCoverage == 0.65 && state.scmPrepareFreq == "D")
+        #expect(
+            state.scmScreenPath == nil && state.scmScreenKept == []
+                && state.scmScreenDropped == [])
+        #expect(state.scmPreparedPath == nil && state.scmPreparedDonorRatio == nil)
         #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
         #expect(state.scmBayesDraws == 1000)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)

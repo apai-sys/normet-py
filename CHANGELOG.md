@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Ragged panels and donor SUTVA checks reach every surface.**
+  `normet prepare-panel` coverage-screens donors, resamples onto a regular
+  grid and interpolates the small gaps (split at the cutoff), writing the
+  densified long panel; `normet scm-screen` drops donors inside a minimum
+  distance, beyond a maximum distance or in excluded compass sectors and
+  reports each drop reason. The app's SCM page gains a Panel preparation
+  card (`normet.prepare_panel`) that can adopt the densified file as the
+  fit's panel, and a Donor screen card (`normet.screen_donors`) whose kept
+  pool becomes the donor list in one action.
 - **Donor ranking and donut-hole sensitivity reach every surface.** The app's
   Donor similarity card can rank units by the deweathered JEPA latent dynamics
   (`normet.jepa_select_donors`) as well as Chronos-2 embeddings — the JEPA

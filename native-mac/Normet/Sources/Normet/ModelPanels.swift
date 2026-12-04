@@ -1395,6 +1395,7 @@ struct SCMPanel: View {
                     Task { await model.runSCM() }
                 }
             }
+            preparePanelCard
             if let series = model.scmSeries {
                 // The Bayesian fit carries its posterior predictive bands in
                 // the same table; they are drawn dashed around the mean path.
@@ -1421,6 +1422,7 @@ struct SCMPanel: View {
             inferenceCard
             robustnessCard
             similarityCard
+            screenCard
             spatialCard
             donutCard
             if !model.scmReadingText.isEmpty {
@@ -1710,6 +1712,152 @@ struct SCMPanel: View {
                 PreviewGrid(columns: table.columns, rows: table.preview)
             }
         }
+    }
+
+    /// Densify the panel before the fit: a ragged sensor network otherwise
+    /// collapses the ridge fit's dense pre-period. The prepared long panel
+    /// can become the page's panel in one action.
+    private var preparePanelCard: some View {
+        Card(
+            language.text("Panel preparation", "面板预处理"),
+            subtitle: language.text(
+                "Screens donors by coverage, resamples onto a regular grid and interpolates the small gaps (split at the cutoff), so a ragged panel still has a dense pre-period.",
+                "按覆盖率筛选供体，重采样到规则网格并插值小缺口（在断点处分段），让残缺面板仍有稠密的断点前段。")
+        ) {
+            FormRow(
+                language.text("Smallest coverage", "最小覆盖率"),
+                help: language.text(
+                    "A donor must have at least this fraction of non-missing readings in both the pre- and post-cutoff windows; the treated unit is always kept.",
+                    "供体在断点前、后两段都须达到该非缺失比例；处理单元始终保留。")
+            ) {
+                DecimalField(
+                    label: language.text("Coverage", "覆盖率"),
+                    value: $model.scmPrepareMinCoverage)
+            }
+            FormRow(
+                language.text("Grid frequency", "网格频率"),
+                help: language.text(
+                    "The dense grid's pandas offset alias, as prepare_panel takes it (D, W, h, ...).",
+                    "稠密网格的 pandas 偏移别名，与 prepare_panel 一致（D、W、h 等）。")
+            ) {
+                TextField("D", text: $model.scmPrepareFreq)
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .frame(maxWidth: 100)
+            }
+            ActionRow(
+                title: language.text("Prepare the panel", "预处理面板"),
+                symbol: "square.grid.3x3",
+                hint: model.scmPrepareParams() == nil ? missing : "",
+                running: model.busy,
+                disabled: model.scmPrepareParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMPREPARE() }
+            }
+            if let table = model.scmPreparedTable {
+                HStack(spacing: 12) {
+                    Text(
+                        language.text(
+                            "\(model.scmPreparedUnits) units · \(model.scmPreparedRowsPerUnit) rows/unit",
+                            "\(model.scmPreparedUnits) 个单元 · 每单元 \(model.scmPreparedRowsPerUnit) 行")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Text(
+                        model.scmPreparedDonorRatio.map {
+                            String(format: language.text("donor ratio %.2f", "供体比 %.2f"), $0)
+                        } ?? "—"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Button(language.text("Use as the panel", "用作面板")) {
+                        model.usePreparedPanel()
+                    }
+                    .disabled(model.scmPreparedPath == nil || model.busy)
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// Screen the donor pool for SUTVA: close neighbours, distant units and
+    /// excluded compass sectors are dropped with reasons, and the survivors
+    /// can become the fit's pool in one action.
+    private var screenCard: some View {
+        Card(
+            language.text("Donor screen", "供体筛选"),
+            subtitle: language.text(
+                "Drops donors inside the minimum distance, beyond the maximum distance or in excluded compass sectors — the pool the counterfactual may borrow from.",
+                "剔除过近、过远或位于被排除罗盘扇区的供体——反事实可借用的池。")
+        ) {
+            FormRow(
+                language.text("Distance window", "距离窗口"),
+                help: language.text(
+                    "Minimum and maximum great-circle distance in km; an empty field keeps that bound open.",
+                    "最小与最大大圆距离（公里）；留空则该边界不限。")
+            ) {
+                HStack(spacing: 8) {
+                    TextField(language.text("min km", "最小 km"), text: $model.scmScreenMinKm)
+                    TextField(language.text("max km", "最大 km"), text: $model.scmScreenMaxKm)
+                }
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+                .frame(maxWidth: 220)
+            }
+            FormRow(
+                language.text("Excluded sectors", "排除扇区"),
+                help: language.text(
+                    "Comma-separated compass sectors (N, NE, E, …); the sector count labels them, 8 gives the compass names.",
+                    "逗号分隔的罗盘扇区（N、NE、E……）；扇区数量决定标签，8 使用罗盘名称。")
+            ) {
+                HStack(spacing: 10) {
+                    TextField("N, NE", text: $model.scmScreenSectors)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 140)
+                    NumberStepper(
+                        label: language.text("Sectors", "扇区数"),
+                        value: $model.scmScreenNSectors, range: 4...16)
+                }
+            }
+            ActionRow(
+                title: language.text("Screen the donor pool", "筛选供体池"),
+                symbol: "line.3.horizontal.decrease.circle",
+                hint: model.scmScreenParams() == nil ? screenMissing : "",
+                running: model.busy,
+                disabled: model.scmScreenParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMSCREEN() }
+            }
+            if model.scmScreenTable != nil {
+                HStack(spacing: 12) {
+                    Text(
+                        language.text(
+                            "Kept \(model.scmScreenKept.count) · dropped \(model.scmScreenDropped.count)",
+                            "保留 \(model.scmScreenKept.count) · 剔除 \(model.scmScreenDropped.count)")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Button(language.text("Use kept as donors", "保留项用作供体")) {
+                        model.useScreenedDonors()
+                    }
+                    .disabled(model.scmScreenKept.isEmpty || model.busy)
+                }
+                if let table = model.scmScreenTable {
+                    PreviewGrid(columns: table.columns, rows: table.preview)
+                }
+            }
+        }
+    }
+
+    /// Why the donor screen is off: the screen is geometric, so it needs the
+    /// coordinates; the rest is the fit's own schema.
+    private var screenMissing: String {
+        if model.scmLatCol.isEmpty || model.scmLonCol.isEmpty {
+            return language.text(
+                "Name the panel's latitude and longitude columns first",
+                "请先填写面板的纬度与经度列")
+        }
+        return missing
     }
 
     /// Donor similarity: Chronos-2 embeddings of the pre-period, or the
