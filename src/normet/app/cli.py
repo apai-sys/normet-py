@@ -370,6 +370,21 @@ def _build_cli() -> Any:
         "orthogonal Double-ML estimator (blocked out-of-fold).",
     )
     @click.option(
+        "--cross-fit/--no-cross-fit",
+        "cross_fit",
+        default=None,
+        help="Temporally blocked, embargoed out-of-fold normalisation "
+        "(nm.crossfit_normalise) instead of one model over the whole record; "
+        "incompatible with --normalise-method dml.",
+    )
+    @click.option(
+        "--cv-folds",
+        "cv_folds",
+        type=int,
+        default=None,
+        help="Contiguous blocks for --cross-fit (default 5).",
+    )
+    @click.option(
         "--method",
         "method",
         type=click.Choice(["auto", "fast", "exact", "mc"]),

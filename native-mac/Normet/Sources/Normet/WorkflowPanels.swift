@@ -804,7 +804,8 @@ struct NormaliseSetupCard: View {
             if model.zeroShotEngine {
                 chronosControls
             }
-            if model.effectiveEngine == "standard" {                FormRow(language.text("Integration", "积分法"), help: integrationHelp) {
+            if model.effectiveEngine == "standard" || model.effectiveEngine == "crossfit" {
+                FormRow(language.text("Integration", "积分法"), help: integrationHelp) {
                     VStack(alignment: .leading, spacing: 8) {
                         Segments(
                             label: language.text("Integration", "积分法"),
@@ -825,6 +826,18 @@ struct NormaliseSetupCard: View {
             }
             if model.effectiveEngine == "dml" {
                 dmlOptions
+            }
+            if model.effectiveEngine == "crossfit" {
+                FormRow(
+                    language.text("Folds", "分块数"),
+                    help: language.text(
+                        "Contiguous temporal blocks, each predicted by a model fitted outside it with an embargo buffer on both sides; short emission events are not absorbed by their own folds.",
+                        "连续时间块，每块由块外模型预测（两侧留隔离缓冲）；短时排放事件不会被自身所在块吸收。")
+                ) {
+                    NumberStepper(
+                        label: language.text("Folds", "分块数"),
+                        value: $model.crossfitFolds, range: 2...20, step: 1)
+                }
             }
             if model.chemistryEngine {
                 chemistryOptions
@@ -961,6 +974,7 @@ struct NormaliseSetupCard: View {
         switch engine {
         case "mc": language.text("Monte Carlo", "蒙特卡洛")
         case "dml": language.text("DML (out-of-fold)", "DML（样本外）")
+        case "crossfit": language.text("Cross-fit (blocked)", "交叉拟合（分块）")
         case "ox": language.text("Ox–NOx", "Ox–NOx")
         case "regime": language.text("Regime", "体制条件")
         case "chronos": language.text("Chronos-2 zero-shot", "Chronos-2 零样本")
@@ -978,6 +992,10 @@ struct NormaliseSetupCard: View {
             language.text(
                 "Double machine learning: each point is predicted by a model that did not see it.",
                 "双重机器学习：每个点由未见过它的模型预测。")
+        case "crossfit":
+            language.text(
+                "Temporally blocked out-of-fold normalisation: each block is predicted by a model that never saw it, so short emission events are not absorbed.",
+                "时序分块样本外归一化：每块由从未见过它的模型预测，短时排放事件不会被吸收。")
         case "ox":
             language.text(
                 "Conserved Ox–NOx: Ox = O3 + NO2 and NOx = NO + NO2 are de-weathered, and Ox is repartitioned by the meteorology-marginalised NO2 fraction.",

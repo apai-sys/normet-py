@@ -475,6 +475,47 @@ def test_cli_do_all_and_decompose_preserve_backend_default_n_samples(monkeypatch
 
 
 @needs_click
+def test_cli_do_all_cross_fit_flags_reach_the_engine(monkeypatch, tmp_path):
+    """`--cross-fit` and `--cv-folds` drive ``nm.crossfit_normalise`` through do_all."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    src = tmp_path / "site.csv"
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=48, freq="h"),
+            "NO2": range(48),
+            "ws": 2.0,
+        }
+    )
+    df.to_csv(src, index=False)
+    seen: dict = {}
+
+    def _fake_do_all(*args, **kwargs):
+        seen.update(kwargs)
+        out = pd.DataFrame({"observed": [1.0], "normalised": [1.0]}, index=df["date"][:1])
+        out.index.name = "date"
+        return out, object(), df
+
+    monkeypatch.setattr(normet, "do_all", _fake_do_all)
+    runner = CliRunner()
+    base = [
+        "do-all", str(src), "--target", "NO2", "--covariates", "ws",
+        "--backend", "lightgbm", "--out", str(tmp_path / "out.csv"),
+    ]  # fmt: skip
+    res = runner.invoke(_build_cli(), base + ["--cross-fit", "--cv-folds", "3"])
+    assert res.exit_code == 0, res.output
+    assert seen["cross_fit"] is True and seen["cv_folds"] == 3
+
+    res = runner.invoke(_build_cli(), base + ["--no-cross-fit"])
+    assert res.exit_code == 0, res.output
+    assert seen["cross_fit"] is False and seen["cv_folds"] == 3
+
+
+@needs_click
 def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     """`normet deweather --method icn` routes through ICN-v1 and saves normet schema."""
     import numpy as np

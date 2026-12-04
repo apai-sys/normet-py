@@ -253,6 +253,28 @@ struct RunSettingsTests {
         #expect(mc.contains("--auto") && !mc.contains("--n-samples"))
     }
 
+    @Test func cross_fit_predicts_each_block_out_of_fold() throws {
+        let model = model()
+        model.normaliseEngine = "crossfit"
+        #expect(model.normaliseFitsItsOwnModel)
+        #expect(model.normalisePredictors == ["temp", "ws", "weekday", "hour"])
+        var request = try #require(model.normaliseRequest())
+        #expect(request.command.prefix(2) == ["do-all", "/tmp/table.csv"])
+        #expect(request.command.contains("--cross-fit"))
+        #expect(!request.command.contains("--normalise-method"))
+        // Five folds is the engine's own default and stays implicit.
+        #expect(!request.command.contains("--cv-folds"))
+        #expect(request.record.modelRun == nil)
+
+        model.crossfitFolds = 3
+        request = try #require(model.normaliseRequest())
+        let folds = try #require(request.command.firstIndex(of: "--cv-folds"))
+        #expect(request.command[folds + 1] == "3")
+        let ran = model.methodsInfo()["ran"]
+        #expect(ran?["build_model"]?["out_of_fold"] == .bool(true))
+        #expect(ran?["crossfit_normalise"]?["n_splits"] == .int(3))
+    }
+
     @Test func dml_fits_its_own_models_from_the_model_page_settings() throws {
         let model = model()
         model.normaliseEngine = "dml"
@@ -769,7 +791,9 @@ struct RunSettingsTests {
         let model = model()
         model.trained = TrainedModel(runPath: "/tmp/model.joblib", settings: model.fitSettings)
         model.samples = 40
-        #expect(model.normaliseEngines == ["standard", "chronos", "mc", "dml", "ox", "regime"])
+        #expect(
+            model.normaliseEngines
+                == ["standard", "chronos", "mc", "dml", "crossfit", "ox", "regime"])
 
         var request = try #require(model.normaliseRequest())
         #expect(!request.command.contains("--n-samples"))
@@ -858,7 +882,9 @@ struct RunSettingsTests {
         // Back on a tree backend DML returns, and the saved world model stays as it is.
         model.backend = "lightgbm"
         model.restoreTrainingDefaults()
-        #expect(model.normaliseEngines == ["standard", "chronos", "dml", "ox", "regime"])
+        #expect(
+            model.normaliseEngines
+                == ["standard", "chronos", "dml", "crossfit", "ox", "regime"])
         model.normaliseEngine = "dml"
         #expect(model.effectiveEngine == "dml" && !model.resamplesAllTogether)
         #expect(model.resampleList == ["ws"])

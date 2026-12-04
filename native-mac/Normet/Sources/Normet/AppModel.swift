@@ -208,6 +208,8 @@ final class AppModel {
     var normaliseIntegration: String = "auto"
     /// The strata the fast track averages over.
     var normaliseStrata: Int = 160
+    /// The contiguous temporal blocks the cross-fit engine predicts out of fold.
+    var crossfitFolds: Int = 5
     /// Stop when the Monte-Carlo convergence criterion holds instead of drawing a
     /// fixed count (`normet.normalise_auto`). The empty tolerance and zero streak
     /// leave the engine's own defaults (3% / 3 checks, or 0.5% / 5 for "global").
@@ -1632,7 +1634,7 @@ final class AppModel {
     var normaliseEngines: [String] {
         var engines = ["standard", "chronos"]
         if trained?.settings.isWorldModel != true { engines.append("mc") }
-        if !usesWorldModel { engines += ["dml", "ox", "regime"] }
+        if !usesWorldModel { engines += ["dml", "crossfit", "ox", "regime"] }
         return engines
     }
 
@@ -1722,7 +1724,9 @@ final class AppModel {
 
     /// The engines that fit their own models on the table instead of using the
     /// trained one.
-    var normaliseFitsItsOwnModel: Bool { ["dml", "ox", "regime"].contains(effectiveEngine) }
+    var normaliseFitsItsOwnModel: Bool {
+        ["dml", "crossfit", "ox", "regime"].contains(effectiveEngine)
+    }
 
     /// The two engines of the chemistry module: they read species columns rather
     /// than the model's target, and take their resample values from the table.
@@ -1730,7 +1734,8 @@ final class AppModel {
 
     /// A world model resamples all of its meteorology together: nothing to tick.
     var resamplesAllTogether: Bool {
-        effectiveEngine != "dml" && !zeroShotEngine && trained?.settings.isWorldModel == true
+        !["dml", "crossfit"].contains(effectiveEngine)
+            && !zeroShotEngine && trained?.settings.isWorldModel == true
     }
 
     /// The predictors a normalisation can resample: the trained model's, or, for the
@@ -1738,7 +1743,7 @@ final class AppModel {
     /// calendar in its own baseline, so its trees never see it; the chemistry
     /// engines and Chronos-2 take the meteorological covariates only.
     var normalisePredictors: [String] {
-        if effectiveEngine == "dml" {
+        if effectiveEngine == "dml" || effectiveEngine == "crossfit" {
             return predictorList.filter { !["date_unix", "day_julian"].contains($0) }
         }
         if tableOnlyEngine { return covariateList }
@@ -1771,7 +1776,9 @@ final class AppModel {
 
     /// DML reads the resample dataset's dates.
     var poolNeedsDate: Bool {
-        guard effectiveEngine == "dml", poolSource == "custom", let pool = poolTable else {
+        guard effectiveEngine == "dml" || effectiveEngine == "crossfit",
+            poolSource == "custom", let pool = poolTable
+        else {
             return false
         }
         return !pool.columns.contains("date")
@@ -2055,16 +2062,24 @@ final class AppModel {
                 chronosMethod: chronosMode, chronosEstimate: chronosMode == "icn" ? chronosEstimate : nil)
             return (command, record)
         }
-        let dml = engine == "dml"
+        let selfFitting = engine == "dml" || engine == "crossfit"
         let fit: FitSettings
         var command: [String]
-        if dml {
+        if selfFitting {
             guard let path = tablePath else { return nil }
             fit = fitSettings
             command =
                 ["do-all", path, "--target", fit.target,
                  "--covariates", fit.predictors.joined(separator: ",")]
-                + fit.options + ["--normalise-method", "dml"] + dmlNormaliseOptions
+                + fit.options
+            if engine == "dml" {
+                command += ["--normalise-method", "dml"] + dmlNormaliseOptions
+            } else {
+                command += ["--cross-fit"]
+                if crossfitFolds != 5 {
+                    command += ["--cv-folds", String(crossfitFolds)]
+                }
+            }
         } else {
             guard let trained else { return nil }
             fit = trained.settings
@@ -2086,22 +2101,26 @@ final class AppModel {
         if normaliseStrata != 160, effectiveIntegration != "exact" {
             command += ["--n-strata", String(normaliseStrata)]
         }
-        command += normaliseAutoOptions
+        // The engines that fit their own models run do-all, which has no
+        // adaptive-sampling flag; only the saved-model path takes it.
+        if !selfFitting { command += normaliseAutoOptions }
         command += ["--out", "normalised.csv", "--run-path", "run"]
         let pool = chosenPool
         if let pool { command += ["--resample-data", pool.path] }
         let record = NormaliseRecord(
-            engine: engine, fit: fit, modelRun: ownModelRun(dml: dml),
+            engine: engine, fit: fit, modelRun: ownModelRun(selfFitting: selfFitting),
             samples: samples, variables: resampleList, pool: pool,
-            integration: engine == "standard" && effectiveIntegration != "auto"
-                ? effectiveIntegration : nil,
+            integration: (engine == "standard" || engine == "crossfit")
+                && effectiveIntegration != "auto" ? effectiveIntegration : nil,
             strata: engine == "standard" && normaliseStrata != 160 ? normaliseStrata : nil)
         return (command, record)
     }
 
     /// The trained model a non-DML normalisation used; nil for the engines that
     /// fit their own.
-    private func ownModelRun(dml: Bool) -> String? { dml ? nil : trained?.runPath }
+    private func ownModelRun(selfFitting: Bool) -> String? {
+        selfFitting ? nil : trained?.runPath
+    }
 
     func runNormalise() async {
         guard let request = normaliseRequest() else { return }
@@ -4582,7 +4601,9 @@ final class AppModel {
                 "model_config": .object(fit.modelConfig),
                 "args": .array([.null, .string(fit.target)]),
             ]
-            if engine == "dml" { build["out_of_fold"] = .bool(true) }
+            if engine == "dml" || engine == "crossfit" {
+                build["out_of_fold"] = .bool(true)
+            }
             ran["build_model"] = .object(build)
         }
         // Only Monte Carlo draws at random; the Methods paragraph reads it from here.
@@ -4620,6 +4641,21 @@ final class AppModel {
                 ])
                 ran["normalise_regime_frame"] = .object(step)
             }
+        } else if engine == "crossfit" {
+            // The blocked out-of-fold normalisation: the paragraph knows this
+            // step's name and reads the folds, embargo and draws from it.
+            let variables = normalisation?.variables ?? resampleList
+            step["variables_resample"] = .array(variables.map { .string($0) })
+            step["n_samples"] = .int(draws)
+            step["n_splits"] = .int(crossfitFolds)
+            step["embargo"] = .int(24)
+            step["backend"] = .string(fit.backend)
+            let integration: String? =
+                normalisation == nil
+                ? (effectiveIntegration == "auto" ? nil : effectiveIntegration)
+                : normalisation?.integration
+            if let integration { step["method"] = .string(integration) }
+            ran["crossfit_normalise"] = .object(step)
         } else if engine == "dml" {
             ran["dml_normalise_frame"] = .object(step)
         } else if engine == "chronos" {

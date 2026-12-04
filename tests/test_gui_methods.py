@@ -302,6 +302,12 @@ def test_methods_info_reports_accurate_time_step(qapp, freq, periods, expected_e
             "Double-ML",
             "Double-ML",
         ),
+        (
+            "crossfit_normalise",
+            {"n_samples": 300, "n_splits": 4, "embargo": 24},
+            "blocked, embargoed out-of-fold",
+            "带隔离带的样本外",
+        ),
     ],
 )
 def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needle_zh):

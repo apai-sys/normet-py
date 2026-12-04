@@ -21,6 +21,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var normaliseEngine = "standard"
     var normaliseIntegration = "auto"
     var normaliseStrata = 160
+    var crossfitFolds = 5
     var normaliseAuto = false
     var normaliseConvergenceMetric = "series"
     var normaliseTolerance = ""
@@ -372,7 +373,8 @@ extension SessionState {
     private enum CodingKeys: String, CodingKey {
         case version, panel, tablePath, sourcePath, exclusionText, target, covariates
         case timeVariables, backend, lightgbm, flaml, split, samples
-        case normaliseEngine, normaliseIntegration, normaliseStrata, resampleOverrides
+        case normaliseEngine, normaliseIntegration, normaliseStrata, crossfitFolds
+        case resampleOverrides
         case normaliseAuto, normaliseConvergenceMetric, normaliseTolerance
         case normaliseStreak, normaliseBatchSize, normaliseMaxSamples
         case poolSource, poolPath, oxO3Column, oxNO2Column, oxNOColumn, oxUnit
@@ -492,6 +494,7 @@ extension SessionState {
         normaliseIntegration =
             try c.decodeIfPresent(String.self, forKey: .normaliseIntegration) ?? "auto"
         normaliseStrata = try c.decodeIfPresent(Int.self, forKey: .normaliseStrata) ?? 160
+        crossfitFolds = try c.decodeIfPresent(Int.self, forKey: .crossfitFolds) ?? 5
         normaliseAuto = try c.decodeIfPresent(Bool.self, forKey: .normaliseAuto) ?? false
         normaliseConvergenceMetric =
             try c.decodeIfPresent(String.self, forKey: .normaliseConvergenceMetric) ?? "series"
@@ -880,6 +883,7 @@ extension AppModel {
             normaliseEngine: normaliseEngine,
             normaliseIntegration: normaliseIntegration,
             normaliseStrata: normaliseStrata,
+            crossfitFolds: crossfitFolds,
             normaliseAuto: normaliseAuto,
             normaliseConvergenceMetric: normaliseConvergenceMetric,
             normaliseTolerance: normaliseTolerance,
@@ -1282,6 +1286,7 @@ extension AppModel {
         normaliseEngine = state.normaliseEngine
         normaliseIntegration = state.normaliseIntegration
         normaliseStrata = state.normaliseStrata
+        crossfitFolds = state.crossfitFolds
         normaliseAuto = state.normaliseAuto
         normaliseConvergenceMetric = state.normaliseConvergenceMetric
         normaliseTolerance = state.normaliseTolerance

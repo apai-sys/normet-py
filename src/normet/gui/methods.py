@@ -498,6 +498,33 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 f"contiguous blocks predicted out of fold, {how}."
                 + (f" The resampled variables were drawn from {pool}." if pool else "")
             )
+    elif "crossfit_normalise" in ran:
+        call = ran["crossfit_normalise"]
+        n = call.get("n_samples")
+        # A call that named neither ran with the engine's defaults.
+        splits = call.get("n_splits", 5)
+        embargo = call.get("embargo", 24)
+        pool = _pool_words(call, "zh" if zh else "en")
+        sampled = _sampled(call)
+        if zh:
+            how = f"共 {n} 次抽样" if sampled else "天气在代表性分层上确定性地取平均"
+            out.append(
+                f"归一化序列来自时序分块、带隔离带的样本外归一化：{splits} 个连续块各自"
+                f"由块外模型（两侧各隔离 {embargo} 行）预测，{how}。"
+                + (f"重采样变量取自{pool}。" if pool else "")
+            )
+        else:
+            how = (
+                f"over {n} draws"
+                if sampled
+                else "the weather averaged deterministically over representative strata"
+            )
+            out.append(
+                "The normalised series was the temporally blocked, embargoed out-of-fold "
+                f"normalisation: each of {splits} contiguous blocks was predicted by a model "
+                f"fitted outside it (with an embargo of {embargo} rows on each side), {how}."
+                + (f" The resampled variables were drawn from {pool}." if pool else "")
+            )
 
     # -- decomposition ---------------------------------------------------------------
     if "icn_decompose_frame" in ran:

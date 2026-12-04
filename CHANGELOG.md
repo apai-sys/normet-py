@@ -7,6 +7,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Cross-fitted normalisation is one option away.** `normet do-all
+  --cross-fit --cv-folds N` runs `normet.crossfit_normalise`: contiguous
+  temporal blocks are each predicted by a model fitted outside them (with an
+  embargo buffer on both sides), so short emission events are not absorbed by
+  their own fold. The app's Normalise page gains a Cross-fit engine with its
+  fold count, and the Methods paragraph describes it.
 - **Normalisation can stop when it has converged.** `normet normalise --auto`
   draws in batches and stops when the Monte-Carlo criterion holds
   (`normet.normalise_auto`): by default the 95th percentile of the per-date

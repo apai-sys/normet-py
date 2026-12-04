@@ -20,6 +20,7 @@ struct SessionTests {
         state.normaliseEngine = "ox"
         state.normaliseIntegration = "fast"
         state.normaliseStrata = 64
+        state.crossfitFolds = 3
         state.normaliseAuto = true
         state.normaliseConvergenceMetric = "global"
         state.normaliseTolerance = "1%"
@@ -318,6 +319,7 @@ struct SessionTests {
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["version"] as? Int == 1)
         #expect(json["normaliseIntegration"] as? String == "fast")
+        #expect(json["crossfitFolds"] as? Int == 3)
         #expect(json["normaliseAuto"] as? Bool == true)
         #expect(json["normaliseConvergenceMetric"] as? String == "global")
         #expect(json["normaliseTolerance"] as? String == "1%")
@@ -425,6 +427,7 @@ struct SessionTests {
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
         #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
         #expect(state.pdpKind == "pdp" && state.pdpBins == 20)
+        #expect(state.crossfitFolds == 5)
         #expect(!state.normaliseAuto && state.normaliseConvergenceMetric == "series")
         #expect(
             state.normaliseTolerance == "" && state.normaliseStreak == 0
@@ -490,6 +493,7 @@ struct SessionTests {
         model.figureDPI = 600
         model.eventsAdaptive = true
         model.normaliseControlVariates = true
+        model.crossfitFolds = 4
         model.normaliseAuto = true
         model.normaliseConvergenceMetric = "global"
         model.normaliseTolerance = "2%"
@@ -517,6 +521,7 @@ struct SessionTests {
         #expect(state.uncertaintyModels == 8 && state.scmBackend == "deweathered")
         #expect(state.figureDPI == 600 && state.eventsAdaptive)
         #expect(state.normaliseControlVariates)
+        #expect(state.crossfitFolds == 4)
         #expect(state.normaliseAuto && state.normaliseConvergenceMetric == "global")
         #expect(
             state.normaliseTolerance == "2%" && state.normaliseStreak == 5

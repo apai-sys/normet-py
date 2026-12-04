@@ -11,7 +11,7 @@ normet --help
 
 | Command | What it runs |
 |---|---|
-| `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos-2` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--control-variates` and `--block-mode markov` for variance-reduced resampling |
+| `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos-2` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--cross-fit`/`--cv-folds` for the temporally blocked, embargoed out-of-fold normalisation (`nm.crossfit_normalise`, incompatible with DML), `--control-variates` and `--block-mode markov` for variance-reduced resampling |
 | `normet train INPUT` | The first half of `do-all`: prepare the data and fit one model (`nm.build_model`), saved to `--run-path`; `--out` writes its statistics on each split |
 | `normet normalise RUN` | The second half: normalise the record of a saved model (`nm.normalise`); RUN is an archive written by `train` or `do-all --run-path`, whose settings are the defaults. `--method auto\|fast\|exact\|mc` chooses the integration route and `--n-strata` its strata; `--auto` instead draws in batches until the convergence criterion holds (`nm.normalise_auto`, with `--convergence-metric`, `--convergence-tol`, `--stability-streak`, `--batch-size`, `--max-samples` and `--history-out`) |
 | `normet decompose INPUT` | Emission or meteorology decomposition (`nm.decompose`) |
