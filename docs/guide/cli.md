@@ -34,7 +34,7 @@ normet --help
 | `normet trend INPUT` | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one series (`nm.trend`); `--estimator theil-sen` for the slower replicate estimator, `--bootstrap-scheme residual` for residual resampling, and `--aggregate monthly` to trend the monthly means (the scale a 12-point block bootstrap is written for); on an emission decomposition, `--value-col long-term` trends the separated component (`date_unix + emi_base`, `nm.long_term_series`) |
 | `normet trend-breaks INPUT` | Segmented (piecewise) trend: where the record's slope breaks, with per-segment slopes and their intervals (`nm.detect_trend_breaks`); `--max-segments`, `--n-bootstrap`, `--alpha`; `--value-col long-term` reads the decomposition's separated component as for `trend` |
 | `normet rolling INPUT` | Rolling-window normalisation: one model for the record, each window resampled from its own period (`nm.rolling`) |
-| `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`); the archive is what `train` or `do-all --run-path` wrote |
+| `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`), or accumulated local effects with `--kind ale` (`nm.ale`, `--bins`); the archive is what `train` or `do-all --run-path` wrote |
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |

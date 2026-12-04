@@ -7,6 +7,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The app draws accumulated local effects as well as partial dependence.**
+  The PDP page's "Curves" choice runs `normet.ale` instead of partial
+  dependence; ALE integrates local finite differences within quantile bins,
+  so correlated covariates (temperature and boundary-layer height, say) are
+  evaluated on-manifold instead of extrapolated. Both tables carry the same
+  `pdp_mean`/`pdp_std` columns, so the chart is unchanged. The CLI's
+  `normet pdp` gains `--kind {pdp,ale}` and `--bins` (default 20).
 - **The app can save the checkpoint and trend the separated long-term series.**
   A "Save checkpoint" row on the Normalise page writes the page's Chronos-2
   checkpoint -- the built-in weights, or the folder named as the page's

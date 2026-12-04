@@ -196,6 +196,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var rollingSamples = 100
     var pdpVariables = ""
     var pdpGridPoints = 50
+    var pdpKind = "pdp"
+    var pdpBins = 20
     var uncertaintyModels = 5
     var uncertaintyBackend = "lightgbm"
     var uncertaintyResample = ""
@@ -410,7 +412,7 @@ extension SessionState {
         case eventsAdaptive, eventsContextLength, eventsPredictionLength
         case normaliseControlVariates, normaliseBlockMode, normaliseBlockHours
         case normaliseDMLCutoffDays, normaliseDMLHarmonics, decomposePermutations
-        case rollingSamples, pdpVariables, pdpGridPoints
+        case rollingSamples, pdpVariables, pdpGridPoints, pdpKind, pdpBins
         case uncertaintyModels, uncertaintyBackend
         case uncertaintyResample, uncertaintySeed, uncertaintyCores, uncertaintyModelConfig
         case benchLambda, benchFloorQuantile, benchSeed, benchEventStartDay
@@ -668,6 +670,8 @@ extension SessionState {
         rollingSamples = try c.decodeIfPresent(Int.self, forKey: .rollingSamples) ?? 100
         pdpVariables = try c.decodeIfPresent(String.self, forKey: .pdpVariables) ?? ""
         pdpGridPoints = try c.decodeIfPresent(Int.self, forKey: .pdpGridPoints) ?? 50
+        pdpKind = try c.decodeIfPresent(String.self, forKey: .pdpKind) ?? "pdp"
+        pdpBins = try c.decodeIfPresent(Int.self, forKey: .pdpBins) ?? 20
         uncertaintyModels = try c.decodeIfPresent(Int.self, forKey: .uncertaintyModels) ?? 5
         uncertaintyBackend = try c.decodeIfPresent(String.self, forKey: .uncertaintyBackend) ?? "lightgbm"
         uncertaintyResample = try c.decodeIfPresent(String.self, forKey: .uncertaintyResample) ?? ""
@@ -1030,6 +1034,8 @@ extension AppModel {
             rollingSamples: rollingSamples,
             pdpVariables: pdpVariables,
             pdpGridPoints: pdpGridPoints,
+            pdpKind: pdpKind,
+            pdpBins: pdpBins,
             uncertaintyModels: uncertaintyModels,
             uncertaintyBackend: uncertaintyBackend,
             uncertaintyResample: uncertaintyResample,
@@ -1455,6 +1461,8 @@ extension AppModel {
         rollingSamples = state.rollingSamples
         pdpVariables = state.pdpVariables
         pdpGridPoints = state.pdpGridPoints
+        pdpKind = state.pdpKind
+        pdpBins = state.pdpBins
         uncertaintyModels = state.uncertaintyModels
         uncertaintyBackend = state.uncertaintyBackend
         uncertaintyResample = state.uncertaintyResample

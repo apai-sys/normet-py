@@ -1556,6 +1556,10 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
         seen["pdp"] = kwargs
         return pd.DataFrame({"variable": ["ws"], "value": [1.0], "pdp_mean": [2.0]})
 
+    def fake_ale(df, model, **kwargs):
+        seen["ale"] = kwargs
+        return pd.DataFrame({"variable": ["ws"], "value": [1.0], "pdp_mean": [2.0]})
+
     class FakeResult:
         def summary(self):
             return pd.DataFrame({"source": ["weather"], "pct_median": [0.5]})
@@ -1566,6 +1570,7 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
 
     monkeypatch.setattr(normet, "rolling", fake_rolling)
     monkeypatch.setattr(normet, "pdp", fake_pdp)
+    monkeypatch.setattr(normet, "ale", fake_ale)
     monkeypatch.setattr(normet, "decompose_uncertainty", fake_uncertainty)
     fake_run = types.SimpleNamespace(
         model=object(),
@@ -1606,7 +1611,28 @@ def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     )
     assert pdp.exit_code == 0, pdp.output
     assert seen["pdp"]["var_list"] == ["ws"]  # the missing column is dropped
+    assert seen["pdp"]["grid_points"] == 50
     assert (tmp_path / "pdp.csv").is_file()
+
+    ale = runner.invoke(
+        _build_cli(),
+        [
+            "pdp",
+            str(run_path),
+            "--kind",
+            "ale",
+            "--bins",
+            "12",
+            "--vars",
+            "ws",
+            "--out",
+            str(tmp_path / "ale.csv"),
+        ],
+    )
+    assert ale.exit_code == 0, ale.output
+    assert seen["ale"]["n_bins"] == 12 and seen["ale"]["var_list"] == ["ws"]
+    assert "[ale] wrote" in ale.output
+    assert (tmp_path / "ale.csv").is_file()
 
     unc = runner.invoke(
         _build_cli(),

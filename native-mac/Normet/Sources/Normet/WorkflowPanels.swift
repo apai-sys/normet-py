@@ -2842,7 +2842,9 @@ struct PDPPanel: View {
                 subtitle: language.text(
                     "What the model predicts as one covariate is moved, the others held as they are.",
                     "其他协变量保持原样时，模型随某一个协变量变化给出的预测。"),
-                action: language.text("Compute partial dependence", "计算部分依赖"),
+                action: model.pdpKind == "ale"
+                    ? language.text("Compute ALE", "计算 ALE")
+                    : language.text("Compute partial dependence", "计算部分依赖"),
                 detail: {
                     AnyView(
                         VStack(alignment: .leading, spacing: 10) {
@@ -2860,10 +2862,33 @@ struct PDPPanel: View {
                                 .font(.callout.monospaced())
                                 .frame(maxWidth: 320)
                             }
-                            FormRow(language.text("Grid points", "网格点数")) {
-                                NumberStepper(
-                                    label: language.text("Grid points", "网格点数"),
-                                    value: $model.pdpGridPoints, range: 5...200, step: 5)
+                            FormRow(
+                                language.text("Curves", "曲线"),
+                                help: language.text(
+                                    "Partial dependence moves one covariate and averages over the rows. ALE integrates local changes within quantile bins, so correlated covariates (temperature and boundary-layer height, say) are evaluated on-manifold instead of extrapolated.",
+                                    "偏依赖移动单个协变量并在各行上平均；ALE 在分位箱内积分局部变化，"
+                                        + "使相关协变量（如温度与边界层高度）在流形内取值而非外推。")
+                            ) {
+                                Segments(
+                                    label: language.text("Curves", "曲线"),
+                                    selection: $model.pdpKind,
+                                    options: [
+                                        ("pdp", language.text("Partial dependence", "偏依赖")),
+                                        ("ale", "ALE"),
+                                    ])
+                            }
+                            if model.pdpKind == "ale" {
+                                FormRow(language.text("Bins", "分位箱")) {
+                                    NumberStepper(
+                                        label: language.text("Bins", "分位箱"),
+                                        value: $model.pdpBins, range: 5...100, step: 5)
+                                }
+                            } else {
+                                FormRow(language.text("Grid points", "网格点数")) {
+                                    NumberStepper(
+                                        label: language.text("Grid points", "网格点数"),
+                                        value: $model.pdpGridPoints, range: 5...200, step: 5)
+                                }
                             }
                         })
                 }

@@ -150,6 +150,8 @@ struct SessionTests {
         state.rollingSamples = 50
         state.pdpVariables = "temp,ws"
         state.pdpGridPoints = 80
+        state.pdpKind = "ale"
+        state.pdpBins = 30
         state.uncertaintyModels = 8
         state.uncertaintyBackend = "flaml"
         state.uncertaintyResample = "ws, temp"
@@ -329,6 +331,8 @@ struct SessionTests {
         #expect(json["separabilityNonlinear"] as? Bool == false)
         #expect(json["metFeatureTempUnit"] as? String == "K")
         #expect(json["rollingCores"] as? Int == 6)
+        #expect(json["pdpKind"] as? String == "ale")
+        #expect(json["pdpBins"] as? Int == 30)
         #expect(json["benchFrequency"] as? String == "30min")
         #expect(json["networkDateCol"] as? String == "day")
         #expect(json["networkUnitCol"] as? String == "site")
@@ -408,6 +412,7 @@ struct SessionTests {
         #expect(state.normaliseBlockMode == "independent")
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
         #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
+        #expect(state.pdpKind == "pdp" && state.pdpBins == 20)
         #expect(state.imputeFilled == 0 && state.figurePath == nil)
         #expect(state.saveEstimatorOutput == nil)
         #expect(state.clusterSummaryPath == nil && state.backtestSummary == "")
@@ -462,6 +467,8 @@ struct SessionTests {
         model.eventScorePath = "/runs/anomaly_scores-abcd1234.csv"
         model.lagMaxAR = 12
         model.pdpGridPoints = 60
+        model.pdpKind = "ale"
+        model.pdpBins = 25
         model.uncertaintyModels = 8
         model.scmBackend = "deweathered"
         model.figureDPI = 600
@@ -484,6 +491,7 @@ struct SessionTests {
         #expect(state.decompositionPath == "/runs/decomposition.csv")
         #expect(state.eventScorePath == "/runs/anomaly_scores-abcd1234.csv")
         #expect(state.lagMaxAR == 12 && state.pdpGridPoints == 60)
+        #expect(state.pdpKind == "ale" && state.pdpBins == 25)
         #expect(state.uncertaintyModels == 8 && state.scmBackend == "deweathered")
         #expect(state.figureDPI == 600 && state.eventsAdaptive)
         #expect(state.normaliseControlVariates)

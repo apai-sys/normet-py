@@ -1488,6 +1488,24 @@ struct RunSettingsTests {
         #expect(parallel["n_cores"] == .int(6))
     }
 
+    @Test func the_pdp_page_switches_between_partial_dependence_and_ale() throws {
+        let model = model()
+        #expect(model.pdpParams() == nil)
+
+        model.runArchive = "/runs/run"
+        model.covariates = ["ws", "temp"]
+        let pdp = try #require(model.pdpParams())
+        #expect(pdp["kind"] == .string("pdp"))
+        #expect(pdp["grid_points"] == .int(50) && pdp["bins"] == nil)
+        #expect(pdp["vars"] == .array([.string("temp"), .string("ws")]))
+
+        model.pdpKind = "ale"
+        model.pdpBins = 30
+        let ale = try #require(model.pdpParams())
+        #expect(ale["kind"] == .string("ale"))
+        #expect(ale["bins"] == .int(30) && ale["grid_points"] == nil)
+    }
+
     @Test func event_detection_keeps_its_own_chronos_window() throws {
         let model = model()
         #expect(model.eventsRequest() == nil)

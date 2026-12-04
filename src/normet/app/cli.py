@@ -2860,26 +2860,43 @@ def _build_cli() -> Any:
     @cli.command("pdp")
     @click.argument("run", type=click.Path(exists=True, path_type=Path))
     @click.option("--vars", "var_list", default=None, help="Comma-separated variables.")
+    @click.option(
+        "--kind",
+        type=click.Choice(["pdp", "ale"]),
+        default=None,
+        help="pdp: partial dependence; ale: accumulated local effects, which evaluate "
+        "correlated covariates on-manifold instead of extrapolating.",
+    )
     @click.option("--grid-points", "grid_points", type=int, default=None)
+    @click.option("--bins", type=int, default=None, help="ALE quantile bins. Default: 20.")
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     def pdp_cmd(run: Path, **opts: Any) -> None:
-        """Partial dependence of a run archive's model (``nm.pdp``)."""
-        from .. import pdp
+        """Partial dependence or ALE of a run archive's model (``nm.pdp``/``nm.ale``)."""
+        from .. import ale, pdp
         from ..utils.provenance import load_run
 
+        kind = opts.get("kind") or "pdp"
         loaded = load_run(run)
         if loaded.model is None or loaded.df_prep is None:
             raise click.UsageError("this run archive holds no model and prepared table")
         variables = _split_csv(opts.get("var_list")) or []
         variables = [v for v in variables if v in loaded.df_prep.columns]
-        frame = pdp(
-            loaded.df_prep,
-            loaded.model,
-            var_list=variables or None,
-            grid_points=opts.get("grid_points") or 50,
-        )
+        if kind == "ale":
+            frame = ale(
+                loaded.df_prep,
+                loaded.model,
+                var_list=variables or None,
+                n_bins=int(opts["bins"]) if opts.get("bins") is not None else 20,
+            )
+        else:
+            frame = pdp(
+                loaded.df_prep,
+                loaded.model,
+                var_list=variables or None,
+                grid_points=opts.get("grid_points") or 50,
+            )
         _save_table(frame, Path(opts["out_path"]))
-        click.echo(f"[pdp] wrote {opts['out_path']}")
+        click.echo(f"[{kind}] wrote {opts['out_path']}")
 
     @cli.command("uncertainty")
     @click.argument("run", type=click.Path(exists=True, path_type=Path))

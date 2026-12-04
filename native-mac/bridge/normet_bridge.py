@@ -3088,20 +3088,50 @@ def _rolling(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _pdp(params: dict[str, Any]) -> dict[str, Any]:
-    """Partial dependence of the run's model on its own variables."""
-    from normet import pdp
+    """Partial dependence or ALE of the run's model on its own variables.
+
+    ALE (``kind: "ale"``) integrates local finite differences within
+    empirical quantile bins, so correlated covariates are evaluated
+    on-manifold rather than extrapolated. Its table names the curve ``ale``
+    and has no spread column, so the reply maps it onto the chart's
+    ``pdp_mean``/``pdp_std`` shape with a zero-height band; the file written
+    beside the run keeps the engine's own columns.
+    """
+    kind = str(params.get("kind") or "pdp")
+    if kind not in ("pdp", "ale"):
+        raise ValueError(f"kind must be 'pdp' or 'ale', got {kind!r}")
+    from normet import ale, pdp
 
     run = _load_run(str(params["run"]))
     variables = [str(v) for v in (params.get("vars") or []) if str(v) in run.df_prep.columns]
-    frame = pdp(
-        run.df_prep,
-        run.model,
-        var_list=variables or None,
-        n_cores=1,
-        grid_points=int(params.get("grid_points", 50)),
-    )
-    path = _write_beside(str(params["run"]), "pdp.csv", frame)
-    return {"path": path, "series": _series({"path": path}), "curves": _curves(frame)}
+    if kind == "ale":
+        frame = ale(
+            run.df_prep,
+            run.model,
+            var_list=variables or None,
+            n_cores=1,
+            n_bins=int(params.get("bins") or 20),
+        )
+    else:
+        frame = pdp(
+            run.df_prep,
+            run.model,
+            var_list=variables or None,
+            n_cores=1,
+            grid_points=int(params.get("grid_points", 50)),
+        )
+    path = _write_beside(str(params["run"]), f"{kind}.csv", frame)
+    chart = frame
+    if kind == "ale":
+        chart = frame.rename(columns={"ale": "pdp_mean"})
+        if "pdp_std" not in chart.columns:
+            chart = chart.assign(pdp_std=0.0)
+    return {
+        "path": path,
+        "series": _series({"path": path}),
+        "curves": _curves(chart),
+        "kind": kind,
+    }
 
 
 def _curves(frame: Any) -> list[dict[str, Any]]:

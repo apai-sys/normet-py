@@ -318,6 +318,45 @@ def test_rolling_asks_for_the_window_mean_the_app_charts(bridge, tmp_path, monke
     assert seen["n_cores"] == 4
 
 
+def test_ale_is_one_request_away_and_keeps_the_pdp_columns(bridge, tmp_path, monkeypatch):
+    """The app's ALE toggle reaches ``normet.ale`` and the reply keeps the curve shape."""
+    import types
+
+    import normet
+
+    seen: dict[str, object] = {}
+
+    def fake_ale(df, model, **kwargs):
+        seen.update(kwargs)
+        # The engine's own columns: the curve is `ale`, and there is no
+        # spread. The reply must still feed the chart's pdp shape.
+        return pd.DataFrame(
+            {
+                "variable": "ws",
+                "value": [1.0, 2.0],
+                "ale": [0.0, 0.5],
+                "bin_low": [0.9, 1.9],
+                "bin_high": [1.1, 2.1],
+                "n_bin": [4, 4],
+            }
+        )
+
+    run = types.SimpleNamespace(df_prep=pd.DataFrame({"value": [1.0], "ws": [2.0]}), model=object())
+    monkeypatch.setattr(bridge, "_load_run", lambda path: run)
+    monkeypatch.setattr(normet, "ale", fake_ale)
+    archive = str(tmp_path / "run.joblib")
+    reply = bridge._pdp({"run": archive, "kind": "ale", "vars": ["ws"], "bins": 8})
+
+    assert seen["n_bins"] == 8 and seen["n_cores"] == 1
+    assert seen["var_list"] == ["ws"]
+    assert reply["kind"] == "ale"
+    assert reply["path"].endswith("ale.csv")
+    assert reply["curves"][0]["mean"] == [0.0, 0.5]
+    assert reply["curves"][0]["std"] == [0.0, 0.0]
+    with pytest.raises(ValueError, match="kind"):
+        bridge._pdp({"run": archive, "kind": "shap"})
+
+
 def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
     """The polar plot's numbers: every sector x band, with its mean and count."""
     import numpy as np

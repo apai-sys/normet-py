@@ -802,7 +802,10 @@ final class AppModel {
     var pdpPath: String?
     /// Empty draws the ticked covariates; otherwise the comma-separated list.
     var pdpVariables: String = ""
+    /// "pdp" (partial dependence) or "ale" (accumulated local effects).
+    var pdpKind: String = "pdp"
     var pdpGridPoints: Int = 50
+    var pdpBins: Int = 20
     var uncertaintyText: String = ""
     var uncertaintyModels: Int = 5
     var uncertaintyBackend: String = "lightgbm"
@@ -4436,18 +4439,33 @@ final class AppModel {
         }
     }
 
+    /// The response-curve call's parameters: the archive, the variables, and
+    /// the dial the chosen kind reads (grid points for PDP, quantile bins for
+    /// ALE). ALE evaluates correlated covariates on-manifold instead of
+    /// extrapolating; neither kind has values for the other's dial.
+    func pdpParams() -> [String: JSONValue]? {
+        guard let run = runArchive else { return nil }
+        let chosen = pdpVariables
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var params: [String: JSONValue] = [
+            "run": .string(run),
+            "vars": .array((chosen.isEmpty ? covariateList : chosen).map { .string($0) }),
+            "kind": .string(pdpKind),
+        ]
+        if pdpKind == "ale" {
+            params["bins"] = .int(pdpBins)
+        } else {
+            params["grid_points"] = .int(pdpGridPoints)
+        }
+        return params
+    }
+
     func runPDP() async {
-        guard let run = runArchive else { return }
+        guard let params = pdpParams() else { return }
         await perform {
-            let chosen = self.pdpVariables
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            let raw = try await self.call("pdp", [
-                "run": .string(run),
-                "vars": .array((chosen.isEmpty ? self.covariateList : chosen).map { .string($0) }),
-                "grid_points": .int(self.pdpGridPoints),
-            ])
+            let raw = try await self.call("pdp", params)
             self.pdpCurves = raw["curves"]?.arrayValue?.compactMap(PDPCurve.init) ?? []
             self.pdpPath = raw["path"]?.stringValue
         }
