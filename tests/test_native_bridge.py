@@ -1847,6 +1847,67 @@ def test_the_receptor_grid_maps_matched_trajectories(bridge, tmp_path):
     assert Path(reply["path"]).name == "receptor_grid_wcwt.csv"
 
 
+# Two named regions for the footprint matrix: one around the fixture's
+# endpoints, one far away (its weight must stay exactly zero).
+_REGIONS = {
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "properties": {"name": "south"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[-3, 50], [0, 50], [0, 52], [-3, 52], [-3, 50]]],
+            },
+        },
+        {
+            "type": "Feature",
+            "properties": {"name": "far"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[10, 40], [12, 40], [12, 42], [10, 42], [10, 40]]],
+            },
+        },
+    ],
+}
+
+
+def test_the_footprint_matrix_lands_in_the_named_regions(bridge, tmp_path):
+    import json
+
+    folder = _tdump_folder(tmp_path)
+    regions = tmp_path / "regions.geojson"
+    regions.write_text(json.dumps(_REGIONS))
+    reply = bridge._footprint_matrix(
+        {"tdumps": str(folder / "tdump_*"), "region_file": str(regions)}
+    )
+    assert reply["times"] == 1
+    assert reply["regions"] == ["south", "far"]
+    assert Path(reply["path"]).name == "footprint_matrix.csv"
+    assert {"date", "south", "far"} <= set(reply["table"]["columns"])
+    row = reply["table"]["preview"][0]
+    assert row["south"] > 0
+    assert row["far"] == 0
+    written = pd.read_csv(reply["path"])
+    assert list(written.columns) == ["date", "south", "far"]
+    assert len(written) == 1
+
+    # First-order decay only removes weight along the path.
+    decayed = bridge._footprint_matrix(
+        {
+            "tdumps": str(folder / "tdump_*"),
+            "region_file": str(regions),
+            "decay_hours": 6.0,
+        }
+    )
+    assert decayed["table"]["preview"][0]["south"] < row["south"]
+
+    with pytest.raises(ValueError, match="tdump"):
+        bridge._footprint_matrix({"region_file": str(regions)})
+    with pytest.raises(ValueError, match="region"):
+        bridge._footprint_matrix({"tdumps": str(folder / "tdump_*")})
+
+
 def test_a_synthetic_control_fit_reads_as_its_own_reading(bridge, tmp_path):
     dates = pd.date_range("2023-01-01", periods=90, freq="D")
     observed = pd.Series(10.0, index=dates)

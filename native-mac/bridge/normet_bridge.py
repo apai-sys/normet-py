@@ -2444,6 +2444,47 @@ def _trajectory_features(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _footprint_matrix(params: dict[str, Any]) -> dict[str, Any]:
+    """A time × region footprint matrix from tdump endpoints and regions.
+
+    The Qt trajectory window's Build → footprint step: every endpoint is
+    weighted by boundary-layer contact and its residence in each named
+    source region, averaged per trajectory release time. The matrix is what
+    ``invert_source_footprints`` regresses a target series on.
+    """
+    from glob import glob
+
+    from normet import build_footprint_matrix, read_trajectory_endpoints
+    from normet.io.trajectory import load_source_regions
+
+    pattern = str(params.get("tdumps") or "").strip()
+    if not pattern:
+        raise ValueError("name the tdump files or a glob first")
+    paths = sorted(glob(pattern))
+    if not paths:
+        raise ValueError(f"no tdump files matched {pattern!r}")
+    region_file = str(params.get("region_file") or "").strip()
+    if not region_file:
+        raise ValueError("name the source-region file first")
+    regions = load_source_regions(region_file)
+    endpoints = read_trajectory_endpoints(
+        paths,
+        min_hours=float(params["min_hours"]) if params.get("min_hours") else None,
+    )
+    kwargs: dict[str, Any] = {"blh_coupled": bool(params.get("blh_coupled", True))}
+    for key in ("blh_factor", "decay_hours", "scavenging_coeff"):
+        if params.get(key) is not None:
+            kwargs[key] = float(params[key])
+    matrix = build_footprint_matrix(endpoints, regions, **kwargs)
+    written = _write_beside(region_file, "footprint_matrix.csv", matrix.reset_index(), index=False)
+    return {
+        "path": written,
+        "table": _load({"path": written}),
+        "times": int(len(matrix)),
+        "regions": [str(c) for c in matrix.columns],
+    }
+
+
 def _receptor_grid(params: dict[str, Any]) -> dict[str, Any]:
     """A WCWT/WPSCF receptor map from tdump endpoints and one target series.
 
@@ -3481,6 +3522,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "met-features",
             "benchmark",
             "invert-footprints",
+            "footprint-matrix",
             "cluster-trajectories",
             "scm",
             "scm-donut",
@@ -3606,6 +3648,7 @@ ASYNC_METHODS = frozenset(
         "scm_screen",
         "scm_prepare",
         "trajectory_features",
+        "footprint_matrix",
         "receptor_grid",
         "gdas1_fetch",
         "back_trajectories",
@@ -3669,6 +3712,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_prepare": _panel_prepare,
     "scm_spatial": _scm_spatial,
     "trajectory_features": _trajectory_features,
+    "footprint_matrix": _footprint_matrix,
     "receptor_grid": _receptor_grid,
     "hysplit_missing": _hysplit_missing,
     "gdas1_fetch": _gdas1_fetch,

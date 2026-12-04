@@ -806,6 +806,12 @@ final class AppModel {
     var trajPhysics = true
     var trajMinHours = 0
     var trajRegionFile: String?
+    /// The footprint matrix's physics dials: whether endpoints follow the
+    /// boundary-layer coupling, and optional decay/scavenging constants
+    /// (empty strings leave the engine's defaults).
+    var footprintBLHCoupled = true
+    var footprintDecayHours = ""
+    var footprintScavenging = ""
     var receptorSeries: String?
     var receptorValueCol = "value"
     var receptorMethod = "wcwt"
@@ -820,6 +826,11 @@ final class AppModel {
     var receptorGridMethodDone = ""
     var receptorGridMatched: Int = 0
     var receptorGridCells: Int = 0
+    /// The time x region footprint matrix, with the region names it carries.
+    var footprintTable: TableSummary?
+    var footprintPath: String?
+    var footprintTimes = 0
+    var footprintRegions: [String] = []
     // HYSPLIT execution: the Qt trajectory window's Generate step. The app
     // only orchestrates a local hyts_std; the executable and ARL files are
     // the user's.
@@ -1130,6 +1141,10 @@ final class AppModel {
         receptorGridMethodDone = ""
         receptorGridMatched = 0
         receptorGridCells = 0
+        footprintTable = nil
+        footprintPath = nil
+        footprintTimes = 0
+        footprintRegions = []
         gdasMissing = []
         gdasKnown = true
         gdasHave = 0
@@ -1283,6 +1298,15 @@ final class AppModel {
             await perform {
                 self.receptorGridPath = path
                 self.receptorGridTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.footprintPath, exists(path) {
+            await perform {
+                self.footprintPath = path
+                self.footprintTimes = state.footprintTimes
+                self.footprintRegions = state.footprintRegions
+                self.footprintTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -4604,6 +4628,27 @@ final class AppModel {
         return params
     }
 
+    /// The footprint matrix reads the trajectories and the region file the
+    /// Build card names; the physics dials are optional, so empty decay /
+    /// scavenging lines take the engine's defaults.
+    func footprintMatrixParams() -> [String: JSONValue]? {
+        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
+        guard !tdumps.isEmpty, let region = trajRegionFile, !region.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "tdumps": .string(tdumps),
+            "region_file": .string(region),
+            "blh_coupled": .bool(footprintBLHCoupled),
+        ]
+        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        if let decay = Double(footprintDecayHours.trimmingCharacters(in: .whitespaces)) {
+            params["decay_hours"] = .double(decay)
+        }
+        if let scavenging = Double(footprintScavenging.trimmingCharacters(in: .whitespaces)) {
+            params["scavenging_coeff"] = .double(scavenging)
+        }
+        return params
+    }
+
     /// The receptor grid needs both the trajectories and a target series to
     /// weight them by; a wide series table keeps only the named value column.
     func receptorGridParams() -> [String: JSONValue]? {
@@ -4642,6 +4687,17 @@ final class AppModel {
             self.receptorGridMethodDone = raw["method"]?.stringValue ?? ""
             self.receptorGridMatched = raw["n_matched"]?.intValue ?? 0
             self.receptorGridCells = raw["n_cells"]?.intValue ?? 0
+        }
+    }
+
+    func runFootprintMatrix() async {
+        guard let params = footprintMatrixParams() else { return }
+        await perform {
+            let raw = try await self.call("footprint_matrix", params)
+            self.footprintTable = TableSummary(raw["table"] ?? .null)
+            self.footprintPath = raw["path"]?.stringValue
+            self.footprintTimes = raw["times"]?.intValue ?? 0
+            self.footprintRegions = raw["regions"]?.arrayValue?.compactMap(\.stringValue) ?? []
         }
     }
 

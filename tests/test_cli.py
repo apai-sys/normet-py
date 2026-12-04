@@ -239,6 +239,100 @@ def test_cli_cluster_trajectories_writes_air_mass_groups(tmp_path):
 
 
 @needs_click
+def test_cli_footprint_matrix_forwards_the_physics_and_regions(monkeypatch, tmp_path):
+    """`footprint-matrix` forwards the glob, region file and physics dials.
+
+    The echo carries the matrix's shape (times x regions), and the written
+    CSV is the matrix with its date index restored as a column.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.analysis.transport as transport
+    import normet.io.trajectory as trajectory
+    from normet.app.cli import _build_cli
+
+    regions = tmp_path / "regions.geojson"
+    regions.write_text("{}")
+    seen: dict[str, object] = {}
+
+    def fake_read(pattern, **kwargs):
+        seen["pattern"] = pattern
+        seen["read_kwargs"] = kwargs
+        return pd.DataFrame({"traj_id": [1], "date": ["2020-10-01"]})
+
+    def fake_regions(path):
+        seen["region_file"] = str(path)
+        return {"south": None, "far": None}
+
+    def fake_build(endpoints, source_regions, **kwargs):
+        seen["n_endpoints"] = len(endpoints)
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {"south": [1.5], "far": [0.0]},
+            index=pd.DatetimeIndex(["2020-10-01"], name="date"),
+        )
+
+    monkeypatch.setattr(trajectory, "read_trajectory_endpoints", fake_read)
+    monkeypatch.setattr(trajectory, "load_source_regions", fake_regions)
+    monkeypatch.setattr(transport, "build_footprint_matrix", fake_build)
+
+    out = tmp_path / "matrix.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "footprint-matrix",
+            "--tdumps",
+            str(tmp_path / "tdump_*"),
+            "--region-file",
+            str(regions),
+            "--min-hours",
+            "12",
+            "--blh-factor",
+            "2.0",
+            "--decay-hours",
+            "18",
+            "--scavenging-coeff",
+            "0.2",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["pattern"] == str(tmp_path / "tdump_*")
+    assert seen["read_kwargs"] == {"min_hours": 12.0}
+    assert seen["region_file"] == str(regions)
+    assert seen["blh_coupled"] is True
+    assert seen["blh_factor"] == 2.0
+    assert seen["decay_hours"] == 18.0
+    assert seen["scavenging_coeff"] == 0.2
+    assert "1 times x 2 regions" in res.output
+    written = pd.read_csv(out)
+    assert list(written.columns) == ["date", "south", "far"]
+    assert len(written) == 1
+
+    # The flag turns the boundary-layer coupling off; the other dials stay
+    # absent unless given.
+    seen.clear()
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "footprint-matrix",
+            "--tdumps",
+            str(tmp_path / "tdump_*"),
+            "--region-file",
+            str(regions),
+            "--no-blh-coupled",
+            "--out",
+            str(tmp_path / "matrix_plain.csv"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["blh_coupled"] is False
+    assert "blh_factor" not in seen and "decay_hours" not in seen
+
+
+@needs_click
 def test_cli_screen_aq_flags_and_cleans_the_target(tmp_path):
     """`normet screen-aq` writes a cleaned table, the flags and their counts."""
     import numpy as np

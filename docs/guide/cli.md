@@ -26,6 +26,7 @@ normet --help
 | `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it, with `--evaluate` and a shuffled-weather null (`--shuffle-control`), via `nm.make_synthetic_benchmark` / `nm.evaluate_benchmark` |
 | `normet invert-footprints` | Joint multi-receptor source-footprint inversion from per-site footprint matrices (`nm.invert_multisite_footprints`) |
 | `normet cluster-trajectories` | Group HYSPLIT back-trajectories into air-mass clusters (`nm.cluster_trajectories`): `--tdumps GLOB` reads the endpoints, `--metric euclidean` (Ward over tangent-plane km) or `angle` (Sirois–Bottenheim, with the optional `--backend rust`), `--n-clusters` or the TSV elbow, and optional `--series` with `--value-col` to summarise a target within each group; writes labels, centroids, summary and the TSV table |
+| `normet footprint-matrix` | Time × region footprint matrix from HYSPLIT endpoints and named source regions (`nm.build_footprint_matrix`): `--tdumps GLOB` and `--region-file` (GeoJSON/Shapefile), the boundary-layer coupling (on by default, `--no-blh-coupled`, `--blh-factor`) and optional first-order `--decay-hours` / `--scavenging-coeff`; writes the date-indexed matrix `invert-footprints` regresses on |
 | `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
 | `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
 | `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
@@ -103,6 +104,10 @@ normet scm-donut panel.csv --treated MY1 --cutoff 2019-04-01 \
 normet prepare-panel ragged.csv --treated MY1 --cutoff 2019-04-01 --out dense.csv
 normet scm-screen dense.csv --treated MY1 --min-distance-km 5 --exclude-sectors N,NE \
   --lat-col lat --lon-col lon --out screen.csv
+
+# The time x region weights a source inversion regresses on
+normet footprint-matrix --tdumps '/data/tdump_*' --region-file regions.geojson \
+  --out footprints.csv
 
 # Zero-shot de-weathering with Chronos-2 (needs normet[foundation])
 normet deweather my_site.csv \

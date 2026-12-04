@@ -2074,6 +2074,63 @@ def _build_cli() -> Any:
             f"{res.n_clusters} cluster(s); wrote {out_dir}"
         )
 
+    # ---- footprint-matrix ----
+    @cli.command("footprint-matrix")
+    @click.option(
+        "--tdumps",
+        required=True,
+        help="Glob pattern for HYSPLIT tdump files (quote it, e.g. '/data/tdump_*').",
+    )
+    @click.option(
+        "--region-file",
+        "region_file",
+        type=click.Path(exists=True, path_type=Path),
+        required=True,
+        help="GeoJSON FeatureCollection or Shapefile of named source regions.",
+    )
+    @click.option(
+        "--min-hours",
+        "min_hours",
+        type=float,
+        default=None,
+        help="Drop trajectories reaching back less than this many hours.",
+    )
+    @click.option(
+        "--no-blh-coupled",
+        "no_blh_coupled",
+        is_flag=True,
+        default=False,
+        help="Weight endpoints without the boundary-layer-height coupling.",
+    )
+    @click.option("--blh-factor", "blh_factor", type=float, default=None)
+    @click.option("--decay-hours", "decay_hours", type=float, default=None)
+    @click.option("--scavenging-coeff", "scavenging_coeff", type=float, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def footprint_matrix_cmd(**opts: Any) -> None:
+        """Build the time x region footprint matrix from tdump endpoints."""
+        from ..analysis.transport import build_footprint_matrix
+        from ..io.trajectory import load_source_regions, read_trajectory_endpoints
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        endpoints = read_trajectory_endpoints(
+            cfg["tdumps"],
+            min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]),
+        )
+        if endpoints.empty:
+            raise click.ClickException(f"no trajectories read from {cfg['tdumps']!r}")
+        regions = load_source_regions(Path(cfg["region_file"]))
+        kwargs: dict[str, Any] = {"blh_coupled": not bool(cfg.get("no_blh_coupled"))}
+        for key in ("blh_factor", "decay_hours", "scavenging_coeff"):
+            if cfg.get(key) is not None:
+                kwargs[key] = cfg[key]
+        matrix = build_footprint_matrix(endpoints, regions, **kwargs)
+        _save_table(matrix.reset_index(), Path(cfg["out_path"]))
+        click.echo(
+            f"[footprint-matrix] {len(matrix)} times x {len(matrix.columns)} regions -> "
+            f"{cfg['out_path']}"
+        )
+
     # ---- normalise-ox (conserved Ox-NOx deweathering) ----
     @cli.command("normalise-ox")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

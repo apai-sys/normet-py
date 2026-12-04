@@ -432,6 +432,7 @@ struct TransportPanel: View {
             hysplitCard
             trajectoryFeaturesCard
             receptorGridCard
+            footprintMatrixCard
             clusterCard
             if model.completed.contains("cluster"), let summary = model.clusterSummary {
                 TrajectoryClustersCard(
@@ -832,6 +833,74 @@ struct TransportPanel: View {
                     StatTile(
                         label: language.text("Grid cells", "网格数"),
                         value: model.receptorGridCells.formatted())
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// The time x region footprint matrix: endpoint weights aggregated per
+    /// release time and named source region, the regressor of a source
+    /// inversion.
+    private var footprintMatrixCard: some View {
+        Card(
+            language.text("Footprint matrix", "足迹矩阵"),
+            subtitle: language.text(
+                "Every trajectory endpoint weighted by boundary-layer contact and its residence in each named source region, averaged per release time — the matrix a source inversion regresses on.",
+                "按边界层接触与各命名源区停留对每个轨迹端点加权，并按释放时刻平均——源反演回归所用的矩阵。")
+        ) {
+            FormRow(
+                language.text("Physics", "物理"),
+                help: language.text(
+                    "The boundary-layer coupling scales each endpoint's weight by its contact with the mixed layer; decay and scavenging add first-order loss along the path.",
+                    "边界层耦合按端点与混合层的接触缩放权重；衰减与清除加入沿路径的一阶损失。")
+            ) {
+                HStack(spacing: 10) {
+                    ToggleChip(
+                        text: language.text("BLH coupling", "边界层耦合"),
+                        on: model.footprintBLHCoupled,
+                        help: language.text(
+                            "Weight endpoints by the ratio of mixing depth to release height.",
+                            "按混合层厚度与释放高度之比加权端点。")
+                    ) { model.footprintBLHCoupled.toggle() }
+                    caption(language.text("decay h", "衰减 h"))
+                    TextField("—", text: $model.footprintDecayHours)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 70)
+                    caption(language.text("scavenging", "清除"))
+                    TextField("—", text: $model.footprintScavenging)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 70)
+                }
+            }
+            ActionRow(
+                title: language.text("Build the matrix", "生成矩阵"),
+                symbol: "square.grid.2x2",
+                hint: model.footprintMatrixParams() == nil
+                    ? language.text(
+                        "Name the tdump files on the cluster card and choose a regions file",
+                        "请在聚类卡填写 tdump 文件并选择区域文件")
+                    : "",
+                running: model.busy,
+                disabled: model.footprintMatrixParams() == nil || model.busy
+            ) {
+                Task { await model.runFootprintMatrix() }
+            }
+            if let table = model.footprintTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Release times", "释放时刻"),
+                        value: model.footprintTimes.formatted())
+                    StatTile(
+                        label: language.text("Regions", "源区"),
+                        value: "\(model.footprintRegions.count)")
+                }
+                if !model.footprintRegions.isEmpty {
+                    Text(model.footprintRegions.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 PreviewGrid(columns: table.columns, rows: table.preview)
             }

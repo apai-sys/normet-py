@@ -283,6 +283,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var trajPhysics = true
     var trajMinHours = 0
     var trajRegionFile: String?
+    var footprintBLHCoupled = true
+    var footprintDecayHours = ""
+    var footprintScavenging = ""
     var receptorSeries: String?
     var receptorValueCol = "value"
     var receptorMethod = "wcwt"
@@ -364,6 +367,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var receptorGridMethodDone = ""
     var receptorGridMatched = 0
     var receptorGridCells = 0
+    var footprintPath: String?
+    var footprintTimes = 0
+    var footprintRegions: [String] = []
     var hysplitFeaturesPath: String?
     var hysplitFeaturesRows = 0
     var hysplitFeaturesCount = 0
@@ -465,6 +471,7 @@ extension SessionState {
         case scmPrepareMinCoverage, scmPrepareFreq
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
+        case footprintBLHCoupled, footprintDecayHours, footprintScavenging
         case receptorSeries, receptorValueCol, receptorMethod
         case receptorGridRes, receptorMinCount
         case hysplitExec, hysplitMetDir, hysplitWorkDir
@@ -493,6 +500,7 @@ extension SessionState {
         case trajectoryFeaturesPath, trajectoryFeaturesRows, trajectoryFeaturesCount
         case receptorGridPath, receptorGridMethodDone
         case receptorGridMatched, receptorGridCells
+        case footprintPath, footprintTimes, footprintRegions
         case hysplitFeaturesPath, hysplitFeaturesRows, hysplitFeaturesCount
         case hysplitSites, hysplitTdumps, gdasMissing, gdasKnown, gdasHave
         case benchmarkSeriesPath, benchmarkScoresPath
@@ -799,6 +807,12 @@ extension SessionState {
         trajPhysics = try c.decodeIfPresent(Bool.self, forKey: .trajPhysics) ?? true
         trajMinHours = try c.decodeIfPresent(Int.self, forKey: .trajMinHours) ?? 0
         trajRegionFile = try c.decodeIfPresent(String.self, forKey: .trajRegionFile)
+        footprintBLHCoupled =
+            try c.decodeIfPresent(Bool.self, forKey: .footprintBLHCoupled) ?? true
+        footprintDecayHours =
+            try c.decodeIfPresent(String.self, forKey: .footprintDecayHours) ?? ""
+        footprintScavenging =
+            try c.decodeIfPresent(String.self, forKey: .footprintScavenging) ?? ""
         receptorSeries = try c.decodeIfPresent(String.self, forKey: .receptorSeries)
         receptorValueCol = try c.decodeIfPresent(String.self, forKey: .receptorValueCol) ?? "value"
         receptorMethod = try c.decodeIfPresent(String.self, forKey: .receptorMethod) ?? "wcwt"
@@ -885,6 +899,10 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .receptorGridMethodDone) ?? ""
         receptorGridMatched = try c.decodeIfPresent(Int.self, forKey: .receptorGridMatched) ?? 0
         receptorGridCells = try c.decodeIfPresent(Int.self, forKey: .receptorGridCells) ?? 0
+        footprintPath = try c.decodeIfPresent(String.self, forKey: .footprintPath)
+        footprintTimes = try c.decodeIfPresent(Int.self, forKey: .footprintTimes) ?? 0
+        footprintRegions =
+            try c.decodeIfPresent([String].self, forKey: .footprintRegions) ?? []
         hysplitFeaturesPath = try c.decodeIfPresent(String.self, forKey: .hysplitFeaturesPath)
         hysplitFeaturesRows = try c.decodeIfPresent(Int.self, forKey: .hysplitFeaturesRows) ?? 0
         hysplitFeaturesCount =
@@ -1192,6 +1210,9 @@ extension AppModel {
             trajPhysics: trajPhysics,
             trajMinHours: trajMinHours,
             trajRegionFile: trajRegionFile,
+            footprintBLHCoupled: footprintBLHCoupled,
+            footprintDecayHours: footprintDecayHours,
+            footprintScavenging: footprintScavenging,
             receptorSeries: receptorSeries,
             receptorValueCol: receptorValueCol,
             receptorMethod: receptorMethod,
@@ -1270,6 +1291,9 @@ extension AppModel {
             receptorGridMethodDone: receptorGridMethodDone,
             receptorGridMatched: receptorGridMatched,
             receptorGridCells: receptorGridCells,
+            footprintPath: footprintPath,
+            footprintTimes: footprintTimes,
+            footprintRegions: footprintRegions,
             hysplitFeaturesPath: hysplitFeaturesPath,
             hysplitFeaturesRows: hysplitFeaturesRows,
             hysplitFeaturesCount: hysplitFeaturesCount,
@@ -1646,6 +1670,9 @@ extension AppModel {
         trajPhysics = state.trajPhysics
         trajMinHours = state.trajMinHours
         trajRegionFile = state.trajRegionFile
+        footprintBLHCoupled = state.footprintBLHCoupled
+        footprintDecayHours = state.footprintDecayHours
+        footprintScavenging = state.footprintScavenging
         receptorSeries = state.receptorSeries
         receptorValueCol = state.receptorValueCol
         receptorMethod = state.receptorMethod
@@ -1724,6 +1751,9 @@ extension AppModel {
         receptorGridMethodDone = state.receptorGridMethodDone
         receptorGridMatched = state.receptorGridMatched
         receptorGridCells = state.receptorGridCells
+        footprintPath = state.footprintPath
+        footprintTimes = state.footprintTimes
+        footprintRegions = state.footprintRegions
         hysplitFeaturesPath = state.hysplitFeaturesPath
         hysplitFeaturesRows = state.hysplitFeaturesRows
         hysplitFeaturesCount = state.hysplitFeaturesCount

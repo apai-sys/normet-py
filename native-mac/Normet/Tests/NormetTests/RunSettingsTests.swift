@@ -1305,6 +1305,40 @@ struct RunSettingsTests {
         #expect(grid["min_hours"] == .double(24))
     }
 
+    @Test func the_footprint_matrix_reads_the_tdumps_and_the_regions() throws {
+        let model = model()
+        #expect(model.footprintMatrixParams() == nil)
+
+        // A feature build needs only the tdump files; the matrix is a
+        // regression on named regions, so it needs the region file too.
+        model.clusterTdumps = "/data/tdump_*"
+        #expect(model.trajectoryFeaturesParams() != nil)
+        #expect(model.footprintMatrixParams() == nil)
+        model.trajRegionFile = "/data/regions.geojson"
+        let base = try #require(model.footprintMatrixParams())
+        #expect(base["tdumps"] == .string("/data/tdump_*"))
+        #expect(base["region_file"] == .string("/data/regions.geojson"))
+        #expect(base["blh_coupled"] == .bool(true))
+        #expect(base["min_hours"] == nil)
+        #expect(base["decay_hours"] == nil && base["scavenging_coeff"] == nil)
+
+        // The physics dials are optional: blank or unparsable lines leave
+        // the engine's defaults in place.
+        model.trajMinHours = 24
+        model.footprintDecayHours = " 18 "
+        model.footprintScavenging = "0.2"
+        let dialed = try #require(model.footprintMatrixParams())
+        #expect(dialed["min_hours"] == .double(24))
+        #expect(dialed["decay_hours"] == .double(18))
+        #expect(dialed["scavenging_coeff"] == .double(0.2))
+        model.footprintBLHCoupled = false
+        #expect(model.footprintMatrixParams()?["blh_coupled"] == .bool(false))
+        model.footprintDecayHours = "soon"
+        model.footprintScavenging = ""
+        #expect(model.footprintMatrixParams()?["decay_hours"] == nil)
+        #expect(model.footprintMatrixParams()?["scavenging_coeff"] == nil)
+    }
+
     @Test func the_hysplit_run_reads_the_receptor_dates_and_folder() throws {
         let model = model()
         #expect(model.hysplitMissingParams() == nil)

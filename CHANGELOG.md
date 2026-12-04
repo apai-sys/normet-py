@@ -7,6 +7,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The footprint matrix reaches every surface.** `normet footprint-matrix
+  --tdumps ... --region-file ... --out ...` turns the HYSPLIT endpoints into
+  a time × region weight matrix (`normet.build_footprint_matrix`) with the
+  boundary-layer coupling and optional first-order decay/scavenging dials —
+  the regressor a source inversion fits. The app's Transport page gains a
+  Footprint matrix card over the clustering card's tdump glob and region
+  file, showing the release times, the named regions and a table preview.
 - **Ragged panels and donor SUTVA checks reach every surface.**
   `normet prepare-panel` coverage-screens donors, resamples onto a regular
   grid and interpolates the small gaps (split at the cutoff), writing the

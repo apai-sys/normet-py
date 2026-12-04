@@ -325,6 +325,12 @@ struct SessionTests {
         state.receptorGridMethodDone = "wpscf"
         state.receptorGridMatched = 118
         state.receptorGridCells = 240
+        state.footprintBLHCoupled = false
+        state.footprintDecayHours = "18"
+        state.footprintScavenging = "0.2"
+        state.footprintPath = "/runs/footprint_matrix.csv"
+        state.footprintTimes = 72
+        state.footprintRegions = ["urban", "rural"]
         state.benchmarkSeriesPath = "/runs/benchmark/benchmark.csv"
         state.benchmarkScoresPath = "/runs/benchmark/scores.json"
         state.stationListPath = "/runs/stations/stations-abcd1234.csv"
@@ -435,6 +441,12 @@ struct SessionTests {
         #expect(json["receptorMethod"] as? String == "wpscf")
         #expect(json["trajectoryFeaturesRows"] as? Int == 120)
         #expect(json["receptorGridCells"] as? Int == 240)
+        #expect(json["footprintBLHCoupled"] as? Bool == false)
+        #expect(json["footprintDecayHours"] as? String == "18")
+        #expect(json["footprintScavenging"] as? String == "0.2")
+        #expect(json["footprintPath"] as? String == "/runs/footprint_matrix.csv")
+        #expect(json["footprintTimes"] as? Int == 72)
+        #expect(json["footprintRegions"] as? [String] == ["urban", "rural"])
         #expect(json["hysplitMetDir"] as? String == "/data/gdas")
         #expect(json["hysplitStepH"] as? Int == 12)
         #expect(json["hysplitFeaturesRows"] as? Int == 14)
@@ -520,6 +532,11 @@ struct SessionTests {
         #expect(state.trajMinHours == 0 && state.trajRegionFile == nil)
         #expect(state.receptorMethod == "wcwt" && state.receptorValueCol == "value")
         #expect(state.trajectoryFeaturesPath == nil && state.receptorGridMatched == 0)
+        #expect(
+            state.footprintBLHCoupled && state.footprintDecayHours == ""
+                && state.footprintScavenging == "")
+        #expect(state.footprintPath == nil && state.footprintTimes == 0)
+        #expect(state.footprintRegions == [])
         #expect(state.hysplitExec == nil && state.hysplitStepH == 6)
         #expect(state.hysplitFeaturesPath == nil && state.gdasMissing == [])
         #expect(state.stationProvider == "uk" && state.stationSource == "aurn")
