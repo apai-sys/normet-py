@@ -498,6 +498,113 @@ def test_the_uncertainty_handler_forwards_its_dials(bridge, monkeypatch):
         bridge._uncertainty(dict(base, model_config="{"))
 
 
+def test_the_long_term_series_is_resolved_by_the_trend_and_events_handlers(
+    bridge, tmp_path, monkeypatch
+):
+    """The decomposition's date_unix + emi_base is offered as ``long-term``.
+
+    It is a sum of two columns, not one: the trend, the segmented fit and
+    the score strip resolve the pseudo-column themselves, and a table
+    without the decomposition's columns says which one is missing.
+    """
+    import normet
+
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    monkeypatch.setattr(bridge, "_JOBS", None)
+    rng = np.random.default_rng(9)
+    n = 400
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=n, freq="D"),
+            "date_unix": np.linspace(0.0, 8.0, n),
+            "emi_base": rng.normal(0.0, 1.0, n),
+            "normalised": rng.normal(10.0, 1.0, n),
+        }
+    )
+    path = tmp_path / "decomposition.csv"
+    frame.to_csv(path, index=False)
+    series = normet.long_term_series(frame.set_index("date"))
+    assert series.name == "long-term trend (separated)"
+
+    direct = normet.trend(series, name="long-term", n_bootstrap=200, seed=11)
+    reply = bridge._trend(
+        {"path": str(path), "column": "long-term", "n_bootstrap": 200, "seed": 11}
+    )
+    assert reply["slope_per_year"] == pytest.approx(direct.slope.slope_per_year)
+
+    direct_breaks = normet.detect_trend_breaks(
+        series, name="long-term", max_segments=2, n_bootstrap=100, seed=7
+    )
+    breaks = bridge._trend_breaks(
+        {"path": str(path), "column": "long-term", "n_bootstrap": 100, "seed": 7}
+    )
+    assert breaks["n_segments"] == direct_breaks.n_segments
+
+    scores = bridge._anomaly_scores({"path": str(path), "column": "long-term", "method": "iqr"})
+    assert scores["rows"] == n and scores["column"] == "long-term"
+    assert pd.read_csv(scores["path"])["score"].notna().all()
+
+    plain = tmp_path / "plain.csv"
+    frame[["date", "normalised"]].to_csv(plain, index=False)
+    with pytest.raises(normet.DataError, match="date_unix"):
+        bridge._trend({"path": str(plain), "column": "long-term"})
+
+
+def test_save_estimator_writes_the_page_s_checkpoint(bridge, tmp_path, monkeypatch):
+    """Qt's Model-page save is a bridge call: the built-in checkpoint or a folder.
+
+    No live estimator outlives a job in the app, so the handler loads what
+    the page names (nothing = the published checkpoint) and writes a fresh
+    folder with the sidecar. The page's covariates and device ride into the
+    built-in branch; a missing output folder is refused before any load.
+    """
+    import normet.foundation as foundation
+
+    made: list[object] = []
+
+    class FakeEstimator:
+        def __init__(self, met_covariates=None, device=None, **_kwargs):
+            self.met_covariates = met_covariates
+            self.device = device
+            self.loaded = False
+            made.append(self)
+
+        def _load_pipeline(self):
+            self.loaded = True
+
+        def save(self, path):
+            dest = Path(path)
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "normet_estimator.json").write_text("{}")
+            return dest
+
+        @classmethod
+        def load(cls, path, device=None):
+            est = cls(device=device)
+            est.source = str(path)
+            made.append(est)
+            return est
+
+    monkeypatch.setattr(foundation, "Chronos2Estimator", FakeEstimator)
+
+    with pytest.raises(ValueError, match="output folder"):
+        bridge._save_estimator({"covariates": ["ws"]})
+
+    out = tmp_path / "checkpoint"
+    reply = bridge._save_estimator({"out": str(out), "covariates": ["ws", "temp"], "device": "cpu"})
+    assert reply["source"] == "built-in" and reply["path"] == str(out)
+    assert (out / "normet_estimator.json").exists()
+    builtin = made[0]
+    assert builtin.loaded and builtin.met_covariates == ["ws", "temp"]  # type: ignore[attr-defined]
+    assert builtin.device == "cpu"  # type: ignore[attr-defined]
+
+    folder = tmp_path / "adapter"
+    folder.mkdir()
+    reply = bridge._save_estimator({"out": str(tmp_path / "copy"), "path": str(folder)})
+    assert reply["source"] == str(folder)
+    assert made[-1].source == str(folder)  # type: ignore[attr-defined]
+
+
 def test_an_inversion_folder_reads_as_the_engine_s_summary(bridge, tmp_path):
     """A finished inversion is a folder: summary.json, and side tables when present."""
     import json

@@ -33,6 +33,7 @@ struct SessionTests {
         state.finetuneMode = "full"
         state.finetuneSteps = 250
         state.finetuneOutput = "/adapters/site"
+        state.saveEstimatorOutput = "/adapters/saved"
         state.imputeColumn = "PM2.5"
         state.imputeDirection = "forward"
         state.imputeMaxGap = 48
@@ -334,6 +335,7 @@ struct SessionTests {
         #expect(json["networkValueCol"] as? String == "pm")
         #expect(json["polarStatistic"] as? String == "p95")
         #expect(json["trendSeed"] as? Int == 123)
+        #expect(json["saveEstimatorOutput"] as? String == "/adapters/saved")
         #expect(json["uncertaintyResample"] as? String == "ws, temp")
         #expect(json["uncertaintySeed"] as? Int == 99)
         #expect(json["uncertaintyCores"] as? Int == 4)
@@ -407,6 +409,7 @@ struct SessionTests {
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
         #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
         #expect(state.imputeFilled == 0 && state.figurePath == nil)
+        #expect(state.saveEstimatorOutput == nil)
         #expect(state.clusterSummaryPath == nil && state.backtestSummary == "")
         #expect(state.invertSpatialAlpha == 0 && state.invertSeed == 0)
         #expect(state.clusterDateCol == "" && state.clusterMaxClusters == 0)

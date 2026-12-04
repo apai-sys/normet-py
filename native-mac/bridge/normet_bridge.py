@@ -2717,9 +2717,18 @@ def _trend(params: dict[str, Any]) -> dict[str, Any]:
 
     df = pd.read_csv(str(params["path"]), index_col=0, parse_dates=True)
     column = str(params.get("column", "normalised"))
-    if column not in df.columns:
-        raise ValueError(f"no column {column!r} in {params['path']}")
-    series = pd.to_numeric(df[column], errors="coerce").sort_index()
+    if column == "long-term" and column not in df.columns:
+        # The emission decomposition's separated long-term component
+        # (date_unix + emi_base), the GUI's Trend (long-term) series. It is a
+        # sum of two columns, not one, so the pseudo-column name is resolved
+        # here rather than demanded from the table.
+        from normet import long_term_series
+
+        series = long_term_series(df).sort_index()
+    else:
+        if column not in df.columns:
+            raise ValueError(f"no column {column!r} in {params['path']}")
+        series = pd.to_numeric(df[column], errors="coerce").sort_index()
     if str(params.get("aggregate") or "none") == "monthly":
         if not isinstance(series.index, pd.DatetimeIndex):
             raise ValueError("monthly aggregation needs a datetime index")
@@ -2788,6 +2797,12 @@ def _anomaly_scores(params: dict[str, Any]) -> dict[str, Any]:
         work = frame.copy()
     else:
         raise ValueError("the table has no timestamp column to score")
+    if column == "long-term" and column not in work.columns:
+        # The score strip can score the separated long-term component too:
+        # the episodes the Events box flags on it are the ones drawn there.
+        from normet import long_term_series
+
+        work["long-term"] = long_term_series(work).to_numpy()
     if not column or column not in work.columns:
         raise ValueError(f"no column {column!r} in {path}")
     work.index = pd.to_datetime(work.index, errors="coerce")
@@ -2830,9 +2845,14 @@ def _trend_breaks(params: dict[str, Any]) -> dict[str, Any]:
 
     df = pd.read_csv(str(params["path"]), index_col=0, parse_dates=True)
     column = str(params.get("column", "normalised"))
-    if column not in df.columns:
-        raise ValueError(f"no column {column!r} in {params['path']}")
-    series = pd.to_numeric(df[column], errors="coerce").sort_index()
+    if column == "long-term" and column not in df.columns:
+        from normet import long_term_series
+
+        series = long_term_series(df).sort_index()
+    else:
+        if column not in df.columns:
+            raise ValueError(f"no column {column!r} in {params['path']}")
+        series = pd.to_numeric(df[column], errors="coerce").sort_index()
     result = detect_trend_breaks(
         series,
         name=column,
@@ -3156,6 +3176,38 @@ def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
     return {"text": text}
 
 
+def _save_estimator(params: dict[str, Any]) -> dict[str, Any]:
+    """Write a Chronos-2 checkpoint folder the page can reuse or archive.
+
+    The app keeps no live estimator between jobs: every run loads the folder
+    named on its pages (or the built-in checkpoint) afresh. Saving is
+    therefore materialise-and-copy -- with ``path`` it re-saves that folder
+    (a fine-tuned adapter keeps its ``normet_estimator.json`` sidecar);
+    without, it loads the built-in checkpoint first and writes it out, so the
+    weights can be archived or carried to another machine.
+    """
+    from normet.foundation import Chronos2Estimator
+
+    out = params.get("out")
+    if not out:
+        raise ValueError("save_estimator needs an output folder (out)")
+    source = params.get("path")
+    device = params.get("device") or None
+    if source:
+        estimator = Chronos2Estimator.load(str(source), device=device)
+    else:
+        covariates = params.get("covariates")
+        if isinstance(covariates, str):
+            covariates = [c.strip() for c in covariates.split(",") if c.strip()]
+        estimator = Chronos2Estimator(
+            met_covariates=[str(c) for c in (covariates or [])] or None,
+            device=device,
+        )
+        estimator._load_pipeline()
+    dest = estimator.save(str(out))
+    return {"path": str(dest), "source": "built-in" if not source else str(source)}
+
+
 def _info(_params: dict[str, Any]) -> dict[str, Any]:
     import platform
 
@@ -3310,6 +3362,7 @@ ASYNC_METHODS = frozenset(
         "multiscale",
         "diagnose",
         "network",
+        "save_estimator",
         "fetch_meteo",
         "ask",
         "assistant_providers",
@@ -3368,6 +3421,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "polar": _polar,
     "network": _network,
     "inversion": _inversion,
+    "save_estimator": _save_estimator,
     "fetch_meteo": _fetch_meteo,
     "ask": _assistant_reply,
     "assistant_info": _assistant_info,

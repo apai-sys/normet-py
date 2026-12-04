@@ -157,6 +157,7 @@ from .analysis import (
     interval_score,
     invert_multisite_footprints,
     invert_source_footprints,
+    long_term_series,
     mann_kendall,
     normalise,
     normalise_auto,
@@ -338,6 +339,7 @@ __all__ = [
     # --- Analysis ---
     "normalise",
     "normalise_auto",
+    "long_term_series",
     "crossfit_normalise",
     "dml_normalise",
     "normalise_ox_invariant",

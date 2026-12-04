@@ -13,7 +13,13 @@ import pandas as pd
 import pytest
 
 import normet.analysis.decomposition
-from normet.analysis.decomposition import _effective_cores, decom_emi, decom_met, decompose
+from normet.analysis.decomposition import (
+    _effective_cores,
+    decom_emi,
+    decom_met,
+    decompose,
+    long_term_series,
+)
 
 # Import module and get the actual module objects from sys.modules
 from normet.core.exceptions import ConfigError, DataError
@@ -237,3 +243,25 @@ def test_zero_shot_meteorology_decomposition_needs_meteorological_covariates():
             backend="chronos-2",
             covariates=["hour", "weekday"],
         )
+
+
+def test_long_term_series_is_the_separated_component():
+    """date_unix + emi_base, on the table's time, without the calendar cycles."""
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=4, freq="D"),
+            "date_unix": [0.0, 1.0, 2.0, np.nan],
+            "emi_base": [0.5, 0.5, 0.5, 0.5],
+            "emi_total": [9.0, 9.0, 9.0, 9.0],
+        }
+    )
+    series = long_term_series(frame)
+    assert series.name == "long-term trend (separated)"
+    assert series.index.equals(pd.DatetimeIndex(frame["date"]))
+    assert series.iloc[:3].tolist() == [0.5, 1.5, 2.5]
+    assert np.isnan(series.iloc[3])
+    # The frame's own Datetime index wins over a `date` column.
+    indexed = frame.set_index("date")
+    assert long_term_series(indexed).index.equals(indexed.index)
+    with pytest.raises(DataError, match="emi_base"):
+        long_term_series(frame.drop(columns=["emi_base"]))

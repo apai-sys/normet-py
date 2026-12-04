@@ -1441,6 +1441,39 @@ struct NormaliseSetupCard: View {
                     }
                 }
             }
+            Rule()
+            FormRow(
+                language.text("Save checkpoint", "保存检查点"),
+                help: language.text(
+                    "Write the page's checkpoint -- the built-in one, or the folder chosen above -- into a folder, so it can be archived or reused without loading the published weights again.",
+                    "把本页检查点（内置检查点或上方所选目录）写入一个目录，便于归档或复用，无需再次加载已发布的权重。")
+            ) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        FilePickRow(
+                            button: language.text("Choose…", "选择…"),
+                            path: model.saveEstimatorOutput,
+                            placeholder: language.text("Output folder", "输出目录"),
+                            revealLabel: language.text("Show in Finder", "在访达中显示")
+                        ) {
+                            if let path = chooseFile([.folder]) {
+                                model.saveEstimatorOutput = path
+                            }
+                        }
+                        Button(language.text("Save", "保存")) {
+                            endEditing()
+                            Task { await model.runSaveEstimator() }
+                        }
+                        .disabled(!model.canSaveEstimator)
+                    }
+                    if let note = model.saveEstimatorNote {
+                        Text(note)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
         }
     }
 
@@ -2065,6 +2098,10 @@ struct TrendPanel: View {
                     FormRow(language.text("Column", "列")) {
                         Picker(language.text("Column", "列"), selection: $model.seriesColumn) {
                             ForEach(series.columns.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                            if model.hasLongTermSeries {
+                                Text(language.text("Long-term (separated)", "长期项（分离）"))
+                                    .tag("long-term")
+                            }
                         }
                         .labelsHidden()
                         .frame(maxWidth: 260)
@@ -2305,6 +2342,10 @@ struct EventsPanel: View {
                     FormRow(language.text("Column", "列")) {
                         Picker(language.text("Column", "列"), selection: $model.seriesColumn) {
                             ForEach(series.columns.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                            if model.hasLongTermSeries {
+                                Text(language.text("Long-term (separated)", "长期项（分离）"))
+                                    .tag("long-term")
+                            }
                         }
                         .labelsHidden()
                         .frame(maxWidth: 260)

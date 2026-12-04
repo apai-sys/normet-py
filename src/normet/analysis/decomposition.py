@@ -855,6 +855,48 @@ def decompose(
     )
 
 
+def long_term_series(frame: pd.DataFrame) -> pd.Series:
+    """An emission decomposition's separated long-term component, as a level.
+
+    The emission decomposition puts the recurring calendar cycles (seasonal,
+    weekly, diurnal) in their own component columns; what is left of the
+    emission side -- ``date_unix``'s fitted contribution plus its base
+    (``date_unix + emi_base``) -- is the drift plus one-off structural
+    breaks, without the cycles inflating the residuals. It is the clean
+    input to a trend test or an event search, and the series the GUI's
+    Trend (long-term) panel and the app's ``long-term`` column draw.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        An emission decomposition result with ``date_unix`` and ``emi_base``
+        columns. A Datetime index, or a ``date`` column, supplies the
+        series' index; the frame's positional order is kept when it has
+        neither.
+
+    Returns
+    -------
+    pandas.Series
+        The long-term level, named ``"long-term trend (separated)"``.
+
+    Raises
+    ------
+    DataError
+        When the table has no ``date_unix`` or ``emi_base`` column -- it is
+        not the emission decomposition the series is read from.
+    """
+    for col in ("date_unix", "emi_base"):
+        if col not in frame.columns:
+            raise DataError(f"the table has no {col!r} column")
+    s = (frame["date_unix"] + frame["emi_base"]).copy()
+    if isinstance(frame.index, pd.DatetimeIndex):
+        s.index = frame.index
+    elif "date" in frame.columns:
+        s.index = pd.to_datetime(frame["date"], errors="coerce")
+    s.name = "long-term trend (separated)"
+    return s
+
+
 def _decompose_world_model(
     df: pd.DataFrame,
     model: object | None,

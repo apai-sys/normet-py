@@ -1429,6 +1429,100 @@ def test_cli_trend_writes_its_summary(tmp_path):
 
 
 @needs_click
+def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
+    """`--value-col long-term` is date_unix + emi_base, on decomposition output.
+
+    The trend, the segmented fit and the events search all resolve the
+    pseudo-column; a table without the decomposition's columns says which
+    one is missing.
+    """
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    rng = np.random.default_rng(5)
+    n = 200
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2021-01-01", periods=n, freq="D"),
+            "date_unix": np.linspace(0.0, 4.0, n),
+            "emi_base": rng.normal(0.0, 0.5, n),
+            "normalised": rng.normal(5.0, 0.5, n),
+        }
+    )
+    csv = tmp_path / "decomposition.csv"
+    frame.to_csv(csv, index=False)
+    runner = CliRunner()
+    out = tmp_path / "trend.csv"
+    result = runner.invoke(
+        _build_cli(),
+        [
+            "trend",
+            str(csv),
+            "--value-col",
+            "long-term",
+            "--n-bootstrap",
+            "100",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert {"metric", "value"} <= set(pd.read_csv(out).columns)
+
+    breaks = tmp_path / "breaks.csv"
+    result = runner.invoke(
+        _build_cli(),
+        [
+            "trend-breaks",
+            str(csv),
+            "--value-col",
+            "long-term",
+            "--n-bootstrap",
+            "50",
+            "--out",
+            str(breaks),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    events = tmp_path / "events.csv"
+    result = runner.invoke(
+        _build_cli(),
+        [
+            "events",
+            str(csv),
+            "--value-col",
+            "long-term",
+            "--method",
+            "iqr",
+            "--out",
+            str(events),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    plain = tmp_path / "plain.csv"
+    frame[["date", "normalised"]].to_csv(plain, index=False)
+    result = runner.invoke(
+        _build_cli(),
+        [
+            "trend",
+            str(plain),
+            "--value-col",
+            "long-term",
+            "--n-bootstrap",
+            "100",
+            "--out",
+            str(tmp_path / "x.csv"),
+        ],
+    )
+    assert result.exit_code != 0 and "date_unix" in result.output
+
+
+@needs_click
 def test_cli_run_archive_steps_forward_their_settings(tmp_path, monkeypatch):
     """`rolling`, `pdp` and `uncertainty` pass what they were asked for."""
     import types

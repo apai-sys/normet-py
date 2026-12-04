@@ -2342,6 +2342,19 @@ def _build_cli() -> Any:
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         value_col = _require_option(cfg, "value_col", "--value-col")
         df = _load_table(input)
+        if value_col == "long-term" and value_col not in df.columns:
+            # The emission decomposition's separated long-term component
+            # (date_unix + emi_base), as the GUI's Events box scores it.
+            from .. import long_term_series
+
+            missing = [c for c in ("date_unix", "emi_base") if c not in df.columns]
+            if missing:
+                raise click.UsageError(
+                    "--value-col long-term needs the emission decomposition's "
+                    f"{' and '.join(missing)} column(s) in {input.name}"
+                )
+            df = df.copy()
+            df["long-term"] = long_term_series(df).to_numpy()
         date_col = cfg.get("date_col") or "date"
         method = cfg.get("method") or "iqr"
         min_length = _cfg_int(cfg, "min_length", 1)
@@ -2662,9 +2675,22 @@ def _build_cli() -> Any:
             raise click.UsageError(
                 f"no {date_col!r} column and the index is not datetime; pass --date-col"
             )
-        if value_col not in work.columns:
-            raise click.UsageError(f"missing required column: {value_col!r}")
-        series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
+        if value_col == "long-term" and value_col not in work.columns:
+            # The emission decomposition's separated long-term component
+            # (date_unix + emi_base), as the GUI's Trend (long-term) box reads it.
+            from .. import long_term_series
+
+            missing = [c for c in ("date_unix", "emi_base") if c not in work.columns]
+            if missing:
+                raise click.UsageError(
+                    "--value-col long-term needs the emission decomposition's "
+                    f"{' and '.join(missing)} column(s)"
+                )
+            series = long_term_series(work).sort_index()
+        else:
+            if value_col not in work.columns:
+                raise click.UsageError(f"missing required column: {value_col!r}")
+            series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
         if (cfg.get("aggregate") or "none") == "monthly":
             if not isinstance(series.index, pd.DatetimeIndex):
                 raise click.UsageError("--aggregate monthly needs a datetime index")
@@ -2709,9 +2735,22 @@ def _build_cli() -> Any:
             raise click.UsageError(
                 f"no {date_col!r} column and the index is not datetime; pass --date-col"
             )
-        if value_col not in work.columns:
-            raise click.UsageError(f"missing required column: {value_col!r}")
-        series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
+        if value_col == "long-term" and value_col not in work.columns:
+            # The emission decomposition's separated long-term component
+            # (date_unix + emi_base), as the GUI's Trend (long-term) box reads it.
+            from .. import long_term_series
+
+            missing = [c for c in ("date_unix", "emi_base") if c not in work.columns]
+            if missing:
+                raise click.UsageError(
+                    "--value-col long-term needs the emission decomposition's "
+                    f"{' and '.join(missing)} column(s)"
+                )
+            series = long_term_series(work).sort_index()
+        else:
+            if value_col not in work.columns:
+                raise click.UsageError(f"missing required column: {value_col!r}")
+            series = pd.to_numeric(work[value_col], errors="coerce").sort_index()
         result = detect_trend_breaks(
             series,
             name=value_col,

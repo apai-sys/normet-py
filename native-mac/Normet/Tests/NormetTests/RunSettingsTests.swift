@@ -1428,6 +1428,49 @@ struct RunSettingsTests {
         #expect(model.uncertaintyParams()?["model_config"] == nil)
     }
 
+    @Test func the_checkpoint_save_and_the_long_term_pseudo_column() throws {
+        let model = model()
+
+        // Save checkpoint: nothing to write until a folder is chosen. The
+        // named checkpoint folder is re-saved; the built-in one carries the
+        // page's covariates so its sidecar matches what runs would use.
+        #expect(model.saveEstimatorParams() == nil)
+        model.saveEstimatorOutput = "/tmp/saved"
+        let builtin = try #require(model.saveEstimatorParams())
+        #expect(builtin["out"] == .string("/tmp/saved"))
+        #expect(builtin["path"] == nil)
+        #expect(builtin["covariates"] == .array(model.covariateList.map { .string($0) }))
+        model.chronosModelPath = "/models/adapter"
+        let folder = try #require(model.saveEstimatorParams())
+        #expect(folder["path"] == .string("/models/adapter"))
+        #expect(folder["covariates"] == nil)
+        model.chronosDevice = "cpu"
+        #expect(model.saveEstimatorParams()?["device"] == .string("cpu"))
+
+        // The long-term pseudo-column (date_unix + emi_base) is offered only
+        // when the open table is an emission decomposition, and stays valid
+        // through the picker's ensure step.
+        #expect(model.hasLongTermSeries == false)
+        let longRaw = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(
+                #"{"path":"/tmp/d.csv","x":["a"],"columns":{"date_unix":[1],"emi_base":[2]}}"#
+                    .utf8))
+        model.series = try #require(SeriesPayload(longRaw))
+        #expect(model.hasLongTermSeries)
+        model.seriesColumn = "long-term"
+        model.ensureSeriesColumn()
+        #expect(model.seriesColumn == "long-term")
+
+        let plainRaw = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(#"{"path":"/tmp/r.csv","x":["a"],"columns":{"normalised":[1]}}"#.utf8))
+        model.series = try #require(SeriesPayload(plainRaw))
+        #expect(model.hasLongTermSeries == false)
+        model.ensureSeriesColumn()
+        #expect(model.seriesColumn == "normalised")
+    }
+
     @Test func the_rolling_page_hands_its_windows_and_cores_to_the_engine() throws {
         let model = model()
         #expect(model.rollingParams() == nil)

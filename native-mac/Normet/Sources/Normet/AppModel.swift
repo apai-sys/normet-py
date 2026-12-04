@@ -311,6 +311,11 @@ final class AppModel {
     var finetuneBatchSize: Int = 0
     var finetuneLearningRate: Double = 0
     var finetuneOutput: String?
+    /// The folder "Save checkpoint" writes the page's checkpoint (the built-in
+    /// one, or the `chronosModelPath` folder) into, for reuse or archiving.
+    var saveEstimatorOutput: String?
+    /// The folder the last save wrote, as the card reports it.
+    var saveEstimatorNote: String?
     var metHead: String = "gam"
     /// The world model's joint species list; empty fits the page's target alone.
     var worldTargets: String = ""
@@ -1555,8 +1560,20 @@ final class AppModel {
         guard let columns = series?.columns.keys.sorted(), !columns.isEmpty,
               !columns.contains(seriesColumn)
         else { return }
+        // The long-term pseudo-column is not in the table: it is
+        // date_unix + emi_base, so it stays valid wherever those columns are.
+        if seriesColumn == "long-term",
+           columns.contains("date_unix"), columns.contains("emi_base")
+        { return }
         seriesColumn = columns.first { $0 == "normalised" }
             ?? columns.first { $0.contains("normalised") } ?? columns[0]
+    }
+
+    /// Whether the open series table is an emission decomposition, whose
+    /// separated long-term component the trend and events pickers offer.
+    var hasLongTermSeries: Bool {
+        guard let columns = series?.columns else { return false }
+        return columns["date_unix"] != nil && columns["emi_base"] != nil
     }
 
     // MARK: - Normalise settings
@@ -2084,6 +2101,38 @@ final class AppModel {
     func runFinetune() async {
         guard let command = finetuneRequest() else { return }
         await start(command, label: "finetune")
+    }
+
+    /// The "Save checkpoint" call's parameters. With `chronosModelPath` it
+    /// re-saves that folder; without, it materialises the built-in checkpoint.
+    /// The page's device and covariates ride along so the saved sidecar
+    /// matches what this page's runs use.
+    func saveEstimatorParams() -> [String: JSONValue]? {
+        guard let out = saveEstimatorOutput, !out.isEmpty else { return nil }
+        var params: [String: JSONValue] = ["out": .string(out)]
+        if let path = chronosModelPath, !path.isEmpty {
+            params["path"] = .string(path)
+        } else if !covariateList.isEmpty {
+            params["covariates"] = .array(covariateList.map { .string($0) })
+        }
+        if chronosDevice != "auto" { params["device"] = .string(chronosDevice) }
+        return params
+    }
+
+    var canSaveEstimator: Bool {
+        !(saveEstimatorOutput ?? "").isEmpty && !busy
+    }
+
+    /// Write the page's checkpoint folder out; the reply names what was written.
+    func runSaveEstimator() async {
+        guard let params = saveEstimatorParams() else { return }
+        await perform {
+            let raw = try await self.call("save_estimator", params)
+            if let path = raw["path"]?.stringValue {
+                self.saveEstimatorNote = path
+                self.saveEstimatorOutput = path
+            }
+        }
     }
 
     /// The `backtest` job's command line: roll the checkpoint over the record

@@ -49,6 +49,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var finetuneMode = "lora"
     var finetuneSteps = 1000
     var finetuneOutput: String?
+    var saveEstimatorOutput: String?
     var imputeColumn = ""
     var imputeDirection = "bidirectional"
     var imputeMaxGap = 0
@@ -371,7 +372,7 @@ extension SessionState {
         case chronosMode, chronosEstimate, chronosLogTransform, chronosGateSurprise
         case chronosPairing, chronosPointEstimate, chronosDebiasResidual
         case chronosSurpriseTau, chronosDraws, chronosDevice, chronosModelPath
-        case finetuneMode, finetuneSteps, finetuneOutput
+        case finetuneMode, finetuneSteps, finetuneOutput, saveEstimatorOutput
         case imputeColumn, imputeDirection, imputeMaxGap, imputeUseMet
         case screenMaxValue, screenFlatline, screenIQRRule, screenMetBounds
         case screenGroup, screenNegative, lagDriver, lagMaxLag, lagPrewhiten
@@ -518,6 +519,7 @@ extension SessionState {
         finetuneMode = try c.decodeIfPresent(String.self, forKey: .finetuneMode) ?? "lora"
         finetuneSteps = try c.decodeIfPresent(Int.self, forKey: .finetuneSteps) ?? 1000
         finetuneOutput = try c.decodeIfPresent(String.self, forKey: .finetuneOutput)
+        saveEstimatorOutput = try c.decodeIfPresent(String.self, forKey: .saveEstimatorOutput)
         imputeColumn = try c.decodeIfPresent(String.self, forKey: .imputeColumn) ?? ""
         imputeDirection =
             try c.decodeIfPresent(String.self, forKey: .imputeDirection) ?? "bidirectional"
@@ -886,6 +888,7 @@ extension AppModel {
             finetuneMode: finetuneMode,
             finetuneSteps: finetuneSteps,
             finetuneOutput: finetuneOutput,
+            saveEstimatorOutput: saveEstimatorOutput,
             imputeColumn: imputeColumn,
             imputeDirection: imputeDirection,
             imputeMaxGap: imputeMaxGap,
@@ -1286,6 +1289,7 @@ extension AppModel {
         finetuneMode = state.finetuneMode
         finetuneSteps = state.finetuneSteps
         finetuneOutput = state.finetuneOutput
+        saveEstimatorOutput = state.saveEstimatorOutput
         // The load already chose a numeric column; a saved one is applied only
         // when the table still has it, so an old session does not empty the picker.
         if let saved = table?.numericFields.first(where: { $0.name == state.imputeColumn })?.name {

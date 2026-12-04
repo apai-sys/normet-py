@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The app can save the checkpoint and trend the separated long-term series.**
+  A "Save checkpoint" row on the Normalise page writes the page's Chronos-2
+  checkpoint -- the built-in weights, or the folder named as the page's
+  checkpoint -- into a chosen folder through the new `save_estimator` bridge
+  call, sidecar included, so the weights can be archived or reused. The Trend
+  and Events pages offer a `long-term` column on an emission decomposition:
+  the separated component `date_unix + emi_base`, now computed by
+  `normet.long_term_series` and accepted as `--value-col long-term` by
+  `normet trend`, `normet trend-breaks` and `normet events`.
 - **The macOS app exposes the remaining analysis dials.** The Trend page's
   seed reaches both the straight and segmented fits; the Polar page chooses
   its per-cell mean, median, 95th percentile or maximum; the Network page
