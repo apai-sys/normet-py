@@ -1359,6 +1359,75 @@ struct RunSettingsTests {
         #expect(model.scmAllParams()?["donors"] == .array([.string("B"), .string("C")]))
     }
 
+    @Test func the_analysis_dials_reach_their_handlers() throws {
+        let model = model()
+
+        // Trend: the seed rides both the straight and segmented fits; zero
+        // leaves it out so the engine's own seed is unchanged.
+        #expect(model.trendParams() == nil)
+        let raw = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(#"{"path":"/tmp/r.csv","x":["a","b"],"columns":{"normalised":[1,2]}}"#.utf8)
+        )
+        model.series = try #require(SeriesPayload(raw))
+        model.seriesColumn = "normalised"
+        model.trendSeed = 42
+        #expect(model.trendParams()?["seed"] == .int(42))
+        model.trendSeed = 0
+        #expect(model.trendParams()?["seed"] == nil)
+        model.trendSegments = 2
+        #expect(model.trendBreakParams("/tmp/r.csv")["seed"] == nil)
+        model.trendSeed = 7
+        #expect(model.trendBreakParams("/tmp/r.csv")["seed"] == .int(7))
+
+        // Polar: nil without a table; the statistic is always named.
+        model.tablePath = nil
+        #expect(model.polarParams() == nil)
+        model.tablePath = "/data/table.csv"
+        #expect(model.polarParams()?["statistic"] == .string("mean"))
+        model.polarStatistic = "p95"
+        #expect(model.polarParams()?["statistic"] == .string("p95"))
+
+        // Network: the Model page's meteorology is required; the pooled
+        // table's own schema is sent only when named.
+        #expect(model.networkParams() == nil)
+        model.networkPanelPath = "/tmp/panel.csv"
+        model.covariates = []
+        #expect(model.networkParams() == nil)
+        model.covariates = ["ws"]
+        let network = try #require(model.networkParams())
+        #expect(network["met_cols"] == .array([.string("ws")]))
+        #expect(
+            network["date_col"] == nil && network["unit_col"] == nil
+                && network["value_col"] == nil)
+        model.networkDateCol = "day"
+        model.networkUnitCol = "site"
+        model.networkValueCol = "pm"
+        let mapped = try #require(model.networkParams())
+        #expect(mapped["date_col"] == .string("day"))
+        #expect(mapped["unit_col"] == .string("site"))
+        #expect(mapped["value_col"] == .string("pm"))
+
+        // Uncertainty: the archive plus the optional dials; invalid JSON is
+        // left out rather than failing the run on a typo.
+        #expect(model.uncertaintyParams() == nil)
+        model.runArchive = "/runs/run"
+        let plain = try #require(model.uncertaintyParams())
+        #expect(
+            plain["variables_resample"] == nil && plain["seed"] == nil
+                && plain["n_cores"] == nil && plain["model_config"] == nil)
+        model.uncertaintyResample = "ws, temp"
+        model.uncertaintySeed = 11
+        model.uncertaintyCores = 4
+        model.uncertaintyModelConfig = #"{"n_trials": 6}"#
+        let dialled = try #require(model.uncertaintyParams())
+        #expect(dialled["variables_resample"] == .array([.string("ws"), .string("temp")]))
+        #expect(dialled["seed"] == .int(11) && dialled["n_cores"] == .int(4))
+        #expect(dialled["model_config"]?["n_trials"] == .int(6))
+        model.uncertaintyModelConfig = "not json"
+        #expect(model.uncertaintyParams()?["model_config"] == nil)
+    }
+
     @Test func the_rolling_page_hands_its_windows_and_cores_to_the_engine() throws {
         let model = model()
         #expect(model.rollingParams() == nil)

@@ -49,8 +49,8 @@ struct WindRose: View {
         }
         let mean = cell.mean.map { String(format: "%.4g", $0) } ?? "—"
         return language.text(
-            "\(Int(cell.direction.rounded()))° · speed \(String(format: "%.2g", cell.speed)) · mean \(mean) · n = \(cell.count)",
-            "\(Int(cell.direction.rounded()))° · 风速 \(String(format: "%.2g", cell.speed)) · 均值 \(mean) · n = \(cell.count)")
+            "\(Int(cell.direction.rounded()))° · speed \(String(format: "%.2g", cell.speed)) · value \(mean) · n = \(cell.count)",
+            "\(Int(cell.direction.rounded()))° · 风速 \(String(format: "%.2g", cell.speed)) · 数值 \(mean) · n = \(cell.count)")
     }
 
     private var legend: some View {

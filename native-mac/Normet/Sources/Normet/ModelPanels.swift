@@ -162,6 +162,21 @@ struct NetworkPanel: View {
                         }
                     }
                 }
+                FormRow(
+                    language.text("Columns", "列名"),
+                    help: language.text(
+                        "The pooled table's date, unit and value columns; empty keeps date, ID and value.",
+                        "面板表格的日期、单元与数值列；留空用 date、ID、value。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField("date", text: $model.networkDateCol)
+                        TextField("ID", text: $model.networkUnitCol)
+                        TextField("value", text: $model.networkValueCol)
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 360)
+                }
                 FormRow(language.text("Draws", "抽样次数")) {
                     Stepper(
                         "\(model.networkSamples)", value: $model.networkSamples, in: 10...300,

@@ -243,12 +243,28 @@ struct PolarPanel: View {
                 Card(
                     language.text("Polar plot", "极坐标图"),
                     subtitle: language.text(
-                        "Each cell is a direction sector and a speed band; its colour is the mean of the chosen value in it.",
-                        "每个格子是一个风向扇区与风速分箱；颜色是该格内所选数值的平均。")
+                        "Each cell is a direction sector and a speed band; its colour is the chosen statistic of the value in it.",
+                        "每个格子是一个风向扇区与风速分箱；颜色是该格内所选数值的统计量。")
                 ) {
                     column(language.text("Value", "数值"), $model.polarValue)
                     column(language.text("Wind direction", "风向"), $model.polarWindDirection)
                     column(language.text("Wind speed", "风速"), $model.polarWindSpeed)
+                    FormRow(
+                        language.text("Statistic", "统计量"),
+                        help: language.text(
+                            "The per-cell summary: the mean, the median, the 95th percentile or the maximum of the value in that sector and speed band.",
+                            "每格汇总：该扇区与风速分箱内数值的均值、中位数、95 分位或最大值。")
+                    ) {
+                        Segments(
+                            label: language.text("Statistic", "统计量"),
+                            selection: $model.polarStatistic,
+                            options: [
+                                ("mean", language.text("Mean", "均值")),
+                                ("median", language.text("Median", "中位数")),
+                                ("p95", "P95"),
+                                ("max", language.text("Max", "最大")),
+                            ])
+                    }
                     Rule()
                     ActionRow(
                         title: language.text("Bin it", "分箱"), symbol: Panel.polar.symbol,
@@ -260,7 +276,9 @@ struct PolarPanel: View {
                 .onAppear { model.ensurePolarColumns() }
                 if let polar = model.polar, !polar.cells.isEmpty {
                     Card(
-                        language.text("Mean \(model.polarValue) by wind", "按风分组的 \(model.polarValue) 均值"),
+                        language.text(
+                            "\(polarStatisticLabel) \(model.polarValue) by wind",
+                            "按风分组的 \(model.polarValue) \(polarStatisticLabel)"),
                         subtitle: language.text(
                             "North is up; the rings are wind speed.", "上方为北；同心环为风速。")
                     ) {
@@ -268,6 +286,16 @@ struct PolarPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The chosen statistic's name, for the result card's title.
+    private var polarStatisticLabel: String {
+        switch model.polarStatistic {
+        case "median": return language.text("Median", "中位数")
+        case "p95": return "P95"
+        case "max": return language.text("Maximum", "最大值")
+        default: return language.text("Mean", "均值")
         }
     }
 

@@ -7,6 +7,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The macOS app exposes the remaining analysis dials.** The Trend page's
+  seed reaches both the straight and segmented fits; the Polar page chooses
+  its per-cell mean, median, 95th percentile or maximum; the Network page
+  names its pooled table's date, unit and value columns; and the Uncertainty
+  page sets the resampled variables (empty keeps every non-calendar
+  covariate), seed, core count and its members' JSON settings. The defaults
+  leave every engine's own choice, so the existing results are unchanged.
 - **The macOS app exposes the synthetic-control inference dials.**
   `normet scm --backend mlscm` gains `--ml-backend flaml|lightgbm` and
   `--model-config` for the AutoML settings, and the app's SCM page sends

@@ -2155,6 +2155,23 @@ struct TrendPanel: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
+                    FormRow(
+                        language.text("Seed", "种子"),
+                        help: language.text(
+                            "The bootstrap's random seed; zero keeps the engine's own. The segmented fit uses it too.",
+                            "自助法的随机种子；零表示沿用引擎默认。分段拟合也使用它。")
+                    ) {
+                        NumberStepper(
+                            label: language.text("Seed", "种子"),
+                            value: $model.trendSeed, range: 0...1_000_000, step: 1)
+                        Text(
+                            model.trendSeed == 0
+                                ? language.text("engine default", "引擎默认")
+                                : language.text("seed", "种子")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                     Rule()
                     ActionRow(
                         title: model.trendSegments > 1
@@ -2872,6 +2889,47 @@ struct UncertaintyPanel: View {
                                     options: [
                                         ("lightgbm", "LightGBM"), ("flaml", "FLAML"),
                                     ])
+                            }
+                            FormRow(
+                                language.text("Resample variables", "重采样变量"),
+                                help: language.text(
+                                    "Comma-separated covariates the weather draws resample; empty takes every non-calendar covariate, as normalise does.",
+                                    "逗号分隔的参与天气重采样的协变量；留空则沿用 normalise 的做法，取全部非日历协变量。")
+                            ) {
+                                TextField("ws, temp, RH", text: $model.uncertaintyResample)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: 260)
+                            }
+                            FormRow(
+                                language.text("Seed", "种子"),
+                                help: language.text(
+                                    "Zero keeps the engine's seed; all ensemble members share it so only the model form varies.",
+                                    "零表示沿用引擎默认；所有集成成员共享该种子，因此只有模型形式在变化。")
+                            ) {
+                                NumberStepper(
+                                    label: language.text("Seed", "种子"),
+                                    value: $model.uncertaintySeed, range: 0...1_000_000)
+                                NumberStepper(
+                                    label: language.text("Cores", "核数"),
+                                    value: $model.uncertaintyCores, range: 0...64)
+                                Text(
+                                    model.uncertaintyCores == 0
+                                        ? language.text("1 core", "1 核")
+                                        : language.text("cores", "核")
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            FormRow(
+                                language.text("Member settings", "成员设置"),
+                                help: language.text(
+                                    "A JSON object of backend settings for each member, e.g. {\"n_trials\": 6}; empty keeps the engine's short search.",
+                                    "每个成员的后端设置 JSON 对象，例如 {\"n_trials\": 6}；留空沿用引擎的短搜索。")
+                            ) {
+                                TextField("{\"n_trials\": 6}", text: $model.uncertaintyModelConfig)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.callout.monospaced())
+                                    .frame(maxWidth: 320)
                             }
                         })
                 }

@@ -383,6 +383,8 @@ final class AppModel {
     var trendScheme: String = "moving"
     var trendEstimator: String = "ols"
     var trendBlock: Int = 0
+    /// The bootstrap seed; zero keeps the engine's own, as the CLI does.
+    var trendSeed: Int = 0
     var trendBreaks: [TrendSegment] = []
     var trendBreaksP: Double?
     var trendBreaksSignificant = false
@@ -512,6 +514,10 @@ final class AppModel {
 
     // A network of stations: the multisite world model's split
     var networkPanelPath: String?
+    /// The pooled table's own schema; empty keeps the engine's date/ID/value.
+    var networkDateCol: String = ""
+    var networkUnitCol: String = ""
+    var networkValueCol: String = ""
     var networkSamples: Int = 60
     /// The rank of the shared regional plume.
     var networkFactors: Int = 1
@@ -606,6 +612,8 @@ final class AppModel {
     var polarValue: String = "value"
     var polarWindDirection: String = "wd"
     var polarWindSpeed: String = "ws"
+    /// The per-cell statistic: mean, median, p95 or max.
+    var polarStatistic: String = "mean"
 
     // A synthetic benchmark: a record whose true emission trajectory is known
     var benchFamily: String = "F1_additive"
@@ -793,6 +801,15 @@ final class AppModel {
     var uncertaintyText: String = ""
     var uncertaintyModels: Int = 5
     var uncertaintyBackend: String = "lightgbm"
+    /// Comma-separated covariates the weather draws resample; empty lets the
+    /// engine take every non-calendar covariate, as `normalise` does.
+    var uncertaintyResample: String = ""
+    /// Zero keeps the engine's seed; the ensemble's members share it.
+    var uncertaintySeed: Int = 0
+    /// Zero keeps the handler's single core.
+    var uncertaintyCores: Int = 0
+    /// A JSON object of backend settings; empty keeps the engine's short search.
+    var uncertaintyModelConfig: String = ""
 
     /// The sidebar's selection. Optional because `List`'s single-selection binding
     /// is `Binding<Value?>`: with a non-optional one the rows highlight but the
@@ -2910,26 +2927,46 @@ final class AppModel {
         }
     }
 
+    /// The trend check's parameters; nil until a series is open. The seed is
+    /// sent only when the page names one, so zero keeps the engine's own.
+    func trendParams() -> [String: JSONValue]? {
+        guard let series else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(series.path), "column": .string(seriesColumn),
+            "n_bootstrap": .int(trendBootstrap),
+            "aggregate": .string(trendAggregate),
+            "bootstrap_scheme": .string(trendScheme),
+            "estimator": .string(trendEstimator),
+        ]
+        // "auto" and "none" both leave the engine to decide; the old
+        // `?? 24` silently turned None into a daily-cycle test.
+        if let period = Int(trendSeasonal) {
+            params["seasonal_period"] = .int(period)
+        }
+        if trendBlock > 0 { params["block_length"] = .int(trendBlock) }
+        if trendSeed > 0 { params["seed"] = .int(trendSeed) }
+        return params
+    }
+
+    /// The segmented fit's parameters, on the same series and seed.
+    func trendBreakParams(_ path: String) -> [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "path": .string(path), "column": .string(seriesColumn),
+            "max_segments": .int(trendSegments),
+            "n_bootstrap": .int(trendBootstrap),
+        ]
+        if trendSeed > 0 { params["seed"] = .int(trendSeed) }
+        return params
+    }
+
     func runTrend() async {
         guard let series else { return }
         ensureSeriesColumn()
         if trendSegments > 1 {
             await runTrendBreaks(series.path)
         } else {
+            guard let params = trendParams() else { return }
             await perform {
-                var params: [String: JSONValue] = [
-                    "path": .string(series.path), "column": .string(self.seriesColumn),
-                    "n_bootstrap": .int(self.trendBootstrap),
-                    "aggregate": .string(self.trendAggregate),
-                    "bootstrap_scheme": .string(self.trendScheme),
-                    "estimator": .string(self.trendEstimator),
-                ]
-                // "auto" and "none" both leave the engine to decide; the old
-                // `?? 24` silently turned None into a daily-cycle test.
-                if let period = Int(self.trendSeasonal) {
-                    params["seasonal_period"] = .int(period)
-                }
-                if self.trendBlock > 0 { params["block_length"] = .int(self.trendBlock) }
                 let raw = try await self.call("trend", params)
                 self.trendText = raw["text"]?.stringValue ?? ""
                 self.trendResult = TrendNumbers(raw, column: self.seriesColumn)
@@ -2943,12 +2980,9 @@ final class AppModel {
     }
 
     private func runTrendBreaks(_ path: String) async {
+        let params = trendBreakParams(path)
         await perform {
-            let raw = try await self.call("trend_breaks", [
-                "path": .string(path), "column": .string(self.seriesColumn),
-                "max_segments": .int(self.trendSegments),
-                "n_bootstrap": .int(self.trendBootstrap),
-            ])
+            let raw = try await self.call("trend_breaks", params)
             self.trendText = raw["text"]?.stringValue ?? ""
             self.trendResult = nil
             self.trendBreaks =
@@ -3669,15 +3703,29 @@ final class AppModel {
         networkSites = nil
     }
 
+    /// The network fit's parameters: the pooled table, the Model page's
+    /// meteorology and, when named, the table's own schema.
+    func networkParams() -> [String: JSONValue]? {
+        guard let path = networkPanelPath, !covariateList.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(path),
+            "met_cols": .array(covariateList.map { .string($0) }),
+            "samples": .int(networkSamples),
+            "factors": .int(networkFactors),
+        ]
+        let date = networkDateCol.trimmingCharacters(in: .whitespaces)
+        let unit = networkUnitCol.trimmingCharacters(in: .whitespaces)
+        let value = networkValueCol.trimmingCharacters(in: .whitespaces)
+        if !date.isEmpty { params["date_col"] = .string(date) }
+        if !unit.isEmpty { params["unit_col"] = .string(unit) }
+        if !value.isEmpty { params["value_col"] = .string(value) }
+        return params
+    }
+
     func runNetwork() async {
-        guard let path = networkPanelPath else { return }
+        guard let params = networkParams() else { return }
         await perform {
-            let raw = try await self.call("network", [
-                "path": .string(path),
-                "met_cols": .array(self.covariateList.map { .string($0) }),
-                "samples": .int(self.networkSamples),
-                "factors": .int(self.networkFactors),
-            ])
+            let raw = try await self.call("network", params)
             self.networkSites = NetworkPayload(raw)
         }
     }
@@ -3768,15 +3816,21 @@ final class AppModel {
 
     // MARK: - Polar
 
+    func polarParams() -> [String: JSONValue]? {
+        guard let path = tablePath else { return nil }
+        return [
+            "path": .string(path),
+            "value_col": .string(polarValue),
+            "wd_col": .string(polarWindDirection),
+            "ws_col": .string(polarWindSpeed),
+            "statistic": .string(polarStatistic),
+        ]
+    }
+
     func runPolar() async {
-        guard let path = tablePath else { return }
+        guard let params = polarParams() else { return }
         await perform {
-            let raw = try await self.call("polar", [
-                "path": .string(path),
-                "value_col": .string(self.polarValue),
-                "wd_col": .string(self.polarWindDirection),
-                "ws_col": .string(self.polarWindSpeed),
-            ])
+            let raw = try await self.call("polar", params)
             self.polar = PolarPayload(raw)
         }
     }
@@ -4363,14 +4417,40 @@ final class AppModel {
         return metadata["config"]?["backend"]?.stringValue
     }
 
+    /// The uncertainty decomposition's parameters: the archive, the ensemble
+    /// and the optional resample/seed/core/model-config dials.
+    func uncertaintyParams() -> [String: JSONValue]? {
+        guard let run = runArchive, !uncertaintyUnavailable else { return nil }
+        var params: [String: JSONValue] = [
+            "run": .string(run), "n_models": .int(uncertaintyModels),
+            "n_samples": .int(samples),
+            "backend": .string(uncertaintyBackend),
+        ]
+        let resample = uncertaintyResample
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if !resample.isEmpty {
+            params["variables_resample"] = .array(resample.map { .string($0) })
+        }
+        if uncertaintySeed > 0 { params["seed"] = .int(uncertaintySeed) }
+        if uncertaintyCores > 0 { params["n_cores"] = .int(uncertaintyCores) }
+        // An invalid object is left out rather than sent as text: the
+        // handler parses JSON and would fail the whole run on a typo.
+        let config = uncertaintyModelConfig.trimmingCharacters(in: .whitespaces)
+        if !config.isEmpty, let data = config.data(using: .utf8),
+            let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+            parsed.objectValue != nil
+        {
+            params["model_config"] = parsed
+        }
+        return params
+    }
+
     func runUncertainty() async {
-        guard let run = runArchive, !uncertaintyUnavailable else { return }
+        guard let params = uncertaintyParams() else { return }
         await perform {
-            let raw = try await self.call("uncertainty", [
-                "run": .string(run), "n_models": .int(self.uncertaintyModels),
-                "n_samples": .int(self.samples),
-                "backend": .string(self.uncertaintyBackend),
-            ])
+            let raw = try await self.call("uncertainty", params)
             self.uncertaintyText = raw["text"]?.stringValue ?? ""
         }
     }

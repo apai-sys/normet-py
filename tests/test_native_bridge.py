@@ -349,6 +349,42 @@ def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
     assert all(
         set(cell) == {"sector", "direction", "speed_band", "speed", "mean", "n"} for cell in cells
     )
+    assert reply["result"]["statistic"] == "mean"
+
+
+def test_the_polar_statistic_selects_the_cell_summary(bridge, tmp_path):
+    """Qt's polar statistic reaches the binning: mean, median, p95 or max.
+
+    The cell key stays "mean" so older payloads read it; the response's
+    ``statistic`` says what the number is.
+    """
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(5)
+    n = 240
+    frame = pd.DataFrame(
+        {
+            "value": rng.uniform(10, 40, n),
+            "wd": rng.uniform(0, 360, n),
+            "ws": rng.uniform(0.5, 9.0, n),
+        }
+    )
+    path = tmp_path / "met.csv"
+    frame.to_csv(path, index=False)
+    mean = bridge._polar({"path": str(path), "sectors": 8, "speed_bins": 4})
+    median = bridge._polar(
+        {"path": str(path), "sectors": 8, "speed_bins": 4, "statistic": "median"}
+    )
+    maximum = bridge._polar({"path": str(path), "sectors": 8, "speed_bins": 4, "statistic": "max"})
+    assert median["statistic"] == "median" and maximum["statistic"] == "max"
+    mean_values = [cell["mean"] for cell in mean["cells"]]
+    median_values = [cell["mean"] for cell in median["cells"]]
+    max_values = [cell["mean"] for cell in maximum["cells"]]
+    assert mean_values != median_values
+    assert all(m >= a for m, a in zip(max_values, mean_values, strict=True))
+    with pytest.raises(ValueError, match="statistic"):
+        bridge._polar({"path": str(path), "statistic": "mode"})
 
 
 def test_network_splits_a_pooled_table(bridge, tmp_path):
@@ -380,6 +416,86 @@ def test_network_splits_a_pooled_table(bridge, tmp_path):
     shares = [site["regional_share"] for site in result["sites"]]
     assert all(0.0 <= share <= 1.0 for share in shares)
     assert result["regional_factors"] == 1
+
+
+def test_the_network_reads_a_table_with_its_own_column_names(bridge, tmp_path):
+    """The pooled table's schema is the page's, not a fixed date/ID/value."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(6)
+    n = 24 * 25
+    idx = pd.date_range("2023-01-01", periods=n, freq="h")
+    t = np.arange(n, dtype=float)
+    ws = np.clip(3 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.3, n), 0.3, 10)
+    rows = []
+    for i, site in enumerate(["A", "B", "C"]):
+        y = np.maximum(1.0, 20 + 3 * i + 20 * np.exp(-ws / 3) + rng.normal(0, 0.5, n))
+        rows.append(pd.DataFrame({"day": idx, "site": site, "pm": y, "ws": ws}))
+    path = tmp_path / "panel_renamed.csv"
+    pd.concat(rows, ignore_index=True).to_csv(path, index=False)
+    reply = bridge._network(
+        {
+            "path": str(path),
+            "met_cols": ["ws"],
+            "samples": 5,
+            "factors": 1,
+            "date_col": "day",
+            "unit_col": "site",
+            "value_col": "pm",
+        }
+    )
+    assert {site["site"] for site in reply["sites"]} == {"A", "B", "C"}
+    assert reply["rows"] == len(idx) * 3
+
+
+def test_the_uncertainty_handler_forwards_its_dials(bridge, monkeypatch):
+    """Resample variables, seed, cores and member settings reach the engine.
+
+    The handler's imports are call-time, so patching ``normet``'s attribute is
+    what the decomposition receives. A zero/empty page keeps the old single
+    core and the engine's own seed and search.
+    """
+    import normet
+
+    class FakeRun:
+        df_prep = pd.DataFrame({"value": [1.0], "ws": [2.0]})
+        metadata = {"config": {"covariates": "ws"}}
+        model = type("TreeModel", (), {})()
+
+    seen: dict[str, object] = {}
+
+    def fake(df, target, **kwargs):
+        seen.update(kwargs)
+        seen["target"] = target
+        return "the summary"
+
+    monkeypatch.setattr(bridge, "_load_run", lambda path: FakeRun())
+    monkeypatch.setattr(normet, "decompose_uncertainty", fake)
+    base = {"run": "/tmp/run.joblib"}
+
+    reply = bridge._uncertainty(dict(base))
+    assert reply["text"] == "the summary"
+    assert seen["n_cores"] == 1
+    assert "variables_resample" not in seen
+    assert "seed" not in seen and "model_config" not in seen
+
+    reply = bridge._uncertainty(
+        dict(
+            base,
+            variables_resample=["ws", "temp"],
+            seed=11,
+            n_cores=4,
+            model_config='{"n_trials": 6}',
+        )
+    )
+    assert reply["text"] == "the summary"
+    assert seen["variables_resample"] == ["ws", "temp"]
+    assert seen["seed"] == 11 and seen["n_cores"] == 4
+    assert seen["model_config"] == {"n_trials": 6}
+
+    with pytest.raises(ValueError, match="JSON"):
+        bridge._uncertainty(dict(base, model_config="{"))
 
 
 def test_an_inversion_folder_reads_as_the_engine_s_summary(bridge, tmp_path):

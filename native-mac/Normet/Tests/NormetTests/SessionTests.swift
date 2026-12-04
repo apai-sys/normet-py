@@ -56,6 +56,9 @@ struct SessionTests {
         state.benchFamily = "F6_interaction"
         state.benchDays = 365
         state.networkPanelPath = "/data/panel.csv"
+        state.networkDateCol = "day"
+        state.networkUnitCol = "site"
+        state.networkValueCol = "pm"
         state.networkSamples = 24
         state.panelPath = "/data/panel.csv"
         state.treatedUnit = "MY1"
@@ -66,6 +69,7 @@ struct SessionTests {
         state.cvFolds = 7
         state.cvGap = 3
         state.polarValue = "NO2"
+        state.polarStatistic = "p95"
         state.metSite = "Manchester"
         state.metFrom = "2021-01-01"
         state.stationProvider = "eea"
@@ -97,6 +101,7 @@ struct SessionTests {
         state.clusterMinHours = 48
         state.clusterSummarise = false
         state.trendSegments = 2
+        state.trendSeed = 123
         state.eventsMethod = "chronos"
         state.eventScorePath = "/runs/anomaly_scores-abcd1234.csv"
         state.screenMinValue = -5
@@ -146,6 +151,10 @@ struct SessionTests {
         state.pdpGridPoints = 80
         state.uncertaintyModels = 8
         state.uncertaintyBackend = "flaml"
+        state.uncertaintyResample = "ws, temp"
+        state.uncertaintySeed = 99
+        state.uncertaintyCores = 4
+        state.uncertaintyModelConfig = #"{"n_trials": 6}"#
         state.benchLambda = 0.7
         state.benchFloorQuantile = 0.02
         state.benchSeed = 9
@@ -320,6 +329,15 @@ struct SessionTests {
         #expect(json["metFeatureTempUnit"] as? String == "K")
         #expect(json["rollingCores"] as? Int == 6)
         #expect(json["benchFrequency"] as? String == "30min")
+        #expect(json["networkDateCol"] as? String == "day")
+        #expect(json["networkUnitCol"] as? String == "site")
+        #expect(json["networkValueCol"] as? String == "pm")
+        #expect(json["polarStatistic"] as? String == "p95")
+        #expect(json["trendSeed"] as? Int == 123)
+        #expect(json["uncertaintyResample"] as? String == "ws, temp")
+        #expect(json["uncertaintySeed"] as? Int == 99)
+        #expect(json["uncertaintyCores"] as? Int == 4)
+        #expect(json["uncertaintyModelConfig"] as? String == #"{"n_trials": 6}"#)
         #expect(json["scmPlaceboPlace"] as? String == "time")
         #expect(json["scmPlaceboEvery"] as? Int == 14)
         #expect(json["scmAllSummaryPath"] as? String == "/runs/scm_all_att.csv")
@@ -403,6 +421,11 @@ struct SessionTests {
         #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
         #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)
+        #expect(state.trendSeed == 0 && state.polarStatistic == "mean")
+        #expect(state.networkDateCol == "" && state.networkValueCol == "")
+        #expect(
+            state.uncertaintyResample == "" && state.uncertaintySeed == 0
+                && state.uncertaintyCores == 0 && state.uncertaintyModelConfig == "")
         #expect(state.scmLooPath == nil && state.scmSpatialPlaced == 0)
         #expect(state.scmEventStudyPath == nil && state.scmEventStudyPre == 0)
         #expect(state.scmPretrendAlpha == 0.05 && state.scmPretrendP == nil)

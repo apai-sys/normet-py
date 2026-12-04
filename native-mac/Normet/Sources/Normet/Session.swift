@@ -75,6 +75,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchFamily = "F1_additive"
     var benchDays = 180
     var networkPanelPath: String?
+    var networkDateCol = ""
+    var networkUnitCol = ""
+    var networkValueCol = ""
     var networkSamples = 60
     var panelPath: String?
     var treatedUnit = ""
@@ -87,6 +90,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var polarValue = "value"
     var polarWindDirection = "wd"
     var polarWindSpeed = "ws"
+    var polarStatistic = "mean"
     var metSite = ""
     var metLat = ""
     var metLon = ""
@@ -129,6 +133,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var trendScheme = "moving"
     var trendEstimator = "ols"
     var trendBlock = 0
+    var trendSeed = 0
     var eventsMethod = "iqr"
     var eventsK = 3.0
     var eventsAlpha = 0.01
@@ -192,6 +197,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var pdpGridPoints = 50
     var uncertaintyModels = 5
     var uncertaintyBackend = "lightgbm"
+    var uncertaintyResample = ""
+    var uncertaintySeed = 0
+    var uncertaintyCores = 0
+    var uncertaintyModelConfig = ""
     var benchLambda = 0.5
     var benchFloorQuantile = 0.0
     var benchSeed = 0
@@ -369,9 +378,10 @@ extension SessionState {
         case figureKind, figurePreset, figureWidth, figureFormat
         case rollingWindowDays, rollingStepDays, multiscaleFastDays, multiscaleMesoDays
         case multiscaleSlowDays, multiscaleSamples, benchFamily, benchDays
-        case networkPanelPath, networkSamples, panelPath, treatedUnit, cutoff
+        case networkPanelPath, networkDateCol, networkUnitCol, networkValueCol
+        case networkSamples, panelPath, treatedUnit, cutoff
         case footprintSpecs, transportSeries, metHead, cvFolds, cvGap
-        case polarValue, polarWindDirection, polarWindSpeed
+        case polarValue, polarWindDirection, polarWindSpeed, polarStatistic
         case metSite, metLat, metLon, metFrom, metTo
         case stationProvider, stationSource, stationCountry, stationKey
         case stationPollutants, stationCodes, stationFrom, stationTo, stationMet
@@ -382,6 +392,7 @@ extension SessionState {
         case clusterTdumps, clusterMetric, clusterUseRust, clusterCount, clusterMinHours
         case clusterSummarise
         case trendBootstrap, trendAggregate, trendScheme, trendEstimator, trendBlock
+        case trendSeed
         case eventsMethod, eventsK, eventsAlpha, eventsMinLength, eventsDirection
         case normalisedPath, latestRun, latestResultRun, runStatisticsPath
         case decompositionPath, eventsPath, eventScorePath, reportPath
@@ -400,6 +411,7 @@ extension SessionState {
         case normaliseDMLCutoffDays, normaliseDMLHarmonics, decomposePermutations
         case rollingSamples, pdpVariables, pdpGridPoints
         case uncertaintyModels, uncertaintyBackend
+        case uncertaintyResample, uncertaintySeed, uncertaintyCores, uncertaintyModelConfig
         case benchLambda, benchFloorQuantile, benchSeed, benchEventStartDay
         case benchEventDurationDays, benchEventReductionPct, benchTrendPct
         case benchNoiseSD, benchShuffle, reportTitle, reportFormat
@@ -533,6 +545,9 @@ extension SessionState {
         benchFamily = try c.decodeIfPresent(String.self, forKey: .benchFamily) ?? "F1_additive"
         benchDays = try c.decodeIfPresent(Int.self, forKey: .benchDays) ?? 180
         networkPanelPath = try c.decodeIfPresent(String.self, forKey: .networkPanelPath)
+        networkDateCol = try c.decodeIfPresent(String.self, forKey: .networkDateCol) ?? ""
+        networkUnitCol = try c.decodeIfPresent(String.self, forKey: .networkUnitCol) ?? ""
+        networkValueCol = try c.decodeIfPresent(String.self, forKey: .networkValueCol) ?? ""
         networkSamples = try c.decodeIfPresent(Int.self, forKey: .networkSamples) ?? 60
         panelPath = try c.decodeIfPresent(String.self, forKey: .panelPath)
         treatedUnit = try c.decodeIfPresent(String.self, forKey: .treatedUnit) ?? ""
@@ -543,6 +558,7 @@ extension SessionState {
         cvFolds = try c.decodeIfPresent(Int.self, forKey: .cvFolds) ?? 5
         cvGap = try c.decodeIfPresent(Int.self, forKey: .cvGap) ?? 0
         polarValue = try c.decodeIfPresent(String.self, forKey: .polarValue) ?? "value"
+        polarStatistic = try c.decodeIfPresent(String.self, forKey: .polarStatistic) ?? "mean"
         polarWindDirection =
             try c.decodeIfPresent(String.self, forKey: .polarWindDirection) ?? "wd"
         polarWindSpeed = try c.decodeIfPresent(String.self, forKey: .polarWindSpeed) ?? "ws"
@@ -593,6 +609,7 @@ extension SessionState {
         trendScheme = try c.decodeIfPresent(String.self, forKey: .trendScheme) ?? "moving"
         trendEstimator = try c.decodeIfPresent(String.self, forKey: .trendEstimator) ?? "ols"
         trendBlock = try c.decodeIfPresent(Int.self, forKey: .trendBlock) ?? 0
+        trendSeed = try c.decodeIfPresent(Int.self, forKey: .trendSeed) ?? 0
         eventsMethod = try c.decodeIfPresent(String.self, forKey: .eventsMethod) ?? "iqr"
         eventsK = try c.decodeIfPresent(Double.self, forKey: .eventsK) ?? 3.0
         eventsAlpha = try c.decodeIfPresent(Double.self, forKey: .eventsAlpha) ?? 0.01
@@ -651,6 +668,11 @@ extension SessionState {
         pdpGridPoints = try c.decodeIfPresent(Int.self, forKey: .pdpGridPoints) ?? 50
         uncertaintyModels = try c.decodeIfPresent(Int.self, forKey: .uncertaintyModels) ?? 5
         uncertaintyBackend = try c.decodeIfPresent(String.self, forKey: .uncertaintyBackend) ?? "lightgbm"
+        uncertaintyResample = try c.decodeIfPresent(String.self, forKey: .uncertaintyResample) ?? ""
+        uncertaintySeed = try c.decodeIfPresent(Int.self, forKey: .uncertaintySeed) ?? 0
+        uncertaintyCores = try c.decodeIfPresent(Int.self, forKey: .uncertaintyCores) ?? 0
+        uncertaintyModelConfig =
+            try c.decodeIfPresent(String.self, forKey: .uncertaintyModelConfig) ?? ""
         benchLambda = try c.decodeIfPresent(Double.self, forKey: .benchLambda) ?? 0.5
         benchFloorQuantile = try c.decodeIfPresent(Double.self, forKey: .benchFloorQuantile) ?? 0.0
         benchSeed = try c.decodeIfPresent(Int.self, forKey: .benchSeed) ?? 0
@@ -890,6 +912,9 @@ extension AppModel {
             benchFamily: benchFamily,
             benchDays: benchDays,
             networkPanelPath: networkPanelPath,
+            networkDateCol: networkDateCol,
+            networkUnitCol: networkUnitCol,
+            networkValueCol: networkValueCol,
             networkSamples: networkSamples,
             panelPath: panelPath,
             treatedUnit: treatedUnit,
@@ -902,6 +927,7 @@ extension AppModel {
             polarValue: polarValue,
             polarWindDirection: polarWindDirection,
             polarWindSpeed: polarWindSpeed,
+            polarStatistic: polarStatistic,
             metSite: metSite,
             metLat: metLat,
             metLon: metLon,
@@ -944,6 +970,7 @@ extension AppModel {
             trendScheme: trendScheme,
             trendEstimator: trendEstimator,
             trendBlock: trendBlock,
+            trendSeed: trendSeed,
             eventsMethod: eventsMethod,
             eventsK: eventsK,
             eventsAlpha: eventsAlpha,
@@ -1002,6 +1029,10 @@ extension AppModel {
             pdpGridPoints: pdpGridPoints,
             uncertaintyModels: uncertaintyModels,
             uncertaintyBackend: uncertaintyBackend,
+            uncertaintyResample: uncertaintyResample,
+            uncertaintySeed: uncertaintySeed,
+            uncertaintyCores: uncertaintyCores,
+            uncertaintyModelConfig: uncertaintyModelConfig,
             benchLambda: benchLambda,
             benchFloorQuantile: benchFloorQuantile,
             benchSeed: benchSeed,
@@ -1285,6 +1316,9 @@ extension AppModel {
         benchFamily = state.benchFamily
         benchDays = state.benchDays
         networkPanelPath = state.networkPanelPath
+        networkDateCol = state.networkDateCol
+        networkUnitCol = state.networkUnitCol
+        networkValueCol = state.networkValueCol
         networkSamples = state.networkSamples
         panelPath = state.panelPath
         treatedUnit = state.treatedUnit
@@ -1297,6 +1331,7 @@ extension AppModel {
         polarValue = state.polarValue
         polarWindDirection = state.polarWindDirection
         polarWindSpeed = state.polarWindSpeed
+        polarStatistic = state.polarStatistic
         metSite = state.metSite
         metLat = state.metLat
         metLon = state.metLon
@@ -1339,6 +1374,7 @@ extension AppModel {
         trendScheme = state.trendScheme
         trendEstimator = state.trendEstimator
         trendBlock = state.trendBlock
+        trendSeed = state.trendSeed
         eventsMethod = state.eventsMethod
         eventsK = state.eventsK
         eventsAlpha = state.eventsAlpha
@@ -1417,6 +1453,10 @@ extension AppModel {
         pdpGridPoints = state.pdpGridPoints
         uncertaintyModels = state.uncertaintyModels
         uncertaintyBackend = state.uncertaintyBackend
+        uncertaintyResample = state.uncertaintyResample
+        uncertaintySeed = state.uncertaintySeed
+        uncertaintyCores = state.uncertaintyCores
+        uncertaintyModelConfig = state.uncertaintyModelConfig
         benchLambda = state.benchLambda
         benchFloorQuantile = state.benchFloorQuantile
         benchSeed = state.benchSeed

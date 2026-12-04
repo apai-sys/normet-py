@@ -1575,6 +1575,9 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
     value_col = str(params.get("value_col", "value"))
     wd_col = str(params.get("wd_col", "wd"))
     ws_col = str(params.get("ws_col", "ws"))
+    statistic = str(params.get("statistic") or "mean").lower()
+    if statistic not in {"mean", "median", "p95", "max"}:
+        raise ValueError(f"statistic must be mean, median, p95 or max, got {statistic!r}")
     for column in (value_col, wd_col, ws_col):
         if column not in df.columns:
             raise KeyError(f"no column {column!r} in {params['path']}")
@@ -1585,7 +1588,7 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
     values = pd.to_numeric(df[value_col], errors="coerce").to_numpy(dtype=float)
     ok = np.isfinite(wd) & np.isfinite(ws) & np.isfinite(values)
     if not ok.any():
-        return {"cells": [], "sectors": sectors, "speed_bins": bins}
+        return {"cells": [], "sectors": sectors, "speed_bins": bins, "statistic": statistic}
     wd, ws, values = wd[ok], ws[ok], values[ok]
     width = 360.0 / sectors
     sector = np.minimum((wd // width).astype(int), sectors - 1)
@@ -1596,13 +1599,25 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
         for b_i in range(bins):
             mask = (sector == s_i) & (band == b_i)
             n = int(mask.sum())
+            if not n:
+                value = None
+            elif statistic == "mean":
+                value = float(values[mask].mean())
+            elif statistic == "median":
+                value = float(np.median(values[mask]))
+            elif statistic == "p95":
+                value = float(np.percentile(values[mask], 95))
+            else:
+                value = float(values[mask].max())
             cells.append(
                 {
                     "sector": s_i,
                     "direction": round(s_i * width + width / 2.0, 1),
                     "speed_band": b_i,
                     "speed": round(float((edges[b_i] + edges[b_i + 1]) / 2.0), 3),
-                    "mean": float(values[mask].mean()) if n else None,
+                    # Kept under "mean" so old series payloads read it; the
+                    # response's statistic names what it actually is.
+                    "mean": value,
                     "n": n,
                 }
             )
@@ -1611,6 +1626,7 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
         "sectors": sectors,
         "speed_bins": bins,
         "speed_edges": [round(float(e), 3) for e in edges],
+        "statistic": statistic,
     }
 
 
@@ -3103,6 +3119,22 @@ def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
     covariates = [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)
     if not covariates:
         raise ValueError("this run archive records no covariates; pass them explicitly")
+    resample = params.get("variables_resample")
+    if isinstance(resample, str):
+        resample = [c.strip() for c in resample.split(",") if c.strip()]
+    options: dict[str, Any] = {}
+    if resample:
+        options["variables_resample"] = [str(c) for c in resample]
+    if params.get("seed") is not None:
+        options["seed"] = int(params["seed"])
+    model_config = params.get("model_config")
+    if isinstance(model_config, str) and model_config.strip():
+        try:
+            model_config = json.loads(model_config)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"model_config is not valid JSON: {exc}") from exc
+    if isinstance(model_config, dict) and model_config:
+        options["model_config"] = model_config
     result = decompose_uncertainty(
         run.df_prep,
         target,
@@ -3110,7 +3142,10 @@ def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
         covariates=covariates,
         n_models=int(params.get("n_models", 5)),
         n_samples=int(params.get("n_samples", 100)),
-        n_cores=1,
+        # The page's core count; zero/absent keeps the single core the
+        # handler used before, so an unconfigured run is unchanged.
+        n_cores=int(params.get("n_cores") or 1),
+        **options,
     )
     summary = result.summary() if hasattr(result, "summary") else result
     if hasattr(summary, "to_csv"):
