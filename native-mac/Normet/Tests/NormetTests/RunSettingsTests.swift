@@ -1028,6 +1028,19 @@ struct RunSettingsTests {
         model.chronosModelPath = "/tmp/adapted"
         command = try #require(model.scmRequest())
         #expect(command.contains("--model-path") && command.contains("/tmp/adapted"))
+
+        // The JEPA backend has no default meteorology: the covariates flag
+        // carries the columns for the fit, and the checks send them as
+        // met_cols until the field names at least one.
+        model.scmBackend = "jepa"
+        model.scmCovariates = "ws, temp"
+        command = try #require(model.scmRequest())
+        #expect(command.contains("--covariates") && command.contains("ws, temp"))
+        let jepa = try #require(model.scmPlaceboParams())
+        #expect(jepa["backend"] == .string("jepa"))
+        #expect(jepa["met_cols"] == .array([.string("ws"), .string("temp")]))
+        model.scmCovariates = ""
+        #expect(model.scmPlaceboParams() == nil)
     }
 
     @Test func the_benchmark_dials_reach_the_generator() throws {

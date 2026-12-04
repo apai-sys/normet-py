@@ -642,6 +642,108 @@ def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
 
 
 @needs_click
+def test_cli_scm_jepa_backend_forwards_covariates_and_validates_them(monkeypatch, tmp_path):
+    """`scm --backend jepa` names jepa and sends --covariates as met_cols.
+
+    The JEPA fit has no default met columns, and its own donor ranking keeps
+    only names present in the panel -- so the command refuses a missing or
+    misspelt covariate rather than running a raw-outcome SCM.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    runner = CliRunner()
+    assert "jepa" in runner.invoke(_build_cli(), ["scm", "--help"]).output
+
+    panel = tmp_path / "panel.csv"
+    dates = pd.date_range("2024-01-01", periods=10, freq="D")
+    pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "ID": ["T"] * 10 + ["D1"] * 10,
+            "value": list(range(10)) * 2,
+            "temp": [1.0] * 20,
+            "ws": [2.0] * 20,
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def _fake_run_scm(**kw):
+        seen.update(kw)
+        out = pd.DataFrame(
+            {"observed": [1.0], "synthetic": [1.0], "effect": [0.0]},
+            index=dates[:1],
+        )
+        out.index.name = "date"
+        return out
+
+    monkeypatch.setattr(normet, "run_scm", _fake_run_scm)
+    out_csv = tmp_path / "scm_jepa.csv"
+    r = runner.invoke(
+        _build_cli(),
+        [
+            "scm",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2024-01-06",
+            "--backend",
+            "jepa",
+            "--covariates",
+            "temp,ws",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["scm_backend"] == "jepa"
+    assert seen["met_cols"] == ["temp", "ws"]
+
+    missing = runner.invoke(
+        _build_cli(),
+        [
+            "scm",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2024-01-06",
+            "--backend",
+            "jepa",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert missing.exit_code != 0
+    assert "covariates" in missing.output.lower()
+
+    absent = runner.invoke(
+        _build_cli(),
+        [
+            "scm",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2024-01-06",
+            "--backend",
+            "jepa",
+            "--covariates",
+            "temp,humidity",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert absent.exit_code != 0
+    assert "humidity" in absent.output
+
+
+@needs_click
 def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     """Test new CLI commands (`impute`, `backtest`, `events`) and `--model-path`."""
     import numpy as np

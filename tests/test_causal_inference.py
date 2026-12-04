@@ -1334,3 +1334,60 @@ def test_conformal_effect_interval_survives_serially_correlated_effect_paths():
             out = conformal_effect_interval({"synthetic": frame}, cutoff, n_perm=1000)
             covered += int(out["low"] <= 0.0 <= out["high"])
         assert covered / reps >= floor, (n_pre, n_post, covered / reps)
+
+
+def test_run_scm_jepa_backend_deweathers_in_latent_space():
+    """`scm_backend="jepa"` routes to jepa_scm and refuses a silent covariate drop.
+
+    jepa_select_donors and jepa_scm keep only met names present in the frame,
+    so without a check a typo would quietly run a raw-outcome SCM; run_scm
+    names the missing column instead. The fit deweathers each unit with its own
+    pre-cutoff meteorological response, which is why the returned frame also
+    carries the deweathered series.
+    """
+    rng = np.random.default_rng(4_211)
+    n = 400
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    t = np.arange(n)
+    rows = []
+    for j, unit in enumerate(("T", "A", "B", "C")):
+        temp = 2.0 * np.sin(2 * np.pi * t / 365.0 + j)
+        value = 10.0 + 0.5 * temp + rng.normal(0.0, 0.2, n)
+        if unit == "T":
+            value[200:] += 6.0
+        rows.append(
+            pd.DataFrame(
+                {
+                    "date": dates,
+                    "ID": unit,
+                    "value": value,
+                    "temp": temp,
+                    "ws": 3.0 + 0.5 * np.cos(2 * np.pi * t / 90.0 + j),
+                }
+            )
+        )
+    panel = pd.concat(rows, ignore_index=True)
+    common = dict(
+        df=panel,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2022-07-01",
+        donors=["A", "B", "C"],
+    )
+    out = run_scm(**common, scm_backend="jepa", met_cols=["temp", "ws"])
+    assert list(out.columns) == ["observed", "deweathered", "synthetic", "effect"]
+    assert isinstance(out.index, pd.DatetimeIndex)
+    post = out.index >= pd.Timestamp("2022-07-01")
+    # The pre-period fits to a flat line; the planted +6 must dominate the
+    # post-period effect despite the remaining weather residual.
+    assert abs(out.loc[~post, "effect"].mean()) < 1.0
+    assert out.loc[post, "effect"].mean() > 3.0
+    # The deweathering is the point of this backend: the returned observed
+    # series stays raw while the synthetic fit is built on the deweathered one.
+    assert not np.allclose(out["observed"], out["deweathered"])
+    with pytest.raises(ValueError, match="met_cols"):
+        run_scm(**common, scm_backend="jepa")
+    with pytest.raises(ValueError, match="not in df"):
+        run_scm(**common, scm_backend="jepa", met_cols=["temp", "humidity"])

@@ -2791,6 +2791,7 @@ def _build_cli() -> Any:
                 "sdid",
                 "deweathered",
                 "transport",
+                "jepa",
                 "chronos",
             ]
         ),
@@ -2798,7 +2799,7 @@ def _build_cli() -> Any:
     )
     @click.option(
         "--covariates",
-        help="Comma-separated covariates (deweathered/transport backends).",
+        help="Comma-separated covariates (deweathered/transport/jepa backends).",
     )
     @click.option(
         "--resample-vars",
@@ -2848,6 +2849,16 @@ def _build_cli() -> Any:
                     "--spillover-exposure is required with --backend transport"
                 )
             scm_kwargs["spillover_exposure"] = cfg["spillover_exposure"]
+        elif scm_backend == "jepa":
+            met_cols = _split_csv(cfg.get("covariates"))
+            if not met_cols:
+                raise click.BadParameter("--covariates is required with --backend jepa")
+            # jepa_scm silently keeps only met names present in the panel, so
+            # a typo would run a raw-outcome SCM without saying so.
+            absent = [c for c in met_cols if c not in df.columns]
+            if absent:
+                raise click.BadParameter(f"--covariates not in {input.name}: {', '.join(absent)}")
+            scm_kwargs["met_cols"] = met_cols
         if cfg.get("model_path"):
             if scm_backend != "chronos":
                 raise click.BadParameter("--model-path is only supported with --backend chronos")

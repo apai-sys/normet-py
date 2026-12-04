@@ -1184,8 +1184,8 @@ struct SCMPanel: View {
                 FormRow(
                     language.text("Estimator", "估计量"),
                     help: language.text(
-                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, or the deweathered, transport-adjusted and Chronos-2 variants.",
-                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，或去气象化、输运调整与 Chronos-2 变体。")
+                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, or Chronos-2.",
+                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，或去气象化、输运调整、JEPA 潜空间与 Chronos-2 变体。")
                 ) {
                     Picker(
                         language.text("Estimator", "估计量"), selection: $model.scmBackend
@@ -1193,7 +1193,7 @@ struct SCMPanel: View {
                         ForEach(
                             [
                                 "ascm", "scm", "mlscm", "abadie", "did", "mcnnm", "robust",
-                                "sdid", "deweathered", "transport", "chronos",
+                                "sdid", "deweathered", "transport", "jepa", "chronos",
                             ], id: \.self
                         ) { Text($0).tag($0) }
                     }
@@ -1241,12 +1241,12 @@ struct SCMPanel: View {
                     .font(.callout.monospaced())
                     .frame(maxWidth: 470)
                 }
-                if model.scmBackend == "deweathered" || model.scmBackend == "transport" {
+                if ["deweathered", "transport", "jepa"].contains(model.scmBackend) {
                     FormRow(
                         language.text("Covariates", "协变量"),
                         help: language.text(
-                            "The meteorological columns the staged deweathering reads.",
-                            "分阶段去气象化所用的气象列。")
+                            "The meteorological columns the staged deweathering or the JEPA donor ranking reads.",
+                            "分阶段去气象化或 JEPA 供体排序所用的气象列。")
                     ) {
                         TextField("ws, wd, temp, blh", text: $model.scmCovariates)
                             .textFieldStyle(.roundedBorder)

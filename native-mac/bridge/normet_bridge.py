@@ -1614,6 +1614,20 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _scm_met_cols(params: dict[str, Any]) -> list[str]:
+    """The meteorological columns a jepa fit reads, from the page's field.
+
+    The Qt window's covariates field and the app's are the same input; the
+    page sends an array, a hand-built request may send the comma string.
+    """
+    raw = params.get("met_cols")
+    if isinstance(raw, str):
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(part).strip() for part in raw if str(part).strip()]
+    return []
+
+
 def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
     """The placebo-in-space reference distribution of a synthetic-control fit.
 
@@ -1638,6 +1652,12 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
     n_cores = int(params["n_cores"]) if params.get("n_cores") else None
     place = str(params.get("place") or "space")
     max_ratio = params.get("max_pre_mspe_ratio")
+    jepa_kwargs: dict[str, Any] = {}
+    if backend == "jepa":
+        met_cols = _scm_met_cols(params)
+        if not met_cols:
+            raise ValueError("the jepa backend needs the panel's meteorological columns")
+        jepa_kwargs["met_cols"] = met_cols
     if place == "time":
         res = placebo_in_time(
             frame,
@@ -1651,6 +1671,7 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
             post_agg=str(params.get("post_agg") or "mean"),
             placebo_every=int(params.get("placebo_every") or 7),
             n_cores=n_cores,
+            **jepa_kwargs,
         )
         band = res.get("ref_band_event_time")
         treated = res["treated"]
@@ -1685,6 +1706,7 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
             post_agg=str(params.get("post_agg") or "mean"),
             n_cores=n_cores,
             max_pre_mspe_ratio=float(max_ratio) if max_ratio is not None else None,
+            **jepa_kwargs,
         )
         band = res["ref_band"][["mean", "p10", "p90", "p2_5", "p97_5"]]
         out = res["treated"].join(band, how="left").reset_index()
@@ -1784,6 +1806,13 @@ def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
     donors = params.get("donors")
     if isinstance(donors, str):
         donors = [part.strip() for part in donors.split(",") if part.strip()]
+    backend = str(params.get("backend") or "scm")
+    jepa_kwargs: dict[str, Any] = {}
+    if backend == "jepa":
+        met_cols = _scm_met_cols(params)
+        if not met_cols:
+            raise ValueError("the jepa backend needs the panel's meteorological columns")
+        jepa_kwargs["met_cols"] = met_cols
     all_units = scm_all(
         frame,
         date_col=date_col,
@@ -1791,8 +1820,9 @@ def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
         outcome_col=str(params.get("outcome_col") or "value"),
         donors=[str(d) for d in donors] if donors else None,
         cutoff_date=cutoff,
-        scm_backend=str(params.get("backend") or "scm"),
+        scm_backend=backend,
         n_cores=int(params["n_cores"]) if params.get("n_cores") else None,
+        **jepa_kwargs,
     )
     long_path = _write_beside(
         path, "scm_all_units.csv", all_units.reset_index(drop=True), index=False
@@ -1971,6 +2001,12 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
     from normet.causal import uncertainty_bands
 
     path, frame, date_col, unit_col, outcome_col, donors, cutoff, backend = _scm_panel(params)
+    jepa_kwargs: dict[str, Any] = {}
+    if backend == "jepa":
+        met_cols = _scm_met_cols(params)
+        if not met_cols:
+            raise ValueError("the jepa backend needs the panel's meteorological columns")
+        jepa_kwargs["met_cols"] = met_cols
     method = str(params.get("method") or "jackknife")
     out = uncertainty_bands(
         frame,
@@ -1984,6 +2020,7 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
         method=method,
         B=int(params.get("B") or 200),
         n_cores=int(params["n_cores"]) if params.get("n_cores") else None,
+        **jepa_kwargs,
     )
     treated = out["treated"]
     low = out.get("low")

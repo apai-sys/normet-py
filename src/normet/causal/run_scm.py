@@ -48,12 +48,21 @@ def run_scm(
     donors : List[str] | None
         Donor pool. If None, use all units except the treated unit.
     scm_backend : {"scm","ascm","sdid","mlscm","abadie","did","mcnnm","robust","chronos",
-        "deweathered","transport"}
+        "deweathered","transport","jepa"}
         Which synthetic-control backend to use. ``"deweathered"`` runs the
         two-stage deweather-then-SCM estimator; ``"transport"`` the
-        spillover-adjusted one and needs ``spillover_exposure``.
+        spillover-adjusted one and needs ``spillover_exposure``; ``"jepa"``
+        ranks donors in JEPA latent space and deweathers each unit with its
+        meteorological response before the weights are solved.
     **kwargs
         Forwarded to the selected backend function.
+
+        If scm_backend == "jepa":
+          - met_cols: List[str] (required) — the meteorological columns the
+            donor ranking and deweathering read; names absent from ``df``
+            raise (the estimator itself would drop them silently).
+          - patch_length, stride, latent_dim, met_head, n_knots, top_k,
+            min_similarity, l2_penalty
 
         If scm_backend == "chronos":
           - estimator: optional pre-loaded :class:`~normet.foundation.Chronos2Estimator`
@@ -73,7 +82,9 @@ def run_scm(
     Returns
     -------
     pandas.DataFrame
-        Indexed by date with columns ["observed","synthetic","effect"].
+        Indexed by date with columns ["observed","synthetic","effect"]. The
+        ``"jepa"`` backend also carries the deweathered outcome, so its
+        columns are ["observed","deweathered","synthetic","effect"].
     """
     # ---- Basic validation
     missing_cols = [c for c in (date_col, unit_col, outcome_col) if c not in df.columns]
@@ -195,6 +206,45 @@ def run_scm(
                 **kwargs,
             )
         return stage_res.synthetic
+
+    if scm_backend == "jepa":
+        from ..world_model.jepa import jepa_scm
+
+        kw = dict(kwargs)
+        met_cols = kw.pop("met_cols", None)
+        if met_cols is None:
+            raise ValueError(
+                "scm_backend='jepa' needs met_cols: the meteorological columns its "
+                "donor ranking and deweathering read."
+            )
+        met_names = [str(c) for c in met_cols]
+        if not met_names:
+            raise ValueError("scm_backend='jepa' needs at least one met column.")
+        # jepa_select_donors and jepa_scm keep only names present in the frame,
+        # so a typo would quietly degrade the fit to a raw-outcome SCM. Refuse
+        # it here, where the caller can see which name was wrong.
+        absent = [c for c in met_names if c not in df.columns]
+        if absent:
+            raise ValueError(f"met_cols not in df: {absent}")
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
+        jepa_res = jepa_scm(
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            met_cols=met_names,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_str,
+            donors=donor_pool,
+            **kw,
+        )
+        return jepa_res.synthetic
 
     # Standard panel backends (ASCM / SDID / Abadie / DiD / MC-NNM / Robust SCM): same signature.
     if scm_backend in {"ascm", "sdid", "abadie", "did", "mcnnm", "robust"}:

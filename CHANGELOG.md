@@ -16,7 +16,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   space, unpaired mode and pair tables, the Chronos window, interval levels
   and raw draw bank, the fine-tune batch size and learning rate, the
   backtest's per-anchor forecast table, the world model's species, method,
-  draws and seed, the synthetic-control panel's eleven backends and its
+  draws and seed, the synthetic-control panel's twelve backends and its
   panel schema (donors, date/unit/outcome columns, covariates, resample
   variables, deweathering stage and transport exposure), the benchmark
   generator's F6 interaction dial, event, trend, noise and seed, the PDP
@@ -136,6 +136,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   dashed — for the classical methods; Chronos-2's conditional surprise is
   not a k-scaled score, so its runs leave the strip out. The strip's path
   survives Save Session and is re-read on restore.
+- **The JEPA latent-space SCM is exposed end to end.** `run_scm(...,
+  scm_backend="jepa", met_cols=[...])` routes to `jepa_scm` — donors ranked
+  by weather-invariant latent similarity before the weights are solved, each
+  unit deweather-then-weighted — and returns its
+  `observed`/`deweathered`/`synthetic`/`effect` frame. `normet scm --backend
+  jepa --covariates …` reaches it from the CLI, refusing a missing or
+  misspelt covariate the estimator would otherwise drop silently. The macOS
+  SCM page's estimator picker gains `jepa`, its covariates row serves the
+  backend, and the Placebo / All units / Uncertainty cards forward the same
+  meteorological columns, so each check refits with jepa instead of failing
+  on an unknown backend. `met_cols` is required: with none the fit would
+  silently become a raw-outcome SCM.
 - **The macOS app's Swift package is named `Normet`.** The package, target,
   module and executable are `Normet` (was `NormetNative`), and
   `CFBundleExecutable` matches, so the bundle's binary is

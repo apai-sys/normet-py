@@ -912,6 +912,71 @@ def test_all_units_fits_every_unit_and_ranks_the_true_one(bridge, tmp_path):
     assert {"observed", "synthetic", "effect"} <= set(long.columns)
 
 
+def _jepa_met_panel(tmp_path):
+    """A four-unit panel with meteorology: the shape a jepa fit needs."""
+    rng = np.random.default_rng(31)
+    dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
+    t = np.arange(len(dates))
+    rows = []
+    for j, unit in enumerate(("A", "B", "C", "D")):
+        temp = 2.0 * np.sin(2 * np.pi * t / 365.0 + j)
+        values = 20.0 + 1.5 * temp + rng.normal(0.0, 0.4, len(dates))
+        if unit == "A":
+            values[len(values) // 2 :] -= 3.0
+        rows.append(
+            pd.DataFrame(
+                {
+                    "date": dates,
+                    "ID": unit,
+                    "value": values,
+                    "temp": temp,
+                    "ws": 3.0 + 0.5 * np.cos(t / 30.0 + j),
+                }
+            )
+        )
+    path = tmp_path / "jepa_panel.csv"
+    pd.concat(rows).to_csv(path, index=False)
+    return path
+
+
+def test_a_jepa_backend_runs_every_scm_check_with_its_met_columns(bridge, tmp_path):
+    """Placebo, All units and Uncertainty forward met_cols to a jepa refit.
+
+    The three checks call run_scm through their own helpers; without met_cols
+    they fail with "Unsupported scm_backend: jepa" even after a successful
+    fit. The columns ride the same params the page sends for the fit.
+    """
+    path = _jepa_met_panel(tmp_path)
+    common = {
+        "path": str(path),
+        "date_col": "date",
+        "unit_col": "ID",
+        "outcome_col": "value",
+        "treated": "A",
+        "cutoff": "2023-04-01",
+        "backend": "jepa",
+        "met_cols": ["temp", "ws"],
+        "n_cores": 1,
+    }
+    placebo = bridge._scm_placebo(dict(common))
+    assert placebo["n_placebos"] == 3
+    assert 0.0 <= placebo["p_value"] <= 1.0
+    assert placebo["series"]["path"].endswith("scm_placebo_space.csv")
+
+    all_units = bridge._scm_all(dict(common, cutoff="2023-08-01"))
+    assert all_units["n_units"] == 4
+    assert all_units["treated_in_batch"] is True
+    assert Path(all_units["path"]).name == "scm_all_units.csv"
+
+    bands = bridge._scm_uncertainty(dict(common, method="jackknife"))
+    assert bands["series"] is not None
+    assert bands["n_post"] > 0
+    assert Path(bands["path"]).name == "scm_uncertainty_jackknife.csv"
+
+    with pytest.raises(ValueError, match="meteorological"):
+        bridge._scm_all({k: v for k, v in common.items() if k != "met_cols"})
+
+
 def _fit_csv(tmp_path, effect=-3.0):
     dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
     rng = np.random.default_rng(11)

@@ -17,7 +17,7 @@ normet --help
 | `normet decompose INPUT` | Emission or meteorology decomposition (`nm.decompose`) |
 | `normet deweather INPUT` | Zero-shot meteorological normalisation with Chronos-2 (needs `normet[foundation]`); `--method icn` adds the in-context path, with `--surprise-tau`, and `--save-bank` / `--bank` for offline draw reuse (a supplied `--surprise-tau` re-weights the loaded draws) |
 | `normet finetune INPUT` | Adapt the Chronos-2 checkpoint to one record and save it (`--mode lora` or `full`, `--steps`; needs `normet[finetune]`); the saved directory is read back with `--model-path` by `deweather` and `icn-decompose` |
-| `normet scm INPUT` | Synthetic control on a panel table (`nm.run_scm`); `--backend deweathered` / `transport` for the staged and spillover-adjusted engines |
+| `normet scm INPUT` | Synthetic control on a panel table (`nm.run_scm`); `--backend deweathered` / `transport` / `jepa` for the staged, spillover-adjusted and JEPA latent-space engines (`jepa` needs `--covariates`) |
 | `normet cv INPUT` | Walk-forward cross-validation (`nm.cv_score`) |
 | `normet normalise-ox INPUT` | Conserved $\mathrm{O_x\text{–}NO_x}$ photochemical deweathering (`nm.normalise_ox_invariant`) |
 | `normet normalise-regime INPUT` | Precursor-regime-conditioned deweathering of a secondary pollutant (`nm.normalise_regime_conditioned`) |

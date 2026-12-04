@@ -3737,7 +3737,7 @@ final class AppModel {
         if !scmDateCol.isEmpty { command += ["--date-col", scmDateCol] }
         if !scmUnitCol.isEmpty { command += ["--unit-col", scmUnitCol] }
         if !scmOutcomeCol.isEmpty { command += ["--outcome-col", scmOutcomeCol] }
-        if scmBackend == "deweathered" || scmBackend == "transport" {
+        if ["deweathered", "transport", "jepa"].contains(scmBackend) {
             if !scmCovariates.isEmpty { command += ["--covariates", scmCovariates] }
         }
         if scmBackend == "deweathered" {
@@ -3819,6 +3819,17 @@ final class AppModel {
             .filter { !$0.isEmpty }
         if !donors.isEmpty {
             params["donors"] = .array(donors.map { .string($0) })
+        }
+        if scmBackend == "jepa" {
+            // The JEPA fit has no default covariates: its donor ranking and
+            // deweathering both read these columns, so the checks stay off
+            // until the field names at least one.
+            let metCols = scmCovariates
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if metCols.isEmpty { return nil }
+            params["met_cols"] = .array(metCols.map { .string($0) })
         }
         return params
     }
