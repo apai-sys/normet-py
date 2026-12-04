@@ -7,6 +7,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The macOS app exposes the ICN design axes.** `normet deweather --method
+  icn` gains `--pairing auto|additive|ratio|log_ratio|rank`,
+  `--point-estimate median|quantile_mean` and `--debias/--no-debias`
+  (out-of-fold residual debiasing), and the app's ICN controls send them;
+  a draw bank re-aggregation refuses the two design axes it cannot change and
+  applies the residual corrector. The defaults keep the frozen ICN-v1 output.
 - **The macOS app sends the last command-line dials.** A YAML config chosen
   in Settings is passed to every job whose `normet` command reads one (the
   page's own flags still win); the Data page names the working table's

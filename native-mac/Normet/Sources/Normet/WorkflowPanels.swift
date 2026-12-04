@@ -1188,6 +1188,39 @@ struct NormaliseSetupCard: View {
                         ])
                 }
                 FormRow(
+                    language.text("Pairing", "配对方式"),
+                    help: language.text(
+                        "How the observed series is re-based onto the counterfactual weather. Auto follows the engine: log-ratio under the log transform, ratio otherwise.",
+                        "观测序列如何重新锚定到反事实气象。自动遵循引擎规则：对数变换时为对数比，否则为比值。")
+                ) {
+                    Picker(
+                        language.text("Pairing", "配对方式"), selection: $model.chronosPairing
+                    ) {
+                        Text(language.text("Auto", "自动")).tag("auto")
+                        Text(language.text("Additive", "加性")).tag("additive")
+                        Text(language.text("Ratio", "比值")).tag("ratio")
+                        Text(language.text("Log ratio", "对数比")).tag("log_ratio")
+                        Text(language.text("Rank", "秩")).tag("rank")
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                FormRow(
+                    language.text("Point estimate", "点估计"),
+                    help: language.text(
+                        "The predictive fan's point forecast: its median, or the quantile mean, which removes part of the level bias under multiplicative noise.",
+                        "预测分布的点预测：中位数，或分位数均值（可去除乘性噪声下的部分水平偏差）。")
+                ) {
+                    Segments(
+                        label: language.text("Point estimate", "点估计"),
+                        selection: $model.chronosPointEstimate,
+                        options: [
+                            ("median", language.text("Median", "中位数")),
+                            ("quantile_mean", language.text("Quantile mean", "分位数均值")),
+                        ])
+                }
+                FormRow(
                     language.text("Options", "选项"),
                     help: language.text(
                         "The log transform runs the pairing in log1p space; the surprise gate down-weights anchor draws whose own error is large.",
@@ -1198,6 +1231,13 @@ struct NormaliseSetupCard: View {
                             text: language.text("Log1p space", "对数空间"),
                             on: model.chronosLogTransform
                         ) { model.chronosLogTransform.toggle() }
+                        ToggleChip(
+                            text: language.text("Debias residuals", "残差去偏"),
+                            on: model.chronosDebiasResidual,
+                            help: language.text(
+                                "Fit an out-of-fold corrector to the factual residuals and remove its weather contrast from level, paired and factual.",
+                                "对事实残差拟合样本外校正器，并从水平、配对与事实序列中去除其气象反差。")
+                        ) { model.chronosDebiasResidual.toggle() }
                         HStack(spacing: 8) {
                             ToggleChip(
                                 text: language.text("Surprise gate", "惊喜门控"),

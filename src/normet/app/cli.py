@@ -921,6 +921,28 @@ def _build_cli() -> Any:
         help="For --method icn: output counterfactual 'level' (default) or event-preserving 'paired'.",
     )
     @click.option(
+        "--pairing",
+        type=click.Choice(["auto", "additive", "ratio", "log_ratio", "rank"]),
+        default=None,
+        help="For --method icn: how the observed series is re-based onto the "
+        "counterfactual weather (default auto: log_ratio with --log-transform, else ratio).",
+    )
+    @click.option(
+        "--point-estimate",
+        "point_estimate",
+        type=click.Choice(["median", "quantile_mean"]),
+        default=None,
+        help="For --method icn: the predictive fan's point forecast, median (default) "
+        "or its quantile mean.",
+    )
+    @click.option(
+        "--debias/--no-debias",
+        "debias",
+        default=None,
+        help="For --method icn: remove out-of-fold predictable structure from the "
+        "factual residuals (residual debiasing).",
+    )
+    @click.option(
         "--log-transform",
         "log_transform",
         is_flag=True,
@@ -975,6 +997,13 @@ def _build_cli() -> Any:
             raise click.BadParameter(f"estimate must be 'level' or 'paired', got {estimate!r}")
         if log_transform and method != "icn":
             raise click.BadParameter("--log-transform requires --method icn")
+        pairing = cfg.get("pairing")
+        point_estimate = cfg.get("point_estimate")
+        debias = cfg.get("debias")
+        if debias is not None:
+            debias = bool(debias)
+        if (pairing, point_estimate, debias) != (None, None, None) and method != "icn":
+            raise click.BadParameter("--pairing/--point-estimate/--debias require --method icn")
         surprise_tau = cfg.get("surprise_tau")
         save_bank = cfg.get("save_bank")
         bank_path = cfg.get("bank_path")
@@ -992,7 +1021,27 @@ def _build_cli() -> Any:
             overrides: dict[str, Any] = {"schema": "normet"}
             if surprise_tau is not None:
                 overrides["surprise_tau"] = float(surprise_tau)
-            out = bank.aggregate(**overrides).to_normet_frame(estimate=estimate)
+            if pairing is not None or point_estimate is not None:
+                raise click.BadParameter(
+                    "--pairing/--point-estimate are fixed when the draw bank is built; "
+                    "re-build the bank to change them"
+                )
+            icn_res = bank.aggregate(**overrides)
+            if debias:
+                met = _split_csv(cfg.get("met_vars"))
+                if not met:
+                    raise click.UsageError("--debias needs --met-vars")
+                date_col = cfg.get("date_col") or "date"
+                df_met = _prepare_chronos_frame(df, date_col, met, "deweather")
+                from ..foundation import debias_icn_residuals
+
+                icn_res = debias_icn_residuals(
+                    icn_res,
+                    df_met,
+                    met_cols=met,
+                    seed=_cfg_int(cfg, "seed", 7_654_321),
+                )
+            out = icn_res.to_normet_frame(estimate=estimate)
             _save_table(out.reset_index(), Path(cfg["out_path"]))
             click.echo(
                 f"[deweather] re-aggregated bank {bank_path} ({estimate}); wrote {cfg['out_path']}"
@@ -1064,6 +1113,10 @@ def _build_cli() -> Any:
                 design_overrides["log_transform"] = True
             if surprise_tau is not None:
                 design_overrides["surprise_tau"] = float(surprise_tau)
+            if pairing is not None:
+                design_overrides["paired_mode"] = pairing
+            if point_estimate is not None:
+                design_overrides["point_estimate"] = point_estimate
             design = ICNDesign.v1(**design_overrides)
             if save_bank:
                 from ..foundation import build_icn_draw_bank
@@ -1088,6 +1141,10 @@ def _build_cli() -> Any:
                     met_features=met,
                     quantiles=quantiles,
                 )
+            if debias:
+                from ..foundation import debias_icn_residuals
+
+                icn_res = debias_icn_residuals(icn_res, df_icn, met_cols=met, seed=seed)
             out = icn_res.to_normet_frame(estimate=estimate)
             uncovered = int(icn_res.diagnostics["uncovered_hours"])
             click.echo(

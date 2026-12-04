@@ -481,6 +481,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     import pandas as pd
     from click.testing import CliRunner
 
+    import normet.foundation as foundation
     from normet.app.cli import _build_cli
     from normet.foundation import Chronos2Estimator, ICNResult
 
@@ -488,6 +489,9 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     help_out = runner.invoke(_build_cli(), ["deweather", "--help"]).output
     assert "--method" in help_out
     assert "--estimate" in help_out
+    assert "--pairing" in help_out
+    assert "--point-estimate" in help_out
+    assert "--debias" in help_out
 
     src = tmp_path / "site.csv"
     idx = pd.date_range("2024-01-01", periods=100, freq="h")
@@ -526,6 +530,13 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(Chronos2Estimator, "normalise_in_context", _fake_nic)
+    seen_debias = []
+
+    def _fake_debias(result, frame, *, met_cols=None, seed=0, **kw):
+        seen_debias.append((list(met_cols or []), seed))
+        return result
+
+    monkeypatch.setattr(foundation, "debias_icn_residuals", _fake_debias)
 
     out_csv = tmp_path / "icn.csv"
     res = runner.invoke(
@@ -548,6 +559,11 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
             "--estimate",
             "paired",
             "--log-transform",
+            "--pairing",
+            "ratio",
+            "--point-estimate",
+            "quantile_mean",
+            "--debias",
             "--out",
             str(out_csv),
         ],
@@ -561,6 +577,9 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     assert design.block_h == 24
     assert design.stride == 12
     assert design.log_transform is True
+    assert design.paired_mode == "ratio"
+    assert design.point_estimate == "quantile_mean"
+    assert seen_debias == [(["t2m"], 7_654_321)]
     assert design.n_resamples == 3
     assert "hour_sin" in cols and "doy_cos" in cols
     assert qs == (0.1, 0.5, 0.9)
@@ -585,6 +604,24 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
         ],
     )
     assert bad.exit_code != 0
+
+    bad_pairing = runner.invoke(
+        _build_cli(),
+        [
+            "deweather",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--met-vars",
+            "t2m",
+            "--pairing",
+            "ratio",
+            "--out",
+            str(tmp_path / "bad_pairing.csv"),
+        ],
+    )
+    assert bad_pairing.exit_code != 0
+    assert "require --method icn" in bad_pairing.output
 
 
 @needs_click

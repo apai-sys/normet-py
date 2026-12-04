@@ -270,6 +270,15 @@ final class AppModel {
     /// The ICN estimate: the counterfactual "level" or the event-preserving
     /// "paired" contrast.
     var chronosEstimate: String = "level"
+    /// How the observed series is re-based onto the counterfactual weather:
+    /// "auto" (the engine's own rule), "additive", "ratio", "log_ratio" or
+    /// "rank".
+    var chronosPairing: String = "auto"
+    /// The predictive fan's point forecast: its "median" or "quantile_mean".
+    var chronosPointEstimate: String = "median"
+    /// Remove out-of-fold predictable structure from the ICN's factual
+    /// residuals (semiparametric residual debiasing).
+    var chronosDebiasResidual = false
     /// Run the ICN in log1p space, where the pairing is additive and the result
     /// cannot go negative.
     var chronosLogTransform = false
@@ -1933,6 +1942,13 @@ final class AppModel {
             if chronosMode == "icn" {
                 command += ["--estimate", chronosEstimate]
                 if chronosLogTransform { command += ["--log-transform"] }
+                if chronosPairing != "auto" {
+                    command += ["--pairing", chronosPairing]
+                }
+                if chronosPointEstimate != "median" {
+                    command += ["--point-estimate", chronosPointEstimate]
+                }
+                if chronosDebiasResidual { command += ["--debias"] }
                 if chronosGateSurprise {
                     command += ["--surprise-tau", String(max(0.05, chronosSurpriseTau))]
                 }

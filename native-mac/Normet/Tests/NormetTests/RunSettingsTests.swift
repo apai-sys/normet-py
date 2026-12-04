@@ -293,6 +293,9 @@ struct RunSettingsTests {
         model.chronosLogTransform = true
         model.chronosGateSurprise = true
         model.chronosSurpriseTau = 0.5
+        model.chronosPairing = "rank"
+        model.chronosPointEstimate = "quantile_mean"
+        model.chronosDebiasResidual = true
         model.chronosDevice = "mps"
         model.chronosModelPath = "/tmp/adapted"
         request = try #require(model.normaliseRequest())
@@ -300,6 +303,11 @@ struct RunSettingsTests {
         #expect(request.command.contains("--estimate"))
         #expect(request.command.contains("--log-transform"))
         #expect(request.command.contains("--surprise-tau"))
+        let pairing = try #require(request.command.firstIndex(of: "--pairing"))
+        #expect(request.command[pairing + 1] == "rank")
+        let pointEstimate = try #require(request.command.firstIndex(of: "--point-estimate"))
+        #expect(request.command[pointEstimate + 1] == "quantile_mean")
+        #expect(request.command.contains("--debias"))
         #expect(request.command.contains("--device") && request.command.contains("mps"))
         #expect(request.command.contains("--model-path") && request.command.contains("/tmp/adapted"))
         #expect(request.record.chronosMethod == "icn" && request.record.chronosEstimate == "paired")

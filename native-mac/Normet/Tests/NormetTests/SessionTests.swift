@@ -84,6 +84,8 @@ struct SessionTests {
         state.assistantModel = "gpt"
         state.language = "zh"
         state.enginePath = "/repo"
+        state.dateColumn = "timestamp"
+        state.configPath = "/runs/run.yaml"
         state.backtestHorizon = 72
         state.backtestStride = 24
         state.backtestCalibrate = true
@@ -108,6 +110,9 @@ struct SessionTests {
         state.chronosQuantiles = "0.1,0.5,0.9"
         state.chronosSaveBank = true
         state.chronosBankPath = "/runs/bank.pkl"
+        state.chronosPairing = "rank"
+        state.chronosPointEstimate = "quantile_mean"
+        state.chronosDebiasResidual = true
         state.finetuneBatchSize = 8
         state.finetuneLearningRate = 0.0002
         state.backtestPredictions = true
@@ -297,6 +302,11 @@ struct SessionTests {
         #expect(json["figureDPI"] as? Int == 600)
         #expect(json["normaliseControlVariates"] as? Bool == true)
         #expect(json["chronosBankPath"] as? String == "/runs/bank.pkl")
+        #expect(json["chronosPairing"] as? String == "rank")
+        #expect(json["chronosPointEstimate"] as? String == "quantile_mean")
+        #expect(json["chronosDebiasResidual"] as? Bool == true)
+        #expect(json["dateColumn"] as? String == "timestamp")
+        #expect(json["configPath"] as? String == "/runs/run.yaml")
         #expect(json["imputeFilled"] as? Int == 119)
         #expect(json["clusterTSVPath"] as? String == "/runs/clusters/cluster_tsv.csv")
         #expect(json["figureReport"] as? String == "[figure] 4.9 pt")

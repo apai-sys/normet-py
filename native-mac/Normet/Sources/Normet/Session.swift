@@ -38,6 +38,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var chronosMode = "deweather"
     var chronosEstimate = "level"
     var chronosLogTransform = false
+    var chronosPairing = "auto"
+    var chronosPointEstimate = "median"
+    var chronosDebiasResidual = false
     var chronosGateSurprise = false
     var chronosSurpriseTau = 1.0
     var chronosDraws = 8
@@ -353,6 +356,7 @@ extension SessionState {
         case decomposeInteractions, seriesColumn, trendSeasonal, trendSegments
         case decomposeEngine, decomposeEstimate
         case chronosMode, chronosEstimate, chronosLogTransform, chronosGateSurprise
+        case chronosPairing, chronosPointEstimate, chronosDebiasResidual
         case chronosSurpriseTau, chronosDraws, chronosDevice, chronosModelPath
         case finetuneMode, finetuneSteps, finetuneOutput
         case imputeColumn, imputeDirection, imputeMaxGap, imputeUseMet
@@ -482,6 +486,11 @@ extension SessionState {
         chronosEstimate = try c.decodeIfPresent(String.self, forKey: .chronosEstimate) ?? "level"
         chronosLogTransform =
             try c.decodeIfPresent(Bool.self, forKey: .chronosLogTransform) ?? false
+        chronosPairing = try c.decodeIfPresent(String.self, forKey: .chronosPairing) ?? "auto"
+        chronosPointEstimate =
+            try c.decodeIfPresent(String.self, forKey: .chronosPointEstimate) ?? "median"
+        chronosDebiasResidual =
+            try c.decodeIfPresent(Bool.self, forKey: .chronosDebiasResidual) ?? false
         chronosGateSurprise =
             try c.decodeIfPresent(Bool.self, forKey: .chronosGateSurprise) ?? false
         chronosSurpriseTau =
@@ -835,6 +844,9 @@ extension AppModel {
             chronosMode: chronosMode,
             chronosEstimate: chronosEstimate,
             chronosLogTransform: chronosLogTransform,
+            chronosPairing: chronosPairing,
+            chronosPointEstimate: chronosPointEstimate,
+            chronosDebiasResidual: chronosDebiasResidual,
             chronosGateSurprise: chronosGateSurprise,
             chronosSurpriseTau: chronosSurpriseTau,
             chronosDraws: chronosDraws,
@@ -1219,6 +1231,9 @@ extension AppModel {
         chronosMode = state.chronosMode
         chronosEstimate = state.chronosEstimate
         chronosLogTransform = state.chronosLogTransform
+        chronosPairing = state.chronosPairing
+        chronosPointEstimate = state.chronosPointEstimate
+        chronosDebiasResidual = state.chronosDebiasResidual
         chronosGateSurprise = state.chronosGateSurprise
         chronosSurpriseTau = state.chronosSurpriseTau
         chronosDraws = state.chronosDraws
