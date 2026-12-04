@@ -3131,6 +3131,7 @@ def _build_cli() -> Any:
                 "deweathered",
                 "transport",
                 "jepa",
+                "bayes",
                 "chronos",
             ]
         ),
@@ -3179,6 +3180,12 @@ def _build_cli() -> Any:
         default=None,
         help="AutoML settings as a JSON object (only with --backend mlscm).",
     )
+    @click.option(
+        "--draws",
+        type=int,
+        default=None,
+        help="Posterior draws per chain for --backend bayes (default 1000).",
+    )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def scm_cmd(input: Path, **opts: Any) -> None:
@@ -3211,6 +3218,11 @@ def _build_cli() -> Any:
             if absent:
                 raise click.BadParameter(f"--covariates not in {input.name}: {', '.join(absent)}")
             scm_kwargs["met_cols"] = met_cols
+        if scm_backend == "bayes":
+            if cfg.get("draws") is not None:
+                scm_kwargs["draws"] = int(cfg["draws"])
+        elif cfg.get("draws") is not None:
+            raise click.BadParameter("--draws is only supported with --backend bayes")
         if cfg.get("model_path"):
             if scm_backend != "chronos":
                 raise click.BadParameter("--model-path is only supported with --backend chronos")
@@ -3239,7 +3251,18 @@ def _build_cli() -> Any:
             scm_backend=scm_backend,
             **scm_kwargs,
         )
+        diag = out.attrs.get("mcmc_diagnostics") if scm_backend == "bayes" else None
         _save_table(out.reset_index(), Path(cfg["out_path"]))
+        if diag:
+            # The fit's own convergence check: quote it, so a poorly mixing
+            # chain is visible before its bands are believed.
+            click.echo(
+                "[scm] bayes: max r_hat={:.3f}, divergences={:d}, converged={}".format(
+                    float(diag.get("max_r_hat", float("nan"))),
+                    int(diag.get("n_divergences", 0)),
+                    bool(diag.get("converged", False)),
+                )
+            )
         click.echo(f"[scm] wrote {cfg['out_path']}")
 
     # ---- cv ----

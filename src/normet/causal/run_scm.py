@@ -48,12 +48,14 @@ def run_scm(
     donors : List[str] | None
         Donor pool. If None, use all units except the treated unit.
     scm_backend : {"scm","ascm","sdid","mlscm","abadie","did","mcnnm","robust","chronos",
-        "deweathered","transport","jepa"}
+        "deweathered","transport","jepa","bayes"}
         Which synthetic-control backend to use. ``"deweathered"`` runs the
         two-stage deweather-then-SCM estimator; ``"transport"`` the
         spillover-adjusted one and needs ``spillover_exposure``; ``"jepa"``
         ranks donors in JEPA latent space and deweathers each unit with its
-        meteorological response before the weights are solved.
+        meteorological response before the weights are solved; ``"bayes"``
+        fits the Bayesian simplex SCM (needs pymc) and returns its posterior
+        predictive bands beside the mean synthetic path.
     **kwargs
         Forwarded to the selected backend function.
 
@@ -167,6 +169,30 @@ def run_scm(
                 backend=ml_backend,
                 **kw,  # model_config, seed, etc.
             )
+
+    if scm_backend == "bayes":
+        from ..causal.bayesian_scm import bayesian_scm
+
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
+        bayes_out = bayesian_scm(
+            df=df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_str,
+            donors=donor_pool,
+            **kwargs,
+        )
+        # The fit returns its posterior predictive bands beside the mean path;
+        # the MCMC diagnostics ride in the frame's attrs for the caller.
+        return bayes_out["synthetic"]
 
     if scm_backend in {"deweathered", "transport"}:
         from .deweathered import deweathered_scm, transport_adjusted_scm

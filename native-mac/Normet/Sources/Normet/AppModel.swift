@@ -665,6 +665,9 @@ final class AppModel {
     /// The estimator and the panel schema; empty fields keep the engine's
     /// defaults (all non-treated units, columns `date`/`ID`/`value`).
     var scmBackend: String = "ascm"
+    /// The Bayesian simplex fit's posterior draws per chain; 1000 is the
+    /// estimator's own default and is not sent.
+    var scmBayesDraws: Int = 1000
     /// The mlscm AutoML dials: the backend and, for FLAML, its iteration
     /// budget. Zero keeps the engine's own budget so old refits are unchanged.
     var scmMLBackend: String = "flaml"
@@ -4075,6 +4078,9 @@ final class AppModel {
         if scmBackend == "transport", !scmSpilloverColumn.isEmpty {
             command += ["--spillover-exposure", scmSpilloverColumn]
         }
+        if scmBackend == "bayes", scmBayesDraws != 1000 {
+            command += ["--draws", String(scmBayesDraws)]
+        }
         if scmBackend == "chronos", let model = chronosModelPath, !model.isEmpty {
             command += ["--model-path", model]
         }
@@ -4179,9 +4185,11 @@ final class AppModel {
     }
 
     /// The placebo card's parameters. Every donor is refitted once, so the
-    /// bridge runs it off the protocol thread.
+    /// bridge runs it off the protocol thread. Under the Bayesian engine each
+    /// refit is an MCMC fit, so the refit checks stay off: the fit carries
+    /// its own posterior credible bands instead.
     func scmPlaceboParams() -> [String: JSONValue]? {
-        guard var params = scmCheckParams() else { return nil }
+        guard scmBackend != "bayes", var params = scmCheckParams() else { return nil }
         params["post_agg"] = .string("mean")
         params["place"] = .string(scmPlaceboPlace)
         params["placebo_every"] = .int(scmPlaceboEvery)
@@ -4208,7 +4216,8 @@ final class AppModel {
     /// The All-Units batch's parameters: every unit is fitted in turn, so it
     /// takes the same panel, treated unit and cutoff the placebo does.
     func scmAllParams() -> [String: JSONValue]? {
-        scmCheckParams()
+        guard scmBackend != "bayes" else { return nil }
+        return scmCheckParams()
     }
 
     func runSCMAll() async {
@@ -4229,7 +4238,10 @@ final class AppModel {
     func scmConformalParams() -> [String: JSONValue]? {
         guard let fit = scmPath, !cutoff.isEmpty else { return nil }
         if scmConformalRefit {
-            guard var params = scmCheckParams(), let panel = panelPath else { return nil }
+            // The Bayesian engine refits by MCMC, so the refit-each-null mode
+            // stays off; the fitted-weight interval still reads its CSV.
+            guard scmBackend != "bayes", var params = scmCheckParams(), let panel = panelPath
+            else { return nil }
             params["panel"] = .string(panel)
             params["refit"] = .bool(true)
             params["n_perm"] = .int(scmConformalPerm)
@@ -4266,11 +4278,14 @@ final class AppModel {
     }
 
     func scmLooParams() -> [String: JSONValue]? {
-        scmCheckParams()
+        // `loo_weight_stability` refits the classic SCM per donor; the
+        // Bayesian engine's MCMC refits are too slow and it bands itself.
+        guard scmBackend != "bayes" else { return nil }
+        return scmCheckParams()
     }
 
     func scmUncertaintyParams() -> [String: JSONValue]? {
-        guard var params = scmCheckParams() else { return nil }
+        guard scmBackend != "bayes", var params = scmCheckParams() else { return nil }
         params["method"] = .string(scmUncertaintyMethod)
         params["B"] = .int(scmUncertaintyB)
         return params

@@ -1336,6 +1336,63 @@ def test_conformal_effect_interval_survives_serially_correlated_effect_paths():
         assert covered / reps >= floor, (n_pre, n_post, covered / reps)
 
 
+def test_run_scm_bayes_dispatches_to_the_simplex_fit(monkeypatch):
+    """`scm_backend="bayes"` routes to bayesian_scm and keeps its band columns.
+
+    The simplex fit has its own signature (draws first-class) and returns a
+    dict; run_scm must pass the donors and draws through and hand back the
+    synthetic frame with its credible bands, not the dict.
+    """
+    import importlib
+
+    # `normet.causal.bayesian_scm` is also re-exported as a function, so the
+    # dotted import binds that; reach the module that run_scm imports from.
+    bayes_mod = importlib.import_module("normet.causal.bayesian_scm")
+
+    dates = pd.date_range("2023-01-01", periods=6, freq="D")
+    panel = pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "ID": ["T"] * 6 + ["A"] * 6,
+            "value": np.arange(12, dtype=float),
+        }
+    )
+    frame = pd.DataFrame(
+        {
+            "observed": np.arange(6.0),
+            "synthetic": np.arange(6.0) - 0.5,
+            "synthetic_low": np.arange(6.0) - 1.0,
+            "synthetic_high": np.arange(6.0),
+            "effect": np.full(6, 0.5),
+            "effect_low": np.zeros(6),
+            "effect_high": np.ones(6),
+        },
+        index=dates,
+    )
+    seen: dict[str, object] = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return {"synthetic": frame}
+
+    monkeypatch.setattr(bayes_mod, "bayesian_scm", fake)
+    out = run_scm(
+        df=panel,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-01-04",
+        donors=["A"],
+        scm_backend="bayes",
+        draws=120,
+    )
+    assert out is frame
+    assert seen["draws"] == 120
+    assert seen["donors"] == ["A"]
+    assert seen["cutoff_date"] == "2023-01-04"
+
+
 def test_run_scm_jepa_backend_deweathers_in_latent_space():
     """`scm_backend="jepa"` routes to jepa_scm and refuses a silent covariate drop.
 

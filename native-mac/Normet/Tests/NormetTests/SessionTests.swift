@@ -236,6 +236,7 @@ struct SessionTests {
         state.scmSimilarityKeep = 5
         state.scmMLBackend = "lightgbm"
         state.scmMLBudget = 50
+        state.scmBayesDraws = 400
         state.scmPlaceboMinPre = 45
         state.scmConformalRefit = true
         state.scmConformalATT = -3.1
@@ -372,6 +373,7 @@ struct SessionTests {
         #expect(json["scmSimilarityKeep"] as? Int == 5)
         #expect(json["scmMLBackend"] as? String == "lightgbm")
         #expect(json["scmMLBudget"] as? Int == 50)
+        #expect(json["scmBayesDraws"] as? Int == 400)
         #expect(json["scmPlaceboMinPre"] as? Int == 45)
         #expect(json["scmConformalRefit"] as? Bool == true)
         #expect(json["scmConformalATT"] as? Double == -3.1)
@@ -449,6 +451,7 @@ struct SessionTests {
         #expect(state.scmUncertaintyMethod == "jackknife" && state.scmUncertaintyB == 200)
         #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
         #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
+        #expect(state.scmBayesDraws == 1000)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)
         #expect(state.trendSeed == 0 && state.polarStatistic == "mean")
         #expect(state.networkDateCol == "" && state.networkValueCol == "")

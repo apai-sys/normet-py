@@ -1173,6 +1173,25 @@ struct RunSettingsTests {
         let ml = try #require(model.scmPlaceboParams())
         #expect(ml["ml_backend"] == .string("flaml"))
         #expect(ml["ml_budget"] == .int(80))
+
+        // The Bayesian fit's draws ride on its own backend; the default
+        // 1000 sends nothing. Its refit checks stay off — each one would
+        // re-run the sampler — while the embedding ranking and the donor
+        // layout never refit and stay available.
+        model.scmBackend = "bayes"
+        model.scmBayesDraws = 1000
+        command = try #require(model.scmRequest())
+        #expect(command[backend + 1] == "bayes")
+        #expect(!command.contains("--draws"))
+        model.scmBayesDraws = 400
+        command = try #require(model.scmRequest())
+        let draws = try #require(command.firstIndex(of: "--draws"))
+        #expect(command[draws + 1] == "400")
+        #expect(model.scmPlaceboParams() == nil)
+        #expect(model.scmAllParams() == nil)
+        #expect(model.scmLooParams() == nil)
+        #expect(model.scmUncertaintyParams() == nil)
+        #expect(model.scmSimilarityParams() != nil)
     }
 
     @Test func the_benchmark_dials_reach_the_generator() throws {

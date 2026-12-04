@@ -822,6 +822,104 @@ def test_cli_scm_jepa_backend_forwards_covariates_and_validates_them(monkeypatch
 
 
 @needs_click
+def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_path):
+    """`scm --backend bayes` forwards the draws and echoes the convergence check.
+
+    The simplex fit's bands are only as good as the chain, so the command
+    prints r_hat, divergences and the convergence verdict beside the file.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    runner = CliRunner()
+    assert "bayes" in runner.invoke(_build_cli(), ["scm", "--help"]).output
+
+    panel = tmp_path / "panel.csv"
+    dates = pd.date_range("2024-01-01", periods=10, freq="D")
+    pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "ID": ["T"] * 10 + ["D1"] * 10,
+            "value": list(range(10)) * 2,
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def _fake_run_scm(**kw):
+        seen.update(kw)
+        out = pd.DataFrame(
+            {
+                "observed": [1.0],
+                "synthetic": [1.0],
+                "synthetic_low": [0.5],
+                "synthetic_high": [1.5],
+                "effect": [0.0],
+            },
+            index=dates[:1],
+        )
+        out.index.name = "date"
+        out.attrs["mcmc_diagnostics"] = {
+            "max_r_hat": 1.01,
+            "n_divergences": 0,
+            "converged": True,
+        }
+        return out
+
+    monkeypatch.setattr(normet, "run_scm", _fake_run_scm)
+    out_csv = tmp_path / "scm_bayes.csv"
+    r = runner.invoke(
+        _build_cli(),
+        [
+            "scm",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2024-01-06",
+            "--backend",
+            "bayes",
+            "--draws",
+            "250",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["scm_backend"] == "bayes"
+    assert seen["draws"] == 250
+    assert "max r_hat=1.010" in r.output
+    assert "converged=True" in r.output
+    frame = pd.read_csv(out_csv)
+    assert {"observed", "synthetic_low", "synthetic_high"} <= set(frame.columns)
+
+    # The draws dial belongs to the Bayesian fit alone: another backend that
+    # accepts it silently would suggest it did something with it.
+    refused = runner.invoke(
+        _build_cli(),
+        [
+            "scm",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2024-01-06",
+            "--backend",
+            "ascm",
+            "--draws",
+            "250",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert refused.exit_code != 0
+    assert "--draws is only supported" in refused.output
+
+
+@needs_click
 def test_cli_scm_mlscm_forwards_the_automl_dials(monkeypatch, tmp_path):
     """`scm --backend mlscm` sends the AutoML backend and JSON settings.
 

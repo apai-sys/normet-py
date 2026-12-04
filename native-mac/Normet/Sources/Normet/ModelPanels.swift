@@ -1199,8 +1199,8 @@ struct SCMPanel: View {
                 FormRow(
                     language.text("Estimator", "估计量"),
                     help: language.text(
-                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, or Chronos-2.",
-                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，或去气象化、输运调整、JEPA 潜空间与 Chronos-2 变体。")
+                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, the Bayesian simplex fit (posterior credible bands, needs pymc), or Chronos-2.",
+                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，去气象化、输运调整、JEPA 潜空间变体、贝叶斯单纯形拟合（后验可信区间，需要 pymc），或 Chronos-2。")
                 ) {
                     Picker(
                         language.text("Estimator", "估计量"), selection: $model.scmBackend
@@ -1208,12 +1208,27 @@ struct SCMPanel: View {
                         ForEach(
                             [
                                 "ascm", "scm", "mlscm", "abadie", "did", "mcnnm", "robust",
-                                "sdid", "deweathered", "transport", "jepa", "chronos",
+                                "sdid", "deweathered", "transport", "jepa", "bayes", "chronos",
                             ], id: \.self
                         ) { Text($0).tag($0) }
                     }
                     .labelsHidden()
                     .frame(maxWidth: 200)
+                }
+                if model.scmBackend == "bayes" {
+                    FormRow(
+                        language.text("Posterior draws", "后验抽样"),
+                        help: language.text(
+                            "Draws per chain for the simplex fit. Each refit of the checks re-runs the sampler, which is why the placebo and batch cards stay off under this engine.",
+                            "单纯形拟合每条链的抽样数。各检查的重拟合都会重跑采样器，因此该引擎下安慰剂与批量卡片关闭。")
+                    ) {
+                        NumberStepper(
+                            label: language.text("Draws", "抽样数"),
+                            value: $model.scmBayesDraws, range: 100...10_000, step: 100)
+                        Text(language.text("per chain", "每条链"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 FormRow(
                     language.text("Donor pool", "供体池"),
@@ -1336,12 +1351,16 @@ struct SCMPanel: View {
                 }
             }
             if let series = model.scmSeries {
+                // The Bayesian fit carries its posterior predictive bands in
+                // the same table; they are drawn dashed around the mean path.
+                let names = series.drawable(
+                    ["observed", "synthetic", "synthetic_low", "synthetic_high"], limit: 4)
                 SeriesCard(
                     title: language.text("Observed and synthetic", "观测与合成对照"),
                     payload: series,
-                    names: series.drawable(["observed", "synthetic"], limit: 2),
+                    names: names,
                     language: language,
-                    context: [], dashed: ["synthetic"])
+                    context: [], dashed: Set(names).subtracting(["observed"]))
             }
             placeboCard
             if let series = model.scmPlaceboSeries {
@@ -1479,7 +1498,12 @@ struct SCMPanel: View {
                 title: language.text("Conformal interval", "共形区间"),
                 symbol: "function",
                 hint: model.scmPath == nil
-                    ? language.text("Fit the counterfactual first", "请先拟合反事实") : "",
+                    ? language.text("Fit the counterfactual first", "请先拟合反事实")
+                    : model.scmConformalRefit && model.scmBackend == "bayes"
+                        ? language.text(
+                            "Refit mode re-runs the sampler every null; turn it off",
+                            "重拟合模式会逐零重跑采样器；请关闭")
+                        : "",
                 running: model.busy,
                 disabled: model.scmConformalParams() == nil || model.busy
             ) {
@@ -1777,6 +1801,11 @@ struct SCMPanel: View {
     }
 
     private var placeboMissing: String {
+        if model.scmBackend == "bayes" {
+            return language.text(
+                "Switch the estimator: the Bayesian fit bands itself",
+                "请换用其他估计量：贝叶斯拟合自带区间")
+        }
         if model.panelPath == nil { return language.text("Choose a panel table", "请选择面板表格") }
         if model.treatedUnit.isEmpty {
             return language.text("Name the treated unit", "请填写处理单元")

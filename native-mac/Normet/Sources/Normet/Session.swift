@@ -267,6 +267,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmSimilarityKeep = 10
     var scmMLBackend = "flaml"
     var scmMLBudget = 0
+    var scmBayesDraws = 1000
     var scmPlaceboMinPre = 30
     var scmConformalRefit = false
     var trajPrefix = "traj_"
@@ -441,7 +442,7 @@ extension SessionState {
         case scmPlaceboPlace, scmPlaceboEvery
         case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
-        case scmMLBackend, scmMLBudget, scmPlaceboMinPre, scmConformalRefit
+        case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case receptorSeries, receptorValueCol, receptorMethod
         case receptorGridRes, receptorMinCount
@@ -754,6 +755,7 @@ extension SessionState {
         scmSimilarityKeep = try c.decodeIfPresent(Int.self, forKey: .scmSimilarityKeep) ?? 10
         scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
         scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
+        scmBayesDraws = try c.decodeIfPresent(Int.self, forKey: .scmBayesDraws) ?? 1000
         scmPlaceboMinPre = try c.decodeIfPresent(Int.self, forKey: .scmPlaceboMinPre) ?? 30
         scmConformalRefit = try c.decodeIfPresent(Bool.self, forKey: .scmConformalRefit) ?? false
         trajPrefix = try c.decodeIfPresent(String.self, forKey: .trajPrefix) ?? "traj_"
@@ -1125,6 +1127,7 @@ extension AppModel {
             scmSimilarityKeep: scmSimilarityKeep,
             scmMLBackend: scmMLBackend,
             scmMLBudget: scmMLBudget,
+            scmBayesDraws: scmBayesDraws,
             scmPlaceboMinPre: scmPlaceboMinPre,
             scmConformalRefit: scmConformalRefit,
             trajPrefix: trajPrefix,
@@ -1560,6 +1563,7 @@ extension AppModel {
         scmSimilarityKeep = state.scmSimilarityKeep
         scmMLBackend = state.scmMLBackend
         scmMLBudget = state.scmMLBudget
+        scmBayesDraws = state.scmBayesDraws
         scmPlaceboMinPre = state.scmPlaceboMinPre
         scmConformalRefit = state.scmConformalRefit
         trajPrefix = state.trajPrefix

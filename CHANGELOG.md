@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The Bayesian simplex SCM reaches the CLI and the app.** `normet scm
+  --backend bayes` runs `normet.causal.bayesian_scm` with a Dirichlet simplex
+  prior and a half-normal noise prior, returns its posterior predictive bands
+  beside the mean synthetic path, and quotes the MCMC convergence check
+  (r_hat, divergences) beside the file; `--draws` sets the posterior draws.
+  The app's SCM estimator picker gains the engine with its draws stepper,
+  charts the credible band around the synthetic path, and keeps its refit
+  cards (placebo, All units, leave-one-out, uncertainty) off — each would
+  re-run the sampler — while the embedding ranking and donor layout still work.
 - **Backtest forecasts turn into a reliability curve.** `normet calibration`
   bins a predictions table (as `normet backtest --predictions-out` writes)
   through `normet.calibration_curve`: per bin, the mean prediction against
