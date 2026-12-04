@@ -16,11 +16,11 @@ SwiftUI app  ⇄  one JSON request / one JSON response per line  ⇄  python nat
   the app polls a job's state, and the job's `job.json` records the exact
   command that can be re-run without the app. `bridge/CONTRACT.md` lists every
   method.
-- `NormetNative/` — a SwiftPM executable (Swift 6, macOS 14.4). `BridgeClient`
+- `Normet/` — a SwiftPM executable (Swift 6, macOS 14.4). `BridgeClient`
   (an actor) launches the daemon and routes each reply to the request with the
   same id; `AppModel` holds the connection, the table, the job and the result;
   each panel decodes what it needs and draws it with Swift Charts.
-  `NormetNative/Tests` pins the wire vocabulary and the chart's drawing
+  `Normet/Tests` pins the wire vocabulary and the chart's drawing
   reduction — the logic a silent change would break without a build failure.
 
 The app runs the checkout's Python straight from the repository, with one
@@ -92,11 +92,11 @@ the working table as the later steps read it; both are ⌘K actions too.
 
 ## Checking the layout and smoke tests
 
-- `NormetNative --selftest [repo-root]` runs a headless end-to-end check against
+- `Normet --selftest [repo-root]` runs a headless end-to-end check against
   the Python bridge (interpreter, ping, `info`, bundled examples, load,
   inspect, series, jobs, and unknown-method rejection) and exits non-zero on any
   failure.
-- `NormetNative --snapshot <folder> --example my1` renders all 22 panels, each
+- `Normet --snapshot <folder> --example my1` renders all 22 panels, each
   as the whole window (sidebar, title bar, panel, status bar), into an offscreen
   borderless `NSWindow` (`cacheDisplay(in:to:)`, 1180×780) so AppKit-backed
   controls, tables, and Swift Charts are captured faithfully, then exits.

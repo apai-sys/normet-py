@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 /// The app keeps one engine process, however often it is asked to connect.
 @MainActor

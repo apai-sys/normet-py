@@ -24,14 +24,14 @@ while [ $# -gt 0 ]; do
 done
 
 echo "== building (release)"
-(cd "$here/NormetNative" && swift build -c release)
-binary="$here/NormetNative/.build/release/NormetNative"
+(cd "$here/Normet" && swift build -c release)
+binary="$here/Normet/.build/release/Normet"
 [ -x "$binary" ] || { echo "no binary at $binary" >&2; exit 1; }
 
 app="${dest:-$repo/dist/Normet.app}"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/NormetNative"
+cp "$binary" "$app/Contents/MacOS/Normet"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 # The window's own icon (packaging/assets/normet.icns is the one the Qt app and
 # the installers ship), so the Dock and the Finder show the same mark.

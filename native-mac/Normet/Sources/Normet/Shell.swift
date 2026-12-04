@@ -71,7 +71,7 @@ struct RootView: View {
         .overlay {
             if dropTargeted { DropOverlay(language: model.language) }
         }
-        // The launch's own task connects (NormetNativeApp.launch), so a second
+        // The launch's own task connects (NormetApp.launch), so a second
         // connect here started a second bridge and split the replies between them.
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 /// The wire vocabulary: a key renamed or a shape changed silently is a panel that
 /// shows nothing, so these pin what the bridge's JSON decodes into.

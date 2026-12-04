@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 @Suite("palette, chart lookup, and launch flags")
 struct UXAndChartTests {
@@ -55,13 +55,13 @@ struct UXAndChartTests {
 
     @Test func launch_options_parses_selftest_and_panel_flags() {
         let opts = LaunchOptions(arguments: [
-            "NormetNative", "--panel", "worldModel", "--selftest", "/tmp/repo",
+            "Normet", "--panel", "worldModel", "--selftest", "/tmp/repo",
         ])
         #expect(opts.panel == .worldModel)
         #expect(opts.selftest)
         #expect(opts.selftestRepo == "/tmp/repo")
 
-        let noRepo = LaunchOptions(arguments: ["NormetNative", "--selftest"])
+        let noRepo = LaunchOptions(arguments: ["Normet", "--selftest"])
         #expect(noRepo.selftest)
         #expect(noRepo.selftestRepo == nil)
     }

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 /// Where the engine is found: a wrong answer here is an app that starts and
 /// never connects, so the resolution rules are pinned.

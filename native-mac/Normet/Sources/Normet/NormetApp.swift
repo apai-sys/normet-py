@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct NormetNativeApp: App {
+struct NormetApp: App {
     @State private var model = AppModel()
 
     /// What the launch asked for: a panel to open on, a table, or the offscreen

@@ -136,6 +136,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   dashed — for the classical methods; Chronos-2's conditional surprise is
   not a k-scaled score, so its runs leave the strip out. The strip's path
   survives Save Session and is re-read on restore.
+- **The macOS app's Swift package is named `Normet`.** The package, target,
+  module and executable are `Normet` (was `NormetNative`), and
+  `CFBundleExecutable` matches, so the bundle's binary is
+  `Contents/MacOS/Normet`. `native-mac/Normet/` replaces
+  `native-mac/NormetNative/`; the build and test scripts, the `@testable
+  import Normet` lines and the README follow. No behaviour changes.
 - **The macOS app exports what it shows.** *Export Current Result…* (⌘E)
   copies the file behind the current page's result — the normalised series,
   decomposition, events, rolling or PDP table, SCM series, benchmark record

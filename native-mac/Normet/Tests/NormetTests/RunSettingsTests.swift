@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 /// What the next fit is given, and what Normalise resamples.
 @MainActor

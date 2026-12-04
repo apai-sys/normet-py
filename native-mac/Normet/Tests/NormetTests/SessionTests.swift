@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import NormetNative
+@testable import Normet
 
 /// What "Save Session" writes and "Open Session" reads back.
 @MainActor

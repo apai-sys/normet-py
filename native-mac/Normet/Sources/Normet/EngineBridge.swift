@@ -99,7 +99,7 @@ struct EngineConfig: Sendable, Equatable {
     }
 
     /// The checkout a development binary sits in: `swift build` writes it under
-    /// `native-mac/NormetNative/.build`, so the first folder above the executable
+    /// `native-mac/Normet/.build`, so the first folder above the executable
     /// holding the bridge is the checkout.
     static var checkoutAroundExecutable: String? {
         guard var dir = Bundle.main.executableURL?.resolvingSymlinksInPath()
