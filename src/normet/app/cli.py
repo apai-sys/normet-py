@@ -628,6 +628,54 @@ def _build_cli() -> Any:
     @click.option("--n-samples", "n_samples", type=int, default=None)
     @click.option("--seed", type=int, default=None)
     @click.option(
+        "--auto",
+        "auto_converge",
+        is_flag=True,
+        default=None,
+        help="Draw in batches and stop when the Monte-Carlo convergence criterion holds "
+        "(nm.normalise_auto). --n-samples is ignored; --batch-size sets the draws per batch.",
+    )
+    @click.option(
+        "--convergence-metric",
+        type=click.Choice(["series", "global"]),
+        default=None,
+        help="series: the per-date relative standard error (default 3%); "
+        "global: batch-to-batch change of the global mean (default 0.5%).",
+    )
+    @click.option(
+        "--convergence-tol",
+        default=None,
+        help='Stopping threshold, e.g. "3%" or 0.03; the default follows the metric.',
+    )
+    @click.option(
+        "--stability-streak",
+        "stability_streak",
+        type=int,
+        default=None,
+        help="Consecutive checks below tolerance required to stop (3 series, 5 global).",
+    )
+    @click.option(
+        "--batch-size",
+        "batch_size",
+        type=int,
+        default=None,
+        help="Draws per batch under --auto (default 100).",
+    )
+    @click.option(
+        "--max-samples",
+        "max_samples",
+        type=int,
+        default=None,
+        help="Hard stop on the total draws under --auto (default 5000).",
+    )
+    @click.option(
+        "--history-out",
+        "history_out",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Under --auto, write the per-check convergence history here.",
+    )
+    @click.option(
         "--method",
         "method",
         type=click.Choice(["auto", "fast", "exact", "mc"]),
@@ -721,7 +769,57 @@ def _build_cli() -> Any:
             single.resample_df = pool
             pool_record = _pool_record(pool_path, pool, dropped)
 
-        if world is not None:
+        if cfg.get("auto_converge"):
+            from .. import normalise_auto
+
+            # normalise_auto draws the batches itself and aggregates them, so
+            # here only the settings that change a single draw pass through;
+            # n_samples, aggregate, seed and verbose are the function's own.
+            auto_kwargs: dict[str, Any] = {
+                "covariates": single.covariates,
+                "variables_resample": drawn,
+                "resample_df": single.resample_df,
+                "convergence_metric": cfg.get("convergence_metric") or "series",
+                "convergence_tol": cfg.get("convergence_tol"),
+                "stability_streak": cfg.get("stability_streak"),
+                "batch_size": int(cfg.get("batch_size") or 100),
+                "max_samples": int(cfg.get("max_samples") or 5000),
+                "seed": single.seed,
+                "return_history": bool(cfg.get("history_out")),
+                "return_mc_se": bool(single.return_mc_se),
+                "n_cores": single.n_cores,
+                "memory_save": single.memory_save,
+                "log_transform": single.log_transform,
+                "back_transform": single.back_transform,
+                "smearing_factor": single.smearing_factor,
+                "paired": single.paired,
+                "paired_floor": single.paired_floor,
+                "stratify_by": single.stratify_by,
+                "conditional_k": single.conditional_k,
+                "conditional_on": single.conditional_on,
+                "resample_pools": single.resample_pools,
+                "sampling": single.sampling,
+                "block_hours": single.block_hours,
+                "control_variates": single.control_variates,
+                "block_mode": single.block_mode,
+                "cache": single.cache,
+            }
+            # "auto" would pick the fast track; normalise_auto's own default
+            # is the MC engine its convergence check measures.
+            if str(single.method) not in ("", "auto"):
+                auto_kwargs["method"] = single.method
+            auto_out = normalise_auto(loaded.df_prep, loaded.model, **auto_kwargs)
+            out = auto_out["res"]
+            if "date" in out.columns:
+                out = out.set_index("date")
+            click.echo(
+                f"[normalise] auto: converged={auto_out['converged']} "
+                f"at n={auto_out['best_n']} (metric={auto_kwargs['convergence_metric']})"
+            )
+            if cfg.get("history_out"):
+                _save_table(auto_out["history"], Path(cfg["history_out"]))
+                click.echo(f"[normalise] wrote convergence history → {cfg['history_out']}")
+        elif world is not None:
             out = _normalise_world_model(loaded.df_prep, world, single)
         else:
             out = _normalise_single(loaded.df_prep, loaded.model, single)

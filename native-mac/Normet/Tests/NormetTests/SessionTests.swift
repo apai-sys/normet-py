@@ -20,6 +20,12 @@ struct SessionTests {
         state.normaliseEngine = "ox"
         state.normaliseIntegration = "fast"
         state.normaliseStrata = 64
+        state.normaliseAuto = true
+        state.normaliseConvergenceMetric = "global"
+        state.normaliseTolerance = "1%"
+        state.normaliseStreak = 4
+        state.normaliseBatchSize = 20
+        state.normaliseMaxSamples = 200
         state.resampleOverrides = ["ws": false]
         state.poolSource = "dataset"
         state.poolPath = "/data/pool.csv"
@@ -312,6 +318,12 @@ struct SessionTests {
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["version"] as? Int == 1)
         #expect(json["normaliseIntegration"] as? String == "fast")
+        #expect(json["normaliseAuto"] as? Bool == true)
+        #expect(json["normaliseConvergenceMetric"] as? String == "global")
+        #expect(json["normaliseTolerance"] as? String == "1%")
+        #expect(json["normaliseStreak"] as? Int == 4)
+        #expect(json["normaliseBatchSize"] as? Int == 20)
+        #expect(json["normaliseMaxSamples"] as? Int == 200)
         #expect(json["decomposeInteractions"] as? Bool == true)
         #expect(json["resampleOverrides"] as? [String: Bool] == ["ws": false])
         #expect(json["scmBackend"] as? String == "deweathered")
@@ -413,6 +425,10 @@ struct SessionTests {
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
         #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
         #expect(state.pdpKind == "pdp" && state.pdpBins == 20)
+        #expect(!state.normaliseAuto && state.normaliseConvergenceMetric == "series")
+        #expect(
+            state.normaliseTolerance == "" && state.normaliseStreak == 0
+                && state.normaliseBatchSize == 100 && state.normaliseMaxSamples == 5000)
         #expect(state.imputeFilled == 0 && state.figurePath == nil)
         #expect(state.saveEstimatorOutput == nil)
         #expect(state.clusterSummaryPath == nil && state.backtestSummary == "")
@@ -474,6 +490,12 @@ struct SessionTests {
         model.figureDPI = 600
         model.eventsAdaptive = true
         model.normaliseControlVariates = true
+        model.normaliseAuto = true
+        model.normaliseConvergenceMetric = "global"
+        model.normaliseTolerance = "2%"
+        model.normaliseStreak = 5
+        model.normaliseBatchSize = 40
+        model.normaliseMaxSamples = 400
         model.invertBootstraps = 100
         model.clusterSite = "BJ"
         model.separabilitySeed = 3
@@ -495,6 +517,10 @@ struct SessionTests {
         #expect(state.uncertaintyModels == 8 && state.scmBackend == "deweathered")
         #expect(state.figureDPI == 600 && state.eventsAdaptive)
         #expect(state.normaliseControlVariates)
+        #expect(state.normaliseAuto && state.normaliseConvergenceMetric == "global")
+        #expect(
+            state.normaliseTolerance == "2%" && state.normaliseStreak == 5
+                && state.normaliseBatchSize == 40 && state.normaliseMaxSamples == 400)
         #expect(state.invertBootstraps == 100 && state.clusterSite == "BJ")
         #expect(state.separabilitySeed == 3 && state.metFeatureGroup == "site")
     }

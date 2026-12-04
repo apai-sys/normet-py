@@ -7,6 +7,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Normalisation can stop when it has converged.** `normet normalise --auto`
+  draws in batches and stops when the Monte-Carlo criterion holds
+  (`normet.normalise_auto`): by default the 95th percentile of the per-date
+  relative standard error stays below 3 % for three checks, and
+  `--convergence-metric global`, `--convergence-tol`, `--stability-streak`,
+  `--batch-size`, `--max-samples` and `--history-out` tune the rule and record
+  its per-check history. The app's Normalise page has the same switch with
+  its dials, so the draw count no longer has to be guessed.
 - **The app draws accumulated local effects as well as partial dependence.**
   The PDP page's "Curves" choice runs `normet.ale` instead of partial
   dependence; ALE integrates local finite differences within quantile bins,

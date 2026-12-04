@@ -1688,3 +1688,82 @@ def test_cli_benchmark_offers_the_interaction_dial(tmp_path):
     assert float(metadata.get("interaction_lambda")) == 0.7
     assert float(metadata.get("floor_clip_quantile")) == 0.2
     assert "F6_interaction_dial" in result.output
+
+
+@needs_click
+def test_cli_normalise_auto_forwards_the_convergence_dials(tmp_path, monkeypatch):
+    """`normalise --auto` runs ``nm.normalise_auto`` and writes its converged series."""
+    import types
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+    from normet.utils import provenance
+
+    seen: dict = {}
+    dates = pd.date_range("2023-01-01", periods=4, freq="h")
+
+    def fake_auto(df, model, **kwargs):
+        seen.update(kwargs)
+        res = pd.DataFrame({"date": dates, "observed": 1.0, "normalised": 2.0})
+        hist = pd.DataFrame(
+            {
+                "n": [200, 300],
+                "metric": [0.05, 0.02],
+                "global_mean": [1.0, 1.1],
+                "stable_count": [1, 3],
+            }
+        )
+        return {"res": res, "history": hist, "best_n": 300, "converged": True}
+
+    monkeypatch.setattr(normet, "normalise_auto", fake_auto)
+    run = types.SimpleNamespace(
+        model=types.SimpleNamespace(
+            feature_names_in_=["temp", "ws"], predict=lambda frame: frame["temp"] * 0.0
+        ),
+        df_prep=pd.DataFrame({"value": [1.0], "temp": [2.0], "ws": [3.0]}),
+        metadata={"config": {"covariates": "temp,ws", "target": "value"}},
+    )
+    monkeypatch.setattr(provenance, "load_run", lambda path: run)
+    archive = tmp_path / "run.joblib"
+    archive.write_bytes(b"x")
+    out = tmp_path / "normalised.csv"
+    hist = tmp_path / "history.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "normalise",
+            str(archive),
+            "--auto",
+            "--convergence-metric",
+            "global",
+            "--convergence-tol",
+            "1%",
+            "--stability-streak",
+            "4",
+            "--batch-size",
+            "20",
+            "--max-samples",
+            "40",
+            "--history-out",
+            str(hist),
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["convergence_metric"] == "global"
+    assert seen["convergence_tol"] == "1%"
+    assert seen["stability_streak"] == 4
+    assert seen["batch_size"] == 20 and seen["max_samples"] == 40
+    assert seen["return_history"] is True
+    # "auto" would pick the fast track; the library's own MC default is kept.
+    assert "method" not in seen
+    assert "n_samples" not in seen and "aggregate" not in seen
+    assert "converged=True" in res.output and "at n=300" in res.output
+    assert out.is_file() and hist.is_file()
+    written = pd.read_csv(out)
+    assert list(written.columns) == ["date", "observed", "normalised"]

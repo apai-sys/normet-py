@@ -217,6 +217,42 @@ struct RunSettingsTests {
         #expect(request.record.variables == ["temp", "ws"])
     }
 
+    @Test func adaptive_sampling_sends_the_convergence_dials_only_when_on() throws {
+        let model = model()
+        let fit = model.fitSettings
+        model.trained = TrainedModel(runPath: "/tmp/model.joblib", settings: fit)
+        #expect(model.normaliseAutoOptions == [])
+
+        model.normaliseAuto = true
+        var options = model.normaliseAutoOptions
+        #expect(options.first == "--auto")
+        #expect(options.suffix(2) == ["--history-out", "convergence_history.csv"])
+        // Blank/zero/series/defaults leave the engine's own choices implicit.
+        #expect(!options.contains("--convergence-tol"))
+        #expect(!options.contains("--stability-streak"))
+        #expect(!options.contains("--convergence-metric"))
+
+        model.normaliseConvergenceMetric = "global"
+        model.normaliseTolerance = " 1% "
+        model.normaliseStreak = 4
+        model.normaliseBatchSize = 20
+        model.normaliseMaxSamples = 200
+        let command = try #require(model.normaliseRequest()).command
+        let metric = try #require(command.firstIndex(of: "--convergence-metric"))
+        #expect(command[metric + 1] == "global")
+        let tolerance = try #require(command.firstIndex(of: "--convergence-tol"))
+        #expect(command[tolerance + 1] == "1%")
+        let streak = try #require(command.firstIndex(of: "--stability-streak"))
+        #expect(command[streak + 1] == "4")
+        #expect(command.contains("--auto") && command.contains("--batch-size"))
+        #expect(command.contains("--max-samples"))
+
+        // The adaptive batches replace Monte Carlo's fixed draw count.
+        model.normaliseEngine = "mc"
+        let mc = try #require(model.normaliseRequest()).command
+        #expect(mc.contains("--auto") && !mc.contains("--n-samples"))
+    }
+
     @Test func dml_fits_its_own_models_from_the_model_page_settings() throws {
         let model = model()
         model.normaliseEngine = "dml"

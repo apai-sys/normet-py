@@ -21,6 +21,12 @@ struct SessionState: Codable, Sendable, Equatable {
     var normaliseEngine = "standard"
     var normaliseIntegration = "auto"
     var normaliseStrata = 160
+    var normaliseAuto = false
+    var normaliseConvergenceMetric = "series"
+    var normaliseTolerance = ""
+    var normaliseStreak = 0
+    var normaliseBatchSize = 100
+    var normaliseMaxSamples = 5000
     var resampleOverrides: [String: Bool] = [:]
     var poolSource = "record"
     var poolPath: String?
@@ -367,6 +373,8 @@ extension SessionState {
         case version, panel, tablePath, sourcePath, exclusionText, target, covariates
         case timeVariables, backend, lightgbm, flaml, split, samples
         case normaliseEngine, normaliseIntegration, normaliseStrata, resampleOverrides
+        case normaliseAuto, normaliseConvergenceMetric, normaliseTolerance
+        case normaliseStreak, normaliseBatchSize, normaliseMaxSamples
         case poolSource, poolPath, oxO3Column, oxNO2Column, oxNOColumn, oxUnit
         case regimePrecursors, decomposeMethod, decomposeAttribution, decomposeGroups
         case decomposeInteractions, seriesColumn, trendSeasonal, trendSegments
@@ -484,6 +492,14 @@ extension SessionState {
         normaliseIntegration =
             try c.decodeIfPresent(String.self, forKey: .normaliseIntegration) ?? "auto"
         normaliseStrata = try c.decodeIfPresent(Int.self, forKey: .normaliseStrata) ?? 160
+        normaliseAuto = try c.decodeIfPresent(Bool.self, forKey: .normaliseAuto) ?? false
+        normaliseConvergenceMetric =
+            try c.decodeIfPresent(String.self, forKey: .normaliseConvergenceMetric) ?? "series"
+        normaliseTolerance =
+            try c.decodeIfPresent(String.self, forKey: .normaliseTolerance) ?? ""
+        normaliseStreak = try c.decodeIfPresent(Int.self, forKey: .normaliseStreak) ?? 0
+        normaliseBatchSize = try c.decodeIfPresent(Int.self, forKey: .normaliseBatchSize) ?? 100
+        normaliseMaxSamples = try c.decodeIfPresent(Int.self, forKey: .normaliseMaxSamples) ?? 5000
         resampleOverrides =
             try c.decodeIfPresent([String: Bool].self, forKey: .resampleOverrides) ?? [:]
         poolSource = try c.decodeIfPresent(String.self, forKey: .poolSource) ?? "record"
@@ -864,6 +880,12 @@ extension AppModel {
             normaliseEngine: normaliseEngine,
             normaliseIntegration: normaliseIntegration,
             normaliseStrata: normaliseStrata,
+            normaliseAuto: normaliseAuto,
+            normaliseConvergenceMetric: normaliseConvergenceMetric,
+            normaliseTolerance: normaliseTolerance,
+            normaliseStreak: normaliseStreak,
+            normaliseBatchSize: normaliseBatchSize,
+            normaliseMaxSamples: normaliseMaxSamples,
             resampleOverrides: resampleOverrides,
             poolSource: poolSource,
             poolPath: poolPath,
@@ -1260,6 +1282,12 @@ extension AppModel {
         normaliseEngine = state.normaliseEngine
         normaliseIntegration = state.normaliseIntegration
         normaliseStrata = state.normaliseStrata
+        normaliseAuto = state.normaliseAuto
+        normaliseConvergenceMetric = state.normaliseConvergenceMetric
+        normaliseTolerance = state.normaliseTolerance
+        normaliseStreak = state.normaliseStreak
+        normaliseBatchSize = state.normaliseBatchSize
+        normaliseMaxSamples = state.normaliseMaxSamples
         resampleOverrides = state.resampleOverrides
         poolSource = state.poolSource
         poolPath = state.poolPath

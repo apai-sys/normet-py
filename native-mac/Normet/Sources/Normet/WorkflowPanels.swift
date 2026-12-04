@@ -851,6 +851,9 @@ struct NormaliseSetupCard: View {
                     SamplesStepper(model: model)
                 }
             }
+            if model.effectiveEngine == "standard" || model.effectiveEngine == "mc" {
+                autoSampling
+            }
             Rule()
             ActionRow(
                 title: language.text("Normalise", "运行归一化"),
@@ -885,6 +888,56 @@ struct NormaliseSetupCard: View {
             options.append(("exact", language.text("Exact", "解析")))
         }
         return options
+    }
+
+    /// Adaptive sampling: batch after batch until the convergence criterion
+    /// holds, instead of a fixed draw count.
+    private var autoSampling: some View {
+        Group {
+            FormRow(
+                language.text("Sampling", "抽样"),
+                help: language.text(
+                    "Stop when the Monte-Carlo convergence criterion holds instead of drawing a fixed count: batches of draws are added until the per-date relative standard error (or the global mean) stays inside the tolerance for several checks.",
+                    "达到蒙特卡洛收敛判据即停止，而非固定抽样次数：逐批增加抽样，"
+                        + "直到逐时刻相对标准误（或全局均值）连续数次落在容差内。")
+            ) {
+                Toggle(
+                    language.text("Stop when converged", "收敛即停"),
+                    isOn: $model.normaliseAuto
+                )
+                .toggleStyle(.switch)
+            }
+            if model.normaliseAuto {
+                VStack(alignment: .leading, spacing: 8) {
+                    Segments(
+                        label: language.text("Criterion", "判据"),
+                        selection: $model.normaliseConvergenceMetric,
+                        options: [
+                            ("series", language.text("Per-date RSE", "逐时刻 RSE")),
+                            ("global", language.text("Global mean", "全局均值")),
+                        ])
+                    HStack(spacing: 12) {
+                        TextField(
+                            language.text("Tolerance (engine default)", "容差（留空取引擎默认）"),
+                            text: $model.normaliseTolerance
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 180)
+                        NumberStepper(
+                            label: language.text("Checks", "连续检查"),
+                            value: $model.normaliseStreak, range: 0...10, step: 1)
+                    }
+                    HStack(spacing: 12) {
+                        NumberStepper(
+                            label: language.text("Batch", "每批抽样"),
+                            value: $model.normaliseBatchSize, range: 10...1000, step: 10)
+                        NumberStepper(
+                            label: language.text("Max", "最多抽样"),
+                            value: $model.normaliseMaxSamples, range: 100...50000, step: 100)
+                    }
+                }
+            }
+        }
     }
 
     private var integrationHelp: String {

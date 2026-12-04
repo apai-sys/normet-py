@@ -208,6 +208,15 @@ final class AppModel {
     var normaliseIntegration: String = "auto"
     /// The strata the fast track averages over.
     var normaliseStrata: Int = 160
+    /// Stop when the Monte-Carlo convergence criterion holds instead of drawing a
+    /// fixed count (`normet.normalise_auto`). The empty tolerance and zero streak
+    /// leave the engine's own defaults (3% / 3 checks, or 0.5% / 5 for "global").
+    var normaliseAuto = false
+    var normaliseConvergenceMetric: String = "series"
+    var normaliseTolerance: String = ""
+    var normaliseStreak: Int = 0
+    var normaliseBatchSize: Int = 100
+    var normaliseMaxSamples: Int = 5000
     /// The DML path's variance reduction and autocorrelation-aware draws.
     var normaliseControlVariates = false
     var normaliseBlockMode: String = "independent"
@@ -1924,6 +1933,28 @@ final class AppModel {
         return column == "date" ? [] : ["--date-col", column]
     }
 
+    /// `--auto` and its convergence dials. Only non-default values are sent,
+    /// so an ordinary command line is unchanged, and the convergence history
+    /// is always written into the job folder when sampling adaptively.
+    var normaliseAutoOptions: [String] {
+        guard normaliseAuto else { return [] }
+        var options = ["--auto"]
+        if normaliseConvergenceMetric != "series" {
+            options += ["--convergence-metric", normaliseConvergenceMetric]
+        }
+        let tolerance = normaliseTolerance.trimmingCharacters(in: .whitespaces)
+        if !tolerance.isEmpty { options += ["--convergence-tol", tolerance] }
+        if normaliseStreak > 0 { options += ["--stability-streak", String(normaliseStreak)] }
+        if normaliseBatchSize > 0, normaliseBatchSize != 100 {
+            options += ["--batch-size", String(normaliseBatchSize)]
+        }
+        if normaliseMaxSamples > 0, normaliseMaxSamples != 5000 {
+            options += ["--max-samples", String(normaliseMaxSamples)]
+        }
+        options += ["--history-out", "convergence_history.csv"]
+        return options
+    }
+
     func normaliseRequest() -> (command: [String], record: NormaliseRecord)? {
         guard canNormalise else { return nil }
         let engine = effectiveEngine
@@ -2047,13 +2078,15 @@ final class AppModel {
             command += ["--resample-vars", resampleList.joined(separator: ",")]
         }
         if engine == "mc" {
-            command += ["--method", "mc", "--n-samples", String(samples)]
+            command += ["--method", "mc"]
+            if !normaliseAuto { command += ["--n-samples", String(samples)] }
         } else if effectiveIntegration != "auto" {
             command += ["--method", effectiveIntegration]
         }
         if normaliseStrata != 160, effectiveIntegration != "exact" {
             command += ["--n-strata", String(normaliseStrata)]
         }
+        command += normaliseAutoOptions
         command += ["--out", "normalised.csv", "--run-path", "run"]
         let pool = chosenPool
         if let pool { command += ["--resample-data", pool.path] }
