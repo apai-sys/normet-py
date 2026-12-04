@@ -38,7 +38,7 @@ normet --help
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
-| `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction` |
+| `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos|jepa` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction`; `jepa` fits the latent model on `--covariates` and writes its score strip beside `events.csv` |
 | `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
 | `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown report |
 | `normet info` | Show the installed version and the available backends |

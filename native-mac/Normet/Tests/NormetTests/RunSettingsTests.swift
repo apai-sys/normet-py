@@ -1316,6 +1316,27 @@ struct RunSettingsTests {
         #expect(command[context + 1] == "512")
         let prediction = try #require(command.firstIndex(of: "--prediction-length"))
         #expect(command[prediction + 1] == "24")
+
+        // JEPA reads the working table against the ticked meteorology: its
+        // command exists only once a table, a target and covariates are set.
+        model.eventsMethod = "jepa"
+        model.normalisedPath = nil
+        model.tablePath = nil
+        #expect(model.eventsRequest() == nil)
+        model.tablePath = "/data/table.csv"
+        model.target = ""
+        #expect(model.eventsRequest() == nil)
+        model.target = "pm25"
+        model.covariates = []
+        #expect(model.eventsRequest() == nil)
+        model.covariates = ["ws", "temp"]
+        command = try #require(model.eventsRequest())
+        #expect(command.prefix(2) == ["events", "/data/table.csv"])
+        #expect(command.contains("--value-col") && command.contains("pm25"))
+        let covariates = try #require(command.firstIndex(of: "--covariates"))
+        #expect(command[covariates + 1] == "temp,ws")
+        #expect(!command.contains("--direction"))
+        #expect(command.contains("--seed"))
     }
 
     @Test func the_pages_result_file_is_what_export_copies() throws {

@@ -2247,6 +2247,7 @@ struct EventsPanel: View {
                         Text(language.text("Isolation forest", "孤立森林")).tag("isolation")
                         Text(language.text("STL residual", "STL 残差")).tag("stl_residual")
                         Text("Chronos-2").tag("chronos")
+                        Text("JEPA").tag("jepa")
                     }
                     .labelsHidden()
                     .frame(maxWidth: 260)
@@ -2319,6 +2320,30 @@ struct EventsPanel: View {
                             model.eventsAdaptive.toggle()
                         }
                     }
+                } else if model.eventsMethod == "jepa" {
+                    FormRow(language.text("Covariates", "协变量")) {
+                        Text(
+                            model.covariateList.isEmpty
+                                ? language.text(
+                                    "None: tick the weather on the Model page",
+                                    "无：请在“模型”页勾选气象变量")
+                                : model.covariateList.joined(separator: ", ")
+                        )
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    }
+                    FormRow(language.text("Threshold k", "阈值 k")) {
+                        DecimalField(
+                            label: language.text("Threshold k", "阈值 k"), value: $model.eventsK)
+                        Text(
+                            language.text(
+                                "z-score of the latent innovation",
+                                "潜空间新息的 z 分数")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                 } else {
                     FormRow(language.text("Threshold k", "阈值 k")) {
                         DecimalField(
@@ -2342,18 +2367,27 @@ struct EventsPanel: View {
                 }
                 ValueRow(
                     label: language.text("Input", "输入"),
-                    value: model.normalisedPath.map { ($0 as NSString).lastPathComponent } ?? "—",
+                    value: (model.eventsMethod == "jepa" ? model.tablePath : model.normalisedPath)
+                        .map { ($0 as NSString).lastPathComponent } ?? "—",
                     mono: true)
                 Rule()
                 ActionRow(
                     title: language.text("Find events", "查找事件"),
                     symbol: "exclamationmark.magnifyingglass",
-                    hint: model.normalisedPath == nil
-                        ? language.text(
-                            "Normalise or open a result CSV first", "请先运行归一化或打开结果 CSV")
-                        : "",
+                    hint: model.eventsMethod == "jepa"
+                        ? (jepaInputReady
+                            ? ""
+                            : language.text(
+                                "Open a table and tick a target and weather covariates first",
+                                "请先打开表格，并在“模型”页选择目标和气象协变量"))
+                        : (model.normalisedPath == nil
+                            ? language.text(
+                                "Normalise or open a result CSV first",
+                                "请先运行归一化或打开结果 CSV")
+                            : ""),
                     running: model.busy,
-                    disabled: model.normalisedPath == nil || model.busy
+                    disabled: !(model.eventsMethod == "jepa"
+                        ? jepaInputReady : model.normalisedPath != nil) || model.busy
                 ) {
                     Task { await model.runEvents() }
                 }
@@ -2383,7 +2417,9 @@ struct EventsPanel: View {
                     .buttonStyle(.borderless)
                     .help(language.text("Show events.csv in Finder", "在访达中显示 events.csv"))
                 }
-            } else if model.normalisedPath == nil {
+            } else if model.eventsMethod == "jepa"
+                ? model.tablePath == nil : model.normalisedPath == nil
+            {
                 NeedsSeriesCard(model: model)
             }
             if let scores = model.eventScoreSeries {
@@ -2405,6 +2441,12 @@ struct EventsPanel: View {
         }
     }
 
+    /// JEPA scores the working table against the ticked meteorology; the
+    /// normalised series carries no weather.
+    private var jepaInputReady: Bool {
+        model.tablePath != nil && !model.target.isEmpty && !model.covariateList.isEmpty
+    }
+
     private var methodHelp: String {
         switch model.eventsMethod {
         case "isolation":
@@ -2419,6 +2461,10 @@ struct EventsPanel: View {
             return language.text(
                 "Chronos-2 forecasts each hour from the past with the ticked covariates, and flags where the series falls outside the alpha interval — a conditional, not a raw, anomaly.",
                 "Chronos-2 结合所选协变量由过去预测每一小时，序列落在 alpha 区间之外时标记——这是条件异常，而非原始异常。")
+        case "jepa":
+            return language.text(
+                "An action-conditioned latent model of the target and its weather; a row scores high where the meteorology does not explain the outcome. Scored in-sample on the working table, so it needs the table, a target and ticked covariates.",
+                "目标与气象的动作条件潜模型；气象解释不了结果的行得分高。在工作表格上做样本内打分，因此需要表格、目标与勾选的气象协变量。")
         default:
             return language.text(
                 "Rows farther than k interquartile ranges from the median; the simplest rule, and blind to weather.",

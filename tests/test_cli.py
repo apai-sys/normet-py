@@ -744,6 +744,87 @@ def test_cli_scm_jepa_backend_forwards_covariates_and_validates_them(monkeypatch
 
 
 @needs_click
+def test_cli_events_jepa_scores_the_table_and_writes_the_strip(tmp_path):
+    """`events --method jepa` fits the latent model and writes its strip.
+
+    The strip goes beside events.csv from the same fit, carrying the sorted
+    dates, the innovation z-scores and the threshold constant -- the app's
+    score strip reads it back instead of refitting JEPA in the bridge.
+    """
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    rng = np.random.default_rng(77)
+    n = 400
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    t = np.arange(n)
+    temp = 2.0 * np.sin(2 * np.pi * t / 365.0)
+    value = 10.0 + 0.5 * temp + rng.normal(0.0, 0.2, n)
+    value[300:] += 6.0
+    # Written out of order to prove the command sorts before scoring.
+    frame = pd.DataFrame({"date": dates, "value": value, "temp": temp}).sample(
+        frac=1.0, random_state=3
+    )
+    panel = tmp_path / "record.csv"
+    frame.to_csv(panel, index=False)
+    out_csv = tmp_path / "events.csv"
+    runner = CliRunner()
+    r = runner.invoke(
+        _build_cli(),
+        [
+            "events",
+            str(panel),
+            "--value-col",
+            "value",
+            "--method",
+            "jepa",
+            "--covariates",
+            "temp",
+            "--k",
+            "3",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    events = pd.read_csv(out_csv)
+    assert list(events.columns) == ["start", "end", "n", "max_score", "mean_score"]
+    strip = pd.read_csv(tmp_path / "events_scores.csv")
+    assert list(strip.columns) == ["date", "score", "threshold"]
+    assert strip["date"].is_monotonic_increasing
+    assert len(strip) == n
+    assert (strip["threshold"] == 3.0).all()
+
+    missing = runner.invoke(
+        _build_cli(),
+        ["events", str(panel), "--value-col", "value", "--method", "jepa", "--out", str(out_csv)],
+    )
+    assert missing.exit_code != 0
+    assert "covariates" in missing.output.lower()
+
+    unknown = runner.invoke(
+        _build_cli(),
+        [
+            "events",
+            str(panel),
+            "--value-col",
+            "value",
+            "--method",
+            "jepa",
+            "--covariates",
+            "temp,humidity",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert unknown.exit_code != 0
+    assert "humidity" in unknown.output
+
+
+@needs_click
 def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     """Test new CLI commands (`impute`, `backtest`, `events`) and `--model-path`."""
     import numpy as np

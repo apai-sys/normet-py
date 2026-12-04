@@ -148,6 +148,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   meteorological columns, so each check refits with jepa instead of failing
   on an unknown backend. `met_cols` is required: with none the fit would
   silently become a raw-outcome SCM.
+- **The macOS app detects events with the JEPA latent model.** `normet events
+  --method jepa --covariates …` fits the action-conditioned latent model of
+  the target and its weather and flags the stretches whose innovation
+  exceeds k, writing the episodes and a `date/score/threshold` strip beside
+  `events.csv` from the same fit. The Events page offers `JEPA` beside the
+  classical and Chronos-2 methods, runs it on the working table (the
+  normalised series carries no weather), shows the ticked covariates
+  read-only and reads the threshold as an innovation z-score. After the job
+  the page draws the job's own strip instead of refitting JEPA in the
+  bridge, so the strip and the episodes are one scoring pass; its path still
+  survives Save Session. Its command refuses a missing or misspelt covariate
+  and a record shorter than six patches.
 - **The macOS app's Swift package is named `Normet`.** The package, target,
   module and executable are `Normet` (was `NormetNative`), and
   `CFBundleExecutable` matches, so the bundle's binary is

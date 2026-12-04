@@ -2239,14 +2239,14 @@ def _build_cli() -> Any:
     @click.option("--date-col", "date_col", default=None, help="Timestamp column. Default: date.")
     @click.option(
         "--method",
-        type=click.Choice(["iqr", "isolation", "stl_residual", "chronos"]),
+        type=click.Choice(["iqr", "isolation", "stl_residual", "chronos", "jepa"]),
         default=None,
         help="Detection method. Default: iqr.",
     )
     @click.option(
         "--covariates",
         default=None,
-        help="Comma-separated covariate columns (used by --method chronos).",
+        help="Comma-separated covariate columns (used by --method chronos and jepa).",
     )
     @click.option(
         "--k", type=float, default=None, help="Threshold multiplier for classical methods."
@@ -2304,6 +2304,65 @@ def _build_cli() -> Any:
                 min_length=min_length,
                 direction=direction,
                 adaptive=bool(cfg.get("adaptive")),
+            )
+        elif method == "jepa":
+            if cfg.get("model_path"):
+                raise click.BadParameter("--model-path is only supported with --method chronos")
+            if cfg.get("adaptive"):
+                raise click.BadParameter("--adaptive is only supported with --method chronos")
+            met_cols = _split_csv(cfg.get("covariates")) or []
+            if not met_cols:
+                raise click.BadParameter("--covariates is required with --method jepa")
+            absent = [c for c in [value_col, *met_cols] if c not in df.columns]
+            if absent:
+                raise click.BadParameter(f"missing column(s) in {input.name}: {', '.join(absent)}")
+            work = df.copy()
+            if date_col in work.columns:
+                work[date_col] = pd.to_datetime(work[date_col], errors="coerce")
+                work = work.loc[work[date_col].notna()].set_index(date_col).sort_index()
+            elif isinstance(work.index, pd.DatetimeIndex):
+                work = work.sort_index()
+            else:
+                raise click.UsageError(
+                    f"no {date_col!r} column and the index is not datetime; pass --date-col"
+                )
+            # The latent model reads one row per timestamp; a gap-collapsed
+            # index treats adjacent valid rows as consecutive, like Qt's branch.
+            work = work[[value_col, *met_cols]].dropna()
+            patch_length = 6  # LatentJEPA's default
+            if len(work) < 6 * patch_length:
+                raise click.UsageError(
+                    "the latent model needs at least six "
+                    f"{patch_length}-row patches ({6 * patch_length} rows); the record has "
+                    f"{len(work):,} after dropna"
+                )
+            from ..world_model import LatentJEPA, detect_jepa_events
+
+            model = LatentJEPA(seed=_cfg_int(cfg, "seed", 7_654_321))
+            model.fit(work, [value_col], met_cols)
+            scores = model.anomaly_scores(work)
+            threshold = _cfg_float(cfg, "k", 3.0)
+            out = detect_jepa_events(
+                work,
+                [value_col],
+                met_cols,
+                threshold=threshold,
+                min_length=min_length,
+                jepa=model,
+            )
+            # The strip is written beside the table from the same fit, so the
+            # app draws the scores the episodes were found on instead of
+            # refitting JEPA in the bridge.
+            score_path = Path(cfg["out_path"]).with_name(Path(cfg["out_path"]).stem + "_scores.csv")
+            _save_table(
+                pd.DataFrame(
+                    {
+                        "date": pd.to_datetime(scores.index),
+                        "score": scores.to_numpy(dtype=float),
+                        "threshold": float(threshold),
+                    }
+                ),
+                score_path,
             )
         else:
             if cfg.get("model_path"):

@@ -2106,8 +2106,27 @@ final class AppModel {
         await start(command, label: "decompose")
     }
 
-    /// The command the Events page runs; nil until there is a normalised series.
+    /// The command the Events page runs; nil until the input its method reads
+    /// is ready: a normalised series, or the working table for JEPA.
     func eventsRequest() -> [String]? {
+        if eventsMethod == "jepa" {
+            // JEPA scores the target against its meteorology, so it reads the
+            // working table, not normalised.csv (which carries no weather).
+            guard let input = tablePath, !target.isEmpty, !covariateList.isEmpty else {
+                return nil
+            }
+            var command = [
+                "events", input, "--value-col", target, "--method", "jepa",
+                "--covariates", covariateList.joined(separator: ","),
+                "--k", String(eventsK),
+            ]
+            command += [
+                "--min-length", String(eventsMinLength),
+                "--seed", String(fitSettings.split.seed),
+                "--out", "events.csv",
+            ]
+            return command
+        }
         guard let input = normalisedPath else { return nil }
         ensureSeriesColumn()
         var command = [
@@ -2148,7 +2167,12 @@ final class AppModel {
 
     func runEvents() async {
         guard let command = eventsRequest() else { return }
-        if let input = normalisedPath {
+        if eventsMethod == "jepa" {
+            if let input = tablePath {
+                pendingEvents = PendingEvents(
+                    path: input, column: target, method: eventsMethod, k: eventsK)
+            }
+        } else if let input = normalisedPath {
             pendingEvents = PendingEvents(
                 path: input, column: seriesColumn, method: eventsMethod, k: eventsK)
         }
@@ -2414,7 +2438,7 @@ final class AppModel {
                 await readEvents(path)
                 if let pending = pendingEvents {
                     pendingEvents = nil
-                    await readEventScores(pending)
+                    await readEventScores(pending, eventsPath: path)
                 }
             }
         case "scm":
@@ -2757,7 +2781,17 @@ final class AppModel {
     /// the column the search scored, with the run's own threshold written as
     /// a constant column. The classical methods only: Chronos-2's conditional
     /// surprise is not a k-scaled score, so its runs leave the strip out.
-    private func readEventScores(_ pending: PendingEvents) async {
+    private func readEventScores(_ pending: PendingEvents, eventsPath: String) async {
+        if pending.method == "jepa" {
+            // The jepa events job writes its strip beside events.csv from the
+            // same fit, so the bridge reads that file instead of refitting.
+            let stem = (eventsPath as NSString).deletingPathExtension
+            let scorePath = stem + "_scores.csv"
+            if FileManager.default.fileExists(atPath: scorePath) {
+                await readEventScoreSeries(scorePath)
+            }
+            return
+        }
         guard pending.method != "chronos" else { return }
         await perform {
             let raw = try await self.call("anomaly_scores", [
