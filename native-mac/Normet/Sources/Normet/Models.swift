@@ -661,6 +661,48 @@ struct SeriesPayload: Sendable, Equatable {
     }
 }
 
+/// One bin of a reliability curve: mean prediction against mean observation,
+/// with the observation's 10th-90th percentile spread and the bin's counts.
+struct CalibrationPoint: Identifiable, Sendable, Equatable {
+    var id: Double { x }
+    var x: Double
+    var y: Double
+    var low: Double
+    var high: Double
+    var n: Int
+    var bias: Double
+    var rmse: Double
+}
+
+/// The binned reliability of a predictions table, as the bridge returns it.
+struct CalibrationPayload: Sendable, Equatable {
+    var path: String
+    var rows: Int
+    var biasMax: Double
+    var points: [CalibrationPoint]
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let path = object["path"]?.stringValue else {
+            return nil
+        }
+        self.path = path
+        self.rows = object["rows"]?.intValue ?? 0
+        self.biasMax = object["bias_max"]?.doubleValue ?? 0
+        self.points = (object["points"]?.arrayValue ?? []).compactMap { raw in
+            guard let bin = raw.objectValue,
+                let x = bin["x"]?.doubleValue, let y = bin["y"]?.doubleValue
+            else { return nil }
+            return CalibrationPoint(
+                x: x, y: y,
+                low: bin["low"]?.doubleValue ?? y,
+                high: bin["high"]?.doubleValue ?? y,
+                n: bin["n"]?.intValue ?? 0,
+                bias: bin["bias"]?.doubleValue ?? 0,
+                rmse: bin["rmse"]?.doubleValue ?? 0)
+        }
+    }
+}
+
 /// One drawn point of a component: its row in the file, value and timestamp.
 struct ComponentPoint: Identifiable, Sendable, Equatable {
     var id: Int { index }

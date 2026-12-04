@@ -304,6 +304,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var clusterTSVPath: String?
     var backtestPath: String?
     var backtestSummary = ""
+    var backtestPredictionsPath: String?
     var figurePath: String?
     var figureReport = ""
     var scmPath: String?
@@ -451,6 +452,7 @@ extension SessionState {
         case imputePath, imputeFilled, screenPath, lagSummaryPath
         case clusterSummaryPath, clusterCentroidsPath, clusterLabelsPath
         case clusterTSVPath, backtestPath, backtestSummary
+        case backtestPredictionsPath
         case figurePath, figureReport, scmPath
         case scmAllSummaryPath, scmAllPseudoP, scmAllRank, scmAllUnits
         case scmConformalATT, scmConformalLow, scmConformalHigh
@@ -786,6 +788,8 @@ extension SessionState {
         clusterTSVPath = try c.decodeIfPresent(String.self, forKey: .clusterTSVPath)
         backtestPath = try c.decodeIfPresent(String.self, forKey: .backtestPath)
         backtestSummary = try c.decodeIfPresent(String.self, forKey: .backtestSummary) ?? ""
+        backtestPredictionsPath = try c.decodeIfPresent(
+            String.self, forKey: .backtestPredictionsPath)
         figurePath = try c.decodeIfPresent(String.self, forKey: .figurePath)
         figureReport = try c.decodeIfPresent(String.self, forKey: .figureReport) ?? ""
         scmPath = try c.decodeIfPresent(String.self, forKey: .scmPath)
@@ -1155,6 +1159,7 @@ extension AppModel {
             clusterTSVPath: clusterTSVPath,
             backtestPath: backtestPath,
             backtestSummary: backtestSummary,
+            backtestPredictionsPath: backtestPredictionsPath,
             figurePath: figurePath,
             figureReport: figureReport,
             scmPath: scmPath,
@@ -1589,6 +1594,7 @@ extension AppModel {
         clusterTSVPath = state.clusterTSVPath
         backtestPath = state.backtestPath
         backtestSummary = state.backtestSummary
+        backtestPredictionsPath = state.backtestPredictionsPath
         figurePath = state.figurePath
         figureReport = state.figureReport
         scmPath = state.scmPath

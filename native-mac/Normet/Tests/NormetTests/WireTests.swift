@@ -66,6 +66,20 @@ struct WireTests {
         #expect(column.mean == 3.7 && column.maximum == 8.0)
     }
 
+    @Test func a_calibration_payload_keeps_the_bins_and_their_spread() throws {
+        let raw = try value("""
+        {"path":"/tmp/calibration.csv","rows":120,"bias_max":0.42,
+         "points":[{"x":1.5,"y":1.8,"low":0.4,"high":3.2,"n":40,"bias":0.3,"rmse":1.1},
+                   {"x":4.5,"y":4.0,"low":2.1,"high":6.0,"n":80,"bias":-0.5,"rmse":1.4}]}
+        """)
+        let payload = try #require(CalibrationPayload(raw))
+        #expect(payload.path == "/tmp/calibration.csv")
+        #expect(payload.rows == 120 && payload.biasMax == 0.42)
+        #expect(payload.points.map(\.n) == [40, 80])
+        #expect(payload.points[1].low == 2.1 && payload.points[1].high == 6.0)
+        #expect(payload.points[0].bias == 0.3 && payload.points[1].bias == -0.5)
+    }
+
     @Test func a_series_is_drawn_by_file_index_with_gaps_kept() throws {
         let raw = try value("""
         {"path":"/tmp/n.csv","rows":4,"shown":4,"x":["","","",""],

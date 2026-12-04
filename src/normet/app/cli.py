@@ -2400,6 +2400,60 @@ def _build_cli() -> Any:
         click.echo(msg)
         click.echo(f"[backtest] wrote {cfg['out_path']}")
 
+    # ---- calibration ----
+    @cli.command("calibration")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--observed",
+        "obs_col",
+        default=None,
+        help="Observation column. Default: observed.",
+    )
+    @click.option(
+        "--predicted",
+        "pred_col",
+        default=None,
+        help="Forecast column. Default: q50 (the median of a backtest's predictions).",
+    )
+    @click.option("--bins", type=int, default=None, help="Quantile or uniform bins. Default: 10.")
+    @click.option(
+        "--strategy",
+        type=click.Choice(["quantile", "uniform"]),
+        default=None,
+        help="quantile (equal counts) or uniform (equal width) bins.",
+    )
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def calibration_cmd(input: Path, **opts: Any) -> None:
+        """Binned forecast reliability of a predictions table (``nm.calibration_curve``).
+
+        Each row is a forecast and the observation it was scored against, as
+        ``normet backtest --predictions-out`` writes; the output holds one row
+        per bin with the mean prediction, mean observation, bias and the
+        observation's 10th-90th percentile spread.
+        """
+        from .. import calibration_curve
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        df = _load_table(input)
+        obs_col = cfg.get("obs_col") or "observed"
+        pred_col = cfg.get("pred_col") or "q50"
+        for name in (obs_col, pred_col):
+            if name not in df.columns:
+                raise click.UsageError(
+                    f"the table has no {name!r} column (columns: {', '.join(map(str, df.columns))})"
+                )
+        frame = calibration_curve(
+            df[pred_col],
+            df[obs_col],
+            n_bins=int(cfg["bins"]) if cfg.get("bins") is not None else 10,
+            strategy=cfg.get("strategy") or "quantile",
+        )
+        _save_table(frame, Path(cfg["out_path"]))
+        worst = float(frame["bias"].abs().max())
+        click.echo(f"[calibration] {len(frame)} bins, max |bias|={worst:.3f}")
+        click.echo(f"[calibration] wrote {cfg['out_path']}")
+
     # ---- events (classical + Chronos-2 conditional episodes) ----
     @cli.command("events")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

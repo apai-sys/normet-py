@@ -219,6 +219,7 @@ struct SessionTests {
         state.clusterTSVPath = "/runs/clusters/cluster_tsv.csv"
         state.backtestPath = "/runs/backtest_by_lead.csv"
         state.backtestSummary = "[backtest] CRPS=6.7"
+        state.backtestPredictionsPath = "/runs/backtest_predictions.csv"
         state.figurePath = "/runs/figure.pdf"
         state.figureReport = "[figure] 4.9 pt"
         state.scmPath = "/runs/scm.csv"
@@ -435,6 +436,7 @@ struct SessionTests {
         #expect(state.imputeFilled == 0 && state.figurePath == nil)
         #expect(state.saveEstimatorOutput == nil)
         #expect(state.clusterSummaryPath == nil && state.backtestSummary == "")
+        #expect(state.backtestPredictionsPath == nil)
         #expect(state.invertSpatialAlpha == 0 && state.invertSeed == 0)
         #expect(state.clusterDateCol == "" && state.clusterMaxClusters == 0)
         #expect(state.separabilityNonlinear && state.separabilitySeed == 0)

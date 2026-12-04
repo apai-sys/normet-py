@@ -622,6 +622,10 @@ final class AppModel {
     var backtestSummary: String = ""
     var backtestPath: String?
     var backtestByLead: SeriesPayload?
+    /// The per-anchor predictions table, when the run asked for it; the
+    /// reliability curve is binned from it after the job lands.
+    var backtestPredictionsPath: String?
+    var backtestCalibration: CalibrationPayload?
 
     // The polar binning of the loaded table
     var polar: PolarPayload?
@@ -1013,6 +1017,8 @@ final class AppModel {
         backtestSummary = ""
         backtestPath = nil
         backtestByLead = nil
+        backtestPredictionsPath = nil
+        backtestCalibration = nil
         figurePath = nil
         figureReport = ""
         scmSeries = nil
@@ -1126,6 +1132,9 @@ final class AppModel {
         if let path = state.backtestPath, exists(path) {
             await readBacktest(path)
             backtestSummary = state.backtestSummary
+        }
+        if let path = state.backtestPredictionsPath, exists(path) {
+            await readBacktestCalibration(path)
         }
         if let path = state.figurePath, exists(path) {
             figurePath = path
@@ -1275,6 +1284,8 @@ final class AppModel {
         backtestSummary = ""
         backtestPath = nil
         backtestByLead = nil
+        backtestPredictionsPath = nil
+        backtestCalibration = nil
         ensureCycleColumn()
     }
 
@@ -2235,6 +2246,20 @@ final class AppModel {
         }
     }
 
+    /// Bin the per-anchor predictions into a reliability curve. The bridge
+    /// writes `calibration.csv` beside the predictions table (the audit trail
+    /// stays on disk) and returns the points the chart draws.
+    private func readBacktestCalibration(_ path: String) async {
+        await perform {
+            let raw = try await self.call(
+                "calibration",
+                ["path": .string(path), "observed": .string("observed"), "predicted": .string("q50")])
+            guard let payload = CalibrationPayload(raw) else { return }
+            self.backtestPredictionsPath = path
+            self.backtestCalibration = payload
+        }
+    }
+
     /// The `decompose` job's command line. The step fits its own model, so it
     /// reads the data table (with the target and covariates), not a normalised
     /// result; the attribution and group flags apply to the meteorological split
@@ -2588,6 +2613,8 @@ final class AppModel {
             backtestByLead = nil
             backtestPath = nil
             backtestSummary = ""
+            backtestPredictionsPath = nil
+            backtestCalibration = nil
         case "figure":
             figurePath = nil
             figureReport = ""
@@ -2689,6 +2716,12 @@ final class AppModel {
         case "backtest":
             if let path = job.outputPath ?? file("/backtest_by_lead.csv") {
                 await readBacktest(path)
+            }
+            if let path = file("/backtest_predictions.csv") {
+                await readBacktestCalibration(path)
+            } else {
+                backtestPredictionsPath = nil
+                backtestCalibration = nil
             }
             // The scores themselves are the console summary; the by-lead file
             // carries the same per lead for the chart.

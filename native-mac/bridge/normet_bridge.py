@@ -3134,6 +3134,53 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _calibration(params: dict[str, Any]) -> dict[str, Any]:
+    """Binned reliability of a predictions table, for the backtest page's chart.
+
+    Each row is a forecast and the observation it was scored against (a
+    ``backtest --predictions-out`` file, or any table with an observation and
+    a forecast column). The reply's points are the chart's series: the mean
+    prediction against the mean observation per bin, with the observation's
+    10th-90th percentile spread as the band.
+    """
+    import pandas as pd
+
+    from normet import calibration_curve
+
+    path = str(params["path"])
+    frame = pd.read_csv(path)
+    obs_col = str(params.get("observed") or "observed")
+    pred_col = str(params.get("predicted") or "q50")
+    for name in (obs_col, pred_col):
+        if name not in frame.columns:
+            raise ValueError(f"no column {name!r} in {path}")
+    curve = calibration_curve(
+        frame[pred_col],
+        frame[obs_col],
+        n_bins=int(params.get("bins") or 10),
+        strategy=str(params.get("strategy") or "quantile"),
+    )
+    out = _write_beside(path, "calibration.csv", curve, index=False)
+    points = [
+        {
+            "x": float(row["pred_mean"]),
+            "y": float(row["obs_mean"]),
+            "low": float(row["obs_p10"]),
+            "high": float(row["obs_p90"]),
+            "n": int(row["n"]),
+            "bias": float(row["bias"]),
+            "rmse": float(row["rmse"]),
+        }
+        for _, row in curve.iterrows()
+    ]
+    return {
+        "path": out,
+        "points": points,
+        "rows": int(len(curve)),
+        "bias_max": max((abs(point["bias"]) for point in points), default=0.0),
+    }
+
+
 def _curves(frame: Any) -> list[dict[str, Any]]:
     """The long partial-dependence table as one curve per variable, in file order."""
     return [
@@ -3415,6 +3462,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "diagnose": _diagnose,
     "rolling": _rolling,
     "pdp": _pdp,
+    "calibration": _calibration,
     "uncertainty": _uncertainty,
     "load": _load,
     "inspect": _inspect,

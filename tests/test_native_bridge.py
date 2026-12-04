@@ -357,6 +357,26 @@ def test_ale_is_one_request_away_and_keeps_the_pdp_columns(bridge, tmp_path, mon
         bridge._pdp({"run": archive, "kind": "shap"})
 
 
+def test_calibration_turns_forecasts_into_the_reliability_points(bridge, tmp_path):
+    """A predictions table's bins reach the chart as predicted against observed."""
+    import numpy as np
+
+    rng = np.random.default_rng(2)
+    observed = 20.0 + rng.normal(0.0, 2.0, 120)
+    path = tmp_path / "backtest_predictions.csv"
+    pd.DataFrame({"observed": observed, "q50": observed * 1.2}).to_csv(path, index=False)
+    reply = bridge._calibration({"path": str(path), "bins": 4})
+
+    assert reply["rows"] == 4 and reply["bias_max"] > 0.0
+    assert reply["path"].endswith("calibration.csv") and os.path.exists(reply["path"])
+    first = reply["points"][0]
+    assert set(first) == {"x", "y", "low", "high", "n", "bias", "rmse"}
+    assert first["low"] <= first["y"] <= first["high"]
+    assert sum(p["n"] for p in reply["points"]) == 120
+    with pytest.raises(ValueError, match="nope"):
+        bridge._calibration({"path": str(path), "predicted": "nope"})
+
+
 def test_polar_bins_by_direction_and_speed(bridge, tmp_path):
     """The polar plot's numbers: every sector x band, with its mean and count."""
     import numpy as np

@@ -7,6 +7,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Backtest forecasts turn into a reliability curve.** `normet calibration`
+  bins a predictions table (as `normet backtest --predictions-out` writes)
+  through `normet.calibration_curve`: per bin, the mean prediction against
+  the mean outcome, the bias and RMSE, and the observations' 10-90 % spread.
+  The app bins the per-anchor table the backtest wrote and draws the curve
+  against the perfect-calibration diagonal, with `calibration.csv` beside the
+  table as the record.
 - **Cross-fitted normalisation is one option away.** `normet do-all
   --cross-fit --cv-folds N` runs `normet.crossfit_normalise`: contiguous
   temporal blocks are each predicted by a model fitted outside them (with an

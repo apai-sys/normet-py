@@ -1782,6 +1782,22 @@ struct ChronosBacktestCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
+            if let calibration = model.backtestCalibration {
+                CalibrationChart(payload: calibration)
+                HStack(spacing: 8) {
+                    PathChip(
+                        path: calibration.path,
+                        revealLabel: language.text("Show in Finder", "在访达中显示"))
+                    Text(
+                        language.text(
+                            "reliability: mean forecast against mean outcome, whisker p10-p90 · worst |bias| \(String(format: "%.2f", calibration.biasMax))",
+                            "可靠性：平均预测对平均观测，须线为 p10–p90 · 最大 |偏差| \(String(format: "%.2f", calibration.biasMax))"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }
@@ -1835,6 +1851,82 @@ struct BacktestCoverageChart: View {
         }
         .frame(minHeight: 180)
         .accessibilityLabel("coverage of the 80 percent interval by lead")
+    }
+}
+
+/// The reliability curve: each bin's mean forecast against its observed mean,
+/// with the observations' 10-90 % spread and the perfect-calibration diagonal.
+/// Points below the diagonal mean the forecast ran hot.
+struct CalibrationChart: View {
+    let payload: CalibrationPayload
+
+    private var bounds: (low: Double, high: Double) {
+        let values = payload.points.flatMap { [$0.x, $0.y, $0.low, $0.high] }
+        guard let low = values.min(), let high = values.max() else { return (0, 1) }
+        return low == high ? (low - 1, high + 1) : (low, high)
+    }
+
+    var body: some View {
+        let bounds = self.bounds
+        Chart {
+            LineMark(
+                x: .value("prediction", bounds.low),
+                y: .value("observation", bounds.low)
+            )
+            .foregroundStyle(by: .value("series", "identity"))
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            LineMark(
+                x: .value("prediction", bounds.high),
+                y: .value("observation", bounds.high)
+            )
+            .foregroundStyle(by: .value("series", "identity"))
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            ForEach(payload.points) { point in
+                BarMark(
+                    x: .value("prediction", point.x),
+                    yStart: .value("p10", point.low),
+                    yEnd: .value("p90", point.high),
+                    width: .fixed(2)
+                )
+                .foregroundStyle(Theme.series1.opacity(0.4))
+                LineMark(
+                    x: .value("prediction", point.x),
+                    y: .value("observation", point.y)
+                )
+                .foregroundStyle(by: .value("series", "reliability"))
+                .lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                PointMark(
+                    x: .value("prediction", point.x),
+                    y: .value("observation", point.y)
+                )
+                .foregroundStyle(Theme.series1)
+                .symbolSize(36)
+            }
+        }
+        .chartForegroundStyleScale(["identity": Theme.baseline, "reliability": Theme.series1])
+        .chartLegend(.hidden)
+        .chartXAxisLabel(position: .bottom, alignment: .center) {
+            Text("mean forecast").font(.caption2).foregroundStyle(Theme.mutedText)
+        }
+        .chartYAxisLabel(position: .leading, alignment: .center) {
+            Text("mean outcome").font(.caption2).foregroundStyle(Theme.mutedText)
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline)
+                AxisValueLabel().font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline)
+                AxisValueLabel().font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .frame(minHeight: 180)
+        .accessibilityLabel("reliability of the forecast quantiles")
     }
 }
 

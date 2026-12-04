@@ -1808,3 +1808,38 @@ def test_cli_normalise_auto_forwards_the_convergence_dials(tmp_path, monkeypatch
     assert out.is_file() and hist.is_file()
     written = pd.read_csv(out)
     assert list(written.columns) == ["date", "observed", "normalised"]
+
+
+@needs_click
+def test_cli_calibration_bins_a_predictions_table(tmp_path):
+    """`normet calibration` turns per-row forecasts into a reliability table."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    rng = np.random.default_rng(3)
+    n = 120
+    observed = 20.0 + rng.normal(0.0, 2.0, n)
+    predicted = observed * 1.2
+    src = tmp_path / "predictions.csv"
+    pd.DataFrame({"observed": observed, "q50": predicted}).to_csv(src, index=False)
+    out = tmp_path / "calibration.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["calibration", str(src), "--bins", "4", "--out", str(out)],
+    )
+    assert res.exit_code == 0, res.output
+    curve = pd.read_csv(out)
+    assert list(curve.columns) == [
+        "bin", "n", "pred_mean", "obs_mean", "bias", "rmse", "obs_p10", "obs_p90",
+    ]  # fmt: skip
+    assert len(curve) == 4 and int(curve["n"].sum()) == n
+    assert "[calibration] 4 bins" in res.output
+
+    # A named column the table does not have is a usage error, not a KeyError.
+    bad = CliRunner().invoke(
+        _build_cli(), ["calibration", str(src), "--predicted", "nope", "--out", str(out)]
+    )
+    assert bad.exit_code == 2 and "nope" in bad.output
