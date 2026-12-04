@@ -7,6 +7,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Donor ranking and donut-hole sensitivity reach every surface.** The app's
+  Donor similarity card can rank units by the deweathered JEPA latent dynamics
+  (`normet.jepa_select_donors`) as well as Chronos-2 embeddings — the JEPA
+  ranking needs the named meteorological covariates — and a new Donut-hole
+  sensitivity card refits the classic SCM family after excluding every donor
+  inside each radius, plotting the ATT against radius with
+  `scm_donut_sensitivity.csv` beside the table. The same analyses run from the
+  CLI as `normet select-donors` (`--method embedding|jepa`, `--met-vars`) and
+  `normet scm-donut` (`--radii`, `--lat-col`/`--lon-col`, `--min-donors`),
+  over `normet.jepa_select_donors` and `normet.donut_hole_sensitivity`.
 - **The Bayesian simplex SCM reaches the CLI and the app.** `normet scm
   --backend bayes` runs `normet.causal.bayesian_scm` with a Dirichlet simplex
   prior and a half-normal noise prior, returns its posterior predictive bands

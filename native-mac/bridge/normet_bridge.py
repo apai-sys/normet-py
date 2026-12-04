@@ -2189,14 +2189,44 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scm_similarity(params: dict[str, Any]) -> dict[str, Any]:
-    """Every unit ranked by Chronos-2 embedding similarity to the treated one.
+    """Every unit ranked by similarity to the treated one, pre-cutoff only.
 
-    The pre-period alone is embedded, so a donor chosen from this table is not
-    chosen for resembling the treated unit after the intervention.
+    ``method="embedding"`` embeds the pre-period with Chronos-2 (the Qt
+    window's ranking); ``method="jepa"`` ranks donors by their deweathered
+    JEPA latent dynamics (:func:`normet.jepa_select_donors`), which needs the
+    meteorological columns both for the latent model and the deweathering.
     """
+    method = str(params.get("method") or "embedding")
+    path, frame, date_col, unit_col, outcome_col, donors, cutoff, _backend = _scm_panel(params)
+    if method == "jepa":
+        from normet import jepa_select_donors
+
+        met_cols = [str(c) for c in (params.get("met_cols") or [])]
+        if not met_cols:
+            raise ValueError("the JEPA ranking needs met_cols (the meteorological columns)")
+        table = jepa_select_donors(
+            frame,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            met_cols=met_cols,
+            treated_unit=str(params["treated"]),
+            cutoff_date=cutoff,
+            donors=donors,
+        )
+        # The estimator names its unit column "unit"; the reply keeps the
+        # panel's own name, so the app's donor list and table agree.
+        if unit_col != "unit" and "unit" in table.columns:
+            table = table.rename(columns={"unit": unit_col})
+        written = _write_beside(path, "scm_donor_similarity_jepa.csv", table, index=False)
+        return {
+            "path": written,
+            "table": _load({"path": written}),
+            "units": [str(u) for u in table[unit_col].tolist()],
+            "method": method,
+        }
     from normet.gui._chronos import donor_similarity
 
-    path, frame, date_col, unit_col, outcome_col, _donors, cutoff, _backend = _scm_panel(params)
     table = donor_similarity(
         frame,
         date_col,
@@ -2211,6 +2241,64 @@ def _scm_similarity(params: dict[str, Any]) -> dict[str, Any]:
         "path": written,
         "table": _load({"path": written}),
         "units": [str(u) for u in table[unit_col].tolist()],
+    }
+
+
+def _scm_donut(params: dict[str, Any]) -> dict[str, Any]:
+    """Refit the estimator after excluding donors inside growing radii.
+
+    Each specification drops every donor closer than its radius (0 keeps the
+    full pool) and refits, so a counterfactual borrowed from a near neighbour
+    shows how much of the effect the spatial scale carries. The reply's
+    ``points`` are the per-specification ATTs the card plots against radius.
+    """
+    from normet import donut_hole_sensitivity
+    import pandas as pd
+
+    path, frame, date_col, unit_col, outcome_col, donors, cutoff, backend = _scm_panel(params)
+    lat_col = str(params.get("lat_col") or "")
+    lon_col = str(params.get("lon_col") or "")
+    if not lat_col or not lon_col:
+        raise ValueError("the donut-hole refits need the panel's latitude and longitude columns")
+    radii = [
+        float(r)
+        for r in (
+            params.get("radii_km") or params.get("radii") or [0.0, 25.0, 50.0, 100.0]
+        )
+    ]
+    table = donut_hole_sensitivity(
+        frame,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=str(params["treated"]),
+        cutoff_date=cutoff,
+        donors=donors,
+        lat_col=lat_col,
+        lon_col=lon_col,
+        radii_km=radii,
+        min_donors=int(params.get("min_donors") or 3),
+        scm_backend=backend or "ascm",
+        **_scm_ml_kwargs(params),
+    )
+    written = _write_beside(path, "scm_donut_sensitivity.csv", table, index=False)
+    points: list[dict[str, Any]] = []
+    for _, row in table.iterrows():
+        att = row.get("att")
+        points.append(
+            {
+                "spec": str(row.get("spec", "")),
+                "radius_km": float(row.get("radius_km", 0.0)),
+                "att": None if att is None or pd.isna(att) else float(att),
+                "n_donors": int(row.get("n_donors", 0)),
+                "n_dropped": int(row.get("n_dropped", 0)),
+            }
+        )
+    return {
+        "path": written,
+        "table": _load({"path": written}),
+        "points": points,
+        "n_specs": int(len(points)),
     }
 
 
@@ -3315,9 +3403,12 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "invert-footprints",
             "cluster-trajectories",
             "scm",
+            "scm-donut",
+            "select-donors",
             "cv",
             "impute",
             "backtest",
+            "calibration",
             "events",
             "trend",
             "trend-breaks",
@@ -3429,6 +3520,7 @@ ASYNC_METHODS = frozenset(
         "scm_loo",
         "scm_uncertainty",
         "scm_similarity",
+        "scm_donut",
         "trajectory_features",
         "receptor_grid",
         "gdas1_fetch",
@@ -3488,6 +3580,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_loo": _scm_loo,
     "scm_uncertainty": _scm_uncertainty,
     "scm_similarity": _scm_similarity,
+    "scm_donut": _scm_donut,
     "scm_spatial": _scm_spatial,
     "trajectory_features": _trajectory_features,
     "receptor_grid": _receptor_grid,

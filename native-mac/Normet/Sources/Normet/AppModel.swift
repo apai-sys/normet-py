@@ -726,6 +726,15 @@ final class AppModel {
     var scmUncertaintyB = 200
     /// How many of the most similar units "Use as donors" takes.
     var scmSimilarityKeep = 10
+    /// How the similarity card ranks units: Chronos-2 embeddings of the
+    /// pre-period, or the deweathered JEPA latent dynamics (needs the
+    /// covariates field, since both the latent model and the deweathering
+    /// read the meteorology).
+    var scmSimilarityMethod = "embedding"
+    /// The donut-hole sensitivity dials: exclusion radii in km (0 keeps the
+    /// full pool) and the smallest pool a specification may keep.
+    var scmDonutRadii = "0,25,50,100"
+    var scmDonutMinDonors = 3
     // The inference checks' results. The tables are rebuilt from their paths
     // on restore; the numbers a path cannot carry are kept beside it.
     var scmConformalATT: Double?
@@ -763,6 +772,11 @@ final class AppModel {
     var scmSpatialFraction: Double?
     var scmSpatialPlaced: Int = 0
     var scmSpatialMissing: Int = 0
+    /// The donut-hole refits: the ATT each exclusion radius measures, with
+    /// the pool it kept, and the full table for the preview.
+    var scmDonutTable: TableSummary?
+    var scmDonutPath: String?
+    var scmDonutPoints: [SCMDonutPoint] = []
     // Trajectory preprocessing: the Qt trajectory window's Build and
     // receptor-grid steps, reading the tdump files the cluster card names.
     var trajPrefix = "traj_"
@@ -1072,6 +1086,9 @@ final class AppModel {
         scmSpatialFraction = nil
         scmSpatialPlaced = 0
         scmSpatialMissing = 0
+        scmDonutTable = nil
+        scmDonutPath = nil
+        scmDonutPoints = []
         trajectoryFeaturesTable = nil
         trajectoryFeaturesPath = nil
         trajectoryFeaturesRows = 0
@@ -1193,6 +1210,14 @@ final class AppModel {
             await perform {
                 self.scmSpatialPath = path
                 self.scmSpatialTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmDonutPath, exists(path) {
+            await perform {
+                self.scmDonutPath = path
+                self.scmDonutPoints = state.scmDonutPoints
+                self.scmDonutTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -2581,6 +2606,9 @@ final class AppModel {
             scmSpatialFraction = nil
             scmSpatialPlaced = 0
             scmSpatialMissing = 0
+            scmDonutTable = nil
+            scmDonutPath = nil
+            scmDonutPoints = []
         case "benchmark":
             benchSeries = nil
             benchmarkSeriesPath = nil
@@ -4292,7 +4320,45 @@ final class AppModel {
     }
 
     func scmSimilarityParams() -> [String: JSONValue]? {
-        scmCheckParams()
+        // The embedding ranking reads the panel's pre-period alone. The JEPA
+        // ranking fits its latent dynamics (and deweathers the target) on the
+        // meteorological columns, so the field must name them first.
+        guard var params = scmCheckParams() else { return nil }
+        params["method"] = .string(scmSimilarityMethod)
+        if scmSimilarityMethod == "jepa" {
+            let metCols = scmCovariates
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if metCols.isEmpty { return nil }
+            params["met_cols"] = .array(metCols.map { .string($0) })
+        }
+        return params
+    }
+
+    /// The engines the donut refits accept: each radius fits a new donor
+    /// pool, which the Bayesian MCMC cannot repeat cheaply and the fitted
+    /// Chronos forecaster does not expose. Shared with the page's hint.
+    static let scmDonutBackends: Set<String> = [
+        "scm", "ascm", "sdid", "mlscm", "abadie", "did", "mcnnm", "robust",
+    ]
+
+    /// The donut-hole refits need the coordinates (the hole is geometric)
+    /// and a classic refit engine. The radii line follows the CLI's
+    /// `--radii`: comma-separated km, an empty line takes the engine's
+    /// default (0, 25, 50, 100).
+    func scmDonutParams() -> [String: JSONValue]? {
+        guard Self.scmDonutBackends.contains(scmBackend), !scmLatCol.isEmpty,
+            !scmLonCol.isEmpty, var params = scmCheckParams()
+        else { return nil }
+        let radii = scmDonutRadii
+            .split(separator: ",")
+            .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        params["radii_km"] = .array((radii.isEmpty ? [0, 25, 50, 100] : radii).map { .double($0) })
+        params["lat_col"] = .string(scmLatCol)
+        params["lon_col"] = .string(scmLonCol)
+        params["min_donors"] = .int(scmDonutMinDonors)
+        return params
     }
 
     /// The donor layout needs the panel's coordinates; without them there is
@@ -4369,6 +4435,16 @@ final class AppModel {
             self.scmSimilarityTable = TableSummary(raw["table"] ?? .null)
             self.scmSimilarityPath = raw["path"]?.stringValue
             self.scmSimilarityUnits = raw["units"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+    }
+
+    func runSCMDONUT() async {
+        guard let params = scmDonutParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_donut", params)
+            self.scmDonutTable = TableSummary(raw["table"] ?? .null)
+            self.scmDonutPath = raw["path"]?.stringValue
+            self.scmDonutPoints = raw["points"]?.arrayValue?.compactMap(SCMDonutPoint.init) ?? []
         }
     }
 

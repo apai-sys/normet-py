@@ -38,6 +38,8 @@ normet --help
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet calibration INPUT` | Reliability bins of a predictions table (`nm.calibration_curve`): mean prediction against mean outcome per quantile bin, with bias, RMSE and the observed 10-90 % spread |
+| `normet select-donors PANEL` | Rank candidate donor units by pre-cutoff similarity to the treated unit, as the app's donor-similarity card does; `--method embedding` (Chronos-2 embeddings) or `--method jepa` with `--met-vars` (`nm.jepa_select_donors`), writing the ranked table |
+| `normet scm-donut PANEL` | Donut-hole sensitivity: refit the classic SCM family after excluding every donor inside each `--radii` (km; default 0,25,50,100), with `--lat-col`/`--lon-col` and `--min-donors` (`nm.donut_hole_sensitivity`) |
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
 | `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos|jepa` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction`; `jepa` fits the latent model on `--covariates` and writes its score strip beside `events.csv`; `--value-col long-term` scores the emission decomposition's separated long-term component (`date_unix + emi_base`) |
 | `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
@@ -88,6 +90,12 @@ normet decompose my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
 # SCM
 normet scm panel.csv --treated MY1 --cutoff 2019-04-01 \
   --date-col date --unit-col code --outcome-col NO2_dw --out scm.csv
+
+# Rank donors, and measure the effect's dependence on the nearest ones
+normet select-donors panel.csv --treated MY1 --cutoff 2019-04-01 \
+  --method jepa --met-vars ws,wd,temp,RH,blh --out donors.csv
+normet scm-donut panel.csv --treated MY1 --cutoff 2019-04-01 \
+  --radii 0,25,50,100 --lat-col lat --lon-col lon --out donut.csv
 
 # Zero-shot de-weathering with Chronos-2 (needs normet[foundation])
 normet deweather my_site.csv \

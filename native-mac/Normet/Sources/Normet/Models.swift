@@ -703,6 +703,38 @@ struct CalibrationPayload: Sendable, Equatable {
     }
 }
 
+/// One donut-hole sensitivity specification: the radius, the pool it kept
+/// and the ATT its refit measured. Codable so a session keeps the numbers
+/// beside the result table's path.
+struct SCMDonutPoint: Identifiable, Sendable, Equatable, Codable {
+    var id: String { spec }
+    var spec: String
+    var radiusKm: Double
+    var att: Double?
+    var nDonors: Int
+    var nDropped: Int
+
+    init(spec: String, radiusKm: Double, att: Double?, nDonors: Int, nDropped: Int) {
+        self.spec = spec
+        self.radiusKm = radiusKm
+        self.att = att
+        self.nDonors = nDonors
+        self.nDropped = nDropped
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let spec = object["spec"]?.stringValue else {
+            return nil
+        }
+        self.init(
+            spec: spec,
+            radiusKm: object["radius_km"]?.doubleValue ?? 0,
+            att: object["att"]?.doubleValue,
+            nDonors: object["n_donors"]?.intValue ?? 0,
+            nDropped: object["n_dropped"]?.intValue ?? 0)
+    }
+}
+
 /// One drawn point of a component: its row in the file, value and timestamp.
 struct ComponentPoint: Identifiable, Sendable, Equatable {
     var id: Int { index }

@@ -3265,6 +3265,133 @@ def _build_cli() -> Any:
             )
         click.echo(f"[scm] wrote {cfg['out_path']}")
 
+    # ---- select-donors ----
+    @cli.command("select-donors")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--treated", required=False, help="Treated unit identifier.")
+    @click.option("--cutoff", required=False, help="Cutoff date (YYYY-MM-DD).")
+    @click.option(
+        "--method",
+        "donor_method",
+        type=click.Choice(["embedding", "jepa"]),
+        default=None,
+        help="embedding ranks by Chronos-2 embeddings of the pre-period; "
+        "jepa ranks by deweathered JEPA latent dynamics and needs --met-vars.",
+    )
+    @click.option(
+        "--met-vars",
+        "met_vars",
+        default=None,
+        help="Comma-separated meteorological columns for --method jepa.",
+    )
+    @click.option("--donors", help="Comma-separated candidate donor pool.")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--unit-col", "unit_col", default=None)
+    @click.option("--outcome-col", "outcome_col", default=None)
+    @click.option("--device", default=None, help="Torch device for --method embedding.")
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def select_donors_cmd(input: Path, **opts: Any) -> None:
+        """Rank every unit's resemblance to the treated one, before the cutoff."""
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        treated = _require_option(cfg, "treated", "--treated")
+        cutoff = _require_option(cfg, "cutoff", "--cutoff")
+        method = cfg.get("donor_method") or "embedding"
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        unit_col = cfg.get("unit_col") or "ID"
+        outcome_col = cfg.get("outcome_col") or "value"
+        if method == "jepa":
+            from .. import jepa_select_donors
+
+            met_cols = _split_csv(cfg.get("met_vars"))
+            if not met_cols:
+                raise click.BadParameter("--met-vars is required with --method jepa")
+            absent = [c for c in met_cols if c not in df.columns]
+            if absent:
+                raise click.BadParameter(f"--met-vars not in {input.name}: {', '.join(absent)}")
+            table = jepa_select_donors(
+                df,
+                date_col=date_col,
+                unit_col=unit_col,
+                outcome_col=outcome_col,
+                met_cols=met_cols,
+                treated_unit=treated,
+                cutoff_date=cutoff,
+                donors=_split_csv(cfg.get("donors")),
+            )
+        else:
+            from ..gui._chronos import donor_similarity
+
+            table = donor_similarity(
+                df,
+                date_col,
+                unit_col,
+                outcome_col,
+                treated,
+                cutoff,
+                device=cfg.get("device"),
+            )
+        _save_table(table, Path(cfg["out_path"]))
+        click.echo(f"[select-donors] {len(table)} units ranked -> {cfg['out_path']}")
+
+    # ---- scm-donut ----
+    @cli.command("scm-donut")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--treated", required=False, help="Treated unit identifier.")
+    @click.option("--cutoff", required=False, help="Cutoff date (YYYY-MM-DD).")
+    @click.option("--donors", help="Comma-separated donor pool. If omitted, all non-treated units.")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--unit-col", "unit_col", default=None)
+    @click.option("--outcome-col", "outcome_col", default=None)
+    @click.option(
+        "--backend",
+        "scm_backend",
+        type=click.Choice(["scm", "ascm", "sdid", "mlscm", "abadie", "did", "mcnnm", "robust"]),
+        default=None,
+        help="Estimator refitted at each radius (the classic family; default ascm).",
+    )
+    @click.option(
+        "--radii",
+        default=None,
+        help="Comma-separated exclusion radii in km (default 0,25,50,100; 0 keeps the full pool).",
+    )
+    @click.option("--lat-col", "lat_col", default=None, help="Latitude column (default lat).")
+    @click.option("--lon-col", "lon_col", default=None, help="Longitude column (default lon).")
+    @click.option("--min-donors", "min_donors", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def scm_donut_cmd(input: Path, **opts: Any) -> None:
+        """Refit the estimator after excluding donors inside growing radii."""
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        treated = _require_option(cfg, "treated", "--treated")
+        cutoff = _require_option(cfg, "cutoff", "--cutoff")
+        df = _load_table(input)
+        radii = [float(x) for x in str(cfg.get("radii") or "").split(",") if x.strip()] or [
+            0.0,
+            25.0,
+            50.0,
+            100.0,
+        ]
+        from .. import donut_hole_sensitivity
+
+        table = donut_hole_sensitivity(
+            df,
+            date_col=cfg.get("date_col") or "date",
+            unit_col=cfg.get("unit_col") or "ID",
+            outcome_col=cfg.get("outcome_col") or "value",
+            treated_unit=treated,
+            cutoff_date=cutoff,
+            donors=_split_csv(cfg.get("donors")),
+            lat_col=cfg.get("lat_col") or "lat",
+            lon_col=cfg.get("lon_col") or "lon",
+            radii_km=radii,
+            min_donors=int(cfg.get("min_donors") or 3),
+            scm_backend=cfg.get("scm_backend") or "ascm",
+        )
+        _save_table(table, Path(cfg["out_path"]))
+        click.echo(f"[scm-donut] {len(table)} specifications -> {cfg['out_path']}")
+
     # ---- cv ----
     @cli.command("cv")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

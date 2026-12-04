@@ -52,6 +52,9 @@ def test_info_names_the_engine_and_its_commands(bridge):
         "lag",
         "figure",
         "trend-breaks",
+        "calibration",
+        "select-donors",
+        "scm-donut",
     ):
         assert command in result["commands"]
 
@@ -1582,6 +1585,123 @@ def test_the_similarity_ranking_runs_the_pre_period_embedder(bridge, tmp_path, m
     assert reply["units"] == ["D", "B", "C"]
     assert reply["table"]["preview"][0]["ID"] == "D"
     assert Path(reply["path"]).name == "scm_donor_similarity.csv"
+
+
+def test_the_similarity_ranking_can_read_jepa_latent_dynamics(bridge, tmp_path, monkeypatch):
+    """The jepa method ranks donors by deweathered latent dynamics.
+
+    The estimator names its unit column "unit"; the reply keeps the panel's
+    own name so the card's donor list still lines up with the table. The
+    meteorological columns are required: the latent model and the
+    deweathering both read them.
+    """
+    import normet
+
+    path, _ = _placebo_panel(tmp_path)
+    seen: dict[str, object] = {}
+
+    def fake_select(df, **kw):
+        seen.update(kw)
+        return pd.DataFrame(
+            {
+                "unit": ["D", "C", "B"],
+                "similarity": [0.8, 0.4, 0.2],
+                "raw_similarity": [0.9, 0.5, 0.3],
+                "rank": [1, 2, 3],
+                "selected": [True, True, True],
+                "weight": [0.7, 0.2, 0.1],
+            }
+        )
+
+    monkeypatch.setattr(normet, "jepa_select_donors", fake_select)
+    params = {
+        "path": str(path),
+        "date_col": "date",
+        "unit_col": "ID",
+        "outcome_col": "value",
+        "treated": "A",
+        "cutoff": "2023-08-01",
+        "donors": ["B", "C", "D"],
+        "method": "jepa",
+        "met_cols": ["temp", "ws"],
+    }
+    reply = bridge._scm_similarity(params)
+    assert seen["met_cols"] == ["temp", "ws"]
+    assert seen["treated_unit"] == "A"
+    assert str(seen["cutoff_date"]) == "2023-08-01"
+    assert reply["units"] == ["D", "C", "B"]
+    assert reply["table"]["preview"][0]["ID"] == "D"
+    assert reply["method"] == "jepa"
+    assert Path(reply["path"]).name == "scm_donor_similarity_jepa.csv"
+
+    del params["met_cols"]
+    with pytest.raises(ValueError, match="met_cols"):
+        bridge._scm_similarity(params)
+
+
+def test_the_donut_refits_drop_near_donors_and_keep_the_atts(bridge, tmp_path, monkeypatch):
+    """Each radius specification refits with the near donors removed.
+
+    The reply carries the per-specification ATTs as points, so the card can
+    plot the effect against radius without parsing the table.
+    """
+    import normet
+
+    path, _ = _placebo_panel(tmp_path)
+    frame = pd.read_csv(path)
+    fixes = {"A": (51.5, -0.1), "B": (51.6, -0.2), "C": (51.4, 0.0), "D": (51.5, 0.2)}
+    frame["lat"] = frame["ID"].map({k: v[0] for k, v in fixes.items()})
+    frame["lon"] = frame["ID"].map({k: v[1] for k, v in fixes.items()})
+    frame.to_csv(path, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_donut(df, **kw):
+        seen.update(kw)
+        return pd.DataFrame(
+            {
+                "spec": ["all", "donut>=25km"],
+                "radius_km": [0.0, 25.0],
+                "transport_screened": [False, False],
+                "n_donors": [3, 2],
+                "n_dropped": [0, 1],
+                "att": [1.5, 1.2],
+                "att_cum": [90.0, 72.0],
+                "pre_rmse": [0.4, 0.5],
+                "pre_r2": [0.9, 0.8],
+                "pre_trend_p": [0.2, 0.3],
+                "effective_n_donors": [2.6, 1.7],
+            }
+        )
+
+    monkeypatch.setattr(normet, "donut_hole_sensitivity", fake_donut)
+    params = {
+        "path": str(path),
+        "date_col": "date",
+        "unit_col": "ID",
+        "outcome_col": "value",
+        "treated": "A",
+        "cutoff": "2023-08-01",
+        "donors": ["B", "C", "D"],
+        "lat_col": "lat",
+        "lon_col": "lon",
+        "radii_km": [0.0, 25.0],
+        "min_donors": 2,
+        "backend": "ascm",
+    }
+    reply = bridge._scm_donut(params)
+    assert seen["radii_km"] == [0.0, 25.0]
+    assert seen["min_donors"] == 2
+    assert seen["scm_backend"] == "ascm"
+    assert reply["n_specs"] == 2
+    assert reply["points"][1]["att"] == 1.2
+    assert reply["points"][1]["n_dropped"] == 1
+    assert Path(reply["path"]).name == "scm_donut_sensitivity.csv"
+    assert reply["table"]["rows"] == 2
+
+    del params["lat_col"]
+    params["lat_col"] = ""
+    with pytest.raises(ValueError, match="latitude and longitude"):
+        bridge._scm_donut(params)
 
 
 # A minimal, format-correct HYSPLIT tdump: one backward trajectory, three

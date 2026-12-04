@@ -1440,6 +1440,50 @@ struct RunSettingsTests {
         #expect(model.scmAllParams()?["donors"] == .array([.string("B"), .string("C")]))
     }
 
+    @Test func the_similarity_engine_and_donut_refits_need_their_inputs() throws {
+        let model = model()
+        model.panelPath = "/tmp/panel.csv"
+        model.treatedUnit = "A"
+        model.cutoff = "2023-04-01"
+
+        // The embedding ranking reads the panel alone; switching to the JEPA
+        // latent dynamics makes the meteorological columns a precondition.
+        let embedding = try #require(model.scmSimilarityParams())
+        #expect(embedding["method"] == .string("embedding"))
+        #expect(embedding["met_cols"] == nil)
+        model.scmSimilarityMethod = "jepa"
+        #expect(model.scmSimilarityParams() == nil)
+        model.scmCovariates = "t2m, blh"
+        let jepa = try #require(model.scmSimilarityParams())
+        #expect(jepa["method"] == .string("jepa"))
+        #expect(jepa["met_cols"] == .array([.string("t2m"), .string("blh")]))
+
+        // The donut refits need the coordinates and a classic engine; the
+        // radii line takes the CLI's comma-separated kilometres.
+        model.scmSimilarityMethod = "embedding"
+        #expect(model.scmDonutParams() == nil)
+        model.scmLatCol = "lat"
+        model.scmLonCol = "lon"
+        let donut = try #require(model.scmDonutParams())
+        #expect(
+            donut["radii_km"] == .array([.double(0), .double(25), .double(50), .double(100)]))
+        #expect(donut["min_donors"] == .int(3))
+        #expect(donut["lat_col"] == .string("lat"))
+        model.scmDonutRadii = "0, 40, 80"
+        model.scmDonutMinDonors = 2
+        let parsed = try #require(model.scmDonutParams())
+        #expect(parsed["radii_km"] == .array([.double(0), .double(40), .double(80)]))
+        #expect(parsed["min_donors"] == .int(2))
+        model.scmDonutRadii = ""
+        #expect(
+            model.scmDonutParams()?["radii_km"]
+                == .array([.double(0), .double(25), .double(50), .double(100)]))
+        model.scmBackend = "bayes"
+        #expect(model.scmDonutParams() == nil)
+        model.scmBackend = "sdid"
+        #expect(model.scmDonutParams()?["backend"] == .string("sdid"))
+    }
+
     @Test func the_analysis_dials_reach_their_handlers() throws {
         let model = model()
 

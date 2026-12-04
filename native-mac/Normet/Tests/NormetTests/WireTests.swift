@@ -80,6 +80,26 @@ struct WireTests {
         #expect(payload.points[0].bias == 0.3 && payload.points[1].bias == -0.5)
     }
 
+    @Test func a_donut_point_reads_its_radius_pool_and_att() throws {
+        let raw = try value("""
+        {"spec":"donut>=25km","radius_km":25,"att":-2.6,"n_donors":2,"n_dropped":1}
+        """)
+        let point = try #require(SCMDonutPoint(raw))
+        #expect(point.spec == "donut>=25km" && point.radiusKm == 25)
+        #expect(point.att == -2.6)
+        #expect(point.nDonors == 2 && point.nDropped == 1)
+
+        // A specification whose pool fell below the floor reports no ATT.
+        let skipped = try value("""
+        {"spec":"donut>=100km","radius_km":100,"att":null,"n_donors":1,"n_dropped":2}
+        """)
+        let missing = try #require(SCMDonutPoint(skipped))
+        #expect(missing.att == nil && missing.nDropped == 2)
+
+        // A row without its spec cannot be placed on the axis.
+        #expect(SCMDonutPoint(try value(#"{"radius_km":25}"#)) == nil)
+    }
+
     @Test func a_series_is_drawn_by_file_index_with_gaps_kept() throws {
         let raw = try value("""
         {"path":"/tmp/n.csv","rows":4,"shown":4,"x":["","","",""],

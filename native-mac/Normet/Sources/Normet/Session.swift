@@ -265,6 +265,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmUncertaintyMethod = "jackknife"
     var scmUncertaintyB = 200
     var scmSimilarityKeep = 10
+    var scmSimilarityMethod = "embedding"
+    var scmDonutRadii = "0,25,50,100"
+    var scmDonutMinDonors = 3
     var scmMLBackend = "flaml"
     var scmMLBudget = 0
     var scmBayesDraws = 1000
@@ -339,6 +342,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmSpatialFraction: Double?
     var scmSpatialPlaced = 0
     var scmSpatialMissing = 0
+    var scmDonutPath: String?
+    var scmDonutPoints: [SCMDonutPoint] = []
     var trajectoryFeaturesPath: String?
     var trajectoryFeaturesRows = 0
     var trajectoryFeaturesCount = 0
@@ -442,6 +447,7 @@ extension SessionState {
         case scmPlaceboPlace, scmPlaceboEvery
         case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
+        case scmSimilarityMethod, scmDonutRadii, scmDonutMinDonors
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case receptorSeries, receptorValueCol, receptorMethod
@@ -466,6 +472,7 @@ extension SessionState {
         case scmSimilarityPath, scmSimilarityUnits, scmSpatialPath
         case scmSpatialOffsetKm, scmSpatialBearing, scmSpatialFraction
         case scmSpatialPlaced, scmSpatialMissing
+        case scmDonutPath, scmDonutPoints
         case trajectoryFeaturesPath, trajectoryFeaturesRows, trajectoryFeaturesCount
         case receptorGridPath, receptorGridMethodDone
         case receptorGridMatched, receptorGridCells
@@ -753,6 +760,12 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .scmUncertaintyMethod) ?? "jackknife"
         scmUncertaintyB = try c.decodeIfPresent(Int.self, forKey: .scmUncertaintyB) ?? 200
         scmSimilarityKeep = try c.decodeIfPresent(Int.self, forKey: .scmSimilarityKeep) ?? 10
+        scmSimilarityMethod =
+            try c.decodeIfPresent(String.self, forKey: .scmSimilarityMethod) ?? "embedding"
+        scmDonutRadii =
+            try c.decodeIfPresent(String.self, forKey: .scmDonutRadii) ?? "0,25,50,100"
+        scmDonutMinDonors =
+            try c.decodeIfPresent(Int.self, forKey: .scmDonutMinDonors) ?? 3
         scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
         scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
         scmBayesDraws = try c.decodeIfPresent(Int.self, forKey: .scmBayesDraws) ?? 1000
@@ -827,6 +840,9 @@ extension SessionState {
         scmSpatialFraction = try c.decodeIfPresent(Double.self, forKey: .scmSpatialFraction)
         scmSpatialPlaced = try c.decodeIfPresent(Int.self, forKey: .scmSpatialPlaced) ?? 0
         scmSpatialMissing = try c.decodeIfPresent(Int.self, forKey: .scmSpatialMissing) ?? 0
+        scmDonutPath = try c.decodeIfPresent(String.self, forKey: .scmDonutPath)
+        scmDonutPoints =
+            try c.decodeIfPresent([SCMDonutPoint].self, forKey: .scmDonutPoints) ?? []
         trajectoryFeaturesPath = try c.decodeIfPresent(String.self, forKey: .trajectoryFeaturesPath)
         trajectoryFeaturesRows = try c.decodeIfPresent(Int.self, forKey: .trajectoryFeaturesRows) ?? 0
         trajectoryFeaturesCount =
@@ -1125,6 +1141,9 @@ extension AppModel {
             scmUncertaintyMethod: scmUncertaintyMethod,
             scmUncertaintyB: scmUncertaintyB,
             scmSimilarityKeep: scmSimilarityKeep,
+            scmSimilarityMethod: scmSimilarityMethod,
+            scmDonutRadii: scmDonutRadii,
+            scmDonutMinDonors: scmDonutMinDonors,
             scmMLBackend: scmMLBackend,
             scmMLBudget: scmMLBudget,
             scmBayesDraws: scmBayesDraws,
@@ -1196,6 +1215,8 @@ extension AppModel {
             scmSpatialFraction: scmSpatialFraction,
             scmSpatialPlaced: scmSpatialPlaced,
             scmSpatialMissing: scmSpatialMissing,
+            scmDonutPath: scmDonutPath,
+            scmDonutPoints: scmDonutPoints,
             trajectoryFeaturesPath: trajectoryFeaturesPath,
             trajectoryFeaturesRows: trajectoryFeaturesRows,
             trajectoryFeaturesCount: trajectoryFeaturesCount,
@@ -1561,6 +1582,9 @@ extension AppModel {
         scmUncertaintyMethod = state.scmUncertaintyMethod
         scmUncertaintyB = state.scmUncertaintyB
         scmSimilarityKeep = state.scmSimilarityKeep
+        scmSimilarityMethod = state.scmSimilarityMethod
+        scmDonutRadii = state.scmDonutRadii
+        scmDonutMinDonors = state.scmDonutMinDonors
         scmMLBackend = state.scmMLBackend
         scmMLBudget = state.scmMLBudget
         scmBayesDraws = state.scmBayesDraws
@@ -1632,6 +1656,8 @@ extension AppModel {
         scmSpatialFraction = state.scmSpatialFraction
         scmSpatialPlaced = state.scmSpatialPlaced
         scmSpatialMissing = state.scmSpatialMissing
+        scmDonutPath = state.scmDonutPath
+        scmDonutPoints = state.scmDonutPoints
         trajectoryFeaturesPath = state.trajectoryFeaturesPath
         trajectoryFeaturesRows = state.trajectoryFeaturesRows
         trajectoryFeaturesCount = state.trajectoryFeaturesCount

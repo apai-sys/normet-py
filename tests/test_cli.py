@@ -920,6 +920,183 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
 
 
 @needs_click
+def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
+    """`select-donors --method jepa` forwards the meteorological columns.
+
+    The JEPA ranking has no default meteorology and keeps only names present
+    in the panel, so a missing or misspelt column is refused rather than
+    silently ranking on the raw outcome.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    panel = tmp_path / "panel.csv"
+    dates = pd.date_range("2023-01-01", periods=200, freq="D")
+    pd.DataFrame(
+        {
+            "date": list(dates) * 3,
+            "ID": ["T"] * 200 + ["A"] * 200 + ["B"] * 200,
+            "value": list(range(200)) * 3,
+            "temp": [1.0] * 600,
+            "ws": [2.0] * 600,
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def fake_select(df, **kw):
+        seen.update(kw)
+        return pd.DataFrame(
+            {
+                "unit": ["A", "B"],
+                "similarity": [0.8, 0.4],
+                "rank": [1, 2],
+                "selected": [True, True],
+                "weight": [0.7, 0.3],
+            }
+        )
+
+    monkeypatch.setattr(normet, "jepa_select_donors", fake_select)
+    out_csv = tmp_path / "donors.csv"
+    runner = CliRunner()
+    r = runner.invoke(
+        _build_cli(),
+        [
+            "select-donors",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2023-06-01",
+            "--method",
+            "jepa",
+            "--met-vars",
+            "temp,ws",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["met_cols"] == ["temp", "ws"]
+    assert seen["treated_unit"] == "T"
+    assert "2 units ranked" in r.output
+    assert list(pd.read_csv(out_csv).columns) == [
+        "unit",
+        "similarity",
+        "rank",
+        "selected",
+        "weight",
+    ]
+
+    missing = runner.invoke(
+        _build_cli(),
+        [
+            "select-donors",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2023-06-01",
+            "--method",
+            "jepa",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert missing.exit_code != 0
+    assert "--met-vars is required" in missing.output
+
+    absent = runner.invoke(
+        _build_cli(),
+        [
+            "select-donors",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2023-06-01",
+            "--method",
+            "jepa",
+            "--met-vars",
+            "temp,humidity",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert absent.exit_code != 0
+    assert "humidity" in absent.output
+
+
+@needs_click
+def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
+    """`scm-donut` parses the radii and forwards the estimator dials."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    panel = tmp_path / "panel.csv"
+    dates = pd.date_range("2023-01-01", periods=50, freq="D")
+    pd.DataFrame(
+        {
+            "date": list(dates) * 3,
+            "ID": ["T"] * 50 + ["A"] * 50 + ["B"] * 50,
+            "value": [1.0] * 150,
+            "lat": [51.5] * 150,
+            "lon": [0.1] * 150,
+        }
+    ).to_csv(panel, index=False)
+
+    seen: dict[str, object] = {}
+
+    def fake_donut(df, **kw):
+        seen.update(kw)
+        return pd.DataFrame(
+            {
+                "spec": ["all", "donut>=25km", "donut>=50km"],
+                "radius_km": [0.0, 25.0, 50.0],
+                "transport_screened": [False, False, False],
+                "n_donors": [2, 2, 2],
+                "n_dropped": [0, 0, 0],
+                "att": [1.0, 1.1, 1.2],
+            }
+        )
+
+    monkeypatch.setattr(normet, "donut_hole_sensitivity", fake_donut)
+    out_csv = tmp_path / "donut.csv"
+    r = CliRunner().invoke(
+        _build_cli(),
+        [
+            "scm-donut",
+            str(panel),
+            "--treated",
+            "T",
+            "--cutoff",
+            "2023-02-01",
+            "--radii",
+            "0,25,50",
+            "--backend",
+            "sdid",
+            "--min-donors",
+            "2",
+            "--out",
+            str(out_csv),
+        ],
+    )
+    assert r.exit_code == 0, r.output
+    assert seen["radii_km"] == [0.0, 25.0, 50.0]
+    assert seen["scm_backend"] == "sdid"
+    assert seen["min_donors"] == 2
+    assert seen["lat_col"] == "lat" and seen["lon_col"] == "lon"
+    assert "3 specifications" in r.output
+    assert len(pd.read_csv(out_csv)) == 3
+
+
+@needs_click
 def test_cli_scm_mlscm_forwards_the_automl_dials(monkeypatch, tmp_path):
     """`scm --backend mlscm` sends the AutoML backend and JSON settings.
 

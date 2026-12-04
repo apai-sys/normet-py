@@ -1155,6 +1155,51 @@ struct ClusterCentroidChart: View {
     }
 }
 
+/// The donut-hole refits' ATT across exclusion radii: one line through the
+/// specifications whose excluded pool could still be fitted.
+struct DonutChart: View {
+    let points: [SCMDonutPoint]
+
+    private var fitted: [SCMDonutPoint] { points.filter { $0.att != nil } }
+
+    var body: some View {
+        Chart(fitted) { point in
+            LineMark(
+                x: .value("radius", point.radiusKm),
+                y: .value("ATT", point.att ?? 0)
+            )
+            .foregroundStyle(Theme.series1)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+            PointMark(
+                x: .value("radius", point.radiusKm),
+                y: .value("ATT", point.att ?? 0)
+            )
+            .foregroundStyle(Theme.series1)
+            .symbolSize(28)
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .frame(minHeight: 180)
+        .accessibilityLabel("effect estimate across donut-hole exclusion radii")
+    }
+}
+
 // MARK: - Synthetic control
 
 struct SCMPanel: View {
@@ -1377,6 +1422,7 @@ struct SCMPanel: View {
             robustnessCard
             similarityCard
             spatialCard
+            donutCard
             if !model.scmReadingText.isEmpty {
                 ReadingCard(
                     title: language.text("The fit's diagnostics", "拟合诊断"),
@@ -1666,19 +1712,34 @@ struct SCMPanel: View {
         }
     }
 
-    /// Donor similarity from Chronos-2 embeddings of the pre-period; the
-    /// ranking can become the donor pool in one action.
+    /// Donor similarity: Chronos-2 embeddings of the pre-period, or the
+    /// deweathered JEPA latent dynamics (which read the covariates field);
+    /// the ranking can become the donor pool in one action.
     private var similarityCard: some View {
         Card(
             language.text("Donor similarity", "供体相似度"),
             subtitle: language.text(
-                "Units ranked by how their pre-cutoff dynamics resemble the treated unit's (Chronos-2 embeddings).",
-                "按截断前动态与处理单元的相似度排序（Chronos-2 嵌入）。")
+                "Units ranked by how their pre-cutoff dynamics resemble the treated unit's — Chronos-2 embeddings, or the deweathered JEPA latent dynamics read off the meteorological covariates.",
+                "按截断前动态与处理单元的相似度排序——Chronos-2 嵌入，或从气象协变量读取的去气象化 JEPA 潜动态。")
         ) {
+            FormRow(
+                language.text("Rank by", "排序依据"),
+                help: language.text(
+                    "Embeddings compare the pre-period series directly; the JEPA ranking fits latent dynamics on the meteorological covariates, so it needs the covariates field below the donor pool.",
+                    "嵌入直接比较截断前序列；JEPA 排序在气象协变量上拟合潜动态，因此需要供体池下方的协变量字段。")
+            ) {
+                Segments(
+                    label: language.text("Rank by", "排序依据"),
+                    selection: $model.scmSimilarityMethod,
+                    options: [
+                        ("embedding", language.text("Embeddings", "嵌入")),
+                        ("jepa", "JEPA"),
+                    ])
+            }
             ActionRow(
                 title: language.text("Rank the units", "排序所有单元"),
                 symbol: "square.stack.3d.up",
-                hint: placeboMissing,
+                hint: model.scmSimilarityMethod == "jepa" ? similarityJepaMissing : placeboMissing,
                 running: model.busy,
                 disabled: model.scmSimilarityParams() == nil || model.busy
             ) {
@@ -1700,6 +1761,83 @@ struct SCMPanel: View {
                 PreviewGrid(columns: table.columns, rows: table.preview)
             }
         }
+    }
+
+    /// The JEPA ranking's own precondition: both its latent model and its
+    /// deweathering read the meteorological columns, which no engine default
+    /// supplies, so the covariates field must name them.
+    private var similarityJepaMissing: String {
+        if model.scmCovariates.trimmingCharacters(in: .whitespaces).isEmpty {
+            return language.text(
+                "Name the meteorological covariates first", "请先填写气象协变量")
+        }
+        return placeboMissing
+    }
+
+    /// Donut-hole sensitivity: refit the chosen engine after excluding every
+    /// donor inside each radius, so the effect's dependence on its nearest
+    /// neighbours is measured rather than assumed.
+    private var donutCard: some View {
+        Card(
+            language.text("Donut-hole sensitivity", "甜甜圈敏感性"),
+            subtitle: language.text(
+                "Refits the estimator after dropping donors inside each exclusion radius (km) — does the effect survive without its nearest neighbours?",
+                "按每个排除半径（公里）剔除近邻供体后重拟合——效应在失去最近邻后是否仍然成立？")
+        ) {
+            FormRow(
+                language.text("Exclusion radii", "排除半径"),
+                help: language.text(
+                    "Comma-separated kilometres; 0 keeps the full pool. An empty line takes 0, 25, 50, 100.",
+                    "逗号分隔的公里数；0 表示保留全部供体。留空使用 0、25、50、100。")
+            ) {
+                TextField("0,25,50,100", text: $model.scmDonutRadii)
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .frame(maxWidth: 200)
+            }
+            FormRow(
+                language.text("Smallest pool", "最小池规模"),
+                help: language.text(
+                    "A specification whose excluded pool falls below this many donors reports no fit.",
+                    "剔除后供体数少于此值的规格不给出拟合。")
+            ) {
+                NumberStepper(
+                    label: language.text("Donors", "供体"), value: $model.scmDonutMinDonors,
+                    range: 1...50)
+            }
+            ActionRow(
+                title: language.text("Refit across the radii", "跨半径重拟合"),
+                symbol: "circle.dashed",
+                hint: model.scmDonutParams() == nil ? donutMissing : "",
+                running: model.busy,
+                disabled: model.scmDonutParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMDONUT() }
+            }
+            if model.scmDonutPoints.contains(where: { $0.att != nil }) {
+                DonutChart(points: model.scmDonutPoints)
+            }
+            if let table = model.scmDonutTable {
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// Why the donut refits are off: each radius refits the estimator, so
+    /// the page can only promise the classic engines, and the hole is
+    /// geometric, so it needs the coordinates.
+    private var donutMissing: String {
+        if !AppModel.scmDonutBackends.contains(model.scmBackend) {
+            return language.text(
+                "Switch the estimator: each radius refits it",
+                "请换用其他估计量：每个半径都要重拟合")
+        }
+        if model.scmLatCol.isEmpty || model.scmLonCol.isEmpty {
+            return language.text(
+                "Name the panel's latitude and longitude columns first",
+                "请先填写面板的纬度与经度列")
+        }
+        return placeboMissing
     }
 
     /// Where the donor pool sits around the treated unit: distance, bearing
