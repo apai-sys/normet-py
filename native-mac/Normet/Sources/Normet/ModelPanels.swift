@@ -15,6 +15,11 @@ struct WorldModelPanel: View {
                 NeedsTableCard(model: model)
             } else {
                 setup
+                if model.worldModelPath != nil || model.worldRolloutPath != nil
+                    || model.completed.contains("world-model")
+                {
+                    rolloutCard
+                }
                 if model.completed.contains("world-model"), let series = model.series {
                     SeriesCard(
                         title: language.text("Normalised by the world model", "世界模型归一化结果"),
@@ -131,6 +136,183 @@ struct WorldModelPanel: View {
                 Task { await model.runWorldModel() }
             }
         }
+    }
+
+    /// The fitted model holds the calendar, the weather action and the
+    /// resident disturbance separately. Rolling one window with the
+    /// disturbance kept or removed is the what-if the separation buys: the
+    /// counterfactual is the record, the weather-only trajectory, or a
+    /// shifted one.
+    private var rolloutCard: some View {
+        Card(
+            language.text("Counterfactual rollout", "反事实滚动"),
+            subtitle: language.text(
+                "Roll the fitted model over one window: keep the disturbance (the counterfactual is the record), remove it to see the weather alone, shift one variable, or change a precursor.",
+                "在窗口上滚动已拟合模型：保留扰动（反事实即记录）、移除扰动看纯气象轨迹、平移单个变量，或改变前体浓度。")
+        ) {
+            FormRow(
+                language.text("Window", "窗口"),
+                help: language.text(
+                    "Inclusive; the rollout reads the record's own timestamps. The window can sit anywhere in the table, not just an episode.",
+                    "含端点；滚动按记录自身的时间戳读取。窗口可位于表内任意时段，而不必是事件段。")
+            ) {
+                HStack(spacing: 8) {
+                    TextField("YYYY-MM-DD", text: $model.worldRolloutStart)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 150)
+                    Text("→").foregroundStyle(.secondary)
+                    TextField("YYYY-MM-DD", text: $model.worldRolloutEnd)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 150)
+                }
+            }
+            FormRow(
+                language.text("Scenario weather", "情景气象"),
+                help: language.text(
+                    "Optional CSV with a date column and the model's meteorological variables; it replaces the window's weather. Leave empty to use the record.",
+                    "可选 CSV：含 date 列与模型的气象变量，用来替换窗口气象；留空使用记录本身。")
+            ) {
+                FilePickRow(
+                    button: language.text("Choose…", "选择…"),
+                    path: model.worldRolloutScenario.isEmpty ? nil : model.worldRolloutScenario,
+                    placeholder: language.text(
+                        "Optional: date + meteorological columns", "可选：date 与气象列")
+                ) {
+                    if let path = chooseFile([.commaSeparatedText]) {
+                        model.worldRolloutScenario = path
+                    }
+                }
+            }
+            FormRow(
+                language.text("What-ifs", "情景设定"),
+                help: language.text(
+                    "1 keeps the fitted disturbance, 0 removes it. Shifts use the column's own name: ws=*1.2 dilutes the wind, temp=+2 warms it; a species scale changes the weather-only level of that species.",
+                    "1 保留拟合扰动，0 移除扰动。平移按列名：ws=*1.2 稀释风速、temp=+2 升温；物种缩放改变该物种的纯气象水平。")
+            ) {
+                HStack(spacing: 10) {
+                    DecimalField(
+                        label: language.text("Disturbance", "扰动"),
+                        value: $model.worldRolloutScale)
+                    TextField(
+                        language.text("Shifts, e.g. ws=*1.2, temp=+2", "平移，如 ws=*1.2, temp=+2"),
+                        text: $model.worldRolloutShifts
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 220)
+                    TextField(
+                        language.text("Species, e.g. NO2=0.8", "物种，如 NO2=0.8"),
+                        text: $model.worldRolloutSpeciesScale
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 190)
+                }
+            }
+            FormRow(
+                language.text("Draws and carryover", "抽样与遗留"),
+                help: language.text(
+                    "A moving-block bootstrap around the counterfactual (0 draws no band) and its block length; the AR carryover seeds the first step from the record's last residuals.",
+                    "围绕反事实的移动块自助（0 不画带）及其块长；AR 遗留用记录末尾残差给第一步定初值。")
+            ) {
+                HStack(spacing: 10) {
+                    NumberStepper(
+                        label: language.text("Bootstrap", "自助"),
+                        value: $model.worldRolloutBoots, range: 0...500, step: 20)
+                    NumberStepper(
+                        label: language.text("Block h", "块长 h"),
+                        value: $model.worldRolloutBlockHours, range: 1...168, step: 1)
+                    ToggleChip(
+                        text: language.text("AR carryover", "AR 遗留"),
+                        on: model.worldRolloutCarryover,
+                        help: language.text(
+                            "Seed the rollout from the residuals just before the window.",
+                            "用窗口前最后一段残差为滚动定初值。")
+                    ) { model.worldRolloutCarryover.toggle() }
+                }
+            }
+            ActionRow(
+                title: language.text("Roll the counterfactual", "滚动反事实"),
+                symbol: "point.forward.to.point.dashed",
+                hint: rolloutHint,
+                running: model.busy,
+                disabled: model.worldRolloutParams() == nil || model.busy
+            ) {
+                Task { await model.runWorldRollout() }
+            }
+            if let series = model.worldRolloutSeries {
+                RolloutChart(
+                    series: series, species: model.worldRolloutSpecies, language: language)
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Window steps", "窗口步数"),
+                        value: "\(model.worldRolloutSteps)")
+                    StatTile(
+                        label: language.text("Primary species", "主物种"),
+                        value: model.worldRolloutPrimary.isEmpty ? "—" : model.worldRolloutPrimary)
+                    StatTile(
+                        label: language.text("Mean difference", "平均差"),
+                        value: model.worldRolloutMeanDiff.map { String(format: "%+.3f", $0) }
+                            ?? "—")
+                    StatTile(
+                        label: language.text("Change", "变化"),
+                        value: model.worldRolloutPct.map { String(format: "%+.1f %%", $0) }
+                            ?? "—")
+                }
+                Text(rolloutCertificateText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let path = model.worldRolloutPath {
+                    PathChip(
+                        path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
+                }
+                if let table = model.worldRolloutTable {
+                    PreviewGrid(columns: table.columns, rows: table.preview)
+                }
+            }
+        }
+    }
+
+    private var rolloutHint: String {
+        if model.busy { return language.text("A job is running", "有任务正在运行") }
+        if model.worldModelPath == nil {
+            return language.text(
+                "Fit a separable model first; the torch and tree heads keep no archive.",
+                "请先拟合可分离模型；torch 与 tree 头不保存归档。")
+        }
+        if model.worldRolloutParams() == nil {
+            return language.text("Name the window", "请填写窗口")
+        }
+        return ""
+    }
+
+    private var rolloutCertificateText: String {
+        let rho = model.worldRolloutCertRho.map { String(format: "%.3f", $0) } ?? "—"
+        let rc = model.worldRolloutCertRC.map { String(format: "%.3f", $0) } ?? "—"
+        let reduction =
+            model.worldRolloutCertReduction.map { String(format: "%+.1f %%", 100 * $0) } ?? "—"
+        let verdict = model.worldRolloutCertReliable
+            ? language.text("separable", "可分离")
+            : language.text("read jointly", "按联合读取")
+        return language.text(
+            "latent ρ = \(rho), RC = \(rc), rho_lb reduction \(reduction) · \(verdict).",
+            "潜空间 ρ = \(rho)，RC = \(rc)，rho_lb 降幅 \(reduction) · \(verdict)。")
+    }
+}
+
+/// Actual and counterfactual as one trajectory, the bootstrap edges dashed.
+struct RolloutChart: View {
+    let series: SeriesPayload
+    let species: [String]
+    let language: Language
+
+    var body: some View {
+        let actuals = series.drawable(species.map { "\($0)_actual" })
+        let counterfactuals = series.drawable(species.map { "\($0)_counterfactual" })
+        let bands = series.drawable(species.flatMap { ["\($0)_p10", "\($0)_p90"] })
+        SeriesChart(
+            payload: series, names: actuals + counterfactuals + bands,
+            language: language, context: Set(actuals), dashed: Set(bands))
     }
 }
 

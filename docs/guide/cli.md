@@ -33,7 +33,8 @@ normet --help
 | `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
 | `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
 | `normet met-features INPUT` | Add meteorological physics features — wind components, ventilation, VPD — and, with `--include-memory`, causal ODE residence integrals per `--group-col` unit (`nm.add_met_physics_features`) |
-| `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`) |
+| `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`); `--model-out` saves the archive `world-rollout` loads (separable GAM/linear/poly heads only) |
+| `normet world-rollout INPUT` | A what-if window on a saved world model (`SeparableWorldModel.counterfactual_rollout`): `--model` (from `world-model --model-out`), `--start`/`--end`, `--disturbance-scale` (1 keeps the record, 0 the weather alone), repeatable `--shift ws=*1.2` / `--scenario` counterfactual weather, `--species-scale NO2=0.8`, and a moving-block `--n-boot`/`--block-hours` band; writes the wide `<species>_actual` / `_counterfactual` / `_difference` block (and `_p10`/`_p90`) plus a JSON summary of the metrics and certificate |
 | `normet trend INPUT` | Mann–Kendall, Theil–Sen and the moving-block bootstrap interval of one series (`nm.trend`); `--estimator theil-sen` for the slower replicate estimator, `--bootstrap-scheme residual` for residual resampling, and `--aggregate monthly` to trend the monthly means (the scale a 12-point block bootstrap is written for); on an emission decomposition, `--value-col long-term` trends the separated component (`date_unix + emi_base`, `nm.long_term_series`) |
 | `normet trend-breaks INPUT` | Segmented (piecewise) trend: where the record's slope breaks, with per-segment slopes and their intervals (`nm.detect_trend_breaks`); `--max-segments`, `--n-bootstrap`, `--alpha`; `--value-col long-term` reads the decomposition's separated component as for `trend` |
 | `normet rolling INPUT` | Rolling-window normalisation: one model for the record, each window resampled from its own period (`nm.rolling`) |
@@ -175,6 +176,19 @@ normet train my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
 normet normalise runs/my_site_wm.joblib --out normalised.csv
 normet decompose my_site.csv --target PM2.5 --covariates ws,wd,temp,RH,blh \
   --backend world_model --method meteorology --out meteorology.csv
+```
+
+The fitted model can be archived and rolled over a window as a what-if; with
+`--disturbance-scale 0` the counterfactual is what the weather alone would
+have produced, and a shift (or a scenario table) asks what a different
+weather would have done:
+
+```bash
+normet world-model my_site.csv --target PM2.5 --met ws,wd,temp,RH,blh \
+  --model-out runs/my_site_wm.json.gz --out normalised.csv
+normet world-rollout my_site.csv --model runs/my_site_wm.json.gz \
+  --start 2023-01-31 --end 2023-02-05 --disturbance-scale 0 \
+  --shift 'ws=*1.8' --n-boot 100 --out rollout.csv --summary rollout.json
 ```
 
 - It builds its own calendar terms, so calendar covariates are ignored.

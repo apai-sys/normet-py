@@ -1623,6 +1623,47 @@ struct RunSettingsTests {
         #expect(model.scmStaggeredParams()?["backend"] == .string("sdid"))
     }
 
+    @Test func the_world_rollout_reads_its_window_and_what_ifs() throws {
+        let model = model()
+        #expect(model.worldRolloutParams() == nil)
+        model.worldModelPath = "/tmp/world_model.json.gz"
+        #expect(model.worldRolloutParams() == nil)
+        model.worldRolloutStart = "2023-01-31"
+        #expect(model.worldRolloutParams() == nil)
+        model.worldRolloutEnd = "2023-02-05"
+        let base = try #require(model.worldRolloutParams())
+        #expect(base["model"] == .string("/tmp/world_model.json.gz"))
+        #expect(base["path"] == .string("/tmp/table.csv"))
+        #expect(base["start"] == .string("2023-01-31"))
+        #expect(base["end"] == .string("2023-02-05"))
+        #expect(base["disturbance_scale"] == .double(1.0))
+        #expect(base["ar_carryover"] == .bool(true))
+        #expect(base["scenario"] == nil)
+        #expect(base["met_shifts"] == nil)
+        #expect(base["species_scale"] == nil)
+        #expect(base["n_boot"] == nil)
+
+        model.worldRolloutScenario = " /tmp/scenario.csv "
+        model.worldRolloutShifts = "ws=*1.2, temp=+2"
+        model.worldRolloutSpeciesScale = "NO2=0.8"
+        model.worldRolloutScale = 0
+        model.worldRolloutCarryover = false
+        model.worldRolloutBoots = 40
+        model.worldRolloutBlockHours = 12
+        let tuned = try #require(model.worldRolloutParams())
+        #expect(tuned["scenario"] == .string("/tmp/scenario.csv"))
+        #expect(tuned["met_shifts"] == .string("ws=*1.2, temp=+2"))
+        #expect(tuned["species_scale"] == .string("NO2=0.8"))
+        #expect(tuned["disturbance_scale"] == .double(0))
+        #expect(tuned["ar_carryover"] == .bool(false))
+        #expect(tuned["n_boot"] == .int(40))
+        #expect(tuned["block_hours"] == .int(12))
+
+        // A whitespace-only window is not a call.
+        model.worldRolloutStart = "   "
+        #expect(model.worldRolloutParams() == nil)
+    }
+
     @Test func the_analysis_dials_reach_their_handlers() throws {
         let model = model()
 

@@ -338,6 +338,31 @@ final class AppModel {
     var worldModelUnpaired = false
     /// 0 keeps the engine's seed.
     var worldModelSeed: Int = 0
+    /// The archive the last fit saved, which the rollout card loads back.
+    var worldModelPath: String?
+    /// The rollout window and what-ifs.
+    var worldRolloutStart: String = ""
+    var worldRolloutEnd: String = ""
+    var worldRolloutScenario: String = ""
+    var worldRolloutScale: Double = 1.0
+    var worldRolloutShifts: String = ""
+    var worldRolloutSpeciesScale: String = ""
+    var worldRolloutBoots: Int = 0
+    var worldRolloutBlockHours: Int = 24
+    var worldRolloutCarryover = true
+    var worldRolloutPath: String?
+    var worldRolloutSummaryPath: String?
+    var worldRolloutSpecies: [String] = []
+    var worldRolloutSteps: Int = 0
+    var worldRolloutPrimary: String = ""
+    var worldRolloutMeanDiff: Double?
+    var worldRolloutPct: Double?
+    var worldRolloutCertRC: Double?
+    var worldRolloutCertRho: Double?
+    var worldRolloutCertReduction: Double?
+    var worldRolloutCertReliable = false
+    var worldRolloutTable: TableSummary?
+    var worldRolloutSeries: SeriesPayload?
 
     // The engine's work
     var job: JobStatus?
@@ -1362,6 +1387,26 @@ final class AppModel {
                     try await self.call("load", ["path": .string(path)]))
             }
         }
+        if let path = state.worldRolloutPath, exists(path) {
+            await perform {
+                self.worldRolloutPath = path
+                self.worldRolloutSummaryPath = state.worldRolloutSummaryPath
+                self.worldRolloutSpecies = state.worldRolloutSpecies
+                self.worldRolloutSteps = state.worldRolloutSteps
+                self.worldRolloutPrimary = state.worldRolloutPrimary
+                self.worldRolloutMeanDiff = state.worldRolloutMeanDiff
+                self.worldRolloutPct = state.worldRolloutPct
+                self.worldRolloutCertRC = state.worldRolloutCertRC
+                self.worldRolloutCertRho = state.worldRolloutCertRho
+                self.worldRolloutCertReduction = state.worldRolloutCertReduction
+                self.worldRolloutCertReliable = state.worldRolloutCertReliable
+                self.worldRolloutTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+                self.worldRolloutSeries = SeriesPayload(
+                    try await self.call("series", ["path": .string(path)]))
+            }
+        }
+        if let model = state.worldModelPath, exists(model) { worldModelPath = model }
         if let path = state.scmPreparedPath, exists(path) {
             await perform {
                 self.scmPreparedPath = path
@@ -2597,8 +2642,65 @@ final class AppModel {
         if worldModelInteractions { command += ["--met-interactions"] }
         if worldModelUnpaired { command += ["--unpaired"] }
         if worldModelSeed > 0 { command += ["--seed", String(worldModelSeed)] }
+        // The archive is what the rollout card loads; the torch and tree heads
+        // cannot serialise, so those fits run without one.
+        if worldModelBackend == "separable", metHead != "tree" {
+            command += ["--model-out", "world_model.json.gz"]
+        }
         command += ["--out", "world_model.csv", "--summary", "world_model_summary.json"]
         await start(command, label: "world-model")
+    }
+
+    /// The rollout's parameters; nil until a fit saved an archive and the
+    /// window is named. The shift and scale fields are the table's own
+    /// grammar (`ws=*1.2, temp=+2`), parsed by the bridge, so a typo surfaces
+    /// as the engine's error rather than a silently dropped term.
+    func worldRolloutParams() -> [String: JSONValue]? {
+        guard let model = worldModelPath, let table = tablePath else { return nil }
+        let start = worldRolloutStart.trimmingCharacters(in: .whitespaces)
+        let end = worldRolloutEnd.trimmingCharacters(in: .whitespaces)
+        guard !start.isEmpty, !end.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "model": .string(model),
+            "path": .string(table),
+            "start": .string(start),
+            "end": .string(end),
+            "disturbance_scale": .double(worldRolloutScale),
+            "ar_carryover": .bool(worldRolloutCarryover),
+        ]
+        let scenario = worldRolloutScenario.trimmingCharacters(in: .whitespaces)
+        if !scenario.isEmpty { params["scenario"] = .string(scenario) }
+        let shifts = worldRolloutShifts.trimmingCharacters(in: .whitespaces)
+        if !shifts.isEmpty { params["met_shifts"] = .string(shifts) }
+        let scales = worldRolloutSpeciesScale.trimmingCharacters(in: .whitespaces)
+        if !scales.isEmpty { params["species_scale"] = .string(scales) }
+        if worldRolloutBoots > 0 {
+            params["n_boot"] = .int(worldRolloutBoots)
+            params["block_hours"] = .int(worldRolloutBlockHours)
+        }
+        return params
+    }
+
+    func runWorldRollout() async {
+        guard let params = worldRolloutParams() else { return }
+        await perform {
+            let raw = try await self.call("world_rollout", params)
+            self.worldRolloutPath = raw["path"]?.stringValue
+            self.worldRolloutSummaryPath = raw["summary_path"]?.stringValue
+            self.worldRolloutSpecies =
+                raw["species"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.worldRolloutSteps = raw["n_steps"]?.intValue ?? 0
+            self.worldRolloutPrimary = raw["primary_species"]?.stringValue ?? ""
+            self.worldRolloutMeanDiff = raw["mean_diff"]?.doubleValue
+            self.worldRolloutPct = raw["pct_change"]?.doubleValue
+            let certificate = raw["certificate"]
+            self.worldRolloutCertRC = certificate?["latent_rc_score"]?.doubleValue
+            self.worldRolloutCertRho = certificate?["latent_rho_lb"]?.doubleValue
+            self.worldRolloutCertReduction = certificate?["rho_lb_reduction"]?.doubleValue
+            self.worldRolloutCertReliable = certificate?["reliable"]?.boolValue ?? false
+            self.worldRolloutTable = TableSummary(raw["table"] ?? .null)
+            self.worldRolloutSeries = SeriesPayload(raw["series"] ?? .null)
+        }
     }
 
     /// The commands whose CLI reads a YAML config; the others would reject the
@@ -2705,6 +2807,22 @@ final class AppModel {
             separabilityRows = []
             separabilityWarnings = []
             separabilityWrf = nil
+            if label == "world-model" {
+                worldModelPath = nil
+                worldRolloutPath = nil
+                worldRolloutSummaryPath = nil
+                worldRolloutSpecies = []
+                worldRolloutSteps = 0
+                worldRolloutPrimary = ""
+                worldRolloutMeanDiff = nil
+                worldRolloutPct = nil
+                worldRolloutCertRC = nil
+                worldRolloutCertRho = nil
+                worldRolloutCertReduction = nil
+                worldRolloutCertReliable = false
+                worldRolloutTable = nil
+                worldRolloutSeries = nil
+            }
         case "decompose":
             decompositionSeries = nil
             decompositionReading = ""
@@ -2882,6 +3000,7 @@ final class AppModel {
             }
             normalisation = record
         case "world-model":
+            worldModelPath = file("/world_model.json.gz")
             if let path = file("/world_model.csv") ?? job.outputPath { await readResult(path) }
         case "decompose":
             if let path = job.outputPath {

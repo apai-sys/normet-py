@@ -140,6 +140,15 @@ struct SessionTests {
         state.worldModelInteractions = true
         state.worldModelUnpaired = true
         state.worldModelSeed = 7
+        state.worldRolloutStart = "2023-01-31"
+        state.worldRolloutEnd = "2023-02-05"
+        state.worldRolloutScenario = "/runs/scenario.csv"
+        state.worldRolloutScale = 0.0
+        state.worldRolloutShifts = "ws=*1.2, temp=+2"
+        state.worldRolloutSpeciesScale = "NO2=0.8"
+        state.worldRolloutBoots = 40
+        state.worldRolloutBlockHours = 12
+        state.worldRolloutCarryover = false
         state.chemCutoffDays = 30
         state.chemSplits = 4
         state.chemLogTransform = true
@@ -318,6 +327,18 @@ struct SessionTests {
             StaggeredEventPoint(
                 eventTime: 1, att: -2.1, ciLow: nil, ciHigh: nil, pValue: nil, nUnits: 2),
         ]
+        state.worldModelPath = "/runs/world_model.json.gz"
+        state.worldRolloutPath = "/runs/world_rollout.csv"
+        state.worldRolloutSummaryPath = "/runs/world_rollout_summary.json"
+        state.worldRolloutSpecies = ["NO2"]
+        state.worldRolloutSteps = 121
+        state.worldRolloutPrimary = "NO2"
+        state.worldRolloutMeanDiff = 1.5
+        state.worldRolloutPct = -13.6
+        state.worldRolloutCertRC = 0.05
+        state.worldRolloutCertRho = 0.1
+        state.worldRolloutCertReduction = 0.66
+        state.worldRolloutCertReliable = true
         state.scmScreenPath = "/runs/scm_donor_screen.csv"
         state.scmScreenKept = ["B", "C"]
         state.scmScreenDropped = ["D"]
@@ -503,6 +524,23 @@ struct SessionTests {
         #expect(staggered?.first?["eventTime"] as? Int == 0)
         #expect(staggered?.first?["ciLow"] as? Double == -2.4)
         #expect(staggered?.last?["ciLow"] == nil && staggered?.last?["pValue"] == nil)
+        #expect(json["worldRolloutStart"] as? String == "2023-01-31")
+        #expect(json["worldRolloutEnd"] as? String == "2023-02-05")
+        #expect(json["worldRolloutScenario"] as? String == "/runs/scenario.csv")
+        #expect(json["worldRolloutScale"] as? Double == 0.0)
+        #expect(json["worldRolloutShifts"] as? String == "ws=*1.2, temp=+2")
+        #expect(json["worldRolloutSpeciesScale"] as? String == "NO2=0.8")
+        #expect(json["worldRolloutBoots"] as? Int == 40)
+        #expect(json["worldRolloutBlockHours"] as? Int == 12)
+        #expect(json["worldRolloutCarryover"] as? Bool == false)
+        #expect(json["worldModelPath"] as? String == "/runs/world_model.json.gz")
+        #expect(json["worldRolloutPath"] as? String == "/runs/world_rollout.csv")
+        #expect(json["worldRolloutSummaryPath"] as? String == "/runs/world_rollout_summary.json")
+        #expect(json["worldRolloutSpecies"] as? [String] == ["NO2"])
+        #expect(json["worldRolloutSteps"] as? Int == 121)
+        #expect(json["worldRolloutMeanDiff"] as? Double == 1.5)
+        #expect(json["worldRolloutPct"] as? Double == -13.6)
+        #expect(json["worldRolloutCertReliable"] as? Bool == true)
         #expect(json["trajPrefix"] as? String == "tr_")
         #expect(json["receptorMethod"] as? String == "wpscf")
         #expect(json["trajectoryFeaturesRows"] as? Int == 120)
@@ -573,6 +611,12 @@ struct SessionTests {
         #expect(
             state.scmSimilarityMethod == "embedding" && state.scmDonutRadii == "0,25,50,100")
         #expect(state.scmDonutMinDonors == 3 && state.scmDonutPath == nil)
+        #expect(
+            state.worldRolloutScale == 1.0 && state.worldRolloutCarryover
+                && state.worldRolloutBlockHours == 24 && state.worldRolloutBoots == 0)
+        #expect(
+            state.worldRolloutPath == nil && state.worldRolloutSpecies == []
+                && state.worldModelPath == nil && !state.worldRolloutCertReliable)
         #expect(state.scmDonutPoints.isEmpty)
         #expect(
             state.scmScreenMinKm == "" && state.scmScreenMaxKm == ""

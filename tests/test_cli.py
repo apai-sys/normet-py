@@ -1282,6 +1282,216 @@ def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch
 
 
 @needs_click
+def test_cli_world_model_saves_the_archive_for_the_rollout(monkeypatch, tmp_path):
+    """`world-model --model-out` writes the archive the rollout loads back."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.world_model as world_model_pkg
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=40, freq="D")
+    table = tmp_path / "table.csv"
+    pd.DataFrame({"date": dates, "value": 10.0, "ws": 2.0}).to_csv(table, index=False)
+
+    saved: dict[str, Path] = {}
+
+    class FakeModel:
+        def normalise(self, df, **kwargs):
+            frame = pd.DataFrame(
+                {"observed": 10.0, "normalised": 9.0, "factual": 9.0}, index=df.index
+            )
+            return SimpleNamespace(
+                df=frame,
+                species=["value"],
+                separability_gain={"rho_lb_reduction": 0.1},
+            )
+
+        def save(self, path):
+            Path(path).write_text("archive")
+            saved["path"] = Path(path)
+            return Path(path)
+
+    monkeypatch.setattr(world_model_pkg, "fit_world_model", lambda *args, **kwargs: FakeModel())
+
+    out = tmp_path / "normalised.csv"
+    archive = tmp_path / "model.json.gz"
+    summary = tmp_path / "summary.json"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "world-model",
+            str(table),
+            "--target",
+            "value",
+            "--met",
+            "ws",
+            "--model-out",
+            str(archive),
+            "--out",
+            str(out),
+            "--summary",
+            str(summary),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert saved["path"] == archive and archive.exists()
+    assert json.loads(summary.read_text())["model_path"] == str(archive)
+    assert "model ->" in res.output
+
+
+@needs_click
+def test_cli_world_rollout_forwards_the_window_and_the_what_ifs(monkeypatch, tmp_path):
+    """`world-rollout` parses the shifts, forwards the window and writes the wide blocks."""
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.world_model.latent_wm as latent
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-02-01", periods=3, freq="D")
+    table = tmp_path / "table.csv"
+    pd.DataFrame({"date": dates, "value": 10.0, "ws": 2.0}).to_csv(table, index=False)
+    scenario = tmp_path / "scenario.csv"
+    pd.DataFrame({"date": dates, "ws": 4.0}).to_csv(scenario, index=False)
+    archive = tmp_path / "model.json.gz"
+    archive.write_text("archive")
+
+    seen: dict[str, object] = {}
+
+    class FakeModel:
+        @classmethod
+        def load(cls, path):
+            seen["model"] = str(path)
+            return cls()
+
+        def counterfactual_rollout(self, df, **kwargs):
+            seen.update(kwargs)
+            idx = pd.DatetimeIndex(dates)
+            actual = pd.DataFrame({"value": [10.0, 11.0, 12.0]}, index=idx)
+            cf = pd.DataFrame({"value": [9.0, 9.5, 10.0]}, index=idx)
+            p10 = pd.DataFrame({"value": [8.0, 8.5, 9.0]}, index=idx)
+            p90 = pd.DataFrame({"value": [10.0, 10.5, 11.0]}, index=idx)
+            return SimpleNamespace(
+                actual=actual,
+                counterfactual=cf,
+                difference=actual - cf,
+                species=["value"],
+                start=idx[0],
+                end=idx[-1],
+                summary_metrics={
+                    "primary_species": "value",
+                    "n_steps": 3,
+                    "mean_actual": 11.0,
+                    "mean_counterfactual": 9.5,
+                    "mean_diff": 1.5,
+                    "pct_change": -13.6,
+                    "peak_actual": 12.0,
+                    "peak_counterfactual": 10.0,
+                    "decode_clamp_fraction": 0.0,
+                },
+                separability_certificate={
+                    "latent_rc_score": 0.05,
+                    "latent_rho_lb": 0.1,
+                    "raw_rho_lb": 0.3,
+                    "rho_lb_reduction": 0.66,
+                    "reliable": True,
+                },
+                counterfactual_p10=p10,
+                counterfactual_p90=p90,
+            )
+
+    monkeypatch.setattr(latent, "SeparableWorldModel", FakeModel)
+
+    out = tmp_path / "rollout.csv"
+    summary = tmp_path / "rollout.json"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "world-rollout",
+            str(table),
+            "--model",
+            str(archive),
+            "--start",
+            "2023-02-01",
+            "--end",
+            "2023-02-03",
+            "--scenario",
+            str(scenario),
+            "--shift",
+            "ws=*1.8",
+            "--shift",
+            "temp=+2",
+            "--species-scale",
+            "value=0.8",
+            "--disturbance-scale",
+            "0",
+            "--no-ar-carryover",
+            "--n-boot",
+            "40",
+            "--block-hours",
+            "12",
+            "--seed",
+            "5",
+            "--out",
+            str(out),
+            "--summary",
+            str(summary),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["model"] == str(archive)
+    assert seen["start"] == "2023-02-01" and seen["end"] == "2023-02-03"
+    assert seen["met_shifts"] == {"ws": ("*", 1.8), "temp": ("+", 2.0)}
+    assert seen["species_scale"] == {"value": 0.8}
+    assert seen["disturbance_scale"] == 0.0
+    assert seen["ar_carryover"] is False
+    assert seen["n_boot"] == 40 and seen["block_hours"] == 12 and seen["seed"] == 5
+    assert isinstance(seen["weather_scenario"].index, pd.DatetimeIndex)
+    assert "1 species × 3 steps" in res.output and "mean diff=+1.500" in res.output
+    wide = pd.read_csv(out)
+    assert list(wide.columns) == [
+        "date",
+        "value_actual",
+        "value_counterfactual",
+        "value_difference",
+        "value_p10",
+        "value_p90",
+    ]
+    assert wide["value_difference"].tolist() == [1.0, 1.5, 2.0]
+    data = json.loads(summary.read_text())
+    assert data["met_shifts"] == {"ws": ["*", 1.8], "temp": ["+", 2.0]}
+    assert data["species_scale"] == {"value": 0.8}
+    assert data["n_steps"] == 3
+    assert data["separability_certificate"]["reliable"] is True
+
+    bad = CliRunner().invoke(
+        _build_cli(),
+        [
+            "world-rollout",
+            str(table),
+            "--model",
+            str(archive),
+            "--start",
+            "2023-02-01",
+            "--end",
+            "2023-02-03",
+            "--shift",
+            "ws*1.8",
+            "--out",
+            str(tmp_path / "bad.csv"),
+        ],
+    )
+    assert bad.exit_code != 0
+    assert "COL=" in bad.output
+
+
+@needs_click
 def test_cli_scm_staggered_forwards_each_units_cutoff(monkeypatch, tmp_path):
     """`scm-staggered` parses named cutoffs and forwards the pooled dials."""
     import numpy as np

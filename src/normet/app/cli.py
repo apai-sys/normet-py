@@ -2789,6 +2789,13 @@ def _build_cli() -> Any:
         default=None,
         help="Write the fit's separability certificate and settings as JSON.",
     )
+    @click.option(
+        "--model-out",
+        "model_out",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Save the fitted model for `world-rollout` (separable GAM/linear/poly heads only).",
+    )
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def world_model_cmd(input: Path, **opts: Any) -> None:
         """Fit the separable latent world model and de-weather each species.
@@ -2831,6 +2838,10 @@ def _build_cli() -> Any:
         out = res.df.rename_axis("date").reset_index()
         _save_table(out, Path(cfg["out_path"]))
 
+        model_path: str | None = None
+        if cfg.get("model_out"):
+            model_path = str(model.save(Path(cfg["model_out"])))
+
         gain = {k: float(v) for k, v in res.separability_gain.items()}
         summary = {
             "species": list(res.species),
@@ -2844,6 +2855,8 @@ def _build_cli() -> Any:
             "paired": not bool(cfg.get("unpaired")),
             "separability_gain": gain,
         }
+        if model_path is not None:
+            summary["model_path"] = model_path
         if cfg.get("summary_path"):
             path = Path(cfg["summary_path"])
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -2852,6 +2865,170 @@ def _build_cli() -> Any:
             f"[world-model] {len(res.species)} species × {len(res.df):,} rows → "
             f"{cfg['out_path']}"
             + f"; rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}"
+            + (f"; model -> {model_path}" if model_path is not None else "")
+        )
+
+    # ---- world-rollout (a what-if window on a saved world model) ----
+    @cli.command("world-rollout")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--model",
+        "model_path",
+        required=True,
+        type=click.Path(exists=True, path_type=Path),
+        help="Model archive saved by `world-model --model-out`.",
+    )
+    @click.option("--start", required=True, help="First timestamp of the rollout window.")
+    @click.option("--end", required=True, help="Last timestamp of the rollout window.")
+    @click.option(
+        "--scenario",
+        "scenario_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="CSV of counterfactual weather: a date column plus the model's met variables.",
+    )
+    @click.option(
+        "--shift",
+        "shifts",
+        multiple=True,
+        metavar="COL=+VAL|*VAL",
+        help="Meteorological shift applied over the window; repeat for more columns.",
+    )
+    @click.option(
+        "--disturbance-scale",
+        "disturbance_scale",
+        type=float,
+        default=None,
+        help="1 keeps the fitted disturbance (actual == counterfactual); 0 removes it.",
+    )
+    @click.option(
+        "--species-scale",
+        "species_scales",
+        multiple=True,
+        metavar="SPECIES=FACTOR",
+        help="Multiply one species' weather-only level; repeat for more species.",
+    )
+    @click.option("--no-ar-carryover", "no_ar_carryover", is_flag=True, default=False)
+    @click.option("--n-boot", "n_boot", type=int, default=None)
+    @click.option("--block-hours", "block_hours", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option(
+        "--summary",
+        "summary_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Write the rollout's metrics and separability certificate as JSON.",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def world_rollout_cmd(input: Path, **opts: Any) -> None:
+        """Roll a fitted world model over one window as a what-if counterfactual.
+
+        The weather enters through the model's learnt action head: freeze the
+        fitted disturbance (``--disturbance-scale 1``) and the counterfactual
+        equals the record; remove it (``0``) and the window shows what the
+        weather alone would have produced. ``--shift`` changes one
+        meteorological variable over the window (``ws=*1.2`` dilutes, add
+        ``temp=+2``), ``--scenario`` supplies a whole counterfactual weather
+        table, and ``--species-scale`` perturbs a precursor's level without
+        touching the weather. The forecast error compounds without draws, so
+        read a multi-step window as a trajectory, not a forecast.
+        """
+        import pandas as pd
+
+        from ..world_model.latent_wm import SeparableWorldModel
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+
+        def entries(key: str) -> list[str]:
+            raw = cfg.get(key)
+            if raw is None:
+                return []
+            if isinstance(raw, str):
+                raw = [raw]
+            return [part.strip() for item in raw for part in str(item).split(",") if part.strip()]
+
+        def parse_shift(entry: str) -> tuple[str, float | tuple[str, float]]:
+            if "=" not in entry:
+                raise click.UsageError(f"--shift expects COL=+VAL or COL=*VAL, got {entry!r}")
+            col, rhs = (part.strip() for part in entry.split("=", 1))
+            if not col or not rhs:
+                raise click.UsageError(f"--shift expects COL=+VAL or COL=*VAL, got {entry!r}")
+            if rhs[0] == "*":
+                return col, ("*", float(rhs[1:] if len(rhs) > 1 else "nan"))
+            if rhs[0] == "+":
+                return col, ("+", float(rhs[1:] if len(rhs) > 1 else "nan"))
+            return col, float(rhs)
+
+        shifts = dict(parse_shift(entry) for entry in entries("shifts"))
+        species_scale: dict[str, float] = {}
+        for entry in entries("species_scales"):
+            if "=" not in entry:
+                raise click.UsageError(f"--species-scale expects SPECIES=FACTOR, got {entry!r}")
+            species, factor = (part.strip() for part in entry.split("=", 1))
+            species_scale[species] = float(factor)
+
+        df = _load_table(input)
+        model = SeparableWorldModel.load(Path(cfg["model_path"]))
+        scenario = None
+        if cfg.get("scenario_path"):
+            scenario = _load_table(Path(cfg["scenario_path"]))
+            if not isinstance(scenario.index, pd.DatetimeIndex):
+                date_col = "date" if "date" in scenario.columns else scenario.columns[0]
+                scenario = scenario.set_index(pd.to_datetime(scenario[date_col]))
+        rollout = model.counterfactual_rollout(
+            df,
+            start=str(cfg["start"]),
+            end=str(cfg["end"]),
+            weather_scenario=scenario,
+            met_shifts=shifts or None,
+            disturbance_scale=_cfg_float(cfg, "disturbance_scale", 1.0),
+            species_scale=species_scale or None,
+            ar_carryover=not bool(cfg.get("no_ar_carryover")),
+            n_boot=_cfg_int(cfg, "n_boot", 0),
+            block_hours=_cfg_int(cfg, "block_hours", 24),
+            seed=None if cfg.get("seed") is None else int(cfg["seed"]),
+        )
+        wide = rollout.actual.rename(columns=lambda column: f"{column}_actual")
+        for species in rollout.species:
+            wide[f"{species}_counterfactual"] = rollout.counterfactual[species]
+            wide[f"{species}_difference"] = rollout.difference[species]
+            if rollout.counterfactual_p10 is not None and rollout.counterfactual_p90 is not None:
+                wide[f"{species}_p10"] = rollout.counterfactual_p10[species]
+                wide[f"{species}_p90"] = rollout.counterfactual_p90[species]
+        _save_table(wide.rename_axis("date").reset_index(), Path(cfg["out_path"]))
+
+        metrics = rollout.summary_metrics
+        certificate = {
+            key: (bool(value) if isinstance(value, bool) else float(value))
+            for key, value in rollout.separability_certificate.items()
+        }
+        summary = {
+            "species": list(rollout.species),
+            "start": pd.Timestamp(rollout.start).isoformat(),
+            "end": pd.Timestamp(rollout.end).isoformat(),
+            "n_steps": int(metrics["n_steps"]),
+            "disturbance_scale": _cfg_float(cfg, "disturbance_scale", 1.0),
+            "met_shifts": {
+                col: list(spec) if isinstance(spec, tuple) else spec for col, spec in shifts.items()
+            },
+            "species_scale": species_scale,
+            "ar_carryover": not bool(cfg.get("no_ar_carryover")),
+            "n_boot": _cfg_int(cfg, "n_boot", 0),
+            "block_hours": _cfg_int(cfg, "block_hours", 24),
+            "seed": None if cfg.get("seed") is None else int(cfg["seed"]),
+            "summary_metrics": metrics,
+            "separability_certificate": certificate,
+        }
+        if cfg.get("summary_path"):
+            path = Path(cfg["summary_path"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        click.echo(
+            f"[world-rollout] {len(rollout.species)} species × {int(metrics['n_steps'])} steps → "
+            f"{cfg['out_path']}"
+            f"; {metrics['primary_species']} mean diff={metrics['mean_diff']:+.3f}"
+            f" ({metrics['pct_change']:+.1f} %)"
         )
 
     # ---- trend ----

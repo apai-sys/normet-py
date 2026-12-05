@@ -3456,6 +3456,162 @@ def _write_beside(run_path: str, name: str, frame: Any, *, index: bool = True) -
     return path
 
 
+def _world_rollout(params: dict[str, Any]) -> dict[str, Any]:
+    """A what-if window on a saved separable world model.
+
+    The model is the archive ``world-model --model-out`` writes; the window's
+    actual weather (or a whole ``scenario`` table) enters through the learnt
+    action head. The actual/counterfactual/difference frames are written wide
+    beside the record, one block of ``<species>_actual`` / ``_counterfactual``
+    / ``_difference`` (and ``_p10``/``_p90`` when draws were made), so the
+    app's series chart draws them; the reply carries the window, the primary
+    species' mean difference and the model's separability certificate.
+    """
+    import math
+
+    import pandas as pd
+
+    from normet.world_model.latent_wm import SeparableWorldModel
+
+    model_path = str(params.get("model") or "")
+    if not model_path:
+        raise ValueError("name the saved world model first")
+    path = str(params.get("path") or "")
+    if not path:
+        raise ValueError("name the record table first")
+    start = params.get("start")
+    end = params.get("end")
+    if not start or not end:
+        raise ValueError("name the rollout window's start and end")
+
+    def shift_spec(col: str, value: Any) -> float | tuple[str, float]:
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            op = str(value[0])
+            if op not in {"*", "+"}:
+                raise ValueError(f"unsupported met shift op {op!r} for {col!r}")
+            return op, float(value[1])
+        text = str(value).strip()
+        if text[:1] in {"*", "+"}:
+            return text[0], float(text[1:])
+        return float(text)
+
+    def shift_map(raw: Any) -> dict[str, Any] | None:
+        if raw is None or raw == "":
+            return None
+        if isinstance(raw, str):
+            out: dict[str, Any] = {}
+            for entry in (part.strip() for part in raw.split(",")):
+                if not entry:
+                    continue
+                if "=" not in entry:
+                    raise ValueError(f"met shift expects COL=+VAL or COL=*VAL, got {entry!r}")
+                col, rhs = (part.strip() for part in entry.split("=", 1))
+                out[col] = shift_spec(col, rhs)
+            return out or None
+        if isinstance(raw, dict):
+            return {str(col): shift_spec(str(col), value) for col, value in raw.items()}
+        raise ValueError("met shifts must be a mapping or a 'col=value' string")
+
+    def scale_map(raw: Any) -> dict[str, float] | None:
+        if raw is None or raw == "":
+            return None
+        if isinstance(raw, str):
+            out: dict[str, float] = {}
+            for entry in (part.strip() for part in raw.split(",")):
+                if not entry:
+                    continue
+                if "=" not in entry:
+                    raise ValueError(f"species scale expects SPECIES=FACTOR, got {entry!r}")
+                species, factor = (part.strip() for part in entry.split("=", 1))
+                out[species] = float(factor)
+            return out or None
+        if isinstance(raw, dict):
+            return {str(k): float(v) for k, v in raw.items()}
+        raise ValueError("species scale must be a mapping or a 'species=factor' string")
+
+    frame = _read_table(path)
+    scenario = None
+    if params.get("scenario"):
+        scenario = _read_table(str(params["scenario"]))
+        if not isinstance(scenario.index, pd.DatetimeIndex):
+            date_col = "date" if "date" in scenario.columns else scenario.columns[0]
+            scenario = scenario.set_index(pd.to_datetime(scenario[date_col]))
+    model = SeparableWorldModel.load(model_path)
+    rollout = model.counterfactual_rollout(
+        frame,
+        start=str(start),
+        end=str(end),
+        weather_scenario=scenario,
+        met_shifts=shift_map(params.get("met_shifts")),
+        disturbance_scale=float(params.get("disturbance_scale") or 1.0),
+        species_scale=scale_map(params.get("species_scale")),
+        ar_carryover=bool(params.get("ar_carryover", True)),
+        n_boot=int(params.get("n_boot") or 0),
+        block_hours=int(params.get("block_hours") or 24),
+        seed=None if params.get("seed") is None else int(params["seed"]),
+    )
+    wide = rollout.actual.rename(columns=lambda column: f"{column}_actual")
+    for species in rollout.species:
+        wide[f"{species}_counterfactual"] = rollout.counterfactual[species]
+        wide[f"{species}_difference"] = rollout.difference[species]
+        if rollout.counterfactual_p10 is not None and rollout.counterfactual_p90 is not None:
+            wide[f"{species}_p10"] = rollout.counterfactual_p10[species]
+            wide[f"{species}_p90"] = rollout.counterfactual_p90[species]
+    written = _write_beside(
+        path, "world_rollout.csv", wide.rename_axis("date").reset_index(), index=False
+    )
+    def finite(value: float) -> float | None:
+        number = float(value)
+        return number if math.isfinite(number) else None
+
+    metrics: dict[str, Any] = {"n_steps": int(rollout.summary_metrics["n_steps"])}
+    metrics["primary_species"] = str(rollout.summary_metrics["primary_species"])
+    for key, value in rollout.summary_metrics.items():
+        if key not in metrics:
+            metrics[key] = finite(float(value))
+    certificate = {
+        key: finite(float(value))
+        for key, value in rollout.separability_certificate.items()
+        if key != "reliable"
+    }
+    certificate["reliable"] = bool(rollout.separability_certificate.get("reliable", False))
+    summary_path = os.path.join(
+        os.path.dirname(os.path.abspath(path)), "world_rollout_summary.json"
+    )
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "species": list(rollout.species),
+                "start": pd.Timestamp(rollout.start).isoformat(),
+                "end": pd.Timestamp(rollout.end).isoformat(),
+                "summary_metrics": metrics,
+                "separability_certificate": certificate,
+            },
+            handle,
+            indent=2,
+        )
+        handle.write("\n")
+
+    return {
+        "path": written,
+        "summary_path": summary_path,
+        "table": _load({"path": written}),
+        "series": _series({"path": written}),
+        "species": list(rollout.species),
+        "n_steps": int(metrics["n_steps"]),
+        "start": pd.Timestamp(rollout.start).isoformat(),
+        "end": pd.Timestamp(rollout.end).isoformat(),
+        "primary_species": metrics["primary_species"],
+        "mean_actual": metrics["mean_actual"],
+        "mean_counterfactual": metrics["mean_counterfactual"],
+        "mean_diff": metrics["mean_diff"],
+        "pct_change": metrics["pct_change"],
+        "peak_actual": metrics["peak_actual"],
+        "peak_counterfactual": metrics["peak_counterfactual"],
+        "certificate": certificate,
+    }
+
+
 def _rolling(params: dict[str, Any]) -> dict[str, Any]:
     """Rolling-window normalisation of a run archive, as a charted series."""
     from normet import rolling
@@ -3874,6 +4030,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "multiscale": _multiscale,
     "diagnose": _diagnose,
     "rolling": _rolling,
+    "world_rollout": _world_rollout,
     "pdp": _pdp,
     "calibration": _calibration,
     "uncertainty": _uncertainty,

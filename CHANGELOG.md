@@ -7,6 +7,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **World-model counterfactual rollouts reach every surface.** `normet
+  world-model --model-out ARCHIVE` saves the fitted separable model, and
+  `normet world-rollout INPUT --model ARCHIVE --start ... --end ...` rolls one
+  window as a what-if through its learnt meteorological action: keep or remove
+  the fitted disturbance (`--disturbance-scale`), shift one variable
+  (`--shift ws=*1.2`), supply a counterfactual weather table
+  (`--scenario`), scale a precursor (`--species-scale`), and draw a
+  moving-block bootstrap band (`--n-boot`, `--block-hours`). The output is
+  the wide actual / counterfactual / difference block (plus `_p10`/`_p90`)
+  with the primary species' mean difference and the separability
+  certificate. The app's World model page gains a Counterfactual rollout
+  card over the saved archive: the window, an optional scenario CSV, the
+  disturbance scale, shift and species-scale fields, the bootstrap and its
+  block length, an actual-vs-counterfactual chart with the dashed 10–90 %
+  band, the certificate and the table.
 - **Staggered adoption reaches every surface.** `normet scm-staggered PANEL
   --treated ... --cutoffs T1=DATE,T2=DATE` fits one synthetic control per
   treated unit, optionally admitting later-treated units as donors while

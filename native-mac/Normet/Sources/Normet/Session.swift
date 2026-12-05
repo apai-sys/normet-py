@@ -186,6 +186,15 @@ struct SessionState: Codable, Sendable, Equatable {
     var worldModelInteractions = false
     var worldModelUnpaired = false
     var worldModelSeed = 0
+    var worldRolloutStart = ""
+    var worldRolloutEnd = ""
+    var worldRolloutScenario = ""
+    var worldRolloutScale = 1.0
+    var worldRolloutShifts = ""
+    var worldRolloutSpeciesScale = ""
+    var worldRolloutBoots = 0
+    var worldRolloutBlockHours = 24
+    var worldRolloutCarryover = true
     var chemCutoffDays = 0.0
     var chemSplits = 0
     var chemLogTransform = false
@@ -362,6 +371,18 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmStaggeredMedian: Double?
     var scmStaggeredEventsPath: String?
     var scmStaggeredPoints: [StaggeredEventPoint] = []
+    var worldModelPath: String?
+    var worldRolloutPath: String?
+    var worldRolloutSummaryPath: String?
+    var worldRolloutSpecies: [String] = []
+    var worldRolloutSteps = 0
+    var worldRolloutPrimary = ""
+    var worldRolloutMeanDiff: Double?
+    var worldRolloutPct: Double?
+    var worldRolloutCertRC: Double?
+    var worldRolloutCertRho: Double?
+    var worldRolloutCertReduction: Double?
+    var worldRolloutCertReliable = false
     var scmLooPath: String?
     var scmUncertaintyPath: String?
     var scmUncertaintyMethodDone = ""
@@ -468,6 +489,9 @@ extension SessionState {
         case figureDPI, figureTitle, figureShowTSV, networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
+        case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
+        case worldRolloutScale, worldRolloutShifts, worldRolloutSpeciesScale
+        case worldRolloutBoots, worldRolloutBlockHours, worldRolloutCarryover
         case chemCutoffDays, chemSplits, chemLogTransform, chemUnpaired
         case chemWritePairs
         case eventsAdaptive, eventsContextLength, eventsPredictionLength
@@ -522,6 +546,11 @@ extension SessionState {
         case scmStaggeredPath, scmStaggeredUnits, scmStaggeredEffect
         case scmStaggeredP, scmStaggeredMedian, scmStaggeredEventsPath
         case scmStaggeredPoints
+        case worldModelPath, worldRolloutPath, worldRolloutSummaryPath
+        case worldRolloutSpecies, worldRolloutSteps, worldRolloutPrimary
+        case worldRolloutMeanDiff, worldRolloutPct
+        case worldRolloutCertRC, worldRolloutCertRho, worldRolloutCertReduction
+        case worldRolloutCertReliable
         case scmLooPath
         case scmUncertaintyPath, scmUncertaintyMethodDone
         case scmUncertaintyPct, scmUncertaintyATT, scmUncertaintyPost
@@ -741,6 +770,23 @@ extension SessionState {
         worldModelInteractions = try c.decodeIfPresent(Bool.self, forKey: .worldModelInteractions) ?? false
         worldModelUnpaired = try c.decodeIfPresent(Bool.self, forKey: .worldModelUnpaired) ?? false
         worldModelSeed = try c.decodeIfPresent(Int.self, forKey: .worldModelSeed) ?? 0
+        worldRolloutStart =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutStart) ?? ""
+        worldRolloutEnd = try c.decodeIfPresent(String.self, forKey: .worldRolloutEnd) ?? ""
+        worldRolloutScenario =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutScenario) ?? ""
+        worldRolloutScale =
+            try c.decodeIfPresent(Double.self, forKey: .worldRolloutScale) ?? 1.0
+        worldRolloutShifts =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutShifts) ?? ""
+        worldRolloutSpeciesScale =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutSpeciesScale) ?? ""
+        worldRolloutBoots =
+            try c.decodeIfPresent(Int.self, forKey: .worldRolloutBoots) ?? 0
+        worldRolloutBlockHours =
+            try c.decodeIfPresent(Int.self, forKey: .worldRolloutBlockHours) ?? 24
+        worldRolloutCarryover =
+            try c.decodeIfPresent(Bool.self, forKey: .worldRolloutCarryover) ?? true
         chemCutoffDays = try c.decodeIfPresent(Double.self, forKey: .chemCutoffDays) ?? 0.0
         chemSplits = try c.decodeIfPresent(Int.self, forKey: .chemSplits) ?? 0
         chemLogTransform = try c.decodeIfPresent(Bool.self, forKey: .chemLogTransform) ?? false
@@ -933,6 +979,25 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .scmStaggeredEventsPath)
         scmStaggeredPoints =
             try c.decodeIfPresent([StaggeredEventPoint].self, forKey: .scmStaggeredPoints) ?? []
+        worldModelPath = try c.decodeIfPresent(String.self, forKey: .worldModelPath)
+        worldRolloutPath = try c.decodeIfPresent(String.self, forKey: .worldRolloutPath)
+        worldRolloutSummaryPath =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutSummaryPath)
+        worldRolloutSpecies =
+            try c.decodeIfPresent([String].self, forKey: .worldRolloutSpecies) ?? []
+        worldRolloutSteps =
+            try c.decodeIfPresent(Int.self, forKey: .worldRolloutSteps) ?? 0
+        worldRolloutPrimary =
+            try c.decodeIfPresent(String.self, forKey: .worldRolloutPrimary) ?? ""
+        worldRolloutMeanDiff =
+            try c.decodeIfPresent(Double.self, forKey: .worldRolloutMeanDiff)
+        worldRolloutPct = try c.decodeIfPresent(Double.self, forKey: .worldRolloutPct)
+        worldRolloutCertRC = try c.decodeIfPresent(Double.self, forKey: .worldRolloutCertRC)
+        worldRolloutCertRho = try c.decodeIfPresent(Double.self, forKey: .worldRolloutCertRho)
+        worldRolloutCertReduction =
+            try c.decodeIfPresent(Double.self, forKey: .worldRolloutCertReduction)
+        worldRolloutCertReliable =
+            try c.decodeIfPresent(Bool.self, forKey: .worldRolloutCertReliable) ?? false
         scmLooPath = try c.decodeIfPresent(String.self, forKey: .scmLooPath)
         scmUncertaintyPath = try c.decodeIfPresent(String.self, forKey: .scmUncertaintyPath)
         scmUncertaintyMethodDone =
@@ -1187,6 +1252,15 @@ extension AppModel {
             worldModelInteractions: worldModelInteractions,
             worldModelUnpaired: worldModelUnpaired,
             worldModelSeed: worldModelSeed,
+            worldRolloutStart: worldRolloutStart,
+            worldRolloutEnd: worldRolloutEnd,
+            worldRolloutScenario: worldRolloutScenario,
+            worldRolloutScale: worldRolloutScale,
+            worldRolloutShifts: worldRolloutShifts,
+            worldRolloutSpeciesScale: worldRolloutSpeciesScale,
+            worldRolloutBoots: worldRolloutBoots,
+            worldRolloutBlockHours: worldRolloutBlockHours,
+            worldRolloutCarryover: worldRolloutCarryover,
             chemCutoffDays: chemCutoffDays,
             chemSplits: chemSplits,
             chemLogTransform: chemLogTransform,
@@ -1357,6 +1431,18 @@ extension AppModel {
             scmStaggeredMedian: scmStaggeredMedian,
             scmStaggeredEventsPath: scmStaggeredEventsPath,
             scmStaggeredPoints: scmStaggeredPoints,
+            worldModelPath: worldModelPath,
+            worldRolloutPath: worldRolloutPath,
+            worldRolloutSummaryPath: worldRolloutSummaryPath,
+            worldRolloutSpecies: worldRolloutSpecies,
+            worldRolloutSteps: worldRolloutSteps,
+            worldRolloutPrimary: worldRolloutPrimary,
+            worldRolloutMeanDiff: worldRolloutMeanDiff,
+            worldRolloutPct: worldRolloutPct,
+            worldRolloutCertRC: worldRolloutCertRC,
+            worldRolloutCertRho: worldRolloutCertRho,
+            worldRolloutCertReduction: worldRolloutCertReduction,
+            worldRolloutCertReliable: worldRolloutCertReliable,
             scmLooPath: scmLooPath,
             scmUncertaintyPath: scmUncertaintyPath,
             scmUncertaintyMethodDone: scmUncertaintyMethodDone,
@@ -1672,6 +1758,15 @@ extension AppModel {
         worldModelInteractions = state.worldModelInteractions
         worldModelUnpaired = state.worldModelUnpaired
         worldModelSeed = state.worldModelSeed
+        worldRolloutStart = state.worldRolloutStart
+        worldRolloutEnd = state.worldRolloutEnd
+        worldRolloutScenario = state.worldRolloutScenario
+        worldRolloutScale = state.worldRolloutScale
+        worldRolloutShifts = state.worldRolloutShifts
+        worldRolloutSpeciesScale = state.worldRolloutSpeciesScale
+        worldRolloutBoots = state.worldRolloutBoots
+        worldRolloutBlockHours = state.worldRolloutBlockHours
+        worldRolloutCarryover = state.worldRolloutCarryover
         chemCutoffDays = state.chemCutoffDays
         chemSplits = state.chemSplits
         chemLogTransform = state.chemLogTransform
@@ -1842,6 +1937,18 @@ extension AppModel {
         scmStaggeredMedian = state.scmStaggeredMedian
         scmStaggeredEventsPath = state.scmStaggeredEventsPath
         scmStaggeredPoints = state.scmStaggeredPoints
+        worldModelPath = state.worldModelPath
+        worldRolloutPath = state.worldRolloutPath
+        worldRolloutSummaryPath = state.worldRolloutSummaryPath
+        worldRolloutSpecies = state.worldRolloutSpecies
+        worldRolloutSteps = state.worldRolloutSteps
+        worldRolloutPrimary = state.worldRolloutPrimary
+        worldRolloutMeanDiff = state.worldRolloutMeanDiff
+        worldRolloutPct = state.worldRolloutPct
+        worldRolloutCertRC = state.worldRolloutCertRC
+        worldRolloutCertRho = state.worldRolloutCertRho
+        worldRolloutCertReduction = state.worldRolloutCertReduction
+        worldRolloutCertReliable = state.worldRolloutCertReliable
         scmLooPath = state.scmLooPath
         scmUncertaintyPath = state.scmUncertaintyPath
         scmUncertaintyMethodDone = state.scmUncertaintyMethodDone

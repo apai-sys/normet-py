@@ -1543,6 +1543,84 @@ def test_the_honest_did_bounds_report_both_breakdowns(bridge, tmp_path):
         bridge._scm_honest_did({"path": str(path), "date_col": "when", "cutoff": "2023-08-01"})
 
 
+def _world_model_archive(tmp_path):
+    from normet import make_synthetic_benchmark
+    from normet.world_model import WorldModelConfig
+    from normet.world_model.latent_wm import SeparableWorldModel
+
+    bm = make_synthetic_benchmark(
+        "F2_multiplicative",
+        n_days=40,
+        event_start_day=24,
+        event_duration_days=4,
+        event_reduction_pct=45.0,
+        noise_sd=0.8,
+        seed=23,
+    )
+    table = tmp_path / "wm_table.csv"
+    bm.df.to_csv(table, index=False)
+    model = SeparableWorldModel(WorldModelConfig(backend="separable", seed=23)).fit(
+        bm.df, bm.target, bm.met_covariates
+    )
+    archive = tmp_path / "wm_model.json.gz"
+    model.save(archive)
+    return table, archive, bm
+
+
+def test_the_world_rollout_keeps_the_record_and_ablates_its_disturbance(bridge, tmp_path):
+    table, archive, bm = _world_model_archive(tmp_path)
+    species = bm.target
+    params = {
+        "path": str(table),
+        "model": str(archive),
+        "start": str(bm.event_start),
+        "end": str(bm.event_end),
+    }
+    identity = bridge._world_rollout(dict(params))
+    assert Path(identity["path"]).name == "world_rollout.csv"
+    assert identity["species"] == [species]
+    assert identity["primary_species"] == species
+    assert identity["n_steps"] > 24
+    # With the fitted disturbance kept and no weather shift, the counterfactual
+    # is the record: the rollout is an identity, not a new model.
+    assert identity["mean_diff"] == pytest.approx(0.0, abs=1e-6)
+    assert f"{species}_actual" in identity["table"]["columns"]
+    assert f"{species}_counterfactual" in identity["table"]["columns"]
+    # The chart payload is the same file, already reduced to drawable arrays.
+    assert f"{species}_actual" in identity["series"]["columns"]
+    assert identity["series"]["rows"] == identity["n_steps"]
+    summary = json.loads(Path(identity["summary_path"]).read_text())
+    assert summary["summary_metrics"]["primary_species"] == species
+    assert summary["separability_certificate"]["reliable"] in (True, False)
+    wide = pd.read_csv(identity["path"])
+    assert len(wide) == identity["n_steps"]
+    assert wide[f"{species}_actual"].sub(wide[f"{species}_counterfactual"]).abs().max() < 1e-6
+
+    # Removing the disturbance and diluting the wind lowers the window: the
+    # two knobs act on different parts of the counterfactual.
+    ablate = bridge._world_rollout(
+        {**params, "disturbance_scale": 0, "met_shifts": "ws=*1.8", "n_boot": 20}
+    )
+    assert ablate["mean_diff"] > 1
+    assert ablate["pct_change"] < -10
+    assert ablate["certificate"]["reliable"] in (True, False)
+    banded = pd.read_csv(ablate["path"])
+    assert {f"{species}_p10", f"{species}_p90"} <= set(banded.columns)
+
+    # A structured shift says the same thing as the string form.
+    as_map = bridge._world_rollout(
+        {**params, "disturbance_scale": 0, "met_shifts": {"ws": ["*", 1.8]}}
+    )
+    assert as_map["mean_counterfactual"] == pytest.approx(ablate["mean_counterfactual"], rel=1e-9)
+
+    with pytest.raises(ValueError, match="saved world model"):
+        bridge._world_rollout({**params, "model": ""})
+    with pytest.raises(ValueError, match="start and end"):
+        bridge._world_rollout({"path": str(table), "model": str(archive)})
+    with pytest.raises(ValueError, match="COL="):
+        bridge._world_rollout({**params, "met_shifts": "ws*1.8"})
+
+
 def _staggered_panel(tmp_path):
     dates = pd.date_range("2023-01-01", periods=120, freq="D")
     rng = np.random.default_rng(5)
