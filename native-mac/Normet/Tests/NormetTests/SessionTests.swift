@@ -375,6 +375,12 @@ struct SessionTests {
         state.trajPhysics = false
         state.trajMinHours = 24
         state.trajRegionFile = "/data/regions.geojson"
+        state.trajRegionFiles = "belt=/data/belt.geojson"
+        state.physicsBLHFactor = "0.5"
+        state.physicsMinBLH = "50"
+        state.physicsFallbackOn = false
+        state.physicsFallbackHeight = 800.0
+        state.physicsHorizons = true
         state.receptorSeries = "/data/series.csv"
         state.receptorValueCol = "normalised"
         state.receptorMethod = "wpscf"
@@ -392,6 +398,10 @@ struct SessionTests {
         state.hysplitHoursBack = 48
         state.hysplitWorkers = 2
         state.hysplitMinHours = 48
+        state.hysplitSiteList = "A, 1, 2"
+        state.hysplitHeights = "100, 500"
+        state.hysplitDiagPressure = false
+        state.hysplitDiagTemp = false
         state.gdasOnMissing = "error"
         state.hysplitFeaturesPath = "/runs/hysplit_features.csv"
         state.hysplitFeaturesRows = 14
@@ -683,6 +693,16 @@ struct SessionTests {
         #expect(json["footprintBLHCoupled"] as? Bool == false)
         #expect(json["footprintDecayHours"] as? String == "18")
         #expect(json["footprintScavenging"] as? String == "0.2")
+        #expect(json["trajRegionFiles"] as? String == "belt=/data/belt.geojson")
+        #expect(json["physicsBLHFactor"] as? String == "0.5")
+        #expect(json["physicsMinBLH"] as? String == "50")
+        #expect(json["physicsFallbackOn"] as? Bool == false)
+        #expect(json["physicsFallbackHeight"] as? Double == 800.0)
+        #expect(json["physicsHorizons"] as? Bool == true)
+        #expect(json["hysplitSiteList"] as? String == "A, 1, 2")
+        #expect(json["hysplitHeights"] as? String == "100, 500")
+        #expect(json["hysplitDiagPressure"] as? Bool == false)
+        #expect(json["hysplitDiagRainfall"] as? Bool == true)
         #expect(json["footprintPath"] as? String == "/runs/footprint_matrix.csv")
         #expect(json["footprintTimes"] as? Int == 72)
         #expect(json["footprintRegions"] as? [String] == ["urban", "rural"])
@@ -867,6 +887,16 @@ struct SessionTests {
         #expect(
             state.footprintBLHCoupled && state.footprintDecayHours == ""
                 && state.footprintScavenging == "")
+        #expect(
+            state.trajRegionFiles == "" && state.physicsBLHFactor == ""
+                && state.physicsMinBLH == "")
+        #expect(
+            state.physicsFallbackOn && state.physicsFallbackHeight == 1500.0
+                && !state.physicsHorizons)
+        #expect(
+            state.hysplitSiteList == "" && state.hysplitHeights == ""
+                && state.hysplitDiagPressure && state.hysplitDiagRainfall
+                && state.hysplitDiagBLH && state.hysplitDiagRH && state.hysplitDiagTemp)
         #expect(state.footprintPath == nil && state.footprintTimes == 0)
         #expect(state.footprintRegions == [])
         #expect(state.inversionMatrix == nil && state.inversionSeries == nil)

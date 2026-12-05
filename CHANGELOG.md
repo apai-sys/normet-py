@@ -7,6 +7,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **HYSPLIT trajectories expose the full physical model.** The Transport
+  page's back-trajectory card now runs several receptors (one `NAME, lat,
+  lon` per line, each tagged in the features table), several start
+  heights, and any subset of the tdump diagnostics (pressure, rainfall,
+  BLH, RH, temperature; none ticked writes no diagnostics). A shared
+  *Trajectory physics* card carries one set of Layer-1 dials into
+  generation, the feature build, the footprint matrix and the receptor
+  grid alike: boundary-layer coupling with its factor and minimum mixing
+  depth, the fallback height (switched off it is sent as null), decay,
+  wet scavenging and the fixed 0–12 / 12–36 / 36–72 h multi-scale
+  horizons. Source-region files combine like the Qt window's table — any
+  number of `NAME=path` (or bare path) rows beside the single picker,
+  with a single-region file taking its row's name and a multi-region
+  file prefixing its feature names with it; the legacy single file keeps
+  its unprefixed names, so an old session's tables are unchanged. The
+  bridge forwards every dial only when named, preserving the engine's
+  defaults for callers that omit them. Settings persist in sessions.
 - **Site embedding diagnostics reach every surface.** `normet embed-sites
   INPUT --out DIR` embeds each site's target series with Chronos-2
   (`nm.embed_multisite`), scores the silhouette against the number of

@@ -1450,6 +1450,110 @@ struct RunSettingsTests {
         #expect(model.footprintMatrixParams()?["scavenging_coeff"] == nil)
     }
 
+    @Test func the_hysplit_cards_share_physics_sites_and_region_files() throws {
+        let model = model()
+        model.clusterTdumps = "/data/tdump_*"
+        model.trajRegionFile = "/data/regions.geojson"
+
+        // One physics block reaches every consumer. A switched-off fallback
+        // is passed as null (the engine tells it from an omission); the
+        // multi-scale horizons only go to the two calls that take them.
+        model.physicsBLHFactor = " 0.5 "
+        model.physicsMinBLH = "50"
+        model.physicsFallbackOn = false
+        model.physicsHorizons = true
+        let build = try #require(model.trajectoryFeaturesParams())
+        #expect(build["blh_factor"] == .double(0.5))
+        #expect(build["min_blh_m"] == .double(50))
+        #expect(build["fallback_height_m"] == .null)
+        #expect(
+            build["horizons_h"]
+                == .array([
+                    .array([.double(0), .double(12)]),
+                    .array([.double(12), .double(36)]),
+                    .array([.double(36), .double(72)]),
+                ]))
+        let footprint = try #require(model.footprintMatrixParams())
+        #expect(footprint["horizons_h"] == nil)
+        #expect(footprint["blh_factor"] == .double(0.5))
+        model.receptorSeries = "/data/series.csv"
+        let grid = try #require(model.receptorGridParams())
+        #expect(grid["horizons_h"] == nil)
+        #expect(grid["fallback_height_m"] == .null)
+
+        // Extra region files become named rows; the single picker stays the
+        // first file, so a session without extras keeps its legacy key.
+        model.trajRegionFiles = "belt=/data/belt.geojson\n/data/north.json\n"
+        let merged = try #require(model.trajectoryFeaturesParams())
+        #expect(
+            merged["region_files"]
+                == .array([
+                    .object([
+                        "name": .string("regions"), "path": .string("/data/regions.geojson"),
+                    ]),
+                    .object([
+                        "name": .string("belt"), "path": .string("/data/belt.geojson"),
+                    ]),
+                    .object([
+                        "name": .string("north"), "path": .string("/data/north.json"),
+                    ]),
+                ]))
+        #expect(merged["region_file"] == nil)
+        model.trajRegionFiles = "belt"
+        #expect(
+            model.trajectoryFeaturesParams()?["region_files"]
+                == .array([
+                    .object([
+                        "name": .string("regions"), "path": .string("/data/regions.geojson"),
+                    ]),
+                    .object(["name": .string("belt"), "path": .string("belt")]),
+                ]))
+        model.trajRegionFiles = "= /data/belt.geojson"
+        #expect(model.trajectoryFeaturesParams() == nil)
+
+        // Generation: several sites, extra heights and the diagnostic list.
+        model.hysplitExec = "/opt/hysplit/hyts_std"
+        model.hysplitMetDir = "/data/met"
+        model.hysplitFrom = "2020-01-01"
+        model.hysplitTo = "2020-01-02"
+        model.hysplitLat = "41.39"
+        model.hysplitLon = "2.17"
+        model.hysplitSiteList = "Barcelona, 41.39, 2.17\nMadrid, 40.42, -3.70"
+        model.hysplitHeights = "100, 500"
+        model.hysplitDiagRH = false
+        let run = try #require(model.backTrajectoryParams())
+        #expect(
+            run["sites"]
+                == .array([
+                    .object([
+                        "site": .string("Barcelona"), "lat": .double(41.39),
+                        "lon": .double(2.17),
+                    ]),
+                    .object([
+                        "site": .string("Madrid"), "lat": .double(40.42), "lon": .double(-3.70),
+                    ]),
+                ]))
+        #expect(run["lat"] == nil && run["lon"] == nil)
+        #expect(run["heights_m"] == .array([.double(100), .double(500)]))
+        #expect(
+            run["diagnostics"]
+                == .array([
+                    .string("pressure"), .string("rainfall"), .string("blh"), .string("temp"),
+                ]))
+        #expect(run["horizons_h"] != nil)
+        #expect(run["fallback_height_m"] == .null)
+
+        // An empty site box falls back to the single lat/lon fields; a
+        // duplicate name or a bad height line disables the run.
+        model.hysplitSiteList = ""
+        #expect(model.backTrajectoryParams()?["lat"] == .double(41.39))
+        model.hysplitSiteList = "A, 1, 2\nA, 3, 4"
+        #expect(model.backTrajectoryParams() == nil)
+        model.hysplitSiteList = ""
+        model.hysplitHeights = "100, high"
+        #expect(model.backTrajectoryParams() == nil)
+    }
+
     @Test func the_source_inversion_reads_the_matrix_and_the_series() throws {
         let model = model()
         #expect(model.sourceInversionParams() == nil)

@@ -912,12 +912,24 @@ final class AppModel {
     var trajPhysics = true
     var trajMinHours = 0
     var trajRegionFile: String?
-    /// The footprint matrix's physics dials: whether endpoints follow the
-    /// boundary-layer coupling, and optional decay/scavenging constants
-    /// (empty strings leave the engine's defaults).
+    /// The trajectory cards' shared physics dials: one set, as the Qt
+    /// window has one physics form. Empty factor / minimum-BLH strings
+    /// take the engine's defaults; the fallback height can be switched
+    /// off (sent as null, which the engine distinguishes from an
+    /// omission), and the multi-scale horizons are the fixed 0–12 /
+    /// 12–36 / 36–72 h bins.
     var footprintBLHCoupled = true
     var footprintDecayHours = ""
     var footprintScavenging = ""
+    var physicsBLHFactor = ""
+    var physicsMinBLH = ""
+    var physicsFallbackOn = true
+    var physicsFallbackHeight = 1500.0
+    var physicsHorizons = false
+    /// Extra source-region files, one NAME=path (or bare path) per line;
+    /// the Build card's single picker stays the first file, exactly as
+    /// before, so a session without extras reproduces its old tables.
+    var trajRegionFiles = ""
     var receptorSeries: String?
     var receptorValueCol = "value"
     var receptorMethod = "wcwt"
@@ -980,6 +992,17 @@ final class AppModel {
     var hysplitHoursBack = 72
     var hysplitWorkers = 1
     var hysplitMinHours = 0
+    /// Generate-step extras: more receptor sites (NAME, lat, lon per
+    /// line; empty keeps the single lat/lon fields), extra start heights,
+    /// and the tdump diagnostics to record. They mirror the Qt window's
+    /// receptor table, multi-heights line and diagnostic checks.
+    var hysplitSiteList = ""
+    var hysplitHeights = ""
+    var hysplitDiagPressure = true
+    var hysplitDiagRainfall = true
+    var hysplitDiagBLH = true
+    var hysplitDiagRH = true
+    var hysplitDiagTemp = true
     var gdasOnMissing = "warn"
     var gdasMissing: [String] = []
     var gdasKnown = true
@@ -5255,41 +5278,114 @@ final class AppModel {
         scmDonors = keep.joined(separator: ", ")
     }
 
-    /// The trajectory feature build's parameters; nil until the cluster
-    /// card names the tdump files (or their glob).
-    func trajectoryFeaturesParams() -> [String: JSONValue]? {
-        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
-        guard !tdumps.isEmpty else { return nil }
+    /// The shared HYSPLIT physics block (the Qt window's one physics
+    /// form): BLH coupling, its factor and floor, the fallback height
+    /// (switched off it is sent as null — the engine distinguishes that
+    /// from an omission) and optional decay/scavenging. Empty strings
+    /// keep the engine's defaults.
+    private func physicsParams() -> [String: JSONValue] {
         var params: [String: JSONValue] = [
-            "tdumps": .string(tdumps),
-            "prefix": .string(trajPrefix.isEmpty ? "traj_" : trajPrefix),
-            "physics": .bool(trajPhysics),
-        ]
-        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
-        if let region = trajRegionFile, !region.isEmpty {
-            params["region_file"] = .string(region)
-        }
-        return params
-    }
-
-    /// The footprint matrix reads the trajectories and the region file the
-    /// Build card names; the physics dials are optional, so empty decay /
-    /// scavenging lines take the engine's defaults.
-    func footprintMatrixParams() -> [String: JSONValue]? {
-        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
-        guard !tdumps.isEmpty, let region = trajRegionFile, !region.isEmpty else { return nil }
-        var params: [String: JSONValue] = [
-            "tdumps": .string(tdumps),
-            "region_file": .string(region),
             "blh_coupled": .bool(footprintBLHCoupled),
+            "fallback_height_m": physicsFallbackOn ? .double(physicsFallbackHeight) : .null,
         ]
-        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        let factor = physicsBLHFactor.trimmingCharacters(in: .whitespaces)
+        if let value = Double(factor), value > 0 { params["blh_factor"] = .double(value) }
+        let minBLH = physicsMinBLH.trimmingCharacters(in: .whitespaces)
+        if let value = Double(minBLH), value > 0 { params["min_blh_m"] = .double(value) }
         if let decay = Double(footprintDecayHours.trimmingCharacters(in: .whitespaces)) {
             params["decay_hours"] = .double(decay)
         }
         if let scavenging = Double(footprintScavenging.trimmingCharacters(in: .whitespaces)) {
             params["scavenging_coeff"] = .double(scavenging)
         }
+        return params
+    }
+
+    /// The fixed multi-scale horizon bins, only when the card asks for
+    /// them. The footprint matrix and the receptor grid take no horizon
+    /// argument, so they merge only ``physicsParams``.
+    private func horizonParams() -> [String: JSONValue] {
+        guard physicsHorizons else { return [:] }
+        return [
+            "horizons_h": .array([
+                .array([.double(0), .double(12)]),
+                .array([.double(12), .double(36)]),
+                .array([.double(36), .double(72)]),
+            ])
+        ]
+    }
+
+    /// Source-region files. With no extras the single picker keeps the
+    /// legacy ``region_file`` key, so a session without extras rebuilds
+    /// its old tables bit-identically; with extras every file becomes a
+    /// named row, as the Qt window's region-file table entries are.
+    private func regionFileParams() -> [String: JSONValue]? {
+        var entries: [JSONValue] = []
+        var sawExtras = false
+        for line in trajRegionFiles.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            sawExtras = true
+            let parts = trimmed.split(
+                separator: "=", maxSplits: 1, omittingEmptySubsequences: false
+            ).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+                entries.append(.object(["name": .string(parts[0]), "path": .string(parts[1])]))
+            } else if parts.count == 1, !parts[0].isEmpty {
+                entries.append(
+                    .object([
+                        "name": .string(Self.fileStem(parts[0])), "path": .string(parts[0]),
+                    ]))
+            } else {
+                return nil
+            }
+        }
+        if !sawExtras {
+            if let region = trajRegionFile, !region.isEmpty {
+                return ["region_file": .string(region)]
+            }
+            return [:]
+        }
+        if let region = trajRegionFile, !region.isEmpty {
+            entries.insert(
+                .object(["name": .string(Self.fileStem(region)), "path": .string(region)]),
+                at: 0)
+        }
+        return entries.isEmpty ? [:] : ["region_files": .array(entries)]
+    }
+
+    private static func fileStem(_ path: String) -> String {
+        URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+
+    /// The trajectory feature build's parameters; nil until the cluster
+    /// card names the tdump files (or their glob).
+    func trajectoryFeaturesParams() -> [String: JSONValue]? {
+        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
+        guard !tdumps.isEmpty, let regions = regionFileParams() else { return nil }
+        var params: [String: JSONValue] = [
+            "tdumps": .string(tdumps),
+            "prefix": .string(trajPrefix.isEmpty ? "traj_" : trajPrefix),
+            "physics": .bool(trajPhysics),
+        ]
+        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        params.merge(regions) { _, new in new }
+        params.merge(physicsParams()) { _, new in new }
+        params.merge(horizonParams()) { _, new in new }
+        return params
+    }
+
+    /// The footprint matrix reads the trajectories and every region file
+    /// the Build card names; the shared physics dials ride along.
+    func footprintMatrixParams() -> [String: JSONValue]? {
+        let tdumps = clusterTdumps.trimmingCharacters(in: .whitespaces)
+        guard !tdumps.isEmpty, let regions = regionFileParams(), !regions.isEmpty else {
+            return nil
+        }
+        var params: [String: JSONValue] = ["tdumps": .string(tdumps)]
+        if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        params.merge(regions) { _, new in new }
+        params.merge(physicsParams()) { _, new in new }
         return params
     }
 
@@ -5362,6 +5458,7 @@ final class AppModel {
             "min_count": .int(receptorMinCount),
         ]
         if trajMinHours > 0 { params["min_hours"] = .double(Double(trajMinHours)) }
+        params.merge(physicsParams()) { _, new in new }
         return params
     }
 
@@ -5427,14 +5524,65 @@ final class AppModel {
         ]
     }
 
-    /// The back-trajectory run: one receptor, every step-hour between the
-    /// two dates. The executable and the ARL folder are the user's, so the
-    /// card stays disabled until both are named.
+    /// The receptors named as ``NAME, lat, lon`` lines; an empty box means
+    /// the single lat/lon fields, and a malformed line makes the request
+    /// nil so the card says why instead of running a half-specified site.
+    private func hysplitSiteRows() -> [[String: JSONValue]]? {
+        let text = hysplitSiteList.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return [] }
+        var rows: [[String: JSONValue]] = []
+        var names = Set<String>()
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            let parts = trimmed.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 3, !parts[0].isEmpty,
+                let lat = Double(parts[1]), let lon = Double(parts[2]),
+                (-90.0...90.0).contains(lat), (-180.0...180.0).contains(lon),
+                names.insert(parts[0]).inserted
+            else { return nil }
+            rows.append([
+                "site": .string(parts[0]), "lat": .double(lat), "lon": .double(lon),
+            ])
+        }
+        return rows
+    }
+
+    /// The extra start heights, comma-separated; nil when one entry is not
+    /// a positive number.
+    private func hysplitHeightList() -> [Double]? {
+        let text = hysplitHeights.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return [] }
+        var heights: [Double] = []
+        for part in text.split(separator: ",") {
+            guard let value = Double(part.trimmingCharacters(in: .whitespaces)), value > 0
+            else { return nil }
+            heights.append(value)
+        }
+        return heights
+    }
+
+    /// The tdump diagnostics to record, in the Qt window's order; the
+    /// bridge writes SETUP.CFG from exactly this list (empty means none).
+    private func hysplitDiagnostics() -> [JSONValue] {
+        var picked: [JSONValue] = []
+        if hysplitDiagPressure { picked.append(.string("pressure")) }
+        if hysplitDiagRainfall { picked.append(.string("rainfall")) }
+        if hysplitDiagBLH { picked.append(.string("blh")) }
+        if hysplitDiagRH { picked.append(.string("rh")) }
+        if hysplitDiagTemp { picked.append(.string("temp")) }
+        return picked
+    }
+
+    /// The back-trajectory run: one or more receptors, every step-hour
+    /// between the two dates. The executable and the ARL folder are the
+    /// user's, so the card stays disabled until both are named.
     func backTrajectoryParams() -> [String: JSONValue]? {
         guard let exe = hysplitExec, !exe.isEmpty,
             let metDir = hysplitMetDir, !metDir.isEmpty,
             !hysplitFrom.isEmpty, !hysplitTo.isEmpty,
-            let lat = Double(hysplitLat), let lon = Double(hysplitLon)
+            let sites = hysplitSiteRows(), let heights = hysplitHeightList()
         else { return nil }
         var params: [String: JSONValue] = [
             "met_dir": .string(metDir),
@@ -5442,16 +5590,25 @@ final class AppModel {
             "date_from": .string(hysplitFrom),
             "date_to": .string(hysplitTo),
             "step_h": .int(max(1, hysplitStepH)),
-            "lat": .double(lat),
-            "lon": .double(lon),
             "height_m": .double(hysplitHeight),
             "hours_back": .int(hysplitHoursBack),
             "prefix": .string(trajPrefix.isEmpty ? "traj_" : trajPrefix),
             "physics": .bool(trajPhysics),
             "n_workers": .int(max(1, hysplitWorkers)),
+            "diagnostics": .array(hysplitDiagnostics()),
         ]
+        if sites.isEmpty {
+            guard let lat = Double(hysplitLat), let lon = Double(hysplitLon) else { return nil }
+            params["lat"] = .double(lat)
+            params["lon"] = .double(lon)
+        } else {
+            params["sites"] = .array(sites.map { .object($0) })
+        }
+        if !heights.isEmpty { params["heights_m"] = .array(heights.map { .double($0) }) }
         if let work = hysplitWorkDir, !work.isEmpty { params["work_dir"] = .string(work) }
         if hysplitMinHours > 0 { params["min_hours"] = .int(hysplitMinHours) }
+        params.merge(physicsParams()) { _, new in new }
+        params.merge(horizonParams()) { _, new in new }
         return params
     }
 

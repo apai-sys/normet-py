@@ -334,9 +334,15 @@ struct SessionState: Codable, Sendable, Equatable {
     var trajPhysics = true
     var trajMinHours = 0
     var trajRegionFile: String?
+    var trajRegionFiles = ""
     var footprintBLHCoupled = true
     var footprintDecayHours = ""
     var footprintScavenging = ""
+    var physicsBLHFactor = ""
+    var physicsMinBLH = ""
+    var physicsFallbackOn = true
+    var physicsFallbackHeight = 1500.0
+    var physicsHorizons = false
     var receptorSeries: String?
     var receptorValueCol = "value"
     var receptorMethod = "wcwt"
@@ -363,6 +369,13 @@ struct SessionState: Codable, Sendable, Equatable {
     var hysplitHoursBack = 72
     var hysplitWorkers = 1
     var hysplitMinHours = 0
+    var hysplitSiteList = ""
+    var hysplitHeights = ""
+    var hysplitDiagPressure = true
+    var hysplitDiagRainfall = true
+    var hysplitDiagBLH = true
+    var hysplitDiagRH = true
+    var hysplitDiagTemp = true
     var gdasOnMissing = "warn"
 
     // The results a session was showing, not only its settings: each
@@ -616,8 +629,10 @@ extension SessionState {
         case scmStaggeredTreated, scmStaggeredCutoffs, scmStaggeredIncludeNYT
         case scmStaggeredHorizon, scmStaggeredBackend
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
-        case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
+        case trajPrefix, trajPhysics, trajMinHours, trajRegionFile, trajRegionFiles
         case footprintBLHCoupled, footprintDecayHours, footprintScavenging
+        case physicsBLHFactor, physicsMinBLH, physicsFallbackOn
+        case physicsFallbackHeight, physicsHorizons
         case receptorSeries, receptorValueCol, receptorMethod
         case receptorGridRes, receptorMinCount
         case inversionMatrix, inversionSeries, inversionValueCol
@@ -626,6 +641,8 @@ extension SessionState {
         case hysplitExec, hysplitMetDir, hysplitWorkDir
         case hysplitFrom, hysplitTo, hysplitStepH, hysplitLat, hysplitLon
         case hysplitHeight, hysplitHoursBack, hysplitWorkers, hysplitMinHours
+        case hysplitSiteList, hysplitHeights, hysplitDiagPressure, hysplitDiagRainfall
+        case hysplitDiagBLH, hysplitDiagRH, hysplitDiagTemp
         case gdasOnMissing
         case imputePath, imputeFilled, screenPath, lagSummaryPath
         case clusterSummaryPath, clusterCentroidsPath, clusterLabelsPath
@@ -1055,12 +1072,22 @@ extension SessionState {
         trajPhysics = try c.decodeIfPresent(Bool.self, forKey: .trajPhysics) ?? true
         trajMinHours = try c.decodeIfPresent(Int.self, forKey: .trajMinHours) ?? 0
         trajRegionFile = try c.decodeIfPresent(String.self, forKey: .trajRegionFile)
+        trajRegionFiles = try c.decodeIfPresent(String.self, forKey: .trajRegionFiles) ?? ""
         footprintBLHCoupled =
             try c.decodeIfPresent(Bool.self, forKey: .footprintBLHCoupled) ?? true
         footprintDecayHours =
             try c.decodeIfPresent(String.self, forKey: .footprintDecayHours) ?? ""
         footprintScavenging =
             try c.decodeIfPresent(String.self, forKey: .footprintScavenging) ?? ""
+        physicsBLHFactor =
+            try c.decodeIfPresent(String.self, forKey: .physicsBLHFactor) ?? ""
+        physicsMinBLH = try c.decodeIfPresent(String.self, forKey: .physicsMinBLH) ?? ""
+        physicsFallbackOn =
+            try c.decodeIfPresent(Bool.self, forKey: .physicsFallbackOn) ?? true
+        physicsFallbackHeight =
+            try c.decodeIfPresent(Double.self, forKey: .physicsFallbackHeight) ?? 1500.0
+        physicsHorizons =
+            try c.decodeIfPresent(Bool.self, forKey: .physicsHorizons) ?? false
         receptorSeries = try c.decodeIfPresent(String.self, forKey: .receptorSeries)
         receptorValueCol = try c.decodeIfPresent(String.self, forKey: .receptorValueCol) ?? "value"
         receptorMethod = try c.decodeIfPresent(String.self, forKey: .receptorMethod) ?? "wcwt"
@@ -1092,6 +1119,15 @@ extension SessionState {
         hysplitHoursBack = try c.decodeIfPresent(Int.self, forKey: .hysplitHoursBack) ?? 72
         hysplitWorkers = try c.decodeIfPresent(Int.self, forKey: .hysplitWorkers) ?? 1
         hysplitMinHours = try c.decodeIfPresent(Int.self, forKey: .hysplitMinHours) ?? 0
+        hysplitSiteList = try c.decodeIfPresent(String.self, forKey: .hysplitSiteList) ?? ""
+        hysplitHeights = try c.decodeIfPresent(String.self, forKey: .hysplitHeights) ?? ""
+        hysplitDiagPressure =
+            try c.decodeIfPresent(Bool.self, forKey: .hysplitDiagPressure) ?? true
+        hysplitDiagRainfall =
+            try c.decodeIfPresent(Bool.self, forKey: .hysplitDiagRainfall) ?? true
+        hysplitDiagBLH = try c.decodeIfPresent(Bool.self, forKey: .hysplitDiagBLH) ?? true
+        hysplitDiagRH = try c.decodeIfPresent(Bool.self, forKey: .hysplitDiagRH) ?? true
+        hysplitDiagTemp = try c.decodeIfPresent(Bool.self, forKey: .hysplitDiagTemp) ?? true
         gdasOnMissing = try c.decodeIfPresent(String.self, forKey: .gdasOnMissing) ?? "warn"
         imputePath = try c.decodeIfPresent(String.self, forKey: .imputePath)
         imputeFilled = try c.decodeIfPresent(Int.self, forKey: .imputeFilled) ?? 0
@@ -1627,9 +1663,15 @@ extension AppModel {
             trajPhysics: trajPhysics,
             trajMinHours: trajMinHours,
             trajRegionFile: trajRegionFile,
+            trajRegionFiles: trajRegionFiles,
             footprintBLHCoupled: footprintBLHCoupled,
             footprintDecayHours: footprintDecayHours,
             footprintScavenging: footprintScavenging,
+            physicsBLHFactor: physicsBLHFactor,
+            physicsMinBLH: physicsMinBLH,
+            physicsFallbackOn: physicsFallbackOn,
+            physicsFallbackHeight: physicsFallbackHeight,
+            physicsHorizons: physicsHorizons,
             receptorSeries: receptorSeries,
             receptorValueCol: receptorValueCol,
             receptorMethod: receptorMethod,
@@ -1656,6 +1698,13 @@ extension AppModel {
             hysplitHoursBack: hysplitHoursBack,
             hysplitWorkers: hysplitWorkers,
             hysplitMinHours: hysplitMinHours,
+            hysplitSiteList: hysplitSiteList,
+            hysplitHeights: hysplitHeights,
+            hysplitDiagPressure: hysplitDiagPressure,
+            hysplitDiagRainfall: hysplitDiagRainfall,
+            hysplitDiagBLH: hysplitDiagBLH,
+            hysplitDiagRH: hysplitDiagRH,
+            hysplitDiagTemp: hysplitDiagTemp,
             gdasOnMissing: gdasOnMissing,
             imputePath: imputePath,
             imputeFilled: imputeFilled,
@@ -2212,9 +2261,15 @@ extension AppModel {
         trajPhysics = state.trajPhysics
         trajMinHours = state.trajMinHours
         trajRegionFile = state.trajRegionFile
+        trajRegionFiles = state.trajRegionFiles
         footprintBLHCoupled = state.footprintBLHCoupled
         footprintDecayHours = state.footprintDecayHours
         footprintScavenging = state.footprintScavenging
+        physicsBLHFactor = state.physicsBLHFactor
+        physicsMinBLH = state.physicsMinBLH
+        physicsFallbackOn = state.physicsFallbackOn
+        physicsFallbackHeight = state.physicsFallbackHeight
+        physicsHorizons = state.physicsHorizons
         receptorSeries = state.receptorSeries
         receptorValueCol = state.receptorValueCol
         receptorMethod = state.receptorMethod
@@ -2241,6 +2296,13 @@ extension AppModel {
         hysplitHoursBack = state.hysplitHoursBack
         hysplitWorkers = state.hysplitWorkers
         hysplitMinHours = state.hysplitMinHours
+        hysplitSiteList = state.hysplitSiteList
+        hysplitHeights = state.hysplitHeights
+        hysplitDiagPressure = state.hysplitDiagPressure
+        hysplitDiagRainfall = state.hysplitDiagRainfall
+        hysplitDiagBLH = state.hysplitDiagBLH
+        hysplitDiagRH = state.hysplitDiagRH
+        hysplitDiagTemp = state.hysplitDiagTemp
         gdasOnMissing = state.gdasOnMissing
         imputePath = state.imputePath
         imputeFilled = state.imputeFilled

@@ -881,6 +881,7 @@ struct TransportPanel: View {
                 title: language.text("The engine's reading", "引擎的解读"),
                 text: model.inversionText, language: language)
             hysplitCard
+            physicsCard
             trajectoryFeaturesCard
             receptorGridCard
             footprintMatrixCard
@@ -899,8 +900,8 @@ struct TransportPanel: View {
         Card(
             language.text("HYSPLIT back-trajectories", "HYSPLIT 后向轨迹"),
             subtitle: language.text(
-                "Runs a local hyts_std over ARL meteorology for one receptor: every step-hour between the two dates becomes a back-trajectory, and the tdump files the cards below read are left in the work folder.",
-                "调用本机 hyts_std 与 ARL 气象文件生成单受体后向轨迹：两个日期之间每个步长小时一条，tdump 文件留在工作目录供下方卡片读取。")
+                "Runs a local hyts_std over ARL meteorology for one or more receptors: every step-hour between the two dates becomes a back-trajectory, and the tdump files the cards below read are left in the work folder.",
+                "调用本机 hyts_std 与 ARL 气象文件生成一个或多个受体的后向轨迹：两个日期之间每个步长小时一条，tdump 文件留在工作目录供下方卡片读取。")
         ) {
             FormRow(
                 language.text("Receptor", "受体"),
@@ -923,6 +924,63 @@ struct TransportPanel: View {
                     DecimalField(
                         label: language.text("Height", "高度"), value: $model.hysplitHeight)
                     caption(language.text("m AGL", "米（离地）"))
+                    caption(language.text("multi-heights", "多高度"))
+                    TextField("100, 500, 1000", text: $model.hysplitHeights)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 110)
+                }
+            }
+            FormRow(
+                language.text("More receptors", "更多受体"),
+                help: language.text(
+                    "One NAME, lat, lon per line. Each site runs in its own folder and is tagged in the features table; empty uses the lat/lon above, and the heights apply to every site.",
+                    "每行 NAME, lat, lon。每个站点在各自目录运行并在特征表中标记；留空使用上方经纬度，多高度对所有站点生效。")
+            ) {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.hysplitSiteList)
+                        .font(.callout.monospaced())
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                    if model.hysplitSiteList.isEmpty {
+                        Text("Barcelona, 41.39, 2.17")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(height: 54)
+                .well()
+            }
+            FormRow(
+                language.text("Record diagnostics", "记录诊断量"),
+                help: language.text(
+                    "Along-trajectory meteorology hyts_std writes into tdump — these feed the rain, BLH, RH, pressure and temperature feature columns. None ticked writes SETUP.CFG with no diagnostics.",
+                    "hyts_std 写入 tdump 的沿途气象——供降雨、BLH、RH、气压与温度特征列使用。全不勾选时 SETUP.CFG 不写诊断量。")
+            ) {
+                Flow(spacing: 6) {
+                    ToggleChip(
+                        text: language.text("Pressure", "气压"), on: model.hysplitDiagPressure,
+                        help: language.text("traj_pressure_mean", "traj_pressure_mean")
+                    ) { model.hysplitDiagPressure.toggle() }
+                    ToggleChip(
+                        text: language.text("Rainfall", "降雨"), on: model.hysplitDiagRainfall,
+                        help: language.text("traj_rain_sum", "traj_rain_sum")
+                    ) { model.hysplitDiagRainfall.toggle() }
+                    ToggleChip(
+                        text: language.text("BLH", "BLH"), on: model.hysplitDiagBLH,
+                        help: language.text("traj_blh_mean", "traj_blh_mean")
+                    ) { model.hysplitDiagBLH.toggle() }
+                    ToggleChip(
+                        text: language.text("RH", "RH"), on: model.hysplitDiagRH,
+                        help: language.text("traj_rh_mean", "traj_rh_mean")
+                    ) { model.hysplitDiagRH.toggle() }
+                    ToggleChip(
+                        text: language.text("Temp", "温度"), on: model.hysplitDiagTemp,
+                        help: language.text("traj_temp_mean", "traj_temp_mean")
+                    ) { model.hysplitDiagTemp.toggle() }
                 }
             }
             FormRow(
@@ -1115,6 +1173,82 @@ struct TransportPanel: View {
         }
     }
 
+    /// The shared physical weighting: one form, as the Qt window has one,
+    /// applied to generation, the feature build, the footprint matrix and
+    /// the receptor grid alike.
+    private var physicsCard: some View {
+        Card(
+            language.text("Trajectory physics", "轨迹物理"),
+            subtitle: language.text(
+                "One set of Layer-1 dials, applied to every card below: the generated trajectories, the feature build, the footprint matrix and the receptor grid.",
+                "一组第一层物理参数，作用于下方所有卡片：轨迹生成、特征构建、足迹矩阵与受体网格。")
+        ) {
+            FormRow(
+                language.text("Coupling", "耦合"),
+                help: language.text(
+                    "Boundary-layer coupling scales each endpoint's weight by its contact with the mixed layer, lifted by the factor and floored by the minimum mixing depth; the fallback height weights an endpoint whose BLH is missing (switch it off to leave such endpoints unweighted).",
+                    "边界层耦合按端点与混合层的接触缩放权重，乘以系数并以最小混合层厚度为下限；回退高度用于缺少 BLH 的端点（关闭则不参与加权）。")
+            ) {
+                Flow(spacing: 10) {
+                    ToggleChip(
+                        text: language.text("BLH coupling", "边界层耦合"),
+                        on: model.footprintBLHCoupled,
+                        help: language.text(
+                            "Weight endpoints by the ratio of mixing depth to release height.",
+                            "按混合层厚度与释放高度之比加权端点。")
+                    ) { model.footprintBLHCoupled.toggle() }
+                    caption(language.text("factor", "系数"))
+                    TextField("1", text: $model.physicsBLHFactor)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 64)
+                    caption(language.text("min BLH m", "最小 BLH 米"))
+                    TextField("100", text: $model.physicsMinBLH)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 64)
+                    ToggleChip(
+                        text: language.text("Fallback height", "回退高度"),
+                        on: model.physicsFallbackOn,
+                        help: language.text(
+                            "Weight an endpoint whose boundary layer is missing as if it sat at this height; off passes null.",
+                            "边界层缺失的端点按该高度加权；关闭时传 null。")
+                    ) { model.physicsFallbackOn.toggle() }
+                    DecimalField(
+                        label: language.text("Fallback height", "回退高度"),
+                        value: $model.physicsFallbackHeight)
+                    caption("m")
+                }
+            }
+            FormRow(
+                language.text("Loss and horizons", "损失与时域"),
+                help: language.text(
+                    "Decay and scavenging add first-order loss along the path; the multi-scale horizons summarise the physics over the fixed 0–12 / 12–36 / 36–72 h windows (their columns are per horizon).",
+                    "衰减与清除加入沿路径的一阶损失；多时域在固定的 0–12 / 12–36 / 36–72 小时窗口内汇总物理量（列按窗口区分）。")
+            ) {
+                Flow(spacing: 10) {
+                    caption(language.text("decay h", "衰减 h"))
+                    TextField("—", text: $model.footprintDecayHours)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 64)
+                    caption(language.text("scavenging", "清除"))
+                    TextField("—", text: $model.footprintScavenging)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(width: 64)
+                    ToggleChip(
+                        text: language.text("Multi-scale horizons", "多时域"),
+                        on: model.physicsHorizons,
+                        help: language.text(
+                            "Add the 0–12, 12–36 and 36–72 h summaries beside the whole-path physics columns.",
+                            "在全路径物理列之外加入 0–12、12–36、36–72 小时的汇总列。")
+                    ) { model.physicsHorizons.toggle() }
+                }
+            }
+        }
+    }
+
     /// The Qt trajectory window's Build step: each tdump trajectory
     /// collapsed to one row of transport and residence features.
     private var trajectoryFeaturesCard: some View {
@@ -1179,6 +1313,29 @@ struct TransportPanel: View {
                     }
                     Spacer(minLength: 0)
                 }
+            }
+            FormRow(
+                language.text("More region files", "更多区域文件"),
+                help: language.text(
+                    "One NAME=path (or bare path) per line, merged with the file above. A single-region file takes its row's name; a multi-region file keeps its feature names prefixed by the row's name.",
+                    "每行 NAME=path（或仅路径），与上方文件合并。单区域文件采用行名；多区域文件保留其要素名并以行名为前缀。")
+            ) {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.trajRegionFiles)
+                        .font(.callout.monospaced())
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
+                    if model.trajRegionFiles.isEmpty {
+                        Text("belt=/path/to/regions.geojson")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(height: 54)
+                .well()
             }
             ActionRow(
                 title: language.text("Build the features", "生成特征"),
@@ -1301,38 +1458,12 @@ struct TransportPanel: View {
                 "Every trajectory endpoint weighted by boundary-layer contact and its residence in each named source region, averaged per release time — the matrix a source inversion regresses on.",
                 "按边界层接触与各命名源区停留对每个轨迹端点加权，并按释放时刻平均——源反演回归所用的矩阵。")
         ) {
-            FormRow(
-                language.text("Physics", "物理"),
-                help: language.text(
-                    "The boundary-layer coupling scales each endpoint's weight by its contact with the mixed layer; decay and scavenging add first-order loss along the path.",
-                    "边界层耦合按端点与混合层的接触缩放权重；衰减与清除加入沿路径的一阶损失。")
-            ) {
-                HStack(spacing: 10) {
-                    ToggleChip(
-                        text: language.text("BLH coupling", "边界层耦合"),
-                        on: model.footprintBLHCoupled,
-                        help: language.text(
-                            "Weight endpoints by the ratio of mixing depth to release height.",
-                            "按混合层厚度与释放高度之比加权端点。")
-                    ) { model.footprintBLHCoupled.toggle() }
-                    caption(language.text("decay h", "衰减 h"))
-                    TextField("—", text: $model.footprintDecayHours)
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .frame(maxWidth: 70)
-                    caption(language.text("scavenging", "清除"))
-                    TextField("—", text: $model.footprintScavenging)
-                        .textFieldStyle(.roundedBorder)
-                        .monospacedDigit()
-                        .frame(maxWidth: 70)
-                }
-            }
             ActionRow(
                 title: language.text("Build the matrix", "生成矩阵"),
                 symbol: "square.grid.2x2",
                 hint: model.footprintMatrixParams() == nil
                     ? language.text(
-                        "Name the tdump files on the cluster card and choose a regions file",
+                        "Name the tdump files on the cluster card and choose a region file",
                         "请在聚类卡填写 tdump 文件并选择区域文件")
                     : "",
                 running: model.busy,

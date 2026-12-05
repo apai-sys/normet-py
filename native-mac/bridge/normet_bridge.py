@@ -2747,6 +2747,95 @@ def _scm_spatial(params: dict[str, Any]) -> dict[str, Any]:
     return {"path": written, "table": _load({"path": written}), "summary": summary}
 
 
+def _region_file_entries(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The source-region files a request names, as ``{name, path, legacy}`` rows.
+
+    The Qt window lists region files in a table so several can be combined;
+    the legacy single ``region_file`` parameter is one row that keeps its
+    features' own names, exactly as it did before the table existed.
+    """
+    raw = params.get("region_files")
+    entries: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                path = str(item.get("path") or "").strip()
+                name = str(item.get("name") or "").strip()
+            else:
+                path = str(item or "").strip()
+                name = ""
+            if path:
+                stem = os.path.splitext(os.path.basename(path))[0]
+                entries.append({"name": name or stem, "path": path, "legacy": False})
+    if not entries and params.get("region_file"):
+        path = str(params["region_file"]).strip()
+        stem = os.path.splitext(os.path.basename(path))[0]
+        entries.append({"name": stem, "path": path, "legacy": True})
+    return entries
+
+
+def _merged_source_regions(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Named regions from every file the request names.
+
+    A table row's single-region file takes the row's name; a multi-region
+    file keeps its per-feature names prefixed by the row's name, so two
+    loaded files cannot collide (the Qt window's rule). The legacy
+    ``region_file`` parameter keeps its features' names unprefixed, so an
+    old request's region keys are unchanged. Overlapping polygons are the
+    engine's to warn about.
+    """
+    from normet import load_source_regions
+
+    entries = _region_file_entries(params)
+    if not entries:
+        return None
+    regions: dict[str, Any] = {}
+    for entry in entries:
+        loaded = load_source_regions(entry["path"])
+        if entry["legacy"]:
+            regions.update(loaded)
+        elif len(loaded) == 1:
+            regions[entry["name"]] = next(iter(loaded.values()))
+        else:
+            for feature, geometry in loaded.items():
+                regions[f"{entry['name']}_{feature}"] = geometry
+    return regions or None
+
+
+def _hysplit_physics(params: dict[str, Any], *, horizons: bool = True) -> dict[str, Any]:
+    """The Layer-1 physical weighting dials a request names.
+
+    One set is shared by generation, the feature build, the footprint
+    matrix and the receptor grid, as the Qt window's single physics form
+    is. A dial is passed only when the request names it, so an omission
+    keeps the engine's own default (and old tables bit-identical). For a
+    null ``fallback_height_m`` the caller deliberately disables the
+    fallback height; the engine distinguishes that from an omission.
+    """
+    out: dict[str, Any] = {}
+    if "blh_coupled" in params:
+        out["blh_coupled"] = bool(params["blh_coupled"])
+    for key in ("blh_factor", "min_blh_m"):
+        if params.get(key) is not None:
+            out[key] = float(params[key])
+    if "fallback_height_m" in params:
+        raw = params["fallback_height_m"]
+        out["fallback_height_m"] = None if raw is None else float(raw)
+    for key in ("decay_hours", "scavenging_coeff"):
+        if params.get(key) is not None:
+            out[key] = float(params[key])
+    if horizons:
+        raw_horizons = params.get("horizons_h")
+        if isinstance(raw_horizons, list) and raw_horizons:
+            pairs: list[tuple[float, float]] = []
+            for pair in raw_horizons:
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise ValueError("horizons_h wants [start, end] hour pairs")
+                pairs.append((float(pair[0]), float(pair[1])))
+            out["horizons_h"] = tuple(pairs)
+    return out
+
+
 def _trajectory_features(params: dict[str, Any]) -> dict[str, Any]:
     """Build a receptor-time feature table from HYSPLIT tdump files.
 
@@ -2757,7 +2846,6 @@ def _trajectory_features(params: dict[str, Any]) -> dict[str, Any]:
     from glob import glob
 
     from normet import build_trajectory_features
-    from normet.io.trajectory import load_source_regions
 
     pattern = str(params.get("tdumps") or "").strip()
     if not pattern:
@@ -2765,15 +2853,14 @@ def _trajectory_features(params: dict[str, Any]) -> dict[str, Any]:
     paths = sorted(glob(pattern))
     if not paths:
         raise ValueError(f"no tdump files matched {pattern!r}")
-    regions = None
-    if params.get("region_file"):
-        regions = load_source_regions(str(params["region_file"]))
+    regions = _merged_source_regions(params)
     frame = build_trajectory_features(
         paths,
         source_regions=regions,
         prefix=str(params.get("prefix") or "traj_"),
         physics=bool(params.get("physics")),
         min_hours=float(params["min_hours"]) if params.get("min_hours") else None,
+        **_hysplit_physics(params),
     )
     if frame.index.name is None:
         frame.index.name = "date"
@@ -2797,7 +2884,6 @@ def _footprint_matrix(params: dict[str, Any]) -> dict[str, Any]:
     from glob import glob
 
     from normet import build_footprint_matrix, read_trajectory_endpoints
-    from normet.io.trajectory import load_source_regions
 
     pattern = str(params.get("tdumps") or "").strip()
     if not pattern:
@@ -2805,20 +2891,18 @@ def _footprint_matrix(params: dict[str, Any]) -> dict[str, Any]:
     paths = sorted(glob(pattern))
     if not paths:
         raise ValueError(f"no tdump files matched {pattern!r}")
-    region_file = str(params.get("region_file") or "").strip()
-    if not region_file:
+    entries = _region_file_entries(params)
+    if not entries:
         raise ValueError("name the source-region file first")
-    regions = load_source_regions(region_file)
+    regions = _merged_source_regions(params)
     endpoints = read_trajectory_endpoints(
         paths,
         min_hours=float(params["min_hours"]) if params.get("min_hours") else None,
     )
-    kwargs: dict[str, Any] = {"blh_coupled": bool(params.get("blh_coupled", True))}
-    for key in ("blh_factor", "decay_hours", "scavenging_coeff"):
-        if params.get(key) is not None:
-            kwargs[key] = float(params[key])
-    matrix = build_footprint_matrix(endpoints, regions, **kwargs)
-    written = _write_beside(region_file, "footprint_matrix.csv", matrix.reset_index(), index=False)
+    matrix = build_footprint_matrix(
+        endpoints, regions, **_hysplit_physics(params, horizons=False)
+    )
+    written = _write_beside(entries[0]["path"], "footprint_matrix.csv", matrix.reset_index(), index=False)
     return {
         "path": written,
         "table": _load({"path": written}),
@@ -3087,6 +3171,7 @@ def _receptor_grid(params: dict[str, Any]) -> dict[str, Any]:
         date_col=str(params.get("date_col") or "date"),
         grid_res=float(params.get("grid_res") or 0.5),
         min_count=int(params.get("min_count") or 1),
+        **_hysplit_physics(params, horizons=False),
     )
     table = grid.to_dataframe()
     written = _write_beside(series_path, f"receptor_grid_{grid.method}.csv", table, index=False)
@@ -3173,7 +3258,7 @@ def _back_trajectories(params: dict[str, Any]) -> dict[str, Any]:
 
     import pandas as pd
 
-    from normet import load_source_regions, run_back_trajectories
+    from normet import run_back_trajectories
     from normet.io.trajectory import _missing_gdas1_files
 
     exe = str(params.get("hysplit_exec") or "").strip()
@@ -3209,9 +3294,7 @@ def _back_trajectories(params: dict[str, Any]) -> dict[str, Any]:
     hours_back = int(params.get("hours_back") or 72)
     heights = params.get("heights_m")
     heights_m = [float(h) for h in heights] if isinstance(heights, list) and heights else None
-    source_regions = (
-        load_source_regions(str(params["source_regions"])) if params.get("source_regions") else None
-    )
+    source_regions = _merged_source_regions(params)
     common: dict[str, Any] = {
         "met_files": met_files,
         "hysplit_exec": exe,
@@ -3224,9 +3307,12 @@ def _back_trajectories(params: dict[str, Any]) -> dict[str, Any]:
         "min_hours": float(params["min_hours"]) if params.get("min_hours") else None,
         "n_workers": max(1, int(params.get("n_workers") or 1)),
         "timeout": int(params.get("timeout") or 600),
+        **_hysplit_physics(params),
     }
     diagnostics = params.get("diagnostics")
-    if isinstance(diagnostics, list) and diagnostics:
+    if isinstance(diagnostics, list):
+        # An explicit empty list means "no along-path diagnostics": the
+        # engine writes SETUP.CFG with none, instead of its built-in set.
         common["diagnostics"] = [str(d) for d in diagnostics]
     frames = []
     for i, (name, lat, lon) in enumerate(receptors):

@@ -2036,6 +2036,61 @@ def test_trajectory_features_build_one_row_per_receptor(bridge, tmp_path):
     assert reply["table"]["preview"][0]["date"].startswith("2020-10-01")
 
 
+def test_the_feature_build_merges_region_files_and_forwards_physics(bridge, tmp_path, monkeypatch):
+    """Several region files combine with the Qt window's naming rule.
+
+    A single-region file takes its row's name; a multi-region file keeps
+    its own feature names prefixed by the row's name, so two loaded files
+    cannot collide. Every shared physics dial reaches the engine, and a
+    null fallback height is passed deliberately (it disables the fallback,
+    which is not the same as omitting the dial).
+    """
+    import json
+
+    import normet
+
+    folder = _tdump_folder(tmp_path)
+    north = tmp_path / "north.geojson"
+    north.write_text(json.dumps(_collection(["north"])))
+    belt = tmp_path / "belt.geojson"
+    belt.write_text(json.dumps(_collection(["a", "b"])))
+    seen: dict = {}
+
+    def fake(paths, **kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {"traj_dist_km": [1.0]}, index=pd.DatetimeIndex(["2020-10-01"], name="date")
+        )
+
+    monkeypatch.setattr(normet, "build_trajectory_features", fake)
+    reply = bridge._trajectory_features(
+        {
+            "tdumps": str(folder / "tdump_*"),
+            "region_files": [
+                {"name": "north", "path": str(north)},
+                {"name": "belt", "path": str(belt)},
+            ],
+            "physics": True,
+            "blh_coupled": False,
+            "blh_factor": 0.5,
+            "min_blh_m": 50,
+            "fallback_height_m": None,
+            "decay_hours": 6.0,
+            "scavenging_coeff": 1e-5,
+            "horizons_h": [[0, 12], [36, 72]],
+        }
+    )
+    assert list(seen["source_regions"]) == ["north", "belt_a", "belt_b"]
+    assert seen["blh_coupled"] is False
+    assert seen["blh_factor"] == 0.5
+    assert seen["min_blh_m"] == 50
+    assert seen["fallback_height_m"] is None
+    assert seen["decay_hours"] == 6.0
+    assert seen["scavenging_coeff"] == 1e-5
+    assert seen["horizons_h"] == ((0.0, 12.0), (36.0, 72.0))
+    assert reply["rows"] == 1
+
+
 def test_the_receptor_grid_maps_matched_trajectories(bridge, tmp_path):
     folder = _tdump_folder(tmp_path)
     series = tmp_path / "series.csv"
@@ -2083,6 +2138,30 @@ _REGIONS = {
 }
 
 
+def _collection(names):
+    """One GeoJSON FeatureCollection: first polygon by the fixture, the rest far away."""
+    features = []
+    for i, name in enumerate(names):
+        if i == 0:
+            ring = [[-3, 50], [0, 50], [0, 52], [-3, 52], [-3, 50]]
+        else:
+            ring = [
+                [10 + 2 * i, 40],
+                [12 + 2 * i, 40],
+                [12 + 2 * i, 42],
+                [10 + 2 * i, 42],
+                [10 + 2 * i, 40],
+            ]
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {"name": name},
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
+
+
 def test_the_footprint_matrix_lands_in_the_named_regions(bridge, tmp_path):
     import json
 
@@ -2117,6 +2196,40 @@ def test_the_footprint_matrix_lands_in_the_named_regions(bridge, tmp_path):
         bridge._footprint_matrix({"region_file": str(regions)})
     with pytest.raises(ValueError, match="region"):
         bridge._footprint_matrix({"tdumps": str(folder / "tdump_*")})
+
+
+def test_the_footprint_matrix_reads_several_region_files(bridge, tmp_path):
+    """The region files combine, with one file's regions prefixed by its row.
+
+    The physics dials ride along too: a null fallback height and a BLH
+    factor are accepted by the same request without changing the columns.
+    """
+    import json
+
+    folder = _tdump_folder(tmp_path)
+    west = tmp_path / "west.geojson"
+    west.write_text(json.dumps(_collection(["south"])))
+    belt = tmp_path / "belt.geojson"
+    belt.write_text(json.dumps(_collection(["south", "far"])))
+    reply = bridge._footprint_matrix(
+        {
+            "tdumps": str(folder / "tdump_*"),
+            "region_files": [
+                {"name": "west", "path": str(west)},
+                {"name": "belt", "path": str(belt)},
+            ],
+            "blh_coupled": True,
+            "blh_factor": 0.5,
+            "fallback_height_m": None,
+        }
+    )
+    assert reply["regions"] == ["west", "belt_south", "belt_far"]
+    assert reply["times"] == 1
+    row = reply["table"]["preview"][0]
+    assert row["west"] > 0 and row["belt_south"] > 0
+    assert row["belt_far"] == 0
+    written = pd.read_csv(reply["path"])
+    assert list(written.columns) == ["date", "west", "belt_south", "belt_far"]
 
 
 def test_the_source_inversion_reads_the_matrix_onto_the_series(bridge, tmp_path):
@@ -2621,6 +2734,64 @@ def test_back_trajectories_run_each_site_in_its_own_folder(bridge, tmp_path, mon
     table = pd.read_csv(reply["path"])
     assert set(table["site"]) == {"A", "B"}
     assert table["traj_dist_km"].tolist() == [1.0, 2.0, 1.0, 2.0]
+
+
+def test_back_trajectories_forward_physics_regions_heights_and_diagnostics(
+    bridge, tmp_path, monkeypatch
+):
+    """The Generate step's shared physics and region files reach the engine.
+
+    Multi-heights and an explicit diagnostic list are passed through, and
+    the named regions become the generated features' source_regions — the
+    Qt window's single physics form applied to the run itself.
+    """
+    import json
+
+    import normet
+
+    seen: dict = {}
+
+    def fake(times, lat, lon, *, met_files, hysplit_exec, work_dir, **kwargs):
+        seen.update(kwargs)
+        os.makedirs(work_dir, exist_ok=True)
+        (Path(work_dir) / "tdump_20200101").write_text("x")
+        return pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=1),
+                "traj_dist_km": [1.0],
+            }
+        )
+
+    monkeypatch.setattr(normet, "run_back_trajectories", fake)
+    met = tmp_path / "met"
+    met.mkdir()
+    (met / "gdas1.jan20.w1").write_text("x")
+    regions = tmp_path / "regions.geojson"
+    regions.write_text(json.dumps(_collection(["south"])))
+    reply = bridge._back_trajectories(
+        {
+            "sites": [{"site": "A", "lat": 1.0, "lon": 2.0}],
+            "met_dir": str(met),
+            "hysplit_exec": "/bin/true",
+            "date_from": "2020-01-01",
+            "date_to": "2020-01-01 00:00",
+            "hours_back": 24,
+            "work_dir": str(tmp_path / "work"),
+            "heights_m": [100, 500],
+            "region_files": [{"name": "south", "path": str(regions)}],
+            "diagnostics": [],
+            "blh_coupled": False,
+            "decay_hours": 6.0,
+            "horizons_h": [[0, 12]],
+        }
+    )
+    assert seen["heights_m"] == [100.0, 500.0]
+    assert list(seen["source_regions"]) == ["south"]
+    assert seen["diagnostics"] == []
+    assert seen["blh_coupled"] is False
+    assert seen["decay_hours"] == 6.0
+    assert seen["horizons_h"] == ((0.0, 12.0),)
+    assert reply["sites"] == 1
 
 
 def test_station_list_writes_the_shared_picker_columns(bridge, tmp_path, monkeypatch):
