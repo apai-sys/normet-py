@@ -93,8 +93,8 @@ struct ReportPanel: View {
                 if model.availableFigureKinds.isEmpty {
                     Text(
                         language.text(
-                            "Finish a normalise, decomposition, imputation or cluster result first; its files are the figure's input.",
-                            "请先完成归一化、分解、缺失填补或聚类结果；其结果文件就是排版的输入。")
+                            "Finish a normalise, decomposition, imputation, cluster or attention result first; its files are the figure's input.",
+                            "请先完成归一化、分解、缺失填补、聚类或注意力结果；其结果文件就是排版的输入。")
                     )
                     .foregroundStyle(.secondary)
                 } else {
@@ -224,6 +224,7 @@ struct ReportPanel: View {
         case "imputation": return language.text("Gap imputation", "缺失填补")
         case "clusters": return language.text("Air-mass clusters", "气团聚类")
         case "embedding": return language.text("Site embedding", "站点嵌入")
+        case "attention": return language.text("Chronos-2 attention", "Chronos-2 注意力")
         default: return kind
         }
     }

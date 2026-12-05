@@ -3479,3 +3479,103 @@ def test_cli_figure_embedding_reads_the_vectors_and_their_summary(monkeypatch, t
     assert seen["groups"] == ["urban", "urban", "rural"]
     assert seen["title"] == "Sites"
     assert out.exists()
+
+
+def test_cli_figure_attention_reads_the_groups_lag_and_summary(monkeypatch, tmp_path):
+    """`figure --kind attention` re-draws the attention result at print size.
+
+    The variable-share CSV is the input; the lag profile and the JSON
+    summary sit beside it because the attention command writes all three
+    together, and the figure carries the same self/covariate shares.
+    """
+    import json
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    folder = tmp_path / "attention"
+    folder.mkdir()
+    pd.DataFrame(
+        {
+            "variable": ["PM2.5", "temp", "wind"],
+            "role": ["target", "known_future", "past_only"],
+            "share": [0.5, 0.3, 0.2],
+            "attention": [1.0, 0.6, 0.4],
+        }
+    ).to_csv(folder / "attention_groups.csv", index=False)
+    pd.DataFrame(
+        {
+            "patch_idx": [0, 1],
+            "date": ["2024-01-01", "2024-01-02"],
+            "attention": [2.0, 1.0],
+            "share": [0.66, 0.34],
+        }
+    ).to_csv(folder / "attention_time.csv", index=False)
+    (folder / "attention_summary.json").write_text(
+        json.dumps({"target_self_share": 0.5, "covariate_share": 0.5, "n_layers": 12}),
+        encoding="utf-8",
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(attribution, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"attribution": attribution, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "plot_attention_attribution", fake_plot)
+    out = tmp_path / "attention.pdf"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(folder / "attention_groups.csv"),
+            "--kind",
+            "attention",
+            "--title",
+            "Attention",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    attribution = seen["attribution"]
+    assert list(attribution["group_weights"]["variable"]) == ["PM2.5", "temp", "wind"]
+    assert list(attribution["time_weights"]["patch_idx"]) == [0, 1]
+    assert attribution["target_self_share"] == 0.5
+    assert attribution["covariate_share"] == 0.5
+    assert seen["title"] == "Attention"
+    assert out.exists()
+
+
+def test_cli_figure_attention_without_lag_or_summary_draws_the_groups(monkeypatch, tmp_path):
+    """The lag profile and summary are optional; the groups CSV alone draws."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    groups = tmp_path / "attention_groups.csv"
+    pd.DataFrame(
+        {"variable": ["PM2.5", "wind"], "role": ["target", "past_only"], "share": [0.8, 0.2]}
+    ).to_csv(groups, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_plot(attribution, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"attribution": attribution, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "plot_attention_attribution", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["figure", str(groups), "--kind", "attention", "--out", str(tmp_path / "a.pdf")],
+    )
+    assert res.exit_code == 0, res.output
+    assert len(seen["attribution"]["time_weights"]) == 0
+    assert "target_self_share" not in seen["attribution"]

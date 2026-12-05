@@ -1950,7 +1950,9 @@ def _build_cli() -> Any:
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option(
         "--kind",
-        type=click.Choice(["normalise", "decomposition", "imputation", "clusters", "embedding"]),
+        type=click.Choice(
+            ["normalise", "decomposition", "imputation", "clusters", "embedding", "attention"]
+        ),
         default="normalise",
         help="Which result the figure draws.",
     )
@@ -1959,7 +1961,7 @@ def _build_cli() -> Any:
         "summary_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Cluster summary CSV (with --kind clusters).",
+        help="Cluster summary CSV, or attention summary JSON (with --kind attention).",
     )
     @click.option(
         "--labels",
@@ -1967,6 +1969,14 @@ def _build_cli() -> Any:
         type=click.Path(exists=True, path_type=Path),
         default=None,
         help="Cluster labels CSV (optional, with --kind clusters).",
+    )
+    @click.option(
+        "--time",
+        "time_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Context-lag attention CSV (optional; attention_time.csv beside the "
+        "groups CSV is picked up automatically).",
     )
     @click.option(
         "--tsv",
@@ -2059,6 +2069,35 @@ def _build_cli() -> Any:
                 groups=groups,
                 title=title,
             )
+        elif kind == "attention":
+            # The attention command writes three files: the variable shares
+            # (the input), the context-lag profile and a JSON summary. The
+            # latter two are looked up beside the input so the command the
+            # app runs needs no extra arguments; --time/--summary override
+            # them when the folder was rearranged.
+            time_path = cfg.get("time_path")
+            if not time_path:
+                beside = Path(cfg["input"]).with_name("attention_time.csv")
+                if beside.exists():
+                    time_path = beside
+            time_df = (
+                _load_table(Path(time_path))
+                if time_path
+                else pd.DataFrame(columns=["patch_idx", "date", "attention", "share"])
+            )
+            summary_path = cfg.get("summary_path")
+            if not summary_path:
+                beside = Path(cfg["input"]).with_name("attention_summary.json")
+                if beside.exists():
+                    summary_path = beside
+            attribution: dict[str, Any] = {"group_weights": df, "time_weights": time_df}
+            if summary_path:
+                loaded = json.loads(Path(summary_path).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for key in ("target_self_share", "covariate_share"):
+                        if key in loaded:
+                            attribution[key] = float(loaded[key])
+            fig = plotting.plot_attention_attribution(attribution, title=title)
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

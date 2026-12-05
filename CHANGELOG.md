@@ -38,6 +38,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the working table: the dependence curves with their quantile band, and
   the attention shares (target self against covariates), the variable
   bars and the context-patch curve. Both results persist in sessions.
+  `normet figure attention_groups.csv --kind attention` re-draws the
+  two-panel attention figure at a journal's print size, reading the
+  `attention_time.csv` lag profile and `attention_summary.json` beside
+  the groups table (or `--time`/`--summary`); the app's Figure panel
+  offers the attention result once it exists.
 - **The world-model benchmark reaches every surface.** `normet
   world-benchmark` runs `normet.world_model.benchmark_world_models` over the
   six synthesised families (or, with `--sweep`, F6's coupling strengths via

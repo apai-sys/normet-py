@@ -2157,6 +2157,34 @@ struct RunSettingsTests {
         #expect(request.contains("embedding"))
     }
 
+    @Test func the_attention_result_is_a_printable_figure_with_its_lag_and_summary() throws {
+        let model = model()
+        model.attentionPath = "/runs/attention/attention_groups.csv"
+        model.attentionTimePath = "/runs/attention/attention_time.csv"
+        model.attentionSummaryPath = "/runs/attention/attention_summary.json"
+        #expect(model.availableFigureKinds.contains("attention"))
+        model.figureKind = "attention"
+        #expect(model.effectiveFigureKind == "attention")
+        #expect(model.canFigure)
+
+        let request = try #require(model.figureRequest())
+        #expect(request[0] == "figure")
+        #expect(request[1] == "/runs/attention/attention_groups.csv")
+        let kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "attention")
+        let time = try #require(request.firstIndex(of: "--time"))
+        #expect(request[time + 1] == "/runs/attention/attention_time.csv")
+        let summary = try #require(request.firstIndex(of: "--summary"))
+        #expect(request[summary + 1] == "/runs/attention/attention_summary.json")
+
+        // The lag profile and summary are optional files beside the input;
+        // the variable panel alone still lays out.
+        model.attentionTimePath = nil
+        model.attentionSummaryPath = nil
+        let bare = try #require(model.figureRequest())
+        #expect(!bare.contains("--time") && !bare.contains("--summary"))
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

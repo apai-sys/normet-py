@@ -4476,6 +4476,7 @@ final class AppModel {
         if imputePath != nil { kinds.append("imputation") }
         if clusterCentroidsPath != nil { kinds.append("clusters") }
         if embedVectorsPath != nil { kinds.append("embedding") }
+        if attentionPath != nil { kinds.append("attention") }
         return kinds
     }
 
@@ -4491,6 +4492,7 @@ final class AppModel {
         case "imputation": return imputePath
         case "clusters": return clusterCentroidsPath
         case "embedding": return embedVectorsPath
+        case "attention": return attentionPath
         default: return nil
         }
     }
@@ -4516,6 +4518,13 @@ final class AppModel {
             if let labels = clusterLabelsPath { command += ["--labels", labels] }
             if let tsv = clusterTSVPath { command += ["--tsv", tsv] }
             if figureShowTSV { command += ["--show-tsv"] }
+        }
+        if effectiveFigureKind == "attention" {
+            // The groups CSV is the input; the lag profile and the summary
+            // sit beside it and the CLI finds them there, so pass them only
+            // when the result recorded other paths.
+            if let time = attentionTimePath { command += ["--time", time] }
+            if let summary = attentionSummaryPath { command += ["--summary", summary] }
         }
         command += ["--out", "figure." + figureFormat]
         return command
