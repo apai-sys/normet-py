@@ -4862,22 +4862,45 @@ def _build_cli() -> Any:
     )
     @click.option("--title", default=None, help="Custom report title.")
     @click.option(
+        "--extra-image",
+        "extra_images",
+        multiple=True,
+        type=click.Path(exists=True, path_type=Path),
+        help="An image file (PNG/JPEG/SVG/GIF/WebP) to embed below the report's "
+        "own plot; repeat for several. Figures laid out by `figure` can be "
+        "attached this way.",
+    )
+    @click.option(
         "--lang",
         type=click.Choice(["en", "zh"]),
         default="en",
         show_default=True,
         help="The HTML report's language: its headings, labels and figure (zh: Chinese).",
     )
-    def report_cmd(run_path: Path, out_path: Path, title: str | None, lang: str) -> None:
+    def report_cmd(
+        run_path: Path,
+        out_path: Path,
+        title: str | None,
+        extra_images: tuple[Path, ...],
+        lang: str,
+    ) -> None:
         from .. import load_run
         from ..reporting.report import generate_html, report_to_markdown
 
         run = load_run(run_path)
         out_path = Path(out_path)
         if out_path.suffix.lower() == ".md":
+            if extra_images:
+                raise click.UsageError("--extra-image embeds in HTML; use an .html output")
             path = report_to_markdown(run, out_path, title=title)
         else:
-            path = generate_html(run, out_path, title=title, lang=lang)
+            path = generate_html(
+                run,
+                out_path,
+                title=title,
+                lang=lang,
+                extra_images=[str(image) for image in extra_images] or None,
+            )
         click.echo(f"[report] wrote {path}")
 
     # ---- info ----

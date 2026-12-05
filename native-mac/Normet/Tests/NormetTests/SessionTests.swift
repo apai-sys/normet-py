@@ -210,6 +210,7 @@ struct SessionTests {
         state.benchWMSeed = 9
         state.reportTitle = "Supplementary"
         state.reportFormat = "markdown"
+        state.reportEmbedFigure = true
         state.scmBackend = "deweathered"
         state.scmDonors = "SH,SZ"
         state.scmDateCol = "day"
@@ -800,7 +801,9 @@ struct SessionTests {
         #expect(state.scmBackend == "ascm")
         #expect(state.normaliseBlockMode == "independent")
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
-        #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
+        #expect(
+            state.reportFormat == "html" && !state.reportEmbedFigure
+                && state.pdpGridPoints == 50)
         #expect(state.pdpKind == "pdp" && state.pdpBins == 20)
         #expect(state.chronosPDPAnchors == 8 && state.chronosPDPGrid == 25)
         #expect(state.chronosPDPRange == "0.01,0.99" && state.chronosPDPHorizon == 0)

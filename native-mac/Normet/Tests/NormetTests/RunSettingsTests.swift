@@ -2355,6 +2355,47 @@ struct RunSettingsTests {
         #expect(!request.contains("--breakdown-m"))
     }
 
+    @Test func the_report_can_embed_the_print_figure_when_the_browser_can_show_it() throws {
+        let model = model()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-figure-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let png = folder.appendingPathComponent("figure.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: png)
+
+        model.reportRun = "/runs/run.joblib"
+        model.reportEmbedFigure = true
+        model.figurePath = png.path
+        #expect(model.canEmbedFigure)
+        var request = try #require(model.reportRequest())
+        let flag = try #require(request.firstIndex(of: "--extra-image"))
+        #expect(request[flag + 1] == png.path)
+
+        // A PDF is a file a page cannot inline; the switch is offered off
+        // and the request leaves it out.
+        let pdf = folder.appendingPathComponent("figure.pdf")
+        try Data([0x25, 0x50, 0x44, 0x46]).write(to: pdf)
+        model.figurePath = pdf.path
+        #expect(!model.canEmbedFigure)
+        request = try #require(model.reportRequest())
+        #expect(!request.contains("--extra-image"))
+
+        // Markdown carries no image bytes, so an HTML-only option.
+        model.figurePath = png.path
+        model.reportFormat = "md"
+        #expect(!model.canEmbedFigure)
+        request = try #require(model.reportRequest())
+        #expect(!request.contains("--extra-image"))
+
+        // The switch is opt-in: an existing attainable figure is not
+        // attached unless asked for.
+        model.reportFormat = "html"
+        model.reportEmbedFigure = false
+        request = try #require(model.reportRequest())
+        #expect(!request.contains("--extra-image"))
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

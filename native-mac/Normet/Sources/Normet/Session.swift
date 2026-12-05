@@ -264,6 +264,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchWMSeed = 0
     var reportTitle = ""
     var reportFormat = "html"
+    /// Attach the figure laid out for print to the HTML report. The file's
+    /// own format decides whether a browser can show it, so the flag only
+    /// takes effect for a PNG/JPEG/SVG/GIF/WebP figure and an HTML report.
+    var reportEmbedFigure = false
     var scmBackend = "ascm"
     var scmDonors = ""
     var scmDateCol = ""
@@ -612,7 +616,7 @@ extension SessionState {
         case uncertaintyResample, uncertaintySeed, uncertaintyCores, uncertaintyModelConfig
         case benchLambda, benchFloorQuantile, benchSeed, benchEventStartDay
         case benchEventDurationDays, benchEventReductionPct, benchTrendPct
-        case benchNoiseSD, benchShuffle, reportTitle, reportFormat
+        case benchNoiseSD, benchShuffle, reportTitle, reportFormat, reportEmbedFigure
         case benchWMKind, benchWMFamilies, benchWMLambdas, benchWMMethods
         case benchWMDays, benchWMSamples, benchWMNoise, benchWMSeed
         case scmBackend, scmDonors, scmDateCol, scmUnitCol, scmOutcomeCol
@@ -999,6 +1003,8 @@ extension SessionState {
         benchWMSeed = try c.decodeIfPresent(Int.self, forKey: .benchWMSeed) ?? 0
         reportTitle = try c.decodeIfPresent(String.self, forKey: .reportTitle) ?? ""
         reportFormat = try c.decodeIfPresent(String.self, forKey: .reportFormat) ?? "html"
+        reportEmbedFigure =
+            try c.decodeIfPresent(Bool.self, forKey: .reportEmbedFigure) ?? false
         scmBackend = try c.decodeIfPresent(String.self, forKey: .scmBackend) ?? "ascm"
         scmDonors = try c.decodeIfPresent(String.self, forKey: .scmDonors) ?? ""
         scmDateCol = try c.decodeIfPresent(String.self, forKey: .scmDateCol) ?? ""
@@ -1604,6 +1610,7 @@ extension AppModel {
             benchWMSeed: benchWMSeed,
             reportTitle: reportTitle,
             reportFormat: reportFormat,
+            reportEmbedFigure: reportEmbedFigure,
             scmBackend: scmBackend,
             scmDonors: scmDonors,
             scmDateCol: scmDateCol,
@@ -2204,6 +2211,7 @@ extension AppModel {
         benchWMSeed = state.benchWMSeed
         reportTitle = state.reportTitle
         reportFormat = state.reportFormat
+        reportEmbedFigure = state.reportEmbedFigure
         scmBackend = state.scmBackend
         scmDonors = state.scmDonors
         scmDateCol = state.scmDateCol

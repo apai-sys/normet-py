@@ -590,6 +590,14 @@ final class AppModel {
     var reportRun: String?
     var reportTitle: String = ""
     var reportFormat: String = "html"
+    /// Attach the figure laid out for print to the HTML report. Only a
+    /// browser-displayable figure file can be embedded, so the switch is
+    /// offered only when the last figure's format is one.
+    var reportEmbedFigure = false
+    /// The image formats the report can embed, by file suffix.
+    static let embeddableFigureSuffixes: Set<String> = [
+        "png", "jpg", "jpeg", "svg", "gif", "webp",
+    ]
     var reportPath: String?
     /// The run's statistics CSV, and the decomposition and events CSVs on
     /// screen: a saved session reopens them by path.
@@ -4481,6 +4489,16 @@ final class AppModel {
         reportPath = nil
     }
 
+    /// Whether the figure laid out for print can ride in the HTML report:
+    /// the file must exist, be a browser-displayable image, and the report
+    /// must be HTML — Markdown carries no image bytes.
+    var canEmbedFigure: Bool {
+        guard reportFormat == "html", let path = figurePath, !path.isEmpty else { return false }
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        return Self.embeddableFigureSuffixes.contains(
+            (path as NSString).pathExtension.lowercased())
+    }
+
     func reportRequest() -> [String]? {
         guard let run = reportRun else { return nil }
         var command = ["report", run]
@@ -4488,6 +4506,9 @@ final class AppModel {
         if !title.isEmpty { command += ["--title", title] }
         // The report speaks the window's language, as the Qt export does.
         command += ["--lang", language == .chinese ? "zh" : "en"]
+        if reportEmbedFigure, canEmbedFigure, let figure = figurePath {
+            command += ["--extra-image", figure]
+        }
         command += ["--out", "report." + reportFormat]
         return command
     }

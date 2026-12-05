@@ -54,7 +54,7 @@ normet --help
 | `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
 | `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos|jepa` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction`; `jepa` fits the latent model on `--covariates` and writes its score strip beside `events.csv`; `--value-col long-term` scores the emission decomposition's separated long-term component (`date_unix + emi_base`) |
 | `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
-| `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown report |
+| `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown report; `--title`, `--lang en\|zh`, and repeatable `--extra-image FILE` embeds a figure laid out for print (PNG/JPEG/SVG/GIF/WebP; HTML only) below the report's own plot |
 | `normet info` | Show the installed version and the available backends |
 
 `INPUT` is a table on disk (CSV, Parquet or Feather), and every command except `info`
@@ -134,8 +134,8 @@ normet invert-source footprints.csv --series my_site.csv --alpha auto \
 normet deweather my_site.csv \
   --target PM2.5 --met-vars t2m,blh,u10,v10 --out normalised.csv
 
-# A report from the saved run
-normet report runs/my_site.joblib --out report.html
+# A report from the saved run, with the print figure attached
+normet report runs/my_site.joblib --out report.html --extra-image figure.png
 
 # Show installed version and available backends
 normet info

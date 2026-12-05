@@ -59,6 +59,20 @@ struct ReportPanel: View {
                         selection: $model.reportFormat,
                         options: [("html", "HTML"), ("md", "Markdown")])
                 }
+                FormRow(
+                    language.text("Print figure", "排版图"),
+                    help: language.text(
+                        "Embed the figure last laid out for print in the HTML report as an inline image. Only PNG, SVG and JPEG can ride in a page; PDF and TIFF stay separate files.",
+                        "把最近排版的图以内嵌图片写入 HTML 报告。只有 PNG、SVG、JPEG 能嵌入页面；PDF 与 TIFF 仍是独立文件。")
+                ) {
+                    ToggleChip(
+                        text: language.text("Embed", "嵌入"),
+                        on: model.reportEmbedFigure,
+                        help: model.figurePath.map { ($0 as NSString).lastPathComponent } ?? "",
+                        detail: model.figurePath.map { ($0 as NSString).lastPathComponent } ?? ""
+                    ) { model.reportEmbedFigure.toggle() }
+                    .disabled(!model.canEmbedFigure)
+                }
                 Rule()
                 ActionRow(
                     title: language.text("Render the report", "生成报告"),

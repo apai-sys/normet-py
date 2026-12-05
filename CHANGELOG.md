@@ -7,6 +7,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Reports can embed the figures laid out for print.** `normet report
+  RUN --extra-image FILE` (repeatable) embeds PNG/JPEG/SVG/GIF/WebP
+  files in the HTML report through the new `extra_images` parameter of
+  `generate_html`; a PDF or TIFF is skipped with a warning rather than
+  breaking the page, and Markdown output refuses the option (it carries
+  no image bytes). The app's Report card gains an opt-in *Print figure*
+  switch, offered when the last figure's format is displayable, that
+  attaches it to the report.
 - **Model-check figures reach the print panel.** The app's Figure panel
   now lays out the four model-check results its pages already draw:
   partial-dependence grids (`pdp` and `chronos-pdp`), the

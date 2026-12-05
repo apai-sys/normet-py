@@ -423,3 +423,77 @@ def test_reports_normalise_missing_values_consistently(tmp_path):
     for bad_md in ("| None |", "| <NA> |", "| NaT |", "| nan |"):
         assert bad_md not in md_txt
     assert "| — |" in md_txt
+
+
+def test_generate_html_embeds_extra_image_files_in_order(tmp_path, caplog):
+    """Figures laid out for print are files; a browser-displayable one embeds.
+
+    A PDF or TIFF cannot be inlined, so it is skipped with a warning and the
+    report still writes — one unshowable figure must not lose the run.
+    """
+    import base64
+
+    png = tmp_path / "first.png"
+    png.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE"
+            "hQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+    )
+    svg = tmp_path / "second.svg"
+    svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+    pdf = tmp_path / "third.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+
+    content = generate_html(
+        _normalise_run(),
+        tmp_path / "images.html",
+        extra_images=[str(png), str(pdf), str(svg)],
+    ).read_text("utf-8")
+    assert "data:image/png;base64" in content
+    assert 'alt="first.png"' in content
+    assert "data:image/svg+xml;base64" in content
+    assert 'alt="second.svg"' in content
+    assert content.index('alt="first.png"') < content.index('alt="second.svg"')
+    assert "data:application/pdf" not in content
+    assert "third.pdf" in caplog.text
+
+
+@needs_click
+def test_cli_report_embeds_an_extra_image_and_refuses_it_for_markdown(tmp_path):
+    import base64
+
+    import joblib
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    run_file = tmp_path / "run.joblib"
+    joblib.dump(_normalise_run(), run_file)
+    png = tmp_path / "figure.png"
+    png.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAE"
+            "hQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+    )
+    runner = CliRunner()
+    cli = _build_cli()
+
+    html_out = tmp_path / "cli_extra.html"
+    res = runner.invoke(
+        cli,
+        ["report", str(run_file), "--extra-image", str(png), "--out", str(html_out)],
+    )
+    assert res.exit_code == 0, res.output
+    content = html_out.read_text("utf-8")
+    assert "data:image/png;base64" in content
+    assert 'alt="figure.png"' in content
+
+    md_out = tmp_path / "cli_extra.md"
+    res = runner.invoke(
+        cli,
+        ["report", str(run_file), "--extra-image", str(png), "--out", str(md_out)],
+    )
+    assert res.exit_code != 0
+    assert "--extra-image" in res.output
