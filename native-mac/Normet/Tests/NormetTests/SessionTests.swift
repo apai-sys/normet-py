@@ -389,6 +389,27 @@ struct SessionTests {
         state.footprintPath = "/runs/footprint_matrix.csv"
         state.footprintTimes = 72
         state.footprintRegions = ["urban", "rural"]
+        state.inversionMatrix = "/runs/footprint_matrix.csv"
+        state.inversionSeries = "/runs/site.csv"
+        state.inversionValueCol = "normalised"
+        state.inversionAlpha = "1,10"
+        state.inversionNonNegative = false
+        state.inversionBootstraps = 40
+        state.inversionSeed = 12
+        state.inversionWindowDays = "7"
+        state.inversionStepDays = "1"
+        state.sourceInversionPath = "/runs/inv/source_inversion_regions.csv"
+        state.sourceInversionContributionsPath =
+            "/runs/inv/source_inversion_contributions.csv"
+        state.sourceInversionRollingPath = "/runs/inv/source_inversion_rolling_beta.csv"
+        state.sourceInversionIntercept = 2.5
+        state.sourceInversionAlpha = 0.5
+        state.sourceInversionR2 = 0.94
+        state.sourceInversionRMSE = 1.2
+        state.sourceInversionNObs = 96
+        state.sourceInversionTop = "urban"
+        state.sourceInversionTopShare = 0.6
+        state.sourceInversionRegionsCount = 2
         state.benchmarkSeriesPath = "/runs/benchmark/benchmark.csv"
         state.benchmarkScoresPath = "/runs/benchmark/scores.json"
         state.stationListPath = "/runs/stations/stations-abcd1234.csv"
@@ -551,6 +572,21 @@ struct SessionTests {
         #expect(json["footprintPath"] as? String == "/runs/footprint_matrix.csv")
         #expect(json["footprintTimes"] as? Int == 72)
         #expect(json["footprintRegions"] as? [String] == ["urban", "rural"])
+        #expect(json["inversionMatrix"] as? String == "/runs/footprint_matrix.csv")
+        #expect(json["inversionSeries"] as? String == "/runs/site.csv")
+        #expect(json["inversionAlpha"] as? String == "1,10")
+        #expect(json["inversionNonNegative"] as? Bool == false)
+        #expect(json["inversionBootstraps"] as? Int == 40)
+        #expect(json["inversionWindowDays"] as? String == "7")
+        #expect(
+            json["sourceInversionPath"] as? String
+                == "/runs/inv/source_inversion_regions.csv")
+        #expect(
+            json["sourceInversionContributionsPath"] as? String
+                == "/runs/inv/source_inversion_contributions.csv")
+        #expect(json["sourceInversionR2"] as? Double == 0.94)
+        #expect(json["sourceInversionTop"] as? String == "urban")
+        #expect(json["sourceInversionRegionsCount"] as? Int == 2)
         #expect(json["hysplitMetDir"] as? String == "/data/gdas")
         #expect(json["hysplitStepH"] as? Int == 12)
         #expect(json["hysplitFeaturesRows"] as? Int == 14)
@@ -660,6 +696,16 @@ struct SessionTests {
                 && state.footprintScavenging == "")
         #expect(state.footprintPath == nil && state.footprintTimes == 0)
         #expect(state.footprintRegions == [])
+        #expect(state.inversionMatrix == nil && state.inversionSeries == nil)
+        #expect(state.inversionValueCol == "" && state.inversionAlpha == "")
+        #expect(state.inversionNonNegative && state.inversionBootstraps == 0)
+        #expect(state.inversionSeed == 0 && state.inversionWindowDays == "")
+        #expect(state.inversionStepDays == "")
+        #expect(
+            state.sourceInversionPath == nil
+                && state.sourceInversionContributionsPath == nil)
+        #expect(state.sourceInversionR2 == nil && state.sourceInversionRegionsCount == 0)
+        #expect(state.sourceInversionTop == "" && state.sourceInversionNObs == 0)
         #expect(state.hysplitExec == nil && state.hysplitStepH == 6)
         #expect(state.hysplitFeaturesPath == nil && state.gdasMissing == [])
         #expect(state.stationProvider == "uk" && state.stationSource == "aurn")

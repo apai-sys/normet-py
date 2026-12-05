@@ -2676,6 +2676,128 @@ def _footprint_matrix(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
+    """One receptor's source intensities, from a time × region footprint matrix.
+
+    The matrix ``_footprint_matrix`` builds (or any table with a date and one
+    column per named region) is regressed on the observed series, giving each
+    region a unit intensity, its moving-block interval and its share of the
+    transported total. The contributions frame -- observed, predicted,
+    background and one column per region -- is what the app's chart draws;
+    ``window_days`` adds the sliding-window intensities.
+    """
+    import pandas as pd
+
+    from normet import invert_source_footprints
+
+    matrix_path = str(params.get("footprints") or params.get("matrix") or "").strip()
+    if not matrix_path:
+        raise ValueError("build the footprint matrix first")
+    series_path = str(params.get("series") or "").strip()
+    if not series_path:
+        raise ValueError("choose the observed series first")
+    matrix = _read_table(matrix_path)
+    series = _read_table(series_path)
+    date_col = str(params.get("date_col") or "date")
+    for frame in (matrix, series):
+        if date_col in frame.columns:
+            frame[date_col] = pd.to_datetime(frame[date_col], errors="coerce")
+    alpha = params.get("alpha")
+    if isinstance(alpha, str):
+        text = alpha.strip()
+        if "," in text:
+            alpha = [float(part) for part in text.split(",") if part.strip()]
+        elif text and text.lower() != "auto":
+            try:
+                alpha = float(text)
+            except ValueError:
+                raise ValueError(
+                    "alpha must be 'auto', one value, or comma-separated candidates, "
+                    f"got {text!r}"
+                ) from None
+        else:
+            alpha = "auto"
+    if alpha is None:
+        alpha = "auto"
+    kwargs: dict[str, Any] = {
+        "value_col": str(params.get("value_col") or "") or None,
+        "date_col": date_col,
+        "alpha": alpha,
+        "non_negative": bool(params.get("non_negative", True)),
+        "n_bootstrap": (
+            int(params["n_bootstrap"]) if params.get("n_bootstrap") is not None else 200
+        ),
+        "seed": int(params["seed"]) if params.get("seed") is not None else 7_654_321,
+    }
+    region_cols = params.get("region_cols")
+    if isinstance(region_cols, str):
+        region_cols = [c.strip() for c in region_cols.split(",") if c.strip()]
+    if region_cols:
+        kwargs["region_cols"] = [str(c) for c in region_cols]
+    for key in ("block_length", "window_days", "step_days", "min_window_obs"):
+        if params.get(key) is not None:
+            kwargs[key] = params[key]
+
+    result = invert_source_footprints(matrix, series, **kwargs)
+    regions = result.regions.sort_values("mean_contribution", ascending=False)
+    regions_path = _write_beside(
+        series_path, "source_inversion_regions.csv", regions, index=False
+    )
+    contributions_path = _write_beside(
+        series_path, "source_inversion_contributions.csv", result.contributions
+    )
+    rolling_path = None
+    rolling_table = None
+    if result.rolling_beta is not None:
+        rolling_path = _write_beside(
+            series_path, "source_inversion_rolling_beta.csv", result.rolling_beta
+        )
+        rolling_table = _load({"path": rolling_path})
+
+    def finite(value: Any) -> float | None:
+        number = float(value)
+        return number if math.isfinite(number) else None
+
+    top = regions.iloc[0] if len(regions) else None
+    summary = {
+        "intercept": finite(result.intercept),
+        "alpha": finite(result.alpha),
+        "r2": finite(result.r2),
+        "rmse": finite(result.rmse),
+        "n_obs": int(result.n_obs),
+        "n_regions": int(len(result.regions)),
+        "top_region": None if top is None else str(top["region"]),
+        "top_share_of_transport": (
+            None if top is None else finite(top["share_of_transport"])
+        ),
+        "window_days": params.get("window_days"),
+        "step_days": params.get("step_days"),
+    }
+    folder = os.path.dirname(os.path.abspath(series_path))
+    summary_path = os.path.join(folder, "source_inversion_summary.json")
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+    return {
+        "path": regions_path,
+        "table": _load({"path": regions_path}),
+        "contributions_path": contributions_path,
+        "contributions_table": _load({"path": contributions_path}),
+        "rolling_path": rolling_path,
+        "rolling_table": rolling_table,
+        "series": _series({"path": contributions_path}),
+        "summary_path": summary_path,
+        "intercept": summary["intercept"],
+        "alpha": summary["alpha"],
+        "r2": summary["r2"],
+        "rmse": summary["rmse"],
+        "n_obs": summary["n_obs"],
+        "n_regions": summary["n_regions"],
+        "top_region": summary["top_region"],
+        "top_share": summary["top_share_of_transport"],
+        "rolling_rows": 0 if result.rolling_beta is None else int(len(result.rolling_beta)),
+    }
+
+
 def _receptor_grid(params: dict[str, Any]) -> dict[str, Any]:
     """A WCWT/WPSCF receptor map from tdump endpoints and one target series.
 
@@ -3869,6 +3991,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "met-features",
             "benchmark",
             "invert-footprints",
+            "invert-source",
             "footprint-matrix",
             "cluster-trajectories",
             "scm",
@@ -3999,6 +4122,7 @@ ASYNC_METHODS = frozenset(
         "scm_prepare",
         "trajectory_features",
         "footprint_matrix",
+        "source_inversion",
         "receptor_grid",
         "gdas1_fetch",
         "back_trajectories",
@@ -4066,6 +4190,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_spatial": _scm_spatial,
     "trajectory_features": _trajectory_features,
     "footprint_matrix": _footprint_matrix,
+    "source_inversion": _source_inversion,
     "receptor_grid": _receptor_grid,
     "hysplit_missing": _hysplit_missing,
     "gdas1_fetch": _gdas1_fetch,

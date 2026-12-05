@@ -1339,6 +1339,45 @@ struct RunSettingsTests {
         #expect(model.footprintMatrixParams()?["scavenging_coeff"] == nil)
     }
 
+    @Test func the_source_inversion_reads_the_matrix_and_the_series() throws {
+        let model = model()
+        #expect(model.sourceInversionParams() == nil)
+        model.inversionMatrix = "/data/footprints.csv"
+        #expect(model.sourceInversionParams() == nil)
+        model.inversionSeries = "/data/site.csv"
+        let base = try #require(model.sourceInversionParams())
+        #expect(base["footprints"] == .string("/data/footprints.csv"))
+        #expect(base["series"] == .string("/data/site.csv"))
+        #expect(base["date_col"] == .string("date"))
+        #expect(base["non_negative"] == .bool(true))
+        #expect(base["value_col"] == nil && base["alpha"] == nil)
+        #expect(base["n_bootstrap"] == nil && base["seed"] == nil)
+        #expect(base["window_days"] == nil && base["step_days"] == nil)
+
+        // The dials reach the engine trimmed; the step only means something
+        // beside a window.
+        model.invertDateCol = "time"
+        model.inversionValueCol = " normalised "
+        model.inversionAlpha = " 1,10 "
+        model.inversionNonNegative = false
+        model.inversionBootstraps = 40
+        model.inversionSeed = 12
+        model.inversionWindowDays = " 7 "
+        model.inversionStepDays = "1"
+        let tuned = try #require(model.sourceInversionParams())
+        #expect(tuned["date_col"] == .string("time"))
+        #expect(tuned["value_col"] == .string("normalised"))
+        #expect(tuned["alpha"] == .string("1,10"))
+        #expect(tuned["non_negative"] == .bool(false))
+        #expect(tuned["n_bootstrap"] == .int(40))
+        #expect(tuned["seed"] == .int(12))
+        #expect(tuned["window_days"] == .double(7))
+        #expect(tuned["step_days"] == .double(1))
+        model.inversionWindowDays = "  "
+        #expect(model.sourceInversionParams()?["window_days"] == nil)
+        #expect(model.sourceInversionParams()?["step_days"] == nil)
+    }
+
     @Test func the_hysplit_run_reads_the_receptor_dates_and_folder() throws {
         let model = model()
         #expect(model.hysplitMissingParams() == nil)

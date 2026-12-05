@@ -27,6 +27,7 @@ normet --help
 | `normet shapley-interactions INPUT` | Main effects plus pairwise Grabisch–Roubens Shapley interactions (`nm.shapley_interactions`) |
 | `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it, with `--evaluate` and a shuffled-weather null (`--shuffle-control`), via `nm.make_synthetic_benchmark` / `nm.evaluate_benchmark` |
 | `normet invert-footprints` | Joint multi-receptor source-footprint inversion from per-site footprint matrices (`nm.invert_multisite_footprints`) |
+| `normet invert-source MATRIX` | Regularized single-receptor source inversion (`nm.invert_source_footprints`): `--series` (the observed table), `--date-col`/`--value-col`/`--region-cols`, `--alpha` (`auto`, one value or a candidate grid, blocked CV), `--signed`, `--n-bootstrap`/`--block-length`/`--seed`, and `--window-days`/`--step-days`/`--min-window-obs` for sliding intensities; writes the region table, contributions, rolling table and summary |
 | `normet cluster-trajectories` | Group HYSPLIT back-trajectories into air-mass clusters (`nm.cluster_trajectories`): `--tdumps GLOB` reads the endpoints, `--metric euclidean` (Ward over tangent-plane km) or `angle` (Sirois–Bottenheim, with the optional `--backend rust`), `--n-clusters` or the TSV elbow, and optional `--series` with `--value-col` to summarise a target within each group; writes labels, centroids, summary and the TSV table |
 | `normet footprint-matrix` | Time × region footprint matrix from HYSPLIT endpoints and named source regions (`nm.build_footprint_matrix`): `--tdumps GLOB` and `--region-file` (GeoJSON/Shapefile), the boundary-layer coupling (on by default, `--no-blh-coupled`, `--blh-factor`) and optional first-order `--decay-hours` / `--scavenging-coeff`; writes the date-indexed matrix `invert-footprints` regresses on |
 | `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
@@ -120,6 +121,10 @@ normet scm-screen dense.csv --treated MY1 --min-distance-km 5 --exclude-sectors 
 # The time x region weights a source inversion regresses on
 normet footprint-matrix --tdumps '/data/tdump_*' --region-file regions.geojson \
   --out footprints.csv
+
+# The intensities of those regions in an observed record, sliding by week
+normet invert-source footprints.csv --series my_site.csv --alpha auto \
+  --window-days 7 --step-days 1 --out inversion
 
 # Zero-shot de-weathering with Chronos-2 (needs normet[foundation])
 normet deweather my_site.csv \

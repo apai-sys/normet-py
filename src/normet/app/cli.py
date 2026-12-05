@@ -238,6 +238,28 @@ def _cfg_int(cfg: dict[str, Any], key: str, default: int) -> int:
     return default if value is None else int(value)
 
 
+def _source_alpha(value: Any) -> float | str | list[float]:
+    """The inversion's ridge penalty: ``auto``, one value, or a candidate grid.
+
+    A comma separates candidates, which the engine scores by blocked CV -- the
+    same three spellings its ``alpha`` argument takes.
+    """
+    if value is None or str(value).strip().lower() in {"", "auto"}:
+        return "auto"
+    text = str(value)
+    if "," in text:
+        return [float(part) for part in text.split(",") if part.strip()]
+    return float(text)
+
+
+def _finite_or_none(value: float) -> float | None:
+    """A JSON-safe float: NaN and infinities become null."""
+    import math
+
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _merge_cli_over_yaml(yaml_cfg: Any, cli_args: dict[str, Any]) -> dict[str, Any]:
     """CLI args win; None values fall back to YAML."""
     if not isinstance(yaml_cfg, dict):
@@ -1975,6 +1997,105 @@ def _build_cli() -> Any:
         }
         (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
         click.echo(f"[invert-footprints] wrote {out_dir}")
+
+    # ---- invert-source (single-receptor regularised inversion) ----
+    @cli.command("invert-source")
+    @click.argument("matrix", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--series",
+        "series_path",
+        type=click.Path(exists=True, path_type=Path),
+        required=True,
+        help="Observed target table (a date column plus one value column).",
+    )
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--value-col", "value_col", default=None)
+    @click.option(
+        "--region-cols",
+        "region_cols",
+        default=None,
+        help="Comma-separated region columns; empty takes every footprint column.",
+    )
+    @click.option(
+        "--alpha",
+        default=None,
+        help="Ridge penalty: 'auto' (blocked CV), one value, or comma-separated candidates.",
+    )
+    @click.option(
+        "--signed",
+        is_flag=True,
+        default=False,
+        help="Allow negative intensities; the default constrains them to zero or more.",
+    )
+    @click.option("--n-bootstrap", "n_bootstrap", type=int, default=None)
+    @click.option("--block-length", "block_length", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--window-days",
+        "window_days",
+        type=float,
+        default=None,
+        help="Also fit sliding windows this many days wide (rolling intensities).",
+    )
+    @click.option("--step-days", "step_days", type=float, default=None)
+    @click.option("--min-window-obs", "min_window_obs", type=int, default=None)
+    @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def invert_source_cmd(**opts: Any) -> None:
+        """Regularised single-receptor source inversion (``invert_source_footprints``)."""
+        from ..analysis.transport import invert_source_footprints
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        kwargs: dict[str, Any] = {
+            "value_col": cfg.get("value_col") or None,
+            "date_col": cfg.get("date_col") or "date",
+            "region_cols": _split_csv(cfg.get("region_cols")),
+            "alpha": _source_alpha(cfg.get("alpha")),
+            "non_negative": not bool(cfg.get("signed")),
+        }
+        for key in (
+            "n_bootstrap",
+            "block_length",
+            "seed",
+            "window_days",
+            "step_days",
+            "min_window_obs",
+        ):
+            if cfg.get(key) is not None:
+                kwargs[key] = cfg[key]
+        series = _load_table(Path(cfg["series_path"]))
+        if kwargs["date_col"] in series.columns:
+            # _load_table parses only the index; a named date column stays a
+            # string and the engine needs a DatetimeIndex.
+            series[kwargs["date_col"]] = pd.to_datetime(series[kwargs["date_col"]])
+        res = invert_source_footprints(_load_table(Path(cfg["matrix"])), series, **kwargs)
+        out_dir = Path(cfg["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        regions = res.regions.sort_values("mean_contribution", ascending=False)
+        _save_table(regions, out_dir / "regions.csv")
+        _save_table(res.contributions, out_dir / "contributions.csv")
+        if res.rolling_beta is not None:
+            _save_table(res.rolling_beta, out_dir / "rolling_beta.csv")
+        top = regions.iloc[0] if len(regions) else None
+        summary = {
+            "intercept": _finite_or_none(res.intercept),
+            "alpha": _finite_or_none(res.alpha),
+            "r2": _finite_or_none(res.r2),
+            "rmse": _finite_or_none(res.rmse),
+            "n_obs": res.n_obs,
+            "n_regions": int(len(res.regions)),
+            "top_region": None if top is None else str(top["region"]),
+            "top_share_of_transport": (
+                None if top is None else _finite_or_none(top["share_of_transport"])
+            ),
+            "window_days": cfg.get("window_days"),
+            "step_days": cfg.get("step_days"),
+        }
+        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        click.echo(
+            f"[invert-source] {len(res.regions)} regions, R2={res.r2:.3f}, "
+            f"RMSE={res.rmse:.2f} (n={res.n_obs}) -> {out_dir}"
+        )
 
     # ---- cluster-trajectories (back-trajectory air-mass groups) ----
     @cli.command("cluster-trajectories")

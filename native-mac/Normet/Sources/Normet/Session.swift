@@ -309,6 +309,15 @@ struct SessionState: Codable, Sendable, Equatable {
     var receptorMethod = "wcwt"
     var receptorGridRes = 0.5
     var receptorMinCount = 1
+    var inversionMatrix: String?
+    var inversionSeries: String?
+    var inversionValueCol = ""
+    var inversionAlpha = ""
+    var inversionNonNegative = true
+    var inversionBootstraps = 0
+    var inversionSeed = 0
+    var inversionWindowDays = ""
+    var inversionStepDays = ""
     var hysplitExec: String?
     var hysplitMetDir: String?
     var hysplitWorkDir: String?
@@ -416,6 +425,17 @@ struct SessionState: Codable, Sendable, Equatable {
     var footprintPath: String?
     var footprintTimes = 0
     var footprintRegions: [String] = []
+    var sourceInversionPath: String?
+    var sourceInversionContributionsPath: String?
+    var sourceInversionRollingPath: String?
+    var sourceInversionIntercept: Double?
+    var sourceInversionAlpha: Double?
+    var sourceInversionR2: Double?
+    var sourceInversionRMSE: Double?
+    var sourceInversionNObs = 0
+    var sourceInversionTop = ""
+    var sourceInversionTopShare: Double?
+    var sourceInversionRegionsCount = 0
     var hysplitFeaturesPath: String?
     var hysplitFeaturesRows = 0
     var hysplitFeaturesCount = 0
@@ -526,6 +546,9 @@ extension SessionState {
         case footprintBLHCoupled, footprintDecayHours, footprintScavenging
         case receptorSeries, receptorValueCol, receptorMethod
         case receptorGridRes, receptorMinCount
+        case inversionMatrix, inversionSeries, inversionValueCol
+        case inversionAlpha, inversionNonNegative, inversionBootstraps, inversionSeed
+        case inversionWindowDays, inversionStepDays
         case hysplitExec, hysplitMetDir, hysplitWorkDir
         case hysplitFrom, hysplitTo, hysplitStepH, hysplitLat, hysplitLon
         case hysplitHeight, hysplitHoursBack, hysplitWorkers, hysplitMinHours
@@ -564,6 +587,12 @@ extension SessionState {
         case receptorGridPath, receptorGridMethodDone
         case receptorGridMatched, receptorGridCells
         case footprintPath, footprintTimes, footprintRegions
+        case sourceInversionPath, sourceInversionContributionsPath
+        case sourceInversionRollingPath
+        case sourceInversionIntercept, sourceInversionAlpha
+        case sourceInversionR2, sourceInversionRMSE, sourceInversionNObs
+        case sourceInversionTop, sourceInversionTopShare
+        case sourceInversionRegionsCount
         case hysplitFeaturesPath, hysplitFeaturesRows, hysplitFeaturesCount
         case hysplitSites, hysplitTdumps, gdasMissing, gdasKnown, gdasHave
         case benchmarkSeriesPath, benchmarkScoresPath
@@ -913,6 +942,20 @@ extension SessionState {
         receptorMethod = try c.decodeIfPresent(String.self, forKey: .receptorMethod) ?? "wcwt"
         receptorGridRes = try c.decodeIfPresent(Double.self, forKey: .receptorGridRes) ?? 0.5
         receptorMinCount = try c.decodeIfPresent(Int.self, forKey: .receptorMinCount) ?? 1
+        inversionMatrix = try c.decodeIfPresent(String.self, forKey: .inversionMatrix)
+        inversionSeries = try c.decodeIfPresent(String.self, forKey: .inversionSeries)
+        inversionValueCol =
+            try c.decodeIfPresent(String.self, forKey: .inversionValueCol) ?? ""
+        inversionAlpha = try c.decodeIfPresent(String.self, forKey: .inversionAlpha) ?? ""
+        inversionNonNegative =
+            try c.decodeIfPresent(Bool.self, forKey: .inversionNonNegative) ?? true
+        inversionBootstraps =
+            try c.decodeIfPresent(Int.self, forKey: .inversionBootstraps) ?? 0
+        inversionSeed = try c.decodeIfPresent(Int.self, forKey: .inversionSeed) ?? 0
+        inversionWindowDays =
+            try c.decodeIfPresent(String.self, forKey: .inversionWindowDays) ?? ""
+        inversionStepDays =
+            try c.decodeIfPresent(String.self, forKey: .inversionStepDays) ?? ""
         hysplitExec = try c.decodeIfPresent(String.self, forKey: .hysplitExec)
         hysplitMetDir = try c.decodeIfPresent(String.self, forKey: .hysplitMetDir)
         hysplitWorkDir = try c.decodeIfPresent(String.self, forKey: .hysplitWorkDir)
@@ -1039,6 +1082,26 @@ extension SessionState {
         footprintTimes = try c.decodeIfPresent(Int.self, forKey: .footprintTimes) ?? 0
         footprintRegions =
             try c.decodeIfPresent([String].self, forKey: .footprintRegions) ?? []
+        sourceInversionPath =
+            try c.decodeIfPresent(String.self, forKey: .sourceInversionPath)
+        sourceInversionContributionsPath =
+            try c.decodeIfPresent(String.self, forKey: .sourceInversionContributionsPath)
+        sourceInversionRollingPath =
+            try c.decodeIfPresent(String.self, forKey: .sourceInversionRollingPath)
+        sourceInversionIntercept =
+            try c.decodeIfPresent(Double.self, forKey: .sourceInversionIntercept)
+        sourceInversionAlpha =
+            try c.decodeIfPresent(Double.self, forKey: .sourceInversionAlpha)
+        sourceInversionR2 = try c.decodeIfPresent(Double.self, forKey: .sourceInversionR2)
+        sourceInversionRMSE = try c.decodeIfPresent(Double.self, forKey: .sourceInversionRMSE)
+        sourceInversionNObs =
+            try c.decodeIfPresent(Int.self, forKey: .sourceInversionNObs) ?? 0
+        sourceInversionTop =
+            try c.decodeIfPresent(String.self, forKey: .sourceInversionTop) ?? ""
+        sourceInversionTopShare =
+            try c.decodeIfPresent(Double.self, forKey: .sourceInversionTopShare)
+        sourceInversionRegionsCount =
+            try c.decodeIfPresent(Int.self, forKey: .sourceInversionRegionsCount) ?? 0
         hysplitFeaturesPath = try c.decodeIfPresent(String.self, forKey: .hysplitFeaturesPath)
         hysplitFeaturesRows = try c.decodeIfPresent(Int.self, forKey: .hysplitFeaturesRows) ?? 0
         hysplitFeaturesCount =
@@ -1372,6 +1435,15 @@ extension AppModel {
             receptorMethod: receptorMethod,
             receptorGridRes: receptorGridRes,
             receptorMinCount: receptorMinCount,
+            inversionMatrix: inversionMatrix,
+            inversionSeries: inversionSeries,
+            inversionValueCol: inversionValueCol,
+            inversionAlpha: inversionAlpha,
+            inversionNonNegative: inversionNonNegative,
+            inversionBootstraps: inversionBootstraps,
+            inversionSeed: inversionSeed,
+            inversionWindowDays: inversionWindowDays,
+            inversionStepDays: inversionStepDays,
             hysplitExec: hysplitExec,
             hysplitMetDir: hysplitMetDir,
             hysplitWorkDir: hysplitWorkDir,
@@ -1476,6 +1548,17 @@ extension AppModel {
             footprintPath: footprintPath,
             footprintTimes: footprintTimes,
             footprintRegions: footprintRegions,
+            sourceInversionPath: sourceInversionPath,
+            sourceInversionContributionsPath: sourceInversionContributionsPath,
+            sourceInversionRollingPath: sourceInversionRollingPath,
+            sourceInversionIntercept: sourceInversionIntercept,
+            sourceInversionAlpha: sourceInversionAlpha,
+            sourceInversionR2: sourceInversionR2,
+            sourceInversionRMSE: sourceInversionRMSE,
+            sourceInversionNObs: sourceInversionNObs,
+            sourceInversionTop: sourceInversionTop,
+            sourceInversionTopShare: sourceInversionTopShare,
+            sourceInversionRegionsCount: sourceInversionRegionsCount,
             hysplitFeaturesPath: hysplitFeaturesPath,
             hysplitFeaturesRows: hysplitFeaturesRows,
             hysplitFeaturesCount: hysplitFeaturesCount,
@@ -1878,6 +1961,15 @@ extension AppModel {
         receptorMethod = state.receptorMethod
         receptorGridRes = state.receptorGridRes
         receptorMinCount = state.receptorMinCount
+        inversionMatrix = state.inversionMatrix
+        inversionSeries = state.inversionSeries
+        inversionValueCol = state.inversionValueCol
+        inversionAlpha = state.inversionAlpha
+        inversionNonNegative = state.inversionNonNegative
+        inversionBootstraps = state.inversionBootstraps
+        inversionSeed = state.inversionSeed
+        inversionWindowDays = state.inversionWindowDays
+        inversionStepDays = state.inversionStepDays
         hysplitExec = state.hysplitExec
         hysplitMetDir = state.hysplitMetDir
         hysplitWorkDir = state.hysplitWorkDir
@@ -1982,6 +2074,17 @@ extension AppModel {
         footprintPath = state.footprintPath
         footprintTimes = state.footprintTimes
         footprintRegions = state.footprintRegions
+        sourceInversionPath = state.sourceInversionPath
+        sourceInversionContributionsPath = state.sourceInversionContributionsPath
+        sourceInversionRollingPath = state.sourceInversionRollingPath
+        sourceInversionIntercept = state.sourceInversionIntercept
+        sourceInversionAlpha = state.sourceInversionAlpha
+        sourceInversionR2 = state.sourceInversionR2
+        sourceInversionRMSE = state.sourceInversionRMSE
+        sourceInversionNObs = state.sourceInversionNObs
+        sourceInversionTop = state.sourceInversionTop
+        sourceInversionTopShare = state.sourceInversionTopShare
+        sourceInversionRegionsCount = state.sourceInversionRegionsCount
         hysplitFeaturesPath = state.hysplitFeaturesPath
         hysplitFeaturesRows = state.hysplitFeaturesRows
         hysplitFeaturesCount = state.hysplitFeaturesCount

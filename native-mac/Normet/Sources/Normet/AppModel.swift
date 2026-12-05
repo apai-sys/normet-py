@@ -881,6 +881,17 @@ final class AppModel {
     var receptorMethod = "wcwt"
     var receptorGridRes = 0.5
     var receptorMinCount = 1
+    // The single-receptor source inversion: a footprint matrix regressed on
+    // an observed series. The matrix starts as the one the card above built.
+    var inversionMatrix: String?
+    var inversionSeries: String?
+    var inversionValueCol = ""
+    var inversionAlpha = ""
+    var inversionNonNegative = true
+    var inversionBootstraps = 0
+    var inversionSeed = 0
+    var inversionWindowDays = ""
+    var inversionStepDays = ""
     var trajectoryFeaturesTable: TableSummary?
     var trajectoryFeaturesPath: String?
     var trajectoryFeaturesRows: Int = 0
@@ -895,6 +906,23 @@ final class AppModel {
     var footprintPath: String?
     var footprintTimes = 0
     var footprintRegions: [String] = []
+    /// The single-receptor inversion: each region's intensity, its moving-block
+    /// interval and its share of the transported total, plus the observed /
+    /// predicted contributions and (with a window) the sliding intensities.
+    var sourceInversionTable: TableSummary?
+    var sourceInversionPath: String?
+    var sourceInversionContributionsPath: String?
+    var sourceInversionSeries: SeriesPayload?
+    var sourceInversionRollingTable: TableSummary?
+    var sourceInversionRollingPath: String?
+    var sourceInversionIntercept: Double?
+    var sourceInversionAlpha: Double?
+    var sourceInversionR2: Double?
+    var sourceInversionRMSE: Double?
+    var sourceInversionNObs = 0
+    var sourceInversionTop = ""
+    var sourceInversionTopShare: Double?
+    var sourceInversionRegionsCount = 0
     // HYSPLIT execution: the Qt trajectory window's Generate step. The app
     // only orchestrates a local hyts_std; the executable and ARL files are
     // the user's.
@@ -1438,6 +1466,33 @@ final class AppModel {
                 self.footprintRegions = state.footprintRegions
                 self.footprintTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.sourceInversionPath, exists(path) {
+            await perform {
+                self.sourceInversionPath = path
+                self.sourceInversionContributionsPath = state.sourceInversionContributionsPath
+                self.sourceInversionRollingPath = state.sourceInversionRollingPath
+                self.sourceInversionIntercept = state.sourceInversionIntercept
+                self.sourceInversionAlpha = state.sourceInversionAlpha
+                self.sourceInversionR2 = state.sourceInversionR2
+                self.sourceInversionRMSE = state.sourceInversionRMSE
+                self.sourceInversionNObs = state.sourceInversionNObs
+                self.sourceInversionTop = state.sourceInversionTop
+                self.sourceInversionTopShare = state.sourceInversionTopShare
+                self.sourceInversionRegionsCount = state.sourceInversionRegionsCount
+                self.sourceInversionTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+                if let contributions = state.sourceInversionContributionsPath,
+                    exists(contributions)
+                {
+                    self.sourceInversionSeries = SeriesPayload(
+                        try await self.call("series", ["path": .string(contributions)]))
+                }
+                if let rolling = state.sourceInversionRollingPath, exists(rolling) {
+                    self.sourceInversionRollingTable = TableSummary(
+                        try await self.call("load", ["path": .string(rolling)]))
+                }
             }
         }
         if let path = state.hysplitFeaturesPath, exists(path) {
@@ -4976,6 +5031,60 @@ final class AppModel {
         return params
     }
 
+    /// The source inversion reads a footprint matrix and an observed series;
+    /// nil until both are named. The alpha box is the engine's three
+    /// spellings -- 'auto' when empty, one value, or a candidate grid --
+    /// and the window adds the sliding intensities.
+    func sourceInversionParams() -> [String: JSONValue]? {
+        guard let matrix = inversionMatrix, !matrix.isEmpty,
+            let series = inversionSeries, !series.isEmpty
+        else { return nil }
+        var params: [String: JSONValue] = [
+            "footprints": .string(matrix),
+            "series": .string(series),
+            "date_col": .string(invertDateCol.isEmpty ? "date" : invertDateCol),
+            "non_negative": .bool(inversionNonNegative),
+        ]
+        let value = inversionValueCol.trimmingCharacters(in: .whitespaces)
+        if !value.isEmpty { params["value_col"] = .string(value) }
+        let alpha = inversionAlpha.trimmingCharacters(in: .whitespaces)
+        if !alpha.isEmpty { params["alpha"] = .string(alpha) }
+        if inversionBootstraps > 0 { params["n_bootstrap"] = .int(inversionBootstraps) }
+        if inversionSeed > 0 { params["seed"] = .int(inversionSeed) }
+        if let window = Double(inversionWindowDays.trimmingCharacters(in: .whitespaces)) {
+            params["window_days"] = .double(window)
+            if let step = Double(inversionStepDays.trimmingCharacters(in: .whitespaces)) {
+                params["step_days"] = .double(step)
+            }
+        }
+        return params
+    }
+
+    func runSourceInversion() async {
+        guard let params = sourceInversionParams() else { return }
+        await perform {
+            let raw = try await self.call("source_inversion", params)
+            self.sourceInversionPath = raw["path"]?.stringValue
+            self.sourceInversionContributionsPath = raw["contributions_path"]?.stringValue
+            self.sourceInversionRollingPath = raw["rolling_path"]?.stringValue
+            self.sourceInversionTable = TableSummary(raw["table"] ?? .null)
+            if let rolling = raw["rolling_table"], rolling != .null {
+                self.sourceInversionRollingTable = TableSummary(rolling)
+            } else {
+                self.sourceInversionRollingTable = nil
+            }
+            self.sourceInversionSeries = SeriesPayload(raw["series"] ?? .null)
+            self.sourceInversionIntercept = raw["intercept"]?.doubleValue
+            self.sourceInversionAlpha = raw["alpha"]?.doubleValue
+            self.sourceInversionR2 = raw["r2"]?.doubleValue
+            self.sourceInversionRMSE = raw["rmse"]?.doubleValue
+            self.sourceInversionNObs = raw["n_obs"]?.intValue ?? 0
+            self.sourceInversionRegionsCount = raw["n_regions"]?.intValue ?? 0
+            self.sourceInversionTop = raw["top_region"]?.stringValue ?? ""
+            self.sourceInversionTopShare = raw["top_share"]?.doubleValue
+        }
+    }
+
     /// The receptor grid needs both the trajectories and a target series to
     /// weight them by; a wide series table keeps only the named value column.
     func receptorGridParams() -> [String: JSONValue]? {
@@ -5025,6 +5134,8 @@ final class AppModel {
             self.footprintPath = raw["path"]?.stringValue
             self.footprintTimes = raw["times"]?.intValue ?? 0
             self.footprintRegions = raw["regions"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            // The matrix is the inversion's regressor; adopt it directly.
+            if let path = self.footprintPath { self.inversionMatrix = path }
         }
     }
 

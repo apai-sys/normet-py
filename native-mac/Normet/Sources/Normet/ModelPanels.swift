@@ -615,6 +615,7 @@ struct TransportPanel: View {
             trajectoryFeaturesCard
             receptorGridCard
             footprintMatrixCard
+            sourceInversionCard
             clusterCard
             if model.completed.contains("cluster"), let summary = model.clusterSummary {
                 TrajectoryClustersCard(
@@ -1085,6 +1086,177 @@ struct TransportPanel: View {
                         .foregroundStyle(.secondary)
                 }
                 PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+        }
+    }
+
+    /// The single-receptor inversion: the matrix above regressed on an
+    /// observed series, one intensity per region with its moving-block
+    /// interval.
+    private var sourceInversionCard: some View {
+        Card(
+            language.text("Source inversion", "源反演"),
+            subtitle: language.text(
+                "Regress an observed series on the time × region footprint matrix: each region's unit intensity, its moving-block interval and its share of the transported total.",
+                "把观测序列回归到时间 × 源区足迹矩阵：给出每个源区的单位强度、移动块区间及其在输送总量中的份额。")
+        ) {
+            FormRow(language.text("Footprint matrix", "足迹矩阵")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FilePickRow(
+                        button: language.text("Choose…", "选择…"),
+                        path: model.inversionMatrix,
+                        placeholder: language.text(
+                            "Build the matrix above, or choose a matrix CSV",
+                            "可先用上方矩阵卡生成，或选择矩阵 CSV")
+                    ) {
+                        if let path = chooseFile([.commaSeparatedText]) {
+                            model.inversionMatrix = path
+                        }
+                    }
+                    if let built = model.footprintPath, built != model.inversionMatrix {
+                        Button(language.text("Use the built matrix", "使用已生成矩阵")) {
+                            model.inversionMatrix = built
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            FormRow(language.text("Observed series", "观测序列")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FilePickRow(
+                        button: language.text("Choose…", "选择…"),
+                        path: model.inversionSeries,
+                        placeholder: language.text(
+                            "CSV with a date and one value column", "含日期列与一个数值列的 CSV")
+                    ) {
+                        if let path = chooseFile([.commaSeparatedText]) {
+                            model.inversionSeries = path
+                        }
+                    }
+                    if let table = model.tablePath, table != model.inversionSeries {
+                        Button(language.text("Use the working table", "使用当前工作表")) {
+                            model.inversionSeries = table
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            FormRow(
+                language.text("Columns", "列名"),
+                help: language.text(
+                    "The series' date and value columns; an empty value box prefers normalised, then value, then observed.",
+                    "序列的日期与数值列；数值留空时依次优先 normalised、value、observed。")
+            ) {
+                HStack(spacing: 8) {
+                    TextField("date", text: $model.invertDateCol)
+                    TextField(
+                        language.text("value (auto)", "数值（自动）"),
+                        text: $model.inversionValueCol)
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .frame(maxWidth: 360)
+            }
+            FormRow(
+                language.text("Fit", "拟合"),
+                help: language.text(
+                    "The ridge penalty is 'auto' (blocked CV), one value or a candidate grid; the non-negative constraint keeps every intensity at zero or above.",
+                    "岭惩罚可为 auto（分块交叉验证）、单值或候选网格；非负约束令每个强度不小于零。")
+            ) {
+                HStack(spacing: 10) {
+                    caption(language.text("ridge α", "岭 α"))
+                    TextField("auto", text: $model.inversionAlpha)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 120)
+                    ToggleChip(
+                        text: language.text("Non-negative", "非负"),
+                        on: model.inversionNonNegative,
+                        help: language.text(
+                            "Constrain every region's intensity to zero or more.",
+                            "把每个源区的强度约束为零或正。")
+                    ) { model.inversionNonNegative.toggle() }
+                }
+            }
+            FormRow(
+                language.text("Intervals", "区间"),
+                help: language.text(
+                    "Resamples for the coefficient intervals (0 takes the engine's 200), and the sliding-window width in days — empty fits the whole record.",
+                    "系数区间的重抽样次数（0 用引擎默认 200），以及滑动窗口天数——留空则拟合整段记录。")
+            ) {
+                HStack(spacing: 8) {
+                    caption(language.text("resamples", "重抽样"))
+                    NumberStepper(
+                        label: language.text("Replicates", "重复次数"),
+                        value: $model.inversionBootstraps, range: 0...1000)
+                    caption(language.text("seed", "种子"))
+                    NumberStepper(
+                        label: language.text("Seed", "种子"),
+                        value: $model.inversionSeed, range: 0...999_999)
+                    caption(language.text("window d", "窗口 天"))
+                    TextField("—", text: $model.inversionWindowDays)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 70)
+                    caption(language.text("step d", "步长 天"))
+                    TextField("—", text: $model.inversionStepDays)
+                        .textFieldStyle(.roundedBorder)
+                        .monospacedDigit()
+                        .frame(maxWidth: 70)
+                }
+            }
+            ActionRow(
+                title: language.text("Invert the matrix", "反演矩阵"),
+                symbol: "function",
+                hint: model.sourceInversionParams() == nil
+                    ? language.text(
+                        "Choose the footprint matrix and the observed series",
+                        "请选择足迹矩阵与观测序列")
+                    : "",
+                running: model.busy,
+                disabled: model.sourceInversionParams() == nil || model.busy
+            ) {
+                Task { await model.runSourceInversion() }
+            }
+            if let series = model.sourceInversionSeries {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: "R²",
+                        value: model.sourceInversionR2.map { String(format: "%.3f", $0) }
+                            ?? "—")
+                    StatTile(
+                        label: "RMSE",
+                        value: model.sourceInversionRMSE.map { String(format: "%.2f", $0) }
+                            ?? "—")
+                    StatTile(
+                        label: language.text("Regions", "源区"),
+                        value: "\(model.sourceInversionRegionsCount)")
+                    StatTile(
+                        label: language.text("Largest share", "最大份额"),
+                        value: model.sourceInversionTopShare.map {
+                            String(format: "%.0f %%", 100 * $0)
+                        } ?? "—")
+                }
+                if !model.sourceInversionTop.isEmpty {
+                    Text(language.text("Most: ", "最大：") + model.sourceInversionTop)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                SeriesChart(
+                    payload: series,
+                    names: ["observed", "predicted", "background"],
+                    language: language, context: ["observed"], dashed: ["background"])
+                if let path = model.sourceInversionPath {
+                    PathChip(path: path)
+                }
+            }
+            if let table = model.sourceInversionTable {
+                PreviewGrid(columns: table.columns, rows: table.preview)
+            }
+            if let rolling = model.sourceInversionRollingTable {
+                Text(language.text("Rolling intensities", "滚动强度"))
+                    .font(.caption.weight(.semibold))
+                PreviewGrid(columns: rolling.columns, rows: rolling.preview)
             }
         }
     }

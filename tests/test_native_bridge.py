@@ -2119,6 +2119,121 @@ def test_the_footprint_matrix_lands_in_the_named_regions(bridge, tmp_path):
         bridge._footprint_matrix({"tdumps": str(folder / "tdump_*")})
 
 
+def test_the_source_inversion_reads_the_matrix_onto_the_series(bridge, tmp_path):
+    """A footprint matrix regressed on a series gives back the planted intensities.
+
+    The reply's chart frame carries observed/predicted/background, the written
+    region table is sorted by contribution, and the rolling window adds the
+    sliding-window intensity table; the non-negative default clamps a negative
+    region to zero, and the signed fit recovers it.
+    """
+    rng = np.random.default_rng(11)
+    dates = pd.date_range("2023-03-01", periods=96, freq="h")
+    north = rng.uniform(0.0, 2.0, 96)
+    south = rng.uniform(0.0, 2.0, 96)
+    matrix = pd.DataFrame({"date": dates, "north": north, "south": south})
+    series = pd.DataFrame({"date": dates, "value": 3.0 + 4.0 * north + 1.5 * south})
+    matrix_path = tmp_path / "matrix.csv"
+    series_path = tmp_path / "site.csv"
+    matrix.to_csv(matrix_path, index=False)
+    series.to_csv(series_path, index=False)
+
+    reply = bridge._source_inversion(
+        {
+            "footprints": str(matrix_path),
+            "series": str(series_path),
+            "alpha": 0.0,
+            "n_bootstrap": 20,
+            "seed": 4,
+        }
+    )
+    regions = pd.read_csv(reply["path"])
+    assert Path(reply["path"]).name == "source_inversion_regions.csv"
+    assert list(regions.columns)[:5] == [
+        "region",
+        "beta",
+        "beta_ci_low",
+        "beta_ci_high",
+        "mean_footprint",
+    ]
+    betas = dict(zip(regions["region"], regions["beta"], strict=True))
+    assert betas["north"] == pytest.approx(4.0, abs=1e-6)
+    assert betas["south"] == pytest.approx(1.5, abs=1e-6)
+    assert reply["intercept"] == pytest.approx(3.0, abs=1e-6)
+    assert reply["r2"] > 0.999
+    assert reply["n_obs"] == 96
+    assert reply["n_regions"] == 2
+    assert reply["top_region"] == "north"
+    expected_share = 4.0 * north.mean() / (4.0 * north.mean() + 1.5 * south.mean())
+    assert reply["top_share"] == pytest.approx(expected_share, abs=1e-6)
+    assert reply["rolling_path"] is None
+    assert reply["rolling_rows"] == 0
+    summary = json.loads(Path(reply["summary_path"]).read_text())
+    assert summary["top_region"] == "north"
+    assert summary["n_regions"] == 2
+
+    assert Path(reply["contributions_path"]).name == "source_inversion_contributions.csv"
+    contributions = pd.read_csv(reply["contributions_path"])
+    assert {"date", "observed", "predicted", "background", "north", "south"} <= set(
+        contributions.columns
+    )
+    assert np.allclose(contributions["observed"], series["value"])
+    assert np.allclose(contributions["predicted"], series["value"])
+    for column in ("observed", "predicted", "background", "north", "south"):
+        assert len(reply["series"]["columns"][column]) == 96
+
+    # A day-wide window adds the sliding intensities; the drawing frame keeps
+    # only the columns the chart names.
+    rolled = bridge._source_inversion(
+        {
+            "footprints": str(matrix_path),
+            "series": str(series_path),
+            "alpha": 0.0,
+            "n_bootstrap": 0,
+            "window_days": 1.0,
+            "step_days": 0.5,
+        }
+    )
+    assert Path(str(rolled["rolling_path"])).name == "source_inversion_rolling_beta.csv"
+    assert rolled["rolling_rows"] > 0
+    rolling = pd.read_csv(rolled["rolling_path"])
+    assert {"date", "n_obs", "intercept", "r2", "north", "south"} <= set(rolling.columns)
+    assert rolled["rolling_table"]["rows"] == len(rolling) > 0
+
+    # The default clamps a negative region to zero; the signed fit recovers it.
+    signed_y = pd.DataFrame({"date": dates, "value": 3.0 + 4.0 * north - 1.5 * south})
+    signed_path = tmp_path / "signed.csv"
+    signed_y.to_csv(signed_path, index=False)
+    clamped = bridge._source_inversion(
+        {"footprints": str(matrix_path), "series": str(signed_path), "alpha": 0.0}
+    )
+    clamped_regions = pd.read_csv(clamped["path"]).set_index("region")
+    assert clamped_regions.loc["south", "beta"] == pytest.approx(0.0, abs=1e-8)
+    signed = bridge._source_inversion(
+        {
+            "footprints": str(matrix_path),
+            "series": str(signed_path),
+            "alpha": 0.0,
+            "non_negative": False,
+        }
+    )
+    signed_regions = pd.read_csv(signed["path"]).set_index("region")
+    assert signed_regions.loc["south", "beta"] == pytest.approx(-1.5, abs=1e-6)
+
+    with pytest.raises(ValueError, match="footprint matrix"):
+        bridge._source_inversion({"series": str(series_path)})
+    with pytest.raises(ValueError, match="observed series"):
+        bridge._source_inversion({"footprints": str(matrix_path)})
+    with pytest.raises(ValueError, match="alpha"):
+        bridge._source_inversion(
+            {
+                "footprints": str(matrix_path),
+                "series": str(series_path),
+                "alpha": "wide",
+            }
+        )
+
+
 def test_a_synthetic_control_fit_reads_as_its_own_reading(bridge, tmp_path):
     dates = pd.date_range("2023-01-01", periods=90, freq="D")
     observed = pd.Series(10.0, index=dates)

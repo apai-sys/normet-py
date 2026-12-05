@@ -7,6 +7,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Single-receptor source inversion reaches every surface.** `normet
+  invert-source MATRIX --series SERIES` regresses an observed series on a
+  time × region footprint matrix (`normet footprint-matrix`) with
+  `normet.invert_source_footprints`: the ridge penalty is `--alpha auto`
+  (blocked CV), one value or a candidate grid, `--signed` relaxes the
+  non-negative constraint, `--n-bootstrap`/`--block-length`/`--seed` draw
+  the moving-block intervals, and `--window-days`/`--step-days`/
+  `--min-window-obs` add the sliding intensities. It writes the region
+  table (intensity, interval, mean contribution and transport share), the
+  observed/predicted/background contributions, the rolling table and a JSON
+  summary. The app's Transport page gains a Source inversion card over the
+  built matrix and an observed series: the ridge and non-negative fit, the
+  bootstrap and rolling window, an observed-vs-predicted chart with the
+  background dashed, R²/RMSE and share tiles, the region table and the
+  rolling preview.
 - **World-model counterfactual rollouts reach every surface.** `normet
   world-model --model-out ARCHIVE` saves the fitted separable model, and
   `normet world-rollout INPUT --model ARCHIVE --start ... --end ...` rolls one

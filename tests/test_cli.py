@@ -333,6 +333,165 @@ def test_cli_footprint_matrix_forwards_the_physics_and_regions(monkeypatch, tmp_
 
 
 @needs_click
+def test_cli_invert_source_recovers_the_planted_intensities(tmp_path):
+    """`invert-source` writes the region table, contributions and rolling fit.
+
+    A synthetic matrix with two regions and a series built from known
+    intensities: with alpha 0 the fits are exact, the summary records the
+    window, and the contributions table carries the observed series back.
+    """
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+
+    rng = np.random.default_rng(5)
+    dates = pd.date_range("2023-04-01", periods=96, freq="h")
+    north = rng.uniform(0.0, 2.0, 96)
+    south = rng.uniform(0.0, 2.0, 96)
+    matrix = tmp_path / "matrix.csv"
+    series = tmp_path / "site.csv"
+    pd.DataFrame({"date": dates, "north": north, "south": south}).to_csv(matrix, index=False)
+    pd.DataFrame({"date": dates, "value": 2.0 + 3.0 * north + 1.0 * south}).to_csv(
+        series, index=False
+    )
+    out = tmp_path / "inv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "invert-source",
+            str(matrix),
+            "--series",
+            str(series),
+            "--alpha",
+            "0",
+            "--n-bootstrap",
+            "5",
+            "--window-days",
+            "1",
+            "--step-days",
+            "0.5",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "[invert-source] 2 regions" in res.output
+    regions = pd.read_csv(out / "regions.csv")
+    betas = dict(zip(regions["region"], regions["beta"], strict=True))
+    assert betas["north"] == pytest.approx(3.0, abs=1e-6)
+    assert betas["south"] == pytest.approx(1.0, abs=1e-6)
+    contributions = pd.read_csv(out / "contributions.csv")
+    assert {"date", "observed", "predicted", "background", "north", "south"} <= set(
+        contributions.columns
+    )
+    assert np.allclose(contributions["predicted"], contributions["observed"])
+    rolling = pd.read_csv(out / "rolling_beta.csv")
+    assert {"date", "n_obs", "north", "south"} <= set(rolling.columns)
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["alpha"] == 0.0
+    assert summary["window_days"] == 1.0
+    assert summary["step_days"] == 0.5
+    assert summary["n_regions"] == 2
+    assert summary["top_region"] == "north"
+
+
+@needs_click
+def test_cli_invert_source_forwards_the_knobs(monkeypatch, tmp_path):
+    """Every fit dial reaches ``invert_source_footprints`` as the engine spells it."""
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.analysis.transport as transport
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2024-01-01", periods=30, freq="h")
+    matrix = tmp_path / "matrix.csv"
+    series = tmp_path / "site.csv"
+    pd.DataFrame({"date": dates, "north": 0.5, "south": 0.25}).to_csv(matrix, index=False)
+    pd.DataFrame({"date": dates, "value": 1.0}).to_csv(series, index=False)
+    seen: dict = {}
+
+    def fake_invert(footprints, target, **kwargs):
+        seen["matrix_rows"] = len(footprints)
+        seen["series_rows"] = len(target)
+        seen.update(kwargs)
+        return SimpleNamespace(
+            intercept=0.0,
+            regions=pd.DataFrame(
+                {
+                    "region": ["north"],
+                    "beta": [1.0],
+                    "beta_ci_low": [0.5],
+                    "beta_ci_high": [1.5],
+                    "mean_footprint": [1.0],
+                    "mean_contribution": [1.0],
+                    "share_of_transport": [1.0],
+                    "share_of_total": [1.0],
+                }
+            ),
+            contributions=pd.DataFrame(
+                {"observed": [1.0], "predicted": [1.0]},
+                index=pd.DatetimeIndex(["2024-01-01"], name="date"),
+            ),
+            alpha=2.0,
+            r2=1.0,
+            rmse=0.0,
+            n_obs=1,
+            rolling_beta=None,
+        )
+
+    monkeypatch.setattr(transport, "invert_source_footprints", fake_invert)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "invert-source",
+            str(matrix),
+            "--series",
+            str(series),
+            "--date-col",
+            "date",
+            "--value-col",
+            "value",
+            "--region-cols",
+            "north,south",
+            "--alpha",
+            "1,10",
+            "--signed",
+            "--n-bootstrap",
+            "7",
+            "--block-length",
+            "4",
+            "--seed",
+            "3",
+            "--window-days",
+            "2.5",
+            "--step-days",
+            "1",
+            "--min-window-obs",
+            "12",
+            "--out",
+            str(tmp_path / "inv"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["matrix_rows"] == 30 and seen["series_rows"] == 30
+    assert seen["value_col"] == "value"
+    assert seen["region_cols"] == ["north", "south"]
+    assert seen["alpha"] == [1.0, 10.0]
+    assert seen["non_negative"] is False
+    assert seen["n_bootstrap"] == 7
+    assert seen["block_length"] == 4
+    assert seen["seed"] == 3
+    assert seen["window_days"] == 2.5
+    assert seen["step_days"] == 1.0
+    assert seen["min_window_obs"] == 12
+
+
+@needs_click
 def test_cli_screen_aq_flags_and_cleans_the_target(tmp_path):
     """`normet screen-aq` writes a cleaned table, the flags and their counts."""
     import numpy as np
