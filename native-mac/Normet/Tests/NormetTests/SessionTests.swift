@@ -168,6 +168,16 @@ struct SessionTests {
         state.pdpGridPoints = 80
         state.pdpKind = "ale"
         state.pdpBins = 30
+        state.chronosPDPVars = "t2m,ws"
+        state.chronosPDPAnchors = 4
+        state.chronosPDPGrid = 15
+        state.chronosPDPHorizon = 36
+        state.chronosPDPRange = "0.05,0.95"
+        state.chronosPDPPastOnly = "ws"
+        state.attentionAnchor = "2023-01-01"
+        state.attentionHorizon = 24
+        state.attentionPastOnly = "ws"
+        state.attentionLayers = "0,1"
         state.uncertaintyModels = 8
         state.uncertaintyBackend = "flaml"
         state.uncertaintyResample = "ws, temp"
@@ -431,6 +441,41 @@ struct SessionTests {
                 group: "F1_additive", family: "F1_additive", method: "separable_wm",
                 nrmsePct: 12.5, eventRecoveryPct: 91.0)
         ]
+        state.chronosPDPPath = "/runs/pdp/chronos_pdp.csv"
+        state.chronosPDPCurves = [
+            PDPCurve(
+                .object([
+                    "variable": .string("t2m"),
+                    "x": .array([.double(0), .double(1)]),
+                    "mean": .array([.double(1), .double(2)]),
+                    "std": .array([.double(0.1), .double(0.1)]),
+                ]))!
+        ]
+        state.chronosPDPVariablesDone = ["t2m"]
+        state.chronosPDPRows = 6
+        state.chronosPDPAnchorsUsed = 3
+        state.attentionPath = "/runs/attention/attention_groups.csv"
+        state.attentionTimePath = "/runs/attention/attention_time.csv"
+        state.attentionSummaryPath = "/runs/attention/attention_summary.json"
+        state.attentionGroups = [
+            AttentionShare(
+                variable: "PM2.5", role: "target", attention: 7.0, share: 0.7,
+                contextAttention: 1.5)
+        ]
+        state.attentionTimeSeries = SeriesPayload(
+            .object([
+                "path": .string("/runs/attention/attention_time.csv"),
+                "rows": .int(2),
+                "shown": .int(2),
+                "x": .array([.string("2023-01-01"), .string("2023-01-02")]),
+                "columns": .object(["share": .array([.double(0.4), .double(0.6)])]),
+            ]))!
+        state.attentionTargetShare = 0.7
+        state.attentionCovariateShare = 0.3
+        state.attentionNLayers = 12
+        state.attentionContextPatches = 4
+        state.attentionOutputPatches = 2
+        state.attentionAnchorUsed = "2023-01-01"
         state.stationListPath = "/runs/stations/stations-abcd1234.csv"
         state.stationListRows = 42
         state.stationDataPath = "/runs/stations/station_data-abcd1234.csv"
@@ -476,6 +521,15 @@ struct SessionTests {
         #expect(json["rollingCores"] as? Int == 6)
         #expect(json["pdpKind"] as? String == "ale")
         #expect(json["pdpBins"] as? Int == 30)
+        #expect(json["chronosPDPVars"] as? String == "t2m,ws")
+        #expect(json["chronosPDPAnchors"] as? Int == 4)
+        #expect(json["chronosPDPGrid"] as? Int == 15)
+        #expect(json["chronosPDPHorizon"] as? Int == 36)
+        #expect(json["chronosPDPRange"] as? String == "0.05,0.95")
+        #expect(json["chronosPDPPastOnly"] as? String == "ws")
+        #expect(json["attentionAnchor"] as? String == "2023-01-01")
+        #expect(json["attentionHorizon"] as? Int == 24)
+        #expect(json["attentionLayers"] as? String == "0,1")
         #expect(json["benchFrequency"] as? String == "30min")
         #expect(json["benchWMKind"] as? String == "sweep")
         #expect(json["benchWMLambdas"] as? String == "0, 0.5")
@@ -625,6 +679,22 @@ struct SessionTests {
         #expect(best["method"] as? String == "separable_wm")
         #expect(best["nrmsePct"] as? Double == 12.5)
         #expect(best["eventRecoveryPct"] as? Double == 91.0)
+        #expect(json["chronosPDPPath"] as? String == "/runs/pdp/chronos_pdp.csv")
+        #expect(json["chronosPDPRows"] as? Int == 6)
+        #expect(
+            json["chronosPDPVariablesDone"] as? [String] == ["t2m"])
+        let curves = try #require(json["chronosPDPCurves"] as? [[String: Any]])
+        #expect(curves.first?["variable"] as? String == "t2m")
+        #expect(
+            json["attentionPath"] as? String == "/runs/attention/attention_groups.csv")
+        #expect(json["attentionTargetShare"] as? Double == 0.7)
+        #expect(json["attentionCovariateShare"] as? Double == 0.3)
+        #expect(json["attentionAnchorUsed"] as? String == "2023-01-01")
+        let groups = try #require(json["attentionGroups"] as? [[String: Any]])
+        #expect(groups.first?["variable"] as? String == "PM2.5")
+        #expect(groups.first?["share"] as? Double == 0.7)
+        let times = try #require(json["attentionTimeSeries"] as? [String: Any])
+        #expect(times["rows"] as? Int == 2)
         #expect(json["hysplitMetDir"] as? String == "/data/gdas")
         #expect(json["hysplitStepH"] as? Int == 12)
         #expect(json["hysplitFeaturesRows"] as? Int == 14)
@@ -662,6 +732,13 @@ struct SessionTests {
         #expect(state.benchShuffle && state.uncertaintyBackend == "lightgbm")
         #expect(state.reportFormat == "html" && state.pdpGridPoints == 50)
         #expect(state.pdpKind == "pdp" && state.pdpBins == 20)
+        #expect(state.chronosPDPAnchors == 8 && state.chronosPDPGrid == 25)
+        #expect(state.chronosPDPRange == "0.01,0.99" && state.chronosPDPHorizon == 0)
+        #expect(state.attentionLayers == "all" && state.attentionAnchor == "")
+        #expect(state.chronosPDPPath == nil && state.chronosPDPCurves == [])
+        #expect(state.attentionPath == nil && state.attentionGroups == [])
+        #expect(state.attentionTimeSeries == nil && state.attentionTargetShare == nil)
+        #expect(state.attentionNLayers == 0 && state.attentionAnchorUsed == "")
         #expect(state.crossfitFolds == 5)
         #expect(!state.normaliseAuto && state.normaliseConvergenceMetric == "series")
         #expect(

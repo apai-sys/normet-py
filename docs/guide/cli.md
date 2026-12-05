@@ -41,6 +41,8 @@ normet --help
 | `normet trend-breaks INPUT` | Segmented (piecewise) trend: where the record's slope breaks, with per-segment slopes and their intervals (`nm.detect_trend_breaks`); `--max-segments`, `--n-bootstrap`, `--alpha`; `--value-col long-term` reads the decomposition's separated component as for `trend` |
 | `normet rolling INPUT` | Rolling-window normalisation: one model for the record, each window resampled from its own period (`nm.rolling`) |
 | `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`), or accumulated local effects with `--kind ale` (`nm.ale`, `--bins`); the archive is what `train` or `do-all --run-path` wrote |
+| `normet chronos-pdp INPUT` | Future-only in-context partial dependence from the live Chronos-2 model (`nm.chronos_pdp`): `--target`/`--met-vars`, `--vars`, `--grid-points`, `--n-anchors`, `--quantile-range`/`--quantiles`, `--horizon`, `--past-only`, and `--model-path`/`--context-length`/`--prediction-length`/`--device`; writes the long grid with the median response and its lower/upper quantile envelope |
+| `normet chronos-attention INPUT` | White-box group and temporal attention weights (`nm.chronos_attention_attribution`): one forward pass with `--anchor` (empty takes the last horizon rows), `--horizon`, `--layers`, `--past-only` and the same display settings; writes `attention_groups.csv`, `attention_time.csv` and `attention_summary.json` to `--out` |
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet calibration INPUT` | Reliability bins of a predictions table (`nm.calibration_curve`): mean prediction against mean outcome per quantile bin, with bias, RMSE and the observed 10-90 % spread |
@@ -169,6 +171,17 @@ beyond its two parts -- beside the decomposition as
 `<out>_interactions.csv` (`--interactions-out` names it). It needs an AutoML
 backend, not Chronos-2; the in-context version is `normet icn-decompose`, and
 `normet shapley-interactions` writes the same summary alone.
+
+The live Chronos-2 model can also be inspected directly, with no fitted
+surrogate in between: its own in-context dependence curves and the
+attention weights of one forward pass.
+
+```bash
+normet chronos-pdp my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
+  --vars ws --grid-points 25 --n-anchors 8 --out chronos_pdp.csv
+normet chronos-attention my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
+  --horizon 24 --out attention/
+```
 
 ## The world-model backend
 

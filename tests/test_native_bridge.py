@@ -2811,3 +2811,196 @@ def test_trajectory_features_join_latest_arrival_within_the_window(bridge, tmp_p
     merged = pd.read_csv(reply["path"])
     assert merged["traj_dist_km"].tolist() == [10.0, 10.0, 80.0, 80.0]
     assert list(merged.columns).count("date") == 1
+
+
+def test_the_chronos_dependence_and_attention_read_the_live_model(bridge, monkeypatch, tmp_path):
+    """The bridge's two white-box inspection handlers.
+
+    Both build the estimator from the display's settings, forward the dials to
+    the estimator's own method, and write what the app reloads: the long
+    dependence grid with its curves, and the attention folder whose group and
+    time tables the charts draw. The anchor defaults to the last horizon rows
+    so the card works before the analyst names a forecast origin.
+    """
+    import numpy as np
+
+    from normet.foundation import Chronos2Estimator
+
+    idx = pd.date_range("2024-01-01", periods=80, freq="h")
+    src = tmp_path / "series.csv"
+    pd.DataFrame({"date": idx, "PM2.5": np.linspace(10.0, 20.0, 80), "t2m": 8.0, "ws": 2.0}).to_csv(
+        src, index=False
+    )
+    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+
+    seen: dict = {}
+
+    def fake_pdp(
+        self,
+        frame,
+        target,
+        *,
+        var_list=None,
+        grid_points=25,
+        quantile_range=(0.01, 0.99),
+        n_anchors=8,
+        horizon=None,
+        quantiles=(0.1, 0.5, 0.9),
+        past_only_covariates=None,
+    ):
+        seen["pdp"] = {
+            "target": target,
+            "met": list(self.met_covariates or []),
+            "rows": len(frame),
+            "var_list": list(var_list or []),
+            "grid_points": grid_points,
+            "anchors": n_anchors,
+            "horizon": horizon,
+            "quantiles": tuple(quantiles),
+            "range": tuple(quantile_range),
+            "past_only": list(past_only_covariates or []),
+        }
+        rows = [
+            {
+                "variable": var,
+                "value": float(v),
+                "pdp_mean": float(v),
+                "pdp_std": 0.1,
+                "pdp_lower": float(v) - 0.1,
+                "pdp_upper": float(v) + 0.1,
+            }
+            for var in ("t2m", "ws")
+            for v in np.linspace(0.0, 1.0, 3)
+        ]
+        return pd.DataFrame(rows)
+
+    monkeypatch.setattr(Chronos2Estimator, "pdp", fake_pdp)
+    reply = bridge._chronos_pdp(
+        {
+            "path": str(src),
+            "target": "PM2.5",
+            "met_vars": "t2m,ws",
+            "vars": "t2m",
+            "grid_points": 5,
+            "n_anchors": 2,
+            "quantile_range": "0.05,0.95",
+            "quantiles": [0.2, 0.5, 0.8],
+            "horizon": 6,
+            "past_only": "ws",
+        }
+    )
+    assert seen["pdp"] == {
+        "target": "PM2.5",
+        "met": ["t2m", "ws"],
+        "rows": 80,
+        "var_list": ["t2m"],
+        "grid_points": 5,
+        "anchors": 2,
+        "horizon": 6,
+        "quantiles": (0.2, 0.5, 0.8),
+        "range": (0.05, 0.95),
+        "past_only": ["ws"],
+    }
+    assert Path(reply["path"]).name == "chronos_pdp.csv"
+    assert reply["variables"] == ["t2m", "ws"]
+    assert reply["rows"] == 6
+    assert reply["grid_points"] == 5 and reply["n_anchors"] == 2
+    first = reply["curves"][0]
+    assert first["variable"] == "t2m"
+    assert first["mean"] == pytest.approx([0.0, 0.5, 1.0])
+    assert {"variable", "value", "pdp_mean", "pdp_std"} <= set(reply["table"]["columns"])
+
+    def fake_attention(
+        self,
+        frame,
+        target,
+        anchor,
+        *,
+        horizon=None,
+        covariates=None,
+        past_only_covariates=None,
+        layers="all",
+    ):
+        seen["attention"] = {
+            "target": target,
+            "anchor": str(anchor),
+            "horizon": horizon,
+            "covariates": list(covariates or []),
+            "past_only": list(past_only_covariates or []),
+            "layers": layers,
+            "rows": len(frame),
+        }
+        groups = pd.DataFrame(
+            {
+                "variable": ["PM2.5", "t2m"],
+                "role": ["target", "known_future"],
+                "attention": [7.0, 3.0],
+                "share": [0.7, 0.3],
+                "context_attention": [1.5, 0.5],
+            }
+        )
+        times = pd.DataFrame(
+            {
+                "patch_idx": [0, 1],
+                "date": [frame.index[0], frame.index[1]],
+                "attention": [0.4, 0.6],
+                "share": [0.4, 0.6],
+            }
+        )
+        return {
+            "group_weights": groups,
+            "time_weights": times,
+            "target_self_share": 0.7,
+            "covariate_share": 0.3,
+            "n_layers": 12,
+            "layers": [0, 1],
+            "num_context_patches": 4,
+            "num_output_patches": 2,
+        }
+
+    monkeypatch.setattr(Chronos2Estimator, "attention_attribution", fake_attention)
+    folder = tmp_path / "attention"
+    reply = bridge._chronos_attention(
+        {
+            "path": str(src),
+            "target": "PM2.5",
+            "met_vars": "t2m",
+            "horizon": 6,
+            "layers": "0,1",
+            "folder": str(folder),
+        }
+    )
+    assert seen["attention"]["anchor"] == str(idx[-6])
+    assert seen["attention"]["layers"] == [0, 1]
+    assert seen["attention"]["covariates"] == ["t2m"]
+    assert reply["target_self_share"] == pytest.approx(0.7)
+    assert reply["covariate_share"] == pytest.approx(0.3)
+    assert reply["n_layers"] == 12
+    assert reply["layers"] == [0, 1]
+    assert reply["num_context_patches"] == 4
+    assert reply["num_output_patches"] == 2
+    assert reply["anchor"] == str(idx[-6])
+    assert Path(reply["path"]).name == "attention_groups.csv"
+    assert Path(reply["time_path"]).name == "attention_time.csv"
+    assert Path(reply["summary_path"]).name == "attention_summary.json"
+    assert [g["variable"] for g in reply["groups"]] == ["PM2.5", "t2m"]
+    assert reply["groups"][0]["share"] == pytest.approx(0.7)
+    assert reply["time_series"]["columns"]["share"] == pytest.approx([0.4, 0.6])
+    summary = json.loads(Path(reply["summary_path"]).read_text())
+    assert summary["anchor"] == str(idx[-6]) and summary["layers"] == [0, 1]
+
+    # A named anchor is honoured, and a frame with no timestamp is loud.
+    reply = bridge._chronos_attention(
+        {
+            "path": str(src),
+            "target": "PM2.5",
+            "anchor": str(idx[40]),
+            "folder": str(tmp_path / "attention_named"),
+        }
+    )
+    assert seen["attention"]["anchor"] == str(idx[40])
+    pd.DataFrame({"PM2.5": [1.0, 2.0], "t2m": [3.0, 4.0]}).to_csv(
+        tmp_path / "no_date.csv", index=False
+    )
+    with pytest.raises(ValueError, match="timestamp"):
+        bridge._chronos_pdp({"path": str(tmp_path / "no_date.csv"), "target": "PM2.5"})

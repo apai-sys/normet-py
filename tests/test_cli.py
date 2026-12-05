@@ -3029,3 +3029,238 @@ def test_cli_calibration_bins_a_predictions_table(tmp_path):
         _build_cli(), ["calibration", str(src), "--predicted", "nope", "--out", str(out)]
     )
     assert bad.exit_code == 2 and "nope" in bad.output
+
+
+def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_path):
+    """The Chronos-2 in-context dependence and attention commands.
+
+    Both read the working table and the display's estimator settings, forward
+    every dial to the estimator's own method, and write the tables the app
+    reloads: the long dependence grid and the attention folder with its
+    group/time tables and summary.
+    """
+    import json
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+    from normet.foundation import Chronos2Estimator
+
+    idx = pd.date_range("2024-01-01", periods=80, freq="h")
+    src = tmp_path / "series.csv"
+    pd.DataFrame(
+        {
+            "date": idx,
+            "PM2.5": np.linspace(10.0, 20.0, 80),
+            "t2m": 8.0,
+            "ws": 2.0,
+        }
+    ).to_csv(src, index=False)
+    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+
+    seen: dict[str, object] = {}
+
+    def fake_pdp(
+        est,
+        frame,
+        target,
+        *,
+        var_list=None,
+        grid_points=25,
+        quantile_range=(0.01, 0.99),
+        n_anchors=8,
+        horizon=None,
+        quantiles=(0.1, 0.5, 0.9),
+        past_only_covariates=None,
+    ):
+        seen["pdp"] = {
+            "target": target,
+            "met": list(est.met_covariates or []),
+            "rows": len(frame),
+            "var_list": list(var_list or []),
+            "grid_points": grid_points,
+            "quantile_range": tuple(quantile_range),
+            "n_anchors": n_anchors,
+            "horizon": horizon,
+            "quantiles": tuple(quantiles),
+            "past_only": list(past_only_covariates or []),
+        }
+        rows = [
+            {
+                "variable": var,
+                "value": float(v),
+                "pdp_mean": float(v),
+                "pdp_std": 0.1,
+                "pdp_lower": float(v) - 0.1,
+                "pdp_upper": float(v) + 0.1,
+            }
+            for var in ("t2m", "ws")
+            for v in np.linspace(0.0, 1.0, 3)
+        ]
+        return pd.DataFrame(rows)
+
+    monkeypatch.setattr(normet, "chronos_pdp", fake_pdp)
+    out = tmp_path / "chronos_pdp.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "chronos-pdp",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--met-vars",
+            "t2m,ws",
+            "--vars",
+            "t2m",
+            "--grid-points",
+            "7",
+            "--n-anchors",
+            "3",
+            "--quantile-range",
+            "0.05,0.95",
+            "--quantiles",
+            "0.2,0.5,0.8",
+            "--horizon",
+            "6",
+            "--past-only",
+            "ws",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["pdp"] == {
+        "target": "PM2.5",
+        "met": ["t2m", "ws"],
+        "rows": 80,
+        "var_list": ["t2m"],
+        "grid_points": 7,
+        "quantile_range": (0.05, 0.95),
+        "n_anchors": 3,
+        "horizon": 6,
+        "quantiles": (0.2, 0.5, 0.8),
+        "past_only": ["ws"],
+    }
+    frame = pd.read_csv(out)
+    assert list(frame.columns) == [
+        "variable",
+        "value",
+        "pdp_mean",
+        "pdp_std",
+        "pdp_lower",
+        "pdp_upper",
+    ]
+    assert "[chronos-pdp] 2 variable(s), 6 grid points" in res.output
+
+    def fake_attention(
+        est,
+        frame,
+        target,
+        anchor,
+        *,
+        horizon=None,
+        covariates=None,
+        past_only_covariates=None,
+        layers="all",
+    ):
+        seen["attention"] = {
+            "target": target,
+            "anchor": str(anchor),
+            "horizon": horizon,
+            "covariates": list(covariates or []),
+            "past_only": list(past_only_covariates or []),
+            "layers": layers,
+            "rows": len(frame),
+            "met": list(est.met_covariates or []),
+        }
+        groups = pd.DataFrame(
+            {
+                "variable": ["PM2.5", "t2m"],
+                "role": ["target", "known_future"],
+                "attention": [7.0, 3.0],
+                "share": [0.7, 0.3],
+                "context_attention": [1.5, 0.5],
+            }
+        )
+        times = pd.DataFrame(
+            {
+                "patch_idx": [0, 1],
+                "date": [frame.index[0], frame.index[1]],
+                "attention": [0.4, 0.6],
+                "share": [0.4, 0.6],
+            }
+        )
+        return {
+            "group_weights": groups,
+            "time_weights": times,
+            "target_self_share": 0.7,
+            "covariate_share": 0.3,
+            "n_layers": 12,
+            "layers": [0, 1],
+            "num_context_patches": 4,
+            "num_output_patches": 2,
+        }
+
+    monkeypatch.setattr(normet, "chronos_attention_attribution", fake_attention)
+    outdir = tmp_path / "attention"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "chronos-attention",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--met-vars",
+            "t2m",
+            "--anchor",
+            str(idx[60]),
+            "--horizon",
+            "6",
+            "--layers",
+            "0,1",
+            "--out",
+            str(outdir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["attention"]["anchor"] == str(idx[60])
+    assert seen["attention"]["layers"] == [0, 1]
+    assert seen["attention"]["covariates"] == ["t2m"]
+    assert seen["attention"]["horizon"] == 6
+    assert "[chronos-attention] self=70.0 % covariates=30.0 %" in res.output
+    groups = pd.read_csv(outdir / "attention_groups.csv")
+    assert list(groups.columns) == [
+        "variable",
+        "role",
+        "attention",
+        "share",
+        "context_attention",
+    ]
+    times = pd.read_csv(outdir / "attention_time.csv")
+    assert list(times.columns) == ["patch_idx", "date", "attention", "share"]
+    summary = json.loads((outdir / "attention_summary.json").read_text())
+    assert summary["target_self_share"] == 0.7
+    assert summary["covariate_share"] == 0.3
+    assert summary["layers"] == [0, 1]
+    assert summary["anchor"] == str(idx[60])
+
+    # The anchor is optional: without one the last horizon rows are the
+    # forecast window, and the summary names the timestamp chosen.
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "chronos-attention",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--horizon",
+            "6",
+            "--out",
+            str(tmp_path / "attention_default"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["attention"]["anchor"] == str(idx[-6])

@@ -3074,7 +3074,218 @@ struct PDPPanel: View {
                     }
                 }
             }
+            Card(
+                language.text("Chronos in-context dependence", "Chronos 上下文内依赖"),
+                subtitle: language.text(
+                    "The forecast model itself, not a fitted surrogate: the historical context is held fixed and one covariate is moved across its own quantile range at several forecast origins. The band is the model's lower/upper quantile envelope.",
+                    "直接读取预测模型本身，而非拟合的替代模型：历史上下文保持固定，在多个预测起点把单个协变量沿其分位区间移动；阴影为模型的上下分位包络。")
+            ) {
+                FormRow(
+                    language.text("Variables", "变量"),
+                    help: language.text(
+                        "Comma-separated; empty moves every meteorological covariate the model sees.",
+                        "逗号分隔；留空则移动模型看到的全部气象协变量。")
+                ) {
+                    TextField(
+                        language.text("Every met covariate", "全部气象协变量"),
+                        text: $model.chronosPDPVars
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 320)
+                }
+                FormRow(
+                    language.text("Origins, grid, horizon", "起点、网格、步长"),
+                    help: language.text(
+                        "How many forecast origins to average over, how many grid points each curve has, and the forecast horizon (0 keeps the model's prediction length).",
+                        "平均使用的预测起点数、每条曲线的网格点数，以及预测步长（0 沿用模型的预测长度）。")
+                ) {
+                    HStack(spacing: 8) {
+                        tag(language.text("origins", "起点"))
+                        NumberStepper(
+                            label: language.text("Origins", "起点"),
+                            value: $model.chronosPDPAnchors, range: 1...32)
+                        tag(language.text("grid", "网格"))
+                        NumberStepper(
+                            label: language.text("Grid points", "网格点数"),
+                            value: $model.chronosPDPGrid, range: 5...100, step: 5)
+                        tag(language.text("horizon", "步长"))
+                        NumberStepper(
+                            label: language.text("Horizon", "步长"),
+                            value: $model.chronosPDPHorizon, range: 0...720, step: 6)
+                    }
+                }
+                FormRow(
+                    language.text("Range, past only", "区间、仅历史"),
+                    help: language.text(
+                        "LO,HI quantiles of each covariate's grid, and covariates the forecast never sees.",
+                        "每个协变量网格的 LO,HI 分位，以及预测阶段看不到的协变量。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField("0.01,0.99", text: $model.chronosPDPRange)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(maxWidth: 110)
+                        TextField(
+                            language.text("Past-only covariates", "仅历史协变量"),
+                            text: $model.chronosPDPPastOnly
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 220)
+                    }
+                }
+                ActionRow(
+                    title: language.text(
+                        "Read the in-context dependence", "读取上下文内依赖"),
+                    symbol: "chart.xyaxis.line",
+                    hint: model.chronosPDPParams() == nil
+                        ? language.text(
+                            "Open a table and name a target on the Model page",
+                            "请先打开表格并在模型页指定目标")
+                        : "",
+                    running: model.busy,
+                    disabled: model.chronosPDPParams() == nil || model.busy
+                ) {
+                    Task { await model.runChronosPDP() }
+                }
+                if !model.chronosPDPCurves.isEmpty {
+                    TileGrid(minimum: 170) {
+                        StatTile(
+                            label: language.text("Variables", "变量数"),
+                            value: "\(model.chronosPDPVariablesDone.count)")
+                        StatTile(
+                            label: language.text("Grid points", "网格点"),
+                            value: model.chronosPDPRows.formatted())
+                        StatTile(
+                            label: language.text("Origins", "起点"),
+                            value: "\(model.chronosPDPAnchorsUsed)")
+                    }
+                    PDPGrid(curves: model.chronosPDPCurves, language: language)
+                    if let path = model.chronosPDPPath {
+                        PathChip(path: path)
+                    }
+                }
+            }
+            Card(
+                language.text("Chronos attention", "Chronos 注意力"),
+                subtitle: language.text(
+                    "Where the target's forecast patches look: the share of attention on the target itself, on known-future and past-only covariates, and across the historical context patches. One forward pass, no surrogate.",
+                    "目标预测片段把注意力放在哪里：目标自身、已知未来与仅历史协变量，以及历史上下文片段各占多少。一次前向传播，无需替代模型。")
+            ) {
+                FormRow(
+                    language.text("Origin, horizon, layers", "起点、步长、层"),
+                    help: language.text(
+                        "The forecast origin (empty takes the last horizon rows), the forecast horizon, and 'all', one transformer layer index or comma-separated indices.",
+                        "预测起点（留空取最后若干步长行）、预测步长，以及 all、单个 Transformer 层号或逗号分隔的层号。")
+                ) {
+                    HStack(spacing: 8) {
+                        TextField(
+                            language.text("Last rows", "最后若干行"),
+                            text: $model.attentionAnchor
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 160)
+                        tag(language.text("horizon", "步长"))
+                        NumberStepper(
+                            label: language.text("Horizon", "步长"),
+                            value: $model.attentionHorizon, range: 0...720, step: 6)
+                        TextField("all", text: $model.attentionLayers)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(maxWidth: 90)
+                    }
+                }
+                FormRow(
+                    language.text("Past only", "仅历史"),
+                    help: language.text(
+                        "Comma-separated covariates the forecast never sees.",
+                        "逗号分隔、预测阶段看不到的协变量。")
+                ) {
+                    TextField(
+                        language.text("Past-only covariates", "仅历史协变量"),
+                        text: $model.attentionPastOnly
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 260)
+                }
+                ActionRow(
+                    title: language.text("Read the attention", "读取注意力"),
+                    symbol: "eye",
+                    hint: model.chronosAttentionParams() == nil
+                        ? language.text(
+                            "Open a table and name a target on the Model page",
+                            "请先打开表格并在模型页指定目标")
+                        : "",
+                    running: model.busy,
+                    disabled: model.chronosAttentionParams() == nil || model.busy
+                ) {
+                    Task { await model.runChronosAttention() }
+                }
+                if !model.attentionGroups.isEmpty {
+                    TileGrid(minimum: 170) {
+                        StatTile(
+                            label: language.text("Target self", "目标自身"),
+                            value: percent(model.attentionTargetShare))
+                        StatTile(
+                            label: language.text("Covariates", "协变量"),
+                            value: percent(model.attentionCovariateShare))
+                        StatTile(
+                            label: language.text("Layers", "层数"),
+                            value: "\(model.attentionNLayers)")
+                        StatTile(
+                            label: language.text("Patches", "片段"),
+                            value:
+                                "\(model.attentionContextPatches)/\(model.attentionOutputPatches)"
+                        )
+                    }
+                    Text(
+                        language.text(
+                            "Origin \(model.attentionAnchorUsed)",
+                            "起点 \(model.attentionAnchorUsed)")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(Theme.mutedText)
+                    ForEach(model.attentionGroups.prefix(12)) { group in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(group.variable)
+                                    .font(.caption.monospaced())
+                                Text(group.role)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.mutedText)
+                                Spacer(minLength: 0)
+                                Text(percent(group.share))
+                                    .font(.caption.monospacedDigit())
+                            }
+                            ShareBar(fraction: group.share)
+                        }
+                    }
+                    if let series = model.attentionTimeSeries {
+                        Text(language.text("Attention by context patch", "按上下文片段的注意力"))
+                            .font(.caption.weight(.semibold))
+                        SeriesChart(
+                            payload: series,
+                            names: series.drawable(["share"], limit: 1),
+                            language: language, context: [])
+                    }
+                    if let path = model.attentionTimePath {
+                        PathChip(path: path)
+                    }
+                }
+            }
         }
+    }
+
+    private func percent(_ fraction: Double?) -> String {
+        guard let fraction else { return "—" }
+        return String(format: "%.1f %%", 100 * fraction)
+    }
+
+    private func tag(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
     }
 }
 

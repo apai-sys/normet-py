@@ -3566,6 +3566,212 @@ def _build_cli() -> Any:
         _save_table(frame, Path(opts["out_path"]))
         click.echo(f"[{kind}] wrote {opts['out_path']}")
 
+    # ---- Chronos-2 in-context dependence and attention ----
+    @cli.command("chronos-pdp")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", help="Target column.")
+    @click.option(
+        "--met-vars",
+        "met_vars",
+        default=None,
+        help="Comma-separated known-future covariates the forecast sees.",
+    )
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--vars",
+        "var_list",
+        default=None,
+        help="Comma-separated variables to move; empty moves every numeric covariate.",
+    )
+    @click.option("--grid-points", "grid_points", type=int, default=None)
+    @click.option("--n-anchors", "n_anchors", type=int, default=None)
+    @click.option(
+        "--quantile-range",
+        "quantile_range",
+        default=None,
+        help="LO,HI quantiles of each grid. Default: 0.01,0.99.",
+    )
+    @click.option("--horizon", type=int, default=None)
+    @click.option(
+        "--quantiles",
+        default=None,
+        help="LO,MID,HI quantiles of the envelope. Default: 0.1,0.5,0.9.",
+    )
+    @click.option(
+        "--past-only",
+        "past_only",
+        default=None,
+        help="Comma-separated covariates the forecast does not see.",
+    )
+    @click.option("--device", default=None)
+    @click.option(
+        "--model-path",
+        "model_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Saved Chronos-2 checkpoint or LoRA adapter directory.",
+    )
+    @click.option("--context-length", "context_length", type=int, default=None)
+    @click.option("--prediction-length", "prediction_length", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def chronos_pdp_cmd(input: Path, **opts: Any) -> None:
+        """Future-only in-context partial dependence (``nm.chronos_pdp``).
+
+        Holds the historical context fixed, intervenes on one known-future
+        covariate across its grid, and averages the forecast median over
+        evenly spaced origins -- the model's own response, with no fitted
+        surrogate in between.
+        """
+        from .. import chronos_pdp
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        met = _split_csv(cfg.get("met_vars")) or []
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        df_reg = _prepare_chronos_frame(df, date_col, [target, *met], "chronos-pdp")
+        est = _load_chronos_estimator(cfg, met, "chronos-pdp")
+        qr = _split_csv(cfg.get("quantile_range")) or ["0.01", "0.99"]
+        if len(qr) != 2:
+            raise click.UsageError("--quantile-range needs two values LO,HI")
+        qs = _split_csv(cfg.get("quantiles")) or ["0.1", "0.5", "0.9"]
+        if len(qs) != 3:
+            raise click.UsageError("--quantiles needs three values LO,MID,HI")
+        frame = chronos_pdp(
+            est,
+            df_reg,
+            target,
+            var_list=_split_csv(cfg.get("var_list")) or None,
+            grid_points=_cfg_int(cfg, "grid_points", 25),
+            quantile_range=(float(qr[0]), float(qr[1])),
+            n_anchors=_cfg_int(cfg, "n_anchors", 8),
+            horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
+            quantiles=tuple(float(value) for value in qs),
+            past_only_covariates=_split_csv(cfg.get("past_only")) or None,
+        )
+        _save_table(frame, Path(cfg["out_path"]))
+        variables = frame["variable"].nunique() if not frame.empty else 0
+        click.echo(
+            f"[chronos-pdp] {variables} variable(s), {len(frame)} grid points -> {cfg['out_path']}"
+        )
+
+    def _attention_layers(value: Any) -> str | int | list[int]:
+        if value is None or str(value).strip().lower() in {"", "all"}:
+            return "all"
+        text = str(value).strip()
+        if "," in text:
+            return [int(part) for part in text.split(",") if part.strip()]
+        return int(text)
+
+    @cli.command("chronos-attention")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", help="Target column.")
+    @click.option(
+        "--anchor",
+        default=None,
+        help="Forecast origin timestamp; empty takes the last horizon-th row.",
+    )
+    @click.option(
+        "--met-vars",
+        "met_vars",
+        default=None,
+        help="Comma-separated known-future covariates the forecast sees.",
+    )
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--horizon", type=int, default=None)
+    @click.option(
+        "--past-only",
+        "past_only",
+        default=None,
+        help="Comma-separated covariates the forecast does not see.",
+    )
+    @click.option(
+        "--layers",
+        default=None,
+        help="'all', one transformer layer index, or comma-separated indices.",
+    )
+    @click.option("--device", default=None)
+    @click.option(
+        "--model-path",
+        "model_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Saved Chronos-2 checkpoint or LoRA adapter directory.",
+    )
+    @click.option("--context-length", "context_length", type=int, default=None)
+    @click.option("--prediction-length", "prediction_length", type=int, default=None)
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path, file_okay=False),
+        required=True,
+        help="Output folder for the group table, time table and summary.",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def chronos_attention_cmd(input: Path, **opts: Any) -> None:
+        """White-box group and temporal attention weights (``nm.chronos_attention_attribution``).
+
+        One forward pass with ``output_attentions=True``: how strongly the
+        target's forecast patches attend across variables (self, past-only and
+        known-future covariates) and across historical context patches.
+        """
+        import json
+
+        from .. import chronos_attention_attribution
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        met = _split_csv(cfg.get("met_vars")) or []
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        df_reg = _prepare_chronos_frame(df, date_col, [target, *met], "chronos-attention")
+        est = _load_chronos_estimator(cfg, met, "chronos-attention")
+        horizon = int(cfg["horizon"]) if cfg.get("horizon") is not None else None
+        anchor = cfg.get("anchor")
+        if not anchor:
+            h = max(1, min(int(horizon or est.prediction_length), len(df_reg) - 1))
+            anchor = str(df_reg.index[-h])
+        result = chronos_attention_attribution(
+            est,
+            df_reg,
+            target,
+            anchor,
+            horizon=horizon,
+            covariates=met or None,
+            past_only_covariates=_split_csv(cfg.get("past_only")) or None,
+            layers=_attention_layers(cfg.get("layers")),
+        )
+        out_dir = Path(cfg["out_path"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        group_path = out_dir / "attention_groups.csv"
+        time_path = out_dir / "attention_time.csv"
+        summary_path = out_dir / "attention_summary.json"
+        result["group_weights"].to_csv(group_path, index=False)
+        result["time_weights"].to_csv(time_path, index=False)
+        target_share = float(result["target_self_share"])
+        covariate_share = float(result["covariate_share"])
+        n_layers = int(result["n_layers"])
+        context_patches = int(result["num_context_patches"])
+        output_patches = int(result["num_output_patches"])
+        summary = {
+            "target_self_share": target_share,
+            "covariate_share": covariate_share,
+            "n_layers": n_layers,
+            "layers": list(result["layers"]),
+            "num_context_patches": context_patches,
+            "num_output_patches": output_patches,
+            "anchor": str(anchor),
+            "horizon": horizon,
+        }
+        summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        click.echo(
+            f"[chronos-attention] self={100 * target_share:.1f} % "
+            f"covariates={100 * covariate_share:.1f} %, "
+            f"{n_layers} layers, patches "
+            f"{context_patches}/{output_patches} -> {out_dir}"
+        )
+
     @cli.command("uncertainty")
     @click.argument("run", type=click.Path(exists=True, path_type=Path))
     @click.option("--covariates", default=None, help="Comma-separated; read from the run.")

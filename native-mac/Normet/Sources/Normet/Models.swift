@@ -654,7 +654,7 @@ struct NormaliseRecord: Sendable, Equatable {
 }
 
 /// A result file's columns, reduced for drawing.
-struct SeriesPayload: Sendable, Equatable {
+struct SeriesPayload: Sendable, Equatable, Codable {
     var path: String
     var rows: Int
     var shown: Int
@@ -1089,7 +1089,7 @@ struct TrendNumbers: Sendable, Equatable {
 
 /// One variable's partial dependence: the model's mean prediction as it is moved, and
 /// the spread of the predictions across rows.
-struct PDPCurve: Identifiable, Sendable, Equatable {
+struct PDPCurve: Identifiable, Sendable, Equatable, Codable {
     var id: String { variable }
     var variable: String
     var x: [Double]
@@ -1137,6 +1137,39 @@ struct PDPCurve: Identifiable, Sendable, Equatable {
         guard let low = lows.min(), let high = highs.max() else { return 0...1 }
         let pad = max((high - low) * 0.04, 1e-9)
         return (low - pad)...(high + pad)
+    }
+}
+
+/// One variable's share of the forecast-patch attention, by role.
+struct AttentionShare: Identifiable, Sendable, Equatable, Codable {
+    var id: String { variable }
+    var variable: String
+    var role: String
+    var attention: Double
+    var share: Double
+    var contextAttention: Double
+
+    init(
+        variable: String, role: String, attention: Double, share: Double,
+        contextAttention: Double
+    ) {
+        self.variable = variable
+        self.role = role
+        self.attention = attention
+        self.share = share
+        self.contextAttention = contextAttention
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let variable = object["variable"]?.stringValue,
+              let share = object["share"]?.doubleValue
+        else { return nil }
+        self.variable = variable
+        self.role = object["role"]?.stringValue ?? ""
+        self.attention = object["attention"]?.doubleValue ?? 0
+        self.share = share
+        self.contextAttention = object["context_attention"]?.doubleValue ?? 0
     }
 }
 

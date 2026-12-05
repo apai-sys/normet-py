@@ -7,6 +7,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **White-box Chronos-2 inspection reaches every surface.** `normet
+  chronos-pdp INPUT --target T` computes future-only in-context partial
+  dependence from the live forecast model (`nm.chronos_pdp`): `--vars`,
+  `--grid-points`, `--n-anchors`, `--quantile-range`, `--horizon`,
+  `--quantiles`, `--past-only`, and the display's `--model-path` /
+  `--context-length` / `--prediction-length` / `--device`.
+  `normet chronos-attention INPUT --target T --out DIR` runs one forward
+  pass with `output_attentions=True`
+  (`nm.chronos_attention_attribution`): `--anchor` (empty takes the last
+  horizon rows), `--horizon`, `--layers`, `--past-only` and the same
+  display settings; it writes the variable group table, the context-patch
+  time table and a JSON summary. The app's PDP page gains two cards over
+  the working table: the dependence curves with their quantile band, and
+  the attention shares (target self against covariates), the variable
+  bars and the context-patch curve. Both results persist in sessions.
 - **The world-model benchmark reaches every surface.** `normet
   world-benchmark` runs `normet.world_model.benchmark_world_models` over the
   six synthesised families (or, with `--sweep`, F6's coupling strengths via

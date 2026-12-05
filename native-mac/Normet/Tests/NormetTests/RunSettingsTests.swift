@@ -1280,6 +1280,73 @@ struct RunSettingsTests {
         #expect(model.worldBenchmarkParams()?["lambdas"] == nil)
     }
 
+    @Test func the_chronos_dependence_and_attention_read_the_table_and_the_model() throws {
+        let model = model()
+        #expect(model.chronosPDPParams() != nil)
+        model.tablePath = nil
+        #expect(model.chronosPDPParams() == nil)
+        #expect(model.chronosAttentionParams() == nil)
+        model.tablePath = "/data/table.csv"
+        model.target = ""
+        #expect(model.chronosPDPParams() == nil)
+        model.target = "PM2.5"
+        model.covariates = ["ws", "temp"]
+        model.dateColumn = "time"
+        var pdp = try #require(model.chronosPDPParams())
+        #expect(pdp["path"] == .string("/data/table.csv"))
+        #expect(pdp["target"] == .string("PM2.5"))
+        #expect(pdp["date_col"] == .string("time"))
+        #expect(pdp["grid_points"] == .int(25))
+        #expect(pdp["n_anchors"] == .int(8))
+        #expect(pdp["quantile_range"] == .string("0.01,0.99"))
+        #expect(pdp["vars"] == nil && pdp["horizon"] == nil && pdp["past_only"] == nil)
+        #expect(pdp["met_vars"] == .array([.string("temp"), .string("ws")]))
+        #expect(
+            pdp["device"] == nil && pdp["context_length"] == nil
+                && pdp["prediction_length"] == nil && pdp["model_path"] == nil)
+
+        // The dials reach the estimator trimmed; the estimator settings come
+        // from the Model page's Chronos display.
+        model.covariates = ["t2m", "ws"]
+        model.chronosPDPVars = " t2m , ws "
+        model.chronosPDPAnchors = 3
+        model.chronosPDPGrid = 12
+        model.chronosPDPHorizon = 24
+        model.chronosPDPRange = " 0.05,0.95 "
+        model.chronosPDPPastOnly = "ws, "
+        model.chronosDevice = "cpu"
+        model.chronosContextLength = 128
+        model.chronosPredictionLength = 24
+        model.chronosModelPath = "/models/chronos"
+        pdp = try #require(model.chronosPDPParams())
+        #expect(pdp["vars"] == .array([.string("t2m"), .string("ws")]))
+        #expect(pdp["met_vars"] == .array([.string("t2m"), .string("ws")]))
+        #expect(pdp["past_only"] == .array([.string("ws")]))
+        #expect(pdp["quantile_range"] == .string("0.05,0.95"))
+        #expect(pdp["horizon"] == .int(24))
+        #expect(pdp["device"] == .string("cpu"))
+        #expect(pdp["context_length"] == .int(128))
+        #expect(pdp["prediction_length"] == .int(24))
+        #expect(pdp["model_path"] == .string("/models/chronos"))
+
+        var attention = try #require(model.chronosAttentionParams())
+        #expect(attention["anchor"] == nil && attention["horizon"] == nil)
+        #expect(attention["layers"] == nil)
+        #expect(attention["met_vars"] == .array([.string("t2m"), .string("ws")]))
+        #expect(attention["date_col"] == .string("time"))
+        model.attentionAnchor = " 2023-01-01 "
+        model.attentionHorizon = 12
+        model.attentionLayers = "0, 1"
+        model.attentionPastOnly = "ws"
+        attention = try #require(model.chronosAttentionParams())
+        #expect(attention["anchor"] == .string("2023-01-01"))
+        #expect(attention["horizon"] == .int(12))
+        #expect(attention["layers"] == .string("0, 1"))
+        #expect(attention["past_only"] == .array([.string("ws")]))
+        model.attentionLayers = "all"
+        #expect(model.chronosAttentionParams()?["layers"] == nil)
+    }
+
     @Test func the_placebo_refits_every_donor_with_the_pages_panel() throws {
         let model = model()
         #expect(model.scmPlaceboParams() == nil)

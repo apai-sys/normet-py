@@ -214,6 +214,17 @@ struct SessionState: Codable, Sendable, Equatable {
     var pdpGridPoints = 50
     var pdpKind = "pdp"
     var pdpBins = 20
+    /// The in-context dependence card: the live Chronos-2 model, not an archive.
+    var chronosPDPVars = ""
+    var chronosPDPAnchors = 8
+    var chronosPDPGrid = 25
+    var chronosPDPHorizon = 0
+    var chronosPDPRange = "0.01,0.99"
+    var chronosPDPPastOnly = ""
+    var attentionAnchor = ""
+    var attentionHorizon = 0
+    var attentionPastOnly = ""
+    var attentionLayers = "all"
     var uncertaintyModels = 5
     var uncertaintyBackend = "lightgbm"
     var uncertaintyResample = ""
@@ -465,6 +476,22 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchWMMethodsDone: [String] = []
     var benchWMSweep = false
     var benchWMBest: [WorldBenchBest] = []
+    var chronosPDPPath: String?
+    var chronosPDPCurves: [PDPCurve] = []
+    var chronosPDPVariablesDone: [String] = []
+    var chronosPDPRows = 0
+    var chronosPDPAnchorsUsed = 0
+    var attentionPath: String?
+    var attentionTimePath: String?
+    var attentionSummaryPath: String?
+    var attentionGroups: [AttentionShare] = []
+    var attentionTimeSeries: SeriesPayload?
+    var attentionTargetShare: Double?
+    var attentionCovariateShare: Double?
+    var attentionNLayers = 0
+    var attentionContextPatches = 0
+    var attentionOutputPatches = 0
+    var attentionAnchorUsed = ""
     var stationListPath: String?
     var stationListRows = 0
     var stationDataPath: String?
@@ -537,6 +564,9 @@ extension SessionState {
         case normaliseControlVariates, normaliseBlockMode, normaliseBlockHours
         case normaliseDMLCutoffDays, normaliseDMLHarmonics, decomposePermutations
         case rollingSamples, pdpVariables, pdpGridPoints, pdpKind, pdpBins
+        case chronosPDPVars, chronosPDPAnchors, chronosPDPGrid, chronosPDPHorizon
+        case chronosPDPRange, chronosPDPPastOnly
+        case attentionAnchor, attentionHorizon, attentionPastOnly, attentionLayers
         case uncertaintyModels, uncertaintyBackend
         case uncertaintyResample, uncertaintySeed, uncertaintyCores, uncertaintyModelConfig
         case benchLambda, benchFloorQuantile, benchSeed, benchEventStartDay
@@ -619,6 +649,12 @@ extension SessionState {
         case benchmarkSeriesPath, benchmarkScoresPath
         case benchWMPath, benchWMSummaryPath, benchWMRows
         case benchWMFamiliesDone, benchWMMethodsDone, benchWMSweep, benchWMBest
+        case chronosPDPPath, chronosPDPCurves, chronosPDPVariablesDone
+        case chronosPDPRows, chronosPDPAnchorsUsed
+        case attentionPath, attentionTimePath, attentionSummaryPath
+        case attentionGroups, attentionTimeSeries, attentionTargetShare
+        case attentionCovariateShare, attentionNLayers, attentionContextPatches
+        case attentionOutputPatches, attentionAnchorUsed
         case stationListPath, stationListRows, stationDataPath
         case stationDataRows, stationDataStations, stationDataPollutants
         case dateColumn, configPath
@@ -858,6 +894,22 @@ extension SessionState {
         pdpGridPoints = try c.decodeIfPresent(Int.self, forKey: .pdpGridPoints) ?? 50
         pdpKind = try c.decodeIfPresent(String.self, forKey: .pdpKind) ?? "pdp"
         pdpBins = try c.decodeIfPresent(Int.self, forKey: .pdpBins) ?? 20
+        chronosPDPVars = try c.decodeIfPresent(String.self, forKey: .chronosPDPVars) ?? ""
+        chronosPDPAnchors =
+            try c.decodeIfPresent(Int.self, forKey: .chronosPDPAnchors) ?? 8
+        chronosPDPGrid = try c.decodeIfPresent(Int.self, forKey: .chronosPDPGrid) ?? 25
+        chronosPDPHorizon =
+            try c.decodeIfPresent(Int.self, forKey: .chronosPDPHorizon) ?? 0
+        chronosPDPRange =
+            try c.decodeIfPresent(String.self, forKey: .chronosPDPRange) ?? "0.01,0.99"
+        chronosPDPPastOnly =
+            try c.decodeIfPresent(String.self, forKey: .chronosPDPPastOnly) ?? ""
+        attentionAnchor = try c.decodeIfPresent(String.self, forKey: .attentionAnchor) ?? ""
+        attentionHorizon = try c.decodeIfPresent(Int.self, forKey: .attentionHorizon) ?? 0
+        attentionPastOnly =
+            try c.decodeIfPresent(String.self, forKey: .attentionPastOnly) ?? ""
+        attentionLayers =
+            try c.decodeIfPresent(String.self, forKey: .attentionLayers) ?? "all"
         uncertaintyModels = try c.decodeIfPresent(Int.self, forKey: .uncertaintyModels) ?? 5
         uncertaintyBackend = try c.decodeIfPresent(String.self, forKey: .uncertaintyBackend) ?? "lightgbm"
         uncertaintyResample = try c.decodeIfPresent(String.self, forKey: .uncertaintyResample) ?? ""
@@ -1159,6 +1211,33 @@ extension SessionState {
             try c.decodeIfPresent([String].self, forKey: .benchWMMethodsDone) ?? []
         benchWMSweep = try c.decodeIfPresent(Bool.self, forKey: .benchWMSweep) ?? false
         benchWMBest = try c.decodeIfPresent([WorldBenchBest].self, forKey: .benchWMBest) ?? []
+        chronosPDPPath = try c.decodeIfPresent(String.self, forKey: .chronosPDPPath)
+        chronosPDPCurves =
+            try c.decodeIfPresent([PDPCurve].self, forKey: .chronosPDPCurves) ?? []
+        chronosPDPVariablesDone =
+            try c.decodeIfPresent([String].self, forKey: .chronosPDPVariablesDone) ?? []
+        chronosPDPRows = try c.decodeIfPresent(Int.self, forKey: .chronosPDPRows) ?? 0
+        chronosPDPAnchorsUsed =
+            try c.decodeIfPresent(Int.self, forKey: .chronosPDPAnchorsUsed) ?? 0
+        attentionPath = try c.decodeIfPresent(String.self, forKey: .attentionPath)
+        attentionTimePath = try c.decodeIfPresent(String.self, forKey: .attentionTimePath)
+        attentionSummaryPath =
+            try c.decodeIfPresent(String.self, forKey: .attentionSummaryPath)
+        attentionGroups =
+            try c.decodeIfPresent([AttentionShare].self, forKey: .attentionGroups) ?? []
+        attentionTimeSeries =
+            try c.decodeIfPresent(SeriesPayload.self, forKey: .attentionTimeSeries)
+        attentionTargetShare =
+            try c.decodeIfPresent(Double.self, forKey: .attentionTargetShare)
+        attentionCovariateShare =
+            try c.decodeIfPresent(Double.self, forKey: .attentionCovariateShare)
+        attentionNLayers = try c.decodeIfPresent(Int.self, forKey: .attentionNLayers) ?? 0
+        attentionContextPatches =
+            try c.decodeIfPresent(Int.self, forKey: .attentionContextPatches) ?? 0
+        attentionOutputPatches =
+            try c.decodeIfPresent(Int.self, forKey: .attentionOutputPatches) ?? 0
+        attentionAnchorUsed =
+            try c.decodeIfPresent(String.self, forKey: .attentionAnchorUsed) ?? ""
         stationListPath = try c.decodeIfPresent(String.self, forKey: .stationListPath)
         stationListRows = try c.decodeIfPresent(Int.self, forKey: .stationListRows) ?? 0
         stationDataPath = try c.decodeIfPresent(String.self, forKey: .stationDataPath)
@@ -1389,6 +1468,16 @@ extension AppModel {
             pdpGridPoints: pdpGridPoints,
             pdpKind: pdpKind,
             pdpBins: pdpBins,
+            chronosPDPVars: chronosPDPVars,
+            chronosPDPAnchors: chronosPDPAnchors,
+            chronosPDPGrid: chronosPDPGrid,
+            chronosPDPHorizon: chronosPDPHorizon,
+            chronosPDPRange: chronosPDPRange,
+            chronosPDPPastOnly: chronosPDPPastOnly,
+            attentionAnchor: attentionAnchor,
+            attentionHorizon: attentionHorizon,
+            attentionPastOnly: attentionPastOnly,
+            attentionLayers: attentionLayers,
             uncertaintyModels: uncertaintyModels,
             uncertaintyBackend: uncertaintyBackend,
             uncertaintyResample: uncertaintyResample,
@@ -1630,6 +1719,22 @@ extension AppModel {
             benchWMMethodsDone: benchWMMethodsDone,
             benchWMSweep: benchWMSweep,
             benchWMBest: benchWMBest,
+            chronosPDPPath: chronosPDPPath,
+            chronosPDPCurves: chronosPDPCurves,
+            chronosPDPVariablesDone: chronosPDPVariablesDone,
+            chronosPDPRows: chronosPDPRows,
+            chronosPDPAnchorsUsed: chronosPDPAnchorsUsed,
+            attentionPath: attentionPath,
+            attentionTimePath: attentionTimePath,
+            attentionSummaryPath: attentionSummaryPath,
+            attentionGroups: attentionGroups,
+            attentionTimeSeries: attentionTimeSeries,
+            attentionTargetShare: attentionTargetShare,
+            attentionCovariateShare: attentionCovariateShare,
+            attentionNLayers: attentionNLayers,
+            attentionContextPatches: attentionContextPatches,
+            attentionOutputPatches: attentionOutputPatches,
+            attentionAnchorUsed: attentionAnchorUsed,
             stationListPath: stationListPath,
             stationListRows: stationListRows,
             stationDataPath: stationDataPath,
@@ -1930,6 +2035,16 @@ extension AppModel {
         pdpGridPoints = state.pdpGridPoints
         pdpKind = state.pdpKind
         pdpBins = state.pdpBins
+        chronosPDPVars = state.chronosPDPVars
+        chronosPDPAnchors = state.chronosPDPAnchors
+        chronosPDPGrid = state.chronosPDPGrid
+        chronosPDPHorizon = state.chronosPDPHorizon
+        chronosPDPRange = state.chronosPDPRange
+        chronosPDPPastOnly = state.chronosPDPPastOnly
+        attentionAnchor = state.attentionAnchor
+        attentionHorizon = state.attentionHorizon
+        attentionPastOnly = state.attentionPastOnly
+        attentionLayers = state.attentionLayers
         uncertaintyModels = state.uncertaintyModels
         uncertaintyBackend = state.uncertaintyBackend
         uncertaintyResample = state.uncertaintyResample
@@ -2171,6 +2286,22 @@ extension AppModel {
         benchWMMethodsDone = state.benchWMMethodsDone
         benchWMSweep = state.benchWMSweep
         benchWMBest = state.benchWMBest
+        chronosPDPPath = state.chronosPDPPath
+        chronosPDPCurves = state.chronosPDPCurves
+        chronosPDPVariablesDone = state.chronosPDPVariablesDone
+        chronosPDPRows = state.chronosPDPRows
+        chronosPDPAnchorsUsed = state.chronosPDPAnchorsUsed
+        attentionPath = state.attentionPath
+        attentionTimePath = state.attentionTimePath
+        attentionSummaryPath = state.attentionSummaryPath
+        attentionGroups = state.attentionGroups
+        attentionTimeSeries = state.attentionTimeSeries
+        attentionTargetShare = state.attentionTargetShare
+        attentionCovariateShare = state.attentionCovariateShare
+        attentionNLayers = state.attentionNLayers
+        attentionContextPatches = state.attentionContextPatches
+        attentionOutputPatches = state.attentionOutputPatches
+        attentionAnchorUsed = state.attentionAnchorUsed
         stationListPath = state.stationListPath
         stationListRows = state.stationListRows
         stationDataPath = state.stationDataPath

@@ -984,6 +984,42 @@ final class AppModel {
     var pdpKind: String = "pdp"
     var pdpGridPoints: Int = 50
     var pdpBins: Int = 20
+    // Chronos-2 in-context dependence: the forecast model itself, with the
+    // historical context held fixed and one covariate intervened on.
+    /// Empty moves every numeric met covariate the estimator sees.
+    var chronosPDPVars: String = ""
+    var chronosPDPAnchors: Int = 8
+    var chronosPDPGrid: Int = 25
+    /// Zero keeps the estimator's own prediction length.
+    var chronosPDPHorizon: Int = 0
+    var chronosPDPRange: String = "0.01,0.99"
+    var chronosPDPPastOnly: String = ""
+    var chronosPDPPath: String?
+    var chronosPDPTable: TableSummary?
+    var chronosPDPCurves: [PDPCurve] = []
+    var chronosPDPVariablesDone: [String] = []
+    var chronosPDPRows: Int = 0
+    var chronosPDPAnchorsUsed: Int = 0
+    // White-box attention: where the target's forecast patches look.
+    /// Empty takes the last horizon rows, so the card works unfilled.
+    var attentionAnchor: String = ""
+    /// Zero keeps the estimator's own prediction length.
+    var attentionHorizon: Int = 0
+    var attentionPastOnly: String = ""
+    /// "all", one layer index, or comma-separated indices.
+    var attentionLayers: String = "all"
+    var attentionPath: String?
+    var attentionTimePath: String?
+    var attentionSummaryPath: String?
+    var attentionGroupTable: TableSummary?
+    var attentionGroups: [AttentionShare] = []
+    var attentionTimeSeries: SeriesPayload?
+    var attentionTargetShare: Double?
+    var attentionCovariateShare: Double?
+    var attentionNLayers: Int = 0
+    var attentionContextPatches: Int = 0
+    var attentionOutputPatches: Int = 0
+    var attentionAnchorUsed: String = ""
     var uncertaintyText: String = ""
     var uncertaintyModels: Int = 5
     var uncertaintyBackend: String = "lightgbm"
@@ -1542,6 +1578,34 @@ final class AppModel {
                 self.benchWMSweep = state.benchWMSweep
                 self.benchWMBest = state.benchWMBest
                 self.benchWMTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.chronosPDPPath, exists(path) {
+            await perform {
+                self.chronosPDPPath = path
+                self.chronosPDPCurves = state.chronosPDPCurves
+                self.chronosPDPVariablesDone = state.chronosPDPVariablesDone
+                self.chronosPDPRows = state.chronosPDPRows
+                self.chronosPDPAnchorsUsed = state.chronosPDPAnchorsUsed
+                self.chronosPDPTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.attentionPath, exists(path) {
+            await perform {
+                self.attentionPath = path
+                self.attentionTimePath = state.attentionTimePath
+                self.attentionSummaryPath = state.attentionSummaryPath
+                self.attentionGroups = state.attentionGroups
+                self.attentionTimeSeries = state.attentionTimeSeries
+                self.attentionTargetShare = state.attentionTargetShare
+                self.attentionCovariateShare = state.attentionCovariateShare
+                self.attentionNLayers = state.attentionNLayers
+                self.attentionContextPatches = state.attentionContextPatches
+                self.attentionOutputPatches = state.attentionOutputPatches
+                self.attentionAnchorUsed = state.attentionAnchorUsed
+                self.attentionGroupTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -4575,6 +4639,24 @@ final class AppModel {
         rollingSeries = nil
         pdpCurves = []
         pdpPath = nil
+        chronosPDPPath = nil
+        chronosPDPTable = nil
+        chronosPDPCurves = []
+        chronosPDPVariablesDone = []
+        chronosPDPRows = 0
+        chronosPDPAnchorsUsed = 0
+        attentionPath = nil
+        attentionTimePath = nil
+        attentionSummaryPath = nil
+        attentionGroupTable = nil
+        attentionGroups = []
+        attentionTimeSeries = nil
+        attentionTargetShare = nil
+        attentionCovariateShare = nil
+        attentionNLayers = 0
+        attentionContextPatches = 0
+        attentionOutputPatches = 0
+        attentionAnchorUsed = ""
         uncertaintyText = ""
         multiscaleSeries = nil
         multiscaleBands = []
@@ -5343,6 +5425,121 @@ final class AppModel {
             let raw = try await self.call("pdp", params)
             self.pdpCurves = raw["curves"]?.arrayValue?.compactMap(PDPCurve.init) ?? []
             self.pdpPath = raw["path"]?.stringValue
+        }
+    }
+
+    /// The in-context dependence card: the live Chronos-2 estimator, the
+    /// working table's target and met covariates, and the dependence dials.
+    /// The variables are the ticked covariates unless the analyst names
+    /// others; the past-only list is a comma-separated text field because
+    /// it names a minority of covariates and is usually empty.
+    func chronosPDPParams() -> [String: JSONValue]? {
+        guard let path = tablePath, !fitSettings.target.isEmpty else { return nil }
+        let chosen = chronosPDPVars
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var params: [String: JSONValue] = [
+            "path": .string(path),
+            "target": .string(fitSettings.target),
+            "date_col": .string(tableDateColumn),
+            "grid_points": .int(chronosPDPGrid),
+            "n_anchors": .int(chronosPDPAnchors),
+        ]
+        if !chosen.isEmpty {
+            params["vars"] = .array(chosen.map { .string($0) })
+        }
+        let range = chronosPDPRange.trimmingCharacters(in: .whitespaces)
+        if !range.isEmpty { params["quantile_range"] = .string(range) }
+        if chronosPDPHorizon > 0 { params["horizon"] = .int(chronosPDPHorizon) }
+        let past = attentionList(chronosPDPPastOnly)
+        if !past.isEmpty { params["past_only"] = .array(past.map { .string($0) }) }
+        if !covariateList.isEmpty {
+            params["met_vars"] = .array(covariateList.map { .string($0) })
+        }
+        if chronosDevice != "auto" { params["device"] = .string(chronosDevice) }
+        if chronosContextLength > 0 { params["context_length"] = .int(chronosContextLength) }
+        if chronosPredictionLength > 0 {
+            params["prediction_length"] = .int(chronosPredictionLength)
+        }
+        if let model = chronosModelPath, !model.isEmpty {
+            params["model_path"] = .string(model)
+        }
+        return params
+    }
+
+    func runChronosPDP() async {
+        guard let params = chronosPDPParams() else { return }
+        await perform {
+            let raw = try await self.call("chronos_pdp", params)
+            self.chronosPDPPath = raw["path"]?.stringValue
+            self.chronosPDPTable = TableSummary(raw["table"] ?? .null)
+            self.chronosPDPCurves =
+                raw["curves"]?.arrayValue?.compactMap(PDPCurve.init) ?? []
+            self.chronosPDPVariablesDone =
+                raw["variables"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.chronosPDPRows = raw["rows"]?.intValue ?? 0
+            self.chronosPDPAnchorsUsed = raw["n_anchors"]?.intValue ?? 0
+        }
+    }
+
+    /// The attention card's parameters. The anchor is optional: the bridge
+    /// takes the last horizon rows when it is empty, so the card answers a
+    /// question before the analyst names a forecast origin.
+    func chronosAttentionParams() -> [String: JSONValue]? {
+        guard let path = tablePath, !fitSettings.target.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(path),
+            "target": .string(fitSettings.target),
+            "date_col": .string(tableDateColumn),
+        ]
+        let anchor = attentionAnchor.trimmingCharacters(in: .whitespaces)
+        if !anchor.isEmpty { params["anchor"] = .string(anchor) }
+        if attentionHorizon > 0 { params["horizon"] = .int(attentionHorizon) }
+        if !covariateList.isEmpty {
+            params["met_vars"] = .array(covariateList.map { .string($0) })
+        }
+        let past = attentionList(attentionPastOnly)
+        if !past.isEmpty { params["past_only"] = .array(past.map { .string($0) }) }
+        let layers = attentionLayers.trimmingCharacters(in: .whitespaces)
+        if !layers.isEmpty, layers.lowercased() != "all" {
+            params["layers"] = .string(layers)
+        }
+        if chronosDevice != "auto" { params["device"] = .string(chronosDevice) }
+        if chronosContextLength > 0 { params["context_length"] = .int(chronosContextLength) }
+        if chronosPredictionLength > 0 {
+            params["prediction_length"] = .int(chronosPredictionLength)
+        }
+        if let model = chronosModelPath, !model.isEmpty {
+            params["model_path"] = .string(model)
+        }
+        return params
+    }
+
+    /// A comma-separated text field as a list of names.
+    private func attentionList(_ text: String) -> [String] {
+        text.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    func runChronosAttention() async {
+        guard let params = chronosAttentionParams() else { return }
+        await perform {
+            let raw = try await self.call("chronos_attention", params)
+            self.attentionPath = raw["path"]?.stringValue
+            self.attentionTimePath = raw["time_path"]?.stringValue
+            self.attentionSummaryPath = raw["summary_path"]?.stringValue
+            self.attentionGroupTable = TableSummary(raw["table"] ?? .null)
+            self.attentionGroups =
+                raw["groups"]?.arrayValue?.compactMap(AttentionShare.init) ?? []
+            self.attentionTimeSeries = SeriesPayload(raw["time_series"] ?? .null)
+            self.attentionTargetShare = raw["target_self_share"]?.doubleValue
+            self.attentionCovariateShare = raw["covariate_share"]?.doubleValue
+            self.attentionNLayers = raw["n_layers"]?.intValue ?? 0
+            self.attentionContextPatches = raw["num_context_patches"]?.intValue ?? 0
+            self.attentionOutputPatches = raw["num_output_patches"]?.intValue ?? 0
+            self.attentionAnchorUsed = raw["anchor"]?.stringValue ?? ""
         }
     }
 

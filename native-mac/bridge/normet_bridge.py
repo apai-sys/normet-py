@@ -3925,6 +3925,199 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _chronos_input(
+    params: dict[str, Any], command: str
+) -> tuple[Any, str, list[str], Any]:
+    """The working table as Chronos-2 takes it, and the estimator its pages name.
+
+    The foundation API has no fitted archive: the display settings (device,
+    window lengths, an optional saved checkpoint) describe the model, and the
+    target and met-vars describe the frame. Missing timestamps are inserted
+    as NaN so the regular-index contract holds, exactly as the CLI's chronos
+    commands do.
+    """
+    import pandas as pd
+
+    from normet.foundation import Chronos2Estimator, to_regular_index
+
+    path = str(params["path"])
+    target = str(params.get("target") or "").strip()
+    if not target:
+        raise ValueError(f"{command} needs a target column (target)")
+    met = params.get("met_vars")
+    if isinstance(met, str):
+        met = [c.strip() for c in met.split(",") if c.strip()]
+    met = [str(c) for c in (met or [])]
+    df = _read_table(path)
+    date_col = str(params.get("date_col") or "").strip()
+    if not date_col or date_col not in df.columns:
+        date_col = _time_column(df) or ""
+    if not date_col:
+        raise ValueError(f"{path} has no timestamp column; pass date_col")
+    stamps = pd.to_datetime(df[date_col], errors="coerce")
+    work = df.drop(columns=[date_col]).set_index(pd.DatetimeIndex(stamps)).sort_index()
+    selected = list(dict.fromkeys([target, *met]))
+    missing = [c for c in selected if c not in work.columns]
+    if missing:
+        raise ValueError(f"missing column(s): {', '.join(missing)}")
+    work = to_regular_index(work[selected])
+    device = params.get("device") or None
+    model_path = params.get("model_path")
+    context_length = params.get("context_length")
+    prediction_length = params.get("prediction_length")
+    if model_path:
+        estimator = Chronos2Estimator.load(str(model_path), device=device)
+        if met:
+            estimator.met_covariates = met
+        if context_length is not None:
+            estimator.context_length = int(context_length)
+        if prediction_length is not None:
+            estimator.prediction_length = int(prediction_length)
+    else:
+        estimator = Chronos2Estimator(
+            met_covariates=met or None,
+            device=device,
+            context_length=int(context_length) if context_length else 2048,
+            prediction_length=int(prediction_length) if prediction_length else 168,
+        )
+    estimator._load_pipeline()
+    return work, target, met, estimator
+
+
+def _chronos_range(value: Any, default: tuple[float, ...], name: str) -> tuple[float, ...]:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    if isinstance(value, str):
+        parts = [part for part in value.split(",") if part.strip()]
+    else:
+        parts = list(value)
+    if len(parts) != len(default):
+        raise ValueError(f"{name} needs {len(default)} values, got {value!r}")
+    return tuple(float(part) for part in parts)
+
+
+def _chronos_layers(value: Any) -> str | int | list[int]:
+    if value is None or str(value).strip().lower() in {"", "all"}:
+        return "all"
+    text = str(value).strip()
+    if "," in text:
+        return [int(part) for part in text.split(",") if part.strip()]
+    return int(text)
+
+
+def _chronos_pdp(params: dict[str, Any]) -> dict[str, Any]:
+    """Future-only in-context partial dependence from the live Chronos-2 model.
+
+    No run archive: the forecast model itself is the function under study.
+    The grid is each covariate's own quantile range at a few evenly spaced
+    forecast origins, with the historical context held fixed; the reply's
+    curves are the median response and its lower/upper quantile envelope.
+    """
+    work, target, _met, estimator = _chronos_input(params, "chronos-pdp")
+    experiment = params.get("vars")
+    if isinstance(experiment, str):
+        experiment = [c.strip() for c in experiment.split(",") if c.strip()]
+    past_only = params.get("past_only")
+    if isinstance(past_only, str):
+        past_only = [c.strip() for c in past_only.split(",") if c.strip()]
+    horizon = params.get("horizon")
+    frame = estimator.pdp(
+        work,
+        target,
+        var_list=[str(c) for c in (experiment or [])] or None,
+        grid_points=int(params.get("grid_points") or 25),
+        quantile_range=_chronos_range(
+            params.get("quantile_range"), (0.01, 0.99), "quantile_range"
+        ),
+        n_anchors=int(params.get("n_anchors") or 8),
+        horizon=int(horizon) if horizon is not None else None,
+        quantiles=_chronos_range(params.get("quantiles"), (0.1, 0.5, 0.9), "quantiles"),
+        past_only_covariates=[str(c) for c in (past_only or [])] or None,
+    )
+    path = _write_beside(str(params["path"]), "chronos_pdp.csv", frame, index=False)
+    return {
+        "path": path,
+        "table": _load({"path": path}),
+        "curves": _curves(frame),
+        "series": _series({"path": path}),
+        "rows": int(len(frame)),
+        "variables": [str(name) for name in frame["variable"].unique()] if len(frame) else [],
+        "grid_points": int(params.get("grid_points") or 25),
+        "n_anchors": int(params.get("n_anchors") or 8),
+        "horizon": int(horizon) if horizon is not None else None,
+    }
+
+
+def _chronos_attention(params: dict[str, Any]) -> dict[str, Any]:
+    """White-box group and temporal attention weights of the live model.
+
+    One forward pass asks the encoder where the target's forecast patches
+    look: how its share splits between the target itself, past-only and
+    known-future covariates, and which context patches carry the history.
+    The files stay on disk as the audit trail; the reply carries the same
+    tables for the app's charts.
+    """
+    import json
+
+    work, target, met, estimator = _chronos_input(params, "chronos-attention")
+    horizon = params.get("horizon")
+    anchor = str(params.get("anchor") or "").strip()
+    if not anchor:
+        step = max(1, min(int(horizon or estimator.prediction_length), len(work) - 1))
+        anchor = str(work.index[-step])
+    past_only = params.get("past_only")
+    if isinstance(past_only, str):
+        past_only = [c.strip() for c in past_only.split(",") if c.strip()]
+    result = estimator.attention_attribution(
+        work,
+        target,
+        anchor,
+        horizon=int(horizon) if horizon is not None else None,
+        covariates=met or None,
+        past_only_covariates=[str(c) for c in (past_only or [])] or None,
+        layers=_chronos_layers(params.get("layers")),
+    )
+    folder = str(params.get("folder") or "").strip() or os.path.join(jobs().home, "attention")
+    os.makedirs(folder, exist_ok=True)
+    group_path = os.path.join(folder, "attention_groups.csv")
+    time_path = os.path.join(folder, "attention_time.csv")
+    summary_path = os.path.join(folder, "attention_summary.json")
+    groups = result["group_weights"]
+    times = result["time_weights"]
+    groups.to_csv(group_path, index=False)
+    times.to_csv(time_path, index=False)
+    summary = {
+        "target_self_share": float(result["target_self_share"]),
+        "covariate_share": float(result["covariate_share"]),
+        "n_layers": int(result["n_layers"]),
+        "layers": [int(v) for v in result["layers"]],
+        "num_context_patches": int(result["num_context_patches"]),
+        "num_output_patches": int(result["num_output_patches"]),
+        "anchor": anchor,
+        "horizon": int(horizon) if horizon is not None else None,
+    }
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+    return {
+        "path": group_path,
+        "table": _load({"path": group_path}),
+        "groups": [
+            {
+                "variable": str(row["variable"]),
+                "role": str(row["role"]),
+                "attention": float(row["attention"]),
+                "share": float(row["share"]),
+                "context_attention": float(row["context_attention"]),
+            }
+            for _, row in groups.iterrows()
+        ],
+        "time_path": time_path,
+        "time_series": _series({"path": time_path}),
+        "summary_path": summary_path,
+        **summary,
+    }
+
+
 def _calibration(params: dict[str, Any]) -> dict[str, Any]:
     """Binned reliability of a predictions table, for the backtest page's chart.
 
@@ -4125,6 +4318,8 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "diagnose",
             "rolling",
             "pdp",
+            "chronos-pdp",
+            "chronos-attention",
             "uncertainty",
             "screen-aq",
             "lag",
@@ -4238,6 +4433,8 @@ ASYNC_METHODS = frozenset(
         "footprint_matrix",
         "source_inversion",
         "world_benchmark",
+        "chronos_pdp",
+        "chronos_attention",
         "receptor_grid",
         "gdas1_fetch",
         "back_trajectories",
@@ -4271,6 +4468,8 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "rolling": _rolling,
     "world_rollout": _world_rollout,
     "world_benchmark": _world_benchmark,
+    "chronos_pdp": _chronos_pdp,
+    "chronos_attention": _chronos_attention,
     "pdp": _pdp,
     "calibration": _calibration,
     "uncertainty": _uncertainty,
