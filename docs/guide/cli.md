@@ -26,6 +26,7 @@ normet --help
 | `normet icn-decompose INPUT` | In-context group Shapley meteorological attribution with Chronos-2 (`nm.icn_decompose`; needs `normet[foundation]`) |
 | `normet shapley-interactions INPUT` | Main effects plus pairwise Grabisch–Roubens Shapley interactions (`nm.shapley_interactions`) |
 | `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it, with `--evaluate` and a shuffled-weather null (`--shuffle-control`), via `nm.make_synthetic_benchmark` / `nm.evaluate_benchmark` |
+| `normet world-benchmark` | The F1–F6 harness with no input table: `nm.world_model.benchmark_world_models` over `--families` (or F6's coupling sweep with `--sweep` and `--lambdas`) and `--methods` (`raw_linear`, `log1p_linear`, `raw_gam`, `log1p_gam`, `separable_wm`, `torch_wm`), at `--n-days`/`--n-samples`/`--noise-sd`/`--seed`; writes the long table and a summary naming the lowest-NRMSE method per group |
 | `normet invert-footprints` | Joint multi-receptor source-footprint inversion from per-site footprint matrices (`nm.invert_multisite_footprints`) |
 | `normet invert-source MATRIX` | Regularized single-receptor source inversion (`nm.invert_source_footprints`): `--series` (the observed table), `--date-col`/`--value-col`/`--region-cols`, `--alpha` (`auto`, one value or a candidate grid, blocked CV), `--signed`, `--n-bootstrap`/`--block-length`/`--seed`, and `--window-days`/`--step-days`/`--min-window-obs` for sliding intensities; writes the region table, contributions, rolling table and summary |
 | `normet cluster-trajectories` | Group HYSPLIT back-trajectories into air-mass clusters (`nm.cluster_trajectories`): `--tdumps GLOB` reads the endpoints, `--metric euclidean` (Ward over tangent-plane km) or `angle` (Sirois–Bottenheim, with the optional `--backend rust`), `--n-clusters` or the TSV elbow, and optional `--series` with `--value-col` to summarise a target within each group; writes labels, centroids, summary and the TSV table |
@@ -194,6 +195,18 @@ normet world-model my_site.csv --target PM2.5 --met ws,wd,temp,RH,blh \
 normet world-rollout my_site.csv --model runs/my_site_wm.json.gz \
   --start 2023-01-31 --end 2023-02-05 --disturbance-scale 0 \
   --shift 'ws=*1.8' --n-boot 100 --out rollout.csv --summary rollout.json
+```
+
+The benchmark harness scores the model and its coordinate-fixed baselines on
+the synthesised families, with no input table at all; `--sweep` instead
+sweeps F6's coupling strength to show where separability stops holding:
+
+```bash
+normet world-benchmark --families F1_additive,F6_interaction_dial \
+  --methods raw_linear,separable_wm --n-days 45 --n-samples 80 \
+  --out world_benchmark.csv
+normet world-benchmark --sweep --lambdas 0,0.5,1 \
+  --methods raw_linear,separable_wm --out world_sweep.csv
 ```
 
 - It builds its own calendar terms, so calendar covariates are ignored.

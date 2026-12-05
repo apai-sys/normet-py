@@ -7,6 +7,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The world-model benchmark reaches every surface.** `normet
+  world-benchmark` runs `normet.world_model.benchmark_world_models` over the
+  six synthesised families (or, with `--sweep`, F6's coupling strengths via
+  `benchmark_interaction_sweep`) across `--methods` (`raw_linear`,
+  `log1p_linear`, `raw_gam`, `log1p_gam`, `separable_wm`, `torch_wm`), at a
+  chosen `--n-days` / `--n-samples` / `--noise-sd` / `--seed`. It writes the
+  long table (NRMSE, bias, event recovery, weather removed and the
+  separability ρ_b reduction, one row per group and method) and a JSON
+  summary whose `best` names the lowest-NRMSE method in every group. The
+  app's Benchmark page gains a World-model benchmark card: the families or
+  the interaction sweep, the method list, the days/samples/noise/seed dials,
+  the best-per-group lines and the table preview.
 - **Single-receptor source inversion reaches every surface.** `normet
   invert-source MATRIX --series SERIES` regresses an observed series on a
   time × region footprint matrix (`normet footprint-matrix`) with

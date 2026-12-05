@@ -576,9 +576,41 @@ struct BenchmarkScores: Sendable, Equatable {
     }
 }
 
+/// One group's best method in the world-model benchmark: the family (or the
+/// swept interaction strength) and the lowest-NRMSE method with its recovery.
+struct WorldBenchBest: Identifiable, Sendable, Equatable, Codable {
+    var id: String { group }
+    var group: String
+    var family: String
+    var method: String
+    var nrmsePct: Double?
+    var eventRecoveryPct: Double?
+
+    init(
+        group: String, family: String, method: String, nrmsePct: Double?,
+        eventRecoveryPct: Double?
+    ) {
+        self.group = group
+        self.family = family
+        self.method = method
+        self.nrmsePct = nrmsePct
+        self.eventRecoveryPct = eventRecoveryPct
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let group = object["group"]?.stringValue else {
+            return nil
+        }
+        self.group = group
+        self.family = object["family"]?.stringValue ?? ""
+        self.method = object["method"]?.stringValue ?? ""
+        self.nrmsePct = object["nrmse_pct"]?.doubleValue
+        self.eventRecoveryPct = object["event_recovery_pct"]?.doubleValue
+    }
+}
+
 /// A dataset of the analyst's own that a normalisation resampled from.
-struct PoolRecord: Sendable, Equatable {
-    var path: String
+struct PoolRecord: Sendable, Equatable {    var path: String
     var rows: Int
     /// Rows left out because a resampled variable was missing.
     var dropped = 0

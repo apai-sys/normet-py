@@ -1634,6 +1634,152 @@ def _build_cli() -> Any:
             (out_dir / "scores.json").write_text(json.dumps(scores, indent=2, default=str))
             click.echo(f"[benchmark] scores → {out_dir / 'scores.json'}")
 
+    # ---- world-benchmark (F1-F6 across world-model variants) ----
+    @cli.command("world-benchmark")
+    @click.option(
+        "--families",
+        "families",
+        default=None,
+        help="Comma-separated F1-F6 families (default all six).",
+    )
+    @click.option(
+        "--methods",
+        "methods",
+        default=None,
+        help=(
+            "Comma-separated raw_linear, log1p_linear, raw_gam, log1p_gam, "
+            "separable_wm or torch_wm (default the first two and separable_wm)."
+        ),
+    )
+    @click.option("--n-days", "n_days", type=int, default=None)
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--noise-sd", "noise_sd", type=float, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--normalise-method", "normalise_method", default=None)
+    @click.option(
+        "--sweep",
+        is_flag=True,
+        default=False,
+        help="Sweep F6's interaction strength instead of the F1-F6 families.",
+    )
+    @click.option(
+        "--lambdas",
+        "lambdas",
+        default=None,
+        help="Sweep strengths, comma separated (default 0,0.25,0.5,0.75,1).",
+    )
+    @click.option("--floor-clip-quantile", "floor_clip_quantile", type=float, default=None)
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path),
+        required=True,
+        help="Output CSV: one row per family (or lambda) and method.",
+    )
+    @click.option(
+        "--summary",
+        "summary_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Summary JSON (default: beside --out).",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def world_benchmark_cmd(**opts: Any) -> None:
+        """Benchmark the world model against coordinate-fixed baselines (F1-F6)."""
+        from ..utils._config import DEFAULT_SEED
+        from ..world_model.benchmarks import benchmark_interaction_sweep, benchmark_world_models
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        methods = _split_csv(cfg.get("methods")) or [
+            "raw_linear",
+            "log1p_linear",
+            "separable_wm",
+        ]
+        allowed = {
+            "raw_linear",
+            "log1p_linear",
+            "raw_gam",
+            "log1p_gam",
+            "separable_wm",
+            "torch_wm",
+        }
+        unknown = [method for method in methods if method not in allowed]
+        if unknown:
+            raise click.BadParameter(f"unknown method(s): {', '.join(unknown)}")
+        kwargs: dict[str, Any] = {
+            "methods": methods,
+            "n_days": _cfg_int(cfg, "n_days", 45),
+            "n_samples": _cfg_int(cfg, "n_samples", 80),
+            "seed": _cfg_int(cfg, "seed", DEFAULT_SEED),
+            "normalise_method": cfg.get("normalise_method") or "auto",
+        }
+        sweep = bool(cfg.get("sweep"))
+        if sweep:
+            lambdas = [
+                float(value)
+                for value in (_split_csv(cfg.get("lambdas")) or ["0", "0.25", "0.5", "0.75", "1"])
+            ]
+            frame = benchmark_interaction_sweep(
+                lambdas=lambdas,
+                floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0),
+                **kwargs,
+            )
+            group_col = "interaction_lambda"
+        else:
+            families = _split_csv(cfg.get("families")) or [
+                "F1_additive",
+                "F2_multiplicative",
+                "F3_titration",
+                "F4_nonstationary",
+                "F5_transport",
+                "F6_interaction_dial",
+            ]
+            frame = benchmark_world_models(
+                families=families,
+                noise_sd=_cfg_float(cfg, "noise_sd", 1.2),
+                **kwargs,
+            )
+            group_col = "family"
+        out_path = Path(cfg["out_path"])
+        _save_table(frame, out_path)
+        best: list[dict[str, Any]] = []
+        for key, group in frame.groupby(group_col):
+            row = group.loc[pd.to_numeric(group["nrmse_pct"], errors="coerce").idxmin()]
+            best.append(
+                {
+                    "group": str(key),
+                    "family": str(row["family"]),
+                    "method": str(row["method"]),
+                    "nrmse_pct": _finite_or_none(float(row["nrmse_pct"])),
+                    "event_recovery_pct": _finite_or_none(float(row["event_recovery_pct"])),
+                }
+            )
+        summary = {
+            "sweep": sweep,
+            "rows": int(len(frame)),
+            "families": [str(value) for value in frame["family"].unique()],
+            "methods": methods,
+            "n_days": kwargs["n_days"],
+            "n_samples": kwargs["n_samples"],
+            "seed": kwargs["seed"],
+            "best": best,
+        }
+        summary_path = (
+            Path(cfg["summary_path"]) if cfg.get("summary_path") else out_path.with_suffix(".json")
+        )
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(summary, indent=2))
+        click.echo(f"[world-benchmark] {len(frame)} rows -> {out_path}")
+        for item in best:
+            nrmse = item["nrmse_pct"]
+            recovery = item["event_recovery_pct"]
+            nrmse_text = "—" if nrmse is None else f"{nrmse:.2f}"
+            recovery_text = "—" if recovery is None else f"{recovery:.1f}"
+            click.echo(
+                f"  {item['group']}: {item['method']} "
+                f"(NRMSE {nrmse_text} %, event recovery {recovery_text} %)"
+            )
+
     # ---- screen-aq (observation QA/QC) ----
     @cli.command("screen-aq")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

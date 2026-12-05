@@ -682,6 +682,26 @@ final class AppModel {
     var benchmarkSeriesPath: String?
     var benchmarkScores: BenchmarkScores?
     var benchmarkScoresPath: String?
+    // The world-model benchmark (no input table): the F1-F6 families, or
+    // F6's interaction sweep, across the world-model variants.
+    var benchWMKind = "families"
+    var benchWMFamilies =
+        "F1_additive, F2_multiplicative, F3_titration, F4_nonstationary, F5_transport, F6_interaction_dial"
+    var benchWMLambdas = "0, 0.25, 0.5, 0.75, 1"
+    var benchWMMethods = "raw_linear, log1p_linear, separable_wm"
+    var benchWMDays = 45
+    var benchWMSamples = 80
+    var benchWMNoise = 1.2
+    /// 0 keeps the harness's own seed.
+    var benchWMSeed = 0
+    var benchWMPath: String?
+    var benchWMSummaryPath: String?
+    var benchWMTable: TableSummary?
+    var benchWMRows = 0
+    var benchWMFamiliesDone: [String] = []
+    var benchWMMethodsDone: [String] = []
+    var benchWMSweep = false
+    var benchWMBest: [WorldBenchBest] = []
 
     // Synthetic control on a panel table
     var panelPath: String?
@@ -1511,6 +1531,19 @@ final class AppModel {
         }
         if let path = state.benchmarkScoresPath, exists(path) {
             await readScores(path)
+        }
+        if let path = state.benchWMPath, exists(path) {
+            await perform {
+                self.benchWMPath = path
+                self.benchWMSummaryPath = state.benchWMSummaryPath
+                self.benchWMRows = state.benchWMRows
+                self.benchWMFamiliesDone = state.benchWMFamiliesDone
+                self.benchWMMethodsDone = state.benchWMMethodsDone
+                self.benchWMSweep = state.benchWMSweep
+                self.benchWMBest = state.benchWMBest
+                self.benchWMTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
         }
         if let path = state.stationListPath, exists(path) {
             await perform {
@@ -4423,6 +4456,47 @@ final class AppModel {
         await perform {
             let raw = try await self.call("json", ["path": .string(path)])
             self.benchmarkScores = BenchmarkScores(raw)
+        }
+    }
+
+    /// The world-model benchmark needs no table: the harness synthesises
+    /// each family. The method list must name at least one method.
+    func worldBenchmarkParams() -> [String: JSONValue]? {
+        let methods = benchWMMethods.trimmingCharacters(in: .whitespaces)
+        guard !methods.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "methods": .string(methods),
+            "n_days": .int(benchWMDays),
+            "n_samples": .int(benchWMSamples),
+            "noise_sd": .double(benchWMNoise),
+        ]
+        if benchWMKind == "sweep" {
+            params["sweep"] = .bool(true)
+            let lambdas = benchWMLambdas.trimmingCharacters(in: .whitespaces)
+            if !lambdas.isEmpty { params["lambdas"] = .string(lambdas) }
+        } else {
+            let families = benchWMFamilies.trimmingCharacters(in: .whitespaces)
+            if !families.isEmpty { params["families"] = .string(families) }
+        }
+        if benchWMSeed > 0 { params["seed"] = .int(benchWMSeed) }
+        return params
+    }
+
+    func runWorldBenchmark() async {
+        guard let params = worldBenchmarkParams() else { return }
+        await perform {
+            let raw = try await self.call("world_benchmark", params)
+            self.benchWMPath = raw["path"]?.stringValue
+            self.benchWMSummaryPath = raw["summary_path"]?.stringValue
+            self.benchWMTable = TableSummary(raw["table"] ?? .null)
+            self.benchWMRows = raw["rows"]?.intValue ?? 0
+            self.benchWMFamiliesDone =
+                raw["families"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.benchWMMethodsDone =
+                raw["methods"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.benchWMSweep = raw["sweep"]?.boolValue ?? false
+            self.benchWMBest =
+                raw["best"]?.arrayValue?.compactMap(WorldBenchBest.init) ?? []
         }
     }
 

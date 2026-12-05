@@ -2760,8 +2760,7 @@ def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
 
     top = regions.iloc[0] if len(regions) else None
     summary = {
-        "intercept": finite(result.intercept),
-        "alpha": finite(result.alpha),
+        "intercept": finite(result.intercept),        "alpha": finite(result.alpha),
         "r2": finite(result.r2),
         "rmse": finite(result.rmse),
         "n_obs": int(result.n_obs),
@@ -2795,6 +2794,114 @@ def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
         "top_region": summary["top_region"],
         "top_share": summary["top_share_of_transport"],
         "rolling_rows": 0 if result.rolling_beta is None else int(len(result.rolling_beta)),
+    }
+
+
+def _world_benchmark(params: dict[str, Any]) -> dict[str, Any]:
+    """The F1-F6 world-model benchmark, one row per family (or lambda) and method.
+
+    No input table is needed: the harness synthesises each benchmark family
+    with a known emission truth and compares the coordinate-fixed baselines
+    against the separable latent model (and, on request, the GAM and torch
+    variants). The score table and a summary naming each group's best method
+    are written to the folder the app names, or the jobs home.
+    """
+    import pandas as pd
+
+    from normet.utils._config import DEFAULT_SEED
+    from normet.world_model.benchmarks import (
+        benchmark_interaction_sweep,
+        benchmark_world_models,
+    )
+
+    methods = params.get("methods")
+    if isinstance(methods, str):
+        methods = [m.strip() for m in methods.split(",") if m.strip()]
+    methods = [
+        str(method)
+        for method in (methods or ["raw_linear", "log1p_linear", "separable_wm"])
+    ]
+    allowed = {
+        "raw_linear",
+        "log1p_linear",
+        "raw_gam",
+        "log1p_gam",
+        "separable_wm",
+        "torch_wm",
+    }
+    unknown = [method for method in methods if method not in allowed]
+    if unknown:
+        raise ValueError(f"unknown method(s): {', '.join(unknown)}")
+    kwargs: dict[str, Any] = {
+        "methods": methods,
+        "n_days": int(params.get("n_days") or 45),
+        "n_samples": int(params.get("n_samples") or 80),
+        "seed": int(params["seed"]) if params.get("seed") is not None else DEFAULT_SEED,
+        "normalise_method": str(params.get("normalise_method") or "auto"),
+    }
+    sweep = bool(params.get("sweep"))
+    if sweep:
+        lambdas = params.get("lambdas")
+        if isinstance(lambdas, str):
+            lambdas = [float(value) for value in lambdas.split(",") if value.strip()]
+        lambdas = [float(value) for value in (lambdas or [0.0, 0.25, 0.5, 0.75, 1.0])]
+        frame = benchmark_interaction_sweep(
+            lambdas=lambdas,
+            floor_clip_quantile=float(params.get("floor_clip_quantile") or 0.0),
+            **kwargs,
+        )
+        group_col = "interaction_lambda"
+    else:
+        families = params.get("families")
+        if isinstance(families, str):
+            families = [value.strip() for value in families.split(",") if value.strip()]
+        if families:
+            kwargs["families"] = [str(value) for value in families]
+        kwargs["noise_sd"] = (
+            float(params["noise_sd"]) if params.get("noise_sd") is not None else 1.2
+        )
+        frame = benchmark_world_models(**kwargs)
+        group_col = "family"
+    folder = str(params.get("folder") or "").strip() or os.path.join(
+        jobs().home, "world_benchmark"
+    )
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "world_benchmark.csv")
+    frame.to_csv(path, index=False)
+    best: list[dict[str, Any]] = []
+    for key, group in frame.groupby(group_col):
+        row = group.loc[pd.to_numeric(group["nrmse_pct"], errors="coerce").idxmin()]
+        best.append(
+            {
+                "group": str(key),
+                "family": str(row["family"]),
+                "method": str(row["method"]),
+                "nrmse_pct": _finite_json(row["nrmse_pct"]),
+                "event_recovery_pct": _finite_json(row["event_recovery_pct"]),
+            }
+        )
+    summary = {
+        "sweep": sweep,
+        "rows": int(len(frame)),
+        "families": [str(value) for value in frame["family"].unique()],
+        "methods": methods,
+        "n_days": kwargs["n_days"],
+        "n_samples": kwargs["n_samples"],
+        "seed": kwargs["seed"],
+        "best": best,
+    }
+    summary_path = os.path.join(folder, "world_benchmark_summary.json")
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+    return {
+        "path": path,
+        "table": _load({"path": path}),
+        "summary_path": summary_path,
+        "rows": int(len(frame)),
+        "families": summary["families"],
+        "methods": methods,
+        "sweep": sweep,
+        "best": best,
     }
 
 
@@ -3578,6 +3685,12 @@ def _write_beside(run_path: str, name: str, frame: Any, *, index: bool = True) -
     return path
 
 
+def _finite_json(value: Any) -> float | None:
+    """A JSON-safe float: NaN and infinities become null."""
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _world_rollout(params: dict[str, Any]) -> dict[str, Any]:
     """A what-if window on a saved separable world model.
 
@@ -3986,6 +4099,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "normalise-ox",
             "normalise-regime",
             "world-model",
+            "world-benchmark",
             "icn-decompose",
             "shapley-interactions",
             "met-features",
@@ -4123,6 +4237,7 @@ ASYNC_METHODS = frozenset(
         "trajectory_features",
         "footprint_matrix",
         "source_inversion",
+        "world_benchmark",
         "receptor_grid",
         "gdas1_fetch",
         "back_trajectories",
@@ -4155,6 +4270,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "diagnose": _diagnose,
     "rolling": _rolling,
     "world_rollout": _world_rollout,
+    "world_benchmark": _world_benchmark,
     "pdp": _pdp,
     "calibration": _calibration,
     "uncertainty": _uncertainty,

@@ -229,6 +229,18 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchTrendPct = 0.0
     var benchNoiseSD = 0.0
     var benchShuffle = true
+    // The world-model benchmark (no input table): the F1-F6 families, or
+    // F6's interaction sweep, across the world-model variants.
+    var benchWMKind = "families"
+    var benchWMFamilies =
+        "F1_additive, F2_multiplicative, F3_titration, F4_nonstationary, F5_transport, F6_interaction_dial"
+    var benchWMLambdas = "0, 0.25, 0.5, 0.75, 1"
+    var benchWMMethods = "raw_linear, log1p_linear, separable_wm"
+    var benchWMDays = 45
+    var benchWMSamples = 80
+    var benchWMNoise = 1.2
+    /// 0 keeps the harness's own seed.
+    var benchWMSeed = 0
     var reportTitle = ""
     var reportFormat = "html"
     var scmBackend = "ascm"
@@ -446,6 +458,13 @@ struct SessionState: Codable, Sendable, Equatable {
     var gdasHave = 0
     var benchmarkSeriesPath: String?
     var benchmarkScoresPath: String?
+    var benchWMPath: String?
+    var benchWMSummaryPath: String?
+    var benchWMRows = 0
+    var benchWMFamiliesDone: [String] = []
+    var benchWMMethodsDone: [String] = []
+    var benchWMSweep = false
+    var benchWMBest: [WorldBenchBest] = []
     var stationListPath: String?
     var stationListRows = 0
     var stationDataPath: String?
@@ -523,6 +542,8 @@ extension SessionState {
         case benchLambda, benchFloorQuantile, benchSeed, benchEventStartDay
         case benchEventDurationDays, benchEventReductionPct, benchTrendPct
         case benchNoiseSD, benchShuffle, reportTitle, reportFormat
+        case benchWMKind, benchWMFamilies, benchWMLambdas, benchWMMethods
+        case benchWMDays, benchWMSamples, benchWMNoise, benchWMSeed
         case scmBackend, scmDonors, scmDateCol, scmUnitCol, scmOutcomeCol
         case scmCovariates, scmResampleVars, scmDeweatherMethod, scmSpilloverColumn
         case invertDateCol, invertUnitCol, invertValueCol, invertRegionCols
@@ -596,6 +617,8 @@ extension SessionState {
         case hysplitFeaturesPath, hysplitFeaturesRows, hysplitFeaturesCount
         case hysplitSites, hysplitTdumps, gdasMissing, gdasKnown, gdasHave
         case benchmarkSeriesPath, benchmarkScoresPath
+        case benchWMPath, benchWMSummaryPath, benchWMRows
+        case benchWMFamiliesDone, benchWMMethodsDone, benchWMSweep, benchWMBest
         case stationListPath, stationListRows, stationDataPath
         case stationDataRows, stationDataStations, stationDataPollutants
         case dateColumn, configPath
@@ -851,6 +874,20 @@ extension SessionState {
         benchTrendPct = try c.decodeIfPresent(Double.self, forKey: .benchTrendPct) ?? 0.0
         benchNoiseSD = try c.decodeIfPresent(Double.self, forKey: .benchNoiseSD) ?? 0.0
         benchShuffle = try c.decodeIfPresent(Bool.self, forKey: .benchShuffle) ?? true
+        benchWMKind = try c.decodeIfPresent(String.self, forKey: .benchWMKind) ?? "families"
+        benchWMFamilies =
+            try c.decodeIfPresent(String.self, forKey: .benchWMFamilies)
+            ?? "F1_additive, F2_multiplicative, F3_titration, F4_nonstationary, F5_transport, F6_interaction_dial"
+        benchWMLambdas =
+            try c.decodeIfPresent(String.self, forKey: .benchWMLambdas)
+            ?? "0, 0.25, 0.5, 0.75, 1"
+        benchWMMethods =
+            try c.decodeIfPresent(String.self, forKey: .benchWMMethods)
+            ?? "raw_linear, log1p_linear, separable_wm"
+        benchWMDays = try c.decodeIfPresent(Int.self, forKey: .benchWMDays) ?? 45
+        benchWMSamples = try c.decodeIfPresent(Int.self, forKey: .benchWMSamples) ?? 80
+        benchWMNoise = try c.decodeIfPresent(Double.self, forKey: .benchWMNoise) ?? 1.2
+        benchWMSeed = try c.decodeIfPresent(Int.self, forKey: .benchWMSeed) ?? 0
         reportTitle = try c.decodeIfPresent(String.self, forKey: .reportTitle) ?? ""
         reportFormat = try c.decodeIfPresent(String.self, forKey: .reportFormat) ?? "html"
         scmBackend = try c.decodeIfPresent(String.self, forKey: .scmBackend) ?? "ascm"
@@ -1113,6 +1150,15 @@ extension SessionState {
         gdasHave = try c.decodeIfPresent(Int.self, forKey: .gdasHave) ?? 0
         benchmarkSeriesPath = try c.decodeIfPresent(String.self, forKey: .benchmarkSeriesPath)
         benchmarkScoresPath = try c.decodeIfPresent(String.self, forKey: .benchmarkScoresPath)
+        benchWMPath = try c.decodeIfPresent(String.self, forKey: .benchWMPath)
+        benchWMSummaryPath = try c.decodeIfPresent(String.self, forKey: .benchWMSummaryPath)
+        benchWMRows = try c.decodeIfPresent(Int.self, forKey: .benchWMRows) ?? 0
+        benchWMFamiliesDone =
+            try c.decodeIfPresent([String].self, forKey: .benchWMFamiliesDone) ?? []
+        benchWMMethodsDone =
+            try c.decodeIfPresent([String].self, forKey: .benchWMMethodsDone) ?? []
+        benchWMSweep = try c.decodeIfPresent(Bool.self, forKey: .benchWMSweep) ?? false
+        benchWMBest = try c.decodeIfPresent([WorldBenchBest].self, forKey: .benchWMBest) ?? []
         stationListPath = try c.decodeIfPresent(String.self, forKey: .stationListPath)
         stationListRows = try c.decodeIfPresent(Int.self, forKey: .stationListRows) ?? 0
         stationDataPath = try c.decodeIfPresent(String.self, forKey: .stationDataPath)
@@ -1358,6 +1404,14 @@ extension AppModel {
             benchTrendPct: benchTrendPct,
             benchNoiseSD: benchNoiseSD,
             benchShuffle: benchShuffle,
+            benchWMKind: benchWMKind,
+            benchWMFamilies: benchWMFamilies,
+            benchWMLambdas: benchWMLambdas,
+            benchWMMethods: benchWMMethods,
+            benchWMDays: benchWMDays,
+            benchWMSamples: benchWMSamples,
+            benchWMNoise: benchWMNoise,
+            benchWMSeed: benchWMSeed,
             reportTitle: reportTitle,
             reportFormat: reportFormat,
             scmBackend: scmBackend,
@@ -1569,6 +1623,13 @@ extension AppModel {
             gdasHave: gdasHave,
             benchmarkSeriesPath: benchmarkSeriesPath,
             benchmarkScoresPath: benchmarkScoresPath,
+            benchWMPath: benchWMPath,
+            benchWMSummaryPath: benchWMSummaryPath,
+            benchWMRows: benchWMRows,
+            benchWMFamiliesDone: benchWMFamiliesDone,
+            benchWMMethodsDone: benchWMMethodsDone,
+            benchWMSweep: benchWMSweep,
+            benchWMBest: benchWMBest,
             stationListPath: stationListPath,
             stationListRows: stationListRows,
             stationDataPath: stationDataPath,
@@ -1884,6 +1945,14 @@ extension AppModel {
         benchTrendPct = state.benchTrendPct
         benchNoiseSD = state.benchNoiseSD
         benchShuffle = state.benchShuffle
+        benchWMKind = state.benchWMKind
+        benchWMFamilies = state.benchWMFamilies
+        benchWMLambdas = state.benchWMLambdas
+        benchWMMethods = state.benchWMMethods
+        benchWMDays = state.benchWMDays
+        benchWMSamples = state.benchWMSamples
+        benchWMNoise = state.benchWMNoise
+        benchWMSeed = state.benchWMSeed
         reportTitle = state.reportTitle
         reportFormat = state.reportFormat
         scmBackend = state.scmBackend
@@ -2095,6 +2164,13 @@ extension AppModel {
         gdasHave = state.gdasHave
         benchmarkSeriesPath = state.benchmarkSeriesPath
         benchmarkScoresPath = state.benchmarkScoresPath
+        benchWMPath = state.benchWMPath
+        benchWMSummaryPath = state.benchWMSummaryPath
+        benchWMRows = state.benchWMRows
+        benchWMFamiliesDone = state.benchWMFamiliesDone
+        benchWMMethodsDone = state.benchWMMethodsDone
+        benchWMSweep = state.benchWMSweep
+        benchWMBest = state.benchWMBest
         stationListPath = state.stationListPath
         stationListRows = state.stationListRows
         stationDataPath = state.stationDataPath

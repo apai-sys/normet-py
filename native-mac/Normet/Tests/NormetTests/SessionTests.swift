@@ -183,6 +183,14 @@ struct SessionTests {
         state.benchTrendPct = -1.5
         state.benchNoiseSD = 0.8
         state.benchShuffle = false
+        state.benchWMKind = "sweep"
+        state.benchWMFamilies = "F1_additive"
+        state.benchWMLambdas = "0, 0.5"
+        state.benchWMMethods = "raw_linear"
+        state.benchWMDays = 60
+        state.benchWMSamples = 120
+        state.benchWMNoise = 0.8
+        state.benchWMSeed = 9
         state.reportTitle = "Supplementary"
         state.reportFormat = "markdown"
         state.scmBackend = "deweathered"
@@ -412,6 +420,17 @@ struct SessionTests {
         state.sourceInversionRegionsCount = 2
         state.benchmarkSeriesPath = "/runs/benchmark/benchmark.csv"
         state.benchmarkScoresPath = "/runs/benchmark/scores.json"
+        state.benchWMPath = "/runs/world_benchmark/world_benchmark.csv"
+        state.benchWMSummaryPath = "/runs/world_benchmark/world_benchmark_summary.json"
+        state.benchWMRows = 6
+        state.benchWMFamiliesDone = ["F1_additive", "F2_multiplicative"]
+        state.benchWMMethodsDone = ["raw_linear", "separable_wm"]
+        state.benchWMSweep = true
+        state.benchWMBest = [
+            WorldBenchBest(
+                group: "F1_additive", family: "F1_additive", method: "separable_wm",
+                nrmsePct: 12.5, eventRecoveryPct: 91.0)
+        ]
         state.stationListPath = "/runs/stations/stations-abcd1234.csv"
         state.stationListRows = 42
         state.stationDataPath = "/runs/stations/station_data-abcd1234.csv"
@@ -458,6 +477,13 @@ struct SessionTests {
         #expect(json["pdpKind"] as? String == "ale")
         #expect(json["pdpBins"] as? Int == 30)
         #expect(json["benchFrequency"] as? String == "30min")
+        #expect(json["benchWMKind"] as? String == "sweep")
+        #expect(json["benchWMLambdas"] as? String == "0, 0.5")
+        #expect(json["benchWMMethods"] as? String == "raw_linear")
+        #expect(json["benchWMDays"] as? Int == 60)
+        #expect(json["benchWMSamples"] as? Int == 120)
+        #expect(json["benchWMNoise"] as? Double == 0.8)
+        #expect(json["benchWMSeed"] as? Int == 9)
         #expect(json["networkDateCol"] as? String == "day")
         #expect(json["networkUnitCol"] as? String == "site")
         #expect(json["networkValueCol"] as? String == "pm")
@@ -587,6 +613,18 @@ struct SessionTests {
         #expect(json["sourceInversionR2"] as? Double == 0.94)
         #expect(json["sourceInversionTop"] as? String == "urban")
         #expect(json["sourceInversionRegionsCount"] as? Int == 2)
+        #expect(
+            json["benchWMPath"] as? String
+                == "/runs/world_benchmark/world_benchmark.csv")
+        #expect(json["benchWMRows"] as? Int == 6)
+        #expect(
+            json["benchWMFamiliesDone"] as? [String]
+                == ["F1_additive", "F2_multiplicative"])
+        #expect(json["benchWMSweep"] as? Bool == true)
+        let best = try #require((json["benchWMBest"] as? [[String: Any]])?.first)
+        #expect(best["method"] as? String == "separable_wm")
+        #expect(best["nrmsePct"] as? Double == 12.5)
+        #expect(best["eventRecoveryPct"] as? Double == 91.0)
         #expect(json["hysplitMetDir"] as? String == "/data/gdas")
         #expect(json["hysplitStepH"] as? Int == 12)
         #expect(json["hysplitFeaturesRows"] as? Int == 14)
@@ -639,6 +677,11 @@ struct SessionTests {
         #expect(state.metFeatureTau == 12 && state.metFeatureTempUnit == "auto")
         #expect(state.rollingCores == 0 && state.benchStartDate == "")
         #expect(state.benchFrequency == "h")
+        #expect(state.benchWMKind == "families" && state.benchWMDays == 45)
+        #expect(state.benchWMSamples == 80 && state.benchWMNoise == 1.2)
+        #expect(state.benchWMSeed == 0 && state.benchWMPath == nil)
+        #expect(state.benchWMRows == 0 && state.benchWMBest == [])
+        #expect(state.benchWMFamiliesDone == [] && state.benchWMMethodsDone == [])
         #expect(state.scmPlaceboPlace == "space" && state.scmPlaceboEvery == 7)
         #expect(state.scmAllSummaryPath == nil && state.scmAllUnits == 0)
         #expect(state.scmLatCol == "" && state.scmConformalPerm == 1000)

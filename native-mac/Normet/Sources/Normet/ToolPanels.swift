@@ -213,7 +213,150 @@ struct BenchmarkPanel: View {
                     names: series.drawable(["value", "observed"], limit: 1),
                     language: language, context: [])
             }
+            worldBenchmarkCard
         }
+    }
+
+    /// The F1-F6 harness, with no input table: every family is synthesised
+    /// with a known emission truth and the world-model variants are scored.
+    private var worldBenchmarkCard: some View {
+        Card(
+            language.text("World-model benchmark", "世界模型基准"),
+            subtitle: language.text(
+                "Synthesise the benchmark families and compare coordinate-fixed baselines with the separable latent model: NRMSE, event recovery and the separability gains, one row per group and method.",
+                "合成各基准族，比较坐标固定的基线与可分离潜模型：NRMSE、事件恢复率与可分离增益，每组每方法一行。")
+        ) {
+            FormRow(language.text("Design", "设计")) {
+                Segments(
+                    label: language.text("Design", "设计"),
+                    selection: $model.benchWMKind,
+                    options: [
+                        ("families", language.text("F1–F6 families", "F1–F6 族")),
+                        ("sweep", language.text("Interaction sweep", "交互扫描")),
+                    ])
+            }
+            if model.benchWMKind == "sweep" {
+                FormRow(
+                    language.text("Strengths", "交互强度"),
+                    help: language.text(
+                        "The F6 coupling strengths to sweep, comma separated.",
+                        "要扫描的 F6 耦合强度，逗号分隔。")
+                ) {
+                    TextField("0, 0.25, 0.5, 0.75, 1", text: $model.benchWMLambdas)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 360)
+                }
+            } else {
+                FormRow(
+                    language.text("Families", "族"),
+                    help: language.text(
+                        "The benchmark families to run, comma separated.",
+                        "要运行的基准族，逗号分隔。")
+                ) {
+                    TextField("F1_additive, …", text: $model.benchWMFamilies)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(maxWidth: 460)
+                }
+            }
+            FormRow(
+                language.text("Methods", "方法"),
+                help: language.text(
+                    "The variants to compare: raw_linear, log1p_linear, raw_gam, log1p_gam, separable_wm and torch_wm.",
+                    "要比较的变体：raw_linear、log1p_linear、raw_gam、log1p_gam、separable_wm 与 torch_wm。")
+            ) {
+                TextField(
+                    "raw_linear, log1p_linear, separable_wm", text: $model.benchWMMethods
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .frame(maxWidth: 460)
+            }
+            FormRow(
+                language.text("Days, samples, noise", "天数、抽样、噪声"),
+                help: language.text(
+                    "Each record's length, the deweathering draws per run, the weather-driven noise scale, and the harness seed (0 keeps its own).",
+                    "每条记录的长度、每次去天气的抽样数、天气噪声尺度，以及基准种子（0 用引擎默认）。")
+            ) {
+                HStack(spacing: 8) {
+                    tag(language.text("days", "天数"))
+                    NumberStepper(
+                        label: language.text("Days", "天数"),
+                        value: $model.benchWMDays, range: 10...365, step: 5)
+                    tag(language.text("samples", "抽样"))
+                    NumberStepper(
+                        label: language.text("Samples", "抽样"),
+                        value: $model.benchWMSamples, range: 20...500, step: 10)
+                    tag(language.text("noise", "噪声"))
+                    DecimalField(
+                        label: language.text("Noise scale", "噪声尺度"),
+                        value: $model.benchWMNoise)
+                    tag(language.text("seed", "种子"))
+                    NumberStepper(
+                        label: language.text("Seed", "种子"),
+                        value: $model.benchWMSeed, range: 0...999_999)
+                }
+            }
+            ActionRow(
+                title: language.text("Benchmark the world model", "基准世界模型"),
+                symbol: "chart.bar.xaxis",
+                hint: model.worldBenchmarkParams() == nil
+                    ? language.text("Name at least one method", "请至少填写一种方法")
+                    : "",
+                running: model.busy,
+                disabled: model.worldBenchmarkParams() == nil || model.busy
+            ) {
+                Task { await model.runWorldBenchmark() }
+            }
+            if let table = model.benchWMTable {
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Rows", "行数"),
+                        value: model.benchWMRows.formatted())
+                    StatTile(
+                        label: language.text("Families", "族数"),
+                        value: "\(model.benchWMFamiliesDone.count)")
+                    StatTile(
+                        label: language.text("Methods", "方法数"),
+                        value: "\(model.benchWMMethodsDone.count)")
+                }
+                if !model.benchWMBest.isEmpty {
+                    Text(language.text("Best per group", "各组最优"))
+                        .font(.caption.weight(.semibold))
+                    ForEach(model.benchWMBest) { item in
+                        HStack(spacing: 8) {
+                            Text(item.group)
+                                .font(.caption.monospaced())
+                                .frame(maxWidth: 150, alignment: .leading)
+                            Text(item.method)
+                                .font(.caption)
+                                .foregroundStyle(Theme.mutedText)
+                            Spacer(minLength: 0)
+                            Text(bestSummary(item))
+                                .font(.caption.monospacedDigit())
+                        }
+                    }
+                }
+                PreviewGrid(columns: table.columns, rows: table.preview)
+                if let path = model.benchWMPath {
+                    PathChip(path: path)
+                }
+            }
+        }
+    }
+
+    private func bestSummary(_ item: WorldBenchBest) -> String {
+        let nrmse =
+            item.nrmsePct.map { String(format: "NRMSE %.2f %%", $0) } ?? "NRMSE —"
+        let recovery =
+            item.eventRecoveryPct.map { String(format: "recovery %.1f %%", $0) }
+            ?? "recovery —"
+        return "\(nrmse) · \(recovery)"
+    }
+
+    private func tag(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
     }
 
     /// A labelled integer dial: the caption says what the number is, the

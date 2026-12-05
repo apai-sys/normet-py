@@ -2234,6 +2234,97 @@ def test_the_source_inversion_reads_the_matrix_onto_the_series(bridge, tmp_path)
         )
 
 
+def test_the_world_benchmark_scores_families_and_names_the_best(bridge, monkeypatch, tmp_path):
+    """The F1-F6 harness forwards its dials and writes its score table.
+
+    The reply and the summary name each family's lowest-NRMSE method; a NaN
+    event recovery reaches the app as null. The sweep switches to the
+    interaction strength and the unknown-method guard runs first.
+    """
+    import normet.world_model.benchmarks as benchmarks
+
+    seen: dict = {}
+
+    def fake_bench(**kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {
+                "family": [
+                    "F1_additive",
+                    "F1_additive",
+                    "F2_multiplicative",
+                    "F2_multiplicative",
+                ],
+                "method": ["raw_linear", "separable_wm", "raw_linear", "separable_wm"],
+                "nrmse_pct": [40.0, 12.0, 55.0, 20.0],
+                "event_recovery_pct": [20.0, 90.0, float("nan"), float("nan")],
+            }
+        )
+
+    monkeypatch.setattr(benchmarks, "benchmark_world_models", fake_bench)
+    reply = bridge._world_benchmark(
+        {
+            "folder": str(tmp_path),
+            "families": "F1_additive,F2_multiplicative",
+            "methods": "raw_linear,separable_wm",
+            "n_days": 30,
+            "n_samples": 40,
+            "noise_sd": 0.8,
+            "seed": 7,
+        }
+    )
+    assert seen["families"] == ["F1_additive", "F2_multiplicative"]
+    assert seen["methods"] == ["raw_linear", "separable_wm"]
+    assert seen["n_days"] == 30 and seen["n_samples"] == 40
+    assert seen["noise_sd"] == 0.8 and seen["seed"] == 7
+    assert seen["normalise_method"] == "auto"
+    assert Path(reply["path"]).name == "world_benchmark.csv"
+    assert Path(reply["summary_path"]).name == "world_benchmark_summary.json"
+    assert reply["rows"] == 4
+    assert reply["sweep"] is False
+    assert reply["families"] == ["F1_additive", "F2_multiplicative"]
+    best = {item["group"]: item for item in reply["best"]}
+    assert best["F1_additive"]["method"] == "separable_wm"
+    assert best["F1_additive"]["nrmse_pct"] == pytest.approx(12.0)
+    assert best["F2_multiplicative"]["event_recovery_pct"] is None
+    assert len(reply["table"]["preview"]) == 4
+    assert {"family", "method", "nrmse_pct"} <= set(reply["table"]["columns"])
+    summary = json.loads(Path(reply["summary_path"]).read_text())
+    assert summary["rows"] == 4
+    assert summary["best"][0]["method"] == "separable_wm"
+
+    seen.clear()
+
+    def fake_sweep(**kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {
+                "interaction_lambda": [0.0, 0.0, 1.0, 1.0],
+                "family": ["F6_interaction_dial"] * 4,
+                "method": ["raw_linear", "separable_wm"] * 2,
+                "nrmse_pct": [30.0, 10.0, 50.0, 25.0],
+                "event_recovery_pct": [10.0, 80.0, 5.0, 60.0],
+            }
+        )
+
+    monkeypatch.setattr(benchmarks, "benchmark_interaction_sweep", fake_sweep)
+    swept = bridge._world_benchmark(
+        {
+            "folder": str(tmp_path / "sweep"),
+            "sweep": True,
+            "lambdas": "0,1",
+            "methods": "raw_linear,separable_wm",
+        }
+    )
+    assert seen["lambdas"] == [0.0, 1.0]
+    assert seen["floor_clip_quantile"] == 0.0
+    assert swept["sweep"] is True
+    assert {item["group"] for item in swept["best"]} == {"0.0", "1.0"}
+
+    with pytest.raises(ValueError, match="unknown method"):
+        bridge._world_benchmark({"folder": str(tmp_path), "methods": "magic"})
+
+
 def test_a_synthetic_control_fit_reads_as_its_own_reading(bridge, tmp_path):
     dates = pd.date_range("2023-01-01", periods=90, freq="D")
     observed = pd.Series(10.0, index=dates)

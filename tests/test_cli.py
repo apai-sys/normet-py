@@ -492,6 +492,121 @@ def test_cli_invert_source_forwards_the_knobs(monkeypatch, tmp_path):
 
 
 @needs_click
+def test_cli_world_benchmark_runs_the_harness_and_names_the_best(monkeypatch, tmp_path):
+    """`world-benchmark` forwards the harness dials and writes the score table.
+
+    The summary names each group's lowest-NRMSE method, a NaN recovery is
+    echoed as a dash, and --sweep switches the harness and the grouping to
+    the interaction strength.
+    """
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.world_model.benchmarks as benchmarks
+    from normet.app.cli import _build_cli
+
+    seen: dict = {}
+
+    def fake_bench(**kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {
+                "family": [
+                    "F1_additive",
+                    "F1_additive",
+                    "F2_multiplicative",
+                    "F2_multiplicative",
+                ],
+                "method": ["raw_linear", "separable_wm", "raw_linear", "separable_wm"],
+                "nrmse_pct": [40.0, 12.0, 55.0, 20.0],
+                "event_recovery_pct": [20.0, 90.0, float("nan"), float("nan")],
+            }
+        )
+
+    monkeypatch.setattr(benchmarks, "benchmark_world_models", fake_bench)
+    out = tmp_path / "wb.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "world-benchmark",
+            "--families",
+            "F1_additive,F2_multiplicative",
+            "--methods",
+            "raw_linear,separable_wm",
+            "--n-days",
+            "30",
+            "--n-samples",
+            "40",
+            "--noise-sd",
+            "0.8",
+            "--seed",
+            "7",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["families"] == ["F1_additive", "F2_multiplicative"]
+    assert seen["methods"] == ["raw_linear", "separable_wm"]
+    assert seen["n_days"] == 30 and seen["n_samples"] == 40
+    assert seen["noise_sd"] == 0.8 and seen["seed"] == 7
+    assert seen["normalise_method"] == "auto"
+    assert "4 rows" in res.output
+    assert "F1_additive: separable_wm (NRMSE 12.00 %, event recovery 90.0 %)" in res.output
+    assert "F2_multiplicative: separable_wm" in res.output
+    assert "event recovery —" in res.output
+    assert len(pd.read_csv(out)) == 4
+    summary = json.loads((tmp_path / "wb.json").read_text())
+    assert summary["rows"] == 4
+    assert summary["sweep"] is False
+    assert summary["best"][0]["method"] == "separable_wm"
+
+    # The sweep forwards the strengths and groups the bests by lambda.
+    seen.clear()
+
+    def fake_sweep(**kwargs):
+        seen.update(kwargs)
+        return pd.DataFrame(
+            {
+                "interaction_lambda": [0.0, 0.0, 1.0, 1.0],
+                "family": ["F6_interaction_dial"] * 4,
+                "method": ["raw_linear", "separable_wm"] * 2,
+                "nrmse_pct": [30.0, 10.0, 50.0, 25.0],
+                "event_recovery_pct": [10.0, 80.0, 5.0, 60.0],
+            }
+        )
+
+    monkeypatch.setattr(benchmarks, "benchmark_interaction_sweep", fake_sweep)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "world-benchmark",
+            "--sweep",
+            "--lambdas",
+            "0,1",
+            "--methods",
+            "raw_linear,separable_wm",
+            "--out",
+            str(tmp_path / "sweep.csv"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["lambdas"] == [0.0, 1.0]
+    assert seen["floor_clip_quantile"] == 0.0
+    assert "0.0: separable_wm" in res.output
+    assert "1.0: separable_wm" in res.output
+    summary = json.loads((tmp_path / "sweep.json").read_text())
+    assert summary["sweep"] is True
+
+    # An unknown method is rejected before the harness runs.
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["world-benchmark", "--methods", "magic", "--out", str(tmp_path / "x.csv")],
+    )
+    assert res.exit_code != 0 and "unknown method" in res.output
+
+
+@needs_click
 def test_cli_screen_aq_flags_and_cleans_the_target(tmp_path):
     """`normet screen-aq` writes a cleaned table, the flags and their counts."""
     import numpy as np

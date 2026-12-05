@@ -1236,6 +1236,50 @@ struct RunSettingsTests {
         #expect(model.benchmarkRequest(evaluate: true)?.contains("--shuffle-control") == false)
     }
 
+    @Test func the_world_benchmark_reads_the_families_or_the_sweep() throws {
+        let model = model()
+        model.benchWMMethods = "  "
+        #expect(model.worldBenchmarkParams() == nil)
+
+        model.benchWMMethods = " raw_linear, separable_wm "
+        var params = try #require(model.worldBenchmarkParams())
+        #expect(params["methods"] == .string("raw_linear, separable_wm"))
+        #expect(params["n_days"] == .int(45))
+        #expect(params["n_samples"] == .int(80))
+        #expect(params["noise_sd"] == .double(1.2))
+        #expect(
+            params["families"]
+                == .string(
+                    "F1_additive, F2_multiplicative, F3_titration, F4_nonstationary, F5_transport, F6_interaction_dial"
+                ))
+        #expect(params["sweep"] == nil && params["lambdas"] == nil)
+        #expect(params["seed"] == nil)
+
+        // The dials reach the harness trimmed, and a tuned seed is sent only
+        // when it is positive.
+        model.benchWMDays = 60
+        model.benchWMSamples = 120
+        model.benchWMNoise = 0.8
+        model.benchWMSeed = 9
+        model.benchWMFamilies = " F1_additive "
+        params = try #require(model.worldBenchmarkParams())
+        #expect(params["n_days"] == .int(60))
+        #expect(params["n_samples"] == .int(120))
+        #expect(params["noise_sd"] == .double(0.8))
+        #expect(params["seed"] == .int(9))
+        #expect(params["families"] == .string("F1_additive"))
+
+        // Sweep mode swaps the families for the F6 coupling strengths.
+        model.benchWMKind = "sweep"
+        model.benchWMLambdas = " 0, 0.5 "
+        params = try #require(model.worldBenchmarkParams())
+        #expect(params["sweep"] == .bool(true))
+        #expect(params["lambdas"] == .string("0, 0.5"))
+        #expect(params["families"] == nil)
+        model.benchWMLambdas = "  "
+        #expect(model.worldBenchmarkParams()?["lambdas"] == nil)
+    }
+
     @Test func the_placebo_refits_every_donor_with_the_pages_panel() throws {
         let model = model()
         #expect(model.scmPlaceboParams() == nil)
