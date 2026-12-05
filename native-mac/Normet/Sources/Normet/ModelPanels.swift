@@ -1336,6 +1336,60 @@ struct HonestDiDChart: View {
     }
 }
 
+/// The staggered design's pooled event study: the ATT per event time with
+/// its cross-unit permutation band, and the cutoff's zero line.
+struct StaggeredEventChart: View {
+    let points: [StaggeredEventPoint]
+
+    private var banded: [StaggeredEventPoint] {
+        points.filter { $0.ciLow != nil && $0.ciHigh != nil }
+    }
+
+    var body: some View {
+        Chart {
+            RuleMark(x: .value("cutoff", 0))
+                .foregroundStyle(Theme.baseline)
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            ForEach(banded) { point in
+                AreaMark(
+                    x: .value("event", point.eventTime),
+                    yStart: .value("ci low", point.ciLow ?? 0),
+                    yEnd: .value("ci high", point.ciHigh ?? 0)
+                )
+                .foregroundStyle(Theme.series1.opacity(0.12))
+            }
+            ForEach(points) { point in
+                LineMark(x: .value("event", point.eventTime), y: .value("ATT", point.att))
+                    .foregroundStyle(Theme.series1)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+                PointMark(x: .value("event", point.eventTime), y: .value("ATT", point.att))
+                    .foregroundStyle(Theme.series1)
+                    .symbolSize(24)
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .frame(minHeight: 180)
+        .accessibilityLabel("staggered design event study with permutation band")
+    }
+}
+
 // MARK: - Synthetic control
 
 struct SCMPanel: View {
@@ -1555,6 +1609,7 @@ struct SCMPanel: View {
                     context: [], dashed: Set(placeboDrawable.dropFirst()))
             }
             allUnitsCard
+            staggeredCard
             inferenceCard
             honestDiDCard
             robustnessCard
@@ -1641,6 +1696,104 @@ struct SCMPanel: View {
                             detail: language.text(
                                 "post/pre RMSPE, in space", "空间安慰剂的后/前 RMSPE"))
                     }
+                }
+            }
+        }
+    }
+
+    /// A staggered design: several treated units, each with its own cutoff,
+    /// pooled by the cross-unit permutation test with an event study.
+    private var staggeredCard: some View {
+        Card(
+            language.text("Staggered adoption", "交错采纳"),
+            subtitle: language.text(
+                "Several treated units, each with its own cutoff: every unit is fitted against the units not yet treated, and the cross-unit permutation test pools them.",
+                "多个处理单元，各有自己的断点：每个单元对尚未处理的单元拟合，再由跨单元置换检验汇总。")
+        ) {
+            FormRow(
+                language.text("Treated units", "处理单元"),
+                help: language.text(
+                    "Comma-separated treated units. Every other unit is a donor unless still untreated at the focal cutoff and admitted below.",
+                    "逗号分隔的处理单元。其余单元都是供体，除非在焦点断点仍未处理且下方允许纳入。")
+            ) {
+                TextField("T1, T2", text: $model.scmStaggeredTreated)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 300)
+            }
+            FormRow(
+                language.text("Cutoffs", "断点"),
+                help: language.text(
+                    "One per treated unit: NAME=DATE pairs, or dates in the units' order when every unit has its own.",
+                    "每个处理单元一个：NAME=DATE 对，或按单元顺序排列的日期。")
+            ) {
+                TextField(
+                    language.text(
+                        "T1=2020-01-01, T2=2021-03-01", "T1=2020-01-01, T2=2021-03-01"),
+                    text: $model.scmStaggeredCutoffs
+                )
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 360)
+            }
+            FormRow(
+                language.text("Design", "设计"),
+                help: language.text(
+                    "The pool may include later-treated units while they are still untreated; the horizon counts panel periods after each cutoff (0 keeps every point).",
+                    "尚未处理的后续处理单元可进入供体池；视野按断点后的面板期计数（0 表示全部）。")
+            ) {
+                HStack(spacing: 10) {
+                    ToggleChip(
+                        text: language.text("Not-yet-treated donors", "尚未处理供体"),
+                        on: model.scmStaggeredIncludeNYT,
+                        help: language.text(
+                            "Admit units whose own cutoff is still in the future.",
+                            "允许自身断点尚在未来的单元入池。")
+                    ) { model.scmStaggeredIncludeNYT.toggle() }
+                    NumberStepper(
+                        label: language.text("Horizon", "视野"),
+                        value: $model.scmStaggeredHorizon, range: 0...1_000, step: 1)
+                    Picker(
+                        language.text("Engine", "引擎"), selection: $model.scmStaggeredBackend
+                    ) {
+                        ForEach(AppModel.scmStaggeredBackends, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 130)
+                }
+            }
+            ActionRow(
+                title: language.text("Fit the staggered design", "拟合交错设计"),
+                symbol: "person.3.sequence",
+                hint: model.scmStaggeredParams() == nil
+                    ? language.text(
+                        "Name the treated units and their cutoffs", "请填写处理单元及其断点")
+                    : "",
+                running: model.busy,
+                disabled: model.scmStaggeredParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMStaggered() }
+            }
+            if !model.scmStaggeredPoints.isEmpty {
+                StaggeredEventChart(points: model.scmStaggeredPoints)
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("Treated units", "处理单元"),
+                        value: "\(model.scmStaggeredUnits)")
+                    StatTile(
+                        label: language.text("Pooled effect", "合并效应"),
+                        value: model.scmStaggeredEffect.map { String(format: "%+.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Permutation p", "置换 p 值"),
+                        value: model.scmStaggeredP.map { String(format: "%.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Median effect", "中位效应"),
+                        value: model.scmStaggeredMedian.map { String(format: "%+.3f", $0) } ?? "—")
+                }
+                if let path = model.scmStaggeredEventsPath {
+                    PathChip(
+                        path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
+                }
+                if let table = model.scmStaggeredTable {
+                    PreviewGrid(columns: table.columns, rows: table.preview)
                 }
             }
         }

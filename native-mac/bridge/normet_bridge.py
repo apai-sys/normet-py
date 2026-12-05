@@ -1942,6 +1942,126 @@ def _scm_honest_did(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
+    """A staggered design: several treated units, each with its own cutoff.
+
+    Every treated unit gets its own fit, later-treated units may serve as
+    donors while still untreated, and the cross-unit permutation test gives
+    the pooled p-value and the event-study bands. The summary, the per-unit
+    long frames and the pooled event study are written beside the panel; the
+    reply carries the summary table, the event points and the pooled
+    effect/median.
+    """
+    import math
+
+    import pandas as pd
+
+    from normet.causal import run_scm_staggered
+
+    path = str(params["path"])
+    frame = _read_table(path)
+    treated = params.get("treated")
+    if isinstance(treated, str):
+        treated = [part.strip() for part in treated.split(",") if part.strip()]
+    if not isinstance(treated, (list, tuple)) or not treated:
+        raise ValueError("name the staggered treated units first")
+    treated = [str(unit) for unit in treated]
+    cutoffs = params.get("cutoffs")
+    if isinstance(cutoffs, str):
+        entries = [part.strip() for part in cutoffs.split(",") if part.strip()]
+        if entries and all("=" in entry for entry in entries):
+            cutoffs = dict(entry.split("=", 1) for entry in entries)
+        else:
+            cutoffs = entries
+    if isinstance(cutoffs, dict):
+        cutoffs = {str(k).strip(): str(v).strip() for k, v in cutoffs.items()}
+    elif isinstance(cutoffs, (list, tuple)):
+        cutoffs = [str(value) for value in cutoffs]
+    if not cutoffs:
+        raise ValueError("name each treated unit's cutoff first")
+    donors = params.get("donors")
+    if isinstance(donors, str):
+        donors = [part.strip() for part in donors.split(",") if part.strip()]
+    backend = str(params.get("backend") or "scm")
+    kwargs: dict[str, Any] = {}
+    if backend == "jepa":
+        met_cols = _scm_met_cols(params)
+        if not met_cols:
+            raise ValueError("the jepa engine needs the meteorological covariates")
+        kwargs["met_cols"] = met_cols
+    if backend == "mlscm" and params.get("ml_backend"):
+        kwargs["backend"] = str(params["ml_backend"])
+    summary = run_scm_staggered(
+        frame,
+        treated_units=treated,
+        cutoff_dates=cutoffs,
+        date_col=str(params.get("date_col") or "date"),
+        unit_col=str(params.get("unit_col") or "ID"),
+        outcome_col=str(params.get("outcome_col") or "value"),
+        donors=donors,
+        scm_backend=backend,
+        post_agg=str(params.get("post_agg") or "mean"),
+        include_not_yet_treated=bool(params.get("include_not_yet_treated", False)),
+        horizon=None if params.get("horizon") is None else int(params["horizon"]),
+        max_permutations=int(params.get("max_permutations") or 2000),
+        random_state=(
+            int(params["random_state"])
+            if params.get("random_state") is not None
+            else 7_654_321
+        ),
+        n_cores=None if params.get("n_cores") is None else int(params["n_cores"]),
+        **kwargs,
+    )
+    events = summary.attrs.get("event_study")
+    if not isinstance(events, pd.DataFrame):
+        events = pd.DataFrame(columns=["att", "se", "ci_low", "ci_high", "p_value", "n_units"])
+    if "event_time" not in events.columns:
+        events = events.reset_index()
+    frames = summary.attrs.get("unit_effects") or {}
+    unit_parts = []
+    for unit, syn in frames.items():
+        part = syn.reset_index()
+        part.insert(0, "unit", unit)
+        unit_parts.append(part)
+    units_long = pd.concat(unit_parts, ignore_index=True) if unit_parts else pd.DataFrame()
+    summary_path = _write_beside(path, "scm_staggered.csv", summary, index=False)
+    events_path = _write_beside(path, "scm_staggered_events.csv", events, index=False)
+    units_path = _write_beside(path, "scm_staggered_units.csv", units_long, index=False)
+
+    def finite(value: Any) -> float | None:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    pooled_row = summary.loc[summary["unit"] == "mean"]
+    median_row = summary.loc[summary["unit"] == "median"]
+    points = [
+        {
+            "event_time": int(row.event_time),
+            "att": finite(row.att),
+            "ci_low": finite(row.ci_low),
+            "ci_high": finite(row.ci_high),
+            "p_value": finite(row.p_value),
+            "n_units": int(row.n_units),
+        }
+        for row in events.itertuples()
+    ]
+    return {
+        "path": summary_path,
+        "table": _load({"path": summary_path}),
+        "events_path": events_path,
+        "events_table": _load({"path": events_path}),
+        "units_path": units_path,
+        "events": points,
+        "n_units": len(treated),
+        "effect": finite(pooled_row["effect"].iloc[0]) if not pooled_row.empty else None,
+        "p_value": finite(pooled_row["p_value"].iloc[0]) if not pooled_row.empty else None,
+        "median_effect": finite(median_row["effect"].iloc[0]) if not median_row.empty else None,
+    }
+
+
 def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
     """Every unit fitted in turn as the treated unit: the Qt window's All Units batch.
 
@@ -3597,6 +3717,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "cluster-trajectories",
             "scm",
             "scm-donut",
+            "scm-staggered",
             "scm-screen",
             "prepare-panel",
             "select-donors",
@@ -3713,6 +3834,7 @@ ASYNC_METHODS = frozenset(
         "anomaly_scores",
         "scm_placebo",
         "scm_all",
+        "scm_staggered",
         "scm_loo",
         "scm_uncertainty",
         "scm_similarity",
@@ -3773,6 +3895,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "readings": _readings,
     "scm_placebo": _scm_placebo,
     "scm_all": _scm_all,
+    "scm_staggered": _scm_staggered,
     "scm_conformal": _scm_conformal,
     "scm_event_study": _scm_event_study,
     "scm_pre_trend": _scm_pre_trend,

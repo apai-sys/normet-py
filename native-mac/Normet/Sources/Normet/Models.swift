@@ -775,6 +775,44 @@ struct SCMHonestPoint: Identifiable, Sendable, Equatable, Codable {
     }
 }
 
+/// One point of the staggered design's pooled event study: the ATT at one
+/// event time with its cross-unit permutation interval.
+struct StaggeredEventPoint: Identifiable, Sendable, Equatable, Codable {
+    var id: Int { eventTime }
+    var eventTime: Int
+    var att: Double
+    var ciLow: Double?
+    var ciHigh: Double?
+    var pValue: Double?
+    var nUnits: Int
+
+    init(
+        eventTime: Int, att: Double, ciLow: Double?, ciHigh: Double?, pValue: Double?,
+        nUnits: Int
+    ) {
+        self.eventTime = eventTime
+        self.att = att
+        self.ciLow = ciLow
+        self.ciHigh = ciHigh
+        self.pValue = pValue
+        self.nUnits = nUnits
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+            let eventTime = object["event_time"]?.intValue,
+            let att = object["att"]?.doubleValue
+        else { return nil }
+        self.init(
+            eventTime: eventTime,
+            att: att,
+            ciLow: object["ci_low"]?.doubleValue,
+            ciHigh: object["ci_high"]?.doubleValue,
+            pValue: object["p_value"]?.doubleValue,
+            nUnits: object["n_units"]?.intValue ?? 0)
+    }
+}
+
 /// One drawn point of a component: its row in the file, value and timestamp.
 struct ComponentPoint: Identifiable, Sendable, Equatable {
     var id: Int { index }

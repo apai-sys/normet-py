@@ -1543,6 +1543,86 @@ def test_the_honest_did_bounds_report_both_breakdowns(bridge, tmp_path):
         bridge._scm_honest_did({"path": str(path), "date_col": "when", "cutoff": "2023-08-01"})
 
 
+def _staggered_panel(tmp_path):
+    dates = pd.date_range("2023-01-01", periods=120, freq="D")
+    rng = np.random.default_rng(5)
+    rows = []
+    for unit, cutoff in (("T1", 60), ("T2", 90)):
+        values = 10.0 + rng.normal(0, 0.1, len(dates))
+        values[cutoff:] -= 2.0
+        rows.append(pd.DataFrame({"date": dates, "ID": unit, "value": values}))
+    for unit in ("A", "B", "C"):
+        values = 10.0 + rng.normal(0, 0.1, len(dates))
+        rows.append(pd.DataFrame({"date": dates, "ID": unit, "value": values}))
+    path = tmp_path / "staggered.csv"
+    pd.concat(rows).to_csv(path, index=False)
+    return path
+
+
+def test_the_staggered_design_pools_two_cutoffs(bridge, tmp_path):
+    path = _staggered_panel(tmp_path)
+    reply = bridge._scm_staggered(
+        {
+            "path": str(path),
+            "treated": ["T1", "T2"],
+            "cutoffs": {"T1": "2023-03-02", "T2": "2023-04-01"},
+            "max_permutations": 50,
+        }
+    )
+    assert reply["n_units"] == 2
+    summary = pd.read_csv(reply["path"])
+    assert list(summary["unit"]) == ["T1", "T2", "mean", "median"]
+    assert list(summary.columns) == [
+        "unit",
+        "cutoff_date",
+        "n_pre",
+        "n_post",
+        "pre_r2",
+        "effect",
+        "p_value",
+    ]
+    # Both units carry the planted -2 effect, so the pooled mean does.
+    assert reply["effect"] < -1.5
+    assert reply["median_effect"] < -1.5
+    assert 0.0 <= reply["p_value"] <= 1.0
+    assert Path(reply["path"]).name == "scm_staggered.csv"
+    assert {"unit", "effect"} <= set(reply["table"]["columns"])
+
+    events = pd.DataFrame(reply["events"])
+    assert not events.empty and 0 in set(events["event_time"])
+    assert set(events.columns) == {
+        "event_time",
+        "att",
+        "ci_low",
+        "ci_high",
+        "p_value",
+        "n_units",
+    }
+    assert Path(reply["events_path"]).name == "scm_staggered_events.csv"
+    units = pd.read_csv(reply["units_path"])
+    assert set(units["unit"]) == {"T1", "T2"}
+    assert {"observed", "synthetic", "effect"} <= set(units.columns)
+
+    # A horizon and the not-yet-treated pool refit the same design.
+    sliced = bridge._scm_staggered(
+        {
+            "path": str(path),
+            "treated": "T1,T2",
+            "cutoffs": "T1=2023-03-02, T2=2023-04-01",
+            "horizon": 20,
+            "include_not_yet_treated": True,
+            "max_permutations": 20,
+        }
+    )
+    assert sliced["n_units"] == 2
+    assert sliced["effect"] < -1.0
+
+    with pytest.raises(ValueError, match="treated"):
+        bridge._scm_staggered({"path": str(path), "cutoffs": {"T1": "2023-03-02"}})
+    with pytest.raises(ValueError, match="cutoff"):
+        bridge._scm_staggered({"path": str(path), "treated": ["T1"]})
+
+
 def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
     path, _ = _placebo_panel(tmp_path)
     reply = bridge._scm_loo(

@@ -7,6 +7,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Staggered adoption reaches every surface.** `normet scm-staggered PANEL
+  --treated ... --cutoffs T1=DATE,T2=DATE` fits one synthetic control per
+  treated unit, optionally admitting later-treated units as donors while
+  still untreated (`--include-not-yet-treated`, `--horizon`), and writes the
+  unit/mean/median summary plus the cross-unit permutation event study
+  (`--events-out`) from `normet.run_scm_staggered`. The app's SCM page gains
+  a Staggered adoption card over the open panel: the treated units and their
+  cutoffs, the classic-family engine, the not-yet-treated donor switch and
+  horizon, a pooled event-study chart with its permutation band, the pooled
+  effect, permutation p-value and median, and the summary table.
 - **HonestDiD trend-sensitivity bounds reach every surface.** `normet
   honest-did RESULT --cutoff ... --out ...` runs `normet.honest_did_bounds`
   on a fitted synthetic-control result and writes the sensitivity grid — the

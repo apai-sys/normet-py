@@ -3509,6 +3509,125 @@ def _build_cli() -> Any:
             f"(identified set)={m_text(res.breakdown_m_id)} -> {cfg['out_path']}"
         )
 
+    # ---- scm-staggered ----
+    @cli.command("scm-staggered")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--treated", required=True, help="Comma-separated treated units.")
+    @click.option(
+        "--cutoffs",
+        required=True,
+        help="Cutoffs as 'A=2020-01-01,B=2021-03-01', or dates in the units' order.",
+    )
+    @click.option("--donors", help="Comma-separated donor pool (default: every non-treated unit).")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option("--unit-col", "unit_col", default=None)
+    @click.option("--outcome-col", "outcome_col", default=None)
+    @click.option(
+        "--backend",
+        "scm_backend",
+        type=click.Choice(
+            [
+                "scm",
+                "ascm",
+                "sdid",
+                "mlscm",
+                "abadie",
+                "did",
+                "mcnnm",
+                "robust",
+                "deweathered",
+                "transport",
+                "jepa",
+                "bayes",
+                "chronos",
+            ]
+        ),
+        default=None,
+        help="Engine fitted in every slot (default scm).",
+    )
+    @click.option("--post-agg", "post_agg", type=click.Choice(["mean", "sum"]), default=None)
+    @click.option(
+        "--include-not-yet-treated",
+        "include_not_yet_treated",
+        is_flag=True,
+        default=False,
+        help="Admit later-treated units as donors while they are still untreated.",
+    )
+    @click.option("--horizon", type=int, default=None)
+    @click.option("--max-permutations", "max_permutations", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--cores", "n_cores", type=int, default=None)
+    @click.option("--met-vars", "met_vars", default=None, help="jepa covariates.")
+    @click.option("--ml-backend", "ml_backend", default=None)
+    @click.option("--events-out", "events_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def scm_staggered_cmd(input: Path, **opts: Any) -> None:
+        """Fit a staggered design: treated units with their own cutoffs.
+
+        Every treated unit gets its own synthetic-control fit; the summary
+        carries the unit rows plus the pooled mean/median, and the cross-unit
+        permutation event study is written with ``--events-out``.
+        """
+        from ..causal import run_scm_staggered
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        treated = _split_csv(cfg.get("treated"))
+        if not treated:
+            raise click.UsageError("--treated names the staggered treated units")
+        entries = _split_csv(cfg.get("cutoffs"))
+        if not entries:
+            raise click.UsageError("--cutoffs names each treated unit's cutoff")
+        if all("=" in entry for entry in entries):
+            cutoff_dates: list[str] | dict[str, str] = {
+                entry.split("=", 1)[0].strip(): entry.split("=", 1)[1].strip() for entry in entries
+            }
+        else:
+            cutoff_dates = entries
+        backend = cfg.get("scm_backend") or "scm"
+        kwargs: dict[str, Any] = {}
+        if backend == "jepa":
+            met_cols = _split_csv(cfg.get("met_vars"))
+            if not met_cols:
+                raise click.UsageError("--backend jepa needs --met-vars")
+            kwargs["met_cols"] = met_cols
+        if backend == "mlscm" and cfg.get("ml_backend"):
+            kwargs["backend"] = cfg["ml_backend"]
+        df = _load_table(input)
+        summary = run_scm_staggered(
+            df,
+            treated_units=treated,
+            cutoff_dates=cutoff_dates,
+            date_col=cfg.get("date_col") or "date",
+            unit_col=cfg.get("unit_col") or "ID",
+            outcome_col=cfg.get("outcome_col") or "value",
+            donors=_split_csv(cfg.get("donors")),
+            scm_backend=backend,
+            post_agg=cfg.get("post_agg") or "mean",
+            include_not_yet_treated=bool(cfg.get("include_not_yet_treated")),
+            horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]),
+            max_permutations=int(cfg.get("max_permutations") or 2000),
+            random_state=(int(cfg["seed"]) if cfg.get("seed") is not None else 7_654_321),
+            n_cores=None if cfg.get("n_cores") is None else int(cfg["n_cores"]),
+            **kwargs,
+        )
+        _save_table(summary, Path(cfg["out_path"]))
+        events = summary.attrs.get("event_study")
+        if cfg.get("events_out") and isinstance(events, pd.DataFrame):
+            if "event_time" not in events.columns:
+                events = events.reset_index()
+            _save_table(events, Path(cfg["events_out"]))
+        pooled = summary.loc[summary["unit"] == "mean"]
+        if pooled.empty:
+            click.echo(f"[scm-staggered] {len(treated)} units -> {cfg['out_path']}")
+            return
+        effect = float(pooled["effect"].iloc[0])
+        p_value = float(pooled["p_value"].iloc[0])
+        click.echo(
+            f"[scm-staggered] {len(treated)} units, pooled effect={effect:+.3f}, "
+            f"p={p_value:.3f} -> {cfg['out_path']}"
+        )
+
     # ---- scm-screen ----
     @cli.command("scm-screen")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

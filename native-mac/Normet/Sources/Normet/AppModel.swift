@@ -752,6 +752,15 @@ final class AppModel {
     var scmHonestCI = 0.95
     var scmHonestHorizon = 0
     var scmHonestGrid = ""
+    /// The staggered design's dials: the treated units and their cutoffs
+    /// ("A=2020-01-01, B=2021-03-01", or dates in the units' order), whether
+    /// later-treated units may serve as donors while still untreated, the
+    /// pooled engine, and a horizon in panel periods (0 keeps every point).
+    var scmStaggeredTreated = ""
+    var scmStaggeredCutoffs = ""
+    var scmStaggeredIncludeNYT = false
+    var scmStaggeredHorizon = 0
+    var scmStaggeredBackend = "scm"
     // The inference checks' results. The tables are rebuilt from their paths
     // on restore; the numbers a path cannot carry are kept beside it.
     var scmConformalATT: Double?
@@ -784,6 +793,16 @@ final class AppModel {
     var scmHonestReference: Double?
     var scmHonestPre: Int = 0
     var scmHonestPost: Int = 0
+    /// The staggered design's summary, its pooled effect and median, and the
+    /// cross-unit event-study points.
+    var scmStaggeredTable: TableSummary?
+    var scmStaggeredPath: String?
+    var scmStaggeredUnits: Int = 0
+    var scmStaggeredEffect: Double?
+    var scmStaggeredP: Double?
+    var scmStaggeredMedian: Double?
+    var scmStaggeredEventsPath: String?
+    var scmStaggeredPoints: [StaggeredEventPoint] = []
     var scmLooTable: TableSummary?
     var scmLooPath: String?
     var scmUncertaintySeries: SeriesPayload?
@@ -1132,6 +1151,14 @@ final class AppModel {
         scmHonestReference = nil
         scmHonestPre = 0
         scmHonestPost = 0
+        scmStaggeredTable = nil
+        scmStaggeredPath = nil
+        scmStaggeredUnits = 0
+        scmStaggeredEffect = nil
+        scmStaggeredP = nil
+        scmStaggeredMedian = nil
+        scmStaggeredEventsPath = nil
+        scmStaggeredPoints = []
         scmLooTable = nil
         scmLooPath = nil
         scmUncertaintySeries = nil
@@ -1319,6 +1346,19 @@ final class AppModel {
                 self.scmHonestPre = state.scmHonestPre
                 self.scmHonestPost = state.scmHonestPost
                 self.scmHonestTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmStaggeredPath, exists(path) {
+            await perform {
+                self.scmStaggeredPath = path
+                self.scmStaggeredUnits = state.scmStaggeredUnits
+                self.scmStaggeredEffect = state.scmStaggeredEffect
+                self.scmStaggeredP = state.scmStaggeredP
+                self.scmStaggeredMedian = state.scmStaggeredMedian
+                self.scmStaggeredEventsPath = state.scmStaggeredEventsPath
+                self.scmStaggeredPoints = state.scmStaggeredPoints
+                self.scmStaggeredTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -2718,6 +2758,14 @@ final class AppModel {
             scmHonestReference = nil
             scmHonestPre = 0
             scmHonestPost = 0
+            scmStaggeredTable = nil
+            scmStaggeredPath = nil
+            scmStaggeredUnits = 0
+            scmStaggeredEffect = nil
+            scmStaggeredP = nil
+            scmStaggeredMedian = nil
+            scmStaggeredEventsPath = nil
+            scmStaggeredPoints = []
             scmLooTable = nil
             scmLooPath = nil
             scmUncertaintySeries = nil
@@ -4464,6 +4512,57 @@ final class AppModel {
         return params
     }
 
+    /// The engines the staggered card offers: the classic family, because
+    /// the design refits every treated unit and every placebo separately.
+    static let scmStaggeredBackends: [String] = [
+        "scm", "ascm", "sdid", "mlscm", "abadie", "did", "mcnnm", "robust",
+    ]
+
+    /// The staggered design's parameters; nil until the panel, the treated
+    /// units and their cutoffs are named. A cutoff list without "=" runs
+    /// positionally alongside the treated units, and the donor pool is every
+    /// non-treated unit (the design owns the pool, so the single fit's donor
+    /// field is not reused here).
+    func scmStaggeredParams() -> [String: JSONValue]? {
+        guard let panel = panelPath else { return nil }
+        let treated = scmStaggeredTreated
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let cutoffs = scmStaggeredCutoffs
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !treated.isEmpty, !cutoffs.isEmpty else { return nil }
+        let named = cutoffs.contains { $0.contains("=") }
+        if !named && cutoffs.count != treated.count { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(panel),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "unit_col": .string(scmUnitCol.isEmpty ? "ID" : scmUnitCol),
+            "outcome_col": .string(scmOutcomeCol.isEmpty ? "value" : scmOutcomeCol),
+            "treated": .array(treated.map { .string($0) }),
+            "backend": .string(scmStaggeredBackend),
+            "include_not_yet_treated": .bool(scmStaggeredIncludeNYT),
+        ]
+        if named {
+            var pairs: [String: JSONValue] = [:]
+            for entry in cutoffs {
+                let parts = entry.split(separator: "=", maxSplits: 1).map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                if parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty {
+                    pairs[parts[0]] = .string(parts[1])
+                }
+            }
+            params["cutoffs"] = .object(pairs)
+        } else {
+            params["cutoffs"] = .array(cutoffs.map { .string($0) })
+        }
+        if scmStaggeredHorizon > 0 { params["horizon"] = .int(scmStaggeredHorizon) }
+        return params
+    }
+
     func scmLooParams() -> [String: JSONValue]? {
         // `loo_weight_stability` refits the classic SCM per donor; the
         // Bayesian engine's MCMC refits are too slow and it bands itself.
@@ -4613,6 +4712,22 @@ final class AppModel {
             self.scmHonestReference = raw["reference_scale"]?.doubleValue
             self.scmHonestPre = raw["n_pre"]?.intValue ?? 0
             self.scmHonestPost = raw["n_post"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMStaggered() async {
+        guard let params = scmStaggeredParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_staggered", params)
+            self.scmStaggeredTable = TableSummary(raw["table"] ?? .null)
+            self.scmStaggeredPath = raw["path"]?.stringValue
+            self.scmStaggeredUnits = raw["n_units"]?.intValue ?? 0
+            self.scmStaggeredEffect = raw["effect"]?.doubleValue
+            self.scmStaggeredP = raw["p_value"]?.doubleValue
+            self.scmStaggeredMedian = raw["median_effect"]?.doubleValue
+            self.scmStaggeredEventsPath = raw["events_path"]?.stringValue
+            self.scmStaggeredPoints =
+                raw["events"]?.arrayValue?.compactMap { StaggeredEventPoint($0) } ?? []
         }
     }
 

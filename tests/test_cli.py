@@ -1282,6 +1282,101 @@ def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch
 
 
 @needs_click
+def test_cli_scm_staggered_forwards_each_units_cutoff(monkeypatch, tmp_path):
+    """`scm-staggered` parses named cutoffs and forwards the pooled dials."""
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.causal as causal
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=120, freq="D")
+    rng = np.random.default_rng(5)
+    rows = []
+    for unit, cutoff in (("T1", 60), ("T2", 90)):
+        values = 10.0 + rng.normal(0, 0.1, len(dates))
+        values[cutoff:] -= 2.0
+        rows.append(pd.DataFrame({"date": dates, "ID": unit, "value": values}))
+    for unit in ("A", "B", "C"):
+        rows.append(
+            pd.DataFrame(
+                {"date": dates, "ID": unit, "value": 10.0 + rng.normal(0, 0.1, len(dates))}
+            )
+        )
+    panel = tmp_path / "staggered.csv"
+    pd.concat(rows).to_csv(panel, index=False)
+
+    real = causal.run_scm_staggered
+    seen: dict[str, object] = {}
+
+    def fake_staggered(df, **kwargs):
+        seen.update(kwargs)
+        return real(df, **kwargs)
+
+    monkeypatch.setattr(causal, "run_scm_staggered", fake_staggered)
+
+    out = tmp_path / "summary.csv"
+    events = tmp_path / "events.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "scm-staggered",
+            str(panel),
+            "--treated",
+            "T1,T2",
+            "--cutoffs",
+            "T1=2023-03-02,T2=2023-04-01",
+            "--backend",
+            "scm",
+            "--post-agg",
+            "mean",
+            "--include-not-yet-treated",
+            "--horizon",
+            "20",
+            "--max-permutations",
+            "20",
+            "--seed",
+            "3",
+            "--events-out",
+            str(events),
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["treated_units"] == ["T1", "T2"]
+    assert seen["cutoff_dates"] == {"T1": "2023-03-02", "T2": "2023-04-01"}
+    assert seen["include_not_yet_treated"] is True
+    assert seen["horizon"] == 20
+    assert seen["max_permutations"] == 20
+    assert seen["random_state"] == 3
+    assert seen["scm_backend"] == "scm"
+    assert "2 units" in res.output and "pooled effect" in res.output
+    summary = pd.read_csv(out)
+    assert list(summary["unit"]) == ["T1", "T2", "mean", "median"]
+    assert events.exists() and len(pd.read_csv(events)) > 0
+    # The event study is indexed by event time; the file must carry that column.
+    assert "event_time" in pd.read_csv(events).columns
+
+    # Positional cutoffs must match the treated units one for one.
+    bad = CliRunner().invoke(
+        _build_cli(),
+        [
+            "scm-staggered",
+            str(panel),
+            "--treated",
+            "T1,T2",
+            "--cutoffs",
+            "2023-03-02",
+            "--out",
+            str(tmp_path / "x.csv"),
+        ],
+    )
+    assert bad.exit_code != 0
+
+
+@needs_click
 def test_cli_scm_screen_forwards_the_geometric_cuts(monkeypatch, tmp_path):
     """`scm-screen` forwards the distance window, sectors and sector count.
 

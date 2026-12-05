@@ -114,6 +114,25 @@ struct WireTests {
         #expect(SCMHonestPoint(try value(#"{"ci_low":-3.4}"#)) == nil)
     }
 
+    @Test func a_staggered_point_reads_its_event_row() throws {
+        let raw = try value("""
+        {"event_time":0,"att":-2.0,"ci_low":-2.4,"ci_high":-1.6,"p_value":0.02,"n_units":2}
+        """)
+        let point = try #require(StaggeredEventPoint(raw))
+        #expect(point.eventTime == 0 && point.att == -2.0)
+        #expect(point.ciLow == -2.4 && point.ciHigh == -1.6)
+        #expect(point.pValue == 0.02 && point.nUnits == 2)
+
+        // Null bands (no permutations drawn) stay nil rather than zero.
+        let bare = try value("""
+        {"event_time":3,"att":-1.5,"ci_low":null,"ci_high":null,"p_value":null,"n_units":1}
+        """)
+        let sparse = try #require(StaggeredEventPoint(bare))
+        #expect(sparse.ciLow == nil && sparse.pValue == nil)
+
+        #expect(StaggeredEventPoint(try value(#"{"att":-2.0}"#)) == nil)
+    }
+
     @Test func a_series_is_drawn_by_file_index_with_gaps_kept() throws {
         let raw = try value("""
         {"path":"/tmp/n.csv","rows":4,"shown":4,"x":["","","",""],

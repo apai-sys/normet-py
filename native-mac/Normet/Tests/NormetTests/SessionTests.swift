@@ -247,6 +247,11 @@ struct SessionTests {
         state.scmHonestCI = 0.9
         state.scmHonestHorizon = 30
         state.scmHonestGrid = "0,0.5"
+        state.scmStaggeredTreated = "T1,T2"
+        state.scmStaggeredCutoffs = "T1=2023-03-02,T2=2023-04-01"
+        state.scmStaggeredIncludeNYT = true
+        state.scmStaggeredHorizon = 20
+        state.scmStaggeredBackend = "sdid"
         state.scmMLBackend = "lightgbm"
         state.scmMLBudget = 50
         state.scmBayesDraws = 400
@@ -301,6 +306,18 @@ struct SessionTests {
         state.scmHonestReference = 0.35
         state.scmHonestPre = 212
         state.scmHonestPost = 154
+        state.scmStaggeredPath = "/runs/scm_staggered.csv"
+        state.scmStaggeredUnits = 2
+        state.scmStaggeredEffect = -2.0
+        state.scmStaggeredP = 0.02
+        state.scmStaggeredMedian = -2.1
+        state.scmStaggeredEventsPath = "/runs/scm_staggered_events.csv"
+        state.scmStaggeredPoints = [
+            StaggeredEventPoint(
+                eventTime: 0, att: -2.0, ciLow: -2.4, ciHigh: -1.6, pValue: 0.02, nUnits: 2),
+            StaggeredEventPoint(
+                eventTime: 1, att: -2.1, ciLow: nil, ciHigh: nil, pValue: nil, nUnits: 2),
+        ]
         state.scmScreenPath = "/runs/scm_donor_screen.csv"
         state.scmScreenKept = ["B", "C"]
         state.scmScreenDropped = ["D"]
@@ -472,6 +489,20 @@ struct SessionTests {
         #expect(json["scmHonestBreakdownMID"] as? Double == 1.2)
         #expect(json["scmHonestPre"] as? Int == 212)
         #expect(json["scmHonestPost"] as? Int == 154)
+        #expect(json["scmStaggeredTreated"] as? String == "T1,T2")
+        #expect(json["scmStaggeredCutoffs"] as? String == "T1=2023-03-02,T2=2023-04-01")
+        #expect(json["scmStaggeredIncludeNYT"] as? Bool == true)
+        #expect(json["scmStaggeredHorizon"] as? Int == 20)
+        #expect(json["scmStaggeredBackend"] as? String == "sdid")
+        #expect(json["scmStaggeredPath"] as? String == "/runs/scm_staggered.csv")
+        #expect(json["scmStaggeredUnits"] as? Int == 2)
+        #expect(json["scmStaggeredEffect"] as? Double == -2.0)
+        #expect(json["scmStaggeredP"] as? Double == 0.02)
+        let staggered = json["scmStaggeredPoints"] as? [[String: Any]]
+        #expect(staggered?.count == 2)
+        #expect(staggered?.first?["eventTime"] as? Int == 0)
+        #expect(staggered?.first?["ciLow"] as? Double == -2.4)
+        #expect(staggered?.last?["ciLow"] == nil && staggered?.last?["pValue"] == nil)
         #expect(json["trajPrefix"] as? String == "tr_")
         #expect(json["receptorMethod"] as? String == "wpscf")
         #expect(json["trajectoryFeaturesRows"] as? Int == 120)
@@ -557,6 +588,13 @@ struct SessionTests {
         #expect(state.scmHonestPath == nil && state.scmHonestPoints.isEmpty)
         #expect(state.scmHonestATT == nil && state.scmHonestBreakdownM == nil)
         #expect(state.scmHonestPre == 0 && state.scmHonestPost == 0)
+        #expect(
+            state.scmStaggeredTreated == "" && state.scmStaggeredCutoffs == ""
+                && !state.scmStaggeredIncludeNYT && state.scmStaggeredHorizon == 0
+                && state.scmStaggeredBackend == "scm")
+        #expect(state.scmStaggeredPath == nil && state.scmStaggeredUnits == 0)
+        #expect(state.scmStaggeredPoints.isEmpty)
+        #expect(state.scmStaggeredEffect == nil && state.scmStaggeredEventsPath == nil)
         #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
         #expect(state.scmBayesDraws == 1000)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)

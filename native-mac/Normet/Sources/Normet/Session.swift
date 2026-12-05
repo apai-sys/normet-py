@@ -278,6 +278,11 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmHonestCI = 0.95
     var scmHonestHorizon = 0
     var scmHonestGrid = ""
+    var scmStaggeredTreated = ""
+    var scmStaggeredCutoffs = ""
+    var scmStaggeredIncludeNYT = false
+    var scmStaggeredHorizon = 0
+    var scmStaggeredBackend = "scm"
     var scmMLBackend = "flaml"
     var scmMLBudget = 0
     var scmBayesDraws = 1000
@@ -350,6 +355,13 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmHonestReference: Double?
     var scmHonestPre = 0
     var scmHonestPost = 0
+    var scmStaggeredPath: String?
+    var scmStaggeredUnits = 0
+    var scmStaggeredEffect: Double?
+    var scmStaggeredP: Double?
+    var scmStaggeredMedian: Double?
+    var scmStaggeredEventsPath: String?
+    var scmStaggeredPoints: [StaggeredEventPoint] = []
     var scmLooPath: String?
     var scmUncertaintyPath: String?
     var scmUncertaintyMethodDone = ""
@@ -483,6 +495,8 @@ extension SessionState {
         case scmScreenMinKm, scmScreenMaxKm, scmScreenSectors, scmScreenNSectors
         case scmPrepareMinCoverage, scmPrepareFreq
         case scmHonestMethod, scmHonestCI, scmHonestHorizon, scmHonestGrid
+        case scmStaggeredTreated, scmStaggeredCutoffs, scmStaggeredIncludeNYT
+        case scmStaggeredHorizon, scmStaggeredBackend
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case footprintBLHCoupled, footprintDecayHours, footprintScavenging
@@ -505,6 +519,9 @@ extension SessionState {
         case scmHonestPath, scmHonestPoints, scmHonestATT, scmHonestSE
         case scmHonestBreakdownM, scmHonestBreakdownMID, scmHonestReference
         case scmHonestPre, scmHonestPost
+        case scmStaggeredPath, scmStaggeredUnits, scmStaggeredEffect
+        case scmStaggeredP, scmStaggeredMedian, scmStaggeredEventsPath
+        case scmStaggeredPoints
         case scmLooPath
         case scmUncertaintyPath, scmUncertaintyMethodDone
         case scmUncertaintyPct, scmUncertaintyATT, scmUncertaintyPost
@@ -820,6 +837,16 @@ extension SessionState {
         scmHonestCI = try c.decodeIfPresent(Double.self, forKey: .scmHonestCI) ?? 0.95
         scmHonestHorizon = try c.decodeIfPresent(Int.self, forKey: .scmHonestHorizon) ?? 0
         scmHonestGrid = try c.decodeIfPresent(String.self, forKey: .scmHonestGrid) ?? ""
+        scmStaggeredTreated =
+            try c.decodeIfPresent(String.self, forKey: .scmStaggeredTreated) ?? ""
+        scmStaggeredCutoffs =
+            try c.decodeIfPresent(String.self, forKey: .scmStaggeredCutoffs) ?? ""
+        scmStaggeredIncludeNYT =
+            try c.decodeIfPresent(Bool.self, forKey: .scmStaggeredIncludeNYT) ?? false
+        scmStaggeredHorizon =
+            try c.decodeIfPresent(Int.self, forKey: .scmStaggeredHorizon) ?? 0
+        scmStaggeredBackend =
+            try c.decodeIfPresent(String.self, forKey: .scmStaggeredBackend) ?? "scm"
         scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
         scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
         scmBayesDraws = try c.decodeIfPresent(Int.self, forKey: .scmBayesDraws) ?? 1000
@@ -894,6 +921,18 @@ extension SessionState {
         scmHonestReference = try c.decodeIfPresent(Double.self, forKey: .scmHonestReference)
         scmHonestPre = try c.decodeIfPresent(Int.self, forKey: .scmHonestPre) ?? 0
         scmHonestPost = try c.decodeIfPresent(Int.self, forKey: .scmHonestPost) ?? 0
+        scmStaggeredPath = try c.decodeIfPresent(String.self, forKey: .scmStaggeredPath)
+        scmStaggeredUnits =
+            try c.decodeIfPresent(Int.self, forKey: .scmStaggeredUnits) ?? 0
+        scmStaggeredEffect =
+            try c.decodeIfPresent(Double.self, forKey: .scmStaggeredEffect)
+        scmStaggeredP = try c.decodeIfPresent(Double.self, forKey: .scmStaggeredP)
+        scmStaggeredMedian =
+            try c.decodeIfPresent(Double.self, forKey: .scmStaggeredMedian)
+        scmStaggeredEventsPath =
+            try c.decodeIfPresent(String.self, forKey: .scmStaggeredEventsPath)
+        scmStaggeredPoints =
+            try c.decodeIfPresent([StaggeredEventPoint].self, forKey: .scmStaggeredPoints) ?? []
         scmLooPath = try c.decodeIfPresent(String.self, forKey: .scmLooPath)
         scmUncertaintyPath = try c.decodeIfPresent(String.self, forKey: .scmUncertaintyPath)
         scmUncertaintyMethodDone =
@@ -1237,6 +1276,11 @@ extension AppModel {
             scmHonestCI: scmHonestCI,
             scmHonestHorizon: scmHonestHorizon,
             scmHonestGrid: scmHonestGrid,
+            scmStaggeredTreated: scmStaggeredTreated,
+            scmStaggeredCutoffs: scmStaggeredCutoffs,
+            scmStaggeredIncludeNYT: scmStaggeredIncludeNYT,
+            scmStaggeredHorizon: scmStaggeredHorizon,
+            scmStaggeredBackend: scmStaggeredBackend,
             scmMLBackend: scmMLBackend,
             scmMLBudget: scmMLBudget,
             scmBayesDraws: scmBayesDraws,
@@ -1306,6 +1350,13 @@ extension AppModel {
             scmHonestReference: scmHonestReference,
             scmHonestPre: scmHonestPre,
             scmHonestPost: scmHonestPost,
+            scmStaggeredPath: scmStaggeredPath,
+            scmStaggeredUnits: scmStaggeredUnits,
+            scmStaggeredEffect: scmStaggeredEffect,
+            scmStaggeredP: scmStaggeredP,
+            scmStaggeredMedian: scmStaggeredMedian,
+            scmStaggeredEventsPath: scmStaggeredEventsPath,
+            scmStaggeredPoints: scmStaggeredPoints,
             scmLooPath: scmLooPath,
             scmUncertaintyPath: scmUncertaintyPath,
             scmUncertaintyMethodDone: scmUncertaintyMethodDone,
@@ -1710,6 +1761,11 @@ extension AppModel {
         scmHonestCI = state.scmHonestCI
         scmHonestHorizon = state.scmHonestHorizon
         scmHonestGrid = state.scmHonestGrid
+        scmStaggeredTreated = state.scmStaggeredTreated
+        scmStaggeredCutoffs = state.scmStaggeredCutoffs
+        scmStaggeredIncludeNYT = state.scmStaggeredIncludeNYT
+        scmStaggeredHorizon = state.scmStaggeredHorizon
+        scmStaggeredBackend = state.scmStaggeredBackend
         scmMLBackend = state.scmMLBackend
         scmMLBudget = state.scmMLBudget
         scmBayesDraws = state.scmBayesDraws
@@ -1779,6 +1835,13 @@ extension AppModel {
         scmHonestReference = state.scmHonestReference
         scmHonestPre = state.scmHonestPre
         scmHonestPost = state.scmHonestPost
+        scmStaggeredPath = state.scmStaggeredPath
+        scmStaggeredUnits = state.scmStaggeredUnits
+        scmStaggeredEffect = state.scmStaggeredEffect
+        scmStaggeredP = state.scmStaggeredP
+        scmStaggeredMedian = state.scmStaggeredMedian
+        scmStaggeredEventsPath = state.scmStaggeredEventsPath
+        scmStaggeredPoints = state.scmStaggeredPoints
         scmLooPath = state.scmLooPath
         scmUncertaintyPath = state.scmUncertaintyPath
         scmUncertaintyMethodDone = state.scmUncertaintyMethodDone

@@ -1589,6 +1589,40 @@ struct RunSettingsTests {
         #expect(model.scmHonestParams()?["ci_level"] == .double(0.999))
     }
 
+    @Test func the_staggered_design_pairs_units_with_their_cutoffs() throws {
+        let model = model()
+        #expect(model.scmStaggeredParams() == nil)
+        model.panelPath = "/tmp/panel.csv"
+        #expect(model.scmStaggeredParams() == nil)
+        model.scmStaggeredTreated = "T1, T2"
+        #expect(model.scmStaggeredParams() == nil)
+
+        // Positional cutoffs must pair one for one.
+        model.scmStaggeredCutoffs = "2023-03-02"
+        #expect(model.scmStaggeredParams() == nil)
+        model.scmStaggeredCutoffs = "2023-03-02, 2023-04-01"
+        let positional = try #require(model.scmStaggeredParams())
+        #expect(positional["treated"] == .array([.string("T1"), .string("T2")]))
+        #expect(positional["cutoffs"] == .array([.string("2023-03-02"), .string("2023-04-01")]))
+        #expect(positional["backend"] == .string("scm"))
+        #expect(positional["include_not_yet_treated"] == .bool(false))
+        #expect(positional["horizon"] == nil)
+
+        // Named cutoffs carry their own unit and need no positional match.
+        model.scmStaggeredTreated = "T2, T1"
+        model.scmStaggeredCutoffs = "T1=2023-03-02, T2=2023-04-01"
+        let named = try #require(model.scmStaggeredParams())
+        #expect(
+            named["cutoffs"]
+                == .object(["T1": .string("2023-03-02"), "T2": .string("2023-04-01")]))
+        model.scmStaggeredIncludeNYT = true
+        model.scmStaggeredHorizon = 20
+        model.scmStaggeredBackend = "sdid"
+        #expect(model.scmStaggeredParams()?["include_not_yet_treated"] == .bool(true))
+        #expect(model.scmStaggeredParams()?["horizon"] == .int(20))
+        #expect(model.scmStaggeredParams()?["backend"] == .string("sdid"))
+    }
+
     @Test func the_analysis_dials_reach_their_handlers() throws {
         let model = model()
 
