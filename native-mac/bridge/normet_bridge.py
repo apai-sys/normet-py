@@ -2156,9 +2156,7 @@ def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
         horizon=None if params.get("horizon") is None else int(params["horizon"]),
         max_permutations=int(params.get("max_permutations") or 2000),
         random_state=(
-            int(params["random_state"])
-            if params.get("random_state") is not None
-            else 7_654_321
+            int(params["random_state"]) if params.get("random_state") is not None else 7_654_321
         ),
         n_cores=None if params.get("n_cores") is None else int(params["n_cores"]),
         **kwargs,
@@ -2604,9 +2602,7 @@ def _scm_donut(params: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("the donut-hole refits need the panel's latitude and longitude columns")
     radii = [
         float(r)
-        for r in (
-            params.get("radii_km") or params.get("radii") or [0.0, 25.0, 50.0, 100.0]
-        )
+        for r in (params.get("radii_km") or params.get("radii") or [0.0, 25.0, 50.0, 100.0])
     ]
     table = donut_hole_sensitivity(
         frame,
@@ -2899,10 +2895,10 @@ def _footprint_matrix(params: dict[str, Any]) -> dict[str, Any]:
         paths,
         min_hours=float(params["min_hours"]) if params.get("min_hours") else None,
     )
-    matrix = build_footprint_matrix(
-        endpoints, regions, **_hysplit_physics(params, horizons=False)
+    matrix = build_footprint_matrix(endpoints, regions, **_hysplit_physics(params, horizons=False))
+    written = _write_beside(
+        entries[0]["path"], "footprint_matrix.csv", matrix.reset_index(), index=False
     )
-    written = _write_beside(entries[0]["path"], "footprint_matrix.csv", matrix.reset_index(), index=False)
     return {
         "path": written,
         "table": _load({"path": written}),
@@ -2947,8 +2943,7 @@ def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
                 alpha = float(text)
             except ValueError:
                 raise ValueError(
-                    "alpha must be 'auto', one value, or comma-separated candidates, "
-                    f"got {text!r}"
+                    f"alpha must be 'auto', one value, or comma-separated candidates, got {text!r}"
                 ) from None
         else:
             alpha = "auto"
@@ -2975,9 +2970,7 @@ def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
 
     result = invert_source_footprints(matrix, series, **kwargs)
     regions = result.regions.sort_values("mean_contribution", ascending=False)
-    regions_path = _write_beside(
-        series_path, "source_inversion_regions.csv", regions, index=False
-    )
+    regions_path = _write_beside(series_path, "source_inversion_regions.csv", regions, index=False)
     contributions_path = _write_beside(
         series_path, "source_inversion_contributions.csv", result.contributions
     )
@@ -2995,15 +2988,14 @@ def _source_inversion(params: dict[str, Any]) -> dict[str, Any]:
 
     top = regions.iloc[0] if len(regions) else None
     summary = {
-        "intercept": finite(result.intercept),        "alpha": finite(result.alpha),
+        "intercept": finite(result.intercept),
+        "alpha": finite(result.alpha),
         "r2": finite(result.r2),
         "rmse": finite(result.rmse),
         "n_obs": int(result.n_obs),
         "n_regions": int(len(result.regions)),
         "top_region": None if top is None else str(top["region"]),
-        "top_share_of_transport": (
-            None if top is None else finite(top["share_of_transport"])
-        ),
+        "top_share_of_transport": (None if top is None else finite(top["share_of_transport"])),
         "window_days": params.get("window_days"),
         "step_days": params.get("step_days"),
     }
@@ -3053,8 +3045,7 @@ def _world_benchmark(params: dict[str, Any]) -> dict[str, Any]:
     if isinstance(methods, str):
         methods = [m.strip() for m in methods.split(",") if m.strip()]
     methods = [
-        str(method)
-        for method in (methods or ["raw_linear", "log1p_linear", "separable_wm"])
+        str(method) for method in (methods or ["raw_linear", "log1p_linear", "separable_wm"])
     ]
     allowed = {
         "raw_linear",
@@ -3097,9 +3088,7 @@ def _world_benchmark(params: dict[str, Any]) -> dict[str, Any]:
         )
         frame = benchmark_world_models(**kwargs)
         group_col = "family"
-    folder = str(params.get("folder") or "").strip() or os.path.join(
-        jobs().home, "world_benchmark"
-    )
+    folder = str(params.get("folder") or "").strip() or os.path.join(jobs().home, "world_benchmark")
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, "world_benchmark.csv")
     frame.to_csv(path, index=False)
@@ -3175,9 +3164,24 @@ def _receptor_grid(params: dict[str, Any]) -> dict[str, Any]:
     )
     table = grid.to_dataframe()
     written = _write_beside(series_path, f"receptor_grid_{grid.method}.csv", table, index=False)
+    # The map is a grid of numbers; the cells a figure needs (their spacing,
+    # the receptor to mark, the method and how many trajectories matched)
+    # are not in the long table, so a summary sits beside it. The print
+    # figure reads it back without the app having to repeat the run's dials.
+    summary = {
+        "method": grid.method,
+        "receptor_lat": float(grid.receptor_lat),
+        "receptor_lon": float(grid.receptor_lon),
+        "n_matched": int(grid.n_matched_trajectories),
+        "grid_res": float(grid.lon_edges[1] - grid.lon_edges[0]),
+    }
+    summary_path = os.path.splitext(written)[0] + ".json"
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
     return {
         "path": written,
         "table": _load({"path": written}),
+        "summary_path": summary_path,
         "method": grid.method,
         "n_matched": int(grid.n_matched_trajectories),
         "n_cells": int(len(table)),
@@ -4032,6 +4036,7 @@ def _world_rollout(params: dict[str, Any]) -> dict[str, Any]:
     written = _write_beside(
         path, "world_rollout.csv", wide.rename_axis("date").reset_index(), index=False
     )
+
     def finite(value: float) -> float | None:
         number = float(value)
         return number if math.isfinite(number) else None
@@ -4162,9 +4167,7 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _chronos_input(
-    params: dict[str, Any], command: str
-) -> tuple[Any, str, list[str], Any]:
+def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list[str], Any]:
     """The working table as Chronos-2 takes it, and the estimator its pages name.
 
     The foundation API has no fitted archive: the display settings (device,
@@ -4263,9 +4266,7 @@ def _chronos_pdp(params: dict[str, Any]) -> dict[str, Any]:
         target,
         var_list=[str(c) for c in (experiment or [])] or None,
         grid_points=int(params.get("grid_points") or 25),
-        quantile_range=_chronos_range(
-            params.get("quantile_range"), (0.01, 0.99), "quantile_range"
-        ),
+        quantile_range=_chronos_range(params.get("quantile_range"), (0.01, 0.99), "quantile_range"),
         n_anchors=int(params.get("n_anchors") or 8),
         horizon=int(horizon) if horizon is not None else None,
         quantiles=_chronos_range(params.get("quantiles"), (0.1, 0.5, 0.9), "quantiles"),

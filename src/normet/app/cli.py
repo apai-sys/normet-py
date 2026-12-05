@@ -1962,6 +1962,8 @@ def _build_cli() -> Any:
                 "chronos-pdp",
                 "scm",
                 "honest-did",
+                "receptor-grid",
+                "footprints",
             ]
         ),
         default="normalise",
@@ -2022,6 +2024,80 @@ def _build_cli() -> Any:
         type=float,
         default=None,
         help="Breakdown M*, marked on the --kind honest-did figure.",
+    )
+    @click.option(
+        "--grid-method",
+        "grid_method",
+        type=click.Choice(["wcwt", "wpscf"]),
+        default=None,
+        help="Receptor method, with --kind receptor-grid (default from the summary "
+        "beside the table, or wcwt).",
+    )
+    @click.option(
+        "--grid-res",
+        "grid_res",
+        type=float,
+        default=None,
+        help="Grid spacing in degrees, with --kind receptor-grid (default: the "
+        "summary beside the table, or the cells' own spacing).",
+    )
+    @click.option(
+        "--receptor-lat",
+        "receptor_lat",
+        type=float,
+        default=None,
+        help="Receptor latitude to mark, with --kind receptor-grid.",
+    )
+    @click.option(
+        "--receptor-lon",
+        "receptor_lon",
+        type=float,
+        default=None,
+        help="Receptor longitude to mark, with --kind receptor-grid.",
+    )
+    @click.option(
+        "--n-matched",
+        "n_matched",
+        type=int,
+        default=None,
+        help="Matched trajectories for the title, with --kind receptor-grid.",
+    )
+    @click.option(
+        "--region-file",
+        "region_files",
+        multiple=True,
+        type=click.Path(exists=True, path_type=Path),
+        help="Source regions to outline, with --kind receptor-grid (GeoJSON/Shapefile).",
+    )
+    @click.option(
+        "--contributions",
+        "contributions_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Observed/predicted contributions, with --kind footprints (default "
+        "beside the region table).",
+    )
+    @click.option(
+        "--rolling",
+        "rolling_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Sliding-window intensities, with --kind footprints (default beside "
+        "the region table).",
+    )
+    @click.option(
+        "--r2",
+        "r2",
+        type=float,
+        default=None,
+        help="Fit R² for the panel title, with --kind footprints.",
+    )
+    @click.option(
+        "--rmse",
+        "rmse",
+        type=float,
+        default=None,
+        help="Fit RMSE for the panel title, with --kind footprints.",
     )
     @click.option(
         "--preset",
@@ -2176,6 +2252,196 @@ def _build_cli() -> Any:
                 title=title,
             )
             fig = getattr(drawn, "figure", drawn)
+        elif kind == "receptor-grid":
+            # The long table holds only the non-empty cells; the map's frame
+            # (its spacing, the receptor to mark, the method and the match
+            # count) is the summary written beside it by the receptor step.
+            import numpy as np
+
+            from ..analysis.transport import ReceptorGridResult
+            from ..io.trajectory import load_source_regions
+
+            required = {
+                "lat",
+                "lon",
+                "value",
+                "weighted",
+                "weight",
+                "exposure",
+                "count",
+            }
+            missing = required - set(df.columns)
+            if missing:
+                raise click.UsageError(
+                    "--kind receptor-grid wants the long table receptor_grid_*.csv "
+                    f"writes; missing {', '.join(sorted(missing))}"
+                )
+            grid_meta: dict[str, Any] = {}
+            beside = Path(cfg["input"]).with_suffix(".json")
+            if beside.exists():
+                loaded = json.loads(beside.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    grid_meta = loaded
+            method = str(cfg.get("grid_method") or grid_meta.get("method") or "wcwt")
+
+            def centres(column: str) -> Any:
+                values = np.unique(np.round(df[column].to_numpy(dtype=float), 10))
+                return values[np.isfinite(values)]
+
+            lat_centers = centres("lat")
+            lon_centers = centres("lon")
+
+            def spacing(values: Any) -> float:
+                diffs = np.diff(values)
+                positive = diffs[diffs > 0]
+                return float(positive.min()) if positive.size else 1.0
+
+            grid_res = cfg.get("grid_res") or grid_meta.get("grid_res")
+            if not grid_res:
+                grid_res = min(spacing(lat_centers), spacing(lon_centers))
+            res = float(grid_res)
+            lat_edges = np.concatenate([lat_centers - res / 2.0, [lat_centers[-1] + res / 2.0]])
+            lon_edges = np.concatenate([lon_centers - res / 2.0, [lon_centers[-1] + res / 2.0]])
+            shape = (len(lat_centers), len(lon_centers))
+            field = np.zeros(shape)
+            weighted = np.zeros(shape)
+            weight_matrix = np.zeros(shape)
+            exposure = np.zeros(shape)
+            count = np.zeros(shape)
+            lat_at = {round(float(v), 10): i for i, v in enumerate(lat_centers)}
+            lon_at = {round(float(v), 10): j for j, v in enumerate(lon_centers)}
+            cells = df[["lat", "lon", "value", "weighted", "weight", "exposure", "count"]].to_numpy(
+                dtype=float
+            )
+            for lat_v, lon_v, value_v, weighted_v, weight_v, exposure_v, count_v in cells:
+                i = lat_at.get(round(lat_v, 10))
+                j = lon_at.get(round(lon_v, 10))
+                if i is None or j is None:
+                    continue
+                field[i, j] = value_v
+                weighted[i, j] = weighted_v
+                weight_matrix[i, j] = weight_v
+                exposure[i, j] = exposure_v
+                count[i, j] = count_v
+
+            receptor_lat = cfg.get("receptor_lat")
+            receptor_lon = cfg.get("receptor_lon")
+            if receptor_lat is None:
+                receptor_lat = grid_meta.get("receptor_lat")
+            if receptor_lon is None:
+                receptor_lon = grid_meta.get("receptor_lon")
+            if receptor_lat is None or receptor_lon is None:
+                raise click.UsageError(
+                    "--kind receptor-grid needs --receptor-lat/--receptor-lon, or "
+                    "the summary JSON beside the table"
+                )
+            n_matched = cfg.get("n_matched")
+            if n_matched is None:
+                n_matched = grid_meta.get("n_matched")
+            grid = ReceptorGridResult(
+                method=method,
+                lon_edges=lon_edges,
+                lat_edges=lat_edges,
+                lon_centers=lon_centers,
+                lat_centers=lat_centers,
+                field=field,
+                weighted=weighted,
+                weight_matrix=weight_matrix,
+                exposure=exposure,
+                count=count,
+                receptor_lat=float(receptor_lat),
+                receptor_lon=float(receptor_lon),
+                threshold=None,
+                n_matched_trajectories=int(n_matched or 0),
+            )
+            regions: dict[str, Any] = {}
+            for region_path in cfg.get("region_files") or ():
+                regions.update(load_source_regions(Path(region_path)))
+            grid_title = title or f"{method.upper()} transport source map"
+            if title is None and n_matched is not None:
+                grid_title += f" ({int(n_matched)} trajectories)"
+            fig = plotting.plot_receptor_grid(grid, regions=regions or None, title=grid_title)
+        elif kind == "footprints":
+            # The region table, the contributions and (when the inversion
+            # used a window) the sliding intensities are three files beside
+            # the summary; the figure reads the run's own numbers from them.
+            import numpy as np
+
+            from ..analysis.transport import FootprintInversionResult
+
+            def date_indexed(frame: pd.DataFrame) -> pd.DataFrame:
+                for column in frame.columns:
+                    name = str(column)
+                    if name != "date" and not name.startswith("Unnamed"):
+                        continue
+                    values = pd.to_datetime(frame[column], errors="coerce")
+                    if values.notna().all():
+                        return frame.drop(columns=[column]).set_index(pd.DatetimeIndex(values))
+                return frame
+
+            folder = Path(cfg["input"]).parent
+            summary_path = cfg.get("summary_path") or (folder / "source_inversion_summary.json")
+            inversion_summary: dict[str, Any] = {}
+            if Path(summary_path).exists():
+                loaded = json.loads(Path(summary_path).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    inversion_summary = loaded
+            contributions_path = cfg.get("contributions_path") or (
+                folder / "source_inversion_contributions.csv"
+            )
+            if not Path(contributions_path).exists():
+                raise click.UsageError(
+                    "--kind footprints needs the contributions table beside the "
+                    "region table, or --contributions"
+                )
+            contributions = date_indexed(_load_table(Path(contributions_path)))
+            rolling_path = cfg.get("rolling_path") or (folder / "source_inversion_rolling_beta.csv")
+            rolling = (
+                date_indexed(_load_table(Path(rolling_path)))
+                if Path(rolling_path).exists()
+                else None
+            )
+            r2 = cfg.get("r2")
+            if r2 is None:
+                r2 = inversion_summary.get("r2")
+            rmse = cfg.get("rmse")
+            if rmse is None:
+                rmse = inversion_summary.get("rmse")
+            n_obs = inversion_summary.get("n_obs")
+            if (r2 is None or rmse is None) and {"observed", "predicted"} <= set(
+                contributions.columns
+            ):
+                observed = pd.to_numeric(contributions["observed"], errors="coerce").to_numpy(
+                    dtype=float
+                )
+                predicted = pd.to_numeric(contributions["predicted"], errors="coerce").to_numpy(
+                    dtype=float
+                )
+                finite = np.isfinite(observed) & np.isfinite(predicted)
+                if finite.any():
+                    resid = observed[finite] - predicted[finite]
+                    if rmse is None:
+                        rmse = float(np.sqrt(np.mean(resid * resid)))
+                    if r2 is None:
+                        total = float(np.sum((observed[finite] - observed[finite].mean()) ** 2))
+                        r2 = (
+                            float(1.0 - np.sum(resid * resid) / total)
+                            if total > 0.0
+                            else float("nan")
+                        )
+                    if n_obs is None:
+                        n_obs = int(finite.sum())
+            inversion = FootprintInversionResult(
+                intercept=float(inversion_summary.get("intercept") or 0.0),
+                regions=df,
+                contributions=contributions,
+                alpha=float(inversion_summary.get("alpha") or 0.0),
+                r2=float("nan") if r2 is None else float(r2),
+                rmse=float("nan") if rmse is None else float(rmse),
+                n_obs=int(n_obs or 0),
+                rolling_beta=rolling,
+            )
+            fig = plotting.plot_footprint_inversion(inversion, title=title)
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

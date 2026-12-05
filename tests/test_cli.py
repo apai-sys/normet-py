@@ -3795,3 +3795,210 @@ def test_cli_figure_honest_did_carries_its_class_level_and_breakdown(monkeypatch
     assert seen["meta"].method == "relative_magnitude"
     assert seen["meta"].ci_level == 0.95
     assert math.isnan(seen["meta"].breakdown_m)
+
+
+def test_cli_figure_receptor_grid_rebuilds_the_map_from_its_summary(monkeypatch, tmp_path):
+    """`figure --kind receptor-grid` redraws the grid the receptor step wrote.
+
+    The long table carries only the non-empty cells; the summary beside it
+    carries the spacing, the receptor, the method and the match count, so the
+    print figure is the same map without repeating the run's dials.
+    """
+    import json
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    folder = tmp_path / "grid"
+    folder.mkdir()
+    table = folder / "receptor_grid_wcwt.csv"
+    pd.DataFrame(
+        {
+            "lat": [51.0, 51.0, 51.5],
+            "lon": [-1.0, -0.5, -1.0],
+            "value": [10.0, 20.0, 30.0],
+            "weighted": [1.0, 2.0, 3.0],
+            "weight": [0.1, 0.2, 0.3],
+            "exposure": [0.5, 0.6, 0.7],
+            "count": [2, 3, 4],
+        }
+    ).to_csv(table, index=False)
+    (folder / "receptor_grid_wcwt.json").write_text(
+        json.dumps(
+            {
+                "method": "wcwt",
+                "receptor_lat": 51.1,
+                "receptor_lon": -0.9,
+                "n_matched": 7,
+                "grid_res": 0.5,
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(grid, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"grid": grid, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "plot_receptor_grid", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "receptor-grid",
+            "--out",
+            str(tmp_path / "map.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    grid = seen["grid"]
+    assert grid.method == "wcwt"
+    assert grid.receptor_lat == 51.1 and grid.receptor_lon == -0.9
+    assert grid.n_matched_trajectories == 7
+    np.testing.assert_allclose(np.diff(grid.lat_edges), 0.5)
+    np.testing.assert_allclose(grid.weighted, [[1.0, 2.0], [3.0, 0.0]])
+    np.testing.assert_allclose(grid.field, [[10.0, 20.0], [30.0, 0.0]])
+    assert "7 trajectories" in seen["title"]
+
+    # Without the summary and without the receptor named, the map cannot
+    # mark what it is a map of; the option is the way out.
+    bare = tmp_path / "bare.csv"
+    pd.read_csv(table).to_csv(bare, index=False)
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["figure", str(bare), "--kind", "receptor-grid", "--out", str(tmp_path / "x.pdf")],
+    )
+    assert res.exit_code != 0
+    assert "--receptor-lat" in res.output
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(bare),
+            "--kind",
+            "receptor-grid",
+            "--receptor-lat",
+            "51.1",
+            "--receptor-lon",
+            "-0.9",
+            "--out",
+            str(tmp_path / "bare.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+
+
+def test_cli_figure_footprints_rebuilds_the_inversion(monkeypatch, tmp_path):
+    """`figure --kind footprints` reads the region, contribution and summary files."""
+    import json
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    folder = tmp_path / "inversion"
+    folder.mkdir()
+    regions = folder / "source_inversion_regions.csv"
+    pd.DataFrame(
+        {
+            "region": ["north", "south"],
+            "mean_contribution": [6.0, 2.0],
+            "mean_footprint": [0.8, 0.4],
+            "share_of_transport": [0.75, 0.25],
+        }
+    ).to_csv(regions, index=False)
+    dates = pd.date_range("2023-01-01", periods=6, freq="D")
+    pd.DataFrame(
+        {
+            "date": dates,
+            "observed": [10.0, 11.0, 10.5, 9.0, 9.5, 10.0],
+            "predicted": [10.1, 10.9, 10.4, 9.2, 9.4, 10.1],
+            "background": [4.0] * 6,
+        }
+    ).to_csv(folder / "source_inversion_contributions.csv", index=True)
+    (folder / "source_inversion_summary.json").write_text(
+        json.dumps(
+            {
+                "intercept": 4.0,
+                "alpha": 0.5,
+                "r2": 0.93,
+                "rmse": 0.8,
+                "n_obs": 6,
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(result, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"result": result, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "plot_footprint_inversion", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(regions),
+            "--kind",
+            "footprints",
+            "--out",
+            str(tmp_path / "inv.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    result = seen["result"]
+    assert list(result.regions["region"]) == ["north", "south"]
+    assert result.r2 == 0.93 and result.rmse == 0.8
+    assert isinstance(result.contributions.index, pd.DatetimeIndex)
+    assert result.rolling_beta is None
+
+    # A sliding-window table beside the regions is the right panel; the
+    # series index is rebuilt from the written date column.
+    pd.DataFrame({"date": dates, "north": [0.7] * 6, "south": [0.3] * 6}).to_csv(
+        folder / "source_inversion_rolling_beta.csv", index=True
+    )
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(regions),
+            "--kind",
+            "footprints",
+            "--out",
+            str(tmp_path / "rolling.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert isinstance(seen["result"].rolling_beta.index, pd.DatetimeIndex)
+
+    # Without a summary the fit statistics are recovered from the observed
+    # and predicted series, so the panel title is still true.
+    (folder / "source_inversion_summary.json").unlink()
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(regions),
+            "--kind",
+            "footprints",
+            "--out",
+            str(tmp_path / "nosummary.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert 0.9 < seen["result"].r2 <= 1.0
+    assert seen["result"].rmse < 0.2

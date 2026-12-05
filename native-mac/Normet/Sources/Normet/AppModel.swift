@@ -4540,6 +4540,8 @@ final class AppModel {
         if chronosPDPPath != nil { kinds.append("chronos-pdp") }
         if scmPath != nil { kinds.append("scm") }
         if scmHonestPath != nil { kinds.append("honest-did") }
+        if receptorGridPath != nil { kinds.append("receptor-grid") }
+        if sourceInversionPath != nil { kinds.append("footprints") }
         return kinds
     }
 
@@ -4560,6 +4562,8 @@ final class AppModel {
         case "chronos-pdp": return chronosPDPPath
         case "scm": return scmPath
         case "honest-did": return scmHonestPath
+        case "receptor-grid": return receptorGridPath
+        case "footprints": return sourceInversionPath
         default: return nil
         }
     }
@@ -4569,6 +4573,18 @@ final class AppModel {
         if effectiveFigureKind == "clusters" { return clusterSummaryPath != nil }
         if effectiveFigureKind == "scm" {
             return !cutoff.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        // The transport maps are drawn from the summary and companion
+        // tables their steps write beside the result; without them the
+        // figure cannot say what it is (which receptor, which grid).
+        if effectiveFigureKind == "receptor-grid", let path = receptorGridPath {
+            let summary = (path as NSString).deletingPathExtension + ".json"
+            return FileManager.default.fileExists(atPath: summary)
+        }
+        if effectiveFigureKind == "footprints", let path = sourceInversionPath {
+            let contributions = ((path as NSString).deletingLastPathComponent as NSString)
+                .appendingPathComponent("source_inversion_contributions.csv")
+            return FileManager.default.fileExists(atPath: contributions)
         }
         return true
     }
@@ -4598,6 +4614,12 @@ final class AppModel {
         }
         if effectiveFigureKind == "scm" {
             command += ["--cutoff", cutoff.trimmingCharacters(in: .whitespaces)]
+        }
+        if effectiveFigureKind == "receptor-grid" {
+            // The map is drawn from the grid table and its summary; the
+            // region outlines the transport card names ride along, as the
+            // Qt window's receptor map draws them.
+            for path in regionFilePaths { command += ["--region-file", path] }
         }
         if effectiveFigureKind == "honest-did" {
             // Label the fitted result, not the dials: the run records the
@@ -5420,6 +5442,34 @@ final class AppModel {
 
     private static func fileStem(_ path: String) -> String {
         URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+
+    /// The region outlines the transport cards name, as plain paths: the
+    /// single picker first, then each extra row (``name=path`` or a bare
+    /// path). The receptor-grid figure draws them exactly as the Qt window
+    /// does, and only files still on disk are passed — the CLI validates
+    /// every ``--region-file`` it is given.
+    private var regionFilePaths: [String] {
+        var paths: [String] = []
+        if let region = trajRegionFile, !region.isEmpty,
+            FileManager.default.fileExists(atPath: region)
+        {
+            paths.append(region)
+        }
+        for line in trajRegionFiles.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(
+                separator: "=", maxSplits: 1, omittingEmptySubsequences: false
+            ).map { $0.trimmingCharacters(in: .whitespaces) }
+            let path =
+                parts.count == 2 && !parts[1].isEmpty
+                ? parts[1] : (parts.count == 1 ? parts[0] : "")
+            if !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+                paths.append(path)
+            }
+        }
+        return paths
     }
 
     /// The trajectory feature build's parameters; nil until the cluster

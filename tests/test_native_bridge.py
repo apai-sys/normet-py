@@ -2111,6 +2111,17 @@ def test_the_receptor_grid_maps_matched_trajectories(bridge, tmp_path):
     assert reply["n_cells"] >= 1
     assert {"lat", "lon", "weighted", "exposure"} <= set(reply["table"]["columns"])
     assert Path(reply["path"]).name == "receptor_grid_wcwt.csv"
+    # The map's frame is not in the long table: the spacing, the receptor
+    # to mark and the match count go beside it for the print figure.
+    summary_path = Path(reply["summary_path"])
+    assert summary_path.name == "receptor_grid_wcwt.json"
+    assert summary_path.parent == Path(reply["path"]).parent
+    summary = json.loads(summary_path.read_text("utf-8"))
+    assert summary["method"] == "wcwt"
+    assert summary["n_matched"] == reply["n_matched"]
+    assert summary["receptor_lat"] == reply["receptor_lat"]
+    assert summary["receptor_lon"] == reply["receptor_lon"]
+    assert summary["grid_res"] == 0.5
 
 
 # Two named regions for the footprint matrix: one around the fixture's

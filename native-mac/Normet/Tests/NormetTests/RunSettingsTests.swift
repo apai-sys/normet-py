@@ -2396,6 +2396,67 @@ struct RunSettingsTests {
         #expect(!request.contains("--extra-image"))
     }
 
+    @Test func the_transport_maps_are_printable_from_their_companion_files() throws {
+        let model = model()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-transport-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let grid = folder.appendingPathComponent("receptor_grid_wcwt.csv")
+        let gridSummary = folder.appendingPathComponent("receptor_grid_wcwt.json")
+        try "lat,lon,value,weighted,weight,exposure,count\n".write(
+            to: grid, atomically: true, encoding: .utf8)
+        try "{}".write(to: gridSummary, atomically: true, encoding: .utf8)
+        let regions = folder.appendingPathComponent("source_inversion_regions.csv")
+        let contributions = folder.appendingPathComponent(
+            "source_inversion_contributions.csv")
+        try "region,mean_contribution\nnorth,1\n".write(
+            to: regions, atomically: true, encoding: .utf8)
+        try "date,observed,predicted\n".write(
+            to: contributions, atomically: true, encoding: .utf8)
+
+        model.receptorGridPath = grid.path
+        model.sourceInversionPath = regions.path
+        #expect(model.availableFigureKinds == ["receptor-grid", "footprints"])
+
+        model.figureKind = "receptor-grid"
+        #expect(model.canFigure)
+        var request = try #require(model.figureRequest())
+        #expect(request[1] == grid.path)
+        var kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "receptor-grid")
+
+        // The transport card's region outlines ride along, as the Qt
+        // window's receptor map draws them. Only files still on disk are
+        // passed: the CLI validates every --region-file it is given.
+        let outline = folder.appendingPathComponent("regions.geojson")
+        try "{}".write(to: outline, atomically: true, encoding: .utf8)
+        model.trajRegionFile = outline.path
+        model.trajRegionFiles =
+            "gone=\(folder.appendingPathComponent("gone.geojson").path)"
+        request = try #require(model.figureRequest())
+        let regionFlags = request.indices.filter { request[$0] == "--region-file" }
+        #expect(regionFlags.count == 1)
+        if let flag = regionFlags.first { #expect(request[flag + 1] == outline.path) }
+
+        model.figureKind = "footprints"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == regions.path)
+        kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "footprints")
+
+        // The figure is drawn from files the step wrote beside the result;
+        // without them it cannot say which receptor or grid it shows, so
+        // the card is offered disabled rather than failing after a run.
+        try FileManager.default.removeItem(at: gridSummary)
+        model.figureKind = "receptor-grid"
+        #expect(!model.canFigure)
+        try FileManager.default.removeItem(at: contributions)
+        model.figureKind = "footprints"
+        #expect(!model.canFigure)
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

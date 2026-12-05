@@ -7,6 +7,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Transport maps reach the print panel.** `normet figure --kind
+  receptor-grid` redraws a `receptor_grid_*.csv` at a journal's size;
+  the spacing, receptor, method and match count come from the JSON
+  summary the receptor step now writes beside the table (or from
+  `--grid-method`/`--grid-res`/`--receptor-lat`/`--receptor-lon`/
+  `--n-matched`), and `--region-file` outlines named source regions.
+  `--kind footprints` redraws a source-footprint inversion from its
+  region table, reading the contributions, sliding intensities and fit
+  statistics beside it (or `--contributions`/`--rolling`/`--r2`/
+  `--rmse`). The app's Figure panel offers both kinds when the transport
+  pages hold those results, and the receptor map outlines whichever
+  region files the transport card names (files no longer on disk are
+  skipped).
 - **Reports can embed the figures laid out for print.** `normet report
   RUN --extra-image FILE` (repeatable) embeds PNG/JPEG/SVG/GIF/WebP
   files in the HTML report through the new `extra_images` parameter of
