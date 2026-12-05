@@ -745,6 +745,13 @@ final class AppModel {
     /// frequency (the other knobs stay at prepare_panel's defaults).
     var scmPrepareMinCoverage = 0.65
     var scmPrepareFreq = "D"
+    /// The HonestDiD dials: the restriction class on post-period trend
+    /// violations, the robust CI level, an optional horizon (0 keeps every
+    /// post-cutoff point) and an optional M grid.
+    var scmHonestMethod = "relative_magnitude"
+    var scmHonestCI = 0.95
+    var scmHonestHorizon = 0
+    var scmHonestGrid = ""
     // The inference checks' results. The tables are rebuilt from their paths
     // on restore; the numbers a path cannot carry are kept beside it.
     var scmConformalATT: Double?
@@ -764,6 +771,19 @@ final class AppModel {
     var scmPretrendP: Double?
     var scmPretrendDrift: Double?
     var scmPretrendN: Int = 0
+    /// The HonestDiD sensitivity grid, the baseline ATT with its HAC
+    /// standard error, and the two breakdown magnitudes (zero entering the
+    /// robust interval and the identified set).
+    var scmHonestTable: TableSummary?
+    var scmHonestPath: String?
+    var scmHonestPoints: [SCMHonestPoint] = []
+    var scmHonestATT: Double?
+    var scmHonestSE: Double?
+    var scmHonestBreakdownM: Double?
+    var scmHonestBreakdownMID: Double?
+    var scmHonestReference: Double?
+    var scmHonestPre: Int = 0
+    var scmHonestPost: Int = 0
     var scmLooTable: TableSummary?
     var scmLooPath: String?
     var scmUncertaintySeries: SeriesPayload?
@@ -1102,6 +1122,16 @@ final class AppModel {
         scmPretrendP = nil
         scmPretrendDrift = nil
         scmPretrendN = 0
+        scmHonestTable = nil
+        scmHonestPath = nil
+        scmHonestPoints = []
+        scmHonestATT = nil
+        scmHonestSE = nil
+        scmHonestBreakdownM = nil
+        scmHonestBreakdownMID = nil
+        scmHonestReference = nil
+        scmHonestPre = 0
+        scmHonestPost = 0
         scmLooTable = nil
         scmLooPath = nil
         scmUncertaintySeries = nil
@@ -1274,6 +1304,21 @@ final class AppModel {
                 self.scmScreenKept = state.scmScreenKept
                 self.scmScreenDropped = state.scmScreenDropped
                 self.scmScreenTable = TableSummary(
+                    try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.scmHonestPath, exists(path) {
+            await perform {
+                self.scmHonestPath = path
+                self.scmHonestPoints = state.scmHonestPoints
+                self.scmHonestATT = state.scmHonestATT
+                self.scmHonestSE = state.scmHonestSE
+                self.scmHonestBreakdownM = state.scmHonestBreakdownM
+                self.scmHonestBreakdownMID = state.scmHonestBreakdownMID
+                self.scmHonestReference = state.scmHonestReference
+                self.scmHonestPre = state.scmHonestPre
+                self.scmHonestPost = state.scmHonestPost
+                self.scmHonestTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
         }
@@ -2663,6 +2708,16 @@ final class AppModel {
             scmPretrendP = nil
             scmPretrendDrift = nil
             scmPretrendN = 0
+            scmHonestTable = nil
+            scmHonestPath = nil
+            scmHonestPoints = []
+            scmHonestATT = nil
+            scmHonestSE = nil
+            scmHonestBreakdownM = nil
+            scmHonestBreakdownMID = nil
+            scmHonestReference = nil
+            scmHonestPre = 0
+            scmHonestPost = 0
             scmLooTable = nil
             scmLooPath = nil
             scmUncertaintySeries = nil
@@ -4389,6 +4444,26 @@ final class AppModel {
         ]
     }
 
+    /// The HonestDiD bounds run on the fitted effect path and the cutoff; an
+    /// empty M grid lets the restriction class pick its own scale, and a zero
+    /// horizon keeps every post-cutoff point.
+    func scmHonestParams() -> [String: JSONValue]? {
+        guard let fit = scmPath, !cutoff.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(fit),
+            "date_col": .string(scmDateCol.isEmpty ? "date" : scmDateCol),
+            "cutoff": .string(cutoff),
+            "method": .string(scmHonestMethod),
+            "ci_level": .double(min(max(scmHonestCI, 0.5), 0.999)),
+        ]
+        if scmHonestHorizon > 0 { params["horizon"] = .int(scmHonestHorizon) }
+        let grid = scmHonestGrid.split(separator: ",").compactMap {
+            Double($0.trimmingCharacters(in: .whitespaces))
+        }
+        if !grid.isEmpty { params["m_grid"] = .array(grid.map { .double($0) }) }
+        return params
+    }
+
     func scmLooParams() -> [String: JSONValue]? {
         // `loo_weight_stability` refits the classic SCM per donor; the
         // Bayesian engine's MCMC refits are too slow and it bands itself.
@@ -4520,6 +4595,24 @@ final class AppModel {
             self.scmPretrendP = raw["p_value"]?.doubleValue
             self.scmPretrendDrift = raw["drift"]?.doubleValue
             self.scmPretrendN = raw["n_pre"]?.intValue ?? 0
+        }
+    }
+
+    func runSCMHonestDiD() async {
+        guard let params = scmHonestParams() else { return }
+        await perform {
+            let raw = try await self.call("scm_honest_did", params)
+            self.scmHonestTable = TableSummary(raw["table"] ?? .null)
+            self.scmHonestPath = raw["path"]?.stringValue
+            self.scmHonestPoints =
+                raw["points"]?.arrayValue?.compactMap { SCMHonestPoint($0) } ?? []
+            self.scmHonestATT = raw["att"]?.doubleValue
+            self.scmHonestSE = raw["se"]?.doubleValue
+            self.scmHonestBreakdownM = raw["breakdown_m"]?.doubleValue
+            self.scmHonestBreakdownMID = raw["breakdown_m_id"]?.doubleValue
+            self.scmHonestReference = raw["reference_scale"]?.doubleValue
+            self.scmHonestPre = raw["n_pre"]?.intValue ?? 0
+            self.scmHonestPost = raw["n_post"]?.intValue ?? 0
         }
     }
 

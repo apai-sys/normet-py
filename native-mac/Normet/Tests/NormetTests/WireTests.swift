@@ -100,6 +100,20 @@ struct WireTests {
         #expect(SCMDonutPoint(try value(#"{"radius_km":25}"#)) == nil)
     }
 
+    @Test func an_honest_point_reads_its_sensitivity_row() throws {
+        let raw = try value("""
+        {"M":0.5,"id_low":-3.2,"id_high":-2.8,"ci_low":-3.4,"ci_high":-2.6,"contains_zero_id":false,"contains_zero_ci":false}
+        """)
+        let point = try #require(SCMHonestPoint(raw))
+        #expect(point.m == 0.5)
+        #expect(point.idLow == -3.2 && point.idHigh == -2.8)
+        #expect(point.ciLow == -3.4 && point.ciHigh == -2.6)
+        #expect(!point.containsZeroID && !point.containsZeroCI)
+
+        // A row without M cannot be placed on the axis.
+        #expect(SCMHonestPoint(try value(#"{"ci_low":-3.4}"#)) == nil)
+    }
+
     @Test func a_series_is_drawn_by_file_index_with_gaps_kept() throws {
         let raw = try value("""
         {"path":"/tmp/n.csv","rows":4,"shown":4,"x":["","","",""],

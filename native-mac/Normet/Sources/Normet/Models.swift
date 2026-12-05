@@ -735,6 +735,46 @@ struct SCMDonutPoint: Identifiable, Sendable, Equatable, Codable {
     }
 }
 
+/// One point of the HonestDiD sensitivity grid: the identified set and the
+/// Imbens–Manski robust confidence interval at one departure magnitude `m`.
+struct SCMHonestPoint: Identifiable, Sendable, Equatable, Codable {
+    var id: Double { m }
+    var m: Double
+    var idLow: Double
+    var idHigh: Double
+    var ciLow: Double
+    var ciHigh: Double
+    var containsZeroID: Bool
+    var containsZeroCI: Bool
+
+    init(
+        m: Double, idLow: Double, idHigh: Double, ciLow: Double, ciHigh: Double,
+        containsZeroID: Bool, containsZeroCI: Bool
+    ) {
+        self.m = m
+        self.idLow = idLow
+        self.idHigh = idHigh
+        self.ciLow = ciLow
+        self.ciHigh = ciHigh
+        self.containsZeroID = containsZeroID
+        self.containsZeroCI = containsZeroCI
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue, let m = object["M"]?.doubleValue else {
+            return nil
+        }
+        self.init(
+            m: m,
+            idLow: object["id_low"]?.doubleValue ?? 0,
+            idHigh: object["id_high"]?.doubleValue ?? 0,
+            ciLow: object["ci_low"]?.doubleValue ?? 0,
+            ciHigh: object["ci_high"]?.doubleValue ?? 0,
+            containsZeroID: object["contains_zero_id"]?.boolValue ?? false,
+            containsZeroCI: object["contains_zero_ci"]?.boolValue ?? false)
+    }
+}
+
 /// One drawn point of a component: its row in the file, value and timestamp.
 struct ComponentPoint: Identifiable, Sendable, Equatable {
     var id: Int { index }

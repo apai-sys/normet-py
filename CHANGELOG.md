@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **HonestDiD trend-sensitivity bounds reach every surface.** `normet
+  honest-did RESULT --cutoff ... --out ...` runs `normet.honest_did_bounds`
+  on a fitted synthetic-control result and writes the sensitivity grid — the
+  identified set and the Imbens–Manski robust interval at each departure
+  magnitude M — echoing the baseline ATT and both breakdown magnitudes. The
+  app's SCM page gains a Trend-sensitivity bounds card over the same fitted
+  path: the three Rambachan–Roth restriction classes, the robust CI level,
+  an optional horizon and M grid, a chart of the interval band, identified
+  set and zero line, and the table for export.
 - **The footprint matrix reaches every surface.** `normet footprint-matrix
   --tdumps ... --region-file ... --out ...` turns the HYSPLIT endpoints into
   a time × region weight matrix (`normet.build_footprint_matrix`) with the

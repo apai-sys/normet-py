@@ -3449,6 +3449,66 @@ def _build_cli() -> Any:
         _save_table(table, Path(cfg["out_path"]))
         click.echo(f"[scm-donut] {len(table)} specifications -> {cfg['out_path']}")
 
+    # ---- honest-did ----
+    @cli.command("honest-did")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--cutoff", required=True, help="Treatment cutoff date (YYYY-MM-DD).")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--method",
+        type=click.Choice(["relative_magnitude", "level_magnitude", "smoothness"]),
+        default=None,
+        help="Restriction class on post-period trend violations (default relative_magnitude).",
+    )
+    @click.option("--m-grid", "m_grid", default=None, help="Comma-separated M values.")
+    @click.option("--ci-level", "ci_level", type=float, default=None)
+    @click.option("--se", type=float, default=None, help="Override the HAC standard error.")
+    @click.option("--maxlags", type=int, default=None)
+    @click.option("--horizon", type=int, default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def honest_did_cmd(input: Path, **opts: Any) -> None:
+        """Rambachan-Roth sensitivity bounds on a fitted effect path.
+
+        INPUT is the synthetic-control result ``normet scm`` writes (date,
+        observed, synthetic); the output holds one row per departure
+        magnitude M with the identified set and the robust interval.
+        """
+        import math
+
+        from ..causal import honest_did_bounds
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        df = _load_table(input)
+        date_col = cfg.get("date_col") or "date"
+        if date_col not in df.columns:
+            raise click.UsageError(f"the table has no {date_col!r} column")
+        df = df.assign(**{date_col: pd.to_datetime(df[date_col], errors="coerce")})
+        df = df.loc[df[date_col].notna()].set_index(date_col).sort_index()
+        grid = None
+        if cfg.get("m_grid") is not None:
+            grid = [float(x) for x in str(cfg["m_grid"]).split(",") if x.strip()]
+        res = honest_did_bounds(
+            {"synthetic": df},
+            str(cfg["cutoff"]),
+            method=cfg.get("method") or "relative_magnitude",
+            m_grid=grid,
+            ci_level=float(cfg.get("ci_level") or 0.95),
+            se=None if cfg.get("se") is None else float(cfg["se"]),
+            maxlags=None if cfg.get("maxlags") is None else int(cfg["maxlags"]),
+            horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]),
+        )
+        _save_table(res.table, Path(cfg["out_path"]))
+
+        def m_text(value: float) -> str:
+            return "inf" if math.isinf(value) else f"{value:.3g}"
+
+        click.echo(
+            f"[honest-did] {res.method}: ATT={res.att:+.3f}, "
+            f"breakdown M (CI)={m_text(res.breakdown_m)}, "
+            f"(identified set)={m_text(res.breakdown_m_id)} -> {cfg['out_path']}"
+        )
+
     # ---- scm-screen ----
     @cli.command("scm-screen")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))

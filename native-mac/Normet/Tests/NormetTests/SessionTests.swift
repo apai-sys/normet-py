@@ -243,6 +243,10 @@ struct SessionTests {
         state.scmScreenNSectors = 6
         state.scmPrepareMinCoverage = 0.8
         state.scmPrepareFreq = "W"
+        state.scmHonestMethod = "smoothness"
+        state.scmHonestCI = 0.9
+        state.scmHonestHorizon = 30
+        state.scmHonestGrid = "0,0.5"
         state.scmMLBackend = "lightgbm"
         state.scmMLBudget = 50
         state.scmBayesDraws = 400
@@ -281,6 +285,22 @@ struct SessionTests {
             SCMDonutPoint(
                 spec: "donut>=25km", radiusKm: 25, att: -2.6, nDonors: 2, nDropped: 1),
         ]
+        state.scmHonestPath = "/runs/scm_honest_did.csv"
+        state.scmHonestPoints = [
+            SCMHonestPoint(
+                m: 0, idLow: -3.2, idHigh: -3.0, ciLow: -3.3, ciHigh: -2.9,
+                containsZeroID: false, containsZeroCI: false),
+            SCMHonestPoint(
+                m: 1, idLow: -4.5, idHigh: -2.0, ciLow: -4.8, ciHigh: -1.7,
+                containsZeroID: false, containsZeroCI: true),
+        ]
+        state.scmHonestATT = -3.1
+        state.scmHonestSE = 0.08
+        state.scmHonestBreakdownM = 0.9
+        state.scmHonestBreakdownMID = 1.2
+        state.scmHonestReference = 0.35
+        state.scmHonestPre = 212
+        state.scmHonestPost = 154
         state.scmScreenPath = "/runs/scm_donor_screen.csv"
         state.scmScreenKept = ["B", "C"]
         state.scmScreenDropped = ["D"]
@@ -437,6 +457,21 @@ struct SessionTests {
         #expect(json["scmPreparedUnits"] as? Int == 4)
         #expect(json["scmPreparedRowsPerUnit"] as? Int == 456)
         #expect(json["scmPreparedDonorRatio"] as? Double == 0.02)
+        #expect(json["scmHonestMethod"] as? String == "smoothness")
+        #expect(json["scmHonestCI"] as? Double == 0.9)
+        #expect(json["scmHonestHorizon"] as? Int == 30)
+        #expect(json["scmHonestGrid"] as? String == "0,0.5")
+        #expect(json["scmHonestPath"] as? String == "/runs/scm_honest_did.csv")
+        let honest = json["scmHonestPoints"] as? [[String: Any]]
+        #expect(honest?.count == 2)
+        #expect(honest?.last?["m"] as? Double == 1.0)
+        #expect(honest?.last?["ciHigh"] as? Double == -1.7)
+        #expect(honest?.last?["containsZeroCI"] as? Bool == true)
+        #expect(json["scmHonestATT"] as? Double == -3.1)
+        #expect(json["scmHonestBreakdownM"] as? Double == 0.9)
+        #expect(json["scmHonestBreakdownMID"] as? Double == 1.2)
+        #expect(json["scmHonestPre"] as? Int == 212)
+        #expect(json["scmHonestPost"] as? Int == 154)
         #expect(json["trajPrefix"] as? String == "tr_")
         #expect(json["receptorMethod"] as? String == "wpscf")
         #expect(json["trajectoryFeaturesRows"] as? Int == 120)
@@ -516,6 +551,12 @@ struct SessionTests {
             state.scmScreenPath == nil && state.scmScreenKept == []
                 && state.scmScreenDropped == [])
         #expect(state.scmPreparedPath == nil && state.scmPreparedDonorRatio == nil)
+        #expect(
+            state.scmHonestMethod == "relative_magnitude" && state.scmHonestCI == 0.95
+                && state.scmHonestHorizon == 0 && state.scmHonestGrid == "")
+        #expect(state.scmHonestPath == nil && state.scmHonestPoints.isEmpty)
+        #expect(state.scmHonestATT == nil && state.scmHonestBreakdownM == nil)
+        #expect(state.scmHonestPre == 0 && state.scmHonestPost == 0)
         #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
         #expect(state.scmBayesDraws == 1000)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)

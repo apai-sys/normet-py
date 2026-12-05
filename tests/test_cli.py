@@ -1191,6 +1191,97 @@ def test_cli_scm_donut_refits_across_the_radii(monkeypatch, tmp_path):
 
 
 @needs_click
+def test_cli_honest_did_forwards_the_restriction_and_writes_the_grid(monkeypatch, tmp_path):
+    """`honest-did` forwards the restriction class and writes one row per M.
+
+    The engine is the library's own (the fake records the call and delegates),
+    so the written table is the real sensitivity grid.
+    """
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.causal as causal
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=60, freq="D")
+    synthetic = 10.0 + 0.2 * np.sin(np.arange(60) / 3.0)
+    observed = synthetic.copy()
+    observed[30:] -= 2.0
+    fit = tmp_path / "scm.csv"
+    pd.DataFrame({"date": dates, "observed": observed, "synthetic": synthetic}).to_csv(
+        fit, index=False
+    )
+
+    real = causal.honest_did_bounds
+    seen: dict[str, object] = {}
+
+    def fake_bounds(synth, cutoff, **kwargs):
+        seen["cutoff"] = cutoff
+        seen.update(kwargs)
+        return real(synth, cutoff, **kwargs)
+
+    monkeypatch.setattr(causal, "honest_did_bounds", fake_bounds)
+
+    out = tmp_path / "honest.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "honest-did",
+            str(fit),
+            "--cutoff",
+            "2023-01-31",
+            "--method",
+            "smoothness",
+            "--m-grid",
+            "0,0.5,1",
+            "--ci-level",
+            "0.9",
+            "--se",
+            "0.4",
+            "--maxlags",
+            "2",
+            "--horizon",
+            "20",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["cutoff"] == "2023-01-31"
+    assert seen["method"] == "smoothness"
+    assert seen["m_grid"] == [0.0, 0.5, 1.0]
+    assert seen["ci_level"] == 0.9
+    assert seen["se"] == 0.4
+    assert seen["maxlags"] == 2
+    assert seen["horizon"] == 20
+    assert "smoothness" in res.output and "breakdown M" in res.output
+    table = pd.read_csv(out)
+    assert list(table.columns) == [
+        "M",
+        "id_low",
+        "id_high",
+        "ci_low",
+        "ci_high",
+        "contains_zero_id",
+        "contains_zero_ci",
+    ]
+    assert table["M"].tolist() == [0.0, 0.5, 1.0]
+
+    # A table without the date column is a usage error, not a traceback.
+    odd = tmp_path / "scm_odd.csv"
+    pd.DataFrame({"when": dates, "observed": observed, "synthetic": synthetic}).to_csv(
+        odd, index=False
+    )
+    bad = CliRunner().invoke(
+        _build_cli(),
+        ["honest-did", str(odd), "--cutoff", "2023-01-31", "--out", str(tmp_path / "x.csv")],
+    )
+    assert bad.exit_code != 0
+    assert "no 'date' column" in bad.output
+
+
+@needs_click
 def test_cli_scm_screen_forwards_the_geometric_cuts(monkeypatch, tmp_path):
     """`scm-screen` forwards the distance window, sectors and sector count.
 

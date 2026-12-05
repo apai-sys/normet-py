@@ -1490,6 +1490,59 @@ def test_the_pre_trend_test_takes_its_significance_level(bridge, tmp_path):
     assert strict["verdict"].startswith("ok: no significant pre-trend")
 
 
+def test_the_honest_did_bounds_report_both_breakdowns(bridge, tmp_path):
+    path = _fit_csv(tmp_path)
+    reply = bridge._scm_honest_did(
+        {
+            "path": str(path),
+            "date_col": "date",
+            "cutoff": "2023-08-01",
+            "m_grid": [0.0, 0.5, 1.0],
+            "horizon": 20,
+        }
+    )
+    # The planted effect is -3, and at M = 0 the robust interval excludes
+    # zero; the two breakdowns answer different questions, so the interval's
+    # must come first.
+    assert reply["att"] < -2.5
+    assert reply["n_pre"] == 212 and reply["n_post"] == 20
+    assert [point["M"] for point in reply["points"]] == [0.0, 0.5, 1.0]
+    first = reply["points"][0]
+    assert set(first) == {
+        "M",
+        "id_low",
+        "id_high",
+        "ci_low",
+        "ci_high",
+        "contains_zero_id",
+        "contains_zero_ci",
+    }
+    assert first["contains_zero_ci"] is False
+    assert reply["breakdown_m"] > 0
+    assert reply["breakdown_m_id"] >= reply["breakdown_m"]
+    assert reply["method"] == "relative_magnitude"
+    assert Path(reply["path"]).name == "scm_honest_did.csv"
+    assert {"M", "ci_low", "ci_high"} <= set(reply["table"]["columns"])
+    written = pd.read_csv(reply["path"])
+    assert len(written) == 3
+
+    smooth = bridge._scm_honest_did(
+        {
+            "path": str(path),
+            "cutoff": "2023-08-01",
+            "method": "smoothness",
+            "m_grid": "0, 0.5",
+            "ci_level": 0.9,
+        }
+    )
+    assert smooth["method"] == "smoothness"
+    assert len(smooth["points"]) == 2
+    assert smooth["ci_level"] == 0.9
+
+    with pytest.raises(KeyError, match="when"):
+        bridge._scm_honest_did({"path": str(path), "date_col": "when", "cutoff": "2023-08-01"})
+
+
 def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
     path, _ = _placebo_panel(tmp_path)
     reply = bridge._scm_loo(

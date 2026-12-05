@@ -18,6 +18,7 @@ normet --help
 | `normet deweather INPUT` | Zero-shot meteorological normalisation with Chronos-2 (needs `normet[foundation]`); `--method icn` adds the in-context path, with `--surprise-tau`, `--pairing auto\|additive\|ratio\|log_ratio\|rank`, `--point-estimate median\|quantile_mean`, `--debias` for out-of-fold residual debiasing, and `--save-bank` / `--bank` for offline draw reuse (a supplied `--surprise-tau` re-weights the loaded draws) |
 | `normet finetune INPUT` | Adapt the Chronos-2 checkpoint to one record and save it (`--mode lora` or `full`, `--steps`; needs `normet[finetune]`); the saved directory is read back with `--model-path` by `deweather` and `icn-decompose` |
 | `normet scm INPUT` | Synthetic control on a panel table (`nm.run_scm`); `--backend deweathered` / `transport` / `jepa` for the staged, spillover-adjusted and JEPA latent-space engines (`jepa` needs `--covariates`); `--backend bayes` for the Bayesian simplex fit (needs pymc; `--draws` sets its posterior draws, and the reply quotes r_hat, divergences and convergence); for `mlscm`, `--ml-backend flaml\|lightgbm` and `--model-config` set the AutoML search |
+| `normet honest-did RESULT` | Rambachan–Roth sensitivity bounds on a fitted synthetic-control result (`nm.honest_did_bounds`): `--cutoff`, `--method relative_magnitude\|level_magnitude\|smoothness`, `--m-grid`, `--ci-level`, `--se`, `--maxlags`, `--horizon`; writes one row per M with the identified set and robust interval and echoes both breakdown magnitudes |
 | `normet cv INPUT` | Walk-forward cross-validation (`nm.cv_score`) |
 | `normet normalise-ox INPUT` | Conserved $\mathrm{O_x\text{–}NO_x}$ photochemical deweathering (`nm.normalise_ox_invariant`) |
 | `normet normalise-regime INPUT` | Precursor-regime-conditioned deweathering of a secondary pollutant (`nm.normalise_regime_conditioned`) |
@@ -99,6 +100,10 @@ normet select-donors panel.csv --treated MY1 --cutoff 2019-04-01 \
   --method jepa --met-vars ws,wd,temp,RH,blh --out donors.csv
 normet scm-donut panel.csv --treated MY1 --cutoff 2019-04-01 \
   --radii 0,25,50,100 --lat-col lat --lon-col lon --out donut.csv
+
+# How fragile the fitted effect is to a parallel-trends violation
+normet honest-did scm.csv --cutoff 2019-04-01 --method smoothness \
+  --out scm_honest_did.csv
 
 # Densify a ragged panel, then screen the pool the fit may borrow from
 normet prepare-panel ragged.csv --treated MY1 --cutoff 2019-04-01 --out dense.csv

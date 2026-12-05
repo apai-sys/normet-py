@@ -1556,6 +1556,39 @@ struct RunSettingsTests {
         #expect(model.scmPrepareParams()?["freq"] == .string("W"))
     }
 
+    @Test func the_honest_did_bounds_read_their_dials() throws {
+        let model = model()
+        #expect(model.scmHonestParams() == nil)
+
+        // The bounds read a fitted effect path and the cutoff, nothing else.
+        model.scmPath = "/tmp/scm_fit.csv"
+        #expect(model.scmHonestParams() == nil)
+        model.cutoff = "2023-04-01"
+        let base = try #require(model.scmHonestParams())
+        #expect(base["path"] == .string("/tmp/scm_fit.csv"))
+        #expect(base["cutoff"] == .string("2023-04-01"))
+        #expect(base["method"] == .string("relative_magnitude"))
+        #expect(base["ci_level"] == .double(0.95))
+        #expect(base["horizon"] == nil && base["m_grid"] == nil)
+
+        model.scmHonestMethod = "smoothness"
+        model.scmHonestCI = 0.8
+        model.scmHonestHorizon = 30
+        model.scmHonestGrid = "0, 0.5, soon, 1"
+        let dialed = try #require(model.scmHonestParams())
+        #expect(dialed["method"] == .string("smoothness"))
+        #expect(dialed["ci_level"] == .double(0.8))
+        #expect(dialed["horizon"] == .int(30))
+        #expect(dialed["m_grid"] == .array([.double(0), .double(0.5), .double(1)]))
+
+        // A blank grid keeps the class's own scale, and the CI level is
+        // clamped to the engine's admissible range.
+        model.scmHonestGrid = "  "
+        #expect(model.scmHonestParams()?["m_grid"] == nil)
+        model.scmHonestCI = 2.0
+        #expect(model.scmHonestParams()?["ci_level"] == .double(0.999))
+    }
+
     @Test func the_analysis_dials_reach_their_handlers() throws {
         let model = model()
 

@@ -274,6 +274,10 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmScreenNSectors = 8
     var scmPrepareMinCoverage = 0.65
     var scmPrepareFreq = "D"
+    var scmHonestMethod = "relative_magnitude"
+    var scmHonestCI = 0.95
+    var scmHonestHorizon = 0
+    var scmHonestGrid = ""
     var scmMLBackend = "flaml"
     var scmMLBudget = 0
     var scmBayesDraws = 1000
@@ -337,6 +341,15 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmPretrendP: Double?
     var scmPretrendDrift: Double?
     var scmPretrendN = 0
+    var scmHonestPath: String?
+    var scmHonestPoints: [SCMHonestPoint] = []
+    var scmHonestATT: Double?
+    var scmHonestSE: Double?
+    var scmHonestBreakdownM: Double?
+    var scmHonestBreakdownMID: Double?
+    var scmHonestReference: Double?
+    var scmHonestPre = 0
+    var scmHonestPost = 0
     var scmLooPath: String?
     var scmUncertaintyPath: String?
     var scmUncertaintyMethodDone = ""
@@ -469,6 +482,7 @@ extension SessionState {
         case scmSimilarityMethod, scmDonutRadii, scmDonutMinDonors
         case scmScreenMinKm, scmScreenMaxKm, scmScreenSectors, scmScreenNSectors
         case scmPrepareMinCoverage, scmPrepareFreq
+        case scmHonestMethod, scmHonestCI, scmHonestHorizon, scmHonestGrid
         case scmMLBackend, scmMLBudget, scmBayesDraws, scmPlaceboMinPre, scmConformalRefit
         case trajPrefix, trajPhysics, trajMinHours, trajRegionFile
         case footprintBLHCoupled, footprintDecayHours, footprintScavenging
@@ -488,6 +502,9 @@ extension SessionState {
         case scmConformalP, scmConformalPost
         case scmEventStudyPath, scmEventStudyPre, scmEventStudyPost
         case scmPretrendVerdict, scmPretrendP, scmPretrendDrift, scmPretrendN
+        case scmHonestPath, scmHonestPoints, scmHonestATT, scmHonestSE
+        case scmHonestBreakdownM, scmHonestBreakdownMID, scmHonestReference
+        case scmHonestPre, scmHonestPost
         case scmLooPath
         case scmUncertaintyPath, scmUncertaintyMethodDone
         case scmUncertaintyPct, scmUncertaintyATT, scmUncertaintyPost
@@ -798,6 +815,11 @@ extension SessionState {
         scmPrepareMinCoverage =
             try c.decodeIfPresent(Double.self, forKey: .scmPrepareMinCoverage) ?? 0.65
         scmPrepareFreq = try c.decodeIfPresent(String.self, forKey: .scmPrepareFreq) ?? "D"
+        scmHonestMethod =
+            try c.decodeIfPresent(String.self, forKey: .scmHonestMethod) ?? "relative_magnitude"
+        scmHonestCI = try c.decodeIfPresent(Double.self, forKey: .scmHonestCI) ?? 0.95
+        scmHonestHorizon = try c.decodeIfPresent(Int.self, forKey: .scmHonestHorizon) ?? 0
+        scmHonestGrid = try c.decodeIfPresent(String.self, forKey: .scmHonestGrid) ?? ""
         scmMLBackend = try c.decodeIfPresent(String.self, forKey: .scmMLBackend) ?? "flaml"
         scmMLBudget = try c.decodeIfPresent(Int.self, forKey: .scmMLBudget) ?? 0
         scmBayesDraws = try c.decodeIfPresent(Int.self, forKey: .scmBayesDraws) ?? 1000
@@ -862,6 +884,16 @@ extension SessionState {
         scmPretrendP = try c.decodeIfPresent(Double.self, forKey: .scmPretrendP)
         scmPretrendDrift = try c.decodeIfPresent(Double.self, forKey: .scmPretrendDrift)
         scmPretrendN = try c.decodeIfPresent(Int.self, forKey: .scmPretrendN) ?? 0
+        scmHonestPath = try c.decodeIfPresent(String.self, forKey: .scmHonestPath)
+        scmHonestPoints =
+            try c.decodeIfPresent([SCMHonestPoint].self, forKey: .scmHonestPoints) ?? []
+        scmHonestATT = try c.decodeIfPresent(Double.self, forKey: .scmHonestATT)
+        scmHonestSE = try c.decodeIfPresent(Double.self, forKey: .scmHonestSE)
+        scmHonestBreakdownM = try c.decodeIfPresent(Double.self, forKey: .scmHonestBreakdownM)
+        scmHonestBreakdownMID = try c.decodeIfPresent(Double.self, forKey: .scmHonestBreakdownMID)
+        scmHonestReference = try c.decodeIfPresent(Double.self, forKey: .scmHonestReference)
+        scmHonestPre = try c.decodeIfPresent(Int.self, forKey: .scmHonestPre) ?? 0
+        scmHonestPost = try c.decodeIfPresent(Int.self, forKey: .scmHonestPost) ?? 0
         scmLooPath = try c.decodeIfPresent(String.self, forKey: .scmLooPath)
         scmUncertaintyPath = try c.decodeIfPresent(String.self, forKey: .scmUncertaintyPath)
         scmUncertaintyMethodDone =
@@ -1201,6 +1233,10 @@ extension AppModel {
             scmScreenNSectors: scmScreenNSectors,
             scmPrepareMinCoverage: scmPrepareMinCoverage,
             scmPrepareFreq: scmPrepareFreq,
+            scmHonestMethod: scmHonestMethod,
+            scmHonestCI: scmHonestCI,
+            scmHonestHorizon: scmHonestHorizon,
+            scmHonestGrid: scmHonestGrid,
             scmMLBackend: scmMLBackend,
             scmMLBudget: scmMLBudget,
             scmBayesDraws: scmBayesDraws,
@@ -1261,6 +1297,15 @@ extension AppModel {
             scmPretrendP: scmPretrendP,
             scmPretrendDrift: scmPretrendDrift,
             scmPretrendN: scmPretrendN,
+            scmHonestPath: scmHonestPath,
+            scmHonestPoints: scmHonestPoints,
+            scmHonestATT: scmHonestATT,
+            scmHonestSE: scmHonestSE,
+            scmHonestBreakdownM: scmHonestBreakdownM,
+            scmHonestBreakdownMID: scmHonestBreakdownMID,
+            scmHonestReference: scmHonestReference,
+            scmHonestPre: scmHonestPre,
+            scmHonestPost: scmHonestPost,
             scmLooPath: scmLooPath,
             scmUncertaintyPath: scmUncertaintyPath,
             scmUncertaintyMethodDone: scmUncertaintyMethodDone,
@@ -1661,6 +1706,10 @@ extension AppModel {
         scmScreenNSectors = state.scmScreenNSectors
         scmPrepareMinCoverage = state.scmPrepareMinCoverage
         scmPrepareFreq = state.scmPrepareFreq
+        scmHonestMethod = state.scmHonestMethod
+        scmHonestCI = state.scmHonestCI
+        scmHonestHorizon = state.scmHonestHorizon
+        scmHonestGrid = state.scmHonestGrid
         scmMLBackend = state.scmMLBackend
         scmMLBudget = state.scmMLBudget
         scmBayesDraws = state.scmBayesDraws
@@ -1721,6 +1770,15 @@ extension AppModel {
         scmPretrendP = state.scmPretrendP
         scmPretrendDrift = state.scmPretrendDrift
         scmPretrendN = state.scmPretrendN
+        scmHonestPath = state.scmHonestPath
+        scmHonestPoints = state.scmHonestPoints
+        scmHonestATT = state.scmHonestATT
+        scmHonestSE = state.scmHonestSE
+        scmHonestBreakdownM = state.scmHonestBreakdownM
+        scmHonestBreakdownMID = state.scmHonestBreakdownMID
+        scmHonestReference = state.scmHonestReference
+        scmHonestPre = state.scmHonestPre
+        scmHonestPost = state.scmHonestPost
         scmLooPath = state.scmLooPath
         scmUncertaintyPath = state.scmUncertaintyPath
         scmUncertaintyMethodDone = state.scmUncertaintyMethodDone

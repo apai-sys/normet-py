@@ -1871,6 +1871,77 @@ def _scm_pre_trend(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _scm_honest_did(params: dict[str, Any]) -> dict[str, Any]:
+    """The HonestDiD bounds of a fitted effect path (Rambachan–Roth).
+
+    Qt's Fit Checks tab evaluates how strong a parallel-trends violation the
+    effect tolerates before zero enters its robust interval. The sensitivity
+    grid is written beside the fit for export; the reply carries the points
+    the app's curve draws and both breakdown magnitudes.
+    """
+    import math
+
+    import pandas as pd
+
+    from normet.causal import honest_did_bounds
+
+    path = str(params["path"])
+    frame = _read_table(path)
+    date_col = str(params.get("date_col") or "date")
+    if date_col not in frame.columns:
+        raise KeyError(f"no column {date_col!r} in {path}")
+    frame = frame.assign(**{date_col: pd.to_datetime(frame[date_col], errors="coerce")})
+    frame = frame.loc[frame[date_col].notna()].set_index(date_col).sort_index()
+    grid = params.get("m_grid")
+    if isinstance(grid, str):
+        grid = [part.strip() for part in grid.split(",") if part.strip()]
+    if grid is not None:
+        grid = [float(value) for value in grid]
+    out = honest_did_bounds(
+        {"synthetic": frame},
+        str(params["cutoff"]),
+        method=str(params.get("method") or "relative_magnitude"),
+        m_grid=grid,
+        ci_level=float(params.get("ci_level") or 0.95),
+        se=None if params.get("se") is None else float(params["se"]),
+        maxlags=None if params.get("maxlags") is None else int(params["maxlags"]),
+        horizon=None if params.get("horizon") is None else int(params["horizon"]),
+    )
+    written = _write_beside(path, "scm_honest_did.csv", out.table, index=False)
+
+    def finite(value: float) -> float | None:
+        number = float(value)
+        return number if math.isfinite(number) else None
+
+    points = [
+        {
+            "M": float(row.M),
+            "id_low": float(row.id_low),
+            "id_high": float(row.id_high),
+            "ci_low": float(row.ci_low),
+            "ci_high": float(row.ci_high),
+            "contains_zero_id": bool(row.contains_zero_id),
+            "contains_zero_ci": bool(row.contains_zero_ci),
+        }
+        for row in out.table.itertuples()
+    ]
+    return {
+        "path": written,
+        "table": _load({"path": written}),
+        "points": points,
+        "att": finite(out.att),
+        "se": finite(out.se),
+        "method": out.method,
+        "ci_level": float(out.ci_level),
+        "breakdown_m": finite(out.breakdown_m),
+        "breakdown_m_id": finite(out.breakdown_m_id),
+        "reference_scale": finite(out.reference_scale),
+        "pre_slope": finite(out.pre_slope),
+        "n_pre": int(out.n_pre),
+        "n_post": int(out.n_post),
+    }
+
+
 def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
     """Every unit fitted in turn as the treated unit: the Qt window's All Units batch.
 
@@ -3529,6 +3600,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "scm-screen",
             "prepare-panel",
             "select-donors",
+            "honest-did",
             "cv",
             "impute",
             "backtest",
@@ -3704,6 +3776,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scm_conformal": _scm_conformal,
     "scm_event_study": _scm_event_study,
     "scm_pre_trend": _scm_pre_trend,
+    "scm_honest_did": _scm_honest_did,
     "scm_loo": _scm_loo,
     "scm_uncertainty": _scm_uncertainty,
     "scm_similarity": _scm_similarity,

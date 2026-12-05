@@ -1269,6 +1269,73 @@ struct DonutChart: View {
     }
 }
 
+/// The HonestDiD sensitivity curve: the Imbens–Manski robust interval as a
+/// band, the identified set as dashed edges and the zero line, so where the
+/// band crosses zero — the breakdown magnitude — is read off directly.
+struct HonestDiDChart: View {
+    let points: [SCMHonestPoint]
+
+    var body: some View {
+        Chart {
+            RuleMark(y: .value("zero", 0))
+                .foregroundStyle(Theme.baseline)
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            ForEach(points) { point in
+                AreaMark(
+                    x: .value("M", point.m),
+                    yStart: .value("ci low", point.ciLow),
+                    yEnd: .value("ci high", point.ciHigh)
+                )
+                .foregroundStyle(Theme.series1.opacity(0.12))
+                LineMark(
+                    x: .value("M", point.m), y: .value("ci low", point.ciLow),
+                    series: .value("edge", "ci low")
+                )
+                .foregroundStyle(Theme.series1)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                LineMark(
+                    x: .value("M", point.m), y: .value("ci high", point.ciHigh),
+                    series: .value("edge", "ci high")
+                )
+                .foregroundStyle(Theme.series1)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                LineMark(
+                    x: .value("M", point.m), y: .value("id low", point.idLow),
+                    series: .value("edge", "id low")
+                )
+                .foregroundStyle(Theme.series2)
+                .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
+                LineMark(
+                    x: .value("M", point.m), y: .value("id high", point.idHigh),
+                    series: .value("edge", "id high")
+                )
+                .foregroundStyle(Theme.series2)
+                .lineStyle(StrokeStyle(lineWidth: 1.4, dash: [4, 3]))
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                    .foregroundStyle(Theme.gridline)
+                AxisValueLabel()
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.mutedText)
+            }
+        }
+        .frame(minHeight: 180)
+        .accessibilityLabel("HonestDiD robust interval and identified set across M")
+    }
+}
+
 // MARK: - Synthetic control
 
 struct SCMPanel: View {
@@ -1489,6 +1556,7 @@ struct SCMPanel: View {
             }
             allUnitsCard
             inferenceCard
+            honestDiDCard
             robustnessCard
             similarityCard
             screenCard
@@ -1754,6 +1822,97 @@ struct SCMPanel: View {
                         detail: language.text(
                             "\(model.scmUncertaintyPost) post-cutoff points",
                             "\(model.scmUncertaintyPost) 个截断后点"))
+                }
+            }
+        }
+    }
+
+    /// HonestDiD: how far the post-cutoff trend may depart from the
+    /// pre-period trend before the effect is indistinguishable from zero.
+    private var honestDiDCard: some View {
+        Card(
+            language.text("Trend-sensitivity bounds", "趋势敏感性界限"),
+            subtitle: language.text(
+                "Rambachan–Roth bounds: the departure magnitude M the estimated effect tolerates before zero enters its robust interval, so a conclusion resting on exact parallel trends can be read as fragile or firm.",
+                "Rambachan–Roth 界限：估计效应在零进入稳健区间前可容忍的偏离幅度 M；依赖严格平行趋势的结论由此可判为脆弱或稳健。")
+        ) {
+            FormRow(
+                language.text("Restriction", "约束类"),
+                help: language.text(
+                    "Relative magnitude bounds post-period first differences by M times the largest pre-period difference; level magnitude bounds level biases; smoothness bounds second differences, the class most plausible for a drifting trend.",
+                    "相对幅度以 M 倍最大前期一阶差分约束后期一阶差分；水平幅度约束水平偏差；平滑度约束二阶差分，最适合漂移趋势。")
+            ) {
+                Segments(
+                    label: language.text("Restriction", "约束类"),
+                    selection: $model.scmHonestMethod,
+                    options: [
+                        ("relative_magnitude", language.text("Relative", "相对")),
+                        ("level_magnitude", language.text("Level", "水平")),
+                        ("smoothness", language.text("Smooth", "平滑")),
+                    ])
+            }
+            FormRow(
+                language.text("Grid", "网格"),
+                help: language.text(
+                    "The robust interval's level, how many post-cutoff points to read (0 keeps every point), and optional comma-separated M values; empty uses the restriction class's own scale.",
+                    "稳健区间的置信水平、读取多少个截断后点（0 表示全部），以及可选的逗号分隔 M 值；留空用约束类自带的尺度。")
+            ) {
+                HStack(spacing: 10) {
+                    DecimalField(
+                        label: language.text("CI level", "置信水平"), value: $model.scmHonestCI)
+                    NumberStepper(
+                        label: language.text("Horizon", "视野"),
+                        value: $model.scmHonestHorizon, range: 0...1_000, step: 1)
+                    TextField(
+                        language.text("M grid, e.g. 0,0.5,1", "M 网格，如 0,0.5,1"),
+                        text: $model.scmHonestGrid
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 180)
+                }
+            }
+            ActionRow(
+                title: language.text("Bound the trend sensitivity", "计算趋势敏感性界限"),
+                symbol: "arrow.up.and.down.and.arrow.left.and.right",
+                hint: model.scmPath == nil
+                    ? language.text("Fit the counterfactual first", "请先拟合反事实") : "",
+                running: model.busy,
+                disabled: model.scmHonestParams() == nil || model.busy
+            ) {
+                Task { await model.runSCMHonestDiD() }
+            }
+            if !model.scmHonestPoints.isEmpty {
+                HonestDiDChart(points: model.scmHonestPoints)
+                TileGrid(minimum: 170) {
+                    StatTile(
+                        label: language.text("ATT", "ATT"),
+                        value: model.scmHonestATT.map { String(format: "%+.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("HAC standard error", "HAC 标准误"),
+                        value: model.scmHonestSE.map { String(format: "%.3f", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Breakdown M (robust CI)", "崩溃 M（稳健区间）"),
+                        value: model.scmHonestBreakdownM.map { String(format: "%.3g", $0) } ?? "—")
+                    StatTile(
+                        label: language.text("Breakdown M (identified set)", "崩溃 M（识别集）"),
+                        value: model.scmHonestBreakdownMID.map { String(format: "%.3g", $0) } ?? "—")
+                }
+                Text(
+                    language.text(
+                        "\(model.scmHonestPre) pre-period, \(model.scmHonestPost) post-period points; "
+                            + "M is measured against a pre-period scale of "
+                            + "\(model.scmHonestReference.map { String(format: "%.3g", $0) } ?? "—").",
+                        "前期 \(model.scmHonestPre) 点、后期 \(model.scmHonestPost) 点；"
+                            + "M 以前期尺度 \(model.scmHonestReference.map { String(format: "%.3g", $0) } ?? "—") 计量。")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                if let path = model.scmHonestPath {
+                    PathChip(
+                        path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
+                }
+                if let table = model.scmHonestTable {
+                    PreviewGrid(columns: table.columns, rows: table.preview)
                 }
             }
         }
