@@ -409,6 +409,193 @@ struct NetworkPanel: View {
             if let payload = model.networkSites, !payload.sites.isEmpty {
                 shares(payload)
             }
+            embeddingCard
+            if model.embedSites > 0 {
+                embeddingGeometry
+            }
+        }
+    }
+
+    /// The diagnostics answer "how many groups of behaviour are there" without
+    /// choosing one: a curve to read and a layout to look at.
+    private var embeddingCard: some View {
+        Card(
+            language.text("Site embedding diagnostics", "站点嵌入诊断"),
+            subtitle: language.text(
+                "Embeds each site's dynamics with Chronos-2, then reads how separated the space is: the silhouette curve against the number of groups, and the projection of the sites for the eye. No grouping is chosen for you.",
+                "用 Chronos-2 嵌入各站点的动力学，再读取该空间的分离程度：轮廓系数随组数的曲线，以及站点投影图。分组由你判断。")
+        ) {
+            FormRow(language.text("Pooled table", "面板表格")) {
+                Text(model.networkPanelPath ?? language.text("choose it above", "请在上方选择"))
+                    .font(.callout.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(model.networkPanelPath == nil ? .secondary : .primary)
+            }
+            FormRow(
+                language.text("Columns", "列名"),
+                help: language.text(
+                    "The network card's date, site and value columns; empty falls back to date, ID and value.",
+                    "沿用网络卡的日期、站点与数值列；留空用 date、ID、value。")
+            ) {
+                Text(embedSchema)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            FormRow(
+                language.text("Context", "上下文长度"),
+                help: language.text(
+                    "The window each site's vector summarises; 0 takes the record's own length, capped at Chronos-2's 2048.",
+                    "每个站点向量概括的窗口；0 取记录自身长度，上限为 Chronos-2 的 2048。")
+            ) {
+                HStack(spacing: 8) {
+                    NumberStepper(
+                        label: language.text("Context", "上下文长度"),
+                        value: $model.embedContextLength, range: 0...4096, step: 256)
+                    Text(
+                        model.embedContextLength == 0
+                            ? language.text("auto", "自动") : "points"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            FormRow(
+                language.text("Group column", "分组列"),
+                help: language.text(
+                    "Optional: one label per site, used only to colour the projection. A site with two labels is refused.",
+                    "可选：每个站点一个标签，仅用于投影着色。同一站点有多个标签时会报错。")
+            ) {
+                TextField(
+                    language.text("kind (optional)", "类型（可选）"),
+                    text: $model.embedGroupCol
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.callout.monospaced())
+                .frame(maxWidth: 220)
+            }
+            FormRow(
+                language.text("Groups scored", "评分的组数"),
+                help: language.text(
+                    "The curve scores the silhouette at each group count from the first to the last, inclusive.",
+                    "曲线对从首到末（含）的每个组数计算轮廓系数。")
+            ) {
+                HStack(spacing: 8) {
+                    NumberStepper(
+                        label: language.text("From", "从"),
+                        value: $model.embedKMin, range: 2...50)
+                    Text("–").foregroundStyle(.secondary)
+                    NumberStepper(
+                        label: language.text("To", "到"),
+                        value: $model.embedKMax, range: 2...50)
+                }
+            }
+            FormRow(
+                language.text("Distance", "距离"),
+                help: language.text(
+                    "The metric the silhouette measures. Cosine suits vectors that were normalised first.",
+                    "轮廓系数使用的距离。先归一化的向量适合余弦距离。")
+            ) {
+                Segments(
+                    label: language.text("Distance", "距离"),
+                    selection: $model.embedMetric,
+                    options: [
+                        ("euclidean", language.text("Euclidean", "欧氏")),
+                        ("cosine", language.text("Cosine", "余弦")),
+                    ])
+            }
+            FormRow(
+                language.text("Projection", "投影"),
+                help: language.text(
+                    "PCA adds no dependency; UMAP keeps local neighbourhoods better, and needs umap-learn.",
+                    "PCA 无需额外依赖；UMAP 更好地保留局地邻域，需要 umap-learn。")
+            ) {
+                Segments(
+                    label: language.text("Projection", "投影"),
+                    selection: $model.embedProjection,
+                    options: [
+                        ("pca", "PCA"),
+                        ("umap", "UMAP"),
+                    ])
+            }
+            FormRow(language.text("Seed", "随机种子")) {
+                NumberStepper(
+                    label: language.text("Seed", "随机种子"),
+                    value: $model.embedSeed, range: 0...9999)
+            }
+            Rule()
+            ActionRow(
+                title: language.text("Embed the sites", "嵌入站点"),
+                symbol: Panel.network.symbol,
+                hint: embedHint,
+                disabled: model.embedSitesParams() == nil || model.busy
+            ) {
+                Task { await model.runEmbedSites() }
+            }
+        }
+    }
+
+    private var embedSchema: String {
+        let date = model.networkDateCol.isEmpty ? "date" : model.networkDateCol
+        let unit = model.networkUnitCol.isEmpty ? "ID" : model.networkUnitCol
+        let value = model.networkValueCol.isEmpty ? "value" : model.networkValueCol
+        return "\(date) · \(unit) · \(value)"
+    }
+
+    private var embedHint: String {
+        if model.networkPanelPath == nil {
+            return language.text("Choose a pooled table above", "请先在上方选择面板表格")
+        }
+        if model.embedKMax <= model.embedKMin {
+            return language.text(
+                "The last group count must exceed the first", "末组数必须大于首组数")
+        }
+        return ""
+    }
+
+    private var embeddingGeometry: some View {
+        Card(
+            language.text("Embedding geometry", "嵌入几何"),
+            subtitle: language.text(
+                "The projection is a view of the vectors, not a statistic: component signs may mirror between runs, while distances and neighbourhoods do not. The curve's peak is a reading, not a verdict.",
+                "投影是向量的视图而不是统计量：分量的正负可能在不同运行间镜像，距离与邻域不变。曲线峰值仅供解读，不是结论。")
+        ) {
+            TileGrid {
+                StatTile(
+                    label: language.text("Sites", "站点"),
+                    value: model.embedSites.formatted())
+                StatTile(
+                    label: language.text("Dimensions", "维度"),
+                    value: model.embedDims.formatted())
+                StatTile(
+                    label: language.text("Groups scored", "评分组数"),
+                    value: model.embedKScores.formatted())
+                StatTile(
+                    label: language.text("Context", "上下文"),
+                    value: model.embedContextUsed.formatted(),
+                    detail: language.text("points", "个点"))
+            }
+            Text(language.text("Projection", "投影"))
+                .font(.callout.weight(.semibold))
+            EmbeddingScatter(points: model.embedPoints, groups: model.embedGroups)
+            if let curve = model.embedSilhouette {
+                Text(language.text("Silhouette against group count", "轮廓系数随组数"))
+                    .font(.callout.weight(.semibold))
+                SeriesChart(
+                    payload: curve,
+                    names: curve.drawable(["silhouette"], limit: 1),
+                    language: language,
+                    context: [])
+            }
+            if let path = model.embedVectorsPath {
+                PathChip(path: path)
+            }
+            if let path = model.embedProjectionPath {
+                PathChip(path: path)
+            }
+            if let path = model.embedSilhouettePath {
+                PathChip(path: path)
+            }
         }
     }
 
@@ -455,6 +642,88 @@ struct NetworkPanel: View {
     private func variance(_ value: Double?) -> String {
         guard let value else { return "—" }
         return String(format: "%.3g", value)
+    }
+}
+
+/// The sites' projection: one point per site, coloured by the analyst's own
+/// grouping when the table carried one, each annotated with its name while
+/// the panel is small enough to read.
+private struct EmbeddingScatter: View {
+    let points: [EmbedPoint]
+    let groups: [String]
+
+    private func color(_ group: String?) -> Color {
+        guard let group, let index = groups.firstIndex(of: group) else {
+            return Theme.series1
+        }
+        let palette = [Theme.series1, Theme.series2, Theme.series3]
+        return palette[index % palette.count]
+    }
+
+    /// The points' own extent, with a margin: the names above the marks are
+    /// annotations, not data, so they must not stretch the axis.
+    private var xDomain: ClosedRange<Double> { padded(points.map(\.x)) }
+    private var yDomain: ClosedRange<Double> { padded(points.map(\.y)) }
+
+    private func padded(_ values: [Double]) -> ClosedRange<Double> {
+        guard let low = values.min(), let high = values.max() else { return -1...1 }
+        if low == high { return (low - 1)...(high + 1) }
+        let pad = (high - low) * 0.1
+        return (low - pad)...(high + pad)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if groups.count > 1 {
+                Flow {
+                    ForEach(groups, id: \.self) { name in
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(color(name))
+                                .frame(width: 8, height: 8)
+                            Text(name)
+                                .font(.caption)
+                                .foregroundStyle(Theme.mutedText)
+                        }
+                    }
+                }
+            }
+            Chart(points) { point in
+                PointMark(
+                    x: .value("component 1", point.x),
+                    y: .value("component 2", point.y)
+                )
+                .foregroundStyle(color(point.group))
+                .symbolSize(52)
+                .annotation(position: .top, spacing: 2) {
+                    if points.count <= 20 {
+                        Text(point.site)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.mutedText)
+                    }
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 5)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Theme.gridline)
+                    AxisValueLabel()
+                        .font(.caption2.monospacedDigit())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Theme.gridline)
+                    AxisValueLabel()
+                        .font(.caption2.monospacedDigit())
+                }
+            }
+            .chartXScale(domain: xDomain)
+            .chartYScale(domain: yDomain)
+            .chartXAxisLabel("component 1")
+            .chartYAxisLabel("component 2")
+        }
     }
 }
 

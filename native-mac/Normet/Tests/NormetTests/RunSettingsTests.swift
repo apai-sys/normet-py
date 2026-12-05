@@ -2102,6 +2102,61 @@ struct RunSettingsTests {
         #expect(from.count == 10 && to.count == 10 && from < to)
     }
 
+    @Test func the_site_embedding_reads_the_network_table_and_names_its_dials() throws {
+        let model = model()
+        // The pooled table is the network page's; without it there is
+        // nothing to embed, and an inverted group range is not a run.
+        #expect(model.embedSitesParams() == nil)
+        model.networkPanelPath = "/tmp/panel.csv"
+        model.networkDateCol = "day"
+        model.networkUnitCol = "site"
+        model.networkValueCol = "pm"
+        let base = try #require(model.embedSitesParams())
+        #expect(base["path"] == .string("/tmp/panel.csv"))
+        #expect(base["date_col"] == .string("day"))
+        #expect(base["site_col"] == .string("site"))
+        #expect(base["value_col"] == .string("pm"))
+        #expect(base["k_range"] == .string("2,11"))
+        #expect(base["metric"] == .string("euclidean"))
+        #expect(base["projection"] == .string("pca"))
+        #expect(base["seed"] == .int(0))
+        // Auto context, no grouping column and the engine's own device are
+        // left out rather than sent as empty strings.
+        #expect(base["context_length"] == nil && base["group_col"] == nil)
+        #expect(base["device"] == nil)
+
+        model.embedContextLength = 512
+        model.embedGroupCol = "kind"
+        model.embedKMin = 2
+        model.embedKMax = 6
+        model.embedMetric = "cosine"
+        model.embedProjection = "umap"
+        model.embedSeed = 3
+        model.chronosDevice = "cpu"
+        let tuned = try #require(model.embedSitesParams())
+        #expect(tuned["context_length"] == .int(512))
+        #expect(tuned["group_col"] == .string("kind"))
+        #expect(tuned["k_range"] == .string("2,6"))
+        #expect(tuned["metric"] == .string("cosine"))
+        #expect(tuned["projection"] == .string("umap"))
+        #expect(tuned["seed"] == .int(3))
+        #expect(tuned["device"] == .string("cpu"))
+
+        model.embedKMin = 8
+        model.embedKMax = 4
+        #expect(model.embedSitesParams() == nil)
+
+        // The vectors CSV is a printable result once one exists: the print
+        // figure re-draws it, reading its settings from the summary beside it.
+        model.embedVectorsPath = "/runs/embedding/embedding_vectors.csv"
+        model.figureKind = "embedding"
+        #expect(model.availableFigureKinds.contains("embedding"))
+        let request = try #require(model.figureRequest())
+        #expect(request[0] == "figure")
+        #expect(request[1] == "/runs/embedding/embedding_vectors.csv")
+        #expect(request.contains("embedding"))
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

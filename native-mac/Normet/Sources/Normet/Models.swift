@@ -1174,6 +1174,35 @@ struct AttentionShare: Identifiable, Sendable, Equatable, Codable {
 }
 
 
+/// One site in the embedding projection: its two components, and the
+/// analyst's grouping label when the pooled table carried one.
+struct EmbedPoint: Identifiable, Sendable, Equatable, Codable {
+    var id: String { site }
+    var site: String
+    var x: Double
+    var y: Double
+    var group: String?
+
+    init(site: String, x: Double, y: Double, group: String?) {
+        self.site = site
+        self.x = x
+        self.y = y
+        self.group = group
+    }
+
+    init?(_ value: JSONValue) {
+        guard let object = value.objectValue,
+              let site = object["site"]?.stringValue,
+              let x = object["x"]?.doubleValue,
+              let y = object["y"]?.doubleValue
+        else { return nil }
+        self.site = site
+        self.x = x
+        self.y = y
+        self.group = object["group"]?.stringValue
+    }
+}
+
 /// One site of a network fit: its share of normalised variance.
 struct NetworkSite: Sendable, Identifiable, Equatable {
     var id: String { site }

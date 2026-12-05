@@ -223,6 +223,7 @@ struct ReportPanel: View {
         case "decomposition": return language.text("Decomposition", "分解")
         case "imputation": return language.text("Gap imputation", "缺失填补")
         case "clusters": return language.text("Air-mass clusters", "气团聚类")
+        case "embedding": return language.text("Site embedding", "站点嵌入")
         default: return kind
         }
     }

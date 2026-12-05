@@ -1950,7 +1950,7 @@ def _build_cli() -> Any:
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option(
         "--kind",
-        type=click.Choice(["normalise", "decomposition", "imputation", "clusters"]),
+        type=click.Choice(["normalise", "decomposition", "imputation", "clusters", "embedding"]),
         default="normalise",
         help="Which result the figure draws.",
     )
@@ -2021,6 +2021,44 @@ def _build_cli() -> Any:
         elif kind == "imputation":
             drawn = plotting.plot_imputation(df, title=title)
             fig = getattr(drawn, "figure", drawn)
+        elif kind == "embedding":
+            import numpy as np
+
+            from .. import plot_embedding_diagnostics
+
+            dims = [str(c) for c in df.columns if str(c).startswith("dim_")]
+            if "site" not in df.columns or not dims:
+                raise click.UsageError(
+                    "--kind embedding wants the vectors CSV embed-sites writes "
+                    "(site and dim_* columns)"
+                )
+            sidecar = Path(cfg["input"]).with_name("embedding_summary.json")
+            meta: dict[str, Any] = {}
+            if sidecar.exists():
+                loaded = json.loads(sidecar.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            sites = [str(site) for site in df["site"]]
+            vectors = {
+                site: np.asarray(row, dtype=float)
+                for site, row in zip(sites, df[dims].to_numpy(dtype=float), strict=True)
+            }
+            groups: list[str] | None = None
+            if "group" in df.columns:
+                group_labels = ["" if pd.isna(g) else str(g) for g in df["group"]]
+                if any(group_labels):
+                    groups = group_labels
+            bounds = meta.get("k_range") or [2, 11]
+            lo, hi = int(bounds[0]), int(bounds[1])
+            fig = plot_embedding_diagnostics(
+                vectors,
+                method=str(meta.get("projection") or "pca"),
+                k_range=range(lo, hi + 1),
+                metric=str(meta.get("metric") or "euclidean"),
+                seed=int(meta.get("seed") or 0),
+                groups=groups,
+                title=title,
+            )
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")
@@ -3770,6 +3808,230 @@ def _build_cli() -> Any:
             f"covariates={100 * covariate_share:.1f} %, "
             f"{n_layers} layers, patches "
             f"{context_patches}/{output_patches} -> {out_dir}"
+        )
+
+    # ---- site embeddings and their diagnostics ----
+    def _k_bounds(value: Any, default: tuple[int, int]) -> tuple[int, int]:
+        """The group counts to score, from ``LO,HI`` (inclusive) or a YAML pair."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default
+        if isinstance(value, (list, tuple)):
+            parts = [str(part) for part in value]
+        else:
+            parts = _split_csv(value) or []
+        if len(parts) != 2:
+            raise click.UsageError("--k-range needs two values LO,HI (inclusive)")
+        lo, hi = int(parts[0]), int(parts[1])
+        if lo < 2 or hi < lo:
+            raise click.UsageError("--k-range needs 2 <= LO <= HI")
+        return lo, hi
+
+    def _first_stamp_column(df: pd.DataFrame) -> str | None:
+        """The column a long table keeps its timestamps in, by the usual names."""
+        names = {"date", "time", "datetime", "timestamp"}
+        return next((str(c) for c in df.columns if str(c).lower() in names), None)
+
+    def _site_groups(df: pd.DataFrame, site_col: str, group_col: str) -> dict[str, str]:
+        """One group label per site, refusing an ambiguous column.
+
+        ``groups`` colours the diagnostic figure; a site that carries two
+        labels would be drawn in the wrong place under either one, so the
+        column is read strictly rather than collapsed.
+        """
+        for name in (site_col, group_col):
+            if name not in df.columns:
+                raise click.UsageError(f"no column {name!r} in the table")
+        labels: dict[str, str] = {}
+        for site, frame in df.groupby(site_col, dropna=False):
+            values = sorted({str(value) for value in frame[group_col].dropna().unique()})
+            if not values:
+                raise click.UsageError(f"site {site!r} has no {group_col!r} label")
+            if len(values) > 1:
+                raise click.UsageError(
+                    f"site {site!r} carries several {group_col!r} labels: {values}"
+                )
+            labels[str(site)] = values[0]
+        return labels
+
+    @cli.command("embed-sites")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--site-col", "site_col", default=None, help="Site identifier column. Default: ID."
+    )
+    @click.option("--value-col", "value_col", default=None, help="Series to embed. Default: value.")
+    @click.option("--date-col", "date_col", default=None)
+    @click.option(
+        "--context-length",
+        "context_length",
+        type=int,
+        default=None,
+        help="Context window in points; 0 or omitted takes min(2048, the record).",
+    )
+    @click.option("--batch-size", "batch_size", type=int, default=None)
+    @click.option(
+        "--min-coverage",
+        "min_coverage",
+        type=float,
+        default=None,
+        help="Minimum observed fraction of the context. Default: 0.1.",
+    )
+    @click.option("--device", default=None)
+    @click.option(
+        "--group-col",
+        "group_col",
+        default=None,
+        help="Optional column carrying one grouping label per site (colours the figure).",
+    )
+    @click.option(
+        "--k-range",
+        "k_range",
+        default=None,
+        help="LO,HI group counts to score, inclusive. Default: 2,11.",
+    )
+    @click.option("--metric", default=None, help="Silhouette distance. Default: euclidean.")
+    @click.option(
+        "--projection",
+        default=None,
+        help="'pca' (no extra dependency) or 'umap'. Default: pca.",
+    )
+    @click.option("--components", "components", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option(
+        "--figure",
+        "figure_path",
+        type=click.Path(path_type=Path),
+        default=None,
+        help="Optional diagnostic figure (projection and silhouette curve).",
+    )
+    @click.option(
+        "--out",
+        "out_path",
+        type=click.Path(path_type=Path, file_okay=False),
+        required=True,
+        help="Output folder for the vectors, projection, curve and summary.",
+    )
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def embed_sites_cmd(input: Path, **opts: Any) -> None:
+        """Embed every site's dynamics and read how separated they are.
+
+        ``nm.embed_multisite`` gives one Chronos-2 vector per site; the
+        silhouette curve (``nm.silhouette_curve``) scores separation against
+        the number of groups, and the projection (``nm.embedding_projection``)
+        lays the sites out for the eye. Neither recommends a grouping: the
+        curve is a reading, and the memberships are discarded before scoring.
+        """
+        import numpy as np
+
+        from .. import embed_multisite, embedding_projection, silhouette_curve
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        site_col = str(cfg.get("site_col") or "ID")
+        value_col = str(cfg.get("value_col") or "value")
+        df = _load_table(input)
+        date_col = str(cfg.get("date_col") or "date")
+        for name in (site_col, value_col):
+            if name not in df.columns:
+                raise click.UsageError(f"no column {name!r} in {input}")
+        if date_col not in df.columns:
+            date_col = _first_stamp_column(df) or ""
+        if not date_col:
+            raise click.UsageError(f"no timestamp column in {input}; pass --date-col")
+        stamps = pd.to_datetime(df[date_col], errors="coerce").dropna()
+        points = int(stamps.nunique())
+        context = cfg.get("context_length")
+        context_length = min(2048, points) if context in (None, 0, "0", "") else int(context)
+        batch_size = _cfg_int(cfg, "batch_size", 32)
+        coverage = cfg.get("min_coverage")
+        min_coverage = 0.1 if coverage is None else float(coverage)
+        groups: list[str] | None = None
+        group_col = str(cfg.get("group_col") or "").strip()
+        group_of: dict[str, str] = {}
+        if group_col:
+            group_of = _site_groups(df, site_col, group_col)
+        vectors = embed_multisite(
+            df,
+            site_col,
+            value_col,
+            date_col=date_col,
+            context_length=context_length,
+            batch_size=batch_size,
+            device=cfg.get("device") or None,
+            min_coverage=min_coverage,
+        )
+        if len(vectors) < 2:
+            raise click.UsageError(
+                f"embedding needs at least two sites; {input} has {len(vectors)}"
+            )
+        sites = [str(site) for site in vectors]
+        if group_of:
+            groups = [group_of[site] for site in sites]
+        lo, hi = _k_bounds(cfg.get("k_range"), (2, 11))
+        metric = str(cfg.get("metric") or "euclidean")
+        method = str(cfg.get("projection") or "pca")
+        components = _cfg_int(cfg, "components", 2)
+        seed = _cfg_int(cfg, "seed", 0)
+        curve = silhouette_curve(vectors, k_range=range(lo, hi + 1), metric=metric, seed=seed)
+        projected = np.asarray(
+            embedding_projection(vectors, method=method, n_components=components, seed=seed),
+            dtype=float,
+        )
+        matrix = np.vstack([np.asarray(vector, dtype=float) for vector in vectors.values()])
+        out_dir = Path(cfg["out_path"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        vectors_path = out_dir / "embedding_vectors.csv"
+        projection_path = out_dir / "embedding_projection.csv"
+        silhouette_path = out_dir / "silhouette_curve.csv"
+        summary_path = out_dir / "embedding_summary.json"
+        frame = pd.DataFrame(matrix, columns=[f"dim_{i}" for i in range(matrix.shape[1])])
+        frame.insert(0, "site", sites)
+        if groups is not None:
+            frame.insert(1, "group", groups)
+        frame.to_csv(vectors_path, index=False)
+        layout = pd.DataFrame(
+            projected, columns=[f"component_{i + 1}" for i in range(projected.shape[1])]
+        )
+        layout.insert(0, "site", sites)
+        if groups is not None:
+            layout.insert(1, "group", groups)
+        layout.to_csv(projection_path, index=False)
+        curve.to_csv(silhouette_path, index=False)
+        summary = {
+            "sites": len(sites),
+            "dims": int(matrix.shape[1]),
+            "context_length": context_length,
+            "batch_size": batch_size,
+            "min_coverage": min_coverage,
+            "k_range": [lo, hi],
+            "metric": metric,
+            "projection": method,
+            "components": components,
+            "seed": seed,
+            "groups": sorted(set(groups)) if groups is not None else [],
+        }
+        summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        if cfg.get("figure_path"):
+            import matplotlib
+            import matplotlib.pyplot as plt
+
+            matplotlib.use("Agg", force=True)
+
+            from .. import plot_embedding_diagnostics
+
+            drawn = plot_embedding_diagnostics(
+                vectors,
+                method=method,
+                k_range=range(lo, hi + 1),
+                metric=metric,
+                seed=seed,
+                groups=groups,
+            )
+            figure_out = Path(cfg["figure_path"])
+            figure_out.parent.mkdir(parents=True, exist_ok=True)
+            drawn.savefig(figure_out, dpi=150, bbox_inches="tight")
+            plt.close(drawn)
+        click.echo(
+            f"[embed-sites] {len(sites)} sites x {matrix.shape[1]} dims, "
+            f"context {context_length}, K {lo}-{hi} -> {out_dir}"
         )
 
     @cli.command("uncertainty")

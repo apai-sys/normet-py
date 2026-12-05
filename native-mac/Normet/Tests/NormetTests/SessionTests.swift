@@ -178,6 +178,13 @@ struct SessionTests {
         state.attentionHorizon = 24
         state.attentionPastOnly = "ws"
         state.attentionLayers = "0,1"
+        state.embedContextLength = 512
+        state.embedGroupCol = "kind"
+        state.embedKMin = 2
+        state.embedKMax = 6
+        state.embedMetric = "cosine"
+        state.embedProjection = "umap"
+        state.embedSeed = 3
         state.uncertaintyModels = 8
         state.uncertaintyBackend = "flaml"
         state.uncertaintyResample = "ws, temp"
@@ -476,6 +483,26 @@ struct SessionTests {
         state.attentionContextPatches = 4
         state.attentionOutputPatches = 2
         state.attentionAnchorUsed = "2023-01-01"
+        state.embedVectorsPath = "/runs/embedding/embedding_vectors.csv"
+        state.embedSilhouettePath = "/runs/embedding/silhouette_curve.csv"
+        state.embedProjectionPath = "/runs/embedding/embedding_projection.csv"
+        state.embedSummaryPath = "/runs/embedding/embedding_summary.json"
+        state.embedSites = 8
+        state.embedDims = 768
+        state.embedKScores = 5
+        state.embedContextUsed = 512
+        state.embedPoints = [
+            EmbedPoint(site: "A", x: 0.1, y: -0.2, group: "urban")
+        ]
+        state.embedGroups = ["urban", "rural"]
+        state.embedSilhouette = SeriesPayload(
+            .object([
+                "path": .string("/runs/embedding/silhouette_curve.csv"),
+                "rows": .int(2),
+                "shown": .int(2),
+                "x": .array([.string("2"), .string("3")]),
+                "columns": .object(["silhouette": .array([.double(0.5), .double(0.2)])]),
+            ]))!
         state.stationListPath = "/runs/stations/stations-abcd1234.csv"
         state.stationListRows = 42
         state.stationDataPath = "/runs/stations/station_data-abcd1234.csv"
@@ -530,6 +557,13 @@ struct SessionTests {
         #expect(json["attentionAnchor"] as? String == "2023-01-01")
         #expect(json["attentionHorizon"] as? Int == 24)
         #expect(json["attentionLayers"] as? String == "0,1")
+        #expect(json["embedContextLength"] as? Int == 512)
+        #expect(json["embedGroupCol"] as? String == "kind")
+        #expect(json["embedKMin"] as? Int == 2)
+        #expect(json["embedKMax"] as? Int == 6)
+        #expect(json["embedMetric"] as? String == "cosine")
+        #expect(json["embedProjection"] as? String == "umap")
+        #expect(json["embedSeed"] as? Int == 3)
         #expect(json["benchFrequency"] as? String == "30min")
         #expect(json["benchWMKind"] as? String == "sweep")
         #expect(json["benchWMLambdas"] as? String == "0, 0.5")
@@ -690,6 +724,18 @@ struct SessionTests {
         #expect(json["attentionTargetShare"] as? Double == 0.7)
         #expect(json["attentionCovariateShare"] as? Double == 0.3)
         #expect(json["attentionAnchorUsed"] as? String == "2023-01-01")
+        #expect(
+            json["embedVectorsPath"] as? String
+                == "/runs/embedding/embedding_vectors.csv")
+        #expect(json["embedSites"] as? Int == 8)
+        #expect(json["embedDims"] as? Int == 768)
+        #expect(json["embedContextUsed"] as? Int == 512)
+        let points = try #require(json["embedPoints"] as? [[String: Any]])
+        #expect(points.first?["site"] as? String == "A")
+        #expect(points.first?["group"] as? String == "urban")
+        #expect(json["embedGroups"] as? [String] == ["urban", "rural"])
+        let silhouette = try #require(json["embedSilhouette"] as? [String: Any])
+        #expect(silhouette["rows"] as? Int == 2)
         let groups = try #require(json["attentionGroups"] as? [[String: Any]])
         #expect(groups.first?["variable"] as? String == "PM2.5")
         #expect(groups.first?["share"] as? Double == 0.7)
@@ -739,6 +785,13 @@ struct SessionTests {
         #expect(state.attentionPath == nil && state.attentionGroups == [])
         #expect(state.attentionTimeSeries == nil && state.attentionTargetShare == nil)
         #expect(state.attentionNLayers == 0 && state.attentionAnchorUsed == "")
+        #expect(state.embedContextLength == 0 && state.embedGroupCol == "")
+        #expect(state.embedKMin == 2 && state.embedKMax == 11)
+        #expect(state.embedMetric == "euclidean" && state.embedProjection == "pca")
+        #expect(state.embedSeed == 0 && state.embedVectorsPath == nil)
+        #expect(
+            state.embedPoints.isEmpty && state.embedGroups.isEmpty
+                && state.embedSilhouette == nil)
         #expect(state.crossfitFolds == 5)
         #expect(!state.normaliseAuto && state.normaliseConvergenceMetric == "series")
         #expect(

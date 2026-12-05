@@ -564,6 +564,28 @@ final class AppModel {
     var networkFactors: Int = 1
     var networkSites: NetworkPayload?
 
+    // The Network page's embedding diagnostics, on the same pooled table:
+    // Chronos-2 vectors per site, their silhouette curve and projection.
+    /// 0 takes the record's own length, capped at 2048.
+    var embedContextLength: Int = 0
+    var embedGroupCol: String = ""
+    var embedKMin: Int = 2
+    var embedKMax: Int = 11
+    var embedMetric: String = "euclidean"
+    var embedProjection: String = "pca"
+    var embedSeed: Int = 0
+    var embedVectorsPath: String?
+    var embedSilhouettePath: String?
+    var embedProjectionPath: String?
+    var embedSummaryPath: String?
+    var embedSites: Int = 0
+    var embedDims: Int = 0
+    var embedKScores: Int = 0
+    var embedContextUsed: Int = 0
+    var embedPoints: [EmbedPoint] = []
+    var embedGroups: [String] = []
+    var embedSilhouette: SeriesPayload?
+
     // A rendered HTML report of a run archive
     var reportRun: String?
     var reportTitle: String = ""
@@ -1607,6 +1629,21 @@ final class AppModel {
                 self.attentionAnchorUsed = state.attentionAnchorUsed
                 self.attentionGroupTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
+            }
+        }
+        if let path = state.embedVectorsPath, exists(path) {
+            await perform {
+                self.embedVectorsPath = path
+                self.embedSilhouettePath = state.embedSilhouettePath
+                self.embedProjectionPath = state.embedProjectionPath
+                self.embedSummaryPath = state.embedSummaryPath
+                self.embedSites = state.embedSites
+                self.embedDims = state.embedDims
+                self.embedKScores = state.embedKScores
+                self.embedContextUsed = state.embedContextUsed
+                self.embedPoints = state.embedPoints
+                self.embedGroups = state.embedGroups
+                self.embedSilhouette = state.embedSilhouette
             }
         }
         if let path = state.stationListPath, exists(path) {
@@ -4356,6 +4393,53 @@ final class AppModel {
         }
     }
 
+    /// The site embedding card's parameters: the same pooled table and schema
+    /// the network fit names. The k range must be real (2 <= LO < HI), or the
+    /// card is offered disabled rather than failing after the embedding pass.
+    func embedSitesParams() -> [String: JSONValue]? {
+        guard let path = networkPanelPath, embedKMin >= 2, embedKMax > embedKMin else {
+            return nil
+        }
+        var params: [String: JSONValue] = [
+            "path": .string(path),
+            "k_range": .string("\(embedKMin),\(embedKMax)"),
+            "metric": .string(embedMetric),
+            "projection": .string(embedProjection),
+            "seed": .int(embedSeed),
+        ]
+        let date = networkDateCol.trimmingCharacters(in: .whitespaces)
+        let unit = networkUnitCol.trimmingCharacters(in: .whitespaces)
+        let value = networkValueCol.trimmingCharacters(in: .whitespaces)
+        let group = embedGroupCol.trimmingCharacters(in: .whitespaces)
+        if !date.isEmpty { params["date_col"] = .string(date) }
+        if !unit.isEmpty { params["site_col"] = .string(unit) }
+        if !value.isEmpty { params["value_col"] = .string(value) }
+        if !group.isEmpty { params["group_col"] = .string(group) }
+        if embedContextLength > 0 {
+            params["context_length"] = .int(embedContextLength)
+        }
+        if chronosDevice != "auto" { params["device"] = .string(chronosDevice) }
+        return params
+    }
+
+    func runEmbedSites() async {
+        guard let params = embedSitesParams() else { return }
+        await perform {
+            let raw = try await self.call("embed_sites", params)
+            self.embedVectorsPath = raw["path"]?.stringValue
+            self.embedSilhouettePath = raw["silhouette_path"]?.stringValue
+            self.embedProjectionPath = raw["projection_path"]?.stringValue
+            self.embedSummaryPath = raw["summary_path"]?.stringValue
+            self.embedSites = raw["sites"]?.intValue ?? 0
+            self.embedDims = raw["dims"]?.intValue ?? 0
+            self.embedKScores = raw["k_scores"]?.intValue ?? 0
+            self.embedContextUsed = raw["context_length"]?.intValue ?? 0
+            self.embedPoints = raw["points"]?.arrayValue?.compactMap(EmbedPoint.init) ?? []
+            self.embedGroups = raw["groups"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            self.embedSilhouette = SeriesPayload(raw["silhouette"] ?? .null)
+        }
+    }
+
     // MARK: - Report
 
     func useReportRun(_ path: String) {
@@ -4391,6 +4475,7 @@ final class AppModel {
         if decompositionPath != nil { kinds.append("decomposition") }
         if imputePath != nil { kinds.append("imputation") }
         if clusterCentroidsPath != nil { kinds.append("clusters") }
+        if embedVectorsPath != nil { kinds.append("embedding") }
         return kinds
     }
 
@@ -4405,6 +4490,7 @@ final class AppModel {
         case "decomposition": return decompositionPath
         case "imputation": return imputePath
         case "clusters": return clusterCentroidsPath
+        case "embedding": return embedVectorsPath
         default: return nil
         }
     }
@@ -4657,6 +4743,17 @@ final class AppModel {
         attentionContextPatches = 0
         attentionOutputPatches = 0
         attentionAnchorUsed = ""
+        embedVectorsPath = nil
+        embedSilhouettePath = nil
+        embedProjectionPath = nil
+        embedSummaryPath = nil
+        embedSites = 0
+        embedDims = 0
+        embedKScores = 0
+        embedContextUsed = 0
+        embedPoints = []
+        embedGroups = []
+        embedSilhouette = nil
         uncertaintyText = ""
         multiscaleSeries = nil
         multiscaleBands = []

@@ -3004,3 +3004,128 @@ def test_the_chronos_dependence_and_attention_read_the_live_model(bridge, monkey
     )
     with pytest.raises(ValueError, match="timestamp"):
         bridge._chronos_pdp({"path": str(tmp_path / "no_date.csv"), "target": "PM2.5"})
+
+
+def test_the_site_embedding_scores_the_pooled_table_and_writes_the_folder(
+    bridge, tmp_path, monkeypatch
+):
+    """The app's embedding card: vectors, silhouette curve, projection.
+
+    The pooled table's own columns reach embed_multisite, the context length
+    defaults to the record's own length (capped at 2048), and the reply
+    carries the projection points and the curve for the native charts, with
+    every file kept in the folder the app names.
+    """
+    import json
+
+    import normet
+
+    idx = pd.date_range("2024-01-01", periods=40, freq="h")
+    rows = []
+    for site, kind in (("A", "urban"), ("B", "urban"), ("C", "rural"), ("D", "rural")):
+        rows.append(
+            pd.DataFrame({"date": idx, "site": site, "kind": kind, "pm": np.linspace(1.0, 2.0, 40)})
+        )
+    src = tmp_path / "panel.csv"
+    pd.concat(rows, ignore_index=True).to_csv(src, index=False)
+
+    seen: dict[str, object] = {}
+    vectors = {
+        "A": np.array([1.0, 0.0, 0.5]),
+        "B": np.array([0.9, 0.1, 0.4]),
+        "C": np.array([0.0, 1.0, 0.5]),
+        "D": np.array([0.1, 0.9, 0.6]),
+    }
+
+    def fake_embed(df, site_col, value_col, **kwargs):
+        seen["embed"] = {"site_col": site_col, "value_col": value_col, **kwargs}
+        return dict(vectors)
+
+    def fake_curve(data, **kwargs):
+        seen["curve"] = {"sites": list(data), **kwargs}
+        return pd.DataFrame({"k": [2, 3], "silhouette": [0.55, np.nan]})
+
+    def fake_projection(data, **kwargs):
+        seen["projection"] = {"sites": list(data), **kwargs}
+        return np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0]])
+
+    monkeypatch.setattr(normet, "embed_multisite", fake_embed)
+    monkeypatch.setattr(normet, "silhouette_curve", fake_curve)
+    monkeypatch.setattr(normet, "embedding_projection", fake_projection)
+
+    folder = tmp_path / "embedding"
+    reply = bridge._embed_sites(
+        {
+            "path": str(src),
+            "site_col": "site",
+            "value_col": "pm",
+            "group_col": "kind",
+            "k_range": "2,3",
+            "metric": "cosine",
+            "projection": "umap",
+            "seed": 5,
+            "folder": str(folder),
+        }
+    )
+    embed = seen["embed"]
+    assert embed["site_col"] == "site" and embed["value_col"] == "pm"
+    assert embed["date_col"] == "date"
+    assert embed["context_length"] == 40
+    assert embed["min_coverage"] == 0.1
+    assert list(seen["curve"]["k_range"]) == [2, 3]
+    assert seen["curve"]["metric"] == "cosine"
+    assert seen["projection"]["method"] == "umap"
+    assert reply["sites"] == 4 and reply["dims"] == 3
+    assert reply["context_length"] == 40 and reply["k_scores"] == 2
+    assert [point["site"] for point in reply["points"]] == ["A", "B", "C", "D"]
+    assert [point["group"] for point in reply["points"]] == ["urban", "urban", "rural", "rural"]
+    assert reply["groups"] == ["rural", "urban"]
+    assert reply["silhouette"]["x"] == ["2", "3"]
+    assert reply["silhouette"]["columns"]["silhouette"] == [0.55, None]
+    assert reply["table"]["columns"][:2] == ["site", "group"]
+    for name in (
+        "embedding_vectors.csv",
+        "embedding_projection.csv",
+        "silhouette_curve.csv",
+        "embedding_summary.json",
+    ):
+        assert (folder / name).exists()
+    summary = json.loads((folder / "embedding_summary.json").read_text())
+    assert summary["k_range"] == [2, 3]
+    assert summary["projection"] == "umap"
+    assert summary["groups"] == ["rural", "urban"]
+
+
+def test_the_site_embedding_refuses_an_ambiguous_group_column(bridge, tmp_path, monkeypatch):
+    """A site with two labels would be coloured under one it does not have."""
+    import normet
+
+    idx = pd.date_range("2024-01-01", periods=8, freq="h")
+    frame = pd.DataFrame(
+        {
+            "date": list(idx) + list(idx),
+            "site": ["A"] * 8 + ["B"] * 8,
+            "kind": ["urban"] * 8 + ["rural"] * 4 + ["urban"] * 4,
+            "pm": np.arange(16.0),
+        }
+    )
+    src = tmp_path / "ambiguous.csv"
+    frame.to_csv(src, index=False)
+    monkeypatch.setattr(
+        normet,
+        "embed_multisite",
+        lambda *args, **kwargs: {"A": np.array([1.0, 0.0]), "B": np.array([0.0, 1.0])},
+    )
+    with pytest.raises(ValueError, match="several.*labels"):
+        bridge._embed_sites(
+            {"path": str(src), "site_col": "site", "value_col": "pm", "group_col": "kind"}
+        )
+
+
+def test_the_site_embedding_needs_a_timestamp_column(bridge, tmp_path):
+    """The long-to-wide pivot is on a shared time axis, so the table must say when."""
+    frame = pd.DataFrame({"site": ["A", "A", "B", "B"], "pm": [1.0, 2.0, 3.0, 4.0]})
+    src = tmp_path / "untimed.csv"
+    frame.to_csv(src, index=False)
+    with pytest.raises(ValueError, match="timestamp"):
+        bridge._embed_sites({"path": str(src), "site_col": "site", "value_col": "pm"})

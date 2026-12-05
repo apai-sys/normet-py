@@ -1031,6 +1031,157 @@ def _network(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _site_group_labels(df: Any, site_col: str, group_col: str) -> dict[str, str]:
+    """One grouping label per site, refusing a site that carries two.
+
+    The labels only colour the diagnostic projection; an ambiguous column
+    would draw a site under a label it does not have, so it is refused.
+    """
+    if site_col not in df.columns or group_col not in df.columns:
+        raise ValueError(f"no column {group_col!r} in the table")
+    labels: dict[str, str] = {}
+    for site, frame in df.groupby(site_col, dropna=False):
+        values = sorted({str(v) for v in frame[group_col].dropna().unique()})
+        if not values:
+            raise ValueError(f"site {site!r} has no {group_col!r} label")
+        if len(values) > 1:
+            raise ValueError(f"site {site!r} carries several {group_col!r} labels: {values}")
+        labels[str(site)] = values[0]
+    return labels
+
+
+def _embed_sites(params: dict[str, Any]) -> dict[str, Any]:
+    """Embed every site's dynamics and score how separated they are.
+
+    ``embed_multisite`` gives one Chronos-2 vector per site; the silhouette
+    curve asks how many groups of behaviour the space roughly carries and the
+    projection lays the sites out for the eye. No membership and no
+    recommended k leave this handler: the curve is a reading.
+    """
+    import numpy as np
+    import pandas as pd
+
+    from normet import embed_multisite, embedding_projection, silhouette_curve
+
+    path = str(params["path"])
+    df = _read_table(path)
+    date_col = str(params.get("date_col") or "").strip() or _time_column(df) or ""
+    if not date_col:
+        raise ValueError(f"{path} has no timestamp column; pass date_col")
+    site_col = str(params.get("site_col") or "").strip() or "ID"
+    value_col = str(params.get("value_col") or "").strip() or "value"
+    for name in (site_col, value_col):
+        if name not in df.columns:
+            raise ValueError(f"no column {name!r} in {path}")
+    stamps = pd.to_datetime(df[date_col], errors="coerce").dropna()
+    n_points = int(stamps.nunique())
+    context = params.get("context_length")
+    context_length = min(2048, n_points) if context in (None, 0, "0", "") else int(context)
+    coverage = params.get("min_coverage")
+    min_coverage = 0.1 if coverage is None else float(coverage)
+    group_col = str(params.get("group_col") or "").strip()
+    group_of = _site_group_labels(df, site_col, group_col) if group_col else {}
+    vectors = embed_multisite(
+        df,
+        site_col,
+        value_col,
+        date_col=date_col,
+        context_length=context_length,
+        batch_size=int(params.get("batch_size") or 32),
+        device=params.get("device") or None,
+        min_coverage=min_coverage,
+    )
+    if len(vectors) < 2:
+        raise ValueError(f"embedding needs at least two sites; {path} has {len(vectors)}")
+    raw_bounds = params.get("k_range")
+    if raw_bounds is None or (isinstance(raw_bounds, str) and not raw_bounds.strip()):
+        lo, hi = 2, 11
+    elif isinstance(raw_bounds, str):
+        parts = [part for part in raw_bounds.split(",") if part.strip()]
+        lo, hi = int(parts[0]), int(parts[1])
+    else:
+        lo, hi = int(raw_bounds[0]), int(raw_bounds[1])
+    if lo < 2 or hi < lo:
+        raise ValueError(f"k_range needs 2 <= LO <= HI, got {lo},{hi}")
+    metric = str(params.get("metric") or "euclidean")
+    method = str(params.get("projection") or "pca")
+    components = int(params.get("components") or 2)
+    seed = int(params.get("seed") or 0)
+    curve = silhouette_curve(vectors, k_range=range(lo, hi + 1), metric=metric, seed=seed)
+    projected = np.asarray(
+        embedding_projection(vectors, method=method, n_components=components, seed=seed),
+        dtype=float,
+    )
+    matrix = np.vstack([np.asarray(vector, dtype=float) for vector in vectors.values()])
+    sites = [str(site) for site in vectors]
+    groups = [group_of[site] for site in sites] if group_of else None
+
+    folder = str(params.get("folder") or "").strip() or os.path.join(jobs().home, "embedding")
+    os.makedirs(folder, exist_ok=True)
+    vectors_path = os.path.join(folder, "embedding_vectors.csv")
+    projection_path = os.path.join(folder, "embedding_projection.csv")
+    silhouette_path = os.path.join(folder, "silhouette_curve.csv")
+    summary_path = os.path.join(folder, "embedding_summary.json")
+    frame = pd.DataFrame(matrix, columns=[f"dim_{i}" for i in range(matrix.shape[1])])
+    frame.insert(0, "site", sites)
+    if groups is not None:
+        frame.insert(1, "group", groups)
+    frame.to_csv(vectors_path, index=False)
+    layout = pd.DataFrame(
+        projected, columns=[f"component_{i + 1}" for i in range(projected.shape[1])]
+    )
+    layout.insert(0, "site", sites)
+    if groups is not None:
+        layout.insert(1, "group", groups)
+    layout.to_csv(projection_path, index=False)
+    curve.to_csv(silhouette_path, index=False)
+    summary = {
+        "sites": len(sites),
+        "dims": int(matrix.shape[1]),
+        "context_length": context_length,
+        "batch_size": int(params.get("batch_size") or 32),
+        "min_coverage": min_coverage,
+        "k_range": [lo, hi],
+        "metric": metric,
+        "projection": method,
+        "components": components,
+        "seed": seed,
+        "groups": sorted(set(groups)) if groups is not None else [],
+    }
+    with open(summary_path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2)
+    points = [
+        {
+            "site": sites[i],
+            "x": _finite_json(projected[i, 0]),
+            "y": _finite_json(projected[i, 1]) if projected.shape[1] > 1 else 0.0,
+            "group": groups[i] if groups is not None else None,
+        }
+        for i in range(len(sites))
+    ]
+    silhouette_events = {
+        "path": silhouette_path,
+        "rows": int(len(curve)),
+        "shown": int(len(curve)),
+        "x": [str(int(k)) for k in curve["k"]],
+        "columns": {"silhouette": [_finite_json(value) for value in curve["silhouette"]]},
+    }
+    return {
+        "path": vectors_path,
+        "silhouette_path": silhouette_path,
+        "projection_path": projection_path,
+        "summary_path": summary_path,
+        "sites": len(sites),
+        "dims": int(matrix.shape[1]),
+        "context_length": context_length,
+        "k_scores": int(len(curve)),
+        "points": points,
+        "groups": sorted(set(groups)) if groups is not None else [],
+        "silhouette": silhouette_events,
+        "table": _load({"path": projection_path}),
+    }
+
+
 def _local_models(base: str, timeout: float = 1.5) -> list[str]:
     """What a local server serves, from its OpenAI-compatible /v1/models.
 
@@ -4320,6 +4471,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "pdp",
             "chronos-pdp",
             "chronos-attention",
+            "embed-sites",
             "uncertainty",
             "screen-aq",
             "lag",
@@ -4444,6 +4596,7 @@ ASYNC_METHODS = frozenset(
         "multiscale",
         "diagnose",
         "network",
+        "embed_sites",
         "save_estimator",
         "fetch_meteo",
         "ask",
@@ -4514,6 +4667,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "station_fetch": _station_fetch,
     "polar": _polar,
     "network": _network,
+    "embed_sites": _embed_sites,
     "inversion": _inversion,
     "save_estimator": _save_estimator,
     "fetch_meteo": _fetch_meteo,

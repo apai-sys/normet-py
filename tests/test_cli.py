@@ -3264,3 +3264,218 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
     )
     assert res.exit_code == 0, res.output
     assert seen["attention"]["anchor"] == str(idx[-6])
+
+
+def test_cli_embed_sites_embeds_diagnoses_and_writes_its_folder(monkeypatch, tmp_path):
+    """The site embedding command: Chronos-2 vectors, silhouette, projection.
+
+    The long table's site/value/date columns and the display's embedding
+    settings all reach the engine; the projection, curve, vectors and summary
+    are written for the app and for `figure --kind embedding`.
+    """
+    import json
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    idx = pd.date_range("2024-01-01", periods=40, freq="h")
+    rows = []
+    for site, kind in (("A", "urban"), ("B", "urban"), ("C", "rural"), ("D", "rural")):
+        rows.append(
+            pd.DataFrame(
+                {
+                    "date": idx,
+                    "site": site,
+                    "kind": kind,
+                    "pm": np.linspace(10.0, 20.0, 40),
+                }
+            )
+        )
+    src = tmp_path / "panel.csv"
+    pd.concat(rows, ignore_index=True).to_csv(src, index=False)
+
+    seen: dict[str, object] = {}
+    vectors = {
+        "A": np.array([1.0, 0.0, 0.5]),
+        "B": np.array([0.9, 0.1, 0.4]),
+        "C": np.array([0.0, 1.0, 0.5]),
+        "D": np.array([0.1, 0.9, 0.6]),
+    }
+
+    def fake_embed(df, site_col, value_col, **kwargs):
+        seen["embed"] = {
+            "site_col": site_col,
+            "value_col": value_col,
+            "rows": len(df),
+            **kwargs,
+        }
+        return dict(vectors)
+
+    def fake_curve(data, **kwargs):
+        seen["curve"] = {"sites": list(data), **kwargs}
+        return pd.DataFrame({"k": [2, 3, 4], "silhouette": [0.55, 0.4, np.nan]})
+
+    def fake_projection(data, **kwargs):
+        seen["projection"] = {"sites": list(data), **kwargs}
+        return np.array([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0]])
+
+    def fake_plot(data, **kwargs):
+        import matplotlib.figure
+
+        seen["figure"] = {"sites": list(data), **kwargs}
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(normet, "embed_multisite", fake_embed)
+    monkeypatch.setattr(normet, "silhouette_curve", fake_curve)
+    monkeypatch.setattr(normet, "embedding_projection", fake_projection)
+    monkeypatch.setattr(normet, "plot_embedding_diagnostics", fake_plot)
+
+    outdir = tmp_path / "embedding"
+    figure = tmp_path / "embedding.png"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "embed-sites",
+            str(src),
+            "--site-col",
+            "site",
+            "--value-col",
+            "pm",
+            "--date-col",
+            "date",
+            "--context-length",
+            "36",
+            "--batch-size",
+            "7",
+            "--min-coverage",
+            "0.3",
+            "--group-col",
+            "kind",
+            "--k-range",
+            "2,4",
+            "--metric",
+            "cosine",
+            "--projection",
+            "umap",
+            "--components",
+            "2",
+            "--seed",
+            "5",
+            "--figure",
+            str(figure),
+            "--out",
+            str(outdir),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    embed = seen["embed"]
+    assert embed["site_col"] == "site" and embed["value_col"] == "pm"
+    assert embed["date_col"] == "date"
+    assert embed["context_length"] == 36
+    assert embed["batch_size"] == 7
+    assert embed["min_coverage"] == 0.3
+    # The curve and projection receive the vectors, not a membership.
+    assert seen["curve"]["sites"] == ["A", "B", "C", "D"]
+    assert list(seen["curve"]["k_range"]) == [2, 3, 4]
+    assert seen["curve"]["metric"] == "cosine"
+    assert seen["curve"]["seed"] == 5
+    assert seen["projection"]["method"] == "umap"
+    assert seen["projection"]["n_components"] == 2
+    assert seen["figure"]["groups"] == ["urban", "urban", "rural", "rural"]
+    assert "[embed-sites] 4 sites x 3 dims, context 36, K 2-4" in res.output
+    assert figure.exists()
+
+    stored = pd.read_csv(outdir / "embedding_vectors.csv")
+    assert list(stored.columns) == ["site", "group", "dim_0", "dim_1", "dim_2"]
+    assert stored["site"].tolist() == ["A", "B", "C", "D"]
+    assert stored["group"].tolist() == ["urban", "urban", "rural", "rural"]
+    np.testing.assert_allclose(
+        stored[["dim_0", "dim_1", "dim_2"]].to_numpy(), np.vstack(list(vectors.values()))
+    )
+    layout = pd.read_csv(outdir / "embedding_projection.csv")
+    assert list(layout.columns) == ["site", "group", "component_1", "component_2"]
+    curve = pd.read_csv(outdir / "silhouette_curve.csv")
+    assert curve["k"].tolist() == [2, 3, 4]
+    assert curve["silhouette"].isna().tolist() == [False, False, True]
+    summary = json.loads((outdir / "embedding_summary.json").read_text())
+    assert summary["sites"] == 4
+    assert summary["dims"] == 3
+    assert summary["context_length"] == 36
+    assert summary["k_range"] == [2, 4]
+    assert summary["metric"] == "cosine"
+    assert summary["projection"] == "umap"
+    assert summary["groups"] == ["rural", "urban"]
+
+
+def test_cli_figure_embedding_reads_the_vectors_and_their_summary(monkeypatch, tmp_path):
+    """`figure --kind embedding` re-draws an embedding result at print size.
+
+    The vectors CSV carries site and dim_* columns; the summary beside it
+    carries the settings the run used, so the print figure is the same
+    projection and curve rather than an implicit default.
+    """
+    import json
+
+    import numpy as np
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    folder = tmp_path / "embedding"
+    folder.mkdir()
+    pd.DataFrame(
+        {
+            "site": ["A", "B", "C"],
+            "group": ["urban", "urban", "rural"],
+            "dim_0": [1.0, 0.9, 0.0],
+            "dim_1": [0.0, 0.1, 1.0],
+        }
+    ).to_csv(folder / "embedding_vectors.csv", index=False)
+    (folder / "embedding_summary.json").write_text(
+        json.dumps(
+            {
+                "k_range": [2, 5],
+                "metric": "cosine",
+                "projection": "umap",
+                "seed": 9,
+            }
+        )
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(data, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"sites": list(data), **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(normet, "plot_embedding_diagnostics", fake_plot)
+    out = tmp_path / "embedding.pdf"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(folder / "embedding_vectors.csv"),
+            "--kind",
+            "embedding",
+            "--title",
+            "Sites",
+            "--out",
+            str(out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["sites"] == ["A", "B", "C"]
+    assert list(seen["k_range"]) == [2, 3, 4, 5]
+    assert seen["metric"] == "cosine"
+    assert seen["method"] == "umap"
+    assert seen["seed"] == 9
+    assert seen["groups"] == ["urban", "urban", "rural"]
+    assert seen["title"] == "Sites"
+    assert out.exists()

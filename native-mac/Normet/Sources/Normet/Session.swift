@@ -87,6 +87,16 @@ struct SessionState: Codable, Sendable, Equatable {
     var networkUnitCol = ""
     var networkValueCol = ""
     var networkSamples = 60
+    // The Network page's site embedding diagnostics: the same pooled table,
+    // a Chronos-2 vector per site, and the curve/projection that describe
+    // the space. A 0 context takes the record's own length.
+    var embedContextLength = 0
+    var embedGroupCol = ""
+    var embedKMin = 2
+    var embedKMax = 11
+    var embedMetric = "euclidean"
+    var embedProjection = "pca"
+    var embedSeed = 0
     var panelPath: String?
     var treatedUnit = ""
     var cutoff = ""
@@ -492,6 +502,17 @@ struct SessionState: Codable, Sendable, Equatable {
     var attentionContextPatches = 0
     var attentionOutputPatches = 0
     var attentionAnchorUsed = ""
+    var embedVectorsPath: String?
+    var embedSilhouettePath: String?
+    var embedProjectionPath: String?
+    var embedSummaryPath: String?
+    var embedSites = 0
+    var embedDims = 0
+    var embedKScores = 0
+    var embedContextUsed = 0
+    var embedPoints: [EmbedPoint] = []
+    var embedGroups: [String] = []
+    var embedSilhouette: SeriesPayload?
     var stationListPath: String?
     var stationListRows = 0
     var stationDataPath: String?
@@ -531,6 +552,8 @@ extension SessionState {
         case multiscaleSlowDays, multiscaleSamples, benchFamily, benchDays
         case networkPanelPath, networkDateCol, networkUnitCol, networkValueCol
         case networkSamples, panelPath, treatedUnit, cutoff
+        case embedContextLength, embedGroupCol, embedKMin, embedKMax
+        case embedMetric, embedProjection, embedSeed
         case footprintSpecs, transportSeries, metHead, cvFolds, cvGap
         case polarValue, polarWindDirection, polarWindSpeed, polarStatistic
         case metSite, metLat, metLon, metFrom, metTo
@@ -655,6 +678,9 @@ extension SessionState {
         case attentionGroups, attentionTimeSeries, attentionTargetShare
         case attentionCovariateShare, attentionNLayers, attentionContextPatches
         case attentionOutputPatches, attentionAnchorUsed
+        case embedVectorsPath, embedSilhouettePath, embedProjectionPath, embedSummaryPath
+        case embedSites, embedDims, embedKScores, embedContextUsed
+        case embedPoints, embedGroups, embedSilhouette
         case stationListPath, stationListRows, stationDataPath
         case stationDataRows, stationDataStations, stationDataPollutants
         case dateColumn, configPath
@@ -758,6 +784,15 @@ extension SessionState {
         networkUnitCol = try c.decodeIfPresent(String.self, forKey: .networkUnitCol) ?? ""
         networkValueCol = try c.decodeIfPresent(String.self, forKey: .networkValueCol) ?? ""
         networkSamples = try c.decodeIfPresent(Int.self, forKey: .networkSamples) ?? 60
+        embedContextLength =
+            try c.decodeIfPresent(Int.self, forKey: .embedContextLength) ?? 0
+        embedGroupCol = try c.decodeIfPresent(String.self, forKey: .embedGroupCol) ?? ""
+        embedKMin = try c.decodeIfPresent(Int.self, forKey: .embedKMin) ?? 2
+        embedKMax = try c.decodeIfPresent(Int.self, forKey: .embedKMax) ?? 11
+        embedMetric = try c.decodeIfPresent(String.self, forKey: .embedMetric) ?? "euclidean"
+        embedProjection =
+            try c.decodeIfPresent(String.self, forKey: .embedProjection) ?? "pca"
+        embedSeed = try c.decodeIfPresent(Int.self, forKey: .embedSeed) ?? 0
         panelPath = try c.decodeIfPresent(String.self, forKey: .panelPath)
         treatedUnit = try c.decodeIfPresent(String.self, forKey: .treatedUnit) ?? ""
         cutoff = try c.decodeIfPresent(String.self, forKey: .cutoff) ?? ""
@@ -1238,6 +1273,21 @@ extension SessionState {
             try c.decodeIfPresent(Int.self, forKey: .attentionOutputPatches) ?? 0
         attentionAnchorUsed =
             try c.decodeIfPresent(String.self, forKey: .attentionAnchorUsed) ?? ""
+        embedVectorsPath = try c.decodeIfPresent(String.self, forKey: .embedVectorsPath)
+        embedSilhouettePath =
+            try c.decodeIfPresent(String.self, forKey: .embedSilhouettePath)
+        embedProjectionPath =
+            try c.decodeIfPresent(String.self, forKey: .embedProjectionPath)
+        embedSummaryPath = try c.decodeIfPresent(String.self, forKey: .embedSummaryPath)
+        embedSites = try c.decodeIfPresent(Int.self, forKey: .embedSites) ?? 0
+        embedDims = try c.decodeIfPresent(Int.self, forKey: .embedDims) ?? 0
+        embedKScores = try c.decodeIfPresent(Int.self, forKey: .embedKScores) ?? 0
+        embedContextUsed =
+            try c.decodeIfPresent(Int.self, forKey: .embedContextUsed) ?? 0
+        embedPoints = try c.decodeIfPresent([EmbedPoint].self, forKey: .embedPoints) ?? []
+        embedGroups = try c.decodeIfPresent([String].self, forKey: .embedGroups) ?? []
+        embedSilhouette =
+            try c.decodeIfPresent(SeriesPayload.self, forKey: .embedSilhouette)
         stationListPath = try c.decodeIfPresent(String.self, forKey: .stationListPath)
         stationListRows = try c.decodeIfPresent(Int.self, forKey: .stationListRows) ?? 0
         stationDataPath = try c.decodeIfPresent(String.self, forKey: .stationDataPath)
@@ -1346,6 +1396,13 @@ extension AppModel {
             networkUnitCol: networkUnitCol,
             networkValueCol: networkValueCol,
             networkSamples: networkSamples,
+            embedContextLength: embedContextLength,
+            embedGroupCol: embedGroupCol,
+            embedKMin: embedKMin,
+            embedKMax: embedKMax,
+            embedMetric: embedMetric,
+            embedProjection: embedProjection,
+            embedSeed: embedSeed,
             panelPath: panelPath,
             treatedUnit: treatedUnit,
             cutoff: cutoff,
@@ -1735,6 +1792,17 @@ extension AppModel {
             attentionContextPatches: attentionContextPatches,
             attentionOutputPatches: attentionOutputPatches,
             attentionAnchorUsed: attentionAnchorUsed,
+            embedVectorsPath: embedVectorsPath,
+            embedSilhouettePath: embedSilhouettePath,
+            embedProjectionPath: embedProjectionPath,
+            embedSummaryPath: embedSummaryPath,
+            embedSites: embedSites,
+            embedDims: embedDims,
+            embedKScores: embedKScores,
+            embedContextUsed: embedContextUsed,
+            embedPoints: embedPoints,
+            embedGroups: embedGroups,
+            embedSilhouette: embedSilhouette,
             stationListPath: stationListPath,
             stationListRows: stationListRows,
             stationDataPath: stationDataPath,
@@ -1893,6 +1961,13 @@ extension AppModel {
         networkUnitCol = state.networkUnitCol
         networkValueCol = state.networkValueCol
         networkSamples = state.networkSamples
+        embedContextLength = state.embedContextLength
+        embedGroupCol = state.embedGroupCol
+        embedKMin = state.embedKMin
+        embedKMax = state.embedKMax
+        embedMetric = state.embedMetric
+        embedProjection = state.embedProjection
+        embedSeed = state.embedSeed
         panelPath = state.panelPath
         treatedUnit = state.treatedUnit
         cutoff = state.cutoff
@@ -2302,6 +2377,17 @@ extension AppModel {
         attentionContextPatches = state.attentionContextPatches
         attentionOutputPatches = state.attentionOutputPatches
         attentionAnchorUsed = state.attentionAnchorUsed
+        embedVectorsPath = state.embedVectorsPath
+        embedSilhouettePath = state.embedSilhouettePath
+        embedProjectionPath = state.embedProjectionPath
+        embedSummaryPath = state.embedSummaryPath
+        embedSites = state.embedSites
+        embedDims = state.embedDims
+        embedKScores = state.embedKScores
+        embedContextUsed = state.embedContextUsed
+        embedPoints = state.embedPoints
+        embedGroups = state.embedGroups
+        embedSilhouette = state.embedSilhouette
         stationListPath = state.stationListPath
         stationListRows = state.stationListRows
         stationDataPath = state.stationDataPath

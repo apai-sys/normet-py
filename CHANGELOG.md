@@ -7,6 +7,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Site embedding diagnostics reach every surface.** `normet embed-sites
+  INPUT --out DIR` embeds each site's target series with Chronos-2
+  (`nm.embed_multisite`), scores the silhouette against the number of
+  groups (`nm.silhouette_curve`) and projects the vectors for the eye
+  (`nm.embedding_projection`): `--site-col`/`--value-col`/`--date-col`,
+  auto or explicit `--context-length`, `--group-col`, `--k-range`,
+  `--metric`, `--projection pca|umap`, `--components`, `--seed`, and an
+  optional `--figure`. It writes the vectors, the projection, the curve
+  and a JSON summary, and chooses no grouping (memberships are discarded
+  before scoring). `normet figure INPUT --kind embedding` re-draws the
+  vectors at a journal's print size, reading the run's settings from the
+  summary beside them. The app's Network page gains the Site embedding
+  diagnostics card over the same pooled table: the dials, the projection
+  scatter (grouped when a column is named), the silhouette curve and the
+  result paths; results persist in sessions and the vectors CSV appears
+  in the Figure panel.
 - **White-box Chronos-2 inspection reaches every surface.** `normet
   chronos-pdp INPUT --target T` computes future-only in-context partial
   dependence from the live forecast model (`nm.chronos_pdp`): `--vars`,

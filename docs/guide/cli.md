@@ -33,7 +33,7 @@ normet --help
 | `normet footprint-matrix` | Time × region footprint matrix from HYSPLIT endpoints and named source regions (`nm.build_footprint_matrix`): `--tdumps GLOB` and `--region-file` (GeoJSON/Shapefile), the boundary-layer coupling (on by default, `--no-blh-coupled`, `--blh-factor`) and optional first-order `--decay-hours` / `--scavenging-coeff`; writes the date-indexed matrix `invert-footprints` regresses on |
 | `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
 | `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
-| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
+| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters\|embedding` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`; embedding takes the vectors CSV `embed-sites` writes, reading its settings from the summary beside it), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
 | `normet met-features INPUT` | Add meteorological physics features — wind components, ventilation, VPD — and, with `--include-memory`, causal ODE residence integrals per `--group-col` unit (`nm.add_met_physics_features`) |
 | `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`); `--model-out` saves the archive `world-rollout` loads (separable GAM/linear/poly heads only) |
 | `normet world-rollout INPUT` | A what-if window on a saved world model (`SeparableWorldModel.counterfactual_rollout`): `--model` (from `world-model --model-out`), `--start`/`--end`, `--disturbance-scale` (1 keeps the record, 0 the weather alone), repeatable `--shift ws=*1.2` / `--scenario` counterfactual weather, `--species-scale NO2=0.8`, and a moving-block `--n-boot`/`--block-hours` band; writes the wide `<species>_actual` / `_counterfactual` / `_difference` block (and `_p10`/`_p90`) plus a JSON summary of the metrics and certificate |
@@ -43,6 +43,7 @@ normet --help
 | `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`), or accumulated local effects with `--kind ale` (`nm.ale`, `--bins`); the archive is what `train` or `do-all --run-path` wrote |
 | `normet chronos-pdp INPUT` | Future-only in-context partial dependence from the live Chronos-2 model (`nm.chronos_pdp`): `--target`/`--met-vars`, `--vars`, `--grid-points`, `--n-anchors`, `--quantile-range`/`--quantiles`, `--horizon`, `--past-only`, and `--model-path`/`--context-length`/`--prediction-length`/`--device`; writes the long grid with the median response and its lower/upper quantile envelope |
 | `normet chronos-attention INPUT` | White-box group and temporal attention weights (`nm.chronos_attention_attribution`): one forward pass with `--anchor` (empty takes the last horizon rows), `--horizon`, `--layers`, `--past-only` and the same display settings; writes `attention_groups.csv`, `attention_time.csv` and `attention_summary.json` to `--out` |
+| `normet embed-sites INPUT` | Embed each site's series with Chronos-2 (`nm.embed_multisite`) and read how separated the sites are: the silhouette against the number of groups (`nm.silhouette_curve`) and a PCA/UMAP projection (`nm.embedding_projection`); `--site-col`/`--value-col`/`--date-col`, auto or explicit `--context-length`, `--group-col`, `--k-range`, `--metric`, `--projection`, `--components`, `--seed`, optional `--figure`; writes the vectors, projection, curve and summary, choosing no grouping |
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet calibration INPUT` | Reliability bins of a predictions table (`nm.calibration_curve`): mean prediction against mean outcome per quantile bin, with bias, RMSE and the observed 10-90 % spread |
@@ -181,6 +182,16 @@ normet chronos-pdp my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
   --vars ws --grid-points 25 --n-anchors 8 --out chronos_pdp.csv
 normet chronos-attention my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
   --horizon 24 --out attention/
+```
+
+The multi-site question is different: how many groups of the sites' own
+behaviour the panel carries, and what their space looks like. The command
+scores the silhouette and draws the projection without choosing a grouping
+for you; `--group-col` only colours the diagnostic figure.
+
+```bash
+normet embed-sites panel.csv --value-col PM2.5 --group-col kind --out embedding/
+normet figure embedding/embedding_vectors.csv --kind embedding --out embedding.pdf
 ```
 
 ## The world-model backend
