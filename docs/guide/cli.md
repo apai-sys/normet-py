@@ -33,7 +33,7 @@ normet --help
 | `normet footprint-matrix` | Time × region footprint matrix from HYSPLIT endpoints and named source regions (`nm.build_footprint_matrix`): `--tdumps GLOB` and `--region-file` (GeoJSON/Shapefile), the boundary-layer coupling (on by default, `--no-blh-coupled`, `--blh-factor`) and optional first-order `--decay-hours` / `--scavenging-coeff`; writes the date-indexed matrix `invert-footprints` regresses on |
 | `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
 | `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
-| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters\|embedding\|attention` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`; embedding takes the vectors CSV `embed-sites` writes, reading its settings from the summary beside it; attention takes the groups CSV `chronos-attention` writes and reads `attention_time.csv` and `attention_summary.json` beside it, or takes `--time`/`--summary`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
+| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters\|embedding\|attention\|pdp\|chronos-pdp\|scm\|honest-did` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`; embedding takes the vectors CSV `embed-sites` writes, reading its settings from the summary beside it; attention takes the groups CSV `chronos-attention` writes and reads `attention_time.csv` and `attention_summary.json` beside it, or takes `--time`/`--summary`; pdp/chronos-pdp take either dependence grid; scm takes the `scm` table and `--cutoff`, drawing the posterior bands when the table carries them; honest-did takes the `honest-did` table and optional `--method`/`--ci-level`/`--breakdown-m` for its labels), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
 | `normet met-features INPUT` | Add meteorological physics features — wind components, ventilation, VPD — and, with `--include-memory`, causal ODE residence integrals per `--group-col` unit (`nm.add_met_physics_features`) |
 | `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`); `--model-out` saves the archive `world-rollout` loads (separable GAM/linear/poly heads only) |
 | `normet world-rollout INPUT` | A what-if window on a saved world model (`SeparableWorldModel.counterfactual_rollout`): `--model` (from `world-model --model-out`), `--start`/`--end`, `--disturbance-scale` (1 keeps the record, 0 the weather alone), repeatable `--shift ws=*1.2` / `--scenario` counterfactual weather, `--species-scale NO2=0.8`, and a moving-block `--n-boot`/`--block-hours` band; writes the wide `<species>_actual` / `_counterfactual` / `_difference` block (and `_p10`/`_p90`) plus a JSON summary of the metrics and certificate |
@@ -183,6 +183,16 @@ normet chronos-pdp my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
 normet chronos-attention my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
   --horizon 24 --out attention/
 normet figure attention/attention_groups.csv --kind attention --out attention.pdf
+```
+
+The same dependence grid, a conditional-inference fit and its sensitivity
+bounds each lay out for print with the labels their run used:
+
+```bash
+normet figure chronos_pdp.csv --kind chronos-pdp --out chronos_dependence.pdf
+normet figure scm.csv --kind scm --cutoff 2023-04-01 --out scm_dashboard.pdf
+normet figure scm_honest_did.csv --kind honest-did --method relative_magnitude \
+  --ci-level 0.95 --breakdown-m 0.9 --out honest_did.pdf
 ```
 
 The multi-site question is different: how many groups of the sites' own

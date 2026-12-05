@@ -93,8 +93,8 @@ struct ReportPanel: View {
                 if model.availableFigureKinds.isEmpty {
                     Text(
                         language.text(
-                            "Finish a normalise, decomposition, imputation, cluster or attention result first; its files are the figure's input.",
-                            "请先完成归一化、分解、缺失填补、聚类或注意力结果；其结果文件就是排版的输入。")
+                            "Finish a normalise, decomposition, imputation, cluster, attention, dependence or synthetic-control result first; its files are the figure's input.",
+                            "请先完成归一化、分解、缺失填补、聚类、注意力、依赖或合成控制结果；其结果文件就是排版的输入。")
                     )
                     .foregroundStyle(.secondary)
                 } else {
@@ -225,6 +225,10 @@ struct ReportPanel: View {
         case "clusters": return language.text("Air-mass clusters", "气团聚类")
         case "embedding": return language.text("Site embedding", "站点嵌入")
         case "attention": return language.text("Chronos-2 attention", "Chronos-2 注意力")
+        case "pdp": return language.text("Partial dependence", "偏依赖")
+        case "chronos-pdp": return language.text("Chronos-2 dependence", "Chronos-2 依赖")
+        case "scm": return language.text("Synthetic control", "合成控制")
+        case "honest-did": return language.text("HonestDiD bounds", "HonestDiD 区间")
         default: return kind
         }
     }

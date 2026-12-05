@@ -340,6 +340,8 @@ struct SessionTests {
         state.scmHonestReference = 0.35
         state.scmHonestPre = 212
         state.scmHonestPost = 154
+        state.scmHonestMethodDone = "relative_magnitude"
+        state.scmHonestCIDone = 0.95
         state.scmStaggeredPath = "/runs/scm_staggered.csv"
         state.scmStaggeredUnits = 2
         state.scmStaggeredEffect = -2.0
@@ -655,6 +657,8 @@ struct SessionTests {
         #expect(json["scmHonestBreakdownMID"] as? Double == 1.2)
         #expect(json["scmHonestPre"] as? Int == 212)
         #expect(json["scmHonestPost"] as? Int == 154)
+        #expect(json["scmHonestMethodDone"] as? String == "relative_magnitude")
+        #expect(json["scmHonestCIDone"] as? Double == 0.95)
         #expect(json["scmStaggeredTreated"] as? String == "T1,T2")
         #expect(json["scmStaggeredCutoffs"] as? String == "T1=2023-03-02,T2=2023-04-01")
         #expect(json["scmStaggeredIncludeNYT"] as? Bool == true)
@@ -861,6 +865,7 @@ struct SessionTests {
         #expect(state.scmHonestPath == nil && state.scmHonestPoints.isEmpty)
         #expect(state.scmHonestATT == nil && state.scmHonestBreakdownM == nil)
         #expect(state.scmHonestPre == 0 && state.scmHonestPost == 0)
+        #expect(state.scmHonestMethodDone == "" && state.scmHonestCIDone == nil)
         #expect(
             state.scmStaggeredTreated == "" && state.scmStaggeredCutoffs == ""
                 && !state.scmStaggeredIncludeNYT && state.scmStaggeredHorizon == 0

@@ -3579,3 +3579,219 @@ def test_cli_figure_attention_without_lag_or_summary_draws_the_groups(monkeypatc
     assert res.exit_code == 0, res.output
     assert len(seen["attribution"]["time_weights"]) == 0
     assert "target_self_share" not in seen["attribution"]
+
+
+def test_cli_figure_pdp_draws_the_dependence_grid(monkeypatch, tmp_path):
+    """`figure --kind pdp|chronos-pdp` draws the long grid either command writes."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    grid = tmp_path / "pdp.csv"
+    pd.DataFrame(
+        {
+            "variable": ["ws", "ws", "temp", "temp"],
+            "value": [1.0, 2.0, 1.0, 2.0],
+            "pdp_mean": [0.1, 0.2, 0.3, 0.4],
+        }
+    ).to_csv(grid, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_plot(frame, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"df": frame, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "pdp_grid", fake_plot)
+    for kind in ("pdp", "chronos-pdp"):
+        res = CliRunner().invoke(
+            _build_cli(),
+            [
+                "figure",
+                str(grid),
+                "--kind",
+                kind,
+                "--title",
+                "Dependence",
+                "--out",
+                str(tmp_path / f"{kind}.pdf"),
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert list(seen["df"]["variable"]) == ["ws", "ws", "temp", "temp"]
+        assert seen["title"] == "Dependence"
+        assert (tmp_path / f"{kind}.pdf").exists()
+
+
+def test_cli_figure_scm_chooses_the_dashboard_or_the_bayes_bands(monkeypatch, tmp_path):
+    """The SCM table picks its drawing by its columns, and needs its cutoff."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    dates = pd.date_range("2023-01-01", periods=4, freq="D")
+    plain = tmp_path / "scm.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "observed": [1.0, 1.1, 0.4, 0.3],
+            "synthetic": [1.0, 1.0, 1.0, 1.0],
+            "effect": [0.0, 0.1, -0.6, -0.7],
+        }
+    ).to_csv(plain, index=False)
+    bayes = tmp_path / "scm_bayes.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "observed": [1.0, 1.1, 0.4, 0.3],
+            "synthetic": [1.0, 1.0, 1.0, 1.0],
+            "synthetic_low": [0.9, 0.9, 0.9, 0.9],
+            "synthetic_high": [1.1, 1.1, 1.1, 1.1],
+            "effect": [0.0, 0.1, -0.6, -0.7],
+            "effect_low": [-0.1, 0.0, -0.7, -0.8],
+            "effect_high": [0.1, 0.2, -0.5, -0.6],
+        }
+    ).to_csv(bayes, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_dashboard(frame, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"kind": "dashboard", "df": frame, **kwargs})
+        return matplotlib.figure.Figure()
+
+    def fake_bayes(frame, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"kind": "bayes", "df": frame, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "scm_dashboard", fake_dashboard)
+    monkeypatch.setattr(plotting, "plot_bayesian_scm", fake_bayes)
+
+    # The dashboard draws the cutoff line, so the fit's cutoff is required.
+    missing = CliRunner().invoke(
+        _build_cli(),
+        ["figure", str(plain), "--kind", "scm", "--out", str(tmp_path / "missing.pdf")],
+    )
+    assert missing.exit_code != 0
+    assert "--cutoff" in missing.output
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(plain),
+            "--kind",
+            "scm",
+            "--cutoff",
+            "2023-01-03",
+            "--out",
+            str(tmp_path / "scm.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["kind"] == "dashboard"
+    assert seen["cutoff_date"] == "2023-01-03"
+    assert isinstance(seen["df"].index, pd.DatetimeIndex)
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(bayes),
+            "--kind",
+            "scm",
+            "--cutoff",
+            "2023-01-03",
+            "--ci-level",
+            "0.9",
+            "--out",
+            str(tmp_path / "bayes.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["kind"] == "bayes"
+    assert seen["ci_level"] == 0.9
+
+
+def test_cli_figure_honest_did_carries_its_class_level_and_breakdown(monkeypatch, tmp_path):
+    """`figure --kind honest-did` labels the bounds with the run's settings."""
+    import math
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    table = tmp_path / "honest_did.csv"
+    pd.DataFrame(
+        {
+            "M": [0.0, 1.0],
+            "id_low": [-3.2, -4.5],
+            "id_high": [-3.0, -2.0],
+            "ci_low": [-3.3, -4.8],
+            "ci_high": [-2.9, -1.7],
+        }
+    ).to_csv(table, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_plot(meta, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"meta": meta, **kwargs})
+        return SimpleNamespace(figure=matplotlib.figure.Figure())
+
+    monkeypatch.setattr(plotting, "plot_honest_did", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "honest-did",
+            "--method",
+            "smoothness",
+            "--ci-level",
+            "0.9",
+            "--breakdown-m",
+            "1.5",
+            "--title",
+            "Bounds",
+            "--out",
+            str(tmp_path / "honest.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    meta = seen["meta"]
+    assert list(meta.table["M"]) == [0.0, 1.0]
+    assert meta.method == "smoothness"
+    assert meta.ci_level == 0.9
+    assert meta.breakdown_m == 1.5
+    assert seen["title"] == "Bounds"
+    assert (tmp_path / "honest.pdf").exists()
+
+    # Without annotations the plotting defaults hold: the class is the
+    # default one and an unstated breakdown is not marked.
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "honest-did",
+            "--out",
+            str(tmp_path / "plain.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["meta"].method == "relative_magnitude"
+    assert seen["meta"].ci_level == 0.95
+    assert math.isnan(seen["meta"].breakdown_m)

@@ -7,6 +7,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Model-check figures reach the print panel.** The app's Figure panel
+  now lays out the four model-check results its pages already draw:
+  partial-dependence grids (`pdp` and `chronos-pdp`), the
+  synthetic-control fit (`scm`, the posterior-band drawing when the
+  table carries `synthetic_low`/`synthetic_high`, the three-panel
+  dashboard otherwise) and the HonestDiD bounds (`honest-did`). The
+  CLI's `figure --kind` gains those four kinds with `--cutoff` (SCM),
+  and `--method`/`--ci-level`/`--breakdown-m` (HonestDiD), so a table
+  made outside the app re-draws with the same labels. The app records
+  the restriction class and level the bounds were fitted with and
+  labels the print figure from them, not from dials edited since.
 - **HYSPLIT trajectories expose the full physical model.** The Transport
   page's back-trajectory card now runs several receptors (one `NAME, lat,
   lon` per line, each tagged in the features table), several start

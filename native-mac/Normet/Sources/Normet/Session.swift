@@ -419,6 +419,11 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmHonestReference: Double?
     var scmHonestPre = 0
     var scmHonestPost = 0
+    /// The restriction class and level the bounds were actually fitted
+    /// with; the dials above may have been edited since, and the print
+    /// figure must name the result, not the draft.
+    var scmHonestMethodDone = ""
+    var scmHonestCIDone: Double?
     var scmStaggeredPath: String?
     var scmStaggeredUnits = 0
     var scmStaggeredEffect: Double?
@@ -656,7 +661,7 @@ extension SessionState {
         case scmPretrendVerdict, scmPretrendP, scmPretrendDrift, scmPretrendN
         case scmHonestPath, scmHonestPoints, scmHonestATT, scmHonestSE
         case scmHonestBreakdownM, scmHonestBreakdownMID, scmHonestReference
-        case scmHonestPre, scmHonestPost
+        case scmHonestPre, scmHonestPost, scmHonestMethodDone, scmHonestCIDone
         case scmStaggeredPath, scmStaggeredUnits, scmStaggeredEffect
         case scmStaggeredP, scmStaggeredMedian, scmStaggeredEventsPath
         case scmStaggeredPoints
@@ -1170,6 +1175,9 @@ extension SessionState {
         scmHonestReference = try c.decodeIfPresent(Double.self, forKey: .scmHonestReference)
         scmHonestPre = try c.decodeIfPresent(Int.self, forKey: .scmHonestPre) ?? 0
         scmHonestPost = try c.decodeIfPresent(Int.self, forKey: .scmHonestPost) ?? 0
+        scmHonestMethodDone =
+            try c.decodeIfPresent(String.self, forKey: .scmHonestMethodDone) ?? ""
+        scmHonestCIDone = try c.decodeIfPresent(Double.self, forKey: .scmHonestCIDone)
         scmStaggeredPath = try c.decodeIfPresent(String.self, forKey: .scmStaggeredPath)
         scmStaggeredUnits =
             try c.decodeIfPresent(Int.self, forKey: .scmStaggeredUnits) ?? 0
@@ -1745,6 +1753,8 @@ extension AppModel {
             scmHonestReference: scmHonestReference,
             scmHonestPre: scmHonestPre,
             scmHonestPost: scmHonestPost,
+            scmHonestMethodDone: scmHonestMethodDone,
+            scmHonestCIDone: scmHonestCIDone,
             scmStaggeredPath: scmStaggeredPath,
             scmStaggeredUnits: scmStaggeredUnits,
             scmStaggeredEffect: scmStaggeredEffect,
@@ -2343,6 +2353,8 @@ extension AppModel {
         scmHonestReference = state.scmHonestReference
         scmHonestPre = state.scmHonestPre
         scmHonestPost = state.scmHonestPost
+        scmHonestMethodDone = state.scmHonestMethodDone
+        scmHonestCIDone = state.scmHonestCIDone
         scmStaggeredPath = state.scmStaggeredPath
         scmStaggeredUnits = state.scmStaggeredUnits
         scmStaggeredEffect = state.scmStaggeredEffect

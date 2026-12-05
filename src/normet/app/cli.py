@@ -1951,7 +1951,18 @@ def _build_cli() -> Any:
     @click.option(
         "--kind",
         type=click.Choice(
-            ["normalise", "decomposition", "imputation", "clusters", "embedding", "attention"]
+            [
+                "normalise",
+                "decomposition",
+                "imputation",
+                "clusters",
+                "embedding",
+                "attention",
+                "pdp",
+                "chronos-pdp",
+                "scm",
+                "honest-did",
+            ]
         ),
         default="normalise",
         help="Which result the figure draws.",
@@ -1986,6 +1997,32 @@ def _build_cli() -> Any:
         help="Cluster TSV CSV (optional; --show-tsv draws it).",
     )
     @click.option("--show-tsv", "show_tsv", is_flag=True, default=False)
+    @click.option(
+        "--cutoff",
+        default=None,
+        help="Treatment cutoff date, with --kind scm (required there).",
+    )
+    @click.option(
+        "--method",
+        "did_method",
+        type=click.Choice(["relative_magnitude", "level_magnitude", "smoothness"]),
+        default=None,
+        help="Restriction class, with --kind honest-did (default relative_magnitude).",
+    )
+    @click.option(
+        "--ci-level",
+        "ci_level",
+        type=float,
+        default=None,
+        help="Displayed interval level, with --kind scm or --kind honest-did.",
+    )
+    @click.option(
+        "--breakdown-m",
+        "breakdown_m",
+        type=float,
+        default=None,
+        help="Breakdown M*, marked on the --kind honest-did figure.",
+    )
     @click.option(
         "--preset",
         type=click.Choice(["elsevier", "nature", "copernicus", "acs"]),
@@ -2098,6 +2135,47 @@ def _build_cli() -> Any:
                         if key in loaded:
                             attribution[key] = float(loaded[key])
             fig = plotting.plot_attention_attribution(attribution, title=title)
+        elif kind in ("pdp", "chronos-pdp"):
+            # Both commands write the same long grid (variable, value,
+            # pdp_mean, and the quantile envelope when the model gives one);
+            # one panel per variable reads either result.
+            fig = plotting.pdp_grid(df, title=title)
+        elif kind == "scm":
+            # run_scm writes one table whatever the backend. The Bayesian fit
+            # is the one that adds synthetic_low/high, so the bands, not a
+            # backend name the table no longer carries, choose the drawing.
+            if not cfg.get("cutoff"):
+                raise click.UsageError("--kind scm needs --cutoff")
+            if {"synthetic_low", "synthetic_high"} <= set(df.columns):
+                fig = plotting.plot_bayesian_scm(
+                    df,
+                    cutoff_date=str(cfg["cutoff"]),
+                    ci_level=float(cfg.get("ci_level") or 0.95),
+                    title=title or "Bayesian SCM",
+                )
+            else:
+                fig = plotting.scm_dashboard(
+                    df,
+                    cutoff_date=str(cfg["cutoff"]),
+                    title=title or "SCM dashboard",
+                )
+        elif kind == "honest-did":
+            # The fitted bounds are the table; the restriction class, the
+            # level and the breakdown are annotations the honest-did command
+            # reports but does not write, so they come from the caller or
+            # take the plotting defaults.
+            from types import SimpleNamespace
+
+            drawn = plotting.plot_honest_did(
+                SimpleNamespace(
+                    table=df,
+                    method=str(cfg.get("did_method") or "relative_magnitude"),
+                    ci_level=float(cfg.get("ci_level") or 0.95),
+                    breakdown_m=float(cfg.get("breakdown_m") or float("nan")),
+                ),
+                title=title,
+            )
+            fig = getattr(drawn, "figure", drawn)
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

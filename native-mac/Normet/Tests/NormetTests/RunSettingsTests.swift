@@ -2289,6 +2289,72 @@ struct RunSettingsTests {
         #expect(!bare.contains("--time") && !bare.contains("--summary"))
     }
 
+    @Test func the_model_check_results_are_printable_figures() throws {
+        let model = model()
+        #expect(model.availableFigureKinds.isEmpty)
+
+        // The dependence grids, the fit and its bounds are what the PDP and
+        // SCM pages hold; each result alone adds its kind, in page order.
+        model.pdpPath = "/runs/pdp/pdp.csv"
+        model.chronosPDPPath = "/runs/chronos/chronos_pdp.csv"
+        model.scmPath = "/runs/scm/scm.csv"
+        model.scmHonestPath = "/runs/scm/scm_honest_did.csv"
+        #expect(model.availableFigureKinds == ["pdp", "chronos-pdp", "scm", "honest-did"])
+
+        model.figureKind = "pdp"
+        var request = try #require(model.figureRequest())
+        #expect(request[0] == "figure")
+        #expect(request[1] == "/runs/pdp/pdp.csv")
+        var kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "pdp")
+
+        model.figureKind = "chronos-pdp"
+        request = try #require(model.figureRequest())
+        #expect(request[1] == "/runs/chronos/chronos_pdp.csv")
+        kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "chronos-pdp")
+
+        // The dashboard draws a cutoff line, so the fit's cutoff is needed;
+        // the card stays disabled until it is known.
+        model.figureKind = "scm"
+        #expect(!model.canFigure)
+        #expect(model.figureRequest() == nil)
+        model.cutoff = " 2023-04-01 "
+        request = try #require(model.figureRequest())
+        #expect(request[1] == "/runs/scm/scm.csv")
+        let cutoff = try #require(request.firstIndex(of: "--cutoff"))
+        #expect(request[cutoff + 1] == "2023-04-01")
+
+        // The bounds figure names the class and level the table was fitted
+        // with; drafts edited since the run must not relabel it.
+        model.figureKind = "honest-did"
+        model.scmHonestMethod = "smoothness"
+        model.scmHonestCI = 0.9
+        model.scmHonestMethodDone = "relative_magnitude"
+        model.scmHonestCIDone = 0.95
+        model.scmHonestBreakdownM = 1.5
+        request = try #require(model.figureRequest())
+        #expect(request[1] == "/runs/scm/scm_honest_did.csv")
+        let method = try #require(request.firstIndex(of: "--method"))
+        #expect(request[method + 1] == "relative_magnitude")
+        let level = try #require(request.firstIndex(of: "--ci-level"))
+        #expect(request[level + 1] == "0.95")
+        let breakdown = try #require(request.firstIndex(of: "--breakdown-m"))
+        #expect(request[breakdown + 1] == "1.5")
+
+        // A result restored from an older session has no recorded class
+        // and level, so the dials speak; an infinite M* is not marked.
+        model.scmHonestMethodDone = ""
+        model.scmHonestCIDone = nil
+        model.scmHonestBreakdownM = nil
+        request = try #require(model.figureRequest())
+        let levelIndex = try #require(request.firstIndex(of: "--ci-level"))
+        #expect(request[levelIndex + 1] == "0.9")
+        let methodIndex = try #require(request.firstIndex(of: "--method"))
+        #expect(request[methodIndex + 1] == "smoothness")
+        #expect(!request.contains("--breakdown-m"))
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

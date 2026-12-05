@@ -860,6 +860,11 @@ final class AppModel {
     var scmHonestReference: Double?
     var scmHonestPre: Int = 0
     var scmHonestPost: Int = 0
+    /// The restriction class and level the table was fitted with. The dials
+    /// above are the next run's; a print figure must label the result it
+    /// draws, so the run records what it used.
+    var scmHonestMethodDone = ""
+    var scmHonestCIDone: Double?
     /// The staggered design's summary, its pooled effect and median, and the
     /// cross-unit event-study points.
     var scmStaggeredTable: TableSummary?
@@ -1305,6 +1310,8 @@ final class AppModel {
         scmHonestReference = nil
         scmHonestPre = 0
         scmHonestPost = 0
+        scmHonestMethodDone = ""
+        scmHonestCIDone = nil
         scmStaggeredTable = nil
         scmStaggeredPath = nil
         scmStaggeredUnits = 0
@@ -1499,6 +1506,8 @@ final class AppModel {
                 self.scmHonestReference = state.scmHonestReference
                 self.scmHonestPre = state.scmHonestPre
                 self.scmHonestPost = state.scmHonestPost
+                self.scmHonestMethodDone = state.scmHonestMethodDone
+                self.scmHonestCIDone = state.scmHonestCIDone
                 self.scmHonestTable = TableSummary(
                     try await self.call("load", ["path": .string(path)]))
             }
@@ -3088,6 +3097,8 @@ final class AppModel {
             scmHonestReference = nil
             scmHonestPre = 0
             scmHonestPost = 0
+            scmHonestMethodDone = ""
+            scmHonestCIDone = nil
             scmStaggeredTable = nil
             scmStaggeredPath = nil
             scmStaggeredUnits = 0
@@ -4500,6 +4511,14 @@ final class AppModel {
         if clusterCentroidsPath != nil { kinds.append("clusters") }
         if embedVectorsPath != nil { kinds.append("embedding") }
         if attentionPath != nil { kinds.append("attention") }
+        // The model-check results the pages already draw: the dependence
+        // grids, the synthetic-control fit and its HonestDiD bounds. Appended
+        // after the earlier results so a picker that showed one of them
+        // keeps its selection.
+        if pdpPath != nil { kinds.append("pdp") }
+        if chronosPDPPath != nil { kinds.append("chronos-pdp") }
+        if scmPath != nil { kinds.append("scm") }
+        if scmHonestPath != nil { kinds.append("honest-did") }
         return kinds
     }
 
@@ -4516,6 +4535,10 @@ final class AppModel {
         case "clusters": return clusterCentroidsPath
         case "embedding": return embedVectorsPath
         case "attention": return attentionPath
+        case "pdp": return pdpPath
+        case "chronos-pdp": return chronosPDPPath
+        case "scm": return scmPath
+        case "honest-did": return scmHonestPath
         default: return nil
         }
     }
@@ -4523,6 +4546,9 @@ final class AppModel {
     var canFigure: Bool {
         guard figureInputPath != nil, !busy else { return false }
         if effectiveFigureKind == "clusters" { return clusterSummaryPath != nil }
+        if effectiveFigureKind == "scm" {
+            return !cutoff.trimmingCharacters(in: .whitespaces).isEmpty
+        }
         return true
     }
 
@@ -4548,6 +4574,21 @@ final class AppModel {
             // when the result recorded other paths.
             if let time = attentionTimePath { command += ["--time", time] }
             if let summary = attentionSummaryPath { command += ["--summary", summary] }
+        }
+        if effectiveFigureKind == "scm" {
+            command += ["--cutoff", cutoff.trimmingCharacters(in: .whitespaces)]
+        }
+        if effectiveFigureKind == "honest-did" {
+            // Label the fitted result, not the dials: the run records the
+            // class and level it used. A nil breakdown is an infinite M*
+            // (the bridge writes null for it), so nothing is marked.
+            let method = scmHonestMethodDone.isEmpty ? scmHonestMethod : scmHonestMethodDone
+            command += ["--method", method]
+            let level = scmHonestCIDone ?? scmHonestCI
+            if level > 0 { command += ["--ci-level", String(level)] }
+            if let breakdown = scmHonestBreakdownM, breakdown.isFinite {
+                command += ["--breakdown-m", String(breakdown)]
+            }
         }
         command += ["--out", "figure." + figureFormat]
         return command
@@ -5171,6 +5212,8 @@ final class AppModel {
             self.scmHonestReference = raw["reference_scale"]?.doubleValue
             self.scmHonestPre = raw["n_pre"]?.intValue ?? 0
             self.scmHonestPost = raw["n_post"]?.intValue ?? 0
+            self.scmHonestMethodDone = raw["method"]?.stringValue ?? ""
+            self.scmHonestCIDone = raw["ci_level"]?.doubleValue
         }
     }
 
