@@ -44,6 +44,16 @@ arrival order. `params` may be omitted.
 | `ask_stream` | `question`, `model`, `effort`, `key`, `base_url`, `data_path`, `results_path`, `max_turns`, `stream` | events (`{"event": {...}, "stream": n}`: a model turn, or a tool call) then `{text, events, stopped}` |
 | `ask_stop` | — | `{stopped: true}` — the running `ask_stream` stops between turns |
 | `ask` | `question`, `model` (default `NORMET_LLM`), `max_turns` | `{text, note?}` — one assistant turn over the engine's tools; `note` when no model is configured |
+| `assistant_settings` | — | `{model_spec, effort, effort_api, typed, address, servers, text_zoom, save_folder, auto, has_key}` — this window's own settings in `~/.normet/assistant.json`; the Keychain (`service="normet"`, account = provider id) is shared with the Qt assistant; `has_key` boolean and never the key |
+| `assistant_save_settings` | any of `model_spec`, `effort`, `effort_api`, `typed_append`, `text_zoom`, `save_folder`, `auto`, `provider` + `base_url`/`api_key`, `server_name` + `server_address` + `server_needs_key` + `api_key`, `drop_server` | the settings after the change |
+| `assistant_start` | `provider` (a provider id, `cli:<agent>`, or a named server), `model`, `effort`, `context`, `auto`, `arbiter`, `base_url`?, `api_key`? | `{session_id}` — one conversation |
+| `assistant_send` | `session_id`, `text`, `context`, `notes`? (`[str]`, cards applied since the last turn) | `{ok: true}` — the turn runs on its own thread |
+| `assistant_poll` | `session_id` | `{events: [event], active: bool}` — the events since the last poll |
+| `assistant_context` | `session_id`, `context` | `{ok: true}` — the window as it stands now |
+| `assistant_set_mode` | `session_id`, `auto`?, `arbiter`? | `{auto, arbiter}` |
+| `assistant_cancel` | `session_id` | `{cancelled: true}` — the CLI process is terminated; the API path stops between calls |
+| `assistant_close` | `session_id` | `{ok: true}` |
+| `assistant_save_items` | `folder`, `items: [str]`, `data_path`, `results_path`, `lang`? | `{written: [path], skipped: [str], folder}` — a part the data or run does not hold is skipped and named, never raised |
 | `fetch_meteo` | `sites: [{site, lat, lon}]`, `date_from`, `date_to`, `variables` | `{path, rows}` — Open-Meteo meteorology written as a CSV |
 | `inversion` | `path` (the folder's summary.json) | `{text}` — the engine's reading of a multi-receptor inversion |
 | `network` | `path`, `date_col`, `unit_col`, `value_col`, `met_cols`, `factors`, `samples` | `{sites: [{site, regional_share, regional_var, local_var}], regional_factors, variance_ratio, rows}` — the multisite world model's split |
@@ -61,11 +71,65 @@ job ran (so far, while it runs), and `null` for an `unknown` job. The bridge wri
 `exit.json` (`code`, `finished`) into a job's folder when it ends.
 
 `rolling`, `pdp`, `uncertainty`, `trend`, `trend_breaks`, `multiscale` and `diagnose` retrain or resample and run on their
-own thread, so the bridge still answers while one is working.
+own thread, so the bridge still answers while one is working. `assistant_start`,
+`assistant_settings`, `assistant_save_settings`, `assistant_save_items` and
+`assistant_close` do too: they may bind a server, ask the Keychain, read tables or
+draw reports, and the app polls the conversation meanwhile.
 
 `readings.kind` is one of `normalised` (`do_all`/`deweather` are aliases),
 `decomposition`, `events`, `cv`, `world_model`, or anything else for a plain
 table reading.
+
+## The assistant session
+
+`assistant_start`/`send`/`poll`/`context`/`set_mode`/`cancel`/`close` are one
+conversation (`normet_assistant.Session`): a provider and model, the engine's
+tools, and a turn thread whose events are buffered and drained by polling.
+`provider` is a provider id, `cli:<agent>` (Claude Code, Codex, agy, Copilot)
+or a server the analyst named; a CLI session's process carries the window's
+tools over the same loopback MCP server the Qt panel uses, and each message is
+one process with the agent's own conversation id carried over. `assistant_poll`
+answers `{"events": [...], "active": bool}`; events are
+
+- `text` (`text`) — the answer, as it arrives (a trailing `<!-- next: ... -->`
+  is held back while it streams);
+- `step` (`name`, `args`, `id`?) and `tool_result` (`name`, `text`, `error`, `id`?);
+- `note` (`text`) — quiet session updates: an interrupted CLI stream being
+  continued, a Full automatic nudge, a retry;
+- `usage` (`input`, `output`), `suggestion` (`text` — the trailing
+  `<!-- next: ... -->`, split off), `error` (`text`) and `done`;
+- `results` (`results`, `kind` "run" | "normalise" | "decompose", `bundle`,
+  and `data`/`normalised`/`run` where they apply) — a step's job ended and
+  this is what it wrote;
+- `proposal` (`factors` = the number of predictors, `target`, `predictors`,
+  `confidence`, `reasons`, `change_if`, `bend`/`bend_summary` where the
+  context supplies one, `carried_out`) — a recommended set-up; the card's
+  Apply ticks it in the panel and trains;
+- `open` (`path`, `reasons`, `carried_out`) and `save` (`items`, `reasons`,
+  `results`, `carried_out`, `auto_folder` under Auto).
+
+The context sent with a message is the app's `{"table": {name, path, rows,
+columns}, "target", "predictors", "backend", "ui_lang", "data"?, "run"?,
+"results"?}`: `data` is the table's file, `run` the active run archive,
+`results` the normalised table on screen. A key left out clears what it named
+before. The tools (`inspect_data`, `list_examples`, `read_result`, `trend`,
+`jobs`, `job_status`, `train`, `normalise`, `decompose`, `propose_setup`,
+`propose_save`, `propose_open`) read the window through it; `train`,
+`normalise` and `decompose` submit the engine's own CLI commands to the tools'
+job store and return the engine's reading of what they wrote — no science is
+done in the bridge.
+
+`auto` is the Qt window's Full automatic: the "stop and let the analyst
+answer" paragraph of the brief is replaced by one that works the chain
+`data -> setup -> train -> normalise -> decompose` to its end, a proposed
+set-up is `carried_out` at once, and a model that pauses is nudged (at most 8
+times, and at most twice with the same steps left). `arbiter` makes a set-up
+card show a `bend` only where the context supplies one: normet has no factor
+scan, so none is invented. `assistant_save_items` writes the same four parts
+the Qt window's save writes (`report`, `results`, `script`, `session`); its
+script item is the app's own job history, read here and passed in, and its
+session item is a `.normet` bundle the Qt window's File -> Load Results reads
+back (the native window reveals it in Finder).
 
 ## Where a job runs
 
