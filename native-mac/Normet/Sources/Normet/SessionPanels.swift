@@ -186,6 +186,18 @@ struct ReportPanel: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    FormRow(
+                        language.text("Panel letters", "面板字母"),
+                        help: language.text(
+                            "Letter the figure's panels a b c, as the Qt print view and a journal composite do.",
+                            "为图的面板标注 a b c，与 Qt 打印视图及期刊拼图一致。")
+                    ) {
+                        ToggleChip(
+                            text: model.figurePanelLetters
+                                ? "a b c" : language.text("None", "无"),
+                            on: model.figurePanelLetters
+                        ) { model.figurePanelLetters.toggle() }
+                    }
                     if model.effectiveFigureKind == "clusters" {
                         FormRow(
                             language.text("Cluster table", "聚类表格"),

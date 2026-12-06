@@ -555,6 +555,8 @@ final class AppModel {
     var figureShowTSV = false
     /// Draw the Shapley signed-mean matrix instead of the temporal σ.
     var figureShapleyMean = false
+    /// Letter the figure's panels a b c, as the Qt print view does.
+    var figurePanelLetters = false
     var figurePath: String?
     var figureReport: String = ""
 
@@ -4805,6 +4807,10 @@ final class AppModel {
         }
         if effectiveFigureKind == "shapley", figureShapleyMean {
             command += ["--stat", "mean"]
+        }
+        if figurePanelLetters {
+            // The Qt print view's panel lettering, at its default style.
+            command += ["--panel-letters", "a"]
         }
         if ["scm-event-study", "scm-placebo", "scm-uncertainty"].contains(effectiveFigureKind) {
             command += ["--cutoff", cutoff.trimmingCharacters(in: .whitespaces)]

@@ -2309,6 +2309,32 @@ def _build_cli() -> Any:
         "score file's threshold column).",
     )
     @click.option(
+        "--panel-letters",
+        "panel_letters",
+        type=click.Choice(["none", "a", "(a)", "A", "(A)"]),
+        default="none",
+        help="Letter the figure's panels a b c, (a) (b) (c), A B C or (A) (B) (C).",
+    )
+    @click.option(
+        "--panel-start",
+        "panel_start",
+        default="a",
+        help="The first panel's letter, for a figure that is panels c and d of a composite.",
+    )
+    @click.option(
+        "--panel-bold/--panel-plain",
+        "panel_bold",
+        default=True,
+        help="Bold panel letters (the default) or plain ones.",
+    )
+    @click.option(
+        "--panel-size",
+        "panel_size",
+        type=float,
+        default=8.0,
+        help="Panel letter size in points (default 8).",
+    )
+    @click.option(
         "--preset",
         type=click.Choice(["elsevier", "nature", "copernicus", "acs"]),
         default="elsevier",
@@ -2337,7 +2363,7 @@ def _build_cli() -> Any:
         matplotlib.use("Agg", force=True)
 
         from ..viz import plotting
-        from ..viz.figstyle import PRESETS, preflight, save_for_print, to_print
+        from ..viz.figstyle import PRESETS, label_panels, preflight, save_for_print, to_print
 
         cfg = _merge_cli_over_yaml({}, opts)
         df = _load_table(Path(cfg["input"]))
@@ -3005,6 +3031,18 @@ def _build_cli() -> Any:
         preset = PRESETS[cfg["preset"]]
         undo = to_print(fig, preset, width=cfg.get("width_mm"))
         try:
+            style = str(cfg.get("panel_letters") or "none")
+            if style != "none":
+                # Letter the panels on the print-sized figure, as the Qt
+                # print view does, so each letter sits beyond the final
+                # layout's tick labels; preflight then measures them too.
+                label_panels(
+                    fig,
+                    style,
+                    bold=bool(cfg.get("panel_bold", True)),
+                    size=float(cfg.get("panel_size") or 8.0),
+                    start=str(cfg.get("panel_start") or "a"),
+                )
             findings = preflight(fig, preset)
             out_path = Path(cfg["out_path"])
             out_path.parent.mkdir(parents=True, exist_ok=True)

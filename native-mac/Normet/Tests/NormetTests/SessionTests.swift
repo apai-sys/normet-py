@@ -133,6 +133,7 @@ struct SessionTests {
         state.figureTitle = "Figure 1"
         state.figureShowTSV = true
         state.figureShapleyMean = true
+        state.figurePanelLetters = true
         state.networkFactors = 3
         state.worldTargets = "NO2"
         state.worldModelBackend = "latent"
@@ -536,6 +537,7 @@ struct SessionTests {
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["version"] as? Int == 1)
         #expect(json["figureShapleyMean"] as? Bool == true)
+        #expect(json["figurePanelLetters"] as? Bool == true)
         #expect(json["decompositionInteractionsPath"] as? String == "/runs/interactions.csv")
         #expect(json["normaliseIntegration"] as? String == "fast")
         #expect(json["crossfitFolds"] as? Int == 3)

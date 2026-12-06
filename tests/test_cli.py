@@ -5073,3 +5073,49 @@ def test_cli_figure_series_draws_one_column_with_its_interval(monkeypatch, tmp_p
     )
     assert res.exit_code != 0
     assert "lower" in res.output
+
+
+def test_cli_figure_letters_the_panels_on_request(monkeypatch, tmp_path):
+    """`--panel-letters` letters the print-sized figure; the default leaves it plain."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import figstyle
+
+    record = tmp_path / "s.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=10, freq="h"),
+            "value": range(10),
+        }
+    ).to_csv(record, index=False)
+    seen: list[dict[str, object]] = []
+
+    def fake_letters(fig, style, **kwargs):
+        seen.append({"style": style, "fig": fig, **kwargs})
+        return []
+
+    monkeypatch.setattr(figstyle, "label_panels", fake_letters)
+    args = ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")]
+    res = CliRunner().invoke(_build_cli(), args)
+    assert res.exit_code == 0, res.output
+    assert seen == []
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            *args,
+            "--panel-letters",
+            "a",
+            "--panel-start",
+            "c",
+            "--panel-plain",
+            "--panel-size",
+            "7",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert len(seen) == 1
+    assert seen[0]["style"] == "a" and seen[0]["start"] == "c"
+    assert seen[0]["bold"] is False and seen[0]["size"] == 7.0

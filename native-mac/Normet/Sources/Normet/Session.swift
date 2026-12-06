@@ -193,6 +193,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureShowTSV = false
     /// Draw the signed-mean interaction matrix instead of the temporal σ.
     var figureShapleyMean = false
+    /// Letter the print figure's panels a b c.
+    var figurePanelLetters = false
     var networkFactors = 1
     var worldTargets = ""
     var worldModelBackend = "separable"
@@ -604,7 +606,8 @@ extension SessionState {
         case chronosContextLength, chronosPredictionLength, chronosQuantiles
         case chronosSaveBank, chronosBankPath
         case finetuneBatchSize, finetuneLearningRate, backtestPredictions
-        case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, networkFactors
+        case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, figurePanelLetters
+        case networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -921,6 +924,7 @@ extension SessionState {
         figureTitle = try c.decodeIfPresent(String.self, forKey: .figureTitle) ?? ""
         figureShowTSV = try c.decodeIfPresent(Bool.self, forKey: .figureShowTSV) ?? false
         figureShapleyMean = try c.decodeIfPresent(Bool.self, forKey: .figureShapleyMean) ?? false
+        figurePanelLetters = try c.decodeIfPresent(Bool.self, forKey: .figurePanelLetters) ?? false
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
         worldModelBackend = try c.decodeIfPresent(String.self, forKey: .worldModelBackend) ?? "separable"
@@ -1552,6 +1556,7 @@ extension AppModel {
             figureTitle: figureTitle,
             figureShowTSV: figureShowTSV,
             figureShapleyMean: figureShapleyMean,
+            figurePanelLetters: figurePanelLetters,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
             worldModelBackend: worldModelBackend,
@@ -2160,6 +2165,7 @@ extension AppModel {
         figureTitle = state.figureTitle
         figureShowTSV = state.figureShowTSV
         figureShapleyMean = state.figureShapleyMean
+        figurePanelLetters = state.figurePanelLetters
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
         worldModelBackend = state.worldModelBackend

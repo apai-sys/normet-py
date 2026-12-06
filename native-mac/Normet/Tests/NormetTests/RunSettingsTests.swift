@@ -2724,6 +2724,14 @@ struct RunSettingsTests {
         #expect(request[1] == model.tablePath)
         flag = try #require(request.firstIndex(of: "--value-col"))
         #expect(request[flag + 1] == "NO2")
+
+        // The Qt print view's panel lettering: off by default, and the
+        // CLI's --panel-letters goes before the run when asked for.
+        #expect(!request.contains("--panel-letters"))
+        model.figurePanelLetters = true
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--panel-letters"))
+        #expect(request[flag + 1] == "a")
     }
 
     /// The `--model-config` the engine is handed.
