@@ -16,6 +16,7 @@ struct DataPanel: View {
                 workingTable(table)
                 columns(table)
                 cycles(table)
+                wind(table)
                 statistics
                 screening(table)
                 lagStructure(table)
@@ -369,6 +370,66 @@ struct DataPanel: View {
             }
         }
         .task(id: model.cycleColumn) { await model.loadCycles() }
+    }
+
+    /// The Qt Data tab's Wind page: how often the wind blows from each
+    /// direction by speed, the same cut by the chosen value's concentration,
+    /// and the value's mean by direction and speed -- one read of the table.
+    private func wind(_ table: TableSummary) -> some View {
+        Card(
+            language.text("Wind", "风况"),
+            subtitle: language.text(
+                "How often the wind blows from each direction by speed, the same cut by the "
+                    + "chosen value's concentration, and its mean by direction and speed.",
+                "按风速分层的风向频率、按所选数值浓度分层的风向频率，以及按风向与风速分组的均值。")
+        ) {
+            let choices = table.numericFields.map(\.name)
+            if choices.isEmpty {
+                Text(language.text("No numeric column to plot.", "没有可绘制的数值列。"))
+                    .foregroundStyle(.secondary)
+            } else {
+                FormRow(language.text("Variable", "数值")) {
+                    Picker(language.text("Variable", "数值"), selection: $model.polarValue) {
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 240)
+                }
+                if let view = model.windView, view.hasWind {
+                    if let speed = view.speed {
+                        RoseChart(
+                            rose: speed, language: language,
+                            title: language.text("Wind rose", "风玫瑰"),
+                            unit: "m/s")
+                    }
+                    if let pollution = view.pollution {
+                        RoseChart(
+                            rose: pollution, language: language,
+                            title: language.text("Pollution rose", "污染玫瑰"),
+                            unit: model.polarValue)
+                    }
+                    if let polar = view.polar {
+                        WindRose(payload: polar, language: language, unit: model.polarValue)
+                    }
+                    if view.derived {
+                        Text(
+                            language.text(
+                                "Wind speed and direction made from u10 and v10.",
+                                "风速与风向由 u10 与 v10 推得。")
+                        )
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if model.windView != nil {
+                    Text(
+                        language.text(
+                            "The table has no wind speed and direction (ws and wd, or u10 and v10).",
+                            "表中没有风速与风向（ws 与 wd，或 u10 与 v10）。")
+                    )
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: model.polarValue) { await model.loadWindView() }
     }
 
     /// Fill one column's missing spans with the Chronos-2 checkpoint, conditioned

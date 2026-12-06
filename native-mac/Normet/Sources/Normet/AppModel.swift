@@ -694,6 +694,8 @@ final class AppModel {
     var polarWindSpeed: String = "ws"
     /// The per-cell statistic: mean, median, p95 or max.
     var polarStatistic: String = "mean"
+    /// The Data tab's wind view: the two roses and the polar plot, from one read.
+    var windView: WindViewPayload?
 
     // A synthetic benchmark: a record whose true emission trajectory is known
     var benchFamily: String = "F1_additive"
@@ -1206,6 +1208,7 @@ final class AppModel {
             self.adoptDefaults()
             await self.loadCycles()
             await self.loadStats()
+            await self.loadWindView()
         }
     }
 
@@ -1393,6 +1396,7 @@ final class AppModel {
         trendBreakAt = ""
         methodsText = ""
         polar = nil
+        windView = nil
     }
 
     /// Put the result files a saved session was showing back on their pages,
@@ -1798,6 +1802,28 @@ final class AppModel {
         }
     }
 
+    /// The Data tab's wind view: the wind and pollution roses and the polar
+    /// plot, from one read of the table. A table without wind answers
+    /// `hasWind` false and the card says what to add, as the Qt page does.
+    func loadWindView() async {
+        guard let path = tablePath else {
+            windView = nil
+            return
+        }
+        ensurePolarColumns()
+        await perform {
+            let raw = try await self.call(
+                "wind",
+                [
+                    "path": .string(path),
+                    "value_col": .string(self.polarValue),
+                    "ws_col": .string(self.polarWindSpeed),
+                    "wd_col": .string(self.polarWindDirection),
+                ])
+            self.windView = WindViewPayload(raw)
+        }
+    }
+
     /// The calendar predictors the engine derives from the timestamps.
     static let calendarVariables = ["date_unix", "day_julian", "weekday", "hour"]
 
@@ -2040,16 +2066,53 @@ final class AppModel {
     }
 
     /// Keep the polar pickers on columns the table has.
+    ///
+    /// Wind is looked for under the names the Qt window searches (case
+    /// ignored), and a table of u10/v10 components selects the pair the
+    /// bridge makes ws/wd from; only a table with no wind at all falls back
+    /// to its first column, where the bridge's reply names the problem. A
+    /// pair already on the table is kept, so a deliberate choice survives a
+    /// revisit of the page.
     func ensurePolarColumns() {
         let names = table?.numericFields.map(\.name) ?? []
         guard !names.isEmpty else { return }
-        func pick(_ current: String, _ preferred: [String]) -> String {
-            if names.contains(current) { return current }
-            return preferred.first { names.contains($0) } ?? names[0]
+        let lower = Dictionary(names.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+        func named(_ candidates: [String]) -> String? {
+            candidates.lazy.compactMap { lower[$0] }.first
         }
-        polarValue = pick(polarValue, [target])
-        polarWindDirection = pick(polarWindDirection, ["wd", "wind_direction"])
-        polarWindSpeed = pick(polarWindSpeed, ["ws", "wind_speed"])
+        let speedNames = ["ws", "wind_speed", "windspeed", "ws10", "wspd"]
+        let directionNames = ["wd", "wind_direction", "winddir", "wd10", "wdir"]
+        if !names.contains(polarWindSpeed) || !names.contains(polarWindDirection) {
+            let speed = named(speedNames)
+            let direction = named(directionNames)
+            let u = named(["u10"])
+            let v = named(["v10"])
+            if let speed, let direction {
+                polarWindSpeed = speed
+                polarWindDirection = direction
+            } else if let u, let v {
+                polarWindSpeed = u
+                polarWindDirection = v
+            } else {
+                if !names.contains(polarWindSpeed) {
+                    polarWindSpeed = speed ?? names[0]
+                }
+                if !names.contains(polarWindDirection) {
+                    polarWindDirection = direction ?? names[0]
+                }
+            }
+        }
+        if !names.contains(polarValue) {
+            polarValue = names.contains(target) ? target : names[0]
+        }
+    }
+
+    /// Whether the table carries wind under any name the bridge recognises.
+    var tableHasWind: Bool {
+        let lower = Set((table?.numericFields.map(\.name) ?? []).map { $0.lowercased() })
+        let names = ["ws", "wind_speed", "windspeed", "ws10", "wspd"]
+            + ["wd", "wind_direction", "winddir", "wd10", "wdir", "u10", "v10"]
+        return names.contains { lower.contains($0) }
     }
 
     /// Keep the trend's column on one the current series has.

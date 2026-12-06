@@ -163,3 +163,181 @@ enum PolarGeometry {
         }
     }
 }
+
+
+/// A stacked wind or pollution rose: the percent of rows from each direction
+/// sector, each sector's bar cut into the values' classes -- the Qt Data tab's
+/// two rose panels. North is up and degrees run clockwise, as the engine bins.
+struct RoseChart: View {
+    let rose: WindViewPayload.Rose
+    let language: Language
+    /// What the classes are: the wind speed for the wind rose, the value's own
+    /// concentration for the pollution rose.
+    let title: String
+    let unit: String
+    @State private var hovered: Cell?
+
+    struct Cell: Equatable {
+        var sector: Int
+        var klass: Int
+    }
+
+    private var sectorWidth: Double { 360.0 / Double(max(rose.sectors, 1)) }
+
+    /// The tallest sector's total, so every bar is on one percent scale.
+    private var top: Double {
+        max(rose.share.map { $0.reduce(0, +) }.max() ?? 0, 1e-9)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.callout.weight(.medium))
+            GeometryReader { geometry in
+                Canvas { context, size in
+                    draw(context, size: size)
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case let .active(point):
+                        hovered = cell(at: point, in: geometry.size)
+                    case .ended:
+                        hovered = nil
+                    }
+                }
+            }
+            .frame(height: 230)
+            .accessibilityElement()
+            .accessibilityLabel("\(title) rose")
+            HStack(alignment: .center, spacing: 16) {
+                legend
+                Spacer(minLength: 0)
+                Text(readout)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(hovered == nil ? Color.secondary : Theme.text)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var readout: String {
+        guard let cell = hovered, rose.share.indices.contains(cell.sector),
+            rose.share[cell.sector].indices.contains(cell.klass)
+        else {
+            return language.text("Point at a sector to read it", "将指针移到扇区上读数")
+        }
+        let percent = String(format: "%.1f", rose.share[cell.sector][cell.klass])
+        let heading = String(format: "%.0f", Double(cell.sector) * sectorWidth)
+        return "\(heading)° · \(classLabel(cell.klass)) · \(percent) %"
+    }
+
+    private var legend: some View {
+        HStack(spacing: 10) {
+            ForEach(0..<classes, id: \.self) { klass in
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(classColor(klass))
+                        .frame(width: 10, height: 10)
+                    Text(classLabel(klass)).monospacedDigit()
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var classes: Int { rose.edges.count }
+
+    /// Each class one step of the sequential ramp, low to high.
+    private func classColor(_ klass: Int) -> Color {
+        Theme.ramp(classes > 1 ? (Double(klass) + 0.5) / Double(classes) : 0.5)
+    }
+
+    private func classLabel(_ klass: Int) -> String {
+        guard rose.edges.indices.contains(klass) else { return "--" }
+        let low = String(format: "%g", rose.edges[klass])
+        let suffix = unit.isEmpty ? "" : " \(unit)"
+        if rose.edges.indices.contains(klass + 1) {
+            return "\(low)–\(String(format: "%g", rose.edges[klass + 1]))\(suffix)"
+        }
+        return language.text("≥ \(low)\(suffix)", "≥ \(low)\(suffix)")
+    }
+
+    private func draw(_ context: GraphicsContext, size: CGSize) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius = PolarGeometry.radius(in: size)
+        let width = sectorWidth
+        let scale = top
+        for sector in rose.share.indices where rose.share[sector].reduce(0, +) > 0 {
+            let centre = Double(sector) * width
+            var cumulative = 0.0
+            for klass in rose.share[sector].indices {
+                let value = rose.share[sector][klass]
+                defer { cumulative += value }
+                guard value > 0 else { continue }
+                let inner = radius * cumulative / scale
+                let outer = radius * (cumulative + value) / scale
+                // The canvas measures angles clockwise from east; the wind from north.
+                let start = Angle.degrees(centre - width / 2 - 90)
+                let end = Angle.degrees(centre + width / 2 - 90)
+                var path = Path()
+                path.addArc(
+                    center: center, radius: outer, startAngle: start, endAngle: end,
+                    clockwise: false)
+                path.addArc(
+                    center: center, radius: inner, startAngle: end, endAngle: start,
+                    clockwise: true)
+                path.closeSubpath()
+                context.fill(path, with: .color(classColor(klass)))
+                context.stroke(path, with: .color(Theme.card), lineWidth: 1)
+            }
+        }
+        // The percent rings: four steps of the tallest sector.
+        for step in 1...4 {
+            let fraction = Double(step) / 4
+            let r = radius * fraction
+            let ring = Path(
+                ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r))
+            context.stroke(
+                ring, with: .color(Theme.baseline),
+                style: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+            let angle = Angle.degrees(-45).radians
+            context.draw(
+                Text(String(format: "%.0f%%", scale * fraction)).font(.caption2)
+                    .foregroundStyle(Theme.mutedText),
+                at: CGPoint(x: center.x + r * cos(angle) + 8, y: center.y + r * sin(angle) - 4))
+        }
+        let compass: [(String, Double)] = [("N", 0), ("E", 90), ("S", 180), ("W", 270)]
+        let labels = ["N": "北", "E": "东", "S": "南", "W": "西"]
+        for (letter, degrees) in compass {
+            let angle = Angle.degrees(degrees - 90).radians
+            let r = radius + 14
+            context.draw(
+                Text(language == .chinese ? labels[letter] ?? letter : letter)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Theme.mutedText),
+                at: CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle)))
+        }
+    }
+
+    /// The sector and class under the pointer, for the readout.
+    private func cell(at point: CGPoint, in size: CGSize) -> Cell? {
+        let dx = Double(point.x - size.width / 2)
+        let dy = Double(point.y - size.height / 2)
+        let radius = PolarGeometry.radius(in: size)
+        let distance = (dx * dx + dy * dy).squareRoot()
+        guard distance <= radius else { return nil }
+        var degrees = atan2(dx, -dy) * 180 / .pi
+        if degrees < 0 { degrees += 360 }
+        let width = sectorWidth
+        let sector = Int((degrees + width / 2) / width) % max(rose.sectors, 1)
+        guard rose.share.indices.contains(sector) else { return nil }
+        let percent = distance / radius * top
+        var cumulative = 0.0
+        for klass in rose.share[sector].indices {
+            cumulative += rose.share[sector][klass]
+            if percent <= cumulative { return Cell(sector: sector, klass: klass) }
+        }
+        return Cell(sector: sector, klass: max(rose.share[sector].count - 1, 0))
+    }
+}

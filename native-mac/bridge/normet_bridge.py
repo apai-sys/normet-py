@@ -1713,27 +1713,70 @@ def _inversion(params: dict[str, Any]) -> dict[str, Any]:
     return {"text": readings.inversion_reading(summary, site_metrics=site_metrics, regions=regions)}
 
 
-def _polar(params: dict[str, Any]) -> dict[str, Any]:
-    """A table binned by wind direction and speed: the window's polar plot, as numbers.
+#: Names a wind speed and a wind direction go by, first match wins (case
+#: ignored); the same lists the Qt polar window searches.
+WIND_SPEED_NAMES = ("ws", "wind_speed", "windspeed", "ws10", "wspd")
+WIND_DIRECTION_NAMES = ("wd", "wind_direction", "winddir", "wd10", "wdir")
 
-    Presentation, not science: the engine's values are averaged into sectors and
-    speed bands so the app can draw the same picture the Qt polar window draws.
+
+def _wind_frame(
+    df: Any, ws_col: Any = None, wd_col: Any = None
+) -> tuple[Any, str | None, str | None, bool]:
+    """``df`` with a wind speed and direction, their names, and whether made.
+
+    The requested columns are used when both are in the table. Where they are
+    not -- or where they are the ``u10``/``v10`` components themselves -- a
+    recognised speed/direction name pair is searched (the Qt polar window's
+    lists, case ignored), else ``u10``/``v10`` are turned into ``ws``/``wd``
+    (the speed, and the direction the wind blows from, degrees from north) the
+    way that window does. ``(df, None, None, False)`` when there is no wind
+    in the table at all.
     """
     import numpy as np
     import pandas as pd
 
-    df = _read_table(str(params["path"]))
-    value_col = str(params.get("value_col", "value"))
-    wd_col = str(params.get("wd_col", "wd"))
-    ws_col = str(params.get("ws_col", "ws"))
-    statistic = str(params.get("statistic") or "mean").lower()
-    if statistic not in {"mean", "median", "p95", "max"}:
-        raise ValueError(f"statistic must be mean, median, p95 or max, got {statistic!r}")
-    for column in (value_col, wd_col, ws_col):
-        if column not in df.columns:
-            raise KeyError(f"no column {column!r} in {params['path']}")
-    sectors = max(4, int(params.get("sectors", 16)))
-    bins = max(2, int(params.get("speed_bins", 6)))
+    lower = {str(c).lower(): c for c in df.columns}
+    u10 = lower.get("u10")
+    v10 = lower.get("v10")
+    ws_wanted = str(ws_col) if ws_col else ""
+    wd_wanted = str(wd_col) if wd_col else ""
+    if ws_wanted in df.columns and wd_wanted in df.columns:
+        components = u10 is not None and v10 is not None
+        if not (components and {ws_wanted, wd_wanted} == {str(u10), str(v10)}):
+            return df, ws_wanted, wd_wanted, False
+    ws = next((lower[name] for name in WIND_SPEED_NAMES if name in lower), None)
+    wd = next((lower[name] for name in WIND_DIRECTION_NAMES if name in lower), None)
+    if ws is not None and wd is not None:
+        return df, str(ws), str(wd), False
+    if u10 is not None and v10 is not None:
+        u = pd.to_numeric(df[u10], errors="coerce").astype(float)
+        v = pd.to_numeric(df[v10], errors="coerce").astype(float)
+        frame = df.copy()
+        frame["ws"] = np.hypot(u, v)
+        frame["wd"] = (np.degrees(np.arctan2(-u, -v)) + 360.0) % 360.0
+        return frame, "ws", "wd", True
+    return df, None, None, False
+
+
+def _polar_grid(
+    df: Any,
+    value_col: str,
+    ws_col: str,
+    wd_col: str,
+    statistic: str,
+    sectors: int,
+    bins: int,
+    ws_edges: Any = None,
+) -> dict[str, Any]:
+    """The sector x speed-band cells of ``df``, one entry per cell.
+
+    ``ws_edges`` overrides the default linear range from the smallest to the
+    largest speed; the Data tab's wind view passes ``polar_plot``'s 0..p99
+    edges so its third panel matches the Qt figure's.
+    """
+    import numpy as np
+    import pandas as pd
+
     wd = pd.to_numeric(df[wd_col], errors="coerce").to_numpy(dtype=float) % 360.0
     ws = pd.to_numeric(df[ws_col], errors="coerce").to_numpy(dtype=float)
     values = pd.to_numeric(df[value_col], errors="coerce").to_numpy(dtype=float)
@@ -1743,7 +1786,11 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
     wd, ws, values = wd[ok], ws[ok], values[ok]
     width = 360.0 / sectors
     sector = np.minimum((wd // width).astype(int), sectors - 1)
-    edges = np.linspace(float(np.min(ws)), float(np.max(ws)) + 1e-9, bins + 1)
+    edges = (
+        np.asarray(ws_edges, dtype=float)
+        if ws_edges is not None
+        else np.linspace(float(np.min(ws)), float(np.max(ws)) + 1e-9, bins + 1)
+    )
     band = np.clip(np.digitize(ws, edges) - 1, 0, bins - 1)
     cells = []
     for s_i in range(sectors):
@@ -1779,6 +1826,122 @@ def _polar(params: dict[str, Any]) -> dict[str, Any]:
         "speed_edges": [round(float(e), 3) for e in edges],
         "statistic": statistic,
     }
+
+
+def _polar(params: dict[str, Any]) -> dict[str, Any]:
+    """A table binned by wind direction and speed: the window's polar plot, as numbers.
+
+    Presentation, not science: the engine's values are averaged into sectors and
+    speed bands so the app can draw the same picture the Qt polar window draws.
+    The wind columns are the requested ones, else found by name, else made from
+    ``u10``/``v10`` (``_wind_frame``); the reply names the pair it used.
+    """
+    df, ws_col, wd_col, derived = _wind_frame(
+        _read_table(str(params["path"])), params.get("ws_col"), params.get("wd_col")
+    )
+    value_col = str(params.get("value_col", "value"))
+    statistic = str(params.get("statistic") or "mean").lower()
+    if statistic not in {"mean", "median", "p95", "max"}:
+        raise ValueError(f"statistic must be mean, median, p95 or max, got {statistic!r}")
+    if ws_col is None or wd_col is None:
+        raise KeyError(
+            f"no wind speed and direction in {params['path']} (ws and wd, or u10 and v10)"
+        )
+    if value_col not in df.columns:
+        raise KeyError(f"no column {value_col!r} in {params['path']}")
+    sectors = max(4, int(params.get("sectors", 16)))
+    bins = max(2, int(params.get("speed_bins", 6)))
+    out = _polar_grid(df, value_col, ws_col, wd_col, statistic, sectors, bins)
+    out["ws_col"] = ws_col
+    out["wd_col"] = wd_col
+    out["derived"] = derived
+    return out
+
+
+def _rose_share(direction: Any, values: Any, edges: Any, sectors: int) -> list[list[float]]:
+    """Stacked sector shares, percent, counted as ``normet.viz.plotting._rose`` does.
+
+    A sector is centred on its heading (north's is 0°), unlike the polar plot's
+    bins, which run from 0° to the sector width; the last class is open-ended.
+    """
+    import numpy as np
+
+    width = 360.0 / sectors
+    sector = np.floor(((direction.to_numpy(dtype=float) % 360.0) + width / 2) / width)
+    sector = sector.astype(int) % sectors
+    klass = np.clip(
+        np.searchsorted(edges, values.to_numpy(dtype=float), side="right") - 1,
+        0,
+        len(edges) - 2,
+    )
+    counts = np.zeros((sectors, len(edges) - 1))
+    np.add.at(counts, (sector, klass.astype(int)), 1)
+    share = 100.0 * counts / max(1, counts.sum())
+    return [[round(float(v), 3) for v in row] for row in share]
+
+
+def _wind_view(params: dict[str, Any]) -> dict[str, Any]:
+    """The Qt Data tab's Wind page as numbers: two roses and a polar plot.
+
+    The page draws three matplotlib panels over one read of the table; the app
+    draws them itself from these shares. Each rose is the percent of rows per
+    16 direction sector, cut into five classes -- wind speed for the wind rose,
+    the value's own concentration for the pollution rose, on the round breaks
+    to the 95th percentile that ``normet.viz.plotting`` makes. The polar grid
+    is ``polar_plot``'s (36 sectors, eighths of 0..p99 speed, mean). A table
+    with no wind answers ``has_wind`` false rather than an error: that state is
+    the page's own message, not a failed request.
+    """
+    import numpy as np
+    import pandas as pd
+
+    from normet.viz.plotting import _class_edges
+
+    frame, ws_col, wd_col, derived = _wind_frame(
+        _read_table(str(params["path"])), params.get("ws_col"), params.get("wd_col")
+    )
+    if ws_col is None or wd_col is None:
+        return {"has_wind": False, "derived": False}
+    value_col = str(params.get("value_col") or "value")
+    sectors = max(4, int(params.get("sectors", 16)))
+    ws = pd.to_numeric(frame[ws_col], errors="coerce")
+    wd = pd.to_numeric(frame[wd_col], errors="coerce")
+    with_wind = ws.notna() & wd.notna()
+    speed_edges = _class_edges(ws[with_wind], None)
+    out: dict[str, Any] = {
+        "has_wind": True,
+        "ws_col": ws_col,
+        "wd_col": wd_col,
+        "derived": derived,
+        "value_col": value_col if value_col in frame.columns else None,
+        "sectors": sectors,
+        "speed": {
+            "sectors": sectors,
+            "edges": [round(float(e), 3) for e in speed_edges[:-1]],
+            "share": _rose_share(wd[with_wind], ws[with_wind], speed_edges, sectors),
+        },
+    }
+    if value_col in frame.columns and value_col not in (ws_col, wd_col):
+        values = pd.to_numeric(frame[value_col], errors="coerce")
+        usable = with_wind & values.notna()
+        class_edges = _class_edges(values[usable], None)
+        out["pollution"] = {
+            "sectors": sectors,
+            "edges": [round(float(e), 3) for e in class_edges[:-1]],
+            "share": _rose_share(wd[usable], values[usable], class_edges, sectors),
+        }
+        # polar_plot's grid: the speed range is 0..p99, so a calm record's
+        # first ring is not stretched by its single strongest gust.
+        ws_used = ws[usable].to_numpy(dtype=float)
+        p99 = float(np.nanpercentile(ws_used, 99)) if ws_used.size else 0.0
+        polar_edges = np.linspace(0.0, p99 if p99 > 0 else 1.0, 9)
+        out["polar"] = _polar_grid(
+            frame, value_col, ws_col, wd_col, "mean", 36, 8, ws_edges=polar_edges
+        )
+    else:
+        out["pollution"] = None
+        out["polar"] = None
+    return out
 
 
 def _scm_met_cols(params: dict[str, Any]) -> list[str]:
@@ -4753,6 +4916,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "station_list": _station_list,
     "station_fetch": _station_fetch,
     "polar": _polar,
+    "wind": _wind_view,
     "network": _network,
     "embed_sites": _embed_sites,
     "inversion": _inversion,

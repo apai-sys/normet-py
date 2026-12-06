@@ -408,6 +408,14 @@ struct PolarPanel: View {
                                 ("max", language.text("Max", "最大")),
                             ])
                     }
+                    if !model.tableHasWind {
+                        Text(
+                            language.text(
+                                "The table has no wind speed and direction (ws and wd, or u10 and v10).",
+                                "表中没有风速与风向（ws 与 wd，或 u10 与 v10）。")
+                        )
+                        .foregroundStyle(.secondary)
+                    }
                     Rule()
                     ActionRow(
                         title: language.text("Bin it", "分箱"), symbol: Panel.polar.symbol,
@@ -422,8 +430,12 @@ struct PolarPanel: View {
                         language.text(
                             "\(polarStatisticLabel) \(model.polarValue) by wind",
                             "按风分组的 \(model.polarValue) \(polarStatisticLabel)"),
-                        subtitle: language.text(
-                            "North is up; the rings are wind speed.", "上方为北；同心环为风速。")
+                        subtitle: polar.derived
+                            ? language.text(
+                                "North is up; the rings are wind speed. Speed and direction are made from u10 and v10.",
+                                "上方为北；同心环为风速。风速与风向由 u10 与 v10 推得。")
+                            : language.text(
+                                "North is up; the rings are wind speed.", "上方为北；同心环为风速。")
                     ) {
                         WindRose(payload: polar, language: language, unit: model.polarValue)
                     }

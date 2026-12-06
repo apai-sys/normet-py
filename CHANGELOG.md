@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The Data page draws the wind, as the Qt page does.** Its new *Wind*
+  card reads the table once and draws the wind rose (percent of rows per
+  direction sector, cut into speed classes), the pollution rose (the same
+  cut into the chosen value's concentration classes) and the polar plot.
+  Both polar surfaces now find the wind the way the Qt window does: under
+  `ws`/`wd` and their other names (case ignored), and, where the table
+  holds only `u10`/`v10`, by making the speed and the direction the wind
+  blows from out of the components. A table with no wind says what to add
+  instead of failing the request.
 - **Transport maps reach the print panel.** `normet figure --kind
   receptor-grid` redraws a `receptor_grid_*.csv` at a journal's size;
   the spacing, receptor, method and match count come from the JSON

@@ -451,6 +451,114 @@ def test_the_polar_statistic_selects_the_cell_summary(bridge, tmp_path):
         bridge._polar({"path": str(path), "statistic": "mode"})
 
 
+def test_the_polar_makes_wind_from_the_components(bridge, tmp_path):
+    """A table of u10/v10 and no named wind: ws/wd made the openair way.
+
+    The Qt polar window derives the speed and the direction the wind blows
+    from; the reply names the pair it made so the app can say so.
+    """
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {
+            "value": [1.0, 2.0, 3.0, 4.0],
+            # A north wind, an east wind, a calm row, and a row without wind.
+            "u10": [0.0, -2.0, 0.0, float("nan")],
+            "v10": [-1.0, 0.0, 0.0, -1.0],
+        }
+    )
+    path = tmp_path / "uv.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge._polar({"path": str(path), "sectors": 8, "speed_bins": 2})
+    assert reply["ws_col"] == "ws" and reply["wd_col"] == "wd" and reply["derived"]
+    cells = reply["cells"]
+    assert sum(cell["n"] for cell in cells) == 3
+    # 8 sectors: the bins' centres are 22.5°, 67.5°, 112.5°, ... The calm row
+    # (u=v=0) lands on 180°, as atan2(-0, -0) reads it.
+    north = sum(cell["n"] for cell in cells if cell["direction"] == 22.5)
+    east = sum(cell["n"] for cell in cells if cell["direction"] == 112.5)
+    south = sum(cell["n"] for cell in cells if cell["direction"] == 202.5)
+    assert north == 1 and east == 1 and south == 1
+
+
+def test_the_polar_finds_a_recognised_wind_name_pair(bridge, tmp_path):
+    """A wind pair under other names (case ignored) beats making one from u10/v10."""
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {
+            "value": [1.0, 2.0, 3.0],
+            "WIND_SPEED": [1.0, 2.0, 3.0],
+            "Wind_Direction": [0.0, 90.0, 180.0],
+            "u10": [0.0, 1.0, 0.0],
+            "v10": [-1.0, 0.0, 1.0],
+        }
+    )
+    path = tmp_path / "named.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge._polar({"path": str(path), "ws_col": "ws", "wd_col": "wd"})
+    assert reply["ws_col"] == "WIND_SPEED" and reply["wd_col"] == "Wind_Direction"
+    assert not reply["derived"]
+
+
+def test_the_polar_says_when_the_table_has_no_wind(bridge, tmp_path):
+    """No requested pair, no recognised name, no components: say what to add."""
+    import pandas as pd
+
+    path = tmp_path / "plain.csv"
+    pd.DataFrame({"value": [1.0, 2.0]}).to_csv(path, index=False)
+    with pytest.raises(KeyError, match="u10 and v10"):
+        bridge._polar({"path": str(path)})
+
+
+def test_the_wind_view_counts_roses_and_reuses_the_polar_grid(bridge, tmp_path):
+    """The Data tab's Wind page: sector shares by speed and by value class."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(11)
+    n = 400
+    frame = pd.DataFrame(
+        {
+            "value": rng.uniform(0, 50, n),
+            "wd": rng.choice([10.0, 100.0, 200.0], n),
+            "ws": rng.uniform(0.2, 10.0, n),
+        }
+    )
+    path = tmp_path / "met.csv"
+    frame.to_csv(path, index=False)
+    reply = bridge.handle({"id": 9, "method": "wind", "params": {"path": str(path), "sectors": 8}})
+    assert reply["ok"], reply
+    result = reply["result"]
+    assert result["has_wind"] and not result["derived"]
+    assert result["ws_col"] == "ws" and result["wd_col"] == "wd"
+    speed = result["speed"]
+    assert speed["sectors"] == 8 and len(speed["edges"]) == 5
+    assert len(speed["share"]) == 8 and all(len(row) == 5 for row in speed["share"])
+    assert abs(sum(sum(row) for row in speed["share"]) - 100.0) < 1e-6
+    # Sectors are centred on their heading: 10° is the north sector, 100°
+    # the 90° one and 200° the 180° one; the others are empty.
+    totals = [sum(row) for row in speed["share"]]
+    assert totals[0] > 0 and totals[1] == 0
+    assert totals[2] > 0 and totals[3] == 0 and totals[4] > 0
+    pollution = result["pollution"]
+    assert len(pollution["edges"]) == 5
+    assert abs(sum(sum(row) for row in pollution["share"]) - 100.0) < 1e-6
+    polar = result["polar"]
+    assert len(polar["cells"]) == 36 * 8
+    assert polar["statistic"] == "mean" and polar["speed_bins"] == 8
+    assert polar["speed_edges"][0] == 0.0
+
+
+def test_the_wind_view_reports_a_table_without_wind(bridge, tmp_path):
+    """No wind is the page's message, not a failed request."""
+    import pandas as pd
+
+    path = tmp_path / "plain.csv"
+    pd.DataFrame({"value": [1.0, 2.0]}).to_csv(path, index=False)
+    assert bridge._wind_view({"path": str(path)}) == {"has_wind": False, "derived": False}
+
+
 def test_network_splits_a_pooled_table(bridge, tmp_path):
     """The multisite world model's regional/local split, per site."""
     import numpy as np

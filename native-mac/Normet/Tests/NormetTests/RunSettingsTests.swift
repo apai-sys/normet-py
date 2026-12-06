@@ -1990,6 +1990,66 @@ struct RunSettingsTests {
         #expect(model.uncertaintyParams()?["model_config"] == nil)
     }
 
+    @Test func the_polar_and_wind_pages_find_the_wind_under_its_names() throws {
+        let model = model()
+        model.polarValue = "NO2"
+
+        // Only the components: their pair is selected, and the bridge makes
+        // ws/wd from them.
+        model.table = try numericTable(["date", "NO2", "u10", "v10"])
+        model.polarWindSpeed = "ws"
+        model.polarWindDirection = "wd"
+        model.ensurePolarColumns()
+        #expect(model.polarWindSpeed == "u10" && model.polarWindDirection == "v10")
+        #expect(model.polarValue == "NO2")
+        #expect(model.tableHasWind)
+
+        // A recognised pair is used under any case, over the components.
+        model.table = try numericTable(["value", "WIND_SPEED", "Wind_Direction", "u10", "v10"])
+        model.polarWindSpeed = "ws"
+        model.polarWindDirection = "wd"
+        model.ensurePolarColumns()
+        #expect(model.polarWindSpeed == "WIND_SPEED")
+        #expect(model.polarWindDirection == "Wind_Direction")
+
+        // A pair already on the table is a deliberate choice: kept on a revisit.
+        model.polarWindSpeed = "value"
+        model.polarWindDirection = "u10"
+        model.ensurePolarColumns()
+        #expect(model.polarWindSpeed == "value" && model.polarWindDirection == "u10")
+
+        // No wind at all: the pickers fall back (the page's hint says why),
+        // and the value stays on a column the table has.
+        model.table = try numericTable(["value", "so2"])
+        model.polarWindSpeed = "ws"
+        model.polarWindDirection = "wd"
+        model.polarValue = "gone"
+        model.ensurePolarColumns()
+        #expect(!model.tableHasWind)
+        #expect(model.polarWindSpeed == "value" && model.polarWindDirection == "value")
+        #expect(model.polarValue == "value")
+    }
+
+    @Test func the_wind_view_payload_reads_both_roses_and_the_polar_grid() throws {
+        let payload = WindViewPayload(
+            try json(
+                #"{"has_wind":true,"ws_col":"ws","wd_col":"wd","derived":false,"value_col":"NO2","speed":{"sectors":8,"edges":[0,2,4],"share":[[10,5,0],[0,1,2]]},"pollution":{"sectors":8,"edges":[0,10],"share":[[3,4]]},"polar":{"sectors":36,"speed_bins":8,"speed_edges":[0,1],"cells":[],"statistic":"mean"}}"#
+            ))
+        #expect(payload.hasWind && !payload.derived)
+        #expect(payload.wsCol == "ws" && payload.valueCol == "NO2")
+        #expect(payload.speed?.edges == [0, 2, 4] && payload.speed?.share.count == 2)
+        #expect(payload.pollution?.share == [[3, 4]])
+        #expect(payload.polar?.sectors == 36)
+
+        // No wind: the page's message, without roses.
+        let empty = WindViewPayload(try json(#"{"has_wind":false,"derived":false}"#))
+        #expect(!empty.hasWind && empty.speed == nil && empty.polar == nil)
+
+        // Made from u10/v10: the card says so.
+        let made = WindViewPayload(try json(#"{"has_wind":true,"derived":true}"#))
+        #expect(made.derived)
+    }
+
     @Test func the_checkpoint_save_and_the_long_term_pseudo_column() throws {
         let model = model()
 

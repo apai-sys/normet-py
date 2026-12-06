@@ -1047,12 +1047,19 @@ struct PolarPayload: Sendable, Equatable {
     var cells: [PolarCell]
     var sectors: Int
     var speedEdges: [Double]
+    /// The wind columns the bridge used, and whether it made them from u10/v10.
+    var wsCol: String?
+    var wdCol: String?
+    var derived: Bool
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue else { return nil }
         self.cells = object["cells"]?.arrayValue?.compactMap(PolarCell.init) ?? []
         self.sectors = object["sectors"]?.intValue ?? 16
         self.speedEdges = object["speed_edges"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+        self.wsCol = object["ws_col"]?.stringValue
+        self.wdCol = object["wd_col"]?.stringValue
+        self.derived = object["derived"]?.boolValue ?? false
     }
 
     /// The range of the cell means, for the colour scale.
@@ -1060,6 +1067,51 @@ struct PolarPayload: Sendable, Equatable {
         let means = cells.compactMap(\.mean)
         guard let low = means.min(), let high = means.max() else { return nil }
         return low...high
+    }
+}
+
+/// The Data tab's three-panel wind view: a wind rose, a pollution rose and the
+/// polar plot, from one read of the table (the Qt page's trio).
+struct WindViewPayload: Sendable, Equatable {
+    /// One rose: the percent of rows in each direction sector, each sector cut
+    /// into the values' classes. `edges` are the finite class breaks; the
+    /// class after the last edge is open-ended.
+    struct Rose: Sendable, Equatable {
+        var sectors: Int
+        var edges: [Double]
+        var share: [[Double]]
+    }
+
+    var hasWind: Bool
+    var wsCol: String?
+    var wdCol: String?
+    var derived: Bool
+    var valueCol: String?
+    var speed: Rose?
+    var pollution: Rose?
+    var polar: PolarPayload?
+
+    init(_ value: JSONValue) {
+        let object = value.objectValue ?? [:]
+        self.hasWind = object["has_wind"]?.boolValue ?? false
+        self.wsCol = object["ws_col"]?.stringValue
+        self.wdCol = object["wd_col"]?.stringValue
+        self.derived = object["derived"]?.boolValue ?? false
+        self.valueCol = object["value_col"]?.stringValue
+        func rose(_ key: String) -> Rose? {
+            guard let part = object[key]?.objectValue else { return nil }
+            let edges = (part["edges"]?.arrayValue ?? []).compactMap(\.doubleValue)
+            let share = (part["share"]?.arrayValue ?? []).compactMap { row in
+                row.arrayValue?.compactMap(\.doubleValue)
+            }
+            guard !share.isEmpty else { return nil }
+            return Rose(
+                sectors: part["sectors"]?.intValue ?? share.count,
+                edges: edges, share: share)
+        }
+        self.speed = rose("speed")
+        self.pollution = rose("pollution")
+        self.polar = object["polar"].flatMap(PolarPayload.init)
     }
 }
 
