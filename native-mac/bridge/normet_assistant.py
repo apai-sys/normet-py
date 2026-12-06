@@ -28,10 +28,17 @@ The reply of ``assistant_poll`` is ``{"events": [...], "active": bool}``; an
 event is one of
 
     {"type": "text",  "text": str}          the answer, as it arrives
+    {"type": "reasoning_delta", "text": str}
+                                             one thinking chunk, as it streams
+    {"type": "reasoning", "text": str}      the whole thinking after a round
     {"type": "step",  "id"?, "name", "args"?}
                                              a tool the agent called
     {"type": "tool_result", "id"?, "name", "text", "error"}
                                              what the tool answered
+    {"type": "figure", "kind", "title", "data_url", "path"?}
+                                             a figure drawn into the conversation
+    {"type": "progress", "job_id", "kind", "text"}
+                                             a waiting step's latest state
     {"type": "note",  "text": str}          a quiet session note (continuation, retry)
     {"type": "usage", "input": int, "output": int}
     {"type": "suggestion", "text": str}     from the trailing <!-- next: ... -->
@@ -41,6 +48,14 @@ event is one of
      "confidence": str, "reasons": str, "change_if": str, "bend"?, "bend_summary"?,
      "carried_out": bool}                   a recommended set-up; its card's Apply
                                              ticks it in the panel and trains
+    {"type": "names", "names": [str], "reasons": str, "results": str,
+     "adjudication"?: [...], "carried_out": bool}
+                                             proposed factor names
+    {"type": "interpretation", "text": str, "reasons": str, "lang": str,
+     "results": str, "carried_out": bool}    proposed report Interpretation text
+    {"type": "constraints", "profiles": [...], "a_value": float, "spec": str,
+     "summary": str, "reasons": str, "results": str, "carried_out": bool}
+                                             proposed reference constraints
     {"type": "open", "path": str, "reasons": str, "carried_out": bool}
     {"type": "save", "items": [...], "reasons": str, "results": str,
      "carried_out"?: bool, "auto_folder"?: str}
@@ -51,8 +66,12 @@ The ``context`` sent with ``assistant_start`` / ``assistant_send`` /
 ``assistant_context`` is the app's own, taken as sent: ``{"table": {name, path,
 rows, columns}, "target", "predictors", "backend", "ui_lang", "data"?,
 "run"?, "results"?}`` -- ``data`` is the table's file, ``run`` the active run
-archive, ``results`` the normalised table on screen. A key a message leaves out
-clears what it named before, as the app's "nothing open" does.
+archive, ``results`` the normalised table on screen; ``dataset_summary``,
+``results_summary``, ``panel``, ``active_jobs`` and ``scan_summary``, where the
+app sends them, are put in the state line in its words; ``active_jobs`` is a
+list of ``{"id", "kind"}`` records or a count, and with either (or the session's
+own ``pending`` job) the state line says a job is still running. A key a message
+leaves out clears what it named before, as the app's "nothing open" does.
 
 ``auto`` and ``arbiter`` (with ``assistant_start``, or later through
 ``assistant_set_mode``) are the Qt window's Full automatic and its Arbiter:
@@ -70,6 +89,7 @@ the Qt window's assistant, which keeps its preferences in ``QSettings``.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -240,6 +260,86 @@ _PROVIDER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _NEXT_RE = re.compile(r"\s*<!--\s*next:\s*(.*?)\s*-->\s*", re.S | re.I)
 #: Keys typed in this session and not yet in the Keychain (or with none available).
 _session_keys: dict[str, str] = {}
+
+#: Envelope fields a CLI agent (agy) wraps its tool call in; they are not arguments.
+TOOL_ENVELOPE = frozenset({"servername", "toolname", "toolaction", "toolsummary"})
+#: A model's own names for an argument, remapped before the tool runs.
+TOOL_SYNONYMS: dict[str, dict[str, str]] = {
+    "inspect_data": {"column": "target", "y": "target"},
+    "propose_setup": {"features": "predictors", "covariates": "predictors", "y": "target"},
+    "job_status": {"id": "job_id", "job": "job_id"},
+    "propose_open": {"file": "path"},
+    "view_figure": {"figure": "kind", "chart": "kind"},
+}
+
+#: Most events buffered for one session; the oldest quarter is dropped past it.
+MAX_SESSION_EVENTS = 2048
+
+
+def check_arguments(t: Any, args: dict[str, Any]) -> str | None:
+    """Sanitise CLI envelope fields, remap synonyms, and validate against the schema.
+
+    Returns the problem in words for the model (with a close-match hint for a
+    misspelt argument), or ``None`` when the call may run. The arguments are
+    changed in place, so the same dict is what the tool receives.
+    """
+    if not isinstance(args, dict):
+        return f"{t.name}: arguments must be a JSON object"
+    props = (getattr(t, "schema", None) or {}).get("properties", {})
+    for key in [
+        k for k in list(args) if k not in props and k.lower().replace("_", "") in TOOL_ENVELOPE
+    ]:
+        del args[key]
+    for alias, canonical in TOOL_SYNONYMS.get(t.name, {}).items():
+        if alias in args and canonical not in args:
+            args[canonical] = args.pop(alias)
+    need = (getattr(t, "schema", None) or {}).get("required", [])
+    unknown = [k for k in args if k not in props]
+    missing = [k for k in need if k not in args]
+    if not unknown and not missing:
+        return None
+    import difflib
+
+    problems: list[str] = []
+    for k in unknown:
+        close = difflib.get_close_matches(k, list(props), n=2)
+        hint = f" (did you mean {', '.join(close)}?)" if close else ""
+        problems.append(f"{k!r} is not an argument{hint}")
+    if missing:
+        problems.append("missing required: " + ", ".join(missing))
+    takes = ", ".join(p + ("" if p in need else " (optional)") for p in props) or "nothing"
+    return f"{t.name} takes {takes}: " + "; ".join(problems) + "."
+
+
+class _DummyLock:
+    """A stand-in for a session's lock where a helper is handed none."""
+
+    def __enter__(self) -> _DummyLock:
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+
+def _ctx_lock(session: Any) -> Any:
+    """A session's lock, or a no-op one where a card's test stand-in has none."""
+    lock = getattr(session, "_lock", None)
+    return lock if lock is not None else _DummyLock()
+
+
+def _filter_kwargs(
+    fn: Callable[..., Any], kw: dict[str, Any], skip: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """Keep only keyword arguments that ``fn`` accepts, dropping any named in *skip*."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return {k: v for k, v in kw.items() if k not in skip}
+    accepts_var = any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    allowed = set(sig.parameters)
+    return {k: v for k, v in kw.items() if k not in skip and (accepts_var or k in allowed)}
 
 
 def split_next(text: str) -> tuple[str, str | None]:
@@ -627,6 +727,15 @@ def _predictors(ctx: dict[str, Any]) -> list[str]:
     return [str(c).strip() for c in (ctx.get("predictors") or []) if str(c).strip()]
 
 
+def _one_line(value: Any, limit: int = 240) -> str:
+    """A context summary as one short line: a string as it is, a dict/list as JSON."""
+    if value is None or value == "":
+        return ""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    text = " ".join(str(text).split())
+    return (text[: limit - 1] + "…") if len(text) > limit else text
+
+
 def state_parts(ctx: dict[str, Any]) -> list[str]:
     """Concise summary of what the window holds, for the model's state line."""
     table = ctx.get("table") if isinstance(ctx.get("table"), dict) else {}
@@ -663,9 +772,50 @@ def state_parts(ctx: dict[str, Any]) -> list[str]:
     results = _results_path(ctx)
     if results:
         parts.append(f"normalised table {os.path.basename(results)} at {results}")
-    if ctx.get("busy"):
-        parts.append("a step is still running")
+    # The app's own summaries, where it sends them: what the table, the result, the
+    # panel and the running jobs hold, in its words rather than a second reading here.
+    for key, label in (
+        ("dataset_summary", "dataset summary"),
+        ("results_summary", "result summary"),
+        ("panel", "panel"),
+        ("scan_summary", "scan summary"),
+    ):
+        said = _one_line(ctx.get(key))
+        if said:
+            parts.append(f"{label}: {said}")
+    jobs = _active_job_names(ctx)
+    if jobs:
+        parts.append(f"active jobs: {', '.join(jobs[:6])}")
+    # A waiting tool sets ``pending`` (see ``build_tools._submit``); a window that
+    # counts its running work instead sends ``active_jobs`` as a number, as cume's
+    # app does. Either means a step is under way, so the model is told and Full
+    # automatic's chain inserts its ``wait`` step.
+    if ctx.get("pending") or _active_job_count(ctx) > 0:
+        parts.append("a job is still running")
     return parts
+
+
+def _active_job_names(ctx: dict[str, Any]) -> list[str]:
+    """The running jobs a window lists, named by kind where it names them."""
+    jobs = ctx.get("active_jobs")
+    if not isinstance(jobs, list):
+        return []
+    return [
+        str(j.get("kind") or j.get("label") or j.get("id") or "job")
+        for j in jobs
+        if isinstance(j, dict)
+    ]
+
+
+def _active_job_count(ctx: dict[str, Any]) -> int:
+    """How many jobs are running: a list's length or a window's integer count."""
+    jobs = ctx.get("active_jobs")
+    if isinstance(jobs, list):
+        return len(jobs)
+    try:
+        return int(jobs or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def state_text(ctx: dict[str, Any]) -> str:
@@ -714,7 +864,10 @@ def chain_left(ctx: dict[str, Any], called: set) -> list[str]:
         "decompose": "decompose" in called,
     }
     left = [step for step in CHAIN if not done[step]]
-    if ctx.get("busy"):
+    # ``pending`` is the session's own record of the job a tool is waiting on; a
+    # window's integer count means a step is running there. The old ``busy`` key
+    # was never sent by any client.
+    if ctx.get("pending") or _active_job_count(ctx) > 0:
         left.insert(0, "wait")
     return left
 
@@ -1009,16 +1162,168 @@ def save_items(
     return {"written": written, "skipped": skipped, "folder": folder}
 
 
+# -- the cards' Apply buttons --------------------------------------------------------------
+def _held_result(results: str) -> str:
+    """The result file a card names, as an absolute path that exists."""
+    path = os.path.abspath(os.path.expanduser(str(results or "").strip()))
+    if not path or not os.path.exists(path):
+        raise ValueError(f"no such result file: {results!r}")
+    return path
+
+
+def apply_names(results: str, names: list[str], session: Any = None) -> dict[str, Any]:
+    """Apply an analyst-confirmed naming proposal beside its result.
+
+    Normet has no factor scan, so the names are the assistant's own labels for the
+    result the card named: a sidecar JSON keeps them with the file, and the session
+    carries them for later turns and for the report. Returns the path written.
+    """
+    path = _held_result(results)
+    wanted = [str(n).strip() for n in (names or [])]
+    if not wanted or any(not n for n in wanted):
+        raise ValueError("give one non-empty name per factor, in their order")
+    sidecar = os.path.splitext(path)[0] + ".names.json"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "results": path,
+                "names": wanted,
+                "when": time.strftime("%Y-%m-%d %H:%M"),
+            },
+            fh,
+            ensure_ascii=False,
+            indent=2,
+        )
+    if session is not None:
+        with _ctx_lock(session):
+            session.ctx["names"] = wanted
+            session.ctx["factor_names"] = wanted
+            session._named = True
+    return {
+        "ok": True,
+        "path": sidecar,
+        "results": path,
+        "names": wanted,
+        "text": f"Named the result's {len(wanted)} factor(s).",
+    }
+
+
+_INTERPRETATION_ID = "assistant-interpretation"
+
+
+def _write_interpretation_section(report: str, text: str, lang: str) -> None:
+    """Put the interpretation into a generated report, replacing an earlier one."""
+    import html
+    import re
+
+    with open(report, encoding="utf-8") as fh:
+        page = fh.read()
+    heading = "Interpretation" if str(lang).lower().startswith("en") else "结果解读"
+    paragraphs = "".join(
+        f"<p>{html.escape(para.strip())}</p>"
+        for para in str(text).split("\n\n")
+        if para.strip()
+    )
+    section = (
+        f'<section id="{_INTERPRETATION_ID}">\n<h2>{html.escape(heading)}</h2>\n'
+        + paragraphs
+        + "\n</section>"
+    )
+    page = re.sub(
+        rf'<section id="{_INTERPRETATION_ID}">.*?</section>',
+        lambda _match: section,
+        page,
+        flags=re.S,
+    )
+    if f'id="{_INTERPRETATION_ID}"' not in page:
+        page = page.replace("</body>", section + "\n</body>", 1)
+    with open(report, "w", encoding="utf-8") as fh:
+        fh.write(page)
+
+
+def apply_interpretation(
+    results: str,
+    text: str,
+    lang: str = "en",
+    model: str = "",
+    provider: str = "",
+    session: Any = None,
+) -> dict[str, Any]:
+    """Persist an interpretation beside its result and rebuild the run's report.
+
+    The sidecar is the record; a saved run's HTML report is regenerated with the
+    section written into it, as cume writes an assistant interpretation into its
+    report. A normalised table without a run archive has no report, only the sidecar.
+    """
+    path = _held_result(results)
+    body = str(text or "").strip()
+    if not body:
+        raise ValueError("the interpretation is empty")
+    source = {
+        "model": str(model or ""),
+        "provider": str(provider or ""),
+        "when": time.strftime("%Y-%m-%d %H:%M"),
+    }
+    sidecar = os.path.splitext(path)[0] + ".interpretation.json"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        json.dump({"text": body, "source": source}, fh, ensure_ascii=False, indent=2)
+    report = ""
+    if path.endswith(".joblib") and session is not None:
+        tools = session._engine()
+        tools.write_report(path)
+        report = os.path.splitext(path)[0] + "_report.html"
+        _write_interpretation_section(report, body, lang)
+    if session is not None:
+        with _ctx_lock(session):
+            session.ctx["interpretation"] = body
+            session._interpreted = True
+    return {
+        "ok": True,
+        "path": report or sidecar,
+        "sidecar": sidecar,
+        "report": report,
+        "results": path,
+        "text": f"Wrote the interpretation into {report}." if report else
+        f"Saved the interpretation beside {os.path.basename(path)}.",
+    }
+
+
 # -- the toolset the model is given -------------------------------------------------------
 class _Stopped(Exception):
     """The analyst stopped the turn while a tool waited on a job."""
 
 
-def _wait(job_id: str, tools: Any, session: Any) -> dict[str, Any]:
-    """The job's status once it has ended, or its last status after TOOL_WAIT."""
+def _progress_line(job: dict[str, Any], tools: Any) -> str:
+    """One line for a waiting step: its state (and place in the queue) and its log tail."""
+    state = str(job.get("state") or "running")
+    ahead = job.get("ahead")
+    said = state + (f", {ahead} ahead" if ahead else "")
+    try:
+        tail = tools.store.text(str(job.get("id") or ""), "stderr.txt", tail=300).strip()
+    except Exception:  # noqa: BLE001 - a job without a log has no line to add
+        tail = ""
+    last = tail.splitlines()[-1].strip() if tail else ""
+    return f"{said}: {last[-140:]}" if last else said
+
+
+def _wait(job_id: str, tools: Any, session: Any, kind: str = "") -> dict[str, Any]:
+    """The job's status once it has ended, or its last status after TOOL_WAIT.
+
+    While it waits, each change of state or log tail is emitted as a ``progress``
+    event, so the panel shows the job moving rather than one silent call.
+    """
     deadline = time.monotonic() + TOOL_WAIT
+    last_line = ""
     while True:
         job = tools.store.status(job_id)
+        if session is not None:
+            line = _progress_line(job, tools)
+            if line != last_line:
+                last_line = line
+                session._emit(
+                    "progress", job_id=job_id, kind=kind or str(job.get("kind") or ""),
+                    text=line,
+                )
         if str(job.get("state") or "") in ("done", "failed", "cancelled"):
             return job
         if session is not None and session._cancelled():
@@ -1067,7 +1372,9 @@ def build_tools(
     def _auto() -> bool:
         return bool(getattr(session, "auto", False))
 
-    def _emit(kind: str, **data: Any) -> None:
+    def _emit(kind: str, /, **data: Any) -> None:
+        # Positional-only, as Session._emit is: a `figure` event carries its own
+        # `kind` field beside `type`.
         emit = getattr(session, "_emit", None)
         if emit is not None:
             emit(kind, **data)
@@ -1111,7 +1418,13 @@ def build_tools(
         job_id = str(started.get("id") or "")
         if not job_id:
             raise RuntimeError(f"the job store did not name the {kind} job")
-        return _wait(job_id, tools, session)
+        # Recorded where a Stop can find it: the turn is waiting on this job, and a
+        # cancel that only set the flag would leave the engine running.
+        ctx["pending"] = job_id
+        try:
+            return _wait(job_id, tools, session, kind=kind)
+        finally:
+            ctx.pop("pending", None)
 
     def train(
         backend: str | None = None,
@@ -1370,6 +1683,68 @@ def build_tools(
             "click it. Say what it holds and stop."
         )
 
+    def view_figure(kind: str = "normalised", dpi: int = 110) -> str:
+        """Render one of normet's figures of the run or table on screen into the
+        conversation, so both you and the analyst can inspect it. Kinds: normalised
+        (observed against normalised), model (predicted against observed on the
+        held-out rows), importance (the model's feature importance), decomposition
+        (each component over time), scm (the treated unit against its synthetic
+        control, with its cutoff), imputation (observed series with the imputed gaps)."""
+        import base64
+
+        from normet.agent.tools import FIGURES
+
+        chosen = str(kind or "normalised").strip().lower()
+        if chosen == "feature_importance":
+            chosen = "importance"
+        if chosen not in FIGURES:
+            raise ValueError(f"kind is one of {', '.join(FIGURES)}")
+        run = _run_path(ctx) or (getattr(session, "_last_run", "") if session else "")
+        if chosen in ("model", "importance"):
+            source = run
+        elif chosen == "decomposition":
+            source = (
+                str(ctx.get("decomposition") or "")
+                or _results_path(ctx)
+                or _table_path(ctx)
+            )
+        elif chosen in ("scm", "imputation"):
+            source = _results_path(ctx) or _table_path(ctx)
+        else:
+            source = run or _results_path(ctx) or _table_path(ctx)
+        if not source:
+            raise ValueError("nothing is on screen to draw: open a table or train a model")
+        cutoff = str(ctx.get("cutoff") or "").strip() or None
+        try:
+            caption, png = tools.figure(
+                source, chosen, **_filter_kwargs(tools.figure, {"cutoff": cutoff, "dpi": max(72, min(int(dpi or 110), 150))})
+            )
+        except TypeError:  # a test's small figure stand-in with a plain signature
+            caption, png = tools.figure(source, chosen)
+        b64 = base64.b64encode(png).decode("ascii")
+        folder = os.path.join(config_dir(), "assistant_figures")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{chosen}_{uuid.uuid4().hex[:8]}.png")
+        try:
+            with open(path, "wb") as fh:
+                fh.write(png)
+        except OSError:
+            path = ""
+        _emit(
+            "figure",
+            kind=chosen,
+            title=caption,
+            data_url="data:image/png;base64," + b64,
+            **({"path": path} if path else {}),
+        )
+        # The next model round sees the figure too: a vision model reads the image,
+        # the others get the caption in the tool result.
+        pending = getattr(session, "_pending_tool_images", None)
+        if isinstance(pending, list):
+            with _ctx_lock(session):
+                pending.append(b64)
+        return caption
+
     specs: list[Any] = [L.as_tool(inspect_data)]
     # `jobs` is `Tools.list_jobs`: the name the model is promised, not the method's.
     readings = {
@@ -1390,6 +1765,7 @@ def build_tools(
             L.as_tool(decompose),
             L.as_tool(propose_save),
             L.as_tool(propose_open),
+            L.as_tool(view_figure),
         ]
     )
     return specs
@@ -1447,6 +1823,8 @@ class Session:
         auto: bool = False,
         arbiter: bool = False,
         tools: Any = None,
+        on_event: Callable[[str], None] | None = None,
+        history: list[dict[str, Any]] | None = None,
     ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.provider = str(provider or "").strip()
@@ -1460,6 +1838,10 @@ class Session:
         self.arbiter = bool(arbiter)
         self.ctx: dict[str, Any] = dict(context or {})
         self._lock = threading.Lock()
+        #: Called when the buffer grew, at most every 40 ms except forced types: the
+        #: bridge writes one push line and the app polls at once instead of on a timer.
+        self._on_event = on_event
+        self._last_push = 0.0
         self._events: list[dict[str, Any]] = []
         self._active = False
         self._turn_visible = False
@@ -1478,6 +1860,12 @@ class Session:
         self._chat = None
         self._base_url, self._api_key = base_url, api_key
         self._messages: list[dict[str, Any]] = []
+        #: Figures a tool returned this round, folded into the next model call.
+        self._pending_tool_images: list[str] = []
+        #: A resumed conversation's summary, sent with the first CLI turn only.
+        self._seed_history_prompt = ""
+        if history:
+            self._load_prior_history(history)
         self._cli_turn_text = ""
         self._cli_shown = ""
         self._cli_interrupted = False
@@ -1491,6 +1879,7 @@ class Session:
             self._server = C.ToolServer(
                 lambda: build_tools(self._engine(), self.ctx, self._publish, self),
                 instructions=SYSTEM,
+                check=check_arguments,
                 on_call=lambda tool, args: self._emit(
                     "step", name=tool, args=_format_args(args)
                 ),
@@ -1523,6 +1912,34 @@ class Session:
             self._engine_cache = Tools(roots=list(roots))
             self._engine_key = key
         return self._engine_cache
+
+    def _load_prior_history(self, history: list[dict[str, Any]]) -> None:
+        """Seed a newly opened session from a restored saved conversation.
+
+        Only the words are kept: the tools' results of an earlier app run are not
+        replayed (a fresh reading is one call away), and a transcript that ended on a
+        user turn drops that turn so the next call alternates as providers require.
+        """
+        summary_lines: list[str] = []
+        for item in history[-24:]:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            txt = str(item.get("text") or "").strip()
+            if not txt:
+                continue
+            if role == "user":
+                self._messages.append({"role": "user", "content": txt})
+                summary_lines.append(f"Analyst: {txt[:300]}")
+            elif role == "assistant":
+                self._messages.append({"role": "assistant", "text": txt, "calls": []})
+                summary_lines.append(f"Assistant: {txt[:400]}")
+        if self._messages and self._messages[-1]["role"] == "user":
+            self._messages.pop()
+        if summary_lines:
+            self._seed_history_prompt = (
+                "[Resumed conversation summary]\n" + "\n".join(summary_lines[-10:])
+            )
 
     # -- events -------------------------------------------------------------------------
     def _on_cli_text(self, delta: str) -> None:
@@ -1579,13 +1996,64 @@ class Session:
             self.arbiter = bool(arbiter)
         return {"auto": self.auto, "arbiter": self.arbiter}
 
-    def _emit(self, kind: str, **data: Any) -> None:
+    def _notify_push(self, force: bool = False) -> None:
+        """Tell the app the buffer grew, unless a push went out under 40 ms ago.
+
+        Streaming chunks arrive faster than a poll loop can use them, so only a
+        non-streaming event (a card, an error, a turn boundary) forces a push; the
+        40 ms gate keeps a long answer from waking the app at every token.
+        """
+        cb = getattr(self, "_on_event", None)
+        if cb is None:
+            return
+        now = time.monotonic()
+        if not force and (now - getattr(self, "_last_push", 0.0)) < 0.04:
+            return
+        self._last_push = now
+        try:
+            cb(self.id)
+        except Exception:  # noqa: BLE001 - a push is an optimisation, polling still works
+            pass
+
+    def _emit(self, kind: str, /, **data: Any) -> None:
         with self._lock:
-            self._events.append({"type": kind, **data})
-            if kind in ("text", "error", "proposal", "open", "save", "results"):
+            if (
+                kind in ("text", "reasoning_delta")
+                and self._events
+                and self._events[-1].get("type") == kind
+            ):
+                # Consecutive streaming chunks append to the last one: a 500-token
+                # answer is one event to poll, not five hundred.
+                self._events[-1]["text"] = str(self._events[-1].get("text") or "") + str(
+                    data.get("text") or ""
+                )
+            elif (
+                kind == "progress"
+                and self._events
+                and self._events[-1].get("type") == "progress"
+            ):
+                # Only the latest live progress line matters.
+                self._events[-1] = {"type": "progress", **data}
+            else:
+                if len(self._events) >= MAX_SESSION_EVENTS:
+                    del self._events[: MAX_SESSION_EVENTS // 4]
+                self._events.append({"type": kind, **data})
+            if kind in (
+                "text",
+                "error",
+                "proposal",
+                "open",
+                "save",
+                "results",
+                "names",
+                "interpretation",
+                "constraints",
+                "figure",
+            ):
                 self._turn_visible = True
             if kind == "error":
                 self._turn_errored = True
+        self._notify_push(force=(kind not in ("text", "reasoning_delta", "progress")))
 
     def poll(self) -> dict[str, Any]:
         with self._lock:
@@ -1612,6 +2080,20 @@ class Session:
                     self.ctx[key] = value
                 else:
                     self.ctx.pop(key, None)
+            # The app's summaries are taken as sent: a message that names none of them
+            # clears the last one, as it does for the files.
+            for key in (
+                "dataset_summary",
+                "results_summary",
+                "panel",
+                "active_jobs",
+                "scan_summary",
+            ):
+                value = context.pop(key, None)
+                if value:
+                    self.ctx[key] = value
+                else:
+                    self.ctx.pop(key, None)
             self.ctx.update(context)
         # A table that changed may live in another folder: the engine's roots follow.
         self._engine_key = None
@@ -1633,8 +2115,11 @@ class Session:
         if derived:
             event["derived_from"] = derived
         with self._lock:
+            if len(self._events) >= MAX_SESSION_EVENTS:
+                del self._events[: MAX_SESSION_EVENTS // 4]
             self._events.append(event)
             self._turn_visible = True
+        self._notify_push(force=True)
 
     def _chain_left(self) -> list[str]:
         return chain_left(self.ctx, getattr(self, "_called", set()))
@@ -1649,7 +2134,88 @@ class Session:
         return self._cancelled()
 
     # -- a turn -------------------------------------------------------------------------
-    def send(self, text: str, notes: list[str] | None = None) -> None:
+    @staticmethod
+    def _prepare_attachments(
+        attachments: list[dict[str, Any]] | None,
+    ) -> tuple[list[str], list[dict[str, str]]]:
+        """Normalise composer file and image attachments into prompt context lines and
+        multimodal API image specs (``{"media_type", "data"}``).
+
+        At most eight are taken, as cume does. A pasted image is saved under
+        ``~/.normet/assistant_uploads`` so a CLI agent can open it by path too.
+        """
+        import base64
+
+        lines: list[str] = []
+        images: list[dict[str, str]] = []
+        if not attachments:
+            return lines, images
+        ext_mime = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }
+        mime_ext = {v: k for k, v in ext_mime.items()}
+        for item in attachments[:8]:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "file").strip().lower()
+            path = str(item.get("path") or "").strip()
+            name = str(
+                item.get("name") or (os.path.basename(path) if path else "attachment")
+            ).strip()
+            if kind == "image":
+                mt = str(item.get("media_type") or "").strip()
+                raw_data = str(item.get("data") or item.get("data_url") or "").strip()
+                b64 = ""
+                if raw_data.startswith("data:") and ";base64," in raw_data:
+                    head, _, b64 = raw_data.partition(";base64,")
+                    mt = mt or head[5:]
+                elif raw_data:
+                    b64 = raw_data
+                elif path and os.path.isfile(path):
+                    ext = os.path.splitext(path)[1].lower()
+                    mt = mt or ext_mime.get(ext, "image/png")
+                    try:
+                        with open(path, "rb") as fh:
+                            raw_bytes = fh.read()
+                        if len(raw_bytes) <= 8 * 1024 * 1024:
+                            b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    except OSError:
+                        pass
+                mt = mt or "image/png"
+                if b64:
+                    images.append({"media_type": mt, "data": b64})
+                    if not path:
+                        try:
+                            up_dir = os.path.join(config_dir(), "assistant_uploads")
+                            os.makedirs(up_dir, exist_ok=True)
+                            ext = mime_ext.get(mt, ".png")
+                            saved = os.path.join(
+                                up_dir, f"upload_{uuid.uuid4().hex[:8]}{ext}"
+                            )
+                            with open(saved, "wb") as fh:
+                                fh.write(base64.b64decode(b64))
+                            path = saved
+                        except (OSError, ValueError):
+                            pass
+                lines.append(
+                    f"[Attached image: {name} ({path})]"
+                    if path
+                    else f"[Attached image: {name}]"
+                )
+            elif path:
+                lines.append(f"[Attached file: {name} ({path})]")
+        return lines, images
+
+    def send(
+        self,
+        text: str,
+        notes: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> None:
         # Framed before the turn is marked active: a failure here (a bad state or
         # language reading) must not leave the session stuck saying it is answering.
         lang = written_language(text)
@@ -1657,7 +2223,12 @@ class Session:
         previous = getattr(self, "_last_state", None)
         state_line = state_brief(parts) if previous == parts else state_text(self.ctx)
         prefix = [state_line]
+        if self._kind == "cli" and getattr(self, "_seed_history_prompt", ""):
+            prefix.append(self._seed_history_prompt)
+            self._seed_history_prompt = ""
         prefix.extend(str(n).strip() for n in (notes or []) if str(n).strip())
+        att_lines, att_images = self._prepare_attachments(attachments)
+        prefix.extend(att_lines)
         framed = "\n".join(prefix) + "\n\n" + text
         with self._lock:
             if self._active:
@@ -1672,19 +2243,48 @@ class Session:
             if lang:
                 self._talk = lang
             self._last_state = list(parts)
-        threading.Thread(target=self._run_turn, args=(framed,), daemon=True).start()
+        threading.Thread(
+            target=self._run_turn, args=(framed, att_images), daemon=True
+        ).start()
 
     def _cancelled(self) -> bool:
         with self._lock:
             return self._cancel_requested
 
-    def _run_turn(self, text: str) -> None:
+    def _mend_messages(self, note: str = "(stopped by the analyst)") -> None:
+        """Keep ``self._messages`` valid for Anthropic/OpenAI after a mid-turn cancel
+        or error, so the next user message never triggers HTTP 400.
+
+        An assistant turn with tool calls gets a result for every call; a dangling
+        user turn gets a short assistant stub, so two user turns never follow one
+        another.
+        """
+        if not self._messages:
+            return
+        last = self._messages[-1]
+        if last.get("role") == "assistant" and last.get("calls"):
+            self._messages.append(
+                {
+                    "role": "tool",
+                    "results": [
+                        {"id": c.id, "text": note, "error": True} for c in last["calls"]
+                    ],
+                }
+            )
+        elif last.get("role") == "user":
+            self._messages.append({"role": "assistant", "text": note, "calls": []})
+
+    def _run_turn(
+        self, text: str, images: list[dict[str, str]] | None = None
+    ) -> None:
         try:
             if self._kind == "cli":
                 self._run_cli(text)
             else:
-                self._run_api(text)
+                self._run_api(text, images=images)
         except Exception as exc:  # noqa: BLE001 - told to the analyst
+            if self._kind == "api":
+                self._mend_messages(f"(error: {type(exc).__name__})")
             self._emit("error", text=f"{type(exc).__name__}: {exc}")
         finally:
             with self._lock:
@@ -1722,8 +2322,14 @@ class Session:
             )
             chat.proc = process
             if self._cancelled():
+                # A Stop that landed while the process was being built: end it here,
+                # escalating to SIGKILL if it ignores SIGTERM (cume 2026-12-06).
                 try:
                     process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except Exception:  # noqa: BLE001 - a process that ignored SIGTERM
+                        process.kill()
                 except OSError:
                     pass
             try:
@@ -1788,12 +2394,14 @@ class Session:
             return str(choices[0].get("finish_reason") or "")
         return str(raw.get("stop_reason") or "")
 
-    def _run_api(self, text: str) -> None:
+    def _run_api(
+        self, text: str, images: list[dict[str, str]] | None = None
+    ) -> None:
         import difflib
 
         from normet.agent import llm
 
-        policy = llm.ContextPolicy(keep=4, pinned=("inspect_data",))
+        policy = llm.ContextPolicy(keep=4, pinned=("inspect_data", "read_result"))
         saved = str((load_settings().get("address") or {}).get(self.provider) or "")
         model = model_for(
             self.provider,
@@ -1802,7 +2410,10 @@ class Session:
             self._api_key or find_key(self.provider) or "",
             self.effort,
         )
-        self._messages.append({"role": "user", "content": text})
+        user_msg: dict[str, Any] = {"role": "user", "content": text}
+        if images:
+            user_msg["images"] = list(images)
+        self._messages.append(user_msg)
         last_suggestion: str | None = None
         called = getattr(self, "_called", None)
         if called is None:
@@ -1819,10 +2430,39 @@ class Session:
         while rounds < MAX_ROUNDS:
             rounds += 1
             if self._cancelled():
+                self._mend_messages()
                 return
             tools = build_tools(self._engine(), self.ctx, self._publish, self)
+            streamed_text = False
+            streamed_reasoning = False
+
+            def _on_stream_text(chunk: str) -> None:
+                nonlocal streamed_text
+                if chunk and not self._cancelled():
+                    streamed_text = True
+                    self._emit("text", text=chunk)
+
+            def _on_stream_reasoning(chunk: str) -> None:
+                nonlocal streamed_reasoning
+                if chunk and not self._cancelled():
+                    streamed_reasoning = True
+                    self._emit("reasoning_delta", text=chunk)
+
             try:
-                reply = model.chat(self.system, policy.prepare(self._messages), tools)
+                # A scripted model in a test, or an older adapter, has the plain
+                # signature: streaming is used only where the model offers it.
+                chat_params = inspect.signature(model.chat).parameters
+                if "on_text" in chat_params:
+                    reply = model.chat(
+                        self.system,
+                        policy.prepare(self._messages),
+                        tools,
+                        on_text=_on_stream_text,
+                        on_reasoning=_on_stream_reasoning,
+                        should_stop=self._cancelled,
+                    )
+                else:
+                    reply = model.chat(self.system, policy.prepare(self._messages), tools)
             except Exception as exc:  # noqa: BLE001
                 if self.auto and failures < AUTO_RETRIES and not self._cancelled():
                     failures += 1
@@ -1832,6 +2472,7 @@ class Session:
                               f"({failures} of {AUTO_RETRIES})…"),
                     )
                     if self._sleep_cancellable(AUTO_RETRY_WAIT):
+                        self._mend_messages()
                         return
                     rounds -= 1
                     continue
@@ -1839,8 +2480,12 @@ class Session:
             if self._cancelled():
                 # A Stop while the model was answering: the answer is not acted on,
                 # and no tool of it runs.
+                self._mend_messages()
                 return
             self._emit_usage(getattr(reply, "usage", None))
+            reasoning_text = str(getattr(reply, "reasoning", None) or "").strip()
+            if reasoning_text and not streamed_reasoning:
+                self._emit("reasoning", text=reasoning_text)
             clean_text, next_said = split_next(reply.text)
             if next_said:
                 last_suggestion = next_said
@@ -1853,6 +2498,9 @@ class Session:
                         text=(f"Empty reply (finish_reason={reason or 'unknown'}); "
                               f"retrying ({failures} of {AUTO_RETRIES})…"),
                     )
+                    # A provider that requires alternating turns wants an assistant
+                    # turn before the nudge's user turn.
+                    self._messages.append({"role": "assistant", "text": "", "calls": []})
                     self._messages.append(
                         {
                             "role": "user",
@@ -1867,6 +2515,7 @@ class Session:
                     )
                     rounds -= 1
                     continue
+                self._mend_messages("(empty reply)")
                 if not self._turn_visible:
                     if reason == "length":
                         self._emit(
@@ -1875,7 +2524,7 @@ class Session:
                                   "producing a reply (finish_reason=length). Lower "
                                   "Effort or ask a shorter follow-up."),
                         )
-                    elif getattr(reply, "reasoning", None):
+                    elif reasoning_text:
                         self._emit(
                             "error",
                             text=("The model returned only internal reasoning and no "
@@ -1889,7 +2538,7 @@ class Session:
                                   f"(finish_reason={reason or 'unknown'})."),
                         )
                 return
-            if clean_text:
+            if clean_text and not streamed_text:
                 self._emit("text", text=clean_text)
             self._messages.append(
                 {
@@ -1909,12 +2558,14 @@ class Session:
                         if stalls < AUTO_STALLS:
                             nudges += 1
                             nudged = left
+                            with self._lock:
+                                ctx_snap = dict(self.ctx)
                             self._messages.append(
                                 {
                                     "role": "user",
                                     "content": nudge_text(
                                         left,
-                                        state_text(self.ctx),
+                                        state_text(ctx_snap),
                                         getattr(self, "_talk", None),
                                         ui_lang,
                                     ),
@@ -1931,13 +2582,23 @@ class Session:
                 return
             results = []
             by_name = {tool.name: tool for tool in tools}
+            cancelled_mid_calls = False
             for call in reply.calls:
                 if self._cancelled():
-                    return
-                self._emit(
-                    "step", id=call.id, name=call.name, args=_format_args(call.arguments)
-                )
+                    cancelled_mid_calls = True
+                    results.append(
+                        {"id": call.id, "text": "(cancelled by the analyst)", "error": True}
+                    )
+                    continue
                 tool = by_name.get(call.name)
+                call_args = (
+                    dict(call.arguments) if isinstance(call.arguments, dict) else call.arguments
+                )
+                if tool is not None and isinstance(call_args, dict) and "_unparsed" not in call_args:
+                    arg_problem = check_arguments(tool, call_args)
+                else:
+                    arg_problem = None
+                self._emit("step", id=call.id, name=call.name, args=_format_args(call_args))
                 if tool is None:
                     close = difflib.get_close_matches(call.name, list(by_name), n=3)
                     hint = f"; did you mean {', '.join(close)}?" if close else ""
@@ -1947,26 +2608,55 @@ class Session:
                         "tool_result", id=call.id, name=call.name, text=err_txt, error=True
                     )
                     continue
-                if isinstance(call.arguments, dict) and "_unparsed" in call.arguments:
+                if isinstance(call_args, dict) and "_unparsed" in call_args:
                     results.append({"id": call.id, "text": UNPARSED, "error": True})
                     self._emit(
                         "tool_result", id=call.id, name=call.name, text=UNPARSED, error=True
                     )
                     continue
-                try:
-                    out_txt = str(tool.fn(**call.arguments))
-                    called.add(call.name)
-                    results.append({"id": call.id, "text": out_txt})
+                if arg_problem:
+                    results.append({"id": call.id, "text": arg_problem, "error": True})
                     self._emit(
-                        "tool_result", id=call.id, name=call.name, text=out_txt[:4000], error=False
+                        "tool_result",
+                        id=call.id,
+                        name=call.name,
+                        text=arg_problem,
+                        error=True,
+                    )
+                    continue
+                try:
+                    with _ctx_lock(self):
+                        self._pending_tool_images.clear()
+                    out_txt = str(tool.fn(**call_args))
+                    with _ctx_lock(self):
+                        tool_images = list(self._pending_tool_images)
+                        self._pending_tool_images.clear()
+                    called.add(call.name)
+                    entry: dict[str, Any] = {"id": call.id, "text": out_txt}
+                    if tool_images:
+                        entry["images"] = tool_images
+                    results.append(entry)
+                    self._emit(
+                        "tool_result",
+                        id=call.id,
+                        name=call.name,
+                        text=out_txt[:4000],
+                        error=False,
                     )
                 except Exception as exc:  # noqa: BLE001
                     err_txt = f"{type(exc).__name__}: {exc}"
                     results.append({"id": call.id, "text": err_txt, "error": True})
                     self._emit(
-                        "tool_result", id=call.id, name=call.name, text=err_txt[:4000], error=True
+                        "tool_result",
+                        id=call.id,
+                        name=call.name,
+                        text=err_txt[:4000],
+                        error=True,
                     )
             self._messages.append({"role": "tool", "results": results})
+            if cancelled_mid_calls:
+                self._mend_messages()
+                return
             if self.auto:
                 now = len([s for s in self._chain_left() if s != "wait"])
                 if now < best:
@@ -1977,20 +2667,54 @@ class Session:
                 text=f"Stopped after {MAX_ROUNDS} tool-call rounds without a final answer.",
             )
 
+    def _cancel_pending_job(self) -> None:
+        """Stop the job a waiting step named, if any: a Stop during train/normalise/
+        decompose must end the engine's process, not only the turn's reading of it."""
+        with self._lock:
+            pending = self.ctx.pop("pending", None)
+        if not pending:
+            return
+        try:
+            tools = self._engine()
+        except Exception:  # noqa: BLE001 - no engine, no job to stop
+            return
+        store = getattr(tools, "store", None)
+        try:
+            if store is not None and hasattr(store, "cancel"):
+                store.cancel(str(pending))
+            elif hasattr(tools, "cancel_job"):
+                tools.cancel_job(str(pending))
+        except Exception:  # noqa: BLE001 - the job may have ended first
+            pass
+
     def cancel(self) -> dict[str, Any]:
-        """Stop the turn in flight. The CLI process is ended with it, so an agent in a
-        long call is actually interrupted; a Stop before the process exists is kept
-        and ends it as it starts; the API path stops between calls."""
+        """Stop the turn in flight.
+
+        The CLI process gets SIGTERM, then SIGKILL after a short grace if it ignores
+        it; an in-flight API stream stops at the next SSE frame through
+        ``should_stop``; a JobStore job the tools are waiting on is cancelled. The
+        flag is set first so every loop sees it at its next check.
+        """
         with self._lock:
             self._cancel_requested = True
+            ui_lang = str(self.ctx.get("ui_lang") or "en")
+        self._cancel_pending_job()
         process = getattr(self._chat, "proc", None) if self._chat is not None else None
         if process is not None and getattr(process, "poll", None) and process.poll() is None:
             try:
                 process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except Exception:  # noqa: BLE001 - a process that ignored SIGTERM
+                    process.kill()
             except OSError:
                 pass
+        stopped_text = "\n（分析师已中止）" if ui_lang == "zh" else "\n(stopped by the analyst)"
         with self._lock:
-            self._events.append({"type": "text", "text": "\n(stopped by the analyst)"})
+            if len(self._events) >= MAX_SESSION_EVENTS:
+                del self._events[: MAX_SESSION_EVENTS // 4]
+            self._events.append({"type": "text", "text": stopped_text})
+        self._notify_push(force=True)
         return {"cancelled": True}
 
     def close(self) -> None:
@@ -1998,9 +2722,20 @@ class Session:
         # the API path reads the same flag as Stop, or it kept calling the model and
         # running its tools after the session was gone.
         self._cancel_requested = True
+        self._cancel_pending_job()
         try:
             if self._chat is not None:
-                self._chat.close()
+                try:
+                    self._chat.close()
+                finally:
+                    # Release what `before()` registered (agy's MCP entry), or every
+                    # closed conversation would leave one behind.
+                    after = getattr(self._chat, "after", None)
+                    if callable(after):
+                        try:
+                            after()
+                        except Exception:  # noqa: BLE001
+                            pass
         finally:
             if self._server is not None:
                 self._server.close()

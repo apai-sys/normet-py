@@ -90,7 +90,9 @@ class _Sink:
         self._columns_cache = None
         self._saved = False
 
-    def _emit(self, kind, **data):
+    def _emit(self, kind, /, **data):
+        # Positional-only, as `Session._emit` is: a progress event carries its own
+        # `kind` field beside `type`.
         self.events.append({"type": kind, **data})
 
     def _publish(self, results, kind, bundle, extra):
@@ -202,6 +204,49 @@ def test_the_state_line_and_the_chain_read_the_window(assistant, table):
     assert assistant.chain_left({"table": {}}, set()) == []
     nudge = assistant.nudge_text(["train", "normalise"], assistant.state_text(open_ctx))
     assert "Still to do, in order" in nudge and "the model: train" in nudge
+
+
+def test_the_state_line_and_the_chain_see_a_waiting_or_counted_job(assistant, table):
+    """A tool waiting on the store sets ``pending``; a window that counts its work
+    sends ``active_jobs`` as a number, as cume's app does. Both must reach the state
+    line and Full automatic's ``wait`` step -- the old ``busy`` key was never sent."""
+    assert "a job is still running" in assistant.state_text({"active_jobs": 2})
+
+    open_ctx = _ctx(table, run="/tmp/run.joblib", results="/tmp/normalised.csv")
+    for job in (
+        {"pending": "j1"},
+        {"active_jobs": 1},
+        {"active_jobs": [{"id": "j1", "kind": "train"}]},
+    ):
+        said = assistant.state_text({**open_ctx, **job})
+        assert "a job is still running" in said, (job, said)
+        left = assistant.chain_left(
+            {**open_ctx, **job}, {"inspect_data", "propose_setup", "decompose"}
+        )
+        assert left[0] == "wait", (job, left)
+    said = assistant.state_text(
+        {**open_ctx, "active_jobs": [{"id": "j1", "kind": "train"}]}
+    )
+    assert "active jobs: train" in said
+
+
+def test_applying_a_card_updates_the_session_it_belongs_to(assistant, table, tmp_path):
+    """The Apply handlers persist beside the result and leave the session holding
+    what was applied, so the next turn knows the names and the interpretation."""
+    result = tmp_path / "normalised.csv"
+    result.write_text("date,observed,normalised\n2026-01-01,10,9\n", encoding="utf-8")
+    session = assistant.Session(
+        "deepseek", "deepseek-chat", tools=object(), context=_ctx(table)
+    )
+    applied = assistant.apply_names(str(result), ["Traffic", "Industry"], session=session)
+    assert applied["ok"] and session.ctx["factor_names"] == ["Traffic", "Industry"]
+    assert session.ctx["names"] == ["Traffic", "Industry"] and session._named
+    written = assistant.apply_interpretation(
+        str(result), "The record normalises to a flat series.", session=session
+    )
+    assert written["ok"] and written["report"] == ""
+    assert session.ctx["interpretation"] == "The record normalises to a flat series."
+    assert session._interpreted
 
 
 def test_the_brief_expands_its_asked_paragraph_and_swaps_it_under_auto(assistant):
@@ -685,3 +730,406 @@ def test_the_save_card_writes_what_it_holds_and_skips_the_rest(assistant, home, 
     )
     assert bare["written"] == []
     assert bare["skipped"] == ["results (no result table yet)", "report (no result table yet)"]
+
+
+# -- the shared conversation store (the cume 2026-12-06 delta) ----------------------------
+def test_chat_store_persists_slims_and_exports_markdown(assistant, home):
+    """`chat_store` saves, lists, strips a large inline data URL while keeping the
+    path, exports Markdown and deletes cleanly."""
+    from normet.agent import chat_store
+
+    big_data_url = "data:image/png;base64," + ("A" * 300_000)
+    fig_path = str(home / "diag.png")
+    summary = chat_store.save_session(
+        session_id="sess_demo_1",
+        provider="deepseek",
+        model="deepseek-chat",
+        dataset="air.csv",
+        usage_in=120,
+        usage_out=85,
+        messages=[
+            {"role": "user", "text": "Inspect the predictors"},
+            {
+                "role": "assistant",
+                "text": "Wind explains 0.42.",
+                "reasoning": "Checked the correlations.",
+                "steps": [{"name": "inspect_data", "call": "inspect_data()", "error": False}],
+                "figures": [
+                    {
+                        "kind": "importance",
+                        "title": "Importance",
+                        "data_url": big_data_url,
+                        "path": fig_path,
+                    }
+                ],
+            },
+        ],
+    )
+    assert summary["id"] == "sess_demo_1" and summary["message_count"] == 2
+    listed = chat_store.list_sessions()
+    assert listed and listed[0]["id"] == "sess_demo_1"
+
+    loaded = chat_store.load_session("sess_demo_1")
+    assert (home / "home" / "assistant_sessions" / "sess_demo_1.json").is_file()
+    # The large base64 URL is stripped; the path stays for re-hydration.
+    assert loaded["messages"][1]["figures"][0]["data_url"] == ""
+    assert loaded["messages"][1]["figures"][0]["path"] == fig_path
+
+    md = chat_store.export_markdown(loaded)
+    assert "# Inspect the predictors" in md
+    assert "`deepseek:deepseek-chat`" in md
+    assert "<details><summary>Reasoning</summary>" in md
+    assert "Checked the correlations." in md
+    assert fig_path in md
+
+    assert chat_store.delete_session("sess_demo_1") is True
+    assert all(s["id"] != "sess_demo_1" for s in chat_store.list_sessions())
+
+
+def test_chat_store_rehydrates_a_figure_and_exports_a_bundle(assistant, home):
+    """A slimmed figure is read back from disk on load, and `export_bundle` makes a
+    self-contained archive with relative links, the PNGs and metadata."""
+    import base64
+    import json
+    import zipfile
+
+    from normet.agent import chat_store
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    disk_fig = home / "diag.png"
+    disk_fig.write_bytes(tiny_png)
+    saved = chat_store.save_session(
+        session_id="bundle_1",
+        title="Air audit",
+        provider="deepseek",
+        model="deepseek-chat",
+        dataset="air.csv",
+        messages=[
+            {"role": "user", "text": "Show the figure"},
+            {
+                "role": "assistant",
+                "text": "It looks clean.",
+                "figures": [{"kind": "importance", "title": "Importance", "path": str(disk_fig)}],
+            },
+        ],
+    )
+    assert saved["id"] == "bundle_1"
+    loaded = chat_store.rehydrate_figures(chat_store.load_session("bundle_1"))
+    assert loaded["messages"][1]["figures"][0]["data_url"].startswith(
+        "data:image/png;base64,"
+    )
+
+    zip_path = home / "out.zip"
+    info = chat_store.export_bundle(loaded, str(zip_path))
+    assert info["figures"] == 1 and zip_path.is_file()
+    with zipfile.ZipFile(zip_path) as zf:
+        names = set(zf.namelist())
+        assert "conversation.md" in names and "metadata.json" in names
+        fig_entries = sorted(n for n in names if n.startswith("figures/"))
+        assert len(fig_entries) == 1
+        md = zf.read("conversation.md").decode("utf-8")
+        assert fig_entries[0] in md
+        assert zf.read(fig_entries[0]) == tiny_png
+        meta = json.loads(zf.read("metadata.json").decode("utf-8"))
+        assert meta["figure_count"] == 1 and meta["dataset"] == "air.csv"
+
+
+# -- the session's new event layer --------------------------------------------------------
+def test_text_and_progress_events_coalesce_and_the_buffer_is_capped(assistant):
+    """Consecutive streaming chunks append; one progress line survives; the oldest
+    quarter is dropped past the cap (a long turn cannot grow without bound)."""
+    session = assistant.Session("deepseek", "deepseek-chat", tools=object())
+    session._emit("text", text="Hello")
+    session._emit("text", text=" world")
+    session._emit("progress", job_id="j1", kind="train", text="queued")
+    session._emit("progress", job_id="j1", kind="train", text="running 40%")
+    events = session.poll()["events"]
+    assert [e["type"] for e in events] == ["text", "progress"]
+    assert events[0]["text"] == "Hello world"
+    assert events[1]["text"] == "running 40%" and events[1]["job_id"] == "j1"
+
+    session._events = [{"type": "text", "text": str(i)} for i in range(
+        assistant.MAX_SESSION_EVENTS
+    )]
+    session._emit("tool_result", name="inspect_data", text="ok", error=False)
+    assert len(session._events) == assistant.MAX_SESSION_EVENTS - assistant.MAX_SESSION_EVENTS // 4 + 1
+
+
+def test_a_push_fires_at_once_for_cards_and_at_most_every_40_ms_for_text(assistant):
+    """The bridge is told the buffer grew: a card forces a push, a stream of text does
+    not wake the app more than once per 40 ms, and polling stays a complete fallback."""
+    pushed = []
+    session = assistant.Session(
+        "deepseek", "deepseek-chat", tools=object(), on_event=pushed.append
+    )
+    session._emit("text", text="a")
+    session._emit("text", text="b")
+    assert pushed == [session.id]  # the second is inside the 40 ms gate
+    session._emit("figure", kind="normalised", title="t", data_url="data:image/png;base64,x")
+    assert pushed == [session.id, session.id]
+
+    # A session with no callback still polls every event.
+    plain = assistant.Session("deepseek", "deepseek-chat", tools=object())
+    plain._emit("text", text="x")
+    assert plain.poll()["events"][0]["text"] == "x"
+
+
+def test_attachments_reach_the_prompt_and_multimodal_images(assistant, home, table, monkeypatch):
+    """A composer file becomes a prompt line; a pasted image becomes an image block,
+    is saved to disk for a CLI agent, and older images fold out of the payload."""
+    import base64
+
+    from normet.agent import llm
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    csv_file = table
+    seen = []
+
+    def policy(messages, specs):
+        seen.append([dict(m) for m in messages])
+        return llm.Reply("Received.", [], {})
+
+    session = _session(
+        assistant,
+        _tools(assistant, home),
+        _ctx(table),
+        policy=policy,
+        monkeypatch=monkeypatch,
+    )
+    data_url = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+    session.send(
+        "Plot this table",
+        attachments=[
+            {"kind": "file", "name": "air.csv", "path": str(csv_file)},
+            {"kind": "image", "name": "pasted.png", "data_url": data_url},
+        ],
+    )
+    _drain(session)
+    user_turn = seen[0][-1]
+    assert f"[Attached file: air.csv ({csv_file})]" in user_turn["content"]
+    assert "[Attached image: pasted.png (" in user_turn["content"]
+    assert len(user_turn["images"]) == 1
+    assert user_turn["images"][0]["media_type"] == "image/png"
+    assert base64.b64decode(user_turn["images"][0]["data"]) == tiny_png
+
+
+def test_history_seeds_a_resumed_conversation(assistant):
+    session = assistant.Session(
+        "deepseek",
+        "deepseek-chat",
+        tools=object(),
+        history=[
+            {"role": "user", "text": "Earlier question"},
+            {"role": "assistant", "text": "Earlier answer"},
+        ],
+    )
+    assert len(session._messages) == 2
+    assert session._messages[0]["content"] == "Earlier question"
+    assert "Resumed conversation summary" in session._seed_history_prompt
+
+
+def test_guardrails_strip_envelope_fields_remap_and_report_a_mismatch(assistant, home, table):
+    """A CLI envelope field is dropped, a synonym is taken, and a real mismatch is
+    told to the model in words with a close-match hint."""
+    tools = _tools(assistant, home)
+    specs = {t.name: t for t in assistant.build_tools(tools, _ctx(table), None, None)}
+    raw = {"job": "j1", "ServerName": "normet-window", "toolSummary": "check"}
+    assert assistant.check_arguments(specs["job_status"], raw) is None
+    assert raw == {"job_id": "j1"}
+
+    bad = {"targett": "NO2"}
+    problem = assistant.check_arguments(specs["inspect_data"], bad)
+    assert problem and "did you mean target" in problem
+    missing = assistant.check_arguments(specs["propose_setup"], {})
+    assert missing and "missing required" in missing
+
+    def accepts(alpha: int, *, beta: str = "") -> str:
+        return "ok"
+
+    assert assistant._filter_kwargs(accepts, {"alpha": 1, "gamma": 2, "beta": "b"}) == {
+        "alpha": 1,
+        "beta": "b",
+    }
+
+
+def test_streaming_reasoning_and_a_tool_figure_reach_the_next_round(assistant, home, monkeypatch):
+    """SSE-shaped streaming emits reasoning_delta and text; `view_figure` emits the
+    inline figure and its PNG is folded into the next model call."""
+    import base64
+
+    from normet.agent import llm
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    class _FigTools:
+        def figure(self, source, kind, cutoff=None, dpi=110):
+            return f"{kind} rendered", tiny_png
+
+        def list_examples(self):
+            return "air"
+
+    seen_messages = []
+
+    class _StreamingModel:
+        def __init__(self):
+            self.round = 0
+
+        def chat(
+            self, system, messages, tools, *, on_text=None, on_reasoning=None, should_stop=None
+        ):
+            seen_messages.append(list(messages))
+            self.round += 1
+            if self.round == 1:
+                if on_reasoning:
+                    on_reasoning("Let me ")
+                    on_reasoning("draw it.")
+                return llm.Reply(
+                    "",
+                    [llm.Call("vf1", "view_figure", {"kind": "normalised"})],
+                    {"input": 10, "output": 5},
+                    {"choices": [{"finish_reason": "tool_calls"}]},
+                    reasoning="Let me draw it.",
+                )
+            if on_text:
+                on_text("The series ")
+                on_text("looks clean.")
+            return llm.Reply(
+                "The series looks clean.",
+                [],
+                {"input": 20, "output": 8},
+                {"choices": [{"finish_reason": "stop"}]},
+            )
+
+    monkeypatch.setattr(assistant, "model_for", lambda *a, **k: _StreamingModel())
+    pushed = []
+    session = assistant.Session(
+        "deepseek",
+        "deepseek-chat",
+        tools=_FigTools(),
+        context={"run": "/tmp/run.joblib", "ui_lang": "en"},
+        on_event=pushed.append,
+    )
+    session.send("Draw the normalised series")
+    events = _drain(session)
+    # Consecutive chunks coalesce into one event, which is what the panel draws.
+    assert any(
+        e["type"] == "reasoning_delta" and e["text"] == "Let me draw it." for e in events
+    )
+    assert any(
+        e["type"] == "figure" and e["data_url"].startswith("data:image/png;base64,")
+        for e in events
+    )
+    assert "".join(e["text"] for e in events if e["type"] == "text") == "The series looks clean."
+    tool_msg = [m for m in seen_messages[1] if m.get("role") == "tool"][-1]
+    assert tool_msg["results"][0]["images"]
+    assert base64.b64decode(tool_msg["results"][0]["images"][0]) == tiny_png
+    assert session.id in pushed
+
+
+def test_a_mid_tool_loop_cancel_repairs_the_messages(assistant, home, table, monkeypatch):
+    """A Stop between two tool calls leaves a complete tool-results message for both,
+    so the next turn cannot fail a strict provider's alternation check."""
+    from normet.agent import llm
+
+    replies = [
+        llm.Reply(
+            "",
+            [
+                llm.Call("c1", "inspect_data", {}),
+                llm.Call("c2", "inspect_data", {}),
+            ],
+            {"input": 10, "output": 5},
+            {"choices": [{"finish_reason": "tool_calls"}]},
+        )
+    ]
+    reply = replies[0]
+    reply.reasoning = "Reading twice."
+
+    class _FakeModel:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, system, messages, tools):
+            return reply
+
+    monkeypatch.setattr(assistant, "model_for", lambda *a, **k: _FakeModel())
+    pushed = []
+    session = assistant.Session(
+        "deepseek",
+        "deepseek-chat",
+        tools=_tools(assistant, home),
+        context=_ctx(table),
+        on_event=pushed.append,
+    )
+    original = session._emit
+
+    def cancel_after_first(kind, /, **data):
+        original(kind, **data)
+        if kind == "tool_result" and data.get("id") == "c1":
+            session.cancel()
+
+    session._emit = cancel_after_first
+    session.send("Check it")
+    events = _drain(session)
+    assert any(e["type"] == "reasoning" and "Reading twice" in e["text"] for e in events)
+    assert any(e["type"] == "text" and "(stopped by the analyst)" in e["text"] for e in events)
+    assert session._messages[-1]["role"] == "tool"
+    ids = [r["id"] for r in session._messages[-1]["results"]]
+    assert ids == ["c1", "c2"] and session._messages[-1]["results"][1]["error"] is True
+    assert pushed
+
+
+def test_waiting_on_a_job_emits_progress_and_a_stop_cancels_it(assistant, home, monkeypatch):
+    """A tool waiting on the job store emits a progress line as its state changes; the
+    session's pending job is what a Stop cancels."""
+    statuses = [
+        {"id": "j1", "kind": "train", "state": "queued", "ahead": 1, "folder": ""},
+        {"id": "j1", "kind": "train", "state": "running", "ahead": 0, "folder": ""},
+        {"id": "j1", "kind": "train", "state": "done", "ahead": 0, "folder": ""},
+    ]
+
+    class _Store:
+        def __init__(self):
+            self.idx = 0
+            self.cancelled = []
+
+        def status(self, job_id):
+            st = dict(statuses[min(self.idx, len(statuses) - 1)])
+            self.idx += 1
+            return st
+
+        def text(self, job_id, name="stdout.txt", tail=None):
+            return ""
+
+        def cancel(self, job_id):
+            self.cancelled.append(job_id)
+            return {"id": job_id, "state": "cancelled"}
+
+    class _Tools:
+        def __init__(self):
+            self.store = _Store()
+
+    tools = _Tools()
+    sink = _Sink()
+    sink._lock = threading.Lock()
+    monkeypatch.setattr(assistant.time, "sleep", lambda _s: None)
+    final = assistant._wait("j1", tools, sink, kind="train")
+    assert final["state"] == "done"
+    progress = [e for e in sink.events if e["type"] == "progress"]
+    assert progress and progress[-1]["text"] == "done"
+
+    session = assistant.Session(
+        "deepseek",
+        "deepseek-chat",
+        tools=tools,
+        context={"table": {"path": str(home / "air.csv")}},
+    )
+    session.ctx["pending"] = "j1"
+    session.cancel()
+    assert tools.store.cancelled == ["j1"]

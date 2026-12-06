@@ -105,6 +105,29 @@ enum PaletteCatalog {
         )
         all.append(
             PaletteCommand(
+                id: "act-ask-ai",
+                title: model.language.text("Ask AI about this panel", "就此面板询问 AI"),
+                altTitle: "Ask AI about this panel 就此面板询问 AI",
+                detail: model.language.text("Action", "操作"),
+                altDetail: "Action 操作",
+                shortcut: "⇧⌘A",
+                symbol: "sparkles",
+                run: { $0.askAssistant($0.contextualAssistantPrompt()) }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-ask-new",
+                title: model.language.text("New AI chat", "新建 AI 对话"),
+                altTitle: "New AI chat 新建 AI 对话",
+                detail: model.language.text("Action", "操作"),
+                altDetail: "Action 操作",
+                symbol: "square.and.pencil",
+                run: { $0.assistantChat.newChat($0) }
+            )
+        )
+        all.append(
+            PaletteCommand(
                 id: "act-open",
                 title: model.language.text("Open Table…", "打开数据表…"),
                 altTitle: "Open Table… 打开数据表…",

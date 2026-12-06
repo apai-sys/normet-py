@@ -1212,6 +1212,19 @@ final class AppModel {
         do {
             trace("connect: python=\(config.pythonPath) bridge=\(config.bridgeScript)")
             try await next.start()
+            // Push lines (`{"event": "assistant", "session_id": …}`) reach the chat
+            // at once; polling stays the fallback if one is lost.
+            await next.onEvent { [weak self] event, sessionID in
+                guard event == "assistant" else { return }
+                Task { @MainActor in
+                    self?.assistantChat.notifyPushEvent(sessionID: sessionID)
+                }
+            }
+            await next.onTermination { [weak self] in
+                Task { @MainActor in
+                    self?.assistantChat.invalidateSessionForEngineRestart()
+                }
+            }
             trace("connect: started")
             let info = try await next.call("info")
             trace("connect: info replied")
@@ -4263,7 +4276,7 @@ final class AppModel {
             if !assistantKey.isEmpty { params["key"] = .string(assistantKey) }
             if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
             let raw = try await call("ask_stream", params, onEvent: { event in
-                await self.apply(event: event, to: answerId)
+                Task { @MainActor in await self.apply(event: event, to: answerId) }
             })
             if let note = raw["note"]?.stringValue, !note.isEmpty {
                 self.setText(note, of: answerId, steps: ["no model"])
@@ -4323,6 +4336,82 @@ final class AppModel {
     private func clientWriteOnly(_ method: String) async throws {
         guard let client else { return }
         try await client.writeOnly(method)
+    }
+
+    // MARK: - Ask AI from a panel, the palette and the menu
+
+    /// Put a prompt in the assistant's composer and reveal the column; never sends,
+    /// so the analyst can edit it first.
+    func askAssistant(_ prompt: String) {
+        let clean = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        showAssistant = true
+        assistantChat.draft = clean
+        assistantChat.composerFocusRequest &+= 1
+    }
+
+    /// The question this panel invites, in the interface's language.
+    func contextualAssistantPrompt() -> String {
+        switch panel ?? .overview {
+        case .overview:
+            return language.text(
+                "Summarize what this workspace currently holds: the table, the model, the latest fit and results.",
+                "总结当前工作区的状态：表格、模型、最近的拟合与结果。")
+        case .data, .dataStudio:
+            return language.text(
+                "Inspect this dataset: coverage, gaps, variable roles, and which variables look like useful targets and predictors.",
+                "检查当前数据集：覆盖范围、缺失、变量角色，以及哪些变量适合作为目标与预测变量。")
+        case .model:
+            return language.text(
+                "Propose a target and predictor set for this table, then train it and read the fit.",
+                "为当前表格推荐目标与预测变量组合，然后训练并解读拟合结果。")
+        case .normalise:
+            return language.text(
+                "Normalise the record with the current model and summarize the result.",
+                "用当前模型归一化整段记录并总结结果。")
+        case .decompose:
+            return language.text(
+                "Decompose the emission signal and summarize its components and trend.",
+                "分解排放信号，并总结各分量与趋势。")
+        case .trend:
+            return language.text(
+                "Read the trend panel and say which changes are real against the record's noise.",
+                "解读趋势面板，并说明哪些变化在记录噪声之上是真实的。")
+        case .events:
+            return language.text(
+                "Inspect the event search and summarize the events it found.",
+                "检查事件搜索，并总结找到的事件。")
+        case .worldModel:
+            return language.text(
+                "Read the world model and summarize the future covariates it supplies.",
+                "解读世界模型，并总结它提供的未来协变量。")
+        case .rolling, .pdp, .uncertainty:
+            return language.text(
+                "Inspect this diagnostic panel and say what it shows and what would change the reading.",
+                "检查当前诊断面板，说明它显示了什么，以及哪些因素会改变结论。")
+        case .scm, .benchmark, .polar, .network, .transport:
+            return language.text(
+                "Read this panel and summarize its result for the analysis.",
+                "解读当前面板，并总结它对本次分析的意义。")
+        case .report:
+            return language.text(
+                "Draft the methods paragraph and the result summary for the report.",
+                "为报告起草方法段落与结果摘要。")
+        case .jobs:
+            return language.text(
+                "Check the jobs panel and report the state of every running or recent job.",
+                "查看任务面板，并报告每个运行中或近期任务的进展。")
+        case .methods:
+            return language.text(
+                "Draft a methods paragraph for this analysis with the settings it actually used.",
+                "按本次分析实际使用的设置，起草方法段落。")
+        case .settings:
+            return language.text(
+                "Summarize the assistant's current provider, model and what context it receives.",
+                "总结助手当前使用的提供方、模型，以及它接收的上下文。")
+        case .assistant:
+            return assistantChat.suggestedPrompt(self)
+        }
     }
 
     // MARK: - Data Studio
@@ -6439,7 +6528,7 @@ final class AppModel {
     // MARK: - Plumbing
 
     private func call(_ method: String, _ params: [String: JSONValue] = [:],
-                      onEvent: (@Sendable (JSONValue) async -> Void)? = nil) async throws
+                      onEvent: (@Sendable (JSONValue) -> Void)? = nil) async throws
         -> JSONValue
     {
         guard let client else { throw BridgeError.notStarted }
@@ -6453,69 +6542,6 @@ final class AppModel {
         } catch {
             errorText = error.localizedDescription
         }
-    }
-}
-
-
-/// Who said it.
-enum ChatRole: Sendable, Equatable { case user, assistant }
-
-/// One line of the assistant's conversation, as the column draws it: the answer in
-/// Markdown, what it ran first, the cards it left, and whether it failed.
-struct ChatMessage: Identifiable, Sendable, Equatable {
-    let id = UUID()
-    var role: ChatRole
-    var text: String
-    /// The turn's text as delivered, before the `<!-- next: ... -->` line is split off.
-    var rawText: String = ""
-    /// The older one-shot answer's step names, which the column drew as pills.
-    var steps: [String] = []
-    /// The tool calls of this turn, with their arguments and expandable output.
-    var stepItems: [AssistantStep] = []
-    /// Quiet session notes (an interrupted stream continuing, full automatic's progress).
-    var notes: [String] = []
-    var failed = false
-    /// True when the session was reset while this placeholder was still waiting.
-    var interrupted = false
-    /// The run archives and result files this answer left.
-    var fits: [AssistantFit] = []
-    /// The set-ups this answer recommended.
-    var proposals: [AssistantProposal] = []
-    /// The files this answer offered to open, and the saves it offered.
-    var openings: [AssistantOpening] = []
-    var saves: [AssistantSave] = []
-
-    init(role: ChatRole, text: String = "") {
-        self.role = role
-        self.text = text
-        self.rawText = text
-    }
-
-    /// Plain-text representation for `Copy message` / `Copy conversation`.
-    var transcriptEntry: String {
-        if role == .user {
-            return "› " + text
-        }
-        var parts: [String] = []
-        for s in stepItems {
-            var line = "● " + s.callLine
-            if s.isError && !s.output.isEmpty {
-                line += "\n⎿ " + String(s.output.prefix(400))
-            }
-            parts.append(line)
-        }
-        for p in proposals {
-            parts.append("Recommended setup: target \(p.target); predictors "
-                         + p.predictors.joined(separator: ", ") + "\n" + p.reasons)
-        }
-        for n in notes where !n.isEmpty {
-            parts.append("· " + n)
-        }
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !body.isEmpty {
-            parts.append("Normet:\n" + body)
-        }
-        return parts.joined(separator: "\n")
     }
 }
 

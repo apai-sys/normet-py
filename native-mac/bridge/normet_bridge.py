@@ -1725,11 +1725,35 @@ def _session(params: dict[str, Any]) -> Any:
     return session
 
 
+def _session_or_none(params: dict[str, Any]) -> Any:
+    """The session a card names, where it is still open: applying a card must not
+    need the conversation that proposed it."""
+    session_id = str(params.get("session_id") or "")
+    if not session_id:
+        return None
+    with _SESSIONS_LOCK:
+        return _SESSIONS.get(session_id)
+
+
+def _push_assistant_event(session_id: str) -> None:
+    """One line the app reads at once instead of waiting for its poll timer.
+
+    Polling remains a complete fallback: the line names the session and nothing else,
+    so a lost push costs a delay, never an event. ``NORMET_BRIDGE_EVENTS=0`` turns
+    the push off (polling only), as the app's own tests and older clients do.
+    """
+    if os.environ.get("NORMET_BRIDGE_EVENTS", "1") == "0":
+        return
+    _send({"event": "assistant", "session_id": session_id})
+
+
 def _assistant_start(params: dict[str, Any]) -> dict[str, Any]:
     """One conversation: a provider (a provider id, ``cli:<agent>`` or a named
-    server), its model and effort, the window as it stands, and the two switches."""
+    server), its model and effort, the window as it stands, the two switches, and
+    -- where a saved conversation is reopened -- its history to seed the model with."""
     module = _assistant_module()
     context = params.get("context")
+    history = params.get("history")
     session = module.Session(
         str(params.get("provider") or ""),
         model=str(params.get("model") or ""),
@@ -1739,6 +1763,8 @@ def _assistant_start(params: dict[str, Any]) -> dict[str, Any]:
         api_key=str(params.get("api_key") or ""),
         auto=bool(params.get("auto")),
         arbiter=bool(params.get("arbiter")),
+        on_event=_push_assistant_event,
+        history=history if isinstance(history, list) else None,
     )
     with _SESSIONS_LOCK:
         _SESSIONS[session.id] = session
@@ -1746,15 +1772,21 @@ def _assistant_start(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _assistant_send(params: dict[str, Any]) -> dict[str, Any]:
-    """One message: the window's context first, then the turn on its own thread."""
+    """One message: the window's context first, then the turn on its own thread.
+
+    Attachments are the composer's: a file is named by path, an image by a data URL
+    or base64 payload, and the session turns them into prompt lines and image blocks.
+    """
     session = _session(params)
     context = params.get("context")
     if isinstance(context, dict) and context:
         session.set_context(context)
     notes = params.get("notes")
+    attachments = params.get("attachments")
     session.send(
         str(params.get("text") or ""),
         notes=[str(n) for n in notes] if isinstance(notes, list) else None,
+        attachments=attachments if isinstance(attachments, list) else None,
     )
     return {"ok": True}
 
@@ -1827,6 +1859,95 @@ def _assistant_save_items(params: dict[str, Any]) -> dict[str, Any]:
         jobs=records,
         lang=str(params.get("lang") or "en"),
     )
+
+
+def _assistant_apply_names(params: dict[str, Any]) -> dict[str, Any]:
+    """Apply a names card's factor names to its result.
+
+    The session is optional: a card can be applied after its conversation closed,
+    and the names still go beside the result the card named.
+    """
+    session = _session_or_none(params)
+    names = params.get("names")
+    return _assistant_module().apply_names(
+        str(params.get("results") or ""),
+        [str(n) for n in names] if isinstance(names, list) else [],
+        session=session,
+    )
+
+
+def _assistant_apply_interpretation(params: dict[str, Any]) -> dict[str, Any]:
+    """Write an interpretation card's text beside its result and into the run's report."""
+    session = _session_or_none(params)
+    return _assistant_module().apply_interpretation(
+        str(params.get("results") or ""),
+        str(params.get("text") or ""),
+        lang=str(params.get("lang") or "en"),
+        model=str(params.get("model") or ""),
+        provider=str(params.get("provider") or ""),
+        session=session,
+    )
+
+
+# -- saved conversations ------------------------------------------------------------------
+#: The same Qt-free store the Qt dock uses: ``~/.normet/assistant_sessions``.
+def _assistant_history_list(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    return {"sessions": chat_store.list_sessions(limit=int(params.get("limit") or 50))}
+
+
+def _assistant_history_save(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    summary = chat_store.save_session(
+        session_id=params.get("id"),
+        title=str(params.get("title") or ""),
+        provider=str(params.get("provider") or ""),
+        model=str(params.get("model") or ""),
+        dataset=str(params.get("dataset") or ""),
+        results=str(params.get("results") or ""),
+        messages=params.get("messages") if isinstance(params.get("messages"), list) else [],
+        usage_in=int(params.get("usage_in") or 0),
+        usage_out=int(params.get("usage_out") or 0),
+    )
+    return {"session": summary}
+
+
+def _assistant_history_load(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    record = chat_store.load_session(str(params["id"]))
+    # A figure stripped for compact storage is read back from its file: the transcript
+    # draws without the app having to re-render anything.
+    return {"session": chat_store.rehydrate_figures(record)}
+
+
+def _assistant_history_delete(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    return {"deleted": chat_store.delete_session(str(params["id"]))}
+
+
+def _assistant_history_export(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    if params.get("id"):
+        record = chat_store.load_session(str(params["id"]))
+    else:
+        record = dict(params.get("record") or {})
+    return {"markdown": chat_store.export_markdown(record)}
+
+
+def _assistant_history_export_bundle(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    out_path = str(params["path"])
+    if params.get("id") and not params.get("record"):
+        record = chat_store.load_session(str(params["id"]))
+    else:
+        record = dict(params.get("record") or {})
+    return chat_store.export_bundle(record, out_path)
 
 
 def _fetch_meteo(params: dict[str, Any]) -> dict[str, Any]:
@@ -5031,7 +5152,17 @@ ASYNC_METHODS = frozenset(
         "assistant_settings",
         "assistant_save_settings",
         "assistant_save_items",
+        "assistant_apply_names",
+        "assistant_apply_interpretation",
         "assistant_close",
+        # The saved conversations: each reads or writes a file, and the panel asks
+        # while a turn may be running.
+        "assistant_history_list",
+        "assistant_history_save",
+        "assistant_history_load",
+        "assistant_history_delete",
+        "assistant_history_export",
+        "assistant_history_export_bundle",
     }
 )
 
@@ -5117,6 +5248,14 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "assistant_settings": _assistant_settings,
     "assistant_save_settings": _assistant_save_settings,
     "assistant_save_items": _assistant_save_items,
+    "assistant_apply_names": _assistant_apply_names,
+    "assistant_apply_interpretation": _assistant_apply_interpretation,
+    "assistant_history_list": _assistant_history_list,
+    "assistant_history_save": _assistant_history_save,
+    "assistant_history_load": _assistant_history_load,
+    "assistant_history_delete": _assistant_history_delete,
+    "assistant_history_export": _assistant_history_export,
+    "assistant_history_export_bundle": _assistant_history_export_bundle,
     "methods": _methods,
 }
 

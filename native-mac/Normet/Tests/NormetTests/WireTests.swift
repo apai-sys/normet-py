@@ -11,6 +11,24 @@ struct WireTests {
         try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
     }
 
+    @Test func an_ask_stream_progress_line_decodes_as_an_event_object() throws {
+        // The surviving ask_stream RPC writes a tool/model turn as an object beside
+        // its stream number; typing `event` as String dropped the whole line.
+        let line = #"{"event":{"type":"tool","name":"inspect_data","args":{}},"stream":7}"#
+        let env = try #require(BridgeClient.envelope(from: line))
+        #expect(env.stream == 7)
+        #expect(env.event?.objectValue?["type"]?.stringValue == "tool")
+        #expect(env.event?.objectValue?["name"]?.stringValue == "inspect_data")
+    }
+
+    @Test func an_assistant_push_still_decodes_as_a_string_event() throws {
+        let line = #"{"event":"assistant","session_id":"s1"}"#
+        let env = try #require(BridgeClient.envelope(from: line))
+        #expect(env.event?.stringValue == "assistant")
+        #expect(env.event?.objectValue == nil)
+        #expect(env.sessionID == "s1")
+    }
+
     @Test func a_job_decodes_its_state_and_files() throws {
         let raw = try value("""
         {"id":"20261128-101010-ab12","state":"done","label":"do-all","command":"normet do-all x",

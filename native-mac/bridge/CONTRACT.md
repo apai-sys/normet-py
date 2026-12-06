@@ -46,14 +46,22 @@ arrival order. `params` may be omitted.
 | `ask` | `question`, `model` (default `NORMET_LLM`), `max_turns` | `{text, note?}` — one assistant turn over the engine's tools; `note` when no model is configured |
 | `assistant_settings` | — | `{model_spec, effort, effort_api, typed, address, servers, text_zoom, save_folder, auto, has_key}` — this window's own settings in `~/.normet/assistant.json`; the Keychain (`service="normet"`, account = provider id) is shared with the Qt assistant; `has_key` boolean and never the key |
 | `assistant_save_settings` | any of `model_spec`, `effort`, `effort_api`, `typed_append`, `text_zoom`, `save_folder`, `auto`, `provider` + `base_url`/`api_key`, `server_name` + `server_address` + `server_needs_key` + `api_key`, `drop_server` | the settings after the change |
-| `assistant_start` | `provider` (a provider id, `cli:<agent>`, or a named server), `model`, `effort`, `context`, `auto`, `arbiter`, `base_url`?, `api_key`? | `{session_id}` — one conversation |
-| `assistant_send` | `session_id`, `text`, `context`, `notes`? (`[str]`, cards applied since the last turn) | `{ok: true}` — the turn runs on its own thread |
+| `assistant_start` | `provider` (a provider id, `cli:<agent>`, or a named server), `model`, `effort`, `context`, `auto`, `arbiter`, `base_url`?, `api_key`?, `history`? (`[{role, text, ...}]`, a reopened conversation) | `{session_id}` — one conversation |
+| `assistant_send` | `session_id`, `text`, `context`, `notes`? (`[str]`, cards applied since the last turn), `attachments`? (`[{kind: "file"\|"image", name, path?, data_url?, media_type?, data?}]`, at most 8) | `{ok: true}` — the turn runs on its own thread |
 | `assistant_poll` | `session_id` | `{events: [event], active: bool}` — the events since the last poll |
 | `assistant_context` | `session_id`, `context` | `{ok: true}` — the window as it stands now |
 | `assistant_set_mode` | `session_id`, `auto`?, `arbiter`? | `{auto, arbiter}` |
-| `assistant_cancel` | `session_id` | `{cancelled: true}` — the CLI process is terminated; the API path stops between calls |
+| `assistant_cancel` | `session_id` | `{cancelled: true}` — the CLI process gets SIGTERM then SIGKILL; an API stream stops at its next SSE frame; a pending job is cancelled |
 | `assistant_close` | `session_id` | `{ok: true}` |
 | `assistant_save_items` | `folder`, `items: [str]`, `data_path`, `results_path`, `lang`? | `{written: [path], skipped: [str], folder}` — a part the data or run does not hold is skipped and named, never raised |
+| `assistant_apply_names` | `results`, `names: [str]`, `session_id`? | `{ok: true, path, results, names, text}` — a names card's Apply: one non-empty name per factor, in order, written beside the result as `<stem>.names.json` and carried in the session for later turns |
+| `assistant_apply_interpretation` | `results`, `text`, `lang`? (`en`/`zh`), `model`?, `provider`?, `session_id`? | `{ok: true, path, sidecar, report, results, text}` — an interpretation card's Apply: the text is written to `<stem>.interpretation.json`; a saved run's HTML report is regenerated with the section in it, a normalised table has only the sidecar |
+| `assistant_history_list` | `limit`? | `{sessions: [{id, title, created_at, updated_at, provider, model, dataset, results, message_count, usage_in, usage_out}]}` — newest first |
+| `assistant_history_save` | `id`?, `title`, `provider`, `model`, `dataset`, `results`, `messages: [...]`, `usage_in`, `usage_out` | `{session}` — one JSON file in `~/.normet/assistant_sessions/`, 50 newest kept |
+| `assistant_history_load` | `id` | `{session}` — the full record, figures re-hydrated from their files |
+| `assistant_history_delete` | `id` | `{deleted: bool}` |
+| `assistant_history_export` | `id`? or `record`? | `{markdown}` — the conversation as a reproducible document |
+| `assistant_history_export_bundle` | `path`, `id`? or `record`? | `{path, figures}` — a `.zip` of `conversation.md`, `metadata.json` and `figures/` |
 | `fetch_meteo` | `sites: [{site, lat, lon}]`, `date_from`, `date_to`, `variables` | `{path, rows}` — Open-Meteo meteorology written as a CSV |
 | `inversion` | `path` (the folder's summary.json) | `{text}` — the engine's reading of a multi-receptor inversion |
 | `network` | `path`, `date_col`, `unit_col`, `value_col`, `met_cols`, `factors`, `samples` | `{sites: [{site, regional_share, regional_var, local_var}], regional_factors, variance_ratio, rows}` — the multisite world model's split |
@@ -72,9 +80,11 @@ job ran (so far, while it runs), and `null` for an `unknown` job. The bridge wri
 
 `rolling`, `pdp`, `uncertainty`, `trend`, `trend_breaks`, `multiscale` and `diagnose` retrain or resample and run on their
 own thread, so the bridge still answers while one is working. `assistant_start`,
-`assistant_settings`, `assistant_save_settings`, `assistant_save_items` and
-`assistant_close` do too: they may bind a server, ask the Keychain, read tables or
-draw reports, and the app polls the conversation meanwhile.
+`assistant_settings`, `assistant_save_settings`, `assistant_save_items`,
+`assistant_apply_names`, `assistant_apply_interpretation`, `assistant_close` and
+the `assistant_history_*` reads and writes do too: they may
+bind a server, ask the Keychain, read tables, draw reports or touch the session
+folder, and the app polls the conversation meanwhile.
 
 `readings.kind` is one of `normalised` (`do_all`/`deweather` are aliases),
 `decomposition`, `events`, `cv`, `world_model`, or anything else for a plain
@@ -92,8 +102,15 @@ one process with the agent's own conversation id carried over. `assistant_poll`
 answers `{"events": [...], "active": bool}`; events are
 
 - `text` (`text`) — the answer, as it arrives (a trailing `<!-- next: ... -->`
-  is held back while it streams);
+  is held back while it streams); consecutive chunks coalesce into one event;
+- `reasoning_delta` (`text`) while a model thinks, and `reasoning` (`text`)
+  with the whole thinking after the round, where the provider returns it;
 - `step` (`name`, `args`, `id`?) and `tool_result` (`name`, `text`, `error`, `id`?);
+- `figure` (`kind`, `title`, `data_url`, `path`?) — a figure drawn by
+  `view_figure` into the conversation (the PNG is also folded into the next
+  model call for a vision model);
+- `progress` (`job_id`, `kind`, `text`) — the latest state of a step a tool is
+  waiting on; only the newest queued line is kept;
 - `note` (`text`) — quiet session updates: an interrupted CLI stream being
   continued, a Full automatic nudge, a retry;
 - `usage` (`input`, `output`), `suggestion` (`text` — the trailing
@@ -105,16 +122,35 @@ answers `{"events": [...], "active": bool}`; events are
   `confidence`, `reasons`, `change_if`, `bend`/`bend_summary` where the
   context supplies one, `carried_out`) — a recommended set-up; the card's
   Apply ticks it in the panel and trains;
+- `names` (`names: [str]`, `reasons`, `results`, `adjudication`?,
+  `carried_out`) — proposed factor names; the card's Apply is
+  `assistant_apply_names`;
+- `interpretation` (`text`, `reasons`, `lang`, `results`, `carried_out`) —
+  proposed report Interpretation text; the card's Apply is
+  `assistant_apply_interpretation`;
+- `constraints` (`profiles`, `a_value`, `spec`, `summary`, `reasons`,
+  `results`, `carried_out`) — proposed reference-profile constraints, staged
+  into the model form on click;
 - `open` (`path`, `reasons`, `carried_out`) and `save` (`items`, `reasons`,
   `results`, `carried_out`, `auto_folder` under Auto).
+
+A push line `{"event": "assistant", "session_id": ...}` is written whenever a
+session's buffer grew, at most every 40 ms except for cards, figures and turn
+boundaries; `NORMET_BRIDGE_EVENTS=0` turns it off. `assistant_poll` remains a
+complete fallback: a lost line costs a delay, never an event.
 
 The context sent with a message is the app's `{"table": {name, path, rows,
 columns}, "target", "predictors", "backend", "ui_lang", "data"?, "run"?,
 "results"?}`: `data` is the table's file, `run` the active run archive,
-`results` the normalised table on screen. A key left out clears what it named
-before. The tools (`inspect_data`, `list_examples`, `read_result`, `trend`,
-`jobs`, `job_status`, `train`, `normalise`, `decompose`, `propose_setup`,
-`propose_save`, `propose_open`) read the window through it; `train`,
+`results` the normalised table on screen; `dataset_summary`,
+`results_summary`, `panel`, `active_jobs` and `scan_summary`, where given, are
+put in the state line. `active_jobs` may be a list of `{"id", "kind"}` job
+records, as the app sends, or a count, as cume's app sends; either keeps
+"a job is still running" in the state line, and the session's own `pending`
+job does too. A key left out clears what it named before. The tools
+(`inspect_data`, `list_examples`, `read_result`, `trend`, `jobs`, `job_status`,
+`train`, `normalise`, `decompose`, `propose_setup`, `propose_save`,
+`propose_open`, `view_figure`) read the window through it; `train`,
 `normalise` and `decompose` submit the engine's own CLI commands to the tools'
 job store and return the engine's reading of what they wrote — no science is
 done in the bridge.

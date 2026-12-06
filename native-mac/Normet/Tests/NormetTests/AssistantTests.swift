@@ -275,3 +275,89 @@ import Testing
     """#.utf8))
     #expect(!oldPoll.active)
 }
+
+@MainActor
+@Test func chatModelStreamsReasoningFiguresProgressAndConfirmationCards() throws {
+    let suite = "normet-chat-stream-\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { UserDefaults().removePersistentDomain(forName: suite) }
+    let app = AppModel(defaults: store)
+    let chat = app.assistantChat
+
+    chat.messages = [ChatMessage(role: .user, text: "Read the fit"),
+                     ChatMessage(role: .assistant)]
+    let rawEvents = #"""
+    [
+      {"type": "reasoning_delta", "text": "The scan's bend is "},
+      {"type": "reasoning_delta", "text": "between 4 and 5, so I compare both."},
+      {"type": "step", "id": "f1", "name": "view_figure", "args": "kind=normalised"},
+      {"type": "progress", "job_id": "j1", "kind": "normalise",
+       "text": "12,480 / 12,480 rows"},
+      {"type": "figure", "kind": "normalised", "title": "Normalised series",
+       "data_url": "data:image/png;base64,AAAA", "path": "/tmp/normalised.png"},
+      {"type": "names", "names": ["Traffic", "Heating"], "carried_out": false},
+      {"type": "interpretation", "text": "Traffic dominates the winter.", "lang": "en",
+       "carried_out": false},
+      {"type": "constraints", "profiles": ["HOA"], "a_value": 0.2,
+       "spec": "F1 ~ HOA", "carried_out": false},
+      {"type": "done"}
+    ]
+    """#
+    let events = try JSONDecoder().decode([AssistantEvent].self, from: Data(rawEvents.utf8))
+    chat.apply(events, app)
+
+    let answer = chat.messages[1]
+    #expect(answer.reasoning == "The scan's bend is between 4 and 5, so I compare both.")
+    #expect(answer.stepItems.count == 1)
+    #expect(answer.stepItems[0].progress == "12,480 / 12,480 rows")
+    #expect(answer.figures.count == 1)
+    #expect(answer.figures[0].title == "Normalised series")
+    #expect(answer.figures[0].path == "/tmp/normalised.png")
+    #expect(answer.namesProposals.first?.names == ["Traffic", "Heating"])
+    #expect(answer.interpretations.first?.text == "Traffic dominates the winter.")
+    #expect(answer.constraintProposals.first?.profiles == ["HOA"])
+    #expect(answer.constraintProposals.first?.aValue == 0.2)
+    #expect(answer.searchableText.contains("Traffic dominates"))
+}
+
+@MainActor
+@Test func assistantHistoryRecordDecodesSlimFigureAndStep() throws {
+    let raw = #"""
+    {"session": {
+      "id": "abc123", "title": "Read the fit", "created_at": 1.0, "updated_at": 2.0,
+      "provider": "cli:claude-code", "model": "cli:claude-code:sonnet",
+      "dataset": "example.csv", "results": "/tmp/run.joblib",
+      "usage_in": 10, "usage_out": 4,
+      "messages": [
+        {"role": "user", "text": "Read the fit"},
+        {"role": "assistant", "text": "Done.", "reasoning": "Checked the bend.",
+         "steps": [{"name": "view_figure", "call": "view_figure(kind=normalised)", "error": false}],
+         "figures": [{"kind": "normalised", "title": "Series",
+                      "data_url": "", "path": "/tmp/normalised.png"}],
+         "notes": ["Readings are summaries."]}
+      ]}}
+    """#
+    let record = try JSONDecoder().decode(AssistantHistoryLoadResponse.self,
+                                          from: Data(raw.utf8)).session
+    #expect(record.id == "abc123")
+    #expect(record.messages.count == 2)
+    #expect(record.messages[1].reasoning == "Checked the bend.")
+    #expect(record.messages[1].steps?.first?.call == "view_figure(kind=normalised)")
+    #expect(record.messages[1].figures?.first?.path == "/tmp/normalised.png")
+    #expect(record.messages[1].notes == ["Readings are summaries."])
+}
+
+@Test func slashCommandsMatchAndExpandInTheInterfaceLanguage() {
+    #expect(AssistantSlashCommand.matching("/").count == AssistantSlashCommand.all.count)
+    #expect(AssistantSlashCommand.matching("/tr").map(\.id) == ["/train"])
+    #expect(AssistantSlashCommand.matching("hello").isEmpty)
+
+    let (action, _) = AssistantSlashCommand.expand("/export", lang: .english)
+    #expect(action == "export")
+    let (newAction, _) = AssistantSlashCommand.expand("/new", lang: .chinese)
+    #expect(newAction == "new")
+    let (_, zh) = AssistantSlashCommand.expand("/train", lang: .chinese)
+    #expect(zh.contains("训练"))
+    let (_, custom) = AssistantSlashCommand.expand("/train now", lang: .english)
+    #expect(custom.hasSuffix("now"))
+}

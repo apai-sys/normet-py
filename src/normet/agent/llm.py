@@ -32,7 +32,9 @@ stays inside its budget. Only the standard library is used: no SDK to install.
 
 from __future__ import annotations
 
+import http.client
 import inspect
+import ipaddress
 import json
 import os
 import re
@@ -41,6 +43,7 @@ import threading
 import time
 import typing
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -59,6 +62,8 @@ PROVIDERS: dict[str, tuple[str, str, str | None]] = {
         "GEMINI_API_KEY",
     ),
     "lmstudio": ("openai", "http://localhost:1234/v1", None),
+    # A model on this machine served by Ollama's OpenAI-compatible endpoint, no key.
+    "ollama": ("openai", "http://localhost:11434/v1", None),
 }
 
 # -- models forwarded by hpc-agent, and servers the analyst names ---------------------------
@@ -88,6 +93,7 @@ REASONING_EFFORTS: dict[str, tuple[str, ...]] = {
     "gemini": ("low", "medium", "high"),
     "deepseek": ("low", "high", "xhigh", "max"),
     "lmstudio": ("low", "medium", "high"),
+    "ollama": ("low", "medium", "high"),
 }
 
 
@@ -394,6 +400,40 @@ def ca_bundle() -> None:
     os.environ["SSL_CERT_FILE"] = certifi.where()
 
 
+def is_loopback_url(url: str) -> bool:
+    """True when *url* targets this machine's loopback interface (localhost,
+    *.localhost, 127.0.0.0/8, ::1, or IPv4-mapped loopback). An external HTTP proxy
+    cannot reach a client's own loopback port, so local model servers and SSH
+    forwards must connect directly even when HTTP_PROXY is set (cume 2026-12-05)."""
+    host = (urllib.parse.urlsplit(str(url)).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return addr.is_loopback or (
+        isinstance(addr, ipaddress.IPv6Address)
+        and addr.ipv4_mapped is not None
+        and addr.ipv4_mapped.is_loopback
+    )
+
+
+def open_url(req: Any, *, timeout: float) -> Any:
+    """Open an HTTP(S) request, bypassing proxies only for loopback URLs.
+
+    Remote URLs go through standard ``urllib.request.urlopen`` unchanged so corporate
+    and system proxies keep applying where intended.
+    """
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    if is_loopback_url(url):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def _post(
     url: str,
     body: dict[str, Any],
@@ -409,7 +449,7 @@ def _post(
             url, data=data, method="POST", headers={"Content-Type": "application/json", **headers}
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with open_url(req, timeout=timeout) as r:
                 out: dict[str, Any] = json.load(r)
                 return out
         except urllib.error.HTTPError as e:
@@ -424,7 +464,104 @@ def _post(
                 time.sleep(min(60.0, 2.0 * 2**attempt))
                 continue
             raise RuntimeError(f"{url}: {e.reason}") from None
+        except (TimeoutError, http.client.HTTPException, ConnectionError) as e:
+            # Python 3.13 raises bare TimeoutError on socket read timeouts and
+            # http.client.RemoteDisconnected / IncompleteRead on mid-stream drops,
+            # neither of which subclasses URLError (cume commit 3cf7d4d).
+            if attempt < retries:
+                time.sleep(min(60.0, 2.0 * 2**attempt))
+                continue
+            raise RuntimeError(f"{url}: {e}") from None
     raise RuntimeError(f"{url}: no answer")  # pragma: no cover - the loop returns or raises
+
+
+def _post_stream(
+    url: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    on_sse: Callable[[str, dict[str, Any]], None],
+    timeout: float = 600.0,
+    retries: int = 3,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, Any] | None:
+    """Stream an SSE POST response, invoking ``on_sse(event, obj)`` for each parsed
+    JSON data frame.
+
+    A server that ignores ``stream: true`` and answers plain ``application/json`` is
+    returned decoded, so the caller falls back to the non-streaming parser. Transient
+    failures are retried only before any SSE frame has arrived: a retry after text has
+    been shown would repeat it.
+    """
+    if url.startswith("https://"):
+        ca_bundle()
+    data = json.dumps(body).encode("utf-8")
+    for attempt in range(retries + 1):
+        if should_stop is not None and should_stop():
+            return None
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream, application/json",
+                **headers,
+            },
+        )
+        received_any = False
+        try:
+            with open_url(req, timeout=timeout) as r:
+                ctype = str(r.headers.get("Content-Type") or "").lower()
+                if "application/json" in ctype and "event-stream" not in ctype:
+                    return json.load(r)
+                event_name = ""
+                for raw_line in r:
+                    if should_stop is not None and should_stop():
+                        return None
+                    line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                    if not line:
+                        event_name = ""
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        event_name = line[6:].strip()
+                        continue
+                    if line.startswith("data:"):
+                        payload = line[5:].strip()
+                        if not payload:
+                            continue
+                        if payload == "[DONE]":
+                            return None
+                        try:
+                            obj = json.loads(payload)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(obj, dict):
+                            received_any = True
+                            on_sse(event_name, obj)
+                return None
+        except urllib.error.HTTPError as e:
+            text = e.read()[:600].decode("utf-8", "replace")
+            if (
+                not received_any
+                and e.code in (429, 500, 502, 503, 504, 529)
+                and attempt < retries
+            ):
+                time.sleep(min(60.0, 2.0 * 2**attempt))
+                continue
+            raise RuntimeError(f"{url}: HTTP {e.code}: {text}") from None
+        except urllib.error.URLError as e:
+            if not received_any and attempt < retries:
+                time.sleep(min(60.0, 2.0 * 2**attempt))
+                continue
+            raise RuntimeError(f"{url}: {e.reason}") from None
+        except (TimeoutError, http.client.HTTPException, ConnectionError) as e:
+            if not received_any and attempt < retries:
+                time.sleep(min(60.0, 2.0 * 2**attempt))
+                continue
+            raise RuntimeError(f"{url}: {e}") from None
+    return None
 
 
 #: Anthropic's ``cache_control``, on the last block of each prefix worth keeping: the
@@ -536,16 +673,74 @@ class Model:
         self.effort = effort or None
 
     # The loop keeps messages in a neutral form; each adapter writes its own.
-    def chat(self, system: str, messages: list[dict[str, Any]], tools: list[Tool]) -> Reply:
+    def chat(
+        self,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[Tool],
+        *,
+        on_text: Callable[[str], None] | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> Reply:
+        """One round with the model.
+
+        Streaming is chosen when a callback is given: ``on_text`` receives each text
+        chunk and ``on_reasoning`` each thinking chunk, and ``should_stop`` is read at
+        every SSE frame so a Stop ends the read without waiting for the answer. With
+        no callback the request and reply are the non-streaming ones, exactly as
+        before, so a caller that does not show text as it arrives pays nothing.
+        """
+        streaming = on_text is not None or on_reasoning is not None
         if self.format == "anthropic":
+            if streaming:
+                return self._anthropic_stream(
+                    system,
+                    messages,
+                    tools,
+                    on_text=on_text,
+                    on_reasoning=on_reasoning,
+                    should_stop=should_stop,
+                )
             return self._anthropic(system, messages, tools)
+        if streaming:
+            return self._openai_stream(
+                system,
+                messages,
+                tools,
+                on_text=on_text,
+                on_reasoning=on_reasoning,
+                should_stop=should_stop,
+            )
         return self._openai(system, messages, tools)
 
-    def _anthropic(self, system: str, messages: list[dict[str, Any]], tools: list[Tool]) -> Reply:
+    def _anthropic_body(
+        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
+    ) -> dict[str, Any]:
         out: list[dict[str, Any]] = []
         for m in messages:
             if m["role"] == "user":
-                out.append({"role": "user", "content": m["content"]})
+                imgs = m.get("images") or []
+                if imgs:
+                    blocks: list[dict[str, Any]] = (
+                        [{"type": "text", "text": m["content"]}] if m.get("content") else []
+                    )
+                    for img in imgs:
+                        mt, b64 = _image_spec(img)
+                        if b64:
+                            blocks.append(
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": mt,
+                                        "data": b64,
+                                    },
+                                }
+                            )
+                    out.append({"role": "user", "content": blocks or m["content"]})
+                else:
+                    out.append({"role": "user", "content": m["content"]})
             elif m["role"] == "assistant":
                 content: list[dict[str, Any]] = (
                     [{"type": "text", "text": m["text"]}] if m["text"] else []
@@ -563,7 +758,7 @@ class Model:
                             {
                                 "type": "tool_result",
                                 "tool_use_id": r["id"],
-                                "content": r["text"],
+                                "content": _anthropic_content(r),
                                 "is_error": r.get("error", False),
                             }
                             for r in m["results"]
@@ -575,33 +770,168 @@ class Model:
             "max_tokens": self.max_tokens,
             "system": _cache_system(system),
             "messages": _cache_last(out),
-            "tools": _cache_tools(tools),
         }
+        if tools:
+            body["tools"] = _cache_tools(tools)
         if self.temperature is not None:
             body["temperature"] = self.temperature
         if self.effort:
             body["output_config"] = {"effort": self.effort}
-        r = _post(
-            self.base_url + "/v1/messages",
-            body,
-            {"x-api-key": self.key or "", "anthropic-version": "2023-06-01"},
-        )
+        return body
+
+    @staticmethod
+    def _parse_anthropic_response(r: dict[str, Any]) -> Reply:
         text = "".join(b.get("text", "") for b in r["content"] if b["type"] == "text")
+        thinking = (
+            "\n".join(
+                b.get("thinking", "")
+                for b in r["content"]
+                if b["type"] == "thinking" and b.get("thinking")
+            )
+            or None
+        )
         calls = [
             Call(b["id"], b["name"], b.get("input") or {})
             for b in r["content"]
             if b["type"] == "tool_use"
         ]
         u = r.get("usage") or {}
-        return Reply(
+        reply = Reply(
             text, calls, {"input": _input_tokens(u), "output": u.get("output_tokens", 0)}, r
         )
+        reply.reasoning = thinking
+        return reply
 
-    def _openai(self, system: str, messages: list[dict[str, Any]], tools: list[Tool]) -> Reply:
+    def _anthropic(
+        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
+    ) -> Reply:
+        body = self._anthropic_body(system, messages, tools)
+        r = _post(
+            self.base_url + "/v1/messages",
+            body,
+            {"x-api-key": self.key or "", "anthropic-version": "2023-06-01"},
+        )
+        return self._parse_anthropic_response(r)
+
+    def _anthropic_stream(
+        self,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[Tool],
+        *,
+        on_text: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        should_stop: Callable[[], bool] | None,
+    ) -> Reply:
+        body = dict(self._anthropic_body(system, messages, tools), stream=True)
+        headers = {"x-api-key": self.key or "", "anthropic-version": "2023-06-01"}
+        text_parts: list[str] = []
+        think_parts: list[str] = []
+        blocks: dict[int, dict[str, Any]] = {}
+        usage = {"input": 0, "output": 0}
+        stop_reason = ""
+
+        def on_sse(ev: str, obj: dict[str, Any]) -> None:
+            nonlocal stop_reason
+            kind = obj.get("type") or ev
+            if kind == "message_start":
+                u = (obj.get("message") or {}).get("usage") or {}
+                usage["input"] = _input_tokens(u)
+                if u.get("output_tokens"):
+                    usage["output"] = int(u["output_tokens"])
+            elif kind == "content_block_start":
+                idx = int(obj.get("index", len(blocks)))
+                cb = obj.get("content_block") or {}
+                blocks[idx] = {
+                    "type": cb.get("type"),
+                    "id": cb.get("id", ""),
+                    "name": cb.get("name", ""),
+                    "input": cb.get("input") if isinstance(cb.get("input"), dict) else None,
+                    "json_parts": [],
+                }
+            elif kind == "content_block_delta":
+                idx = int(obj.get("index", 0))
+                delta = obj.get("delta") or {}
+                dtype = delta.get("type")
+                if dtype == "text_delta":
+                    chunk = str(delta.get("text") or "")
+                    if chunk:
+                        text_parts.append(chunk)
+                        if on_text is not None:
+                            on_text(chunk)
+                elif dtype == "thinking_delta":
+                    chunk = str(delta.get("thinking") or "")
+                    if chunk:
+                        think_parts.append(chunk)
+                        if on_reasoning is not None:
+                            on_reasoning(chunk)
+                elif dtype == "input_json_delta":
+                    part = str(delta.get("partial_json") or "")
+                    if part and idx in blocks:
+                        blocks[idx]["json_parts"].append(part)
+            elif kind == "message_delta":
+                delta = obj.get("delta") or {}
+                if delta.get("stop_reason"):
+                    stop_reason = str(delta["stop_reason"])
+                u = obj.get("usage") or {}
+                if u.get("output_tokens"):
+                    usage["output"] = int(u["output_tokens"])
+
+        fallback = _post_stream(
+            self.base_url + "/v1/messages",
+            body,
+            headers,
+            on_sse,
+            should_stop=should_stop,
+        )
+        if fallback is not None:
+            reply = self._parse_anthropic_response(fallback)
+            if reply.reasoning and on_reasoning is not None:
+                on_reasoning(reply.reasoning)
+            if reply.text and on_text is not None:
+                on_text(reply.text)
+            return reply
+        calls: list[Call] = []
+        for idx in sorted(blocks):
+            b = blocks[idx]
+            if b.get("type") != "tool_use":
+                continue
+            raw_json = "".join(b["json_parts"]).strip()
+            if raw_json:
+                try:
+                    args = json.loads(raw_json)
+                except json.JSONDecodeError:
+                    args = {"_unparsed": raw_json}
+            else:
+                args = b["input"] or {}
+            calls.append(Call(b["id"], b["name"], args))
+        reply = Reply("".join(text_parts), calls, usage, {"stop_reason": stop_reason})
+        reply.reasoning = "".join(think_parts) or None
+        return reply
+
+    def _openai_body(
+        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
+    ) -> dict[str, Any]:
         out: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for m in messages:
             if m["role"] == "user":
-                out.append({"role": "user", "content": m["content"]})
+                imgs = m.get("images") or []
+                if imgs:
+                    parts: list[dict[str, Any]] = (
+                        [{"type": "text", "text": m["content"]}] if m.get("content") else []
+                    )
+                    for img in imgs:
+                        mt, b64 = _image_spec(img)
+                        if b64:
+                            parts.append(
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{mt};base64,{b64}"},
+                                }
+                            )
+                    out.append({"role": "user", "content": parts or m["content"]})
+                else:
+                    out.append({"role": "user", "content": m["content"]})
             elif m["role"] == "assistant":
                 msg: dict[str, Any] = {"role": "assistant", "content": m["text"] or None}
                 if m["calls"]:
@@ -617,13 +947,34 @@ class Model:
                     msg["reasoning_content"] = m["reasoning"]
                 out.append(msg)
             else:
+                images: list[Any] = []
                 for r in m["results"]:
-                    out.append({"role": "tool", "tool_call_id": r["id"], "content": r["text"]})
+                    out.append(
+                        {"role": "tool", "tool_call_id": r["id"], "content": r["text"]}
+                    )
+                    images += r.get("images") or []
+                if images:  # a tool message holds no image
+                    img_parts: list[dict[str, Any]] = [
+                        {"type": "text", "text": "The figure(s) the tool returned:"}
+                    ]
+                    for img in images:
+                        mt, b64 = _image_spec(img)
+                        if b64:
+                            img_parts.append(
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{mt};base64,{b64}"},
+                                }
+                            )
+                    out.append({"role": "user", "content": img_parts})
         body: dict[str, Any] = {
             "model": self.model,
             "messages": out,
             "max_tokens": self.max_tokens,
-            "tools": [
+        }
+        if tools:
+            # vLLM / SGLang reject an empty `"tools": []` array with HTTP 400.
+            body["tools"] = [
                 {
                     "type": "function",
                     "function": {
@@ -633,14 +984,15 @@ class Model:
                     },
                 }
                 for t in tools
-            ],
-        }
+            ]
         if self.temperature is not None:
             body["temperature"] = self.temperature
         if self.effort:
             body["reasoning_effort"] = self.effort
-        headers = {"Authorization": "Bearer " + self.key} if self.key else {}
-        r = _post(self.base_url + "/chat/completions", body, headers)
+        return body
+
+    @staticmethod
+    def _parse_openai_response(r: dict[str, Any]) -> Reply:
         msg = r["choices"][0]["message"]
         calls = []
         for c in msg.get("tool_calls") or []:
@@ -650,13 +1002,165 @@ class Model:
                 args = {"_unparsed": c["function"].get("arguments")}
             calls.append(Call(c["id"], c["function"]["name"], args))
         u = r.get("usage") or {}
-        return Reply(
+        reply = Reply(
             msg.get("content") or "",
             calls,
             {"input": u.get("prompt_tokens", 0), "output": u.get("completion_tokens", 0)},
             r,
-            reasoning=msg.get("reasoning_content"),
         )
+        # DeepSeek's API returns thinking under `reasoning_content`; vLLM / SGLang
+        # (e.g. hpc-agent forwards) often return it under `reasoning` (2026-12-05).
+        reply.reasoning = msg.get("reasoning_content") or msg.get("reasoning")
+        return reply
+
+    def _openai(
+        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
+    ) -> Reply:
+        body = self._openai_body(system, messages, tools)
+        headers = {"Authorization": "Bearer " + self.key} if self.key else {}
+        r = _post(self.base_url + "/chat/completions", body, headers)
+        return self._parse_openai_response(r)
+
+    def _openai_stream(
+        self,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[Tool],
+        *,
+        on_text: Callable[[str], None] | None,
+        on_reasoning: Callable[[str], None] | None,
+        should_stop: Callable[[], bool] | None,
+    ) -> Reply:
+        base_body = self._openai_body(system, messages, tools)
+        headers = {"Authorization": "Bearer " + self.key} if self.key else {}
+        url = self.base_url + "/chat/completions"
+
+        def run_once(include_usage: bool) -> Reply:
+            body = dict(base_body, stream=True)
+            if include_usage:
+                body["stream_options"] = {"include_usage": True}
+            text_parts: list[str] = []
+            think_parts: list[str] = []
+            call_acc: dict[int, dict[str, Any]] = {}
+            usage = {"input": 0, "output": 0}
+            finish_reason = ""
+
+            def on_sse(_ev: str, obj: dict[str, Any]) -> None:
+                nonlocal finish_reason
+                u = obj.get("usage")
+                if isinstance(u, dict):
+                    usage["input"] = int(u.get("prompt_tokens", usage["input"]) or 0)
+                    usage["output"] = int(u.get("completion_tokens", usage["output"]) or 0)
+                choices = obj.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    return
+                ch = choices[0] if isinstance(choices[0], dict) else {}
+                if ch.get("finish_reason"):
+                    finish_reason = str(ch["finish_reason"])
+                delta = ch.get("delta") or {}
+                if not isinstance(delta, dict):
+                    return
+                rc = delta.get("reasoning_content") or delta.get("reasoning")
+                if rc:
+                    chunk = str(rc)
+                    think_parts.append(chunk)
+                    if on_reasoning is not None:
+                        on_reasoning(chunk)
+                content = delta.get("content")
+                if content:
+                    chunk = str(content)
+                    text_parts.append(chunk)
+                    if on_text is not None:
+                        on_text(chunk)
+                for tc in delta.get("tool_calls") or []:
+                    if not isinstance(tc, dict):
+                        continue
+                    idx = int(tc.get("index", len(call_acc)))
+                    slot = call_acc.setdefault(idx, {"id": "", "name": "", "args": []})
+                    if tc.get("id"):
+                        slot["id"] = str(tc["id"])
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["args"].append(str(fn["arguments"]))
+
+            fallback = _post_stream(url, body, headers, on_sse, should_stop=should_stop)
+            if fallback is not None:
+                reply = self._parse_openai_response(fallback)
+                if reply.reasoning and on_reasoning is not None:
+                    on_reasoning(reply.reasoning)
+                if reply.text and on_text is not None:
+                    on_text(reply.text)
+                return reply
+
+            calls: list[Call] = []
+            for idx in sorted(call_acc):
+                slot = call_acc[idx]
+                raw_args = "".join(slot["args"])
+                try:
+                    args = json.loads(raw_args or "{}")
+                except json.JSONDecodeError:
+                    args = {"_unparsed": raw_args}
+                cid = slot["id"] or f"call_{idx}"
+                calls.append(Call(cid, slot["name"], args))
+            reply = Reply(
+                "".join(text_parts),
+                calls,
+                usage,
+                {"choices": [{"finish_reason": finish_reason}]},
+            )
+            reply.reasoning = "".join(think_parts) or None
+            return reply
+
+        try:
+            return run_once(include_usage=True)
+        except RuntimeError as exc:
+            # A server that does not know `stream_options` says so in an HTTP 400;
+            # usage is then not streamed and the round asks again without it.
+            if "HTTP 400" in str(exc) and "stream_options" in str(exc):
+                return run_once(include_usage=False)
+            raise
+
+
+def _image_spec(item: Any) -> tuple[str, str]:
+    """Normalize an image entry (raw base64 PNG, data URL, or dict) to (media_type, b64)."""
+    if isinstance(item, dict):
+        mt = (
+            str(item.get("media_type") or item.get("mime") or "image/png").strip()
+            or "image/png"
+        )
+        raw = str(item.get("data") or item.get("data_url") or "").strip()
+        if raw.startswith("data:") and ";base64," in raw:
+            head, _, b64 = raw.partition(";base64,")
+            return head[5:] or mt, b64
+        return mt, raw
+    if isinstance(item, (tuple, list)) and len(item) >= 2:
+        a, b = str(item[0]), str(item[1])
+        return (a, b) if a.startswith("image/") else (b, a)
+    s = str(item or "").strip()
+    if s.startswith("data:") and ";base64," in s:
+        head, _, b64 = s.partition(";base64,")
+        return head[5:] or "image/png", b64
+    return "image/png", s
+
+
+def _anthropic_content(r: dict[str, Any]) -> Any:
+    """A tool result's content: its text, then any figure it returned as image blocks."""
+    images = r.get("images") or []
+    if not images:
+        return r["text"]
+    parts: list[dict[str, Any]] = [{"type": "text", "text": r["text"]}]
+    for img in images:
+        mt, b64 = _image_spec(img)
+        if b64:
+            parts.append(
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": mt, "data": b64},
+                }
+            )
+    return parts
 
 
 class FakeModel:
@@ -717,8 +1221,18 @@ class ContextPolicy:
                     t = r.get("text") or ""
                     if len(t) > len(self.FOLDED) + 60 and r.get("id") not in pinned_ids:
                         r["text"] = t[:160].rstrip() + self.FOLDED
+                    # A figure is one call of view_figure away; keep token use bounded.
+                    if r.get("images"):
+                        r["images"] = []
                     results.append(r)
                 out.append({"role": "tool", "results": results})
+            elif m["role"] == "user" and m.get("images"):
+                n_img = len(m["images"])
+                trimmed = dict(m)
+                trimmed.pop("images", None)
+                note = f"\n[{n_img} earlier attached image(s) omitted]"
+                trimmed["content"] = str(trimmed.get("content") or "") + note
+                out.append(trimmed)
             else:
                 out.append(dict(m))
         return out

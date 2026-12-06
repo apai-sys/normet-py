@@ -370,6 +370,13 @@ struct NormetCommands: Commands {
                 isOn: $model.showAssistant
             )
             .keyboardShortcut("a", modifiers: [.command, .option])
+            Button(model.language.text("Ask AI about this panel", "就此面板询问 AI")) {
+                model.askAssistant(model.contextualAssistantPrompt())
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button(model.language.text("New AI chat", "新建 AI 对话")) {
+                model.assistantChat.newChat(model)
+            }
         }
         CommandMenu(model.language.text("Workflow", "工作流")) {
             ForEach(Panel.allCases.filter { $0 != .assistant }) { panel in

@@ -166,7 +166,8 @@ enum Snapshot {
             seedAssistantDemo(model)
         }
         model.showAssistant = options.assistant
-        return writeAll(model, to: folder, size: options.snapshotSize ?? size)
+        return writeAll(model, to: folder, size: options.snapshotSize ?? size,
+                        assistantDemo: options.assistantDemo)
     }
 
     /// A transcript a snapshot can read: the four header rows, an answer's tool
@@ -200,6 +201,12 @@ enum Snapshot {
         user.steps = []
 
         var answer = ChatMessage(role: .assistant)
+        answer.reasoning = model.language.text(
+            "The table has full coverage on PM2.5, so the target is not in question. "
+                + "I will rank the predictors by their gain and keep those that carry the "
+                + "diurnal and weekly rhythm without collinearity.",
+            "PM2.5 覆盖完整，因此目标变量没有疑问。接下来按增益对预测变量排序，保留能携带"
+                + "日变化与周节律且彼此不共线的项。")
         answer.stepItems = [
             AssistantStep(
                 id: "demo-inspect", name: "inspect_data", args: "table",
@@ -251,6 +258,13 @@ enum Snapshot {
             bend: nil,
             bendSummary: nil,
             carriedOut: false)]
+        answer.figures = [AssistantFigure(
+            kind: "partial_dependence",
+            title: model.language.text("wind_speed partial dependence", "wind_speed 部分依赖"),
+            dataURL: demoFigurePNG(), path: nil)]
+        answer.notes = [model.language.text(
+            "Readings are summaries; the raw matrices stay on this machine.",
+            "读数均为摘要；原始矩阵保留在本机。")]
         answer.saves = [AssistantSave(
             items: ["report", "results", "script", "session"],
             reasons: model.language.text(
@@ -259,6 +273,25 @@ enum Snapshot {
             results: model.normalisedPath ?? model.runArchive ?? "")]
 
         chat.messages = [user, answer]
+        chat.savedSessions = [
+            AssistantHistorySummary(
+                id: chat.archiveID, title: question,
+                createdAt: Date().timeIntervalSince1970 - 3600,
+                updatedAt: Date().timeIntervalSince1970,
+                provider: "cli:claude-code", model: "cli:claude-code:sonnet",
+                dataset: (model.table?.source as NSString?)?.lastPathComponent ?? "",
+                results: model.normalisedPath ?? "", messageCount: 2,
+                usageIn: 1_840, usageOut: 312),
+            AssistantHistorySummary(
+                id: "demo-earlier", title: model.language.text(
+                    "Normalise the record with this model.",
+                    "用这个模型归一化整段记录。"),
+                createdAt: Date().timeIntervalSince1970 - 86_400,
+                updatedAt: Date().timeIntervalSince1970 - 86_400,
+                provider: "cli:claude-code", model: "cli:claude-code:sonnet",
+                dataset: (model.table?.source as NSString?)?.lastPathComponent ?? "",
+                results: "", messageCount: 6, usageIn: 3_120, usageOut: 780),
+        ]
         chat.usageIn = 1_840
         chat.usageOut = 312
         chat.modelSuggestion = model.language.text(
@@ -267,8 +300,43 @@ enum Snapshot {
         model.showAssistant = true
     }
 
+    /// A small drawn trend, so the demo transcript's figure card has an image
+    /// without a results file on disk.
+    static func demoFigurePNG() -> String {
+        let size = NSSize(width: 420, height: 180)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let grid = NSBezierPath()
+        for i in 0...4 {
+            let y = 20 + CGFloat(i) * 32
+            grid.move(to: NSPoint(x: 28, y: y))
+            grid.line(to: NSPoint(x: size.width - 12, y: y))
+        }
+        NSColor(calibratedWhite: 0.88, alpha: 1).setStroke()
+        grid.lineWidth = 0.7
+        grid.stroke()
+        let curve = NSBezierPath()
+        curve.move(to: NSPoint(x: 28, y: 40))
+        for i in 0...60 {
+            let x = 28 + CGFloat(i) / 60 * (size.width - 40)
+            let y = 95 + sin(CGFloat(i) / 60 * .pi * 2.2) * 38 - CGFloat(i) * 0.25
+            curve.line(to: NSPoint(x: x, y: y))
+        }
+        NSColor(calibratedRed: 0.0, green: 0.45, blue: 0.70, alpha: 1).setStroke()
+        curve.lineWidth = 2
+        curve.stroke()
+        image.unlockFocus()
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return "" }
+        return "data:image/png;base64," + png.base64EncodedString()
+    }
+
     static func writeAll(
-        _ model: AppModel, to folder: String, size canvasSize: CGSize = Snapshot.size
+        _ model: AppModel, to folder: String, size canvasSize: CGSize = Snapshot.size,
+        assistantDemo: Bool = false
     ) -> Int {
         let url = URL(fileURLWithPath: folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -292,6 +360,26 @@ enum Snapshot {
             let name = String(format: "%02d_%@.png", index, panel.rawValue)
             try? png.write(to: url.appendingPathComponent(name))
             written += 1
+        }
+        // The two popovers the demo's header opens, drawn beside the panel so a
+        // snapshot shows what the transcript's history and context chips reveal.
+        if assistantDemo {
+            let history = AssistantHistoryPopover(chat: model.assistantChat, onRestore: {})
+                .environment(model)
+                .padding(12)
+                .background(Theme.canvas)
+            if let png = renderPNG(history, size: CGSize(width: 400, height: 460)) {
+                try? png.write(to: url.appendingPathComponent("98_assistant_history.png"))
+                written += 1
+            }
+            let context = AssistantContextPopover(chat: model.assistantChat)
+                .environment(model)
+                .padding(12)
+                .background(Theme.canvas)
+            if let png = renderPNG(context, size: CGSize(width: 370, height: 380)) {
+                try? png.write(to: url.appendingPathComponent("99_assistant_context.png"))
+                written += 1
+            }
         }
         return written
     }

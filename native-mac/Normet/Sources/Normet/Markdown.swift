@@ -42,6 +42,60 @@ enum AssistantTypography {
     }
 }
 
+/// Markdown that keeps up with a streaming answer without reparsing on every token:
+/// text is coalesced at 85 ms while the turn runs, and snapped to the final text
+/// synchronously the moment streaming ends, so no trailing characters are lost.
+struct StreamingMarkdownText: View {
+    let text: String
+    let isStreaming: Bool
+    var zoom: Double = 0
+    /// Accepted so callers can pass the find bar's query; this renderer does not
+    /// paint a highlight (the message is scrolled to instead).
+    var highlightQuery: String = ""
+
+    @State private var shownText: String = ""
+    @State private var pendingFlush: Task<Void, Never>?
+
+    var body: some View {
+        MarkdownText(
+            text: isStreaming ? (shownText.isEmpty ? text : shownText) : text,
+            zoom: zoom
+        )
+        .onAppear { shownText = text }
+        .onChange(of: text) { _, latest in
+            guard isStreaming else {
+                pendingFlush?.cancel()
+                pendingFlush = nil
+                shownText = latest
+                return
+            }
+            if shownText.isEmpty || latest.count < shownText.count {
+                shownText = latest
+                return
+            }
+            if pendingFlush == nil {
+                pendingFlush = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 85_000_000)
+                    guard !Task.isCancelled else { return }
+                    shownText = text
+                    pendingFlush = nil
+                }
+            }
+        }
+        .onChange(of: isStreaming) { _, active in
+            if !active {
+                pendingFlush?.cancel()
+                pendingFlush = nil
+                shownText = text
+            }
+        }
+        .onDisappear {
+            pendingFlush?.cancel()
+            pendingFlush = nil
+        }
+    }
+}
+
 /// The assistant answers in Markdown; a chat bubble that shows its `**bold**` runs as
 /// stars and its lists as one paragraph reads as a log rather than an answer. This
 /// renders the small subset a written analysis actually uses -- paragraphs, bullets and
