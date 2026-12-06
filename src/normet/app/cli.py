@@ -2041,6 +2041,7 @@ def _build_cli() -> Any:
                 "polar",
                 "roses",
                 "cycles",
+                "series",
             ]
         ),
         default="normalise",
@@ -2280,6 +2281,24 @@ def _build_cli() -> Any:
         default=None,
         help="Comma-separated cycles to draw, with --kind cycles (hour, "
         "weekday, month; default those the record can show).",
+    )
+    @click.option(
+        "--ci-low",
+        "ci_low",
+        default=None,
+        help="Lower interval column to shade, with --kind series.",
+    )
+    @click.option(
+        "--ci-high",
+        "ci_high",
+        default=None,
+        help="Upper interval column to shade, with --kind series.",
+    )
+    @click.option(
+        "--resample",
+        "resample",
+        default=None,
+        help="Pandas resample rule (D, W, MS), with --kind series.",
     )
     @click.option(
         "--threshold",
@@ -2941,6 +2960,26 @@ def _build_cli() -> Any:
             fig = plotting.cycle_profiles(df, profile_cols, cycles=cycles)
             if title:
                 fig.suptitle(title)
+        elif kind == "series":
+            # One record column at print size, with the interval columns a
+            # run wrote beside it and an optional resample.
+            value_col = str(cfg.get("value_col") or "value")
+            if value_col not in df.columns:
+                raise click.UsageError(f"the record has no {value_col!r} column; pass --value-col")
+            ci_low = cfg.get("ci_low")
+            ci_high = cfg.get("ci_high")
+            for interval in (ci_low, ci_high):
+                if interval and interval not in df.columns:
+                    raise click.UsageError(f"the record has no {interval!r} column")
+            drawn = plotting.time_series_plot(
+                df,
+                value_col,
+                ci_low=ci_low or None,
+                ci_high=ci_high or None,
+                resample=cfg.get("resample") or None,
+                title=title,
+            )
+            fig = getattr(drawn, "figure", drawn)
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

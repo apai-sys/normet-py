@@ -4575,6 +4575,9 @@ final class AppModel {
             kinds.append("roses")
         }
         if tablePath != nil, !cycleColumn.isEmpty { kinds.append("cycles") }
+        // The record's own target series, with the interval columns a run
+        // wrote beside it when the table carries them.
+        if tablePath != nil, !target.isEmpty { kinds.append("series") }
         return kinds
     }
 
@@ -4604,7 +4607,7 @@ final class AppModel {
         case "scm-placebo": return scmPlaceboPath
         case "scm-uncertainty": return scmUncertaintyPath
         case "jepa-anomalies": return eventScoreSource?.path
-        case "polar", "roses", "cycles": return tablePath
+        case "polar", "roses", "cycles", "series": return tablePath
         default: return nil
         }
     }
@@ -4748,6 +4751,9 @@ final class AppModel {
         }
         if effectiveFigureKind == "cycles" {
             command += ["--value-col", cycleColumn]
+        }
+        if effectiveFigureKind == "series" {
+            command += ["--value-col", target]
         }
         if effectiveFigureKind == "honest-did" {
             // Label the fitted result, not the dials: the run records the

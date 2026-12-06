@@ -107,8 +107,8 @@ struct ReportPanel: View {
                 if model.availableFigureKinds.isEmpty {
                     Text(
                         language.text(
-                            "Load a table for the polar, rose and cycle views, or finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, event-study, placebo, uncertainty, source-map, inversion, rollout, world-model, interaction or anomaly result first; its files are the figure's input.",
-                            "请先载入表格（极坐标、风玫瑰与周期视图）或完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、事件研究、安慰剂、不确定性、源区地图、反演、轨迹、世界模型、交互或异常检测结果；其结果文件就是排版的输入。")
+                            "Load a table for the polar, rose, cycle and series views, or finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, event-study, placebo, uncertainty, source-map, inversion, rollout, world-model, interaction or anomaly result first; its files are the figure's input.",
+                            "请先载入表格（极坐标、风玫瑰、周期与序列视图）或完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、事件研究、安慰剂、不确定性、源区地图、反演、轨迹、世界模型、交互或异常检测结果；其结果文件就是排版的输入。")
                     )
                     .foregroundStyle(.secondary)
                 } else {
@@ -274,6 +274,7 @@ struct ReportPanel: View {
         case "polar": return language.text("Polar plot", "极坐标图")
         case "roses": return language.text("Wind and pollution roses", "风玫瑰与污染玫瑰")
         case "cycles": return language.text("Cycle profiles", "周期曲线")
+        case "series": return language.text("Series", "序列曲线")
         default: return kind
         }
     }

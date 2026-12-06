@@ -4976,3 +4976,100 @@ def test_cli_figure_cycles_profiles_the_named_series(monkeypatch, tmp_path):
     )
     assert res.exit_code != 0
     assert "--value-col" in res.output
+
+
+def test_cli_figure_series_draws_one_column_with_its_interval(monkeypatch, tmp_path):
+    """`--kind series` redraws a record column with its written interval."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    dates = pd.date_range("2023-01-01", periods=30, freq="D")
+    record = tmp_path / "series.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "value": range(30),
+            "pm25": range(30, 60),
+            "lo": [-1.0] * 30,
+            "hi": [1.0] * 30,
+        }
+    ).to_csv(record, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_series(df, target, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"df": df, "target": target, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "time_series_plot", fake_series)
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["target"] == "value"
+    assert seen["ci_low"] is None and seen["ci_high"] is None
+    assert seen["resample"] is None
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "series",
+            "--value-col",
+            "pm25",
+            "--ci-low",
+            "lo",
+            "--ci-high",
+            "hi",
+            "--resample",
+            "D",
+            "--title",
+            "PM2.5",
+            "--out",
+            str(tmp_path / "s2.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["target"] == "pm25"
+    assert seen["ci_low"] == "lo" and seen["ci_high"] == "hi"
+    assert seen["resample"] == "D" and seen["title"] == "PM2.5"
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "series",
+            "--value-col",
+            "no2",
+            "--out",
+            str(tmp_path / "s_bad.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--value-col" in res.output
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "series",
+            "--ci-low",
+            "lower",
+            "--out",
+            str(tmp_path / "s_bad_ci.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "lower" in res.output

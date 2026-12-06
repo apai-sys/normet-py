@@ -72,9 +72,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   window's polar view does), and `--kind cycles` lays out the diurnal,
   weekly and seasonal profiles of one or more columns
   (`--columns pm25,no2`, `--cycles hour,weekday,month`; by default the
-  cycles the record can show). The app offers all three when a table is
-  loaded (the cycle kind once the Data page charts a column), passing the
-  polar card's own column and statistic choices.
+  cycles the record can show), and `--kind series` redraws one numeric
+  column of a record, shading the interval columns a run wrote beside it
+  (`--value-col`, `--ci-low`/`--ci-high`) and honouring an optional
+  `--resample`. The app offers the table kinds when a table is loaded
+  (the cycle kind once the Data page charts a column; series for the
+  fitting target), passing the polar card's own column and statistic
+  choices.
 - **HYSPLIT trajectories expose the full physical model.** The Transport
   page's back-trajectory card now runs several receptors (one `NAME, lat,
   lon` per line, each tagged in the features table), several start

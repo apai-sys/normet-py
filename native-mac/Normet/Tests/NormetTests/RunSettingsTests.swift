@@ -2425,7 +2425,7 @@ struct RunSettingsTests {
         model.sourceInversionPath = regions.path
         #expect(
             model.availableFigureKinds
-                == ["receptor-grid", "footprints", "polar", "roses"])
+                == ["receptor-grid", "footprints", "polar", "roses", "series"])
 
         model.figureKind = "receptor-grid"
         #expect(model.canFigure)
@@ -2493,6 +2493,7 @@ struct RunSettingsTests {
             model.availableFigureKinds
                 == [
                     "world-rollout", "separability-landscape", "shapley", "polar", "roses",
+                    "series",
                 ])
 
         model.figureKind = "world-rollout"
@@ -2560,7 +2561,7 @@ struct RunSettingsTests {
             model.availableFigureKinds
                 == [
                     "scm", "scm-event-study", "scm-placebo", "scm-uncertainty",
-                    "jepa-anomalies", "polar", "roses",
+                    "jepa-anomalies", "polar", "roses", "series",
                 ])
 
         // The three causal figures mark the intervention: no cutoff, no
@@ -2628,7 +2629,7 @@ struct RunSettingsTests {
         model.polarWindDirection = "wd"
         model.polarWindSpeed = "ws"
         model.polarStatistic = "p95"
-        #expect(model.availableFigureKinds == ["polar", "roses"])
+        #expect(model.availableFigureKinds == ["polar", "roses", "series"])
 
         model.figureKind = "polar"
         #expect(model.canFigure)
@@ -2651,11 +2652,18 @@ struct RunSettingsTests {
         // The cycle profiles exist once the Data page charts a column; the
         // figure follows that column.
         model.cycleColumn = "pm25"
-        #expect(model.availableFigureKinds == ["polar", "roses", "cycles"])
+        #expect(model.availableFigureKinds == ["polar", "roses", "cycles", "series"])
         model.figureKind = "cycles"
         request = try #require(model.figureRequest())
         flag = try #require(request.firstIndex(of: "--value-col"))
         #expect(request[flag + 1] == "pm25")
+
+        // The generic series redraws the page's target column at print size.
+        model.figureKind = "series"
+        request = try #require(model.figureRequest())
+        #expect(request[1] == model.tablePath)
+        flag = try #require(request.firstIndex(of: "--value-col"))
+        #expect(request[flag + 1] == "NO2")
     }
 
     /// The `--model-config` the engine is handed.
