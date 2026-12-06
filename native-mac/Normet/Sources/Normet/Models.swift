@@ -1446,14 +1446,27 @@ struct LagSummary: Sendable, Equatable {
     }
 }
 
-/// One model an agent offers, with the efforts it accepts.
-struct AssistantModel: Sendable, Equatable, Identifiable {
+/// One model an agent offers, with what a server's catalogue says about it.
+struct AssistantModel: Sendable, Equatable, Identifiable, Hashable {
     var id: String { name }
     /// `provider:model`, or `cli:agent:model`.
     var name: String
     var label: String
+    /// Where a server's catalogue lists the model from (its size, its quantisation).
+    var detail: String?
+    /// Whether the address the model lives behind still answers; nil where unknown.
+    var alive: Bool?
     /// "auto" is offered first when the model takes an effort at all.
     var efforts: [String]
+
+    init(name: String, label: String? = nil, detail: String? = nil, alive: Bool? = nil,
+         efforts: [String] = []) {
+        self.name = name
+        self.label = label ?? name
+        self.detail = detail
+        self.alive = alive
+        self.efforts = efforts
+    }
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue, let name = object["name"]?.stringValue else {
@@ -1461,12 +1474,14 @@ struct AssistantModel: Sendable, Equatable, Identifiable {
         }
         self.name = name
         self.label = object["label"]?.stringValue ?? name
+        self.detail = object["detail"]?.stringValue
+        self.alive = object["alive"]?.boolValue
         self.efforts = object["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
     }
 }
 
 /// An agent the assistant can be pointed at, as the engine lists it.
-struct AssistantProvider: Identifiable, Sendable, Equatable {
+struct AssistantProvider: Identifiable, Sendable, Equatable, Hashable {
     var id: String
     var label: String
     /// "api", "local", "hpc" (an hpc-agent forward) or "cli" (a command-line agent).
@@ -1476,6 +1491,17 @@ struct AssistantProvider: Identifiable, Sendable, Equatable {
     var keySet: Bool
     /// For a command-line agent: whether its binary is on this machine.
     var installed: Bool = true
+    /// What the payload says about the key, where it says more than `key_set`.
+    var needsKey: Bool?
+    var hasKey: Bool?
+    /// The environment variable that holds the key, when the provider names one.
+    var keyEnv: String?
+    var custom: Bool?
+    var address: String?
+    var savedAddress: String?
+    var hpc: Bool?
+    var defaultModel: String?
+    var baseURL: String?
 
     init?(_ value: JSONValue) {
         guard let object = value.objectValue, let id = object["id"]?.stringValue else {
@@ -1484,17 +1510,56 @@ struct AssistantProvider: Identifiable, Sendable, Equatable {
         self.id = id
         self.label = object["label"]?.stringValue ?? id
         self.kind = object["kind"]?.stringValue ?? "api"
-        self.models = (object["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
+        self.models = (object["models"]?.arrayValue ?? []).compactMap { AssistantModel($0) }
         self.keySet = object["key_set"]?.boolValue ?? false
+        self.needsKey = object["needs_key"]?.boolValue
+        self.hasKey = object["has_key"]?.boolValue
+        self.keyEnv = object["key_env"]?.stringValue
+        self.custom = object["custom"]?.boolValue
+        self.address = object["address"]?.stringValue
+        self.savedAddress = object["saved_address"]?.stringValue
+        self.hpc = object["hpc"]?.boolValue
+        self.defaultModel = object["default_model"]?.stringValue
+        self.baseURL = object["base_url"]?.stringValue
     }
 
     init(id: String, label: String, kind: String, models: [AssistantModel], keySet: Bool,
-         installed: Bool = true) {
+         installed: Bool = true, needsKey: Bool? = nil, hasKey: Bool? = nil,
+         keyEnv: String? = nil, custom: Bool? = nil, address: String? = nil,
+         savedAddress: String? = nil, hpc: Bool? = nil, defaultModel: String? = nil,
+         baseURL: String? = nil) {
         self.id = id
         self.label = label
         self.kind = kind
         self.models = models
         self.keySet = keySet
         self.installed = installed
+        self.needsKey = needsKey
+        self.hasKey = hasKey
+        self.keyEnv = keyEnv
+        self.custom = custom
+        self.address = address
+        self.savedAddress = savedAddress
+        self.hpc = hpc
+        self.defaultModel = defaultModel
+        self.baseURL = baseURL
+    }
+
+    var isCLI: Bool { kind == "cli" }
+    /// A server whose catalogue is read from `/v1/models` or a cluster's forwards.
+    var isServer: Bool { kind != "cli" }
+    /// An hpc-agent forward: its address is found at each message, never saved.
+    var isForwarded: Bool { kind == "hpc" || hpc == true }
+    var hasStoredKey: Bool { hasKey == true || keySet == true }
+    /// A key the provider needs and does not have. A local server names none.
+    var keyNeeded: Bool {
+        if let needsKey { return needsKey }
+        if kind == "local" { return false }
+        return keyEnv?.isEmpty == false
+    }
+    /// The model chosen when none is saved: the payload's own, else the first offered.
+    var defaultModelName: String {
+        if let defaultModel, !defaultModel.isEmpty { return defaultModel }
+        return models.first?.name ?? ""
     }
 }

@@ -133,6 +133,19 @@ enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class AppModel {
+    /// Where the column's visibility is kept between launches.
+    static let showAssistantKey = "normet.showAssistant"
+
+    /// The preferences this launch writes to; a test passes its own suite, so it
+    /// never touches the analyst's.
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.showAssistant =
+            defaults.object(forKey: Self.showAssistantKey) as? Bool ?? true
+    }
+
     // Connection
     var client: BridgeClient?
     var info: EngineInfo?
@@ -480,8 +493,14 @@ final class AppModel {
     var assistantReadingModels = false
     var assistantKey: String = ""
     var assistantBaseURL: String = ""
-    /// The assistant's column, shown beside the panel (as cume's is).
-    var showAssistant = true
+    /// The assistant's column, shown beside the panel (as cume's is). Its choice is
+    /// kept, so the window reopens as the analyst left it.
+    var showAssistant = true {
+        didSet { defaults.set(showAssistant, forKey: Self.showAssistantKey) }
+    }
+    /// The conversation outlives the column: closing the inspector keeps what was said
+    /// and the agent's session; reopening it finds them.
+    let assistantChat = ChatModel()
     var showPalette = false
 
     // Fetching meteorology for a station
@@ -1171,7 +1190,8 @@ final class AppModel {
         // A job is followed by the engine that started it, and an answer is read
         // from it: replacing a live engine would leave the job running with nothing
         // to record its end, or cut the answer off.
-        if busy || assistantSending, let current = client, await current.isRunning {
+        if busy || assistantSending || assistantChat.sending,
+           let current = client, await current.isRunning {
             errorText = busy
                 ? language.text(
                     "A job is running. Reconnect after it has finished.",
@@ -1198,6 +1218,8 @@ final class AppModel {
             let raw = try await next.call("examples")
             // Not awaited: a request still on the old engine finishes first.
             if let old = client { Task { await old.stop() } }
+            // The conversation's session lived in the engine that is stopping.
+            assistantChat.detach()
             client = next
             // The engine that was following an unfinished job has stopped.
             if busy {
@@ -4110,7 +4132,7 @@ final class AppModel {
         guard client != nil else { return }
         guard let raw = try? await call("assistant_providers") else { return }
         var listed = (raw["providers"]?.arrayValue ?? [])
-            .compactMap(AssistantProvider.init)
+            .compactMap { AssistantProvider($0) }
         // The window lists the command-line agents beside the API providers; they are
         // shown here too, and marked, because the app speaks to API models only.
         for agent in raw["agents"]?.arrayValue ?? [] {
@@ -4122,7 +4144,7 @@ final class AppModel {
                     id: "cli:" + id,
                     label: (object["label"]?.stringValue ?? id) + " (CLI)",
                     kind: "cli",
-                    models: (object["models"]?.arrayValue ?? []).compactMap(AssistantModel.init),
+                    models: (object["models"]?.arrayValue ?? []).compactMap { AssistantModel($0) },
                     keySet: true,
                     installed: object["installed"]?.boolValue ?? false)
             )
@@ -4166,7 +4188,7 @@ final class AppModel {
         if !assistantKey.isEmpty { params["api_key"] = .string(assistantKey) }
         if refresh { params["refresh"] = .bool(true) }
         guard let raw = try? await call("assistant_models", params) else { return }
-        assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
+        assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap { AssistantModel($0) }
         assistantCatalogueError = raw["error"]?.stringValue ?? ""
         // Keep the chosen model if it is still served; else take the first that answers.
         if !assistantCatalogue.contains(where: { $0.name == assistantModel }) {
@@ -6439,13 +6461,62 @@ final class AppModel {
 enum ChatRole: Sendable, Equatable { case user, assistant }
 
 /// One line of the assistant's conversation, as the column draws it: the answer in
-/// Markdown, what it ran first, and whether it failed.
+/// Markdown, what it ran first, the cards it left, and whether it failed.
 struct ChatMessage: Identifiable, Sendable, Equatable {
     let id = UUID()
     var role: ChatRole
     var text: String
+    /// The turn's text as delivered, before the `<!-- next: ... -->` line is split off.
+    var rawText: String = ""
+    /// The older one-shot answer's step names, which the column drew as pills.
     var steps: [String] = []
+    /// The tool calls of this turn, with their arguments and expandable output.
+    var stepItems: [AssistantStep] = []
+    /// Quiet session notes (an interrupted stream continuing, full automatic's progress).
+    var notes: [String] = []
     var failed = false
+    /// True when the session was reset while this placeholder was still waiting.
+    var interrupted = false
+    /// The run archives and result files this answer left.
+    var fits: [AssistantFit] = []
+    /// The set-ups this answer recommended.
+    var proposals: [AssistantProposal] = []
+    /// The files this answer offered to open, and the saves it offered.
+    var openings: [AssistantOpening] = []
+    var saves: [AssistantSave] = []
+
+    init(role: ChatRole, text: String = "") {
+        self.role = role
+        self.text = text
+        self.rawText = text
+    }
+
+    /// Plain-text representation for `Copy message` / `Copy conversation`.
+    var transcriptEntry: String {
+        if role == .user {
+            return "› " + text
+        }
+        var parts: [String] = []
+        for s in stepItems {
+            var line = "● " + s.callLine
+            if s.isError && !s.output.isEmpty {
+                line += "\n⎿ " + String(s.output.prefix(400))
+            }
+            parts.append(line)
+        }
+        for p in proposals {
+            parts.append("Recommended setup: target \(p.target); predictors "
+                         + p.predictors.joined(separator: ", ") + "\n" + p.reasons)
+        }
+        for n in notes where !n.isEmpty {
+            parts.append("· " + n)
+        }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty {
+            parts.append("Normet:\n" + body)
+        }
+        return parts.joined(separator: "\n")
+    }
 }
 
 
