@@ -467,7 +467,11 @@ def _inspect(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _series(params: dict[str, Any]) -> dict[str, Any]:
-    """A result CSV as arrays a chart draws, reduced to a drawing budget."""
+    """A result CSV as arrays a chart draws, reduced to a drawing budget.
+
+    ``columns`` names the columns to carry; without it every non-date column
+    is carried, as saved results are read whole.
+    """
     import numpy as np
     import pandas as pd
 
@@ -479,6 +483,12 @@ def _series(params: dict[str, Any]) -> dict[str, Any]:
         stamps = pd.to_datetime(df[date_column], errors="coerce")
         x = [("" if pd.isna(value) else value.isoformat()) for value in stamps]
     columns = [c for c in df.columns if c != date_column]
+    wanted = params.get("columns")
+    if wanted:
+        if isinstance(wanted, str):
+            wanted = [wanted]
+        names = {str(c) for c in wanted}
+        columns = [c for c in columns if str(c) in names]
     total = len(df)
     if total > PLOT_BUDGET:
         # Bucket edges by index, keeping each bucket's first and last row: a spike

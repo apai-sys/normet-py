@@ -619,6 +619,8 @@ final class AppModel {
     // diurnal/weekly/seasonal cycles and every column's spread.
     var cycleColumn: String = ""
     var cycleProfiles: [CycleProfile] = []
+    /// The chosen column over the whole table, reduced to a drawing budget.
+    var recordSeries: SeriesPayload?
     var columnStats: [ColumnStats] = []
     var statsRows: Int = 0
 
@@ -1209,6 +1211,7 @@ final class AppModel {
             await self.loadCycles()
             await self.loadStats()
             await self.loadWindView()
+            await self.loadRecord()
         }
     }
 
@@ -1397,6 +1400,7 @@ final class AppModel {
         methodsText = ""
         polar = nil
         windView = nil
+        recordSeries = nil
     }
 
     /// Put the result files a saved session was showing back on their pages,
@@ -1821,6 +1825,21 @@ final class AppModel {
                     "wd_col": .string(self.polarWindDirection),
                 ])
             self.windView = WindViewPayload(raw)
+        }
+    }
+
+    /// The Data page's record view: the chosen column over the whole table,
+    /// reduced to what a chart can draw, as the Qt data tab's Overview.
+    func loadRecord() async {
+        guard let path = tablePath, !cycleColumn.isEmpty else {
+            recordSeries = nil
+            return
+        }
+        await perform {
+            let raw = try await self.call(
+                "series",
+                ["path": .string(path), "columns": .array([.string(self.cycleColumn)])])
+            self.recordSeries = SeriesPayload(raw)
         }
     }
 

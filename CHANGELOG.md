@@ -7,6 +7,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The Data page shows the record itself.** A *The record* card draws
+  the chosen variable over the whole table (the Qt data tab's Overview),
+  reduced to the points a chart can show; the `series` bridge method now
+  takes a `columns` list so only the chosen column is carried.
 - **The Data page draws the wind, as the Qt page does.** Its new *Wind*
   card reads the table once and draws the wind rose (percent of rows per
   direction sector, cut into speed classes), the pollution rose (the same

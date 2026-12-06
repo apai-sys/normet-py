@@ -135,6 +135,29 @@ def test_a_missing_value_survives_as_null(bridge, tmp_path):
     assert result["columns"]["normalised"] == [1.0, None, 3.0, 4.0]
 
 
+def test_the_series_reduction_can_name_the_columns(bridge, tmp_path):
+    """The Data page's record asks for one column; the others are not carried."""
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=4, freq="h"),
+            "pm25": [1.0, 2.0, 3.0, 4.0],
+            "ws": [0.5, 0.6, 0.7, 0.8],
+        }
+    )
+    path = tmp_path / "both.csv"
+    frame.to_csv(path, index=False)
+    result = bridge.handle(
+        {"id": 1, "method": "series", "params": {"path": str(path), "columns": ["pm25"]}}
+    )["result"]
+    assert list(result["columns"]) == ["pm25"]
+    assert result["x"][0].startswith("2023-01-01")
+    # A missing name carries nothing, rather than falling back to everything.
+    nothing = bridge.handle(
+        {"id": 2, "method": "series", "params": {"path": str(path), "columns": ["so2"]}}
+    )["result"]
+    assert nothing["columns"] == {}
+
+
 def test_a_job_carries_no_site_and_the_package_dirs_on_pythonpath(bridge):
     """A job skips site (`.pth` finders list the exFAT checkout, which blocks in
     the app's launchd context) and takes the package and its dependencies from

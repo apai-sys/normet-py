@@ -13,6 +13,7 @@ struct DataPanel: View {
             bar
             if let table = model.table {
                 summary(table)
+                record(table)
                 workingTable(table)
                 columns(table)
                 cycles(table)
@@ -124,6 +125,46 @@ struct DataPanel: View {
                 .fixedSize()
             }
         }
+    }
+
+    /// The chosen column over the whole table: the Qt data tab's Overview,
+    /// reduced to the points a chart can draw.
+    private func record(_ table: TableSummary) -> some View {
+        Card(
+            language.text("The record", "序列"),
+            subtitle: language.text(
+                "The chosen variable over the whole table, reduced to what the chart can show.",
+                "所选变量在整张表上的时间序列，按绘图预算压缩。")
+        ) {
+            let choices = table.numericFields.map(\.name)
+            if choices.isEmpty {
+                Text(language.text("No numeric column to draw.", "没有可绘制的数值列。"))
+                    .foregroundStyle(.secondary)
+            } else {
+                FormRow(language.text("Time series of", "时间序列变量")) {
+                    Picker(
+                        language.text("Time series of", "时间序列变量"),
+                        selection: $model.cycleColumn
+                    ) {
+                        ForEach(choices, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 240)
+                }
+                if let series = model.recordSeries, series.columns[model.cycleColumn] != nil {
+                    SeriesChart(
+                        payload: series, names: [model.cycleColumn], language: language)
+                    Text(
+                        language.text(
+                            "\(series.shown.formatted()) of \(series.rows.formatted()) rows drawn",
+                            "绘制 \(series.shown.formatted()) / \(series.rows.formatted()) 行")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: model.cycleColumn) { await model.loadRecord() }
     }
 
     /// Attach a meteorology table, and leave spans of the record out of every step.
