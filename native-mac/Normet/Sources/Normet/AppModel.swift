@@ -4567,6 +4567,14 @@ final class AppModel {
         if scmPlaceboPath != nil { kinds.append("scm-placebo") }
         if scmUncertaintyPath != nil { kinds.append("scm-uncertainty") }
         if eventsPath != nil, eventScorePath != nil { kinds.append("jepa-anomalies") }
+        // The data tab's own views, redrawn from the loaded table: the
+        // polar binning, the wind and pollution roses, and the cycle
+        // profiles of the column the Data page charts.
+        if tablePath != nil {
+            kinds.append("polar")
+            kinds.append("roses")
+        }
+        if tablePath != nil, !cycleColumn.isEmpty { kinds.append("cycles") }
         return kinds
     }
 
@@ -4596,6 +4604,7 @@ final class AppModel {
         case "scm-placebo": return scmPlaceboPath
         case "scm-uncertainty": return scmUncertaintyPath
         case "jepa-anomalies": return eventScoreSource?.path
+        case "polar", "roses", "cycles": return tablePath
         default: return nil
         }
     }
@@ -4726,6 +4735,19 @@ final class AppModel {
             if let scores = eventScorePath { command += ["--score", scores] }
             if let episodes = eventsPath { command += ["--events", episodes] }
             if let source = eventScoreSource { command += ["--value-col", source.column] }
+        }
+        if effectiveFigureKind == "polar" || effectiveFigureKind == "roses" {
+            command += [
+                "--value-col", polarValue,
+                "--wd-col", polarWindDirection,
+                "--ws-col", polarWindSpeed,
+            ]
+            if effectiveFigureKind == "polar" {
+                command += ["--statistic", polarStatistic]
+            }
+        }
+        if effectiveFigureKind == "cycles" {
+            command += ["--value-col", cycleColumn]
         }
         if effectiveFigureKind == "honest-did" {
             // Label the fitted result, not the dials: the run records the

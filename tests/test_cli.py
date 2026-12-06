@@ -4735,3 +4735,244 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
     )
     assert res.exit_code != 0
     assert "--score" in res.output
+
+
+def test_cli_figure_polar_bins_the_named_columns(monkeypatch, tmp_path):
+    """`--kind polar` draws the wind-direction × speed statistic at print size."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    record = tmp_path / "wind.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=24, freq="h"),
+            "pm25": range(24),
+            "wd": [i * 15 for i in range(24)],
+            "ws": [1.0 + (i % 5) for i in range(24)],
+        }
+    ).to_csv(record, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_polar(df, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"df": df, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "polar_plot", fake_polar)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "polar",
+            "--value-col",
+            "pm25",
+            "--out",
+            str(tmp_path / "polar.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["target"] == "pm25"
+    assert seen["ws_col"] == "ws" and seen["wd_col"] == "wd"
+    assert seen["statistic"] == "mean"
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "polar",
+            "--value-col",
+            "pm25",
+            "--ws-col",
+            "ws",
+            "--wd-col",
+            "wd",
+            "--statistic",
+            "p95",
+            "--title",
+            "PM2.5 by wind",
+            "--out",
+            str(tmp_path / "polar95.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["statistic"] == "p95"
+    assert seen["title"] == "PM2.5 by wind"
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "polar",
+            "--value-col",
+            "no2",
+            "--out",
+            str(tmp_path / "polar_bad.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--value-col" in res.output
+
+
+def test_cli_figure_roses_draws_frequency_and_pollution_panels(monkeypatch, tmp_path):
+    """`--kind roses` pairs the wind rose with the pollution rose."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    record = tmp_path / "wind.csv"
+    pd.DataFrame(
+        {
+            "pm25": range(16),
+            "wd": [i * 22.5 for i in range(16)],
+            "ws": [0.5 + (i % 4) for i in range(16)],
+        }
+    ).to_csv(record, index=False)
+    calls: list[dict[str, object]] = []
+
+    def fake_wind(df, **kwargs):
+        calls.append({"fn": "wind", **kwargs})
+        return kwargs["ax"]
+
+    def fake_pollution(df, **kwargs):
+        calls.append({"fn": "pollution", **kwargs})
+        return kwargs["ax"]
+
+    monkeypatch.setattr(plotting, "wind_rose", fake_wind)
+    monkeypatch.setattr(plotting, "pollution_rose", fake_pollution)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "roses",
+            "--value-col",
+            "pm25",
+            "--out",
+            str(tmp_path / "roses.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert [call["fn"] for call in calls] == ["wind", "pollution"]
+    assert calls[0]["ws_col"] == "ws" and calls[0]["wd_col"] == "wd"
+    assert calls[1]["target"] == "pm25" and calls[1]["wd_col"] == "wd"
+    assert calls[0]["ax"] is not calls[1]["ax"]
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "roses",
+            "--value-col",
+            "pm25",
+            "--ws-col",
+            "missing",
+            "--out",
+            str(tmp_path / "roses_bad.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "missing" in res.output
+
+
+def test_cli_figure_cycles_profiles_the_named_series(monkeypatch, tmp_path):
+    """`--kind cycles` draws the diurnal/weekly/seasonal profiles."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    record = tmp_path / "record.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", "2023-12-31", freq="D"),
+            "pm25": range(730),
+            "no2": range(730, 1460),
+        }
+    ).to_csv(record, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_cycles(df, columns, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"df": df, "columns": list(columns), **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "cycle_profiles", fake_cycles)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "cycles",
+            "--value-col",
+            "pm25",
+            "--out",
+            str(tmp_path / "cycles.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["columns"] == ["pm25"]
+    assert seen["cycles"] is None
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "cycles",
+            "--columns",
+            "pm25,no2",
+            "--cycles",
+            "hour,month",
+            "--out",
+            str(tmp_path / "cycles2.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["columns"] == ["pm25", "no2"]
+    assert seen["cycles"] == ["hour", "month"]
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "cycles",
+            "--value-col",
+            "pm25",
+            "--cycles",
+            "fortnight",
+            "--out",
+            str(tmp_path / "cycles_bad.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "fortnight" in res.output
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["figure", str(record), "--kind", "cycles", "--out", str(tmp_path / "cycles_none.pdf")],
+    )
+    assert res.exit_code != 0
+    assert "--value-col" in res.output

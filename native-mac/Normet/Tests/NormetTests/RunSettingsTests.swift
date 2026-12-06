@@ -626,6 +626,9 @@ struct RunSettingsTests {
 
     @Test func the_report_page_lays_a_finished_result_out_for_print() throws {
         let model = model()
+        // The fixture's placeholder table would offer the polar, rose and
+        // cycle kinds of its own; this test is about the results.
+        model.tablePath = nil
         #expect(model.availableFigureKinds.isEmpty)
         #expect(!model.canFigure && model.figureRequest() == nil)
 
@@ -2291,6 +2294,7 @@ struct RunSettingsTests {
 
     @Test func the_model_check_results_are_printable_figures() throws {
         let model = model()
+        model.tablePath = nil
         #expect(model.availableFigureKinds.isEmpty)
 
         // The dependence grids, the fit and its bounds are what the PDP and
@@ -2419,7 +2423,9 @@ struct RunSettingsTests {
 
         model.receptorGridPath = grid.path
         model.sourceInversionPath = regions.path
-        #expect(model.availableFigureKinds == ["receptor-grid", "footprints"])
+        #expect(
+            model.availableFigureKinds
+                == ["receptor-grid", "footprints", "polar", "roses"])
 
         model.figureKind = "receptor-grid"
         #expect(model.canFigure)
@@ -2485,7 +2491,9 @@ struct RunSettingsTests {
         model.decompositionInteractionsPath = interactions.path
         #expect(
             model.availableFigureKinds
-                == ["world-rollout", "separability-landscape", "shapley"])
+                == [
+                    "world-rollout", "separability-landscape", "shapley", "polar", "roses",
+                ])
 
         model.figureKind = "world-rollout"
         #expect(model.canFigure)
@@ -2550,7 +2558,10 @@ struct RunSettingsTests {
         model.eventScorePath = scores.path
         #expect(
             model.availableFigureKinds
-                == ["scm", "scm-event-study", "scm-placebo", "scm-uncertainty", "jepa-anomalies"])
+                == [
+                    "scm", "scm-event-study", "scm-placebo", "scm-uncertainty",
+                    "jepa-anomalies", "polar", "roses",
+                ])
 
         // The three causal figures mark the intervention: no cutoff, no
         // figure — the same gate the synthetic-control kind has.
@@ -2609,6 +2620,42 @@ struct RunSettingsTests {
         #expect(model.canFigure)
         request = try #require(model.figureRequest())
         #expect(!request.contains("--band"))
+    }
+
+    @Test func the_table_views_are_printable_figures() throws {
+        let model = model()
+        model.polarValue = "pm25"
+        model.polarWindDirection = "wd"
+        model.polarWindSpeed = "ws"
+        model.polarStatistic = "p95"
+        #expect(model.availableFigureKinds == ["polar", "roses"])
+
+        model.figureKind = "polar"
+        #expect(model.canFigure)
+        var request = try #require(model.figureRequest())
+        #expect(request[1] == model.tablePath)
+        var flag = try #require(request.firstIndex(of: "--value-col"))
+        #expect(request[flag + 1] == "pm25")
+        flag = try #require(request.firstIndex(of: "--wd-col"))
+        #expect(request[flag + 1] == "wd")
+        flag = try #require(request.firstIndex(of: "--ws-col"))
+        #expect(request[flag + 1] == "ws")
+        flag = try #require(request.firstIndex(of: "--statistic"))
+        #expect(request[flag + 1] == "p95")
+
+        model.figureKind = "roses"
+        request = try #require(model.figureRequest())
+        #expect(request.contains("--wd-col") && request.contains("--ws-col"))
+        #expect(!request.contains("--statistic"))
+
+        // The cycle profiles exist once the Data page charts a column; the
+        // figure follows that column.
+        model.cycleColumn = "pm25"
+        #expect(model.availableFigureKinds == ["polar", "roses", "cycles"])
+        model.figureKind = "cycles"
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--value-col"))
+        #expect(request[flag + 1] == "pm25")
     }
 
     /// The `--model-config` the engine is handed.

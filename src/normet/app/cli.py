@@ -2038,6 +2038,9 @@ def _build_cli() -> Any:
                 "scm-placebo",
                 "scm-uncertainty",
                 "jepa-anomalies",
+                "polar",
+                "roses",
+                "cycles",
             ]
         ),
         default="normalise",
@@ -2243,7 +2246,40 @@ def _build_cli() -> Any:
         "--value-col",
         "value_col",
         default=None,
-        help="Observed column to draw, with --kind jepa-anomalies (default: value).",
+        help="Observed column to draw, with --kind jepa-anomalies, polar, roses "
+        "or cycles (default: value).",
+    )
+    @click.option(
+        "--wd-col",
+        "wd_col",
+        default=None,
+        help="Wind-direction column, with --kind polar or roses (default: wd).",
+    )
+    @click.option(
+        "--ws-col",
+        "ws_col",
+        default=None,
+        help="Wind-speed column, with --kind polar or roses (default: ws).",
+    )
+    @click.option(
+        "--statistic",
+        "statistic",
+        default=None,
+        help="Per-cell statistic, with --kind polar (default: mean; p95 draws "
+        "the 95th percentile).",
+    )
+    @click.option(
+        "--columns",
+        "columns",
+        default=None,
+        help="Comma-separated series to profile, with --kind cycles (default: --value-col).",
+    )
+    @click.option(
+        "--cycles",
+        "cycles",
+        default=None,
+        help="Comma-separated cycles to draw, with --kind cycles (hour, "
+        "weekday, month; default those the record can show).",
     )
     @click.option(
         "--threshold",
@@ -2836,6 +2872,75 @@ def _build_cli() -> Any:
                 threshold=float(threshold),
             )
             fig = drawn[0]
+        elif kind == "polar":
+            # The data tab's polar plot at print size: the same per-cell
+            # statistic (mean, median, p95 or max) the window bins.
+            value_col = str(cfg.get("value_col") or "value")
+            ws_col = str(cfg.get("ws_col") or "ws")
+            wd_col = str(cfg.get("wd_col") or "wd")
+            absent = [c for c in (value_col, ws_col, wd_col) if c not in df.columns]
+            if absent:
+                raise click.UsageError(
+                    f"the record has no {', '.join(absent)} column(s); pass "
+                    "--value-col/--ws-col/--wd-col"
+                )
+            drawn = plotting.polar_plot(
+                df,
+                target=value_col,
+                ws_col=ws_col,
+                wd_col=wd_col,
+                statistic=str(cfg.get("statistic") or "mean"),
+                title=title,
+            )
+            fig = getattr(drawn, "figure", drawn)
+        elif kind == "roses":
+            # The polar window's other two views: how often the wind blows
+            # from each direction by speed class, and where the high values
+            # come from by direction.
+            import matplotlib.pyplot as plt
+
+            value_col = str(cfg.get("value_col") or "value")
+            ws_col = str(cfg.get("ws_col") or "ws")
+            wd_col = str(cfg.get("wd_col") or "wd")
+            absent = [c for c in (value_col, ws_col, wd_col) if c not in df.columns]
+            if absent:
+                raise click.UsageError(
+                    f"the record has no {', '.join(absent)} column(s); pass "
+                    "--value-col/--ws-col/--wd-col"
+                )
+            fig, axes = plt.subplots(
+                1,
+                2,
+                figsize=(9.2, 3.8),
+                layout="constrained",
+                subplot_kw={"projection": "polar"},
+            )
+            plotting.wind_rose(df, ws_col=ws_col, wd_col=wd_col, ax=axes[0])
+            plotting.pollution_rose(df, target=value_col, wd_col=wd_col, ax=axes[1])
+            if title:
+                fig.suptitle(title)
+        elif kind == "cycles":
+            # Diurnal, weekly and seasonal profiles (openair's timeVariation):
+            # one column or several side by side, each mean with the record's
+            # own 95 % band.
+            profile_cols = _split_csv(cfg.get("columns")) or _split_csv(cfg.get("value_col"))
+            if not profile_cols:
+                raise click.UsageError("--kind cycles needs --value-col or --columns")
+            absent = [c for c in profile_cols if c not in df.columns]
+            if absent:
+                raise click.UsageError(
+                    f"the record has no {', '.join(absent)} column(s); pass --value-col/--columns"
+                )
+            cycles = _split_csv(cfg.get("cycles"))
+            if cycles:
+                unknown = [c for c in cycles if c not in {"hour", "weekday", "month"}]
+                if unknown:
+                    raise click.UsageError(
+                        f"unknown cycle(s): {', '.join(unknown)}; choose hour, weekday or month"
+                    )
+            fig = plotting.cycle_profiles(df, profile_cols, cycles=cycles)
+            if title:
+                fig.suptitle(title)
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")
