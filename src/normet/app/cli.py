@@ -2412,6 +2412,34 @@ def _build_cli() -> Any:
         "round ones when it is raised.",
     )
     @click.option(
+        "--tick-size",
+        "tick_size",
+        type=float,
+        default=None,
+        help="Every tick label's size in points; omit for the guide's.",
+    )
+    @click.option(
+        "--tick-rotation",
+        "tick_rotation",
+        type=float,
+        default=None,
+        help="Every tick label's rotation in degrees; omit for the figure's own.",
+    )
+    @click.option(
+        "--colorbar-width-mm",
+        "colorbar_width_mm",
+        type=float,
+        default=None,
+        help="Every colour bar this wide across the page, with --colorbar-height-mm.",
+    )
+    @click.option(
+        "--colorbar-height-mm",
+        "colorbar_height_mm",
+        type=float,
+        default=None,
+        help="Every colour bar this tall up the page, with --colorbar-width-mm.",
+    )
+    @click.option(
         "--colorbar-loc",
         "colorbar_loc",
         type=click.Choice(["as-drawn", "right", "left", "top", "bottom"]),
@@ -2437,6 +2465,7 @@ def _build_cli() -> Any:
         from ..viz.figstyle import (
             PRESETS,
             colorbar_side,
+            colorbar_size,
             label_panels,
             preflight,
             restyle,
@@ -3157,6 +3186,13 @@ def _build_cli() -> Any:
                 legend_frame=cfg.get("legend_frame"),
                 line_width=cfg.get("line_width"),
                 marker_size=cfg.get("marker_size"),
+                tick_size=cfg.get("tick_size"),
+                tick_rotation=cfg.get("tick_rotation"),
+            )
+            colorbar_size(
+                fig,
+                cfg.get("colorbar_width_mm"),
+                cfg.get("colorbar_height_mm"),
             )
             findings = preflight(fig, preset)
             out_path = Path(cfg["out_path"])

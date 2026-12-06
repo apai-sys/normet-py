@@ -2780,6 +2780,30 @@ struct RunSettingsTests {
         #expect(request[flag + 1] == "3.0")
         flag = try #require(request.firstIndex(of: "--colorbar-loc"))
         #expect(request[flag + 1] == "bottom")
+
+        // The tick labels and the colour bar's pinned size. A rotation of 0
+        // is a choice (flat labels), so only a non-number is "keep".
+        #expect(!request.contains("--tick-size") && !request.contains("--colorbar-width-mm"))
+        model.figureTickSize = 7
+        model.figureTickRotation = "30"
+        model.figureColorbarWidth = 40
+        model.figureColorbarHeight = 5
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--tick-size"))
+        #expect(request[flag + 1] == "7.0")
+        flag = try #require(request.firstIndex(of: "--tick-rotation"))
+        #expect(request[flag + 1] == "30")
+        flag = try #require(request.firstIndex(of: "--colorbar-width-mm"))
+        #expect(request[flag + 1] == "40.0")
+        flag = try #require(request.firstIndex(of: "--colorbar-height-mm"))
+        #expect(request[flag + 1] == "5.0")
+        model.figureTickRotation = "0"
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--tick-rotation"))
+        #expect(request[flag + 1] == "0")
+        model.figureTickRotation = "flat"
+        request = try #require(model.figureRequest())
+        #expect(!request.contains("--tick-rotation"))
     }
 
     /// The `--model-config` the engine is handed.

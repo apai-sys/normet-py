@@ -310,23 +310,59 @@ struct ReportPanel: View {
                         }
                     }
                     FormRow(
+                        language.text("Ticks", "刻度"),
+                        help: language.text(
+                            "Every tick label's size and rotation, as the Qt print view edits a tick by double-clicking it; 0 size and an empty rotation keep the figure's own.",
+                            "所有刻度标签的字号与旋转，对应 Qt 打印视图双击刻度的编辑；字号 0 与空旋转保持图的原设置。")
+                    ) {
+                        HStack(spacing: 10) {
+                            DecimalField(
+                                label: language.text("Tick size", "刻度字号"),
+                                value: $model.figureTickSize)
+                            Text(language.text("pt · 0 keeps", "pt · 0 保持"))
+                                .font(.caption).foregroundStyle(.secondary)
+                            TextField(
+                                language.text("Rotation", "旋转"),
+                                text: $model.figureTickRotation
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .monospacedDigit()
+                            .frame(width: 72)
+                            .accessibilityLabel(language.text("Tick rotation", "刻度旋转"))
+                            Text(language.text("° · empty keeps", "° · 空保持"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    FormRow(
                         language.text("Colour bar", "色标"),
                         help: language.text(
-                            "Every colour bar to another side of its panel, as the Qt print view's bar menu does; as drawn keeps it where it was made.",
-                            "把每个色标移到面板的另一侧，与 Qt 打印视图的色标菜单一致；按原样保持原位置。")
+                            "Every colour bar to another side of its panel, as the Qt print view's bar menu does, and pinned to a width and height in millimetres; as drawn and 0 keep it where and as it was made.",
+                            "把每个色标移到面板的另一侧（与 Qt 打印视图的色标菜单一致），并可钉定为指定宽高的毫米尺寸；按原样与 0 保持原位置与尺寸。")
                     ) {
-                        Picker(
-                            language.text("Colour bar", "色标"),
-                            selection: $model.figureColorbarLoc
-                        ) {
-                            Text(language.text("As drawn", "按原样")).tag("")
-                            Text(language.text("Right", "右")).tag("right")
-                            Text(language.text("Left", "左")).tag("left")
-                            Text(language.text("Top", "上")).tag("top")
-                            Text(language.text("Bottom", "下")).tag("bottom")
+                        HStack(spacing: 10) {
+                            Picker(
+                                language.text("Colour bar", "色标"),
+                                selection: $model.figureColorbarLoc
+                            ) {
+                                Text(language.text("As drawn", "按原样")).tag("")
+                                Text(language.text("Right", "右")).tag("right")
+                                Text(language.text("Left", "左")).tag("left")
+                                Text(language.text("Top", "上")).tag("top")
+                                Text(language.text("Bottom", "下")).tag("bottom")
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 150)
+                            DecimalField(
+                                label: language.text("Bar width", "色标宽"),
+                                value: $model.figureColorbarWidth)
+                            Text("mm")
+                                .font(.caption).foregroundStyle(.secondary)
+                            DecimalField(
+                                label: language.text("Bar height", "色标高"),
+                                value: $model.figureColorbarHeight)
+                            Text(language.text("mm · 0 keeps", "mm · 0 保持"))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        .labelsHidden()
-                        .frame(maxWidth: 150)
                     }
                     if model.effectiveFigureKind == "clusters" {
                         FormRow(

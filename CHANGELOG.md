@@ -7,6 +7,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The print view's tick labels and colour-bar size reach the CLI and
+  the app.** `normet figure` gains `--tick-size` and `--tick-rotation`
+  (every axis's labels, a bar's included) and `--colorbar-width-mm` /
+  `--colorbar-height-mm` (both needed; the bar keeps its edge by the
+  panel and is centred along the side, as the dialog's pinned bars do).
+  `normet.viz.figstyle.restyle` carries the tick settings and
+  `colorbar_size` pins a bar's box; the page keeps the margin it was
+  laid out with, so a bar taller than that margin pushes its labels
+  over the page's edge — give it a taller `--height-mm`. The app's
+  Figure card gains *Ticks* (size, rotation; empty keeps) and width
+  and height fields on its *Colour bar* row, kept in the session.
 - **The Qt print view's legend, line and colour-bar adjustments
   reach the CLI and the app.** `normet figure` gains `--legend-loc`
   (best, a corner, or as drawn), `--legend-columns`, `--legend-size`,

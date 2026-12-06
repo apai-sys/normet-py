@@ -5201,6 +5201,8 @@ def test_cli_figure_takes_the_dialog_legend_and_line_adjustments(monkeypatch, tm
         "legend_frame": None,
         "line_width": None,
         "marker_size": None,
+        "tick_size": None,
+        "tick_rotation": None,
     }
 
     res = CliRunner().invoke(
@@ -5218,6 +5220,10 @@ def test_cli_figure_takes_the_dialog_legend_and_line_adjustments(monkeypatch, tm
             "2.5",
             "--marker-size",
             "6",
+            "--tick-size",
+            "7",
+            "--tick-rotation",
+            "30",
         ],
     )
     assert res.exit_code == 0, res.output
@@ -5228,6 +5234,8 @@ def test_cli_figure_takes_the_dialog_legend_and_line_adjustments(monkeypatch, tm
         "legend_frame": True,
         "line_width": 2.5,
         "marker_size": 6.0,
+        "tick_size": 7.0,
+        "tick_rotation": 30.0,
     }
 
     res = CliRunner().invoke(_build_cli(), [*base, "--legend-frame", "--no-legend-frame"])
@@ -5251,17 +5259,34 @@ def test_cli_figure_moves_the_colour_bars_on_request(monkeypatch, tmp_path):
         }
     ).to_csv(record, index=False)
     seen: list[str | None] = []
+    sized: list[tuple[float | None, float | None]] = []
 
     def fake_side(fig, side):
         seen.append(side)
         return 0
 
+    def fake_size(fig, width, height):
+        sized.append((width, height))
+        return 0
+
     monkeypatch.setattr(figstyle, "colorbar_side", fake_side)
+    monkeypatch.setattr(figstyle, "colorbar_size", fake_size)
     base = ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")]
     res = CliRunner().invoke(_build_cli(), base)
     assert res.exit_code == 0, res.output
-    assert seen[-1] is None
+    assert seen[-1] is None and sized[-1] == (None, None)
 
-    res = CliRunner().invoke(_build_cli(), [*base, "--colorbar-loc", "bottom"])
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            *base,
+            "--colorbar-loc",
+            "bottom",
+            "--colorbar-width-mm",
+            "40",
+            "--colorbar-height-mm",
+            "5",
+        ],
+    )
     assert res.exit_code == 0, res.output
-    assert seen[-1] == "bottom"
+    assert seen[-1] == "bottom" and sized[-1] == (40.0, 5.0)

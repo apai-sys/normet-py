@@ -297,6 +297,12 @@ def test_the_legend_and_line_adjustments_are_the_dialogs_own():
         for handle in leg.legend_handles
         if hasattr(handle, "get_linewidth")
     )
+    # The tick labels' size and how they stand, every axis's alike.
+    FS.restyle(fig, tick_size=7, tick_rotation=30)
+    fig.draw_without_rendering()
+    ticks = axes[0].get_xticklabels()
+    assert ticks and all(t.get_fontsize() == 7 for t in ticks)
+    assert all(abs(t.get_rotation() - 30) < 1e-9 for t in ticks)
     plt.close(fig)
 
 
@@ -317,4 +323,12 @@ def test_a_colour_bar_takes_another_side_of_its_panel():
     assert made.ax.get_xlabel() == "pm25"  # its label went with it
     info = bars[0]._colorbar_info  # made as it was, as far as it tells
     assert info["fraction"] == 0.04 and info["location"] == "bottom"
+    # Pinned to a size on the page, as the dialog's bar dialog does.
+    assert FS.colorbar_size(fig, None, 5) == 0
+    assert FS.colorbar_size(fig, 40, 5) == 1
+    fig.draw_without_rendering()
+    bars = [a for a in fig.axes if getattr(a, "_colorbar", None) is not None]
+    fw, fh = fig.get_size_inches() * 25.4
+    pos = bars[0].get_position()
+    assert abs(pos.width * fw - 40) < 0.5 and abs(pos.height * fh - 5) < 0.5
     plt.close(fig)

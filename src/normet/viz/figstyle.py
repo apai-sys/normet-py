@@ -22,6 +22,7 @@ choice stands, and the preset's notes say which.
     label_panels(fig)        a b c at the panels' top left
     restyle(fig, ...)        the legends' place, columns, size and frame; the lines
     colorbar_side(fig, s)    every colour bar to another side of its panel
+    colorbar_size(fig, w, h)  every colour bar pinned to a size on the page
 """
 
 from __future__ import annotations
@@ -429,12 +430,16 @@ def restyle(
     legend_frame: bool | None = None,
     line_width: float | None = None,
     marker_size: float | None = None,
+    tick_size: float | None = None,
+    tick_rotation: float | None = None,
 ) -> None:
     """The Qt print view's own adjustments over the finished layout: where every
     legend sits, its text size, its entries' columns and its frame; the data
-    lines' width and marker size. Applied after :func:`to_print`, so
-    :func:`preflight` measures the text as it will print; unlike the layout
-    pass these are not undone -- they are the print figure's own choices.
+    lines' width and marker size; the tick labels' size and rotation, every
+    axis's alike (the dialog edits one axis at a time by double-clicking it).
+    Applied after :func:`to_print`, so :func:`preflight` measures the text as
+    it will print; unlike the layout pass these are not undone -- they are the
+    print figure's own choices.
 
     Data lines are those with more than two points (a reference line has two)
     or a marker of their own; a figure of nothing but two-point lines has
@@ -460,6 +465,16 @@ def restyle(
         if legend_frame is not None:
             leg.set_frame_on(legend_frame)
         leg.stale = True
+    if tick_size is not None or tick_rotation is not None:
+        kw: dict[str, float] = {}
+        if tick_size is not None:
+            kw["labelsize"] = tick_size
+        if tick_rotation is not None:
+            kw["labelrotation"] = tick_rotation
+        for ax in fig.axes:
+            for axis in (ax.xaxis, ax.yaxis):
+                axis.set_tick_params(**kw)
+            ax.stale = True
     if line_width is None and marker_size is None:
         return
     seen: set[int] = set()
@@ -576,6 +591,55 @@ def colorbar_side(fig: Any, side: str | None) -> int:
             made.outline.set_linewidth(outline)
             moved += 1
     return moved
+
+
+def colorbar_size(fig: Any, width_mm: float | None, height_mm: float | None) -> int:
+    """Every colour bar pinned to ``width_mm`` across the page and ``height_mm``
+    up it, the edge by its panel kept where it is and the bar centred along
+    it, as the Qt print view's bar dialog does. Applied after :func:`to_print`,
+    over the laid-out page; a side :func:`colorbar_side` moved the bar to is
+    respected. Returns how many bars were pinned; a bar with no parent to
+    measure it against is left alone.
+
+    The page keeps the margin it was laid out with: a bar pinned taller than
+    that margin pushes its labels over the page's edge, as the dialog's live
+    view shows, so a size the margin cannot hold wants a taller
+    :func:`to_print` first.
+    """
+    if not width_mm or not height_mm:
+        return 0
+    from matplotlib.transforms import Bbox
+
+    with _quiet_layout():
+        fig.draw_without_rendering()
+        fw, fh = fig.get_size_inches() * 25.4
+        w, h = min(width_mm / fw, 1.0), min(height_mm / fh, 1.0)
+        pinned_n = 0
+        for cax in list(fig.axes):
+            cb = getattr(cax, "_colorbar", None)
+            if cb is None:
+                continue
+            parent = cb.mappable.axes
+            if parent is None or parent is cax:
+                continue
+            pos = cax.get_position()
+            side = _colorbar_side(cax)
+            cx, cy = (pos.x0 + pos.x1) / 2, (pos.y0 + pos.y1) / 2
+            x0 = {"right": pos.x0, "left": pos.x1 - w}.get(side or "", cx - w / 2)
+            y0 = {"top": pos.y0, "bottom": pos.y1 - h}.get(side or "", cy - h / 2)
+            box = Bbox.from_bounds(min(max(x0, 0.0), 1.0 - w), min(max(y0, 0.0), 1.0 - h), w, h)
+
+            def pinned(ax: Any, renderer: Any, box: Bbox = box) -> Bbox:
+                # A constrained layout sets the aspect again at each draw,
+                # before the locator is asked: let go here, so the box is the
+                # bar's, as the dialog's pinned bars do.
+                ax._box_aspect = None
+                return box
+
+            cax.set_axes_locator(pinned)
+            cax.stale = True
+            pinned_n += 1
+    return pinned_n
 
 
 def to_print(

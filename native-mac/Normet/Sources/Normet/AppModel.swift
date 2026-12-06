@@ -577,8 +577,14 @@ final class AppModel {
     /// 0 keeps the data lines' own width and marker size.
     var figureLineWidth: Double = 0
     var figureMarkerSize: Double = 0
+    /// 0 keeps the tick labels' size; empty keeps their rotation (0 turns them flat).
+    var figureTickSize: Double = 0
+    var figureTickRotation = ""
     /// Where every colour bar stands; empty keeps it where drawn.
     var figureColorbarLoc = ""
+    /// Pinned colour-bar size in mm; 0 on either keeps the bar's own.
+    var figureColorbarWidth: Double = 0
+    var figureColorbarHeight: Double = 0
     var figurePath: String?
     var figureReport: String = ""
 
@@ -4800,7 +4806,16 @@ final class AppModel {
         if figureLegendFrame == "off" { command += ["--no-legend-frame"] }
         if figureLineWidth > 0 { command += ["--line-width", String(figureLineWidth)] }
         if figureMarkerSize > 0 { command += ["--marker-size", String(figureMarkerSize)] }
+        if figureTickSize > 0 { command += ["--tick-size", String(figureTickSize)] }
+        let rotation = figureTickRotation.trimmingCharacters(in: .whitespaces)
+        if !rotation.isEmpty, Double(rotation) != nil {
+            command += ["--tick-rotation", rotation]
+        }
         if !figureColorbarLoc.isEmpty { command += ["--colorbar-loc", figureColorbarLoc] }
+        if figureColorbarWidth > 0 && figureColorbarHeight > 0 {
+            command += ["--colorbar-width-mm", String(figureColorbarWidth)]
+            command += ["--colorbar-height-mm", String(figureColorbarHeight)]
+        }
         let title = figureTitle.trimmingCharacters(in: .whitespaces)
         if !title.isEmpty { command += ["--title", title] }
         if effectiveFigureKind == "clusters" {

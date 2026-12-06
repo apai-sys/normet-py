@@ -211,8 +211,13 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureLegendFrame = "keep"
     var figureLineWidth = 0.0
     var figureMarkerSize = 0.0
+    var figureTickSize = 0.0
+    /// The tick labels' rotation; empty keeps their own (0 turns them flat).
+    var figureTickRotation = ""
     /// Where every colour bar stands; empty keeps it where drawn.
     var figureColorbarLoc = ""
+    var figureColorbarWidth = 0.0
+    var figureColorbarHeight = 0.0
     var networkFactors = 1
     var worldTargets = ""
     var worldModelBackend = "separable"
@@ -627,7 +632,9 @@ extension SessionState {
         case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, figurePanelLetters
         case figurePanelStyle, figurePanelBold, figurePanelStart, figureFormulas
         case figureLegendLoc, figureLegendColumns, figureLegendSize, figureLegendFrame
-        case figureLineWidth, figureMarkerSize, figureColorbarLoc, networkFactors
+        case figureLineWidth, figureMarkerSize, figureTickSize, figureTickRotation
+        case figureColorbarLoc, figureColorbarWidth, figureColorbarHeight
+        case networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -956,7 +963,12 @@ extension SessionState {
         figureLegendFrame = try c.decodeIfPresent(String.self, forKey: .figureLegendFrame) ?? "keep"
         figureLineWidth = try c.decodeIfPresent(Double.self, forKey: .figureLineWidth) ?? 0.0
         figureMarkerSize = try c.decodeIfPresent(Double.self, forKey: .figureMarkerSize) ?? 0.0
+        figureTickSize = try c.decodeIfPresent(Double.self, forKey: .figureTickSize) ?? 0.0
+        figureTickRotation = try c.decodeIfPresent(String.self, forKey: .figureTickRotation) ?? ""
         figureColorbarLoc = try c.decodeIfPresent(String.self, forKey: .figureColorbarLoc) ?? ""
+        figureColorbarWidth = try c.decodeIfPresent(Double.self, forKey: .figureColorbarWidth) ?? 0.0
+        figureColorbarHeight =
+            try c.decodeIfPresent(Double.self, forKey: .figureColorbarHeight) ?? 0.0
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
         worldModelBackend = try c.decodeIfPresent(String.self, forKey: .worldModelBackend) ?? "separable"
@@ -1600,7 +1612,11 @@ extension AppModel {
             figureLegendFrame: figureLegendFrame,
             figureLineWidth: figureLineWidth,
             figureMarkerSize: figureMarkerSize,
+            figureTickSize: figureTickSize,
+            figureTickRotation: figureTickRotation,
             figureColorbarLoc: figureColorbarLoc,
+            figureColorbarWidth: figureColorbarWidth,
+            figureColorbarHeight: figureColorbarHeight,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
             worldModelBackend: worldModelBackend,
@@ -2221,7 +2237,11 @@ extension AppModel {
         figureLegendFrame = state.figureLegendFrame
         figureLineWidth = state.figureLineWidth
         figureMarkerSize = state.figureMarkerSize
+        figureTickSize = state.figureTickSize
+        figureTickRotation = state.figureTickRotation
         figureColorbarLoc = state.figureColorbarLoc
+        figureColorbarWidth = state.figureColorbarWidth
+        figureColorbarHeight = state.figureColorbarHeight
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
         worldModelBackend = state.worldModelBackend
