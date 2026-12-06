@@ -309,6 +309,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchFrequency = "h"
     var scmPlaceboPlace = "space"
     var scmPlaceboEvery = 7
+    var scmPlaceboPath: String?
     var scmLatCol = ""
     var scmLonCol = ""
     var scmConformalPerm = 1000
@@ -634,7 +635,7 @@ extension SessionState {
         case separabilityNonlinear, separabilitySeed
         case metFeatureGroup, metFeatureTau, metFeatureTempUnit
         case rollingCores, benchStartDate, benchFrequency
-        case scmPlaceboPlace, scmPlaceboEvery
+        case scmPlaceboPlace, scmPlaceboEvery, scmPlaceboPath
         case scmLatCol, scmLonCol, scmConformalPerm, scmPretrendAlpha
         case scmUncertaintyMethod, scmUncertaintyB, scmSimilarityKeep
         case scmSimilarityMethod, scmDonutRadii, scmDonutMinDonors
@@ -1047,6 +1048,7 @@ extension SessionState {
         benchFrequency = try c.decodeIfPresent(String.self, forKey: .benchFrequency) ?? "h"
         scmPlaceboPlace = try c.decodeIfPresent(String.self, forKey: .scmPlaceboPlace) ?? "space"
         scmPlaceboEvery = try c.decodeIfPresent(Int.self, forKey: .scmPlaceboEvery) ?? 7
+        scmPlaceboPath = try c.decodeIfPresent(String.self, forKey: .scmPlaceboPath)
         scmLatCol = try c.decodeIfPresent(String.self, forKey: .scmLatCol) ?? ""
         scmLonCol = try c.decodeIfPresent(String.self, forKey: .scmLonCol) ?? ""
         scmConformalPerm = try c.decodeIfPresent(Int.self, forKey: .scmConformalPerm) ?? 1000
@@ -1655,6 +1657,7 @@ extension AppModel {
             benchFrequency: benchFrequency,
             scmPlaceboPlace: scmPlaceboPlace,
             scmPlaceboEvery: scmPlaceboEvery,
+            scmPlaceboPath: scmPlaceboPath,
             scmLatCol: scmLatCol,
             scmLonCol: scmLonCol,
             scmConformalPerm: scmConformalPerm,
@@ -2262,6 +2265,7 @@ extension AppModel {
         benchFrequency = state.benchFrequency
         scmPlaceboPlace = state.scmPlaceboPlace
         scmPlaceboEvery = state.scmPlaceboEvery
+        scmPlaceboPath = state.scmPlaceboPath
         scmLatCol = state.scmLatCol
         scmLonCol = state.scmLonCol
         scmConformalPerm = state.scmConformalPerm

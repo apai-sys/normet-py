@@ -245,6 +245,7 @@ struct SessionTests {
         state.benchFrequency = "30min"
         state.scmPlaceboPlace = "time"
         state.scmPlaceboEvery = 14
+        state.scmPlaceboPath = "/runs/scm_placebo_space.csv"
         state.imputePath = "/runs/imputed.csv"
         state.imputeFilled = 119
         state.screenPath = "/runs/screen/cleaned.csv"
@@ -601,6 +602,7 @@ struct SessionTests {
         #expect(json["uncertaintyModelConfig"] as? String == #"{"n_trials": 6}"#)
         #expect(json["scmPlaceboPlace"] as? String == "time")
         #expect(json["scmPlaceboEvery"] as? Int == 14)
+        #expect(json["scmPlaceboPath"] as? String == "/runs/scm_placebo_space.csv")
         #expect(json["scmAllSummaryPath"] as? String == "/runs/scm_all_att.csv")
         #expect(json["scmAllPseudoP"] as? Double == 0.25)
         #expect(json["scmAllRank"] as? Int == 1)

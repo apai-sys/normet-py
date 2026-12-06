@@ -107,8 +107,8 @@ struct ReportPanel: View {
                 if model.availableFigureKinds.isEmpty {
                     Text(
                         language.text(
-                            "Finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, source-map, inversion, rollout, world-model or interaction result first; its files are the figure's input.",
-                            "请先完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、源区地图、反演、轨迹、世界模型或交互结果；其结果文件就是排版的输入。")
+                            "Finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, event-study, placebo, uncertainty, source-map, inversion, rollout, world-model, interaction or anomaly result first; its files are the figure's input.",
+                            "请先完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、事件研究、安慰剂、不确定性、源区地图、反演、轨迹、世界模型、交互或异常检测结果；其结果文件就是排版的输入。")
                     )
                     .foregroundStyle(.secondary)
                 } else {
@@ -266,6 +266,11 @@ struct ReportPanel: View {
         case "separability-landscape":
             return language.text("Separability landscape", "可分性景观")
         case "shapley": return language.text("Shapley interactions", "Shapley 交互")
+        case "scm-event-study": return language.text("SCM event study", "合成控制事件研究")
+        case "scm-placebo": return language.text("SCM placebo bands", "合成控制安慰剂带")
+        case "scm-uncertainty":
+            return language.text("SCM uncertainty bands", "合成控制不确定性带")
+        case "jepa-anomalies": return language.text("JEPA anomaly strip", "JEPA 异常带")
         default: return kind
         }
     }

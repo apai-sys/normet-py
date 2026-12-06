@@ -54,6 +54,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   made outside the app re-draws with the same labels. The app records
   the restriction class and level the bounds were fitted with and
   labels the print figure from them, not from dials edited since.
+- **Causal fit checks and JEPA anomalies reach the print panel.** The
+  app's Figure panel now lays out the event study (`scm-event-study`,
+  shading the placebo band the placebo card wrote), the placebo effect
+  bands (`scm-placebo`, reading the pivotal `lower`/`upper` columns or
+  the older `p2_5`/`p97_5` pair) and the donor-resampling bands
+  (`scm-uncertainty`); each marks the cutoff. `--kind jepa-anomalies
+  --score FILE --events FILE` draws the record against the innovation
+  z-score strip and shades the episodes the JEPA events run found
+  (`--value-col` names the observed column, `--threshold` defaults to
+  the value the score file recorded). The placebo result's path now
+  rides in the session, so `scm-placebo` survives a reopen.
 - **HYSPLIT trajectories expose the full physical model.** The Transport
   page's back-trajectory card now runs several receptors (one `NAME, lat,
   lon` per line, each tagged in the features table), several start

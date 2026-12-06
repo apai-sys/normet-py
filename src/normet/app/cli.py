@@ -88,6 +88,39 @@ def _interaction_matrix_paths(summary_path: Path) -> tuple[Path, Path]:
     )
 
 
+def _date_indexed_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """A frame with a datetime index, from a written date (or index) column.
+
+    Results the bridge writes beside their input keep the date as a column,
+    and a frame that was already reset keeps pandas' unnamed index column;
+    the causal band plots want the dates as the index and those leftovers
+    gone. A frame that fails the date parse is returned unchanged, so the
+    plot's own error names the real problem.
+    """
+    if isinstance(frame.index, pd.DatetimeIndex):
+        drop = [
+            column
+            for column in frame.columns
+            if str(column) == "date" or str(column).startswith("Unnamed") or str(column) == ""
+        ]
+        return frame.drop(columns=drop) if drop else frame
+    leftovers = [
+        column for column in frame.columns if str(column).startswith("Unnamed") or str(column) == ""
+    ]
+    # A written "date" column wins over the unnamed integer index: the
+    # latter parses as 1970 nanosecond stamps, which silently reindexes the
+    # band to the wrong century.
+    if "date" in frame.columns:
+        values = pd.to_datetime(frame["date"], errors="coerce")
+        if values.notna().all():
+            return frame.drop(columns=[*leftovers, "date"]).set_index(pd.DatetimeIndex(values))
+    for column in leftovers:
+        values = pd.to_datetime(frame[column], errors="coerce")
+        if values.notna().all():
+            return frame.drop(columns=[column]).set_index(pd.DatetimeIndex(values))
+    return frame
+
+
 def _write_interaction_matrices(res: Any, summary_path: Path) -> tuple[Path, Path]:
     """Write the temporal-σ and signed-mean matrices beside their summary.
 
@@ -2001,6 +2034,10 @@ def _build_cli() -> Any:
                 "world-rollout",
                 "separability-landscape",
                 "shapley",
+                "scm-event-study",
+                "scm-placebo",
+                "scm-uncertainty",
+                "jepa-anomalies",
             ]
         ),
         default="normalise",
@@ -2179,6 +2216,42 @@ def _build_cli() -> Any:
         type=click.Path(exists=True, path_type=Path),
         default=None,
         help="Signed-mean matrix, with --kind shapley (default beside the summary).",
+    )
+    @click.option(
+        "--band",
+        "band_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Placebo band table to shade, with --kind scm-event-study.",
+    )
+    @click.option(
+        "--score",
+        "score_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Innovation-score CSV, with --kind jepa-anomalies "
+        "(the events run's <stem>_scores.csv).",
+    )
+    @click.option(
+        "--events",
+        "events_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Episodes table (start/end), with --kind jepa-anomalies.",
+    )
+    @click.option(
+        "--value-col",
+        "value_col",
+        default=None,
+        help="Observed column to draw, with --kind jepa-anomalies (default: value).",
+    )
+    @click.option(
+        "--threshold",
+        "threshold",
+        type=float,
+        default=None,
+        help="Threshold to mark, with --kind jepa-anomalies (default: the "
+        "score file's threshold column).",
     )
     @click.option(
         "--preset",
@@ -2450,16 +2523,6 @@ def _build_cli() -> Any:
 
             from ..analysis.transport import FootprintInversionResult
 
-            def date_indexed(frame: pd.DataFrame) -> pd.DataFrame:
-                for column in frame.columns:
-                    name = str(column)
-                    if name != "date" and not name.startswith("Unnamed"):
-                        continue
-                    values = pd.to_datetime(frame[column], errors="coerce")
-                    if values.notna().all():
-                        return frame.drop(columns=[column]).set_index(pd.DatetimeIndex(values))
-                return frame
-
             folder = Path(cfg["input"]).parent
             summary_path = cfg.get("summary_path") or (folder / "source_inversion_summary.json")
             inversion_summary: dict[str, Any] = {}
@@ -2475,10 +2538,10 @@ def _build_cli() -> Any:
                     "--kind footprints needs the contributions table beside the "
                     "region table, or --contributions"
                 )
-            contributions = date_indexed(_load_table(Path(contributions_path)))
+            contributions = _date_indexed_frame(_load_table(Path(contributions_path)))
             rolling_path = cfg.get("rolling_path") or (folder / "source_inversion_rolling_beta.csv")
             rolling = (
-                date_indexed(_load_table(Path(rolling_path)))
+                _date_indexed_frame(_load_table(Path(rolling_path)))
                 if Path(rolling_path).exists()
                 else None
             )
@@ -2638,6 +2701,141 @@ def _build_cli() -> Any:
                 stat=str(cfg.get("stat") or "std"),
                 title=title,
             )
+        elif kind == "scm-event-study":
+            # The fitted effect path is the scm table; the placebo band and
+            # the cutoff are what the Qt Fit Checks tab shades and marks.
+            from ..causal import plot_event_study
+
+            if not cfg.get("cutoff"):
+                raise click.UsageError("--kind scm-event-study needs --cutoff")
+            band = (
+                _date_indexed_frame(_load_table(Path(cfg["band_path"])))
+                if cfg.get("band_path")
+                else None
+            )
+            kwargs: dict[str, Any] = {"band": band}
+            if title is not None:
+                kwargs["title"] = title
+            drawn = plot_event_study(df, cutoff_date=str(cfg["cutoff"]), **kwargs)
+            fig = getattr(drawn, "figure", drawn)
+        elif kind == "scm-placebo":
+            # The placebo tables carry the treated effect and its placebo
+            # quantiles; the plot shades the 95 % band (p2_5/p97_5 when the
+            # pivotal lower/upper columns are absent, as older files are).
+            from ..causal import plot_effect_with_bands
+
+            if not cfg.get("cutoff"):
+                raise click.UsageError("--kind scm-placebo needs --cutoff")
+            bands_df = _date_indexed_frame(df)
+            if "effect" not in bands_df.columns:
+                raise click.UsageError(
+                    "--kind scm-placebo wants the table the placebo run wrote "
+                    "(scm_placebo_space.csv or scm_placebo_time.csv)"
+                )
+            columns = {str(column) for column in bands_df.columns}
+            if not ({"lower", "upper"} <= columns or {"low", "high"} <= columns):
+                for low_name, high_name in (("p2_5", "p97_5"), ("p10", "p90")):
+                    if {low_name, high_name} <= columns:
+                        bands_df = bands_df.rename(columns={low_name: "lower", high_name: "upper"})
+                        break
+            default_title = (
+                "Placebo-in-time effect bands"
+                if "time" in Path(cfg["input"]).stem
+                else "Placebo-in-space effect bands"
+            )
+            drawn = plot_effect_with_bands(
+                bands_df,
+                cutoff_date=str(cfg["cutoff"]),
+                title=title or default_title,
+            )
+            fig = getattr(drawn, "figure", drawn)
+        elif kind == "scm-uncertainty":
+            # Donor-resampling bands around the effect path (date, effect,
+            # low, high); the method names the band, the run made it.
+            from ..causal import plot_uncertainty_bands
+
+            if not cfg.get("cutoff"):
+                raise click.UsageError("--kind scm-uncertainty needs --cutoff")
+            frame = _date_indexed_frame(df)
+            missing_band = {"effect", "low", "high"} - {str(c) for c in frame.columns}
+            if missing_band:
+                raise click.UsageError(
+                    "--kind scm-uncertainty wants the table the uncertainty "
+                    "step wrote (date, effect, low, high); missing "
+                    f"{', '.join(sorted(missing_band))}"
+                )
+            out_bands: dict[str, Any] = {
+                "treated": frame[["effect"]],
+                "low": pd.to_numeric(frame["low"], errors="coerce"),
+                "high": pd.to_numeric(frame["high"], errors="coerce"),
+            }
+            stem = Path(cfg["input"]).stem
+            if "jackknife" in stem:
+                # The plot labels the band from this marker; the resampling
+                # itself is not repeated for a redraw.
+                out_bands["jackknife_effects"] = pd.DataFrame()
+            method = stem.rsplit("_", 1)[-1]
+            default_title = (
+                f"SCM effect with {method} bands"
+                if method in {"jackknife", "bootstrap"}
+                else "SCM effect with uncertainty bands"
+            )
+            drawn = plot_uncertainty_bands(
+                out_bands,
+                cutoff_date=str(cfg["cutoff"]),
+                title=title or default_title,
+            )
+            fig = getattr(drawn, "figure", drawn)
+        elif kind == "jepa-anomalies":
+            # Two panels: the observed series and the innovation z-score
+            # strip, with the detected episodes shaded.
+            from ..world_model.plotting import plot_jepa_anomalies
+
+            score_path = cfg.get("score_path")
+            events_path = cfg.get("events_path")
+            if not score_path or not events_path:
+                raise click.UsageError(
+                    "--kind jepa-anomalies needs --score (the run's "
+                    "<stem>_scores.csv) and --events (its episodes table)"
+                )
+            scores_frame = _load_table(Path(score_path))
+            date_column = "date" if "date" in scores_frame.columns else scores_frame.columns[0]
+            scores = pd.Series(
+                pd.to_numeric(scores_frame["score"], errors="coerce").to_numpy(dtype=float),
+                index=pd.DatetimeIndex(pd.to_datetime(scores_frame[date_column])),
+            )
+            threshold = cfg.get("threshold")
+            if threshold is None:
+                threshold = 3.0
+                if "threshold" in scores_frame.columns:
+                    known = pd.to_numeric(scores_frame["threshold"], errors="coerce").dropna()
+                    if len(known):
+                        threshold = float(known.iloc[0])
+            events_frame = _load_table(Path(events_path)).copy()
+            for column in ("start", "end"):
+                if column in events_frame.columns:
+                    events_frame[column] = pd.to_datetime(events_frame[column])
+            value_col = cfg.get("value_col")
+            if not value_col:
+                # A classical score strip is written by the app's bridge
+                # beside a JSON record naming the column it scored; without
+                # the flag, draw that column rather than guess "value".
+                sidecar = Path(str(score_path) + ".json")
+                if sidecar.exists():
+                    record = json.loads(sidecar.read_text(encoding="utf-8"))
+                    if isinstance(record, dict) and record.get("column"):
+                        value_col = str(record["column"])
+            value_col = str(value_col or "value")
+            if value_col not in df.columns:
+                raise click.UsageError(f"the record has no {value_col!r} column; pass --value-col")
+            drawn = plot_jepa_anomalies(
+                df,
+                scores,
+                value_col=value_col,
+                events=events_frame,
+                threshold=float(threshold),
+            )
+            fig = drawn[0]
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

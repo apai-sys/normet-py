@@ -4340,3 +4340,398 @@ def test_cli_interactions_write_their_matrices_beside_the_summary(monkeypatch, t
     assert (tmp_path / "interactions_mean_matrix.csv").exists()
     frame = pd.read_csv(tmp_path / "interactions_std_matrix.csv")
     assert list(frame["feature"]) == labels
+
+
+def test_cli_figure_scm_event_study_marks_the_cutoff_and_shades_the_band(monkeypatch, tmp_path):
+    """`--kind scm-event-study` redraws the effect path with the placebo band."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.causal
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=30, freq="D")
+    effect = tmp_path / "scm_effect.csv"
+    pd.DataFrame({"date": dates, "effect": range(30)}).to_csv(effect, index=False)
+    band = tmp_path / "scm_band.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "lower": [-1.0] * 30,
+            "upper": [1.0] * 30,
+        }
+    ).to_csv(band, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_plot(eff, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"eff": eff, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(normet.causal, "plot_event_study", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(effect),
+            "--kind",
+            "scm-event-study",
+            "--cutoff",
+            "2023-01-15",
+            "--band",
+            str(band),
+            "--out",
+            str(tmp_path / "study.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["cutoff_date"] == "2023-01-15"
+    assert isinstance(seen["band"].index, pd.DatetimeIndex)
+    assert list(seen["band"]["lower"]) == [-1.0] * 30
+    assert "title" not in seen  # the plot's own default is kept
+    assert len(seen["eff"]) == 30
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(effect),
+            "--kind",
+            "scm-event-study",
+            "--band",
+            str(band),
+            "--out",
+            str(tmp_path / "no_cutoff.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--cutoff" in res.output
+
+
+def test_cli_figure_scm_placebo_reads_the_band_columns_of_either_age(monkeypatch, tmp_path):
+    """`--kind scm-placebo` shades whichever band columns the run wrote."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.causal
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=12, freq="D")
+    space = tmp_path / "scm_placebo_space.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "observed": range(12),
+            "synthetic": range(12),
+            "effect": 0.0,
+            "mean": 0.0,
+            "p10": -0.2,
+            "p90": 0.2,
+            "p2_5": -0.4,
+            "p97_5": 0.4,
+        }
+    ).to_csv(space)  # an unnamed leading index column, as the real file has
+    seen: dict[str, object] = {}
+
+    def fake_plot(bands_df, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"bands": bands_df, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(normet.causal, "plot_effect_with_bands", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(space),
+            "--kind",
+            "scm-placebo",
+            "--cutoff",
+            "2023-01-06",
+            "--out",
+            str(tmp_path / "space.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    bands = seen["bands"]
+    assert "p2_5" not in bands.columns
+    assert list(bands["lower"]) == [-0.4] * 12
+    assert list(bands["upper"]) == [0.4] * 12
+    assert "Unnamed: 0" not in bands.columns
+    assert isinstance(bands.index, pd.DatetimeIndex)
+    assert "space" in seen["title"]
+
+    later = tmp_path / "scm_placebo_time.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "effect": 0.0,
+            "lower": -0.3,
+            "upper": 0.3,
+        }
+    ).to_csv(later, index=False)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(later),
+            "--kind",
+            "scm-placebo",
+            "--cutoff",
+            "2023-01-06",
+            "--out",
+            str(tmp_path / "time.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert list(seen["bands"]["lower"]) == [-0.3] * 12
+    assert "time" in seen["title"]
+
+    bare = tmp_path / "scm_placebo_bare.csv"
+    pd.DataFrame({"date": dates, "observed": range(12)}).to_csv(bare, index=False)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(bare),
+            "--kind",
+            "scm-placebo",
+            "--cutoff",
+            "2023-01-06",
+            "--out",
+            str(tmp_path / "bare.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "placebo run" in res.output
+
+
+def test_cli_figure_scm_uncertainty_rebuilds_the_resampling_table(monkeypatch, tmp_path):
+    """`--kind scm-uncertainty` rebuilds the dict `plot_uncertainty_bands` reads."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.causal
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=10, freq="D")
+    seen: dict[str, object] = {}
+
+    def fake_plot(out, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"out": out, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(normet.causal, "plot_uncertainty_bands", fake_plot)
+    boot = tmp_path / "scm_uncertainty_bootstrap.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "effect": range(10),
+            "low": [-0.5] * 10,
+            "high": [0.5] * 10,
+        }
+    ).to_csv(boot, index=False)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(boot),
+            "--kind",
+            "scm-uncertainty",
+            "--cutoff",
+            "2023-01-05",
+            "--out",
+            str(tmp_path / "boot.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    out = seen["out"]
+    assert list(out["treated"]["effect"]) == list(range(10))
+    assert list(out["low"]) == [-0.5] * 10
+    assert list(out["high"]) == [0.5] * 10
+    assert "jackknife_effects" not in out
+    assert "bootstrap" in seen["title"]
+
+    jack = tmp_path / "scm_uncertainty_jackknife.csv"
+    boot.rename(jack)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(jack),
+            "--kind",
+            "scm-uncertainty",
+            "--cutoff",
+            "2023-01-05",
+            "--out",
+            str(tmp_path / "jack.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "jackknife_effects" in seen["out"]
+    assert "jackknife" in seen["title"]
+
+    no_high = tmp_path / "scm_uncertainty_broken.csv"
+    pd.DataFrame({"date": dates, "effect": range(10), "low": 0.0}).to_csv(no_high, index=False)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(no_high),
+            "--kind",
+            "scm-uncertainty",
+            "--cutoff",
+            "2023-01-05",
+            "--out",
+            str(tmp_path / "broken.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "high" in res.output
+
+
+def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatch, tmp_path):
+    """`--kind jepa-anomalies` draws the series against the run's innovation strip."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet.world_model.plotting
+    from normet.app.cli import _build_cli
+
+    dates = pd.date_range("2023-01-01", periods=20, freq="D")
+    record = tmp_path / "panel.csv"
+    pd.DataFrame({"date": dates, "value": range(20), "t2m": 1.0}).to_csv(record, index=False)
+    scores = tmp_path / "panel_scores.csv"
+    pd.DataFrame({"date": dates, "score": [0.5] * 20, "threshold": 2.5}).to_csv(scores, index=False)
+    events = tmp_path / "panel_events.csv"
+    pd.DataFrame(
+        {
+            "start": [dates[4], dates[12]],
+            "end": [dates[5], dates[14]],
+            "n": [2, 3],
+            "max_score": [4.0, 5.0],
+            "mean_score": [3.5, 4.2],
+        }
+    ).to_csv(events, index=False)
+    seen: dict[str, object] = {}
+
+    def fake_plot(df, score_values, **kwargs):
+        import matplotlib.figure
+
+        seen.clear()
+        seen.update({"df": df, "scores": score_values, **kwargs})
+        return matplotlib.figure.Figure(), None
+
+    monkeypatch.setattr(normet.world_model.plotting, "plot_jepa_anomalies", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "jepa-anomalies",
+            "--score",
+            str(scores),
+            "--events",
+            str(events),
+            "--out",
+            str(tmp_path / "anom.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["value_col"] == "value"
+    assert seen["threshold"] == 2.5
+    assert isinstance(seen["scores"].index, pd.DatetimeIndex)
+    assert list(seen["scores"]) == [0.5] * 20
+    assert list(seen["events"]["start"])[0] == dates[4]
+    assert len(seen["df"]) == 20
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "jepa-anomalies",
+            "--score",
+            str(scores),
+            "--events",
+            str(events),
+            "--threshold",
+            "4",
+            "--value-col",
+            "value",
+            "--out",
+            str(tmp_path / "anom4.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["threshold"] == 4.0
+
+    # A classical strip's sidecar names the column that was scored; without
+    # the flag, the figure follows it.
+    scored = tmp_path / "normalised.csv"
+    pd.DataFrame({"date": dates, "pm25": range(20)}).to_csv(scored, index=False)
+    (tmp_path / "panel_scores.csv.json").write_text(
+        '{"source": "' + str(scored) + '", "column": "pm25", "method": "iqr"}',
+        encoding="utf-8",
+    )
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(scored),
+            "--kind",
+            "jepa-anomalies",
+            "--score",
+            str(scores),
+            "--events",
+            str(events),
+            "--out",
+            str(tmp_path / "anom_sidecar.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["value_col"] == "pm25"
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "jepa-anomalies",
+            "--score",
+            str(scores),
+            "--events",
+            str(events),
+            "--value-col",
+            "pm25",
+            "--out",
+            str(tmp_path / "anom_bad.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--value-col" in res.output
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(record),
+            "--kind",
+            "jepa-anomalies",
+            "--events",
+            str(events),
+            "--out",
+            str(tmp_path / "anom_noscore.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--score" in res.output

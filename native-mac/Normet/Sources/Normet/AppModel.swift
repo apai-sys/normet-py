@@ -1463,6 +1463,11 @@ final class AppModel {
                 }
             }
         }
+        if let path = state.scmPlaceboPath, exists(path) {
+            // The written table is what the placebo figure redraws; the
+            // card's series came from the fit and is not persisted.
+            scmPlaceboPath = path
+        }
         if let path = state.scmLooPath, exists(path) {
             await perform {
                 self.scmLooPath = path
@@ -4555,6 +4560,13 @@ final class AppModel {
         if worldRolloutPath != nil { kinds.append("world-rollout") }
         if worldModelPath != nil, tablePath != nil { kinds.append("separability-landscape") }
         if decompositionInteractionsPath != nil { kinds.append("shapley") }
+        // The causal fit checks and the latent model's event strip: the
+        // event-study view of the fit, the placebo bands, the donor-
+        // resampling bands, and the innovation scores against the record.
+        if scmPath != nil { kinds.append("scm-event-study") }
+        if scmPlaceboPath != nil { kinds.append("scm-placebo") }
+        if scmUncertaintyPath != nil { kinds.append("scm-uncertainty") }
+        if eventsPath != nil, eventScorePath != nil { kinds.append("jepa-anomalies") }
         return kinds
     }
 
@@ -4580,8 +4592,32 @@ final class AppModel {
         case "world-rollout": return worldRolloutPath
         case "separability-landscape": return tablePath
         case "shapley": return decompositionInteractionsPath
+        case "scm-event-study": return scmPath
+        case "scm-placebo": return scmPlaceboPath
+        case "scm-uncertainty": return scmUncertaintyPath
+        case "jepa-anomalies": return eventScoreSource?.path
         default: return nil
         }
+    }
+
+    /// The record and column an events run's score strip was made from: the
+    /// JEPA strip comes from the events job itself, scored on the working
+    /// table against the fitting target, while a classical strip carries a
+    /// JSON record of the series and column the bridge scored — the
+    /// normalised record, which is not necessarily the working table.
+    private var eventScoreSource: (path: String, column: String)? {
+        guard let score = eventScorePath else { return nil }
+        if let data = FileManager.default.contents(atPath: score + ".json"),
+            let record = try? JSONDecoder().decode(JSONValue.self, from: data),
+            let source = record["source"]?.stringValue,
+            let column = record["column"]?.stringValue,
+            FileManager.default.fileExists(atPath: source)
+        {
+            return (source, column)
+        }
+        let column = target.trimmingCharacters(in: .whitespaces)
+        if let table = tablePath, !column.isEmpty { return (table, column) }
+        return nil
     }
 
     var canFigure: Bool {
@@ -4609,6 +4645,20 @@ final class AppModel {
             let stem = (path as NSString).deletingPathExtension
             return FileManager.default.fileExists(atPath: stem + "_std_matrix.csv")
                 && FileManager.default.fileExists(atPath: stem + "_mean_matrix.csv")
+        }
+        // The three causal figures mark the intervention, so they need the
+        // cutoff the fit used (the same field the fit card records).
+        if ["scm-event-study", "scm-placebo", "scm-uncertainty"].contains(effectiveFigureKind) {
+            return !cutoff.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        // The anomaly strip is drawn from the score file and episodes the
+        // JEPA events run wrote; without both there is nothing to shade.
+        if effectiveFigureKind == "jepa-anomalies", let scores = eventScorePath,
+            let episodes = eventsPath
+        {
+            return eventScoreSource != nil
+                && FileManager.default.fileExists(atPath: scores)
+                && FileManager.default.fileExists(atPath: episodes)
         }
         return true
     }
@@ -4661,6 +4711,21 @@ final class AppModel {
         }
         if effectiveFigureKind == "shapley", figureShapleyMean {
             command += ["--stat", "mean"]
+        }
+        if ["scm-event-study", "scm-placebo", "scm-uncertainty"].contains(effectiveFigureKind) {
+            command += ["--cutoff", cutoff.trimmingCharacters(in: .whitespaces)]
+        }
+        if effectiveFigureKind == "scm-event-study", let band = scmPlaceboPath,
+            FileManager.default.fileExists(atPath: band)
+        {
+            // The event study shades the placebo band the placebo card
+            // wrote, when one exists.
+            command += ["--band", band]
+        }
+        if effectiveFigureKind == "jepa-anomalies" {
+            if let scores = eventScorePath { command += ["--score", scores] }
+            if let episodes = eventsPath { command += ["--events", episodes] }
+            if let source = eventScoreSource { command += ["--value-col", source.column] }
         }
         if effectiveFigureKind == "honest-did" {
             // Label the fitted result, not the dials: the run records the

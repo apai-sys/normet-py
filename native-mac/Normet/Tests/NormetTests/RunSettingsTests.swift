@@ -2299,7 +2299,9 @@ struct RunSettingsTests {
         model.chronosPDPPath = "/runs/chronos/chronos_pdp.csv"
         model.scmPath = "/runs/scm/scm.csv"
         model.scmHonestPath = "/runs/scm/scm_honest_did.csv"
-        #expect(model.availableFigureKinds == ["pdp", "chronos-pdp", "scm", "honest-did"])
+        #expect(
+            model.availableFigureKinds
+                == ["pdp", "chronos-pdp", "scm", "honest-did", "scm-event-study"])
 
         model.figureKind = "pdp"
         var request = try #require(model.figureRequest())
@@ -2522,6 +2524,91 @@ struct RunSettingsTests {
         #expect(!request.contains("--summary"))
         model.worldModelPath = nil
         #expect(!model.availableFigureKinds.contains("separability-landscape"))
+    }
+
+    @Test func the_causal_diagnostics_are_printable_figures() throws {
+        let model = model()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-causal-figure-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let effect = folder.appendingPathComponent("scm_effect.csv")
+        try "date,effect\n".write(to: effect, atomically: true, encoding: .utf8)
+        let placebo = folder.appendingPathComponent("scm_placebo_space.csv")
+        try "date,effect,lower,upper\n".write(to: placebo, atomically: true, encoding: .utf8)
+        let uncertainty = folder.appendingPathComponent("scm_uncertainty_bootstrap.csv")
+        try "date,effect,low,high\n".write(to: uncertainty, atomically: true, encoding: .utf8)
+        let scores = folder.appendingPathComponent("events_scores.csv")
+        try "date,score,threshold\n".write(to: scores, atomically: true, encoding: .utf8)
+        let episodes = folder.appendingPathComponent("events.csv")
+        try "start,end,n\n".write(to: episodes, atomically: true, encoding: .utf8)
+
+        model.scmPath = effect.path
+        model.scmPlaceboPath = placebo.path
+        model.scmUncertaintyPath = uncertainty.path
+        model.eventsPath = episodes.path
+        model.eventScorePath = scores.path
+        #expect(
+            model.availableFigureKinds
+                == ["scm", "scm-event-study", "scm-placebo", "scm-uncertainty", "jepa-anomalies"])
+
+        // The three causal figures mark the intervention: no cutoff, no
+        // figure — the same gate the synthetic-control kind has.
+        model.figureKind = "scm-event-study"
+        #expect(!model.canFigure)
+        model.cutoff = "2023-01-15"
+        #expect(model.canFigure)
+        var request = try #require(model.figureRequest())
+        #expect(request[1] == effect.path)
+        var flag = try #require(request.firstIndex(of: "--cutoff"))
+        #expect(request[flag + 1] == "2023-01-15")
+        flag = try #require(request.firstIndex(of: "--band"))
+        #expect(request[flag + 1] == placebo.path)
+
+        model.figureKind = "scm-placebo"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == placebo.path)
+        #expect(request.contains("--cutoff"))
+
+        model.figureKind = "scm-uncertainty"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == uncertainty.path)
+
+        // The strip is scored on the record on screen, against the target
+        // the events run used; its score file and episodes are the gate.
+        model.figureKind = "jepa-anomalies"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == model.tablePath)
+        flag = try #require(request.firstIndex(of: "--score"))
+        #expect(request[flag + 1] == scores.path)
+        flag = try #require(request.firstIndex(of: "--events"))
+        #expect(request[flag + 1] == episodes.path)
+        flag = try #require(request.firstIndex(of: "--value-col"))
+        #expect(request[flag + 1] == "NO2")
+
+        // A classical strip records the series and column the bridge
+        // scored; the figure follows that record, not the working table.
+        let normalised = folder.appendingPathComponent("normalised.csv")
+        try "date,PM2.5\n".write(to: normalised, atomically: true, encoding: .utf8)
+        try #"{"source": "\#(normalised.path)", "column": "PM2.5", "method": "iqr"}"#
+            .write(
+                to: URL(fileURLWithPath: scores.path + ".json"), atomically: true,
+                encoding: .utf8)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == normalised.path)
+        flag = try #require(request.firstIndex(of: "--value-col"))
+        #expect(request[flag + 1] == "PM2.5")
+
+        try FileManager.default.removeItem(at: scores)
+        #expect(!model.canFigure)
+        try FileManager.default.removeItem(at: placebo)
+        model.figureKind = "scm-event-study"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(!request.contains("--band"))
     }
 
     /// The `--model-config` the engine is handed.
