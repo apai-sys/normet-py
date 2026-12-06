@@ -139,6 +139,13 @@ struct SessionTests {
         state.figurePanelStart = "c"
         state.figureFormulas = false
         state.figureHeight = 120
+        state.figureLegendLoc = "lower right"
+        state.figureLegendColumns = 2
+        state.figureLegendSize = 7
+        state.figureLegendFrame = "off"
+        state.figureLineWidth = 1.5
+        state.figureMarkerSize = 3
+        state.figureColorbarLoc = "bottom"
         state.networkFactors = 3
         state.worldTargets = "NO2"
         state.worldModelBackend = "latent"
@@ -548,6 +555,13 @@ struct SessionTests {
         #expect(json["figurePanelStart"] as? String == "c")
         #expect(json["figureFormulas"] as? Bool == false)
         #expect(json["figureHeight"] as? Double == 120)
+        #expect(json["figureLegendLoc"] as? String == "lower right")
+        #expect(json["figureLegendColumns"] as? Int == 2)
+        #expect(json["figureLegendSize"] as? Double == 7)
+        #expect(json["figureLegendFrame"] as? String == "off")
+        #expect(json["figureLineWidth"] as? Double == 1.5)
+        #expect(json["figureMarkerSize"] as? Double == 3)
+        #expect(json["figureColorbarLoc"] as? String == "bottom")
         #expect(json["decompositionInteractionsPath"] as? String == "/runs/interactions.csv")
         #expect(json["normaliseIntegration"] as? String == "fast")
         #expect(json["crossfitFolds"] as? Int == 3)

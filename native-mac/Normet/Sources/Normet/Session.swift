@@ -203,6 +203,16 @@ struct SessionState: Codable, Sendable, Equatable {
     var figurePanelStart = "a"
     /// Write chemical formulas as chemistry writes them.
     var figureFormulas = true
+    /// Where every legend sits; empty keeps the layout's place.
+    var figureLegendLoc = ""
+    var figureLegendColumns = 0
+    var figureLegendSize = 0.0
+    /// "keep", "on" or "off": the legends' frame.
+    var figureLegendFrame = "keep"
+    var figureLineWidth = 0.0
+    var figureMarkerSize = 0.0
+    /// Where every colour bar stands; empty keeps it where drawn.
+    var figureColorbarLoc = ""
     var networkFactors = 1
     var worldTargets = ""
     var worldModelBackend = "separable"
@@ -616,7 +626,8 @@ extension SessionState {
         case finetuneBatchSize, finetuneLearningRate, backtestPredictions
         case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, figurePanelLetters
         case figurePanelStyle, figurePanelBold, figurePanelStart, figureFormulas
-        case networkFactors
+        case figureLegendLoc, figureLegendColumns, figureLegendSize, figureLegendFrame
+        case figureLineWidth, figureMarkerSize, figureColorbarLoc, networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -939,6 +950,13 @@ extension SessionState {
         figurePanelBold = try c.decodeIfPresent(Bool.self, forKey: .figurePanelBold) ?? true
         figurePanelStart = try c.decodeIfPresent(String.self, forKey: .figurePanelStart) ?? "a"
         figureFormulas = try c.decodeIfPresent(Bool.self, forKey: .figureFormulas) ?? true
+        figureLegendLoc = try c.decodeIfPresent(String.self, forKey: .figureLegendLoc) ?? ""
+        figureLegendColumns = try c.decodeIfPresent(Int.self, forKey: .figureLegendColumns) ?? 0
+        figureLegendSize = try c.decodeIfPresent(Double.self, forKey: .figureLegendSize) ?? 0.0
+        figureLegendFrame = try c.decodeIfPresent(String.self, forKey: .figureLegendFrame) ?? "keep"
+        figureLineWidth = try c.decodeIfPresent(Double.self, forKey: .figureLineWidth) ?? 0.0
+        figureMarkerSize = try c.decodeIfPresent(Double.self, forKey: .figureMarkerSize) ?? 0.0
+        figureColorbarLoc = try c.decodeIfPresent(String.self, forKey: .figureColorbarLoc) ?? ""
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
         worldModelBackend = try c.decodeIfPresent(String.self, forKey: .worldModelBackend) ?? "separable"
@@ -1576,6 +1594,13 @@ extension AppModel {
             figurePanelBold: figurePanelBold,
             figurePanelStart: figurePanelStart,
             figureFormulas: figureFormulas,
+            figureLegendLoc: figureLegendLoc,
+            figureLegendColumns: figureLegendColumns,
+            figureLegendSize: figureLegendSize,
+            figureLegendFrame: figureLegendFrame,
+            figureLineWidth: figureLineWidth,
+            figureMarkerSize: figureMarkerSize,
+            figureColorbarLoc: figureColorbarLoc,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
             worldModelBackend: worldModelBackend,
@@ -2190,6 +2215,13 @@ extension AppModel {
         figurePanelBold = state.figurePanelBold
         figurePanelStart = state.figurePanelStart
         figureFormulas = state.figureFormulas
+        figureLegendLoc = state.figureLegendLoc
+        figureLegendColumns = state.figureLegendColumns
+        figureLegendSize = state.figureLegendSize
+        figureLegendFrame = state.figureLegendFrame
+        figureLineWidth = state.figureLineWidth
+        figureMarkerSize = state.figureMarkerSize
+        figureColorbarLoc = state.figureColorbarLoc
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
         worldModelBackend = state.worldModelBackend

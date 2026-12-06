@@ -2753,6 +2753,33 @@ struct RunSettingsTests {
         flag = try #require(request.firstIndex(of: "--height-mm"))
         #expect(request[flag + 1] == "120.0")
         #expect(request.contains("--no-formulas"))
+
+        // The dialog's legend, line and colour-bar adjustments stay quiet
+        // until asked for.
+        #expect(
+            !request.contains("--legend-loc") && !request.contains("--line-width")
+                && !request.contains("--colorbar-loc"))
+        model.figureLegendLoc = "lower right"
+        model.figureLegendColumns = 2
+        model.figureLegendSize = 7
+        model.figureLegendFrame = "off"
+        model.figureLineWidth = 1.5
+        model.figureMarkerSize = 3
+        model.figureColorbarLoc = "bottom"
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--legend-loc"))
+        #expect(request[flag + 1] == "lower right")
+        flag = try #require(request.firstIndex(of: "--legend-columns"))
+        #expect(request[flag + 1] == "2")
+        flag = try #require(request.firstIndex(of: "--legend-size"))
+        #expect(request[flag + 1] == "7.0")
+        #expect(request.contains("--no-legend-frame"))
+        flag = try #require(request.firstIndex(of: "--line-width"))
+        #expect(request[flag + 1] == "1.5")
+        flag = try #require(request.firstIndex(of: "--marker-size"))
+        #expect(request[flag + 1] == "3.0")
+        flag = try #require(request.firstIndex(of: "--colorbar-loc"))
+        #expect(request[flag + 1] == "bottom")
     }
 
     /// The `--model-config` the engine is handed.

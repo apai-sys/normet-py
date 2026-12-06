@@ -567,6 +567,18 @@ final class AppModel {
     var figurePanelStart = "a"
     /// Write chemical formulas as chemistry writes them, as the Qt print view does.
     var figureFormulas = true
+    /// Where every legend sits; empty keeps the layout's place.
+    var figureLegendLoc = ""
+    /// 0 keeps the layout's own columns; 0 pt takes the guide's text size.
+    var figureLegendColumns = 0
+    var figureLegendSize: Double = 0
+    /// "keep", "on" or "off": the legends' frame.
+    var figureLegendFrame = "keep"
+    /// 0 keeps the data lines' own width and marker size.
+    var figureLineWidth: Double = 0
+    var figureMarkerSize: Double = 0
+    /// Where every colour bar stands; empty keeps it where drawn.
+    var figureColorbarLoc = ""
     var figurePath: String?
     var figureReport: String = ""
 
@@ -4779,6 +4791,16 @@ final class AppModel {
         if figureHeight > 0 { command += ["--height-mm", String(figureHeight)] }
         if figureDPI > 0 { command += ["--dpi", String(figureDPI)] }
         if !figureFormulas { command += ["--no-formulas"] }
+        if !figureLegendLoc.isEmpty { command += ["--legend-loc", figureLegendLoc] }
+        if figureLegendColumns > 0 {
+            command += ["--legend-columns", String(figureLegendColumns)]
+        }
+        if figureLegendSize > 0 { command += ["--legend-size", String(figureLegendSize)] }
+        if figureLegendFrame == "on" { command += ["--legend-frame"] }
+        if figureLegendFrame == "off" { command += ["--no-legend-frame"] }
+        if figureLineWidth > 0 { command += ["--line-width", String(figureLineWidth)] }
+        if figureMarkerSize > 0 { command += ["--marker-size", String(figureMarkerSize)] }
+        if !figureColorbarLoc.isEmpty { command += ["--colorbar-loc", figureColorbarLoc] }
         let title = figureTitle.trimmingCharacters(in: .whitespaces)
         if !title.isEmpty { command += ["--title", title] }
         if effectiveFigureKind == "clusters" {

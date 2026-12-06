@@ -250,6 +250,84 @@ struct ReportPanel: View {
                             on: model.figureFormulas
                         ) { model.figureFormulas.toggle() }
                     }
+                    FormRow(
+                        language.text("Legend", "图例"),
+                        help: language.text(
+                            "Where every legend sits, its entries' columns, its text size and its frame; as drawn and 0 keep the figure's own, as the Qt print view does.",
+                            "每个图例的位置、条目列数、文字大小与边框；按原样与 0 保持图的原设置，与 Qt 打印视图一致。")
+                    ) {
+                        HStack(spacing: 10) {
+                            Picker(
+                                language.text("Where", "位置"),
+                                selection: $model.figureLegendLoc
+                            ) {
+                                Text(language.text("As drawn", "按原样")).tag("")
+                                Text(language.text("Best", "最佳")).tag("best")
+                                Text("Upper right").tag("upper right")
+                                Text("Upper left").tag("upper left")
+                                Text("Lower right").tag("lower right")
+                                Text("Lower left").tag("lower left")
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 150)
+                            NumberStepper(
+                                label: language.text("Columns", "列数"),
+                                value: $model.figureLegendColumns, range: 0...6)
+                            Text(language.text("cols · 0 keeps", "列 · 0 保持"))
+                                .font(.caption).foregroundStyle(.secondary)
+                            DecimalField(
+                                label: language.text("Text size", "字号"),
+                                value: $model.figureLegendSize)
+                            Text(language.text("pt · 0 guide", "pt · 0 指南"))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Segments(
+                                label: language.text("Frame", "边框"),
+                                selection: $model.figureLegendFrame,
+                                options: [
+                                    ("keep", language.text("As drawn", "按原样")),
+                                    ("on", language.text("Frame", "有框")),
+                                    ("off", language.text("None", "无框")),
+                                ])
+                        }
+                    }
+                    FormRow(
+                        language.text("Lines", "线条"),
+                        help: language.text(
+                            "The data lines' width and marker size; 0 keeps theirs. A line drawn without markers takes round ones when the size is raised.",
+                            "数据线宽与点径；0 保持原样。未画点的线在调大点径后改为圆点。")
+                    ) {
+                        HStack(spacing: 10) {
+                            DecimalField(
+                                label: language.text("Line width", "线宽"),
+                                value: $model.figureLineWidth)
+                            Text(language.text("pt · 0 keeps", "pt · 0 保持"))
+                                .font(.caption).foregroundStyle(.secondary)
+                            DecimalField(
+                                label: language.text("Marker size", "点径"),
+                                value: $model.figureMarkerSize)
+                            Text(language.text("pt · 0 keeps", "pt · 0 保持"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    FormRow(
+                        language.text("Colour bar", "色标"),
+                        help: language.text(
+                            "Every colour bar to another side of its panel, as the Qt print view's bar menu does; as drawn keeps it where it was made.",
+                            "把每个色标移到面板的另一侧，与 Qt 打印视图的色标菜单一致；按原样保持原位置。")
+                    ) {
+                        Picker(
+                            language.text("Colour bar", "色标"),
+                            selection: $model.figureColorbarLoc
+                        ) {
+                            Text(language.text("As drawn", "按原样")).tag("")
+                            Text(language.text("Right", "右")).tag("right")
+                            Text(language.text("Left", "左")).tag("left")
+                            Text(language.text("Top", "上")).tag("top")
+                            Text(language.text("Bottom", "下")).tag("bottom")
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 150)
+                    }
                     if model.effectiveFigureKind == "clusters" {
                         FormRow(
                             language.text("Cluster table", "聚类表格"),

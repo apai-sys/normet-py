@@ -2368,6 +2368,57 @@ def _build_cli() -> Any:
         help="Write chemical formulas as chemistry writes them (SO₄²⁻, the default) or plain.",
     )
     @click.option(
+        "--legend-loc",
+        "legend_loc",
+        type=click.Choice(
+            ["as-drawn", "best", "upper right", "upper left", "lower right", "lower left"]
+        ),
+        default="as-drawn",
+        help="Where every legend sits; as-drawn keeps the layout's place.",
+    )
+    @click.option(
+        "--legend-columns",
+        "legend_columns",
+        type=int,
+        default=0,
+        help="The legends' entries in this many columns; 0 keeps the layout's own.",
+    )
+    @click.option(
+        "--legend-size",
+        "legend_size",
+        type=float,
+        default=None,
+        help="Legend text size in points; omit for the guide's.",
+    )
+    @click.option(
+        "--legend-frame/--no-legend-frame",
+        "legend_frame",
+        default=None,
+        help="Draw a frame around every legend or not; omit to keep the figure's own.",
+    )
+    @click.option(
+        "--line-width",
+        "line_width",
+        type=float,
+        default=None,
+        help="The data lines' width in points; omit to keep theirs.",
+    )
+    @click.option(
+        "--marker-size",
+        "marker_size",
+        type=float,
+        default=None,
+        help="The data lines' marker size in points; a line without markers takes "
+        "round ones when it is raised.",
+    )
+    @click.option(
+        "--colorbar-loc",
+        "colorbar_loc",
+        type=click.Choice(["as-drawn", "right", "left", "top", "bottom"]),
+        default="as-drawn",
+        help="Every colour bar to this side of its panel; as-drawn keeps it where made.",
+    )
+    @click.option(
         "--format",
         "fmt",
         type=click.Choice(["pdf", "png", "svg", "tiff"]),
@@ -2383,7 +2434,15 @@ def _build_cli() -> Any:
         matplotlib.use("Agg", force=True)
 
         from ..viz import plotting
-        from ..viz.figstyle import PRESETS, label_panels, preflight, save_for_print, to_print
+        from ..viz.figstyle import (
+            PRESETS,
+            colorbar_side,
+            label_panels,
+            preflight,
+            restyle,
+            save_for_print,
+            to_print,
+        )
 
         cfg = _merge_cli_over_yaml({}, opts)
         df = _load_table(Path(cfg["input"]))
@@ -3056,6 +3115,10 @@ def _build_cli() -> Any:
                 result, show_tsv=bool(cfg.get("show_tsv")), title=title
             )
         preset = PRESETS[cfg["preset"]]
+        # A bar put on another side before the layout pass, so the page is laid
+        # out around its new place, as the Qt print view's bar menu does.
+        colorbar_loc = cfg.get("colorbar_loc")
+        colorbar_side(fig, None if colorbar_loc in (None, "as-drawn") else colorbar_loc)
         # Titles are a caption's by default; a --title is a title the caller
         # means to see, so asking for one draws the figure's and the panels'
         # titles too, as the Qt print view's Titles switch does.
@@ -3083,6 +3146,18 @@ def _build_cli() -> Any:
                     size=float(cfg.get("panel_size") or 8.0),
                     start=panel_start,
                 )
+            legend_loc = cfg.get("legend_loc")
+            if legend_loc in (None, "as-drawn"):
+                legend_loc = None
+            restyle(
+                fig,
+                legend_loc=legend_loc,
+                legend_columns=int(cfg.get("legend_columns") or 0) or None,
+                legend_size=cfg.get("legend_size"),
+                legend_frame=cfg.get("legend_frame"),
+                line_width=cfg.get("line_width"),
+                marker_size=cfg.get("marker_size"),
+            )
             findings = preflight(fig, preset)
             out_path = Path(cfg["out_path"])
             out_path.parent.mkdir(parents=True, exist_ok=True)

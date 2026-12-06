@@ -7,6 +7,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The Qt print view's legend, line and colour-bar adjustments
+  reach the CLI and the app.** `normet figure` gains `--legend-loc`
+  (best, a corner, or as drawn), `--legend-columns`, `--legend-size`,
+  `--legend-frame/--no-legend-frame`, `--line-width`, `--marker-size`
+  and `--colorbar-loc` (right, left, top, bottom, or as drawn;
+  `normet.viz.figstyle.restyle` and `colorbar_side` carry them, the
+  bar moved before the layout so the page is laid out around it).
+  Data lines only: reference lines and grids keep their stroke, and
+  a line drawn without markers takes round ones when the size is
+  raised. The app's Figure card gains *Legend* (place, columns, text
+  size, frame), *Lines* and *Colour bar* rows, kept in the session.
 - **The print layout takes the Qt dialog's remaining switches.**
   `normet figure` gains `--height-mm` (omit for the height the panels
   need) and `--formulas/--no-formulas`; `--title` now draws the

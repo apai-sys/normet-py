@@ -5167,3 +5167,101 @@ def test_cli_figure_takes_the_dialog_titles_height_and_formulas(monkeypatch, tmp
     res = CliRunner().invoke(_build_cli(), [*base, "--title", "Figure 1", "--no-titles"])
     assert res.exit_code == 0, res.output
     assert seen[-1]["title"] is False
+
+
+def test_cli_figure_takes_the_dialog_legend_and_line_adjustments(monkeypatch, tmp_path):
+    """--legend-loc/columns/size/frame and --line-width/--marker-size reach restyle;
+    the default asks for no adjustment."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import figstyle
+
+    record = tmp_path / "s.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=10, freq="h"),
+            "value": range(10),
+        }
+    ).to_csv(record, index=False)
+    seen: list[dict[str, object]] = []
+
+    def fake_restyle(fig, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr(figstyle, "restyle", fake_restyle)
+    base = ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")]
+    res = CliRunner().invoke(_build_cli(), base)
+    assert res.exit_code == 0, res.output
+    assert seen[-1] == {
+        "legend_loc": None,
+        "legend_columns": None,
+        "legend_size": None,
+        "legend_frame": None,
+        "line_width": None,
+        "marker_size": None,
+    }
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            *base,
+            "--legend-loc",
+            "lower left",
+            "--legend-columns",
+            "2",
+            "--legend-size",
+            "9",
+            "--legend-frame",
+            "--line-width",
+            "2.5",
+            "--marker-size",
+            "6",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen[-1] == {
+        "legend_loc": "lower left",
+        "legend_columns": 2,
+        "legend_size": 9.0,
+        "legend_frame": True,
+        "line_width": 2.5,
+        "marker_size": 6.0,
+    }
+
+    res = CliRunner().invoke(_build_cli(), [*base, "--legend-frame", "--no-legend-frame"])
+    assert res.exit_code == 0, res.output
+    assert seen[-1]["legend_frame"] is False
+
+
+def test_cli_figure_moves_the_colour_bars_on_request(monkeypatch, tmp_path):
+    """--colorbar-loc asks for a side; the default leaves the bars as drawn."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import figstyle
+
+    record = tmp_path / "s.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=10, freq="h"),
+            "value": range(10),
+        }
+    ).to_csv(record, index=False)
+    seen: list[str | None] = []
+
+    def fake_side(fig, side):
+        seen.append(side)
+        return 0
+
+    monkeypatch.setattr(figstyle, "colorbar_side", fake_side)
+    base = ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")]
+    res = CliRunner().invoke(_build_cli(), base)
+    assert res.exit_code == 0, res.output
+    assert seen[-1] is None
+
+    res = CliRunner().invoke(_build_cli(), [*base, "--colorbar-loc", "bottom"])
+    assert res.exit_code == 0, res.output
+    assert seen[-1] == "bottom"
