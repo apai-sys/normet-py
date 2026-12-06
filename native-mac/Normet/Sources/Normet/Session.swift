@@ -162,6 +162,9 @@ struct SessionState: Codable, Sendable, Equatable {
     var latestResultRun: String?
     var runStatisticsPath: String?
     var decompositionPath: String?
+    /// The interactions summary `--interactions` wrote; the Shapley
+    /// figure reads the two matrices beside it.
+    var decompositionInteractionsPath: String?
     var eventsPath: String?
     var eventScorePath: String?
     var reportPath: String?
@@ -188,6 +191,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureDPI = 0
     var figureTitle = ""
     var figureShowTSV = false
+    /// Draw the signed-mean interaction matrix instead of the temporal σ.
+    var figureShapleyMean = false
     var networkFactors = 1
     var worldTargets = ""
     var worldModelBackend = "separable"
@@ -591,13 +596,14 @@ extension SessionState {
         case trendSeed
         case eventsMethod, eventsK, eventsAlpha, eventsMinLength, eventsDirection
         case normalisedPath, latestRun, latestResultRun, runStatisticsPath
-        case decompositionPath, eventsPath, eventScorePath, reportPath
+        case decompositionPath, decompositionInteractionsPath
+        case eventsPath, eventScorePath, reportPath
         case screenMinValue, screenBounds, lagMaxAR, lagAlpha, lagFreq
         case imputeQuantiles, imputeCalibrate
         case chronosContextLength, chronosPredictionLength, chronosQuantiles
         case chronosSaveBank, chronosBankPath
         case finetuneBatchSize, finetuneLearningRate, backtestPredictions
-        case figureDPI, figureTitle, figureShowTSV, networkFactors
+        case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -890,6 +896,8 @@ extension SessionState {
         latestResultRun = try c.decodeIfPresent(String.self, forKey: .latestResultRun)
         runStatisticsPath = try c.decodeIfPresent(String.self, forKey: .runStatisticsPath)
         decompositionPath = try c.decodeIfPresent(String.self, forKey: .decompositionPath)
+        decompositionInteractionsPath = try c.decodeIfPresent(
+            String.self, forKey: .decompositionInteractionsPath)
         eventsPath = try c.decodeIfPresent(String.self, forKey: .eventsPath)
         eventScorePath = try c.decodeIfPresent(String.self, forKey: .eventScorePath)
         reportPath = try c.decodeIfPresent(String.self, forKey: .reportPath)
@@ -911,6 +919,7 @@ extension SessionState {
         figureDPI = try c.decodeIfPresent(Int.self, forKey: .figureDPI) ?? 0
         figureTitle = try c.decodeIfPresent(String.self, forKey: .figureTitle) ?? ""
         figureShowTSV = try c.decodeIfPresent(Bool.self, forKey: .figureShowTSV) ?? false
+        figureShapleyMean = try c.decodeIfPresent(Bool.self, forKey: .figureShapleyMean) ?? false
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
         worldModelBackend = try c.decodeIfPresent(String.self, forKey: .worldModelBackend) ?? "separable"
@@ -1518,6 +1527,7 @@ extension AppModel {
             latestResultRun: latestResultRun,
             runStatisticsPath: runStatisticsPath,
             decompositionPath: decompositionPath,
+            decompositionInteractionsPath: decompositionInteractionsPath,
             eventsPath: eventsPath,
             eventScorePath: eventScorePath,
             reportPath: reportPath,
@@ -1539,6 +1549,7 @@ extension AppModel {
             figureDPI: figureDPI,
             figureTitle: figureTitle,
             figureShowTSV: figureShowTSV,
+            figureShapleyMean: figureShapleyMean,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
             worldModelBackend: worldModelBackend,
@@ -2116,6 +2127,11 @@ extension AppModel {
         {
             await readDecomposition(decomposition)
         }
+        if let interactions = state.decompositionInteractionsPath,
+            FileManager.default.fileExists(atPath: interactions)
+        {
+            decompositionInteractionsPath = interactions
+        }
         if let events = state.eventsPath, FileManager.default.fileExists(atPath: events) {
             await readEvents(events)
         }
@@ -2140,6 +2156,7 @@ extension AppModel {
         figureDPI = state.figureDPI
         figureTitle = state.figureTitle
         figureShowTSV = state.figureShowTSV
+        figureShapleyMean = state.figureShapleyMean
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
         worldModelBackend = state.worldModelBackend

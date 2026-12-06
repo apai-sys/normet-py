@@ -395,6 +395,9 @@ final class AppModel {
     /// the decomposition, and the engine's reading of that table.
     var decompositionInteractions: TableSummary?
     var decompositionInteractionsReading: String = ""
+    /// The summary file behind those cards; the Shapley figure reads the
+    /// temporal-σ and signed-mean matrices `--interactions` writes beside it.
+    var decompositionInteractionsPath: String?
     /// The meteorological contributions that have a panel.
     var shownContributions: Set<String> = []
     var eventsTable: TableSummary?
@@ -550,6 +553,8 @@ final class AppModel {
     var figureTitle: String = ""
     /// Draw the clustered trajectories over their centroids (cluster figures).
     var figureShowTSV = false
+    /// Draw the Shapley signed-mean matrix instead of the temporal σ.
+    var figureShapleyMean = false
     var figurePath: String?
     var figureReport: String = ""
 
@@ -3573,7 +3578,9 @@ final class AppModel {
                 ? explicit : (path as NSString).deletingPathExtension + "_interactions.csv"
             self.decompositionInteractions = nil
             self.decompositionInteractionsReading = ""
+            self.decompositionInteractionsPath = nil
             if FileManager.default.fileExists(atPath: summary) {
+                self.decompositionInteractionsPath = summary
                 self.decompositionInteractions = TableSummary(
                     try await self.call("load", ["path": .string(summary)]))
                 let text = try await self.call(
@@ -4542,6 +4549,12 @@ final class AppModel {
         if scmHonestPath != nil { kinds.append("honest-did") }
         if receptorGridPath != nil { kinds.append("receptor-grid") }
         if sourceInversionPath != nil { kinds.append("footprints") }
+        // The world-model results: the what-if rollout (its wide table),
+        // the separability landscape (archive + the record on screen) and
+        // the interaction heatmap (the summary `--interactions` wrote).
+        if worldRolloutPath != nil { kinds.append("world-rollout") }
+        if worldModelPath != nil, tablePath != nil { kinds.append("separability-landscape") }
+        if decompositionInteractionsPath != nil { kinds.append("shapley") }
         return kinds
     }
 
@@ -4564,6 +4577,9 @@ final class AppModel {
         case "honest-did": return scmHonestPath
         case "receptor-grid": return receptorGridPath
         case "footprints": return sourceInversionPath
+        case "world-rollout": return worldRolloutPath
+        case "separability-landscape": return tablePath
+        case "shapley": return decompositionInteractionsPath
         default: return nil
         }
     }
@@ -4585,6 +4601,14 @@ final class AppModel {
             let contributions = ((path as NSString).deletingLastPathComponent as NSString)
                 .appendingPathComponent("source_inversion_contributions.csv")
             return FileManager.default.fileExists(atPath: contributions)
+        }
+        // The Shapley heatmap is drawn from the two matrices the
+        // interactions run writes beside its summary; without them only the
+        // time-averaged summary exists and there is nothing to draw.
+        if effectiveFigureKind == "shapley", let path = decompositionInteractionsPath {
+            let stem = (path as NSString).deletingPathExtension
+            return FileManager.default.fileExists(atPath: stem + "_std_matrix.csv")
+                && FileManager.default.fileExists(atPath: stem + "_mean_matrix.csv")
         }
         return true
     }
@@ -4620,6 +4644,23 @@ final class AppModel {
             // region outlines the transport card names ride along, as the
             // Qt window's receptor map draws them.
             for path in regionFilePaths { command += ["--region-file", path] }
+        }
+        if effectiveFigureKind == "world-rollout" {
+            // The certificate badge needs the run's summary; a rollout made
+            // outside the app may not have one, and the curve still draws.
+            if let summary = worldRolloutSummaryPath,
+                FileManager.default.fileExists(atPath: summary)
+            {
+                command += ["--summary", summary]
+            }
+        }
+        if effectiveFigureKind == "separability-landscape", let model = worldModelPath {
+            // The landscape re-scores the record on screen, and the archive
+            // holds the selected gamma the figure marks.
+            command += ["--model", model]
+        }
+        if effectiveFigureKind == "shapley", figureShapleyMean {
+            command += ["--stat", "mean"]
         }
         if effectiveFigureKind == "honest-did" {
             // Label the fitted result, not the dials: the run records the

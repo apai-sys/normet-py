@@ -20,6 +20,21 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   pages hold those results, and the receptor map outlines whichever
   region files the transport card names (files no longer on disk are
   skipped).
+- **World-model figures reach the print panel.** `normet figure --kind
+  world-rollout` redraws a rollout's wide `<species>_actual` block (the
+  summary adds the window and the certificate badge, `--species` picks
+  one), and `--kind separability-landscape --model ARCHIVE` re-scores the
+  shifted-power landscape on the record, marking the archive's selected
+  γ (`--gammas`/`--species` optional). The app's Figure panel offers
+  both when the World-model page holds the fit and the rollout.
+- **Shapley interaction heatmaps.** `shapley-interactions`, `decompose
+  --interactions` and `icn-decompose --interactions` now write the
+  temporal-σ and signed-mean interaction matrices beside their summary
+  (`<stem>_std_matrix.csv`, `<stem>_mean_matrix.csv`, feature-labelled),
+  and `normet figure --kind shapley SUMMARY` draws them — `--stat mean`
+  for the signed average, `--std-matrix`/`--mean-matrix` to override
+  the `feature`-labelled files beside the summary. The app offers the
+  kind when both matrices exist and gains a *Matrix* chip to switch.
 - **Reports can embed the figures laid out for print.** `normet report
   RUN --extra-image FILE` (repeatable) embeds PNG/JPEG/SVG/GIF/WebP
   files in the HTML report through the new `extra_images` parameter of

@@ -4002,3 +4002,341 @@ def test_cli_figure_footprints_rebuilds_the_inversion(monkeypatch, tmp_path):
     assert res.exit_code == 0, res.output
     assert 0.9 < seen["result"].r2 <= 1.0
     assert seen["result"].rmse < 0.2
+
+
+def test_cli_figure_world_rollout_rebuilds_the_wide_blocks(monkeypatch, tmp_path):
+    """`figure --kind world-rollout` redraws the rollout and its badge.
+
+    The rollout command writes one wide block per species; the summary JSON
+    (when the caller asked for it) adds the window bounds and the
+    separability certificate, so the figure is the same curve with the same
+    badge. The summary is optional: the table alone still redraws it.
+    """
+    import json
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.world_model import plotting as wm_plotting
+
+    dates = pd.date_range("2023-01-01", periods=4, freq="h")
+    table = tmp_path / "world_rollout.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "NO2_actual": [10.0, 11.0, 12.0, 13.0],
+            "NO2_counterfactual": [8.0, 9.0, 9.5, 10.0],
+            "NO2_difference": [2.0, 2.0, 2.5, 3.0],
+            "NO2_p10": [7.0, 8.0, 8.5, 9.0],
+            "NO2_p90": [9.0, 10.0, 10.5, 11.0],
+            "PM25_actual": [1.0, 1.0, 1.0, 1.0],
+            "PM25_counterfactual": [0.5, 0.5, 0.5, 0.5],
+            "PM25_difference": [0.5, 0.5, 0.5, 0.5],
+            "PM25_p10": [0.4, 0.4, 0.4, 0.4],
+            "PM25_p90": [0.6, 0.6, 0.6, 0.6],
+        }
+    ).to_csv(table, index=False)
+    (tmp_path / "world_rollout_summary.json").write_text(
+        json.dumps(
+            {
+                "species": ["NO2", "PM25"],
+                "start": "2023-01-01T00:00:00",
+                "end": "2023-01-01T03:00:00",
+                "summary_metrics": {"n_steps": 4, "primary_species": "NO2"},
+                "separability_certificate": {
+                    "latent_rho_lb": 2.5,
+                    "latent_rc_score": 0.9,
+                    "reliable": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(rollout, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"rollout": rollout, **kwargs})
+        return matplotlib.figure.Figure(), None
+
+    monkeypatch.setattr(wm_plotting, "plot_rollout", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "world-rollout",
+            "--out",
+            str(tmp_path / "roll.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    rollout = seen["rollout"]
+    assert rollout.species == ["NO2", "PM25"]
+    assert list(rollout.actual.columns) == ["NO2", "PM25"]
+    assert rollout.counterfactual["NO2"].tolist() == [8.0, 9.0, 9.5, 10.0]
+    assert rollout.counterfactual_p10 is not None
+    assert rollout.counterfactual_p90["NO2"].tolist()[-1] == 11.0
+    assert rollout.separability_certificate["reliable"] is True
+    assert rollout.start == pd.Timestamp("2023-01-01T00:00:00")
+    assert seen.get("species") is None
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "world-rollout",
+            "--species",
+            "PM25",
+            "--out",
+            str(tmp_path / "pm.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["species"] == "PM25"
+
+    # Without the summary, the frames and the band rebuild from the table
+    # alone (the badge would be empty, which is the honest reading).
+    (tmp_path / "world_rollout_summary.json").unlink()
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "world-rollout",
+            "--out",
+            str(tmp_path / "bare.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["rollout"].counterfactual_p10 is not None
+    assert seen["rollout"].separability_certificate == {}
+
+
+def test_cli_figure_separability_landscape_reads_the_archive(monkeypatch, tmp_path):
+    """`figure --kind separability-landscape` needs the archive and the record."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.world_model import latent_wm
+    from normet.world_model import plotting as wm_plotting
+
+    table = tmp_path / "record.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=4, freq="D"),
+            "NO2": [1.0, 2.0, 3.0, 4.0],
+            "t2m": [5.0, 6.0, 7.0, 8.0],
+        }
+    ).to_csv(table, index=False)
+    archive = tmp_path / "world_model.json.gz"
+    archive.write_bytes(b"{}")
+    sentinel = object()
+    monkeypatch.setattr(
+        latent_wm.SeparableWorldModel, "load", classmethod(lambda cls, path: sentinel)
+    )
+    seen: dict[str, object] = {}
+
+    def fake_plot(wm, frame, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"wm": wm, "frame": frame, **kwargs})
+        return matplotlib.figure.Figure(), None
+
+    monkeypatch.setattr(wm_plotting, "plot_separability_landscape", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "separability-landscape",
+            "--model",
+            str(archive),
+            "--gammas",
+            "0,0.5,1",
+            "--species",
+            "NO2",
+            "--out",
+            str(tmp_path / "land.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert seen["wm"] is sentinel
+    assert seen["gammas"] == [0.0, 0.5, 1.0]
+    assert seen["species"] == "NO2"
+    assert list(seen["frame"].columns) == ["NO2", "t2m"]
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(table),
+            "--kind",
+            "separability-landscape",
+            "--out",
+            str(tmp_path / "missing.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "--model" in res.output
+
+
+def test_cli_figure_shapley_draws_the_written_matrices(monkeypatch, tmp_path):
+    """`figure --kind shapley` reads the matrices written beside the summary."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import plotting
+
+    labels = ["t2m", "ws"]
+    summary = tmp_path / "interactions.csv"
+    pd.DataFrame(
+        {
+            "term": labels,
+            "kind": ["main", "main"],
+            "mean": [1.0, 0.2],
+            "std": [0.9, 0.1],
+            "mean_abs": [1.0, 0.2],
+            "max_abs": [1.5, 0.3],
+        }
+    ).to_csv(summary, index=False)
+    std = pd.DataFrame([[1.5, 0.2], [0.2, 0.4]], index=labels, columns=labels)
+    mean = pd.DataFrame([[2.0, -0.3], [-0.3, 0.1]], index=labels, columns=labels)
+    std.rename_axis("feature").to_csv(tmp_path / "interactions_std_matrix.csv")
+    mean.rename_axis("feature").to_csv(tmp_path / "interactions_mean_matrix.csv")
+    seen: dict[str, object] = {}
+
+    def fake_plot(result, **kwargs):
+        import matplotlib.figure
+
+        seen.update({"result": result, **kwargs})
+        return matplotlib.figure.Figure()
+
+    monkeypatch.setattr(plotting, "plot_shapley_interactions", fake_plot)
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(summary),
+            "--kind",
+            "shapley",
+            "--stat",
+            "mean",
+            "--out",
+            str(tmp_path / "shap.pdf"),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    result = seen["result"]
+    assert list(result.std_matrix.columns) == labels
+    assert list(result.std_matrix.index) == labels
+    assert result.std_matrix.loc["t2m", "t2m"] == 1.5
+    assert result.mean_matrix.loc["ws", "t2m"] == -0.3
+    assert seen["stat"] == "mean"
+
+    (tmp_path / "interactions_mean_matrix.csv").unlink()
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "figure",
+            str(summary),
+            "--kind",
+            "shapley",
+            "--out",
+            str(tmp_path / "missing.pdf"),
+        ],
+    )
+    assert res.exit_code != 0
+    assert "_mean_matrix.csv" in res.output
+
+
+def test_cli_interactions_write_their_matrices_beside_the_summary(monkeypatch, tmp_path):
+    """Every interactions run writes the two matrices the heatmap needs."""
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    labels = ["t2m", "ws"]
+    std = pd.DataFrame([[1.5, 0.2], [0.2, 0.4]], index=labels, columns=labels)
+    mean = pd.DataFrame([[2.0, -0.3], [-0.3, 0.1]], index=labels, columns=labels)
+    summary = pd.DataFrame(
+        {
+            "term": labels,
+            "kind": ["main", "main"],
+            "mean": [2.0, 0.1],
+            "std": [1.5, 0.4],
+            "mean_abs": [2.0, 0.1],
+            "max_abs": [3.0, 0.2],
+        }
+    )
+    dates = pd.date_range("2023-01-01", periods=2, freq="D")
+    decomposition = pd.DataFrame({"met_explained": [1.0, 2.0]}, index=dates)
+    fake = SimpleNamespace(
+        summary=summary,
+        decomposition=decomposition,
+        std_matrix=std,
+        mean_matrix=mean,
+    )
+    monkeypatch.setattr(normet, "shapley_interactions", lambda *args, **kwargs: fake)
+
+    src = tmp_path / "data.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=4, freq="D"),
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "t2m": [1.0, 2.0, 3.0, 4.0],
+            "ws": [0.5, 0.6, 0.7, 0.8],
+        }
+    ).to_csv(src, index=False)
+    out = tmp_path / "summary.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        ["shapley-interactions", str(src), "--target", "y", "--out", str(out)],
+    )
+    assert res.exit_code == 0, res.output
+    for name, expected in (
+        ("summary_std_matrix.csv", std),
+        ("summary_mean_matrix.csv", mean),
+    ):
+        frame = pd.read_csv(tmp_path / name)
+        assert frame.columns[0] == "feature"
+        assert list(frame["feature"]) == labels
+        assert frame.set_index("feature").loc["t2m", "ws"] == expected.loc["t2m", "ws"]
+
+    # `decompose --interactions` writes the same pair beside its summary.
+    interactions = tmp_path / "interactions.csv"
+    decomposition_out = tmp_path / "decomposition.csv"
+    res = CliRunner().invoke(
+        _build_cli(),
+        [
+            "decompose",
+            str(src),
+            "--target",
+            "y",
+            "--method",
+            "meteorology",
+            "--interactions",
+            "--interactions-out",
+            str(interactions),
+            "--out",
+            str(decomposition_out),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (tmp_path / "interactions_std_matrix.csv").exists()
+    assert (tmp_path / "interactions_mean_matrix.csv").exists()
+    frame = pd.read_csv(tmp_path / "interactions_std_matrix.csv")
+    assert list(frame["feature"]) == labels

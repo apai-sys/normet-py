@@ -107,8 +107,8 @@ struct ReportPanel: View {
                 if model.availableFigureKinds.isEmpty {
                     Text(
                         language.text(
-                            "Finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, source-map or inversion result first; its files are the figure's input.",
-                            "请先完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、源区地图或反演结果；其结果文件就是排版的输入。")
+                            "Finish a normalise, decomposition, imputation, cluster, attention, dependence, synthetic-control, source-map, inversion, rollout, world-model or interaction result first; its files are the figure's input.",
+                            "请先完成归一化、分解、缺失填补、聚类、注意力、依赖、合成控制、源区地图、反演、轨迹、世界模型或交互结果；其结果文件就是排版的输入。")
                     )
                     .foregroundStyle(.secondary)
                 } else {
@@ -198,6 +198,23 @@ struct ReportPanel: View {
                             ) { model.figureShowTSV.toggle() }
                         }
                     }
+                    if model.effectiveFigureKind == "shapley" {
+                        // The signed mean shows which direction an effect
+                        // runs; the default temporal σ shows how much it
+                        // moves. They answer different questions.
+                        FormRow(
+                            language.text("Matrix", "矩阵"),
+                            help: language.text(
+                                "Temporal σ (the default) shows how much each effect varies; the signed mean shows which way it runs.",
+                                "默认的时间 σ 显示效应波动幅度；带符号均值显示效应方向。")
+                        ) {
+                            ToggleChip(
+                                text: model.figureShapleyMean
+                                    ? "--stat mean" : "--stat std",
+                                on: model.figureShapleyMean
+                            ) { model.figureShapleyMean.toggle() }
+                        }
+                    }
                     Rule()
                     ActionRow(
                         title: language.text("Lay out the figure", "开始排版"),
@@ -245,6 +262,10 @@ struct ReportPanel: View {
         case "honest-did": return language.text("HonestDiD bounds", "HonestDiD 区间")
         case "receptor-grid": return language.text("Transport source map", "传输源区地图")
         case "footprints": return language.text("Footprint inversion", "足迹反演")
+        case "world-rollout": return language.text("World-model rollout", "世界模型轨迹")
+        case "separability-landscape":
+            return language.text("Separability landscape", "可分性景观")
+        case "shapley": return language.text("Shapley interactions", "Shapley 交互")
         default: return kind
         }
     }

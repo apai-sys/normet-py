@@ -72,6 +72,36 @@ def _save_table(df: pd.DataFrame, path: Path) -> None:
         raise ValueError(f"Unsupported output format: {suffix}")
 
 
+def _interaction_matrix_paths(summary_path: Path) -> tuple[Path, Path]:
+    """Where a Shapley summary's two interaction matrices live.
+
+    ``figure --kind shapley`` takes the summary as its input and finds the
+    matrices by this convention (``<stem>_std_matrix.csv`` and
+    ``<stem>_mean_matrix.csv``), so a finished figure can be redrawn
+    without the model that produced it.
+    """
+    p = Path(summary_path)
+    stem = p.with_suffix("") if p.suffix else p
+    return (
+        stem.with_name(f"{stem.name}_std_matrix.csv"),
+        stem.with_name(f"{stem.name}_mean_matrix.csv"),
+    )
+
+
+def _write_interaction_matrices(res: Any, summary_path: Path) -> tuple[Path, Path]:
+    """Write the temporal-σ and signed-mean matrices beside their summary.
+
+    The matrices carry the feature labels in a ``feature`` column; the
+    summary alone holds only the time-averaged numbers, so these two
+    tables are what the interaction heatmap needs.
+    """
+    std_path, mean_path = _interaction_matrix_paths(summary_path)
+    for frame, path in ((res.std_matrix, std_path), (res.mean_matrix, mean_path)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.rename_axis("feature").to_csv(path)
+    return std_path, mean_path
+
+
 def _split_csv(s: Any) -> list[str] | None:
     """Normalise a comma-separated flag or an already-parsed YAML list.
 
@@ -989,6 +1019,7 @@ def _build_cli() -> Any:
                 else out_path.with_name(f"{out_path.stem}_interactions.csv")
             )
             _save_table(res.summary, summary_path)
+            _write_interaction_matrices(res, summary_path)
             click.echo(f"[decompose] wrote {out_path} and interactions {summary_path}")
             return
 
@@ -1488,6 +1519,7 @@ def _build_cli() -> Any:
                 else out_path.with_name(f"{out_path.stem}_interactions.csv")
             )
             _save_table(res.summary, summary_path)
+            _write_interaction_matrices(res, summary_path)
             click.echo(f"[icn-decompose] wrote {out_path} and interactions {summary_path}")
         else:
             _save_table(res.reset_index(), out_path)
@@ -1527,7 +1559,9 @@ def _build_cli() -> Any:
         _save_table(res.summary, Path(cfg["out_path"]))
         if cfg.get("decomposition_out"):
             _save_table(res.decomposition.reset_index(), Path(cfg["decomposition_out"]))
+        std_path, mean_path = _write_interaction_matrices(res, Path(cfg["out_path"]))
         click.echo(f"[shapley-interactions] wrote {cfg['out_path']}")
+        click.echo(f"[shapley-interactions] matrices -> {std_path}, {mean_path}")
 
     # ---- benchmark (synthetic ground truth) ----
     @cli.command("benchmark")
@@ -1964,6 +1998,9 @@ def _build_cli() -> Any:
                 "honest-did",
                 "receptor-grid",
                 "footprints",
+                "world-rollout",
+                "separability-landscape",
+                "shapley",
             ]
         ),
         default="normalise",
@@ -1974,7 +2011,8 @@ def _build_cli() -> Any:
         "summary_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Cluster summary CSV, or attention summary JSON (with --kind attention).",
+        help="Cluster summary CSV, attention summary JSON, inversion summary "
+        "JSON, or world-rollout summary JSON.",
     )
     @click.option(
         "--labels",
@@ -2098,6 +2136,49 @@ def _build_cli() -> Any:
         type=float,
         default=None,
         help="Fit RMSE for the panel title, with --kind footprints.",
+    )
+    @click.option(
+        "--model",
+        "model_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Saved world model (world-model --model-out), with --kind separability-landscape.",
+    )
+    @click.option(
+        "--species",
+        "species",
+        default=None,
+        help="Species to draw, with --kind world-rollout or "
+        "--kind separability-landscape (default: the first fitted).",
+    )
+    @click.option(
+        "--gammas",
+        "gammas",
+        default=None,
+        help="Shifted-power grid as comma-separated values, with "
+        "--kind separability-landscape (default 0..1 in nine steps).",
+    )
+    @click.option(
+        "--stat",
+        "stat",
+        type=click.Choice(["std", "mean"]),
+        default=None,
+        help="Interaction matrix to draw, with --kind shapley (default "
+        "temporal std; mean is the signed time average).",
+    )
+    @click.option(
+        "--std-matrix",
+        "std_matrix_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Temporal-σ matrix, with --kind shapley (default beside the summary).",
+    )
+    @click.option(
+        "--mean-matrix",
+        "mean_matrix_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Signed-mean matrix, with --kind shapley (default beside the summary).",
     )
     @click.option(
         "--preset",
@@ -2442,6 +2523,121 @@ def _build_cli() -> Any:
                 rolling_beta=rolling,
             )
             fig = plotting.plot_footprint_inversion(inversion, title=title)
+        elif kind == "world-rollout":
+            # The rollout command writes one wide block per species; the
+            # summary JSON the app also asks for carries the window bounds
+            # and the separability certificate the title badge shows. It is
+            # optional: the table alone redraws the curve (with no badge).
+            from ..world_model.latent_wm import TrajectoryRolloutResult
+            from ..world_model.plotting import plot_rollout as plot_world_rollout
+
+            if not isinstance(df.index, pd.DatetimeIndex):
+                raise click.UsageError(
+                    "--kind world-rollout wants the wide table world-rollout "
+                    "writes (a date column and <species>_actual columns)"
+                )
+            summary_path = cfg.get("summary_path")
+            if not summary_path:
+                beside = Path(cfg["input"]).with_name("world_rollout_summary.json")
+                if beside.exists():
+                    summary_path = beside
+            rollout_meta: dict[str, Any] = {}
+            if summary_path:
+                loaded = json.loads(Path(summary_path).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    rollout_meta = loaded
+            species_order = [str(s) for s in (rollout_meta.get("species") or [])]
+            if not species_order:
+                species_order = [
+                    str(c)[: -len("_actual")] for c in df.columns if str(c).endswith("_actual")
+                ]
+            if not species_order:
+                raise click.UsageError("--kind world-rollout wants <species>_actual columns")
+            missing_cols = [
+                f"{sp}_{suffix}"
+                for sp in species_order
+                for suffix in ("counterfactual", "difference")
+                if f"{sp}_{suffix}" not in df.columns
+            ]
+            if missing_cols:
+                raise click.UsageError(f"--kind world-rollout is missing {', '.join(missing_cols)}")
+
+            def species_frame(suffix: str) -> pd.DataFrame:
+                return pd.DataFrame(
+                    {sp: df[f"{sp}_{suffix}"].to_numpy(dtype=float) for sp in species_order},
+                    index=df.index,
+                )
+
+            has_band = all(
+                f"{sp}_p10" in df.columns and f"{sp}_p90" in df.columns for sp in species_order
+            )
+            rollout = TrajectoryRolloutResult(
+                start=pd.Timestamp(rollout_meta.get("start") or df.index[0]),
+                end=pd.Timestamp(rollout_meta.get("end") or df.index[-1]),
+                species=species_order,
+                actual=species_frame("actual"),
+                counterfactual=species_frame("counterfactual"),
+                difference=species_frame("difference"),
+                latent_disturbance=pd.DataFrame(index=df.index),
+                separability_certificate=rollout_meta.get("separability_certificate") or {},
+                summary_metrics=rollout_meta.get("summary_metrics") or {},
+                counterfactual_p10=species_frame("p10") if has_band else None,
+                counterfactual_p90=species_frame("p90") if has_band else None,
+            )
+            fig = plot_world_rollout(rollout, species=cfg.get("species"))[0]
+        elif kind == "separability-landscape":
+            # The landscape re-scores the shifted-power coordinate on the
+            # record, so both the fitted archive (which holds the selected
+            # gamma) and the table come in; nothing is refitted.
+            from ..world_model.latent_wm import SeparableWorldModel
+            from ..world_model.plotting import (
+                plot_separability_landscape as plot_world_landscape,
+            )
+
+            model_path = cfg.get("model_path")
+            if not model_path:
+                raise click.UsageError(
+                    "--kind separability-landscape needs --model (the "
+                    "world-model --model-out archive)"
+                )
+            gammas = None
+            if cfg.get("gammas"):
+                gammas = [float(part) for part in str(cfg["gammas"]).split(",") if part.strip()]
+            wm = SeparableWorldModel.load(Path(model_path))
+            fig = plot_world_landscape(wm, df, species=cfg.get("species"), gammas=gammas)[0]
+        elif kind == "shapley":
+            # The summary averages time away; the heatmap is drawn from the
+            # two matrices shapley-interactions (and decompose --interactions)
+            # writes beside it, labelled by their ``feature`` column.
+            from types import SimpleNamespace
+
+            input_path = Path(cfg["input"])
+            default_std, default_mean = _interaction_matrix_paths(input_path)
+            std_path = Path(cfg.get("std_matrix_path") or default_std)
+            mean_path = Path(cfg.get("mean_matrix_path") or default_mean)
+
+            def interaction_matrix(path: Path) -> pd.DataFrame:
+                frame = _load_table(path)
+                if "feature" in frame.columns:
+                    frame = frame.set_index("feature")
+                frame.index = [str(value) for value in frame.index]
+                frame.columns = [str(column) for column in frame.columns]
+                return frame.apply(pd.to_numeric, errors="coerce")
+
+            if not std_path.exists() or not mean_path.exists():
+                raise click.UsageError(
+                    "--kind shapley needs the matrices shapley-interactions "
+                    f"writes beside the summary ({std_path.name}, "
+                    f"{mean_path.name}), or --std-matrix/--mean-matrix"
+                )
+            fig = plotting.plot_shapley_interactions(
+                SimpleNamespace(
+                    std_matrix=interaction_matrix(std_path),
+                    mean_matrix=interaction_matrix(mean_path),
+                ),
+                stat=str(cfg.get("stat") or "std"),
+                title=title,
+            )
         else:
             if not cfg.get("summary_path"):
                 raise click.UsageError("--kind clusters needs --summary")

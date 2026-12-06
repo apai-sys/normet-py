@@ -33,7 +33,7 @@ normet --help
 | `normet footprint-matrix` | Time × region footprint matrix from HYSPLIT endpoints and named source regions (`nm.build_footprint_matrix`): `--tdumps GLOB` and `--region-file` (GeoJSON/Shapefile), the boundary-layer coupling (on by default, `--no-blh-coupled`, `--blh-factor`) and optional first-order `--decay-hours` / `--scavenging-coeff`; writes the date-indexed matrix `invert-footprints` regresses on |
 | `normet screen-aq INPUT` | QA/QC screen of one observation column (`nm.screen_aq_data`): negatives/below-minimum, above-maximum, stuck-sensor plateaus, Tukey IQR outliers and out-of-range meteorology (`--met-bounds` or custom `--bounds` JSON), grouped by `--group-col`; writes the cleaned table, the per-row flags and the counts |
 | `normet lag INPUT` | ACF/PACF of one series and, with `--driver`, its cross-correlation with a driver (`nm.analyze_lag`): `--max-lag`, `--prewhiten/--no-prewhiten`, `--max-ar`, `--alpha`, `--freq`; writes the curves and the suggested lags |
-| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters\|embedding\|attention\|pdp\|chronos-pdp\|scm\|honest-did\|receptor-grid\|footprints` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`; embedding takes the vectors CSV `embed-sites` writes, reading its settings from the summary beside it; attention takes the groups CSV `chronos-attention` writes and reads `attention_time.csv` and `attention_summary.json` beside it, or takes `--time`/`--summary`; pdp/chronos-pdp take either dependence grid; scm takes the `scm` table and `--cutoff`, drawing the posterior bands when the table carries them; honest-did takes the `honest-did` table and optional `--method`/`--ci-level`/`--breakdown-m` for its labels; receptor-grid takes a `receptor_grid_*.csv` and reads `--grid-method`/`--grid-res`/`--receptor-lat`/`--receptor-lon`/`--n-matched` from the JSON beside it or the flags, with `--region-file` outlines; footprints takes the inversion's region table and reads the contributions, sliding intensities and fit statistics beside it or via `--contributions`/`--rolling`/`--r2`/`--rmse`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
+| `normet figure INPUT` | Lay a finished result out at a journal's print size: `--kind normalise\|decomposition\|imputation\|clusters\|embedding\|attention\|pdp\|chronos-pdp\|scm\|honest-did\|receptor-grid\|footprints\|world-rollout\|separability-landscape\|shapley` (clusters take `--summary`, optional `--labels`/`--tsv`, `--show-tsv`; embedding takes the vectors CSV `embed-sites` writes, reading its settings from the summary beside it; attention takes the groups CSV `chronos-attention` writes and reads `attention_time.csv` and `attention_summary.json` beside it, or takes `--time`/`--summary`; pdp/chronos-pdp take either dependence grid; scm takes the `scm` table and `--cutoff`, drawing the posterior bands when the table carries them; honest-did takes the `honest-did` table and optional `--method`/`--ci-level`/`--breakdown-m` for its labels; receptor-grid takes a `receptor_grid_*.csv` and reads `--grid-method`/`--grid-res`/`--receptor-lat`/`--receptor-lon`/`--n-matched` from the JSON beside it or the flags, with `--region-file` outlines; footprints takes the inversion's region table and reads the contributions, sliding intensities and fit statistics beside it or via `--contributions`/`--rolling`/`--r2`/`--rmse`; world-rollout takes the wide `<species>_actual` block, reads `world_rollout_summary.json` beside it or `--summary` for the certificate badge, and `--species` picks one; separability-landscape takes the record and needs `--model` (the archive `world-model --model-out` saved), with optional `--species`/`--gammas`; shapley takes the interactions summary and reads `<stem>_std_matrix.csv`/`<stem>_mean_matrix.csv` beside it (or `--std-matrix`/`--mean-matrix`), with `--stat std\|mean`), `--preset elsevier\|nature\|copernicus\|acs`, `--width-mm` (default: the guide's column), `--format pdf\|png\|svg\|tiff`, `--dpi` and `--title`; preflight findings are echoed, and the file is written through `normet.viz.figstyle.save_for_print` |
 | `normet met-features INPUT` | Add meteorological physics features — wind components, ventilation, VPD — and, with `--include-memory`, causal ODE residence integrals per `--group-col` unit (`nm.add_met_physics_features`) |
 | `normet world-model INPUT` | Separable latent world model: fit with a meteorological action head, de-weather one or more species, and write `<species>_observed` / `_normalised` / `_factual` plus a JSON separability certificate (`nm.fit_world_model` / `SeparableWorldModel.normalise`); `--model-out` saves the archive `world-rollout` loads (separable GAM/linear/poly heads only) |
 | `normet world-rollout INPUT` | A what-if window on a saved world model (`SeparableWorldModel.counterfactual_rollout`): `--model` (from `world-model --model-out`), `--start`/`--end`, `--disturbance-scale` (1 keeps the record, 0 the weather alone), repeatable `--shift ws=*1.2` / `--scenario` counterfactual weather, `--species-scale NO2=0.8`, and a moving-block `--n-boot`/`--block-hours` band; writes the wide `<species>_actual` / `_counterfactual` / `_difference` block (and `_p10`/`_p90`) plus a JSON summary of the metrics and certificate |
@@ -169,9 +169,11 @@ default (auto) is Shapley when groups are given and sequential otherwise.
 `--interactions` switches the run to exact Shapley and writes the
 Grabisch–Roubens main effects and pairwise indices -- each pair's joint effect
 beyond its two parts -- beside the decomposition as
-`<out>_interactions.csv` (`--interactions-out` names it). It needs an AutoML
+`<out>_interactions.csv` (`--interactions-out` names it), with the temporal-σ
+and signed-mean matrices beside it (`<stem>_std_matrix.csv`,
+`<stem>_mean_matrix.csv`) for the interaction heatmap. It needs an AutoML
 backend, not Chronos-2; the in-context version is `normet icn-decompose`, and
-`normet shapley-interactions` writes the same summary alone.
+`normet shapley-interactions` writes the same summary and matrices alone.
 
 The live Chronos-2 model can also be inspected directly, with no fitted
 surrogate in between: its own in-context dependence curves and the
@@ -202,6 +204,13 @@ carry what the long tables cannot:
 normet figure receptor_grid_wcwt.csv --kind receptor-grid --region-file regions.geojson \
   --out source_map.pdf
 normet figure source_inversion_regions.csv --kind footprints --out inversion.pdf
+```
+
+The interaction summary is time-averaged; the heatmap redraws from the two
+matrices the run wrote beside it, the default temporal σ or the signed mean:
+
+```bash
+normet figure interactions.csv --kind shapley --stat mean --out interactions_mean.pdf
 ```
 
 The multi-site question is different: how many groups of the sites' own
@@ -239,6 +248,16 @@ normet world-model my_site.csv --target PM2.5 --met ws,wd,temp,RH,blh \
 normet world-rollout my_site.csv --model runs/my_site_wm.json.gz \
   --start 2023-01-31 --end 2023-02-05 --disturbance-scale 0 \
   --shift 'ws=*1.8' --n-boot 100 --out rollout.csv --summary rollout.json
+```
+
+Both world-model views lay out for print without refitting: the rollout from
+its wide block (the summary adds the certificate badge), the landscape from
+the record plus the archive (the archive holds the selected γ):
+
+```bash
+normet figure rollout.csv --kind world-rollout --summary rollout.json --out rollout.pdf
+normet figure my_site.csv --kind separability-landscape \
+  --model runs/my_site_wm.json.gz --out separability.pdf
 ```
 
 The benchmark harness scores the model and its coordinate-fixed baselines on

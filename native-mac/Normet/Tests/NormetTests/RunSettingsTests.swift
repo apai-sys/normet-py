@@ -2457,6 +2457,73 @@ struct RunSettingsTests {
         #expect(!model.canFigure)
     }
 
+    @Test func the_world_model_results_are_printable_figures() throws {
+        let model = model()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("normet-world-figure-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rollout = folder.appendingPathComponent("world_rollout.csv")
+        let summary = folder.appendingPathComponent("world_rollout_summary.json")
+        try "date,NO2_actual,NO2_counterfactual,NO2_difference\n".write(
+            to: rollout, atomically: true, encoding: .utf8)
+        try "{}".write(to: summary, atomically: true, encoding: .utf8)
+        let archive = folder.appendingPathComponent("world_model.json.gz")
+        try "{}".write(to: archive, atomically: true, encoding: .utf8)
+        let interactions = folder.appendingPathComponent("interactions.csv")
+        try "term,kind\n".write(to: interactions, atomically: true, encoding: .utf8)
+        let std = folder.appendingPathComponent("interactions_std_matrix.csv")
+        let mean = folder.appendingPathComponent("interactions_mean_matrix.csv")
+        try "feature,t2m\n".write(to: std, atomically: true, encoding: .utf8)
+        try "feature,t2m\n".write(to: mean, atomically: true, encoding: .utf8)
+
+        model.worldRolloutPath = rollout.path
+        model.worldRolloutSummaryPath = summary.path
+        model.worldModelPath = archive.path
+        model.decompositionInteractionsPath = interactions.path
+        #expect(
+            model.availableFigureKinds
+                == ["world-rollout", "separability-landscape", "shapley"])
+
+        model.figureKind = "world-rollout"
+        #expect(model.canFigure)
+        var request = try #require(model.figureRequest())
+        #expect(request[1] == rollout.path)
+        var kind = try #require(request.firstIndex(of: "--kind"))
+        #expect(request[kind + 1] == "world-rollout")
+        var flag = try #require(request.firstIndex(of: "--summary"))
+        #expect(request[flag + 1] == summary.path)
+
+        model.figureKind = "separability-landscape"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == model.tablePath)
+        flag = try #require(request.firstIndex(of: "--model"))
+        #expect(request[flag + 1] == archive.path)
+
+        model.figureKind = "shapley"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(request[1] == interactions.path)
+        #expect(!request.contains("--stat"))
+        model.figureShapleyMean = true
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--stat"))
+        #expect(request[flag + 1] == "mean")
+
+        // The summary alone has no heatmap to draw; both matrices are the
+        // gate, and the summary's absence only removes the rollout badge.
+        try FileManager.default.removeItem(at: mean)
+        #expect(!model.canFigure)
+        try FileManager.default.removeItem(at: summary)
+        model.figureKind = "world-rollout"
+        #expect(model.canFigure)
+        request = try #require(model.figureRequest())
+        #expect(!request.contains("--summary"))
+        model.worldModelPath = nil
+        #expect(!model.availableFigureKinds.contains("separability-landscape"))
+    }
+
     /// The `--model-config` the engine is handed.
     private func sent(_ model: AppModel) throws -> [String: JSONValue] {
         let options = model.fitSettings.options

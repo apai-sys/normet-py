@@ -132,6 +132,7 @@ struct SessionTests {
         state.figureDPI = 600
         state.figureTitle = "Figure 1"
         state.figureShowTSV = true
+        state.figureShapleyMean = true
         state.networkFactors = 3
         state.worldTargets = "NO2"
         state.worldModelBackend = "latent"
@@ -524,6 +525,7 @@ struct SessionTests {
         state.stationDataPollutants = ["PM2.5", "NO2"]
         state.latestRun = "/runs/train.joblib"
         state.decompositionPath = "/runs/decomposition.csv"
+        state.decompositionInteractionsPath = "/runs/interactions.csv"
         state.reportPath = "/runs/report.html"
 
         let data = try JSONEncoder().encode(state)
@@ -532,6 +534,8 @@ struct SessionTests {
 
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(json["version"] as? Int == 1)
+        #expect(json["figureShapleyMean"] as? Bool == true)
+        #expect(json["decompositionInteractionsPath"] as? String == "/runs/interactions.csv")
         #expect(json["normaliseIntegration"] as? String == "fast")
         #expect(json["crossfitFolds"] as? Int == 3)
         #expect(json["normaliseAuto"] as? Bool == true)
