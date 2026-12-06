@@ -2348,6 +2348,26 @@ def _build_cli() -> Any:
         help="Print width in mm; omit for the guide's suggested column.",
     )
     @click.option(
+        "--height-mm",
+        "height_mm",
+        type=float,
+        default=None,
+        help="Print height in mm; omit for the height the figure's panels need.",
+    )
+    @click.option(
+        "--titles/--no-titles",
+        "titles",
+        default=None,
+        help="Draw the figure's and the panels' titles (the default when --title is "
+        "given) or leave them to the caption.",
+    )
+    @click.option(
+        "--formulas/--no-formulas",
+        "formulas",
+        default=True,
+        help="Write chemical formulas as chemistry writes them (SO₄²⁻, the default) or plain.",
+    )
+    @click.option(
         "--format",
         "fmt",
         type=click.Choice(["pdf", "png", "svg", "tiff"]),
@@ -3029,7 +3049,20 @@ def _build_cli() -> Any:
                 result, show_tsv=bool(cfg.get("show_tsv")), title=title
             )
         preset = PRESETS[cfg["preset"]]
-        undo = to_print(fig, preset, width=cfg.get("width_mm"))
+        # Titles are a caption's by default; a --title is a title the caller
+        # means to see, so asking for one draws the figure's and the panels'
+        # titles too, as the Qt print view's Titles switch does.
+        drawn_titles = cfg.get("titles")
+        if drawn_titles is None:
+            drawn_titles = bool(title)
+        undo = to_print(
+            fig,
+            preset,
+            width=cfg.get("width_mm"),
+            height=cfg.get("height_mm"),
+            formulas=bool(cfg.get("formulas", True)),
+            title=bool(drawn_titles),
+        )
         try:
             style = str(cfg.get("panel_letters") or "none")
             if style != "none":

@@ -2732,6 +2732,16 @@ struct RunSettingsTests {
         request = try #require(model.figureRequest())
         flag = try #require(request.firstIndex(of: "--panel-letters"))
         #expect(request[flag + 1] == "a")
+
+        // The dialog's height and formula switches: quiet at their defaults
+        // (the figure's own height, chemistry's lettering).
+        #expect(!request.contains("--height-mm") && !request.contains("--no-formulas"))
+        model.figureHeight = 120
+        model.figureFormulas = false
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--height-mm"))
+        #expect(request[flag + 1] == "120.0")
+        #expect(request.contains("--no-formulas"))
     }
 
     /// The `--model-config` the engine is handed.

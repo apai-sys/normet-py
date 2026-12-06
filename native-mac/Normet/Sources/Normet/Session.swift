@@ -73,6 +73,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureKind = "normalise"
     var figurePreset = "elsevier"
     var figureWidth = 0.0
+    var figureHeight = 0.0
     var figureFormat = "pdf"
     var rollingWindowDays = 14
     var rollingStepDays = 7
@@ -195,6 +196,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureShapleyMean = false
     /// Letter the print figure's panels a b c.
     var figurePanelLetters = false
+    /// Write chemical formulas as chemistry writes them.
+    var figureFormulas = true
     var networkFactors = 1
     var worldTargets = ""
     var worldModelBackend = "separable"
@@ -577,7 +580,7 @@ extension SessionState {
         case imputeColumn, imputeDirection, imputeMaxGap, imputeUseMet
         case screenMaxValue, screenFlatline, screenIQRRule, screenMetBounds
         case screenGroup, screenNegative, lagDriver, lagMaxLag, lagPrewhiten
-        case figureKind, figurePreset, figureWidth, figureFormat
+        case figureKind, figurePreset, figureWidth, figureHeight, figureFormat
         case rollingWindowDays, rollingStepDays, multiscaleFastDays, multiscaleMesoDays
         case multiscaleSlowDays, multiscaleSamples, benchFamily, benchDays
         case networkPanelPath, networkDateCol, networkUnitCol, networkValueCol
@@ -607,7 +610,7 @@ extension SessionState {
         case chronosSaveBank, chronosBankPath
         case finetuneBatchSize, finetuneLearningRate, backtestPredictions
         case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, figurePanelLetters
-        case networkFactors
+        case figureFormulas, networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -806,6 +809,7 @@ extension SessionState {
         figureKind = try c.decodeIfPresent(String.self, forKey: .figureKind) ?? "normalise"
         figurePreset = try c.decodeIfPresent(String.self, forKey: .figurePreset) ?? "elsevier"
         figureWidth = try c.decodeIfPresent(Double.self, forKey: .figureWidth) ?? 0.0
+        figureHeight = try c.decodeIfPresent(Double.self, forKey: .figureHeight) ?? 0.0
         figureFormat = try c.decodeIfPresent(String.self, forKey: .figureFormat) ?? "pdf"
         rollingWindowDays = try c.decodeIfPresent(Int.self, forKey: .rollingWindowDays) ?? 14
         rollingStepDays = try c.decodeIfPresent(Int.self, forKey: .rollingStepDays) ?? 7
@@ -925,6 +929,7 @@ extension SessionState {
         figureShowTSV = try c.decodeIfPresent(Bool.self, forKey: .figureShowTSV) ?? false
         figureShapleyMean = try c.decodeIfPresent(Bool.self, forKey: .figureShapleyMean) ?? false
         figurePanelLetters = try c.decodeIfPresent(Bool.self, forKey: .figurePanelLetters) ?? false
+        figureFormulas = try c.decodeIfPresent(Bool.self, forKey: .figureFormulas) ?? true
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
         worldModelBackend = try c.decodeIfPresent(String.self, forKey: .worldModelBackend) ?? "separable"
@@ -1447,6 +1452,7 @@ extension AppModel {
             figureKind: figureKind,
             figurePreset: figurePreset,
             figureWidth: figureWidth,
+            figureHeight: figureHeight,
             figureFormat: figureFormat,
             rollingWindowDays: rollingWindowDays,
             rollingStepDays: rollingStepDays,
@@ -1557,6 +1563,7 @@ extension AppModel {
             figureShowTSV: figureShowTSV,
             figureShapleyMean: figureShapleyMean,
             figurePanelLetters: figurePanelLetters,
+            figureFormulas: figureFormulas,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
             worldModelBackend: worldModelBackend,
@@ -2032,6 +2039,7 @@ extension AppModel {
         figureKind = state.figureKind
         figurePreset = state.figurePreset
         figureWidth = state.figureWidth
+        figureHeight = state.figureHeight
         figureFormat = state.figureFormat
         rollingWindowDays = state.rollingWindowDays
         rollingStepDays = state.rollingStepDays
@@ -2166,6 +2174,7 @@ extension AppModel {
         figureShowTSV = state.figureShowTSV
         figureShapleyMean = state.figureShapleyMean
         figurePanelLetters = state.figurePanelLetters
+        figureFormulas = state.figureFormulas
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
         worldModelBackend = state.worldModelBackend

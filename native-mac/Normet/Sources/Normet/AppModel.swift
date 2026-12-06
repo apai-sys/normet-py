@@ -547,6 +547,8 @@ final class AppModel {
     var figurePreset: String = "elsevier"
     /// 0 takes the guide's suggested column width.
     var figureWidth: Double = 0
+    /// 0 keeps the height the figure's panels need.
+    var figureHeight: Double = 0
     var figureFormat: String = "pdf"
     /// 0 keeps the format's own resolution.
     var figureDPI: Int = 0
@@ -557,6 +559,8 @@ final class AppModel {
     var figureShapleyMean = false
     /// Letter the figure's panels a b c, as the Qt print view does.
     var figurePanelLetters = false
+    /// Write chemical formulas as chemistry writes them, as the Qt print view does.
+    var figureFormulas = true
     var figurePath: String?
     var figureReport: String = ""
 
@@ -4766,7 +4770,9 @@ final class AppModel {
             "--format", figureFormat,
         ]
         if figureWidth > 0 { command += ["--width-mm", String(figureWidth)] }
+        if figureHeight > 0 { command += ["--height-mm", String(figureHeight)] }
         if figureDPI > 0 { command += ["--dpi", String(figureDPI)] }
+        if !figureFormulas { command += ["--no-formulas"] }
         let title = figureTitle.trimmingCharacters(in: .whitespaces)
         if !title.isEmpty { command += ["--title", title] }
         if effectiveFigureKind == "clusters" {

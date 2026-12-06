@@ -158,6 +158,20 @@ struct ReportPanel: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    FormRow(
+                        language.text("Height", "高度"),
+                        help: language.text(
+                            "Print height in millimetres; 0 keeps the height the figure's panels need.",
+                            "印刷高度（毫米）；0 保持各面板所需的高度。")
+                    ) {
+                        HStack(spacing: 8) {
+                            DecimalField(
+                                label: language.text("Height", "高度"), value: $model.figureHeight)
+                            Text(language.text("mm · 0 as needed", "mm · 0 按需"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     FormRow(language.text("Format", "格式")) {
                         Segments(
                             label: language.text("Format", "格式"),
@@ -197,6 +211,18 @@ struct ReportPanel: View {
                                 ? "a b c" : language.text("None", "无"),
                             on: model.figurePanelLetters
                         ) { model.figurePanelLetters.toggle() }
+                    }
+                    FormRow(
+                        language.text("Formulas", "化学式"),
+                        help: language.text(
+                            "Write chemical formulas as chemistry writes them (SO₄²⁻), as the Qt print view does, or plain.",
+                            "按化学写法排版化学式（SO₄²⁻），与 Qt 打印视图一致；或保持普通文本。")
+                    ) {
+                        ToggleChip(
+                            text: model.figureFormulas
+                                ? "SO₄²⁻" : language.text("Plain", "普通"),
+                            on: model.figureFormulas
+                        ) { model.figureFormulas.toggle() }
                     }
                     if model.effectiveFigureKind == "clusters" {
                         FormRow(

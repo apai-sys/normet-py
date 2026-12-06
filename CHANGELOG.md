@@ -7,6 +7,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The print layout takes the Qt dialog's remaining switches.**
+  `normet figure` gains `--height-mm` (omit for the height the panels
+  need) and `--formulas/--no-formulas`; `--title` now draws the
+  figure's and the panels' titles — the layout pass had been leaving
+  them to the caption even when one was named — and
+  `--titles/--no-titles` chooses independently, as the Qt print view's
+  Titles switch does. The app's Figure card gains *Height* and
+  *Formulas* (SO₄²⁻ or plain), both kept in the session.
 - **Figures can letter their panels.** `normet figure --panel-letters
   {a,(a),A,(A)}` letters the panels after the print layout, as the Qt
   print view does; `--panel-start` continues a composite (a figure that

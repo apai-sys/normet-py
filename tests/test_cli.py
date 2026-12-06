@@ -5119,3 +5119,45 @@ def test_cli_figure_letters_the_panels_on_request(monkeypatch, tmp_path):
     assert len(seen) == 1
     assert seen[0]["style"] == "a" and seen[0]["start"] == "c"
     assert seen[0]["bold"] is False and seen[0]["size"] == 7.0
+
+
+def test_cli_figure_takes_the_dialog_titles_height_and_formulas(monkeypatch, tmp_path):
+    """--title draws the titles, --no-titles overrides it, and --height-mm /
+    --no-formulas reach the layout pass as the Qt print dialog's switches do."""
+    import pandas as pd
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli
+    from normet.viz import figstyle
+
+    record = tmp_path / "s.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=10, freq="h"),
+            "value": range(10),
+        }
+    ).to_csv(record, index=False)
+    seen: list[dict[str, object]] = []
+
+    def fake_layout(fig, preset, width=None, height=None, **kwargs):
+        seen.append({"width": width, "height": height, **kwargs})
+        return lambda: None
+
+    monkeypatch.setattr(figstyle, "to_print", fake_layout)
+    base = ["figure", str(record), "--kind", "series", "--out", str(tmp_path / "s.pdf")]
+    res = CliRunner().invoke(_build_cli(), base)
+    assert res.exit_code == 0, res.output
+    # Titles are a caption's unless asked for; formulas are chemistry's.
+    assert seen[-1] == {"width": None, "height": None, "formulas": True, "title": False}
+
+    res = CliRunner().invoke(
+        _build_cli(),
+        [*base, "--title", "Figure 1", "--height-mm", "120", "--no-formulas"],
+    )
+    assert res.exit_code == 0, res.output
+    # A title the caller asked for is drawn, with the panels' titles.
+    assert seen[-1] == {"width": None, "height": 120.0, "formulas": False, "title": True}
+
+    res = CliRunner().invoke(_build_cli(), [*base, "--title", "Figure 1", "--no-titles"])
+    assert res.exit_code == 0, res.output
+    assert seen[-1]["title"] is False

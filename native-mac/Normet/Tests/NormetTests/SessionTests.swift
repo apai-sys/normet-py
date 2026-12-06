@@ -134,6 +134,8 @@ struct SessionTests {
         state.figureShowTSV = true
         state.figureShapleyMean = true
         state.figurePanelLetters = true
+        state.figureFormulas = false
+        state.figureHeight = 120
         state.networkFactors = 3
         state.worldTargets = "NO2"
         state.worldModelBackend = "latent"
@@ -538,6 +540,8 @@ struct SessionTests {
         #expect(json["version"] as? Int == 1)
         #expect(json["figureShapleyMean"] as? Bool == true)
         #expect(json["figurePanelLetters"] as? Bool == true)
+        #expect(json["figureFormulas"] as? Bool == false)
+        #expect(json["figureHeight"] as? Double == 120)
         #expect(json["decompositionInteractionsPath"] as? String == "/runs/interactions.csv")
         #expect(json["normaliseIntegration"] as? String == "fast")
         #expect(json["crossfitFolds"] as? Int == 3)
