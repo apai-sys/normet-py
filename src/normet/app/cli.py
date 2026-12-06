@@ -2391,6 +2391,13 @@ def _build_cli() -> Any:
             df["date"] = pd.to_datetime(df["date"])
             df = df.set_index("date")
         title = cfg.get("title")
+        panel_start = str(cfg.get("panel_start") or "a")
+        if len(panel_start) != 1 or not panel_start.isalpha():
+            # panel_letters takes the letter's code point; a word would raise
+            # from inside the layout pass instead of naming the flag.
+            raise click.UsageError(
+                "--panel-start takes one letter (a figure that is panels c and d starts at c)"
+            )
         kind = cfg["kind"]
         if kind == "normalise":
             fig = plotting.normalise_plot(df, title=title).figure
@@ -3074,7 +3081,7 @@ def _build_cli() -> Any:
                     style,
                     bold=bool(cfg.get("panel_bold", True)),
                     size=float(cfg.get("panel_size") or 8.0),
-                    start=str(cfg.get("panel_start") or "a"),
+                    start=panel_start,
                 )
             findings = preflight(fig, preset)
             out_path = Path(cfg["out_path"])

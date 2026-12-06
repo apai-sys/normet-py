@@ -2732,6 +2732,17 @@ struct RunSettingsTests {
         request = try #require(model.figureRequest())
         flag = try #require(request.firstIndex(of: "--panel-letters"))
         #expect(request[flag + 1] == "a")
+        // The dialog's style, weight and starting letter.
+        #expect(!request.contains("--panel-start") && !request.contains("--panel-plain"))
+        model.figurePanelStyle = "(A)"
+        model.figurePanelBold = false
+        model.figurePanelStart = "c"
+        request = try #require(model.figureRequest())
+        flag = try #require(request.firstIndex(of: "--panel-letters"))
+        #expect(request[flag + 1] == "(A)")
+        flag = try #require(request.firstIndex(of: "--panel-start"))
+        #expect(request[flag + 1] == "c")
+        #expect(request.contains("--panel-plain"))
 
         // The dialog's height and formula switches: quiet at their defaults
         // (the figure's own height, chemistry's lettering).

@@ -5120,6 +5120,12 @@ def test_cli_figure_letters_the_panels_on_request(monkeypatch, tmp_path):
     assert seen[0]["style"] == "a" and seen[0]["start"] == "c"
     assert seen[0]["bold"] is False and seen[0]["size"] == 7.0
 
+    # The first panel's letter is one letter; the dialog offers a list, and
+    # panel_letters would otherwise fail on the code point from inside.
+    res = CliRunner().invoke(_build_cli(), [*args, "--panel-letters", "a", "--panel-start", "cd"])
+    assert res.exit_code != 0
+    assert "one letter" in res.output
+
 
 def test_cli_figure_takes_the_dialog_titles_height_and_formulas(monkeypatch, tmp_path):
     """--title draws the titles, --no-titles overrides it, and --height-mm /

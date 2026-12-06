@@ -559,6 +559,12 @@ final class AppModel {
     var figureShapleyMean = false
     /// Letter the figure's panels a b c, as the Qt print view does.
     var figurePanelLetters = false
+    /// The lettering: a b c, (a) (b) (c), A B C or (A) (B) (C).
+    var figurePanelStyle = "a"
+    /// Bold panel letters, as the guides ask.
+    var figurePanelBold = true
+    /// The first panel's letter, for a figure that is panels c and d of a composite.
+    var figurePanelStart = "a"
     /// Write chemical formulas as chemistry writes them, as the Qt print view does.
     var figureFormulas = true
     var figurePath: String?
@@ -4815,8 +4821,10 @@ final class AppModel {
             command += ["--stat", "mean"]
         }
         if figurePanelLetters {
-            // The Qt print view's panel lettering, at its default style.
-            command += ["--panel-letters", "a"]
+            command += ["--panel-letters", figurePanelStyle]
+            let start = figurePanelStart.isEmpty ? "a" : figurePanelStart
+            if start != "a" { command += ["--panel-start", start] }
+            if !figurePanelBold { command += ["--panel-plain"] }
         }
         if ["scm-event-study", "scm-placebo", "scm-uncertainty"].contains(effectiveFigureKind) {
             command += ["--cutoff", cutoff.trimmingCharacters(in: .whitespaces)]

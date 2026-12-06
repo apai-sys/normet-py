@@ -19,8 +19,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   {a,(a),A,(A)}` letters the panels after the print layout, as the Qt
   print view does; `--panel-start` continues a composite (a figure that
   is panels c and d), `--panel-bold/--panel-plain` and `--panel-size`
-  set the weight and size. The app's Figure card gains a *Panel
-  letters* chip for the same, kept in the session.
+  set the weight and size (`--panel-start` takes one letter).
+  The app's Figure card gains the same row: an on/off chip, the
+  lettering style, bold or plain and the first letter, kept in the
+  session.
 - **The Data page shows the record itself.** A *The record* card draws
   the chosen variable over the whole table (the Qt data tab's Overview),
   reduced to the points a chart can show; the `series` bridge method now

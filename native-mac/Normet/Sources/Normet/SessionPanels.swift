@@ -203,14 +203,40 @@ struct ReportPanel: View {
                     FormRow(
                         language.text("Panel letters", "面板字母"),
                         help: language.text(
-                            "Letter the figure's panels a b c, as the Qt print view and a journal composite do.",
-                            "为图的面板标注 a b c，与 Qt 打印视图及期刊拼图一致。")
+                            "Letter the figure's panels a b c, (a) (b) (c), A B C or (A) (B) (C), bold or plain; a figure that is panels c and d of a composite starts at c.",
+                            "为图的面板标注 a b c、(a) (b) (c)、A B C 或 (A) (B) (C)，可粗体；作为拼图 c、d 面板的图可自 c 起。")
                     ) {
-                        ToggleChip(
-                            text: model.figurePanelLetters
-                                ? "a b c" : language.text("None", "无"),
-                            on: model.figurePanelLetters
-                        ) { model.figurePanelLetters.toggle() }
+                        HStack(spacing: 10) {
+                            ToggleChip(
+                                text: model.figurePanelLetters
+                                    ? "a b c" : language.text("None", "无"),
+                                on: model.figurePanelLetters
+                            ) { model.figurePanelLetters.toggle() }
+                            if model.figurePanelLetters {
+                                Segments(
+                                    label: language.text("Style", "样式"),
+                                    selection: $model.figurePanelStyle,
+                                    options: [
+                                        ("a", "a"), ("(a)", "(a)"), ("A", "A"), ("(A)", "(A)"),
+                                    ])
+                                ToggleChip(
+                                    text: "Bold", on: model.figurePanelBold
+                                ) { model.figurePanelBold.toggle() }
+                                HStack(spacing: 4) {
+                                    Text(language.text("From", "起始"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    TextField("a", text: $model.figurePanelStart)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 40)
+                                        .onChange(of: model.figurePanelStart) { _, typed in
+                                            let single = String(typed.filter(\.isLetter).prefix(1))
+                                            if model.figurePanelStart != single {
+                                                model.figurePanelStart = single
+                                            }
+                                        }
+                                }
+                            }
+                        }
                     }
                     FormRow(
                         language.text("Formulas", "化学式"),

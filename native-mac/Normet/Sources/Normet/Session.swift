@@ -196,6 +196,11 @@ struct SessionState: Codable, Sendable, Equatable {
     var figureShapleyMean = false
     /// Letter the print figure's panels a b c.
     var figurePanelLetters = false
+    /// The lettering: a b c, (a) (b) (c), A B C or (A) (B) (C).
+    var figurePanelStyle = "a"
+    var figurePanelBold = true
+    /// The first panel's letter, for a composite's later panels.
+    var figurePanelStart = "a"
     /// Write chemical formulas as chemistry writes them.
     var figureFormulas = true
     var networkFactors = 1
@@ -610,7 +615,8 @@ extension SessionState {
         case chronosSaveBank, chronosBankPath
         case finetuneBatchSize, finetuneLearningRate, backtestPredictions
         case figureDPI, figureTitle, figureShowTSV, figureShapleyMean, figurePanelLetters
-        case figureFormulas, networkFactors
+        case figurePanelStyle, figurePanelBold, figurePanelStart, figureFormulas
+        case networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
         case worldModelInteractions, worldModelUnpaired, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
@@ -929,6 +935,9 @@ extension SessionState {
         figureShowTSV = try c.decodeIfPresent(Bool.self, forKey: .figureShowTSV) ?? false
         figureShapleyMean = try c.decodeIfPresent(Bool.self, forKey: .figureShapleyMean) ?? false
         figurePanelLetters = try c.decodeIfPresent(Bool.self, forKey: .figurePanelLetters) ?? false
+        figurePanelStyle = try c.decodeIfPresent(String.self, forKey: .figurePanelStyle) ?? "a"
+        figurePanelBold = try c.decodeIfPresent(Bool.self, forKey: .figurePanelBold) ?? true
+        figurePanelStart = try c.decodeIfPresent(String.self, forKey: .figurePanelStart) ?? "a"
         figureFormulas = try c.decodeIfPresent(Bool.self, forKey: .figureFormulas) ?? true
         networkFactors = try c.decodeIfPresent(Int.self, forKey: .networkFactors) ?? 1
         worldTargets = try c.decodeIfPresent(String.self, forKey: .worldTargets) ?? ""
@@ -1563,6 +1572,9 @@ extension AppModel {
             figureShowTSV: figureShowTSV,
             figureShapleyMean: figureShapleyMean,
             figurePanelLetters: figurePanelLetters,
+            figurePanelStyle: figurePanelStyle,
+            figurePanelBold: figurePanelBold,
+            figurePanelStart: figurePanelStart,
             figureFormulas: figureFormulas,
             networkFactors: networkFactors,
             worldTargets: worldTargets,
@@ -2174,6 +2186,9 @@ extension AppModel {
         figureShowTSV = state.figureShowTSV
         figureShapleyMean = state.figureShapleyMean
         figurePanelLetters = state.figurePanelLetters
+        figurePanelStyle = state.figurePanelStyle
+        figurePanelBold = state.figurePanelBold
+        figurePanelStart = state.figurePanelStart
         figureFormulas = state.figureFormulas
         networkFactors = state.networkFactors
         worldTargets = state.worldTargets
