@@ -650,11 +650,17 @@ struct SettingsPanel: View {
 
     var body: some View {
         Page {
-            Card(language.text("Language", "语言")) {
-                FormRow(language.text("Interface", "界面语言")) {
+            Card(language.text("Interface", "界面")) {
+                FormRow(language.text("Language", "语言")) {
                     Segments(
                         label: language.text("Language", "语言"), selection: $model.language,
                         options: Language.allCases.map { ($0, $0.label) })
+                }
+                FormRow(language.text("Appearance", "外观")) {
+                    Segments(
+                        label: language.text("Appearance", "外观"),
+                        selection: $model.appearance,
+                        options: AppearanceChoice.allCases.map { ($0, $0.title(language)) })
                 }
             }
             Card(

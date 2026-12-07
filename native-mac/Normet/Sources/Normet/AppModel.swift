@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -135,6 +136,8 @@ enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
 final class AppModel {
     /// Where the column's visibility is kept between launches.
     static let showAssistantKey = "normet.showAssistant"
+    /// Where the window's appearance is kept between launches.
+    static let appearanceKey = "normet.appearance"
 
     /// The preferences this launch writes to; a test passes its own suite, so it
     /// never touches the analyst's.
@@ -144,6 +147,11 @@ final class AppModel {
         self.defaults = defaults
         self.showAssistant =
             defaults.object(forKey: Self.showAssistantKey) as? Bool ?? true
+        self.appearance =
+            AppearanceChoice(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "")
+            ?? .system
+        // The remembered choice takes effect before the window is drawn.
+        Self.applyAppearance(self.appearance)
     }
 
     // Connection
@@ -161,6 +169,40 @@ final class AppModel {
 
     // Language
     var language: Language = .english
+
+    // Appearance
+    /// The window's light or dark: the Mac's until the analyst chooses, then their
+    /// choice, remembered (Theme.swift's AppearanceChoice).
+    var appearance: AppearanceChoice = .system {
+        didSet {
+            guard appearance != oldValue else { return }
+            defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
+            Self.applyAppearance(appearance)
+        }
+    }
+
+    /// Set the whole app's appearance; nil follows the Mac. AppKit gives it to every
+    /// window of the app (the main one and Settings), the menus, and Theme's dynamic
+    /// `NSColor`s, which resolve through the effective appearance.
+    static func applyAppearance(_ choice: AppearanceChoice) {
+        NSApplication.shared.appearance = choice.nsAppearance
+    }
+
+    /// Help ▸ User Manual: the book in the window's language from the checkout's
+    /// docs/manual, else the copy on GitHub -- what the Qt window's Help opens
+    /// (`src/normet/gui/manual.py`).
+    func openManual() {
+        let book = language == .chinese ? "normet_manual_zh.pdf" : "normet_manual.pdf"
+        let local = URL(fileURLWithPath: enginePath)
+            .appendingPathComponent("docs/manual/\(book)")
+        if FileManager.default.fileExists(atPath: local.path) {
+            NSWorkspace.shared.open(local)
+        } else if let url = URL(
+            string: "https://github.com/apai-sys/normet-py/raw/main/docs/manual/\(book)")
+        {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     // Table
     var examples: [ExampleTable] = []

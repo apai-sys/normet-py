@@ -377,6 +377,18 @@ struct NormetCommands: Commands {
             Button(model.language.text("New AI chat", "新建 AI 对话")) {
                 model.assistantChat.newChat(model)
             }
+            Divider()
+            // View ▸ Appearance, as the Qt window offers it: the Mac's own light
+            // or dark until the analyst pins one, and the pin is remembered.
+            ForEach(AppearanceChoice.allCases) { choice in
+                Toggle(
+                    choice.title(model.language),
+                    isOn: Binding(
+                        get: { model.appearance == choice },
+                        set: { on in if on { model.appearance = choice } }
+                    )
+                )
+            }
         }
         CommandMenu(model.language.text("Workflow", "工作流")) {
             ForEach(Panel.allCases.filter { $0 != .assistant }) { panel in
@@ -429,6 +441,10 @@ struct NormetCommands: Commands {
             .keyboardShortcut("0", modifiers: .command)
         }
         CommandGroup(replacing: .help) {
+            Button(model.language.text("User Manual", "用户手册")) {
+                model.openManual()
+            }
+            .keyboardShortcut("?", modifiers: .command)
             Button(model.language.text("Keyboard Shortcuts…", "快捷键列表…")) {
                 NormetShortcutsWindow.show(model)
             }

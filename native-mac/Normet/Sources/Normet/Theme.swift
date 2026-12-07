@@ -203,3 +203,29 @@ enum Tone: Sendable, Equatable {
         }
     }
 }
+
+/// The window's light or dark: the Mac's until the analyst chooses, then their
+/// choice, remembered. The three choices are the Qt window's View ▸ Appearance
+/// and the sibling apps' (cume, claems), so every window reads the same.
+enum AppearanceChoice: String, CaseIterable, Identifiable, Sendable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    func title(_ language: Language) -> String {
+        switch self {
+        case .system: language.text("Follow System", "跟随系统")
+        case .light: language.text("Light", "浅色")
+        case .dark: language.text("Dark", "深色")
+        }
+    }
+
+    /// nil follows the Mac.
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
