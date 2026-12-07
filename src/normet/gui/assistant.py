@@ -43,7 +43,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -2110,6 +2110,163 @@ class _AddServerDialog(QDialog):
         super().accept()
 
 
+class _ContextChip(QToolButton):
+    """The header's context chip: one line, cut short with … as the native header's
+    chip is (lineLimit(1)). It takes the room its text asks for when the dock has it,
+    and yields before the dock does: at a narrow dock the chip narrows and cuts, never
+    the panel (its minimumSizeHint is small, though its text's width is its size hint;
+    the Ignored policy alone collapsed it to 24 px beside the modes row's stretch)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(24)
+
+    def minimumSizeHint(self):
+        from PySide6.QtCore import QSize
+
+        return QSize(24, super().minimumSizeHint().height())
+
+    def set_full_text(self, text: str) -> None:
+        self._full = text
+        self.setToolTip(text)
+        self._fit_text()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_text()
+
+    def _fit_text(self) -> None:
+        if not self._full:
+            return
+        width = self.width() - 16 if self.width() > 64 else 220
+        uilang.set_elided(self, self._full, max(32, width))
+
+
+class _PromptCard(QFrame):
+    """One of the welcome's questions: a click fills the message box and sends
+    nothing, as the native panel's prompt cards do (AssistantSettingsViews.swift,
+    `prompt`)."""
+
+    chosen = Signal(str)
+
+    def __init__(self, question: str, look: Look, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("welcome_card")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Insert into message box")
+        self._look = look
+        self._hover = False
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(11, 9, 11, 9)
+        lay.setSpacing(8)
+        self.label = QLabel(question)
+        self.label.setWordWrap(True)
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self.label, 1)
+        self._glyph = QLabel("⤵")
+        self._glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._glyph, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.style_look(look)
+
+    def style_look(self, look: Look) -> None:
+        self._look = look
+        c = QColor.name
+        ground = look.hover if self._hover else look.card
+        self.setStyleSheet(
+            f"QFrame#welcome_card {{ background: {c(ground)};"
+            f" border: 1px solid {c(look.border)}; border-radius: 10px; }}"
+        )
+        self.label.setFont(look.font(max(11.0, look.size - 0.5)))
+        self.label.setStyleSheet(f"color: {c(look.text)};")
+        self._glyph.setFont(look.font(look.small))
+        self._glyph.setStyleSheet(f"color: {c(look.muted)};")
+
+    def enterEvent(self, event) -> None:
+        self._hover = True
+        self.style_look(self._look)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover = False
+        self.style_look(self._look)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.chosen.emit(self.label.text())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _Welcome(QWidget):
+    """The empty conversation's welcome, as the native panel draws it: what the
+    assistant reads, and the three questions of the moment (the native window's
+    `welcome` and `welcomePrompts`, AssistantSettingsViews.swift)."""
+
+    chosen = Signal(str)
+
+    def __init__(self, look: Look, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._look = look
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 6, 0, 0)
+        v.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.tile = QLabel("✦")
+        self.tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.tile.setFixedSize(32, 32)
+        head.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignTop)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        self.title = QLabel("Ask about your analysis")
+        self.subtitle = QLabel(
+            "Reads the active table, fits and results through normet's tools."
+        )
+        self.subtitle.setWordWrap(True)
+        words.addWidget(self.title)
+        words.addWidget(self.subtitle)
+        head.addLayout(words, 1)
+        v.addLayout(head)
+        self.cards_lay = QVBoxLayout()
+        self.cards_lay.setSpacing(8)
+        v.addLayout(self.cards_lay)
+        self.cards: list[_PromptCard] = []
+        self.style_look(look)
+
+    def style_look(self, look: Look) -> None:
+        self._look = look
+        c = QColor.name
+        self.tile.setFont(look.font(16))
+        self.tile.setStyleSheet(
+            f"background: {c(look.hover)}; color: {c(look.accent)};"
+            f" border-radius: 8px;"
+        )
+        self.title.setFont(look.font(14, bold=True))
+        self.title.setStyleSheet(f"color: {c(look.text)};")
+        self.subtitle.setFont(look.font(look.small))
+        self.subtitle.setStyleSheet(f"color: {c(look.muted)};")
+        for card in self.cards:
+            card.style_look(look)
+
+    def set_prompts(self, questions: list[str]) -> None:
+        """The questions the window's state offers; the cards are rebuilt (the state
+        changes as the analyst opens a table and runs it)."""
+        while self.cards_lay.count():
+            item = self.cards_lay.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self.cards = []
+        for question in questions:
+            card = _PromptCard(question, self._look)
+            card.chosen.connect(self.chosen.emit)
+            self.cards_lay.addWidget(card)
+            self.cards.append(card)
+
+
 class AssistantDock(QDockWidget):
     """The Assistant panel: a model, a conversation, proposals the analyst applies."""
 
@@ -2178,6 +2335,12 @@ class AssistantDock(QDockWidget):
             "Copilot. Add a server… names one of your own in one dialog."
         )
         self.model_box.setCurrentText(str(_settings().value("assistant/model", API_MODELS[0])))
+        # An editable box's line sits at its end once the text is set: a model name too
+        # long for the row showed its tail (Antigravity agy · gemini-3.8-flash read
+        # "gravity agy…" in the snapshot). Choosing from the popup puts it back to the
+        # start; typing is left where the caret is.
+        self.model_box.activated.connect(lambda _i=0: self._model_name_start())
+        self._model_name_start()
         #: The model picked before Add a server… opened: what Cancel puts back.
         self._model_before_server = self.model_box.currentText()
         self.model_box.currentTextChanged.connect(self._model_chosen)
@@ -2224,8 +2387,7 @@ class AssistantDock(QDockWidget):
         top.addWidget(self.model_box, 1)
         top.addWidget(self.effort_box)
         top.addWidget(self.key_btn)
-        top.addWidget(self.auto_btn)
-        # One height across the row: the Auto button's popup indicator left it a few
+        # One height across the rows: the Auto button's popup indicator left it a few
         # pixels shorter than Key… and the boxes.
         row_h = max(
             w.sizeHint().height()
@@ -2234,7 +2396,25 @@ class AssistantDock(QDockWidget):
         for w in (self.model_box, self.effort_box, self.key_btn, self.auto_btn):
             w.setFixedHeight(row_h)
         v.addLayout(top)
+        # The modes' own row, as the native header's third: Auto on the left, the
+        # context chip on the right. The row is what makes Auto legible beside the
+        # chip, and the chip (Ignored) adds nothing to the dock's least width.
+        modes = QHBoxLayout()
+        modes.setSpacing(5)
+        modes.addWidget(self.auto_btn)
+        modes.addStretch(1)
+        self.context_btn = _ContextChip()
+        self.context_btn.setObjectName("context_chip")
+        self.context_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.context_btn.setToolTip("Inspect attached context & privacy")
+        self.context_btn.clicked.connect(self.show_context)
+        modes.addWidget(self.context_btn)
+        v.addLayout(modes)
+        self._refresh_context_chip()
         self.view = ChatView()
+        #: The empty conversation's welcome (``_show_welcome``); None once a message
+        #: has gone in.
+        self._welcome: _Welcome | None = None
         v.addWidget(self.view, 1)
         #: The line that turns while the model works (``ChatView.working``), above the box
         #: written in.
@@ -2306,15 +2486,16 @@ class AssistantDock(QDockWidget):
         # agent whether or not it is found yet, so nothing is redrawn).
         if not all(assistant_cli.find_cli(cmd) for cmd, _ in assistant_cli.AGENTS.values()):
             assistant_cli.login_path_in_background()
-        self.view.note(
-            "The Assistant reads what the window holds and runs its steps. It proposes a "
-            "target and predictors as a card; nothing is applied until you click Apply."
-        )
+        self._show_welcome()
 
     # -- the box written in -----------------------------------------------------------
     def _style_composer(self, look: Look) -> None:
         self.composer_box.setStyleSheet(composer_sheet(look))
         self.composer.setFont(look.font())
+        if hasattr(self, "context_btn"):
+            self._style_context_chip(look)
+        if self._welcome is not None:
+            self._welcome.style_look(look)
         self._fit_input()
 
     def _fit_input(self) -> None:
@@ -2340,6 +2521,9 @@ class AssistantDock(QDockWidget):
         self.composer.setPlaceholderText(text or INPUT_PLACEHOLDER)
 
     def _step_ended(self) -> None:
+        # A step the analyst ran changes what the chip names (the table a model was
+        # trained from) and what the welcome offers: both written again.
+        self._refresh_context_chip()
         if not self.busy() and self.messages_sent():
             self._say_tokens()
             self._suggest(suggested_message(self.win, self.tools.called))
@@ -2564,6 +2748,13 @@ class AssistantDock(QDockWidget):
             not self._is_agent() and ":" in name and bool(_NAME.match(provider))
         )
 
+    def _model_name_start(self) -> None:
+        """The model box's line at its start: a name wider than the box reads from its
+        first letters, as the native header's chip does, not from its tail."""
+        edit = self.model_box.lineEdit()
+        if edit is not None:
+            edit.setCursorPosition(0)
+
     def _model_chosen(self, name: str) -> None:
         """Add a server… (the list's last item) opens its dialog; every other choice is
         the model Cancel puts back, and is remembered as before."""
@@ -2714,6 +2905,182 @@ class AssistantDock(QDockWidget):
         agent = self._agents.get(self.model_box.currentText())
         return agent[0] if agent else self.model_box.currentText().strip().partition(":")[0]
 
+    def context_label(self) -> str:
+        """The chip's English text, as the native header's chip names it (contextLabel,
+        AssistantModels.swift:1759): the table open and its target."""
+        win = self.win
+        if win.df_raw is None:
+            table = "Table: none"
+        else:
+            source = getattr(win, "_data_path", None)
+            table = "Table: " + (os.path.basename(source) if source else "open")
+        return table + " · target: " + (self._target() or "none")
+
+    def _target(self) -> str:
+        """The target column chosen in the window, if there is one."""
+        combo = getattr(self.win, "target_combo", None)
+        try:
+            return combo.currentText().strip() if combo is not None else ""
+        except RuntimeError:  # the window's own widget, already gone
+            return ""
+
+    def _refresh_context_chip(self) -> None:
+        """Write the chip again: the table, its target and the fit change under it as
+        the analyst works (the window calls this as a step ends, and the panel when it
+        opens)."""
+        btn = getattr(self, "context_btn", None)
+        if btn is not None:
+            btn.set_full_text(self.context_label())
+        welcome = getattr(self, "_welcome", None)
+        if welcome is not None:
+            welcome.set_prompts(self.welcome_prompts())
+
+    def _style_context_chip(self, look: Look) -> None:
+        """The chip in the conversation's palette: an inset pill with muted text, as
+        the native header draws it (Theme.inset, Theme.mutedText)."""
+        c = QColor.name
+        self.context_btn.setStyleSheet(
+            f"QToolButton#context_chip {{ background: {c(look.hover)};"
+            f" color: {c(look.muted)}; border: none; border-radius: 6px;"
+            f" padding: 2px 7px; }}"
+            f"QToolButton#context_chip:hover {{ color: {c(look.text)}; }}"
+        )
+        self.context_btn.setFont(look.font(look.small))
+
+    def welcome_prompts(self) -> list[str]:
+        """The welcome's questions for what the window holds, the native window's own
+        choice (welcomePrompts, AssistantModels.swift:1046): the way in, the table's
+        columns, the set-up, or the fit."""
+        if self.win.df_raw is None:
+            return [
+                "What data do I need to train a model?",
+                "Summarize what the current workspace holds.",
+                "How do I choose a target and predictors?",
+            ]
+        if not self._target():
+            return [
+                "Inspect the table and propose a target and predictors.",
+                "Which meteorological covariates should I use?",
+                "Summarize the table's coverage and gaps.",
+            ]
+        if getattr(self.win, "model", None) is None:
+            return [
+                "Train the model with this set-up and read the fit.",
+                "Which predictors carry most of the signal?",
+                "Say what would improve this fit.",
+            ]
+        return [
+            "Read the fit and say what would improve it.",
+            "Normalise the record with this model.",
+            "Decompose the emission signal and summarize the trend.",
+        ]
+
+    def _show_welcome(self) -> None:
+        """The welcome in an empty conversation: what the assistant reads, and the
+        questions this window's state offers (a click fills the box, sends nothing)."""
+        if self._welcome is not None:
+            self._welcome.set_prompts(self.welcome_prompts())
+            return
+        welcome = _Welcome(self.view.look)
+        welcome.set_prompts(self.welcome_prompts())
+        welcome.chosen.connect(self._fill_from_welcome)
+        self._welcome = welcome
+        self.view.welcome(welcome)
+
+    def _hide_welcome(self) -> None:
+        """Taken out as the first message goes in (the native panel's `messages.isEmpty`
+        switch)."""
+        if self._welcome is None:
+            return
+        self.view._lay.removeWidget(self._welcome)
+        self._welcome.deleteLater()
+        self._welcome = None
+
+    def _fill_from_welcome(self, question: str) -> None:
+        self.composer.setPlainText(question)
+        self.composer.setFocus()
+        self.composer.moveCursor(QTextCursor.MoveOperation.End)
+
+    def show_context(self) -> None:
+        """The chip's dialog: what the assistant is told of the window and the consent
+        it sends it under (the native panel's AssistantContextPopover)."""
+        win = self.win
+        provider = self._provider()
+        local = provider in LOCAL
+        keys = dataset_keys(win)
+        consented = not local and bool(keys) and all(
+            (provider, key) in self.consented for key in keys
+        )
+        look = self.view.look
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Attached context & privacy")
+        v = QVBoxLayout(dlg)
+        v.setSpacing(8)
+        title = QLabel("Attached context & privacy")
+        title.setStyleSheet("font-weight: 600;")
+        v.addWidget(title)
+        if win.df_raw is not None:
+            detail = " · ".join(
+                [
+                    os.path.basename(getattr(win, "_data_path", "") or "") or "open, unsaved",
+                    f"{int(win.df_raw.shape[0])} rows",
+                    f"{int(win.df_raw.shape[1])} columns",
+                ]
+            )
+        else:
+            detail = "No dataset open"
+        rows = [
+            ("Dataset", detail),
+            ("Active results", "a trained model is on screen" if win.results else "None"),
+            ("Target", self._target() or "None"),
+        ]
+        for label, value in rows:
+            row = QHBoxLayout()
+            name = QLabel(label + ":")
+            name.setStyleSheet(f"color: {QColor.name(look.muted)};")
+            name.setMinimumWidth(88)
+            val = QLabel(value)
+            val.setWordWrap(True)
+            row.addWidget(name)
+            row.addWidget(val, 1)
+            v.addLayout(row)
+        heading = QLabel("Provider data consent")
+        heading.setStyleSheet("font-weight: 600;")
+        v.addWidget(heading)
+        consent = QLabel(
+            "Local — nothing leaves this machine"
+            if local
+            else ("Approved for this dataset" if consented else "Will ask before sending")
+        )
+        consent.setStyleSheet(
+            f"color: {QColor.name(look.ok if local or consented else look.muted)};"
+        )
+        v.addWidget(consent)
+        note = QLabel(
+            "Summary readings only — raw concentration and uncertainty matrices never "
+            "leave this machine."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {QColor.name(look.muted)};")
+        v.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        if consented:
+            revoke = QPushButton("Revoke")
+
+            def revoke_consent() -> None:
+                for key in keys:
+                    self.consented.discard((provider, key))
+                dlg.accept()
+
+            revoke.clicked.connect(revoke_consent)
+            buttons.addWidget(revoke)
+        close = QPushButton("Close")
+        close.clicked.connect(dlg.accept)
+        buttons.addWidget(close)
+        v.addLayout(buttons)
+        dlg.exec()
+
     def _confirm(self, title: str, text: str) -> bool:
         box = QMessageBox.StandardButton
         # No is the default: the Enter that sent the message must not also consent.
@@ -2802,6 +3169,7 @@ class AssistantDock(QDockWidget):
     def _dispatch(self, text: str, typed: bool) -> None:
         """One message to the model: the analyst's own (*typed*), or one the window asks
         (``task``, in the language of the chat)."""
+        self._hide_welcome()
         model = None
         if not self._is_agent():
             try:
@@ -3020,7 +3388,11 @@ class AssistantDock(QDockWidget):
         self._typed_at, self._typed_draft = None, ""
         self.tools._readings.clear()
         self._close_cli()
+        # The view's clear takes the welcome widget with the messages: the reference is
+        # dropped first, and the welcome put back for the new, empty conversation.
+        self._welcome = None
         self.view.clear()
+        self._show_welcome()
         self.status.setText("")
         self._suggest("")
 
