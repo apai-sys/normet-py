@@ -30,6 +30,24 @@ struct UXAndChartTests {
             ]))
     }
 
+    @Test @MainActor func the_palette_greys_the_commands_their_page_cannot_run() {
+        let model = AppModel()
+        let fresh = PaletteCatalog.commands(model)
+        // An empty window lists the fit steps but greys them; opening a table
+        // and the assistant actions are live without any input.
+        #expect(fresh.first { $0.id == "act-train" }?.enabled == false)
+        #expect(fresh.first { $0.id == "act-normalise" }?.enabled == false)
+        #expect(fresh.first { $0.id == "act-export" }?.enabled == false)
+        #expect(fresh.first { $0.id == "act-export-table" }?.enabled == false)
+        #expect(fresh.first { $0.id == "act-open" }?.enabled == true)
+        #expect(fresh.first { $0.id == "act-assistant" }?.enabled == true)
+        // A table alone arms its export; a result export still waits for a result.
+        model.tablePath = "/tmp/normet-palette-test.csv"
+        let loaded = PaletteCatalog.commands(model)
+        #expect(loaded.first { $0.id == "act-export-table" }?.enabled == true)
+        #expect(loaded.first { $0.id == "act-export" }?.enabled == false)
+    }
+
     @Test func chart_lookup_clamps_indices_and_formats_iso_readout() throws {
         let raw = try JSONDecoder().decode(
             JSONValue.self,

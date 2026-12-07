@@ -361,6 +361,20 @@ enum Snapshot {
             try? png.write(to: url.appendingPathComponent(name))
             written += 1
         }
+        // The ⌘K sheet, drawn beside the panels so a snapshot reads what the
+        // palette offers and which of it is greyed for want of a table or a
+        // result.
+        if let png = renderPNG(CommandPalette(model: model), size: CGSize(width: 560, height: 440)) {
+            try? png.write(to: url.appendingPathComponent("97_palette.png"))
+            written += 1
+        }
+        // The same sheet filtered to the two exports: one has a result to
+        // write and one has not, so the still shows a live row beside a greyed.
+        let exportPalette = CommandPalette(model: model, query: "export")
+        if let png = renderPNG(exportPalette, size: CGSize(width: 560, height: 440)) {
+            try? png.write(to: url.appendingPathComponent("96_palette_export.png"))
+            written += 1
+        }
         // The two popovers the demo's header opens, drawn beside the panel so a
         // snapshot shows what the transcript's history and context chips reveal.
         if assistantDemo {
