@@ -1251,10 +1251,11 @@ def _angle_distance_matrix(dx: np.ndarray, dy: np.ndarray, backend: str = "pytho
     norms = np.hypot(vx, vy)
     n_traj = int(vx.shape[0])
     if backend == "rust":
-        from ..utils._rust import rust_core
+        from ..utils._rust import call_reducing, rust_core
 
         core = rust_core()
-        flat = core.angle_distances(
+        flat = call_reducing(
+            core.angle_distances,
             np.ascontiguousarray(vx, dtype=float),
             np.ascontiguousarray(vy, dtype=float),
             np.ascontiguousarray(norms, dtype=float),

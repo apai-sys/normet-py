@@ -73,7 +73,8 @@ def _import_foundation() -> tuple[Any, Any]:
     except ImportError as err:  # pragma: no cover - depends on optional extra
         raise ImportError(
             "Chronos foundation dependencies not installed. "
-            "Install with `pip install chronos-forecasting torch`."
+            "Install with `pip install 'normet[foundation]'` "
+            "(chronos-forecasting>=3.0 and torch>=2.7)."
         ) from err
     return torch, Chronos2Pipeline
 

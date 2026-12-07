@@ -637,6 +637,8 @@ def test_cli_decompose_passes_groups_attribution_and_interactions(
     class _Interactions:
         decomposition = frame
         summary = pd.DataFrame({"term": ["ws"], "kind": ["main"], "mean": [1.0]})
+        std_matrix = pd.DataFrame({"ws": [1.0]}, index=["ws"])
+        mean_matrix = pd.DataFrame({"ws": [1.0]}, index=["ws"])
 
     def fake_interactions(*args: object, **kwargs: object) -> _Interactions:
         seen.clear()
@@ -668,6 +670,8 @@ def test_cli_decompose_passes_groups_attribution_and_interactions(
     assert result.exit_code == 0, result.output
     assert seen["groups"] == {"wind": ["ws"], "thermo": ["t2m"]}
     assert summary.exists()
+    assert (tmp_path / "summary_std_matrix.csv").exists()
+    assert (tmp_path / "summary_mean_matrix.csv").exists()
 
 
 def test_cli_do_all_rejects_markov_without_block_hours(tmp_path) -> None:

@@ -543,11 +543,7 @@ def _post_stream(
                 return None
         except urllib.error.HTTPError as e:
             text = e.read()[:600].decode("utf-8", "replace")
-            if (
-                not received_any
-                and e.code in (429, 500, 502, 503, 504, 529)
-                and attempt < retries
-            ):
+            if not received_any and e.code in (429, 500, 502, 503, 504, 529) and attempt < retries:
                 time.sleep(min(60.0, 2.0 * 2**attempt))
                 continue
             raise RuntimeError(f"{url}: HTTP {e.code}: {text}") from None
@@ -802,9 +798,7 @@ class Model:
         reply.reasoning = thinking
         return reply
 
-    def _anthropic(
-        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
-    ) -> Reply:
+    def _anthropic(self, system: str, messages: list[dict[str, Any]], tools: list[Tool]) -> Reply:
         body = self._anthropic_body(system, messages, tools)
         r = _post(
             self.base_url + "/v1/messages",
@@ -949,9 +943,7 @@ class Model:
             else:
                 images: list[Any] = []
                 for r in m["results"]:
-                    out.append(
-                        {"role": "tool", "tool_call_id": r["id"], "content": r["text"]}
-                    )
+                    out.append({"role": "tool", "tool_call_id": r["id"], "content": r["text"]})
                     images += r.get("images") or []
                 if images:  # a tool message holds no image
                     img_parts: list[dict[str, Any]] = [
@@ -1013,9 +1005,7 @@ class Model:
         reply.reasoning = msg.get("reasoning_content") or msg.get("reasoning")
         return reply
 
-    def _openai(
-        self, system: str, messages: list[dict[str, Any]], tools: list[Tool]
-    ) -> Reply:
+    def _openai(self, system: str, messages: list[dict[str, Any]], tools: list[Tool]) -> Reply:
         body = self._openai_body(system, messages, tools)
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         r = _post(self.base_url + "/chat/completions", body, headers)
@@ -1126,10 +1116,7 @@ class Model:
 def _image_spec(item: Any) -> tuple[str, str]:
     """Normalize an image entry (raw base64 PNG, data URL, or dict) to (media_type, b64)."""
     if isinstance(item, dict):
-        mt = (
-            str(item.get("media_type") or item.get("mime") or "image/png").strip()
-            or "image/png"
-        )
+        mt = str(item.get("media_type") or item.get("mime") or "image/png").strip() or "image/png"
         raw = str(item.get("data") or item.get("data_url") or "").strip()
         if raw.startswith("data:") and ";base64," in raw:
             head, _, b64 = raw.partition(";base64,")

@@ -34,6 +34,18 @@ def test_kernel_matches_the_python_row_loop(rows: int, k: int) -> None:
     assert _crps_rows_rust(q, list(levels), y) == _crps_rows(q, list(levels), y)
 
 
+def test_kernel_matches_python_on_rows_longer_than_the_numpy1_buffer() -> None:
+    """A row with more than 8192 distinct values sums more than 8192 segments,
+    where numpy 1.x and 2.x reduce in different orders; the kernel follows the
+    installed numpy and stays bit-identical."""
+    rng = np.random.default_rng(9002)
+    k = 9002
+    levels = np.sort(rng.uniform(0.0001, 0.9999, k))
+    q = np.sort(rng.normal(10.0, 2.0, (3, k)), axis=1)
+    y = rng.normal(10.0, 3.0, 3)
+    assert _crps_rows_rust(q, list(levels), y) == _crps_rows(q, list(levels), y)
+
+
 @pytest.mark.parametrize("rows, k", [(20, 6), (400, 80)])
 def test_samples_backend_matches_default(rows: int, k: int) -> None:
     rng = np.random.default_rng(rows * 10 + k)

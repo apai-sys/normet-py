@@ -234,11 +234,12 @@ def _crps_rows_rust(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
     summation for each row's segment integral and accumulates the rows in the
     same order. Requires ``normet_rust`` (``rust/normet-python``).
     """
-    from ..utils._rust import rust_core
+    from ..utils._rust import call_reducing, rust_core
 
     core = rust_core()
     return float(
-        core.crps_rows(
+        call_reducing(
+            core.crps_rows,
             np.ascontiguousarray(q, dtype=float),
             np.ascontiguousarray(levels, dtype=float),
             np.ascontiguousarray(y, dtype=float),

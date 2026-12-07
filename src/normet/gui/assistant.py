@@ -2223,9 +2223,7 @@ class _Welcome(QWidget):
         words = QVBoxLayout()
         words.setSpacing(2)
         self.title = QLabel("Ask about your analysis")
-        self.subtitle = QLabel(
-            "Reads the active table, fits and results through normet's tools."
-        )
+        self.subtitle = QLabel("Reads the active table, fits and results through normet's tools.")
         self.subtitle.setWordWrap(True)
         words.addWidget(self.title)
         words.addWidget(self.subtitle)
@@ -2242,8 +2240,7 @@ class _Welcome(QWidget):
         c = QColor.name
         self.tile.setFont(look.font(16))
         self.tile.setStyleSheet(
-            f"background: {c(look.hover)}; color: {c(look.accent)};"
-            f" border-radius: 8px;"
+            f"background: {c(look.hover)}; color: {c(look.accent)}; border-radius: 8px;"
         )
         self.title.setFont(look.font(14, bold=True))
         self.title.setStyleSheet(f"color: {c(look.text)};")
@@ -3008,8 +3005,8 @@ class AssistantDock(QDockWidget):
         provider = self._provider()
         local = provider in LOCAL
         keys = dataset_keys(win)
-        consented = not local and bool(keys) and all(
-            (provider, key) in self.consented for key in keys
+        consented = (
+            not local and bool(keys) and all((provider, key) in self.consented for key in keys)
         )
         look = self.view.look
         dlg = QDialog(self)

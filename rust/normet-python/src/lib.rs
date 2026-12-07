@@ -10,11 +10,12 @@ use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods}
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use normet_core::angle_distance_matrix as core_angle_matrix;
-use normet_core::crps_rows as core_crps_rows;
+use normet_core::angle_distance_matrix_chunked as core_angle_matrix;
+use normet_core::crps_rows_chunked as core_crps_rows;
 use normet_core::theil_sen_interval as core_theil_sen;
 use normet_core::theil_sen_interval_with_config as core_theil_sen_cfg;
 use normet_core::TheilSenConfig;
+use normet_core::NUMPY1_REDUCE_CHUNK;
 
 /// Theil-Sen slope and Sen (1968) interval from `(x, y, z_alpha)`.
 ///
@@ -81,14 +82,17 @@ fn theil_sen_interval_cfg(
 ///
 /// The Python wrapper masks non-finite rows and converts to contiguous
 /// float64 before calling; `levels` are the host's own floats, so the
-/// interval weights match the pure-Python scorer bit for bit.
+/// interval weights match the pure-Python scorer bit for bit. `reduce_chunk`
+/// is the host numpy's reduction chunk for each row's segment sum (8192 on
+/// numpy 1.x, `0` for numpy 2.4's single tree); the wrapper probes it.
 #[pyfunction]
-#[pyo3(signature = (values, levels, obs))]
+#[pyo3(signature = (values, levels, obs, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
 fn crps_rows(
     py: Python<'_>,
     values: PyReadonlyArray2<'_, f64>,
     levels: PyReadonlyArray1<'_, f64>,
     obs: PyReadonlyArray1<'_, f64>,
+    reduce_chunk: usize,
 ) -> PyResult<f64> {
     let shape = values.shape();
     let (n_rows, n_levels) = (shape[0], shape[1]);
@@ -101,7 +105,7 @@ fn crps_rows(
     let ob = obs
         .as_slice()
         .map_err(|e| PyValueError::new_err(format!("obs must be contiguous: {e}")))?;
-    py.detach(|| core_crps_rows(vals, n_rows, n_levels, lev, ob))
+    py.detach(|| core_crps_rows(vals, n_rows, n_levels, lev, ob, reduce_chunk))
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -111,13 +115,16 @@ fn crps_rows(
 /// blocks; the host computes the norms with `np.hypot`, so both backends
 /// share the same bits. Returns the flat row-major `(n_traj, n_traj)`
 /// symmetric matrix with a zero diagonal; the Python wrapper reshapes it.
+/// `reduce_chunk` is the host numpy's reduction chunk for each pair's mean,
+/// as for `crps_rows`.
 #[pyfunction]
-#[pyo3(signature = (vx, vy, norms))]
+#[pyo3(signature = (vx, vy, norms, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
 fn angle_distances<'py>(
     py: Python<'py>,
     vx: PyReadonlyArray2<'py, f64>,
     vy: PyReadonlyArray2<'py, f64>,
     norms: PyReadonlyArray2<'py, f64>,
+    reduce_chunk: usize,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let shape = vx.shape();
     let (n_traj, n_steps) = (shape[0], shape[1]);
@@ -138,7 +145,8 @@ fn angle_distances<'py>(
     let flat = py
         .detach(|| {
             let mut out = vec![0.0_f64; n_traj * n_traj];
-            core_angle_matrix(vx_s, vy_s, norms_s, n_traj, n_steps, &mut out).map(|()| out)
+            core_angle_matrix(vx_s, vy_s, norms_s, n_traj, n_steps, reduce_chunk, &mut out)
+                .map(|()| out)
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyArray1::from_vec(py, flat))
