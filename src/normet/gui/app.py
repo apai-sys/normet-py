@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     from .main_window import MainWindow
 
     window = MainWindow()
-    window.start_layout()  # panel folded, Assistant open
+    window.start_layout()  # panel out, Assistant closed
     window.show()
     if splash is not None:
         splash.finish(window)  # type: ignore[attr-defined]

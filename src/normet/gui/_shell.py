@@ -454,13 +454,14 @@ class ShellMixin(QMainWindow):
         self.panel_btn.setText("◀ Collapse Panel" if show else "▶ Expand Panel")
 
     def start_layout(self) -> None:
-        """The layout the window opens in: the parameter panel
-        folded away and the Assistant beside the results. Expand Panel (Ctrl+B)
-        brings the panel back; View → Assistant closes the Assistant."""
-        self.toggle_panel(False)
-        self.show_assistant()
-        width = max(self.assistant.minimumSizeHint().width(), 400)
-        self.resizeDocks([self.assistant], [width], Qt.Orientation.Horizontal)
+        """The layout the window opens in: the parameter panel out and the
+        Assistant closed, the analysis-first arrangement the native window
+        opens with (the UI audit, 2026-12-07). Collapse Panel (Ctrl+B) folds
+        the panel; View → Assistant opens the Assistant when wanted. The
+        old opening, panel folded and the Assistant 400 px wide beside the
+        results, hid the first daily action and cost every launch an expand."""
+        self.toggle_panel(True)
+        self.assistant.hide()
 
     def show_assistant(self) -> None:
         self.assistant.show()
