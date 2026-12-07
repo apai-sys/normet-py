@@ -111,12 +111,16 @@ RUN_BUTTON_STYLE = (
 
 #: Checkable "filter" button — unmistakably highlighted while pressed/active,
 #: for one-click select-all/deselect-all toggles (e.g. "Time variables").
+#: The checked fill is the window's accent, as a native toggle's is, and follows
+#: the theme through its palette roles; it used to be a fixed blue with white
+#: text, which sat apart from the accent and did not follow a dark window (the
+#: 2026-12-07 UI audit, finding 18).
 TOGGLE_BUTTON_STYLE = """
 QPushButton:checked {
-    background-color: #2c7bb6;
-    color: white;
+    background-color: palette(highlight);
+    color: palette(highlighted-text);
     font-weight: 600;
-    border: 1px solid #1f5a86;
+    border: 1px solid palette(highlight);
 }
 """
 

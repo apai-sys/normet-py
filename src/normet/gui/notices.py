@@ -11,8 +11,26 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-#: A notice's kind and the colour of its bar: the verdict banners' own.
-KINDS = {"info": "#0a84ff", "warn": "#ff9500", "fail": "#ff3b30"}
+from .theme import is_dark_mode, theme_manager
+
+#: A notice's kind and the colour of its bar, per theme: the light window's
+#: system blue, amber and red, and the lighter inks of its dark theme. The fixed
+#: #ff3b30 used for every window clipped against the dark background (the
+#: 2026-12-07 UI audit, finding 18).
+KINDS = {
+    "info": ("#007aff", "#0a84ff"),
+    "warn": ("#ff9500", "#ffb340"),
+    "fail": ("#ff3b30", "#ff6961"),
+}
+
+
+def notice_color(kind: str, dark: bool | None = None) -> str:
+    """The notice bar's ink for *kind* in the window's theme; None asks the system."""
+    if dark is None:
+        dark = is_dark_mode()
+    light, dark_hex = KINDS.get(kind, KINDS["info"])
+    return dark_hex if dark else light
+
 
 Action = tuple[str, Callable[[], object]]
 
@@ -34,12 +52,8 @@ class NoticeBar(QFrame):
         self.key, self.kind = key, kind
         self._on_close = on_close
         self.setObjectName("notice")
-        c = QColor(KINDS.get(kind, KINDS["info"]))
-        # A tint of its colour over the window's own background, light or dark alike.
-        self.setStyleSheet(
-            f"#notice {{ background: rgba({c.red()}, {c.green()}, {c.blue()}, 34);"
-            f" border-left: 3px solid {c.name()}; }}"
-        )
+        theme_manager().themeChanged.connect(self._paint)
+        self._paint(theme_manager().dark)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 4, 4, 4)
         lay.setSpacing(8)
@@ -60,6 +74,15 @@ class NoticeBar(QFrame):
         self.close_btn.setToolTip("Close this notice")
         self.close_btn.clicked.connect(self.close_notice)
         lay.addWidget(self.close_btn)
+
+    def _paint(self, dark: bool) -> None:
+        """The bar in the window's theme: a tint of its colour over the window's own
+        background, with the kind's ink on its left edge."""
+        c = QColor(notice_color(self.kind, dark))
+        self.setStyleSheet(
+            f"#notice {{ background: rgba({c.red()}, {c.green()}, {c.blue()}, 34);"
+            f" border-left: 3px solid {c.name()}; }}"
+        )
 
     def close_notice(self) -> None:
         self.hide()
