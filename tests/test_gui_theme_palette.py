@@ -308,7 +308,15 @@ def test_checked_filter_buttons_wear_the_window_accent(qapp):
     dark.setColor(QPalette.ColorRole.Highlight, QColor("#0a84ff"))
 
     def centre(btn):
-        return btn.grab().toImage().pixelColor(45, 15).name()
+        return btn.grab().toImage().pixelColor(45, 15)
+
+    def near(colour, expected):
+        # The Linux CI runner's raster rounds the fill one step off (#2c7bb7 for
+        # #2c7bb6, 2026-12-07); the light and dark accents differ by far more.
+        want = QColor(expected)
+        return all(
+            abs(a - b) <= 2 for a, b in zip(colour.getRgb()[:3], want.getRgb()[:3], strict=True)
+        )
 
     try:
         qapp.setPalette(light)
@@ -318,12 +326,12 @@ def test_checked_filter_buttons_wear_the_window_accent(qapp):
         btn.resize(90, 30)
         btn.show()
         qapp.processEvents()
-        assert centre(btn) == "#2c7bb6"
+        assert near(centre(btn), "#2c7bb6"), centre(btn).name()
 
         qapp.setPalette(dark)
         _refresh_widget_palettes()
         qapp.processEvents()
-        assert centre(btn) == "#0a84ff"
+        assert near(centre(btn), "#0a84ff"), centre(btn).name()
         btn.close()
     finally:
         qapp.setPalette(was)
