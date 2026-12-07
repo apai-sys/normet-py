@@ -267,3 +267,61 @@ def test_toolbar_icons_follow_the_theme(qapp):
     assert ink() > 200  # light icons on a dark bar
     theme.theme_manager().themeChanged.emit(False)
     assert ink() < 80  # and dark again on a light one
+
+
+def test_checked_filter_buttons_wear_the_window_accent(qapp):
+    """A select-all toggle's checked fill is the palette's highlight -- the system
+    accent -- and follows a theme switch. It used to be a fixed #2c7bb6 with white
+    text, apart from the accent and unchanged on a dark window (the 2026-12-07 UI
+    audit, finding 18)."""
+    from PySide6.QtGui import QColor, QPalette
+
+    from normet.gui._widgets import TOGGLE_BUTTON_STYLE, toggle_button
+    from normet.gui.theme import _refresh_widget_palettes
+
+    assert "#2c7bb6" not in TOGGLE_BUTTON_STYLE
+    assert "#1f5a86" not in TOGGLE_BUTTON_STYLE
+
+    was = QPalette(qapp.palette())
+    light = QPalette(was)
+    light.setColor(QPalette.ColorRole.Highlight, QColor("#2c7bb6"))
+    light.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    dark = QPalette(light)
+    dark.setColor(QPalette.ColorRole.Highlight, QColor("#0a84ff"))
+
+    def centre(btn):
+        return btn.grab().toImage().pixelColor(45, 15).name()
+
+    try:
+        qapp.setPalette(light)
+        _refresh_widget_palettes()
+        btn = toggle_button("All")
+        btn.setChecked(True)
+        btn.resize(90, 30)
+        btn.show()
+        qapp.processEvents()
+        assert centre(btn) == "#2c7bb6"
+
+        qapp.setPalette(dark)
+        _refresh_widget_palettes()
+        qapp.processEvents()
+        assert centre(btn) == "#0a84ff"
+        btn.close()
+    finally:
+        qapp.setPalette(was)
+        _refresh_widget_palettes()
+
+
+def test_notice_bars_recolour_with_the_theme(qapp):
+    """A notice's bar takes its kind's ink for the window's theme, and an open bar
+    is repainted when the theme changes (2026-12-07 UI audit, finding 18)."""
+    from normet.gui import theme
+    from normet.gui.notices import KINDS, NoticeBar
+
+    bar = NoticeBar("no time", "One row has no time.", kind="fail")
+    theme.theme_manager().themeChanged.emit(False)
+    assert f"border-left: 3px solid {KINDS['fail'][0]}" in bar.styleSheet()
+    theme.theme_manager().themeChanged.emit(True)
+    assert f"border-left: 3px solid {KINDS['fail'][1]}" in bar.styleSheet()
+    bar.close()
+    theme.theme_manager().themeChanged.emit(False)
