@@ -401,10 +401,11 @@ def ca_bundle() -> None:
 
 
 def is_loopback_url(url: str) -> bool:
-    """True when *url* targets this machine's loopback interface (localhost,
-    *.localhost, 127.0.0.0/8, ::1, or IPv4-mapped loopback). An external HTTP proxy
-    cannot reach a client's own loopback port, so local model servers and SSH
-    forwards must connect directly even when HTTP_PROXY is set (cume 2026-12-05)."""
+    """True when *url* targets this machine's loopback interface (``localhost``,
+    ``*.localhost``, ``127.0.0.0/8``, ``::1``, or IPv4-mapped loopback). An external
+    HTTP proxy cannot reach a client's own loopback port, so local model servers and
+    SSH forwards must connect directly even when ``HTTP_PROXY`` is set (cume
+    2026-12-05)."""
     host = (urllib.parse.urlsplit(str(url)).hostname or "").rstrip(".").lower()
     if not host:
         return False
