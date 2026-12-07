@@ -108,13 +108,17 @@ class Card(QFrame):
         sub = QLabel()
         sub.setStyleSheet("color: palette(placeholder-text); font-size: 11px;")
         sub.setToolTip(line)
-        # One line each, cut short with … where too long, the whole in the tooltip --
-        # translated first, then cut (uilang.set_elided): cut first, the English matched
-        # no translation and stayed English.
+        # The name on one line, cut with … where too long (the whole in the tooltip);
+        # the description under it over two lines, the audit's finding (2026-12-07):
+        # a fixed two-line height, because a wrapped label in a box laid out by its
+        # contents is given its one-line height and its second line cut off.
         inner = CARD_WIDTH - 28
         uilang.set_elided(b, text, inner)
         sub.ensurePolished()
-        uilang.set_elided(sub, line, inner)
+        sub.setWordWrap(True)
+        sub.setText(line)
+        sub.setFixedWidth(inner)
+        sub.setFixedHeight(2 * sub.fontMetrics().lineSpacing())
         n = self._lay.count() - 1  # before the stretch
         self._lay.insertWidget(n, b)
         self._lay.insertWidget(n + 1, sub)
