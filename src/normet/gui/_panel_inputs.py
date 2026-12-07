@@ -15,11 +15,12 @@ import logging
 import os
 
 import pandas as pd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -537,6 +538,7 @@ class InputsMixin(QMainWindow):
 
     def _ingest(self, df: pd.DataFrame, label: str) -> None:
         self.df_raw = self.df_loaded = df
+        self._refresh_title()
         self.exclusions = []
         self._met_attachments = []
         self._benchmark = None
@@ -658,13 +660,71 @@ class InputsMixin(QMainWindow):
             u.toLocalFile().lower().endswith(TABLE_SUFFIXES) for u in md.urls()
         ):
             event.acceptProposedAction()
+            self._show_drop_overlay()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._hide_drop_overlay()
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: N802
+        self._hide_drop_overlay()
         for u in event.mimeData().urls():
             p = u.toLocalFile()
             if p.lower().endswith(TABLE_SUFFIXES):
                 self.load_csv(p, remember=True)
                 break
+
+    def _show_drop_overlay(self) -> None:
+        """The dashed target the native shell draws while a table is dragged in
+        (DropOverlay, Shell.swift): without it the window gives no sign that the drop
+        will open anything, or what it accepts."""
+        overlay = getattr(self, "_drop_overlay_widget", None)
+        if overlay is None:
+            overlay = QFrame(self)
+            overlay.setObjectName("dropOverlay")
+            overlay.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+            )
+            v = QVBoxLayout(overlay)
+            v.addStretch(1)
+            tile = QLabel("⤓")
+            tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tile.setFixedSize(56, 56)
+            tile.setStyleSheet(
+                "background: palette(highlight); color: palette(highlighted-text);"
+                " font-size: 22pt; border-radius: 12px;"
+            )
+            row = QHBoxLayout()
+            row.addStretch(1)
+            row.addWidget(tile)
+            row.addStretch(1)
+            v.addLayout(row)
+            text = QLabel("Drop a table to open it")
+            text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            text.setStyleSheet("font-size: 15pt; font-weight: 600;")
+            v.addWidget(text)
+            v.addStretch(1)
+            overlay.setStyleSheet(
+                "QFrame#dropOverlay { background: palette(base);"
+                " border: 2px dashed palette(highlight); border-radius: 10px; }"
+            )
+            self._drop_overlay_widget = overlay
+        # The detail area, as the native overlay's: the tabs over the settings panel,
+        # not the menus or the toolbar.
+        tabs = getattr(self, "tabs", None)
+        if tabs is not None:
+            origin = tabs.mapTo(self, QPoint(0, 0))
+            overlay.setGeometry(origin.x(), origin.y(), tabs.width(), tabs.height())
+        else:
+            central = self.centralWidget()
+            overlay.setGeometry(central.geometry() if central is not None else self.rect())
+        overlay.show()
+        overlay.raise_()
+
+    def _hide_drop_overlay(self) -> None:
+        overlay = getattr(self, "_drop_overlay_widget", None)
+        if overlay is not None:
+            overlay.hide()
 
     def _selected_features(self) -> list[str]:
         target = self.target_combo.currentText()

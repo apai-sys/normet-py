@@ -108,6 +108,8 @@ TEXTS = {
     "Placebo Space": "空间安慰剂",
     "Placebo Time": "时间安慰剂",
     "Uncertainty": "不确定性",
+    "untitled table": "未命名表格",
+    "Drop a table to open it": "拖放表格即可打开",
     "All Units": "全部单元",
     "Similarity": "相似度",
     "Spatial": "空间",

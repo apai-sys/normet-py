@@ -28,6 +28,7 @@ window's state and the order it is built in.
 from __future__ import annotations
 
 import logging
+import os
 
 import pandas as pd
 from PySide6.QtCore import QSettings
@@ -66,6 +67,24 @@ class MainWindow(
     StudiosMixin,
     ShellMixin,
 ):
+    def _refresh_title(self) -> None:
+        """The window names the panel in front and the table open, as the native
+        navigation title and subtitle do (Shell.swift:17-21) -- several analyses
+        open at once, and screenshots taken of them, stay tellable apart."""
+        from . import uilang
+
+        panel = ""
+        tabs = getattr(self, "tabs", None)
+        if tabs is not None:
+            panel = uilang.tr(tabs.tabText(tabs.currentIndex()))
+        path = getattr(self, "_data_path", None)
+        table = (
+            os.path.basename(path)
+            if path
+            else (uilang.tr("untitled table") if self.df_raw is not None else "")
+        )
+        self.setWindowTitle(" — ".join(p for p in ("Normet", panel, table) if p))
+
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Normet — meteorological normalisation & counterfactual toolkit")

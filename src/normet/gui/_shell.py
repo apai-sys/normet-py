@@ -351,6 +351,7 @@ class ShellMixin(QMainWindow):
         self.tabs.addTab(self.tab_roll, "Rolling")
         self.tab_pdp = CanvasTab("Compute PDP to see partial-dependence curves.")
         self.tabs.addTab(self.tab_pdp, "PDP")
+        self.tabs.currentChanged.connect(lambda _i=0: self._refresh_title())
         self._sync_welcome()
         return self.tabs
 
