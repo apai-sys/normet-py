@@ -176,4 +176,4 @@ logs/
 
 # The native macOS app
 dist/
-native-mac/NormetNative/.build/
+native-mac/Normet/.build/

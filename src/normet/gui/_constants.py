@@ -6,25 +6,12 @@ them without importing the window itself.
 
 from __future__ import annotations
 
-TIME_VARS = ("date_unix", "day_julian", "weekday", "hour")
+from ..utils.columns import MET_NAMES
 
-#: Column names auto-recognised as meteorological predictors.
-MET_DEFAULTS = {
-    "u10",
-    "v10",
-    "d2m",
-    "t2m",
-    "blh",
-    "sp",
-    "ssrd",
-    "tcc",
-    "tp",
-    "rh2m",
-    "ws",
-    "wd",
-    "temp",
-    "rh",
-    "pressure",
-}
+#: Column names auto-recognised as meteorological predictors.  Test a column with
+#: :func:`normet.utils.columns.is_met`, which also knows ``*_era5`` columns.
+MET_DEFAULTS = set(MET_NAMES)
+
+TIME_VARS = ("date_unix", "day_julian", "weekday", "hour")
 
 DOCS_URL = "https://github.com/apai-sys/normet-py"

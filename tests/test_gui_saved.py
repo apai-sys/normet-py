@@ -252,7 +252,9 @@ def test_a_session_script_comes_back_into_the_window(qapp, home, tmp_path):
         assert w.backend_combo.currentText() == "lightgbm" and w.norm_samples.value() == 5
         assert w.notices.get("restored") is not None
         text = methods_paragraph(w.methods_info(), "en")
-        assert "random search of 2 trials" in text and "mean of 5 predictions" in text
+        assert "random search of 2 trials" in text
+        # The script named no method, so the weather was not drawn at random.
+        assert "The rows were not drawn at random" in text and "mean of 5" not in text
     finally:
         w.close()
 

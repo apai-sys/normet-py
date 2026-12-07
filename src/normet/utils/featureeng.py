@@ -11,7 +11,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 import pandas as pd
@@ -604,6 +604,26 @@ def add_met_physics_features(
     return out
 
 
+@overload
+def screen_aq_data(
+    df: pd.DataFrame,
+    target: str,
+    *,
+    return_flags: Literal[False] = False,
+    **kwargs: Any,
+) -> pd.DataFrame: ...
+
+
+@overload
+def screen_aq_data(
+    df: pd.DataFrame,
+    target: str,
+    *,
+    return_flags: Literal[True],
+    **kwargs: Any,
+) -> tuple[pd.DataFrame, pd.DataFrame]: ...
+
+
 def screen_aq_data(
     df: pd.DataFrame,
     target: str,
@@ -617,6 +637,7 @@ def screen_aq_data(
     iqr_multiplier: float | None = None,
     group_col: str | None = None,
     return_flags: bool = False,
+    **kwargs: Any,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Screen air-quality observations and meteorology for QA/QC anomalies.
 

@@ -1334,3 +1334,117 @@ def test_conformal_effect_interval_survives_serially_correlated_effect_paths():
             out = conformal_effect_interval({"synthetic": frame}, cutoff, n_perm=1000)
             covered += int(out["low"] <= 0.0 <= out["high"])
         assert covered / reps >= floor, (n_pre, n_post, covered / reps)
+
+
+def test_run_scm_bayes_dispatches_to_the_simplex_fit(monkeypatch):
+    """`scm_backend="bayes"` routes to bayesian_scm and keeps its band columns.
+
+    The simplex fit has its own signature (draws first-class) and returns a
+    dict; run_scm must pass the donors and draws through and hand back the
+    synthetic frame with its credible bands, not the dict.
+    """
+    import importlib
+
+    # `normet.causal.bayesian_scm` is also re-exported as a function, so the
+    # dotted import binds that; reach the module that run_scm imports from.
+    bayes_mod = importlib.import_module("normet.causal.bayesian_scm")
+
+    dates = pd.date_range("2023-01-01", periods=6, freq="D")
+    panel = pd.DataFrame(
+        {
+            "date": list(dates) * 2,
+            "ID": ["T"] * 6 + ["A"] * 6,
+            "value": np.arange(12, dtype=float),
+        }
+    )
+    frame = pd.DataFrame(
+        {
+            "observed": np.arange(6.0),
+            "synthetic": np.arange(6.0) - 0.5,
+            "synthetic_low": np.arange(6.0) - 1.0,
+            "synthetic_high": np.arange(6.0),
+            "effect": np.full(6, 0.5),
+            "effect_low": np.zeros(6),
+            "effect_high": np.ones(6),
+        },
+        index=dates,
+    )
+    seen: dict[str, object] = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return {"synthetic": frame}
+
+    monkeypatch.setattr(bayes_mod, "bayesian_scm", fake)
+    out = run_scm(
+        df=panel,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-01-04",
+        donors=["A"],
+        scm_backend="bayes",
+        draws=120,
+    )
+    assert out is frame
+    assert seen["draws"] == 120
+    assert seen["donors"] == ["A"]
+    assert seen["cutoff_date"] == "2023-01-04"
+
+
+def test_run_scm_jepa_backend_deweathers_in_latent_space():
+    """`scm_backend="jepa"` routes to jepa_scm and refuses a silent covariate drop.
+
+    jepa_select_donors and jepa_scm keep only met names present in the frame,
+    so without a check a typo would quietly run a raw-outcome SCM; run_scm
+    names the missing column instead. The fit deweathers each unit with its own
+    pre-cutoff meteorological response, which is why the returned frame also
+    carries the deweathered series.
+    """
+    rng = np.random.default_rng(4_211)
+    n = 400
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    t = np.arange(n)
+    rows = []
+    for j, unit in enumerate(("T", "A", "B", "C")):
+        temp = 2.0 * np.sin(2 * np.pi * t / 365.0 + j)
+        value = 10.0 + 0.5 * temp + rng.normal(0.0, 0.2, n)
+        if unit == "T":
+            value[200:] += 6.0
+        rows.append(
+            pd.DataFrame(
+                {
+                    "date": dates,
+                    "ID": unit,
+                    "value": value,
+                    "temp": temp,
+                    "ws": 3.0 + 0.5 * np.cos(2 * np.pi * t / 90.0 + j),
+                }
+            )
+        )
+    panel = pd.concat(rows, ignore_index=True)
+    common = dict(
+        df=panel,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2022-07-01",
+        donors=["A", "B", "C"],
+    )
+    out = run_scm(**common, scm_backend="jepa", met_cols=["temp", "ws"])
+    assert list(out.columns) == ["observed", "deweathered", "synthetic", "effect"]
+    assert isinstance(out.index, pd.DatetimeIndex)
+    post = out.index >= pd.Timestamp("2022-07-01")
+    # The pre-period fits to a flat line; the planted +6 must dominate the
+    # post-period effect despite the remaining weather residual.
+    assert abs(out.loc[~post, "effect"].mean()) < 1.0
+    assert out.loc[post, "effect"].mean() > 3.0
+    # The deweathering is the point of this backend: the returned observed
+    # series stays raw while the synthetic fit is built on the deweathered one.
+    assert not np.allclose(out["observed"], out["deweathered"])
+    with pytest.raises(ValueError, match="met_cols"):
+        run_scm(**common, scm_backend="jepa")
+    with pytest.raises(ValueError, match="not in df"):
+        run_scm(**common, scm_backend="jepa", met_cols=["temp", "humidity"])

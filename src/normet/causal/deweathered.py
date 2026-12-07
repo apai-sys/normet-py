@@ -296,8 +296,11 @@ def deweathered_scm(
         if date_col != "date":
             df_u = df_u.rename(columns={date_col: "date"})
         if deweather_method == "world_model" or str(ml_backend).lower() == "world_model":
+            from ..analysis.normalise import _world_model_met_cols
             from ..world_model.latent_wm import WorldModelConfig, fit_world_model
 
+            if variables_resample is not None:
+                _world_model_met_cols(df_u, cov_list, variables_resample)
             wm_kwargs = dict(model_config or {})
             wm_kwargs.setdefault("seed", int(seed) + 31 * u_idx)
             wm = fit_world_model(

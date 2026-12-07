@@ -1362,20 +1362,27 @@ predictor. The target is preset to the first column named like a pollutant (\PMt
 PM10, \NOtwo{}, O3, SO2, CO, NOx), and the predictors to the columns recognised as
 meteorology:
 \begin{center}\small
-\code{u10 v10 d2m t2m blh sp ssrd tcc tp rh2m ws wd temp rh pressure}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.68\linewidth}@{}}
+\toprule
+Wind & \code{ws wd u10 v10 ws10 wd10 wspd wdir wspm \mbox{wind\_speed} windspeed \mbox{wind\_speed\_10m} \mbox{wind\_dir} winddir \mbox{wind\_direction} \mbox{wind\_direction\_10m}} \\
+Temperature and humidity & \code{t2m temp temperature \mbox{temperature\_2m} \mbox{air\_temp} \mbox{air\_temperature} d2m dewp dewpoint \mbox{dew\_point} \mbox{dew\_point\_2m} rh rh2m humidity \mbox{relative\_humidity} \mbox{relative\_humidity\_2m}} \\
+Boundary layer and pressure & \code{blh pblh \mbox{boundary\_layer\_height} mixdepth sp msl slp pres pressure \mbox{surface\_pressure} \mbox{atmos\_pres}} \\
+Sky and rain & \code{ssr ssrd srad solar \mbox{shortwave\_radiation} tcc cloud \mbox{cloud\_cover} \mbox{ceil\_hgt} visibility tp rain rainfall precip precipitation} \\
+\bottomrule
+\end{tabular}
 \end{center}
-(matched without regard to case). \emph{All} ticks every predictor --- and, once all are
+A whole name is matched, without regard to case, and any of these may end in
+\code{\_era5}. \emph{All} ticks every predictor --- and, once all are
 ticked, unticks every one --- and \emph{Met only} ticks the meteorology alone. The target is never a predictor, even when ticked. The four calendar
 variables are added to every model automatically and are not listed.
 
 \note{A meteorological column under another name is not recognised and must be ticked by
-hand --- in MY1, \code{atmos\_pres}. The same applies to the \tab{Normalise} page's \emph{Met only}
+hand. The same applies to the \tab{Normalise} page's \emph{Met only}
 (Chapter~\ref{ch:normalise}).}
 
 \screenshot{ui_data.png}{MY1 opened from \tab{File $\rightarrow$ Load Example}: 5,793
 hourly rows of 11 columns from 2020-01-01 to 2020-08-31, with no missing values. The
-example sets the paper's target, \NOtwo{}, and its nine meteorological predictors
-(\code{atmos\_pres} among them, a name the window does not recognise). The \tab{Overview}
+example sets the paper's target, \NOtwo{}, and its nine meteorological predictors. The \tab{Overview}
 page draws every column as a heatmap, each scaled to its own range, above the series
 picked (here \NOtwo{}, daily).}{fig:data}
 

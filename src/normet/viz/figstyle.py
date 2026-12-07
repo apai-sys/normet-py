@@ -20,6 +20,9 @@ choice stands, and the preset's notes say which.
     preflight(fig, preset)   what the guide asks of the figure, met or not
     save_for_print(fig, p)   the file, at the figure's size exactly, fonts embedded
     label_panels(fig)        a b c at the panels' top left
+    restyle(fig, ...)        the legends' place, columns, size and frame; the lines
+    colorbar_side(fig, s)    every colour bar to another side of its panel
+    colorbar_size(fig, w, h)  every colour bar pinned to a size on the page
 """
 
 from __future__ import annotations
@@ -405,6 +408,238 @@ def _legend_fits(fig: Any, preset: Preset, undo: list[Callable[[], Any]]) -> Non
             renderer = _renderer(fig)
         if ncols != ncols0:
             undo.append(functools.partial(set_legend_columns, leg, ncols0))
+
+
+def _is_data_line(line: Any) -> bool:
+    """A line the figure draws data with, as against a reference line (two points)
+    or a grid line (not in an axes' own list): more than two points, or a marker
+    of its own. The Qt print view tells them apart the same way."""
+    try:
+        many = len(line.get_xdata()) > 2
+    except Exception:  # noqa: BLE001 - a line with no data to measure
+        many = False
+    return many or str(line.get_marker()).lower() not in ("none", "", " ")
+
+
+def restyle(
+    fig: Any,
+    *,
+    legend_loc: str | None = None,
+    legend_columns: int | None = None,
+    legend_size: float | None = None,
+    legend_frame: bool | None = None,
+    line_width: float | None = None,
+    marker_size: float | None = None,
+    tick_size: float | None = None,
+    tick_rotation: float | None = None,
+) -> None:
+    """The Qt print view's own adjustments over the finished layout: where every
+    legend sits, its text size, its entries' columns and its frame; the data
+    lines' width and marker size; the tick labels' size and rotation, every
+    axis's alike (the dialog edits one axis at a time by double-clicking it).
+    Applied after :func:`to_print`, so :func:`preflight` measures the text as
+    it will print; unlike the layout pass these are not undone -- they are the
+    print figure's own choices.
+
+    Data lines are those with more than two points (a reference line has two)
+    or a marker of their own; a figure of nothing but two-point lines has
+    those as its data. Grid lines keep their stroke, and a line drawn without
+    markers takes round ones when the marker size is raised, as in the dialog.
+    """
+    from matplotlib.legend import Legend
+    from matplotlib.lines import Line2D
+
+    legends: list[Any] = []
+    for leg in fig.findobj(Legend):
+        if all(leg is not seen for seen in legends):
+            legends.append(leg)
+    for leg in legends:
+        if legend_loc is not None:
+            leg.set_loc(legend_loc)
+            leg.set_bbox_to_anchor(None)
+        if legend_size is not None:
+            for t in list(leg.get_texts()) + [leg.get_title()]:
+                t.set_fontsize(legend_size)
+        if legend_columns is not None:
+            set_legend_columns(leg, legend_columns)
+        if legend_frame is not None:
+            leg.set_frame_on(legend_frame)
+        leg.stale = True
+    if tick_size is not None or tick_rotation is not None:
+        kw: dict[str, float] = {}
+        if tick_size is not None:
+            kw["labelsize"] = tick_size
+        if tick_rotation is not None:
+            kw["labelrotation"] = tick_rotation
+        for ax in fig.axes:
+            for axis in (ax.xaxis, ax.yaxis):
+                axis.set_tick_params(**kw)
+            ax.stale = True
+    if line_width is None and marker_size is None:
+        return
+    seen: set[int] = set()
+    lines: list[Any] = []
+    for ax in fig.axes:
+        for line in ax.get_lines():
+            if id(line) not in seen:
+                seen.add(id(line))
+                lines.append(line)
+    data = [line for line in lines if _is_data_line(line)]
+    if not data:
+        data = list(lines)
+    data_ids = {id(line) for line in data}
+    styled = [(line, id(line) in data_ids) for line in lines]
+    for leg in legends:  # a legend's handles are its own copies of the lines
+        for line in getattr(leg, "legend_handles", ()) or ():
+            if isinstance(line, Line2D) and id(line) not in seen:
+                seen.add(id(line))
+                styled.append((line, True))
+    for line, is_data in styled:
+        if not is_data:
+            continue
+        if line_width is not None:
+            line.set_linewidth(line_width)
+        if marker_size is not None:
+            if str(line.get_marker()).lower() in ("none", "", " "):
+                line.set_marker("o" if marker_size > 0 else "None")
+            line.set_markersize(marker_size)
+        line.stale = True
+
+
+def _colorbar_side(cax: Any) -> str | None:
+    """Which side of its parent a colour bar stands on: "right", "left", "top",
+    "bottom", or None where it cannot be told (drawn in a cell of its own)."""
+    cb = getattr(cax, "_colorbar", None)
+    parent = cb.mappable.axes if cb is not None else None
+    if parent is None or parent is cax:
+        return None
+    c, p = cax.get_position(), parent.get_position()
+    if c.x0 >= p.x1 - 1e-9:
+        return "right"
+    if c.x1 <= p.x0 + 1e-9:
+        return "left"
+    if c.y0 >= p.y1 - 1e-9:
+        return "top"
+    if c.y1 <= p.y0 + 1e-9:
+        return "bottom"
+    return None
+
+
+def _colorbar_opts(cax: Any, parent: Any, side: str | None) -> dict[str, float]:
+    """How the bar was made, as far as it tells: matplotlib's own note of a bar it
+    placed, else measured off where it stands, as the Qt print view does. The
+    anchor/pad-anchor pair is not carried: matplotlib resolves it for the side the
+    bar stood on and it misplaces one moved to another side."""
+    info = dict(getattr(cax, "_colorbar_info", None) or {})
+    keys = ("fraction", "pad", "shrink", "aspect")
+    told = {k: float(info[k]) for k in keys if k in info}
+    if told:
+        return told
+    c, p = cax.get_position(), parent.get_position()
+    frac = pad = shrink = None
+    if side in ("right", "left") and p.width:
+        frac = c.width / p.width
+        pad = ((c.x0 - p.x1) if side == "right" else (p.x0 - c.x1)) / p.width
+        shrink = c.height / p.height if p.height else None
+    elif side in ("top", "bottom") and p.height:
+        frac = c.height / p.height
+        pad = ((c.y0 - p.y1) if side == "top" else (p.y0 - c.y1)) / p.height
+        shrink = c.width / p.width if p.width else None
+    else:
+        return {}
+    return {
+        k: v
+        for k, v in (("fraction", frac), ("pad", pad), ("shrink", shrink))
+        if v is not None and v > 0
+    }
+
+
+def colorbar_side(fig: Any, side: str | None) -> int:
+    """Every colour bar to ``side`` of its panel ("right", "left", "top",
+    "bottom"), as the Qt print view's bar menu does: the bar taken off and one
+    matplotlib places put in its stead, its label and outline width with it, the
+    fraction/pad/shrink it was made with kept. None leaves the bars as drawn.
+
+    Called before :func:`to_print`, so the layout pass measures the bar's new
+    place and the page is laid out around it. Returns how many bars moved; a
+    bar already on that side, or one with no parent to move it beside, is left
+    alone.
+    """
+    if side is None:
+        return 0
+    moved = 0
+    with _quiet_layout():
+        fig.draw_without_rendering()
+        for cax in list(fig.axes):
+            cb = getattr(cax, "_colorbar", None)
+            if cb is None:
+                continue
+            parent = cb.mappable.axes
+            if parent is None or parent is cax:
+                continue
+            was = _colorbar_side(cax)
+            if was == side:
+                continue
+            mappable = cb.mappable
+            label = cb.ax.get_ylabel() or cb.ax.get_xlabel()
+            outline = cb.outline.get_linewidth()
+            opts = _colorbar_opts(cax, parent, was)
+            cb.remove()
+            made = fig.colorbar(mappable, ax=parent, location=side, **opts)
+            if label:
+                made.set_label(label)
+            made.outline.set_linewidth(outline)
+            moved += 1
+    return moved
+
+
+def colorbar_size(fig: Any, width_mm: float | None, height_mm: float | None) -> int:
+    """Every colour bar pinned to ``width_mm`` across the page and ``height_mm``
+    up it, the edge by its panel kept where it is and the bar centred along
+    it, as the Qt print view's bar dialog does. Applied after :func:`to_print`,
+    over the laid-out page; a side :func:`colorbar_side` moved the bar to is
+    respected. Returns how many bars were pinned; a bar with no parent to
+    measure it against is left alone.
+
+    The page keeps the margin it was laid out with: a bar pinned taller than
+    that margin pushes its labels over the page's edge, as the dialog's live
+    view shows, so a size the margin cannot hold wants a taller
+    :func:`to_print` first.
+    """
+    if not width_mm or not height_mm:
+        return 0
+    from matplotlib.transforms import Bbox
+
+    with _quiet_layout():
+        fig.draw_without_rendering()
+        fw, fh = fig.get_size_inches() * 25.4
+        w, h = min(width_mm / fw, 1.0), min(height_mm / fh, 1.0)
+        pinned_n = 0
+        for cax in list(fig.axes):
+            cb = getattr(cax, "_colorbar", None)
+            if cb is None:
+                continue
+            parent = cb.mappable.axes
+            if parent is None or parent is cax:
+                continue
+            pos = cax.get_position()
+            side = _colorbar_side(cax)
+            cx, cy = (pos.x0 + pos.x1) / 2, (pos.y0 + pos.y1) / 2
+            x0 = {"right": pos.x0, "left": pos.x1 - w}.get(side or "", cx - w / 2)
+            y0 = {"top": pos.y0, "bottom": pos.y1 - h}.get(side or "", cy - h / 2)
+            box = Bbox.from_bounds(min(max(x0, 0.0), 1.0 - w), min(max(y0, 0.0), 1.0 - h), w, h)
+
+            def pinned(ax: Any, renderer: Any, box: Bbox = box) -> Bbox:
+                # A constrained layout sets the aspect again at each draw,
+                # before the locator is asked: let go here, so the box is the
+                # bar's, as the dialog's pinned bars do.
+                ax._box_aspect = None
+                return box
+
+            cax.set_axes_locator(pinned)
+            cax.stale = True
+            pinned_n += 1
+    return pinned_n
 
 
 def to_print(

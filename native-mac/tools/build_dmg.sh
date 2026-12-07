@@ -58,7 +58,7 @@ if codesign --verify --deep --strict "$mountpoint/$(basename "$app")" 2>/dev/nul
 else
     echo "== note: the app inside does not verify (ad-hoc signatures may not)"
 fi
-[ -x "$mountpoint/$(basename "$app")/Contents/MacOS/NormetNative" ] || {
+[ -x "$mountpoint/$(basename "$app")/Contents/MacOS/Normet" ] || {
     echo "the image holds no executable" >&2; exit 1; }
 hdiutil detach "$mountpoint" >/dev/null
 rmdir "$mountpoint" 2>/dev/null || true

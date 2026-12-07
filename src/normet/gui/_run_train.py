@@ -14,10 +14,11 @@ from typing import Any
 import pandas as pd
 from PySide6.QtWidgets import QFileDialog, QMainWindow
 
+from normet.utils.columns import is_met
 from normet.viz import style as S
 
 from . import _chronos
-from ._constants import MET_DEFAULTS, TIME_VARS
+from ._constants import TIME_VARS
 from ._lists import _fill_checklist
 
 log = logging.getLogger(__name__)
@@ -406,7 +407,7 @@ class TrainRunMixin(QMainWindow):
         # Offer every trained variable (incl. the auto-added time features)
         # for resampling; default to Met only — the standard deweathering
         # choice, which keeps trend/seasonality in the normalised series.
-        met = {f for f in self.trained_features if f.lower() in MET_DEFAULTS or f in MET_DEFAULTS}
+        met = {f for f in self.trained_features if is_met(f)}
         _fill_checklist(
             self.norm_vars,
             self.trained_features + list(TIME_VARS),

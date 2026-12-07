@@ -18,6 +18,7 @@ from .decomposition import (
     decom_met,
     decom_met_treeshap,
     decompose,
+    long_term_series,
     shapley_interactions,
     suggest_met_groups,
 )
@@ -118,6 +119,7 @@ __all__ = [
     "decom_met",
     "decom_met_treeshap",
     "decompose",
+    "long_term_series",
     "shapley_interactions",
     "suggest_met_groups",
     "cross_fit_decompose",

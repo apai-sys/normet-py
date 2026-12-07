@@ -120,6 +120,30 @@ def _build_calendar_basis(
     return np.column_stack(cols).astype(float)
 
 
+def _calendar_basis_groups(state: dict[str, Any]) -> dict[str, list[int]]:
+    """The columns of :func:`_build_calendar_basis` behind each calendar component.
+
+    Keyed by the names the tree decomposition gives its time variables, in its
+    order: ``date_unix`` (trend), ``day_julian`` (annual harmonics, absent below
+    180 days, where the basis has none), ``weekday`` and ``hour``.
+    """
+    k_max = max(1, int(state["n_harmonics"]))
+    span_days = float(state["span_days"])
+    trend, annual, daily = [0], [], []
+    j = 1
+    if span_days >= 90.0:
+        trend.append(j)
+        j += 1
+    for _ in range(k_max):
+        daily += [j, j + 1]
+        j += 2
+        if span_days >= 180.0:
+            annual += [j, j + 1]
+            j += 2
+    groups = {"date_unix": trend, "day_julian": annual, "weekday": [j, j + 1], "hour": daily}
+    return {name: cols for name, cols in groups.items() if cols}
+
+
 def _standardize_fit(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     arr = np.asarray(X, dtype=float)
     if arr.shape[1] == 0:

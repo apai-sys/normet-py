@@ -7,6 +7,778 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The print view's tick labels and colour-bar size reach the CLI and
+  the app.** `normet figure` gains `--tick-size` and `--tick-rotation`
+  (every axis's labels, a bar's included) and `--colorbar-width-mm` /
+  `--colorbar-height-mm` (both needed; the bar keeps its edge by the
+  panel and is centred along the side, as the dialog's pinned bars do).
+  `normet.viz.figstyle.restyle` carries the tick settings and
+  `colorbar_size` pins a bar's box; the page keeps the margin it was
+  laid out with, so a bar taller than that margin pushes its labels
+  over the page's edge — give it a taller `--height-mm`. The app's
+  Figure card gains *Ticks* (size, rotation; empty keeps) and width
+  and height fields on its *Colour bar* row, kept in the session.
+- **The Qt print view's legend, line and colour-bar adjustments
+  reach the CLI and the app.** `normet figure` gains `--legend-loc`
+  (best, a corner, or as drawn), `--legend-columns`, `--legend-size`,
+  `--legend-frame/--no-legend-frame`, `--line-width`, `--marker-size`
+  and `--colorbar-loc` (right, left, top, bottom, or as drawn;
+  `normet.viz.figstyle.restyle` and `colorbar_side` carry them, the
+  bar moved before the layout so the page is laid out around it).
+  Data lines only: reference lines and grids keep their stroke, and
+  a line drawn without markers takes round ones when the size is
+  raised. The app's Figure card gains *Legend* (place, columns, text
+  size, frame), *Lines* and *Colour bar* rows, kept in the session.
+- **The print layout takes the Qt dialog's remaining switches.**
+  `normet figure` gains `--height-mm` (omit for the height the panels
+  need) and `--formulas/--no-formulas`; `--title` now draws the
+  figure's and the panels' titles — the layout pass had been leaving
+  them to the caption even when one was named — and
+  `--titles/--no-titles` chooses independently, as the Qt print view's
+  Titles switch does. The app's Figure card gains *Height* and
+  *Formulas* (SO₄²⁻ or plain), both kept in the session.
+- **Figures can letter their panels.** `normet figure --panel-letters
+  {a,(a),A,(A)}` letters the panels after the print layout, as the Qt
+  print view does; `--panel-start` continues a composite (a figure that
+  is panels c and d), `--panel-bold/--panel-plain` and `--panel-size`
+  set the weight and size (`--panel-start` takes one letter).
+  The app's Figure card gains the same row: an on/off chip, the
+  lettering style, bold or plain and the first letter, kept in the
+  session.
+- **The Data page shows the record itself.** A *The record* card draws
+  the chosen variable over the whole table (the Qt data tab's Overview),
+  reduced to the points a chart can show; the `series` bridge method now
+  takes a `columns` list so only the chosen column is carried.
+- **The Data page draws the wind, as the Qt page does.** Its new *Wind*
+  card reads the table once and draws the wind rose (percent of rows per
+  direction sector, cut into speed classes), the pollution rose (the same
+  cut into the chosen value's concentration classes) and the polar plot.
+  Both polar surfaces now find the wind the way the Qt window does: under
+  `ws`/`wd` and their other names (case ignored), and, where the table
+  holds only `u10`/`v10`, by making the speed and the direction the wind
+  blows from out of the components. A table with no wind says what to add
+  instead of failing the request.
+- **Transport maps reach the print panel.** `normet figure --kind
+  receptor-grid` redraws a `receptor_grid_*.csv` at a journal's size;
+  the spacing, receptor, method and match count come from the JSON
+  summary the receptor step now writes beside the table (or from
+  `--grid-method`/`--grid-res`/`--receptor-lat`/`--receptor-lon`/
+  `--n-matched`), and `--region-file` outlines named source regions.
+  `--kind footprints` redraws a source-footprint inversion from its
+  region table, reading the contributions, sliding intensities and fit
+  statistics beside it (or `--contributions`/`--rolling`/`--r2`/
+  `--rmse`). The app's Figure panel offers both kinds when the transport
+  pages hold those results, and the receptor map outlines whichever
+  region files the transport card names (files no longer on disk are
+  skipped).
+- **World-model figures reach the print panel.** `normet figure --kind
+  world-rollout` redraws a rollout's wide `<species>_actual` block (the
+  summary adds the window and the certificate badge, `--species` picks
+  one), and `--kind separability-landscape --model ARCHIVE` re-scores the
+  shifted-power landscape on the record, marking the archive's selected
+  γ (`--gammas`/`--species` optional). The app's Figure panel offers
+  both when the World-model page holds the fit and the rollout.
+- **Shapley interaction heatmaps.** `shapley-interactions`, `decompose
+  --interactions` and `icn-decompose --interactions` now write the
+  temporal-σ and signed-mean interaction matrices beside their summary
+  (`<stem>_std_matrix.csv`, `<stem>_mean_matrix.csv`, feature-labelled),
+  and `normet figure --kind shapley SUMMARY` draws them — `--stat mean`
+  for the signed average, `--std-matrix`/`--mean-matrix` to override
+  the `feature`-labelled files beside the summary. The app offers the
+  kind when both matrices exist and gains a *Matrix* chip to switch.
+- **Reports can embed the figures laid out for print.** `normet report
+  RUN --extra-image FILE` (repeatable) embeds PNG/JPEG/SVG/GIF/WebP
+  files in the HTML report through the new `extra_images` parameter of
+  `generate_html`; a PDF or TIFF is skipped with a warning rather than
+  breaking the page, and Markdown output refuses the option (it carries
+  no image bytes). The app's Report card gains an opt-in *Print figure*
+  switch, offered when the last figure's format is displayable, that
+  attaches it to the report.
+- **Model-check figures reach the print panel.** The app's Figure panel
+  now lays out the four model-check results its pages already draw:
+  partial-dependence grids (`pdp` and `chronos-pdp`), the
+  synthetic-control fit (`scm`, the posterior-band drawing when the
+  table carries `synthetic_low`/`synthetic_high`, the three-panel
+  dashboard otherwise) and the HonestDiD bounds (`honest-did`). The
+  CLI's `figure --kind` gains those four kinds with `--cutoff` (SCM),
+  and `--method`/`--ci-level`/`--breakdown-m` (HonestDiD), so a table
+  made outside the app re-draws with the same labels. The app records
+  the restriction class and level the bounds were fitted with and
+  labels the print figure from them, not from dials edited since.
+- **Causal fit checks and JEPA anomalies reach the print panel.** The
+  app's Figure panel now lays out the event study (`scm-event-study`,
+  shading the placebo band the placebo card wrote), the placebo effect
+  bands (`scm-placebo`, reading the pivotal `lower`/`upper` columns or
+  the older `p2_5`/`p97_5` pair) and the donor-resampling bands
+  (`scm-uncertainty`); each marks the cutoff. `--kind jepa-anomalies
+  --score FILE --events FILE` draws the record against the innovation
+  z-score strip and shades the episodes the JEPA events run found
+  (`--value-col` names the observed column, `--threshold` defaults to
+  the value the score file recorded). The placebo result's path now
+  rides in the session, so `scm-placebo` survives a reopen.
+- **The table's own views reach the print panel.** `normet figure --kind
+  polar` redraws the Data page's wind-direction × wind-speed statistic
+  (`--value-col`/`--wd-col`/`--ws-col`, `--statistic mean|median|p95|max`),
+  `--kind roses` pairs the wind rose with the pollution rose (as the
+  window's polar view does), and `--kind cycles` lays out the diurnal,
+  weekly and seasonal profiles of one or more columns
+  (`--columns pm25,no2`, `--cycles hour,weekday,month`; by default the
+  cycles the record can show), and `--kind series` redraws one numeric
+  column of a record, shading the interval columns a run wrote beside it
+  (`--value-col`, `--ci-low`/`--ci-high`) and honouring an optional
+  `--resample`. The app offers the table kinds when a table is loaded
+  (the cycle kind once the Data page charts a column; series for the
+  fitting target), passing the polar card's own column and statistic
+  choices.
+- **HYSPLIT trajectories expose the full physical model.** The Transport
+  page's back-trajectory card now runs several receptors (one `NAME, lat,
+  lon` per line, each tagged in the features table), several start
+  heights, and any subset of the tdump diagnostics (pressure, rainfall,
+  BLH, RH, temperature; none ticked writes no diagnostics). A shared
+  *Trajectory physics* card carries one set of Layer-1 dials into
+  generation, the feature build, the footprint matrix and the receptor
+  grid alike: boundary-layer coupling with its factor and minimum mixing
+  depth, the fallback height (switched off it is sent as null), decay,
+  wet scavenging and the fixed 0–12 / 12–36 / 36–72 h multi-scale
+  horizons. Source-region files combine like the Qt window's table — any
+  number of `NAME=path` (or bare path) rows beside the single picker,
+  with a single-region file taking its row's name and a multi-region
+  file prefixing its feature names with it; the legacy single file keeps
+  its unprefixed names, so an old session's tables are unchanged. The
+  bridge forwards every dial only when named, preserving the engine's
+  defaults for callers that omit them. Settings persist in sessions.
+- **Site embedding diagnostics reach every surface.** `normet embed-sites
+  INPUT --out DIR` embeds each site's target series with Chronos-2
+  (`nm.embed_multisite`), scores the silhouette against the number of
+  groups (`nm.silhouette_curve`) and projects the vectors for the eye
+  (`nm.embedding_projection`): `--site-col`/`--value-col`/`--date-col`,
+  auto or explicit `--context-length`, `--group-col`, `--k-range`,
+  `--metric`, `--projection pca|umap`, `--components`, `--seed`, and an
+  optional `--figure`. It writes the vectors, the projection, the curve
+  and a JSON summary, and chooses no grouping (memberships are discarded
+  before scoring). `normet figure INPUT --kind embedding` re-draws the
+  vectors at a journal's print size, reading the run's settings from the
+  summary beside them. The app's Network page gains the Site embedding
+  diagnostics card over the same pooled table: the dials, the projection
+  scatter (grouped when a column is named), the silhouette curve and the
+  result paths; results persist in sessions and the vectors CSV appears
+  in the Figure panel.
+- **White-box Chronos-2 inspection reaches every surface.** `normet
+  chronos-pdp INPUT --target T` computes future-only in-context partial
+  dependence from the live forecast model (`nm.chronos_pdp`): `--vars`,
+  `--grid-points`, `--n-anchors`, `--quantile-range`, `--horizon`,
+  `--quantiles`, `--past-only`, and the display's `--model-path` /
+  `--context-length` / `--prediction-length` / `--device`.
+  `normet chronos-attention INPUT --target T --out DIR` runs one forward
+  pass with `output_attentions=True`
+  (`nm.chronos_attention_attribution`): `--anchor` (empty takes the last
+  horizon rows), `--horizon`, `--layers`, `--past-only` and the same
+  display settings; it writes the variable group table, the context-patch
+  time table and a JSON summary. The app's PDP page gains two cards over
+  the working table: the dependence curves with their quantile band, and
+  the attention shares (target self against covariates), the variable
+  bars and the context-patch curve. Both results persist in sessions.
+  `normet figure attention_groups.csv --kind attention` re-draws the
+  two-panel attention figure at a journal's print size, reading the
+  `attention_time.csv` lag profile and `attention_summary.json` beside
+  the groups table (or `--time`/`--summary`); the app's Figure panel
+  offers the attention result once it exists.
+- **The world-model benchmark reaches every surface.** `normet
+  world-benchmark` runs `normet.world_model.benchmark_world_models` over the
+  six synthesised families (or, with `--sweep`, F6's coupling strengths via
+  `benchmark_interaction_sweep`) across `--methods` (`raw_linear`,
+  `log1p_linear`, `raw_gam`, `log1p_gam`, `separable_wm`, `torch_wm`), at a
+  chosen `--n-days` / `--n-samples` / `--noise-sd` / `--seed`. It writes the
+  long table (NRMSE, bias, event recovery, weather removed and the
+  separability ρ_b reduction, one row per group and method) and a JSON
+  summary whose `best` names the lowest-NRMSE method in every group. The
+  app's Benchmark page gains a World-model benchmark card: the families or
+  the interaction sweep, the method list, the days/samples/noise/seed dials,
+  the best-per-group lines and the table preview.
+- **Single-receptor source inversion reaches every surface.** `normet
+  invert-source MATRIX --series SERIES` regresses an observed series on a
+  time × region footprint matrix (`normet footprint-matrix`) with
+  `normet.invert_source_footprints`: the ridge penalty is `--alpha auto`
+  (blocked CV), one value or a candidate grid, `--signed` relaxes the
+  non-negative constraint, `--n-bootstrap`/`--block-length`/`--seed` draw
+  the moving-block intervals, and `--window-days`/`--step-days`/
+  `--min-window-obs` add the sliding intensities. It writes the region
+  table (intensity, interval, mean contribution and transport share), the
+  observed/predicted/background contributions, the rolling table and a JSON
+  summary. The app's Transport page gains a Source inversion card over the
+  built matrix and an observed series: the ridge and non-negative fit, the
+  bootstrap and rolling window, an observed-vs-predicted chart with the
+  background dashed, R²/RMSE and share tiles, the region table and the
+  rolling preview.
+- **World-model counterfactual rollouts reach every surface.** `normet
+  world-model --model-out ARCHIVE` saves the fitted separable model, and
+  `normet world-rollout INPUT --model ARCHIVE --start ... --end ...` rolls one
+  window as a what-if through its learnt meteorological action: keep or remove
+  the fitted disturbance (`--disturbance-scale`), shift one variable
+  (`--shift ws=*1.2`), supply a counterfactual weather table
+  (`--scenario`), scale a precursor (`--species-scale`), and draw a
+  moving-block bootstrap band (`--n-boot`, `--block-hours`). The output is
+  the wide actual / counterfactual / difference block (plus `_p10`/`_p90`)
+  with the primary species' mean difference and the separability
+  certificate. The app's World model page gains a Counterfactual rollout
+  card over the saved archive: the window, an optional scenario CSV, the
+  disturbance scale, shift and species-scale fields, the bootstrap and its
+  block length, an actual-vs-counterfactual chart with the dashed 10–90 %
+  band, the certificate and the table.
+- **Staggered adoption reaches every surface.** `normet scm-staggered PANEL
+  --treated ... --cutoffs T1=DATE,T2=DATE` fits one synthetic control per
+  treated unit, optionally admitting later-treated units as donors while
+  still untreated (`--include-not-yet-treated`, `--horizon`), and writes the
+  unit/mean/median summary plus the cross-unit permutation event study
+  (`--events-out`) from `normet.run_scm_staggered`. The app's SCM page gains
+  a Staggered adoption card over the open panel: the treated units and their
+  cutoffs, the classic-family engine, the not-yet-treated donor switch and
+  horizon, a pooled event-study chart with its permutation band, the pooled
+  effect, permutation p-value and median, and the summary table.
+- **HonestDiD trend-sensitivity bounds reach every surface.** `normet
+  honest-did RESULT --cutoff ... --out ...` runs `normet.honest_did_bounds`
+  on a fitted synthetic-control result and writes the sensitivity grid — the
+  identified set and the Imbens–Manski robust interval at each departure
+  magnitude M — echoing the baseline ATT and both breakdown magnitudes. The
+  app's SCM page gains a Trend-sensitivity bounds card over the same fitted
+  path: the three Rambachan–Roth restriction classes, the robust CI level,
+  an optional horizon and M grid, a chart of the interval band, identified
+  set and zero line, and the table for export.
+- **The footprint matrix reaches every surface.** `normet footprint-matrix
+  --tdumps ... --region-file ... --out ...` turns the HYSPLIT endpoints into
+  a time × region weight matrix (`normet.build_footprint_matrix`) with the
+  boundary-layer coupling and optional first-order decay/scavenging dials —
+  the regressor a source inversion fits. The app's Transport page gains a
+  Footprint matrix card over the clustering card's tdump glob and region
+  file, showing the release times, the named regions and a table preview.
+- **Ragged panels and donor SUTVA checks reach every surface.**
+  `normet prepare-panel` coverage-screens donors, resamples onto a regular
+  grid and interpolates the small gaps (split at the cutoff), writing the
+  densified long panel; `normet scm-screen` drops donors inside a minimum
+  distance, beyond a maximum distance or in excluded compass sectors and
+  reports each drop reason. The app's SCM page gains a Panel preparation
+  card (`normet.prepare_panel`) that can adopt the densified file as the
+  fit's panel, and a Donor screen card (`normet.screen_donors`) whose kept
+  pool becomes the donor list in one action.
+- **Donor ranking and donut-hole sensitivity reach every surface.** The app's
+  Donor similarity card can rank units by the deweathered JEPA latent dynamics
+  (`normet.jepa_select_donors`) as well as Chronos-2 embeddings — the JEPA
+  ranking needs the named meteorological covariates — and a new Donut-hole
+  sensitivity card refits the classic SCM family after excluding every donor
+  inside each radius, plotting the ATT against radius with
+  `scm_donut_sensitivity.csv` beside the table. The same analyses run from the
+  CLI as `normet select-donors` (`--method embedding|jepa`, `--met-vars`) and
+  `normet scm-donut` (`--radii`, `--lat-col`/`--lon-col`, `--min-donors`),
+  over `normet.jepa_select_donors` and `normet.donut_hole_sensitivity`.
+- **The Bayesian simplex SCM reaches the CLI and the app.** `normet scm
+  --backend bayes` runs `normet.causal.bayesian_scm` with a Dirichlet simplex
+  prior and a half-normal noise prior, returns its posterior predictive bands
+  beside the mean synthetic path, and quotes the MCMC convergence check
+  (r_hat, divergences) beside the file; `--draws` sets the posterior draws.
+  The app's SCM estimator picker gains the engine with its draws stepper,
+  charts the credible band around the synthetic path, and keeps its refit
+  cards (placebo, All units, leave-one-out, uncertainty) off — each would
+  re-run the sampler — while the embedding ranking and donor layout still work.
+- **Backtest forecasts turn into a reliability curve.** `normet calibration`
+  bins a predictions table (as `normet backtest --predictions-out` writes)
+  through `normet.calibration_curve`: per bin, the mean prediction against
+  the mean outcome, the bias and RMSE, and the observations' 10-90 % spread.
+  The app bins the per-anchor table the backtest wrote and draws the curve
+  against the perfect-calibration diagonal, with `calibration.csv` beside the
+  table as the record.
+- **Cross-fitted normalisation is one option away.** `normet do-all
+  --cross-fit --cv-folds N` runs `normet.crossfit_normalise`: contiguous
+  temporal blocks are each predicted by a model fitted outside them (with an
+  embargo buffer on both sides), so short emission events are not absorbed by
+  their own fold. The app's Normalise page gains a Cross-fit engine with its
+  fold count, and the Methods paragraph describes it.
+- **Normalisation can stop when it has converged.** `normet normalise --auto`
+  draws in batches and stops when the Monte-Carlo criterion holds
+  (`normet.normalise_auto`): by default the 95th percentile of the per-date
+  relative standard error stays below 3 % for three checks, and
+  `--convergence-metric global`, `--convergence-tol`, `--stability-streak`,
+  `--batch-size`, `--max-samples` and `--history-out` tune the rule and record
+  its per-check history. The app's Normalise page has the same switch with
+  its dials, so the draw count no longer has to be guessed.
+- **The app draws accumulated local effects as well as partial dependence.**
+  The PDP page's "Curves" choice runs `normet.ale` instead of partial
+  dependence; ALE integrates local finite differences within quantile bins,
+  so correlated covariates (temperature and boundary-layer height, say) are
+  evaluated on-manifold instead of extrapolated. Both tables carry the same
+  `pdp_mean`/`pdp_std` columns, so the chart is unchanged. The CLI's
+  `normet pdp` gains `--kind {pdp,ale}` and `--bins` (default 20).
+- **The app can save the checkpoint and trend the separated long-term series.**
+  A "Save checkpoint" row on the Normalise page writes the page's Chronos-2
+  checkpoint -- the built-in weights, or the folder named as the page's
+  checkpoint -- into a chosen folder through the new `save_estimator` bridge
+  call, sidecar included, so the weights can be archived or reused. The Trend
+  and Events pages offer a `long-term` column on an emission decomposition:
+  the separated component `date_unix + emi_base`, now computed by
+  `normet.long_term_series` and accepted as `--value-col long-term` by
+  `normet trend`, `normet trend-breaks` and `normet events`.
+- **The macOS app exposes the remaining analysis dials.** The Trend page's
+  seed reaches both the straight and segmented fits; the Polar page chooses
+  its per-cell mean, median, 95th percentile or maximum; the Network page
+  names its pooled table's date, unit and value columns; and the Uncertainty
+  page sets the resampled variables (empty keeps every non-calendar
+  covariate), seed, core count and its members' JSON settings. The defaults
+  leave every engine's own choice, so the existing results are unchanged.
+- **The macOS app exposes the synthetic-control inference dials.**
+  `normet scm --backend mlscm` gains `--ml-backend flaml|lightgbm` and
+  `--model-config` for the AutoML settings, and the app's SCM page sends
+  them; the placebo, All Units and uncertainty refits reuse the same settings.
+  A time placebo takes the page's minimum pre-period (the engine's default is
+  30), the placebo table and chart carry the pivotal-inversion interval from
+  `effect_bands_space`/`effect_bands_time` beside the raw placebo quantiles,
+  and the conformal check can re-estimate the counterfactual at every
+  candidate null instead of holding the fitted weights. Defaults keep the
+  existing output.
+- **The macOS app exposes the ICN design axes.** `normet deweather --method
+  icn` gains `--pairing auto|additive|ratio|log_ratio|rank`,
+  `--point-estimate median|quantile_mean` and `--debias/--no-debias`
+  (out-of-fold residual debiasing), and the app's ICN controls send them;
+  a draw bank re-aggregation refuses the two design axes it cannot change and
+  applies the residual corrector. The defaults keep the frozen ICN-v1 output.
+- **The macOS app sends the last command-line dials.** A YAML config chosen
+  in Settings is passed to every job whose `normet` command reads one (the
+  page's own flags still win); the Data page names the working table's
+  timestamp column, and the jobs that read that table send `--date-col` when
+  it is not `date` (deweather, fine-tune, ICN decomposition, imputation,
+  backtest, JEPA events, screening and the lag scan). The chemistry engines
+  gain the DML / cross-fit / standard engine picker, a saved model's
+  normalisation sends the Model page's draw seed, `--interactions-out` names
+  the decomposition's summary file, and the lag scan sends the explicit
+  positive `--prewhiten` as well as its off switch.
+- **The macOS app exposes the engine dials its panels used to hide.** Every
+  option the `normet` commands accept now has a control: the Q/C screen's
+  minimum and per-column bounds, the lag scan's AR order, significance and
+  reindex step, the imputer's interval levels and calibration, the DML
+  engine's control variates, block resampling mode and hours, and seasonal
+  cutoff and harmonics, the Ox–NOx / regime pairing folds, cutoff, log
+  space, unpaired mode and pair tables, the Chronos window, interval levels
+  and raw draw bank, the fine-tune batch size and learning rate, the
+  backtest's per-anchor forecast table, the world model's species, method,
+  draws and seed, the synthetic-control panel's twelve backends and its
+  panel schema (donors, date/unit/outcome columns, covariates, resample
+  variables, deweathering stage and transport exposure), the benchmark
+  generator's F6 interaction dial, event, trend, noise and seed, the PDP
+  variables and grid, the uncertainty ensemble's member count and backend,
+  the rolling step's draw count, and the print figure's title, resolution
+  and cluster table. The footprint inversion names its panel's date, unit,
+  value and region columns and takes its spatial penalty and bootstrap; the
+  trajectory clustering takes a site tag, the resampling shape, an explicit
+  cluster ceiling and the target table's date column and match tolerance;
+  the met-feature step takes a group column, residence time and temperature
+  unit; the rolling step takes its parallel core count; the benchmark
+  generator takes the record's start date and sampling frequency; and the
+  separability check reports a nonlinear bound with its own seed. Event
+  detection keeps its own Chronos window and gains
+  adaptive conformal inference. Every setting reaches the job's argv,
+  survives Save Session, and the Swift request-builder and session tests
+  cover them. A saved session also re-reads the results it was showing —
+  the imputed series, the screening summary and cleaned copy, the lag
+  diagnosis, the air-mass clusters, the backtest coverage, the generated
+  benchmark, the SCM series with its inference checks and all-units ATT
+  ranking, the trajectory feature table and receptor grid, and the print
+  figure — through the same readers a finished job uses, leaving a card empty
+  when its file has since been deleted. A Markdown report now records its own path as an HTML one did.
+- **The macOS app reads a synthetic-control fit's diagnostics.** When
+  `normet scm` finishes, the SCM page now shows the engine's own reading of
+  the fit (`normet.scm_diagnostics` through the bridge's `readings` method):
+  pre-period points, RMSE, MAE and R², the ATT and cumulative effect,
+  post-period RMSE, the number and concentration of weighted donors, the
+  treated unit's pre-period mean, and the pre-trend verdict — the same text
+  the agent writes, and the numbers the Qt window's Fit Checks tab shows.
+  A *Placebo test* card refits the panel as placebos through the bridge's
+  `scm_placebo` method — in space, every donor in turn as a pseudo-treated
+  unit (`placebo_in_space`); in time, earlier pseudo-cutoffs before the real
+  one (`placebo_in_time`, at a chosen spacing) — and charts the true effect
+  beside the placebo band's percentiles, with the permutation p-value and
+  the number of placebos that ran; a space run also reports Abadie's
+  RMSPE-ratio test (`rmspe_ratio_test`: post/pre RMSPE, its rank among
+  the placebos and its p-value). An *All units* card runs the Qt window's
+  All Units batch (`normet.causal.scm_all` through the bridge's `scm_all`):
+  every unit is fitted in turn as if treated, the post-cutoff ATT is ranked
+  by size, and the treated unit's pseudo-p and rank are shown over the
+  ranked table. Both result tables are written beside the panel
+  (`scm_all_att.csv`, `scm_all_units.csv`). Four more cards run the Qt Fit
+  Checks tab's checks: the HAC (Newey-West) conformal interval for the ATT
+  (`scm_conformal`, read from the fit's effect path), the event study
+  (`scm_event_study`: the same path regraphed on event time, pre-period
+  below zero and post-period above, as `plot_event_study` draws it), the
+  pre-trend slope test at the analyst's significance level
+  (`scm_pre_trend`, with the same verdict wording; the diagnostics
+  reading quotes it only at the engine default of 0.05),
+  leave-one-donor-out
+  weight drift (`scm_loo`), donor-resampling uncertainty bands by jackknife
+  or bootstrap (`scm_uncertainty`, with the share of post-cutoff points
+  whose band excludes zero), and the donor layout by great-circle distance
+  and compass bearing when the panel names latitude and longitude columns
+  (`scm_spatial`). A *Donor similarity* card ranks every unit by Chronos-2
+  embedding similarity to the treated unit over the pre-period and can
+  adopt the top N as the donor pool. Their tables and series are written
+  beside the panel, and the section's settings and results survive Save
+  Session.
+- **The macOS app builds trajectory features and receptor grids.** The
+  Transport page now runs the Qt trajectory window's two analysis steps on
+  the tdump files its cluster card already names: *Trajectory features*
+  (`build_trajectory_features`) writes one row per receptor timestamp with
+  distance, path length, inflow bearing, along-path meteorology and
+  per-region residence, with the physics column set, a prefix, a
+  shortest-path filter and an optional GeoJSON/Shapefile of named source
+  regions; *Receptor grid* (`gridded_receptor_model` over
+  `read_trajectory_endpoints`) maps the endpoints onto a WCWT/WPSCF lat/lon
+  grid matched to a target series, with the cell size and minimum
+  trajectory count. Both are bridge methods (`trajectory_features`,
+  `receptor_grid`), write their tables beside the inputs, survive Save
+  Session, and preview their rows on the page.
+- **The macOS app can run HYSPLIT itself.** A *HYSPLIT back-trajectories*
+  card on the Transport page covers the Qt trajectory window's Generate
+  step: it checks the meteorology folder for the GDAS1 weeks a receptor
+  window needs (`hysplit_missing` over `_missing_gdas1_files`, naming the
+  missing weeks or saying the names hide their dates), downloads them
+  (`gdas1_fetch` over `fetch_gdas1`, with a warn/error choice for weeks the
+  archive lacks), and runs `hyts_std` for one receptor over every
+  step-hour between two dates (`back_trajectories` over
+  `run_back_trajectories`, one subfolder per run site so the timestamp-only
+  tdump names cannot overwrite each other). It takes the executable, the
+  ARL/GDAS1 folder, a work folder, height, backward hours, workers, a
+  shortest-path filter and the shared physics/prefix settings; the feature
+  table and tdump count are previewed, written as `hysplit_features.csv`
+  in the work folder, and survive Save Session. The Data page's *Join
+  trajectory features…* action then merges such a table onto the working
+  table (`trajectory_join` over `join_trajectory_features`), each row
+  taking the latest trajectory that arrived before it within one release
+  interval — the Qt window's "Send to main" — and ticks the added columns
+  as predictors.
+- **The macOS app downloads air-quality stations.** The Data Studio page now
+  runs the Qt Data Studio's search-and-download flow through two bridge
+  methods. `station_list` normalises the six UK openair networks, the EEA
+  reporting network and OpenAQ to one picker table — site, code, site type,
+  pollutants, coverage, coordinates — written under the app's jobs folder;
+  it comes from `normet.io.stations`, the Qt-free module the Qt window now
+  imports too. `station_fetch` resolves the picked codes off that file and
+  downloads each station's hourly series, outer-joining it with the
+  station's own coordinates' meteorology — Open-Meteo ERA5 by default or
+  Copernicus CDS — then stacks the stations into one `date + pollutants +
+  met` panel, exactly as Qt's "Fetch & merge". The card carries the network
+  and source picks, the EEA/OpenAQ country, the OpenAQ key, the pollutant
+  list, codes, dates (blank takes Qt's three-years-to-three-days default)
+  and the meteorology source, previews both tables, and can open the merged
+  panel as the working table. The page's settings and both result tables
+  survive Save Session.
+- **The macOS app draws the events page's score strip.** The bridge's new
+  `anomaly_scores` method exposes `normet.anomaly_scores`: it scores the
+  same date-indexed, sorted column the events search scored, so a bump on
+  the strip and a row in the episodes table are the same stretch of the
+  record, and writes the per-timestamp scores beside the app's other
+  results. A `threshold` is written as a constant column, so the chart's
+  cut-off line travels with the file. The Events page shows the strip under
+  the episodes table — the score in the series colour, the threshold
+  dashed — for the classical methods; Chronos-2's conditional surprise is
+  not a k-scaled score, so its runs leave the strip out. The strip's path
+  survives Save Session and is re-read on restore.
+- **The JEPA latent-space SCM is exposed end to end.** `run_scm(...,
+  scm_backend="jepa", met_cols=[...])` routes to `jepa_scm` — donors ranked
+  by weather-invariant latent similarity before the weights are solved, each
+  unit deweather-then-weighted — and returns its
+  `observed`/`deweathered`/`synthetic`/`effect` frame. `normet scm --backend
+  jepa --covariates …` reaches it from the CLI, refusing a missing or
+  misspelt covariate the estimator would otherwise drop silently. The macOS
+  SCM page's estimator picker gains `jepa`, its covariates row serves the
+  backend, and the Placebo / All units / Uncertainty cards forward the same
+  meteorological columns, so each check refits with jepa instead of failing
+  on an unknown backend. `met_cols` is required: with none the fit would
+  silently become a raw-outcome SCM.
+- **The macOS app detects events with the JEPA latent model.** `normet events
+  --method jepa --covariates …` fits the action-conditioned latent model of
+  the target and its weather and flags the stretches whose innovation
+  exceeds k, writing the episodes and a `date/score/threshold` strip beside
+  `events.csv` from the same fit. The Events page offers `JEPA` beside the
+  classical and Chronos-2 methods, runs it on the working table (the
+  normalised series carries no weather), shows the ticked covariates
+  read-only and reads the threshold as an innovation z-score. After the job
+  the page draws the job's own strip instead of refitting JEPA in the
+  bridge, so the strip and the episodes are one scoring pass; its path still
+  survives Save Session. Its command refuses a missing or misspelt covariate
+  and a record shorter than six patches.
+- **The macOS app's Swift package is named `Normet`.** The package, target,
+  module and executable are `Normet` (was `NormetNative`), and
+  `CFBundleExecutable` matches, so the bundle's binary is
+  `Contents/MacOS/Normet`. `native-mac/Normet/` replaces
+  `native-mac/NormetNative/`; the build and test scripts, the `@testable
+  import Normet` lines and the README follow. No behaviour changes.
+- **The macOS app exports what it shows.** *Export Current Result…* (⌘E)
+  copies the file behind the current page's result — the normalised series,
+  decomposition, events, rolling or PDP table, SCM series, benchmark record
+  or scores, screening or imputation output, cluster labels or the report —
+  to a chosen path, and *Export the Working Table…* copies the working table
+  with the exclusions, attached meteorology and added features applied. Both
+  are also ⌘K palette actions.
+- **The macOS app lays a finished result out for print.** The Report page's
+  *Figure for print* card re-draws the normalised series, the decomposition,
+  a gap-imputation chart or an air-mass cluster map through the new
+  `normet figure` command at a publisher's print size — Elsevier, Nature,
+  Copernicus or ACS — with a width in millimetres (0 takes the guide's
+  suggested column) and a PDF, PNG, SVG or TIFF output. The page presets come
+  from `normet.viz.figstyle`: `to_print` re-styles the live figure at the
+  guide's column width, `preflight` reports every label below its type floor,
+  and `save_for_print` writes the file, so the preflight findings appear
+  under the button before the vector file is saved. The QA/QC screen, lag
+  diagnosis, trajectory clustering and this print figure are also actions in
+  the ⌘K command palette.
+- **The macOS app de-weathers zero-shot with Chronos-2.** The Normalise page's
+  engine list gains *Chronos-2 zero-shot*: nothing is trained — `normet
+  deweather` marginalises the meteorology out through the checkpoint's
+  covariate channel, or runs in-context normalisation (ICN, with a level or
+  paired estimate, the log transform and the anchor-error gate) with a chosen
+  draw count, device and optional saved checkpoint. The Decompose page's
+  meteorology method gains a *Chronos-2 ICN* engine that attributes the split
+  in context through `normet icn-decompose` — groups, pairwise interactions,
+  estimate and diagnostics — again with nothing fitted. Both engines need only
+  the table and the ticked meteorological covariates, are saved in the
+  session, and the Methods paragraph describes the zero-shot model and the
+  call that ran. *Fine-tune* on the same card adapts the checkpoint to the
+  record through the new `normet finetune` command (LoRA or full, a step count
+  and an output folder) and, when the job finishes, reads the adapted folder
+  back as the page's checkpoint.
+- **The macOS app saves, reopens and scripts a session.** *Save Session…* (⌘S)
+  writes the table's path, every step's settings and the result files on
+  screen as JSON; *Open Session…* reads one back and restores the table, the
+  settings and the results that still exist, and *Reopen Last Session* reads
+  the copy the app keeps after each finished step
+  (`~/.normet/last_native_session.json`). A session file decodes missing keys
+  to their defaults, so one written by an older app version still opens. On the
+  Jobs page, *Save as Script…* writes the job history as a runnable bash
+  script — one shlex-quoted `normet` call per finished job in submission
+  order, with failed or running ones left commented out — through the bridge's
+  `script` method, which reads each job's `job.json` and so survives an app
+  restart.
+- **The macOS app backtests the checkpoint's quantiles.** Under the Chronos-2
+  controls the Normalise page runs `normet backtest` — the checkpoint rolled
+  over the record and scored as a distribution — with a horizon, stride and an
+  optional split-conformal calibration on the earlier half. The console's CRPS,
+  skill, MAE and PIT KS summary is shown with a chart of the 80 % interval's
+  coverage by forecast lead against the nominal level.
+- **The macOS app fills a column's gaps with Chronos-2.** The Data page gains
+  *Gap imputation*: choose a numeric column, the roll direction, a longest gap
+  to fill, and whether the fill conditions on the ticked meteorology; `normet
+  impute` runs as a job, and the page charts the imputed series with its
+  interval beside what was observed and counts the rows filled. The working
+  table itself is left as it is.
+- **The macOS app clusters back-trajectories into air masses.** The Transport
+  page gains *Air-mass clusters*: a HYSPLIT tdump file or glob, Ward linkage
+  over tangent-plane km or Sirois–Bottenheim directional angles (with the
+  optional Rust kernel), an explicit cluster count or the TSV elbow, a
+  shortest-path filter, and the working table's target summarised within each
+  group. The new `normet cluster-trajectories` command reads the tdumps
+  (`read_trajectory_endpoints`), writes `cluster_labels.csv`,
+  `cluster_centroids.csv`, `cluster_summary.csv` and `cluster_tsv.csv`, and
+  the page charts each cluster's mean path from the receptor back to the air's
+  origin beside its share, mean distance, inflow direction and mean height.
+- **The macOS app screens the table and reads its lag structure.** The Data
+  page adds a *QA/QC screen* — the target's negative and above-maximum
+  values, stuck-sensor plateaus, robust IQR outliers and out-of-range
+  meteorology, with the below-bound action (NaN, clip, keep or drop), an
+  optional group column, a cleaned copy and a count per check (`normet
+  screen-aq`) — and a *Lag structure* card: the target's ACF/PACF and, with a
+  chosen driver, the pre-whitened cross-correlation with its white-noise band
+  and suggested lags (`normet lag`). Both run as jobs and leave the working
+  table alone; the cards chart the curves and name the candidate lags.
+- **The macOS app shows the data's cycles and spread.** The Data page averages
+  a chosen variable by hour of day, weekday and month with the mean's 95 %
+  confidence band (the library's `cycle_profiles`/`profile_axes` bins, the Qt
+  Data tab's Cycles), and lists every column's count, missing share and spread
+  — mean, SD, min, quartiles, median, max — over the rows kept (its
+  Statistics). The bridge answers both as arrays (`cycles`, `stats`), so the
+  charts draw without a matplotlib round trip.
+- **The macOS app attributes a meteorological decomposition the library's way.**
+  The Decompose page chooses the attribution (auto, sequential or Shapley),
+  names groups (`name=col1,col2;…`; *Suggest groups* puts the recognised
+  variables in their physical group — wind, temperature and humidity, boundary
+  layer and pressure, sky and rain — and *Each alone* clears them), and computes
+  the pairwise Grabisch–Roubens interactions beside the decomposition; the
+  summary table and the engine's reading of it appear under the components.
+  `normet decompose` takes `--groups`, `--attribution`, `--n-permutations` and
+  `--interactions` for this (`--interactions-out` names the summary), and the
+  bridge's `readings` handler reads the interactions summary.
+- **The macOS app normalises with the chemistry engines.** The Normalise page
+  offers the conserved Ox–NOx engine — the O3, NO2 and optional NO columns and
+  their unit; Ox = O3 + NO2 is de-weathered and repartitioned by the
+  meteorology-marginalised NO2 fraction — and the regime-conditioned engine,
+  which de-weathers the target with the de-weathered trajectories of the ticked
+  precursors held fixed (`normet normalise-ox`, `normet normalise-regime`).
+  `normalise-ox --out` also writes the generic `observed` / `normalised`
+  columns beside the species ones, so the result charts and the later steps
+  read it like any other result. Both chemistry commands take
+  `--model-config` for the backend's search settings, and `normet normalise`
+  takes `--n-strata` beside `--method` for the fast track.
+- **The macOS app curates the table before any fit.** The Data page carries a
+  working table: meteorology is attached by timestamp (left join, many-to-one,
+  columns already present are kept), meteorological physics features are added
+  (`normet met-features`, optionally with the causal residence-memory
+  integrals), and exclusion spans (`a .. b`; a date alone means its whole day;
+  `#` comments) are left out of every later step. Applying a change writes a
+  copy and every later step reads the copy, so the opened file is untouched.
+- **The macOS app validates the model the way the future behaves.** The Model
+  page's Walk-forward validation card refits the same model fold by fold on the
+  past and tests the block that follows (`normet cv`), and compares its R² with
+  the random split's; a gap over 0.1 says the random split flatters the model.
+- **The macOS app detects events with four methods.** The Events page chooses
+  IQR, isolation forest, STL residual or Chronos-2 weather-conditioned
+  detection, with the method's k or alpha, a minimum episode length, and for
+  Chronos the covariates and direction (`normet events`).
+- **The macOS app scores a normalisation against a known emission.** The
+  Benchmark page scores the normalised column of a synthetic record
+  (`normet benchmark --evaluate --shuffle-control`): NRMSE, bias, event
+  recovery, weather removed, the linear-fidelity bound and the shuffled-weather
+  null.
+- **The macOS app's trend step is the CLI's, in full.** The Trend page chooses
+  the seasonal pairing, the bootstrap replicates and scheme (moving blocks or
+  residuals), the replicate slope estimator, the block length and monthly
+  aggregation; two or more segments run the new `normet trend-breaks` and list
+  where the slope breaks. `normet trend` gains `--bootstrap-scheme` and
+  `--aggregate`.
+- **The macOS app audits a normalisation before its trend is quoted.** The
+  Normalise page's Counterfactual separability card runs `normet diagnose` on a
+  run archive: how much weather was removed, whether the meteorology still
+  explains what is left, and the residual separability bounds, with warnings.
+- **The macOS app reads normalisation at three further scales.** The Rolling
+  page chooses the window and step, and a multi-scale card splits the record
+  with the same model at fast, meso and slow timescales and names the scale
+  that carries the most residual variance.
+
+### Changed
+- **The macOS app charts every component of a decomposition.** The Decompose
+  page draws an emission split as one panel per time scale — the trend on its
+  baseline, the annual cycle, the weekly and diurnal cycles as their mean and
+  25th–75th percentiles, and the short-term remainder — with a warning when the
+  record is under a year and the trend and annual cycle cannot be told apart.
+  A meteorological split adds an influence ranking (the spread of every
+  contribution; click a row to show or hide its panel) and the chosen
+  contributions as panels on one shared scale, beside the total. Each line keeps
+  its bucket's lowest and highest row, so a spike survives the 1,200-point
+  budget. `--snapshot` takes `--decomposition` (a result to draw on the page)
+  and `--snapshot-size`.
+- **The macOS app is redesigned** in the style of its sibling apps: centred
+  pages of cards, an accent-wash sidebar with the open table and Settings pinned
+  at its foot, a new Overview page, empty states that lead to the next step,
+  stat tiles, a job card and a status bar, a restyled command palette and
+  assistant column, and a Settings window, in light and dark, English and
+  Chinese. The polar bins are drawn as a wind rose and partial dependence as one
+  chart a variable on a shared y axis. World model is listed under Workflow,
+  after Events. `--snapshot` renders the whole window and takes `--appearance`,
+  `--language` and `--assistant`.
+- **Fits from the macOS app include the calendar.** `date_unix`, `day_julian`,
+  `weekday` and `hour` join the ticked covariates and by default only the
+  covariates are resampled, as in the Qt window, so the app's results differ from
+  earlier ones. Each of the four can be unticked under the covariates; an emission
+  decomposition needs at least one, and the Methods paragraph names only those the
+  model saw.
+- **The macOS app trains on Model and normalises on Normalise.** Model fits and
+  saves the model and shows its held-out R², RMSE and bias. Normalise chooses the
+  method (fast track, Monte Carlo or Double-ML), the variables to resample and
+  whether they are taken from the open table or from a dataset of your own. The
+  fast track, the library's default, draws nothing at random and was formerly
+  labelled "Monte Carlo"; the number of draws is now asked for only where it changes
+  the result (Monte Carlo normalisation, a tree model's meteorological
+  decomposition and uncertainty). "Weather draws" is now "Resample draws" and
+  "De-weathering" is "Normalisation".
+- **The macOS app shows the backend's parameters** under the backend selector:
+  LightGBM's search trials, folds, boosting rounds, early stopping, learning-rate
+  and leaf ranges and fold type; FLAML's search trials, learners, metric and
+  validation; and the data split, training share and seed. Decompose and
+  Double-ML use the same settings. The defaults are the library's.
+- **World-model decompositions use the tree decompositions' columns, split by
+  variable.** The emission split gives `observed`, `date_unix`, `day_julian` (records
+  of 180 days or more), `weekday`, `hour`, `emi_total`, `emi_noise` and `emi_base`;
+  the meteorological split gives `observed`, `emi_total`, one column per variable,
+  `met_total`, `met_base` and `met_noise`, and takes `groups`, `attribution`,
+  `variable_order` and `n_permutations`. Breaking: `emi_base` is now the constant
+  baseline (it was the time-varying calendar signal, whose parts it and the four time
+  columns now add up to), `base` is gone, the emission table no longer repeats
+  `met_total`, `normalised` is `emi_total`, and `factual` is gone. `emi_total`,
+  `emi_noise` and `met_total` keep their values. On a record shorter than a year the
+  trend and the annual cycle cannot be told apart, and a warning says to read their
+  sum. Tree or quadratic heads and `met_interactions` still report the weather's total
+  only. A model of several species is refused with a message.
+- **A world model resamples all of its meteorology together, and says so.** Naming
+  only some of its weather variables (`variables_resample` in `normalise`,
+  `rolling`, `normalise_regime_conditioned` and the de-weathered synthetic control),
+  combining it with `normalise_method="dml"` in `do_all`, or passing it an unknown
+  `model_config` key to `do_all` now raises `ConfigError`; the choice used to be
+  ignored without a word.
+
+### Fixed
+- **The macOS app no longer hangs at start-up when its checkout is on an
+  external volume.** Python lists every `sys.path` folder on each import, and on
+  the exFAT repository volume a listing blocks for tens of seconds in a launchd
+  context (`ls`, `find` and `ditto` too) while reading files works. The build now
+  stages `src/` and `bridge/` under `~/.normet/engine`, the app launched from an
+  external checkout uses that copy, and the bridge and every job run with `-S`
+  and take the package directories on `PYTHONPATH` (the editable install's
+  `.pth` names the checkout). A checkout on the boot volume still runs live.
+- The Methods paragraph (the window and the macOS app) no longer reports "the mean
+  of N predictions" for a normalisation that ran the deterministic fast track.
+- `rolling` with `backend="world_model"` reads dates given as text, and accepts a
+  saved single-species model whose target the table calls `value`.
+- `do_all` with `backend="world_model"` draws from `resample_df` when one is given.
+- macOS app: the normalised series was constant. The model was fitted on the
+  weather alone and all of it was resampled, so no trend or event could be read.
+- macOS app: the trend step never showed a result. The bridge read a missing
+  p-value attribute and wrote `NaN`, which the app cannot decode; replies are now
+  strict JSON (`null` for an undefined number), and the slope's 95 % interval per
+  year is shown (block bootstrap when it ran, else Theil–Sen's).
+- macOS app: decompose now reads the data table rather than `normalised.csv`;
+  the benchmark and multi-receptor inversion results are read from where the
+  engine writes them; a later job no longer replaces the normalised series; the
+  target cannot remain a covariate; the trend and polar pickers stay on columns
+  that exist; the Jobs list no longer shows the exported examples as a job; and
+  partial dependence is charted per variable instead of as one line.
+- macOS app: the Methods paragraph no longer reports a search of "None" trials,
+  describes the Double-ML engine when it is chosen (fitted fold by fold, with no
+  held-out split to claim), says when the draws came from another dataset, names
+  the record's time step and follows the interface language.
+- macOS app: the Rolling page drew only the first two windows and said each was
+  fitted on its own. It now says what runs (one model, each window resampled from
+  its own period) and charts the mean of the windows covering each time step.
+- macOS app: the sidebar keeps the selected page in view, and a failed job's long
+  error lines wrap instead of running off the card.
+- macOS app: a finished job's time kept growing on the Jobs page, and every earlier
+  job read as "unknown" after the app restarted. The bridge now records each job's
+  end.
+- macOS app: reopening the window, or reconnecting, left the earlier engine
+  process running. The app now starts once, keeps one engine and stops the one it
+  replaces; reconnecting waits until a running job or answer has finished.
+- `native-mac/tools/build_app.sh` failed to sign the app bundle on an exFAT volume:
+  `codesign` rejected the `._*` sidecar beside the executable. The script now removes
+  the sidecars inside the assembled bundle before signing.
+- **`atmos_pres` and other meteorology under longer names are preselected.** The
+  macOS app, the window and the assistant's readings now share one list of column
+  names (`normet.utils.columns`), matched as whole names: it adds `atmos_pres`,
+  `air_temp`, `dew_point`, `wind_speed`, `cloud_cover` and the like, and `*_era5`
+  columns. The window and the app therefore tick, and resample, more columns by
+  default than before, so default results on such tables differ. The app matched
+  name fragments, which also offered `cloud_cover`, `count` or `concentration` as
+  the target and took `species` for meteorology.
+
+### Added
+- **The world model joins the fast track.** `normet train`, `do-all`, `decompose`
+  and `rolling` accept `--backend world_model`, and `normet normalise` applies a saved
+  world-model archive with the same numbers as `do-all`. `train` reports training and
+  testing statistics from a second fit to the training rows; the saved model is
+  fitted to all rows. In the macOS app "World model (fast track)" is a third backend
+  on Model, beside LightGBM and FLAML: Normalise, Decompose, Rolling and PDP follow
+  it, and Uncertainty, which compares tree models, says why it is unavailable.
+  `SeparableWorldModel.normalise` accepts a resample pool without timestamps.
+- **`normet train` and `normet normalise`** run the two steps of `do-all` on their
+  own: `train` fits one model and saves it as a run archive, and `normalise`
+  applies a saved model, with the same numbers as `do-all` under the same
+  settings. `normalise` and `do-all` accept `--resample-data`, a table to draw the
+  resampled variables from instead of the record.
+- **`--model-config`** on `do-all`, `train` and `decompose` passes the backend's
+  settings as a JSON object, and `decompose` gains `--split-method` and
+  `--train-fraction`.
 - **Optional Rust kernels for Theil–Sen, CRPS and trajectory angles**:
   `nm.theil_sen(..., backend="rust")` runs the same estimator through the
   `normet_rust` extension built from `rust/normet-python` on top of the pure

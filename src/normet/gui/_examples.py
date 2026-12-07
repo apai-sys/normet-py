@@ -206,7 +206,6 @@ EXAMPLES: dict[str, Example] = {
         "2020: the UK's COVID-19 lockdown falls in it.",
         source="the normet paper's deweathering case study",
         target="NO2",
-        # atmos_pres is meteorology under a name the window does not recognise.
         features=("ws", "wd", "temp", "RH", "atmos_pres", "blh", "tcc", "tp", "ssrd"),
         load=_my1,
         code="df = nm.datasets.load_my1()",

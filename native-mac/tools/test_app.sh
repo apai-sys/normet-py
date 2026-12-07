@@ -6,7 +6,7 @@
 # refuses them. Placing the SwiftPM scratch directory in `$TMPDIR` (APFS)
 # avoids AppleDouble sidecars completely.
 set -euo pipefail
-here="$(cd "$(dirname "$0")/.." && pwd)/NormetNative"
+here="$(cd "$(dirname "$0")/.." && pwd)/Normet"
 scratch="${NORMET_SWIFT_SCRATCH:-${TMPDIR:-/tmp}/normet-native-build}"
 cd "$here"
 swift test --scratch-path "$scratch"

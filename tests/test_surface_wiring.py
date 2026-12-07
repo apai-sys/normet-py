@@ -536,6 +536,144 @@ def test_cli_normalise_ox_maps_the_none_sentinel(monkeypatch: pytest.MonkeyPatch
     assert seen["no_col"] == "NO"
 
 
+def test_cli_normalise_ox_output_carries_the_generic_observed_columns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The species frame names its columns after O3; the app reads ``observed``."""
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    index = pd.DatetimeIndex(["2024-01-01", "2024-01-02"])
+    species = pd.DataFrame(
+        {"O3_observed": [1.0, 2.0], "O3_normalised": [0.5, 1.5], "NO2_observed": [3.0, 4.0]},
+        index=index,
+    )
+
+    def fake_ox(df: pd.DataFrame, **kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            species=species, ox_result=species, nox_result=species, conservation_max_err=0.0
+        )
+
+    monkeypatch.setattr(normet, "normalise_ox_invariant", fake_ox)
+    data = tmp_path / "in.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=3, freq="h"),
+            "O3": [30.0] * 3,
+            "NO2": [20.0] * 3,
+            "t2m": [280.0] * 3,
+        }
+    ).to_csv(data, index=False)
+    out = tmp_path / "out.csv"
+    result = CliRunner().invoke(
+        _build_cli(),
+        ["normalise-ox", str(data), "--covariates", "t2m", "--no-col", "none", "--out", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    written = pd.read_csv(out, index_col=0, parse_dates=True)
+    assert list(written["observed"]) == [1.0, 2.0]
+    assert list(written["normalised"]) == [0.5, 1.5]
+    # The species-specific names stay, so nothing that read them breaks.
+    assert "O3_observed" in written.columns
+
+
+def test_cli_decompose_passes_groups_attribution_and_interactions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from click.testing import CliRunner
+
+    import normet
+    from normet.app.cli import _build_cli
+
+    seen: dict = {}
+    frame = pd.DataFrame(
+        {"observed": [1.0], "met_total": [1.0]}, index=pd.DatetimeIndex(["2024-01-01"])
+    )
+
+    def fake_decompose(*args: object, **kwargs: object) -> pd.DataFrame:
+        seen.update(kwargs)
+        return frame
+
+    monkeypatch.setattr(normet, "decompose", fake_decompose)
+    data = tmp_path / "in.csv"
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=4, freq="h"),
+            "PM2.5": [10.0] * 4,
+            "t2m": [280.0] * 4,
+            "ws": [3.0] * 4,
+        }
+    ).to_csv(data, index=False)
+    out = tmp_path / "out.csv"
+    result = CliRunner().invoke(
+        _build_cli(),
+        [
+            "decompose",
+            str(data),
+            "--target",
+            "PM2.5",
+            "--covariates",
+            "t2m,ws",
+            "--method",
+            "meteorology",
+            "--groups",
+            "wind=ws;thermo=t2m",
+            "--attribution",
+            "shapley",
+            "--n-permutations",
+            "4",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["groups"] == {"wind": ["ws"], "thermo": ["t2m"]}
+    assert seen["attribution"] == "shapley"
+    assert seen["n_permutations"] == 4
+    assert out.exists()
+
+    class _Interactions:
+        decomposition = frame
+        summary = pd.DataFrame({"term": ["ws"], "kind": ["main"], "mean": [1.0]})
+        std_matrix = pd.DataFrame({"ws": [1.0]}, index=["ws"])
+        mean_matrix = pd.DataFrame({"ws": [1.0]}, index=["ws"])
+
+    def fake_interactions(*args: object, **kwargs: object) -> _Interactions:
+        seen.clear()
+        seen.update(kwargs)
+        return _Interactions()
+
+    monkeypatch.setattr(normet, "shapley_interactions", fake_interactions)
+    summary = tmp_path / "summary.csv"
+    result = CliRunner().invoke(
+        _build_cli(),
+        [
+            "decompose",
+            str(data),
+            "--target",
+            "PM2.5",
+            "--covariates",
+            "t2m,ws",
+            "--method",
+            "meteorology",
+            "--groups",
+            "wind=ws;thermo=t2m",
+            "--interactions",
+            "--interactions-out",
+            str(summary),
+            "--out",
+            str(tmp_path / "both.csv"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["groups"] == {"wind": ["ws"], "thermo": ["t2m"]}
+    assert summary.exists()
+    assert (tmp_path / "summary_std_matrix.csv").exists()
+    assert (tmp_path / "summary_mean_matrix.csv").exists()
+
+
 def test_cli_do_all_rejects_markov_without_block_hours(tmp_path) -> None:
     from click.testing import CliRunner
 

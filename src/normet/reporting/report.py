@@ -38,6 +38,35 @@ def _fig_to_b64(fig: Any) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.read()).decode("ascii")
 
 
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
+def _image_to_b64(path: str | Path) -> tuple[str, str]:
+    """Serialise an image file to an inline data URI and its alt text.
+
+    The figures laid out for print are files, not live matplotlib objects, so
+    a report embedding them needs the file itself. Only browser-displayable
+    formats are accepted: a PDF or TIFF would be a link at best and a broken
+    image at worst, so an unsupported suffix raises rather than embedding
+    bytes no browser renders. The alt text is the file name.
+    """
+    file_path = Path(path)
+    mime = _IMAGE_MIME.get(file_path.suffix.lower())
+    if mime is None:
+        raise ValueError(
+            f"cannot embed {file_path.name!r}: use one of " + ", ".join(sorted(_IMAGE_MIME))
+        )
+    encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}", file_path.name
+
+
 def _fmt_meta(val: Any) -> str:
     """Render a metadata scalar, normalising missing/empty values to '—'."""
     if val is None or val == "":
@@ -368,6 +397,7 @@ def generate_html(
     *,
     title: str | None = None,
     extra_plots: list | None = None,
+    extra_images: list | None = None,
     lang: str = "en",
 ) -> Path:
     """
@@ -383,6 +413,12 @@ def generate_html(
         Report title. Defaults to ``"normet run report — {kind}"``.
     extra_plots : list of matplotlib.figure.Figure, optional
         Additional figures to embed below the auto-generated plot.
+    extra_images : list of str or pathlib.Path, optional
+        Image files (PNG, JPEG, SVG, GIF, WebP) to embed below the extra
+        plots, in order: typically figures laid out for print with
+        :func:`normet.viz.figstyle.save_for_print`. A file whose bytes a
+        browser cannot show (PDF, TIFF) is skipped with a warning rather
+        than breaking the report.
     lang : {"en", "zh"}, default "en"
         The report's language: its headings, labels and its figure's texts. Data's own
         words (column names, file names, the provenance record) stay as they are.
@@ -442,6 +478,12 @@ def generate_html(
             )
         except Exception as e:
             log.warning("extra plot serialisation failed: %s", e)
+    for image in extra_images or []:
+        try:
+            src, alt = _image_to_b64(image)
+            plot_block_parts.append(f'<img class="nm-plot" src="{src}" alt="{html.escape(alt)}">')
+        except Exception as e:
+            log.warning("extra image serialisation failed: %s", e)
     plot_block = "\n".join(plot_block_parts) or (
         f"<p><em>{html.escape(_say('No plot available.', lang))}</em></p>"
     )

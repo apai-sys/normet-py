@@ -134,12 +134,16 @@ def test_decompose_world_model_exact_fast_track() -> None:
         method="emission",
     )
     assert res_emi.attrs["method"] == "world_model_exact"
-    np.testing.assert_allclose(
-        res_emi["base"] + res_emi["emi_base"] + res_emi["emi_noise"] + res_emi["met_total"],
-        res_emi["observed"],
-        rtol=1e-10,
-        atol=1e-10,
-    )
+    # A five-day record has no annual term, so no day_julian component.
+    assert list(res_emi.columns) == [
+        "observed",
+        "date_unix",
+        "weekday",
+        "hour",
+        "emi_total",
+        "emi_noise",
+        "emi_base",
+    ]
 
     res_met = decompose(
         df,
@@ -149,12 +153,194 @@ def test_decompose_world_model_exact_fast_track() -> None:
         method="meteorology",
     )
     assert res_met.attrs["method"] == "world_model_exact"
+    assert list(res_met.columns)[:2] == ["observed", "emi_total"]
+    assert list(res_met.columns)[-3:] == ["met_total", "met_base", "met_noise"]
+    assert set(res_met.columns[2:-3]) == {"ws", "temp", "blh"}
     np.testing.assert_allclose(
-        res_met["normalised"] + res_met["met_total"],
-        res_met["observed"],
-        rtol=1e-10,
-        atol=1e-10,
+        res_met["emi_total"] + res_met["met_total"], res_met["observed"], rtol=1e-10, atol=1e-10
     )
+
+
+def _long_panel(n_days: int = 220, seed: int = 91) -> pd.DataFrame:
+    """Six-hourly rows past 180 days, so the calendar basis carries every component."""
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2022-01-01", periods=n_days * 4, freq="6h")
+    n = len(idx)
+    ws = rng.gamma(2.5, 1.5, n)
+    temp = (
+        10.0 + 8.0 * np.sin(2.0 * np.pi * idx.dayofyear.to_numpy() / 365.25) + rng.normal(0, 2, n)
+    )
+    blh = rng.uniform(150.0, 1500.0, n)
+    weekly = np.where(idx.dayofweek < 5, 0.15, -0.15)
+    pm25 = np.exp(2.8 + weekly - 0.18 * ws - 0.0004 * blh + 0.02 * temp + rng.normal(0, 0.1, n))
+    pm25[5] = np.nan
+    return pd.DataFrame({"date": idx, "pm25": pm25, "ws": ws, "temp": temp, "blh": blh})
+
+
+@pytest.mark.parametrize("order", ["warp_then_mix", "mix_then_warp"])
+def test_world_model_decompositions_close_like_the_tree_ones(order: str) -> None:
+    from normet.analysis.decomposition import decompose
+
+    df = _long_panel()
+    met = ["ws", "temp", "blh"]
+    wm = fit_world_model(df, ["pm25"], met, config=WorldModelConfig(coordinate_order=order))
+    paired = wm.normalise(df, paired=True, method="exact").df
+    no_residual = wm.normalise(df, paired=False, method="exact").df
+
+    emi = decompose(df, wm, target="pm25", method="emission")
+    calendar = ["date_unix", "day_julian", "weekday", "hour"]
+    assert list(emi.columns) == ["observed", *calendar, "emi_total", "emi_noise", "emi_base"]
+    np.testing.assert_array_equal(emi["emi_total"], paired["normalised"])
+    np.testing.assert_array_equal(
+        emi["emi_noise"], paired["normalised"] - no_residual["normalised"]
+    )
+    assert emi["emi_base"].nunique() == 1
+    parts = emi["emi_base"] + emi[calendar].sum(axis=1, skipna=False) + emi["emi_noise"]
+    np.testing.assert_allclose(parts, emi["emi_total"], rtol=1e-10, atol=1e-10)
+    # The weekly step the data carry is attributed to the weekly component.
+    weekend = df["date"].dt.dayofweek.to_numpy() >= 5
+    assert emi["weekday"][~weekend].mean() > emi["weekday"][weekend].mean()
+
+    dec = decompose(df, wm, target="pm25", method="meteorology")
+    np.testing.assert_array_equal(dec["emi_total"], paired["normalised"])
+    np.testing.assert_array_equal(dec["met_total"], dec["observed"] - paired["normalised"])
+    ok = np.isfinite(dec["observed"].to_numpy())
+    np.testing.assert_allclose(
+        dec[met].to_numpy()[ok].sum(axis=1), dec["met_total"][ok], rtol=1e-8, atol=1e-8
+    )
+    np.testing.assert_allclose(dec["met_noise"][ok], -dec["met_base"][ok], rtol=0, atol=1e-8)
+    assert np.isnan(dec[met].to_numpy()[~ok]).all()
+    # Wind speed carries the largest effect and is attributed first.
+    assert dec.columns[2] == "ws"
+
+
+@pytest.mark.parametrize("order", ["warp_then_mix", "mix_then_warp"])
+def test_world_model_met_split_matches_the_model_evaluated_row_by_row(order: str) -> None:
+    """Holding one variable at a row's value and averaging the others over the whole
+    pool, through the model's own feature path, gives the decomposition's first step."""
+    from normet.analysis.decomposition import decompose
+
+    df = _long_panel()
+    met = ["ws", "temp", "blh"]
+    wm = fit_world_model(df, ["pm25"], met, config=WorldModelConfig(coordinate_order=order))
+    dec = decompose(
+        df, wm, target="pm25", method="meteorology", variable_order=["temp", "ws", "blh"]
+    )
+    frame = df.set_index("date")
+    calendar = wm._calendar_basis(pd.DatetimeIndex(frame.index))
+    design, raw = wm._build_met_features(frame, fit_state=False)
+    base, effect = wm._predict_latent_components(calendar, design, raw)
+    latent = wm.encode(frame[["pm25"]].to_numpy())
+    anchor = base + (latent - (base + effect))
+
+    for row in (0, 17, 400):
+        held = frame.assign(temp=frame["temp"].iloc[row])
+        held_design, held_raw = wm._build_met_features(held, fit_state=False)
+        pool = wm._predict_latent_components(calendar, held_design, held_raw)[1]
+        brute = wm.decode(anchor[row] + pool).mean()
+        got = dec["emi_total"].iloc[row] + dec["temp"].iloc[row]
+        assert got == pytest.approx(brute, rel=5e-3)
+
+
+@pytest.mark.parametrize("order", ["warp_then_mix", "mix_then_warp"])
+def test_world_model_partial_quadrature_repeats_the_exact_path(order: str) -> None:
+    df = _long_panel().set_index("date")
+    wm = fit_world_model(
+        df, ["pm25"], ["ws", "temp", "blh"], config=WorldModelConfig(coordinate_order=order)
+    )
+    design, raw = wm._build_met_features(df, fit_state=False)
+    base, effect = wm._predict_latent_components(
+        wm._calendar_basis(pd.DatetimeIndex(df.index)), design, raw
+    )
+    expected = wm.normalise(df, paired=False, method="exact").df["normalised"]
+    np.testing.assert_allclose(wm._quadrature_mean(base, effect), expected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(sum(wm._met_terms(df).values()), effect, rtol=0, atol=1e-10)
+    calendar = sum(wm._calendar_terms(df).values())
+    np.testing.assert_allclose(base - calendar, np.mean(base - calendar), rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("span_days", [30, 120, 400])
+def test_calendar_groups_name_the_basis_columns(span_days: int) -> None:
+    from normet.world_model._common import (
+        _build_calendar_basis,
+        _calendar_basis_groups,
+        _calendar_basis_state,
+    )
+
+    idx = pd.date_range("2021-01-01", periods=span_days * 24 + 1, freq="h")
+    state = _calendar_basis_state(idx)
+    design = _build_calendar_basis(idx, state=state)
+    groups = _calendar_basis_groups(state)
+    assert sorted(c for cols in groups.values() for c in cols) == list(range(design.shape[1]))
+    assert ("day_julian" in groups) == (span_days >= 180)
+    keys = {"weekday": idx.dayofweek, "hour": idx.hour, "day_julian": idx.dayofyear}
+    for name, cols in groups.items():
+        if name == "date_unix":
+            assert (np.diff(design[:, cols[0]]) > 0).all()
+            continue
+        spread = pd.DataFrame(design[:, cols]).groupby(np.asarray(keys[name])).std()
+        np.testing.assert_allclose(spread.to_numpy(), 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(("n_days", "warned"), [(220, True), (400, False)])
+def test_world_model_emission_warns_when_trend_and_season_overlap(
+    n_days: int, warned: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from normet.analysis import decomposition
+
+    messages: list[str] = []
+    monkeypatch.setattr(decomposition.log, "warning", lambda msg, *a: messages.append(msg % a))
+    decomposition.decompose(
+        _long_panel(n_days),
+        target="pm25",
+        backend="world_model",
+        covariates=["ws", "temp", "blh"],
+        method="emission",
+    )
+    assert any("cannot be told apart" in m for m in messages) is warned
+
+
+def test_world_model_met_split_takes_groups_and_shapley() -> None:
+    from normet.analysis.decomposition import decompose
+    from normet.core.exceptions import ConfigError
+
+    df = _long_panel()
+    kw = {"target": "pm25", "backend": "world_model", "covariates": ["ws", "temp", "blh"]}
+    shapley = decompose(df, method="meteorology", attribution="shapley", **kw)
+    grouped = decompose(
+        df, method="meteorology", groups={"wind": ["ws"], "rest": ["temp", "blh"]}, **kw
+    )
+    assert list(grouped.columns[2:-3]) == ["wind", "rest"]
+    ok = np.isfinite(shapley["observed"].to_numpy())
+    for got, names in ((shapley, ["ws", "temp", "blh"]), (grouped, ["wind", "rest"])):
+        np.testing.assert_allclose(
+            got[names].to_numpy()[ok].sum(axis=1), got["met_total"][ok], rtol=1e-8, atol=1e-8
+        )
+    with pytest.raises(ConfigError, match="meteorological decomposition"):
+        decompose(df, method="emission", attribution="shapley", **kw)
+
+
+def test_world_model_without_separate_met_effects_reports_the_total() -> None:
+    from normet.analysis.decomposition import decompose
+    from normet.core.exceptions import ConfigError
+
+    df = _long_panel()
+    kw = {
+        "target": "pm25",
+        "backend": "world_model",
+        "covariates": ["ws", "temp", "blh"],
+        "model_config": {"met_interactions": True},
+    }
+    dec = decompose(df, method="meteorology", **kw)
+    assert list(dec.columns) == ["observed", "emi_total", "met_total", "met_base", "met_noise"]
+    with pytest.raises(ConfigError, match="not a sum over single variables"):
+        decompose(df, method="meteorology", attribution="shapley", **kw)
+    emi = decompose(df, method="emission", **kw)
+    assert {"date_unix", "day_julian", "weekday", "hour"} <= set(emi.columns)
+
+    wm = fit_world_model(df, ["pm25", "temp"], ["ws", "blh"])
+    with pytest.raises(ConfigError, match="one species"):
+        decompose(df, wm, target="pm25", method="meteorology")
 
 
 def test_uncertainty_member_draws_world_model_exact() -> None:

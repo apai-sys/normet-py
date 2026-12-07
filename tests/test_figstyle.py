@@ -260,3 +260,75 @@ def test_saved_at_its_size_exactly_its_fonts_embedded(tmp_path):
         assert round(im.info["dpi"][0]) == PRESETS["acs"].dpi
         assert abs(im.size[0] - round(84.7 / MM * PRESETS["acs"].dpi)) <= 1
     plt.close(fig)
+
+
+def test_the_legend_and_line_adjustments_are_the_dialogs_own():
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    for ax in axes:
+        ax.plot(range(5), [0.0] * 5, label="A", color="black")
+        ax.plot(range(5), [1.0] * 5, label="B", color="red")
+        ax.axhline(0.5, color="gray", linewidth=1.0)  # two points: a reference line
+    axes[0].legend()
+    data = axes[0].get_lines()[0]
+    ref = axes[0].get_lines()[-1]
+    FS.restyle(
+        fig,
+        legend_loc="lower left",
+        legend_columns=2,
+        legend_size=9,
+        legend_frame=True,
+        line_width=2.5,
+        marker_size=6,
+    )
+    leg = axes[0].get_legend()
+    fig.draw_without_rendering()
+    box = leg.get_window_extent(fig.canvas.get_renderer())
+    room = axes[0].get_window_extent(fig.canvas.get_renderer())
+    assert box.x0 < (room.x0 + room.x1) / 2 and box.y0 < (room.y0 + room.y1) / 2
+    assert leg._ncols == 2
+    assert leg.get_frame_on()
+    assert all(t.get_fontsize() == 9 for t in leg.get_texts())
+    assert data.get_linewidth() == 2.5 and data.get_marker() == "o"
+    assert axes[1].get_lines()[0].get_marker() == "o"
+    assert ref.get_linewidth() == 1.0  # reference lines keep their stroke
+    # The handles a legend draws are the lines' copies and take the same size.
+    assert all(
+        handle.get_linewidth() == 2.5
+        for handle in leg.legend_handles
+        if hasattr(handle, "get_linewidth")
+    )
+    # The tick labels' size and how they stand, every axis's alike.
+    FS.restyle(fig, tick_size=7, tick_rotation=30)
+    fig.draw_without_rendering()
+    ticks = axes[0].get_xticklabels()
+    assert ticks and all(t.get_fontsize() == 7 for t in ticks)
+    assert all(abs(t.get_rotation() - 30) < 1e-9 for t in ticks)
+    plt.close(fig)
+
+
+def test_a_colour_bar_takes_another_side_of_its_panel():
+    fig, ax = plt.subplots(figsize=(6, 4))
+    im = ax.imshow(np.arange(20.0).reshape(4, 5))
+    cb = fig.colorbar(im, ax=ax, location="right", fraction=0.04, pad=0.03, aspect=30)
+    cb.set_label("pm25")
+    assert FS.colorbar_side(fig, None) == 0  # nothing asked: nothing moved
+    assert FS._colorbar_side(cb.ax) == "right"
+    assert FS.colorbar_side(fig, "right") == 0  # already there
+    assert FS.colorbar_side(fig, "bottom") == 1
+    fig.draw_without_rendering()
+    bars = [a for a in fig.axes if getattr(a, "_colorbar", None) is not None]
+    assert len(bars) == 1
+    assert FS._colorbar_side(bars[0]) == "bottom"
+    made = bars[0]._colorbar
+    assert made.ax.get_xlabel() == "pm25"  # its label went with it
+    info = bars[0]._colorbar_info  # made as it was, as far as it tells
+    assert info["fraction"] == 0.04 and info["location"] == "bottom"
+    # Pinned to a size on the page, as the dialog's bar dialog does.
+    assert FS.colorbar_size(fig, None, 5) == 0
+    assert FS.colorbar_size(fig, 40, 5) == 1
+    fig.draw_without_rendering()
+    bars = [a for a in fig.axes if getattr(a, "_colorbar", None) is not None]
+    fw, fh = fig.get_size_inches() * 25.4
+    pos = bars[0].get_position()
+    assert abs(pos.width * fw - 40) < 0.5 and abs(pos.height * fh - 5) < 0.5
+    plt.close(fig)
