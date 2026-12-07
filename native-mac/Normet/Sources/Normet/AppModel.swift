@@ -138,6 +138,8 @@ final class AppModel {
     static let showAssistantKey = "normet.showAssistant"
     /// Where the window's appearance is kept between launches.
     static let appearanceKey = "normet.appearance"
+    /// Where the language choice is kept between launches.
+    static let languageChoiceKey = "normet.languageChoice"
 
     /// The preferences this launch writes to; a test passes its own suite, so it
     /// never touches the analyst's.
@@ -150,6 +152,10 @@ final class AppModel {
         self.appearance =
             AppearanceChoice(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "")
             ?? .system
+        self.languageChoice =
+            LanguageChoice(rawValue: defaults.string(forKey: Self.languageChoiceKey) ?? "")
+            ?? .system
+        self.language = self.languageChoice.resolve()
         // The remembered choice takes effect before the window is drawn.
         Self.applyAppearance(self.appearance)
     }
@@ -168,7 +174,18 @@ final class AppModel {
     var configPath: String = ""
 
     // Language
+    /// The text language the views read; `languageChoice` is what the analyst
+    /// chose, and Follow System resolves through it.
     var language: Language = .english
+
+    /// What the analyst chose; the window follows the Mac until they pick.
+    var languageChoice: LanguageChoice = .system {
+        didSet {
+            guard languageChoice != oldValue else { return }
+            defaults.set(languageChoice.rawValue, forKey: Self.languageChoiceKey)
+            language = languageChoice.resolve()
+        }
+    }
 
     // Appearance
     /// The window's light or dark: the Mac's until the analyst chooses, then their

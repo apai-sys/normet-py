@@ -34,4 +34,27 @@ struct AppearanceTests {
         defaults.set("sepia", forKey: "normet.appearance")
         #expect(AppModel(defaults: defaults).appearance == .system)
     }
+
+    /// The language choice resolves to the text language, and a choice made in
+    /// Settings is written back and takes effect at once.
+    @Test func the_language_choice_resolves_and_is_kept() {
+        let name = "app.normet.language-tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: name) }
+        defaults.set("zh", forKey: "normet.languageChoice")
+        let model = AppModel(defaults: defaults)
+        #expect(model.languageChoice == .chinese)
+        #expect(model.language == .chinese)
+        model.languageChoice = .english
+        #expect(model.language == .english)
+        #expect(defaults.string(forKey: "normet.languageChoice") == "en")
+        // With no stored choice the window follows the Mac, whose first
+        // preferred language decides it.
+        UserDefaults.standard.removePersistentDomain(forName: name)
+        let fresh = AppModel(defaults: UserDefaults(suiteName: name)!)
+        #expect(fresh.languageChoice == .system)
+        #expect(fresh.language == LanguageChoice.systemLanguage())
+        #expect(LanguageChoice.english.resolve() == .english)
+        #expect(LanguageChoice.chinese.resolve() == .chinese)
+    }
 }

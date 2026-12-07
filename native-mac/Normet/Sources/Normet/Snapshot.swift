@@ -125,7 +125,11 @@ enum Snapshot {
             }
         }
         note("launch options=\(String(describing: options))")
-        if let language = options.language { model.language = language }
+        // The flag is a language, not a choice: drawing with --language zh must
+        // not leave the window on Follow System (whose Mac might be English).
+        if let language = options.language {
+            model.languageChoice = language == .chinese ? .chinese : .english
+        }
         if let appearance = options.appearance {
             NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
         }

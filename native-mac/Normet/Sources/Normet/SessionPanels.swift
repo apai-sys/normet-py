@@ -653,8 +653,9 @@ struct SettingsPanel: View {
             Card(language.text("Interface", "界面")) {
                 FormRow(language.text("Language", "语言")) {
                     Segments(
-                        label: language.text("Language", "语言"), selection: $model.language,
-                        options: Language.allCases.map { ($0, $0.label) })
+                        label: language.text("Language", "语言"),
+                        selection: $model.languageChoice,
+                        options: LanguageChoice.allCases.map { ($0, $0.title(language)) })
                 }
                 FormRow(language.text("Appearance", "外观")) {
                     Segments(

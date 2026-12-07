@@ -424,12 +424,12 @@ struct NormetCommands: Commands {
             }
             Divider()
             Menu(model.language.text("Language", "语言")) {
-                ForEach(Language.allCases) { lang in
+                ForEach(LanguageChoice.allCases) { choice in
                     Toggle(
-                        lang.label,
+                        choice.title(model.language),
                         isOn: Binding(
-                            get: { model.language == lang },
-                            set: { on in if on { model.language = lang } }
+                            get: { model.languageChoice == choice },
+                            set: { on in if on { model.languageChoice = choice } }
                         )
                     )
                 }
