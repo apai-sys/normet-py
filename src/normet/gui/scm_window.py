@@ -86,7 +86,7 @@ BACKEND_TIPS = {
     "mcnnm": "Matrix-completion (MC-NNM) estimator.",
     "robust": "Robust SCM (de-noised donor matrix).",
     "bayesian": "Bayesian simplex SCM — needs pymc, gives credible bands.",
-    "chronos": "Zero-shot Chronos-2 SCM (covariate-conditioned foundation model) — needs foundation extra.",
+    "chronos": "Zero-shot Chronos SCM (covariate-conditioned foundation model) — needs foundation extra.",
     "deweathered": "Two-stage deweather-then-SCM, propagating meteorological and matching uncertainty.",
     "transport": "SCM corrected for downwind spillover onto donors (needs an exposure column).",
     "jepa": "AC-JEPA latent SCM: donors ranked in weather-invariant latent space and each unit "
@@ -422,9 +422,9 @@ class SCMWindow(QMainWindow):
         from . import _chronos
 
         chronos_ok, chronos_why = _chronos.chronos_availability()
-        self.sim_btn = QPushButton("Rank donors by similarity (Chronos-2)")
+        self.sim_btn = QPushButton("Rank donors by similarity (Chronos)")
         self.sim_btn.setToolTip(
-            "Embed every unit's outcome before the cutoff with Chronos-2 and rank the\n"
+            "Embed every unit's outcome before the cutoff with Chronos and rank the\n"
             "others by how alike their dynamics are to the treated unit's (cosine).\n"
             "Only the pre-period is read, so the effect cannot leak into the choice."
             if chronos_ok
@@ -670,7 +670,7 @@ class SCMWindow(QMainWindow):
         self.tab_all = CanvasTab("Run 'All units' to rank every unit's pseudo-effect.")
         self.tabs.addTab(self.tab_all, "All Units")
         self.tab_sim = CanvasTab(
-            "Rank donors by similarity (Chronos-2) to compare every unit's pre-period with the treated unit's."
+            "Rank donors by similarity (Chronos) to compare every unit's pre-period with the treated unit's."
         )
         self.tabs.addTab(self.tab_sim, "Similarity")
         self.tab_spatial = CanvasTab(
@@ -1751,7 +1751,7 @@ class SCMWindow(QMainWindow):
         self.statusBar().showMessage("Uncertainty bands done.")
 
     def _run_similarity(self) -> None:
-        """Rank the other units by Chronos-2 similarity to the treated unit, pre-period only."""
+        """Rank the other units by Chronos similarity to the treated unit, pre-period only."""
         if self.df is None:
             return
         from . import _chronos
@@ -1769,7 +1769,7 @@ class SCMWindow(QMainWindow):
             self.cutoff_edit.date().toString("yyyy-MM-dd"),
         )
         self.runner.submit(
-            "donor similarity (chronos-2)",
+            "donor similarity (chronos)",
             _chronos.donor_similarity,
             self._similarity_done,
             self._show_error,
@@ -1787,7 +1787,7 @@ class SCMWindow(QMainWindow):
         ax.set_xlabel(
             f"Similarity to {self.treated_combo.currentText()} before the cutoff (cosine)"
         )
-        ax.set_title("Units ranked by Chronos-2 embedding similarity")
+        ax.set_title("Units ranked by Chronos embedding similarity")
         S.grid(ax, axis="x")
         ax.tick_params(axis="y", length=0)
         for side in ("top", "right"):

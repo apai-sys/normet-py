@@ -17,7 +17,7 @@ records. It brings together three ideas behind one API:
    without this policy?" by building a counterfactual from untreated donor
    units, with placebo tests and uncertainty bands.
 
-Around them sit zero-shot de-weathering with the Chronos-2 time-series foundation
+Around them sit zero-shot de-weathering with the Chronos-3 time-series foundation
 model (on the same result schema as the AutoML path), decomposition into emission-
 and meteorology-driven components, trend and event analysis, uncertainty
 attribution, multi-site pipelines, data adapters for ERA5, Open-Meteo, EEA, OpenAQ

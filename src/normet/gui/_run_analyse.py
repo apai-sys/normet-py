@@ -28,7 +28,7 @@ def _long_term_columns(res: pd.DataFrame | None) -> pd.DataFrame | None:
     """Where the separated long-term component can be read from: the emission
     decomposition's table, which is the only method that separates its
     ``date_unix`` contribution next to its base (the met method splits by
-    meteorology, and a chronos-2 run makes no emission part at all)."""
+    meteorology, and a chronos run makes no emission part at all)."""
     if res is None:
         return None
     if "date_unix" in res.columns and "emi_base" in res.columns:
@@ -570,7 +570,7 @@ class AnalyseRunMixin(QMainWindow):
                 )
                 use_bank = bool(bank) and getattr(self, "_icn_bank_load", False)
                 self.runner.submit(
-                    f"ICN-v1 ({estimate}, chronos-2)",
+                    f"ICN-v1 ({estimate}, chronos)",
                     _chronos.deweather,
                     self._normalise_done,
                     self._show_error,
@@ -592,7 +592,7 @@ class AnalyseRunMixin(QMainWindow):
                 self._icn_bank_load = False
             else:
                 self.runner.submit(
-                    "de-weather (chronos-2)",
+                    "de-weather (chronos)",
                     _chronos.deweather,
                     self._normalise_done,
                     self._show_error,
@@ -810,7 +810,7 @@ class AnalyseRunMixin(QMainWindow):
             pct = 100.0 * seeded / len(result)
             lines.append(
                 f"⚠ The first {seeded:,} rows ({pct:.0f}% of the record) are seeded with the "
-                f"observed values — Chronos-2 needs that much history before it can project, "
+                f"observed values — Chronos needs that much history before it can project, "
                 f"so the curves coincide there by construction."
                 + (
                     f" The mean above is over the remaining {len(projected):,} rows."
@@ -851,7 +851,7 @@ class AnalyseRunMixin(QMainWindow):
         if self.decom_engine.currentText() == "icn":
             if not self._is_chronos():
                 self.notify(
-                    "The ICN decomposition needs the chronos-2 backend and a loaded estimator.",
+                    "The ICN decomposition needs the chronos backend and a loaded estimator.",
                     key="icn-decompose-needs-chronos",
                 )
                 return
@@ -1025,7 +1025,7 @@ class AnalyseRunMixin(QMainWindow):
             if column not in res.columns:
                 self.notify(
                     f"The decomposition has no {column!r} in it: the emission "
-                    "part needs the emission method (on chronos-2, a flaml or "
+                    "part needs the emission method (on chronos, a flaml or "
                     "lightgbm model), the weather part the meteorology one.",
                     key="need-decompose",
                 )
@@ -1413,7 +1413,7 @@ class AnalyseRunMixin(QMainWindow):
             return
         if self._is_chronos():
             self.notify(
-                "Not available for chronos-2: its zero-shot forecasts carry no "
+                "Not available for chronos: its zero-shot forecasts carry no "
                 "model form to vary, and the attribution needs several members "
                 "each fitted to the record. Train with flaml or lightgbm.",
                 key="need-model",
@@ -1639,12 +1639,12 @@ class AnalyseRunMixin(QMainWindow):
             met_vars = [v for v in variables if v not in TIME_VARS]
             if not met_vars:
                 self.notify(
-                    "Chronos-2 PDP varies meteorological covariates only — tick at least one meteorological variable.",
+                    "Chronos PDP varies meteorological covariates only — tick at least one meteorological variable.",
                     key="need-pdp-vars",
                 )
                 return
             self.runner.submit(
-                "pdp (chronos-2)",
+                "pdp (chronos)",
                 pdp,
                 self._pdp_done,
                 self._show_error,

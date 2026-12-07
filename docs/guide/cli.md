@@ -11,19 +11,19 @@ normet --help
 
 | Command | What it runs |
 |---|---|
-| `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos-2` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--cross-fit`/`--cv-folds` for the temporally blocked, embargoed out-of-fold normalisation (`nm.crossfit_normalise`, incompatible with DML), `--control-variates` and `--block-mode markov` for variance-reduced resampling |
+| `normet do-all INPUT` | Prepare → train → normalise (`nm.do_all`); `--backend chronos` for the zero-shot path, `--normalise-method dml` for Double-ML deweathering, `--cross-fit`/`--cv-folds` for the temporally blocked, embargoed out-of-fold normalisation (`nm.crossfit_normalise`, incompatible with DML), `--control-variates` and `--block-mode markov` for variance-reduced resampling |
 | `normet train INPUT` | The first half of `do-all`: prepare the data and fit one model (`nm.build_model`), saved to `--run-path`; `--out` writes its statistics on each split |
 | `normet normalise RUN` | The second half: normalise the record of a saved model (`nm.normalise`); RUN is an archive written by `train` or `do-all --run-path`, whose settings are the defaults. `--method auto\|fast\|exact\|mc` chooses the integration route and `--n-strata` its strata; `--auto` instead draws in batches until the convergence criterion holds (`nm.normalise_auto`, with `--convergence-metric`, `--convergence-tol`, `--stability-streak`, `--batch-size`, `--max-samples` and `--history-out`) |
 | `normet decompose INPUT` | Emission or meteorology decomposition (`nm.decompose`) |
-| `normet deweather INPUT` | Zero-shot meteorological normalisation with Chronos-2 (needs `normet[foundation]`); `--method icn` adds the in-context path, with `--surprise-tau`, `--pairing auto\|additive\|ratio\|log_ratio\|rank`, `--point-estimate median\|quantile_mean`, `--debias` for out-of-fold residual debiasing, and `--save-bank` / `--bank` for offline draw reuse (a supplied `--surprise-tau` re-weights the loaded draws) |
-| `normet finetune INPUT` | Adapt the Chronos-2 checkpoint to one record and save it (`--mode lora` or `full`, `--steps`; needs `normet[finetune]`); the saved directory is read back with `--model-path` by `deweather` and `icn-decompose` |
+| `normet deweather INPUT` | Zero-shot meteorological normalisation with Chronos-3 (needs `normet[foundation]`); `--method icn` adds the in-context path, with `--surprise-tau`, `--pairing auto\|additive\|ratio\|log_ratio\|rank`, `--point-estimate median\|quantile_mean`, `--debias` for out-of-fold residual debiasing, and `--save-bank` / `--bank` for offline draw reuse (a supplied `--surprise-tau` re-weights the loaded draws) |
+| `normet finetune INPUT` | Adapt a Chronos-2 checkpoint to one record and save it (`--mode lora` or `full`, `--steps`, `--model-name`; defaults to `amazon/chronos-2` because Chronos-3 has no `fit`; needs `normet[finetune]`); the saved directory is read back with `--model-path` by `deweather` and `icn-decompose` |
 | `normet scm INPUT` | Synthetic control on a panel table (`nm.run_scm`); `--backend deweathered` / `transport` / `jepa` for the staged, spillover-adjusted and JEPA latent-space engines (`jepa` needs `--covariates`); `--backend bayes` for the Bayesian simplex fit (needs pymc; `--draws` sets its posterior draws, and the reply quotes r_hat, divergences and convergence); for `mlscm`, `--ml-backend flaml\|lightgbm` and `--model-config` set the AutoML search |
 | `normet honest-did RESULT` | Rambachan–Roth sensitivity bounds on a fitted synthetic-control result (`nm.honest_did_bounds`): `--cutoff`, `--method relative_magnitude\|level_magnitude\|smoothness`, `--m-grid`, `--ci-level`, `--se`, `--maxlags`, `--horizon`; writes one row per M with the identified set and robust interval and echoes both breakdown magnitudes |
 | `normet scm-staggered PANEL` | One synthetic control per treated unit with its own cutoff (`nm.run_scm_staggered`): `--treated A,B`, `--cutoffs A=DATE,B=DATE` (or positional dates), `--backend`, `--post-agg mean\|sum`, `--include-not-yet-treated` with `--horizon`, `--max-permutations`, `--seed`, `--cores`; writes the unit/mean/median summary and, with `--events-out`, the cross-unit permutation event study |
 | `normet cv INPUT` | Walk-forward cross-validation (`nm.cv_score`) |
 | `normet normalise-ox INPUT` | Conserved $\mathrm{O_x\text{–}NO_x}$ photochemical deweathering (`nm.normalise_ox_invariant`) |
 | `normet normalise-regime INPUT` | Precursor-regime-conditioned deweathering of a secondary pollutant (`nm.normalise_regime_conditioned`) |
-| `normet icn-decompose INPUT` | In-context group Shapley meteorological attribution with Chronos-2 (`nm.icn_decompose`; needs `normet[foundation]`) |
+| `normet icn-decompose INPUT` | In-context group Shapley meteorological attribution with Chronos (`nm.icn_decompose`; needs `normet[foundation]`) |
 | `normet shapley-interactions INPUT` | Main effects plus pairwise Grabisch–Roubens Shapley interactions (`nm.shapley_interactions`) |
 | `normet benchmark` | Generate a synthetic ground-truth benchmark family (F1–F6, with F6's `--interaction-lambda` and `--floor-clip-quantile`) and optionally score a result against it, with `--evaluate` and a shuffled-weather null (`--shuffle-control`), via `nm.make_synthetic_benchmark` / `nm.evaluate_benchmark` |
 | `normet world-benchmark` | The F1–F6 harness with no input table: `nm.world_model.benchmark_world_models` over `--families` (or F6's coupling sweep with `--sweep` and `--lambdas`) and `--methods` (`raw_linear`, `log1p_linear`, `raw_gam`, `log1p_gam`, `separable_wm`, `torch_wm`), at `--n-days`/`--n-samples`/`--noise-sd`/`--seed`; writes the long table and a summary naming the lowest-NRMSE method per group |
@@ -41,17 +41,17 @@ normet --help
 | `normet trend-breaks INPUT` | Segmented (piecewise) trend: where the record's slope breaks, with per-segment slopes and their intervals (`nm.detect_trend_breaks`); `--max-segments`, `--n-bootstrap`, `--alpha`; `--value-col long-term` reads the decomposition's separated component as for `trend` |
 | `normet rolling INPUT` | Rolling-window normalisation: one model for the record, each window resampled from its own period (`nm.rolling`) |
 | `normet pdp RUN` | Partial dependence of a run archive's model (`nm.pdp`), or accumulated local effects with `--kind ale` (`nm.ale`, `--bins`); the archive is what `train` or `do-all --run-path` wrote |
-| `normet chronos-pdp INPUT` | Future-only in-context partial dependence from the live Chronos-2 model (`nm.chronos_pdp`): `--target`/`--met-vars`, `--vars`, `--grid-points`, `--n-anchors`, `--quantile-range`/`--quantiles`, `--horizon`, `--past-only`, and `--model-path`/`--context-length`/`--prediction-length`/`--device`; writes the long grid with the median response and its lower/upper quantile envelope |
+| `normet chronos-pdp INPUT` | Future-only in-context partial dependence from the live Chronos model (`nm.chronos_pdp`): `--target`/`--met-vars`, `--vars`, `--grid-points`, `--n-anchors`, `--quantile-range`/`--quantiles`, `--horizon`, `--past-only`, and `--model-path`/`--context-length`/`--prediction-length`/`--device`; writes the long grid with the median response and its lower/upper quantile envelope |
 | `normet chronos-attention INPUT` | White-box group and temporal attention weights (`nm.chronos_attention_attribution`): one forward pass with `--anchor` (empty takes the last horizon rows), `--horizon`, `--layers`, `--past-only` and the same display settings; writes `attention_groups.csv`, `attention_time.csv` and `attention_summary.json` to `--out` |
-| `normet embed-sites INPUT` | Embed each site's series with Chronos-2 (`nm.embed_multisite`) and read how separated the sites are: the silhouette against the number of groups (`nm.silhouette_curve`) and a PCA/UMAP projection (`nm.embedding_projection`); `--site-col`/`--value-col`/`--date-col`, auto or explicit `--context-length`, `--group-col`, `--k-range`, `--metric`, `--projection`, `--components`, `--seed`, optional `--figure`; writes the vectors, projection, curve and summary, choosing no grouping |
+| `normet embed-sites INPUT` | Embed each site's series with Chronos (`nm.embed_multisite`) and read how separated the sites are: the silhouette against the number of groups (`nm.silhouette_curve`) and a PCA/UMAP projection (`nm.embedding_projection`); `--site-col`/`--value-col`/`--date-col`, auto or explicit `--context-length`, `--group-col`, `--k-range`, `--metric`, `--projection`, `--components`, `--seed`, optional `--figure`; writes the vectors, projection, curve and summary, choosing no grouping |
 | `normet uncertainty RUN` | The estimate's spread split into weather resampling, model form and their interaction (`nm.decompose_uncertainty`); minutes on a long record |
 | `normet backtest INPUT` | Rolling multi-horizon probabilistic verification (`nm.chronos_backtest`; needs `normet[foundation]`) |
 | `normet calibration INPUT` | Reliability bins of a predictions table (`nm.calibration_curve`): mean prediction against mean outcome per quantile bin, with bias, RMSE and the observed 10-90 % spread |
-| `normet select-donors PANEL` | Rank candidate donor units by pre-cutoff similarity to the treated unit, as the app's donor-similarity card does; `--method embedding` (Chronos-2 embeddings) or `--method jepa` with `--met-vars` (`nm.jepa_select_donors`), writing the ranked table |
+| `normet select-donors PANEL` | Rank candidate donor units by pre-cutoff similarity to the treated unit, as the app's donor-similarity card does; `--method embedding` (Chronos embeddings) or `--method jepa` with `--met-vars` (`nm.jepa_select_donors`), writing the ranked table |
 | `normet scm-donut PANEL` | Donut-hole sensitivity: refit the classic SCM family after excluding every donor inside each `--radii` (km; default 0,25,50,100), with `--lat-col`/`--lon-col` and `--min-donors` (`nm.donut_hole_sensitivity`) |
 | `normet scm-screen PANEL` | Screen the donor pool for SUTVA: drop donors inside `--min-distance-km`, beyond `--max-distance-km` or in `--exclude-sectors` (with `--n-sectors` labels), writing each donor's distance, sector and drop reason (`nm.screen_donors`) |
 | `normet prepare-panel PANEL` | Densify a ragged panel before `scm`: coverage screen (`--min-coverage`), regular grid (`--freq`, `--date-from`/`--date-to`), gap interpolation with `--max-gap`; `--no-split-interpolation` interpolates across the cutoff (`nm.prepare_panel`) |
-| `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos-2 (`nm.chronos_impute`) |
+| `normet impute INPUT` | Covariate-conditioned gap imputation with Chronos (`nm.chronos_impute`) |
 | `normet events INPUT` | Anomalous-episode detection on raw or de-weathered residuals (`nm.detect_events`); `--method iqr|isolation|stl_residual|chronos|jepa` with `--k` or `--alpha`, `--min-length`, and for Chronos the `--covariates` and `--direction`; `jepa` fits the latent model on `--covariates` and writes its score strip beside `events.csv`; `--value-col long-term` scores the emission decomposition's separated long-term component (`date_unix + emi_base`) |
 | `normet diagnose INPUT` | Counterfactual separability of a normalised series (`nm.diagnose_normalisation` plus the factual-only audit): how much weather was removed, whether the meteorology still explains what is left, and the residual separability bounds |
 | `normet report RUN_PATH` | Render a saved run archive as an HTML or Markdown report; `--title`, `--lang en\|zh`, and repeatable `--extra-image FILE` embeds a figure laid out for print (PNG/JPEG/SVG/GIF/WebP; HTML only) below the report's own plot |
@@ -130,7 +130,7 @@ normet footprint-matrix --tdumps '/data/tdump_*' --region-file regions.geojson \
 normet invert-source footprints.csv --series my_site.csv --alpha auto \
   --window-days 7 --step-days 1 --out inversion
 
-# Zero-shot de-weathering with Chronos-2 (needs normet[foundation])
+# Zero-shot de-weathering with Chronos-3 (needs normet[foundation])
 normet deweather my_site.csv \
   --target PM2.5 --met-vars t2m,blh,u10,v10 --out normalised.csv
 
@@ -172,10 +172,10 @@ beyond its two parts -- beside the decomposition as
 `<out>_interactions.csv` (`--interactions-out` names it), with the temporal-σ
 and signed-mean matrices beside it (`<stem>_std_matrix.csv`,
 `<stem>_mean_matrix.csv`) for the interaction heatmap. It needs an AutoML
-backend, not Chronos-2; the in-context version is `normet icn-decompose`, and
+backend, not the Chronos backend; the in-context version is `normet icn-decompose`, and
 `normet shapley-interactions` writes the same summary and matrices alone.
 
-The live Chronos-2 model can also be inspected directly, with no fitted
+The live Chronos model can also be inspected directly, with no fitted
 surrogate in between: its own in-context dependence curves and the
 attention weights of one forward pass.
 

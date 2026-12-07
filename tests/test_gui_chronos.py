@@ -1,4 +1,4 @@
-"""The GUI's Chronos-2 features: decomposition, fine-tuning, donor similarity and
+"""The GUI's Chronos features: decomposition, fine-tuning, donor similarity and
 the Assistant's reading of the model's check (offscreen; the checkpoint itself is
 stood in for -- what is tested is the window's wiring, the library's own tests
 cover the model)."""
@@ -47,7 +47,7 @@ def chronos_win(qapp):
 
     w = MainWindow()
     w.load_example()
-    w.backend_combo.setCurrentText("chronos-2")
+    w.backend_combo.setCurrentText("chronos")
     w.df_prep = w.df_raw.rename(columns={"PM2.5": "value"})
     w.model = _Estimator()
     w.trained_features = ["t2m", "blh", "u10", "v10"]
@@ -75,7 +75,7 @@ def test_step3_on_chronos(chronos_win, qapp, monkeypatch):
 
     w = chronos_win
     assert w.decom_method.currentText() == "meteorology"
-    assert not w.decom_method.model().item(0).isEnabled()  # emission: not on chronos-2
+    assert not w.decom_method.model().item(0).isEnabled()  # emission: not on chronos
     assert w.decom_samples.value() == 8  # a forward pass per sample, not a tree call
     assert w.decom_button.isEnabled()
     assert not w.roll_button.isEnabled() and w.pdp_button.isEnabled()
@@ -99,7 +99,7 @@ def test_step3_on_chronos(chronos_win, qapp, monkeypatch):
     w._run_decompose()
     _wait(qapp, w.runner)
     assert (
-        seen["backend"] == "chronos-2"
+        seen["backend"] == "chronos"
         and seen["target"] == "value"
         and seen["method"] == "meteorology"
     )
@@ -138,7 +138,10 @@ def test_fine_tune_replaces_the_model(chronos_win, qapp, monkeypatch):
     monkeypatch.setattr(
         _chronos,
         "finetune",
-        lambda est, df, mode, steps: (calls.append((est, mode, steps)), tuned)[1],
+        lambda est, df, mode, steps, model_name=None: (
+            calls.append((est, mode, steps, model_name)),
+            tuned,
+        )[1],
     )
     monkeypatch.setattr(
         _chronos,
@@ -151,18 +154,21 @@ def test_fine_tune_replaces_the_model(chronos_win, qapp, monkeypatch):
     before = w.model
     w._run_finetune()
     _wait(qapp, w.runner)
-    assert calls == [(before, "full", 7)]
+    assert calls == [(before, "full", 7, "amazon/chronos-2")]
     assert w.model is tuned and "normalise" not in w.results  # made with the old weights
     assert w.chronos_check is not None and w.chronos_check[0]["pct_of_prediction"] == 10.0
     # (the stand-in is not the GUI's helper, so the log is checked against the real one)
     from normet.gui import commandlog
 
     entry = commandlog.task(
-        real, (before, w.df_prep, "full", 7), {}, [(before, "model"), (w.df_prep, "df_prep")]
+        real,
+        (before, w.df_prep, "full", 7, "amazon/chronos-2"),
+        {},
+        [(before, "model"), (w.df_prep, "df_prep")],
     )
     assert (
-        entry.title == "Fine-tune Chronos-2"
-        and entry.code == "model = finetune(model, df_prep, 'full', 7)"
+        entry.title == "Fine-tune Chronos"
+        and entry.code == "model = finetune(model, df_prep, 'full', 7, 'amazon/chronos-2')"
     )
     w.backend_combo.setCurrentText("flaml")
     assert w._ft_box.isHidden()
@@ -262,7 +268,7 @@ def test_the_assistant_reads_the_chronos_check(chronos_win):
     )
     text = w.assistant.tools.model_fit()
     assert "zero-shot" in text and "12.7" in text and "verdict (ok): Meteorology drives it." in text
-    with pytest.raises(ValueError, match="not available on chronos-2"):
+    with pytest.raises(ValueError, match="not available on chronos"):
         w.assistant.tools.decompose("emission")
 
 
@@ -346,7 +352,7 @@ def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
 def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     chronos_win, qapp, monkeypatch, tmp_path
 ):
-    """Verify Phase 5 GUI wiring: PDP on chronos-2, Normalise ICN options,
+    """Verify Phase 5 GUI wiring: PDP on the chronos backend, Normalise ICN options,
     checkpoint save/load buttons, and SCM Studio chronos backend."""
     import normet
     from normet.gui import _chronos
@@ -354,7 +360,7 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
 
     w = chronos_win
 
-    # 1. PDP on chronos-2 filters out TIME_VARS and requests native anchors
+    # 1. PDP on chronos filters out TIME_VARS and requests native anchors
     _fill_checklist(w.pdp_vars, ["t2m", "blh", "hour"], {"t2m", "hour"})
     _fill_checklist(w.norm_vars, ["t2m", "blh", "u10", "v10", "hour"], {"t2m", "blh", "u10", "v10"})
     seen_pdp = {}
@@ -380,7 +386,7 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     assert seen_pdp["target"] == "value" and seen_pdp["n_anchors"] == 6
     assert "pdp" in w.results
 
-    # 2. Normalise ICN controls: hidden on flaml, visible on chronos-2, forwards options
+    # 2. Normalise ICN controls: hidden on flaml, visible on chronos, forwards options
     assert not w._chronos_norm_box.isHidden()
     assert w.chronos_norm_method.currentText() == "deweather"
     assert not w.chronos_norm_estimate.isEnabled()
@@ -417,7 +423,7 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     w.chronos_norm_method.setCurrentText("deweather")
     w.backend_combo.setCurrentText("flaml")
     assert w._chronos_norm_box.isHidden()
-    w.backend_combo.setCurrentText("chronos-2")
+    w.backend_combo.setCurrentText("chronos")
     assert not w._chronos_norm_box.isHidden()
 
     # 3. Checkpoint save & load buttons inside _ft_box

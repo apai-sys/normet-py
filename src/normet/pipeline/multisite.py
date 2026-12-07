@@ -15,7 +15,7 @@ from typing import Any
 
 import pandas as pd
 
-from ..foundation.estimator import CHRONOS_BACKEND, resolve_n_samples
+from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend, resolve_n_samples
 from ..utils._config import dispatch_batch_size, resolve_workers
 from ..utils.logging import get_logger
 
@@ -175,15 +175,15 @@ def _do_all_multisite_chronos(
     do_all_kwargs: dict[str, Any],
     on_error: str = "warn",
 ) -> Any:
-    """Single-checkpoint fast path for ``do_all_multisite(..., backend="chronos-2")``.
+    """Single-checkpoint fast path for ``do_all_multisite(..., backend="chronos")``.
 
-    Loads Chronos-2 once in-process instead of spawning one loky worker per site,
+    Loads Chronos once in-process instead of spawning one loky worker per site,
     and routes ``model_config={"method": "icn"}`` through
-    :meth:`Chronos2Estimator.normalise_in_context_multisite` so cross-learning
+    :meth:`ChronosEstimator.normalise_in_context_multisite` so cross-learning
     information sharing can span all sites in one batched call.
     """
     from ..foundation import (
-        Chronos2Estimator,
+        ChronosEstimator,
         ICNDesign,
         MetPool,
         add_calendar_covariates,
@@ -216,7 +216,7 @@ def _do_all_multisite_chronos(
     met = list(variables_resample) if variables_resample else cov_list
     if not met:
         raise ValueError(
-            "the chronos-2 backend needs meteorological covariates to condition on: "
+            "the chronos backend needs meteorological covariates to condition on: "
             "pass variables_resample (or covariates), otherwise the run is a plain "
             "forecast rather than a de-weathering"
         )
@@ -234,14 +234,14 @@ def _do_all_multisite_chronos(
         if estimator.met_covariates is None:
             estimator.met_covariates = list(met)
     elif model_path is not None:
-        estimator = Chronos2Estimator.load(model_path, device=mc.get("device"))
+        estimator = ChronosEstimator.load(model_path, device=mc.get("device"))
         if estimator.met_covariates is None:
             estimator.met_covariates = list(met)
     else:
-        estimator = Chronos2Estimator(met_covariates=met, **mc)
+        estimator = ChronosEstimator(met_covariates=met, **mc)
     estimator._load_pipeline()
     log.info(
-        "do_all_multisite (chronos-2, %s): %d sites sharing one checkpoint on %s",
+        "do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s",
         method,
         len(sites),
         estimator.device,
@@ -376,9 +376,9 @@ def do_all_multisite(
         Target column name (e.g., "PM2.5").
     covariates : list of str, optional
         Predictor columns. Required by ``do_all`` for non-trivial runs.
-    backend : {"flaml", "lightgbm", "chronos-2"}, default "flaml"
-        AutoML, model training, or zero-shot Chronos-2 backend. On
-        ``chronos-2``, one checkpoint is loaded in-process and shared across
+    backend : {"flaml", "lightgbm", "chronos"}, default "flaml"
+        AutoML, model training, or zero-shot Chronos backend. On
+        ``chronos``, one checkpoint is loaded in-process and shared across
         all sites (supporting ``model_config={"method": "icn", ...}`` via
         cross-learning multi-site ICN).
     n_cores : int, optional
@@ -436,7 +436,7 @@ def do_all_multisite(
     elif isinstance(reference_pool, pd.DataFrame) and "resample_df" not in call_kw:
         call_kw["resample_df"] = reference_pool
 
-    if str(backend).lower() == CHRONOS_BACKEND:
+    if is_chronos_backend(backend):
         return _do_all_multisite_chronos(
             df,
             site_col,
@@ -521,9 +521,9 @@ def _decompose_multisite_chronos(
     covariates: list[str] | None,
     decompose_kwargs: dict[str, Any],
 ) -> pd.DataFrame:
-    """Single-checkpoint in-process fast path for ``decompose_multisite(..., backend="chronos-2")``."""
+    """Single-checkpoint in-process fast path for ``decompose_multisite(..., backend="chronos")``."""
     from ..analysis.decomposition import decompose
-    from ..foundation import Chronos2Estimator
+    from ..foundation import ChronosEstimator
 
     if site_col not in df.columns:
         raise ValueError(f"`site_col` '{site_col}' not in df.")
@@ -541,9 +541,9 @@ def _decompose_multisite_chronos(
         for non_ctor in ("method", "estimate", "icn_design", "pool", "cross_learning", "estimator"):
             mc.pop(non_ctor, None)
         estimator = (
-            Chronos2Estimator.load(model_path, device=mc.get("device"))
+            ChronosEstimator.load(model_path, device=mc.get("device"))
             if model_path is not None
-            else Chronos2Estimator(**mc)
+            else ChronosEstimator(**mc)
         )
     else:
         estimator = model_arg
@@ -608,7 +608,7 @@ def decompose_multisite(
     covariates : list of str, optional
         Features used for training and decomposition.
     backend : str
-        Model training backend. On ``chronos-2``, loads one checkpoint in-process
+        Model training backend. On ``chronos``, loads one checkpoint in-process
         and reuses it across sites instead of spawning worker processes.
     n_cores : int, optional
         Number of parallel workers. With more than one site each site's
@@ -622,7 +622,7 @@ def decompose_multisite(
     pandas.DataFrame
         Decomposition results for all sites, concatenated.
     """
-    if str(backend).lower() == CHRONOS_BACKEND:
+    if is_chronos_backend(backend):
         return _decompose_multisite_chronos(
             df,
             site_col,
@@ -714,10 +714,10 @@ def embed_multisite(
     min_coverage: float = 0.1,
     **embedder_kwargs: Any,
 ) -> dict[Any, Any]:
-    """Embed every site's target series with Chronos-2, from one long-format frame.
+    """Embed every site's target series with Chronos, from one long-format frame.
 
     The rest of this module runs a *model* per site. This runs no model at all:
-    it reads each site's series through Chronos-2's encoder and returns the
+    it reads each site's series through Chronos's encoder and returns the
     768-D vector that describes its dynamics, which is what lets sites be
     compared by how they behave rather than by where they are.
 

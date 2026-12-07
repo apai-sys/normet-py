@@ -67,7 +67,7 @@ def run_scm(
             min_similarity, l2_penalty
 
         If scm_backend == "chronos":
-          - estimator: optional pre-loaded :class:`~normet.foundation.Chronos2Estimator`
+          - estimator: optional pre-loaded :class:`~normet.foundation.ChronosEstimator`
           - model_config / device / context_length / prediction_length
           - met_df, met_covariates, past_only_covariates, quantiles, validation_steps,
             max_horizon, calibrated, rollout, freq
@@ -309,7 +309,7 @@ def run_scm(
         return out["synthetic"]
 
     if scm_backend == "chronos":
-        from ..foundation import Chronos2Estimator, chronos_scm
+        from ..foundation import ChronosEstimator, chronos_scm
 
         kw = dict(kwargs)
         est = kw.pop("estimator", None)
@@ -322,9 +322,9 @@ def run_scm(
                 else:
                     kw.pop(k, None)
             if model_path is not None:
-                est = Chronos2Estimator.load(model_path, device=mc.get("device"))
+                est = ChronosEstimator.load(model_path, device=mc.get("device"))
             else:
-                est = Chronos2Estimator(**mc)
+                est = ChronosEstimator(**mc)
         else:
             for k in (
                 "model_config",

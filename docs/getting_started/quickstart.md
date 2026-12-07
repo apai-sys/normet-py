@@ -60,7 +60,7 @@ Climate Change Service); HYSPLIT (NOAA ARL).
   decomposition, synthetic control and the advanced options.
 - {doc}`../guide/examples_normalisation` — quantile bands, "what-if" weather and
   log-scale fits.
-- {doc}`../guide/examples_foundation` — zero-shot de-weathering with Chronos-2 when
+- {doc}`../guide/examples_foundation` — zero-shot de-weathering with Chronos-3 when
   there is too little history to train on.
 - {doc}`../guide/gui` — the same workflow without writing code.
 - {doc}`../guide/notebooks` — end-to-end notebooks for each case study.

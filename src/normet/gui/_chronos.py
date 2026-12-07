@@ -1,9 +1,9 @@
-"""Chronos-2 backend plumbing for the main window.
+"""Chronos backend plumbing for the main window.
 
 The AutoML backends (flaml, lightgbm) *train* a model and then hand it to
-:func:`normet.normalise`. Chronos-2 is zero-shot: there is nothing to fit, no
+:func:`normet.normalise`. Chronos is zero-shot: there is nothing to fit, no
 train/test split, no hyperparameter budget and no feature importance, and the
-de-weathering runs through :meth:`Chronos2Estimator.deweather` rather than
+de-weathering runs through :meth:`ChronosEstimator.deweather` rather than
 :func:`normet.normalise`. Rather than bend either side, the window branches on
 the backend and calls into here.
 
@@ -23,16 +23,41 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-#: Value shown in the backend combo box.
-BACKEND = "chronos-2"
+#: Value shown in the backend combo box. Model-agnostic; the checkpoint is the
+#: estimator's ``model_name`` (Chronos-3-small by default).
+BACKEND = "chronos"
+
+
+def normalize_backend(value: object) -> str:
+    """Map a historical zero-shot backend spelling onto :data:`BACKEND`.
+
+    Sessions and scripts written before the rename carry ``"chronos-2"``, and
+    ``"chronos-3"`` was the natural spelling users tried. The combo box only
+    holds the canonical value, and ``setCurrentText`` with an absent item
+    silently does nothing, so restoring one of those would otherwise leave the
+    previous backend selected.
+    """
+    name = str(value or "").strip().lower()
+    if name in (BACKEND, "chronos-2", "chronos-3"):
+        return BACKEND
+    return str(value)
+
+
+def finetune_checkpoint() -> str:
+    """The checkpoint fine-tuning adapts unless the page names another one."""
+    from normet.foundation import FINETUNE_MODEL
+
+    return FINETUNE_MODEL
+
 
 #: Quantile levels requested from the model when the "quantiles" box is ticked.
-#: Chronos-2 emits 21 levels natively and picks the nearest to each of these.
+#: Chronos-2 emits 21 levels natively, Chronos-3 103, and the estimator picks
+#: the nearest to each of these.
 QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 
 #: Monte-Carlo resamples of the meteorology per de-weathering block.
 #:
-#: :meth:`Chronos2Estimator.deweather` defaults to 20, which is the wrong order
+#: :meth:`ChronosEstimator.deweather` defaults to 20, which is the wrong order
 #: of magnitude behind a GUI: every sample is a full 2048-context forward pass,
 #: so a 150-day hourly record (10 blocks) costs 200 of them -- close to two
 #: hours on CPU, with no progress to show for it. Eight keeps the expectation
@@ -43,11 +68,11 @@ DEFAULT_SAMPLES = 8
 
 
 def chronos_availability() -> tuple[bool, str]:
-    """Return ``(available, reason)`` for the Chronos-2 backend."""
+    """Return ``(available, reason)`` for the Chronos backend."""
     missing = [p for p in ("chronos", "torch") if importlib.util.find_spec(p) is None]
     if missing:
         return False, (
-            f"Chronos-2 needs the 'foundation' extra ({', '.join(missing)} not installed).\n"
+            f"Chronos needs the 'foundation' extra ({', '.join(missing)} not installed).\n"
             "Install with:  pip install normet[foundation]"
         )
     return True, ""
@@ -67,21 +92,21 @@ def load_estimator(
     met_features: list[str],
     device: str | None = None,
 ) -> tuple[pd.DataFrame, Any]:
-    """Prepare the data and bring up a Chronos-2 estimator. Runs on a worker thread.
+    """Prepare the data and bring up a Chronos estimator. Runs on a worker thread.
 
     Downloads roughly 500 MB of weights the first time a checkpoint is used,
     which is the reason this must not run on the GUI thread.
     """
     from normet import prepare_data
-    from normet.foundation import Chronos2Estimator
+    from normet.foundation import ChronosEstimator
 
     df_prep = prepare_data(df_raw, target, covariates, split_method="random")
 
-    estimator = Chronos2Estimator(met_covariates=met_features, device=device)
-    log.info("Loading Chronos-2 checkpoint %s ...", estimator.model_name)
+    estimator = ChronosEstimator(met_covariates=met_features, device=device)
+    log.info("Loading Chronos checkpoint %s ...", estimator.model_name)
     estimator._load_pipeline()
     log.info(
-        "Chronos-2 ready on %s (context %d h, horizon %d h, %d native quantile levels)",
+        "Chronos ready on %s (context %d h, horizon %d h, %d native quantile levels)",
         estimator.device,
         estimator.context_length,
         estimator.prediction_length,
@@ -231,15 +256,15 @@ def deweather(
 
 
 def save_estimator(estimator: Any, path: str | Path) -> Path:
-    """Persist a loaded or fine-tuned Chronos-2 estimator directory for GUI sessions."""
+    """Persist a loaded or fine-tuned Chronos estimator directory for GUI sessions."""
     return Path(estimator.save(path))
 
 
 def load_saved_estimator(path: str | Path, device: str | None = None) -> Any:
-    """Reload a saved Chronos-2 checkpoint or LoRA adapter directory."""
-    from normet.foundation import Chronos2Estimator
+    """Reload a saved Chronos checkpoint or LoRA adapter directory."""
+    from normet.foundation import ChronosEstimator
 
-    return Chronos2Estimator.load(path, device=device)
+    return ChronosEstimator.load(path, device=device)
 
 
 def load_saved_session(
@@ -249,7 +274,7 @@ def load_saved_session(
     path: str | Path,
     device: str | None = None,
 ) -> tuple[pd.DataFrame, Any]:
-    """Prepare *df_raw* and reload a saved Chronos-2 checkpoint/LoRA folder."""
+    """Prepare *df_raw* and reload a saved Chronos checkpoint/LoRA folder."""
     from normet import prepare_data
 
     from ._constants import TIME_VARS
@@ -288,19 +313,38 @@ def verdict_for(shift: dict[str, float]) -> tuple[str, str]:
     )
 
 
-def finetune(estimator: Any, df_prep: pd.DataFrame, mode: str, num_steps: int) -> Any:
+def finetune(
+    estimator: Any,
+    df_prep: pd.DataFrame,
+    mode: str,
+    num_steps: int,
+    model_name: str | None = None,
+) -> Any:
     """Adapt the checkpoint to this site's record; a new estimator. Runs on a worker thread.
 
-    Upstream saves a full copy of the tuned model (about 500 MB) under the
-    current folder unless told where; here that copy goes to a temporary folder
-    and is deleted, the tuned weights living in the estimator returned, for the
-    session.
+    ``Chronos3Pipeline.fit`` is not implemented, so ``model_name`` defaults to
+    ``amazon/chronos-2`` even when the loaded de-weathering checkpoint is
+    Chronos-3-small; the returned estimator runs the Chronos-2 fine-tune. Pass
+    another Chronos-2 checkpoint id to adapt a different base. Upstream saves a
+    full copy of the tuned model (about 500 MB) under the current folder unless
+    told where; here that copy goes to a temporary folder and is deleted, the
+    tuned weights living in the estimator returned, for the session.
     """
     import tempfile
 
     indexed = to_indexed_frame(df_prep)
+    # Only name the checkpoint when asked: an estimator or stand-in whose
+    # finetune predates model_name keeps working with the four-argument call.
+    extra = {"model_name": model_name} if model_name else {}
     with tempfile.TemporaryDirectory(prefix="normet-finetune-") as out:
-        return estimator.finetune(indexed, "value", mode=mode, num_steps=num_steps, output_dir=out)
+        return estimator.finetune(
+            indexed,
+            "value",
+            mode=mode,
+            num_steps=num_steps,
+            output_dir=out,
+            **extra,
+        )
 
 
 def can_lora() -> bool:
@@ -320,7 +364,7 @@ def donor_similarity(
     device: str | None = None,
 ) -> pd.DataFrame:
     """Every other unit ranked by how its series behaves like the treated unit's,
-    from Chronos-2 embeddings of the record before *cutoff* alone. Runs on a worker.
+    from Chronos embeddings of the record before *cutoff* alone. Runs on a worker.
 
     The post-intervention record is left out on purpose: a donor chosen for
     resembling the treated unit after the intervention would carry the effect

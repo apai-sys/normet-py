@@ -250,6 +250,9 @@ class SessionMixin(QMainWindow):
             "lgb_early": self.lgb_early.value(),
             "lgb_cv_folds": self.lgb_cv_folds.value(),
             "seed": self.seed_spin.value(),
+            "ft_mode": self.ft_mode.currentText(),
+            "ft_model": self.ft_model.text(),
+            "ft_steps": self.ft_steps.value(),
             "norm_vars": self._selected_norm_vars(),
             "norm_samples": self.norm_samples.value(),
             "norm_cores": self.norm_cores.value(),
@@ -295,7 +298,7 @@ class SessionMixin(QMainWindow):
         # its seconds value is read as trials, the nearest the panel can do.
         self._budget_values["flaml"] = c.get("max_iter", c.get("time_budget", 30))
         self._budget_values["lightgbm"] = c.get("lgb_trials", 6)
-        self.backend_combo.setCurrentText(c.get("backend", "flaml"))
+        self.backend_combo.setCurrentText(_chronos.normalize_backend(c.get("backend", "flaml")))
         self.split_combo.setCurrentText(c.get("split_method", "random"))
         self.train_fraction_spin.setValue(c.get("train_fraction", 0.75))
         self.budget_spin.setValue(
@@ -311,6 +314,9 @@ class SessionMixin(QMainWindow):
                 Qt.CheckState.Checked if item.text() in ests else Qt.CheckState.Unchecked
             )
         self.seed_spin.setValue(c.get("seed", 7_654_321))
+        self.ft_mode.setCurrentText(c.get("ft_mode", self.ft_mode.currentText()))
+        self.ft_model.setText(c.get("ft_model", _chronos.finetune_checkpoint()))
+        self.ft_steps.setValue(int(c.get("ft_steps", 300)))
         self.lgb_rounds.setValue(int(c.get("lgb_rounds", 400)))
         self.lgb_early.setValue(int(c.get("lgb_early", 30)))
         self.lgb_cv_folds.setValue(int(c.get("lgb_cv_folds", 5)))

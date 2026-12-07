@@ -76,6 +76,13 @@ _OUTPUTS = {
 }
 
 
+def _is_chronos_backend(backend: str | None) -> bool:
+    """Whether *backend* names the Chronos path (canonical name or an alias)."""
+    from normet.foundation.estimator import is_chronos_backend
+
+    return is_chronos_backend(backend)
+
+
 def _cut(text: str, limit: int = 4000) -> str:
     return text if len(text) <= limit else "…" + text[-limit:]
 
@@ -368,7 +375,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Zero-shot Chronos-2 normalisation / ICN-v1 (``normet deweather``)."""
+        """Zero-shot Chronos normalisation / ICN-v1 (``normet deweather``)."""
         if not met_vars:
             raise ValueError("give the meteorological covariates (met_vars) to condition on")
         if method not in ("deweather", "icn"):
@@ -422,7 +429,7 @@ class Tools:
         """A synthetic control of *treated* from the donors, its effect after
         *cutoff* (``normet scm``)."""
         ckpt = self.path(model_path) if model_path is not None else None
-        if ckpt is not None and backend != "chronos":
+        if ckpt is not None and not _is_chronos_backend(backend):
             raise ValueError("model_path is only supported when backend='chronos'")
         argv = ["scm", self._source(data, example)] + self._options(
             treated=treated,
@@ -744,7 +751,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Covariate-conditioned Chronos-2 gap imputation (``normet impute``)."""
+        """Covariate-conditioned Chronos gap imputation (``normet impute``)."""
         if direction not in ("bidirectional", "forward", "backward"):
             raise ValueError(
                 f"direction must be 'bidirectional', 'forward', or 'backward', got {direction!r}"
@@ -779,7 +786,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Rolling probabilistic Chronos-2 backtest (``normet backtest``)."""
+        """Rolling probabilistic Chronos backtest (``normet backtest``)."""
         ckpt = self.path(model_path) if model_path is not None else None
         argv = ["backtest", self._source(data, example)] + self._options(
             target=target,
@@ -1138,5 +1145,5 @@ def _draw_table(fig: Any, ax: Any, df: pd.DataFrame, kind: str, cutoff: str | No
         from normet.viz.plotting import plot_imputation
 
         plot_imputation(df, ax=ax)
-        return "Observed series with Chronos-2 imputed gaps and predictive interval."
+        return "Observed series with Chronos imputed gaps and predictive interval."
     raise ValueError(f"a {kind!r} figure is drawn from a run (.joblib)")

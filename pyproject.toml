@@ -70,12 +70,15 @@ cli = ["click>=8.0", "pyyaml>=6.0"]
 gui = ["PySide6-Essentials>=6.5", "pyarrow>=10.0.1", "openpyxl>=3.1", "xlrd>=2.0"]
 geo = ["shapely>=2.0", "pyshp>=2.3"]
 stats = ["statsmodels>=0.14"]
-# Chronos-2 time-series foundation model (normet.foundation). chronos-forecasting
-# 3.0 is the floor CI tests: its Chronos-2 forecasts and embeddings match 2.3.2
-# bit for bit on CPU, and it is the first release that ships Chronos-3. It needs
-# numpy>=2, torch>=2.7 and transformers>=5; the torch floor here mirrors it.
+# Chronos time-series foundation model (normet.foundation), default
+# amazon/chronos-3-small; amazon/chronos-2 stays selectable through model_name.
+# chronos-forecasting 3.0 is the floor CI tests: its Chronos-2 forecasts and
+# embeddings match 2.3.2 bit for bit on CPU, and it is the first release that
+# ships Chronos-3. It needs numpy>=2, torch>=2.7 and transformers>=5; the torch
+# floor here mirrors it.
 foundation = ["chronos-forecasting>=3.0", "torch>=2.7"]
-# Fine-tuning the checkpoint (Chronos2Estimator.finetune). `accelerate` is what
+# Fine-tuning a checkpoint (ChronosEstimator.finetune; defaults to
+# amazon/chronos-2 because Chronos-3 has no fit). `accelerate` is what
 # the HuggingFace Trainer needs to run at all; `peft` is only for mode="lora",
 # and finetune refuses that mode outright when it is absent rather than letting
 # upstream fall back to full fine-tuning behind the caller's back.

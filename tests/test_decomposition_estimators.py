@@ -276,7 +276,7 @@ def test_decom_met_n_cores_and_chronos_guards(monkeypatch):
         {"return_uncertainty": True},
         {"scale": "multiplicative"},
     ):
-        with pytest.raises(ConfigError, match="not available on the chronos-2 backend"):
+        with pytest.raises(ConfigError, match="not available on the chronos backend"):
             decompose(
                 df_ch,
                 target="PM2.5",

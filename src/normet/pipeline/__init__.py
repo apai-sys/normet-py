@@ -1,7 +1,15 @@
 """Single- and multi-site pipelines that chain prepare/train/normalise steps."""
 
 from ..analysis.rolling import RollingConfig
-from .do_all import CHRONOS_BACKEND, SingleConfig, UncConfig, do_all, do_all_unc
+from .do_all import (
+    CHRONOS_BACKEND,
+    CHRONOS_BACKEND_ALIASES,
+    SingleConfig,
+    UncConfig,
+    do_all,
+    do_all_unc,
+    is_chronos_backend,
+)
 from .interface import run_workflow
 from .multisite import (
     decompose_multisite,
@@ -12,6 +20,8 @@ from .multisite import (
 
 __all__ = [
     "CHRONOS_BACKEND",
+    "CHRONOS_BACKEND_ALIASES",
+    "is_chronos_backend",
     "do_all",
     "do_all_unc",
     "run_workflow",

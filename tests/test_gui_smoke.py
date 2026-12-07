@@ -854,7 +854,7 @@ def test_scm_window_example_design(qapp):
 
 
 def test_chronos_backend_hides_the_training_controls(qapp):
-    """Chronos-2 is zero-shot, so budget / search space / split must disappear.
+    """Chronos is zero-shot, so budget / search space / split must disappear.
 
     Leaving them visible would imply the run honours them; it does not.
     """
@@ -879,7 +879,7 @@ def test_chronos_backend_hides_the_training_controls(qapp):
         ):
             assert not widget.isVisibleTo(win)
         assert win._chronos_hint.isVisibleTo(win)
-        assert "Chronos-2" in win.train_button.text()
+        assert "Chronos" in win.train_button.text()
 
         # ...and come back when an AutoML backend is picked again.
         win.backend_combo.setCurrentText("lightgbm")
@@ -894,7 +894,7 @@ def test_chronos_backend_hides_the_training_controls(qapp):
 def test_chronos_backend_swaps_the_monte_carlo_sample_count(qapp):
     """300 samples is right for a tree ensemble and ruinous for a transformer.
 
-    Each sample is one 2048-context forward pass under Chronos-2, so carrying the
+    Each sample is one 2048-context forward pass under Chronos, so carrying the
     AutoML default across would turn "Normalise" into a multi-day run. The value
     the user set on the other side has to survive the round trip.
     """
@@ -909,7 +909,7 @@ def test_chronos_backend_swaps_the_monte_carlo_sample_count(qapp):
         win.backend_combo.setCurrentText(_chronos.BACKEND)
         assert win.norm_samples.value() == _chronos.DEFAULT_SAMPLES
 
-        # A count chosen while on chronos-2 is kept while on chronos-2...
+        # A count chosen while on chronos is kept while on chronos...
         win.norm_samples.setValue(4)
         win.backend_combo.setCurrentText("lightgbm")
         assert win.norm_samples.value() == 300
@@ -922,7 +922,7 @@ def test_chronos_backend_swaps_the_monte_carlo_sample_count(qapp):
 def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
     """The first context_length rows are observed values, not a result.
 
-    ``deweather`` seeds them because Chronos-2 has no history to condition on
+    ``deweather`` seeds them because Chronos has no history to condition on
     yet, so the two curves coincide there by construction. Left unsaid, a short
     record produces a plot that is mostly a copy of the input and a mean effect
     diluted toward zero by rows that could never have differed.
@@ -982,7 +982,7 @@ def test_chronos_option_is_greyed_out_without_the_extra(qapp):
 
 
 def test_chronos_load_requires_a_met_covariate(qapp, monkeypatch):
-    """Without covariates a Chronos-2 run is a forecast, not a de-weathering."""
+    """Without covariates a Chronos run is a forecast, not a de-weathering."""
     from normet.gui import _chronos
     from normet.gui.main_window import MainWindow
 

@@ -5,7 +5,7 @@ free text does. A text no template matches stays English; ``NORMET_UI_AUDIT``
 lists them.
 
 Data's own words stay as they are: column and variable names (PM2.5, t2m,
-date), backend and model names (flaml, lightgbm, chronos-2), file names, code.
+date), backend and model names (flaml, lightgbm, chronos), file names, code.
 
 TEXTS: menus, buttons, labels, tooltips, tabs, dialogs, notes, figure texts.
 INNER: phrases a name or a list holds, written where they stand.
@@ -201,7 +201,7 @@ TEXTS = {
     "Everything below needs a trained model.": "以下各步都需要已训练的模型。",
     "ML backend": "机器学习后端",
     "Backend": "后端",
-    "flaml = AutoML search (uses the search trials below). lightgbm = LightGBM with random hyperparameter search. chronos-2 = zero-shot foundation model; nothing is trained.": "flaml = AutoML 搜索（按下方的搜索次数进行）。lightgbm = 带随机超参数搜索的 LightGBM。chronos-2 = 零样本基础模型，无需训练。",
+    "flaml = AutoML search (uses the search trials below). lightgbm = LightGBM with random hyperparameter search. chronos = zero-shot foundation model; nothing is trained.": "flaml = AutoML 搜索（按下方的搜索次数进行）。lightgbm = 带随机超参数搜索的 LightGBM。chronos = 零样本基础模型，无需训练。",
     "Split method": "划分方法",
     "How the train/test split is drawn.": "训练集/测试集的划分方式。",
     "Training fraction": "训练集比例",
@@ -218,12 +218,12 @@ TEXTS = {
     "Retrain on expanding windows and score each future block. Checks the single split's R² against future-ordered evidence. Needs a trained model, and takes that training time once per fold.": "在扩展窗口上重新训练，并对每个未来数据段评分，用按时间先后的证据检验单次划分的 R²。需要已训练的模型，且每折都要花一次训练的时间。",
     "CPU cores": "CPU 核心数",
     "Device": "设备",
-    "Where Chronos-2 runs. auto: CUDA, else Apple Silicon (mps), else CPU. Every Monte-Carlo sample is a full forward pass, so this is the difference between minutes and hours.": "Chronos-2 的运行设备。auto：优先 CUDA，其次 Apple Silicon（mps），否则 CPU。每个蒙特卡洛样本都是一次完整的前向计算，因此这决定了耗时是几分钟还是几小时。",
-    "Chronos-2 is zero-shot — nothing is trained, so there is no budget, search space or train/test split. The first run downloads about 500 MB of weights. Meteorology enters through the model's covariate channel; the ticked features below are what it sees.": "Chronos-2 是零样本模型——无需训练，因此没有时间预算、搜索空间或训练/测试划分。首次运行会下载约 500 MB 的权重。气象通过模型的协变量通道输入；下方勾选的特征就是它看到的内容。",
-    "Chronos-2 conditions on meteorology through its covariate channel. Tick at least one meteorological feature — without any, the run is a plain forecast, not a de-weathering.": "Chronos-2 通过协变量通道以气象为条件。请至少勾选一个气象特征——否则只是普通预测，而非去气象化。",
+    "Where Chronos runs. auto: CUDA, else Apple Silicon (mps), else CPU. Every Monte-Carlo sample is a full forward pass, so this is the difference between minutes and hours.": "Chronos 的运行设备。auto：优先 CUDA，其次 Apple Silicon（mps），否则 CPU。每个蒙特卡洛样本都是一次完整的前向计算，因此这决定了耗时是几分钟还是几小时。",
+    "Chronos is zero-shot — nothing is trained, so there is no budget, search space or train/test split. The first run downloads about 500 MB of weights. Meteorology enters through the model's covariate channel; the ticked features below are what it sees.": "Chronos 是零样本模型——无需训练，因此没有时间预算、搜索空间或训练/测试划分。首次运行会下载约 500 MB 的权重。气象通过模型的协变量通道输入；下方勾选的特征就是它看到的内容。",
+    "Chronos conditions on meteorology through its covariate channel. Tick at least one meteorological feature — without any, the run is a plain forecast, not a de-weathering.": "Chronos 通过协变量通道以气象为条件。请至少勾选一个气象特征——否则只是普通预测，而非去气象化。",
     "Fine-tune": "微调",
-    "▶ Fine-tune Chronos-2": "▶ 微调 Chronos-2",
-    "Adapt the loaded checkpoint to this site's own record. The tuned weights replace the model for this session; Load Chronos-2 again to go back.": "用本站点自身的数据微调已载入的检查点。微调后的权重在本次会话中替换原模型；重新载入 Chronos-2 即可恢复。",
+    "▶ Fine-tune Chronos": "▶ 微调 Chronos",
+    "Adapt the loaded checkpoint to this site's own record. The tuned weights replace the model for this session; Load Chronos again to go back.": "用本站点自身的数据微调已载入的检查点。微调后的权重在本次会话中替换原模型；重新载入 Chronos 即可恢复。",
     "Steps": "步数",
     "Optimiser steps. On a CPU this takes a while; a GPU or Apple Silicon helps.": "优化器步数。在 CPU 上需要一段时间；GPU 或 Apple Silicon 会快很多。",
     "lora: train small adapters, leave the base weights alone (needs peft). full: update all 119M parameters; overfits a single site's record more easily.": "lora：只训练小型适配器，不改动基础权重（需要 peft）。full：更新全部 1.19 亿个参数，更容易对单个站点的数据过拟合。",
@@ -234,7 +234,7 @@ TEXTS = {
     "A task is running.": "已有任务正在运行。",
     "Model trained — check its quality, then normalise.": "模型已训练——检查其质量，然后进行归一化。",
     "No model": "没有模型",
-    "Loading Chronos-2 — first run downloads the checkpoint…": "正在载入 Chronos-2——首次运行会下载检查点…",
+    "Loading Chronos — first run downloads the checkpoint…": "正在载入 Chronos——首次运行会下载检查点…",
     "Fine-tuned — normalise again to use the tuned weights.": "已微调——重新归一化以使用微调后的权重。",
     "Backend: {s0}": "后端：{s0}",
     "backend: {s0}": "后端：{s0}",
@@ -332,7 +332,7 @@ TEXTS = {
     "Shortest flagged stretch, in steps of the record (hours for an hourly one). 1 keeps single-step spikes; 3 reads as episodes rather than instrument flickers.": "被标记时段的最短长度，以记录的步长计（逐小时记录即小时）。1 会保留单步尖峰；3 更像事件而非仪器闪跳。",
     "▶ Find events": "▶ 查找事件",
     "Score every timestamp and flag the consecutive stretches above the threshold. iqr is instant; isolation and stl_residual fit a model over the record first and take a few seconds more.": "为每个时刻打分，并标记超过阈值的连续时段。iqr 瞬间完成；isolation 与 stl_residual 需先在记录上拟合模型，多花几秒。",
-    "The emission part and its separated long-term trend need the emission decomposition, which chronos-2 cannot make: choose the observed target, or train with flaml or lightgbm.": "排放分量及其分离出的长期趋势需要排放分解，而 chronos-2 无法生成：请选择观测目标，或改用 flaml 或 lightgbm 训练。",
+    "The emission part and its separated long-term trend need the emission decomposition, which chronos cannot make: choose the observed target, or train with flaml or lightgbm.": "排放分量及其分离出的长期趋势需要排放分解，而 chronos 无法生成：请选择观测目标，或改用 flaml 或 lightgbm 训练。",
     # -- Step 5: PDP ------------------------------------------------------------------------------
     "Partial dependence": "部分依赖",
     "Partial-dependence curves: how the model's prediction responds to each variable.": "部分依赖曲线：模型预测如何随各变量变化。",
@@ -350,7 +350,7 @@ TEXTS = {
     "Models": "模型数",
     "▶ Run uncertainty decomposition": "▶ 运行不确定度分解",
     "Uncertainty decomposition done.": "不确定度分解完成。",
-    "Not available for chronos-2 -- train with flaml or lightgbm first.": "chronos-2 不可用——请先用 flaml 或 lightgbm 训练。",
+    "Not available for chronos -- train with flaml or lightgbm first.": "chronos 不可用——请先用 flaml 或 lightgbm 训练。",
     # -- config, history, export --------------------------------------------------------------
     "Save config": "保存配置",
     "Load config": "载入配置",
@@ -563,9 +563,9 @@ TEXTS = {
     "Longitude": "经度",
     "Optional: the unit's latitude column. Needed only for the\nSpatial tab (donor layout around the treated unit).": "可选：单元的纬度列。仅空间页（供体布局）需要。",
     "Optional: the unit's longitude column. Needed only for the\nSpatial tab (donor layout around the treated unit).": "可选：单元的经度列。仅空间页（供体布局）需要。",
-    "Rank donors by similarity (Chronos-2)": "按相似度排列供体（Chronos-2）",
-    "Rank donors by similarity (Chronos-2) to compare every unit's pre-period with the treated unit's.": "按相似度排列供体（Chronos-2），比较每个单元与处理单元在干预前的表现。",
-    "Embed every unit's outcome before the cutoff with Chronos-2 and rank the others by how alike their dynamics are to the treated unit's (cosine). Only the pre-period is read, so the effect cannot leak into the choice.": "用 Chronos-2 对每个单元干预前的结果进行嵌入，并按其动态与处理单元的相似程度（余弦）排序。只读取干预前的数据，因此效应不会影响供体的选择。",
+    "Rank donors by similarity (Chronos)": "按相似度排列供体（Chronos）",
+    "Rank donors by similarity (Chronos) to compare every unit's pre-period with the treated unit's.": "按相似度排列供体（Chronos），比较每个单元与处理单元在干预前的表现。",
+    "Embed every unit's outcome before the cutoff with Chronos and rank the others by how alike their dynamics are to the treated unit's (cosine). Only the pre-period is read, so the effect cannot leak into the choice.": "用 Chronos 对每个单元干预前的结果进行嵌入，并按其动态与处理单元的相似程度（余弦）排序。只读取干预前的数据，因此效应不会影响供体的选择。",
     "Tick the top": "勾选前",
     "Tick the most similar units as the donor pool, untick the rest.": "将最相似的单元勾选为供体池，其余取消勾选。",
     "▶  Show donor layout": "▶  显示供体布局",
@@ -1041,7 +1041,7 @@ TEXTS.update(
         "Effect is not clearly larger than at fake cutoffs (p = {n0}).": "效应并不明显大于伪干预日期处的效应（p = {n0}）。",
         "Mean post-cutoff effect {n0}; bands exclude zero on {n1} % of post-cutoff days ({s0}).": "干预后平均效应 {n0}；区间在 {n1} % 的干预后日期上排除零（{s0}）。",
         "Not enough successful donor-resampled fits to form bands — try the other method or more donors.": "成功的供体重采样拟合太少，无法构成区间——请换另一种方法或增加供体。",
-        "Units ranked by Chronos-2 embedding similarity": "按 Chronos-2 嵌入相似度排列的单元",
+        "Units ranked by Chronos embedding similarity": "按 Chronos 嵌入相似度排列的单元",
         "Similarity to {s0} before the cutoff (cosine)": "干预前与 {s0} 的相似度（余弦）",
         "Donor layout around {s0}": "围绕 {s0} 的供体布局",
         "east (km)": "东（km）",
@@ -1090,7 +1090,7 @@ TEXTS.update(
         "Air-quality source to search.\nThe six UK networks (AURN national + the regional networks);\nthe EEA reporting network for all of Europe; or OpenAQ for\nmost of the world (needs a free API key, see below).": "要检索的空气质量数据源。\n六个英国网络（AURN 全国 + 区域网络）；\n覆盖全欧洲的 EEA 报告网络；或覆盖世界大部分地区\n的 OpenAQ（需要免费 API 密钥，见下方）。",
         # -- status lines ----------------------------------------------------------------
         "Segmented trend done.": "分段趋势完成。",
-        "Not available for chronos-2 — its check is the quantile backtest on the Model tab.": "chronos-2 不可用——它的检验是模型标签页的分位数回测。",
+        "Not available for chronos — its check is the quantile backtest on the Model tab.": "chronos 不可用——它的检验是模型标签页的分位数回测。",
         # -- composed read-outs ------------------------------------------------------------
         "{s0}\n{n0} rows × {n1} columns": "{s0}\n{n0} 行 × {n1} 列",
         "{n0} rows × {n1} columns   |   date range: {s0}   |   missing values: {n2}": "{n0} 行 × {n1} 列   |   日期范围：{s0}   |   缺失值：{n2}",
@@ -1151,8 +1151,8 @@ TEXTS.update(
         "Open a table first: the polar plot is drawn from its wind columns.": "请先打开一张表：风向玫瑰图依据它的风速和风向列绘制。",
         "No session has been kept yet: one is after each step that finishes.": "还没有保存的会话：每完成一步都会保存一次。",
         "Session of {s0} restored: {s1}.": "已恢复 {s0} 的会话：{s1}。",
-        "Session of {s0} restored without its Chronos-2 model, which is not saved: Load Chronos-2 again to go on.": "已恢复 {s0} 的会话，但不含 Chronos-2 模型（模型不保存）：请重新载入 Chronos-2 以继续。",
-        "Load Chronos-2": "载入 Chronos-2",
+        "Session of {s0} restored without its Chronos model, which is not saved: Load Chronos again to go on.": "已恢复 {s0} 的会话，但不含 Chronos 模型（模型不保存）：请重新载入 Chronos 以继续。",
+        "Load Chronos": "载入 Chronos",
         "Train a model first: the Methods paragraph says what the session ran.": "请先训练模型：方法段落写的是本次会话运行了什么。",
         "{s0} ran but made no table called df.": "{s0} 已运行，但没有生成名为 df 的表。",
         # -- saved sessions and scripts --------------------------------------------------
@@ -1330,10 +1330,10 @@ INNER.update(
 # after each step): the texts it still showed in English that are the window's own words.
 TEXTS.update(
     {
-        "▶ Load Chronos-2": "▶ 载入 Chronos-2",
-        "Not on chronos-2: it reads the calendar off the target's own history.": "chronos-2 不适用：它从目标自身的历史中读取日历。",
+        "▶ Load Chronos": "▶ 载入 Chronos",
+        "Not on chronos: it reads the calendar off the target's own history.": "chronos 不适用：它从目标自身的历史中读取日历。",
         "Needs the foundation extra: {s0}": "需要 foundation 扩展：{s0}",
-        "Chronos-2 needs the 'foundation' extra ({s0} not installed).": "Chronos-2 需要 'foundation' 扩展（未安装 {s0}）。",
+        "Chronos needs the 'foundation' extra ({s0} not installed).": "Chronos 需要 'foundation' 扩展（未安装 {s0}）。",
         "Install with: pip install normet[foundation]": "安装方法：pip install normet[foundation]",
         "Unknown error": "未知错误",
         # units a spin box writes after its number, and a window's width in days
@@ -1367,7 +1367,7 @@ TEXTS.update(
 )
 INNER.update(
     {
-        "Chronos-2 needs the 'foundation' extra ({s0} not installed).": "Chronos-2 需要 'foundation' 扩展（未安装 {s0}）。",
+        "Chronos needs the 'foundation' extra ({s0} not installed).": "Chronos 需要 'foundation' 扩展（未安装 {s0}）。",
         "Install with: pip install normet[foundation]": "安装方法：pip install normet[foundation]",
     }
 )
@@ -1748,7 +1748,7 @@ TEXTS.update(
         "Tick at least one donor in the pool.": "请在供体池中至少勾选一个供体。",
         "Run the decomposition first: the trend is tested on its series.": "请先运行分解：趋势检验作用于其序列。",
         "The long-term trend needs the emission decomposition that separated it (its Trend (long-term) panel) -- run the emission decomposition first, or choose another series.": "长期趋势需要分离出它的那个排放分解（其“长期趋势”面板）——请先运行排放分解，或选择另一个序列。",
-        "Not available for chronos-2: its zero-shot forecasts carry no model form to vary, and the attribution needs several members each fitted to the record. Train with flaml or lightgbm.": "chronos-2 不可用：其零样本预测没有可变化的模型形式，而归因需要多个各自拟合到该记录的成员。请用 flaml 或 lightgbm 训练。",
+        "Not available for chronos: its zero-shot forecasts carry no model form to vary, and the attribution needs several members each fitted to the record. Train with flaml or lightgbm.": "chronos 不可用：其零样本预测没有可变化的模型形式，而归因需要多个各自拟合到该记录的成员。请用 flaml 或 lightgbm 训练。",
         # -- tooltips ------------------------------------------------------------------
         "Boosting rounds for the final LightGBM fit (num_boost_round). Early stopping may end it sooner.": "最终 LightGBM 拟合的 boosting 轮数（num_boost_round）。早停可能使其提前结束。",
         "Rounds without improvement before a LightGBM fit stops (0: no early stopping). 30 is the project protocol.": "LightGBM 拟合停止前无改进的轮数（0：不早停）。30 是本项目方案。",

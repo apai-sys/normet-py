@@ -185,7 +185,7 @@ def _auto_plot(run: NormetRun) -> Any:
                 ax.plot(bt["lead"], bt["mae"], color=S.OBSERVED, lw=1.1, ls="--", label="MAE")
             ax.set_xlabel("Lead step")
             ax.set_ylabel("Score")
-            ax.set_title(kind or "Chronos-2 backtest by lead")
+            ax.set_title(kind or "Chronos backtest by lead")
             S.grid(ax)
             S.legend(ax, loc="best")
 

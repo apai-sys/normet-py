@@ -647,9 +647,9 @@ struct NormaliseRecord: Sendable, Equatable {
     var integration: String?
     /// The strata the fast track averaged over, when not the engine's default.
     var strata: Int?
-    /// The Chronos-2 run's mode ("deweather" or "icn"); nil for the other engines.
+    /// The Chronos run's mode ("deweather" or "icn"); nil for the other engines.
     var chronosMethod: String?
-    /// The ICN estimate, when the Chronos-2 run was in context.
+    /// The ICN estimate, when the Chronos run was in context.
     var chronosEstimate: String?
 }
 

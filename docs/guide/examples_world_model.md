@@ -110,7 +110,7 @@ any object exposing `embed_patches(Y, context_length=...)` — for example a
 ```python
 jepa = nm.fit_latent_jepa(
     df, ["no2", "pm25"], ["ws", "blh", "t2m"],
-    encoder=nm.ChronosEmbedder(),          # loads amazon/chronos-2 on first use
+    encoder=nm.ChronosEmbedder(),          # loads amazon/chronos-3-small on first use
 )
 ```
 

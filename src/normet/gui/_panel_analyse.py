@@ -209,7 +209,7 @@ class AnalysePanelMixin(QMainWindow):
         self.chronos_norm_method = NoWheelComboBox()
         self.chronos_norm_method.addItems(["deweather", "icn"])
         self.chronos_norm_method.setToolTip(
-            "deweather: legacy Chronos-2 context+future covariate resampling.\n"
+            "deweather: legacy Chronos context+future covariate resampling.\n"
             "icn: future-only In-Context Normalisation (ICN-v1, no target leakage)."
         )
         self.chronos_norm_method.currentTextChanged.connect(self._chronos_norm_method_changed)
@@ -375,8 +375,8 @@ class AnalysePanelMixin(QMainWindow):
         self.decom_engine.addItems(["standard", "icn"])
         self.decom_engine.setToolTip(
             "standard: nested normalisation of the trained AutoML model.\n"
-            "icn: in-context group-Shapley with the loaded Chronos-2 estimator,\n"
-            "batched over shared weather draws (needs the chronos-2 backend)."
+            "icn: in-context group-Shapley with the loaded Chronos estimator,\n"
+            "batched over shared weather draws (needs the chronos backend)."
         )
         df_.addRow("Engine", self.decom_engine)
         self.decom_interactions = QCheckBox("Pairwise interactions")
@@ -778,7 +778,7 @@ class AnalysePanelMixin(QMainWindow):
 
         A model behind the box is not what it runs on -- the decomposition trains
         its own members from the table as loaded. What the model gates is the
-        choice: an AutoML model at all (chronos-2's zero-shot forecasts carry
+        choice: an AutoML model at all (chronos's zero-shot forecasts carry
         no model form to vary), and the feature set and the ticked resample
         variables it was trained with.
         """

@@ -163,7 +163,7 @@ def test_the_button_greys_for_a_chronos_model(win, qapp):
     win.backend_combo.setCurrentText(_chronos.BACKEND)  # _is_chronos looks the combo up
     win._sync_enabled()
     assert not win.unc_button.isEnabled()
-    assert "chronos-2" in win.unc_button.toolTip()
+    assert "chronos" in win.unc_button.toolTip()
 
 
 def test_the_step_runs_and_says_where_the_spread_goes(win, qapp):

@@ -89,7 +89,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var networkValueCol = ""
     var networkSamples = 60
     // The Network page's site embedding diagnostics: the same pooled table,
-    // a Chronos-2 vector per site, and the curve/projection that describe
+    // a Chronos vector per site, and the curve/projection that describe
     // the space. A 0 context takes the record's own length.
     var embedContextLength = 0
     var embedGroupCol = ""
@@ -254,7 +254,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var pdpGridPoints = 50
     var pdpKind = "pdp"
     var pdpBins = 20
-    /// The in-context dependence card: the live Chronos-2 model, not an archive.
+    /// The in-context dependence card: the live Chronos model, not an archive.
     var chronosPDPVars = ""
     var chronosPDPAnchors = 8
     var chronosPDPGrid = 25

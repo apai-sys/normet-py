@@ -1132,7 +1132,7 @@ def cycle_profiles(
 
 
 # ---------------------------------------------------------------------------
-# Chronos-2 interpretability & imputation figures
+# Chronos interpretability & imputation figures
 # ---------------------------------------------------------------------------
 @styled
 def plot_attention_attribution(
@@ -1142,7 +1142,7 @@ def plot_attention_attribution(
     title: str | None = None,
     figsize: tuple[float, float] = (9.5, 3.6),
 ) -> Any:
-    """Two-panel visualisation of Chronos-2 white-box attention attribution.
+    """Two-panel visualisation of Chronos white-box attention attribution.
 
     Left panel ranks the top variables by forecast-patch attention share coloured
     by role (``target``, ``known_future``, ``past_only``). Right panel shows how
@@ -1254,7 +1254,7 @@ def plot_imputation(
     ylabel: str = "Value",
     ax: Any | None = None,
 ) -> Any:
-    """Plot observed values alongside Chronos-2 imputed gaps and uncertainty bands.
+    """Plot observed values alongside Chronos imputed gaps and uncertainty bands.
 
     Parameters
     ----------

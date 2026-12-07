@@ -57,13 +57,13 @@ CI runs the full suite with coverage, gated at 70 %:
 pytest --cov=normet --cov-report=term-missing --cov-fail-under=70
 ```
 
-Tests marked `slow` load the real Chronos-2 checkpoint and take minutes;
+Tests marked `slow` load a real Chronos checkpoint and take minutes;
 `pytest -m "not slow"` skips them.
 
 **macOS and the two libomp runtimes.** PyTorch, LightGBM and scikit-learn each ship
 their own OpenMP runtime; LLVM's libomp tolerates the second copy only under
 `KMP_DUPLICATE_LIB_OK`, which it warns "may cause crashes or silently produce incorrect
-results". It did: the LightGBM tests followed by the Chronos-2 tests
+results". It did: the LightGBM tests followed by the Chronos tests
 (`test_foundation_embedder.py`) could hang or segfault inside a torch forward pass. The
 full suite now runs in one process, because `normet` imports torch through
 `normet.utils._omp.import_torch`, which caps torch's intra-op pool at one thread when a

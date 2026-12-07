@@ -1,4 +1,4 @@
-"""Torch-free tests for Chronos-2 core primitives and first-principles operators.
+"""Torch-free tests for Chronos core primitives and first-principles operators.
 
 Covers:
   - ``past_only_covariates`` across inference, rolling counterfactuals, and training inputs
@@ -22,6 +22,7 @@ import pytest
 
 import normet as nm
 from normet.foundation import (
+    FINETUNE_MODEL,
     AdaptiveConformalCalibrator,
     Chronos2Estimator,
     ChronosEmbedder,
@@ -98,7 +99,11 @@ def _stub_estimator(
             p.mkdir(parents=True, exist_ok=True)
             (p / "config.json").write_text('{"architectures": ["Chronos2Model"]}', encoding="utf-8")
 
+    # The fake pipeline stands in for the Chronos-2 checkpoint, which is the
+    # family finetune() adapts; the name lets finetune reuse it instead of
+    # trying to load the real default checkpoint.
     est = Chronos2Estimator(
+        model_name=FINETUNE_MODEL,
         context_length=context_length,
         prediction_length=prediction_length,
         device="cpu",
@@ -230,7 +235,7 @@ def test_counterfactual_quantile_rollout_and_calibration() -> None:
 
 def test_save_and_load_roundtrip_and_bare_dir(monkeypatch, tmp_path) -> None:
     unloaded = Chronos2Estimator()
-    with pytest.raises(RuntimeError, match="No Chronos-2 pipeline"):
+    with pytest.raises(RuntimeError, match="No Chronos pipeline"):
         unloaded.save(tmp_path / "empty")
     with pytest.raises(FileNotFoundError):
         Chronos2Estimator.load(tmp_path / "does_not_exist")

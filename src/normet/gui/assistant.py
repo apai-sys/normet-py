@@ -207,7 +207,7 @@ CHAIN_TEXT = {
     "setup": "the target and predictors: propose_setup (applied at once)",
     "train": "the model: train, and say how well it fits the testing rows",
     "normalise": "the normalisation: normalise",
-    "decompose": "the decomposition: decompose (method='meteorology' on chronos-2, where "
+    "decompose": "the decomposition: decompose (method='meteorology' on chronos, where "
     "the emission one is not available)",
 }
 #: How the panel names each step left, in its note.
@@ -1031,7 +1031,7 @@ class WindowTools:
             raise ValueError("method is 'emission' or 'meteorology'")
         if method == "emission" and self._gui(self.win._is_chronos):
             raise ValueError(
-                "the emission decomposition is not available on chronos-2: it reads the "
+                "the emission decomposition is not available on chronos: it reads the "
                 "calendar off the target's own history, so the time-scale components would "
                 "come back near zero. Use method='meteorology', or train with flaml or lightgbm."
             )
@@ -1061,7 +1061,7 @@ class WindowTools:
             raise ValueError("seasonal is 'auto', 'none', '24', '7' or '12'")
         if series == "emission" and self._gui(self.win._is_chronos):
             raise ValueError(
-                "the emission part does not exist on chronos-2: its decomposition "
+                "the emission part does not exist on chronos: its decomposition "
                 "cannot make it. Take series='observed' instead, or 'met' once the "
                 "meteorological decomposition has run."
             )
@@ -1106,7 +1106,7 @@ class WindowTools:
         if series in ("emission", "long-term") and self._gui(self.win._is_chronos):
             raise ValueError(
                 "the emission part and its separated long-term trend do not exist "
-                "on chronos-2: its decomposition cannot make them. Take "
+                "on chronos: its decomposition cannot make them. Take "
                 "series='observed' instead, or 'met' once the meteorological "
                 "decomposition has run."
             )
@@ -1558,11 +1558,12 @@ def _scm_fit_reading(w: Any) -> str:
 
 
 def chronos_reading(win: MainWindow) -> str:
-    """Chronos-2's quality check as text: how far its forecast moves when the
+    """Chronos's quality check as text: how far its forecast moves when the
     future meteorology is shuffled -- the zero-shot stand-in for a model's fit."""
     est = win.model
     head = (
-        f"The model is Chronos-2 ({getattr(est, 'model_name', '?')}, on {getattr(est, 'device', '?')}), "
+        f"The model is {getattr(est, 'model_name', 'chronos')} "
+        f"(on {getattr(est, 'device', '?')}), "
         "zero-shot: nothing is fitted, so there is no held-out fit or feature importance. "
         "Its check is covariate sensitivity -- how far the median forecast moves when the "
         "future meteorology is shuffled. Near zero, the model is reading the series' own "

@@ -150,7 +150,7 @@
         贡献，顺序归因、Shapley 归因，或二阶 Shapley 交互）。
   \item 滚动（分窗）归一化，以及按时间尺度区分天气影响的多尺度分解。
   \item 已训练模型的部分依赖曲线。
-  \item 用 Chronos-2 时间序列基础模型做零样本去气象化，结果格式与上面相同——不必训练。
+  \item 用 Chronos 时间序列基础模型做零样本去气象化，结果格式与上面相同——不必训练。
         上下文内归一化（ICN）把模型自身的预报误差变成成对的去气象化估计，可选“意外”
         门控，并可保存抽样库，在 CPU 上重新聚合而不必再跑 GPU。
   \item 面板数据上的合成控制：增广 SCM、经典 Abadie SCM、合成双重差分、双重差分、
@@ -203,7 +203,7 @@
 \emph{打开}，在对话框里确认一次即可。也可以在终端运行
 \code{xattr -dr com.apple.quarantine /Applications/Normet.app}。}
 
-安装包不含可选的 Chronos-2 基础模型（它依赖 PyTorch，光这一项就约 1~GB）、贝叶斯 SCM 后端
+安装包不含可选的 Chronos 基础模型（它依赖 PyTorch，光这一项就约 1~GB）、贝叶斯 SCM 后端
 （PyMC）和 MCP 服务器。窗口里它们的选项呈灰色，工具提示会说明缺什么；要用，请从 PyPI 安装
 带相应扩展的 \nm{}（见下文）。
 
@@ -238,8 +238,8 @@ normet-gui                           # or: normet-gui mydata.csv
 \code{data}       & ERA5（CDS）、英国监测网络、OpenAQ、EEA、Open-Meteo 适配器 \\
 \code{geo}        & Shapely 和 pyshp：从 GeoJSON/Shapefile 读取源区 \\
 \code{cli}        & Click 和 PyYAML，用于 \code{normet} 命令 \\
-\code{foundation} & Chronos-2 和 PyTorch：零样本去气象化、站点嵌入 \\
-\code{finetune}   & \code{foundation} 加 \code{accelerate} 和 \code{peft}，用于微调 Chronos-2 \\
+\code{foundation} & Chronos 和 PyTorch：零样本去气象化、站点嵌入 \\
+\code{finetune}   & \code{foundation} 加 \code{accelerate} 和 \code{peft}，用于微调 Chronos \\
 \code{bayes}      & PyMC 和 ArviZ，用于贝叶斯 SCM \\
 \code{mcp}        & MCP 服务器 \code{normet-mcp}，供 AI 助手使用 \\
 \code{dask}       & Dask，用于大数据集 \\
@@ -497,8 +497,8 @@ $\sum_i I_{ii} + \sum_{i<j} I_{ij} = \text{met\_explained}$。不需要额外的
 的是模型，不是大气；相关的预测变量（比如温度和边界层高度）一次只动一个，会走到记录里可能
 从没出现过的组合。
 
-\section{用 Chronos-2 零样本去气象化}\label{sec:chronos}
-Chronos-2 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经训练：气象走模型的协变量
+\section{用 Chronos 零样本去气象化}\label{sec:chronos}
+Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经训练：气象走模型的协变量
 通道，天气则照方程~\eqref{eq:norm} 原样通过重采样边缘化。历史短到不足以训练、刚投运的
 站点，适合用它；或者把它当作一个从没见过目标自身记录的模型，给出第二个估计。四个特性决定
 它合不合用：
@@ -511,14 +511,14 @@ Chronos-2 是预训练的时间序列基础模型。\nm{} 直接拿来用，不�
         走 ICN 时，这个数是每个锚点的反事实气象轨迹条数（冻结的 v1 设计为 5 条），此外
         每个锚点还要用真实历史把区块预测一次。模型按优先级在 CUDA、Apple Silicon
         （\code{mps}）或 CPU 上跑；CPU 很慢。
-  \item \textbf{位置即时间。}Chronos-2 数的是行，记录必须落在规则网格上；
+  \item \textbf{位置即时间。}Chronos 数的是行，记录必须落在规则网格上；
         \code{to\_regular\_index} 会重建网格，空缺留作缺失。
   \item \textbf{协变量敏感性是质量门槛。}没有拟合任何东西，就没有留出集拟合，也没有特征
         重要性。取而代之的是打乱未来的天气，量预测中位数偏移多少。若低于预测值的约
         1\,\%，说明模型在读目标自身的历史、不理天气，它给的“归一化”序列没有意义。
 \end{itemize}
 气象分解有零样本路径。排放分解、滚动归一化和部分依赖没有：它们定义在已拟合模型对日历变量
-的响应上，而 Chronos-2 是从目标自身的历史里读出这些的。
+的响应上，而 Chronos 是从目标自身的历史里读出这些的。
 
 \subsection{上下文内归一化}\label{sec:icntheory}
 逐行重采样气象，等于要求模型从一个历史里从未出现过的气象序列出发做预报——对一个靠上下文
@@ -615,7 +615,7 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
         表（来自传输工作室）度量每个供体从处理区接收多少下风向烟羽。估计器用干预后供体
         之间的对照与该暴露量识别溢出系数 $\gamma$，给供体轨迹去污，再重建反事实；若不
         校正，一项同时净化了供体下风向空气的政策会把朴素效应压向零。
-  \item[\code{chronos}] 零样本协变量条件 SCM：反事实是 Chronos-2 在处理单元干预前记录
+  \item[\code{chronos}] 零样本协变量条件 SCM：反事实是 Chronos 在处理单元干预前记录
         和（作为已知未来协变量的）供体结果（及可选气象）条件下的预报，自带预测区间，
         而不是供体加权组合。干预前什么都不拟合，其他估计器的小样本供体过拟合因此无从
         发生；需要 \code{foundation} 扩展。
@@ -772,7 +772,7 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 气象响应的一部分吸收掉。
 
 \paragraph{动作条件 JEPA。}\code{LatentJEPA} 把目标序列切成 patch，用多尺度谱/滞后编码器
-（或 Chronos-2 的 \code{embed\_patches}）编码，再学习用气象 patch 预测下一个 patch 的潜
+（或 Chronos 的 \code{embed\_patches}）编码，再学习用气象 patch 预测下一个 patch 的潜
 状态。气象解释不掉的部分留在新息里，\code{detect\_jepa\_events} 把新息的阈值变成事件段。
 静稳窗口会被模型复现、得分低；普通气象下的排放突增得分高——两者是在潜空间里分开的，
 不是在浓度空间里。\code{jepa\_select\_donors} 用同一套潜表示在断点之前给合成控制的供体
@@ -888,17 +888,17 @@ HYSPLIT（NOAA ARL）。
         怎么读出来的（第~\ref{sec:input}~节）；再往下是\emph{列}：目标和预测变量
         （第~\ref{sec:columns}~节）。
   \item[模型] 后端、划分、训练集比例、搜索次数、估计器、随机种子；换到
-        Chronos-2 则是设备和微调（第\ref{ch:train}章）。
+        Chronos 则是设备和微调（第\ref{ch:train}章）。
   \item[归一化] 重采样哪些变量、样本数、CPU 核心数、分位数带（第\ref{ch:normalise}章）。
         \emph{引擎}在 \code{standard}、\code{dml}（带 \emph{DML 截止}和 \emph{DML
         分块}）、\code{ox\_invariant}（O\textsubscript{3}、\NOtwo{}、NO 列与单位）和
         \code{regime\_conditioned}（前体物勾选表）之间切换；标准引擎另有\emph{控制变量}
-        和\emph{分块重采样}（independent 或 markov，及块长）。载入 Chronos-2 后，
+        和\emph{分块重采样}（independent 或 markov，及块长）。载入 Chronos 后，
         \emph{Chronos 模式}（\code{deweather} 或 \code{icn}）再加 ICN 估计
         （\code{level} 或 \code{paired}）、对数空间开关、\emph{意外 tau}，以及带
         Save\dots/Load\dots\ 按钮的\emph{抽样库}一行。
   \item[分解] 排放或气象；\emph{引擎}可选 \code{standard} 或 \code{icn}（后者用于
-        Chronos-2），另有\emph{成对交互}复选框；气象分解还有归因方式和分组
+        Chronos），另有\emph{成对交互}复选框；气象分解还有归因方式和分组
         （第\ref{ch:decompose}章）。往下
         依次是\emph{多尺度分解}：三种窗口宽度（第~\ref{sec:multiscaleui}~节）；\emph{趋势}：
         要检验的序列（分解的分量、它分离出的长期趋势，或观测目标）、季节周期、段数、
@@ -962,8 +962,8 @@ PDP      & 每个变量一幅部分依赖图 & 计算 PDP \\
 \toprule
 按钮 & 需要 & 运行 \\
 \midrule
-训练模型 / 载入 Chronos-2 & 一张表，至少勾选一个预测变量 & \code{build\_model} \\
-微调 Chronos-2        & 已载入 Chronos-2         & \code{finetune} \\
+训练模型 / 载入 Chronos & 一张表，至少勾选一个预测变量 & \code{build\_model} \\
+微调 Chronos        & 已载入 Chronos-2 检查点 & \code{finetune} \\
 运行归一化            & 一个模型，至少一个重采样变量 & 按引擎：\code{normalise}、\code{dml\_normalise}、\code{normalise\_ox\_invariant} 或 \code{normalise\_regime\_conditioned} \\
 运行分解              & 一个模型                 & \code{decompose}；ICN 引擎为 \code{icn\_decompose} \\
 运行滚动归一化        & 一个 AutoML 模型         & \code{rolling} \\
@@ -1107,8 +1107,8 @@ Ctrl、Cmd）拖动或点击可以加选，按住 Shift 点已选的点则取消
 
 \section{设置}
 \begin{description}\nosep
-  \item[后端] \code{flaml}、\code{lightgbm} 或 \code{chronos-2}
-        （第~\ref{sec:chronosui}~节）。没装 Chronos-2 的扩展时呈灰色，工具提示说明原因。
+  \item[后端] \code{flaml}、\code{lightgbm} 或 \code{chronos}
+        （第~\ref{sec:chronosui}~节）。没装 Chronos 的扩展时呈灰色，工具提示说明原因。
   \item[划分方法、训练集比例] 见第~\ref{sec:split}~节；默认 0.75。
   \item[搜索次数] 搜索尝试的候选数：FLAML 默认 30，LightGBM 默认 6；切换后端时各自的
         值都留着。
@@ -1143,9 +1143,9 @@ CRPS 就是绝对误差，所以这就是点预测在连续分级概率评分（
 横线要是明显高过柱群，评估结论会直说：请以各折为准。对状态会漂移的序列，随机划分抽未来
 和抽过去一样随意，各折的数字尤其可信。
 
-\section{Chronos-2}\label{sec:chronosui}
-选择 \code{chronos-2} 时，训练相关的控件藏起来——没有东西要训练，没有搜索次数，没有划分——按钮
-变成\emph{载入 Chronos-2}。第一次载入会下载约 500~MB 的权重。\emph{设备}选在哪里跑
+\section{Chronos}\label{sec:chronosui}
+选择 \code{chronos} 时，训练相关的控件藏起来——没有东西要训练，没有搜索次数，没有划分——按钮
+变成\emph{载入 Chronos}。第一次载入会下载约 300~MB 的权重。\emph{设备}选在哪里跑
 （\emph{auto}：先 CUDA，再 Apple Silicon，最后 CPU）。至少要勾一个气象预测变量：没有协变量，
 模型做的只是普通预测，不是去气象化。
 
@@ -1160,10 +1160,11 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 即这个分布值不值得带——pinball 损失再按分位逐级拆解。这一行会写清它依据的窗口：一段预测
 长度只是快速检查，不是论文里要引用的回测。
 
-\emph{微调 Chronos-2} 让已载入的检查点适应本站自己的记录：\emph{lora} 训练小型适配器，基础
+\emph{微调 Chronos} 让一个 Chronos-2 检查点适应本站自己的记录：\emph{lora} 训练小型适配器，基础
 权重不动（需要 \code{peft}）；\emph{full} 更新全部 1.19 亿个参数，更容易在单个站点上过拟合。
+\emph{基础检查点}指定起点（默认 \code{amazon/chronos-2}，因为 Chronos-3 没有 \code{fit}）。
 \emph{步数}设优化器步数（300）。微调后的权重在本次会话里替换原模型；重新归一化才会用上
-它们，重新载入 Chronos-2 即可恢复。Chronos-2 后端上，滚动、部分依赖和排放分解被禁用，建在
+它们，重新载入 Chronos 即可恢复。Chronos 后端上，滚动、部分依赖和排放分解被禁用，建在
 滚动之上的多尺度分解也不适用（第~\ref{sec:chronos}~节）。
 
 \emph{Chronos 模式}决定“运行归一化”按钮跑什么：\code{deweather}（原来的零样本边缘化）或
@@ -1190,8 +1191,8 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
         \emph{全部}则全勾，趋势以及季节和星期循环也一起去掉。
   \item[方法与分层数] 默认 \code{auto} 自动选择确定性分层求积快轨（\code{n\_strata}
         默认 160，或兼容世界模型的 \code{exact} 积分）；选 \code{mc} 可回退蒙特卡洛抽样。
-  \item[样本数] 走 \code{mc} 方法时的蒙特卡洛抽样次数，默认 300（Chronos-2 为 8；抽多少才够，见
-        第~\ref{sec:normalise}~节）。走 Chronos-2 的 \code{icn} 方法时，这个数是每个
+  \item[样本数] 走 \code{mc} 方法时的蒙特卡洛抽样次数，默认 300（Chronos 为 8；抽多少才够，见
+        第~\ref{sec:normalise}~节）。走 Chronos 的 \code{icn} 方法时，这个数是每个
         锚点的反事实气象轨迹条数。
   \item[CPU 核心数] \emph{auto} 用除一个以外的全部核心。
   \item[控制变量] 标准引擎上的降方差抽样（第~\ref{sec:normalise}~节）。
@@ -1225,7 +1226,7 @@ $+0.02$~\ugm{}，八个月下来天气的影响大致相互抵消。月均值把
 2 月到 4 月，归一化序列降了 32.2~\ugm{}（49\,\%），观测降了 30.7~\ugm{}：春季这场下降，
 几乎都不是天气造成的。3 月的天气比常年干净（观测比归一化低 2.7），6 月和 8 月则更脏。
 
-\note{用 Chronos-2 的 \code{deweather} 方法时，前 \code{context\_length} 行拿观测值填；
+\note{用 Chronos 的 \code{deweather} 方法时，前 \code{context\_length} 行拿观测值填；
 图上用灰色阴影标出，图下方一行说明有多少行，均值只在其余行上算。走 \code{icn} 时什么都不
 填：双向两遍覆盖整条记录，只有没有锚点覆盖的小时留空。}
 
@@ -1252,7 +1253,7 @@ $+0.02$~\ugm{}，八个月下来天气的影响大致相互抵消。月均值把
 \section{按变量：气象分解}
 \emph{方法}选 \emph{meteorology} 时，分解把观测 $-$ 归一化摊到各个气象变量上
 （第~\ref{sec:metdecomp}~节）。\emph{引擎}选 \code{standard}（对已训练的 AutoML 模型
-做嵌套归一化）或 \code{icn}（用已载入的 Chronos-2 估计器做上下文内分组 Shapley，各联盟
+做嵌套归一化）或 \code{icn}（用已载入的 Chronos 估计器做上下文内分组 Shapley，各联盟
 共用同一批天气抽样，第~\ref{sec:icntheory}~节）。\emph{成对交互}再加上精确的二阶
 Grabisch--Roubens 指数——标准引擎在 Shapley 归因下、ICN 引擎从其联盟库算出——报告两个
 变量一起作用时比可加性多（或少）出了什么。\emph{归因方式}这时可用，\emph{分组}随之出现
@@ -1442,7 +1443,7 @@ df.to_csv("ulez_panel.csv", index=False)
         2019-04-01，即 ULEZ 启用的月份。
   \item[供体池] 其余每个单元，都勾着。干预可能直接到达、也可能通过溢出到达的单元请取消
         勾选——自己也受了处理的供体，会把反事实往处理单元那边拉。
-  \item[按相似度排列供体]（需要 \code{foundation} 扩展）用 Chronos-2 嵌入每个单元干预前的
+  \item[按相似度排列供体]（需要 \code{foundation} 扩展）用 Chronos 嵌入每个单元干预前的
         记录，按它们与处理单元的动态余弦相似度排序，显示在\tab{相似度}标签页；\emph{勾选
         前 N 个}加\emph{应用}把它们设为供体池。
   \item[显示供体布局] 按大圆距离和方位角把每个勾选的供体摆在处理单元周围，画在\tab{空间}
@@ -1798,8 +1799,8 @@ Nature 指南对它的要求——唯一没过的是 4.9~pt 的下标，低于 N
 参数面板的设置、模型、每一步的结果和命令日志。\tab{载入结果…}把它原样读回窗口——每个结果
 交给它那一步自己的处理函数，标签页、评估结论和图都重新画出——再用一条通知说明恢复了什么。
 每走完一步，窗口还会把会话另存为 \code{\textasciitilde/.normet/last\_session.normet}；
-结果没保存窗口就关了或崩了，\tab{重新打开上次会话}能把它读回来。Chronos-2 检查点不写进去
-（它是预训练模型，约 500~MB）：要继续，请重新载入。会话文件是 Python pickle：只打开你自己
+结果没保存窗口就关了或崩了，\tab{重新打开上次会话}能把它读回来。Chronos 检查点不写进去
+（它是预训练模型，约 300~MB）：要继续，请重新载入。会话文件是 Python pickle：只打开你自己
 或本窗口写出的文件。
 
 \tab{文件 $\rightarrow$ 载入会话脚本…}运行命令日志写出的脚本（第~\ref{sec:commandlog}~节），
@@ -1928,7 +1929,7 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 \code{decompose\_uncertainty} & 把总离散分摊到气象、模型形式及二者交互（\tab{不确定性}标签页，第~\ref{sec:uncertainty}~节） \\
 \code{dml\_normalise}, \code{crossfit\_normalise} & Double-ML 与交叉拟合去气象化（第~\ref{sec:dmltheory}~节） \\
 \code{normalise\_ox\_invariant}, \code{normalise\_regime\_conditioned} & 守恒 O\textsubscript{x} 与前体物体制去气象化（第~\ref{sec:chemtheory}~节） \\
-\code{normalise\_in\_context}, \code{foundation.ICNDesign}, \code{build\_icn\_draw\_bank} & Chronos-2 上的上下文内归一化（第~\ref{sec:icntheory}~节） \\
+\code{normalise\_in\_context}, \code{foundation.ICNDesign}, \code{build\_icn\_draw\_bank} & Chronos 上的上下文内归一化（第~\ref{sec:icntheory}~节） \\
 \code{ICNDrawBank}, \code{icn\_decompose} & 抽样库重聚合；上下文内分组 Shapley 归因 \\
 \code{shapley\_interactions} & 二阶 Grabisch--Roubens 交互 \\
 \code{make\_synthetic\_benchmark}, \code{evaluate\_benchmark} & F1--F5 生成器与打分（第~\ref{sec:benchtheory}~节） \\
@@ -1936,7 +1937,7 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 \code{deweathered\_scm}, \code{transport\_adjusted\_scm} & 分阶段 SCM 后端（第~\ref{sec:scmtheory}~节） \\
 \code{invert\_multisite\_footprints} & 跨受体的联合足迹反演 \\
 \code{make\_memory}       & 磁盘缓存 \\
-\code{Chronos2Estimator}  & 零样本去气象化（\code{foundation} 扩展） \\
+\code{ChronosEstimator}  & 零样本去气象化（\code{foundation} 扩展） \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1985,12 +1986,12 @@ normet info                     # version and the backends installed
 命令 & 作用 \\
 \midrule
 \code{do-all} & 准备、训练、归一化；\code{--normalise-method dml}、\code{--control-variates}、\code{--block-mode markov} \\
-\code{deweather} & Chronos-2 零样本去气象化；\code{--method icn}、\code{--estimate}、\code{--surprise-tau}、\code{--save-bank}/\code{--bank} \\
+\code{deweather} & Chronos 零样本去气象化；\code{--method icn}、\code{--estimate}、\code{--surprise-tau}、\code{--save-bank}/\code{--bank} \\
 \code{normalise-ox}, \code{normalise-regime} & 守恒 O\textsubscript{x} 与前体物体制去气象化 \\
 \code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & 排放/气象分解、上下文内分组 Shapley、二阶交互分解 \\
 \code{scm} & 合成控制；后端 \code{scm}、\code{ascm}、\code{sdid}、\code{mlscm}、\code{abadie}、\code{did}、\code{mcnnm}、\code{robust}、\code{deweathered}、\code{transport}、\code{chronos} \\
 \code{cv} & 前向滚动交叉验证 \\
-\code{impute}, \code{backtest}, \code{events} & Chronos-2 缺口插补、概率回测、事件检测 \\
+\code{impute}, \code{backtest}, \code{events} & Chronos 缺口插补、概率回测、事件检测 \\
 \code{benchmark} & 生成 F1--F6 记录并对归一化序列打分 \\
 \code{met-features} & 派生气象物理特征 \\
 \code{trend}, \code{rolling} & 趋势检验与可信区间；滚动窗口归一化 \\
@@ -2037,7 +2038,7 @@ FLAML 估计器                   & lgbm & lgbm \\
 FLAML 指标                     & $R^2$ & $R^2$ \\
 LightGBM 搜索次数              & 6 & 50 \\
 随机种子                       & 7654321 & 7654321 \\
-归一化抽样次数                 & 300（Chronos-2：8） & 300（Chronos-2：8） \\
+归一化抽样次数                 & 300（Chronos：8） & 300（Chronos：8） \\
 重采样变量                     & 识别出的气象 & 所有非日历预测变量 \\
 分位数                         & 勾选时 5、25、75、95\,\% & 无 \\
 分解抽样次数                   & 300 & 300 \\
@@ -2046,7 +2047,7 @@ LightGBM 搜索次数              & 6 & 50 \\
 多尺度宽度                     & 14 / 90 / 365 d & --- \\
 PDP 网格点数 / 范围            & 50 / 第 1--99 百分位 & 50 / 第 1--99 百分位 \\
 \code{normalise\_auto}          & --- & 每批 100，P95 RSE $<$ 3\,\%，连续 3 次，$\le$ 5000 \\
-Chronos-2 上下文 / 预测长度    & 2048 / 168 行 & 2048 / 168 行 \\
+Chronos 上下文 / 预测长度    & 2048 / 168 行 & 2048 / 168 行 \\
 归一化引擎                     & standard & standard \\
 控制变量 / 分块模式            & 关 / independent & 关 / independent \\
 DML 截止 / 分块                & 30 d / 5 & 30 d / 5，禁带 24 行 \\
@@ -2083,7 +2084,7 @@ SCM 后端                       & scm & scm \\
 上次会话（每步之后）           & \code{\textasciitilde/.normet/last\_session.normet} \\
 助手 API 密钥                  & macOS 钥匙串，服务名 \code{normet} \\
 MCP 任务                       & \code{\$NORMET\_MCP\_HOME}，默认 \code{\textasciitilde/.normet/mcp} \\
-Chronos-2 权重                 & Hugging Face 缓存 \\
+Chronos 权重                 & Hugging Face 缓存 \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2106,9 +2107,9 @@ Chronos-2 权重                 & Hugging Face 缓存 \\
         档案，它属于 \code{data} 扩展：\code{pip install "normet[data]"}。安装包已包含它。
   \item[多尺度提示先运行归一化] 它要与归一化序列求差。
   \item[某个多尺度频带被跳过] 它的宽度使记录上的窗口少于两个；请调小。
-  \item[滚动和 PDP 被禁用] 它们需要 AutoML 模型；Chronos-2 后端没有可供改变的响应面。
-  \item[Chronos-2 呈灰色] 安装 \code{normet[foundation]}（微调还需 \code{normet[finetune]}）。
-  \item[Chronos-2 的评估结论为红色] 打乱天气几乎不改变它的预测：它在做自回归。检查气象列，
+  \item[滚动和 PDP 被禁用] 它们需要 AutoML 模型；Chronos 后端没有可供改变的响应面。
+  \item[Chronos 呈灰色] 安装 \code{normet[foundation]}（微调还需 \code{normet[finetune]}）。
+  \item[Chronos 的评估结论为红色] 打乱天气几乎不改变它的预测：它在做自回归。检查气象列，
         或改用 AutoML 后端。
   \item[SCM：“The pre-treatment fit is no check on this design”] 一条被打乱、与供体毫无关系
         的序列在干预前拟合得和处理单元一样好：相对于干预前日期数，供体太多了。请用空间

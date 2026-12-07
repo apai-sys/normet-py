@@ -1,6 +1,6 @@
 """The Model tab's probabilistic scores: the point forecast's CRPS reference
 line -- the helper pure, and the Model-tab renderer with the model stood in
-for. The Chronos-2 quantile backtest that rides the same scale is tested in
+for. The Chronos quantile backtest that rides the same scale is tested in
 ``test_gui_chronos_crps.py`` (Chronos-2 is not part of the R window)."""
 
 from __future__ import annotations

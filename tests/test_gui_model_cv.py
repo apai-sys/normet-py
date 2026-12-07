@@ -225,11 +225,11 @@ def test_run_cv_needs_a_model_and_chronos_has_its_own_check(qapp, monkeypatch):
         w.model = None
         w._run_cv()  # no model: nothing runs, nothing raises
         if hasattr(w, "_is_chronos"):  # the R window has neither chronos nor this branch
-            w.backend_combo.setCurrentText("chronos-2")
+            w.backend_combo.setCurrentText("chronos")
             w.model = object()
             w._sync_enabled()
             assert not w.cv_button.isEnabled()
-            assert "chronos-2" in w.cv_button.toolTip()
+            assert "chronos" in w.cv_button.toolTip()
     finally:
         w.close()
 

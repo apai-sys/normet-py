@@ -1,6 +1,6 @@
-"""In-Context Normalisation (ICN) for Chronos-2.
+"""In-Context Normalisation (ICN) for Chronos.
 
-ICN is the in-context analogue of :meth:`Chronos2Estimator.deweather`. Where
+ICN is the in-context analogue of :meth:`ChronosEstimator.deweather`. Where
 ``deweather`` marginalises over weather drawn from the *observed record* and
 intervenes on the past **and** the future (the "past+future" cell of the
 2x2 frame), ICN:
@@ -16,7 +16,7 @@ intervenes on the past **and** the future (the "past+future" cell of the
   hole that a single forward pass leaves.
 
 The module is deliberately decoupled from the torch pipeline. The heavy lifting
-of one forward pass lives behind :class:`ICLPipeline` -- a real Chronos-2
+of one forward pass lives behind :class:`ICLPipeline` -- a real Chronos
 adapter (:class:`Chronos2ICLPipeline`) and a torch-free fake used by the tests
 both satisfy it. :func:`normalise_in_context` therefore runs end-to-end in CI
 without loading a checkpoint.
@@ -177,7 +177,7 @@ class ICNDesign:
         record).  With a value, anchors may start at ``min_context`` and the
         first one uses the whole record up to its block; the context then
         shrinks instead of disappearing.  The shortest usable value is set by
-        the forecaster's own minimum (Chronos-2 needs a few hundred hours).
+        the forecaster's own minimum (Chronos needs a few hundred hours).
     support_min_frac:
         A2 support gate: an anchor whose factual future falls outside the
         pool's observed range for more than this fraction of (hour, variable)
@@ -746,7 +746,7 @@ class ICNDrawBank:
     def save(self, path: str | Path) -> Path:
         """Persist raw :class:`ICNDrawBank` draws to a gzip-compressed JSON file.
 
-        Enables GPU-once / CPU-everywhere workflows: run Chronos-2 once, save
+        Enables GPU-once / CPU-everywhere workflows: run Chronos once, save
         the draw bank, and sweep ``direction``, ``aggregate``, ``lead_tau``,
         ``surprise_tau``, or uncertainty decompositions offline without torch.
         """
@@ -981,7 +981,7 @@ def decompose_icn_uncertainty(bank: ICNDrawBank, *, direction: str | None = None
 
 
 # --------------------------------------------------------------------------- #
-# Chronos-2 adapter
+# Chronos adapter
 # --------------------------------------------------------------------------- #
 def _uniform_horizon(
     items: Sequence[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]],
@@ -995,7 +995,7 @@ def _uniform_horizon(
 
 
 class Chronos2ICLPipeline:
-    """Bridge :class:`Chronos2Estimator` to :class:`ICLPipeline` / :class:`BatchICLPipeline`.
+    """Bridge :class:`ChronosEstimator` to :class:`ICLPipeline` / :class:`BatchICLPipeline`.
 
     Wraps a fitted estimator and forwards ``(history, past, future)`` triples
     through its internal ``_forecast_blocks`` machinery, returning the median
@@ -1084,7 +1084,7 @@ class Chronos2ICLPipeline:
 
 
 class Chronos2MultivariateICLPipeline:
-    """Adapter executing joint multivariate Chronos-2 predictions for ICN."""
+    """Adapter executing joint multivariate Chronos predictions for ICN."""
 
     def __init__(
         self,
@@ -2225,7 +2225,7 @@ def normalise_in_context(
     Parameters
     ----------
     estimator:
-        A :class:`Chronos2Estimator` (used to resolve covariates and, when
+        A :class:`ChronosEstimator` (used to resolve covariates and, when
         ``pipeline`` is ``None``, to build the default :class:`Chronos2ICLPipeline`).
     df:
         Regular hourly frame indexed by a uniform :class:`~pandas.DatetimeIndex`.
@@ -2235,7 +2235,7 @@ def normalise_in_context(
         :class:`ICNDesign`; defaults to future-only intervention on record
         trajectories.
     pipeline:
-        An :class:`ICLPipeline`; defaults to the Chronos-2 adapter. Tests inject a
+        An :class:`ICLPipeline`; defaults to the Chronos adapter. Tests inject a
         torch-free fake here.
     met_features:
         Meteorological covariate columns; inferred from ``estimator`` when omitted.
@@ -2983,7 +2983,7 @@ def icn_decompose(
     return_interactions: bool = False,
     past_only_covariates: Sequence[str] | None = None,
 ) -> Any:
-    """In-context meteorological attribution and Shapley decomposition for Chronos-2.
+    """In-context meteorological attribution and Shapley decomposition for Chronos.
 
     Attributes ``predicted - emi_total`` across individual meteorological
     variables or physical ``groups`` (e.g. from :func:`suggest_met_groups`)
@@ -2992,7 +2992,7 @@ def icn_decompose(
 
     Parameters
     ----------
-    estimator : Chronos2Estimator
+    estimator : ChronosEstimator
         Fitted or zero-shot estimator.
     df : pandas.DataFrame
         Hourly DataFrame (DatetimeIndex or ``date`` column).

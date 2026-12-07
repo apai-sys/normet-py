@@ -340,7 +340,7 @@ def test_decom_emi_forwards_pools_too(calls):
 
 def test_zero_shot_backend_refuses_pools_before_loading_anything():
     df = _frame().rename(columns={"value": "PM2.5"})
-    with pytest.raises(ConfigError, match="not available on the chronos-2 backend"):
+    with pytest.raises(ConfigError, match="not available on the chronos backend"):
         decompose(
             df,
             target="PM2.5",

@@ -422,8 +422,8 @@ struct NetworkPanel: View {
         Card(
             language.text("Site embedding diagnostics", "站点嵌入诊断"),
             subtitle: language.text(
-                "Embeds each site's dynamics with Chronos-2, then reads how separated the space is: the silhouette curve against the number of groups, and the projection of the sites for the eye. No grouping is chosen for you.",
-                "用 Chronos-2 嵌入各站点的动力学，再读取该空间的分离程度：轮廓系数随组数的曲线，以及站点投影图。分组由你判断。")
+                "Embeds each site's dynamics with Chronos, then reads how separated the space is: the silhouette curve against the number of groups, and the projection of the sites for the eye. No grouping is chosen for you.",
+                "用 Chronos 嵌入各站点的动力学，再读取该空间的分离程度：轮廓系数随组数的曲线，以及站点投影图。分组由你判断。")
         ) {
             FormRow(language.text("Pooled table", "面板表格")) {
                 Text(model.networkPanelPath ?? language.text("choose it above", "请在上方选择"))
@@ -445,8 +445,8 @@ struct NetworkPanel: View {
             FormRow(
                 language.text("Context", "上下文长度"),
                 help: language.text(
-                    "The window each site's vector summarises; 0 takes the record's own length, capped at Chronos-2's 2048.",
-                    "每个站点向量概括的窗口；0 取记录自身长度，上限为 Chronos-2 的 2048。")
+                    "The window each site's vector summarises; 0 takes the record's own length, capped at Chronos's 2048.",
+                    "每个站点向量概括的窗口；0 取记录自身长度，上限为 Chronos 的 2048。")
             ) {
                 HStack(spacing: 8) {
                     NumberStepper(
@@ -2188,8 +2188,8 @@ struct SCMPanel: View {
                 FormRow(
                     language.text("Estimator", "估计量"),
                     help: language.text(
-                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, the Bayesian simplex fit (posterior credible bands, needs pymc), or Chronos-2.",
-                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，去气象化、输运调整、JEPA 潜空间变体、贝叶斯单纯形拟合（后验可信区间，需要 pymc），或 Chronos-2。")
+                        "The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, the Bayesian simplex fit (posterior credible bands, needs pymc), or Chronos.",
+                        "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，去气象化、输运调整、JEPA 潜空间变体、贝叶斯单纯形拟合（后验可信区间，需要 pymc），或 Chronos。")
                 ) {
                     Picker(
                         language.text("Estimator", "估计量"), selection: $model.scmBackend
@@ -2995,15 +2995,15 @@ struct SCMPanel: View {
         return missing
     }
 
-    /// Donor similarity: Chronos-2 embeddings of the pre-period, or the
+    /// Donor similarity: Chronos embeddings of the pre-period, or the
     /// deweathered JEPA latent dynamics (which read the covariates field);
     /// the ranking can become the donor pool in one action.
     private var similarityCard: some View {
         Card(
             language.text("Donor similarity", "供体相似度"),
             subtitle: language.text(
-                "Units ranked by how their pre-cutoff dynamics resemble the treated unit's — Chronos-2 embeddings, or the deweathered JEPA latent dynamics read off the meteorological covariates.",
-                "按截断前动态与处理单元的相似度排序——Chronos-2 嵌入，或从气象协变量读取的去气象化 JEPA 潜动态。")
+                "Units ranked by how their pre-cutoff dynamics resemble the treated unit's — Chronos embeddings, or the deweathered JEPA latent dynamics read off the meteorological covariates.",
+                "按截断前动态与处理单元的相似度排序——Chronos 嵌入，或从气象协变量读取的去气象化 JEPA 潜动态。")
         ) {
             FormRow(
                 language.text("Rank by", "排序依据"),

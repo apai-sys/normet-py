@@ -33,19 +33,19 @@ it will commit the project to API stability for downstream users.
 | ✅ | HTML / Markdown report generator |
 | ✅ | Bayesian SCM + event detection |
 | ✅ | Qt desktop GUI (`normet-gui`) with packaged installers |
-| ✅ | Chronos-2 foundation model: zero-shot de-weathering, counterfactuals, station embeddings |
+| ✅ | Chronos-3 foundation model: zero-shot de-weathering, counterfactuals, station embeddings |
 | ✅ | Zero-shot paths through `do_all` and `decompose(method="meteorology")` |
 | ✅ | `embed_multisite`: station embeddings meet the multi-site drivers |
 | ✅ | mypy strict on the public surface (`warn_return_any` and `disallow_any_generics` deliberately off; `disallow_untyped_decorators` off for `normet.app.cli` and `normet.app.mcp_server` -- see CHANGELOG for why) |
 | ✅ | Test coverage ≥ 80% (80% measured; the CI gate stays at 70% so an unlucky branch does not block a merge) |
-| ✅ | Fine-tuning via `Chronos2Estimator.finetune` (LoRA or full). Deliberately not `fit`, which stays free so `do_all` cannot start a training run by accident |
+| ✅ | Fine-tuning via `ChronosEstimator.finetune` (LoRA or full; adapts a Chronos-2 checkpoint). Deliberately not `fit`, which stays free so `do_all` cannot start a training run by accident |
 | ✅ | `cross_learning=True` for joint multi-site prediction (`predict_quantiles_multisite`) |
 | ✅ | Multivariate targets (`predict_quantiles_multivariate`): several species at one site, or neighbouring stations as variates |
 | ✅ | Categorical covariates encoded natively, no one-hotting |
 | ✅ | Trend statistics `nm.trend` (Mann-Kendall + Theil-Sen, block-bootstrap-corrected) and the segmented fit `detect_trend_breaks` |
 | ✅ | Probabilistic skill verification: CRPS / pinball scores and the baseline-comparison notebook |
 | ✅ | `decompose_uncertainty` — a de-weathered estimate's spread attributed to weather vs model form |
-| ✅ | Chronos-2 quantile calibration (`calibrate_quantiles`, hold-out conformal thresholds) |
+| ✅ | Chronos quantile calibration (`calibrate_quantiles`, hold-out conformal thresholds) |
 | ✅ | SCM pre-trend test `pre_trend_test` and the event-study figure |
 | ✅ | Log-scale fits (`log_transform`: train on log1p, report in original units) |
 | ✅ | Embedding diagnostics: silhouette curve, projection, the two-panel figure |

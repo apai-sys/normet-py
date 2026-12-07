@@ -7,8 +7,8 @@ and figure are drawn again exactly as the run drew them. After each step the ses
 also kept, off the GUI thread, as ``~/.normet/last_session.normet``, the safety net for a
 window closed or crashed before its results were saved.
 
-A Chronos-2 checkpoint is not written: it is the pretrained model, half a gigabyte, and
-is loaded again from its cache with *Load Chronos-2*. A file of this kind is a pickle:
+A Chronos checkpoint is not written: it is the pretrained model, half a gigabyte, and
+is loaded again from its cache with *Load Chronos*. A file of this kind is a pickle:
 open only one you or the window wrote.
 """
 
@@ -356,11 +356,11 @@ class SavedResultsMixin(QMainWindow):
         if bundle.get("chronos"):
             self.backend_combo.setCurrentText(_chronos.BACKEND)
             self.notify(
-                f"Session of {when} restored without its Chronos-2 model, which is not "
-                "saved: Load Chronos-2 again to go on.",
+                f"Session of {when} restored without its Chronos model, which is not "
+                "saved: Load Chronos again to go on.",
                 key="restored",
                 kind="warn",
-                actions=(("Load Chronos-2", self._run_train),),
+                actions=(("Load Chronos", self._run_train),),
             )
         else:
             steps = [s for s in ("train", *_STEPS, "multiscale") if s in self.results]

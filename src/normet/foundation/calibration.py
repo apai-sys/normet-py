@@ -1,9 +1,9 @@
 # src/normet/foundation/calibration.py
 """Quantile calibration for the zero-shot de-weathering's bands.
 
-The probabilistic output of the chronos-2 path is its native quantile
+The probabilistic output of the chronos path is its native quantile
 forecast over resampled weather (see :func:`normet.gui._chronos.deweather`
-and ``Chronos2Estimator.deweather``): a band that is wide or narrow by the
+and ``ChronosEstimator.deweather``): a band that is wide or narrow by the
 model's training habit, not because the record is noisy. A policy effect is
 compared against that band, so the band's nominal coverage is exactly what
 must be true before the comparison means anything, and nothing in the
@@ -37,7 +37,7 @@ look calibrated out of a paper.
 
 The estimator is duck-typed on what the calibration calls: its
 ``predict_quantiles(df, target, anchor, *, horizon, quantiles, covariates)``
-and its ``prediction_length`` / ``context_length``. The chronos-2 estimator
+and its ``prediction_length`` / ``context_length``. The chronos estimator
 and the test stubs are alike there, so the tests keep their promise without
 torch.
 """
@@ -285,7 +285,7 @@ def calibrate_quantiles(
 
     The estimator is duck-typed on what the calibration calls (its
     ``predict_quantiles`` and its ``prediction_length`` /
-    ``context_length``), so a chronos-2 estimator and a deterministic stub
+    ``context_length``), so a chronos estimator and a deterministic stub
     are alike; the fit is the calibration's, not the model's. See the
     module docstring for what fit and correction mean here.
 
@@ -324,7 +324,7 @@ def calibrate_quantiles(
         The cross-validated coverage deviation from the nominal that earns a
         :class:`~normet.core.exceptions.CalibrationWarning` on return.
     covariates
-        The estimator's covariate set for the fit's forecasts (the chronos-2
+        The estimator's covariate set for the fit's forecasts (the chronos
         estimator resolves it itself without one).
 
     Returns
@@ -354,7 +354,7 @@ def calibrate_quantiles(
     if not hasattr(estimator, "predict_quantiles"):
         raise ConfigError(
             "the estimator has no predict_quantiles to calibrate; "
-            "load one (normet.foundation.Chronos2Estimator)."
+            "load one (normet.foundation.ChronosEstimator)."
         )
     bands = _band_levels(quantiles)
     if not bands:
@@ -440,7 +440,7 @@ def calibrate_quantiles(
         half_u, med_u = half.to_numpy(), med.to_numpy()
         # A missing observation is not an error to score: the record may be
         # regularised with its holes left as NaN (to_regular_index does, and
-        # Chronos-2 masks them). Left in, a NaN sorts last and the conformal
+        # Chronos masks them). Left in, a NaN sorts last and the conformal
         # threshold (an upper order statistic) becomes NaN, as do the coverage
         # rates that count it.
         finite = np.isfinite(half_u) & (half_u > 0.0) & np.isfinite(med_u) & np.isfinite(obs)

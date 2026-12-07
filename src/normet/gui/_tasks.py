@@ -35,18 +35,18 @@ class TaskMixin(QMainWindow):
             self.cv_button.setToolTip("Train a model first.")
         elif self._is_chronos():
             self.cv_button.setToolTip(
-                "Not available for chronos-2 — its check is the quantile backtest on the Model tab."
+                "Not available for chronos — its check is the quantile backtest on the Model tab."
             )
         self.ft_button.setEnabled(not busy and has_model and self._is_chronos())
         self.ft_save_button.setEnabled(not busy and has_model and self._is_chronos())
         self.ft_save_button.setToolTip(
-            "Save the current Chronos-2 checkpoint or LoRA adapter to a folder."
+            "Save the current Chronos checkpoint or LoRA adapter to a folder."
             if (has_model and self._is_chronos())
-            else "Load or fine-tune Chronos-2 first."
+            else "Load or fine-tune Chronos first."
         )
         self.ft_load_button.setEnabled(not busy and has_data and self._is_chronos())
         self.ft_load_button.setToolTip(
-            "Load a previously saved Chronos-2 checkpoint or LoRA adapter folder."
+            "Load a previously saved Chronos checkpoint or LoRA adapter folder."
             if has_data
             else "Open or load data first."
         )
@@ -58,14 +58,14 @@ class TaskMixin(QMainWindow):
                 b.setToolTip(tip)
         elif self._is_chronos():
             # Rolling calls ml_predict() over a trained tabular estimator.
-            # Chronos-2 has its own zero-shot path for normalisation,
+            # Chronos has its own zero-shot path for normalisation,
             # meteorological decomposition, and covariate PDP (with quantile bands).
             self.roll_button.setEnabled(False)
             self.roll_button.setToolTip(
-                "Not available for chronos-2 — use flaml or lightgbm for this step."
+                "Not available for chronos — use flaml or lightgbm for this step."
             )
             self.pdp_button.setToolTip(
-                "Compute Chronos-2 covariate partial dependence (with native quantile "
+                "Compute Chronos covariate partial dependence (with native quantile "
                 "bands) across meteorological variables."
             )
         self.ms_button.setEnabled(not busy and has_model and has_y_inf)
@@ -85,7 +85,7 @@ class TaskMixin(QMainWindow):
         ):
             self.trend_button.setToolTip(
                 "The emission part and its separated long-term trend need the "
-                "emission decomposition, which chronos-2 cannot make: choose the "
+                "emission decomposition, which chronos cannot make: choose the "
                 "observed target, or train with flaml or lightgbm."
             )
         # The event search scores whatever series the box points at; like the
@@ -99,18 +99,18 @@ class TaskMixin(QMainWindow):
         ):
             self.events_button.setToolTip(
                 "The emission part and its separated long-term trend need the "
-                "emission decomposition, which chronos-2 cannot make: choose the "
+                "emission decomposition, which chronos cannot make: choose the "
                 "observed target, or train with flaml or lightgbm."
             )
         # The uncertainty attribution trains its own members, so it needs a model
-        # to exist at all and the feature set to vary a model form; chronos-2's
+        # to exist at all and the feature set to vary a model form; chronos's
         # zero-shot forecasts carry neither to speak of.
         self.unc_button.setEnabled(not busy and has_model and not self._is_chronos())
         if not has_model:
             self.unc_button.setToolTip("Train a model first.")
         elif self._is_chronos():
             self.unc_button.setToolTip(
-                "Not available for chronos-2 -- train with flaml or lightgbm first."
+                "Not available for chronos -- train with flaml or lightgbm first."
             )
         # A notice asking for a step that has now been taken has been answered.
         for key, done in (

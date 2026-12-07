@@ -148,7 +148,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   bridge forwards every dial only when named, preserving the engine's
   defaults for callers that omit them. Settings persist in sessions.
 - **Site embedding diagnostics reach every surface.** `normet embed-sites
-  INPUT --out DIR` embeds each site's target series with Chronos-2
+  INPUT --out DIR` embeds each site's target series with Chronos
   (`nm.embed_multisite`), scores the silhouette against the number of
   groups (`nm.silhouette_curve`) and projects the vectors for the eye
   (`nm.embedding_projection`): `--site-col`/`--value-col`/`--date-col`,
@@ -262,7 +262,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   pool becomes the donor list in one action.
 - **Donor ranking and donut-hole sensitivity reach every surface.** The app's
   Donor similarity card can rank units by the deweathered JEPA latent dynamics
-  (`normet.jepa_select_donors`) as well as Chronos-2 embeddings — the JEPA
+  (`normet.jepa_select_donors`) as well as Chronos embeddings — the JEPA
   ranking needs the named meteorological covariates — and a new Donut-hole
   sensitivity card refits the classic SCM family after excluding every donor
   inside each radius, plotting the ATT against radius with
@@ -308,7 +308,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `pdp_mean`/`pdp_std` columns, so the chart is unchanged. The CLI's
   `normet pdp` gains `--kind {pdp,ale}` and `--bins` (default 20).
 - **The app can save the checkpoint and trend the separated long-term series.**
-  A "Save checkpoint" row on the Normalise page writes the page's Chronos-2
+  A "Save checkpoint" row on the Normalise page writes the page's Chronos
   checkpoint -- the built-in weights, or the folder named as the page's
   checkpoint -- into a chosen folder through the new `save_estimator` bridge
   call, sidecar included, so the weights can be archived or reused. The Trend
@@ -414,7 +414,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   or bootstrap (`scm_uncertainty`, with the share of post-cutoff points
   whose band excludes zero), and the donor layout by great-circle distance
   and compass bearing when the panel names latitude and longitude columns
-  (`scm_spatial`). A *Donor similarity* card ranks every unit by Chronos-2
+  (`scm_spatial`). A *Donor similarity* card ranks every unit by Chronos
   embedding similarity to the treated unit over the pre-period and can
   adopt the top N as the donor pool. Their tables and series are written
   beside the panel, and the section's settings and results survive Save
@@ -475,7 +475,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   results. A `threshold` is written as a constant column, so the chart's
   cut-off line travels with the file. The Events page shows the strip under
   the episodes table — the score in the series colour, the threshold
-  dashed — for the classical methods; Chronos-2's conditional surprise is
+  dashed — for the classical methods; Chronos's conditional surprise is
   not a k-scaled score, so its runs leave the strip out. The strip's path
   survives Save Session and is re-read on restore.
 - **The JEPA latent-space SCM is exposed end to end.** `run_scm(...,
@@ -495,7 +495,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the target and its weather and flags the stretches whose innovation
   exceeds k, writing the episodes and a `date/score/threshold` strip beside
   `events.csv` from the same fit. The Events page offers `JEPA` beside the
-  classical and Chronos-2 methods, runs it on the working table (the
+  classical and Chronos methods, runs it on the working table (the
   normalised series carries no weather), shows the ticked covariates
   read-only and reads the threshold as an innovation z-score. After the job
   the page draws the job's own strip instead of refitting JEPA in the
@@ -527,13 +527,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   under the button before the vector file is saved. The QA/QC screen, lag
   diagnosis, trajectory clustering and this print figure are also actions in
   the ⌘K command palette.
-- **The macOS app de-weathers zero-shot with Chronos-2.** The Normalise page's
-  engine list gains *Chronos-2 zero-shot*: nothing is trained — `normet
+- **The macOS app de-weathers zero-shot with Chronos.** The Normalise page's
+  engine list gains *Chronos zero-shot*: nothing is trained — `normet
   deweather` marginalises the meteorology out through the checkpoint's
   covariate channel, or runs in-context normalisation (ICN, with a level or
   paired estimate, the log transform and the anchor-error gate) with a chosen
   draw count, device and optional saved checkpoint. The Decompose page's
-  meteorology method gains a *Chronos-2 ICN* engine that attributes the split
+  meteorology method gains a *Chronos ICN* engine that attributes the split
   in context through `normet icn-decompose` — groups, pairwise interactions,
   estimate and diagnostics — again with nothing fitted. Both engines need only
   the table and the ticked meteorological covariates, are saved in the
@@ -554,13 +554,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   order, with failed or running ones left commented out — through the bridge's
   `script` method, which reads each job's `job.json` and so survives an app
   restart.
-- **The macOS app backtests the checkpoint's quantiles.** Under the Chronos-2
+- **The macOS app backtests the checkpoint's quantiles.** Under the Chronos
   controls the Normalise page runs `normet backtest` — the checkpoint rolled
   over the record and scored as a distribution — with a horizon, stride and an
   optional split-conformal calibration on the earlier half. The console's CRPS,
   skill, MAE and PIT KS summary is shown with a chart of the 80 % interval's
   coverage by forecast lead against the nominal level.
-- **The macOS app fills a column's gaps with Chronos-2.** The Data page gains
+- **The macOS app fills a column's gaps with Chronos.** The Data page gains
   *Gap imputation*: choose a numeric column, the roll direction, a longest gap
   to fill, and whether the fill conditions on the ticked meteorology; `normet
   impute` runs as a job, and the page charts the imputed series with its
@@ -625,7 +625,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   past and tests the block that follows (`normet cv`), and compares its R² with
   the random split's; a gap over 0.1 says the random split flatters the model.
 - **The macOS app detects events with four methods.** The Events page chooses
-  IQR, isolation forest, STL residual or Chronos-2 weather-conditioned
+  IQR, isolation forest, STL residual or Chronos weather-conditioned
   detection, with the method's k or alpha, a minimum episode length, and for
   Chronos the covariates and direction (`normet events`).
 - **The macOS app scores a normalisation against a known emission.** The
@@ -649,14 +649,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   that carries the most residual variance.
 
 ### Changed
+- **The zero-shot default is now `amazon/chronos-3-small`.** On the
+  DeWeatherBench Tier-1 dev stage-1 set (48 series, frozen ICN-v1 design) it
+  cut paired NRMSE by a median 2.58 points against Chronos-2 (46/48 series)
+  and lifted weather removal by 4.47 points (45/48), at a comparable per-call
+  cost. The backend identifier is the model-agnostic `chronos`; the old
+  `chronos-2` and the natural `chronos-3` spellings remain accepted aliases
+  and select the same path. `Chronos2Estimator` is now `ChronosEstimator`
+  (the old name is an alias), and `ChronosEmbedder` defaults to the
+  Chronos-3-small checkpoint (both families are 768 wide). Pass
+  `model_name="amazon/chronos-2"` to reproduce pre-switch numbers; a backend
+  value spelled `chronos-2` no longer pins the checkpoint. `finetune` /
+  `finetune_multisite` and `normet finetune` take a `model_name` /
+  `--model-name` and default to `amazon/chronos-2`, because
+  `Chronos3Pipeline.fit` is not implemented; the app's fine-tune box gains a
+  *Base checkpoint* field. Chronos-3 emits 103 native
+  quantile levels (Chronos-2 emitted 21); both are read through the same
+  nearest-level index. White-box attention attribution remains a Chronos-2
+  diagnostic and raises a clear `ValueError` on a Chronos-3 pipeline.
 - **The `foundation`, `finetune` and `all` extras need chronos-forecasting
   3.0.** The floor moves from 2.3 to 3.0 (torch from 2.0 to 2.7, accelerate
   from 0.26 to 1.3), which brings numpy>=2 and transformers>=5 with it. Fresh
   installs had already resolved to 3.0 since its release on 2026-12-04, so
-  the old floor named versions CI no longer tested. The default model stays
-  `amazon/chronos-2`: on CPU its forecasts (with and without cross-learning),
-  embeddings and loc/scale under 3.0 match 2.3.2 bit for bit, so existing
-  results do not change. 3.0 is also the first release with Chronos-3.
+  the old floor named versions CI no longer tested. Configurations pinned to
+  `amazon/chronos-2` keep their results: on CPU its forecasts (with and
+  without cross-learning), embeddings and loc/scale under 3.0 match 2.3.2 bit
+  for bit. 3.0 is also the first release with Chronos-3.
 - **The macOS app charts every component of a decomposition.** The Decompose
   page draws an emission split as one panel per time scale — the trend on its
   baseline, the annual cycle, the weekly and diurnal cycles as their mean and
@@ -839,7 +857,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   - `nm.counterfactual_separability_audit` reports the factual-only residual-correction score (Appendix I Eq. 66, out-of-fold), an interaction lower bound in raw and `log1p` coordinates, floor-saturation rate and a recommended coordinate; `nm.diagnose_normalisation` runs it whenever a factual series is available and warns on high RC-score, meteorology–emission interaction and boundary saturation.
   - `ICNDesign(paired_mode="auto|additive|ratio|log_ratio|rank")` and `point_estimate="median|quantile_mean"`: rank transport moves the observed value through each anchor's factual and counterfactual quantile fans, keeping multiplicative shocks without clipping; the quantile-mean point estimate removes the median's downward bias under skewed predictive fans. Both default to the pre-existing behaviour, and the `ICNDesign.v1()` hash is unchanged.
   - `ICNResult.factual` (aggregated factual baseline, also via `to_normet_frame(..., include_factual=True)`) and `nm.debias_icn_residuals`, an out-of-fold residual corrector (ridge or ExtraTrees, RC-score gated) that shifts `level`/`paired`/`factual` by the estimated action contrast without re-running the foundation model.
-  - `past_only_covariates` on `normalise_in_context`, `normalise_in_context_multivariate`, `normalise_in_context_multisite` and `icn_decompose`, and `normalise_ox_invariant(..., method="icn")` with optional `icn_estimator` / `icn_design` / `icn_pipeline` to run the conserved Ox–NOx deweathering on Chronos-2 in-context predictions (the default ICN design shortens `min_context` for records under `context_length + block_h`).
+  - `past_only_covariates` on `normalise_in_context`, `normalise_in_context_multivariate`, `normalise_in_context_multisite` and `icn_decompose`, and `normalise_ox_invariant(..., method="icn")` with optional `icn_estimator` / `icn_design` / `icn_pipeline` to run the conserved Ox–NOx deweathering on Chronos in-context predictions (the default ICN design shortens `min_context` for records under `context_length + block_h`).
   - Deepened counterfactual world-model diagnostics and evaluation:
     - Extended `nm.counterfactual_separability_audit` and `nm.diagnose_normalisation` with 1D Wasserstein-2 interaction bounds (`interaction_w2_lb_raw`, `interaction_w2_lb_log`), moving-block bootstrap 95% RC upper bound (`rc_score_linear_upper95`), chronological last-block RC score (`rc_score_last_block`), continuous shifted-power coordinate scan (`optimal_power_gamma`, `interaction_rho_lb_optimal_power`), residual non-persistence share (`residual_fresh_share`), ceiling saturation rate (`ceiling_saturation_rate`), and single-feature RC/interaction attributions (`rc_by_feature`, `rho_lb_by_feature`, `top_rc_feature`, `top_interaction_feature`).
     - Unified `nm.icn_decompose` to honor `ICNDesign.paired_mode` and `ICNDesign.point_estimate`, and added `ICNDrawBank.operating_window(...)` to score factual separability across horizon lead-time bins.
@@ -847,7 +865,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     - Added `F6_interaction_dial` (`interaction_lambda`, `floor_clip_quantile`) and `nm.benchmark_interaction_diagnostics` to `normet.eval.benchmarks`, plus `cf_r2`, `factual_copy_r2`, and optional `shuffle_control` in `nm.evaluate_benchmark`.
     - Added hindsight episode counterfactuals (`nm.hindsight_episode_counterfactual`, `nm.HindsightEpisodeResult`) and persistence-gated AR(1) residual carryover (`residual_carryover=True`) plus pre-period separability checks in `HarmonicCounterfactual.evaluate_intervention`.
   - **World-Model `normet` (`normet.world_model`)**:
-    - Added Action-Conditioned JEPA (`LatentJEPA`, `JEPAResult`, `fit_latent_jepa`, `jepa_anomaly_scores`, `detect_jepa_events`, `jepa_select_donors`) supporting both a zero-dependency multi-scale spectral/lag patch encoder and Chronos-2 `.embed_patches()` encoders for meteorology-invariant anomaly detection and leak-free latent synthetic-control donor selection, plus the full pre-cutoff GAM-deweathered `jepa_scm` causal estimator (`JEPASCMResult`).
+    - Added Action-Conditioned JEPA (`LatentJEPA`, `JEPAResult`, `fit_latent_jepa`, `jepa_anomaly_scores`, `detect_jepa_events`, `jepa_select_donors`) supporting both a zero-dependency multi-scale spectral/lag patch encoder and Chronos `.embed_patches()` encoders for meteorology-invariant anomaly detection and leak-free latent synthetic-control donor selection, plus the full pre-cutoff GAM-deweathered `jepa_scm` causal estimator (`JEPASCMResult`).
     - Added bijective Separable Latent Atmospheric World Model (`SeparableWorldModel`, `WorldModelConfig`, `WorldModelNormaliseResult`, `TrajectoryRolloutResult`, `fit_world_model`) with monotone quantile-spline GAM (`met_head="gam"`), `"linear"`, `"poly"`, and `"tree"` meteorological action heads, automatic `warp_then_mix` vs `mix_then_warp` multi-species conservation discovery, differentiable PyTorch (`backend="torch"`) training, rollout moving-block bootstrap UQ bands (`p10`/`p90`), lead-horizon `operating_window(...)`, gzip-JSON `save()`/`load()`, and `F1`–`F6` ablation harnesses (`benchmark_world_models`, `benchmark_interaction_sweep`).
     - Added hierarchical multi-station network decomposition (`MultisiteWorldModel`, `MultisiteDecompositionResult`, `fit_multisite_world_model`) separating local weather, shared regional transport plumes, and station-local emission bursts (`local_anomaly_scores`, `regional_what_if`), alongside diagnostic plotting (`plot_separability_landscape`, `plot_rollout`, `plot_jepa_anomalies`).
 - **First-principles surfaces in the CLI, MCP server, and desktop GUI**:
@@ -872,28 +890,28 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   File → Add met physics features… (ventilation, VPD, wind, optional causal ODE
   memory per panel unit), the two staged SCM backends in SCM Studio, and
   multi-receptor joint inversion in Transport Studio.
-- **Chronos-2 core primitives and first-principles operators** (`normet.foundation`):
-  - `past_only_covariates` on `Chronos2Estimator` (constructor, `predict`,
+- **Chronos core primitives and first-principles operators** (`normet.foundation`):
+  - `past_only_covariates` on `ChronosEstimator` (constructor, `predict`,
     `predict_quantiles*`, `counterfactual`, `finetune`, `finetune_multisite`)
     so historical co-pollutants and activity series condition the context
     without appearing in `future_covariates` (and are masked post-intervention
     during counterfactual rollouts to prevent leakage).
-  - `counterfactual(..., rollout="quantile")` using Chronos-2's native
+  - `counterfactual(..., rollout="quantile")` using Chronos's native
     multi-patch forecast and 9-path quantile unrolling instead of median-only
     feedback, plus `CounterfactualResult.to_scm_frame()`.
-  - `Chronos2Estimator.save()` / `load()` (pipeline weights or PEFT LoRA
+  - `ChronosEstimator.save()` / `load()` (pipeline weights or PEFT LoRA
     adapter + `normet_estimator.json` metadata sidecar) and multi-site domain
-    adaptation via `Chronos2Estimator.finetune_multisite()`.
+    adaptation via `ChronosEstimator.finetune_multisite()`.
   - Batched `BatchICLPipeline` execution in `Chronos2ICLPipeline` and
     `normalise_in_context()`, `ICNDesign.v1()` frozen preset, external/reversed
     `MetPool.from_frame()` / `.reversed()` support via `pool=`, aggregated
     counterfactual `quantiles=` output, and `ICNResult.to_normet_frame()`.
   - Zero-shot covariate-conditioned Synthetic Control (`nm.chronos_scm` /
-    `Chronos2Estimator.synthetic_control()`) using untreated donors and optional
+    `ChronosEstimator.synthetic_control()`) using untreated donors and optional
     meteorology without pre-period parameter fitting.
   - Meteorology-conditioned probabilistic anomaly detection
     (`nm.chronos_anomaly_scores`, `nm.detect_chronos_events` /
-    `Chronos2Estimator.anomaly_scores()`, `.detect_events()`, plus `method="chronos"`
+    `ChronosEstimator.anomaly_scores()`, `.detect_events()`, plus `method="chronos"`
     in `nm.anomaly_scores` / `nm.detect_events`) scored by PIT and tail
     surprise, supporting optional static split-conformal calibration and causal
     `AdaptiveConformalCalibrator` (ACI).
@@ -907,36 +925,36 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     `pooling="mean"|"reg"`, and joint `embed_multivariate()`), plus
     pre-cutoff embedding donor ranking (`nm.select_donors_by_embedding()`).
   - White-box attention attribution (`nm.chronos_attention_attribution` /
-    `Chronos2Estimator.attention_attribution()`), future-only in-context Partial
-    Dependence (`nm.chronos_pdp` / `Chronos2Estimator.pdp()`, dispatched via
+    `ChronosEstimator.attention_attribution()`), future-only in-context Partial
+    Dependence (`nm.chronos_pdp` / `ChronosEstimator.pdp()`, dispatched via
     `nm.pdp()`), and covariate-conditioned bidirectional gap imputation
-    (`nm.chronos_impute` / `Chronos2Estimator.impute()` with optional
+    (`nm.chronos_impute` / `ChronosEstimator.impute()` with optional
     conformal `calibration=`).
   - Rolling probabilistic verification and causal calibration closure
-    (`nm.chronos_backtest` / `Chronos2Estimator.backtest()` scoring CRPS,
+    (`nm.chronos_backtest` / `ChronosEstimator.backtest()` scoring CRPS,
     pinball loss, PIT uniformity, and coverage by lead with optional prefix
     conformal calibration), zero-inference ICN variance partitioning
     (`nm.decompose_icn_uncertainty` / `ICNDrawBank.decompose_uncertainty()`),
     joint multivariate counterfactual BAU projections
-    (`Chronos2Estimator.counterfactual_multivariate()`), and
+    (`ChronosEstimator.counterfactual_multivariate()`), and
     `nm.CovariateSensitivityCallback` to guard fine-tuning against covariate
     collapse.
   - Single-checkpoint in-process fast paths across `nm.do_all_multisite`,
-    `nm.decompose_multisite`, `nm.do_all_unc(..., backend="chronos-2")`,
+    `nm.decompose_multisite`, `nm.do_all_unc(..., backend="chronos")`,
     `nm.placebo_in_space`, `nm.placebo_in_time`, `nm.scm_all`, and
     `nm.run_scm_staggered(..., scm_backend="chronos")` (eliminating duplicate
     per-worker checkpoint loads), explicit validated `min_past` / `callbacks` on
     `finetune()` / `finetune_multisite()`, and GUI helpers
     (`normet.gui._chronos.deweather` `method="icn"`, `save_estimator`,
     `load_saved_estimator`).
-  - Full-stack Chronos-2 integration across `nm.run_scm(..., scm_backend="chronos")`,
-    `nm.do_all(..., backend="chronos-2", model_config={"method": "icn", ...})`,
-    `nm.decompose(..., backend="chronos-2", model_config={"method": "icn"}, resample_df=...)`,
+  - Full-stack Chronos integration across `nm.run_scm(..., scm_backend="chronos")`,
+    `nm.do_all(..., backend="chronos", model_config={"method": "icn", ...})`,
+    `nm.decompose(..., backend="chronos", model_config={"method": "icn"}, resample_df=...)`,
     `normet deweather --log-transform`, `normet scm --backend chronos`, and
     MCP/agent tool `normet_start_deweather` (`Tools.start_deweather`).
   - CLI: `normet deweather --method icn --estimate level|paired` exposes ICN-v1,
     and `normet do-all` / `normet decompose` preserve `resolve_n_samples()`
-    defaults (`8` for `chronos-2`, `300` for AutoML) when `--n-samples` is
+    defaults (`8` for `chronos`, `300` for AutoML) when `--n-samples` is
     omitted.
   - Plotting, reporting, CLI, Agent/MCP, and GUI closure:
     `nm.pdp_grid()` renders native `[pdp_lower, pdp_upper]` quantile envelopes
@@ -947,7 +965,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     `scm`; added `Tools.start_impute`, `Tools.start_backtest`,
     `Tools.start_events`, their readings and `imputation` figure, plus MCP
     tools `normet_start_impute`, `normet_start_backtest`, `normet_start_events`;
-    wired Chronos-2 PDP, Normalise ICN options (`deweather|icn`,
+    wired Chronos PDP, Normalise ICN options (`deweather|icn`,
     `level|paired`, `log1p`), checkpoint Save/Load, and SCM Studio `chronos`
     backend in the desktop GUI.
 - **Causal inference & counterfactual scientific upgrade (`normet.causal`, `normet.counterfactual`, `normet.plotting`)**:
@@ -977,10 +995,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Scientific attribution & decomposition upgrade (`normet.analysis.decomposition`,
   `normet.analysis.normalise`, `normet.backends.lgb_backend`, `normet.plotting`)**:
   - Zero-resampling single-pass fast path (`variables_resample=[]`) in `normalise`
-    and `Chronos2Estimator.deweather`; explicit residual separation
+    and `ChronosEstimator.deweather`; explicit residual separation
     (`include_diagnostics=True`: `predicted`, `met_explained`, `residual`);
     calendar-aware `stratify_by` + `exact_base=True` in `decom_emi`; forwarded
-    `n_cores` in `decom_met`, Chronos-2 `stratify_by`/`conditional_k` rejection,
+    `n_cores` in `decom_met`, Chronos `stratify_by`/`conditional_k` rejection,
     multi-anchor sensitivity ranking, and diverging/double-count-free
     `decomposition_stack()`.
   - Second-order Shapley interaction analysis (`nm.shapley_interactions`,
@@ -1308,7 +1326,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `normet_manual_zh.tex`, both PDFs): the books now document the v3 engines
   (DML, conserved Ox–NOx, regime-conditioned, ICN and its draw bank), the
   synthetic benchmarks, the meteorological physics features, the new SCM
-  backends (ASCM, SDID, Chronos-2, de-weathered, transport), the Transport
+  backends (ASCM, SDID, Chronos, de-weathered, transport), the Transport
   Studio's receptor maps, clustering and footprint inversion, the 17 CLI
   subcommands and 26 MCP tools; the screenshots and the example numbers are
   regenerated from the current package. A post-publication audit corrected the
@@ -1545,7 +1563,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   engine from the one that produced the result. They are module-level calls now
   (`normalise_ox_frame`, `normalise_regime_frame`, `dml_normalise_frame`,
   `world_model_frame`, `icn_decompose_frame`, `shapley_interactions_frame`),
-  registered like the Chronos-2 helpers, and the Methods paragraph names the
+  registered like the Chronos helpers, and the Methods paragraph names the
   engine that ran with its settings.
 - **The window's worker thread gets an 8 MB stack.** Qt's default on macOS is
   the 512 KB pthread stack; the world model's fold projector solves a
@@ -1615,7 +1633,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   explicit `lam=` still wins.
 - **A first-principles audit of the numeric surface** (five parallel reviews, each
   finding reproduced by execution). Defects fixed:
-  - **macOS: the two OpenMP runtimes no longer crash Chronos-2.** PyTorch,
+  - **macOS: the two OpenMP runtimes no longer crash Chronos.** PyTorch,
     LightGBM and scikit-learn each link their own libomp; LLVM's runtime
     tolerates the second copy only under `KMP_DUPLICATE_LIB_OK`, which warns it
     "may cause crashes". It did -- a LightGBM fit followed by a torch forward

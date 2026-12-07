@@ -351,7 +351,7 @@ def _build_cli() -> Any:
     click = require("click", hint="pip install click")
 
     from ..backends import backend_registry
-    from ..pipeline import CHRONOS_BACKEND
+    from ..pipeline import CHRONOS_BACKEND, CHRONOS_BACKEND_ALIASES, is_chronos_backend
 
     # The registry is the single source of truth for what --backend accepts;
     # the literal that used to sit here had gone stale and offered only flaml
@@ -363,9 +363,9 @@ def _build_cli() -> Any:
     train_backend_choice = click.Choice([*backend_registry.available, "world_model"])
     # do-all and decompose also accept the zero-shot backend, which is
     # deliberately absent from the registry: that contract is train/save/load
-    # and Chronos-2 does none of the three. cv has no zero-shot counterpart.
+    # and Chronos does none of the three. cv has no zero-shot counterpart.
     zero_shot_backend_choice = click.Choice(
-        [*backend_registry.available, "world_model", CHRONOS_BACKEND]
+        [*backend_registry.available, "world_model", CHRONOS_BACKEND, *CHRONOS_BACKEND_ALIASES]
     )
 
     @click.group()
@@ -397,13 +397,19 @@ def _build_cli() -> Any:
             click.echo(f"[{cmd_name}] re-inserted {len(work) - before} missing timestamps as NaN")
         return work
 
-    def _load_chronos_estimator(cfg: dict[str, Any], met: list[str], cmd_name: str) -> Any:
-        from ..foundation import Chronos2Estimator
+    def _load_chronos_estimator(
+        cfg: dict[str, Any],
+        met: list[str],
+        cmd_name: str,
+        *,
+        default_model: str | None = None,
+    ) -> Any:
+        from ..foundation import DEFAULT_MODEL, ChronosEstimator
 
         model_path = cfg.get("model_path")
         if model_path:
-            click.echo(f"[{cmd_name}] loading saved Chronos-2 checkpoint {model_path}…")
-            est = Chronos2Estimator.load(model_path, device=cfg.get("device"))
+            click.echo(f"[{cmd_name}] loading saved Chronos checkpoint {model_path}…")
+            est = ChronosEstimator.load(model_path, device=cfg.get("device"))
             if met:
                 est.met_covariates = list(met)
             if cfg.get("context_length") is not None:
@@ -411,7 +417,8 @@ def _build_cli() -> Any:
             if cfg.get("prediction_length") is not None:
                 est.prediction_length = int(cfg["prediction_length"])
         else:
-            est = Chronos2Estimator(
+            est = ChronosEstimator(
+                model_name=cfg.get("model_name") or default_model or DEFAULT_MODEL,
                 met_covariates=met,
                 device=cfg.get("device"),
                 context_length=cfg.get("context_length") or 2048,
@@ -571,9 +578,9 @@ def _build_cli() -> Any:
         )
         pool_record: dict[str, Any] | None = None
         if cfg.get("resample_data"):
-            if cfg.get("backend") == CHRONOS_BACKEND:
+            if is_chronos_backend(cfg.get("backend")):
                 raise click.UsageError(
-                    "--resample-data needs a trained model; chronos-2 draws from the record"
+                    "--resample-data needs a trained model; chronos draws from the record"
                 )
             drawn = variables or [
                 c for c in _split_csv(cfg.get("covariates")) or [] if c not in _CALENDAR
@@ -1033,8 +1040,8 @@ def _build_cli() -> Any:
 
             if method != "meteorology":
                 raise click.UsageError("--interactions applies to --method meteorology")
-            if (cfg.get("backend") or "flaml") == CHRONOS_BACKEND:
-                raise click.UsageError("--interactions needs an AutoML backend, not chronos-2")
+            if is_chronos_backend(cfg.get("backend") or "flaml"):
+                raise click.UsageError("--interactions needs an AutoML backend, not chronos")
             res = shapley_interactions(
                 df,
                 target=target,
@@ -1071,7 +1078,7 @@ def _build_cli() -> Any:
         _save_table(out.reset_index(), out_path)
         click.echo(f"[decompose] wrote {cfg['out_path']}")
 
-    # ---- deweather (zero-shot, Chronos-2) ----
+    # ---- deweather (zero-shot, Chronos) ----
     @cli.command("deweather")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", required=False, help="Target column name (e.g. PM2.5).")
@@ -1105,7 +1112,7 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Path to a saved Chronos-2 checkpoint or LoRA adapter directory.",
+        help="Path to a saved Chronos checkpoint or LoRA adapter directory.",
     )
     @click.option(
         "--method",
@@ -1173,7 +1180,7 @@ def _build_cli() -> Any:
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def deweather_cmd(input: Path, **opts: Any) -> None:
-        """Zero-shot meteorological normalisation with Chronos-2.
+        """Zero-shot meteorological normalisation with Chronos.
 
         Nothing is trained: the checkpoint conditions on the meteorology through
         its covariate channel and the weather is marginalised out by resampling,
@@ -1250,7 +1257,7 @@ def _build_cli() -> Any:
         met = _split_csv(cfg.get("met_vars"))
         if not met:
             raise click.UsageError(
-                "--met-vars is required: Chronos-2 conditions on meteorology through its "
+                "--met-vars is required: Chronos conditions on meteorology through its "
                 "covariate channel, and with none supplied the run is a plain forecast "
                 "rather than a de-weathering."
             )
@@ -1365,7 +1372,7 @@ def _build_cli() -> Any:
             )
             out.index.name = "date"
             # The leading context_length rows are seeded with the observed values --
-            # Chronos-2 has no history to condition on until then, so the two series
+            # Chronos has no history to condition on until then, so the two series
             # coincide there by construction rather than by result.
             seeded = min(est.context_length, len(out))
             click.echo(
@@ -1379,7 +1386,7 @@ def _build_cli() -> Any:
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[deweather] wrote {cfg['out_path']}")
 
-    # ---- finetune (Chronos-2 adaptation) ----
+    # ---- finetune (Chronos adaptation) ----
     @cli.command("finetune")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", required=False, help="Target column name (e.g. PM2.5).")
@@ -1412,6 +1419,12 @@ def _build_cli() -> Any:
     @click.option("--context-length", "context_length", type=int, default=None)
     @click.option("--prediction-length", "prediction_length", type=int, default=None)
     @click.option(
+        "--model-name",
+        "model_name",
+        default=None,
+        help="Checkpoint to adapt. Default: amazon/chronos-2 (Chronos-3 cannot be fine-tuned).",
+    )
+    @click.option(
         "--model-path",
         "model_path",
         type=click.Path(exists=True, path_type=Path),
@@ -1428,14 +1441,18 @@ def _build_cli() -> Any:
     )
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def finetune_cmd(input: Path, **opts: Any) -> None:
-        """Adapt the Chronos-2 checkpoint to one record and save it.
+        """Adapt a Chronos checkpoint to one record and save it.
 
-        Everything else in the Chronos-2 path is zero-shot; this is the one
-        command that trains. The adapted directory is then read back by
-        ``normet deweather --model-path`` or ``normet icn-decompose
+        Everything else in the Chronos path is zero-shot; this is the one
+        command that trains. The checkpoint adapted is ``--model-name``
+        (default ``amazon/chronos-2``; Chronos-3's ``fit`` is not implemented),
+        or the one ``--model-path`` holds. The adapted directory is then read
+        back by ``normet deweather --model-path`` or ``normet icn-decompose
         --model-path``. Needs ``normet[finetune]``; LoRA also needs ``peft``.
         """
         import tempfile
+
+        from ..foundation import FINETUNE_MODEL
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
@@ -1448,7 +1465,7 @@ def _build_cli() -> Any:
         df = _load_table(input)
         date_col = cfg.get("date_col") or "date"
         df = _prepare_chronos_frame(df, date_col, [target, *met], "finetune")
-        est = _load_chronos_estimator(cfg, met, "finetune")
+        est = _load_chronos_estimator(cfg, met, "finetune", default_model=FINETUNE_MODEL)
         mode = cfg.get("mode") or "lora"
         steps = int(cfg.get("num_steps") or 1000)
         trainer_kwargs: dict[str, Any] = {}
@@ -1461,6 +1478,7 @@ def _build_cli() -> Any:
                 df,
                 target,
                 mode=mode,
+                model_name=est.model_name,
                 num_steps=steps,
                 batch_size=int(cfg.get("batch_size") or 32),
                 learning_rate=cfg.get("learning_rate"),
@@ -3702,7 +3720,7 @@ def _build_cli() -> Any:
             _save_table(res.precursors.reset_index(), Path(cfg["precursors_out"]))
         click.echo(f"[normalise-regime] wrote {cfg['out_path']}")
 
-    # ---- impute (Chronos-2 gap filling) ----
+    # ---- impute (Chronos gap filling) ----
     @cli.command("impute")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", required=False, help="Target column with gaps to impute.")
@@ -3741,12 +3759,12 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Path to a saved Chronos-2 checkpoint or LoRA adapter directory.",
+        help="Path to a saved Chronos checkpoint or LoRA adapter directory.",
     )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def impute_cmd(input: Path, **opts: Any) -> None:
-        """Covariate-conditioned gap imputation with Chronos-2."""
+        """Covariate-conditioned gap imputation with Chronos."""
         from ..foundation import calibrate_quantiles
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
@@ -3791,7 +3809,7 @@ def _build_cli() -> Any:
         n_filled = int(out["is_imputed"].sum())
         click.echo(f"[impute] filled {n_filled:,} rows → {cfg['out_path']}")
 
-    # ---- backtest (Chronos-2 rolling probabilistic verification) ----
+    # ---- backtest (Chronos rolling probabilistic verification) ----
     @cli.command("backtest")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", required=False, help="Target column to evaluate.")
@@ -3832,12 +3850,12 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Path to a saved Chronos-2 checkpoint or LoRA adapter directory.",
+        help="Path to a saved Chronos checkpoint or LoRA adapter directory.",
     )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def backtest_cmd(input: Path, **opts: Any) -> None:
-        """Rolling multi-horizon probabilistic verification with Chronos-2."""
+        """Rolling multi-horizon probabilistic verification with Chronos."""
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
         df = _load_table(input)
@@ -3926,7 +3944,7 @@ def _build_cli() -> Any:
         click.echo(f"[calibration] {len(frame)} bins, max |bias|={worst:.3f}")
         click.echo(f"[calibration] wrote {cfg['out_path']}")
 
-    # ---- events (classical + Chronos-2 conditional episodes) ----
+    # ---- events (classical + Chronos conditional episodes) ----
     @cli.command("events")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option(
@@ -3970,12 +3988,12 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Saved Chronos-2 checkpoint/LoRA path (only with --method chronos).",
+        help="Saved Chronos checkpoint/LoRA path (only with --method chronos).",
     )
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
     @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
     def events_cmd(input: Path, **opts: Any) -> None:
-        """Detect anomalous episodes (univariate classical or conditional Chronos-2)."""
+        """Detect anomalous episodes (univariate classical or conditional Chronos)."""
         from .. import detect_events
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
@@ -4714,7 +4732,7 @@ def _build_cli() -> Any:
         _save_table(frame, Path(opts["out_path"]))
         click.echo(f"[{kind}] wrote {opts['out_path']}")
 
-    # ---- Chronos-2 in-context dependence and attention ----
+    # ---- Chronos in-context dependence and attention ----
     @cli.command("chronos-pdp")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
     @click.option("--target", help="Target column.")
@@ -4757,7 +4775,7 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Saved Chronos-2 checkpoint or LoRA adapter directory.",
+        help="Saved Chronos checkpoint or LoRA adapter directory.",
     )
     @click.option("--context-length", "context_length", type=int, default=None)
     @click.option("--prediction-length", "prediction_length", type=int, default=None)
@@ -4845,7 +4863,7 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Saved Chronos-2 checkpoint or LoRA adapter directory.",
+        help="Saved Chronos checkpoint or LoRA adapter directory.",
     )
     @click.option("--context-length", "context_length", type=int, default=None)
     @click.option("--prediction-length", "prediction_length", type=int, default=None)
@@ -5024,7 +5042,7 @@ def _build_cli() -> Any:
     def embed_sites_cmd(input: Path, **opts: Any) -> None:
         """Embed every site's dynamics and read how separated they are.
 
-        ``nm.embed_multisite`` gives one Chronos-2 vector per site; the
+        ``nm.embed_multisite`` gives one Chronos vector per site; the
         silhouette curve (``nm.silhouette_curve``) scores separation against
         the number of groups, and the projection (``nm.embedding_projection``)
         lays the sites out for the eye. Neither recommends a grouping: the
@@ -5244,7 +5262,7 @@ def _build_cli() -> Any:
         "model_path",
         type=click.Path(exists=True, path_type=Path),
         default=None,
-        help="Saved Chronos-2 checkpoint/LoRA path (only with --backend chronos).",
+        help="Saved Chronos checkpoint/LoRA path (only with --backend chronos).",
     )
     @click.option(
         "--ml-backend",
@@ -5354,7 +5372,7 @@ def _build_cli() -> Any:
         "donor_method",
         type=click.Choice(["embedding", "jepa"]),
         default=None,
-        help="embedding ranks by Chronos-2 embeddings of the pre-period; "
+        help="embedding ranks by Chronos embeddings of the pre-period; "
         "jepa ranks by deweathered JEPA latent dynamics and needs --met-vars.",
     )
     @click.option(

@@ -126,7 +126,7 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
     normalisation with ``resample_rows`` drew from a dataset other than the record);
     ``test`` --
     the held-out ``r2``, ``rmse`` and ``n``; ``chronos_pct`` -- the forecast's shift, as a
-    share of the prediction, when the weather is shuffled (Chronos-2)."""
+    share of the prediction, when the weather is shuffled (Chronos)."""
     ran: dict[str, dict[str, Any]] = info.get("ran") or {}
     zh = lang == "zh"
     # The chemistry engines fit their own models inside the call, so they carry
@@ -307,13 +307,13 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         pct = info.get("chronos_pct")
         if zh:
             out.append(
-                f"未训练模型，而是以预训练时间序列基础模型 Chronos-2 零样本使用，"
+                f"未训练模型，而是以预训练时间序列基础模型 Chronos 零样本使用，"
                 f"气象变量（{_names(met, 'zh')}）经其协变量通道输入"
                 + (f"；打乱未来天气使预测中位数平均偏移预测值的 {pct:.1f}%。" if pct else "。")
             )
         else:
             out.append(
-                "No model was trained: the pretrained Chronos-2 time-series foundation model "
+                "No model was trained: the pretrained Chronos time-series foundation model "
                 f"was used zero-shot, the meteorology ({_names(met, 'en')}) entering through "
                 "its covariate channel"
                 + (
@@ -399,20 +399,20 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             met = [str(m) for m in (args[2] if len(args) > 2 else [])]
             if zh:
                 out.append(
-                    f"归一化序列来自 Chronos-2 的上下文内归一化（ICN，{estimate} 估计）："
+                    f"归一化序列来自 Chronos 的上下文内归一化（ICN，{estimate} 估计）："
                     f"{_names(met, 'zh')} 在仅干预未来的设计下以 {n} 次共享随机数抽样重采样。"
                 )
             else:
                 out.append(
-                    "The normalised series came from Chronos-2 in-context normalisation "
+                    "The normalised series came from Chronos in-context normalisation "
                     f"(ICN, {estimate} estimate): {_names(met, 'en')} were resampled with "
                     f"{n} common-random-number draws under a future-only intervention."
                 )
         elif zh:
-            out.append(f"归一化序列为 {n} 次对气象重采样后 Chronos-2 预测的平均。")
+            out.append(f"归一化序列为 {n} 次对气象重采样后 Chronos 预测的平均。")
         else:
             out.append(
-                f"The normalised series was the mean of {n} Chronos-2 forecasts, each with "
+                f"The normalised series was the mean of {n} Chronos forecasts, each with "
                 "the meteorology resampled from the record."
             )
 
@@ -531,13 +531,11 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         call = ran["icn_decompose_frame"]
         met = [str(m) for m in (call.get("met_features") or [])]
         if zh:
-            out.append(
-                f"分解用的是 Chronos-2 上下文内分组 Shapley，气象变量为 {_names(met, 'zh')}。"
-            )
+            out.append(f"分解用的是 Chronos 上下文内分组 Shapley，气象变量为 {_names(met, 'zh')}。")
         else:
             out.append(
                 "The decomposition was the in-context group-Shapley decomposition with "
-                f"Chronos-2 over the meteorology ({_names(met, 'en')})."
+                f"Chronos over the meteorology ({_names(met, 'en')})."
             )
     elif "shapley_interactions_frame" in ran:
         if zh:

@@ -27,11 +27,11 @@ def _eff_cores(n_cores: int | None) -> int:
 def _resolve_chronos_scm_kwargs(
     scm_backend: str, kwargs: Mapping[str, Any]
 ) -> tuple[bool, dict[str, Any]]:
-    """Prepare shared-estimator kwargs so Chronos-2 SCM batches load weights once."""
+    """Prepare shared-estimator kwargs so Chronos SCM batches load weights once."""
     if str(scm_backend or "scm").lower() != "chronos":
         return False, dict(kwargs)
 
-    from ..foundation import Chronos2Estimator
+    from ..foundation import ChronosEstimator
 
     kw = dict(kwargs)
     est = kw.pop("estimator", None)
@@ -44,9 +44,9 @@ def _resolve_chronos_scm_kwargs(
 
     if est is None:
         if model_path is not None:
-            est = Chronos2Estimator.load(model_path, device=mc.get("device"))
+            est = ChronosEstimator.load(model_path, device=mc.get("device"))
         else:
-            est = Chronos2Estimator(**mc)
+            est = ChronosEstimator(**mc)
     if getattr(est, "_pipeline", None) is None:
         est._load_pipeline()
     kw["estimator"] = est
@@ -142,7 +142,7 @@ def placebo_in_space(
             res_empty["pre_mspe_ratios"] = pd.Series(dtype=float, name="pre_mspe_ratio")
         return res_empty
 
-    # Run placebos in parallel -- except Chronos-2, which shares one in-process checkpoint.
+    # Run placebos in parallel -- except Chronos, which shares one in-process checkpoint.
     n_cores_eff = _eff_cores(n_cores)
 
     def _one_donor_placebo(u: str) -> tuple[str, pd.DataFrame] | None:

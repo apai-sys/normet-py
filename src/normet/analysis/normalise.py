@@ -341,7 +341,7 @@ class NormaliseConfig:
     ``k`` nearest neighbours in its pool with respect to the currently fixed
     numerical covariates (standardised via pool mean/std). Combines naturally
     with ``stratify_by`` to search nearest neighbours within the same stratum.
-    Not available on the chronos-2 backend.
+    Not available on the chronos backend.
     """
     back_transform: str = "geometric"
     """Retransformation mode when ``log_transform=True``:
