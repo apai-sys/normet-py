@@ -267,3 +267,21 @@ def test_toolbar_icons_follow_the_theme(qapp):
     assert ink() > 200  # light icons on a dark bar
     theme.theme_manager().themeChanged.emit(False)
     assert ink() < 80  # and dark again on a light one
+
+
+def test_the_action_bar_icons_are_drawn_in_the_theme_ink(qapp):
+    """The action bar's icons are line drawings in the window's ink, not emoji: each
+    renders at 16 pt, in the dark ink on a light window and the light ink on a dark
+    one (the 2026-12-07 UI audit, finding 20)."""
+    from normet.gui._widgets import ACTION_ICONS, action_icon
+
+    def ink(icon):
+        img = icon.pixmap(16, 16).toImage()
+        pixels = [img.pixelColor(x, y) for x in range(img.width()) for y in range(img.height())]
+        drawn = [c for c in pixels if c.alpha() > 128]
+        assert drawn, "the icon drew nothing"
+        return sum(c.lightness() for c in drawn) / len(drawn)
+
+    for name in ACTION_ICONS:
+        assert ink(action_icon(name, dark=False)) < 80, name
+        assert ink(action_icon(name, dark=True)) > 200, name

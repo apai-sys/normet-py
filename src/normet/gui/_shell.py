@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from . import _settings, commandlog, theme
 from ._constants import DOCS_URL
 from ._data_tab import DataTab
-from ._widgets import CanvasTab, FlowLayout, SmoothProgress
+from ._widgets import CanvasTab, FlowLayout, SmoothProgress, set_action_icon
 from .theme import muted_color
 from .welcome import Welcome
 from .workers import QtLogHandler
@@ -694,10 +694,11 @@ class ShellMixin(QMainWindow):
         h.addWidget(self.panel_btn)
         # Every export in one menu (the user, 2026-11-12): the result table and the
         # report's languages, each entry on while the window has what it writes.
-        self.export_btn = QPushButton("⬇  Export")
+        self.export_btn = QPushButton("Export")
         self.export_btn.setToolTip(
             "The current tab's result table as CSV,\nor the result as a single-file HTML report."
         )
+        set_action_icon(self.export_btn, "export")
         self.export_btn.setEnabled(False)
         export_menu = QMenu(self.export_btn)
         self._export_action = export_menu.addAction("Result table as CSV…", self._export_current)
@@ -715,25 +716,28 @@ class ShellMixin(QMainWindow):
         self._report_action = report_menu.menuAction()
         self._report_action.setEnabled(False)
         self.export_btn.setMenu(export_menu)
-        self.scm_btn = QPushButton("🧪  SCM Studio")
+        self.scm_btn = QPushButton("SCM Studio")
         self.scm_btn.setToolTip(
             "Synthetic-control (counterfactual) analysis on panel data\n— treated unit vs. donor pool."
         )
         self.scm_btn.clicked.connect(self.open_scm_studio)
-        self.data_btn = QPushButton("🌐  Get data")
+        set_action_icon(self.scm_btn, "scm")
+        self.data_btn = QPushButton("Get data")
         self.data_btn.setToolTip(
             "Fetch air quality (six UK networks, the EEA reporting network,\n"
             "or OpenAQ) plus reanalysis meteorology and merge them into a\n"
             "model-ready table. The UK networks and the EEA need no key."
         )
         self.data_btn.clicked.connect(self.open_data_studio)
-        self.transport_btn = QPushButton("🧭  Transport Studio")
+        set_action_icon(self.data_btn, "data")
+        self.transport_btn = QPushButton("Transport Studio")
         self.transport_btn.setToolTip(
             "Build transport-aware predictors (inflow direction, transport\n"
             "distance/speed, residence time over source regions) from HYSPLIT\n"
             "back-trajectory (tdump) output, and join them onto this data."
         )
         self.transport_btn.clicked.connect(self.open_transport_studio)
+        set_action_icon(self.transport_btn, "transport")
         # The studios side by side, then what is done with a result.
         h.addWidget(self.data_btn)
         h.addWidget(self.transport_btn)
