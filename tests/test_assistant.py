@@ -1957,9 +1957,7 @@ def test_llm_sse_streaming_openai_anthropic_cancel_and_ollama(monkeypatch):
         "open_url",
         lambda req, *, timeout=None: _StreamResp(json_payload, "application/json"),
     )
-    fallback = model.chat(
-        "sys", [{"role": "user", "content": "hi"}], [], on_text=lambda _d: None
-    )
+    fallback = model.chat("sys", [{"role": "user", "content": "hi"}], [], on_text=lambda _d: None)
     assert fallback.text == "Fallback ok"
 
     anth_lines = [
@@ -1972,9 +1970,7 @@ def test_llm_sse_streaming_openai_anthropic_cancel_and_ollama(monkeypatch):
         'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"k\\":4}"}}\n\n',
         'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":11}}\n\n',
     ]
-    monkeypatch.setattr(
-        llm, "open_url", lambda req, *, timeout=None: _StreamResp(anth_lines)
-    )
+    monkeypatch.setattr(llm, "open_url", lambda req, *, timeout=None: _StreamResp(anth_lines))
     a_text, a_reason = [], []
     anth = llm.Model("anthropic:claude-sonnet-5-5", api_key="k").chat(
         "sys",

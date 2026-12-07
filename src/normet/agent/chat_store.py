@@ -11,6 +11,7 @@ app stays comparable with the other: ``id``, ``title``, ``created_at``, ``update
 ``messages``; a message carries ``role``, ``text``, ``reasoning``, ``steps``,
 ``figures`` and ``notes``.
 """
+
 from __future__ import annotations
 
 import base64
@@ -55,9 +56,13 @@ def _derive_title(messages: list[dict[str, Any]]) -> str:
     return "Untitled conversation"
 
 
-def _slim_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _slim_messages(messages: list[Any]) -> list[dict[str, Any]]:
     """Strip inline base64 data URLs larger than 256 KiB while keeping file paths so
-    saved history stays lightweight and reloads figures from disk when still present."""
+    saved history stays lightweight and reloads figures from disk when still present.
+
+    ``messages`` is typed ``list[Any]`` on purpose: it arrives from the bridge's
+    JSON and from history files on disk, either of which can hold a non-dict
+    entry, and those are dropped rather than saved."""
     out: list[dict[str, Any]] = []
     for m in messages:
         if not isinstance(m, dict):
@@ -133,9 +138,7 @@ def save_session(
 
 def _summary(record: dict[str, Any]) -> dict[str, Any]:
     msgs = record.get("messages") or []
-    turns = sum(
-        1 for m in msgs if isinstance(m, dict) and m.get("role") in ("user", "assistant")
-    )
+    turns = sum(1 for m in msgs if isinstance(m, dict) and m.get("role") in ("user", "assistant"))
     return {
         "id": str(record.get("id") or ""),
         "title": str(record.get("title") or "Untitled conversation"),
@@ -221,9 +224,9 @@ def rehydrate_figures(record: dict[str, Any]) -> dict[str, Any]:
                 continue
             try:
                 with open(fpath, "rb") as fh:
-                    f["data_url"] = "data:image/png;base64," + base64.b64encode(
-                        fh.read()
-                    ).decode("ascii")
+                    f["data_url"] = "data:image/png;base64," + base64.b64encode(fh.read()).decode(
+                        "ascii"
+                    )
             except OSError:
                 pass
     return record
@@ -243,9 +246,7 @@ def export_markdown(record: dict[str, Any]) -> str:
     """Format a saved conversation as a clean, reproducible Markdown document."""
     title = str(record.get("title") or "normet AI Assistant Conversation")
     updated = record.get("updated_at")
-    stamp = (
-        time.strftime("%Y-%m-%d %H:%M", time.localtime(float(updated))) if updated else ""
-    )
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(updated))) if updated else ""
     lines = [f"# {title}", ""]
     meta: list[str] = []
     if stamp:
@@ -373,9 +374,7 @@ def export_bundle(record: dict[str, Any], out_path: str) -> dict[str, Any]:
     tmp = dest + ".part"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("conversation.md", markdown.encode("utf-8"))
-        zf.writestr(
-            "metadata.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
-        )
+        zf.writestr("metadata.json", json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
         for arcname, payload in bundled_files:
             zf.writestr(arcname, payload)
     os.replace(tmp, dest)

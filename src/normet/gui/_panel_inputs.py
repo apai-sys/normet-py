@@ -682,9 +682,7 @@ class InputsMixin(QMainWindow):
         if overlay is None:
             overlay = QFrame(self)
             overlay.setObjectName("dropOverlay")
-            overlay.setAttribute(
-                Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
-            )
+            overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             v = QVBoxLayout(overlay)
             v.addStretch(1)
             tile = QLabel("⤓")

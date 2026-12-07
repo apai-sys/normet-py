@@ -121,9 +121,7 @@ def _session(assistant, tools, ctx, auto=False, policy=None, monkeypatch=None):
 
     if policy is not None:
         monkeypatch.setattr(assistant, "model_for", lambda *a, **k: llm.FakeModel(policy))
-    return assistant.Session(
-        "deepseek", "deepseek-chat", tools=tools, context=ctx, auto=auto
-    )
+    return assistant.Session("deepseek", "deepseek-chat", tools=tools, context=ctx, auto=auto)
 
 
 # -- settings -----------------------------------------------------------------------------
@@ -189,9 +187,7 @@ def test_the_state_line_and_the_chain_read_the_window(assistant, table):
     assert "table 'air.csv' (48 rows)" in said
     assert "target 'NO2'" in said and "run archive run.joblib" in said
     # Steps already shown by the window's own state count done.
-    assert assistant.chain_left(open_ctx, {"inspect_data", "propose_setup"}) == [
-        "decompose"
-    ]
+    assert assistant.chain_left(open_ctx, {"inspect_data", "propose_setup"}) == ["decompose"]
     assert assistant.chain_left(open_ctx, {"inspect_data", "propose_setup", "decompose"}) == []
     # With nothing trained yet, train and its followers are left.
     fresh = _ctx(table)
@@ -224,9 +220,7 @@ def test_the_state_line_and_the_chain_see_a_waiting_or_counted_job(assistant, ta
             {**open_ctx, **job}, {"inspect_data", "propose_setup", "decompose"}
         )
         assert left[0] == "wait", (job, left)
-    said = assistant.state_text(
-        {**open_ctx, "active_jobs": [{"id": "j1", "kind": "train"}]}
-    )
+    said = assistant.state_text({**open_ctx, "active_jobs": [{"id": "j1", "kind": "train"}]})
     assert "active jobs: train" in said
 
 
@@ -235,9 +229,7 @@ def test_applying_a_card_updates_the_session_it_belongs_to(assistant, table, tmp
     what was applied, so the next turn knows the names and the interpretation."""
     result = tmp_path / "normalised.csv"
     result.write_text("date,observed,normalised\n2026-01-01,10,9\n", encoding="utf-8")
-    session = assistant.Session(
-        "deepseek", "deepseek-chat", tools=object(), context=_ctx(table)
-    )
+    session = assistant.Session("deepseek", "deepseek-chat", tools=object(), context=_ctx(table))
     applied = assistant.apply_names(str(result), ["Traffic", "Industry"], session=session)
     assert applied["ok"] and session.ctx["factor_names"] == ["Traffic", "Industry"]
     assert session.ctx["names"] == ["Traffic", "Industry"] and session._named
@@ -269,9 +261,7 @@ def _tools(assistant, roots):
 
 
 def _card_tools(assistant, tools, ctx, sink):
-    return {
-        t.name: t for t in assistant.build_tools(tools, ctx, sink._publish, sink)
-    }
+    return {t.name: t for t in assistant.build_tools(tools, ctx, sink._publish, sink)}
 
 
 def test_a_proposal_card_validates_the_table_and_shows_its_numbers(assistant, home, table):
@@ -280,13 +270,9 @@ def test_a_proposal_card_validates_the_table_and_shows_its_numbers(assistant, ho
     sink = _Sink()
     specs = _card_tools(assistant, tools, ctx, sink)
     with pytest.raises(ValueError, match="no column NO3"):
-        specs["propose_setup"].fn(
-            target="NO3", predictors=["ws"], reasons="x", confidence=0.5
-        )
+        specs["propose_setup"].fn(target="NO3", predictors=["ws"], reasons="x", confidence=0.5)
     with pytest.raises(ValueError, match="cannot also be a predictor"):
-        specs["propose_setup"].fn(
-            target="NO2", predictors=["NO2"], reasons="x", confidence=0.5
-        )
+        specs["propose_setup"].fn(target="NO2", predictors=["NO2"], reasons="x", confidence=0.5)
     said = specs["propose_setup"].fn(
         target="NO2",
         predictors=["ws", "temp"],
@@ -305,40 +291,30 @@ def test_a_proposal_card_validates_the_table_and_shows_its_numbers(assistant, ho
     assert ctx["target"] == "NO2" and ctx["predictors"] == ["ws", "temp"]
 
 
-def test_an_arbiter_shows_a_bend_only_where_the_context_supplies_one(
-    assistant, home, table
-):
+def test_an_arbiter_shows_a_bend_only_where_the_context_supplies_one(assistant, home, table):
     tools = _tools(assistant, home)
     ctx = _ctx(table, count_bend={"value": 3, "summary": "the window reads 3"})
     sink = _Sink(arbiter=True)
     specs = _card_tools(assistant, tools, ctx, sink)
-    specs["propose_setup"].fn(
-        target="NO2", predictors=["ws"], reasons="x", confidence=0.5
-    )
+    specs["propose_setup"].fn(target="NO2", predictors=["ws"], reasons="x", confidence=0.5)
     proposal = next(e for e in sink.events if e["type"] == "proposal")
     assert proposal["bend"] == 3 and "3" in proposal["bend_summary"]
     # Arbiter off, the supplied count is not shown.
     plain = _Sink()
     specs = _card_tools(assistant, tools, ctx, plain)
-    specs["propose_setup"].fn(
-        target="NO2", predictors=["ws"], reasons="x", confidence=0.5
-    )
+    specs["propose_setup"].fn(target="NO2", predictors=["ws"], reasons="x", confidence=0.5)
     event = next(e for e in plain.events if e["type"] == "proposal")
     assert "bend" not in event
     # Arbiter on with no reading in the context: none is invented.
     bare_ctx = _ctx(table)
     bare = _Sink(arbiter=True)
     specs = _card_tools(assistant, tools, bare_ctx, bare)
-    specs["propose_setup"].fn(
-        target="NO2", predictors=["ws"], reasons="x", confidence=0.5
-    )
+    specs["propose_setup"].fn(target="NO2", predictors=["ws"], reasons="x", confidence=0.5)
     event = next(e for e in bare.events if e["type"] == "proposal")
     assert "bend" not in event
 
 
-def test_a_save_card_names_what_it_would_write_and_carries_out_under_auto(
-    assistant, home, table
-):
+def test_a_save_card_names_what_it_would_write_and_carries_out_under_auto(assistant, home, table):
     tools = _tools(assistant, home)
     ctx = _ctx(table, run="/tmp/run.joblib")
     sink = _Sink()
@@ -362,9 +338,7 @@ def test_a_save_card_names_what_it_would_write_and_carries_out_under_auto(
     assert "full automatic is on" in said
 
 
-def test_an_open_card_checks_the_file_and_carries_out_under_auto(
-    assistant, home, table, tmp_path
-):
+def test_an_open_card_checks_the_file_and_carries_out_under_auto(assistant, home, table, tmp_path):
     tools = _tools(assistant, home)
     sink = _Sink()
     specs = _card_tools(assistant, tools, _ctx(table), sink)
@@ -562,13 +536,9 @@ class _FakeStore:
             )
             save_run(run, os.path.join(folder, "run"))
         elif kind == "normalise":
-            self.frames["normalise"].to_csv(
-                os.path.join(folder, "normalised.csv"), index=False
-            )
+            self.frames["normalise"].to_csv(os.path.join(folder, "normalised.csv"), index=False)
         elif kind == "decompose":
-            self.frames["decompose"].to_csv(
-                os.path.join(folder, "decomposition.csv"), index=False
-            )
+            self.frames["decompose"].to_csv(os.path.join(folder, "decomposition.csv"), index=False)
         self.jobs[job_id] = {
             "id": job_id,
             "kind": kind,
@@ -591,21 +561,15 @@ class _FakeStore:
 def _job_tools(assistant, home, tmp_path):
     dates = pd.date_range("2023-01-01", periods=48, freq="h")
     frames = {
-        "normalise": pd.DataFrame(
-            {"date": dates, "observed": range(48), "normalised": range(48)}
-        ),
-        "decompose": pd.DataFrame(
-            {"date": dates, "emi_total": range(48), "met_total": [0.5] * 48}
-        ),
+        "normalise": pd.DataFrame({"date": dates, "observed": range(48), "normalised": range(48)}),
+        "decompose": pd.DataFrame({"date": dates, "emi_total": range(48), "met_total": [0.5] * 48}),
     }
     tools = _tools(assistant, home)
     tools.store = _FakeStore(tmp_path / "jobs", frames)
     return tools
 
 
-def test_train_runs_the_engines_command_and_publishes_the_run(
-    assistant, home, table, tmp_path
-):
+def test_train_runs_the_engines_command_and_publishes_the_run(assistant, home, table, tmp_path):
     tools = _job_tools(assistant, home, tmp_path)
     ctx = _ctx(table)
     sink = _Sink()
@@ -651,9 +615,7 @@ def test_decompose_reads_the_decomposition_it_wrote(assistant, home, table, tmp_
 
 
 # -- a stop -------------------------------------------------------------------------------
-def test_a_stop_ends_the_turn_and_the_late_answer_is_not_shown(
-    assistant, home, table, monkeypatch
-):
+def test_a_stop_ends_the_turn_and_the_late_answer_is_not_shown(assistant, home, table, monkeypatch):
     from normet.agent import llm
 
     entered, release = threading.Event(), threading.Event()
@@ -686,9 +648,7 @@ def test_the_save_card_writes_what_it_holds_and_skips_the_rest(assistant, home, 
 
     dates = pd.date_range("2023-01-01", periods=48, freq="h")
     data = tmp_path / "air.csv"
-    pd.DataFrame({"date": dates, "NO2": range(48), "ws": [1.0] * 48}).to_csv(
-        data, index=False
-    )
+    pd.DataFrame({"date": dates, "NO2": range(48), "ws": [1.0] * 48}).to_csv(data, index=False)
     result = pd.DataFrame({"date": dates, "observed": range(48), "normalised": range(48)})
     save_run(
         make_run(result, kind="do_all", config={"target": "NO2", "covariates": ["ws"]}),
@@ -817,9 +777,7 @@ def test_chat_store_rehydrates_a_figure_and_exports_a_bundle(assistant, home):
     )
     assert saved["id"] == "bundle_1"
     loaded = chat_store.rehydrate_figures(chat_store.load_session("bundle_1"))
-    assert loaded["messages"][1]["figures"][0]["data_url"].startswith(
-        "data:image/png;base64,"
-    )
+    assert loaded["messages"][1]["figures"][0]["data_url"].startswith("data:image/png;base64,")
 
     zip_path = home / "out.zip"
     info = chat_store.export_bundle(loaded, str(zip_path))
@@ -850,20 +808,20 @@ def test_text_and_progress_events_coalesce_and_the_buffer_is_capped(assistant):
     assert events[0]["text"] == "Hello world"
     assert events[1]["text"] == "running 40%" and events[1]["job_id"] == "j1"
 
-    session._events = [{"type": "text", "text": str(i)} for i in range(
-        assistant.MAX_SESSION_EVENTS
-    )]
+    session._events = [
+        {"type": "text", "text": str(i)} for i in range(assistant.MAX_SESSION_EVENTS)
+    ]
     session._emit("tool_result", name="inspect_data", text="ok", error=False)
-    assert len(session._events) == assistant.MAX_SESSION_EVENTS - assistant.MAX_SESSION_EVENTS // 4 + 1
+    assert (
+        len(session._events) == assistant.MAX_SESSION_EVENTS - assistant.MAX_SESSION_EVENTS // 4 + 1
+    )
 
 
 def test_a_push_fires_at_once_for_cards_and_at_most_every_40_ms_for_text(assistant):
     """The bridge is told the buffer grew: a card forces a push, a stream of text does
     not wake the app more than once per 40 ms, and polling stays a complete fallback."""
     pushed = []
-    session = assistant.Session(
-        "deepseek", "deepseek-chat", tools=object(), on_event=pushed.append
-    )
+    session = assistant.Session("deepseek", "deepseek-chat", tools=object(), on_event=pushed.append)
     session._emit("text", text="a")
     session._emit("text", text="b")
     assert pushed == [session.id]  # the second is inside the 40 ms gate
@@ -1018,12 +976,9 @@ def test_streaming_reasoning_and_a_tool_figure_reach_the_next_round(assistant, h
     session.send("Draw the normalised series")
     events = _drain(session)
     # Consecutive chunks coalesce into one event, which is what the panel draws.
+    assert any(e["type"] == "reasoning_delta" and e["text"] == "Let me draw it." for e in events)
     assert any(
-        e["type"] == "reasoning_delta" and e["text"] == "Let me draw it." for e in events
-    )
-    assert any(
-        e["type"] == "figure" and e["data_url"].startswith("data:image/png;base64,")
-        for e in events
+        e["type"] == "figure" and e["data_url"].startswith("data:image/png;base64,") for e in events
     )
     assert "".join(e["text"] for e in events if e["type"] == "text") == "The series looks clean."
     tool_msg = [m for m in seen_messages[1] if m.get("role") == "tool"][-1]
