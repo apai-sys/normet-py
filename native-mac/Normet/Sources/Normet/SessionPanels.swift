@@ -241,8 +241,8 @@ struct ReportPanel: View {
                     FormRow(
                         language.text("Formulas", "化学式"),
                         help: language.text(
-                            "Write chemical formulas as chemistry writes them (SO₄²⁻), as the Qt print view does, or plain.",
-                            "按化学写法排版化学式（SO₄²⁻），与 Qt 打印视图一致；或保持普通文本。")
+                            "Write chemical formulas as chemistry writes them (SO₄²⁻), or plain.",
+                            "按化学写法排版化学式（SO₄²⁻），或保持普通文本。")
                     ) {
                         ToggleChip(
                             text: model.figureFormulas
@@ -253,8 +253,8 @@ struct ReportPanel: View {
                     FormRow(
                         language.text("Legend", "图例"),
                         help: language.text(
-                            "Where every legend sits, its entries' columns, its text size and its frame; as drawn and 0 keep the figure's own, as the Qt print view does.",
-                            "每个图例的位置、条目列数、文字大小与边框；按原样与 0 保持图的原设置，与 Qt 打印视图一致。")
+                            "Where every legend sits, its entries' columns, its text size and its frame; as drawn and 0 keep the figure's own.",
+                            "每个图例的位置、条目列数、文字大小与边框；按原样与 0 保持图的原设置。")
                     ) {
                         HStack(spacing: 10) {
                             Picker(
@@ -312,8 +312,8 @@ struct ReportPanel: View {
                     FormRow(
                         language.text("Ticks", "刻度"),
                         help: language.text(
-                            "Every tick label's size and rotation, as the Qt print view edits a tick by double-clicking it; 0 size and an empty rotation keep the figure's own.",
-                            "所有刻度标签的字号与旋转，对应 Qt 打印视图双击刻度的编辑；字号 0 与空旋转保持图的原设置。")
+                            "Every tick label's size and rotation; 0 size and an empty rotation keep the figure's own.",
+                            "所有刻度标签的字号与旋转；字号 0 与空旋转保持图的原设置。")
                     ) {
                         HStack(spacing: 10) {
                             DecimalField(
@@ -336,8 +336,8 @@ struct ReportPanel: View {
                     FormRow(
                         language.text("Colour bar", "色标"),
                         help: language.text(
-                            "Every colour bar to another side of its panel, as the Qt print view's bar menu does, and pinned to a width and height in millimetres; as drawn and 0 keep it where and as it was made.",
-                            "把每个色标移到面板的另一侧（与 Qt 打印视图的色标菜单一致），并可钉定为指定宽高的毫米尺寸；按原样与 0 保持原位置与尺寸。")
+                            "Every colour bar to another side of its panel, and pinned to a width and height in millimetres; as drawn and 0 keep it where and as it was made.",
+                            "把每个色标移到面板的另一侧，并可钉定为指定宽高的毫米尺寸；按原样与 0 保持原位置与尺寸。")
                     ) {
                         HStack(spacing: 10) {
                             Picker(
@@ -650,11 +650,18 @@ struct SettingsPanel: View {
 
     var body: some View {
         Page {
-            Card(language.text("Language", "语言")) {
-                FormRow(language.text("Interface", "界面语言")) {
+            Card(language.text("Interface", "界面")) {
+                FormRow(language.text("Language", "语言")) {
                     Segments(
-                        label: language.text("Language", "语言"), selection: $model.language,
-                        options: Language.allCases.map { ($0, $0.label) })
+                        label: language.text("Language", "语言"),
+                        selection: $model.languageChoice,
+                        options: LanguageChoice.allCases.map { ($0, $0.title(language)) })
+                }
+                FormRow(language.text("Appearance", "外观")) {
+                    Segments(
+                        label: language.text("Appearance", "外观"),
+                        selection: $model.appearance,
+                        options: AppearanceChoice.allCases.map { ($0, $0.title(language)) })
                 }
             }
             Card(

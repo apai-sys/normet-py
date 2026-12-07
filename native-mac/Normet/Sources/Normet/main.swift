@@ -8,4 +8,10 @@ if let index = CommandLine.arguments.firstIndex(of: "--selftest") {
     SelfTest.runBlocking(repoRoot: root)
 }
 
+// The offscreen render needs no window: drive it from AppKit's run loop, so a
+// bare `swift run` binary does not depend on a WindowGroup window appearing.
+if CommandLine.arguments.contains("--snapshot") {
+    SnapshotHeadless.run()
+}
+
 NormetApp.main()

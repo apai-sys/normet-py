@@ -1815,3 +1815,207 @@ def test_auto_asks_where_to_save_when_turned_on_and_stays_off_if_cancelled(
     dock.auto_btn.click()
     assert dock.auto_btn.isChecked() and A.chosen_folder() == str(tmp_path)
     assert "Full automatic saves into" in dock.view.toPlainText()
+
+
+# -- streaming, retries and multimodal bodies (the cume 2026-12-06 delta) ----------------
+def test_llm_post_retries_timeout_and_http_exception_and_parses_anthropic_thinking(monkeypatch):
+    """`_post` retries Python 3.13's bare TimeoutError and http.client's mid-stream
+    drops (neither subclasses URLError), and Anthropic's thinking blocks reach
+    `Reply.reasoning`."""
+    import http.client
+    import io
+
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    attempts = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, body):
+            self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+
+        def read(self, *a):
+            return self._buf.read(*a)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def flaky_open(req, *, timeout=None):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise TimeoutError("read timed out")
+        if attempts["n"] == 2:
+            raise http.client.RemoteDisconnected("peer closed")
+        return _FakeResp({"ok": True})
+
+    monkeypatch.setattr(llm, "open_url", flaky_open)
+    assert llm._post("https://example.invalid/v1/chat/completions", {}, {}, retries=3) == {
+        "ok": True
+    }
+    assert attempts["n"] == 3
+
+    monkeypatch.setattr(
+        llm,
+        "_post",
+        lambda url, body, headers, **kw: {
+            "content": [
+                {"type": "thinking", "thinking": "Weighing the predictors."},
+                {"type": "text", "text": "Use wind and temperature."},
+            ],
+            "usage": {"input_tokens": 12, "output_tokens": 8},
+        },
+    )
+    reply = llm.Model("anthropic:claude-sonnet-5-5", api_key="k").chat(
+        "sys", [{"role": "user", "content": "hi"}], []
+    )
+    assert reply.text == "Use wind and temperature."
+    assert reply.reasoning == "Weighing the predictors."
+
+
+def test_llm_sse_streaming_openai_anthropic_cancel_and_ollama(monkeypatch):
+    """SSE streaming works for OpenAI and Anthropic formats, cancels mid-stream via
+    should_stop, falls back to plain JSON, and the local `ollama` preset is built in."""
+    import io
+
+    assert "ollama" in llm.PROVIDERS
+    assert llm.reasoning_efforts("ollama", "qwen3:8b") == ("low", "medium", "high")
+
+    class _StreamResp:
+        def __init__(self, lines, content_type="text/event-stream"):
+            self._buf = io.BytesIO(
+                "".join(lines).encode("utf-8") if isinstance(lines, list) else lines
+            )
+            self.headers = {"Content-Type": content_type}
+
+        def __iter__(self):
+            return iter(self._buf)
+
+        def read(self, *a):
+            return self._buf.read(*a)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    oa_lines = [
+        'data: {"choices":[{"delta":{"reasoning_content":"Check the "}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning_content":"covariates."}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Try "}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"wind."}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc1","function":{"name":"inspect_data","arguments":"{\\"x\\":"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":19}}\n\n',
+        "data: [DONE]\n\n",
+    ]
+    monkeypatch.setattr(llm, "open_url", lambda req, *, timeout=None: _StreamResp(oa_lines))
+    seen_text, seen_reason = [], []
+    model = llm.Model("deepseek:deepseek-chat", api_key="k")
+    reply = model.chat(
+        "sys",
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_text=seen_text.append,
+        on_reasoning=seen_reason.append,
+    )
+    assert seen_reason == ["Check the ", "covariates."]
+    assert seen_text == ["Try ", "wind."]
+    assert reply.reasoning == "Check the covariates."
+    assert reply.text == "Try wind."
+    assert len(reply.calls) == 1 and reply.calls[0].name == "inspect_data"
+    assert reply.calls[0].arguments == {"x": 1}
+    assert reply.usage == {"input": 42, "output": 19}
+
+    stop_flag = {"stop": False}
+    seen_partial = []
+
+    def _on_t(d):
+        seen_partial.append(d)
+        stop_flag["stop"] = True
+
+    monkeypatch.setattr(llm, "open_url", lambda req, *, timeout=None: _StreamResp(oa_lines))
+    partial = model.chat(
+        "sys",
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_text=_on_t,
+        should_stop=lambda: stop_flag["stop"],
+    )
+    assert seen_partial == ["Try "]
+    assert partial.text == "Try "
+
+    json_payload = json.dumps(
+        {
+            "choices": [{"message": {"content": "Fallback ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr(
+        llm,
+        "open_url",
+        lambda req, *, timeout=None: _StreamResp(json_payload, "application/json"),
+    )
+    fallback = model.chat("sys", [{"role": "user", "content": "hi"}], [], on_text=lambda _d: None)
+    assert fallback.text == "Fallback ok"
+
+    anth_lines = [
+        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":30}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1"}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu1","name":"inspect_data"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"k\\":4}"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":11}}\n\n',
+    ]
+    monkeypatch.setattr(llm, "open_url", lambda req, *, timeout=None: _StreamResp(anth_lines))
+    a_text, a_reason = [], []
+    anth = llm.Model("anthropic:claude-sonnet-5-5", api_key="k").chat(
+        "sys",
+        [{"role": "user", "content": "hi"}],
+        [],
+        on_text=a_text.append,
+        on_reasoning=a_reason.append,
+    )
+    assert a_reason == ["Step 1"] and a_text == ["Done."]
+    assert anth.reasoning == "Step 1" and anth.text == "Done."
+    assert len(anth.calls) == 1 and anth.calls[0].arguments == {"k": 4}
+    assert anth.usage == {"input": 30, "output": 11}
+
+
+def test_user_multimodal_images_serialise_and_older_ones_fold():
+    """User-attached images become OpenAI and Anthropic image blocks, and an older
+    round's images fold out under ContextPolicy so token use stays bounded."""
+    oa = llm.Model("openai:gpt-5-mini", api_key="k")
+    an = llm.Model("anthropic:claude-sonnet-5-5", api_key="k")
+    msgs = [
+        {
+            "role": "user",
+            "content": "Compare this spectrum",
+            "images": [{"media_type": "image/jpeg", "data": "QUJD"}],
+        }
+    ]
+    oa_body = oa._openai_body("sys", msgs, [])
+    user_parts = oa_body["messages"][1]["content"]
+    assert isinstance(user_parts, list) and user_parts[1]["type"] == "image_url"
+    assert user_parts[1]["image_url"]["url"] == "data:image/jpeg;base64,QUJD"
+
+    an_body = an._anthropic_body("sys", msgs, [])
+    an_parts = an_body["messages"][0]["content"]
+    assert isinstance(an_parts, list) and an_parts[1]["type"] == "image"
+    assert an_parts[1]["source"]["media_type"] == "image/jpeg"
+    assert an_parts[1]["source"]["data"] == "QUJD"
+
+    long_history = [
+        {"role": "user", "content": "Old screenshot", "images": ["QUJD"]},
+        {"role": "assistant", "text": "Reply 1", "calls": []},
+        {"role": "user", "content": "Turn 2"},
+        {"role": "assistant", "text": "Reply 2", "calls": []},
+        {"role": "user", "content": "Latest screenshot", "images": ["REVF"]},
+    ]
+    prepared = llm.ContextPolicy(keep=1).prepare(long_history)
+    assert "images" not in prepared[0]
+    assert "earlier attached image" in prepared[0]["content"]
+    assert prepared[-1]["images"] == ["REVF"]

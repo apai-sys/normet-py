@@ -2148,6 +2148,10 @@ extension AppModel {
         assistantEffort = state.assistantEffort
         assistantKey = state.assistantKey
         assistantBaseURL = state.assistantBaseURL
+        assistantChat.adoptSessionChoice(
+            providerID: state.assistantProviderId,
+            model: state.assistantModel,
+            baseURL: state.assistantBaseURL)
         language = Language(rawValue: state.language) ?? .english
         enginePath = state.enginePath
         backtestHorizon = state.backtestHorizon

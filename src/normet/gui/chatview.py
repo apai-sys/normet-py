@@ -980,6 +980,11 @@ class ChatView(QScrollArea):
         self._follow = True
         self.working.stop()
 
+    def welcome(self, widget: QWidget) -> None:
+        """A widget at the top of an empty conversation: the Assistant's welcome. It is
+        no message, so the panel takes it out as the first message goes in."""
+        self._lay.insertWidget(0, widget)
+
     def you(self, text: str) -> None:
         self._follow = True  # the analyst's own message: the view goes to the end
         self._add(_You(text, self.look, self.viewport().width()), Qt.AlignmentFlag.AlignRight)

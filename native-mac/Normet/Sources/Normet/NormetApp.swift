@@ -29,61 +29,14 @@ struct NormetApp: App {
     }
 
     /// The launch's own work: connect, then either render the panels and quit,
-    /// or open what was named.
+    /// or open what was named. The offscreen render runs the same steps from
+    /// `Snapshot.headless` when there is no WindowGroup to wait for.
     @MainActor
     private func launch() async {
         guard model.beginLaunch() else { return }
         let options = Self.options
-        let log = URL(fileURLWithPath: NSHomeDirectory() + "/.normet/native-launch.log")
-        func note(_ text: String) {
-            let line = text + "\n"
-            if let handle = try? FileHandle(forWritingTo: log) {
-                handle.seekToEndOfFile()
-                handle.write(Data(line.utf8))
-                try? handle.close()
-            } else {
-                try? line.write(to: log, atomically: true, encoding: .utf8)
-            }
-        }
-        note("launch options=\(String(describing: options))")
-        if let language = options.language { model.language = language }
-        if let appearance = options.appearance {
-            NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
-        }
-        await model.connect()
-        note("connected info=\(model.info?.version ?? "-") error=\(model.errorText ?? "-")")
-        if let path = options.session {
-            await model.loadSession(from: path)
-            note("session loaded table=\(model.tablePath ?? "-") error=\(model.errorText ?? "-")")
-        } else if let example = options.example {
-            await model.load(example: example)
-            note("loaded example rows=\(model.table?.rows ?? -1) error=\(model.errorText ?? "-")")
-        } else if let path = options.open {
-            await model.load(path: path)
-        }
-        if let engine = options.engine { model.normaliseEngine = engine }
-        if let method = options.decomposeMethod { model.decomposeMethod = method }
-        if let path = options.decomposition {
-            await model.readDecomposition(path)
-        }
-        guard let folder = options.snapshot else {
-            if let panel = options.panel { model.panel = panel }
-            return
-        }
-        if model.table == nil, let first = model.examples.first {
-            await model.load(example: first.key)
-        }
-        if let path = options.result {
-            await model.readResult(path)
-        }
-        if let path = options.decomposition {
-            await model.readDecomposition(path)
-        }
-        await model.refreshJobs()
-        model.showAssistant = options.assistant
-        let written = Snapshot.writeAll(
-            model, to: folder, size: options.snapshotSize ?? Snapshot.size)
-        print("wrote \(written) panels to \(folder)")
+        guard let written = await Snapshot.launch(model, options) else { return }
+        print("wrote \(written) panels to \(options.snapshot ?? "")")
         exit(0)
     }
 }

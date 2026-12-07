@@ -29,6 +29,8 @@ Methods
 ``inversion`` a multi-receptor inversion folder, as the engine's own reading.
 ``fetch_meteo`` Open-Meteo meteorology for named sites, written as a CSV.
 ``ask``       one assistant turn over the engine's tools (needs NORMET_LLM).
+``assistant_*`` the assistant's own conversation: a session with a turn thread the
+              app drains by polling, its settings, and the save card.
 ``load``      a table (path or example), summarised: rows, span, each numeric
               column's role/missing/range, and a preview.
 ``start``     queue a `normet <command> ...` job; returns its id at once.
@@ -1269,7 +1271,7 @@ def _cli_agents() -> list[dict[str, Any]]:
     return out
 
 
-def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
+def _assistant_providers(params: dict[str, Any]) -> dict[str, Any]:
     """Every agent the assistant can be pointed at, with its models and efforts.
 
     The list is the engine's own: the providers ``normet.agent.llm`` ships, the
@@ -1279,6 +1281,20 @@ def _assistant_providers(_params: dict[str, Any]) -> dict[str, Any]:
     what the header offers beside it.
     """
     from normet.agent import llm
+
+    try:  # the servers the analyst named in the assistant's settings
+        _assistant_module().load_servers()
+    except Exception:  # noqa: BLE001 - the catalogue stands without them
+        pass
+    if params.get("fresh"):
+        # A command-line agent's own list changes with the analyst's plan (agy ships
+        # a model without a release of this package): read it again on request.
+        try:
+            from normet.gui import assistant_cli
+
+            assistant_cli.forget_model_cache()
+        except Exception:  # noqa: BLE001 - Qt may be absent
+            pass
 
     clusters = set(llm.hpc_clusters())
     forwards = llm.hpc_forwards()
@@ -1666,6 +1682,272 @@ def _assistant_reply(params: dict[str, Any]) -> dict[str, Any]:
         max_turns=int(params.get("max_turns", 6)),
     )
     return {"text": _turn_text(turn), "events": len(turn.events)}
+
+
+# -- the assistant's conversation (normet_assistant.Session) -------------------------------
+#: The open conversations, by session id. One turn at a time per session; the app
+#: drains each turn's events with `assistant_poll`.
+_SESSIONS: dict[str, Any] = {}
+_SESSIONS_LOCK = threading.Lock()
+
+
+def _assistant_module() -> Any:
+    """The session module beside this script (``normet_assistant.py``).
+
+    Imported by name where this script's folder is already on ``sys.path`` (the app
+    starts it so); loaded from its file otherwise, as the tests load this module,
+    with one module object either way -- two copies would keep two settings caches.
+    """
+    try:
+        import normet_assistant
+
+        return normet_assistant
+    except ImportError:  # pragma: no cover - the bridge started as a plain file
+        pass
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "normet_assistant.py")
+    spec = importlib.util.spec_from_file_location("normet_assistant", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"no assistant module at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["normet_assistant"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _session(params: dict[str, Any]) -> Any:
+    session_id = str(params.get("session_id") or "")
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(session_id)
+    if session is None:
+        raise ValueError(f"no assistant session {session_id!r}: start one first")
+    return session
+
+
+def _session_or_none(params: dict[str, Any]) -> Any:
+    """The session a card names, where it is still open: applying a card must not
+    need the conversation that proposed it."""
+    session_id = str(params.get("session_id") or "")
+    if not session_id:
+        return None
+    with _SESSIONS_LOCK:
+        return _SESSIONS.get(session_id)
+
+
+def _push_assistant_event(session_id: str) -> None:
+    """One line the app reads at once instead of waiting for its poll timer.
+
+    Polling remains a complete fallback: the line names the session and nothing else,
+    so a lost push costs a delay, never an event. ``NORMET_BRIDGE_EVENTS=0`` turns
+    the push off (polling only), as the app's own tests and older clients do.
+    """
+    if os.environ.get("NORMET_BRIDGE_EVENTS", "1") == "0":
+        return
+    _send({"event": "assistant", "session_id": session_id})
+
+
+def _assistant_start(params: dict[str, Any]) -> dict[str, Any]:
+    """One conversation: a provider (a provider id, ``cli:<agent>`` or a named
+    server), its model and effort, the window as it stands, the two switches, and
+    -- where a saved conversation is reopened -- its history to seed the model with."""
+    module = _assistant_module()
+    context = params.get("context")
+    history = params.get("history")
+    session = module.Session(
+        str(params.get("provider") or ""),
+        model=str(params.get("model") or ""),
+        effort=str(params.get("effort") or ""),
+        context=context if isinstance(context, dict) else {},
+        base_url=str(params.get("base_url") or ""),
+        api_key=str(params.get("api_key") or ""),
+        auto=bool(params.get("auto")),
+        arbiter=bool(params.get("arbiter")),
+        on_event=_push_assistant_event,
+        history=history if isinstance(history, list) else None,
+    )
+    with _SESSIONS_LOCK:
+        _SESSIONS[session.id] = session
+    return {"session_id": session.id}
+
+
+def _assistant_send(params: dict[str, Any]) -> dict[str, Any]:
+    """One message: the window's context first, then the turn on its own thread.
+
+    Attachments are the composer's: a file is named by path, an image by a data URL
+    or base64 payload, and the session turns them into prompt lines and image blocks.
+    """
+    session = _session(params)
+    context = params.get("context")
+    if isinstance(context, dict) and context:
+        session.set_context(context)
+    notes = params.get("notes")
+    attachments = params.get("attachments")
+    session.send(
+        str(params.get("text") or ""),
+        notes=[str(n) for n in notes] if isinstance(notes, list) else None,
+        attachments=attachments if isinstance(attachments, list) else None,
+    )
+    return {"ok": True}
+
+
+def _assistant_poll(params: dict[str, Any]) -> dict[str, Any]:
+    """The turn's events since the last poll, and whether the turn is still running."""
+    return _session(params).poll()
+
+
+def _assistant_context(params: dict[str, Any]) -> dict[str, Any]:
+    """The window as it stands now, for the turn about to be sent (or the one running)."""
+    context = params.get("context")
+    if isinstance(context, dict):
+        _session(params).set_context(context)
+    return {"ok": True}
+
+
+def _assistant_set_mode(params: dict[str, Any]) -> dict[str, Any]:
+    """Full automatic and the Arbiter, from here on: the next turn's brief, and the
+    cards and nudges read them when they run."""
+    return _session(params).set_mode(params.get("auto"), params.get("arbiter"))
+
+
+def _assistant_cancel(params: dict[str, Any]) -> dict[str, Any]:
+    """Stop the turn in flight; the conversation is kept for the next."""
+    return _session(params).cancel()
+
+
+def _assistant_close(params: dict[str, Any]) -> dict[str, Any]:
+    """End the conversation: its process, its tool server and the buffered events."""
+    session_id = str(params.get("session_id") or "")
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.pop(session_id, None)
+    if session is not None:
+        session.close()
+    return {"ok": True}
+
+
+def _assistant_settings(_params: dict[str, Any]) -> dict[str, Any]:
+    """The assistant's persisted preferences, prompt history, servers and key status."""
+    return _assistant_module().get_settings()
+
+
+def _assistant_save_settings(params: dict[str, Any]) -> dict[str, Any]:
+    """Update one or more preferences, a typed message, a key or a custom server."""
+    return _assistant_module().update_settings(dict(params or {}))
+
+
+def _assistant_save_items(params: dict[str, Any]) -> dict[str, Any]:
+    """Write the save card's items into the folder the analyst chose.
+
+    The four are the Qt window's own -- the HTML report, the result tables, the
+    script and the session. The app's job history is read here and passed in:
+    the session module must not import this bridge, and the script item is the
+    commands the app actually ran. A missing result is skipped and named, never
+    an exception.
+    """
+    items = params.get("items")
+    wanted = [str(i) for i in items] if isinstance(items, list) else []
+    store = jobs()
+    records = [
+        {**meta, "folder": os.path.join(store.home, str(meta.get("id") or ""))}
+        for meta in store.log()
+    ]
+    return _assistant_module().save_items(
+        str(params.get("folder") or ""),
+        wanted,
+        data_path=str(params.get("data_path") or ""),
+        results_path=str(params.get("results_path") or ""),
+        jobs=records,
+        lang=str(params.get("lang") or "en"),
+    )
+
+
+def _assistant_apply_names(params: dict[str, Any]) -> dict[str, Any]:
+    """Apply a names card's factor names to its result.
+
+    The session is optional: a card can be applied after its conversation closed,
+    and the names still go beside the result the card named.
+    """
+    session = _session_or_none(params)
+    names = params.get("names")
+    return _assistant_module().apply_names(
+        str(params.get("results") or ""),
+        [str(n) for n in names] if isinstance(names, list) else [],
+        session=session,
+    )
+
+
+def _assistant_apply_interpretation(params: dict[str, Any]) -> dict[str, Any]:
+    """Write an interpretation card's text beside its result and into the run's report."""
+    session = _session_or_none(params)
+    return _assistant_module().apply_interpretation(
+        str(params.get("results") or ""),
+        str(params.get("text") or ""),
+        lang=str(params.get("lang") or "en"),
+        model=str(params.get("model") or ""),
+        provider=str(params.get("provider") or ""),
+        session=session,
+    )
+
+
+# -- saved conversations ------------------------------------------------------------------
+#: The same Qt-free store the Qt dock uses: ``~/.normet/assistant_sessions``.
+def _assistant_history_list(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    return {"sessions": chat_store.list_sessions(limit=int(params.get("limit") or 50))}
+
+
+def _assistant_history_save(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    summary = chat_store.save_session(
+        session_id=params.get("id"),
+        title=str(params.get("title") or ""),
+        provider=str(params.get("provider") or ""),
+        model=str(params.get("model") or ""),
+        dataset=str(params.get("dataset") or ""),
+        results=str(params.get("results") or ""),
+        messages=params.get("messages") if isinstance(params.get("messages"), list) else [],
+        usage_in=int(params.get("usage_in") or 0),
+        usage_out=int(params.get("usage_out") or 0),
+    )
+    return {"session": summary}
+
+
+def _assistant_history_load(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    record = chat_store.load_session(str(params["id"]))
+    # A figure stripped for compact storage is read back from its file: the transcript
+    # draws without the app having to re-render anything.
+    return {"session": chat_store.rehydrate_figures(record)}
+
+
+def _assistant_history_delete(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    return {"deleted": chat_store.delete_session(str(params["id"]))}
+
+
+def _assistant_history_export(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    if params.get("id"):
+        record = chat_store.load_session(str(params["id"]))
+    else:
+        record = dict(params.get("record") or {})
+    return {"markdown": chat_store.export_markdown(record)}
+
+
+def _assistant_history_export_bundle(params: dict[str, Any]) -> dict[str, Any]:
+    from normet.agent import chat_store
+
+    out_path = str(params["path"])
+    if params.get("id") and not params.get("record"):
+        record = chat_store.load_session(str(params["id"]))
+    else:
+        record = dict(params.get("record") or {})
+    return chat_store.export_bundle(record, out_path)
 
 
 def _fetch_meteo(params: dict[str, Any]) -> dict[str, Any]:
@@ -4863,6 +5145,24 @@ ASYNC_METHODS = frozenset(
         "assistant_providers",
         "ask_stream",
         "assistant_models",
+        # The conversation: starting one may bind a tool server, the settings and
+        # the save card ask the Keychain, read tables and draw reports -- all of
+        # which must not hold the read loop while the app polls.
+        "assistant_start",
+        "assistant_settings",
+        "assistant_save_settings",
+        "assistant_save_items",
+        "assistant_apply_names",
+        "assistant_apply_interpretation",
+        "assistant_close",
+        # The saved conversations: each reads or writes a file, and the panel asks
+        # while a turn may be running.
+        "assistant_history_list",
+        "assistant_history_save",
+        "assistant_history_load",
+        "assistant_history_delete",
+        "assistant_history_export",
+        "assistant_history_export_bundle",
     }
 )
 
@@ -4938,6 +5238,24 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "ask_stop": _assistant_stop,
     "assistant_models": _assistant_models,
     "assistant_providers": _assistant_providers,
+    "assistant_start": _assistant_start,
+    "assistant_send": _assistant_send,
+    "assistant_poll": _assistant_poll,
+    "assistant_context": _assistant_context,
+    "assistant_set_mode": _assistant_set_mode,
+    "assistant_cancel": _assistant_cancel,
+    "assistant_close": _assistant_close,
+    "assistant_settings": _assistant_settings,
+    "assistant_save_settings": _assistant_save_settings,
+    "assistant_save_items": _assistant_save_items,
+    "assistant_apply_names": _assistant_apply_names,
+    "assistant_apply_interpretation": _assistant_apply_interpretation,
+    "assistant_history_list": _assistant_history_list,
+    "assistant_history_save": _assistant_history_save,
+    "assistant_history_load": _assistant_history_load,
+    "assistant_history_delete": _assistant_history_delete,
+    "assistant_history_export": _assistant_history_export,
+    "assistant_history_export_bundle": _assistant_history_export_bundle,
     "methods": _methods,
 }
 

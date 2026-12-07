@@ -23,8 +23,8 @@ struct RootView: View {
         .foregroundStyle(Theme.text)
         .tint(Theme.accent)
         .inspector(isPresented: $model.showAssistant) {
-            AssistantPanel(model: model)
-                .inspectorColumnWidth(min: 320, ideal: 360, max: 560)
+            AssistantView(model: model)
+                .inspectorColumnWidth(min: 320, ideal: 380, max: 720)
         }
         .onChange(of: model.showAssistant) { _, shown in
             guard shown, let window = NSApp.keyWindow ?? NSApp.mainWindow,
@@ -129,7 +129,7 @@ struct PanelHost: View {
         case .network: NetworkPanel(model: model)
         case .transport: TransportPanel(model: model)
         case .dataStudio: DataStudioPanel(model: model)
-        case .assistant: AssistantPanel(model: model)
+        case .assistant: AssistantView(model: model)
         case .jobs: JobsPanel(model: model)
         case .methods: MethodsPanel(model: model)
         case .settings: SettingsPanel(model: model)

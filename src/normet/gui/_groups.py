@@ -89,7 +89,9 @@ class GroupEditor(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         head = self.table.horizontalHeader()
         head.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        head.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        # The group's own width: stretched, a long preset ("Boundary layer and
+        # pressure") was cut short in a narrow panel (the UI audit, 2026-12-07).
+        head.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setMinimumHeight(120)
         self.table.setMaximumHeight(220)
         self.table.setToolTip(

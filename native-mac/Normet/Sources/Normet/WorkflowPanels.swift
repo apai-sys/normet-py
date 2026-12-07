@@ -1964,7 +1964,7 @@ struct DecomposePanel: View {
                                 "主效应与两两 Grabisch–Roubens 指数：每对变量超出各自单独效应的联合作用。")
                         ) {
                             PreviewGrid(
-                                columns: interactions.columns, rows: interactions.preview)
+                                columns: interactions.columns, rows: interactions.preview, language: language)
                         } accessory: {
                             Button {
                                 revealInFinder(interactions.source)
@@ -2679,7 +2679,7 @@ struct EventsPanel: View {
                         Text(language.text("No episode crossed the threshold.", "没有时段超过阈值。"))
                             .foregroundStyle(.secondary)
                     } else {
-                        PreviewGrid(columns: events.columns, rows: events.preview)
+                        PreviewGrid(columns: events.columns, rows: events.preview, language: language)
                     }
                 } accessory: {
                     Button {

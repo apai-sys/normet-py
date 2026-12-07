@@ -113,13 +113,24 @@ def test_matches_ranks_prefix_then_name_then_place():
 
 def test_palette_lists_menus_and_tabs(qapp):
     from normet.gui.main_window import MainWindow
-    from normet.gui.palette import CommandPalette, menu_commands, open_palette, tab_commands
+    from normet.gui.palette import (
+        CommandPalette,
+        button_commands,
+        menu_commands,
+        open_palette,
+        tab_commands,
+    )
 
     win = MainWindow()
     try:
         names = {c.text for c in menu_commands(win, skip=(win._palette_action,))}
         assert {"Open Data…", "Synthetic site, one year hourly (normet)", "Run History…"} <= names
         assert "Command Palette…" not in names
+        buttons = button_commands(win)
+        assert {c.text for c in buttons} >= {"▶  Run decomposition", "▶  Train model"}
+        assert all(c.where in win.PANEL_PAGES for c in buttons)
+        assert any(c.shortcut for c in buttons)
+
         tabs = tab_commands(win.tabs)
         assert [c.text for c in tabs][:2] == ["Data", "Model"]
         tabs[1].run()

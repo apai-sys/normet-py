@@ -34,10 +34,15 @@ class ToolServer:
         instructions: str = "",
         on_call: Callable[[str, dict[str, Any]], None] | None = None,
         on_result: Callable[[str, str, bool], None] | None = None,
+        check: Callable[[Any, dict[str, Any]], str | None] | None = None,
     ) -> None:
         self._tools = tools
         self.instructions = instructions
         self.on_call, self.on_result = on_call, on_result
+        #: Validates one call's arguments (`check(tool, args) -> problem or None`) before
+        #: the tool runs: a CLI agent's envelope fields and synonyms are fixed here, and
+        #: a real mismatch is told to the agent instead of crashing the call.
+        self.check = check
         self.token = secrets.token_urlsafe(24)
         outer = self
 
@@ -146,8 +151,11 @@ class ToolServer:
         if self.on_call:
             self.on_call(name, args)
         error = False
+        problem = self.check(t, args) if (self.check is not None and t is not None) else None
         if t is None:
             text, error = f"no tool {name!r}; the tools are {', '.join(tools)}", True
+        elif problem:
+            text, error = problem, True
         else:
             try:
                 text = str(t.fn(**args))

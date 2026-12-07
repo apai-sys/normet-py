@@ -114,6 +114,37 @@ def tab_commands(tabs: QTabWidget) -> list[Command]:
     return out
 
 
+def button_commands(window: QMainWindow) -> list[Command]:
+    """The window's buttons that carry a shortcut, as commands.
+
+    The run buttons take Ctrl+1..Ctrl+8 and Train takes Ctrl+Return, set on
+    the buttons themselves rather than on menu actions, so a walk of the
+    menus alone never listed the fastest path through the workflow (the UI
+    audit, 2026-12-07). The place shown for a button is its left-panel
+    page when the step panel holds it, else "Button".
+    """
+    from PySide6.QtWidgets import QAbstractButton
+
+    out: list[Command] = []
+    stack = getattr(window, "panel_stack", None)
+    pages = getattr(window, "PANEL_PAGES", ())
+    for btn in window.findChildren(QAbstractButton):
+        key = btn.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        text = _clean(btn.text()).strip()
+        if not key or not text:
+            continue
+        where = "Button"
+        w: QWidget | None = btn
+        while w is not None and stack is not None:
+            page = stack.indexOf(w)
+            if page >= 0 and page < len(pages):
+                where = pages[page]
+                break
+            w = w.parentWidget()
+        out.append(Command(text, where, btn.click, btn.isEnabled(), key))
+    return out
+
+
 def matches(commands: list[Command], query: str) -> list[Command]:
     """The commands holding every word of *query* (any case) in their name or place.
 
@@ -262,6 +293,7 @@ def open_palette(window: QMainWindow, skip: Iterable[Any] = ()) -> CommandPalett
     from shiboken6 import isValid
 
     commands = menu_commands(window, skip, _button_menus(window))
+    commands += button_commands(window)
     tabs = getattr(window, "tabs", None)
     if isinstance(tabs, QTabWidget):
         commands += tab_commands(tabs)
@@ -280,4 +312,12 @@ def open_palette(window: QMainWindow, skip: Iterable[Any] = ()) -> CommandPalett
     return dlg
 
 
-__all__ = ["Command", "CommandPalette", "matches", "menu_commands", "open_palette", "tab_commands"]
+__all__ = [
+    "Command",
+    "CommandPalette",
+    "button_commands",
+    "matches",
+    "menu_commands",
+    "open_palette",
+    "tab_commands",
+]

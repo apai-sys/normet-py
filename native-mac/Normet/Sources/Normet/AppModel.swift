@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -133,6 +134,32 @@ enum PanelGroup: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class AppModel {
+    /// Where the column's visibility is kept between launches.
+    static let showAssistantKey = "normet.showAssistant"
+    /// Where the window's appearance is kept between launches.
+    static let appearanceKey = "normet.appearance"
+    /// Where the language choice is kept between launches.
+    static let languageChoiceKey = "normet.languageChoice"
+
+    /// The preferences this launch writes to; a test passes its own suite, so it
+    /// never touches the analyst's.
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.showAssistant =
+            defaults.object(forKey: Self.showAssistantKey) as? Bool ?? true
+        self.appearance =
+            AppearanceChoice(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "")
+            ?? .system
+        self.languageChoice =
+            LanguageChoice(rawValue: defaults.string(forKey: Self.languageChoiceKey) ?? "")
+            ?? .system
+        self.language = self.languageChoice.resolve()
+        // The remembered choice takes effect before the window is drawn.
+        Self.applyAppearance(self.appearance)
+    }
+
     // Connection
     var client: BridgeClient?
     var info: EngineInfo?
@@ -147,7 +174,52 @@ final class AppModel {
     var configPath: String = ""
 
     // Language
+    /// The text language the views read; `languageChoice` is what the analyst
+    /// chose, and Follow System resolves through it.
     var language: Language = .english
+
+    /// What the analyst chose; the window follows the Mac until they pick.
+    var languageChoice: LanguageChoice = .system {
+        didSet {
+            guard languageChoice != oldValue else { return }
+            defaults.set(languageChoice.rawValue, forKey: Self.languageChoiceKey)
+            language = languageChoice.resolve()
+        }
+    }
+
+    // Appearance
+    /// The window's light or dark: the Mac's until the analyst chooses, then their
+    /// choice, remembered (Theme.swift's AppearanceChoice).
+    var appearance: AppearanceChoice = .system {
+        didSet {
+            guard appearance != oldValue else { return }
+            defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
+            Self.applyAppearance(appearance)
+        }
+    }
+
+    /// Set the whole app's appearance; nil follows the Mac. AppKit gives it to every
+    /// window of the app (the main one and Settings), the menus, and Theme's dynamic
+    /// `NSColor`s, which resolve through the effective appearance.
+    static func applyAppearance(_ choice: AppearanceChoice) {
+        NSApplication.shared.appearance = choice.nsAppearance
+    }
+
+    /// Help ▸ User Manual: the book in the window's language from the checkout's
+    /// docs/manual, else the copy on GitHub -- what the Qt window's Help opens
+    /// (`src/normet/gui/manual.py`).
+    func openManual() {
+        let book = language == .chinese ? "normet_manual_zh.pdf" : "normet_manual.pdf"
+        let local = URL(fileURLWithPath: enginePath)
+            .appendingPathComponent("docs/manual/\(book)")
+        if FileManager.default.fileExists(atPath: local.path) {
+            NSWorkspace.shared.open(local)
+        } else if let url = URL(
+            string: "https://github.com/apai-sys/normet-py/raw/main/docs/manual/\(book)")
+        {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     // Table
     var examples: [ExampleTable] = []
@@ -480,8 +552,14 @@ final class AppModel {
     var assistantReadingModels = false
     var assistantKey: String = ""
     var assistantBaseURL: String = ""
-    /// The assistant's column, shown beside the panel (as cume's is).
-    var showAssistant = true
+    /// The assistant's column, shown beside the panel (as cume's is). Its choice is
+    /// kept, so the window reopens as the analyst left it.
+    var showAssistant = true {
+        didSet { defaults.set(showAssistant, forKey: Self.showAssistantKey) }
+    }
+    /// The conversation outlives the column: closing the inspector keeps what was said
+    /// and the agent's session; reopening it finds them.
+    let assistantChat = ChatModel()
     var showPalette = false
 
     // Fetching meteorology for a station
@@ -1171,7 +1249,8 @@ final class AppModel {
         // A job is followed by the engine that started it, and an answer is read
         // from it: replacing a live engine would leave the job running with nothing
         // to record its end, or cut the answer off.
-        if busy || assistantSending, let current = client, await current.isRunning {
+        if busy || assistantSending || assistantChat.sending,
+           let current = client, await current.isRunning {
             errorText = busy
                 ? language.text(
                     "A job is running. Reconnect after it has finished.",
@@ -1192,12 +1271,27 @@ final class AppModel {
         do {
             trace("connect: python=\(config.pythonPath) bridge=\(config.bridgeScript)")
             try await next.start()
+            // Push lines (`{"event": "assistant", "session_id": …}`) reach the chat
+            // at once; polling stays the fallback if one is lost.
+            await next.onEvent { [weak self] event, sessionID in
+                guard event == "assistant" else { return }
+                Task { @MainActor in
+                    self?.assistantChat.notifyPushEvent(sessionID: sessionID)
+                }
+            }
+            await next.onTermination { [weak self] in
+                Task { @MainActor in
+                    self?.assistantChat.invalidateSessionForEngineRestart()
+                }
+            }
             trace("connect: started")
             let info = try await next.call("info")
             trace("connect: info replied")
             let raw = try await next.call("examples")
             // Not awaited: a request still on the old engine finishes first.
             if let old = client { Task { await old.stop() } }
+            // The conversation's session lived in the engine that is stopping.
+            assistantChat.detach()
             client = next
             // The engine that was following an unfinished job has stopped.
             if busy {
@@ -4110,7 +4204,7 @@ final class AppModel {
         guard client != nil else { return }
         guard let raw = try? await call("assistant_providers") else { return }
         var listed = (raw["providers"]?.arrayValue ?? [])
-            .compactMap(AssistantProvider.init)
+            .compactMap { AssistantProvider($0) }
         // The window lists the command-line agents beside the API providers; they are
         // shown here too, and marked, because the app speaks to API models only.
         for agent in raw["agents"]?.arrayValue ?? [] {
@@ -4122,7 +4216,7 @@ final class AppModel {
                     id: "cli:" + id,
                     label: (object["label"]?.stringValue ?? id) + " (CLI)",
                     kind: "cli",
-                    models: (object["models"]?.arrayValue ?? []).compactMap(AssistantModel.init),
+                    models: (object["models"]?.arrayValue ?? []).compactMap { AssistantModel($0) },
                     keySet: true,
                     installed: object["installed"]?.boolValue ?? false)
             )
@@ -4166,7 +4260,7 @@ final class AppModel {
         if !assistantKey.isEmpty { params["api_key"] = .string(assistantKey) }
         if refresh { params["refresh"] = .bool(true) }
         guard let raw = try? await call("assistant_models", params) else { return }
-        assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap(AssistantModel.init)
+        assistantCatalogue = (raw["models"]?.arrayValue ?? []).compactMap { AssistantModel($0) }
         assistantCatalogueError = raw["error"]?.stringValue ?? ""
         // Keep the chosen model if it is still served; else take the first that answers.
         if !assistantCatalogue.contains(where: { $0.name == assistantModel }) {
@@ -4241,7 +4335,7 @@ final class AppModel {
             if !assistantKey.isEmpty { params["key"] = .string(assistantKey) }
             if !assistantBaseURL.isEmpty { params["base_url"] = .string(assistantBaseURL) }
             let raw = try await call("ask_stream", params, onEvent: { event in
-                await self.apply(event: event, to: answerId)
+                Task { @MainActor in await self.apply(event: event, to: answerId) }
             })
             if let note = raw["note"]?.stringValue, !note.isEmpty {
                 self.setText(note, of: answerId, steps: ["no model"])
@@ -4301,6 +4395,82 @@ final class AppModel {
     private func clientWriteOnly(_ method: String) async throws {
         guard let client else { return }
         try await client.writeOnly(method)
+    }
+
+    // MARK: - Ask AI from a panel, the palette and the menu
+
+    /// Put a prompt in the assistant's composer and reveal the column; never sends,
+    /// so the analyst can edit it first.
+    func askAssistant(_ prompt: String) {
+        let clean = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        showAssistant = true
+        assistantChat.draft = clean
+        assistantChat.composerFocusRequest &+= 1
+    }
+
+    /// The question this panel invites, in the interface's language.
+    func contextualAssistantPrompt() -> String {
+        switch panel ?? .overview {
+        case .overview:
+            return language.text(
+                "Summarize what this workspace currently holds: the table, the model, the latest fit and results.",
+                "总结当前工作区的状态：表格、模型、最近的拟合与结果。")
+        case .data, .dataStudio:
+            return language.text(
+                "Inspect this dataset: coverage, gaps, variable roles, and which variables look like useful targets and predictors.",
+                "检查当前数据集：覆盖范围、缺失、变量角色，以及哪些变量适合作为目标与预测变量。")
+        case .model:
+            return language.text(
+                "Propose a target and predictor set for this table, then train it and read the fit.",
+                "为当前表格推荐目标与预测变量组合，然后训练并解读拟合结果。")
+        case .normalise:
+            return language.text(
+                "Normalise the record with the current model and summarize the result.",
+                "用当前模型归一化整段记录并总结结果。")
+        case .decompose:
+            return language.text(
+                "Decompose the emission signal and summarize its components and trend.",
+                "分解排放信号，并总结各分量与趋势。")
+        case .trend:
+            return language.text(
+                "Read the trend panel and say which changes are real against the record's noise.",
+                "解读趋势面板，并说明哪些变化在记录噪声之上是真实的。")
+        case .events:
+            return language.text(
+                "Inspect the event search and summarize the events it found.",
+                "检查事件搜索，并总结找到的事件。")
+        case .worldModel:
+            return language.text(
+                "Read the world model and summarize the future covariates it supplies.",
+                "解读世界模型，并总结它提供的未来协变量。")
+        case .rolling, .pdp, .uncertainty:
+            return language.text(
+                "Inspect this diagnostic panel and say what it shows and what would change the reading.",
+                "检查当前诊断面板，说明它显示了什么，以及哪些因素会改变结论。")
+        case .scm, .benchmark, .polar, .network, .transport:
+            return language.text(
+                "Read this panel and summarize its result for the analysis.",
+                "解读当前面板，并总结它对本次分析的意义。")
+        case .report:
+            return language.text(
+                "Draft the methods paragraph and the result summary for the report.",
+                "为报告起草方法段落与结果摘要。")
+        case .jobs:
+            return language.text(
+                "Check the jobs panel and report the state of every running or recent job.",
+                "查看任务面板，并报告每个运行中或近期任务的进展。")
+        case .methods:
+            return language.text(
+                "Draft a methods paragraph for this analysis with the settings it actually used.",
+                "按本次分析实际使用的设置，起草方法段落。")
+        case .settings:
+            return language.text(
+                "Summarize the assistant's current provider, model and what context it receives.",
+                "总结助手当前使用的提供方、模型，以及它接收的上下文。")
+        case .assistant:
+            return assistantChat.suggestedPrompt(self)
+        }
     }
 
     // MARK: - Data Studio
@@ -6417,7 +6587,7 @@ final class AppModel {
     // MARK: - Plumbing
 
     private func call(_ method: String, _ params: [String: JSONValue] = [:],
-                      onEvent: (@Sendable (JSONValue) async -> Void)? = nil) async throws
+                      onEvent: (@Sendable (JSONValue) -> Void)? = nil) async throws
         -> JSONValue
     {
         guard let client else { throw BridgeError.notStarted }
@@ -6432,20 +6602,6 @@ final class AppModel {
             errorText = error.localizedDescription
         }
     }
-}
-
-
-/// Who said it.
-enum ChatRole: Sendable, Equatable { case user, assistant }
-
-/// One line of the assistant's conversation, as the column draws it: the answer in
-/// Markdown, what it ran first, and whether it failed.
-struct ChatMessage: Identifiable, Sendable, Equatable {
-    let id = UUID()
-    var role: ChatRole
-    var text: String
-    var steps: [String] = []
-    var failed = false
 }
 
 

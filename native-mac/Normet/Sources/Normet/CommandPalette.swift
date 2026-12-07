@@ -10,6 +10,11 @@ struct PaletteCommand: Identifiable {
     let altDetail: String
     let shortcut: String
     let symbol: String
+    /// Whether the action can run now, from the same gates its page's button
+    /// uses (`canFit`, `canNormalise`, the request builders and the state
+    /// paths); a disabled row stays visible and keeps its shortcut, as a menu
+    /// item would, and Enter refuses it.
+    let enabled: Bool
     let run: @MainActor (AppModel) -> Void
 
     init(
@@ -20,6 +25,7 @@ struct PaletteCommand: Identifiable {
         altDetail: String = "",
         shortcut: String = "",
         symbol: String = "arrow.right",
+        enabled: Bool = true,
         run: @escaping @MainActor (AppModel) -> Void
     ) {
         self.id = id
@@ -29,6 +35,7 @@ struct PaletteCommand: Identifiable {
         self.altDetail = altDetail
         self.shortcut = shortcut
         self.symbol = symbol
+        self.enabled = enabled
         self.run = run
     }
 }
@@ -105,6 +112,29 @@ enum PaletteCatalog {
         )
         all.append(
             PaletteCommand(
+                id: "act-ask-ai",
+                title: model.language.text("Ask AI about this panel", "就此面板询问 AI"),
+                altTitle: "Ask AI about this panel 就此面板询问 AI",
+                detail: model.language.text("Action", "操作"),
+                altDetail: "Action 操作",
+                shortcut: "⇧⌘A",
+                symbol: "sparkles",
+                run: { $0.askAssistant($0.contextualAssistantPrompt()) }
+            )
+        )
+        all.append(
+            PaletteCommand(
+                id: "act-ask-new",
+                title: model.language.text("New AI chat", "新建 AI 对话"),
+                altTitle: "New AI chat 新建 AI 对话",
+                detail: model.language.text("Action", "操作"),
+                altDetail: "Action 操作",
+                symbol: "square.and.pencil",
+                run: { $0.assistantChat.newChat($0) }
+            )
+        )
+        all.append(
+            PaletteCommand(
                 id: "act-open",
                 title: model.language.text("Open Table…", "打开数据表…"),
                 altTitle: "Open Table… 打开数据表…",
@@ -129,6 +159,7 @@ enum PaletteCatalog {
                 altDetail: "Action 操作",
                 shortcut: "⌘R",
                 symbol: "play.fill",
+                enabled: model.canFit,
                 run: { m in
                     m.panel = .model
                     Task { await m.runTrain() }
@@ -144,6 +175,7 @@ enum PaletteCatalog {
                 altDetail: "Action 操作",
                 shortcut: "⇧⌘R",
                 symbol: "play.fill",
+                enabled: model.canNormalise,
                 run: { m in
                     m.panel = .normalise
                     Task { await m.runNormalise() }
@@ -158,6 +190,7 @@ enum PaletteCatalog {
                 detail: "decompose",
                 altDetail: "Action 操作",
                 symbol: Panel.decompose.symbol,
+                enabled: model.canDecompose,
                 run: { m in Task { await m.runDecompose() } }
             )
         )
@@ -169,6 +202,8 @@ enum PaletteCatalog {
                 detail: "world-model",
                 altDetail: "Action 操作",
                 symbol: Panel.worldModel.symbol,
+                enabled: model.tablePath != nil && !model.target.isEmpty
+                    && !model.covariateList.isEmpty && !model.busy,
                 run: { m in Task { await m.runWorldModel() } }
             )
         )
@@ -180,6 +215,7 @@ enum PaletteCatalog {
                 detail: "events",
                 altDetail: "Action 操作",
                 symbol: Panel.events.symbol,
+                enabled: model.eventsRequest() != nil && !model.busy,
                 run: { m in Task { await m.runEvents() } }
             )
         )
@@ -191,6 +227,7 @@ enum PaletteCatalog {
                 detail: "screen-aq",
                 altDetail: "Action 操作",
                 symbol: "checklist",
+                enabled: model.screenRequest() != nil && !model.busy,
                 run: { m in
                     m.panel = .data
                     Task { await m.runScreen() }
@@ -205,6 +242,7 @@ enum PaletteCatalog {
                 detail: "lag",
                 altDetail: "Action 操作",
                 symbol: "waveform.path",
+                enabled: model.lagRequest() != nil && !model.busy,
                 run: { m in
                     m.panel = .data
                     Task { await m.runLag() }
@@ -219,6 +257,7 @@ enum PaletteCatalog {
                 detail: "cluster-trajectories",
                 altDetail: "Action 操作",
                 symbol: "wind",
+                enabled: model.canCluster,
                 run: { m in
                     m.panel = .transport
                     Task { await m.runClusters() }
@@ -233,6 +272,7 @@ enum PaletteCatalog {
                 detail: "figure",
                 altDetail: "Action 操作",
                 symbol: "aspectratio",
+                enabled: model.canFigure,
                 run: { m in
                     m.panel = .report
                     Task { await m.runFigure() }
@@ -247,6 +287,7 @@ enum PaletteCatalog {
                 detail: "csv export",
                 altDetail: "Action 操作",
                 symbol: "square.and.arrow.down",
+                enabled: model.currentResultPath != nil,
                 run: { m in NormetFileActions.exportResultDialog(m) }
             )
         )
@@ -258,6 +299,7 @@ enum PaletteCatalog {
                 detail: "csv export",
                 altDetail: "Action 操作",
                 symbol: "tablecells",
+                enabled: model.tablePath != nil,
                 run: { m in NormetFileActions.exportTableDialog(m) }
             )
         )
@@ -309,6 +351,13 @@ struct CommandPalette: View {
     @State private var query = ""
     @State private var selection = 0
     @FocusState private var focused: Bool
+
+    /// `query` lets the offscreen snapshot draw the sheet with a filter typed
+    /// in, so a still can show a greyed row beside a live one.
+    init(model: AppModel, query: String = "") {
+        self.model = model
+        _query = State(initialValue: query)
+    }
 
     var body: some View {
         let matches = PaletteSearch.matches(PaletteCatalog.commands(model), query: query)
@@ -370,6 +419,7 @@ struct CommandPalette: View {
                                     .contentShape(Rectangle())
                                     .onHover { if $0 { selection = idx } }
                                     .onTapGesture {
+                                        guard cmd.enabled else { return }
                                         dismiss()
                                         cmd.run(model)
                                     }
@@ -416,6 +466,7 @@ struct CommandPalette: View {
     private func trigger(_ matches: [PaletteCommand]) {
         guard matches.indices.contains(selection) else { return }
         let chosen = matches[selection]
+        guard chosen.enabled else { return }
         dismiss()
         chosen.run(model)
     }
@@ -444,6 +495,10 @@ private struct PaletteRowView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        // A command whose page cannot run it yet stays listed, as a greyed menu
+        // item would, so the shortcut is still discoverable; its row is dimmed
+        // but its selection wash stays, so the keyboard position is visible.
+        .opacity(command.enabled ? 1 : 0.45)
         .background(
             selected ? Theme.accentWash : Color.clear,
             in: RoundedRectangle(cornerRadius: Theme.controlRadius)

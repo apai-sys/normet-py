@@ -14,6 +14,7 @@ import json
 import os
 import sysconfig
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -977,6 +978,58 @@ def test_the_assistant_streams_events_before_its_answer(bridge, monkeypatch):
     assert reply["result"]["text"] == "the table has 5,793 rows"
     assert [line["event"]["type"] for line in lines] == ["tool", "model"]
     assert all(line["stream"] == 42 for line in lines)
+
+
+def test_cards_apply_names_and_interpretations_beside_the_result(bridge, tmp_path):
+    """The Swift cards' Apply buttons call these two; the names and the text are
+    written beside the result the card named, a normalised table having no report."""
+    result = tmp_path / "normalised.csv"
+    result.write_text("date,observed,normalised\n2026-01-01,10,9\n", encoding="utf-8")
+
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "assistant_apply_names",
+            "params": {"results": str(result), "names": ["Traffic", "Industry"]},
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["names"] == ["Traffic", "Industry"]
+    names_sidecar = tmp_path / "normalised.names.json"
+    assert reply["result"]["path"] == str(names_sidecar)
+    assert json.loads(names_sidecar.read_text(encoding="utf-8"))["names"] == [
+        "Traffic",
+        "Industry",
+    ]
+    # One name per factor, each non-empty, or the card would silently mislabel.
+    bad = bridge.handle(
+        {
+            "id": 2,
+            "method": "assistant_apply_names",
+            "params": {"results": str(result), "names": ["Traffic", " "]},
+        }
+    )
+    assert not bad["ok"] and "non-empty" in bad["error"]
+
+    reply = bridge.handle(
+        {
+            "id": 3,
+            "method": "assistant_apply_interpretation",
+            "params": {
+                "results": str(result),
+                "text": "The record normalises to a flat series.",
+                "lang": "en",
+            },
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["report"] == ""
+    sidecar = tmp_path / "normalised.interpretation.json"
+    assert reply["result"]["sidecar"] == str(sidecar)
+    assert (
+        json.loads(sidecar.read_text(encoding="utf-8"))["text"]
+        == "The record normalises to a flat series."
+    )
 
 
 def test_the_model_lists_are_the_window_s_lists(bridge, monkeypatch):
@@ -3442,3 +3495,320 @@ def test_the_site_embedding_needs_a_timestamp_column(bridge, tmp_path):
     frame.to_csv(src, index=False)
     with pytest.raises(ValueError, match="timestamp"):
         bridge._embed_sites({"path": str(src), "site_col": "site", "value_col": "pm"})
+
+
+# -- the assistant session ----------------------------------------------------------------
+
+
+def test_assistant_settings_round_trip_through_the_bridge(bridge, tmp_path, monkeypatch):
+    """The panel's settings are the Qt window's: one JSON file, no key in it."""
+    monkeypatch.setenv("NORMET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NORMET_NO_KEYCHAIN", "1")
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "assistant_save_settings",
+            "params": {
+                "model_spec": "deepseek:deepseek-chat",
+                "effort": "high",
+                "typed_append": "what should we model?",
+            },
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["model_spec"] == "deepseek:deepseek-chat"
+    assert reply["result"]["effort"] == "high"
+    assert (tmp_path / "home" / "assistant.json").is_file()
+    reply = bridge.handle({"id": 2, "method": "assistant_settings", "params": {}})
+    assert reply["ok"], reply
+    assert reply["result"]["model_spec"] == "deepseek:deepseek-chat"
+    assert reply["result"]["typed"] == ["what should we model?"]
+    assert isinstance(reply["result"]["has_key"], dict)
+
+
+def test_the_bridge_runs_a_session_turn_end_to_end(bridge, tmp_path, monkeypatch):
+    """start -> send -> poll -> set_mode -> close, with a scripted model."""
+    from normet.agent import llm
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NORMET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NORMET_NO_KEYCHAIN", "1")
+    module = bridge._assistant_module()
+    monkeypatch.setattr(
+        module,
+        "model_for",
+        lambda *a, **k: llm.FakeModel(
+            lambda messages, tools: llm.Reply("It holds 48 rows.", [], {"input": 3, "output": 2})
+        ),
+    )
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=48, freq="h"),
+            "NO2": np.arange(48.0),
+            "ws": np.linspace(1, 6, 48),
+        }
+    )
+    path = tmp_path / "air.csv"
+    frame.to_csv(path, index=False)
+    context = {
+        "table": {
+            "name": "air.csv",
+            "path": str(path),
+            "rows": 48,
+            "columns": list(frame.columns),
+        },
+        "target": "NO2",
+        "predictors": ["ws"],
+        "backend": "flaml",
+        "ui_lang": "en",
+    }
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "assistant_start",
+            "params": {
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "context": context,
+            },
+        }
+    )
+    assert reply["ok"], reply
+    session_id = reply["result"]["session_id"]
+    reply = bridge.handle(
+        {
+            "id": 2,
+            "method": "assistant_send",
+            "params": {"session_id": session_id, "text": "How many rows?", "context": context},
+        }
+    )
+    assert reply["ok"], reply
+    events: list[dict] = []
+    deadline = time.monotonic() + 20
+    while True:
+        reply = bridge.handle(
+            {"id": 3, "method": "assistant_poll", "params": {"session_id": session_id}}
+        )
+        assert reply["ok"], reply
+        events += reply["result"]["events"]
+        if not reply["result"]["active"]:
+            break
+        assert time.monotonic() < deadline, "the turn did not end"
+        time.sleep(0.02)
+    assert [e["text"] for e in events if e["type"] == "text"] == ["It holds 48 rows."]
+    assert events[-1]["type"] == "done"
+    reply = bridge.handle(
+        {
+            "id": 4,
+            "method": "assistant_set_mode",
+            "params": {"session_id": session_id, "auto": True, "arbiter": True},
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"] == {"auto": True, "arbiter": True}
+    reply = bridge.handle(
+        {"id": 5, "method": "assistant_close", "params": {"session_id": session_id}}
+    )
+    assert reply["ok"], reply
+    reply = bridge.handle(
+        {"id": 6, "method": "assistant_poll", "params": {"session_id": session_id}}
+    )
+    assert not reply["ok"] and "no assistant session" in reply["error"]
+
+
+def test_assistant_save_items_writes_the_result_and_names_a_missing_one(
+    bridge, tmp_path, monkeypatch
+):
+    """The save card over the bridge: what the run holds is written, the rest skipped."""
+    from normet import make_run, save_run
+
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+    monkeypatch.setattr(bridge, "_JOBS", None)
+    frame = pd.DataFrame({"pm": [1.0, 2.0, 3.0]})
+    path = tmp_path / "air.csv"
+    frame.to_csv(path, index=False)
+    dates = pd.date_range("2023-01-01", periods=48, freq="h")
+    result = pd.DataFrame({"date": dates, "observed": range(48), "normalised": range(48)})
+    save_run(make_run(result, kind="do_all", config={}), tmp_path / "run")
+    reply = bridge.handle(
+        {
+            "id": 1,
+            "method": "assistant_save_items",
+            "params": {
+                "folder": str(tmp_path / "saved"),
+                "items": ["results"],
+                "data_path": str(path),
+                "results_path": str(tmp_path / "run.joblib"),
+            },
+        }
+    )
+    assert reply["ok"], reply
+    assert [Path(p).name for p in reply["result"]["written"]] == ["normet_normalise.csv"]
+    assert reply["result"]["skipped"] == []
+    # No result in the window: skipped and named, never raised.
+    reply = bridge.handle(
+        {
+            "id": 2,
+            "method": "assistant_save_items",
+            "params": {
+                "folder": str(tmp_path / "bare"),
+                "items": ["results"],
+                "data_path": str(path),
+                "results_path": "",
+            },
+        }
+    )
+    assert reply["ok"], reply
+    assert reply["result"]["written"] == []
+    assert reply["result"]["skipped"] == ["results (no result table yet)"]
+
+
+def test_assistant_history_rpcs_attachments_and_the_push_line(bridge, tmp_path, monkeypatch):
+    """The saved-conversation RPCs read the shared store (with a figure re-hydrated
+    from disk), `assistant_send` passes composer attachments through, and a session
+    writes the one-line push the app waits on -- gated by NORMET_BRIDGE_EVENTS."""
+    import base64
+
+    from normet.agent import llm
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NORMET_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NORMET_NO_KEYCHAIN", "1")
+    (tmp_path / "home").mkdir()
+
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    png = tmp_path / "diag.png"
+    png.write_bytes(tiny_png)
+    saved = bridge.handle(
+        {
+            "id": 1,
+            "method": "assistant_history_save",
+            "params": {
+                "id": "hist_1",
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "dataset": "air.csv",
+                "messages": [
+                    {"role": "user", "text": "Show the figure"},
+                    {
+                        "role": "assistant",
+                        "text": "Here it is.",
+                        "figures": [{"kind": "model", "title": "Model", "path": str(png)}],
+                    },
+                ],
+            },
+        }
+    )
+    assert saved["ok"] and saved["result"]["session"]["id"] == "hist_1"
+    listed = bridge.handle({"id": 2, "method": "assistant_history_list", "params": {}})
+    assert any(s["id"] == "hist_1" for s in listed["result"]["sessions"])
+    loaded = bridge.handle(
+        {"id": 3, "method": "assistant_history_load", "params": {"id": "hist_1"}}
+    )
+    assert loaded["result"]["session"]["messages"][1]["figures"][0]["data_url"].startswith(
+        "data:image/png;base64,"
+    )
+    exported = bridge.handle(
+        {"id": 4, "method": "assistant_history_export", "params": {"id": "hist_1"}}
+    )
+    assert "# Show the figure" in exported["result"]["markdown"]
+    bundle_path = tmp_path / "hist.zip"
+    bundle = bridge.handle(
+        {
+            "id": 5,
+            "method": "assistant_history_export_bundle",
+            "params": {"path": str(bundle_path), "record": loaded["result"]["session"]},
+        }
+    )
+    assert bundle["ok"] and bundle["result"]["figures"] == 1 and bundle_path.is_file()
+    deleted = bridge.handle(
+        {"id": 6, "method": "assistant_history_delete", "params": {"id": "hist_1"}}
+    )
+    assert deleted["result"]["deleted"] is True
+
+    # The turn: a model that records the user turn, under a bridge whose push lines
+    # are captured instead of written to a protocol.
+    seen_messages = []
+
+    class _CaptureModel:
+        def __init__(self, *a, **kw):
+            pass
+
+        def chat(self, system, messages, tools):
+            seen_messages.append([dict(m) for m in messages])
+            return llm.Reply("Got the screenshot.", [], {"input": 3, "output": 2})
+
+    module = bridge._assistant_module()
+    monkeypatch.setattr(module, "model_for", lambda *a, **k: _CaptureModel())
+    pushed = []
+    monkeypatch.setattr(bridge, "_send", lambda payload: pushed.append(payload))
+    monkeypatch.delenv("NORMET_BRIDGE_EVENTS", raising=False)
+    started = bridge.handle(
+        {
+            "id": 7,
+            "method": "assistant_start",
+            "params": {
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "context": {},
+                "history": [
+                    {"role": "user", "text": "Earlier question"},
+                    {"role": "assistant", "text": "Earlier answer"},
+                ],
+            },
+        }
+    )
+    session_id = started["result"]["session_id"]
+    data_url = "data:image/png;base64," + base64.b64encode(tiny_png).decode("ascii")
+    sent = bridge.handle(
+        {
+            "id": 8,
+            "method": "assistant_send",
+            "params": {
+                "session_id": session_id,
+                "text": "Look at this",
+                "attachments": [{"kind": "image", "name": "pasted.png", "data_url": data_url}],
+            },
+        }
+    )
+    assert sent["ok"]
+    deadline = time.monotonic() + 20
+    events = []
+    while True:
+        polled = bridge.handle(
+            {"id": 9, "method": "assistant_poll", "params": {"session_id": session_id}}
+        )
+        events += polled["result"]["events"]
+        if not polled["result"]["active"]:
+            break
+        assert time.monotonic() < deadline, "the turn did not end"
+        time.sleep(0.02)
+    assert any(e["type"] == "text" and "Got the screenshot" in e["text"] for e in events)
+    assert any(p.get("event") == "assistant" and p.get("session_id") == session_id for p in pushed)
+    user_turn = seen_messages[-1][-1]
+    assert "[Attached image: pasted.png (" in user_turn["content"]
+    assert user_turn["images"] and base64.b64decode(user_turn["images"][0]["data"]) == tiny_png
+
+    # The switch turns the push off: polling remains complete.
+    monkeypatch.setenv("NORMET_BRIDGE_EVENTS", "0")
+    pushed.clear()
+    bridge.handle({"id": 10, "method": "assistant_poll", "params": {"session_id": session_id}})
+    bridge.handle(
+        {
+            "id": 11,
+            "method": "assistant_send",
+            "params": {"session_id": session_id, "text": "Again"},
+        }
+    )
+    while True:
+        polled = bridge.handle(
+            {"id": 12, "method": "assistant_poll", "params": {"session_id": session_id}}
+        )
+        if not polled["result"]["active"]:
+            break
+        assert time.monotonic() < deadline, "the turn did not end"
+        time.sleep(0.02)
+    assert pushed == []
+    bridge.handle({"id": 13, "method": "assistant_close", "params": {"session_id": session_id}})

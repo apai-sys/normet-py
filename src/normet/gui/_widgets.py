@@ -20,6 +20,8 @@ toolbar saves is always in the figure's own light colours.
 from __future__ import annotations
 
 import functools
+import math
+import numbers
 import time
 from collections.abc import Callable
 from typing import Any
@@ -94,7 +96,17 @@ def hint_style(small: bool = False) -> str:
     return f"color:{muted_color()};{size}"
 
 
-RUN_BUTTON_STYLE = "font-weight:600;padding:8px;"
+#: A workflow's primary action wears the system's accent, as the native window's
+#: default button does; the colours are palette roles, so a theme switch repaints it,
+#: and the disabled state is grey rather than filled (the 2026-12-07 UI audit,
+#: finding 2).
+RUN_BUTTON_STYLE = (
+    "QPushButton { font-weight:600; padding:8px;"
+    " color: palette(highlighted-text); background-color: palette(highlight);"
+    " border: 1px solid palette(highlight); border-radius: 6px; }"
+    "QPushButton:disabled { color: palette(placeholder-text);"
+    " background-color: palette(button); border-color: palette(mid); }"
+)
 
 #: Checkable "filter" button — unmistakably highlighted while pressed/active,
 #: for one-click select-all/deselect-all toggles (e.g. "Time variables").
@@ -171,6 +183,28 @@ class SortItem(QTableWidgetItem):
             return str(a) < str(b)
 
 
+def _cell_text(value: Any) -> str:
+    """A value as the tables show it, the native convention (``CellText.format``,
+    DataPanel.swift:1223): missing as an em dash, booleans as words, whole numbers
+    without a decimal part, other reals to four significant figures. The plain
+    ``str(cell)`` before read full-precision floats in result tables (the audit's
+    first finding, 2026-12-07)."""
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real):
+        number = float(value)
+        if math.isnan(number):
+            return "—"
+        if abs(number) < 1e12 and number == round(number):
+            return str(int(number))
+        return f"{number:.4g}"
+    return str(value)
+
+
 def fill_sortable(table: QTableWidget, header: list[str], rows: list[list[Any]]) -> None:
     """Put `rows` in `table` and let it be sorted by any column; a cell may be a plain
     value or a (text, sort-key) pair, and numeric text sorts by its number."""
@@ -183,7 +217,7 @@ def fill_sortable(table: QTableWidget, header: list[str], rows: list[list[Any]])
             if isinstance(cell, tuple):
                 text, key = cell
             else:
-                text, key = str(cell), cell
+                text, key = _cell_text(cell), cell
                 if isinstance(key, str):
                     try:
                         key = float(key)
@@ -819,7 +853,7 @@ class CanvasTab(QWidget):
                 from .uilang import translate_cells
 
                 translate_cells(table)
-            table.setMaximumHeight(160)
+            table.setMaximumHeight(300)  # the audit: 160 px was a five-row strip
             table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             table.customContextMenuRequested.connect(table_context_menu)
             self._layout.addWidget(table)
