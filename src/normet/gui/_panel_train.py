@@ -138,6 +138,10 @@ class TrainPanelMixin(QMainWindow):
         self.train_button.clicked.connect(self._run_train)
         self.train_button.setShortcut("Ctrl+Return")
         form.addRow(self.train_button)
+        # Why the primary button cannot run, in a line under it rather than in a dialog
+        # on click (the 2026-12-07 UI audit, finding 2).
+        self.train_hint = hint_label("Open data to train the model.", small=True)
+        form.addRow(self.train_hint)
         # Walk-forward validation of the trained model form: the same backend
         # retrained on expanding windows, each future block scored once. The
         # random split's R² is an optimist's number; this checks it.

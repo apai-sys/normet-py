@@ -228,6 +228,8 @@ TEXTS = {
     "▶ Train model": "▶ 训练模型",
     "Train a model to see its quality here.": "训练模型后，可在此查看模型质量。",
     "Train a model first.": "请先训练模型。",
+    "Open data to train the model.": "载入数据后即可训练模型。",
+    "A task is running.": "已有任务正在运行。",
     "Model trained — check its quality, then normalise.": "模型已训练——检查其质量，然后进行归一化。",
     "No model": "没有模型",
     "Loading Chronos-2 — first run downloads the checkpoint…": "正在载入 Chronos-2——首次运行会下载检查点…",

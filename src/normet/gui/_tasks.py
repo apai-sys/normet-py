@@ -22,6 +22,14 @@ class TaskMixin(QMainWindow):
         has_model = self.model is not None
         has_y_inf = "normalise" in self.results
         self.train_button.setEnabled(not busy and has_data)
+        hint = getattr(self, "train_hint", None)
+        if hint is not None:
+            if busy:
+                hint.setText("A task is running.")
+            elif not has_data:
+                hint.setText("Open data to train the model.")
+            else:
+                hint.setText("")
         self.cv_button.setEnabled(not busy and has_model and not self._is_chronos())
         if not has_model:
             self.cv_button.setToolTip("Train a model first.")

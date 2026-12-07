@@ -96,7 +96,17 @@ def hint_style(small: bool = False) -> str:
     return f"color:{muted_color()};{size}"
 
 
-RUN_BUTTON_STYLE = "font-weight:600;padding:8px;"
+#: A workflow's primary action wears the system's accent, as the native window's
+#: default button does; the colours are palette roles, so a theme switch repaints it,
+#: and the disabled state is grey rather than filled (the 2026-12-07 UI audit,
+#: finding 2).
+RUN_BUTTON_STYLE = (
+    "QPushButton { font-weight:600; padding:8px;"
+    " color: palette(highlighted-text); background-color: palette(highlight);"
+    " border: 1px solid palette(highlight); border-radius: 6px; }"
+    "QPushButton:disabled { color: palette(placeholder-text);"
+    " background-color: palette(button); border-color: palette(mid); }"
+)
 
 #: Checkable "filter" button — unmistakably highlighted while pressed/active,
 #: for one-click select-all/deselect-all toggles (e.g. "Time variables").
