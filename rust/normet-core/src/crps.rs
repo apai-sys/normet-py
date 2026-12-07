@@ -54,20 +54,34 @@ const PW_BLOCKSIZE: usize = 128;
 /// of such sums, so a sequential sum in Rust would differ in the last few
 /// ulps. This mirrors the host's algorithm so the two backends return the
 /// same bits.
+#[cfg(test)]
 pub(crate) fn pairwise_sum(a: &[f64]) -> f64 {
-    // numpy reduces a contiguous array through its ufunc buffer, so arrays
-    // longer than NPY_BUFSIZE (8192 elements) are summed in consecutive
-    // chunks and the chunk totals are added sequentially; the tree alone
-    // differs in the last ulp above that length (measured: 16/40 random
-    // arrays). Both paths are identical at or below 8192 terms.
-    if a.len() > PW_BUFFER {
-        return a.chunks(PW_BUFFER).map(pairwise_sum_tree).sum();
+    // numpy 1.x reduces a contiguous array through its ufunc buffer, so
+    // arrays longer than NPY_BUFSIZE (8192 elements) are summed in
+    // consecutive chunks and the chunk totals are added sequentially; the
+    // tree alone differs in the last ulp above that length (measured: 16/40
+    // random arrays). Both paths are identical at or below 8192 terms.
+    pairwise_sum_chunked(a, NUMPY1_REDUCE_CHUNK)
+}
+
+/// numpy's pairwise summation with an explicit reduction chunk.
+///
+/// `chunk` is the host's reduction buffer in elements: arrays longer than
+/// it are summed chunk by chunk and the chunk totals added in order.
+/// `0` means one tree over the whole array, which is what numpy 2.4 does
+/// for a contiguous float64 array (measured on 9 002-70 000 terms: every
+/// sum matched the single tree, against 1-5 of 20 for 8192-term chunks).
+/// The host probes its numpy once and passes the matching value.
+pub(crate) fn pairwise_sum_chunked(a: &[f64], chunk: usize) -> f64 {
+    if chunk > 0 && a.len() > chunk {
+        return a.chunks(chunk).map(pairwise_sum_tree).sum();
     }
     pairwise_sum_tree(a)
 }
 
-/// numpy's `NPY_BUFSIZE`, in elements: the ufunc reduction buffer.
-const PW_BUFFER: usize = 8192;
+/// numpy 1.x's `NPY_BUFSIZE`, in elements: the ufunc reduction buffer its
+/// reductions are chunked by. The default of every kernel that sums.
+pub const NUMPY1_REDUCE_CHUNK: usize = 8192;
 
 /// One buffer's worth of numpy's pairwise summation tree.
 fn pairwise_sum_tree(a: &[f64]) -> f64 {
@@ -149,7 +163,13 @@ fn limits(values: &[f64], lo: &[f64], hi: &[f64], g: f64) -> (f64, f64) {
 
 impl CrpsScratch {
     /// One row's exact CRPS against the observation `y`.
+    #[cfg(test)]
     fn row(&mut self, row: &[f64], levels: &[f64], y: f64) -> f64 {
+        self.row_chunked(row, levels, y, NUMPY1_REDUCE_CHUNK)
+    }
+
+    /// [`Self::row`] with the segment sum reduced in `chunk`-term chunks.
+    fn row_chunked(&mut self, row: &[f64], levels: &[f64], y: f64, chunk: usize) -> f64 {
         self.pairs.clear();
         self.pairs
             .extend(row.iter().copied().zip(levels.iter().copied()));
@@ -199,7 +219,7 @@ impl CrpsScratch {
             self.segments
                 .push(c * c * d + c * slope * d * d + (slope * slope * d * d * d) / 3.0);
         }
-        pairwise_sum(&self.segments)
+        pairwise_sum_chunked(&self.segments, chunk)
     }
 }
 
@@ -215,6 +235,21 @@ pub fn crps_rows(
     n_levels: usize,
     levels: &[f64],
     obs: &[f64],
+) -> Result<f64, CrpsError> {
+    crps_rows_chunked(values, n_rows, n_levels, levels, obs, NUMPY1_REDUCE_CHUNK)
+}
+
+/// [`crps_rows`] with each row's segment sum reduced in `reduce_chunk`-term
+/// chunks (`0`: one tree), matching the host numpy's reduction; see
+/// `pairwise_sum_chunked`. Only a row with more than `reduce_chunk`
+/// distinct forecast values (its segment count) can score differently.
+pub fn crps_rows_chunked(
+    values: &[f64],
+    n_rows: usize,
+    n_levels: usize,
+    levels: &[f64],
+    obs: &[f64],
+    reduce_chunk: usize,
 ) -> Result<f64, CrpsError> {
     let Some(total_len) = n_rows.checked_mul(n_levels) else {
         return Err(CrpsError::LengthMismatch);
@@ -239,7 +274,7 @@ pub fn crps_rows(
     let mut total = 0.0;
     for (i, &y) in obs.iter().enumerate() {
         let start = i * n_levels;
-        total += scratch.row(&values[start..start + n_levels], levels, y);
+        total += scratch.row_chunked(&values[start..start + n_levels], levels, y, reduce_chunk);
     }
     Ok(total / n_rows as f64)
 }
@@ -321,6 +356,14 @@ mod tests {
             })
             .collect();
         assert_eq!(pairwise_sum(&a), 9989.011415038265);
+        assert_eq!(
+            pairwise_sum_chunked(&a, NUMPY1_REDUCE_CHUNK),
+            9989.011415038265
+        );
+        // numpy 2.4.6 sums the same contiguous array as one tree.
+        assert_eq!(pairwise_sum_chunked(&a, 0), 9989.011415038263);
+        // A chunk at least as long as the array is the single tree too.
+        assert_eq!(pairwise_sum_chunked(&a, 20_000), 9989.011415038263);
     }
 
     #[test]

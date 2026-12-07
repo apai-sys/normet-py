@@ -718,6 +718,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **The Rust CRPS and trajectory-angle backends stay bit-identical on
+  numpy 2.** numpy 1.26 sums a long contiguous array in 8192-term buffer
+  chunks; numpy 2.4 runs one pairwise tree over it, so a sum of more than
+  8192 terms (a CRPS row with that many distinct forecast values, a
+  trajectory pair with that many valid steps) came back an ulp away from
+  the Python backend. `normet.utils._rust.numpy_reduce_chunk` tells the
+  two orders apart with one `np.sum` and the kernels follow it through a
+  new `reduce_chunk` keyword (default 8192, so numpy 1.x results and older
+  callers are unchanged); an extension built without it is reported as
+  stale on numpy 2, and an unknown order refuses the Rust backend.
 - **The macOS app no longer hangs at start-up when its checkout is on an
   external volume.** Python lists every `sys.path` folder on each import, and on
   the exFAT repository volume a listing blocks for tens of seconds in a launchd
