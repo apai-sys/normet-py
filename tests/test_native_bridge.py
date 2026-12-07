@@ -3769,9 +3769,7 @@ def test_assistant_history_rpcs_attachments_and_the_push_line(bridge, tmp_path, 
             "params": {
                 "session_id": session_id,
                 "text": "Look at this",
-                "attachments": [
-                    {"kind": "image", "name": "pasted.png", "data_url": data_url}
-                ],
+                "attachments": [{"kind": "image", "name": "pasted.png", "data_url": data_url}],
             },
         }
     )
@@ -3796,9 +3794,7 @@ def test_assistant_history_rpcs_attachments_and_the_push_line(bridge, tmp_path, 
     # The switch turns the push off: polling remains complete.
     monkeypatch.setenv("NORMET_BRIDGE_EVENTS", "0")
     pushed.clear()
-    bridge.handle(
-        {"id": 10, "method": "assistant_poll", "params": {"session_id": session_id}}
-    )
+    bridge.handle({"id": 10, "method": "assistant_poll", "params": {"session_id": session_id}})
     bridge.handle(
         {
             "id": 11,
@@ -3815,6 +3811,4 @@ def test_assistant_history_rpcs_attachments_and_the_push_line(bridge, tmp_path, 
         assert time.monotonic() < deadline, "the turn did not end"
         time.sleep(0.02)
     assert pushed == []
-    bridge.handle(
-        {"id": 13, "method": "assistant_close", "params": {"session_id": session_id}}
-    )
+    bridge.handle({"id": 13, "method": "assistant_close", "params": {"session_id": session_id}})

@@ -20,8 +20,8 @@ pub mod angles;
 pub mod crps;
 pub mod trend;
 
-pub use angles::{angle_distance_matrix, AngleError};
-pub use crps::{crps_rows, CrpsError, CrpsScratch};
+pub use angles::{angle_distance_matrix, angle_distance_matrix_chunked, AngleError};
+pub use crps::{crps_rows, crps_rows_chunked, CrpsError, CrpsScratch, NUMPY1_REDUCE_CHUNK};
 pub use trend::{theil_sen_interval, TheilSenError, TheilSenInterval};
 
 #[doc(hidden)]
