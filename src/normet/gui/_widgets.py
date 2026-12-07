@@ -31,13 +31,14 @@ from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
+    QPointF,
     QPropertyAnimation,
     QRect,
     QSize,
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -268,6 +269,77 @@ def toggle_button(text: str, tooltip: str = "") -> QPushButton:
     if tooltip:
         btn.setToolTip(tooltip)
     return btn
+
+
+#: The action bar's monochrome icons, drawn in the window's ink rather than set as
+#: emoji: a coloured emoji glyph sits apart from the text beside it and does not
+#: follow a dark window (the 2026-12-07 UI audit, finding 20). Each is a line
+#: drawing in a 16 pt square, at 1x and 2x.
+ACTION_ICONS = ("export", "scm", "data", "transport")
+
+
+def _draw_action_icon(p: QPainter, name: str, s: float) -> None:
+    """The lines of one action icon, in a 16-unit square scaled by `s`."""
+
+    def line(x1: float, y1: float, x2: float, y2: float) -> None:
+        p.drawLine(QPointF(x1 * s, y1 * s), QPointF(x2 * s, y2 * s))
+
+    def poly(*xy: float) -> None:
+        p.drawPolyline([QPointF(x * s, y * s) for x, y in zip(xy[::2], xy[1::2], strict=True)])
+
+    if name == "export":  # an arrow down into a tray
+        line(8, 3, 8, 10)
+        poly(5, 7, 8, 10, 11, 7)
+        poly(4, 12, 4, 13.5, 12, 13.5, 12, 12)
+    elif name == "scm":  # a conical flask
+        poly(6.5, 3, 6.5, 7, 3.5, 12.5, 12.5, 12.5, 9.5, 7, 9.5, 3)
+        line(5.5, 3, 10.5, 3)
+        line(5.2, 10, 10.8, 10)
+    elif name == "data":  # a globe
+        p.drawEllipse(QPointF(8 * s, 8 * s), 5 * s, 5 * s)
+        p.drawEllipse(QPointF(8 * s, 8 * s), 2.2 * s, 5 * s)
+        line(3, 8, 13, 8)
+    elif name == "transport":  # a compass with its needle
+        p.drawEllipse(QPointF(8 * s, 8 * s), 5.5 * s, 5.5 * s)
+        p.save()
+        p.setBrush(p.pen().color())
+        poly(8, 4.2, 10.2, 11.4, 8, 9.6, 5.8, 11.4, 8, 4.2)
+        p.restore()
+
+
+def action_icon(name: str, dark: bool | None = None) -> QIcon:
+    """`name`'s action icon in the window's ink; None asks the system's theme."""
+    if dark is None:
+        dark = is_dark_mode()
+    tint = QColor("#F2F2F7" if dark else "#1C1C1E")
+    icon = QIcon()
+    for px, dpr in ((16, 1.0), (32, 2.0)):
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(tint, max(1.0, 1.3 * px / 16.0))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        _draw_action_icon(p, name, px / 16.0)
+        p.end()
+        pm.setDevicePixelRatio(dpr)
+        icon.addPixmap(pm)
+    return icon
+
+
+def set_action_icon(button: QPushButton, name: str) -> QPushButton:
+    """Give an action-bar `button` its monochrome icon, kept tinted for the theme."""
+    button.setIconSize(QSize(16, 16))
+
+    def paint(dark: bool) -> None:
+        button.setIcon(action_icon(name, dark))
+
+    theme_manager().themeChanged.connect(paint)
+    paint(theme_manager().dark)
+    return button
 
 
 def app_icon_path() -> str:
