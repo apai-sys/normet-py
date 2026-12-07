@@ -29,7 +29,7 @@ struct DataPanel: View {
                             "\(table.preview.count) of \(table.rows.formatted())",
                             "共 \(table.rows.formatted()) 行，显示前 \(table.preview.count) 行")
                     ) {
-                        PreviewGrid(columns: table.columns, rows: table.preview)
+                        PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                     }
                 }
                 if !model.tableReading.isEmpty {
@@ -1172,24 +1172,92 @@ struct MissingLabel: View {
 }
 
 /// The first rows as the engine read them, scrolling sideways when there are many
-/// columns.
+/// columns. A column header sorts by its column -- numbers by value, text the
+/// Finder's way, blanks after everything in either direction -- and a second
+/// click reverses it; the context menu copies the rows as TSV, header first.
 struct PreviewGrid: View {
     let columns: [String]
     let rows: [[String: JSONValue]]
+    let language: Language
+    @State private var sort: Sort?
+
+    private struct Sort: Equatable {
+        var column: String
+        var ascending: Bool
+    }
+
+    private var orderedRows: [[String: JSONValue]] {
+        guard let sort else { return rows }
+        return Self.ordered(rows, column: sort.column, ascending: sort.ascending)
+    }
+
+    /// The rows ordered by one column. A blank is after every value whichever
+    /// way the sort runs, as Finder keeps an empty cell at the end.
+    static func ordered(
+        _ rows: [[String: JSONValue]], column: String, ascending: Bool
+    ) -> [[String: JSONValue]] {
+        rows.sorted { a, b in
+            let av = a[column], bv = b[column]
+            let aMissing = missing(av), bMissing = missing(bv)
+            if aMissing != bMissing { return bMissing }
+            if aMissing { return false }
+            let order = compareValues(av, bv)
+            return ascending ? order < 0 : order > 0
+        }
+    }
+
+    private static func missing(_ value: JSONValue?) -> Bool {
+        switch value {
+        case .none, .some(.null): return true
+        default: return false
+        }
+    }
+
+    private static func number(_ value: JSONValue?) -> Double? {
+        switch value {
+        case let .some(.int(number)): return Double(number)
+        case let .some(.double(number)): return number
+        default: return nil
+        }
+    }
+
+    private static func compareValues(_ a: JSONValue?, _ b: JSONValue?) -> Int {
+        if let x = number(a), let y = number(b) {
+            return x < y ? -1 : (x > y ? 1 : 0)
+        }
+        let result = CellText.format(a).localizedStandardCompare(CellText.format(b))
+        return result == .orderedAscending ? -1 : (result == .orderedDescending ? 1 : 0)
+    }
 
     var body: some View {
         ScrollView(.horizontal) {
             Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 5) {
                 GridRow {
                     ForEach(columns, id: \.self) { name in
-                        Text(name)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.mutedText)
-                            .gridColumnAlignment(.trailing)
+                        Button {
+                            toggleSort(name)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.mutedText)
+                                if sort?.column == name {
+                                    Image(
+                                        systemName: sort?.ascending == true
+                                            ? "chevron.up" : "chevron.down"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.accent)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help(language.text("Sort by this column", "按此列排序"))
+                        .gridColumnAlignment(.trailing)
                     }
                 }
                 Divider().gridCellUnsizedAxes(.horizontal)
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(Array(orderedRows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(columns, id: \.self) { name in
                             Text(CellText.format(row[name]))
@@ -1204,6 +1272,28 @@ struct PreviewGrid: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .well()
+        .contextMenu {
+            Button(language.text("Copy rows", "复制行")) {
+                copyRows()
+            }
+        }
+    }
+
+    private func toggleSort(_ column: String) {
+        if let sort, sort.column == column {
+            self.sort = Sort(column: column, ascending: !sort.ascending)
+        } else {
+            sort = Sort(column: column, ascending: true)
+        }
+    }
+
+    private func copyRows() {
+        var lines = [columns.joined(separator: "\t")]
+        for row in orderedRows {
+            lines.append(columns.map { CellText.format(row[$0]) }.joined(separator: "\t"))
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 }
 

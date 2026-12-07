@@ -338,7 +338,7 @@ struct BenchmarkPanel: View {
                         }
                     }
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 if let path = model.benchWMPath {
                     PathChip(path: path)
                 }
@@ -542,7 +542,7 @@ struct DataStudioPanel: View {
                         value: model.stationListRows.formatted(),
                         detail: language.text(
                             "measuring the named pollutants", "测量所填污染物"))
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                     if let path = model.stationListPath {
                         PathChip(
                             path: path,
@@ -604,7 +604,7 @@ struct DataStudioPanel: View {
                                 value: model.stationDataPollutants.joined(separator: ", "))
                         }
                     }
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                     if let path = model.stationDataPath {
                         PathChip(
                             path: path,

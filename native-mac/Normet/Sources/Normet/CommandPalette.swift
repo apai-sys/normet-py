@@ -190,7 +190,7 @@ enum PaletteCatalog {
                 detail: "decompose",
                 altDetail: "Action 操作",
                 symbol: Panel.decompose.symbol,
-                enabled: model.decomposeRequest() != nil && !model.busy,
+                enabled: model.canDecompose,
                 run: { m in Task { await m.runDecompose() } }
             )
         )

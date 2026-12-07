@@ -48,6 +48,26 @@ struct UXAndChartTests {
         #expect(loaded.first { $0.id == "act-export" }?.enabled == false)
     }
 
+    @Test @MainActor func preview_grid_sorts_numbers_text_and_blanks() {
+        let rows: [[String: JSONValue]] = [
+            ["x": .string("b"), "n": .int(2)],
+            ["x": .string("a"), "n": .double(10.5)],
+            ["x": .null],
+            ["x": .string("c"), "n": .int(1)],
+        ]
+        // Numbers order by value, not by their digits as text.
+        #expect(
+            PreviewGrid.ordered(rows, column: "n", ascending: true)
+                .map { CellText.format($0["n"]) } == ["1", "2", "10.5", "—"])
+        // A blank stays last whichever way the sort runs, as Finder keeps it.
+        #expect(
+            PreviewGrid.ordered(rows, column: "n", ascending: false)
+                .map { CellText.format($0["n"]) } == ["10.5", "2", "1", "—"])
+        #expect(
+            PreviewGrid.ordered(rows, column: "x", ascending: true)
+                .map { CellText.format($0["x"]) } == ["a", "b", "c", "—"])
+    }
+
     @Test func chart_lookup_clamps_indices_and_formats_iso_readout() throws {
         let raw = try JSONDecoder().decode(
             JSONValue.self,

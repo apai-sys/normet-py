@@ -267,7 +267,7 @@ struct WorldModelPanel: View {
                         path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
                 }
                 if let table = model.worldRolloutTable {
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 }
             }
         }
@@ -1163,7 +1163,7 @@ struct TransportPanel: View {
                         label: language.text("Tdump files", "tdump 文件"),
                         value: model.hysplitTdumps.formatted())
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 if let path = model.hysplitFeaturesPath {
                     PathChip(
                         path: path,
@@ -1358,7 +1358,7 @@ struct TransportPanel: View {
                         label: language.text("Features", "特征数"),
                         value: "\(model.trajectoryFeaturesCount)")
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -1443,7 +1443,7 @@ struct TransportPanel: View {
                         label: language.text("Grid cells", "网格数"),
                         value: model.receptorGridCells.formatted())
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -1485,7 +1485,7 @@ struct TransportPanel: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -1651,12 +1651,12 @@ struct TransportPanel: View {
                 }
             }
             if let table = model.sourceInversionTable {
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
             if let rolling = model.sourceInversionRollingTable {
                 Text(language.text("Rolling intensities", "滚动强度"))
                     .font(.caption.weight(.semibold))
-                PreviewGrid(columns: rolling.columns, rows: rolling.preview)
+                PreviewGrid(columns: rolling.columns, rows: rolling.preview, language: language)
             }
         }
     }
@@ -2547,7 +2547,7 @@ struct SCMPanel: View {
                         path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
                 }
                 if let table = model.scmStaggeredTable {
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 }
             }
         }
@@ -2819,7 +2819,7 @@ struct SCMPanel: View {
                         path: path, revealLabel: language.text("Show in Finder", "在访达中显示"))
                 }
                 if let table = model.scmHonestTable {
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 }
             }
         }
@@ -2844,7 +2844,7 @@ struct SCMPanel: View {
                 Task { await model.runSCMLoo() }
             }
             if let table = model.scmLooTable {
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -2910,7 +2910,7 @@ struct SCMPanel: View {
                     }
                     .disabled(model.scmPreparedPath == nil || model.busy)
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -2978,7 +2978,7 @@ struct SCMPanel: View {
                     .disabled(model.scmScreenKept.isEmpty || model.busy)
                 }
                 if let table = model.scmScreenTable {
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 }
             }
         }
@@ -3041,7 +3041,7 @@ struct SCMPanel: View {
                     }
                     .disabled(model.scmSimilarityUnits.isEmpty || model.busy)
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -3101,7 +3101,7 @@ struct SCMPanel: View {
                 DonutChart(points: model.scmDonutPoints)
             }
             if let table = model.scmDonutTable {
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
@@ -3160,7 +3160,7 @@ struct SCMPanel: View {
                         value: model.scmSpatialFraction.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
                 }
                 if let table = model.scmSpatialTable {
-                    PreviewGrid(columns: table.columns, rows: table.preview)
+                    PreviewGrid(columns: table.columns, rows: table.preview, language: language)
                 }
             }
         }
@@ -3205,7 +3205,7 @@ struct SCMPanel: View {
                         label: language.text("Rank", "排名"),
                         value: model.scmAllRank.map { "\($0) / \(model.scmAllUnits)" } ?? "—")
                 }
-                PreviewGrid(columns: table.columns, rows: table.preview)
+                PreviewGrid(columns: table.columns, rows: table.preview, language: language)
             }
         }
     }
