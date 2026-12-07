@@ -1126,6 +1126,7 @@ TEXTS.update(
         "Menu": "菜单",
         "Command": "命令",
         "Shortcut": "快捷键",
+        "Button": "按钮",
         # -- the step lights -----------------------------------------------------------
         "Normalised": "归一化",
         "Decomposed": "分解",

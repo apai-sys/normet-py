@@ -579,8 +579,14 @@ class ShellMixin(QMainWindow):
         QDesktopServices.openUrl(manual_location(uilang.language()))
 
     def show_shortcuts(self) -> None:
-        """Help -> Keyboard Shortcuts: every command with a shortcut, read from the menus."""
+        """Help -> Keyboard Shortcuts: every command with a shortcut, the
+        menus' and the run buttons'. The run buttons' keys (Ctrl+1..Ctrl+8,
+        Ctrl+Return for Train) are set on the buttons, not on menu actions,
+        so a walk of the menus alone never listed them (the UI audit,
+        2026-12-07); the palette reads the same registry."""
         from PySide6.QtWidgets import QDialog, QTableWidget, QTableWidgetItem
+
+        from .palette import button_commands
 
         rows = []
         for top in self.menuBar().actions():
@@ -595,6 +601,12 @@ class ShellMixin(QMainWindow):
                     continue
                 if key:
                     rows.append((top.text().replace("&", ""), name, key))
+        seen = {(name, key) for _place, name, key in rows}
+        for cmd in button_commands(self):
+            if (cmd.text, cmd.shortcut) in seen:
+                continue
+            seen.add((cmd.text, cmd.shortcut))
+            rows.append((cmd.where, cmd.text, cmd.shortcut))
         dlg = QDialog(self)
         dlg.setWindowTitle("Keyboard shortcuts")
         dlg.resize(520, 440)
