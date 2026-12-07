@@ -649,6 +649,14 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   that carries the most residual variance.
 
 ### Changed
+- **The `foundation`, `finetune` and `all` extras need chronos-forecasting
+  3.0.** The floor moves from 2.3 to 3.0 (torch from 2.0 to 2.7, accelerate
+  from 0.26 to 1.3), which brings numpy>=2 and transformers>=5 with it. Fresh
+  installs had already resolved to 3.0 since its release on 2026-12-04, so
+  the old floor named versions CI no longer tested. The default model stays
+  `amazon/chronos-2`: on CPU its forecasts (with and without cross-learning),
+  embeddings and loc/scale under 3.0 match 2.3.2 bit for bit, so existing
+  results do not change. 3.0 is also the first release with Chronos-3.
 - **The macOS app charts every component of a decomposition.** The Decompose
   page draws an emission split as one panel per time scale — the trend on its
   baseline, the annual cycle, the weekly and diurnal cycles as their mean and
