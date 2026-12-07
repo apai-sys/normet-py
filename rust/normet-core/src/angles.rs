@@ -57,6 +57,30 @@ pub fn angle_distance_matrix(
     n_steps: usize,
     out: &mut [f64],
 ) -> Result<(), AngleError> {
+    angle_distance_matrix_chunked(
+        vx,
+        vy,
+        norms,
+        n_traj,
+        n_steps,
+        crate::crps::NUMPY1_REDUCE_CHUNK,
+        out,
+    )
+}
+
+/// [`angle_distance_matrix`] with each pair's mean reduced in
+/// `reduce_chunk`-term chunks (`0`: one tree), matching the host numpy's
+/// reduction. Only a pair with more than `reduce_chunk` valid steps can
+/// differ between the two.
+pub fn angle_distance_matrix_chunked(
+    vx: &[f64],
+    vy: &[f64],
+    norms: &[f64],
+    n_traj: usize,
+    n_steps: usize,
+    reduce_chunk: usize,
+    out: &mut [f64],
+) -> Result<(), AngleError> {
     let Some(total) = n_traj.checked_mul(n_steps) else {
         return Err(AngleError::LengthMismatch);
     };
@@ -88,7 +112,7 @@ pub fn angle_distance_matrix(
             let d = if angles.is_empty() {
                 0.0
             } else {
-                crate::crps::pairwise_sum(&angles) / angles.len() as f64
+                crate::crps::pairwise_sum_chunked(&angles, reduce_chunk) / angles.len() as f64
             };
             out[i * n_traj + j] = d;
             out[j * n_traj + i] = d;
