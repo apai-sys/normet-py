@@ -563,7 +563,7 @@ struct DataStudioPanel: View {
                         field(
                             language.text("3 days ago", "三天前"), text: $model.stationTo,
                             width: 130)
-                        Text(language.text("blank: Qt's default range", "留空：Qt 默认区间"))
+                        Text(language.text("blank: three years back to the latest hour", "留空：三年前至最新时刻"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
