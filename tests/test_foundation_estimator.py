@@ -850,6 +850,51 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
         monkey.undo()
 
 
+def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
+    """Chronos-3 loads on MPS and fails at the first forward pass, not at load.
+
+    The checkpoint keeps float64 tensors; MPS refuses them when the first
+    tensor is converted inside ``predict``. The loader must notice the pair
+    after loading, so the automatic path falls back instead of deferring the
+    TypeError into a Monte-Carlo run.
+    """
+    import normet.foundation.estimator as est_mod
+
+    calls: list[str] = []
+
+    class Chronos3Pipeline:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append(device_map)
+            return Chronos3Pipeline()
+
+    class Chronos2Pipeline:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append(device_map)
+            return Chronos2Pipeline()
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos3Pipeline))
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=True)
+        assert landed == "cpu" and isinstance(pipe, Chronos3Pipeline)
+        assert calls == ["mps", "cpu"]
+
+        calls.clear()
+        with pytest.raises(ValueError, match="float64"):
+            est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        assert calls == ["mps"]
+
+        calls.clear()
+        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos2Pipeline))
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
+        assert landed == "mps" and isinstance(pipe, Chronos2Pipeline)
+        assert calls == ["mps"]
+    finally:
+        monkey.undo()
+
+
 @needs_chronos
 def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipeline):
     """`do_all` keeps its three-tuple shape but skips the middle step entirely.

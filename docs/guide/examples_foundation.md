@@ -49,8 +49,9 @@ explicitly to override:
 est = ChronosEstimator(met_covariates=met, device="mps")   # or "cpu", "cuda", "cuda:1"
 ```
 
-An auto-selected accelerator that fails to load falls back to the CPU with a
-warning; a device you named explicitly does not, so you see torch's own error
+An auto-selected accelerator that cannot serve the checkpoint -- a load failure,
+or the float64 tensors Chronos-3 keeps that MPS cannot run -- falls back to the
+CPU with a warning; a device you named explicitly does not, so you see the error
 rather than a silent downgrade. The estimator's `.device` attribute always
 reports where it actually landed. The CLI exposes this as `--device` and the
 desktop GUI as a **Device** selector next to the backend.

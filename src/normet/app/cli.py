@@ -4859,6 +4859,13 @@ def _build_cli() -> Any:
     )
     @click.option("--device", default=None)
     @click.option(
+        "--model-name",
+        "model_name",
+        default=None,
+        help="Chronos checkpoint; attention needs a Chronos-2 checkpoint "
+        "(default amazon/chronos-2).",
+    )
+    @click.option(
         "--model-path",
         "model_path",
         type=click.Path(exists=True, path_type=Path),
@@ -4885,6 +4892,7 @@ def _build_cli() -> Any:
         import json
 
         from .. import chronos_attention_attribution
+        from ..foundation import FINETUNE_MODEL
 
         cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
         target = _require_option(cfg, "target", "--target")
@@ -4892,7 +4900,7 @@ def _build_cli() -> Any:
         df = _load_table(input)
         date_col = cfg.get("date_col") or "date"
         df_reg = _prepare_chronos_frame(df, date_col, [target, *met], "chronos-attention")
-        est = _load_chronos_estimator(cfg, met, "chronos-attention")
+        est = _load_chronos_estimator(cfg, met, "chronos-attention", default_model=FINETUNE_MODEL)
         horizon = int(cfg["horizon"]) if cfg.get("horizon") is not None else None
         anchor = cfg.get("anchor")
         if not anchor:

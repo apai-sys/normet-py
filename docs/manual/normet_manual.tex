@@ -1233,7 +1233,7 @@ the current tab's result as an HTML report with its provenance.
 Button & Needs & Runs \\
 \midrule
 Train model / Load Chronos & a table, one predictor ticked & \code{build\_model} \\
-Fine-tune Chronos   & a Chronos-2 checkpoint loaded & \code{finetune} \\
+Fine-tune Chronos   & the Base checkpoint to adapt (default a Chronos-2 one) & \code{finetune} \\
 Run normalisation     & a model, one variable to resample & \code{normalise}, \code{dml\_normalise}, \code{normalise\_ox\_invariant} or \code{normalise\_regime\_conditioned} (the engine) \\
 Run decomposition     & a model                  & \code{decompose}; \code{icn\_decompose} with the ICN engine \\
 Run rolling normalisation & an AutoML model      & \code{rolling} \\

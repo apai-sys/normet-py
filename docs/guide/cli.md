@@ -187,6 +187,10 @@ normet chronos-attention my_site.csv --target PM2.5 --met-vars ws,temp,RH,blh \
 normet figure attention/attention_groups.csv --kind attention --out attention.pdf
 ```
 
+`chronos-attention` is a white-box Chronos-2 diagnostic. It loads
+`amazon/chronos-2` by default even though de-weathering now defaults to
+Chronos-3-small; `--model-name` selects another Chronos-2 checkpoint.
+
 The same dependence grid, a conditional-inference fit and its sensitivity
 bounds each lay out for print with the labels their run used:
 

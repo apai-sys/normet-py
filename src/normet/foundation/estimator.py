@@ -162,15 +162,19 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
     name pattern maintained here.
 
     An auto-picked accelerator is a guess, and MPS is the one that goes wrong:
-    it can refuse a dtype or an op that CUDA and the CPU both accept, and the
-    refusal surfaces at load time. Falling back to the CPU is right when *we*
-    chose the device; when the caller named one, torch's error is the answer
-    they asked for.
+    it can refuse a dtype or an op that CUDA and the CPU both accept, usually at
+    load time. Chronos-3 is the exception that loads and then fails: the
+    checkpoint keeps float64 tensors, and MPS raises ``Cannot convert a MPS
+    Tensor to float64 dtype`` only at the first forward pass. That case is
+    detected here and moved to the CPU, so the automatic path stays usable and
+    the failure is not deferred into a Monte-Carlo run. Falling back is right
+    when *we* chose the device; when the caller named one, the error is the
+    answer they asked for.
     """
     _, pipeline_cls = _import_foundation()
 
     try:
-        return pipeline_cls.from_pretrained(model_name, device_map=device), device
+        pipe = pipeline_cls.from_pretrained(model_name, device_map=device)
     except Exception:
         if not auto or device == "cpu":
             raise
@@ -182,6 +186,20 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
             exc_info=True,
         )
         return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
+    if device == "mps" and _pipeline_family(pipe) == "chronos-3":
+        if not auto:
+            raise ValueError(
+                "Chronos-3 keeps float64 tensors that MPS cannot serve, and its first "
+                "forecast raises 'Cannot convert a MPS Tensor to float64 dtype'. Use "
+                "device='cpu' or 'cuda' for a Chronos-3 checkpoint."
+            )
+        log.warning(
+            "Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. "
+            "Pass device='cpu' to silence this.",
+            model_name,
+        )
+        return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
+    return pipe, device
 
 
 #: ``predict`` defaults that make a Chronos-3 forecast as raw as a Chronos-2 one.

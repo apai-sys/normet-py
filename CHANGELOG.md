@@ -736,6 +736,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **A Chronos-3 checkpoint on an auto-selected MPS device falls back to
+  the CPU at load.** Chronos-3 keeps float64 tensors that MPS cannot
+  serve; the pipeline loaded and then raised `Cannot convert a MPS Tensor
+  to float64 dtype` at the first forecast, which inside a Monte-Carlo run
+  surfaced far from its cause. `_load_pipeline_on` now detects the pair
+  after loading and reloads on the CPU with a warning; an explicitly
+  named `device="mps"` raises a clear `ValueError` at load instead.
+  `normet chronos-attention` and the macOS attention card load
+  `amazon/chronos-2` by default, because attention attribution is a
+  Chronos-2 diagnostic.
 - **The Rust CRPS and trajectory-angle backends stay bit-identical on
   numpy 2.** numpy 1.26 sums a long contiguous array in 8192-term buffer
   chunks; numpy 2.4 runs one pairwise tree over it, so a sum of more than

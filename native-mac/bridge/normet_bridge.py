@@ -4633,7 +4633,7 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
     """
     import pandas as pd
 
-    from normet.foundation import Chronos2Estimator, to_regular_index
+    from normet.foundation import FINETUNE_MODEL, Chronos2Estimator, to_regular_index
 
     path = str(params["path"])
     target = str(params.get("target") or "").strip()
@@ -4669,7 +4669,12 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
         if prediction_length is not None:
             estimator.prediction_length = int(prediction_length)
     else:
+        # Attention is a white-box Chronos-2 diagnostic, so the card's built-in
+        # checkpoint stays Chronos-2 even though de-weathering now defaults to
+        # Chronos-3-small; a saved Chronos-3 folder raises the estimator's
+        # clear error rather than silently returning nothing.
         estimator = Chronos2Estimator(
+            model_name=FINETUNE_MODEL,
             met_covariates=met or None,
             device=device,
             context_length=int(context_length) if context_length else 2048,

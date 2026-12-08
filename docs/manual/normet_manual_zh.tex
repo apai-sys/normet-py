@@ -963,7 +963,7 @@ PDP      & 每个变量一幅部分依赖图 & 计算 PDP \\
 按钮 & 需要 & 运行 \\
 \midrule
 训练模型 / 载入 Chronos & 一张表，至少勾选一个预测变量 & \code{build\_model} \\
-微调 Chronos        & 已载入 Chronos-2 检查点 & \code{finetune} \\
+微调 Chronos        & 要微调的基础检查点（默认为 Chronos-2） & \code{finetune} \\
 运行归一化            & 一个模型，至少一个重采样变量 & 按引擎：\code{normalise}、\code{dml\_normalise}、\code{normalise\_ox\_invariant} 或 \code{normalise\_regime\_conditioned} \\
 运行分解              & 一个模型                 & \code{decompose}；ICN 引擎为 \code{icn\_decompose} \\
 运行滚动归一化        & 一个 AutoML 模型         & \code{rolling} \\
