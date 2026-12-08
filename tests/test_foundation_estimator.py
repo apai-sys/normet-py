@@ -187,7 +187,11 @@ def test_finetune_defaults_to_the_chronos2_checkpoint():
 
 
 def test_pipeline_for_finetune_reuses_a_loaded_checkpoint(monkeypatch):
-    sentinel = object()
+    class Chronos2Pipeline:
+        def fit(self, *args, **kwargs):
+            raise AssertionError("fit must not be called here")
+
+    sentinel = Chronos2Pipeline()
 
     def _must_not_load(*args, **kwargs):
         raise AssertionError("a matching loaded pipeline must be reused")
@@ -206,6 +210,9 @@ def test_pipeline_for_finetune_loads_the_requested_checkpoint(monkeypatch):
     class Chronos2Pipeline:
         quantiles = np.asarray([0.1, 0.5, 0.9])
 
+        def fit(self, *args, **kwargs):
+            raise AssertionError("fit must not be called here")
+
     def _fake_load(name, device, auto):
         loaded.append((name, device))
         return Chronos2Pipeline(), "cpu"
@@ -220,6 +227,24 @@ def test_pipeline_for_finetune_loads_the_requested_checkpoint(monkeypatch):
     assert isinstance(pipe, Chronos2Pipeline)
     # A different checkpoint must not replace the estimator's own pipeline.
     assert est.model_name == "amazon/chronos-3-small"
+
+
+def test_pipeline_for_finetune_refuses_a_pipeline_without_fit(monkeypatch):
+    """A Chronos-Bolt checkpoint loads but has no fit(); say so by name.
+
+    ``_pipeline_family`` only knows the two Chronos families, so a Bolt
+    pipeline would otherwise fail later with a bare AttributeError.
+    """
+
+    class ChronosBoltPipeline:
+        pass
+
+    import normet.foundation.estimator as est_mod
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (ChronosBoltPipeline(), "cpu"))
+    est = ChronosEstimator(model_name=FINETUNE_MODEL, device="cpu")
+    with pytest.raises(ValueError, match="no fit"):
+        est._pipeline_for_finetune("amazon/chronos-bolt-small")
 
 
 def test_pipeline_for_finetune_refuses_a_chronos3_checkpoint(monkeypatch):
@@ -893,6 +918,41 @@ def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
         assert calls == ["mps"]
     finally:
         monkey.undo()
+
+
+@needs_chronos
+def test_a_lora_adapter_directory_loads_through_the_chronos2_pipeline(tmp_path, monkeypatch):
+    """A LoRA folder carries adapter_config.json and no config.json.
+
+    BaseChronosPipeline dispatches through AutoConfig, which cannot recognise
+    that folder, so loading a fine-tuned adapter would fail without the check
+    that hands the directory to Chronos2Pipeline's PEFT path.
+    """
+    import chronos
+
+    import normet.foundation.estimator as est_mod
+
+    (tmp_path / "adapter_config.json").write_text("{}")
+    calls: list[tuple[str, str]] = []
+
+    class _Base:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            raise AssertionError("the generic loader cannot read an adapter directory")
+
+    class _AdapterPipe:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append((str(name), device_map))
+            return _AdapterPipe()
+
+    monkeypatch.setattr(est_mod, "_import_foundation", lambda: (None, _Base))
+    monkeypatch.setattr(
+        chronos.Chronos2Pipeline, "from_pretrained", staticmethod(_AdapterPipe.from_pretrained)
+    )
+    pipe, landed = est_mod._load_pipeline_on(str(tmp_path), "cpu", auto=True)
+    assert isinstance(pipe, _AdapterPipe) and landed == "cpu"
+    assert calls == [(str(tmp_path), "cpu")]
 
 
 @needs_chronos

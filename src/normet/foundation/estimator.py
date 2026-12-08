@@ -159,7 +159,11 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
     Chronos-3 checkpoint, or a directory written by :meth:`ChronosEstimator.save`.
     The generic loader reads the checkpoint's ``chronos_pipeline_class`` config
     field and instantiates that pipeline, so the dispatch is upstream's, not a
-    name pattern maintained here.
+    name pattern maintained here. A LoRA adapter directory is the exception: it
+    carries ``adapter_config.json`` and no ``config.json``, so the generic
+    loader cannot recognise it; ``Chronos2Pipeline.from_pretrained`` checks for
+    the adapter first and wraps the base model in PEFT (the only family ``fit``
+    supports).
 
     An auto-picked accelerator is a guess, and MPS is the one that goes wrong:
     it can refuse a dtype or an op that CUDA and the CPU both accept, usually at
@@ -172,6 +176,12 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
     answer they asked for.
     """
     _, pipeline_cls = _import_foundation()
+
+    path = Path(model_name)
+    if path.is_dir() and (path / "adapter_config.json").is_file():
+        from chronos import Chronos2Pipeline
+
+        pipeline_cls = Chronos2Pipeline
 
     try:
         pipe = pipeline_cls.from_pretrained(model_name, device_map=device)
@@ -1204,6 +1214,12 @@ class ChronosEstimator:
                 f"{model_name!r} is a Chronos-3 checkpoint; Chronos3Pipeline.fit() is "
                 "not implemented, so it cannot be fine-tuned. Pass a Chronos-2 checkpoint "
                 f"through model_name (for example {FINETUNE_MODEL!r})."
+            )
+        if not hasattr(pipe, "fit"):
+            raise ValueError(
+                f"{model_name!r} loaded a {type(pipe).__name__}, which has no fit(); only "
+                "a Chronos-2 checkpoint can be fine-tuned. Pass one through model_name "
+                f"(for example {FINETUNE_MODEL!r})."
             )
         return pipe
 

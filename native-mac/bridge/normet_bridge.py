@@ -4622,7 +4622,9 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list[str], Any]:
+def _chronos_input(
+    params: dict[str, Any], command: str, *, default_model: str | None = None
+) -> tuple[Any, str, list[str], Any]:
     """The working table as Chronos takes it, and the estimator its pages name.
 
     The foundation API has no fitted archive: the display settings (device,
@@ -4633,7 +4635,7 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
     """
     import pandas as pd
 
-    from normet.foundation import FINETUNE_MODEL, Chronos2Estimator, to_regular_index
+    from normet.foundation import DEFAULT_MODEL, Chronos2Estimator, to_regular_index
 
     path = str(params["path"])
     target = str(params.get("target") or "").strip()
@@ -4669,12 +4671,8 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
         if prediction_length is not None:
             estimator.prediction_length = int(prediction_length)
     else:
-        # Attention is a white-box Chronos-2 diagnostic, so the card's built-in
-        # checkpoint stays Chronos-2 even though de-weathering now defaults to
-        # Chronos-3-small; a saved Chronos-3 folder raises the estimator's
-        # clear error rather than silently returning nothing.
         estimator = Chronos2Estimator(
-            model_name=FINETUNE_MODEL,
+            model_name=str(params.get("model_name") or default_model or DEFAULT_MODEL),
             met_covariates=met or None,
             device=device,
             context_length=int(context_length) if context_length else 2048,
@@ -4757,7 +4755,15 @@ def _chronos_attention(params: dict[str, Any]) -> dict[str, Any]:
     """
     import json
 
-    work, target, met, estimator = _chronos_input(params, "chronos-attention")
+    from normet.foundation import FINETUNE_MODEL
+
+    # Attention is a white-box Chronos-2 diagnostic, so the card's built-in
+    # checkpoint stays Chronos-2 even though de-weathering now defaults to
+    # Chronos-3-small; a saved Chronos-3 folder raises the estimator's clear
+    # error rather than silently returning nothing.
+    work, target, met, estimator = _chronos_input(
+        params, "chronos-attention", default_model=FINETUNE_MODEL
+    )
     horizon = params.get("horizon")
     anchor = str(params.get("anchor") or "").strip()
     if not anchor:
