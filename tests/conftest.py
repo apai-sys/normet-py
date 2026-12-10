@@ -181,6 +181,119 @@ def _restore_normet_logger():
     logger.propagate = propagate
 
 
+_QT_FOCUS_KEEPER = None
+
+
+class _QtFocusKeeper:
+    """Hold Qt's focus on one window that lives until the session ends.
+
+    Closing or hiding the window Qt holds as ``QGuiApplicationPrivate::focus_window``
+    leaves the focus on it on the offscreen platform: a hidden ``QDialog`` opened with
+    ``open()`` keeps it (probed 2026-12-10: a hidden "About Normet" dialog was still
+    ``QGuiApplication.focusWindow()`` many tests later). When that widget is destroyed,
+    the queued focus event still names the freed ``QWindow`` and the next
+    ``processEvents`` dereferences it inside
+    ``QApplicationPrivate::notifyActiveWindowChange`` -- a native SIGSEGV with no Python
+    frame, deterministic in the full suite at ``tests/test_gui_saved.py`` on the
+    refactor/halve-code branch while the same suite passed at its base commit.
+    Re-activating this one-pixel window when the window that holds the focus hides or
+    closes moves the focus, while that window is still alive, to one that outlives
+    every test.
+    """
+
+    def __init__(self, app) -> None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QWidget
+
+        self.app = app
+        self.busy = False
+        self.stopped = False
+        self.anchor = QWidget()
+        self.anchor.setWindowTitle("normet test focus anchor")
+        self.anchor.resize(1, 1)
+        self.anchor.show()
+        keeper = self
+
+        class _Filter(QObject):
+            def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt's name
+                if keeper.busy or event.type() not in (QEvent.Type.Hide, QEvent.Type.Close):
+                    return False
+                if (
+                    isinstance(obj, QWidget)
+                    and obj is not keeper.anchor
+                    and obj.isWindow()
+                    and keeper.holds_focus(obj)
+                ):
+                    keeper.settle()
+                return False
+
+        self._filter = _Filter()  # held here: Qt does not own a plain event filter
+        app.installEventFilter(self._filter)
+
+    def holds_focus(self, window) -> bool:
+        """Whether Qt's focus sits on *window*, so that losing it would leave a stub.
+
+        Only then may the anchor take the focus: activating it on every hide stole the
+        active window from a test that had just shown its own (measured: the
+        ``Ctrl+E``-reaches-the-menu test stopped firing its shortcut after any earlier
+        GUI module had run).
+        """
+        from PySide6.QtWidgets import QApplication
+
+        focus = QApplication.focusWindow()
+        return focus is not None and focus is window.windowHandle()
+
+    def settle(self) -> None:
+        """Move the focus to the anchor and dispatch what that queues."""
+        if self.busy or self.stopped:
+            return
+        self.busy = True
+        try:
+            self.anchor.show()
+            self.anchor.activateWindow()
+            self.app.processEvents()
+        finally:
+            self.busy = False
+
+    def stop(self) -> None:
+        """Stop interfering before the windows are closed and deleted in one sweep.
+
+        Settling on a close inside that sweep re-showed an anchor already booked for
+        deletion, and the resulting PySide error escaped through every stacked event
+        filter until the run died (exit 137 after the last test on 2026-12-10).
+        """
+        self.stopped = True
+        self.app.removeEventFilter(self._filter)
+
+
+_QT_FOCUS_KEEPER_STOPPED = False
+
+
+def _settle_qt_focus() -> None:
+    """Keep Qt's focus window alive across tests (see :class:`_QtFocusKeeper`)."""
+    global _QT_FOCUS_KEEPER
+    if _QT_FOCUS_KEEPER_STOPPED or "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        return
+    if _QT_FOCUS_KEEPER is None:
+        _QT_FOCUS_KEEPER = _QtFocusKeeper(app)
+    _QT_FOCUS_KEEPER.settle()
+
+
+@pytest.fixture(autouse=True)
+def _qt_focus_anchor():
+    """Settle Qt's focus after every test; a no-op until a QApplication exists."""
+    yield
+    try:
+        _settle_qt_focus()
+    except RuntimeError:  # the application is already gone (Qt's own teardown)
+        pass
+
+
 def _close_windows() -> None:
     if "PySide6.QtWidgets" not in sys.modules:
         return
@@ -190,6 +303,10 @@ def _close_windows() -> None:
     app = QApplication.instance()
     if app is None:
         return
+    global _QT_FOCUS_KEEPER_STOPPED
+    if _QT_FOCUS_KEEPER is not None:
+        _QT_FOCUS_KEEPER.stop()
+    _QT_FOCUS_KEEPER_STOPPED = True
     for w in QApplication.topLevelWidgets():
         w.close()
         w.deleteLater()
