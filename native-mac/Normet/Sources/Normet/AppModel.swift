@@ -340,12 +340,12 @@ final class AppModel {
     /// Sampled-Shapley budgets for more than ten players; 0 keeps the exact path.
     var decomposePermutations: Int = 0
     /// Which engine attributes a meteorological decomposition: "automl" (the
-    /// Model page's backend) or "chronos" (Chronos-2 in context, `icn-decompose`).
+    /// Model page's backend) or "chronos" (Chronos in context, `icn-decompose`).
     var decomposeEngine: String = "automl"
-    /// The ICN estimate a Chronos-2 decomposition attributes: the counterfactual
+    /// The ICN estimate a Chronos decomposition attributes: the counterfactual
     /// "level" or the event-preserving "paired" contrast.
     var decomposeEstimate: String = "level"
-    /// The Chronos-2 zero-shot engine fits nothing, and each draw is a full
+    /// The Chronos zero-shot engine fits nothing, and each draw is a full
     /// forward pass, so it keeps a draw count of its own (the library's 8) rather
     /// than the tree default of 100. `chronosMode` is "deweather" (past and
     /// future weather resampled) or "icn" (future-only in-context normalisation).
@@ -381,7 +381,7 @@ final class AppModel {
     /// sampling again (the bank branch re-aggregates on CPU).
     var chronosSaveBank = false
     var chronosBankPath: String?
-    /// A saved Chronos-2 checkpoint or LoRA adapter directory; nil for the
+    /// A saved Chronos checkpoint or LoRA adapter directory; nil for the
     /// published checkpoint.
     var chronosModelPath: String?
     /// Fine-tuning the checkpoint to this record: "lora" adapts low-rank
@@ -484,7 +484,7 @@ final class AppModel {
     var eventsAlpha: Double = 0.01
     var eventsMinLength: Int = 3
     var eventsDirection: String = "both"
-    /// Adaptive conformal inference for the Chronos-2 event method.
+    /// Adaptive conformal inference for the Chronos event method.
     var eventsAdaptive = false
     var eventsContextLength: Int = 0
     var eventsPredictionLength: Int = 0
@@ -678,7 +678,7 @@ final class AppModel {
     var networkSites: NetworkPayload?
 
     // The Network page's embedding diagnostics, on the same pooled table:
-    // Chronos-2 vectors per site, their silhouette curve and projection.
+    // Chronos vectors per site, their silhouette curve and projection.
     /// 0 takes the record's own length, capped at 2048.
     var embedContextLength: Int = 0
     var embedGroupCol: String = ""
@@ -732,7 +732,7 @@ final class AppModel {
     var columnStats: [ColumnStats] = []
     var statsRows: Int = 0
 
-    // Chronos-2 gap imputation: fill one column's missing spans with the
+    // Chronos gap imputation: fill one column's missing spans with the
     // checkpoint's conditional forecast, shown beside what was observed.
     var imputeColumn: String = ""
     var imputeDirection: String = "bidirectional"
@@ -780,7 +780,7 @@ final class AppModel {
     var lagPACF: [LagPoint] = []
     var lagCCF: [LagPoint] = []
 
-    // Chronos-2 rolling probabilistic backtest of the checkpoint itself:
+    // Chronos rolling probabilistic backtest of the checkpoint itself:
     // CRPS, PIT and interval coverage by forecast lead.
     /// 0 asks the checkpoint for its own horizon and stride.
     var backtestHorizon: Int = 0
@@ -918,7 +918,7 @@ final class AppModel {
     var scmUncertaintyB = 200
     /// How many of the most similar units "Use as donors" takes.
     var scmSimilarityKeep = 10
-    /// How the similarity card ranks units: Chronos-2 embeddings of the
+    /// How the similarity card ranks units: Chronos embeddings of the
     /// pre-period, or the deweathered JEPA latent dynamics (needs the
     /// covariates field, since both the latent model and the deweathering
     /// read the meteorology).
@@ -1159,7 +1159,7 @@ final class AppModel {
     var pdpKind: String = "pdp"
     var pdpGridPoints: Int = 50
     var pdpBins: Int = 20
-    // Chronos-2 in-context dependence: the forecast model itself, with the
+    // Chronos in-context dependence: the forecast model itself, with the
     // historical context held fixed and one covariate intervened on.
     /// Empty moves every numeric met covariate the estimator sees.
     var chronosPDPVars: String = ""
@@ -2027,7 +2027,7 @@ final class AppModel {
 
     /// A tree model's emission decomposition attributes the signal to the calendar
     /// predictors, so it needs at least one of them; the world model has its own,
-    /// and Chronos-2 in context fits nothing.
+    /// and Chronos in context fits nothing.
     var canDecompose: Bool {
         if decomposeChronos {
             return zeroShotReady && decomposeGroupsProblem == nil
@@ -2036,7 +2036,7 @@ final class AppModel {
             && decomposeGroupsProblem == nil
     }
 
-    /// Chronos-2 in context attributes a meteorological split directly from the
+    /// Chronos in context attributes a meteorological split directly from the
     /// met columns; it is the alternative to the Model page's AutoML backend.
     var decomposeChronos: Bool {
         decomposeMethod == "meteorology" && decomposeEngine == "chronos"
@@ -2318,7 +2318,7 @@ final class AppModel {
 
     /// The methods that can be chosen now. Monte Carlo is offered for a tree model;
     /// DML, Ox–NOx and the regime engine fit tree models of their own with the
-    /// backend ticked on Model, so they need no trained model either. Chronos-2 is
+    /// backend ticked on Model, so they need no trained model either. Chronos is
     /// zero-shot: it is never trained and can run beside any backend.
     var normaliseEngines: [String] {
         var engines = ["standard", "chronos"]
@@ -2332,12 +2332,12 @@ final class AppModel {
         normaliseEngines.contains(normaliseEngine) ? normaliseEngine : "standard"
     }
 
-    /// Chronos-2 zero-shot: nothing is trained, the checkpoint conditions on the
+    /// Chronos zero-shot: nothing is trained, the checkpoint conditions on the
     /// meteorology, and the weather is marginalised by resampling.
     var zeroShotEngine: Bool { effectiveEngine == "chronos" }
 
     /// Engines that take their resample values from the working table itself and
-    /// never from a separate dataset: the chemistry engines and Chronos-2.
+    /// never from a separate dataset: the chemistry engines and Chronos.
     var tableOnlyEngine: Bool { chemistryEngine || zeroShotEngine }
 
     /// The zero-shot run's own readiness: a target and the meteorological
@@ -2346,23 +2346,23 @@ final class AppModel {
         tablePath != nil && !fitSettings.target.isEmpty && !covariateList.isEmpty && !busy
     }
 
-    /// What the Chronos-2 engine still needs from the table, in words.
+    /// What the Chronos engine still needs from the table, in words.
     var zeroShotProblem: (String, String)? {
         guard zeroShotEngine else { return nil }
         if fitSettings.target.isEmpty {
             return (
                 language.text("Choose a target", "请选择目标列"),
                 language.text(
-                    "Chronos-2 forecasts the target on the Model page.",
-                    "Chronos-2 预测“模型”页选择的目标。")
+                    "Chronos forecasts the target on the Model page.",
+                    "Chronos 预测“模型”页选择的目标。")
             )
         }
         if covariateList.isEmpty {
             return (
                 language.text("Tick the meteorological covariates", "请勾选气象协变量"),
                 language.text(
-                    "Chronos-2 conditions on the met columns; with none, the run is a plain forecast rather than a normalisation.",
-                    "Chronos-2 以气象列为条件；一列都没有时只是普通预测而非归一化。")
+                    "Chronos conditions on the met columns; with none, the run is a plain forecast rather than a normalisation.",
+                    "Chronos 以气象列为条件；一列都没有时只是普通预测而非归一化。")
             )
         }
         return nil
@@ -2430,7 +2430,7 @@ final class AppModel {
     /// The predictors a normalisation can resample: the trained model's, or, for the
     /// engines that fit their own, the ones ticked on Model. DML keeps the slow
     /// calendar in its own baseline, so its trees never see it; the chemistry
-    /// engines and Chronos-2 take the meteorological covariates only.
+    /// engines and Chronos take the meteorological covariates only.
     var normalisePredictors: [String] {
         if effectiveEngine == "dml" || effectiveEngine == "crossfit" {
             return predictorList.filter { !["date_unix", "day_julian"].contains($0) }
@@ -2474,7 +2474,7 @@ final class AppModel {
     }
 
     private var poolReady: Bool {
-        // The chemistry engines and Chronos-2 take their resample values from the
+        // The chemistry engines and Chronos take their resample values from the
         // table itself; their commands have no separate dataset option.
         if tableOnlyEngine { return true }
         return poolSource == "record" || (poolTable != nil && poolMissing.isEmpty && !poolNeedsDate)
@@ -2524,7 +2524,7 @@ final class AppModel {
     }
 
     /// Whether Normalise can run now: a model (or, for the engines that fit their
-    /// own, the means to fit one; Chronos-2 needs none), the chemistry engine's
+    /// own, the means to fit one; Chronos needs none), the chemistry engine's
     /// columns, something to resample, a dataset that can supply it, and no job.
     var canNormalise: Bool {
         let model =
@@ -2702,7 +2702,7 @@ final class AppModel {
                 precursors: engine == "regime" ? orderedPrecursors : nil)
             return (command, record)
         }
-        // Chronos-2 zero-shot: no saved model and no fit of its own. The met
+        // Chronos zero-shot: no saved model and no fit of its own. The met
         // columns are both what it conditions on and what is marginalised; the
         // ticked covariates are exactly that list.
         if zeroShotEngine {
@@ -3815,7 +3815,7 @@ final class AppModel {
 
     /// The score strip behind an events run: ``normet.anomaly_scores`` over
     /// the column the search scored, with the run's own threshold written as
-    /// a constant column. The classical methods only: Chronos-2's conditional
+    /// a constant column. The classical methods only: Chronos's conditional
     /// surprise is not a k-scaled score, so its runs leave the strip out.
     private func readEventScores(_ pending: PendingEvents, eventsPath: String) async {
         if pending.method == "jepa" {
@@ -4026,7 +4026,7 @@ final class AppModel {
         }
     }
 
-    // MARK: - Gap imputation (Chronos-2)
+    // MARK: - Gap imputation (Chronos)
 
     /// The `impute` job's command line: fill one column's missing spans with
     /// the checkpoint's covariate-conditioned forecast. Reaches the same device
@@ -6248,7 +6248,7 @@ final class AppModel {
         }
     }
 
-    /// The in-context dependence card: the live Chronos-2 estimator, the
+    /// The in-context dependence card: the live Chronos estimator, the
     /// working table's target and met covariates, and the dependence dials.
     /// The variables are the ticked covariates unless the analyst names
     /// others; the past-only list is a comma-separated text field because

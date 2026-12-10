@@ -191,11 +191,11 @@ def test_decompose_shap_removed(decomp_df):
 
 
 def test_emission_decomposition_is_refused_on_the_zero_shot_backend():
-    """Chronos-2 cannot separate the trend, and a near-zero component would lie.
+    """Chronos cannot separate the trend, and a near-zero component would lie.
 
     decom_emi isolates the calendar components by resampling date_unix and
     friends, which works because an AutoML model sees them as ordinary features.
-    Chronos-2 conditions on the target's own history and deweather() never
+    Chronos conditions on the target's own history and deweather() never
     resamples history, so the trend survives every draw. Measured on a series
     carrying an injected 20 ug/m3 trend, a time-index covariate recovered 0.7%
     of it -- 0.53% covariate sensitivity against 10.72% for meteorology in the
@@ -217,7 +217,7 @@ def test_emission_decomposition_is_refused_on_the_zero_shot_backend():
             "t2m": 10.0,
         }
     )
-    with pytest.raises(ConfigError, match="not available on the chronos-2 backend"):
+    with pytest.raises(ConfigError, match="not available on the chronos backend"):
         decompose(df, target="PM2.5", method="emission", backend="chronos-2", covariates=["t2m"])
 
 

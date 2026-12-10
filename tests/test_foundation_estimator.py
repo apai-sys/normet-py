@@ -1,4 +1,4 @@
-"""Tests for the Chronos-2 foundation estimator.
+"""Tests for the Chronos foundation estimator (Chronos-2 and Chronos-3).
 
 Split into two groups. The structural tests exercise covariate resolution,
 calendar encoding and the guard rails, and need no model weights. The inference
@@ -21,15 +21,25 @@ import pytest
 from normet.analysis.decomposition import DecomposeConfig, _rank_by_sensitivity
 from normet.core.exceptions import ConfigError
 from normet.foundation import (
+    CHRONOS_BACKEND,
+    CHRONOS_BACKEND_ALIASES,
+    DEFAULT_MODEL,
+    FINETUNE_MODEL,
     Chronos2Estimator,
+    ChronosEstimator,
     CounterfactualResult,
     InsufficientContextError,
     IrregularIndexError,
     QuantileCalibration,
+    is_chronos_backend,
     to_normet_frame,
     to_regular_index,
 )
-from normet.foundation.estimator import add_calendar_covariates
+from normet.foundation.estimator import (
+    _CHRONOS3_RAW_PREDICT_KWARGS,
+    _pipeline_family,
+    add_calendar_covariates,
+)
 
 
 def _has(pkg: str) -> bool:
@@ -55,6 +65,9 @@ def make_estimator(loaded_pipeline, chronos_device):
 
     def _factory(**kwargs) -> Chronos2Estimator:
         kwargs.setdefault("device", chronos_device)
+        # The session fixture is the Chronos-2 checkpoint, so the estimator
+        # must name it too or finetune() would load a different one.
+        kwargs.setdefault("model_name", "amazon/chronos-2")
         est = Chronos2Estimator(**kwargs)
         est._pipeline = pipeline
         est._quantiles = quantiles
@@ -87,8 +100,163 @@ def test_rejects_chronos_one_checkpoints():
         Chronos2Estimator(model_name="amazon/chronos-bolt-small")
 
 
-def test_default_model_is_chronos_two():
-    assert Chronos2Estimator().model_name == "amazon/chronos-2"
+def test_default_model_is_chronos_three_small():
+    """The default moved to Chronos-3-small; its measured paired NRMSE beat Chronos-2."""
+    assert DEFAULT_MODEL == "amazon/chronos-3-small"
+    assert ChronosEstimator().model_name == DEFAULT_MODEL
+    assert Chronos2Estimator is ChronosEstimator, "the old name must keep working"
+
+
+def test_backend_aliases_resolve_to_the_generic_name():
+    """Configs and scripts written against either family keep dispatching."""
+    assert CHRONOS_BACKEND == "chronos"
+    assert CHRONOS_BACKEND_ALIASES == ("chronos-2", "chronos-3")
+    for alias in ("chronos", "chronos-2", "chronos-3", " Chronos-3 "):
+        assert is_chronos_backend(alias)
+    for other in ("flaml", "lgbm", "world_model", "", None):
+        assert not is_chronos_backend(other)
+
+
+def test_pipeline_family_is_read_from_the_class_name():
+    """Detection must work without importing chronos, so tests can stub it."""
+
+    class Chronos3Pipeline:
+        pass
+
+    class Chronos2Pipeline:
+        pass
+
+    assert _pipeline_family(Chronos3Pipeline()) == "chronos-3"
+    assert _pipeline_family(Chronos3Pipeline) == "chronos-3"
+    assert _pipeline_family(Chronos2Pipeline()) == "chronos-2"
+    assert _pipeline_family(None) == "chronos-2"
+
+
+def test_predict_raw_switches_off_the_chronos3_post_processing():
+    """Raw quantiles must be the model's own, as they are on the Chronos-2 path.
+
+    Chronos-3 clips negatives, snaps to integers and zero-fills all-missing
+    contexts by default; normet's de-weathering arithmetic expects the raw
+    levels, and a caller-supplied keyword still wins.
+    """
+
+    class Chronos3Pipeline:
+        kwargs: dict[str, object] = {}
+
+        def predict(self, inputs, **kwargs):
+            self.kwargs = kwargs
+            return [np.zeros((1, 3, kwargs["prediction_length"])) for _ in inputs]
+
+    est = ChronosEstimator(device="cpu")
+    pipe = Chronos3Pipeline()
+    est._pipeline = pipe
+    est._quantiles = np.asarray([0.1, 0.5, 0.9])
+
+    est._predict_raw([{}], horizon=4)
+    for key, value in _CHRONOS3_RAW_PREDICT_KWARGS.items():
+        assert pipe.kwargs[key] == value
+
+    pipe.kwargs = {}
+    est._predict_raw([{}], horizon=4, clip_nonnegative=True)
+    assert pipe.kwargs["clip_nonnegative"] is True
+    assert pipe.kwargs["snap_integers"] is _CHRONOS3_RAW_PREDICT_KWARGS["snap_integers"]
+
+
+def test_predict_raw_leaves_other_pipelines_alone():
+    """A Chronos-2 (or stub) pipeline must not receive Chronos-3 keywords."""
+
+    class Stub:
+        kwargs: dict[str, object] = {}
+
+        def predict(self, inputs, **kwargs):
+            self.kwargs = kwargs
+            return [np.zeros((1, 3, kwargs["prediction_length"])) for _ in inputs]
+
+    est = ChronosEstimator(device="cpu")
+    pipe = Stub()
+    est._pipeline = pipe
+    est._quantiles = np.asarray([0.1, 0.5, 0.9])
+
+    est._predict_raw([{}], horizon=4)
+    assert not set(_CHRONOS3_RAW_PREDICT_KWARGS) & set(pipe.kwargs)
+
+
+def test_finetune_defaults_to_the_chronos2_checkpoint():
+    """Chronos-3 cannot be fine-tuned, so the adapter default must stay Chronos-2."""
+    assert FINETUNE_MODEL == "amazon/chronos-2"
+
+
+def test_pipeline_for_finetune_reuses_a_loaded_checkpoint(monkeypatch):
+    class Chronos2Pipeline:
+        def fit(self, *args, **kwargs):
+            raise AssertionError("fit must not be called here")
+
+    sentinel = Chronos2Pipeline()
+
+    def _must_not_load(*args, **kwargs):
+        raise AssertionError("a matching loaded pipeline must be reused")
+
+    import normet.foundation.estimator as est_mod
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", _must_not_load)
+    est = ChronosEstimator(model_name=FINETUNE_MODEL, device="cpu")
+    est._pipeline = sentinel
+    assert est._pipeline_for_finetune(FINETUNE_MODEL) is sentinel
+
+
+def test_pipeline_for_finetune_loads_the_requested_checkpoint(monkeypatch):
+    loaded = []
+
+    class Chronos2Pipeline:
+        quantiles = np.asarray([0.1, 0.5, 0.9])
+
+        def fit(self, *args, **kwargs):
+            raise AssertionError("fit must not be called here")
+
+    def _fake_load(name, device, auto):
+        loaded.append((name, device))
+        return Chronos2Pipeline(), "cpu"
+
+    import normet.foundation.estimator as est_mod
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", _fake_load)
+    est = ChronosEstimator(model_name="amazon/chronos-3-small", device="cpu")
+    est._pipeline = object()
+    pipe = est._pipeline_for_finetune(FINETUNE_MODEL)
+    assert loaded == [(FINETUNE_MODEL, "cpu")]
+    assert isinstance(pipe, Chronos2Pipeline)
+    # A different checkpoint must not replace the estimator's own pipeline.
+    assert est.model_name == "amazon/chronos-3-small"
+
+
+def test_pipeline_for_finetune_refuses_a_pipeline_without_fit(monkeypatch):
+    """A Chronos-Bolt checkpoint loads but has no fit(); say so by name.
+
+    ``_pipeline_family`` only knows the two Chronos families, so a Bolt
+    pipeline would otherwise fail later with a bare AttributeError.
+    """
+
+    class ChronosBoltPipeline:
+        pass
+
+    import normet.foundation.estimator as est_mod
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (ChronosBoltPipeline(), "cpu"))
+    est = ChronosEstimator(model_name=FINETUNE_MODEL, device="cpu")
+    with pytest.raises(ValueError, match="no fit"):
+        est._pipeline_for_finetune("amazon/chronos-bolt-small")
+
+
+def test_pipeline_for_finetune_refuses_a_chronos3_checkpoint(monkeypatch):
+    class Chronos3Pipeline:
+        pass
+
+    import normet.foundation.estimator as est_mod
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (Chronos3Pipeline(), "cpu"))
+    est = ChronosEstimator(model_name=FINETUNE_MODEL, device="cpu")
+    with pytest.raises(ValueError, match="Chronos3Pipeline.fit"):
+        est._pipeline_for_finetune("amazon/chronos-3-small")
 
 
 def test_batch_size_cannot_be_zero():
@@ -705,6 +873,86 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
         assert calls == ["mps"]
     finally:
         monkey.undo()
+
+
+def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
+    """Chronos-3 loads on MPS and fails at the first forward pass, not at load.
+
+    The checkpoint keeps float64 tensors; MPS refuses them when the first
+    tensor is converted inside ``predict``. The loader must notice the pair
+    after loading, so the automatic path falls back instead of deferring the
+    TypeError into a Monte-Carlo run.
+    """
+    import normet.foundation.estimator as est_mod
+
+    calls: list[str] = []
+
+    class Chronos3Pipeline:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append(device_map)
+            return Chronos3Pipeline()
+
+    class Chronos2Pipeline:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append(device_map)
+            return Chronos2Pipeline()
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos3Pipeline))
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=True)
+        assert landed == "cpu" and isinstance(pipe, Chronos3Pipeline)
+        assert calls == ["mps", "cpu"]
+
+        calls.clear()
+        with pytest.raises(ValueError, match="float64"):
+            est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        assert calls == ["mps"]
+
+        calls.clear()
+        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos2Pipeline))
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
+        assert landed == "mps" and isinstance(pipe, Chronos2Pipeline)
+        assert calls == ["mps"]
+    finally:
+        monkey.undo()
+
+
+@needs_chronos
+def test_a_lora_adapter_directory_loads_through_the_chronos2_pipeline(tmp_path, monkeypatch):
+    """A LoRA folder carries adapter_config.json and no config.json.
+
+    BaseChronosPipeline dispatches through AutoConfig, which cannot recognise
+    that folder, so loading a fine-tuned adapter would fail without the check
+    that hands the directory to Chronos2Pipeline's PEFT path.
+    """
+    import chronos
+
+    import normet.foundation.estimator as est_mod
+
+    (tmp_path / "adapter_config.json").write_text("{}")
+    calls: list[tuple[str, str]] = []
+
+    class _Base:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            raise AssertionError("the generic loader cannot read an adapter directory")
+
+    class _AdapterPipe:
+        @staticmethod
+        def from_pretrained(name, device_map):
+            calls.append((str(name), device_map))
+            return _AdapterPipe()
+
+    monkeypatch.setattr(est_mod, "_import_foundation", lambda: (None, _Base))
+    monkeypatch.setattr(
+        chronos.Chronos2Pipeline, "from_pretrained", staticmethod(_AdapterPipe.from_pretrained)
+    )
+    pipe, landed = est_mod._load_pipeline_on(str(tmp_path), "cpu", auto=True)
+    assert isinstance(pipe, _AdapterPipe) and landed == "cpu"
+    assert calls == [(str(tmp_path), "cpu")]
 
 
 @needs_chronos
@@ -1574,3 +1822,57 @@ def test_counterfactual_calibrated_refuses_a_record_without_room(cf_record):
     short = cf_record.iloc[: 112 + 49]
     with pytest.raises(ConfigError, match="held-out span"):
         est.counterfactual(short, "value", short.index[112], validation_hours=16, calibrated=True)
+
+
+# ------------------------------------------------------- chronos-3 default path
+#
+# The default moved from Chronos-2 to Chronos-3-small. These use the real
+# Chronos-3 checkpoint; the Chronos-2 inference tests above stay pinned to their
+# calibration checkpoint so their numbers do not move with the default.
+
+
+@needs_chronos
+def test_chronos3_small_forecasts_through_the_generic_loader(
+    chronos3_pipeline, met_frame, chronos_device
+):
+    """The default checkpoint predicts raw quantiles with no post-processing."""
+    est = ChronosEstimator(
+        context_length=256,
+        prediction_length=24,
+        use_calendar=False,
+        device=chronos_device,
+    )
+    est._pipeline = chronos3_pipeline
+    est._quantiles = np.asarray(chronos3_pipeline.quantiles, dtype=float)
+    # Chronos-3 emits 103 quantile levels; Chronos-2 emits 21.
+    assert est._quantiles.size == 103
+
+    out = est.predict_quantiles(
+        met_frame.iloc[:800],
+        "value",
+        anchor=met_frame.index[700],
+        horizon=12,
+        covariates=["ws", "blh"],
+    )
+    assert len(out) == 12
+    assert list(out.columns) == ["q0.1", "q0.5", "q0.9"]
+    assert np.isfinite(out.to_numpy()).all()
+    # Raw levels are monotone across quantiles at every horizon step.
+    assert (out["q0.1"] <= out["q0.5"]).all()
+    assert (out["q0.5"] <= out["q0.9"]).all()
+
+
+@needs_chronos
+def test_chronos3_attention_attribution_refuses_with_a_clear_error(
+    chronos3_pipeline, met_frame, chronos_device
+):
+    """The white-box attention diagnostic reads Chronos-2's dataset class."""
+    from normet.foundation.operators import chronos_attention_attribution
+
+    est = ChronosEstimator(context_length=256, use_calendar=False, device=chronos_device)
+    est._pipeline = chronos3_pipeline
+    est._quantiles = np.asarray(chronos3_pipeline.quantiles, dtype=float)
+    with pytest.raises(ValueError, match="Chronos-2 diagnostic"):
+        chronos_attention_attribution(
+            est, met_frame.iloc[:800], "value", met_frame.index[700], horizon=12
+        )

@@ -175,9 +175,10 @@ nm.plot_uncertainty_bands(boot_bands, cutoff_date=cutoff_date)
 More on this step: {doc}`examples_scm_guide` (diagnostics, pre-trend tests, staggered
 adoption, inference) and {doc}`examples_scm` (Bayesian SCM).
 
-## Zero-shot de-weathering (Chronos-2)
+## Zero-shot de-weathering (Chronos-3)
 
-`normet[foundation]` wraps Amazon's Chronos-2 time-series foundation model.
+`normet[foundation]` wraps Amazon's Chronos-3 time-series foundation model
+(`amazon/chronos-3-small` by default; `model_name=` selects another checkpoint).
 Nothing is trained: the checkpoint conditions on the meteorology through its
 covariate channel and the weather is marginalised out by resampling, as in
 `normalise`. Useful when there is not enough history to train on, when a site
@@ -186,13 +187,13 @@ target's own record.
 
 ```python
 import pandas as pd
-from normet.foundation import Chronos2Estimator, to_regular_index
+from normet.foundation import ChronosEstimator, to_regular_index
 
 df = pd.read_csv("my_site.csv", parse_dates=["date"]).set_index("date").sort_index()
-df = to_regular_index(df)          # Chronos-2 reads position as time
+df = to_regular_index(df)          # Chronos reads position as time
 
 met = ["t2m", "blh", "u10", "v10"]
-est = Chronos2Estimator(met_covariates=met)
+est = ChronosEstimator(met_covariates=met)
 
 out = est.deweather(df, "PM2.5", met_features=met, n_samples=8, schema="normet")
 nm.normalise_plot(out, ci_low="q100", ci_high="q900")
@@ -206,13 +207,13 @@ an intervention and reports its own pre-intervention bias alongside the effect.
 The pipelines take the same backend switch:
 
 ```python
-out, estimator, df_prep = nm.do_all(df, target="PM2.5", backend="chronos-2",
+out, estimator, df_prep = nm.do_all(df, target="PM2.5", backend="chronos",
                                     covariates=met, variables_resample=met)
 
 # Meteorological decomposition works; method="emission" is refused, because the
 # trend rides in the target's own history rather than the covariate channel.
 parts = nm.decompose(df, target="PM2.5", method="meteorology",
-                     backend="chronos-2", covariates=met)
+                     backend="chronos", covariates=met)
 
 # One 768-D vector per site, describing how it behaves rather than where it is.
 vectors = nm.embed_multisite(df, site_col="site", target="PM2.5")
@@ -224,8 +225,8 @@ Three things decide whether this is the right tool for a given record:
   to condition on until then, so `deweather` seeds them with the observed values
   and the curves coincide there by construction. Give it years, not months.
 - **Every Monte-Carlo sample is a full forward pass**, so the sample count is far
-  smaller than the AutoML path's 300: `Chronos2Estimator.deweather` takes
-  `n_samples=20`, and the zero-shot pipeline path (`do_all(backend="chronos-2")`,
+  smaller than the AutoML path's 300: `ChronosEstimator.deweather` takes
+  `n_samples=20`, and the zero-shot pipeline path (`do_all(backend="chronos")`,
   via `resolve_n_samples`) defaults to 8. `device=None` picks CUDA, else Apple
   Silicon's Metal backend (`mps`), else the CPU; the CLI takes `--device` and the
   GUI has a **Device** selector.
@@ -234,7 +235,7 @@ Three things decide whether this is the right tool for a given record:
   far the forecast moves; below ~1% the model is autoregressing and its
   "normalised" series means nothing.
 
-`decompose`, `rolling` and `pdp` have no Chronos-2 equivalent — they are defined
+`decompose`, `rolling` and `pdp` have no Chronos equivalent — they are defined
 in terms of a fitted model's response surface. Full guide: {doc}`examples_foundation`.
 
 ## Advanced features

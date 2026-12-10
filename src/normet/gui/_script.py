@@ -13,6 +13,8 @@ from __future__ import annotations
 import ast
 from typing import Any
 
+from . import _chronos
+
 #: The functions a session script calls, as the command log writes them.
 KNOWN = (
     "build_model",
@@ -110,7 +112,7 @@ def config_from_calls(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
             c["target"] = args[1]
         if len(args) > 2 and isinstance(args[2], list):
             c["features"] = [v for v in args[2] if v not in CALENDAR]
-        c["backend"] = "chronos-2"
+        c["backend"] = _chronos.BACKEND
     norm = calls.get("normalise")
     if norm:
         if norm.get("variables_resample"):

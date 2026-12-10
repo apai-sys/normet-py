@@ -118,7 +118,7 @@ def test_do_all_dml_routes_to_dml_normalise(monkeypatch: pytest.MonkeyPatch) -> 
     [
         ({"normalise_method": "magic"}, "normalise_method"),
         ({"normalise_method": "dml", "cross_fit": True}, "cross_fit"),
-        ({"normalise_method": "dml", "backend": "chronos-2"}, "Chronos-2"),
+        ({"normalise_method": "dml", "backend": "chronos-2"}, "Chronos"),
         ({"block_mode": "bridge"}, "block_mode"),
         ({"block_mode": "markov"}, "block_hours"),
         ({"block_mode": "markov", "block_hours": 1}, "block_hours"),

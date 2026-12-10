@@ -55,7 +55,7 @@ about:
     for air quality time series. It wraps AutoML model training, Monte Carlo
     meteorological normalisation, and Synthetic Control Methods behind a
     high-level Python API, with optional CLI, MCP server, desktop GUI and
-    Chronos-2 foundation-model support.
+    Chronos foundation-model support.
   doc_url: https://github.com/apai-sys/normet-py/tree/main/docs
   dev_url: https://github.com/apai-sys/normet-py
   license: MIT

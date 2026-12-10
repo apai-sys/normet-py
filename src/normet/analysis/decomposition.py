@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError, ModelError
-from ..foundation.estimator import CHRONOS_BACKEND, resolve_n_samples
+from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend, resolve_n_samples
 from ..io.trajectory import is_trajectory_qc_column
 from ..model.predict import ml_predict
 from ..model.train import build_model, train_model
@@ -66,7 +66,7 @@ class DecomposeConfig:
     train_fraction: float = 0.75
     model_config: dict[str, Any] | None = None
     #: ``None`` resolves per backend: 300 for the AutoML backends, 8 for
-    #: Chronos-2, where each sample is a full transformer forward pass.
+    #: Chronos, where each sample is a full transformer forward pass.
     n_samples: int | None = None
     seed: int = DEFAULT_SEED
     n_cores: int | None = None
@@ -123,25 +123,25 @@ class DecomposeConfig:
     to ``prediction - emi_total``."""
     resample_df: pd.DataFrame | None = None
     """Pool the resampled variables are drawn from (default: ``df`` itself),
-    forwarded to every :func:`normalise` call. Not on the chronos-2 backend."""
+    forwarded to every :func:`normalise` call. Not on the chronos backend."""
     resample_pools: Mapping[str, pd.DataFrame] | None = None
     """Extra pools some variables are drawn from instead, forwarded to every
     :func:`normalise` call -- see :attr:`NormaliseConfig.resample_pools`. Not
-    on the chronos-2 backend."""
+    on the chronos backend."""
     conditional_on: Mapping[str, Any] | None = None
     """Filter on the ``resample_df`` pool, forwarded to every :func:`normalise`
-    call. Not on the chronos-2 backend."""
+    call. Not on the chronos backend."""
     stratify_by: str | Sequence[str] | None = None
     """Optional stratum column(s) forwarded to every :func:`normalise` call
     (e.g. ``"month"``, ``"season"``, ``"hour"``, or ``"traj_cluster"``) to
     prevent cross-season or cross-regime OOD extrapolation. In :func:`decom_emi`
     / :func:`decom_emi_shapley`, calendar strata (``"month"``/``"season"``,
     ``"weekday"``, ``"hour"``) are activated once the corresponding time
-    variable is fixed. Not on chronos-2."""
+    variable is fixed. Not on chronos."""
     conditional_k: int | None = None
     """Optional positive integer ``k`` for kNN on-manifold conditional resampling
     forwarded to :func:`normalise` (Conditional Shapley over fixed meteorological
-    features). Not on chronos-2."""
+    features). Not on chronos."""
     exact_base: bool = False
     """``decom_emi`` / ``decom_emi_shapley`` only. If True, evaluate the unfixed
     ``base`` baseline analytically as the single-pass pool mean (when no extra
@@ -167,7 +167,7 @@ class DecomposeConfig:
     """Whether ``df`` and ``model`` already live on the ``log1p`` scale (for
     example from :func:`normet.utils.prepare.log1p_target`)."""
     n_sensitivity_anchors: int = 1
-    """Chronos-2 sequential attribution only. Number of valid forecast anchors
+    """Chronos sequential attribution only. Number of valid forecast anchors
     to average covariate sensitivity over when ordering meteorological features
     (``1`` = latest accepted anchor, matching legacy single-anchor behaviour;
     ``> 1`` evenly spans valid anchors across the record)."""
@@ -822,13 +822,13 @@ def decompose(
     ):
         return _decompose_world_model(df=df, model=model, cfg=_cfg)
 
-    if _cfg.backend == CHRONOS_BACKEND:
+    if is_chronos_backend(_cfg.backend):
         if _cfg.method == "emission":
             raise ConfigError(
-                "method='emission' is not available on the chronos-2 backend. The "
+                "method='emission' is not available on the chronos backend. The "
                 "emission decomposition isolates the calendar components by resampling "
                 "date_unix / day_julian / weekday / hour, which works because an AutoML "
-                "model sees them as ordinary features. Chronos-2 conditions on the "
+                "model sees them as ordinary features. Chronos conditions on the "
                 "target's own history and deweather() never resamples history, so a "
                 "repeating calendar signal survives every draw -- the model reads it off "
                 "the past and takes nothing from the covariate. Measured covariate "
@@ -1033,18 +1033,18 @@ def _decompose_world_model(
 def _decom_met_zero_shot(
     df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
 ) -> pd.DataFrame:
-    """Meteorological decomposition on Chronos-2, one nested de-weathering per coalition.
+    """Meteorological decomposition on Chronos, one nested de-weathering per coalition.
 
     Structurally identical to :func:`decom_met` -- same ``groups`` /
     ``attribution`` options, same result columns. Only the inner call changes:
-    :meth:`Chronos2Estimator.deweather` in place of :func:`normalise`, because
+    :meth:`ChronosEstimator.deweather` in place of :func:`normalise`, because
     both answer the same question, "what would this series be with these
     covariates averaged over". ``deweather`` draws the weather from the frame
     itself, so ``resample_df`` / ``resample_pools`` / ``conditional_on`` /
     ``stratify_by`` / ``conditional_k`` are refused.
     """
     from ..foundation import (
-        Chronos2Estimator,
+        ChronosEstimator,
         ICNDesign,
         MetPool,
         add_calendar_covariates,
@@ -1083,8 +1083,8 @@ def _decom_met_zero_shot(
         refused.append(f"scale={cfg.scale!r}")
     if refused:
         raise ConfigError(
-            f"{', '.join(refused)} not available on the chronos-2 backend: "
-            "Chronos2Estimator.deweather draws the weather from the frame it is given."
+            f"{', '.join(refused)} not available on the chronos backend: "
+            "ChronosEstimator.deweather draws the weather from the frame it is given."
         )
     _attribution_method(cfg)  # before any weights are loaded
     work = df.copy()
@@ -1101,19 +1101,19 @@ def _decom_met_zero_shot(
     met = [c for c in (cfg.covariates or []) if c not in time_var_set and c in work.columns]
     if not met:
         raise ConfigError(
-            "the chronos-2 backend needs meteorological covariates to decompose: "
+            "the chronos backend needs meteorological covariates to decompose: "
             "pass covariates, excluding the time variables it cannot use"
         )
 
     indexed = to_indexed_frame(work)
-    est = model if isinstance(model, Chronos2Estimator) else None
+    est = model if isinstance(model, ChronosEstimator) else None
     if est is None:
         if model_path is not None:
-            est = Chronos2Estimator.load(model_path, device=mc.get("device"))
+            est = ChronosEstimator.load(model_path, device=mc.get("device"))
             if est.met_covariates is None:
                 est.met_covariates = list(met)
         else:
-            est = Chronos2Estimator(met_covariates=met, **mc)
+            est = ChronosEstimator(met_covariates=met, **mc)
             est._load_pipeline()
     est._check_index(indexed.index)
 
@@ -2371,10 +2371,8 @@ def cross_fit_decompose(
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     _validate_shared_options(_cfg)
 
-    if _cfg.backend == CHRONOS_BACKEND:
-        raise ConfigError(
-            "`cross_fit_decompose` applies to trained AutoML backends, not chronos-2."
-        )
+    if is_chronos_backend(_cfg.backend):
+        raise ConfigError("`cross_fit_decompose` applies to trained AutoML backends, not chronos.")
     if method not in ("emission", "meteorology", "emission_shapley"):
         raise ConfigError(
             f"Unsupported `method` {method!r}: expected 'meteorology', 'emission', or 'emission_shapley'."

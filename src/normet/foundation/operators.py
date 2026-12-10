@@ -1,6 +1,6 @@
-"""First-principles scientific operators built on Chronos-2.
+"""First-principles scientific operators built on Chronos.
 
-Combines Chronos-2's covariate-conditioned probabilistic kernel with normet's
+Combines Chronos's covariate-conditioned probabilistic kernel with normet's
 causal and atmospheric workflows:
 
 - :func:`chronos_scm` — zero-shot, covariate-conditioned synthetic control
@@ -20,7 +20,7 @@ causal and atmospheric workflows:
   (CRPS, pinball loss, PIT uniformity, interval coverage) with causal
   prefix-to-holdout conformal calibration.
 - :class:`CovariateSensitivityCallback` — HuggingFace ``TrainerCallback``
-  monitoring meteorological sensitivity during Chronos-2 fine-tuning.
+  monitoring meteorological sensitivity during Chronos fine-tuning.
 """
 
 from __future__ import annotations
@@ -41,9 +41,10 @@ from .calibration import (
 )
 from .chronos import ChronosEmbedder, _to_numpy_f32
 from .estimator import (
-    Chronos2Estimator,
+    ChronosEstimator,
     CounterfactualResult,
     InsufficientContextError,
+    _pipeline_family,
     to_regular_index,
 )
 
@@ -115,7 +116,7 @@ def _pivot_panel(
 
 
 def chronos_scm(
-    estimator: Chronos2Estimator,
+    estimator: ChronosEstimator,
     df: pd.DataFrame,
     *,
     date_col: str = "date",
@@ -134,7 +135,7 @@ def chronos_scm(
     rollout: str = "quantile",
     freq: str | None = None,
 ) -> CounterfactualResult:
-    """Zero-shot covariate-conditioned Synthetic Control with Chronos-2.
+    """Zero-shot covariate-conditioned Synthetic Control with Chronos.
 
     Pivots a long-format multi-unit panel into wide form and conditions the
     treated unit's pre- and post-cutoff trajectory on untreated donor outcomes
@@ -145,8 +146,8 @@ def chronos_scm(
 
     Parameters
     ----------
-    estimator : Chronos2Estimator
-        Zero-shot or fine-tuned Chronos-2 estimator.
+    estimator : ChronosEstimator
+        Zero-shot or fine-tuned Chronos estimator.
     df : pandas.DataFrame
         Long-format panel containing ``[date_col, unit_col, outcome_col]``.
     date_col, unit_col, outcome_col : str
@@ -178,7 +179,7 @@ def chronos_scm(
         pre-cutoff history before projecting.
     rollout : {"quantile", "median"}, default "quantile"
         Long-horizon rollout strategy forwarded to
-        :meth:`Chronos2Estimator.counterfactual`.
+        :meth:`ChronosEstimator.counterfactual`.
     freq : str, optional
         If provided, regularise the pivoted panel onto a uniform grid via
         :func:`~normet.foundation.estimator.to_regular_index`.
@@ -292,7 +293,7 @@ def select_donors_by_embedding(
     top_k: int | None = None,
     min_similarity: float | None = None,
 ) -> pd.DataFrame:
-    """Rank and filter synthetic-control donors using pre-cutoff Chronos-2 embeddings.
+    """Rank and filter synthetic-control donors using pre-cutoff Chronos embeddings.
 
     Restricts strictly to timestamps before ``cutoff_date`` so post-intervention
     outcomes never leak into donor selection.
@@ -413,7 +414,7 @@ def chronos_anomaly_scores(
     aci_gamma: float = 0.05,
     aci_window: int = 336,
 ) -> pd.DataFrame:
-    """Score per-timestamp anomalies conditioned on meteorology via Chronos-2.
+    """Score per-timestamp anomalies conditioned on meteorology via Chronos.
 
     Rolls non-overlapping (or ``stride``-stepped) blocks across ``df`` and scores
     each observed value against the model's meteorology-conditioned quantile
@@ -587,7 +588,7 @@ def detect_chronos_events(
     aci_gamma: float = 0.05,
     aci_window: int = 336,
 ) -> pd.DataFrame:
-    """Detect consecutive weather-conditioned anomalous intervals via Chronos-2.
+    """Detect consecutive weather-conditioned anomalous intervals via Chronos.
 
     Flags timestamps whose two-sided tail probability under the meteorology-
     conditioned forecast distribution satisfies ``tail_p <= alpha``, collapses
@@ -675,7 +676,7 @@ def detect_chronos_events(
 
 
 def _resolve_q_triple(
-    estimator: Chronos2Estimator, quantiles: Sequence[float]
+    estimator: ChronosEstimator, quantiles: Sequence[float]
 ) -> tuple[int, int, int]:
     """Return ``(lower_idx, median_idx, upper_idx)`` for ``quantiles``."""
     qs = sorted(float(q) for q in quantiles)
@@ -781,7 +782,7 @@ def _extract_attentions(
             output_attentions=True,
         )
     if out.enc_group_self_attn_weights is None or out.enc_time_self_attn_weights is None:
-        raise RuntimeError("Chronos-2 model did not return encoder attention weights")
+        raise RuntimeError("Chronos model did not return encoder attention weights")
 
     g_list = [_to_numpy_f32(w).astype(np.float64) for w in out.enc_group_self_attn_weights]
     t_list = [_to_numpy_f32(w).astype(np.float64) for w in out.enc_time_self_attn_weights]
@@ -792,7 +793,7 @@ def _extract_attentions(
 
 
 def chronos_attention_attribution(
-    estimator: Chronos2Estimator,
+    estimator: ChronosEstimator,
     df: pd.DataFrame,
     target: str,
     anchor: pd.Timestamp | str,
@@ -802,13 +803,17 @@ def chronos_attention_attribution(
     past_only_covariates: Sequence[str] | None = None,
     layers: str | int | Sequence[int] = "all",
 ) -> dict[str, Any]:
-    """Inspect Chronos-2 white-box group and temporal attention weights at ``anchor``.
+    """Inspect Chronos white-box group and temporal attention weights at ``anchor``.
 
     Runs one forward pass with ``output_attentions=True`` (upstream automatically
     enables eager attention without reloading weights) and aggregates how strongly
     the target's forecast output patch tokens attend across variables (autoregressive
     target self-attention vs past-only and known-future covariates) and across historical
     context patches.
+
+    Chronos-2 only: this is a white-box diagnostic over ``chronos.chronos2.dataset``
+    and the Chronos-2 encoder's attention outputs. A Chronos-3 estimator raises
+    ``ValueError``; construct it with ``model_name="amazon/chronos-2"`` to use this.
 
     Returns
     -------
@@ -848,6 +853,14 @@ def chronos_attention_attribution(
     )
 
     pipe = estimator._load_pipeline()
+    if _pipeline_family(pipe) == "chronos-3":
+        raise ValueError(
+            "Attention attribution is a white-box Chronos-2 diagnostic: it builds the "
+            "training-time Chronos2Dataset and reads the encoder's group/time attention "
+            "weights. Chronos3Pipeline has no dataset class and a different forward "
+            "signature, so construct the estimator with model_name='amazon/chronos-2' "
+            "to inspect attention."
+        )
     g_list, t_list, n_ctx_patches, n_out_patches, patch_in = _extract_attentions(
         pipe, item, estimator.context_length, len(future), len(row_meta)
     )
@@ -944,7 +957,7 @@ def _numeric_grid(
 
 
 def chronos_pdp(
-    estimator: Chronos2Estimator,
+    estimator: ChronosEstimator,
     df: pd.DataFrame,
     target: str,
     *,
@@ -956,7 +969,7 @@ def chronos_pdp(
     quantiles: Sequence[float] = (0.1, 0.5, 0.9),
     past_only_covariates: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Compute future-only in-context Partial Dependence curves with Chronos-2.
+    """Compute future-only in-context Partial Dependence curves with Chronos.
 
     Selects up to ``n_anchors`` evenly spaced forecast origins across ``df``, holds
     historical context fixed, intervenes on one known-future covariate across its
@@ -1618,7 +1631,7 @@ def chronos_backtest(
 
 
 class CovariateSensitivityCallback:
-    """Trainer callback monitoring meteorological sensitivity during Chronos-2 fine-tuning.
+    """Trainer callback monitoring meteorological sensitivity during Chronos fine-tuning.
 
     Periodically evaluates :func:`normet.foundation.estimator.covariate_sensitivity` on a
     held-out context window so fine-tuning can detect (and optionally early-stop) if
@@ -1674,7 +1687,7 @@ class CovariateSensitivityCallback:
         self._below_count = 0
 
     def _evaluate_model(self, model: Any, step: int) -> dict[str, float]:
-        probe = Chronos2Estimator(
+        probe = ChronosEstimator(
             context_length=self.context_length,
             prediction_length=self.prediction_length,
             met_covariates=self.met_features,
@@ -1731,7 +1744,7 @@ class CovariateSensitivityCallback:
         if pct < self.min_pct_shift:
             self._below_count += 1
             log.warning(
-                "Chronos-2 fine-tuning step %d: covariate sensitivity dropped to %.2f%% "
+                "Chronos fine-tuning step %d: covariate sensitivity dropped to %.2f%% "
                 "(threshold %.2f%%; streak %d/%d).",
                 step,
                 pct,

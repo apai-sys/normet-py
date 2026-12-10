@@ -231,6 +231,7 @@ from .foundation import (
     CalibratedEstimator,
     Chronos2Estimator,
     ChronosEmbedder,
+    ChronosEstimator,
     CounterfactualResult,
     CovariateSensitivityCallback,
     ICNDrawBank,
@@ -529,6 +530,7 @@ __all__ = [
     # --- Foundation Models (Chronos) ---
     "ChronosEmbedder",
     "Chronos2Estimator",
+    "ChronosEstimator",
     "AdaptiveConformalCalibrator",
     "CalibratedEstimator",
     "CovariateSensitivityCallback",

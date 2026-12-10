@@ -1065,7 +1065,7 @@ def _site_group_labels(df: Any, site_col: str, group_col: str) -> dict[str, str]
 def _embed_sites(params: dict[str, Any]) -> dict[str, Any]:
     """Embed every site's dynamics and score how separated they are.
 
-    ``embed_multisite`` gives one Chronos-2 vector per site; the silhouette
+    ``embed_multisite`` gives one Chronos vector per site; the silhouette
     curve asks how many groups of behaviour the space roughly carries and the
     projection lays the sites out for the eye. No membership and no
     recommended k leave this handler: the curve is a reading.
@@ -2986,7 +2986,7 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
 def _scm_similarity(params: dict[str, Any]) -> dict[str, Any]:
     """Every unit ranked by similarity to the treated one, pre-cutoff only.
 
-    ``method="embedding"`` embeds the pre-period with Chronos-2 (the Qt
+    ``method="embedding"`` embeds the pre-period with Chronos (the Qt
     window's ranking); ``method="jepa"`` ranks donors by their deweathered
     JEPA latent dynamics (:func:`normet.jepa_select_donors`), which needs the
     meteorological columns both for the latent model and the deweathering.
@@ -4101,7 +4101,7 @@ def _anomaly_scores(params: dict[str, Any]) -> dict[str, Any]:
     ``threshold``, when given, is written as a constant column: the chart's
     cut-off line travels with the file rather than living in the app's spin
     box, so a saved session reopens the strip exactly as it ran. The three
-    classical methods only; Chronos-2's conditional surprise is the events
+    classical methods only; Chronos's conditional surprise is the events
     job's own path, and its tail probability is not a k-scaled score.
     """
     import pandas as pd
@@ -4622,8 +4622,10 @@ def _pdp(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list[str], Any]:
-    """The working table as Chronos-2 takes it, and the estimator its pages name.
+def _chronos_input(
+    params: dict[str, Any], command: str, *, default_model: str | None = None
+) -> tuple[Any, str, list[str], Any]:
+    """The working table as Chronos takes it, and the estimator its pages name.
 
     The foundation API has no fitted archive: the display settings (device,
     window lengths, an optional saved checkpoint) describe the model, and the
@@ -4633,7 +4635,7 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
     """
     import pandas as pd
 
-    from normet.foundation import Chronos2Estimator, to_regular_index
+    from normet.foundation import DEFAULT_MODEL, Chronos2Estimator, to_regular_index
 
     path = str(params["path"])
     target = str(params.get("target") or "").strip()
@@ -4670,6 +4672,7 @@ def _chronos_input(params: dict[str, Any], command: str) -> tuple[Any, str, list
             estimator.prediction_length = int(prediction_length)
     else:
         estimator = Chronos2Estimator(
+            model_name=str(params.get("model_name") or default_model or DEFAULT_MODEL),
             met_covariates=met or None,
             device=device,
             context_length=int(context_length) if context_length else 2048,
@@ -4701,7 +4704,7 @@ def _chronos_layers(value: Any) -> str | int | list[int]:
 
 
 def _chronos_pdp(params: dict[str, Any]) -> dict[str, Any]:
-    """Future-only in-context partial dependence from the live Chronos-2 model.
+    """Future-only in-context partial dependence from the live Chronos model.
 
     No run archive: the forecast model itself is the function under study.
     The grid is each covariate's own quantile range at a few evenly spaced
@@ -4752,7 +4755,15 @@ def _chronos_attention(params: dict[str, Any]) -> dict[str, Any]:
     """
     import json
 
-    work, target, met, estimator = _chronos_input(params, "chronos-attention")
+    from normet.foundation import FINETUNE_MODEL
+
+    # Attention is a white-box Chronos-2 diagnostic, so the card's built-in
+    # checkpoint stays Chronos-2 even though de-weathering now defaults to
+    # Chronos-3-small; a saved Chronos-3 folder raises the estimator's clear
+    # error rather than silently returning nothing.
+    work, target, met, estimator = _chronos_input(
+        params, "chronos-attention", default_model=FINETUNE_MODEL
+    )
     horizon = params.get("horizon")
     anchor = str(params.get("anchor") or "").strip()
     if not anchor:
@@ -4931,7 +4942,7 @@ def _uncertainty(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _save_estimator(params: dict[str, Any]) -> dict[str, Any]:
-    """Write a Chronos-2 checkpoint folder the page can reuse or archive.
+    """Write a Chronos checkpoint folder the page can reuse or archive.
 
     The app keeps no live estimator between jobs: every run loads the folder
     named on its pages (or the built-in checkpoint) afresh. Saving is

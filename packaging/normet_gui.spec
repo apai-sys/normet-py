@@ -99,7 +99,7 @@ a = Analysis(
         # pulls in. xgboost opens it only for distributed GPU training and goes on
         # without it otherwise.
         "nvidia",
-        # Chronos-2 stays out of the installers: torch alone is ~300 MB. The app says
+        # The Chronos backend stays out of the installers: torch alone is ~300 MB. The app says
         # it is not installed; the pip install (normet[foundation]) has it.
         "torch", "chronos",
     ],

@@ -128,8 +128,8 @@ def anomaly_scores(
         Period for STL decomposition (e.g., 24 for hourly w/ daily cycle).
     seed : int, default=7654321
         Random seed for reproducible methods (IsolationForest).
-    estimator : Chronos2Estimator, optional
-        Pre-loaded Chronos-2 estimator when ``method="chronos"``.
+    estimator : ChronosEstimator, optional
+        Pre-loaded Chronos estimator when ``method="chronos"``.
     covariates, past_only_covariates, calibration, adaptive :
         Forwarded to :func:`normet.foundation.chronos_anomaly_scores` when
         ``method="chronos"``.
@@ -142,9 +142,9 @@ def anomaly_scores(
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
-        from ..foundation import Chronos2Estimator, chronos_anomaly_scores
+        from ..foundation import ChronosEstimator, chronos_anomaly_scores
 
-        est = estimator if estimator is not None else Chronos2Estimator()
+        est = estimator if estimator is not None else ChronosEstimator()
         scores_df = chronos_anomaly_scores(
             est,
             work,
@@ -248,9 +248,9 @@ def detect_events(
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
-        from ..foundation import Chronos2Estimator, detect_chronos_events
+        from ..foundation import ChronosEstimator, detect_chronos_events
 
-        est = estimator if estimator is not None else Chronos2Estimator()
+        est = estimator if estimator is not None else ChronosEstimator()
         return detect_chronos_events(
             est,
             work,

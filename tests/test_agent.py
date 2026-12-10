@@ -232,7 +232,7 @@ def test_start_tools_check_their_arguments(tools, tmp_path):
     with pytest.raises(ValueError, match="estimate"):
         tools.start_deweather("NO2", ["ws"], example="my1", estimate="bogus")
 
-    # Command assembly for start_deweather without actually running chronos-2 in CI
+    # Command assembly for start_deweather without actually running chronos in CI
     tools.store.submit = lambda kind, argv, label="": {
         "id": "job-dw",
         "state": "queued",
@@ -777,7 +777,7 @@ def test_chronos_impute_backtest_events_tools_and_readings(tools, tmp_path):
     imp_txt = tools.read_result(str(imp_csv), "impute")
     assert "imputed spans" in imp_txt and "mean interval width" in imp_txt
     caption, png = tools.figure(str(imp_csv), "imputation")
-    assert png[:4] == b"\x89PNG" and "Chronos-2" in caption
+    assert png[:4] == b"\x89PNG" and "Chronos" in caption
 
     bt_df = pd.DataFrame(
         {

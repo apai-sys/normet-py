@@ -11,7 +11,7 @@ this "may cause crashes or silently produce incorrect results".
 ``backends.lgb_backend._guard_macos_openmp`` and
 ``foundation.estimator._import_foundation``). On this project's macOS
 development environment the warning is not academic: after a LightGBM fit, a
-Chronos-2 forward pass segfaults inside an OpenMP parallel region, and the
+Chronos forward pass segfaults inside an OpenMP parallel region, and the
 whole test suite hangs or dies in ``tests/test_foundation_embedder.py``.
 Measured here with three libomp copies in one process (torch, sklearn's and
 Homebrew's), the failure is order-dependent and reproduces every time the
@@ -19,13 +19,13 @@ suite reaches the foundation tests after a LightGBM one.
 
 Capping PyTorch's intra-op pool at one thread is enough: a one-thread "team"
 does not cross the second runtime's barrier, and both libraries then run --
-``normalise``/``do_all`` (LightGBM) followed by Chronos-2 (torch) included.
+``normalise``/``do_all`` (LightGBM) followed by Chronos (torch) included.
 Re-importing torch is a no-op; ``normet`` therefore imports torch through
 :func:`import_torch` rather than calling ``import torch`` itself, so the cap is
 applied before the first parallel region wherever the first import happens.
 
 The cap is one line of behaviour with a performance cost -- a one-thread
-Chronos-2 forward pass is slower than a multi-threaded one -- so it is applied
+Chronos forward pass is slower than a multi-threaded one -- so it is applied
 only when a *second* OpenMP runtime is actually mapped into the process, and
 can be overridden:
 

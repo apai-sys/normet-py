@@ -1,25 +1,28 @@
-"""Chronos-2 embeddings for environmental time-series.
+"""Chronos embeddings for environmental time-series.
 
 Provides :class:`ChronosEmbedder`, a zero-shot latent representation extractor
 for atmospheric observation networks — station clustering, transfer learning,
 and node features for the graph models — plus noise-robust time derivatives for
 PDE loss constraints.
 
-Chronos-2 only
---------------
+Chronos-2 and Chronos-3
+-----------------------
 This module used to run on ``amazon/chronos-t5-base`` through
-:class:`chronos.ChronosPipeline`. The two model families do not share an
-``embed`` contract: Chronos-1 returns a single stacked
-``(batch, context_length, d_model)`` tensor, whereas Chronos-2 is patch-based
-and returns a *list* of ``(n_variates, n_patches, d_model)`` tensors, one per
-input series. Embeddings from the two families are not comparable either — they
-are different encoders — so a clustering built from a mix of both is
-meaningless. Chronos-1/Bolt checkpoints are therefore rejected at construction
-rather than silently producing a differently-shaped result, matching
-:class:`~normet.foundation.estimator.Chronos2Estimator`.
+:class:`chronos.ChronosPipeline`. The Chronos-1 family does not share an
+``embed`` contract: it returns a single stacked
+``(batch, context_length, d_model)`` tensor, whereas Chronos-2 and Chronos-3
+are patch-based and return a *list* of ``(n_variates, n_patches, d_model)``
+tensors, one per input series. Embeddings from different model families are
+not comparable either — they are different encoders — so a clustering built
+from a mix is meaningless. Chronos-1/Bolt checkpoints are therefore rejected at
+construction rather than silently producing a differently-shaped result,
+matching :class:`~normet.foundation.estimator.ChronosEstimator`.
 
-``d_model`` is 768 for ``amazon/chronos-2``, the same width the T5-base encoder
-produced, so downstream code that assumed 768-D vectors is unaffected.
+``d_model`` is 768 for ``amazon/chronos-2`` and ``amazon/chronos-3-small``,
+the width the T5-base encoder produced, so downstream code that assumed 768-D
+vectors is unaffected by the default switch. ``amazon/chronos-3-tiny`` is 384
+wide: selecting it changes the embedding shape, and downstream code that pins
+768 must not mix checkpoints.
 """
 
 from __future__ import annotations
@@ -42,7 +45,8 @@ from .estimator import (
 
 log = logging.getLogger(__name__)
 
-#: Encoder width of ``amazon/chronos-2``. Pinned by ``test_embedding_width``.
+#: Encoder width of ``amazon/chronos-2`` and ``amazon/chronos-3-small``.
+#: Pinned by ``test_embedding_width``. ``amazon/chronos-3-tiny`` is 384 wide.
 EMBED_DIM = 768
 
 
@@ -77,23 +81,24 @@ def _to_numpy_f32(tensor_or_array: Any) -> np.ndarray:
 
 
 class ChronosEmbedder:
-    """Zero-shot environmental context embeddings from Chronos-2.
+    """Zero-shot environmental context embeddings from the Chronos family.
 
     Extracts a 768-D temporal representation per station for unsupervised
     clustering, transfer learning and graph node features.
 
     Parameters
     ----------
-    model_name : str, default ``"amazon/chronos-2"``
-        Hugging Face identifier. ``chronos-t5-*`` / ``chronos-bolt-*``
-        checkpoints are rejected — see the module docstring.
+    model_name : str, default ``"amazon/chronos-3-small"``
+        Hugging Face identifier. Both the Chronos-2 and Chronos-3 families
+        share the per-series patch ``embed`` contract; ``chronos-t5-*`` /
+        ``chronos-bolt-*`` checkpoints are rejected — see the module docstring.
     device : str, optional
         ``"cuda"``/``"cpu"``. Auto-detected when omitted.
     min_coverage : float, default 0.1
         Minimum fraction of the context window that must carry observed values.
-        Chronos-2 masks NaNs rather than failing, so an all-missing series
+        Chronos masks NaNs rather than failing, so an all-missing series
         otherwise yields a confident-looking embedding of nothing. The bar is
-        lower than :class:`~normet.foundation.estimator.Chronos2Estimator`'s
+        lower than :class:`~normet.foundation.estimator.ChronosEstimator`'s
         0.25 because an embedding only has to summarise the history it was
         given, while a forecast has to extrapolate from it.
     """
@@ -117,7 +122,7 @@ class ChronosEmbedder:
         self._pipeline: Any = None
 
     def _load_model(self) -> Any:
-        """Lazy-load the Chronos-2 pipeline on first use."""
+        """Lazy-load the Chronos pipeline on first use."""
         if self._pipeline is not None:
             return self._pipeline
 
@@ -133,7 +138,7 @@ class ChronosEmbedder:
         """Cut or left-pad a series to exactly ``context_length`` points.
 
         Every series in a batch is normalised to the same length on purpose.
-        Chronos-2 left-pads ragged batches itself, which makes the patch count
+        A ragged batch is left-padded by the pipeline, which makes the patch count
         — and therefore the mean over the patch axis — depend on which *other*
         series happened to share the batch. Fixing the length up front makes a
         station's embedding a property of that station alone.
@@ -156,7 +161,7 @@ class ChronosEmbedder:
         if coverage < self.min_coverage:
             raise InsufficientContextError(
                 f"{label}: only {coverage:.1%} of the {window.size}-point context is "
-                f"observed (minimum {self.min_coverage:.0%}). Chronos-2 masks missing "
+                f"observed (minimum {self.min_coverage:.0%}). Chronos masks missing "
                 "values, so this would return an embedding of an empty series."
             )
 
@@ -197,9 +202,7 @@ class ChronosEmbedder:
             return np.asarray(arr, dtype=np.float32)
 
         if not use_reg_token:
-            raise ValueError(
-                "pooling='reg' requires a Chronos-2 checkpoint with use_reg_token=True"
-            )
+            raise ValueError("pooling='reg' requires a checkpoint with use_reg_token=True")
         if arr.ndim == 3:
             if arr.shape[1] < 2:
                 raise ValueError(
@@ -227,7 +230,7 @@ class ChronosEmbedder:
     ) -> np.ndarray:
         """Extract unpooled patch embeddings ``(n_patches, d_model)`` for ``series``.
 
-        Chronos-2 appends ``[REG]`` and a masked output patch token after the
+        The pipelines append ``[REG]`` and a masked output patch token after the
         context patches. By default those trailing special tokens are stripped so
         the row count equals the true context patch count; pass
         ``include_special_tokens=True`` to retain them.
@@ -251,7 +254,7 @@ class ChronosEmbedder:
         context_length: int = 2048,
         window: int = 2,
     ) -> pd.DataFrame:
-        """Detect structural regime transitions in latent Chronos-2 patch trajectories."""
+        """Detect structural regime transitions in latent Chronos patch trajectories."""
         win = int(window)
         if win < 1:
             raise ValueError(f"window must be >= 1, got {window}")
@@ -319,9 +322,10 @@ class ChronosEmbedder:
             1D history of concentrations. NaNs are masked by the model, not
             interpolated.
         context_length : int, default 2048
-            Most recent points to encode. 2048 is Chronos-2's native context.
+            Most recent points to encode. 2048 is the estimator's default context
+            (Chronos-3 accepts up to 32768, Chronos-2 8192).
         pooling : {"mean", "reg"}, default "mean"
-            ``"mean"`` averages across patch tokens; ``"reg"`` extracts Chronos-2's
+            ``"mean"`` averages across patch tokens; ``"reg"`` extracts the checkpoint's
             ``[REG]`` summary token embedding.
 
         Returns
@@ -347,9 +351,9 @@ class ChronosEmbedder:
         context_length: int = 2048,
         pooling: str = "mean",
     ) -> np.ndarray:
-        """Extract a joint multi-variate Chronos-2 embedding from aligned columns.
+        """Extract a joint multi-variate Chronos embedding from aligned columns.
 
-        Unlike embedding columns separately, Chronos-2 attends across all
+        Unlike embedding columns separately, the model attends across all
         stacked variates via group self-attention so co-varying pollutant and
         meteorology dynamics are encoded jointly.
         """
@@ -395,9 +399,9 @@ class ChronosEmbedder:
         context_length : int, default 2048
             Context window length, applied identically to every station.
         batch_size : int, default 32
-            Forwarded to Chronos-2, which does its own batching.
+            Forwarded to the pipeline, which does its own batching.
         pooling : {"mean", "reg"}, default "mean"
-            Patch pooling strategy (mean over tokens vs Chronos-2 ``[REG]`` token).
+            Patch pooling strategy (mean over tokens vs the checkpoint's ``[REG]`` token).
 
         Returns
         -------

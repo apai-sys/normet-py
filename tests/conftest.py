@@ -305,9 +305,25 @@ def chronos2_pipeline(chronos_device):
     Both foundation test modules hit the real checkpoint; re-reading ~500 MB of
     weights per module dominates runtime on a shared filesystem. The pipeline is
     stateless across calls, so sharing it is safe.
+
+    Pinned to Chronos-2 on purpose: the inference assertions (quantile levels,
+    attention weights, embedding values) were calibrated on this checkpoint.
+    ``DEFAULT_MODEL`` has since moved to Chronos-3-small; tests of the default
+    path load that through :func:`chronos3_pipeline` instead.
     """
     from chronos import Chronos2Pipeline
 
-    from normet.foundation.estimator import DEFAULT_MODEL
+    return Chronos2Pipeline.from_pretrained("amazon/chronos-2", device_map=chronos_device)
 
-    return Chronos2Pipeline.from_pretrained(DEFAULT_MODEL, device_map=chronos_device)
+
+@pytest.fixture(scope="session")
+def chronos3_pipeline(chronos_device):
+    """Load ``amazon/chronos-3-small`` once for the whole session.
+
+    Used by the tests that exercise the new default checkpoint. It is a separate
+    ~500 MB download from the Chronos-2 fixture, so only modules that assert on
+    Chronos-3 use it.
+    """
+    from chronos import BaseChronosPipeline
+
+    return BaseChronosPipeline.from_pretrained("amazon/chronos-3-small", device_map=chronos_device)

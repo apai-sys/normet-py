@@ -52,7 +52,7 @@ pip install "normet[data]"
 # CLI entry point
 pip install "normet[cli]"
 
-# Chronos-2 foundation model (zero-shot de-weathering, station embeddings)
+# Chronos-3 foundation model (zero-shot de-weathering, station embeddings)
 pip install "normet[foundation]"
 
 # MCP server for AI assistants (Claude Code, Claude Desktop, ...)
@@ -74,8 +74,8 @@ The full list, as declared in `pyproject.toml`:
 | `gui` | `PySide6-Essentials`, `pyarrow`, `openpyxl`, `xlrd` | The desktop app (`normet-gui`) |
 | `geo` | `shapely`, `pyshp` | Polygon and shapefile source regions for the HYSPLIT trajectory features |
 | `stats` | `statsmodels` | STL-based event detection (`method="stl_residual"`) |
-| `foundation` | `chronos-forecasting`, `torch` | Chronos-2 zero-shot de-weathering and embeddings |
-| `finetune` | `chronos-forecasting`, `torch`, `accelerate`, `peft` | Fine-tuning the Chronos-2 checkpoint (`peft` only for LoRA) |
+| `foundation` | `chronos-forecasting`, `torch` | Chronos-3 zero-shot de-weathering and embeddings |
+| `finetune` | `chronos-forecasting`, `torch`, `accelerate`, `peft` | Fine-tuning a Chronos-2 checkpoint (the default Chronos-3 has no `fit`; `peft` only for LoRA) |
 | `bayes` | `pymc`, `arviz` | Bayesian synthetic control |
 | `mcp` | `mcp` | The `normet-mcp` server for AI assistants |
 | `all` | all of the above | Everything except the `dev` and `docs` tooling |

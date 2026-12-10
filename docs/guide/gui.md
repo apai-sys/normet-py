@@ -35,17 +35,18 @@ Events, Uncertainty), then the separate steps Rolling and PDP. Model quality,
 and every other result, is summarised by a traffic-light verdict banner.
 
 Step 1 exposes the flaml estimator search list and a **Backend** selector — `flaml`,
-`lightgbm`, or `chronos-2` for the zero-shot path, which hides the training
+`lightgbm`, or `chronos` for the zero-shot path, which hides the training
 controls it has nothing to act on, reports a covariate-sensitivity verdict
 in place of the parity plot, and can **fine-tune** the checkpoint to the site
-(LoRA or full); Step 3's meteorological decomposition runs on either backend,
+(LoRA or full; fine-tuning loads a Chronos-2 checkpoint because Chronos-3 has
+no `fit`); Step 3's meteorological decomposition runs on either backend,
 by variable or by named group, with sequential or Shapley attribution; Step 2 lets you
 choose exactly which variables are resampled in the Monte-Carlo ("Met only" by
 default). Step 2's **engine** selector chooses standard Monte-Carlo
 (optionally with variance-reduced control variates and seam-free Markov-bridge
 block resampling), orthogonal Double-ML deweathering, conserved
 $\mathrm{O_x\text{–}NO_x}$ deweathering, or precursor-regime conditioning; on
-chronos-2 the in-context path takes a surprise weight and can save its raw
+the chronos backend the in-context path takes a surprise weight and can save its raw
 draws for later CPU-only re-aggregation (Draw bank Save/Load), and Step 3 can
 decompose in-context (`icn`) with a pairwise-interaction readout. Step 4's Rolling plot shows the overall rolling mean (± spread across
 overlapping windows), and an adjacent **Multi-scale decomposition** panel differences
@@ -136,7 +137,7 @@ spillover-adjusted `transport`), then run
 fit + diagnostics, placebo-in-space/time, jackknife/bootstrap uncertainty
 bands and the all-units batch — each with a p-value / fit-quality verdict.
 With the `foundation` extra, **Rank donors by similarity** embeds every unit's
-pre-cutoff record with Chronos-2 and ranks the others by how alike their
+pre-cutoff record with Chronos and ranks the others by how alike their
 dynamics are to the treated unit's, and can tick the top N as the donor pool.
 
 ## Transport Studio

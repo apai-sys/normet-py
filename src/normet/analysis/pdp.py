@@ -306,7 +306,7 @@ def pdp(
 
     Works with any registered backend (e.g. ``'flaml'``, ``'lightgbm'``)
     via the shared :func:`ml_predict` interface, or with a
-    :class:`~normet.foundation.Chronos2Estimator` via in-context future-only
+    :class:`~normet.foundation.ChronosEstimator` via in-context future-only
     interventions (:func:`~normet.foundation.chronos_pdp`).
 
     Parameters
@@ -316,7 +316,7 @@ def pdp(
     model : object
         Trained model with a `backend` attribute matching a registered
         backend and a predict interface supported by `ml_predict`, or a
-        :class:`~normet.foundation.Chronos2Estimator`.
+        :class:`~normet.foundation.ChronosEstimator`.
     var_list : List[str] | None
         Variables to compute PDP for. If None, use model feature names.
     training_only : bool, default True
@@ -345,18 +345,18 @@ def pdp(
     verbose : bool, default False
         If True, emit info logs.
     target : str | None, default None
-        Target column name when ``model`` is a ``Chronos2Estimator`` (defaults to
+        Target column name when ``model`` is a ``ChronosEstimator`` (defaults to
         ``model.target_col`` or ``"value"``).
     n_anchors : int, default 8
         Number of forecast origins averaged by :func:`chronos_pdp`.
     horizon : int | None, default None
-        Forecast horizon (steps) when ``model`` is a ``Chronos2Estimator``.
+        Forecast horizon (steps) when ``model`` is a ``ChronosEstimator``.
 
     Returns
     -------
     pandas.DataFrame
         Columns: ['variable', 'value', 'pdp_mean', 'pdp_std'] (plus ``pdp_lower``
-        and ``pdp_upper`` quantile bands for Chronos-2).
+        and ``pdp_upper`` quantile bands for Chronos).
     """
     # --- model type guard ---
     from ..world_model.latent_wm import SeparableWorldModel
@@ -375,17 +375,17 @@ def pdp(
 
     model_type = getattr(model, "backend", None)
     if not model_type or not backend_registry.has(model_type):
-        from ..foundation.estimator import Chronos2Estimator, to_indexed_frame
+        from ..foundation.estimator import ChronosEstimator, to_indexed_frame
         from ..foundation.operators import chronos_pdp
 
-        if isinstance(model, Chronos2Estimator):
+        if isinstance(model, ChronosEstimator):
             work = df if isinstance(df.index, pd.DatetimeIndex) else to_indexed_frame(df)
             target_col = (
                 target or model.target_col or ("value" if "value" in work.columns else None)
             )
             if target_col is None or target_col not in work.columns:
                 raise ValueError(
-                    "Cannot infer target column for Chronos2Estimator PDP; pass `target=`."
+                    "Cannot infer target column for ChronosEstimator PDP; pass `target=`."
                 )
             return chronos_pdp(
                 model,

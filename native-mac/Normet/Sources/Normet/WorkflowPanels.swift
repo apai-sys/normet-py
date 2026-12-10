@@ -977,7 +977,7 @@ struct NormaliseSetupCard: View {
         case "crossfit": language.text("Cross-fit (blocked)", "交叉拟合（分块）")
         case "ox": language.text("Ox–NOx", "Ox–NOx")
         case "regime": language.text("Regime", "体制条件")
-        case "chronos": language.text("Chronos-2 zero-shot", "Chronos-2 零样本")
+        case "chronos": language.text("Chronos zero-shot", "Chronos 零样本")
         default: language.text("Fast track", "快轨")
         }
     }
@@ -1006,8 +1006,8 @@ struct NormaliseSetupCard: View {
                 "以一次示踪物去气象化后的轨迹为条件对目标物去气象化，保留排放驱动的体制变化。")
         case "chronos":
             language.text(
-                "Nothing is trained: the Chronos-2 checkpoint conditions on the meteorology, which is marginalised by resampling. Needs the foundation extra.",
-                "无需训练：Chronos-2 检查点以气象为条件，再通过重采样把气象边缘化。需要 foundation 附加依赖。")
+                "Nothing is trained: the Chronos checkpoint conditions on the meteorology, which is marginalised by resampling. Needs the foundation extra.",
+                "无需训练：Chronos 检查点以气象为条件，再通过重采样把气象边缘化。需要 foundation 附加依赖。")
         default:
             model.resamplesAllTogether
                 ? language.text(
@@ -1231,7 +1231,7 @@ struct NormaliseSetupCard: View {
         }
     }
 
-    /// The Chronos-2 zero-shot controls: how the weather is marginalised, the
+    /// The Chronos zero-shot controls: how the weather is marginalised, the
     /// ICN options, the draw count, the device and the checkpoint to load.
     private var chronosControls: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1424,8 +1424,8 @@ struct NormaliseSetupCard: View {
             FormRow(
                 language.text("Checkpoint", "检查点"),
                 help: language.text(
-                    "The published Chronos-2 checkpoint, or a saved checkpoint or LoRA adapter directory to load in its place.",
-                    "默认使用内置 Chronos-2 检查点；也可改建或 LoRA 适配器目录。")
+                    "The published Chronos checkpoint, or a saved checkpoint or LoRA adapter directory to load in its place.",
+                    "默认使用内置 Chronos 检查点；也可改建或 LoRA 适配器目录。")
             ) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -1706,7 +1706,7 @@ struct NormaliseSetupCard: View {
     }
 }
 
-// MARK: - Chronos-2 backtest
+// MARK: - Chronos backtest
 
 /// The checkpoint's own verification: a rolling forecast of the record, scored
 /// as a distribution — CRPS, PIT and interval coverage, by forecast lead. The
@@ -2012,8 +2012,8 @@ struct DecomposePanel: View {
                 FormRow(
                     language.text("Engine", "引擎"),
                     help: language.text(
-                        "The Model page's backend fits its own model; Chronos-2 attributes in context, with nothing trained and the checkpoint conditioning on the meteorology.",
-                        "“模型”页的后端会自行拟合；Chronos-2 在上下文中归因，无需训练，由检查点以气象为条件。")
+                        "The Model page's backend fits its own model; Chronos attributes in context, with nothing trained and the checkpoint conditioning on the meteorology.",
+                        "“模型”页的后端会自行拟合；Chronos 在上下文中归因，无需训练，由检查点以气象为条件。")
                 ) {
                     Segments(
                         label: language.text("Engine", "引擎"),
@@ -2025,7 +2025,7 @@ struct DecomposePanel: View {
                                     ? language.text("World model", "世界模型")
                                     : language.text("AutoML", "AutoML")
                             ),
-                            ("chronos", language.text("Chronos-2 ICN", "Chronos-2 ICN")),
+                            ("chronos", language.text("Chronos ICN", "Chronos ICN")),
                         ])
                 }
             }
@@ -2112,8 +2112,8 @@ struct DecomposePanel: View {
                 ValueRow(
                     label: language.text("Training", "训练"),
                     value: language.text(
-                        "Nothing is trained: the Chronos-2 checkpoint attributes in context",
-                        "无需训练：由 Chronos-2 检查点在上下文中归因"))
+                        "Nothing is trained: the Chronos checkpoint attributes in context",
+                        "无需训练：由 Chronos 检查点在上下文中归因"))
                 FormRow(
                     language.text("Device", "设备"),
                     help: language.text(
@@ -2131,8 +2131,8 @@ struct DecomposePanel: View {
                 FormRow(
                     language.text("Checkpoint", "检查点"),
                     help: language.text(
-                        "The published Chronos-2 checkpoint, or a saved checkpoint or LoRA adapter directory.",
-                        "默认使用内置 Chronos-2 检查点；也可改建或 LoRA 适配器目录。")
+                        "The published Chronos checkpoint, or a saved checkpoint or LoRA adapter directory.",
+                        "默认使用内置 Chronos 检查点；也可改建或 LoRA 适配器目录。")
                 ) {
                     HStack(spacing: 8) {
                         FilePickRow(
@@ -2234,8 +2234,8 @@ struct DecomposePanel: View {
         default:
             model.decomposeChronos
                 ? language.text(
-                    "Attributes the meteorological response in context: future-only weather draws re-read by the Chronos-2 checkpoint, with nothing trained.",
-                    "在上下文中归因气象响应：仅干预未来的气象抽样由 Chronos-2 检查点重读，无需训练。")
+                    "Attributes the meteorological response in context: future-only weather draws re-read by the Chronos checkpoint, with nothing trained.",
+                    "在上下文中归因气象响应：仅干预未来的气象抽样由 Chronos 检查点重读，无需训练。")
                 : language.text(
                     "Attributes the signal to each meteorological variable.", "将信号归因到各个气象变量。")
         }
@@ -2519,7 +2519,7 @@ struct EventsPanel: View {
                         Text("IQR").tag("iqr")
                         Text(language.text("Isolation forest", "孤立森林")).tag("isolation")
                         Text(language.text("STL residual", "STL 残差")).tag("stl_residual")
-                        Text("Chronos-2").tag("chronos")
+                        Text("Chronos").tag("chronos")
                         Text("JEPA").tag("jepa")
                     }
                     .labelsHidden()
@@ -2732,8 +2732,8 @@ struct EventsPanel: View {
                 "去除季节与趋势分量，标记残差超过 k 倍稳健标准差的时刻。")
         case "chronos":
             return language.text(
-                "Chronos-2 forecasts each hour from the past with the ticked covariates, and flags where the series falls outside the alpha interval — a conditional, not a raw, anomaly.",
-                "Chronos-2 结合所选协变量由过去预测每一小时，序列落在 alpha 区间之外时标记——这是条件异常，而非原始异常。")
+                "Chronos forecasts each hour from the past with the ticked covariates, and flags where the series falls outside the alpha interval — a conditional, not a raw, anomaly.",
+                "Chronos 结合所选协变量由过去预测每一小时，序列落在 alpha 区间之外时标记——这是条件异常，而非原始异常。")
         case "jepa":
             return language.text(
                 "An action-conditioned latent model of the target and its weather; a row scores high where the meteorology does not explain the outcome. Scored in-sample on the working table, so it needs the table, a target and ticked covariates.",

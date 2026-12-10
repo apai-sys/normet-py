@@ -729,7 +729,7 @@ def trend_breaks_reading(res: Any, name: str = "series") -> str:
 
 
 def imputation_reading(df: pd.DataFrame) -> str:
-    """Chronos-2 gap imputation summary: imputed span count, filled fraction, and band width."""
+    """Chronos gap imputation summary: imputed span count, filled fraction, and band width."""
     for col in ("observed", "imputed", "is_imputed"):
         if col not in df.columns:
             raise ValueError(f"imputation table missing required column {col!r}")
@@ -774,7 +774,7 @@ def imputation_reading(df: pd.DataFrame) -> str:
 
 
 def backtest_reading(df: pd.DataFrame) -> str:
-    """Rolling probabilistic Chronos-2 backtest summary by lead step."""
+    """Rolling probabilistic Chronos backtest summary by lead step."""
     for col in ("lead", "crps"):
         if col not in df.columns:
             raise ValueError(f"backtest table missing required column {col!r}")
@@ -828,7 +828,7 @@ def backtest_reading(df: pd.DataFrame) -> str:
 
 
 def events_reading(df: pd.DataFrame) -> str:
-    """Detected anomalous episodes summary (Chronos-2 conditional or classical)."""
+    """Detected anomalous episodes summary (Chronos conditional or classical)."""
     if df.empty:
         return "Events: 0 anomalous episodes detected."
 

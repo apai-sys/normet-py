@@ -1,7 +1,7 @@
 """Step 1's box: backend, split, budget, seed, device -- and fine-tuning.
 
 Also the three questions the rest of the window asks about that box: which
-estimators are ticked, where Chronos-2 runs, and whether it is the backend in
+estimators are ticked, where Chronos runs, and whether it is the backend in
 use.  They read the box this mixin built, which is an attribute of the window.
 """
 
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -44,7 +45,7 @@ class TrainPanelMixin(QMainWindow):
         self.backend_combo.setToolTip(
             "flaml = AutoML search (uses the search trials below).\n"
             "lightgbm = LightGBM with random hyperparameter search.\n"
-            "chronos-2 = zero-shot foundation model; nothing is trained."
+            "chronos = zero-shot foundation model; nothing is trained."
         )
         chronos_ok, chronos_why = _chronos.chronos_availability()
         if not chronos_ok:
@@ -77,7 +78,7 @@ class TrainPanelMixin(QMainWindow):
         self._budget_values = {"flaml": 30, "lightgbm": 6}
         self._prev_backend = "flaml"
         # Parked value for the "Samples" spin box on the other side of the
-        # chronos-2 divide; see _train_backend_changed.
+        # chronos divide; see _train_backend_changed.
         self._norm_samples_parked = _chronos.DEFAULT_SAMPLES
         self._decom_samples_parked = _chronos.DEFAULT_SAMPLES
         self._norm_samples_is_chronos = False
@@ -112,7 +113,7 @@ class TrainPanelMixin(QMainWindow):
         self._seed_label = QLabel("Seed")
         form.addRow(self._seed_label, self.seed_spin)
         self._chronos_hint = hint_label(
-            "Chronos-2 is zero-shot — nothing is trained, so there is no budget, "
+            "Chronos is zero-shot — nothing is trained, so there is no budget, "
             "search space or train/test split. The first run downloads about "
             "500 MB of weights. Meteorology enters through the model's covariate "
             "channel; the ticked features below are what it sees."
@@ -123,7 +124,7 @@ class TrainPanelMixin(QMainWindow):
         self.device_combo = NoWheelComboBox()
         self.device_combo.addItems(["auto", "cpu", "cuda", "mps"])
         self.device_combo.setToolTip(
-            "Where Chronos-2 runs.\n"
+            "Where Chronos runs.\n"
             "auto: CUDA, else Apple Silicon (mps), else CPU.\n"
             "Every Monte-Carlo sample is a full forward pass, so this is the "
             "difference between minutes and hours."
@@ -199,7 +200,7 @@ class TrainPanelMixin(QMainWindow):
         )
         self.cv_button.clicked.connect(self._run_cv)
         form.addRow(self.cv_button)
-        # Chronos-2 only: adapt the loaded checkpoint to this site's own record.
+        # Chronos only: adapt the loaded checkpoint to this site's own record.
         self._ft_box = QWidget()
         ft = QFormLayout(self._ft_box)
         ft.setContentsMargins(0, 0, 0, 0)
@@ -213,6 +214,12 @@ class TrainPanelMixin(QMainWindow):
             "full: update all 119M parameters; overfits a single site's record more easily."
         )
         ft.addRow("Fine-tune", self.ft_mode)
+        self.ft_model = QLineEdit(_chronos.finetune_checkpoint())
+        self.ft_model.setToolTip(
+            "Checkpoint the fine-tune adapts. Chronos-3 has no fit(), so this\n"
+            "defaults to amazon/chronos-2; the returned model runs that checkpoint."
+        )
+        ft.addRow("Base checkpoint", self.ft_model)
         self.ft_steps = NoWheelSpinBox()
         self.ft_steps.setRange(1, 100_000)
         self.ft_steps.setValue(300)
@@ -221,9 +228,9 @@ class TrainPanelMixin(QMainWindow):
         )
         ft.addRow("Steps", self.ft_steps)
         self.ft_button = run_button(
-            "▶  Fine-tune Chronos-2",
+            "▶  Fine-tune Chronos",
             "Adapt the loaded checkpoint to this site's own record. The tuned weights\n"
-            "replace the model for this session; Load Chronos-2 again to go back.",
+            "replace the model for this session; Load Chronos again to go back.",
         )
         self.ft_button.clicked.connect(self._run_finetune)
         ft.addRow(self.ft_button)
@@ -243,7 +250,7 @@ class TrainPanelMixin(QMainWindow):
         """The budget row means search trials for both trained backends;
         the estimator checklist only applies to flaml's AutoML search.
 
-        Chronos-2 is zero-shot, so the whole training-control block — budget,
+        Chronos is zero-shot, so the whole training-control block — budget,
         estimator search space, train/test split, seed — has nothing to act on
         and is hidden rather than left to imply it does something.
         """
@@ -258,7 +265,7 @@ class TrainPanelMixin(QMainWindow):
         ):
             label.setVisible(not is_chronos)
             widget.setVisible(not is_chronos)
-        # Nothing retrains under chronos-2, so nothing folds forward either;
+        # Nothing retrains under chronos, so nothing folds forward either;
         # its check is the quantile backtest on the Model tab.
         self.cv_button.setVisible(not is_chronos)
         self._chronos_hint.setVisible(is_chronos)
@@ -267,9 +274,9 @@ class TrainPanelMixin(QMainWindow):
             self._chronos_norm_box.setVisible(is_chronos)
         self._device_label.setVisible(is_chronos)
         self.device_combo.setVisible(is_chronos)
-        self.train_button.setText("▶  Load Chronos-2" if is_chronos else "▶  Train model")
+        self.train_button.setText("▶  Load Chronos" if is_chronos else "▶  Train model")
         # A Monte-Carlo sample is a tree ensemble call under flaml/LightGBM and a
-        # 2048-context transformer forward pass under Chronos-2, so the sensible
+        # 2048-context transformer forward pass under Chronos, so the sensible
         # count differs by nearly two orders of magnitude. Swap the value when the
         # backend crosses that divide, parking the other side's so a user who set
         # it deliberately gets it back on the way over.
@@ -285,12 +292,12 @@ class TrainPanelMixin(QMainWindow):
             )
             self.decom_samples.setValue(restored)
             self._norm_samples_is_chronos = is_chronos
-        # Chronos-2 decomposes by meteorological variable only: the calendar
+        # Chronos decomposes by meteorological variable only: the calendar
         # components ride in the target's own history, which it never resamples.
         item = self.decom_method.model().item(0)
         item.setEnabled(not is_chronos)
         item.setToolTip(
-            "Not on chronos-2: it reads the calendar off the target's own history."
+            "Not on chronos: it reads the calendar off the target's own history."
             if is_chronos
             else ""
         )

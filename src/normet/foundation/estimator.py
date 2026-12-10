@@ -1,17 +1,26 @@
-"""Chronos-2 estimator for zero-shot de-weathering and counterfactual inference.
+"""Chronos estimator for zero-shot de-weathering and counterfactual inference.
 
-Implements :class:`Chronos2Estimator`, a covariate-conditioned wrapper around the
-Chronos-2 time-series foundation model that conforms to the normet estimator API:
+Implements :class:`ChronosEstimator` (kept available as ``Chronos2Estimator``
+for callers written before the Chronos-3 family existed), a covariate-conditioned wrapper around the Chronos-2 and Chronos-3
+time-series foundation models that conforms to the normet estimator API:
 
   - ``predict``            rolling covariate-conditioned point prediction (backend contract)
-  - ``predict_quantiles``  native probabilistic forecast (Chronos-2 emits 21 quantile levels)
+  - ``predict_quantiles``  native probabilistic forecast (Chronos-2 emits 21 quantile
+                           levels, Chronos-3 103; both are read through the same index)
   - ``deweather``          meteorological normalisation by marginalising the covariate channel
   - ``counterfactual``     business-as-usual projection across an intervention, with a
                            pre-intervention hold-out that reports its own bias
 
-Meteorology enters through Chronos-2's ``past_covariates`` / ``future_covariates``
+The default checkpoint is ``amazon/chronos-3-small``: on the DeWeatherBench
+Tier-1 dev stage-1 set (48 series, frozen ICN-v1 design) it cut paired RMSE by
+a median 2.58 points against Chronos-2 (46/48 series) and lifted weather
+removal by 4.47 points (45/48), at a similar per-call cost. ``amazon/chronos-2``
+remains a supported ``model_name`` and is the family fine-tuning adapts, because
+``Chronos3Pipeline.fit`` raises NotImplementedError as shipped.
+
+Meteorology enters through the ``past_covariates`` / ``future_covariates``
 channels. That is not optional book-keeping: on a 168 h hold-out at London
-N. Kensington (2019-03-01, a placebo window with no intervention) the same model
+N. Kensington (2019-03-01, a placebo window with no intervention) Chronos-2
 scores RMSE 8.15 ug/m3 with covariates and 47.67 ug/m3 without them. A univariate
 call is a forecast, not a de-weathering, and this class refuses to pretend otherwise.
 """
@@ -33,13 +42,46 @@ from .calibration import QuantileCalibration, calibrate_quantiles
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "amazon/chronos-2"
+DEFAULT_MODEL = "amazon/chronos-3-small"
+"""Checkpoint loaded when ``model_name`` is not given.
+
+Chronos-3-small is the measured sweet spot of the family on the DeWeatherBench
+Tier-1 dev stage-1 set (48 series, frozen ICN-v1 design): paired NRMSE 23.12 %
+against Chronos-2's 26.67 % and WRF 34.55 % against 24.43 %, at a comparable
+per-call cost. Chronos-3-base is statistically tied with it on the paired
+estimator at roughly twice the cost, and Chronos-3-tiny trades a little bias
+for speed, so small is the default.
+"""
+
+FINETUNE_MODEL = "amazon/chronos-2"
+"""Checkpoint fine-tuning adapts unless the caller names another one.
+
+``Chronos3Pipeline.fit`` raises NotImplementedError as shipped, so fine-tuning
+must start from a Chronos-2 checkpoint even though the de-weathering default is
+Chronos-3. The estimator's ``finetune`` / ``finetune_multisite`` methods take a
+``model_name`` argument to override this.
+"""
 
 #: ``backend`` value that switches the pipelines onto the zero-shot path.
 #:
 #: Deliberately *not* registered in ``normet.backends.backend_registry``: that
-#: registry's contract is train/save/load, and Chronos-2 does none of the three.
-CHRONOS_BACKEND = "chronos-2"
+#: registry's contract is train/save/load, and the Chronos estimators do none
+#: of the three. The value is model-agnostic; ``model_name`` picks the
+#: checkpoint.
+CHRONOS_BACKEND = "chronos"
+
+#: Backend spellings kept working from scripts written before the rename.
+#:
+#: ``"chronos-2"`` was the old canonical value; ``"chronos-3"`` was the
+#: natural spelling users tried. Both select exactly the same zero-shot path,
+#: so rejecting them would break callers for no behavioural difference.
+CHRONOS_BACKEND_ALIASES = ("chronos-2", "chronos-3")
+
+
+def is_chronos_backend(backend: str | None) -> bool:
+    """Whether *backend* selects the zero-shot Chronos path (canonical or alias)."""
+    return str(backend or "").strip().lower() in (CHRONOS_BACKEND, *CHRONOS_BACKEND_ALIASES)
+
 
 #: Monte-Carlo weather resamples for the zero-shot path.
 #:
@@ -52,11 +94,16 @@ def resolve_n_samples(n_samples: int | None, backend: str | None) -> int:
     """Fill in the Monte-Carlo sample count for *backend* when left unset."""
     if n_samples is not None:
         return int(n_samples)
-    return CHRONOS_DEFAULT_SAMPLES if backend == CHRONOS_BACKEND else 300
+    return CHRONOS_DEFAULT_SAMPLES if is_chronos_backend(backend) else 300
 
 
 def _import_foundation() -> tuple[Any, Any]:
-    """Return ``(torch, Chronos2Pipeline)`` or explain which extra is missing."""
+    """Return ``(torch, BaseChronosPipeline)`` or explain which extra is missing.
+
+    ``BaseChronosPipeline.from_pretrained`` dispatches on the checkpoint's
+    ``chronos_pipeline_class`` config field, so one loader serves the Chronos-2
+    and Chronos-3 families without a model-name list to keep in sync.
+    """
     import os
     import sys
 
@@ -69,14 +116,14 @@ def _import_foundation() -> tuple[Any, Any]:
         from ..utils._omp import import_torch
 
         torch = import_torch()
-        from chronos import Chronos2Pipeline
+        from chronos import BaseChronosPipeline
     except ImportError as err:  # pragma: no cover - depends on optional extra
         raise ImportError(
             "Chronos foundation dependencies not installed. "
             "Install with `pip install 'normet[foundation]'` "
             "(chronos-forecasting>=3.0 and torch>=2.7)."
         ) from err
-    return torch, Chronos2Pipeline
+    return torch, BaseChronosPipeline
 
 
 def resolve_device(requested: str | None = None) -> str:
@@ -106,18 +153,38 @@ def resolve_device(requested: str | None = None) -> str:
 
 
 def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, str]:
-    """Load a Chronos-2 pipeline, returning it with the device it actually landed on.
+    """Load a Chronos pipeline, returning it with the device it actually landed on.
+
+    ``model_name`` may name either family — a Chronos-2 checkpoint, a
+    Chronos-3 checkpoint, or a directory written by :meth:`ChronosEstimator.save`.
+    The generic loader reads the checkpoint's ``chronos_pipeline_class`` config
+    field and instantiates that pipeline, so the dispatch is upstream's, not a
+    name pattern maintained here. A LoRA adapter directory is the exception: it
+    carries ``adapter_config.json`` and no ``config.json``, so the generic
+    loader cannot recognise it; ``Chronos2Pipeline.from_pretrained`` checks for
+    the adapter first and wraps the base model in PEFT (the only family ``fit``
+    supports).
 
     An auto-picked accelerator is a guess, and MPS is the one that goes wrong:
-    it can refuse a dtype or an op that CUDA and the CPU both accept, and the
-    refusal surfaces at load time. Falling back to the CPU is right when *we*
-    chose the device; when the caller named one, torch's error is the answer
-    they asked for.
+    it can refuse a dtype or an op that CUDA and the CPU both accept, usually at
+    load time. Chronos-3 is the exception that loads and then fails: the
+    checkpoint keeps float64 tensors, and MPS raises ``Cannot convert a MPS
+    Tensor to float64 dtype`` only at the first forward pass. That case is
+    detected here and moved to the CPU, so the automatic path stays usable and
+    the failure is not deferred into a Monte-Carlo run. Falling back is right
+    when *we* chose the device; when the caller named one, the error is the
+    answer they asked for.
     """
-    _, Chronos2Pipeline = _import_foundation()
+    _, pipeline_cls = _import_foundation()
+
+    path = Path(model_name)
+    if path.is_dir() and (path / "adapter_config.json").is_file():
+        from chronos import Chronos2Pipeline
+
+        pipeline_cls = Chronos2Pipeline
 
     try:
-        return Chronos2Pipeline.from_pretrained(model_name, device_map=device), device
+        pipe = pipeline_cls.from_pretrained(model_name, device_map=device)
     except Exception:
         if not auto or device == "cpu":
             raise
@@ -128,7 +195,52 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
             device,
             exc_info=True,
         )
-        return Chronos2Pipeline.from_pretrained(model_name, device_map="cpu"), "cpu"
+        return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
+    if device == "mps" and _pipeline_family(pipe) == "chronos-3":
+        if not auto:
+            raise ValueError(
+                "Chronos-3 keeps float64 tensors that MPS cannot serve, and its first "
+                "forecast raises 'Cannot convert a MPS Tensor to float64 dtype'. Use "
+                "device='cpu' or 'cuda' for a Chronos-3 checkpoint."
+            )
+        log.warning(
+            "Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. "
+            "Pass device='cpu' to silence this.",
+            model_name,
+        )
+        return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
+    return pipe, device
+
+
+#: ``predict`` defaults that make a Chronos-3 forecast as raw as a Chronos-2 one.
+#:
+#: Chronos-3 ships with ``clip_nonnegative`` and ``snap_integers`` on and a
+#: zero fallback for all-missing contexts. The estimator never applied those on
+#: Chronos-2, so they are switched off here and the forecast stays the model's
+#: quantile output. ``symmetric_averaging`` keeps its default: it is the
+#: checkpoint's own recipe (a mirrored second pass averaged with the first) and
+#: part of what the model is, not a post-processing choice.
+_CHRONOS3_RAW_PREDICT_KWARGS: dict[str, Any] = {
+    "clip_nonnegative": False,
+    "snap_integers": False,
+    "nan_context_fallback": None,
+}
+
+
+def _pipeline_family(pipe: Any) -> str:
+    """Return ``"chronos-3"`` or ``"chronos-2"`` for a loaded pipeline.
+
+    Detected from the class name rather than an ``isinstance`` import so a
+    test fake with the same name exercises the same branch, and so ``chronos``
+    stays a lazy import. The pipeline class names are a stable public API.
+    """
+    # A class object is accepted as well as an instance, so the test fakes can
+    # pass either without a separate code path.
+    mro = pipe.__mro__ if isinstance(pipe, type) else type(pipe).__mro__
+    for cls in mro if pipe is not None else ():
+        if cls.__name__ == "Chronos3Pipeline":
+            return "chronos-3"
+    return "chronos-2"
 
 
 class InsufficientContextError(ValueError):
@@ -157,7 +269,7 @@ def to_regular_index(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
     """Reindex onto a gap-free grid, leaving the target missing where it was missing.
 
     Pipelines that *drop* incomplete rows rather than keeping them as NaN produce a
-    frame whose row count no longer equals its time span. Chronos-2 reads a series as
+    frame whose row count no longer equals its time span. The Chronos models read a series as
     uniformly spaced, so those rows get treated as consecutive: the diurnal cycle is
     compressed against the calendar covariates and the projection inflates. Reindexing
     restores the correspondence; the target's gaps stay NaN, which the model masks.
@@ -177,10 +289,10 @@ def to_regular_index(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
 
 
 def to_indexed_frame(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
-    """Put a normet-shaped frame on the gap-free DatetimeIndex Chronos-2 needs.
+    """Put a normet-shaped frame on the gap-free DatetimeIndex Chronos needs.
 
     :func:`normet.prepare_data` returns a ``date`` column, a ``value`` target and
-    a ``set`` label, and it *drops* rows with missing covariates. Chronos-2 reads
+    a ``set`` label, and it *drops* rows with missing covariates. The Chronos models read
     position as time, so those dropped hours are read as if they never happened
     and the series slides against its own calendar covariates. This moves ``date``
     to the index, rebuilds the grid via :func:`to_regular_index` so the holes come
@@ -223,7 +335,7 @@ def add_calendar_covariates(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _is_categorical(s: pd.Series) -> bool:
-    """True for a covariate Chronos-2 should encode as a category rather than a number.
+    """True for a covariate the pipeline encodes as a category rather than a number.
 
     Anything pandas does not call numeric -- ``object``, ``category``,
     ``string`` -- is a category. Booleans fall on the numeric side, which is
@@ -272,7 +384,7 @@ def to_normet_frame(
     downstream keys off that shape rather than off a type: :func:`normet.reporting.report`
     dispatches its automatic plot on ``{"observed", "normalised"}`` being present
     and picks the outermost ``qNNN`` columns as the shaded band, and
-    :func:`normet.normalise_plot` defaults to the same two names. Chronos-2 calls
+    :func:`normet.normalise_plot` defaults to the same two names. The pipeline calls
     its median ``dew_p50`` / ``counterfactual_p50``, so its output misses that
     dispatch entirely until it is renamed -- which is all this function does.
 
@@ -391,22 +503,24 @@ class CounterfactualResult:
         )
 
 
-class Chronos2Estimator:
-    """Covariate-conditioned Chronos-2 estimator for de-weathering and counterfactuals.
+class ChronosEstimator:
+    """Covariate-conditioned Chronos estimator for de-weathering and counterfactuals.
 
     Parameters
     ----------
-    model_name : str, default ``"amazon/chronos-2"``
-        Hugging Face identifier. Chronos-2 is patch-based with instance
-        normalisation; the earlier ``chronos-t5-*`` line tokenises values into
-        discrete bins and saturates outside the range seen in context, which is
-        the same failure mode that makes tree ensembles unusable for
-        extrapolation. Pointing this at a ``chronos-t5`` checkpoint therefore
-        disables covariate support and is rejected.
+    model_name : str, default ``"amazon/chronos-3-small"``
+        Hugging Face identifier. Both the Chronos-2 and Chronos-3 families are
+        patch-based with instance normalisation; the earlier ``chronos-t5-*``
+        line tokenises values into discrete bins and saturates outside the
+        range seen in context, which is the same failure mode that makes tree
+        ensembles unusable for extrapolation. Pointing this at a
+        ``chronos-t5`` checkpoint therefore disables covariate support and is
+        rejected. Chronos-3 checkpoints emit 103 native quantile levels
+        (Chronos-2 emits 21), read through the same nearest-level index.
     context_length : int, default 2048
-        Hours of history conditioned on. The checkpoint's native context is
-        8192 h; the pipeline default of 2048 h is what this class uses unless
-        overridden.
+        Hours of history conditioned on. Both checkpoints accept far more
+        (8192 h for Chronos-2, 32768 h for Chronos-3); the pipeline default of
+        2048 h is what this class uses unless overridden.
     prediction_length : int, default 168
         Default horizon (hours) for a single forward pass, and the stride used
         when rolling across a long series.
@@ -428,7 +542,7 @@ class Chronos2Estimator:
         lower it if a long context and many covariates exhaust the device.
     min_context_coverage : float, default 0.25
         Minimum fraction of the conditioning window that must carry observed
-        target values. Chronos-2 masks missing values rather than failing, so a
+        target values. Chronos masks missing values rather than failing, so a
         station whose record is empty across the context returns a plausible-looking
         forecast scaled to nothing. Below this fraction the single-anchor methods
         (:meth:`predict_quantiles`, :meth:`covariate_sensitivity`,
@@ -491,7 +605,7 @@ class Chronos2Estimator:
 
     @property
     def quantile_levels(self) -> np.ndarray:
-        """The quantile levels Chronos-2 emits natively."""
+        """The quantile levels the checkpoint emits natively (21 or 103)."""
         self._load_pipeline()
         assert self._quantiles is not None
         return self._quantiles
@@ -555,7 +669,7 @@ class Chronos2Estimator:
 
     @staticmethod
     def _clean(a: np.ndarray, fill: float) -> np.ndarray:
-        """Covariates must be finite; the target may contain NaN (Chronos-2 masks it)."""
+        """Covariates must be finite; the target may contain NaN (Chronos masks it)."""
         out = np.asarray(a, dtype=np.float32)
         return np.nan_to_num(out, nan=fill, posinf=fill, neginf=fill)
 
@@ -569,7 +683,7 @@ class Chronos2Estimator:
     ) -> dict[str, Any]:
         """One ``predict`` input dict: numeric covariates cleaned, categoricals left alone.
 
-        Chronos-2 encodes categorical covariates itself -- ``predict`` routes a
+        Chronos encodes categorical covariates itself -- ``predict`` routes a
         list of dicts through ``preprocess.from_list_of_dicts``, which reads a
         non-numeric column as a pandas ``category``, target-encodes it against
         the observed target, and maps the future values onto the categories seen
@@ -582,7 +696,7 @@ class Chronos2Estimator:
         about the station, not a value to impute.
 
         Columns listed in ``past_only_cols`` are placed in ``past_covariates``
-        only, leaving ``future_covariates`` restricted to ``cols`` (as Chronos-2
+        only, leaving ``future_covariates`` restricted to ``cols`` (as the pipeline
         requires: ``future_covariates`` must be a subset of ``past_covariates``).
         """
         all_past = list(dict.fromkeys([*cols, *past_only_cols]))
@@ -613,7 +727,7 @@ class Chronos2Estimator:
     def _check_index(index: pd.Index) -> None:
         """Reject a non-uniform time index rather than silently distorting the series.
 
-        Chronos-2 has no notion of timestamps -- it reads position as time. A frame
+        Chronos has no notion of timestamps -- it reads position as time. A frame
         whose rows skip missing hours is therefore read as if those hours never
         existed, which shifts every subsequent point earlier relative to its own
         calendar covariates. Measured on the UK network, feeding gap-dropped frames
@@ -628,12 +742,12 @@ class Chronos2Estimator:
             # record's oldest rows, and the frame is projected backwards.
             raise IrregularIndexError(
                 "time index is not increasing (the record is out of order); sort it "
-                "with df = df.sort_index() first -- Chronos-2 reads position as time."
+                "with df = df.sort_index() first -- Chronos reads position as time."
             )
         steps = np.diff(index.to_numpy("datetime64[ns]").astype("int64"))
         if len(np.unique(steps)) > 1:
             # A calendar frequency (month-end, quarter, year) is regular in
-            # position even though its steps differ in nanoseconds; Chronos-2's
+            # position even though its steps differ in nanoseconds; the model's
             # horizon counts steps, so those are as uniform as an hourly index.
             try:
                 calendar = pd.infer_freq(index)
@@ -645,13 +759,13 @@ class Chronos2Estimator:
             worst = pd.Timedelta(int(steps.max())).total_seconds() / 3600.0
             raise IrregularIndexError(
                 f"time index is not uniformly spaced ({gaps} irregular steps, largest "
-                f"{worst:.0f} h); Chronos-2 reads position as time, so gaps shift the "
+                f"{worst:.0f} h); Chronos reads position as time, so gaps shift the "
                 "series against its calendar covariates. Pass the frame through "
                 "normet.foundation.estimator.to_regular_index first."
             )
         if not bool(np.all(steps > 0)):
             raise IrregularIndexError(
-                "time index has duplicate timestamps; Chronos-2 reads position as "
+                "time index has duplicate timestamps; Chronos reads position as "
                 "time, so a repeated hour is read as the next hour."
             )
 
@@ -663,7 +777,7 @@ class Chronos2Estimator:
     def _check_context(self, target_hist: np.ndarray) -> None:
         """Refuse to project from a context that is mostly missing.
 
-        Chronos-2 masks NaNs in the target, so a context window that is empty or
+        Chronos masks NaNs in the target, so a context window that is empty or
         nearly so does not raise — it returns a forecast scaled to nothing. In one
         real case (Belfast Centre, whose record has a gap spanning the whole
         conditioning window) that produced a business-as-usual level of
@@ -738,7 +852,7 @@ class Chronos2Estimator:
     ) -> np.ndarray:
         """Forward passes for several ``(history, past, future)`` triples.
 
-        Chronos-2's ``predict`` takes a list of inputs sharing a horizon and a
+        The pipeline's ``predict`` takes a list of inputs sharing a horizon and a
         covariate schema, which is exactly what the resampled draws inside
         :meth:`deweather` are. Sending them together rather than one at a time is
         worth ~3x on a GPU and nothing on a single-threaded CPU, and leaves the
@@ -770,8 +884,14 @@ class Chronos2Estimator:
         """Every ``pipeline.predict`` call in this class goes through here.
 
         Returns one array per input, each ``(n_variates, n_quantiles, horizon)``
-        -- the shape Chronos-2 emits, kept whole so the multivariate paths can
-        read variates past the first.
+        -- the shape both pipeline families emit, kept whole so the multivariate
+        paths can read variates past the first.
+
+        Chronos-3 checkpoints default to clipping negatives, snapping to
+        integers and filling an all-missing context with zeros; none of that
+        existed on the Chronos-2 path, so those defaults are switched off here
+        (:data:`_CHRONOS3_RAW_PREDICT_KWARGS`) and the output stays the model's
+        own quantiles. A caller-supplied keyword wins.
 
         ``cross_learning`` puts every task in a batch into one group, so the
         model may share information across them. Two consequences follow from
@@ -782,6 +902,9 @@ class Chronos2Estimator:
         drifts from what the model saw in pretraining.
         """
         pipe = self._load_pipeline()
+        if _pipeline_family(pipe) == "chronos-3":
+            for key, value in _CHRONOS3_RAW_PREDICT_KWARGS.items():
+                predict_kwargs.setdefault(key, value)
         out: list[np.ndarray] = []
         for s in range(0, len(inputs), self.batch_size):
             if predict_kwargs:
@@ -802,8 +925,8 @@ class Chronos2Estimator:
 
     # ------------------------------------------------------------ public API
 
-    def fit(self, X: pd.DataFrame | np.ndarray, y: pd.Series | np.ndarray) -> Chronos2Estimator:
-        """Record column metadata. Chronos-2 is zero-shot: no parameters are trained."""
+    def fit(self, X: pd.DataFrame | np.ndarray, y: pd.Series | np.ndarray) -> ChronosEstimator:
+        """Record column metadata. The Chronos estimator is zero-shot: nothing is trained."""
         if isinstance(y, pd.Series) and isinstance(y.name, str):
             self.target_col = y.name
         if isinstance(X, pd.DataFrame):
@@ -897,7 +1020,7 @@ class Chronos2Estimator:
     ) -> dict[str, pd.DataFrame]:
         """Forecast several target series that share a frame, as one joint task.
 
-        Chronos-2 accepts a 2-D target of shape ``(n_variates, history)`` and
+        Chronos accepts a 2-D target of shape ``(n_variates, history)`` and
         attends across the variates, so the species measured at one site --
         or a site and its neighbours, once they are columns of one frame --
         are predicted together rather than one at a time. What this buys over
@@ -1068,12 +1191,45 @@ class Chronos2Estimator:
             for i, name in enumerate(names)
         }
 
+    def _pipeline_for_finetune(self, model_name: str) -> Any:
+        """Load (or reuse) the checkpoint fine-tuning will adapt.
+
+        ``Chronos3Pipeline.fit`` raises NotImplementedError as shipped, so a
+        Chronos-3 checkpoint is refused here with the checkpoint to use instead
+        rather than a bare upstream error. Reusing an already-loaded pipeline
+        when the names match avoids a second copy of the weights; a different
+        checkpoint is loaded alongside, leaving this estimator untouched.
+        """
+        if self.model_name == model_name and self._pipeline is not None:
+            pipe = self._pipeline
+        else:
+            auto = self.device is None
+            self.device = resolve_device(self.device)
+            pipe, self.device = _load_pipeline_on(model_name, self.device, auto)
+            if self.model_name == model_name:
+                self._pipeline = pipe
+                self._quantiles = np.asarray(pipe.quantiles, dtype=float)
+        if _pipeline_family(pipe) == "chronos-3":
+            raise ValueError(
+                f"{model_name!r} is a Chronos-3 checkpoint; Chronos3Pipeline.fit() is "
+                "not implemented, so it cannot be fine-tuned. Pass a Chronos-2 checkpoint "
+                f"through model_name (for example {FINETUNE_MODEL!r})."
+            )
+        if not hasattr(pipe, "fit"):
+            raise ValueError(
+                f"{model_name!r} loaded a {type(pipe).__name__}, which has no fit(); only "
+                "a Chronos-2 checkpoint can be fine-tuned. Pass one through model_name "
+                f"(for example {FINETUNE_MODEL!r})."
+            )
+        return pipe
+
     def finetune(
         self,
         df: pd.DataFrame,
         target: str,
         *,
         mode: str = "lora",
+        model_name: str | None = None,
         prediction_length: int | None = None,
         covariates: Sequence[str] | None = None,
         past_only_covariates: Sequence[str] | None = None,
@@ -1086,7 +1242,7 @@ class Chronos2Estimator:
         min_past: int | None = None,
         callbacks: Sequence[Any] | None = None,
         **trainer_kwargs: Any,
-    ) -> Chronos2Estimator:
+    ) -> ChronosEstimator:
         """Adapt the checkpoint to one site's own record and return a new estimator.
 
         Everything else in this class is zero-shot: the pretrained weights are
@@ -1113,6 +1269,12 @@ class Chronos2Estimator:
             alone; ``"full"`` updates every parameter. LoRA is the default
             because a single station's record is small next to a 119M-parameter
             model, which is the setting full fine-tuning overfits.
+        model_name : str, optional
+            Checkpoint to adapt. Defaults to :data:`FINETUNE_MODEL`
+            (``amazon/chronos-2``): ``Chronos3Pipeline.fit`` raises
+            NotImplementedError as shipped, so Chronos-3 checkpoints cannot be
+            fine-tuned. The returned estimator runs ``model_name``, not
+            necessarily this estimator's own checkpoint.
         prediction_length : int, optional
             Horizon to fine-tune for. Defaults to :attr:`prediction_length`, so
             the adapted model is trained for the horizon it will be asked about.
@@ -1147,7 +1309,7 @@ class Chronos2Estimator:
 
         Returns
         -------
-        Chronos2Estimator
+        ChronosEstimator
             A new estimator holding the fine-tuned pipeline, configured
             identically to this one.
 
@@ -1162,6 +1324,7 @@ class Chronos2Estimator:
             [df],
             target,
             mode=mode,
+            model_name=model_name,
             prediction_length=prediction_length,
             covariates=covariates,
             past_only_covariates=past_only_covariates,
@@ -1182,6 +1345,7 @@ class Chronos2Estimator:
         target: str,
         *,
         mode: str = "lora",
+        model_name: str | None = None,
         prediction_length: int | None = None,
         covariates: Sequence[str] | None = None,
         past_only_covariates: Sequence[str] | None = None,
@@ -1194,13 +1358,18 @@ class Chronos2Estimator:
         min_past: int | None = None,
         callbacks: Sequence[Any] | None = None,
         **trainer_kwargs: Any,
-    ) -> Chronos2Estimator:
+    ) -> ChronosEstimator:
         """Adapt the checkpoint jointly across several site frames and return a new estimator.
 
         Domain-adaptive fine-tuning (DAFT) across multiple stations shares the
         common meteorological response without overfitting a single site's
         short record. The original estimator is left on its pretrained weights.
+
+        ``model_name`` selects the checkpoint to adapt (default
+        :data:`FINETUNE_MODEL`, ``amazon/chronos-2``). Chronos-3 checkpoints
+        cannot be fine-tuned as shipped; see :meth:`finetune`.
         """
+        target_model = model_name or FINETUNE_MODEL
         if mode not in ("lora", "full"):
             raise ValueError(f"mode must be 'lora' or 'full', got {mode!r}")
         if min_past is not None and int(min_past) < 1:
@@ -1263,7 +1432,7 @@ class Chronos2Estimator:
         total_rows = sum(len(f) for f in seq)
         log.info(
             "Fine-tuning %s (%s) on %d series (%d rows) for horizon %d, %d steps at lr %g",
-            self.model_name,
+            target_model,
             mode,
             len(seq),
             total_rows,
@@ -1276,7 +1445,7 @@ class Chronos2Estimator:
             fit_kwargs["min_past"] = int(min_past)
         if callbacks is not None:
             fit_kwargs["callbacks"] = list(callbacks)
-        pipe = self._load_pipeline()
+        pipe = self._pipeline_for_finetune(target_model)
         tuned = pipe.fit(
             inputs,
             prediction_length=horizon,
@@ -1291,8 +1460,8 @@ class Chronos2Estimator:
             **fit_kwargs,
         )
 
-        out = Chronos2Estimator(
-            model_name=self.model_name,
+        out = ChronosEstimator(
+            model_name=target_model,
             prediction_length=self.prediction_length,
             context_length=self.context_length,
             met_covariates=cols,
@@ -1309,7 +1478,7 @@ class Chronos2Estimator:
         return out
 
     def save(self, path: str | Path) -> Path:
-        """Persist the loaded or fine-tuned Chronos-2 pipeline and estimator metadata.
+        """Persist the loaded or fine-tuned Chronos pipeline and estimator metadata.
 
         Saves the HuggingFace / PEFT model directory via ``save_pretrained``
         alongside a ``normet_estimator.json`` sidecar so :meth:`load` restores
@@ -1317,7 +1486,7 @@ class Chronos2Estimator:
         window configuration.
         """
         if self._pipeline is None:
-            raise RuntimeError("No Chronos-2 pipeline is loaded to save. Load or finetune() first.")
+            raise RuntimeError("No Chronos pipeline is loaded to save. Load or finetune() first.")
         dest = Path(path)
         dest.mkdir(parents=True, exist_ok=True)
         self._pipeline.save_pretrained(dest)
@@ -1340,11 +1509,11 @@ class Chronos2Estimator:
         return dest
 
     @classmethod
-    def load(cls, path: str | Path, *, device: str | None = None) -> Chronos2Estimator:
-        """Load a saved :class:`Chronos2Estimator` directory or PEFT LoRA adapter."""
+    def load(cls, path: str | Path, *, device: str | None = None) -> ChronosEstimator:
+        """Load a saved :class:`ChronosEstimator` directory or PEFT LoRA adapter."""
         src = Path(path)
         if not src.exists():
-            raise FileNotFoundError(f"Saved Chronos-2 estimator directory not found: {src}")
+            raise FileNotFoundError(f"Saved Chronos estimator directory not found: {src}")
         meta_path = src / "normet_estimator.json"
         meta: dict[str, Any] = {}
         if meta_path.exists():
@@ -1426,7 +1595,7 @@ class Chronos2Estimator:
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Rolling covariate-conditioned point prediction over a whole frame.
 
-        Implements the normet backend contract so Chronos-2 can stand in for a
+        Implements the normet backend contract so a Chronos estimator can stand in for a
         tree backend. ``X`` must be datetime-indexed and carry the target column
         recorded by :meth:`fit` (or named ``value``); the first
         :attr:`context_length` rows are seeded with the observed values, as they
@@ -1673,7 +1842,7 @@ class Chronos2Estimator:
         quantiles: Sequence[float] | None = None,
         past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Jointly normalise co-varying targets via Chronos-2 multivariate inference."""
+        """Jointly normalise co-varying targets via Chronos multivariate inference."""
         from .in_context import normalise_in_context_multivariate as _nic_mv
 
         return _nic_mv(
@@ -1702,7 +1871,7 @@ class Chronos2Estimator:
         cross_learning: bool = True,
         past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Normalise a multi-site network jointly via Chronos-2 cross-learning."""
+        """Normalise a multi-site network jointly via Chronos cross-learning."""
         from .in_context import normalise_in_context_multisite as _nic_ms
 
         return _nic_ms(
@@ -1789,7 +1958,7 @@ class Chronos2Estimator:
         intervention not happened". Post-intervention observations are never fed
         back as context — doing so would leak the intervention into its own
         counterfactual — so long horizons either roll forward on the model's own
-        median (``rollout="median"``) or use Chronos-2's native multi-patch /
+        median (``rollout="median"``) or use the model's native multi-patch /
         quantile-branching horizon rollout (``rollout="quantile"``).
 
         Before projecting, the same machinery is run on ``validation_hours`` of
@@ -1836,7 +2005,7 @@ class Chronos2Estimator:
         rollout : {"median", "quantile"}, default "median"
             ``"median"`` steps block-by-block feeding the predicted median back
             as pseudo-history (unchanged default). ``"quantile"`` invokes
-            Chronos-2's native multi-patch projection (and built-in quantile
+            the model's native multi-patch projection (and built-in quantile
             unrolling beyond ``model_prediction_length``) in one call, avoiding
             uncertainty collapse over multi-block horizons.
         """
@@ -2006,7 +2175,7 @@ class Chronos2Estimator:
     ) -> dict[str, CounterfactualResult]:
         """Joint multivariate counterfactual BAU projection across correlated species.
 
-        Stacks ``targets`` as a 2-D ``(n_variates, T)`` history so Chronos-2
+        Stacks ``targets`` as a 2-D ``(n_variates, T)`` history so the model
         attends across species via group self-attention while projecting across
         ``intervention_date`` conditioned on shared weather and optional
         pre-cutoff ``past_only_covariates``. Returns one :class:`CounterfactualResult`
@@ -2223,9 +2392,9 @@ class Chronos2Estimator:
         q_index: dict[float, int],
         calibration: QuantileCalibration | None = None,
     ) -> dict[float, np.ndarray]:
-        """Project across ``horizon_frame`` in one Chronos-2 call.
+        """Project across ``horizon_frame`` in one Chronos call.
 
-        Uses Chronos-2's native multi-patch horizon (up to 1024 steps in one
+        Uses the model's native multi-patch horizon (up to 1024 steps in one
         forward pass) and its built-in 9-path quantile-branching unroller beyond
         that, avoiding the uncertainty collapse caused by rolling forward only
         the median point forecast.
@@ -2530,3 +2699,8 @@ class Chronos2Estimator:
             calibrate=calibrate,
             calibration_frac=calibration_frac,
         )
+
+
+#: Name kept for callers written before the Chronos-3 family existed. The class
+#: now serves both families; ``model_name`` selects the checkpoint.
+Chronos2Estimator = ChronosEstimator

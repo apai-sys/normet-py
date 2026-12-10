@@ -299,7 +299,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Start a zero-shot Chronos-2 de-weathering job (default future-only 'icn'
+        """Start a zero-shot Chronos de-weathering job (default future-only 'icn'
         or legacy 'deweather') conditioning on `met_vars`. surprise_tau gates
         anchor draws by exp(-(err/tau)^2); save_bank writes the raw ICN draw
         bank (bank.joblib) for offline re-aggregation, and bank_path re-aggregates
@@ -494,7 +494,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         label: str = "",
     ) -> str:
         """Start a job: in-context group-Shapley decomposition of observed minus
-        counterfactual with Chronos-2, batched over common-random-number weather
+        counterfactual with Chronos, batched over common-random-number weather
         draws. groups maps a physical group name to its columns; interactions=True
         also writes pairwise Grabisch-Roubens indices. Writes icn_decomposition.csv
         (and icn_interactions.csv); poll normet_job_status."""
@@ -652,7 +652,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Start a Chronos-2 covariate-conditioned gap imputation job. Writes
+        """Start a Chronos covariate-conditioned gap imputation job. Writes
         imputed.csv; poll normet_job_status."""
         return t.start_impute(
             target,
@@ -683,7 +683,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Start a Chronos-2 rolling probabilistic backtest job (CRPS, pinball,
+        """Start a Chronos rolling probabilistic backtest job (CRPS, pinball,
         PIT, empirical coverage by lead). Writes backtest.csv; poll
         normet_job_status."""
         return t.start_backtest(
@@ -719,7 +719,7 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         label: str = "",
     ) -> str:
         """Start an anomaly/event detection job (method 'iqr', 'isolation',
-        'stl_residual', or conditional Chronos-2 'chronos' with optional ACI
+        'stl_residual', or conditional Chronos 'chronos' with optional ACI
         `adaptive=True`). Writes events.csv; poll normet_job_status."""
         return t.start_events(
             value_col,

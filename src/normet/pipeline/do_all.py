@@ -29,6 +29,8 @@ from ..analysis.normalise import (
 from ..core.exceptions import ConfigError, DataError
 from ..foundation.estimator import (
     CHRONOS_BACKEND,
+    CHRONOS_BACKEND_ALIASES,
+    is_chronos_backend,
     resolve_n_samples,
 )
 from ..model.train import build_model, train_model
@@ -48,7 +50,15 @@ from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_w
 
 log = get_logger(__name__)
 
-__all__ = ["CHRONOS_BACKEND", "SingleConfig", "UncConfig", "do_all", "do_all_unc"]
+__all__ = [
+    "CHRONOS_BACKEND",
+    "CHRONOS_BACKEND_ALIASES",
+    "SingleConfig",
+    "UncConfig",
+    "do_all",
+    "do_all_unc",
+    "is_chronos_backend",
+]
 
 
 @dataclass
@@ -80,7 +90,7 @@ class SingleConfig:
     train_fraction: float = 0.75
     model_config: dict[str, Any] | None = None
     #: ``None`` resolves per backend: 300 for the AutoML backends, 8 for
-    #: Chronos-2, where each sample is a full transformer forward pass.
+    #: Chronos, where each sample is a full transformer forward pass.
     n_samples: int | None = None
     aggregate: bool = True
     seed: int = 7_654_321
@@ -136,7 +146,7 @@ class SingleConfig:
     resampling) or ``"dml"`` (orthogonal partialling-out with a smooth
     low-frequency nuisance basis). ``"dml"`` does its own blocked
     out-of-fold pass, so it is incompatible with ``cross_fit=True`` and with
-    the Chronos-2 backend; the returned model slot then holds the
+    the Chronos backend; the returned model slot then holds the
     :class:`~normet.analysis.normalise.DMLNormaliseResult`."""
     control_variates: bool = False
     """Use Monte-Carlo control variates in :func:`normalise` (variance
@@ -191,12 +201,12 @@ _ICN_DESIGN_KEYS = frozenset(
 def _do_all_zero_shot(
     df: pd.DataFrame, cfg: SingleConfig
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
-    """The Chronos-2 branch of :func:`do_all`: prepare -> load -> de-weather / ICN.
+    """The Chronos branch of :func:`do_all`: prepare -> load -> de-weather / ICN.
 
     The AutoML path is prepare -> train -> normalise, and the middle step has no
     counterpart here: nothing is fitted, so there is no held-out set, no model
     to persist and no feature importance. What is returned in the model slot is
-    the loaded :class:`~normet.foundation.Chronos2Estimator`, which is what the
+    the loaded :class:`~normet.foundation.ChronosEstimator`, which is what the
     caller needs to run further projections or the covariate-sensitivity check.
 
     ``chronos_mode="deweather"`` preserves the legacy past+future deweathering
@@ -205,7 +215,7 @@ def _do_all_zero_shot(
 
     Two ICN spellings remain accepted so neither caller changes behaviour.
     ``model_config`` may carry ``method`` / ``estimate`` / ``icn_design`` /
-    ``pool`` / ``model_path`` / ``estimator`` (the chronos-2 branch's spelling;
+    ``pool`` / ``model_path`` / ``estimator`` (the chronos branch's spelling;
     it returns the compact ``observed/normalised/qNNN`` frame from
     :meth:`~normet.foundation.in_context.ICNResult.to_normet_frame`), or the
     design fields directly (``block_h``, ``stride``, ``min_context``, ... with
@@ -214,7 +224,7 @@ def _do_all_zero_shot(
     ``model_config['method']`` wins over ``chronos_mode``.
     """
     from ..foundation import (
-        Chronos2Estimator,
+        ChronosEstimator,
         ICNDesign,
         MetPool,
         add_calendar_covariates,
@@ -258,7 +268,7 @@ def _do_all_zero_shot(
     met = list(cfg.variables_resample) if cfg.variables_resample else covariates
     if not met:
         raise ValueError(
-            "the chronos-2 backend needs meteorological covariates to condition on: "
+            "the chronos backend needs meteorological covariates to condition on: "
             "pass variables_resample (or covariates), otherwise the run is a plain "
             "forecast rather than a de-weathering"
         )
@@ -290,15 +300,15 @@ def _do_all_zero_shot(
         if custom_pipeline is None and getattr(estimator, "_pipeline", None) is None:
             estimator._load_pipeline()
     elif model_path is not None:
-        estimator = Chronos2Estimator.load(model_path, device=raw_mcfg.get("device"))
+        estimator = ChronosEstimator.load(model_path, device=raw_mcfg.get("device"))
         if estimator.met_covariates is None:
             estimator.met_covariates = list(met)
     else:
-        estimator = Chronos2Estimator(met_covariates=met, **raw_mcfg)
+        estimator = ChronosEstimator(met_covariates=met, **raw_mcfg)
         if custom_pipeline is None:
             estimator._load_pipeline()
     log.info(
-        "Chronos-2 ready on %s | context=%d | horizon=%d",
+        "Chronos ready on %s | context=%d | horizon=%d",
         estimator.device,
         estimator.context_length,
         estimator.prediction_length,
@@ -306,7 +316,7 @@ def _do_all_zero_shot(
     estimator._check_index(indexed.index)
 
     if method == "icn" and not stack_dialect:
-        # Chronos-2 spelling: future-only ICNDesign.v1 on a frame carrying
+        # Chronos spelling: future-only ICNDesign.v1 on a frame carrying
         # the calendar covariates, converted to the compact normet frame.
         indexed_icn = add_calendar_covariates(indexed)
         if isinstance(icn_design, ICNDesign):
@@ -430,7 +440,7 @@ def _do_all_zero_shot(
     seeded = min(estimator.context_length, len(out))
     log.info(
         "do_all finished: %d timestamps, of which the first %d are seeded with the "
-        "observed values (Chronos-2 has no history to condition on until then)",
+        "observed values (Chronos has no history to condition on until then)",
         len(out),
         seeded,
     )
@@ -705,9 +715,9 @@ def do_all(
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     r"""Run the standard pipeline: prepare → build_model → normalise.
 
-    With ``backend="chronos-2"`` the middle step is skipped: nothing is trained,
-    the Chronos-2 checkpoint is loaded instead and the de-weathering runs through
-    :meth:`~normet.foundation.Chronos2Estimator.deweather` (``chronos_mode="deweather"``)
+    With ``backend="chronos"`` the middle step is skipped: nothing is trained,
+    the Chronos checkpoint is loaded instead and the de-weathering runs through
+    :meth:`~normet.foundation.ChronosEstimator.deweather` (``chronos_mode="deweather"``)
     or :func:`~normet.foundation.in_context.normalise_in_context` (``chronos_mode="icn"``).
     With ``cross_fit=True`` on AutoML backends, runs blocked embargoed out-of-fold
     normalisation via :func:`crossfit_normalise` and returns
@@ -740,7 +750,7 @@ def do_all(
         :func:`~normet.analysis.normalise.dml_normalise` -- orthogonal Double-ML
         with a smooth low-frequency nuisance basis -- which owns its own blocked
         out-of-fold pass, so it cannot be combined with ``cross_fit=True``; it is
-        also unavailable on the Chronos-2 backend, whose ``chronos_mode`` already
+        also unavailable on the Chronos backend, whose ``chronos_mode`` already
         selects the engine.
     control_variates, block_mode : bool / str or None, default=None
         Variance reduction for the standard engine: ``control_variates=True``
@@ -842,10 +852,10 @@ def do_all(
         raise ConfigError(
             "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
         )
-    if _cfg.backend == CHRONOS_BACKEND and _cfg.normalise_method != "standard":
+    if is_chronos_backend(_cfg.backend) and _cfg.normalise_method != "standard":
         raise ConfigError(
             "`normalise_method` selects an AutoML de-weathering engine; the "
-            "Chronos-2 backend has its own (chronos_mode/ICN)."
+            "Chronos backend has its own (chronos_mode/ICN)."
         )
     log.info(
         "Starting do_all | backend=%s | target=%s | n_samples=%d",
@@ -854,7 +864,7 @@ def do_all(
         _cfg.n_samples,
     )
 
-    if _cfg.backend == CHRONOS_BACKEND:
+    if is_chronos_backend(_cfg.backend):
         return _do_all_zero_shot(df, _cfg)
 
     if _cfg.covariates is None:
@@ -1366,7 +1376,7 @@ def do_all_unc(
                 stats_list.append(st)
 
     else:
-        is_chronos = _cfg.backend == CHRONOS_BACKEND
+        is_chronos = is_chronos_backend(_cfg.backend)
         shared_chronos: object | None = None
         for i, s in enumerate(seeds, start=1):
             (log.info if _cfg.verbose else log.debug)(
@@ -1379,7 +1389,7 @@ def do_all_unc(
 
             mc_i = _cfg.model_config
             if is_chronos and shared_chronos is not None:
-                # Chronos-2 is zero-shot: one checkpoint serves every member,
+                # Chronos is zero-shot: one checkpoint serves every member,
                 # and only the weather draws differ across seeds.
                 mc_i = {**(mc_i or {}), "estimator": shared_chronos}
 

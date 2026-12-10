@@ -1,6 +1,6 @@
-"""The Chronos-2 Model-tab quantile backtest: CRPS of the band against the
+"""The Chronos Model-tab quantile backtest: CRPS of the band against the
 median's point reference, pinball per level -- helpers pure and the tab wired,
-with the estimator stood in for. Chronos-2 is not part of the R window, so the
+with the estimator stood in for. Chronos is not part of the R window, so the
 R vendor skips this file."""
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ def test_the_chronos_model_tab_shows_the_backtest(qapp):
     w = MainWindow()
     try:
         w.load_example()
-        w.backend_combo.setCurrentText("chronos-2")
+        w.backend_combo.setCurrentText("chronos")
         w.df_prep = w.df_raw.rename(columns={"PM2.5": "value"})
         w.model = _QuantileEstimator()
         w.trained_features = ["t2m", "blh", "u10", "v10"]

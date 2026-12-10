@@ -3175,6 +3175,7 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
             "layers": layers,
             "rows": len(frame),
             "met": list(est.met_covariates or []),
+            "model_name": est.model_name,
         }
         groups = pd.DataFrame(
             {
@@ -3230,6 +3231,9 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
     assert seen["attention"]["layers"] == [0, 1]
     assert seen["attention"]["covariates"] == ["t2m"]
     assert seen["attention"]["horizon"] == 6
+    # Attention is a Chronos-2 diagnostic, so the command pins that checkpoint
+    # even though the zero-shot default is Chronos-3-small.
+    assert seen["attention"]["model_name"] == "amazon/chronos-2"
     assert "[chronos-attention] self=70.0 % covariates=30.0 %" in res.output
     groups = pd.read_csv(outdir / "attention_groups.csv")
     assert list(groups.columns) == [

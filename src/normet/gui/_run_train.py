@@ -1,7 +1,7 @@
-"""Training, Chronos-2 loading and the Model tab.
+"""Training, Chronos loading and the Model tab.
 
 Step 1's run handler, what it does when the task comes back, and the two
-renderers for the Model tab (one for a trained estimator, one for Chronos-2's
+renderers for the Model tab (one for a trained estimator, one for Chronos's
 zero-shot check).  Mixed into :class:`~.main_window.MainWindow`.
 """
 
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 _STATS_HEADER = {"set": "Subset", "p_level": "Significance"}
 _STATS_SET = {"training": "Training", "testing": "Testing", "all": "All"}
 
-#: The levels the Chronos-2 Model-tab backtest forecasts and scores. The middle
+#: The levels the Chronos Model-tab backtest forecasts and scores. The middle
 #: one doubles as the point forecast whose CRPS reference the band must beat.
 _BACKTEST_Q = (0.1, 0.5, 0.9)
 
@@ -49,7 +49,7 @@ def crps_reference(obs: Any, pred: Any) -> float | None:
 
 def quantile_backtest(estimator: Any, df_prep: pd.DataFrame) -> tuple[list[list[str]], str] | None:
     """Score the estimator's quantile forecast of the last horizon against the
-    observed tail, as the Chronos-2 Model tab shows it: the band's CRPS, the
+    observed tail, as the Chronos Model tab shows it: the band's CRPS, the
     median's point reference, and the pinball loss at each level.
 
     The zero-shot model has no held-out parity plot, so this stands in for one:
@@ -299,7 +299,7 @@ class TrainRunMixin(QMainWindow):
         met = [f for f in features if f not in TIME_VARS]
         if not met:
             self.notify(
-                "Chronos-2 conditions on meteorology through its covariate channel. "
+                "Chronos conditions on meteorology through its covariate channel. "
                 "Tick at least one meteorological feature — without any, the run is a "
                 "plain forecast, not a de-weathering.",
                 key="chronos-covariates",
@@ -308,7 +308,7 @@ class TrainRunMixin(QMainWindow):
             )
             return
         self._pending_features = features
-        self.statusBar().showMessage("Loading Chronos-2 — first run downloads the checkpoint…")
+        self.statusBar().showMessage("Loading Chronos — first run downloads the checkpoint…")
         self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_estimator,
@@ -335,7 +335,7 @@ class TrainRunMixin(QMainWindow):
         import matplotlib.pyplot as plt
 
         est = self.model
-        # Chronos-2 has no holdout and its own check (the quantile backtest):
+        # Chronos has no holdout and its own check (the quantile backtest):
         # a CV view left by a previous backend must not ride along here.
         self._model_views = {}
         met = [f for f in self.trained_features if f not in TIME_VARS]
@@ -351,7 +351,7 @@ class TrainRunMixin(QMainWindow):
             ]
         except Exception as exc:
             self.chronos_check = None
-            log.exception("Chronos-2 covariate sensitivity failed")
+            log.exception("Chronos covariate sensitivity failed")
             verdict = ("warn", f"Could not run the covariate-sensitivity check: {exc}")
             header, rows = None, None
 
@@ -359,7 +359,7 @@ class TrainRunMixin(QMainWindow):
         ax.text(
             0.5,
             0.5,
-            "Chronos-2 is zero-shot — no training curve,\n"
+            "Chronos is zero-shot — no training curve,\n"
             "no held-out parity plot, no feature importance.\n\n"
             "The table reports how far the forecast moves when the\n"
             "future meteorology is shuffled.",
@@ -389,7 +389,7 @@ class TrainRunMixin(QMainWindow):
             header=header,
             rows=rows,
         )
-        self._log_history("load", f"chronos-2 on {est.device}")
+        self._log_history("load", f"chronos on {est.device}")
 
     def _train_done(self, result: tuple[pd.DataFrame, object]) -> None:
         self.df_prep, self.model = result
@@ -701,7 +701,7 @@ class TrainRunMixin(QMainWindow):
         return None
 
     def _run_finetune(self) -> None:
-        """Adapt the loaded Chronos-2 checkpoint to this site's record (on a worker)."""
+        """Adapt the loaded Chronos checkpoint to this site's record (on a worker)."""
         if not self._check_model() or not self._is_chronos():
             return
         self.runner.submit(
@@ -713,6 +713,7 @@ class TrainRunMixin(QMainWindow):
             self.df_prep,
             self.ft_mode.currentText(),
             self.ft_steps.value(),
+            self.ft_model.text().strip() or None,
         )
 
     def _finetune_done(self, estimator: object) -> None:
@@ -726,19 +727,19 @@ class TrainRunMixin(QMainWindow):
         log.info("Fine-tuning finished")
 
     def _save_chronos_checkpoint(self, folder: str | bool | None = None) -> None:
-        """Persist the active Chronos-2 checkpoint or LoRA adapter to a folder."""
+        """Persist the active Chronos checkpoint or LoRA adapter to a folder."""
         if not self._check_model() or not self._is_chronos():
             return
         if not isinstance(folder, str) or not folder:
             from .uilang import panel_caption
 
             folder = QFileDialog.getExistingDirectory(
-                self, panel_caption("Save Chronos-2 checkpoint folder")
+                self, panel_caption("Save Chronos checkpoint folder")
             )
             if not folder:
                 return
         self.runner.submit(
-            "save chronos-2",
+            "save chronos",
             _chronos.save_estimator,
             self._save_chronos_done,
             self._show_error,
@@ -747,26 +748,26 @@ class TrainRunMixin(QMainWindow):
         )
 
     def _save_chronos_done(self, saved_path: object) -> None:
-        self.statusBar().showMessage(f"Saved Chronos-2 checkpoint to {saved_path}")
+        self.statusBar().showMessage(f"Saved Chronos checkpoint to {saved_path}")
         self._log_history("save_chronos", str(saved_path))
-        log.info("Saved Chronos-2 checkpoint to %s", saved_path)
+        log.info("Saved Chronos checkpoint to %s", saved_path)
 
     def _load_chronos_checkpoint(self, folder: str | bool | None = None) -> None:
-        """Load a previously saved Chronos-2 checkpoint or LoRA adapter folder."""
+        """Load a previously saved Chronos checkpoint or LoRA adapter folder."""
         if not self._check_data() or not self._is_chronos():
             return
         if not isinstance(folder, str) or not folder:
             from .uilang import panel_caption
 
             folder = QFileDialog.getExistingDirectory(
-                self, panel_caption("Load Chronos-2 checkpoint folder")
+                self, panel_caption("Load Chronos checkpoint folder")
             )
             if not folder:
                 return
         target = self.target_combo.currentText()
         features = self._selected_features()
         self._pending_features = features
-        self.statusBar().showMessage(f"Loading Chronos-2 checkpoint from {folder}…")
+        self.statusBar().showMessage(f"Loading Chronos checkpoint from {folder}…")
         self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_saved_session,

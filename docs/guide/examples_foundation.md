@@ -1,9 +1,11 @@
-# Zero-shot de-weathering with Chronos-2
+# Zero-shot de-weathering with Chronos-3
 
-`normet.foundation` wraps Amazon's [Chronos-2](https://github.com/amazon-science/chronos-forecasting)
+`normet.foundation` wraps Amazon's [Chronos-3](https://github.com/amazon-science/chronos-forecasting)
 time-series foundation model. Nothing is trained: the checkpoint conditions on
 the meteorology through its covariate channel, and the weather is marginalised
-out by resampling exactly as in `normalise`.
+out by resampling exactly as in `normalise`. The default checkpoint is
+`amazon/chronos-3-small`; `model_name="amazon/chronos-2"` selects the older
+family, which is also the one `finetune` adapts.
 
 ```bash
 pip install "normet[foundation]"
@@ -13,8 +15,8 @@ pip install "normet[foundation]"
 
 Use it when there is not enough history to train on, when a site has just come
 online, or when you want a second estimate from a model that never saw the
-target's own record. It also emits quantiles directly: Chronos-2 produces 21
-native levels rather than bootstrapping them (check their coverage with
+target's own record. It also emits quantiles directly: Chronos-3 produces 103
+native levels (Chronos-2 shipped 21) rather than bootstrapping them (check their coverage with
 `nm.calibrate_quantiles`).
 
 Do not reach for it as a drop-in replacement for the AutoML path. Three
@@ -27,9 +29,9 @@ properties decide most cases:
   copy of the input. Give it years, not months.
 - **Every Monte-Carlo sample is a full forward pass.** The AutoML path happily
   runs 300; the pipelines use 8 by default (`resolve_n_samples`), and
-  `Chronos2Estimator.deweather` defaults to 20; 300 would be days of CPU. An
+  `ChronosEstimator.deweather` defaults to 20; 300 would be days of CPU. An
   accelerator changes the arithmetic, nothing else does.
-- **Position is time.** Chronos-2 counts rows, not timestamps, so a frame with
+- **Position is time.** The Chronos models count rows, not timestamps, so a frame with
   dropped hours slides against its own calendar covariates. `to_regular_index`
   rebuilds the grid and leaves the holes as NaN for the model to mask;
   `IrregularIndexError` is raised rather than letting a silently shifted series
@@ -44,11 +46,12 @@ the CPU — so a Mac laptop gets the accelerator without being asked. Name one
 explicitly to override:
 
 ```python
-est = Chronos2Estimator(met_covariates=met, device="mps")   # or "cpu", "cuda", "cuda:1"
+est = ChronosEstimator(met_covariates=met, device="mps")   # or "cpu", "cuda", "cuda:1"
 ```
 
-An auto-selected accelerator that fails to load falls back to the CPU with a
-warning; a device you named explicitly does not, so you see torch's own error
+An auto-selected accelerator that cannot serve the checkpoint -- a load failure,
+or the float64 tensors Chronos-3 keeps that MPS cannot run -- falls back to the
+CPU with a warning; a device you named explicitly does not, so you see the error
 rather than a silent downgrade. The estimator's `.device` attribute always
 reports where it actually landed. The CLI exposes this as `--device` and the
 desktop GUI as a **Device** selector next to the backend.
@@ -71,13 +74,13 @@ the same answer on a laptop and on a cluster.
 
 ```python
 import pandas as pd
-from normet.foundation import Chronos2Estimator, to_regular_index
+from normet.foundation import ChronosEstimator, to_regular_index
 
 df = pd.read_csv("my_site.csv", parse_dates=["date"]).set_index("date").sort_index()
 df = to_regular_index(df)          # gaps become NaN rows; the model masks them
 
 met = ["t2m", "blh", "u10", "v10"]
-est = Chronos2Estimator(met_covariates=met)
+est = ChronosEstimator(met_covariates=met)
 
 out = est.deweather(
     df, "PM2.5",
@@ -105,7 +108,7 @@ nm.normalise_plot(out, ci_low="q100", ci_high="q900")
 
 ```python
 out, estimator, df_prep = nm.do_all(
-    df, target="PM2.5", backend="chronos-2",
+    df, target="PM2.5", backend="chronos",
     covariates=["t2m", "blh", "u10", "v10"],
     variables_resample=["t2m", "blh", "u10", "v10"],
 )
@@ -193,7 +196,7 @@ projected.
 ## Station embeddings
 
 `ChronosEmbedder` turns each station's series into a 768-D vector from the same
-encoder, describing how a site behaves rather than where it is:
+encoder (Chronos-3-small by default, 768 wide like Chronos-2), describing how a site behaves rather than where it is:
 
 ```python
 from normet.foundation import ChronosEmbedder
@@ -206,11 +209,12 @@ vectors = emb.embed_stations({"LN1": s1, "MAN3": s2, "BIR2": s3})
 Every series is cut or NaN-padded to the same context length before batching.
 That is not cosmetic: Chronos-2 left-pads a ragged batch, which changes the
 patch count and shifts a station's pooled embedding depending on which other
-stations happened to share its batch.
+stations happened to share its batch. Fixing the length up front makes the
+embedding a property of the station whatever the checkpoint.
 
 ## Decomposition
 
-`decompose(method="meteorology", backend="chronos-2")` works: it fixes one
+`decompose(method="meteorology", backend="chronos")` works: it fixes one
 meteorological feature at a time and takes successive differences, exactly as
 the AutoML path does, with `deweather` in place of `normalise`. Without fitted
 importances the feature order comes from each one's individual covariate
@@ -218,7 +222,7 @@ sensitivity; pass `variable_order` to pin it.
 
 ```python
 out = nm.decompose(
-    df, target="PM2.5", method="meteorology", backend="chronos-2",
+    df, target="PM2.5", method="meteorology", backend="chronos",
     covariates=["t2m", "blh", "u10", "v10"],
 )
 # observed, emi_total, t2m, blh, u10, v10, met_total, met_base, met_noise
@@ -227,7 +231,7 @@ out = nm.decompose(
 `method="emission"` is refused, and the reason is worth stating because it is
 not a missing feature. That decomposition isolates trend, seasonal, weekly and
 diurnal components by resampling `date_unix` / `day_julian` / `weekday` /
-`hour`. Chronos-2 conditions on the target's own history, and `deweather` never
+`hour`. Chronos conditions on the target's own history, and `deweather` never
 resamples history, so a repeating calendar signal survives every draw -- the
 model reads it off the past and takes nothing from the covariate.
 
@@ -316,7 +320,7 @@ sites each point is annotated with its site name.
 
 ## Several species at one site
 
-Chronos-2 takes a 2-D target and attends across the variates, so the species
+Chronos takes a 2-D target and attends across the variates, so the species
 measured at one site can be forecast as one task rather than several:
 
 ```python
@@ -360,7 +364,7 @@ rounding, which the test suite pins.
 
 ## Categorical covariates
 
-Site type, wind sector, a road-class label: Chronos-2 encodes these itself, so
+Site type, wind sector, a road-class label: Chronos encodes these itself, so
 hand them over as strings rather than one-hotting first.
 
 ```python
@@ -390,19 +394,30 @@ is deliberately not `fit` -- `fit` sits on the sklearn-shaped path that
 turning that into a thousand optimiser steps would be a trap.
 
 ```python
-tuned = est.finetune(df, "no2", mode="lora", num_steps=1000)
+tuned = est.finetune(df, "no2", mode="lora", num_steps=1000)   # adapts amazon/chronos-2
 tuned.predict_quantiles(df, "no2", anchor="2023-06-01")
 est.predict_quantiles(df, "no2", anchor="2023-06-01")   # still pretrained
 ```
 
 A *new* estimator comes back; the original keeps its pretrained weights, so a
 fine-tune can be compared against the baseline it came from without reloading
-half a gigabyte.
+the checkpoint.
+
+The adapted checkpoint defaults to `amazon/chronos-2`, because
+`Chronos3Pipeline.fit` is not implemented; pass `model_name=` (or
+`--model-name` on the CLI) to start from a different Chronos-2 checkpoint. The
+returned estimator therefore runs Chronos-2, so compare it with a Chronos-2
+baseline rather than the Chronos-3 one:
+
+```python
+baseline = ChronosEstimator(met_covariates=met, model_name="amazon/chronos-2")
+tuned = baseline.finetune(df, "no2", mode="lora", num_steps=1000)
+```
 
 `mode="lora"` (the default) trains low-rank adapters and needs `peft`:
 `pip install "normet[finetune]"`. If `peft` is missing, `finetune` raises rather
 than proceeding -- upstream's own behaviour is to warn and silently do full
-fine-tuning instead, which updates every one of 119M parameters and is a
+fine-tuning instead, which updates every one of the Chronos-2 checkpoint's 119M parameters and is a
 different and far more expensive thing than what was asked for.
 
 `mode="full"` updates every parameter. LoRA is the default because a single
@@ -412,7 +427,7 @@ data; the package supplies the path, not the promise.
 
 ## Limits
 
-`rolling` and `pdp` have no Chronos-2 equivalent — they are defined
+`rolling` and `pdp` have no Chronos equivalent — they are defined
 in terms of a fitted model's response surface, and there is no fitted model
 here. `decompose(method="meteorology")` does (see above). Use the AutoML
 backends for the rest.

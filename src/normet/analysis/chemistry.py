@@ -237,7 +237,7 @@ def _deweather_series(
     """Deweather one scalar column and return ``(result_df, aligned_estimate_series)``."""
     if method == "icn":
         from ..foundation import (
-            Chronos2Estimator,
+            ChronosEstimator,
             ICNDesign,
             normalise_in_context,
             to_indexed_frame,
@@ -250,7 +250,7 @@ def _deweather_series(
         est = (
             icn_estimator
             if icn_estimator is not None
-            else Chronos2Estimator(met_covariates=covariates)
+            else ChronosEstimator(met_covariates=covariates)
         )
         if icn_design is not None:
             design = icn_design
@@ -414,7 +414,7 @@ def normalise_ox_invariant(
     use_paired : bool, default True
         Use the anomaly-preserving ``paired`` series when available.
     icn_estimator, icn_design, icn_pipeline : optional
-        Optional Chronos-2 estimator, :class:`~normet.foundation.in_context.ICNDesign`,
+        Optional Chronos estimator, :class:`~normet.foundation.in_context.ICNDesign`,
         and :class:`~normet.foundation.in_context.ICLPipeline` forwarded when
         ``method="icn"``.
 

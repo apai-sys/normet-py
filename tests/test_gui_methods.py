@@ -325,8 +325,8 @@ def test_the_paragraph_names_the_deweathering_engine(key, call, needle_en, needl
     [
         (
             {"args": [None, None, ["ws", "temp"], None, 8], "method": "deweather"},
-            "8 Chronos-2 forecasts",
-            "8 次对气象重采样后 Chronos-2",
+            "8 Chronos forecasts",
+            "8 次对气象重采样后 Chronos",
         ),
         (
             {

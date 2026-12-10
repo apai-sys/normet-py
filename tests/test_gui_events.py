@@ -192,14 +192,14 @@ def test_events_button_gating(qapp):
         assert not w.events_button.isEnabled()
         assert "model" in w.events_button.toolTip().lower()
         if hasattr(w, "_is_chronos"):  # the R window has neither chronos nor this branch
-            w.backend_combo.setCurrentText("chronos-2")
+            w.backend_combo.setCurrentText("chronos")
             w.model = object()
             w.events_series.setCurrentText("emission part (emi_total)")
             w._sync_enabled()
             # Like the trend button: it stays runnable (the observed target is
-            # fine on chronos-2), but the emission choice says why it cannot.
+            # fine on chronos), but the emission choice says why it cannot.
             assert w.events_button.isEnabled()
-            assert "chronos-2" in w.events_button.toolTip()
+            assert "chronos" in w.events_button.toolTip()
     finally:
         w.close()
 

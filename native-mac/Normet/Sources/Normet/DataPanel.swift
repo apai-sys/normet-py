@@ -473,7 +473,7 @@ struct DataPanel: View {
         .task(id: model.polarValue) { await model.loadWindView() }
     }
 
-    /// Fill one column's missing spans with the Chronos-2 checkpoint, conditioned
+    /// Fill one column's missing spans with the Chronos checkpoint, conditioned
     /// on the ticked meteorology, and draw the filled series beside the observed
     /// one. The working table itself is left alone: the result is its own file.
     /// QA/QC: the engine's flags for the target and its meteorology, with a
@@ -787,8 +787,8 @@ struct DataPanel: View {
         Card(
             language.text("Gap imputation", "缺失填补"),
             subtitle: language.text(
-                "Chronos-2 fills one column's missing spans from the observed context either side, conditioned on the meteorology.",
-                "Chronos-2 利用缺口两侧的观测上下文、以气象为条件，填补某一列的缺失时段。")
+                "Chronos fills one column's missing spans from the observed context either side, conditioned on the meteorology.",
+                "Chronos 利用缺口两侧的观测上下文、以气象为条件，填补某一列的缺失时段。")
         ) {
             let choices = table.numericFields.map(\.name)
             if choices.isEmpty {

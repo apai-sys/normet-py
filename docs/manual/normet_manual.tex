@@ -171,7 +171,7 @@ it.
   \item Rolling (windowed) normalisation, and a multi-scale decomposition that
         separates the weather's influence by timescale.
   \item Partial-dependence curves of the trained model.
-  \item Zero-shot de-weathering with the Chronos-2 time-series foundation model, on
+  \item Zero-shot de-weathering with the Chronos time-series foundation model, on
         the same result schema --- no training needed. In-context normalisation
         (ICN) turns the model's own forecast error into a paired de-weathering
         estimate, with an optional surprise gate and a draw bank that stores the raw
@@ -239,7 +239,7 @@ by right-clicking \code{Normet.app} and choosing \emph{Open}, then confirming in
 dialog; this is needed only once. Alternatively run
 \code{xattr -dr com.apple.quarantine /Applications/Normet.app} in Terminal.}
 
-The installers do not include the optional Chronos-2 foundation model (it needs PyTorch,
+The installers do not include the optional Chronos foundation model (it needs PyTorch,
 about a gigabyte on its own), the Bayesian SCM backend (PyMC) or the MCP server. Their
 options are greyed out in the window, with a tooltip naming what is missing; install
 \nm{} from PyPI with the extra to use them (below).
@@ -277,8 +277,8 @@ Extra & What it adds \\
 \code{data}       & ERA5 (CDS), UK networks, OpenAQ, EEA, Open-Meteo adapters \\
 \code{geo}        & Shapely and pyshp: source regions from GeoJSON/Shapefile \\
 \code{cli}        & Click and PyYAML, for the \code{normet} command \\
-\code{foundation} & Chronos-2 and PyTorch: zero-shot de-weathering, station embeddings \\
-\code{finetune}   & \code{foundation} plus \code{accelerate} and \code{peft}, to fine-tune Chronos-2 \\
+\code{foundation} & Chronos and PyTorch: zero-shot de-weathering, station embeddings \\
+\code{finetune}   & \code{foundation} plus \code{accelerate} and \code{peft}, to fine-tune a Chronos-2 checkpoint \\
 \code{bayes}      & PyMC and ArviZ, for the Bayesian SCM \\
 \code{mcp}        & The MCP server \code{normet-mcp}, for AI assistants \\
 \code{dask}       & Dask, for large data sets \\
@@ -609,8 +609,8 @@ that value and the predictions are averaged. \code{pdp\_mean} is that average an
 the atmosphere; correlated predictors (temperature and boundary-layer height, say) are
 varied one at a time, into combinations the record may never contain.
 
-\section{Zero-shot de-weathering with Chronos-2}\label{sec:chronos}
-Chronos-2 is a pretrained time-series foundation model. \nm{} uses it without training:
+\section{Zero-shot de-weathering with Chronos}\label{sec:chronos}
+Chronos is a pretrained time-series foundation model. \nm{} uses it without training:
 the meteorology enters through the model's covariate channel, and the weather is
 marginalised by resampling exactly as in Equation~\eqref{eq:norm}. It is useful where
 there is too little history to train on, at a site that has just come online, or as a
@@ -629,7 +629,7 @@ decide whether it is the right tool:
         per anchor (five in the frozen v1 design), and each anchor forecasts its block
         once from the real history besides. The model runs on CUDA, Apple Silicon
         (\code{mps}) or the CPU, in that order of preference; the CPU is slow.
-  \item \textbf{Position is time.} Chronos-2 counts rows, so the record must be on a
+  \item \textbf{Position is time.} Chronos counts rows, so the record must be on a
         regular grid; \code{to\_regular\_index} rebuilds it, leaving gaps as missing.
   \item \textbf{Covariate sensitivity is the quality gate.} Nothing was fitted, so there
         is no held-out fit and no feature importance. Instead the future weather is
@@ -639,7 +639,7 @@ decide whether it is the right tool:
 \end{itemize}
 The meteorological decomposition has a zero-shot path. The emission decomposition, the
 rolling normalisation and partial dependence do not: they are defined on a fitted
-model's response to the calendar variables, which Chronos-2 reads off the target's own
+model's response to the calendar variables, which Chronos reads off the target's own
 history instead.
 
 \subsection{In-context normalisation}\label{sec:icntheory}
@@ -781,7 +781,7 @@ input: the weather is then not part of what the donors must reproduce.
         reconstructs the counterfactual; without the correction, a policy that also
         cleans the donors' downwind air biases the naive effect toward zero.
   \item[\code{chronos}] Zero-shot covariate-conditioned SCM: the counterfactual is a
-        Chronos-2 forecast of the treated unit conditional on the pre-cutoff record
+        Chronos forecast of the treated unit conditional on the pre-cutoff record
         and on the donors' outcomes (and optional meteorology) as known-future
         covariates, with native predictive bands rather than donor weights. Nothing
         is fitted on the pre-period, so the small-sample donor overfitting of the
@@ -987,7 +987,7 @@ were part of the weather response.
 
 \paragraph{Action-conditioned JEPA.} \code{LatentJEPA} cuts a target series
 into patches, encodes each patch with a multi-scale spectral/lag encoder (or a
-Chronos-2 \code{embed\_patches} encoder), and learns to predict the next patch's
+Chronos \code{embed\_patches} encoder), and learns to predict the next patch's
 latent from the meteorological patch. What the weather does not explain remains
 in the innovation; \code{detect\_jepa\_events} turns a threshold on that
 innovation into episodes. A stagnation window is reproduced by the model and
@@ -1142,7 +1142,7 @@ Its pages, and what each holds (a page's first box goes untitled, the tab naming
         (Section~\ref{sec:input}); then \emph{Columns}: the target and the predictors
         (Section~\ref{sec:columns}).
   \item[Model] Backend, split, training fraction, search trials,
-        estimators, seed; for Chronos-2 the device and fine-tuning instead
+        estimators, seed; for Chronos the device and fine-tuning instead
         (Chapter~\ref{ch:train}).
   \item[Normalise] The variables resampled, the number of samples, CPU cores and the
         quantile band (Chapter~\ref{ch:normalise}). An \emph{Engine} selector switches
@@ -1150,12 +1150,12 @@ Its pages, and what each holds (a page's first box goes untitled, the tab naming
         \emph{DML blocks}), \code{ox\_invariant} (O\textsubscript{3}, \NOtwo{} and NO
         columns, units) and \code{regime\_conditioned} (the precursor checklist);
         \emph{Control variates} and \emph{Block resampling} (independent or markov,
-        with the block length) are on the standard engine. With Chronos-2 loaded, a
+        with the block length) are on the standard engine. With Chronos loaded, a
         \emph{Chronos mode} selector (\code{deweather} or \code{icn}) adds the ICN
         estimate (\code{level} or \code{paired}), the log-space switch, \emph{Surprise
         tau}, and a \emph{Draw bank} row with Save\dots/Load\dots{} buttons.
   \item[Decompose] Emission or meteorology; an \emph{Engine} selector (\code{standard}
-        or \code{icn}, the latter for Chronos-2), a \emph{Pairwise interactions}
+        or \code{icn}, the latter for Chronos), a \emph{Pairwise interactions}
         checkbox, and for meteorology the attribution and the groups
         (Chapter~\ref{ch:decompose}). Under it \emph{Multi-scale decomposition}:
         three window widths (Section~\ref{sec:multiscaleui}); \emph{Trend}: the
@@ -1232,8 +1232,8 @@ the current tab's result as an HTML report with its provenance.
 \toprule
 Button & Needs & Runs \\
 \midrule
-Train model / Load Chronos-2 & a table, one predictor ticked & \code{build\_model} \\
-Fine-tune Chronos-2   & Chronos-2 loaded         & \code{finetune} \\
+Train model / Load Chronos & a table, one predictor ticked & \code{build\_model} \\
+Fine-tune Chronos   & the Base checkpoint to adapt (default a Chronos-2 one) & \code{finetune} \\
 Run normalisation     & a model, one variable to resample & \code{normalise}, \code{dml\_normalise}, \code{normalise\_ox\_invariant} or \code{normalise\_regime\_conditioned} (the engine) \\
 Run decomposition     & a model                  & \code{decompose}; \code{icn\_decompose} with the ICN engine \\
 Run rolling normalisation & an AutoML model      & \code{rolling} \\
@@ -1412,8 +1412,8 @@ the rows kept.
 
 \section{Settings}
 \begin{description}\nosep
-  \item[Backend] \code{flaml}, \code{lightgbm} or \code{chronos-2}
-        (Section~\ref{sec:chronosui}). Chronos-2 is greyed out when its extra is not
+  \item[Backend] \code{flaml}, \code{lightgbm} or \code{chronos}
+        (Section~\ref{sec:chronosui}). Chronos is greyed out when its extra is not
         installed, its tooltip saying why.
   \item[Split method, Training fraction] Section~\ref{sec:split}; 0.75 by default.
   \item[Search trials] The number of candidates the search tries: 30 for FLAML by
@@ -1460,10 +1460,10 @@ above the bars the verdict says so: trust the folds. For a series whose regime d
 where a random split samples the future as often as the past, the folds are the honest
 number.
 
-\section{Chronos-2}\label{sec:chronosui}
-With \code{chronos-2} chosen the training controls are hidden --- there is nothing to
-train, no search trials, no split --- and the button reads \emph{Load Chronos-2}. The first load
-downloads about 500~MB of weights. \emph{Device} chooses where it runs (\emph{auto}:
+\section{Chronos}\label{sec:chronosui}
+With \code{chronos} chosen the training controls are hidden --- there is nothing to
+train, no search trials, no split --- and the button reads \emph{Load Chronos}. The first load
+downloads about 300~MB of weights. \emph{Device} chooses where it runs (\emph{auto}:
 CUDA, else Apple Silicon, else CPU). At least one meteorological predictor must be
 ticked: without covariates the model makes a plain forecast, not a de-weathering.
 
@@ -1482,12 +1482,14 @@ band beats its own median's reference --- whether the spread is worth carrying -
 pinball losses break the score down by level. The line names the window it speaks for: one
 horizon is a quick check, not the backtest one would quote.
 
-\emph{Fine-tune Chronos-2} adapts the loaded checkpoint to the site's own record:
+\emph{Fine-tune Chronos} adapts a Chronos-2 checkpoint to the site's own record:
 \emph{lora} trains small adapters and leaves the base weights alone (it needs
 \code{peft}); \emph{full} updates all 119~million parameters and overfits a single site
-more easily. \emph{Steps} sets the optimiser steps (300). The tuned weights replace the
-model for the session; normalise again to use them, or load Chronos-2 again to go back.
-On the Chronos-2 backend, rolling, partial dependence and the emission decomposition
+more easily. \emph{Base checkpoint} names the checkpoint it starts from (default
+\code{amazon/chronos-2}, because Chronos-3 has no \code{fit}). \emph{Steps} sets the
+optimiser steps (300). The tuned weights replace the model for the session; normalise
+again to use them, or load Chronos again to go back.
+On the Chronos backend, rolling, partial dependence and the emission decomposition
 are disabled, and the multi-scale decomposition, built on rolling, does not apply
 (Section~\ref{sec:chronos}).
 
@@ -1523,8 +1525,8 @@ on the spinner keeps the bank's stored value).
   \item[Method \& strata] \code{auto} (default) selects the deterministic stratified
         fast track (\code{n\_strata=160} by default, or \code{exact} for compatible
         world-model fits); choose \code{mc} to run Monte-Carlo sampling.
-  \item[Samples] Monte-Carlo draws, 300 by default when \code{method="mc"} (8 on Chronos-2;
-        Section~\ref{sec:normalise} on how many are enough). Under Chronos-2's
+  \item[Samples] Monte-Carlo draws, 300 by default when \code{method="mc"} (8 on Chronos;
+        Section~\ref{sec:normalise} on how many are enough). Under Chronos's
         \code{icn} method the count is the counterfactual weather trajectories per
         anchor.
   \item[CPU cores] \emph{auto} uses all but one.
@@ -1568,7 +1570,7 @@ From February to April the normalised series falls by 32.2~\ugm{} (49\,\%), agai
 30.7~\ugm{} observed: almost none of the spring drop was the weather. In March the weather
 was cleaner than usual (observed 2.7 below normalised), in June and August dirtier.
 
-\note{On Chronos-2 with the \code{deweather} method the first \code{context\_length} rows
+\note{On Chronos with the \code{deweather} method the first \code{context\_length} rows
 are seeded with the observed values; they are shaded grey on the figure, the line under it
 says how many there are, and the mean is taken over the rest. With \code{icn} nothing is
 seeded: the bidirectional passes cover the record, and only hours no anchor sees are left
@@ -1605,7 +1607,7 @@ With \emph{Method} set to \emph{meteorology}, the decomposition splits observed 
 the meteorological variables (Section~\ref{sec:metdecomp}). \emph{Attribution} is enabled and \emph{Groups} appears
 (it is hidden for \emph{emission}):
 \emph{Engine} chooses \code{standard} (nested normalisations of the trained AutoML
-model) or \code{icn} (in-context group Shapley with the loaded Chronos-2 estimator,
+model) or \code{icn} (in-context group Shapley with the loaded Chronos estimator,
 batched over shared weather draws, Section~\ref{sec:icntheory}). \emph{Pairwise
 interactions} adds exact second-order Grabisch--Roubens indices --- on the standard
 engine with Shapley attribution, on the ICN engine from its coalition bank --- which
@@ -1871,7 +1873,7 @@ coordinates and feed only the \tab{Spatial} tab.
         have reached, directly or by spill-over --- a donor that was itself treated
         biases the counterfactual towards the treated unit.
   \item[Rank donors by similarity] (needs the \code{foundation} extra) Embeds every
-        unit's pre-cutoff record with Chronos-2 and ranks the others by the cosine
+        unit's pre-cutoff record with Chronos and ranks the others by the cosine
         similarity of their dynamics to the treated unit's, on the \tab{Similarity} tab;
         \emph{Tick the top N} and \emph{Apply} make those the pool.
   \item[Show donor layout] Places each ticked donor around the treated unit by
@@ -2326,8 +2328,8 @@ result is handed to its step's own handler, so its tab, verdict and figure are d
 --- and a notice says what was restored. After each step that finishes, the window also
 keeps the session as \code{\textasciitilde/.normet/last\_session.normet};
 \tab{Reopen Last Session} reads it, should the window have been closed, or have crashed,
-before the results were saved. A Chronos-2 checkpoint is not written (it is the
-pretrained model, about 500~MB): load it again to go on. A session file is a Python pickle:
+before the results were saved. A Chronos checkpoint is not written (it is the
+pretrained model, about 300~MB): load it again to go on. A session file is a Python pickle:
 open only one you or the window wrote.
 
 \tab{File $\rightarrow$ Load Session Script\ldots} runs a script the command log wrote
@@ -2477,7 +2479,7 @@ Function & Does \\
 \code{decompose\_uncertainty} & the total spread attributed to weather, model form and their interaction (the \tab{Uncertainty} tab, Section~\ref{sec:uncertainty}) \\
 \code{dml\_normalise}, \code{crossfit\_normalise} & Double-ML and cross-fitted de-weathering (Section~\ref{sec:dmltheory}) \\
 \code{normalise\_ox\_invariant}, \code{normalise\_regime\_conditioned} & conserved O\textsubscript{x} and precursor-regime de-weathering (Section~\ref{sec:chemtheory}) \\
-\code{normalise\_in\_context}, \code{foundation.ICNDesign}, \code{build\_icn\_draw\_bank} & in-context normalisation on Chronos-2 (Section~\ref{sec:icntheory}) \\
+\code{normalise\_in\_context}, \code{foundation.ICNDesign}, \code{build\_icn\_draw\_bank} & in-context normalisation on Chronos (Section~\ref{sec:icntheory}) \\
 \code{ICNDrawBank}, \code{icn\_decompose} & draw-bank re-aggregation; in-context group-Shapley attribution \\
 \code{shapley\_interactions} & second-order Grabisch--Roubens interactions \\
 \code{make\_synthetic\_benchmark}, \code{evaluate\_benchmark} & the F1--F5 generators and scoring (Section~\ref{sec:benchtheory}) \\
@@ -2485,7 +2487,7 @@ Function & Does \\
 \code{deweathered\_scm}, \code{transport\_adjusted\_scm} & staged SCM backends (Section~\ref{sec:scmtheory}) \\
 \code{invert\_multisite\_footprints} & joint footprint inversion over receptors \\
 \code{make\_memory}       & on-disk caching \\
-\code{Chronos2Estimator}  & zero-shot de-weathering (\code{foundation} extra) \\
+\code{ChronosEstimator}  & zero-shot de-weathering (\code{foundation} extra) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2538,12 +2540,12 @@ option on the command line overrides the file. \code{--run-path} also saves a
 Command & Does \\
 \midrule
 \code{do-all} & prepare, train and normalise; \code{--normalise-method dml}, \code{--control-variates}, \code{--block-mode markov} \\
-\code{deweather} & zero-shot Chronos-2 de-weathering; \code{--method icn}, \code{--estimate}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
+\code{deweather} & zero-shot Chronos de-weathering; \code{--method icn}, \code{--estimate}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
 \code{normalise-ox}, \code{normalise-regime} & conserved O\textsubscript{x} and precursor-regime de-weathering \\
 \code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & emission/met, in-context group Shapley, and second-order interaction decompositions \\
 \code{scm} & synthetic control; backends \code{scm}, \code{ascm}, \code{sdid}, \code{mlscm}, \code{abadie}, \code{did}, \code{mcnnm}, \code{robust}, \code{deweathered}, \code{transport}, \code{chronos} \\
 \code{cv} & walk-forward cross-validation \\
-\code{impute}, \code{backtest}, \code{events} & Chronos-2 gap imputation, probabilistic backtesting, event detection \\
+\code{impute}, \code{backtest}, \code{events} & Chronos gap imputation, probabilistic backtesting, event detection \\
 \code{benchmark} & generate an F1--F6 record and score a normalised series against it \\
 \code{met-features} & derive the meteorological physics features \\
 \code{trend}, \code{rolling} & trend test with an honest interval; rolling-window normalisation \\
@@ -2597,7 +2599,7 @@ FLAML estimators               & lgbm & lgbm \\
 FLAML metric                   & $R^2$ & $R^2$ \\
 LightGBM search trials         & 6 & 50 \\
 Seed                           & 7654321 & 7654321 \\
-Normalisation samples          & 300 (Chronos-2: 8) & 300 (Chronos-2: 8) \\
+Normalisation samples          & 300 (Chronos: 8) & 300 (Chronos: 8) \\
 Resampled variables            & recognised meteorology & every non-calendar predictor \\
 Quantiles                      & 5, 25, 75, 95\,\% when ticked & none \\
 Decomposition samples          & 300 & 300 \\
@@ -2606,7 +2608,7 @@ Rolling window / step / samples & 14 d / 7 d / 100 & 14 d / 7 d / 300 \\
 Multi-scale widths             & 14 / 90 / 365 d & --- \\
 PDP grid points / range        & 50 / 1st--99th percentile & 50 / 1st--99th percentile \\
 \code{normalise\_auto}          & --- & batches of 100, P95 RSE $<$ 3\,\%, 3 in a row, $\le$ 5000 \\
-Chronos-2 context / horizon    & 2048 / 168 rows & 2048 / 168 rows \\
+Chronos context / horizon    & 2048 / 168 rows & 2048 / 168 rows \\
 Normalise engine               & standard & standard \\
 Control variates / block mode  & off / independent & off / independent \\
 DML cutoff / blocks           & 30 d / 5 & 30 d / 5, embargo 24 rows \\
@@ -2643,7 +2645,7 @@ Font cache (installers)      & \code{\textasciitilde/.normet/matplotlib} \\
 The last session (after each step) & \code{\textasciitilde/.normet/last\_session.normet} \\
 Assistant API keys           & macOS keychain, service \code{normet} \\
 MCP jobs                     & \code{\$NORMET\_MCP\_HOME}, default \code{\textasciitilde/.normet/mcp} \\
-Chronos-2 weights            & the Hugging Face cache \\
+Chronos weights            & the Hugging Face cache \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -2672,11 +2674,11 @@ text size and the report's language are kept in the settings store with the rest
         normalised series.
   \item[A multi-scale band was skipped] Its width leaves fewer than two windows on the
         record; lower it.
-  \item[Rolling and PDP are disabled] They need an AutoML model; the Chronos-2 backend
+  \item[Rolling and PDP are disabled] They need an AutoML model; the Chronos backend
         has no response surface to vary.
-  \item[Chronos-2 is greyed out] Install \code{normet[foundation]} (and
+  \item[Chronos is greyed out] Install \code{normet[foundation]} (and
         \code{normet[finetune]} to fine-tune).
-  \item[Chronos-2's verdict is red] Shuffling the weather barely moves its forecast: it is
+  \item[Chronos's verdict is red] Shuffling the weather barely moves its forecast: it is
         autoregressing. Check the meteorological columns, or use an AutoML backend.
   \item[SCM: ``The pre-treatment fit is no check on this design''] A series shuffled out
         of any relation to the donors fits the pre-period as well as the treated unit
