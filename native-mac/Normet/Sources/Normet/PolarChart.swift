@@ -22,7 +22,7 @@ struct WindRose: View {
                     LinearGradient(colors: stride(from: 0.0, through: 1.0, by: 0.125).map(Theme.ramp), startPoint: .leading, endPoint: .trailing)
                         .frame(width: 180, height: 10).clipShape(Capsule())
                     Text(String(format: "%.3g", range.upperBound)).monospacedDigit()
-                    Text(unit).foregroundStyle(.secondary)
+                    Text(ChemicalFormula.format(unit)).foregroundStyle(.secondary)
                 }.font(.caption)
                 Spacer(minLength: 0)
                 Text(readout).font(.callout.monospacedDigit()).foregroundStyle(hovered == nil ? Color.secondary : Theme.text).lineLimit(1)
@@ -97,9 +97,11 @@ enum PolarGeometry {
     static func drawRingsAndCompass(_ ctx: GraphicsContext, center: CGPoint, radius: Double,
                                     rings: [(r: Double, label: String?)], language: Language) {
         let labelAngle = Angle.degrees(-45).radians
-        for ring in rings {
+        for (idx, ring) in rings.enumerated() {
             let ellipse = Path(ellipseIn: CGRect(x: center.x - ring.r, y: center.y - ring.r, width: 2 * ring.r, height: 2 * ring.r))
-            ctx.stroke(ellipse, with: .color(Theme.baseline), style: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+            let isOuter = idx == rings.count - 1
+            ctx.stroke(ellipse, with: .color(isOuter ? Theme.plotBorder : Theme.baseline),
+                       style: isOuter ? StrokeStyle(lineWidth: 0.75) : StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
             if let text = ring.label {
                 ctx.draw(Text(text).font(.caption2).foregroundStyle(Theme.mutedText),
                          at: CGPoint(x: center.x + ring.r * cos(labelAngle) + 8, y: center.y + ring.r * sin(labelAngle) - 4))
@@ -156,7 +158,8 @@ struct RoseChart: View {
     private func classColor(_ klass: Int) -> Color { Theme.ramp(classes > 1 ? (Double(klass) + 0.5) / Double(classes) : 0.5) }
     private func classLabel(_ klass: Int) -> String {
         guard rose.edges.indices.contains(klass) else { return "--" }
-        let low = String(format: "%g", rose.edges[klass]), suf = unit.isEmpty ? "" : " \(unit)"
+        let formattedUnit = ChemicalFormula.format(unit)
+        let low = String(format: "%g", rose.edges[klass]), suf = formattedUnit.isEmpty ? "" : " \(formattedUnit)"
         return rose.edges.indices.contains(klass + 1) ? "\(low)–\(String(format: "%g", rose.edges[klass + 1]))\(suf)" : "≥ \(low)\(suf)"
     }
 

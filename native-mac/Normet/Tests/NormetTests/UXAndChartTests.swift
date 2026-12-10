@@ -167,4 +167,51 @@ struct UXAndChartTests {
         model.selectWorkspace(.workbench)
         #expect(model.panel == .decompose)
     }
+
+    @Test func publication_chemical_formulas_and_gap_breaking() {
+        #expect(ChemicalFormula.format("PM2.5") == "PM₂.₅")
+        #expect(ChemicalFormula.format("NO2") == "NO₂")
+        #expect(ChemicalFormula.format("SO42-") == "SO₄²⁻")
+        #expect(ChemicalFormula.format("O3") == "O₃")
+        #expect(ChemicalFormula.format("Hourly NO2 (µg/m³)") == "Hourly NO₂ (µg/m³)")
+        // Compound identifiers stay intact rather than partially mutated.
+        #expect(ChemicalFormula.format("no2_obs") == "no2_obs")
+
+        let payload = SeriesPayload(
+            path: "/tmp/gaps.csv", rows: 5, shown: 5,
+            x: ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"],
+            columns: ["NO2": [10.0, 12.0, nil, 15.0, 18.0]]
+        )
+        let rows = payload.rows(["NO2"])
+        #expect(rows.count == 4)
+        #expect(rows[0].segment == 0 && rows[1].segment == 0)
+        #expect(rows[2].segment == 1 && rows[3].segment == 1)
+        #expect(rows[0].seriesKey != rows[2].seriesKey)
+    }
+
+    @Test @MainActor func publication_print_studio_context_and_base_params() {
+        let model = AppModel()
+        model.tablePath = "/tmp/my1.csv"
+        model.target = "no2"
+        model.cycleColumn = "no2"
+        model.polarValue = "no2"
+        model.polarWindDirection = "wd"
+        model.polarWindSpeed = "ws"
+        model.panel = .data
+        model.dataSubTab = "cycles"
+        #expect(model.defaultPrintFigureKind == "cycles")
+
+        model.dataSubTab = "wind"
+        #expect(model.defaultPrintFigureKind == "roses")
+
+        model.openPrintFigure(kind: "polar")
+        #expect(model.printFigureRequest == PrintFigureRequest(kind: "polar"))
+
+        let params = model.printFigureBaseParams(for: "polar")
+        #expect(params?["input"] == .string("/tmp/my1.csv"))
+        #expect(params?["kind"] == .string("polar"))
+        #expect(params?["value_col"] == .string("no2"))
+        #expect(params?["wd_col"] == .string("wd"))
+        #expect(params?["ws_col"] == .string("ws"))
+    }
 }

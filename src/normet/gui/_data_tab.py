@@ -31,7 +31,7 @@ from .dataframe_model import DataFrameModel
 PICK_HINT = "Drag across the plot, or click it, to list the rows of a span (Shift adds another); select rows in the list and right-click to leave them out."
 _CLICK_PX, _NEAR_PX, PICKED_ROWS = 4, 10, 20_000
 _SPAN = re.compile(r"^\s*(?P<a>[^.]+?)\s*(?:\.\.\s*(?P<b>.+?))?\s*$")
-_EXCLUDED, _PICKED, _MISSING = "#8e8e93", "#ff3b30", "#d1d1d6"
+_EXCLUDED, _PICKED, _MISSING = "#8e8e93", S.MODELLED, "#d1d1d6"
 
 def _adding(event: Any = None) -> bool:
     held = {str(k).lower() for k in (getattr(event, "modifiers", None) or ())} | {k for k in str(getattr(event, "key", None) or "").lower().split("+") if k}

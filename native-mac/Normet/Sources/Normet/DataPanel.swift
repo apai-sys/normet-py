@@ -117,7 +117,8 @@ struct DataPanel: View {
             if choices.isEmpty {
                 Text(L.text("No numeric column to draw.", "没有可绘制的数值列。")).foregroundStyle(.secondary)
             } else if let s = model.recordSeries, s.columns[model.cycleColumn] != nil {
-                SeriesChart(payload: s, names: [model.cycleColumn], language: L)
+                SeriesChart(payload: s, names: [model.cycleColumn], language: L,
+                            onPrintFigure: { model.openPrintFigure(kind: "series") })
                 Caption(L.text("\(s.shown.formatted()) of \(s.rows.formatted()) rows drawn", "绘制 \(s.shown.formatted()) / \(s.rows.formatted()) 行"))
             } else {
                 HStack(spacing: 8) {
@@ -281,6 +282,8 @@ struct DataPanel: View {
                     ForEach(model.cycleProfiles) { ProfileChart(profile: $0) }
                 }
             }
+        } accessory: {
+            PrintFigureButton(model: model, kind: "cycles")
         }
         .task(id: model.cycleColumn) { await model.loadCycles() }
     }
@@ -301,6 +304,13 @@ struct DataPanel: View {
                     if view.derived { Caption(L.text("Wind speed and direction made from u10 and v10.", "风速与风向由 u10 与 v10 推得。")) }
                 } else if model.windView != nil {
                     Text(L.text("The table has no wind speed and direction (ws and wd, or u10 and v10).", "表中没有风速与风向（ws 与 wd，或 u10 与 v10）。")).foregroundStyle(.secondary)
+                }
+            }
+        } accessory: {
+            if model.windView?.hasWind == true {
+                HStack(spacing: 6) {
+                    PrintFigureButton(model: model, kind: "roses")
+                    PrintFigureButton(model: model, kind: "polar")
                 }
             }
         }
@@ -428,7 +438,8 @@ struct DataPanel: View {
                 }
                 if let s = model.imputeSeries {
                     let names = ["observed", "lower", "upper", "imputed"].filter { s.columns[$0] != nil }
-                    SeriesChart(payload: s, names: names, language: L, context: ["observed", "lower", "upper"])
+                    SeriesChart(payload: s, names: names, language: L, context: ["observed", "lower", "upper"],
+                                onPrintFigure: { model.openPrintFigure(kind: "imputation") })
                     HStack(spacing: 8) {
                         PathChip(path: s.path, revealLabel: L.text("Show in Finder", "在访达中显示"))
                         Caption(L.text("\(model.imputeFilled.formatted()) rows filled", "已填补 \(model.imputeFilled.formatted()) 行"))
@@ -494,26 +505,46 @@ struct LagCurveChart: View {
 
 struct ProfileChart: View {
     let profile: CycleProfile
+    private static let palette = [Theme.series1, Theme.series2, Theme.series3, Theme.series4, Theme.series5, Theme.series6]
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(profile.label).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(ChemicalFormula.format(profile.label)).font(.callout.weight(.semibold)).foregroundStyle(Theme.text)
             Chart {
-                ForEach(profile.series) { series in
+                ForEach(Array(profile.series.enumerated()), id: \.element.id) { sIdx, series in
+                    let color = Self.palette[sIdx % Self.palette.count]
+                    let label = ChemicalFormula.format(series.name)
                     ForEach(Array(profile.x.enumerated()), id: \.offset) { idx, bin in
                         if series.low.indices.contains(idx), series.high.indices.contains(idx),
                            let lo = series.low[idx], let hi = series.high[idx] {
                             AreaMark(x: .value("Bin", bin), yStart: .value("Low", lo), yEnd: .value("High", hi))
-                                .foregroundStyle(by: .value("Series", series.name)).opacity(0.18)
+                                .foregroundStyle(color.opacity(0.16))
                         }
                         if series.mean.indices.contains(idx), let m = series.mean[idx] {
-                            LineMark(x: .value("Bin", bin), y: .value("Mean", m))
-                                .foregroundStyle(by: .value("Series", series.name)).symbol(.circle)
+                            LineMark(x: .value("Bin", bin), y: .value("Mean", m), series: .value("Series", label))
+                                .foregroundStyle(color)
+                                .lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                            PointMark(x: .value("Bin", bin), y: .value("Mean", m))
+                                .foregroundStyle(color)
+                                .symbolSize(22)
                         }
                     }
                 }
             }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: min(profile.x.count, 8))) }
-            .chartLegend(position: .top, alignment: .leading).frame(height: 140)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: min(profile.x.count, 8))) { _ in
+                    AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
+                    AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6)).foregroundStyle(Theme.gridline)
+                    AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
+                    AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
+                }
+            }
+            .publicationPlotFrame()
+            .chartLegend(.hidden).frame(height: 150)
         }
     }
 }

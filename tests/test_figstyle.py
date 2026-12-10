@@ -332,3 +332,30 @@ def test_a_colour_bar_takes_another_side_of_its_panel():
     pos = bars[0].get_position()
     assert abs(pos.width * fw - 40) < 0.5 and abs(pos.height * fh - 5) < 0.5
     plt.close(fig)
+
+
+def test_cjk_formula_safety_and_undoable_text_scale():
+    from normet.viz import style as S
+
+    assert S.formula("NO2 concentration") == r"$\mathregular{NO_{2}}$ concentration"
+    # Mixed Chinese + chemical formulas must use Unicode subscripts (no mathtext tofu).
+    zh = S.formula("北京 PM2.5 与 NO2 浓度")
+    assert "$" not in zh and "PM₂.₅" in zh and "NO₂" in zh
+
+    fig, ax = plt.subplots(figsize=(6, 3))
+    ax.plot([0, 1, 2], [1, 3, 2])
+    ax.set_xlabel("Time")
+    ax.set_ylabel("NO2")
+    orig_size = ax.xaxis.label.get_fontsize()
+
+    preset = FS.PRESETS["elsevier"]
+    undo_base = FS.to_print(fig, preset, width=90, text_scale=1.0)
+    size_base = ax.xaxis.label.get_fontsize()
+    undo_base()
+
+    undo_scaled = FS.to_print(fig, preset, width=90, text_scale=1.2)
+    size_scaled = ax.xaxis.label.get_fontsize()
+    assert size_scaled > size_base
+    undo_scaled()
+    assert abs(ax.xaxis.label.get_fontsize() - orig_size) < 1e-6
+    plt.close(fig)

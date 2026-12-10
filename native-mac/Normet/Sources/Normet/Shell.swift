@@ -31,6 +31,7 @@ struct RootView: View {
             var f = w.frame; f.size.width = 1185; w.setFrame(f, display: true, animate: true)
         }
         .sheet(isPresented: $model.showPalette) { CommandPalette(model: model) }
+        .sheet(item: $model.printFigureRequest) { req in PrintFigureView(model: model, initialKind: req.kind) }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Menu {
@@ -52,10 +53,31 @@ struct RootView: View {
                     .disabled(!run.enabled)
                     .help("\(run.title) (⌘↩)")
                 }
-                if model.currentResultPath != nil {
-                    Button { NormetFileActions.exportResultDialog(model) } label: {
+                if !model.availableFigureKinds.isEmpty || model.currentResultPath != nil || model.tablePath != nil {
+                    Menu {
+                        Button {
+                            model.openPrintFigure()
+                        } label: {
+                            Label(L.text("Publication figure… (⇧⌘P)", "导出出版级图件… (⇧⌘P)"), systemImage: "printer")
+                        }
+                        .disabled(model.availableFigureKinds.isEmpty)
+                        Divider()
+                        Button {
+                            NormetFileActions.exportResultDialog(model)
+                        } label: {
+                            Label(L.text("Export current result… (⌘E)", "导出当前结果… (⌘E)"), systemImage: "doc.badge.arrow.up")
+                        }
+                        .disabled(model.currentResultPath == nil)
+                        Button {
+                            NormetFileActions.exportTableDialog(model)
+                        } label: {
+                            Label(L.text("Export working table…", "导出工作表格…"), systemImage: "tablecells")
+                        }
+                        .disabled(model.tablePath == nil)
+                    } label: {
                         Label(L.text("Export", "导出"), systemImage: "square.and.arrow.up")
-                    }.help(L.text("Export current result (⌘E)", "导出当前结果（⌘E）"))
+                    }
+                    .help(L.text("Export publication figure (⇧⌘P) or data table (⌘E)", "导出出版级图件（⇧⌘P）或结果数据表（⌘E）"))
                 }
                 Button { model.showPalette = true } label: { Label(L.text("Command Palette…", "命令面板…"), systemImage: "magnifyingglass") }
                     .help(L.text("Command Palette (⌘K)", "命令面板（⌘K）"))

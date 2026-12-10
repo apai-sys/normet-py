@@ -190,16 +190,20 @@ def events_verdict(events: pd.DataFrame, scores: pd.Series, *, method: str, k: f
     lines.append(f"The largest window: {_event_stamp(top['start'], fmt)} to {_event_stamp(top['end'], fmt)}, {int(top['n'])} steps, max score {float(top['max_score']):.2f}.")
     return ("warn", f"Event windows flagged: {len(events)} ({pct:.1f}% of the record) — check the table against the shaded strip."), lines
 
+@S.styled
 def events_figure(scores: pd.Series, events: pd.DataFrame, *, threshold: float | None, name: str) -> Any:
     import matplotlib.pyplot as plt
     fig, ax = plt.subplots(figsize=(8, 2.6))
-    ax.plot(scores.index, scores.to_numpy(dtype=float), color=S.COMPONENT, lw=0.8)
+    S.line(ax, scores.index, scores.to_numpy(dtype=float), color=S.COMPONENT, lw=0.8)
     if threshold is not None:
         ax.axhline(threshold, color=S.INK, lw=0.8, ls=(0, (4, 3)), label=f"threshold {threshold:g}")
     for ev in events.to_dict("records"):
-        ax.axvspan(ev["start"], ev["end"], color=S.MODELLED, alpha=0.15, lw=0)
+        ax.axvspan(ev["start"], ev["end"], color=S.MODELLED, alpha=0.16, lw=0)
     ax.set_ylabel("Anomaly score")
-    ax.set_title(f"Anomaly scores — {name}")
+    ax.set_title(f"Anomaly scores — {name}", loc="center")
+    if isinstance(scores.index, pd.DatetimeIndex):
+        S.format_time_axis(ax)
+    ax.margins(x=0)
     S.grid(ax, axis="y")
     if threshold is not None:
         S.legend(ax, loc="upper right")
@@ -610,6 +614,7 @@ class AnalyseRunMixin(QMainWindow):
         self._finish_tab(self.tab_roll, "Rolling normalisation done.", "rolling", f"{len(rolling_cols)} windows", f"Rolling finished ({len(rolling_cols)} windows)")
 
     @staticmethod
+    @S.styled
     def _rolling_figure(result: pd.DataFrame, rolling_cols: list[str], window: int, step: int):
         import matplotlib.pyplot as plt
         mean = result[rolling_cols].mean(axis=1, skipna=True)

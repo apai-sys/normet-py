@@ -193,11 +193,14 @@ struct PolarPanel: View {
                     case "median": L.text("Median", "中位数"); case "p95": "P95"
                     case "max": L.text("Maximum", "最大值"); default: L.text("Mean", "均值")
                     }
-                    Card(L.text("\(stat) \(model.polarValue) by wind", "按风分组的 \(model.polarValue) \(stat)"),
+                    let prettyVar = ChemicalFormula.format(model.polarValue)
+                    Card(L.text("\(stat) \(prettyVar) by wind", "按风分组的 \(prettyVar) \(stat)"),
                          subtitle: polar.derived
                             ? L.text("North is up; the rings are wind speed. Speed and direction are made from u10 and v10.", "上方为北；同心环为风速。风速与风向由 u10 与 v10 推得。")
                             : L.text("North is up; the rings are wind speed.", "上方为北；同心环为风速。")) {
                         WindRose(payload: polar, language: L, unit: model.polarValue)
+                    } accessory: {
+                        PrintFigureButton(model: model, kind: "polar")
                     }
                 }
             }

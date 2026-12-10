@@ -48,13 +48,18 @@ enum Theme {
 
     // MARK: Charts
 
-    /// The categorical slots, in fixed order. Validated for colour-vision
-    /// deficiency on both card surfaces.
+    /// The categorical slots, in fixed order (Okabe-Ito colorblind-safe publication palette).
+    /// Validated for colour-vision deficiency on both card surfaces.
     static let series1 = role(0x0072B2, 0x3D94D6)
     static let series2 = role(0xD55E00, 0xD9751F)
     static let series3 = role(0x009E73, 0x1FA97C)
+    static let series4 = role(0xE69F00, 0xF0AD2E)
+    static let series5 = role(0x56B4E9, 0x6EC4F2)
+    static let series6 = role(0xCC79A7, 0xD98DB8)
     /// A reference series the others are read against (observed, factual).
     static let context = role(0x8A929C, 0x7F8793)
+    /// Crisp 4-side publication journal plot frame & outward ticks (matches cume / normet #262626).
+    static let plotBorder = role(0x262626, 0x56565C, contrast: 0x000000, 0xAEAEB2)
     static let gridline = role(0xE5E5EA, 0x38383C, contrast: 0xAEAEB2, 0x636366)
     static let baseline = role(0xB4B7BC, 0x5A5E65, contrast: 0x5C5F64, 0xA6AAB1)
     /// The pointer's crosshair: a reading aid, so it is neither series' colour.

@@ -3,8 +3,9 @@ import Charts
 import SwiftUI
 
 struct ChartRow: Identifiable, Sendable, Equatable {
-    var id: String { "\(series)#\(index)" }
-    var series: String, index: Int, value: Double
+    var id: String { "\(series)#\(segment)#\(index)" }
+    var seriesKey: String { "\(series)#\(segment)" }
+    var series: String, segment: Int = 0, index: Int, value: Double
 }
 
 enum SeriesResolution: String, CaseIterable, Identifiable, Sendable {
@@ -41,7 +42,8 @@ enum SeriesChartLookup {
         var parts = [xLabel(payload, at: index)]
         for name in names {
             if let col = payload.columns[name], col.indices.contains(index), let v = col[index] {
-                parts.append("\(name.hasSuffix("_normalised") ? "norm" : name): \(v.formatted(.number.precision(.significantDigits(1...4))))")
+                let label = name.hasSuffix("_normalised") ? "norm" : ChemicalFormula.format(name)
+                parts.append("\(label): \(v.formatted(.number.precision(.significantDigits(1...4))))")
             }
         }
         return parts.joined(separator: "  ·  ")
@@ -118,8 +120,15 @@ extension SeriesPayload {
             guard lo <= hi else { return [] }
             var out: [ChartRow] = []
             out.reserveCapacity(hi - lo + 1)
+            var seg = 0
+            var inGap = false
             for i in lo...hi {
-                if let v = col[i], v.isFinite { out.append(ChartRow(series: name, index: i, value: v)) }
+                if let v = col[i], v.isFinite {
+                    if inGap { seg += 1; inGap = false }
+                    out.append(ChartRow(series: name, segment: seg, index: i, value: v))
+                } else if !out.isEmpty {
+                    inGap = true
+                }
             }
             return out
         }
@@ -135,11 +144,11 @@ struct SeriesStyle: Equatable {
     var color: Color, width: CGFloat, dash: [CGFloat]
 
     static func resolve(_ names: [String], context: Set<String>, dashed: Set<String>) -> [String: SeriesStyle] {
-        let palette = [Theme.series1, Theme.series2, Theme.series3]
+        let palette = [Theme.series1, Theme.series2, Theme.series3, Theme.series4, Theme.series5, Theme.series6]
         var slot = 0, quiet = 0, styles: [String: SeriesStyle] = [:]
         for name in names {
             if context.contains(name) {
-                styles[name] = SeriesStyle(color: Theme.context, width: 1.1, dash: quiet > 0 || dashed.contains(name) ? [3, 3] : [])
+                styles[name] = SeriesStyle(color: Theme.context, width: 1.0, dash: quiet > 0 || dashed.contains(name) ? [3, 3] : [])
                 quiet += 1
             } else {
                 styles[name] = SeriesStyle(color: palette[slot % palette.count], width: 1.6, dash: dashed.contains(name) ? [5, 3] : [])
@@ -154,6 +163,7 @@ struct SeriesChart: View {
     static let referenceNames: Set<String> = ["observed", "factual"]
     var payload: SeriesPayload, names: [String], language: Language
     var context: Set<String> = SeriesChart.referenceNames, dashed: Set<String> = []
+    var onPrintFigure: (() -> Void)? = nil
 
     @State private var resolution: SeriesResolution = .raw
     @State private var hiddenSeries: Set<String> = []
@@ -192,7 +202,7 @@ struct SeriesChart: View {
                                 HStack(spacing: 5) {
                                     LineSwatch(style: styles[name] ?? SeriesStyle(color: Theme.series1, width: 1.6, dash: []))
                                         .opacity(hidden ? 0.25 : 1)
-                                    Text(name).font(.caption).foregroundStyle(hidden ? Theme.mutedText.opacity(0.5) : Theme.text)
+                                    Text(ChemicalFormula.format(name)).font(.caption).foregroundStyle(hidden ? Theme.mutedText.opacity(0.5) : Theme.text)
                                 }
                                 .padding(.horizontal, 7).padding(.vertical, 3)
                                 .background(hidden ? Color.clear : Theme.inset, in: Capsule())
@@ -248,7 +258,22 @@ struct SeriesChart: View {
                         .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75) }
                 }
                 .buttonStyle(.plain)
-                .help(language.text("Copy high-res chart image", "复制高清图表到剪贴板"))
+                .help(language.text("Copy high-res white-paper chart image (3×)", "复制高清白底出版图表到剪贴板（3×）"))
+                if let onPrintFigure {
+                    Button(action: onPrintFigure) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "printer").font(.system(size: 10, weight: .medium))
+                            Text(language.text("Publication…", "出版图…")).font(.caption2.weight(.medium))
+                        }
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 7).padding(.vertical, 3.5)
+                        .background(Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75) }
+                    }
+                    .buttonStyle(.plain)
+                    .help(language.text("Open publication figure studio (Elsevier / Nature / Copernicus / ACS) & export PDF/SVG/EPS/TIFF/PNG (⇧⌘P)",
+                                        "打开期刊出版图排版预览与导出（Elsevier / Nature / Copernicus / ACS，支持 PDF/SVG/EPS/TIFF/PNG，⇧⌘P）"))
+                }
             }
 
             chartCanvas(payload: current, styles: styles, domain: domain)
@@ -281,7 +306,7 @@ struct SeriesChart: View {
         Chart {
             ForEach(drawOrder, id: \.self) { name in
                 ForEach(current.rows([name], range: domain)) { row in
-                    LineMark(x: .value("index", row.index), y: .value("value", row.value), series: .value("series", name))
+                    LineMark(x: .value("index", row.index), y: .value("value", row.value), series: .value("series", row.seriesKey))
                         .foregroundStyle(styles[name]?.color ?? Theme.series1)
                         .lineStyle(StrokeStyle(lineWidth: styles[name]?.width ?? 1.4, lineJoin: .round, dash: styles[name]?.dash ?? []))
                         .interpolationMethod(.linear)
@@ -290,7 +315,7 @@ struct SeriesChart: View {
         }
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { mark in
-                AxisTick(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.baseline)
+                AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
                 AxisValueLabel {
                     if let idx = mark.as(Int.self), current.x.indices.contains(idx) {
                         Text(Self.compactTickLabel(current, at: idx))
@@ -304,10 +329,12 @@ struct SeriesChart: View {
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6)).foregroundStyle(Theme.gridline)
+                AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
                 AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
             }
         }
+        .publicationPlotFrame()
         .chartXScale(domain: domain).chartLegend(.hidden)
     }
 
@@ -361,16 +388,18 @@ struct SeriesChart: View {
                     ForEach(visibleNames, id: \.self) { name in
                         HStack(spacing: 5) {
                             LineSwatch(style: styles[name] ?? SeriesStyle(color: Theme.series1, width: 1.6, dash: []))
-                            Text(name).font(.caption).foregroundStyle(Theme.text)
+                            Text(ChemicalFormula.format(name)).font(.caption).foregroundStyle(Color(red: 0.11, green: 0.11, blue: 0.12))
                         }
                     }
                 }
             }
             chartCanvas(payload: current, styles: styles, domain: domain).frame(width: 840, height: 340)
         }
-        .padding(16).background(Theme.card)
+        .padding(18)
+        .background(Color.white)
+        .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: renderView)
-        renderer.scale = 2.0
+        renderer.scale = 3.0
         if let nsImg = renderer.nsImage {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.writeObjects([nsImg])

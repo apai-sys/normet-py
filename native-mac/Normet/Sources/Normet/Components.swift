@@ -192,19 +192,29 @@ extension View {
         return background(Theme.inset, in: shape).overlay { shape.strokeBorder(Theme.hairline).allowsHitTesting(false) }
     }
 
+    /// Crisp 4-side journal-style frame around a Swift Charts plot area (matching cume / matplotlib spines).
+    func publicationPlotFrame() -> some View {
+        chartPlotStyle { plot in
+            plot.border(Theme.plotBorder, width: 0.75)
+        }
+    }
+
     func standardChartAxes(xCount: Int = 6, yCount: Int = 4, showXGrid: Bool = false) -> some View {
         chartXAxis {
             AxisMarks(values: .automatic(desiredCount: xCount)) { _ in
-                if showXGrid { AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline) }
+                if showXGrid { AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6)).foregroundStyle(Theme.gridline) }
+                AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
                 AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: yCount)) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6)).foregroundStyle(Theme.gridline)
+                AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
                 AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
             }
         }
+        .publicationPlotFrame()
     }
 }
 

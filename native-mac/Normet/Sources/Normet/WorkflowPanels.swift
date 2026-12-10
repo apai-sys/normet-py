@@ -206,8 +206,10 @@ struct CVCard: View {
                 if let v = verdict { Notice(v.title, message: v.message, tone: v.tone) }
                 Chart(Array(model.cvR2.enumerated()), id: \.offset) { item in
                     BarMark(x: .value("Fold", "F\(item.offset + 1)"), y: .value("R²", item.element))
-                        .foregroundStyle(item.element < 0 ? Theme.serious : Theme.accent).cornerRadius(3)
-                }.chartYAxisLabel(L.text("Held-out R²", "留出集 R²")).frame(height: 150)
+                        .foregroundStyle(item.element < 0 ? Theme.serious : Theme.series1).cornerRadius(2)
+                }
+                .standardChartAxes(xCount: model.cvR2.count, yCount: 4)
+                .chartYAxisLabel(L.text("Held-out R²", "留出集 R²")).frame(height: 160)
             }
             if !model.cvReading.isEmpty { MonoBlock(text: model.cvReading) }
         }
@@ -321,10 +323,11 @@ struct OpenResultButton: View {
 struct SeriesCard: View {
     let title: String; let payload: SeriesPayload; let names: [String]; let language: Language
     var context: Set<String> = SeriesChart.referenceNames; var dashed: Set<String> = []; var detail = ""
+    var onPrintFigure: (() -> Void)? = nil
     var body: some View {
         let counts = language.text("\(payload.rows.formatted()) rows · \(payload.shown.formatted()) drawn", "\(payload.rows.formatted()) 行 · 绘制 \(payload.shown.formatted()) 点")
         Card(title, subtitle: detail.isEmpty ? counts : "\(detail) · \(counts)") {
-            SeriesChart(payload: payload, names: names, language: language, context: context, dashed: dashed)
+            SeriesChart(payload: payload, names: names, language: language, context: context, dashed: dashed, onPrintFigure: onPrintFigure)
         } accessory: { finderIcon(payload.path, language.text("Show the file in Finder", "在访达中显示文件"), label: true) }
     }
 }
@@ -383,7 +386,8 @@ struct NormalisePanel: View {
                                   L.text("EIV leakage severity: \(model.eivAuditSeverity.uppercased())", "EIV 泄漏程度：\(model.eivAuditSeverity.uppercased())"),
                                   model.eivAuditWarnings, model.eivAuditText, model.runAuditEIV)
                     } else {
-                        SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L)
+                        SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L,
+                                   onPrintFigure: model.availableFigureKinds.contains("normalise") ? { model.openPrintFigure(kind: "normalise") } : nil)
                         ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.reading, language: L)
                     }
                 } else {
@@ -872,7 +876,7 @@ struct BacktestCoverageChart: View {
             ForEach(points, id: \.lead) { LineMark(x: .value("lead", $0.lead), y: .value("coverage", $0.cov)).foregroundStyle(Theme.series1).lineStyle(StrokeStyle(lineWidth: 1.6, lineJoin: .round)) }
         }
         .chartXAxisLabel(position: .bottom, alignment: .center) { Text("lead").font(.caption2).foregroundStyle(Theme.mutedText) }
-        .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.gridline); AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText) } }
+        .standardChartAxes(xCount: 5, yCount: 4)
         .frame(minHeight: 180).accessibilityLabel("coverage of the 80 percent interval by lead")
     }
 }
@@ -915,13 +919,19 @@ struct DecomposePanel: View {
                 setup
             } results: {
                 if let series = model.decompositionSeries {
-                    SeriesCard(title: L.text("Components", "分解结果"), payload: series, names: series.drawable(["observed", "emi_total", "emi_base", "met_total", "met_base"]), language: L)
+                    SeriesCard(title: L.text("Components", "分解结果"), payload: series, names: series.drawable(["observed", "emi_total", "emi_base", "met_total", "met_base"]), language: L,
+                               onPrintFigure: model.availableFigureKinds.contains("decomposition") ? { model.openPrintFigure(kind: "decomposition") } : nil)
                     if let c = model.decompositionComponents { ComponentCards(model: model, payload: c) }
                     ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.decompositionReading, language: L)
                     if let ix = model.decompositionInteractions {
                         Card(L.text("Pairwise interactions", "两两交互"), subtitle: L.text("Main effects and pairwise Grabisch–Roubens indices: each pair's joint effect beyond its two parts.", "主效应与两两 Grabisch–Roubens 指数：每对变量超出各自单独效应的联合作用。")) {
                             PreviewGrid(columns: ix.columns, rows: ix.preview, language: L)
-                        } accessory: { finderIcon(ix.source, L.text("Show the interactions table in Finder", "在访达中显示交互表")) }
+                        } accessory: {
+                            HStack(spacing: 6) {
+                                PrintFigureButton(model: model, kind: "shapley")
+                                finderIcon(ix.source, L.text("Show the interactions table in Finder", "在访达中显示交互表"))
+                            }
+                        }
                         ReadingCard(title: L.text("The interaction reading", "交互解读"), text: model.decompositionInteractionsReading, language: L)
                     }
                 } else {
@@ -1108,7 +1118,8 @@ struct EventsPanel: View {
         } results: {
             if let scores = model.eventScoreSeries {
                 SeriesCard(title: L.text("Score strip", "分数条"), payload: scores, names: scores.columns["threshold"] != nil ? ["score", "threshold"] : ["score"],
-                           language: L, context: [], dashed: ["threshold"], detail: L.text("Per-timestamp anomaly score · the dashed line is the threshold k", "每个时刻的异常分数 · 虚线为阈值 k"))
+                           language: L, context: [], dashed: ["threshold"], detail: L.text("Per-timestamp anomaly score · the dashed line is the threshold k", "每个时刻的异常分数 · 虚线为阈值 k"),
+                           onPrintFigure: model.availableFigureKinds.contains("jepa-anomalies") ? { model.openPrintFigure(kind: "jepa-anomalies") } : nil)
             }
             if let ev = model.eventsTable {
                 Card(L.text("Episodes", "事件列表"), subtitle: ev.rows > ev.preview.count ? L.text("\(ev.rows.formatted()) found · first \(ev.preview.count) shown", "共 \(ev.rows.formatted()) 个，显示前 \(ev.preview.count) 个") : L.text("\(ev.rows.formatted()) found", "共 \(ev.rows.formatted()) 个")) {
@@ -1259,7 +1270,12 @@ struct PDPPanel: View {
             if !model.pdpCurves.isEmpty {
                 Card(L.text("Response by variable", "各变量的响应"), subtitle: L.text("Line: mean prediction. Band: one standard deviation across rows. The panels share one y axis.", "线：平均预测；阴影：各行之间的一个标准差。各图共用同一纵轴。")) {
                     PDPGrid(curves: model.pdpCurves, language: L)
-                } accessory: { if let p = model.pdpPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) } }
+                } accessory: {
+                    HStack(spacing: 6) {
+                        PrintFigureButton(model: model, kind: "pdp")
+                        if let p = model.pdpPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) }
+                    }
+                }
             }
             if !model.chronosPDPCurves.isEmpty {
                 Card(L.text("Chronos in-context dependence", "Chronos 上下文内依赖曲线")) {
@@ -1270,6 +1286,8 @@ struct PDPPanel: View {
                     }
                     PDPGrid(curves: model.chronosPDPCurves, language: L)
                     if let p = model.chronosPDPPath { PathChip(path: p) }
+                } accessory: {
+                    PrintFigureButton(model: model, kind: "chronos-pdp")
                 }
             }
             if !model.attentionGroups.isEmpty {
@@ -1294,6 +1312,8 @@ struct PDPPanel: View {
                         SeriesChart(payload: s, names: s.drawable(["share"], limit: 1), language: L, context: [])
                     }
                     if let p = model.attentionTimePath { PathChip(path: p) }
+                } accessory: {
+                    PrintFigureButton(model: model, kind: "attention")
                 }
             }
             if model.pdpCurves.isEmpty && model.chronosPDPCurves.isEmpty && model.attentionGroups.isEmpty {

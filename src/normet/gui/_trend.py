@@ -152,34 +152,38 @@ def _finish_trend_fig(fig: Any, ax: Any, series: pd.Series, *, legend: bool = Tr
 
 def trend_breaks_fig(series: pd.Series, res: Any) -> Any:
     """Plot *series* with piecewise Theil-Sen segment lines and break markers."""
+    import matplotlib as mpl
     import matplotlib.pyplot as plt
 
     from normet.viz import style as S
 
-    fig, ax = plt.subplots(figsize=(8, 3))
-    S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
-    lines, per = _segment_lines(series, res), ("per day" if res.time_unit == "day" else "per step")
-    labels = [f"segment {i} ({s.slope:+.4g} {per})" for i, s in enumerate(res.segments, 1)] if res.n_segments > 1 else [f"Theil-Sen slope ({res.segments[0].slope:.4g} {per})"]
-    for (idx, y, _), name in zip(lines, labels, strict=False):
-        S.line(ax, idx, y, lw=1.4, color=S.MODELLED, label=name)
-    if res.n_segments > 1:
-        mid_level = float(np.nanmean(series.to_numpy()))
-        for start in res.starts[1:]:
-            at = _break_index_value(start)
-            ax.axvline(at, color=S.REFERENCE, ls="--", lw=0.7)
-            ax.annotate(f"break\n{_fmt_break(start)}", xy=(at, mid_level), xytext=(4, 0), textcoords="offset points", fontsize=8)
-    return _finish_trend_fig(fig, ax, series, legend=bool(lines))
+    with mpl.rc_context(S.rc()):
+        fig, ax = plt.subplots(figsize=(8, 3))
+        S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
+        lines, per = _segment_lines(series, res), ("per day" if res.time_unit == "day" else "per step")
+        labels = [f"segment {i} ({s.slope:+.4g} {per})" for i, s in enumerate(res.segments, 1)] if res.n_segments > 1 else [f"Theil-Sen slope ({res.segments[0].slope:.4g} {per})"]
+        for (idx, y, _), name in zip(lines, labels, strict=False):
+            S.line(ax, idx, y, lw=1.4, color=S.MODELLED, label=name)
+        if res.n_segments > 1:
+            mid_level = float(np.nanmean(series.to_numpy()))
+            for start in res.starts[1:]:
+                at = _break_index_value(start)
+                ax.axvline(at, color=S.REFERENCE, ls="--", lw=0.7)
+                ax.annotate(f"break\n{_fmt_break(start)}", xy=(at, mid_level), xytext=(4, 0), textcoords="offset points", fontsize=S.SMALL_SIZE + 0.5)
+        return _finish_trend_fig(fig, ax, series, legend=bool(lines))
 
 def trend_fig(series: pd.Series, res: Any) -> Any:
     """Plot *series* with its Theil-Sen robust trend line."""
+    import matplotlib as mpl
     import matplotlib.pyplot as plt
 
     from normet.viz import style as S
 
-    fig, ax = plt.subplots(figsize=(8, 3))
-    S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
-    if len(series) >= 2 and series.dropna().size >= MIN_ROWS:
-        d, slope = _time_days(series.index), float(res.slope.slope)
-        per = "per day" if res.slope.time_unit == "day" else "per step"
-        S.line(ax, series.index, float(series.mean()) + slope * (d - d.mean()), lw=1.4, color=S.MODELLED, label=f"Theil–Sen slope ({slope:.4g} {per})")
-    return _finish_trend_fig(fig, ax, series)
+    with mpl.rc_context(S.rc()):
+        fig, ax = plt.subplots(figsize=(8, 3))
+        S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
+        if len(series) >= 2 and series.dropna().size >= MIN_ROWS:
+            d, slope = _time_days(series.index), float(res.slope.slope)
+            per = "per day" if res.slope.time_unit == "day" else "per step"
+            S.line(ax, series.index, float(series.mean()) + slope * (d - d.mean()), lw=1.4, color=S.MODELLED, label=f"Theil–Sen slope ({slope:.4g} {per})")
+        return _finish_trend_fig(fig, ax, series)

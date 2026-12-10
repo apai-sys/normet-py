@@ -39,6 +39,8 @@ class TaskMixin(Qw.QMainWindow):
             self._update_step_lights()
         has_result = bool(self.results)
         self._export_action.setEnabled(has_data)
+        if hasattr(self, "_print_fig_action"):
+            self._print_fig_action.setEnabled(has_data or has_result)
         self._report_action.setEnabled(has_result)
         self.export_btn.setEnabled(has_data or has_result)
         self.cancel_btn.setEnabled(busy)

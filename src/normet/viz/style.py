@@ -11,9 +11,10 @@ PALETTE: list[str] = [
     "#0072B2", "#D55E00", "#009E73", "#E69F00", "#56B4E9", "#CC79A7",
     "#F0E442", "#332288", "#882255", "#44AA99", "#999933", "#AA4499",
 ]
-OBSERVED, MODELLED, COMPONENT = "#007AFF", "#FF3B30", "#007AFF"
-SECONDARY, TERTIARY, NEUTRAL = "#34C759", "#FF9500", "#8E8E93"
-INK, REFERENCE = "#1A1A1A", "#8E8E93"
+# Nature / ACP / ES&T colorblind-safe Okabe-Ito publication semantic slots (1:1 parity with cume)
+OBSERVED, MODELLED, COMPONENT = "#0072B2", "#D55E00", "#0072B2"
+SECONDARY, TERTIARY, NEUTRAL = "#009E73", "#E69F00", "#7F8793"
+INK, REFERENCE = "#1A1A1A", "#8A929C"
 
 LIGHT = {
     "figure.facecolor": "#FFFFFF", "axes.facecolor": "#FFFFFF", "savefig.facecolor": "#FFFFFF",
@@ -117,6 +118,7 @@ _PART = re.compile(r"([A-Z][a-z]?)(\d*)")
 _SUB = str.maketrans("0123456789+-−=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎")
 _SUP = str.maketrans("0123456789+-−=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾")
 _SCRIPT = re.compile(r"([_^])(?:\{([^{}]*)\}|(\S))")
+_CJK = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _formula(match: re.Match[str]) -> str:
@@ -141,11 +143,17 @@ def _formula(match: re.Match[str]) -> str:
 
 
 def formula(text: Any) -> str:
-    """Format chemical formulas (NO2, PM2.5, SO42-, ...) as matplotlib mathtext."""
+    """Format chemical formulas (NO2, PM2.5, SO42-, ...) as matplotlib mathtext.
+
+    When *text* also contains CJK characters, returns Unicode sub/superscripts instead of
+    mathtext so Matplotlib does not render Chinese glyphs through mathtext's Latin-only
+    font (matching cume's `_formula_in_text`).
+    """
     text = "" if text is None else str(text)
     if not text or "$" in text:
         return text
-    return _FORMULA.sub(_formula, _PM.sub(lambda m: f"$\\mathregular{{PM_{{{m.group(1)}}}}}$", text))
+    out = _FORMULA.sub(_formula, _PM.sub(lambda m: f"$\\mathregular{{PM_{{{m.group(1)}}}}}$", text))
+    return plain(out) if _CJK.search(out) else out
 
 
 def _plain_math(body: str) -> str:

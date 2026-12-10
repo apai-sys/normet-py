@@ -413,6 +413,32 @@ class ShellMixin(Qw.QMainWindow):
         self._about_dialog = dlg
         dlg.open()
 
+    def _current_figure_canvas(self) -> Any | None:
+        """Return the active Matplotlib canvas on the visible tab, if any."""
+        if not hasattr(self, "tabs"):
+            return None
+        cur = self.tabs.currentWidget()
+        if cur is None:
+            return None
+        if (canvas := getattr(cur, "canvas", None)) is not None:
+            return canvas
+        for sub_name in ("inner", "sub_tabs", "tabs"):
+            if (sub := getattr(cur, sub_name, None)) is not None and hasattr(sub, "currentWidget"):
+                sub_cur = sub.currentWidget()
+                if (canvas := getattr(sub_cur, "canvas", None)) is not None:
+                    return canvas
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+        canvases = [c for c in cur.findChildren(FigureCanvasQTAgg) if c.isVisible()]
+        return canvases[0] if canvases else None
+
+    def _export_current_figure(self) -> None:
+        canvas = self._current_figure_canvas()
+        if canvas is None:
+            self.notify("No figure on the current tab yet — load data or run an analysis first.", key="no-figure-print", kind="info")
+            return
+        from .printview import PrintDialog
+        PrintDialog(canvas, self).exec()
+
     def _build_action_bar(self) -> Qw.QWidget:
         bar = cfg(Qw.QWidget(), object_name="workbenchBar")
         h = FlowLayout(bar, spacing=4)
@@ -421,6 +447,8 @@ class ShellMixin(Qw.QMainWindow):
         h.addWidget(self.panel_btn)
         self.export_btn = make_btn("Export", enabled=False, icon="export", tip="The current tab's result table as CSV,\nor the result as a single-file HTML report.")
         export_menu = Qw.QMenu(self.export_btn)
+        self._print_fig_action = cfg(_add_act(export_menu, "Publication figure…", self._export_current_figure, "Ctrl+Shift+P", "Lay the current tab's figure out at a journal's print dimensions (Elsevier / Nature / Copernicus / ACS) and export vector PDF/SVG/EPS or high-DPI TIFF/PNG."), enabled=False)
+        self.addAction(self._print_fig_action)
         self._export_action = cfg(_add_act(export_menu, "Result table as CSV…", self._export_current, "Ctrl+E"), enabled=False)
         self.addAction(self._export_action)
         export_menu.addSeparator()

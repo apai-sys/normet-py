@@ -20,10 +20,17 @@ class ThemedToolbar(NavigationToolbar2QT):
 
     def __init__(self, canvas: Any, parent: Qw.QWidget | None = None) -> None:
         super().__init__(canvas, parent)
-        self.print_action = cfg(Qg.QAction("For print…", self), tool_tip="Lay the figure out at a journal's column width and lettering, and save it.", on={"triggered": lambda: self.export_for_print()})
+        self.print_action = cfg(Qg.QAction("For print…", self), tool_tip="Lay the figure out at a journal's column width and lettering (Elsevier / Nature / Copernicus / ACS), run preflight checks, and export PDF/SVG/EPS/TIFF/PNG.", on={"triggered": lambda: self.export_for_print()})
         label = getattr(self, "locLabel", None)
         where = next((a for a in self.actions() if label is not None and self.widgetForAction(a) is label), None)
-        self.insertAction(where, self.print_action) if where is not None else self.addAction(self.print_action)
+        if where is not None:
+            self.insertSeparator(where)
+            self.insertAction(where, self.print_action)
+        else:
+            self.addSeparator()
+            self.addAction(self.print_action)
+        if (btn := self.widgetForAction(self.print_action)) is not None:
+            btn.setObjectName("printFigureBtn")
         cfg(canvas, context_menu_policy=Qc.Qt.ContextMenuPolicy.CustomContextMenu, on={"customContextMenuRequested": self._canvas_menu})
         self._made_in: tuple[str, ...] | None = None
         theme_manager().themeChanged.connect(self._on_theme_changed)
@@ -78,6 +85,8 @@ class ThemedToolbar(NavigationToolbar2QT):
             f"QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 1px; margin: 0px; }}"
             f"QToolButton:hover {{ background: {mix(0.08)}; }}"
             f"QToolButton:pressed, QToolButton:checked {{ background: {mix(0.15)}; border-color: {accent}; }}"
+            f"QToolButton#printFigureBtn {{ background: {mix(0.06)}; border: 1px solid {mix(0.16)}; border-radius: 5px; padding: 2px 8px; margin: 0px 3px; font-weight: 600; font-size: 11px; color: {ink.name()}; }}"
+            f"QToolButton#printFigureBtn:hover {{ background: {mix(0.13)}; border-color: {mix(0.28)}; }}"
             f"QToolBar::separator {{ width: 1px; background: {mix(0.18)}; margin: 3px 3px; }}"
             f"QLabel {{ color: {mix(0.45)}; font-size: 11px; padding-right: 4px; }}"
         )
@@ -107,11 +116,23 @@ class ThemedToolbar(NavigationToolbar2QT):
         menu.exec(self.canvas.mapToGlobal(pos))
 
     def copy_figure(self) -> None:
+        """Copy the figure as a crisp 200-dpi light-paper publication PNG to the clipboard."""
+        import io
+
         fig = self.canvas.figure
-        fig.canvas.draw()
-        w, h = fig.canvas.get_width_height()
-        Qw.QApplication.clipboard().setImage(Qg.QImage(bytes(fig.canvas.buffer_rgba()), w, h, Qg.QImage.Format.Format_RGBA8888).copy())
+        buf = io.BytesIO()
+        with light_figure(fig):
+            fig.savefig(buf, format="png", dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor())
+        img = Qg.QImage.fromData(buf.getvalue(), "PNG")
+        if not img.isNull():
+            Qw.QApplication.clipboard().setImage(img)
+        else:
+            fig.canvas.draw()
+            w, h = fig.canvas.get_width_height()
+            Qw.QApplication.clipboard().setImage(Qg.QImage(bytes(fig.canvas.buffer_rgba()), w, h, Qg.QImage.Format.Format_RGBA8888).copy())
 
     def save_figure(self, *args: Any) -> Any:
-        with light_figure(self.canvas.figure):
+        import matplotlib as mpl
+
+        with light_figure(self.canvas.figure), mpl.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "savefig.dpi": 300}):
             return super().save_figure(*args)

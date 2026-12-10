@@ -67,7 +67,7 @@ struct ReportPanel: View {
             } else {
                 MenuRow(label: L.text("Result", "结果"),
                         selection: Binding(get: { model.effectiveFigureKind }, set: { model.figureKind = $0 }),
-                        options: model.availableFigureKinds.map { ($0, kindLabel($0)) }, width: 260)
+                        options: model.availableFigureKinds.map { ($0, model.figureKindLabel($0)) }, width: 260)
                 MenuRow(label: L.text("Journal", "期刊"),
                         help: L.text("The publisher's artwork guide: column width, type floor and file rules.", "出版商的制图指南：栏宽、字号下限与文件规范。"),
                         selection: $model.figurePreset,
@@ -182,35 +182,18 @@ struct ReportPanel: View {
                 }
                 if !model.figureReport.isEmpty { MonoBlock(text: model.figureReport, maxHeight: 120, wraps: true) }
             }
-        }
-    }
-
-    private func kindLabel(_ kind: String) -> String {
-        switch kind {
-        case "normalise": L.text("Normalised series", "归一化序列")
-        case "decomposition": L.text("Decomposition", "分解")
-        case "imputation": L.text("Gap imputation", "缺失填补")
-        case "clusters": L.text("Air-mass clusters", "气团聚类")
-        case "embedding": L.text("Site embedding", "站点嵌入")
-        case "attention": L.text("Chronos attention", "Chronos 注意力")
-        case "pdp": L.text("Partial dependence", "偏依赖")
-        case "chronos-pdp": L.text("Chronos dependence", "Chronos 依赖")
-        case "scm": L.text("Synthetic control", "合成控制")
-        case "honest-did": L.text("HonestDiD bounds", "HonestDiD 区间")
-        case "receptor-grid": L.text("Transport source map", "传输源区地图")
-        case "footprints": L.text("Footprint inversion", "足迹反演")
-        case "world-rollout": L.text("World-model rollout", "世界模型轨迹")
-        case "separability-landscape": L.text("Separability landscape", "可分性景观")
-        case "shapley": L.text("Shapley interactions", "Shapley 交互")
-        case "scm-event-study": L.text("SCM event study", "合成控制事件研究")
-        case "scm-placebo": L.text("SCM placebo bands", "合成控制安慰剂带")
-        case "scm-uncertainty": L.text("SCM uncertainty bands", "合成控制不确定性带")
-        case "jepa-anomalies": L.text("JEPA anomaly strip", "JEPA 异常带")
-        case "polar": L.text("Polar plot", "极坐标图")
-        case "roses": L.text("Wind and pollution roses", "风玫瑰与污染玫瑰")
-        case "cycles": L.text("Cycle profiles", "周期曲线")
-        case "series": L.text("Series", "序列曲线")
-        default: kind
+        } accessory: {
+            if !model.availableFigureKinds.isEmpty {
+                Button {
+                    model.openPrintFigure(kind: model.effectiveFigureKind)
+                } label: {
+                    Label(L.text("Interactive studio…", "交互式排版预览…"), systemImage: "printer")
+                }
+                .prominent()
+                .controlSize(.small)
+                .help(L.text("Open live publication proof preview with Elsevier / Nature / Copernicus / ACS guides (⇧⌘P)",
+                             "打开交互式出版样张实时预览与导出（Elsevier / Nature / Copernicus / ACS，⇧⌘P）"))
+            }
         }
     }
 }

@@ -28,7 +28,7 @@ from typing import Any
 
 faulthandler.register(signal.SIGUSR1, all_threads=True)
 
-_LOCK, _PROTOCOL = threading.Lock(), None
+_LOCK, _PROTOCOL, _MPL_LOCK = threading.Lock(), None, threading.Lock()
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PLOT_BUDGET, _COMPONENT_BUDGET = 1500, 1200
 _TIME_HINTS = ("date", "time", "datetime", "timestamp")
@@ -111,7 +111,7 @@ def _env() -> dict[str, str]:
     env = dict(os.environ)
     parts = [os.path.join(_REPO, "src"), sysconfig.get_path("purelib"), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
     env.update({"PYTHONPATH": os.pathsep.join(parts), "MPLBACKEND": "Agg", "PYTHONUNBUFFERED": "1"})
-    env.setdefault("OMP_NUM_THREADS", "1")
+    env.setdefault("OMP_NUM_THREADS", str(max(1, min(os.cpu_count() or 4, 8))))
     return env
 
 
@@ -1822,6 +1822,249 @@ def _save_estimator(params: dict[str, Any]) -> dict[str, Any]:
     return {"path": str(est.save(str(out))), "source": str(source) if source else "built-in"}
 
 
+def _print_presets(_params: dict[str, Any]) -> dict[str, Any]:
+    """Return publisher figure specifications (Elsevier, Nature, Copernicus, ACS)."""
+    from normet.viz.figstyle import PRESETS
+
+    return {
+        "presets": [
+            {
+                "key": key,
+                "title": spec.name,
+                "source": spec.source,
+                "widths": {str(k): float(v) for k, v in spec.widths.items()},
+                "min_width": spec.min_width,
+                "max_width": spec.max_width,
+                "max_height": spec.max_height,
+                "text": spec.text,
+                "ticks": spec.ticks,
+                "title_size": spec.title,
+                "label": spec.label,
+                "label_bold": spec.label_bold,
+                "label_size": spec.label_size,
+                "dpi": spec.dpi,
+                "formats": list(spec.formats),
+                "notes": list(spec.notes),
+            }
+            for key, spec in PRESETS.items()
+        ]
+    }
+
+
+def _print_figure(params: dict[str, Any]) -> dict[str, Any]:
+    """Lay out a normet figure at journal print dimensions, run preflight, and preview or save."""
+    import base64
+    import io
+    from pathlib import Path
+
+    import matplotlib
+
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+
+    from normet.app.cli import _render_figure
+    from normet.viz.figstyle import (
+        MM,
+        PRESETS,
+        colorbar_side,
+        colorbar_size,
+        preflight,
+        restyle,
+        save_for_print,
+        to_print,
+    )
+
+    key = _opt_str(params, "preset", "elsevier").lower()
+    if key not in PRESETS:
+        raise ValueError(f"unknown print preset {key!r}; choose from {', '.join(sorted(PRESETS))}")
+    preset = PRESETS[key]
+    inp = _opt_str(params, "input") or _opt_str(params, "results")
+    if not inp:
+        raise ValueError("`input` path is required to render a publication figure")
+    kind = _opt_str(params, "kind", "series")
+
+    width_mm = _opt_float(params, "width_mm")
+    if width_mm is not None and width_mm <= 0:
+        width_mm = None
+    column = _opt_s(params, "column")
+    if width_mm is None and column:
+        if column not in preset.widths:
+            raise ValueError(f"{key} has columns {', '.join(preset.widths)}, not {column!r}")
+        width_mm = float(preset.widths[column])
+    height_mm = _opt_float(params, "height_mm")
+    if height_mm is not None and height_mm <= 0:
+        height_mm = None
+
+    cfg: dict[str, Any] = {
+        "input": inp,
+        "kind": kind,
+        "title": _opt_s(params, "custom_title") or _opt_s(params, "title_text"),
+        "value_col": _opt_s(params, "value_col"),
+        "wd_col": _opt_s(params, "wd_col"),
+        "ws_col": _opt_s(params, "ws_col"),
+        "statistic": _opt_s(params, "statistic"),
+        "columns": _opt_s(params, "columns"),
+        "cycles": _opt_s(params, "cycles"),
+        "ci_low": _opt_s(params, "ci_low"),
+        "ci_high": _opt_s(params, "ci_high"),
+        "resample": _opt_s(params, "resample"),
+        "cutoff": _opt_s(params, "cutoff"),
+        "summary_path": _opt_s(params, "summary"),
+        "labels_path": _opt_s(params, "labels_path"),
+        "time_path": _opt_s(params, "time"),
+        "tsv_path": _opt_s(params, "tsv"),
+        "show_tsv": bool(params.get("show_tsv", False)),
+        "did_method": _opt_s(params, "method"),
+        "ci_level": _opt_float(params, "ci_level"),
+        "breakdown_m": _opt_float(params, "breakdown_m"),
+        "grid_method": _opt_s(params, "grid_method"),
+        "grid_res": _opt_float(params, "grid_res"),
+        "receptor_lat": _opt_float(params, "receptor_lat"),
+        "receptor_lon": _opt_float(params, "receptor_lon"),
+        "n_matched": _opt_int(params, "n_matched"),
+        "region_files": list(params.get("region_files") or ()),
+        "contributions_path": _opt_s(params, "contributions"),
+        "rolling_path": _opt_s(params, "rolling"),
+        "model_path": _opt_s(params, "model"),
+        "species": _opt_s(params, "species"),
+        "gammas": _opt_s(params, "gammas"),
+        "stat": _opt_s(params, "stat"),
+        "std_matrix_path": _opt_s(params, "std_matrix"),
+        "mean_matrix_path": _opt_s(params, "mean_matrix"),
+        "band_path": _opt_s(params, "band"),
+        "score_path": _opt_s(params, "score"),
+        "events_path": _opt_s(params, "events"),
+        "threshold": _opt_float(params, "threshold"),
+    }
+
+    class _ClickShim:
+        UsageError = ValueError
+
+    pd = _mod("pandas")
+    df = _read_table(inp)
+    if "date" in df.columns:
+        df = df.assign(date=pd.to_datetime(df["date"], errors="coerce")).set_index("date")
+    elif kind in {
+        "normalise", "decomposition", "imputation", "world-rollout",
+        "scm", "scm-event-study", "scm-placebo", "scm-uncertainty",
+        "jepa-anomalies", "polar", "roses", "cycles", "series",
+    } and (dc := _time_column(df)) is not None:
+        parsed_dt = pd.to_datetime(df[dc], errors="coerce")
+        if parsed_dt.notna().mean() > 0.5:
+            df = df.assign(**{dc: parsed_dt}).set_index(dc)
+
+    labels = _opt_s(params, "labels")
+    if labels in ("none", "guide"):
+        labels = None
+    label_bold = params.get("label_bold")
+    label_start = _opt_str(params, "label_start", "a")
+    if len(label_start) != 1 or not label_start.isalpha():
+        label_start = "a"
+    formulas = bool(params.get("formulas", True))
+    show_title = bool(params.get("title", False)) or bool(cfg.get("title"))
+    text_scale = float(params.get("text_scale") or 1.0)
+    legend_loc = _opt_s(params, "legend")
+    if legend_loc in ("keep", "as-drawn"):
+        legend_loc = None
+    legend_columns = _pos_int(params, "legend_columns")
+    legend_size = _opt_float(params, "legend_size")
+    if legend_size is not None and legend_size <= 0:
+        legend_size = None
+    legend_frame_raw = params.get("legend_frame")
+    legend_frame = (
+        True if legend_frame_raw in (True, "on")
+        else False if legend_frame_raw in (False, "off")
+        else None
+    )
+    line_width = _opt_float(params, "line_width")
+    if line_width is not None and line_width <= 0:
+        line_width = None
+    marker_size = _opt_float(params, "marker_size")
+    if marker_size is not None and marker_size <= 0:
+        marker_size = None
+    tick_size = _opt_float(params, "tick_size")
+    if tick_size is not None and tick_size <= 0:
+        tick_size = None
+    tick_rotation = _opt_float(params, "tick_rotation")
+    cb_loc = _opt_s(params, "colorbar_loc")
+    if cb_loc in ("keep", "as-drawn"):
+        cb_loc = None
+    cb_w = _opt_float(params, "colorbar_width_mm")
+    cb_h = _opt_float(params, "colorbar_height_mm")
+    preview_dpi = max(72, min(300, int(params.get("preview_dpi") or 160)))
+    out_path = _opt_s(params, "out")
+    out_dpi = _pos_int(params, "dpi") or preset.dpi
+
+    with _MPL_LOCK:
+        fig = _render_figure(df, cfg, _ClickShim)
+        undo: Callable[[], None] | None = None
+        try:
+            colorbar_side(fig, cb_loc)
+            undo = to_print(
+                fig,
+                preset,
+                width=width_mm,
+                height=height_mm,
+                labels=labels,
+                label_bold=None if label_bold is None else bool(label_bold),
+                start=label_start,
+                formulas=formulas,
+                title=show_title,
+                text_scale=text_scale,
+            )
+            restyle(
+                fig,
+                legend_loc=legend_loc,
+                legend_columns=legend_columns,
+                legend_size=legend_size,
+                legend_frame=legend_frame,
+                line_width=line_width,
+                marker_size=marker_size,
+                tick_size=tick_size,
+                tick_rotation=tick_rotation,
+            )
+            if cb_w and cb_h:
+                colorbar_size(fig, cb_w, cb_h)
+            findings = preflight(fig, preset)
+            actual_w_mm, actual_h_mm = (round(float(v) * MM, 1) for v in fig.get_size_inches())
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=preview_dpi, pad_inches=0, facecolor="#FFFFFF")
+            written: str | None = None
+            if out_path:
+                target = Path(out_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                ext = target.suffix.lstrip(".").lower() or "pdf"
+                save_for_print(fig, target, preset, fmt=ext, dpi=out_dpi)
+                written = str(target)
+        finally:
+            if undo is not None:
+                with contextlib.suppress(Exception):
+                    undo()
+            plt.close(fig)
+
+    failed = [f for f in findings if not f.ok]
+    summary = (
+        f"{kind} laid out for {preset.name} ({actual_w_mm:g} × {actual_h_mm:g} mm): "
+        f"{len(findings)} check(s), {len(failed)} to look at."
+        + (f" Written to {written}." if written else "")
+    )
+    return {
+        "kind": "print_figure",
+        "figure_kind": kind,
+        "input": inp,
+        "preset": key,
+        "preset_title": preset.name,
+        "column": column,
+        "width_mm": actual_w_mm,
+        "height_mm": actual_h_mm,
+        "out": written,
+        "format": os.path.splitext(written)[1].lstrip(".").lower() if written else None,
+        "data_url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"),
+        "findings": [{"ok": bool(f.ok), "about": str(f.about), "said": str(f.said)} for f in findings],
+        "text": summary,
+    }
+
+
 # ----------------------------------------------------------- info, job RPCs & dispatch
 _COMMANDS = [
     "do-all", "train", "normalise", "decompose", "deweather", "finetune", "normalise-ox",
@@ -1879,7 +2122,7 @@ ASYNC_METHODS = frozenset({
     "assistant_save_items", "assistant_apply_names", "assistant_apply_interpretation",
     "assistant_close", "assistant_history_list", "assistant_history_save",
     "assistant_history_load", "assistant_history_delete", "assistant_history_export",
-    "assistant_history_export_bundle",
+    "assistant_history_export_bundle", "print_figure",
 })
 
 
@@ -1900,7 +2143,7 @@ _DIRECT_RPCS = (
     "hysplit_missing", "gdas1_fetch", "back_trajectories", "station_list", "station_fetch",
     "polar", "network", "embed_sites", "inversion", "save_estimator", "fetch_meteo",
     "assistant_models", "assistant_providers", "assistant_start", "assistant_send",
-    "assistant_close", "assistant_save_items", "methods",
+    "assistant_close", "assistant_save_items", "methods", "print_presets", "print_figure",
 )
 
 HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {

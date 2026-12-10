@@ -16,7 +16,7 @@ struct PDPChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(curve.variable).font(.callout.weight(.semibold)); Spacer(minLength: 0)
+                Text(ChemicalFormula.format(curve.variable)).font(.callout.weight(.semibold)); Spacer(minLength: 0)
                 Text(readout).font(.caption.monospacedDigit()).foregroundStyle(Theme.mutedText).lineLimit(1).minimumScaleFactor(0.8)
             }
             Chart {

@@ -3958,3 +3958,50 @@ def test_bridge_causal_physics_methods(
     assert r_diag["result"]["diurnal_eiv"] is not None
     assert "Thermal mediation audit" in r_diag["result"]["text"]
     assert "Diurnal BLH EIV audit" in r_diag["result"]["text"]
+
+
+def test_print_presets_and_print_figure_rpc(bridge, tmp_path):
+    r_presets = bridge.handle({"id": 201, "method": "print_presets", "params": {}})
+    assert r_presets["ok"], r_presets
+    keys = [p["key"] for p in r_presets["result"]["presets"]]
+    assert {"elsevier", "nature", "copernicus", "acs"} <= set(keys)
+
+    dates = pd.date_range("2024-01-01", periods=168, freq="h")
+    rng = np.random.default_rng(7)
+    csv = tmp_path / "aq.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "no2": 25.0 + 8.0 * np.sin(np.arange(168) / 24.0 * 2 * np.pi) + rng.normal(0, 2, 168),
+            "wd": rng.uniform(0, 360, 168),
+            "ws": rng.uniform(0.5, 10.0, 168),
+        }
+    ).to_csv(csv, index=False)
+
+    out_pdf = tmp_path / "pub_polar.pdf"
+    r_fig = bridge.handle(
+        {
+            "id": 202,
+            "method": "print_figure",
+            "params": {
+                "input": str(csv),
+                "kind": "polar",
+                "preset": "elsevier",
+                "column": "single column",
+                "value_col": "no2",
+                "wd_col": "wd",
+                "ws_col": "ws",
+                "labels": "(a)",
+                "text_scale": 1.05,
+                "out": str(out_pdf),
+            },
+        }
+    )
+    assert r_fig["ok"], r_fig
+    res = r_fig["result"]
+    assert res["preset"] == "elsevier"
+    assert res["width_mm"] == 90.0
+    assert res["data_url"].startswith("data:image/png;base64,")
+    assert len(res["findings"]) >= 4
+    assert all(f["ok"] for f in res["findings"]), res["findings"]
+    assert out_pdf.exists() and out_pdf.stat().st_size > 1000

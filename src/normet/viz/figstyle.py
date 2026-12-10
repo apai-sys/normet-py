@@ -144,7 +144,10 @@ def label_panels(
         reach[col] = max(reach.get(col, 0.0), ax.get_window_extent(renderer).x0 - ax.get_tightbbox(renderer).x0)
     out = []
     for ax, letter in zip(panels, panel_letters(len(panels), style, start), strict=True):
-        shift = ScaledTranslation(-reach[round(ax.get_position().x0, 2)] / fig.dpi, 2 / 72, fig.dpi_scale_trans)
+        ax_x0 = ax.get_window_extent(renderer).x0
+        max_left = max(0.0, ax_x0 - 2.0 * fig.dpi / 72.0)
+        dx = min(reach[round(ax.get_position().x0, 2)], max_left)
+        shift = ScaledTranslation(-dx / fig.dpi, 2 / 72, fig.dpi_scale_trans)
         t = ax.text(0, 1, letter, transform=ax.transAxes + shift, ha="left", va="bottom", fontsize=size, fontweight="bold" if bold else "normal", clip_on=False)
         if face:
             t.set_fontfamily([face, "sans-serif"])
@@ -398,7 +401,7 @@ def colorbar_size(fig: Any, width_mm: float | None, height_mm: float | None) -> 
 def to_print(
     fig: Any, preset: Preset, width: float | None = None, height: float | None = None, *,
     labels: str | None = None, label_bold: bool | None = None, start: str = "a",
-    formulas: bool = True, title: bool = False,
+    formulas: bool = True, title: bool = False, text_scale: float = 1.0,
 ) -> Callable[[], None]:
     """Lay ``fig`` out at print size in ``preset``'s typography and return an undo callback."""
     import matplotlib as mpl
@@ -459,9 +462,23 @@ def to_print(
 
     fig.set_size_inches(w, h, forward=False)
     undo.append(lambda: fig.set_size_inches(w0, h0, forward=False))
+    has_polar = any(getattr(a, "name", "") == "polar" for a in fig.axes)
     if isinstance(engine0, type(None) | PlaceHolderLayoutEngine):
-        fig.set_layout_engine("tight")
+        if has_polar:
+            fig.set_layout_engine("tight", rect=(0.04, 0.0, 0.99, 1.0))
+        else:
+            fig.set_layout_engine("tight")
         undo.append(lambda: fig.set_layout_engine(engine0))
+    elif has_polar and hasattr(engine0, "get") and hasattr(engine0, "set"):
+        params0 = engine0.get()
+        if "rect" in params0:
+            rect0 = params0["rect"]
+            # ConstrainedLayoutEngine uses (left, bottom, width, height); TightLayoutEngine uses (l, b, r, t).
+            if type(engine0).__name__ == "ConstrainedLayoutEngine":
+                engine0.set(rect=(0.045, 0.0, 0.945, 1.0))
+            else:
+                engine0.set(rect=(0.04, 0.0, 0.99, 1.0))
+            undo.append(functools.partial(engine0.set, rect=rect0))
     _legend_fits(fig, preset, undo)
     if not height:
         cap = preset.max_height / MM if preset.max_height else 4 * w
@@ -486,6 +503,19 @@ def to_print(
     if labels:
         made = label_panels(fig, labels, bold=preset.label_bold if label_bold is None else label_bold, size=preset.label_size, start=start, face=face)
         undo.append(lambda: [t.remove() for t in made])
+    if text_scale and abs(float(text_scale) - 1.0) > 1e-6:
+        factor = float(text_scale)
+        for t in fig.findobj(Text):
+            if t.get_text().strip() and t.get_gid() != PANEL_LABEL:
+                sz_was = t.get_fontsize()
+                t.set_fontsize(max(3.0, sz_was * factor))
+                undo.append(functools.partial(t.set_fontsize, sz_was))
+        for ax in fig.axes:
+            for axis in (ax.xaxis, ax.yaxis):
+                shown = axis.get_ticklabels()
+                if shown:
+                    sz_was = shown[0].get_fontsize()
+                    axis.set_tick_params(which="both", labelsize=max(3.0, sz_was * factor))
 
     def put_back() -> None:
         for step in reversed(undo):
@@ -584,6 +614,10 @@ def save_for_print(
 
     fmt = (fmt or os.path.splitext(str(path))[1].lstrip(".") or "pdf").lower()
     kw: dict[str, Any] = {"pil_kwargs": {"compression": "tiff_lzw"}} if fmt in ("tif", "tiff") else {}
+    if fmt == "svg":
+        kw.update({"transparent": True, "facecolor": "none", "edgecolor": "none"})
+    else:
+        kw["facecolor"] = fig.get_facecolor()
     with mpl.rc_context({"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "savefig.bbox": "standard"}), _quiet_layout():
-        fig.savefig(path, format=fmt, dpi=dpi or (preset.dpi if preset else 300), pad_inches=0, facecolor=fig.get_facecolor(), **kw)
+        fig.savefig(path, format=fmt, dpi=dpi or (preset.dpi if preset else 300), pad_inches=0, **kw)
     return path

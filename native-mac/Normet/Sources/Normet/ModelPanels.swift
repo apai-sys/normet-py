@@ -16,7 +16,10 @@ struct WorldModelPanel: View {
                 if model.worldModelPath != nil || model.worldRolloutPath != nil || model.completed.contains("world-model") { rolloutControls }
             } results: {
                 if model.completed.contains("world-model"), let series = model.series {
-                    SeriesCard(title: L.text("Normalised by the world model", "世界模型归一化结果"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L)
+                    SeriesCard(title: L.text("Normalised by the world model", "世界模型归一化结果"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L,
+                               onPrintFigure: model.availableFigureKinds.contains("separability-landscape")
+                                   ? { model.openPrintFigure(kind: "separability-landscape") }
+                                   : (model.availableFigureKinds.contains("normalise") ? { model.openPrintFigure(kind: "normalise") } : nil))
                     if let rSeries = model.worldRolloutSeries { rolloutResults(rSeries) }
                     ReadingCard(title: L.text("Separability and diagnostics", "可分离性与诊断"), text: model.reading, language: L)
                 } else if let rSeries = model.worldRolloutSeries {
@@ -113,6 +116,8 @@ struct WorldModelPanel: View {
             Caption(L.text("latent ρ = \(rho), RC = \(rc), rho_lb reduction \(red) · \(verdict).", "潜空间 ρ = \(rho)，RC = \(rc)，rho_lb 降幅 \(red) · \(verdict)。"))
             if let p = model.worldRolloutPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) }
             if let t = model.worldRolloutTable { PreviewGrid(columns: t.columns, rows: t.preview, language: L) }
+        } accessory: {
+            PrintFigureButton(model: model, kind: "world-rollout")
         }
     }
 }
@@ -203,6 +208,8 @@ struct NetworkPanel: View {
             if let p = model.embedVectorsPath { PathChip(path: p) }
             if let p = model.embedProjectionPath { PathChip(path: p) }
             if let p = model.embedSilhouettePath { PathChip(path: p) }
+        } accessory: {
+            PrintFigureButton(model: model, kind: "embedding")
         }
     }
 
@@ -230,7 +237,11 @@ struct NetworkPanel: View {
 
 private struct EmbeddingScatter: View {
     let points: [EmbedPoint]; let groups: [String]
-    private func color(_ g: String?) -> Color { guard let g, let i = groups.firstIndex(of: g) else { return Theme.series1 }; return [Theme.series1, Theme.series2, Theme.series3][i % 3] }
+    private func color(_ g: String?) -> Color {
+        guard let g, let i = groups.firstIndex(of: g) else { return Theme.series1 }
+        let palette = [Theme.series1, Theme.series2, Theme.series3, Theme.series4, Theme.series5, Theme.series6]
+        return palette[i % palette.count]
+    }
     private func padded(_ vals: [Double]) -> ClosedRange<Double> {
         guard let lo = vals.min(), let hi = vals.max() else { return -1...1 }
         if lo == hi { return (lo - 1)...(hi + 1) }
@@ -269,7 +280,7 @@ struct TransportPanel: View {
             jointInversionCard
             ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.inversionText, language: L)
             hysplitCard; physicsCard; trajectoryFeaturesCard; receptorGridCard; footprintMatrixCard; sourceInversionCard; clusterCard
-            if model.completed.contains("cluster"), let s = model.clusterSummary { TrajectoryClustersCard(summary: s, centroids: model.clusterCentroids, language: L) }
+            if model.completed.contains("cluster"), let s = model.clusterSummary { TrajectoryClustersCard(model: model, summary: s, centroids: model.clusterCentroids, language: L) }
         }
     }
 
@@ -446,6 +457,8 @@ struct TransportPanel: View {
                 }
                 PreviewGrid(columns: table.columns, rows: table.preview, language: L)
             }
+        } accessory: {
+            if model.receptorGridTable != nil { PrintFigureButton(model: model, kind: "receptor-grid") }
         }
     }
 
@@ -502,7 +515,8 @@ struct TransportPanel: View {
                     StatTile(label: L.text("Largest share", "最大份额"), value: fmtVal(model.sourceInversionTopShare, "%.0f %%", scale: 100))
                 }
                 if !model.sourceInversionTop.isEmpty { Caption(L.text("Most: ", "最大：") + model.sourceInversionTop) }
-                SeriesChart(payload: series, names: ["observed", "predicted", "background"], language: L, context: ["observed"], dashed: ["background"])
+                SeriesChart(payload: series, names: ["observed", "predicted", "background"], language: L, context: ["observed"], dashed: ["background"],
+                            onPrintFigure: model.availableFigureKinds.contains("footprints") ? { model.openPrintFigure(kind: "footprints") } : nil)
                 if let p = model.sourceInversionPath { PathChip(path: p) }
             }
             if let t = model.sourceInversionTable { PreviewGrid(columns: t.columns, rows: t.preview, language: L) }
@@ -549,6 +563,7 @@ struct TransportPanel: View {
 }
 
 struct TrajectoryClustersCard: View {
+    @Bindable var model: AppModel
     let summary: ClusterSummaryPayload; let centroids: ClusterCentroidPayload?; let language: Language
     var body: some View {
         let shares = Dictionary(uniqueKeysWithValues: summary.rows.map { ($0.cluster, $0.freq) })
@@ -572,6 +587,8 @@ struct TrajectoryClustersCard: View {
                     }
                 }
             }
+        } accessory: {
+            PrintFigureButton(model: model, kind: "clusters")
         }
     }
 }
@@ -642,11 +659,13 @@ struct SCMPanel: View {
             setupCard; preparePanelCard
             if let s = model.scmSeries {
                 let names = s.drawable(["observed", "synthetic", "synthetic_low", "synthetic_high"], limit: 4)
-                SeriesCard(title: L.text("Observed and synthetic", "观测与合成对照"), payload: s, names: names, language: L, context: [], dashed: Set(names).subtracting(["observed"]))
+                SeriesCard(title: L.text("Observed and synthetic", "观测与合成对照"), payload: s, names: names, language: L, context: [], dashed: Set(names).subtracting(["observed"]),
+                           onPrintFigure: model.availableFigureKinds.contains("scm") ? { model.openPrintFigure(kind: "scm") } : nil)
             }
             placeboCard
             if let s = model.scmPlaceboSeries {
-                SeriesCard(title: L.text("The effect against the placebo band", "效应与安慰剂区间"), payload: s, names: s.drawable(placeboDrawable, limit: 6), language: L, context: [], dashed: Set(placeboDrawable.dropFirst()))
+                SeriesCard(title: L.text("The effect against the placebo band", "效应与安慰剂区间"), payload: s, names: s.drawable(placeboDrawable, limit: 6), language: L, context: [], dashed: Set(placeboDrawable.dropFirst()),
+                           onPrintFigure: model.availableFigureKinds.contains("scm-placebo") ? { model.openPrintFigure(kind: "scm-placebo") } : nil)
             }
             allUnitsCard; staggeredCard; inferenceCard; honestDiDCard; robustnessCard; similarityCard; screenCard; spatialCard; donutCard
             ReadingCard(title: L.text("The fit's diagnostics", "拟合诊断"), text: model.scmReadingText, language: L)
@@ -776,7 +795,8 @@ struct SCMPanel: View {
             ActionRow(title: L.text("Event study", "事件研究"), symbol: "chart.xyaxis.line", hint: model.scmPath == nil ? L.text("Fit the counterfactual first", "请先拟合反事实") : "",
                       running: model.busy, disabled: model.scmEventStudyParams() == nil || model.busy, task: model.runSCMEventStudy)
             if let s = model.scmEventStudySeries, s.columns["effect"] != nil {
-                SeriesChart(payload: s, names: ["effect"], language: L, context: [])
+                SeriesChart(payload: s, names: ["effect"], language: L, context: [],
+                            onPrintFigure: model.availableFigureKinds.contains("scm-event-study") ? { model.openPrintFigure(kind: "scm-event-study") } : nil)
                 HStack(spacing: 8) { PathChip(path: s.path, revealLabel: L.text("Show in Finder", "在访达中显示")); Caption(L.text("\(model.scmEventStudyPre) pre-period, \(model.scmEventStudyPost) post-period points", "前期 \(model.scmEventStudyPre) 点、后期 \(model.scmEventStudyPost) 点")) }
             }
             Rule()
@@ -797,6 +817,10 @@ struct SCMPanel: View {
             }
             ActionRow(title: L.text("Uncertainty bands", "不确定性区间带"), symbol: "waveform.path.ecg", hint: placeboMissing, running: model.busy, disabled: model.scmUncertaintyParams() == nil || model.busy, task: model.runSCMUncertainty)
             if model.scmUncertaintyPct != nil {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    PrintFigureButton(model: model, kind: "scm-uncertainty")
+                }
                 TileGrid(minimum: 170) {
                     StatTile(label: "ATT", value: fmtVal(model.scmUncertaintyATT, "%+.3f"))
                     StatTile(label: L.text("Bands exclude zero", "区间带不含零"), value: fmtVal(model.scmUncertaintyPct, "%.0f%%"), detail: L.text("\(model.scmUncertaintyPost) post-cutoff points", "\(model.scmUncertaintyPost) 个截断后点"))
@@ -831,6 +855,8 @@ struct SCMPanel: View {
                 if let p = model.scmHonestPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) }
                 if let t = model.scmHonestTable { PreviewGrid(columns: t.columns, rows: t.preview, language: L) }
             }
+        } accessory: {
+            if !model.scmHonestPoints.isEmpty { PrintFigureButton(model: model, kind: "honest-did") }
         }
     }
 

@@ -92,6 +92,7 @@ def cv_verdict(folds: pd.DataFrame, holdout_r2: float | None) -> tuple[tuple[str
         return ("warn", f"Walk-forward CV — median fold R² = {med:.2f}: consider more features or more search trials."), lines
     return ("error", f"Walk-forward CV — median fold R² = {med:.2f}: on future-ordered folds the fit is poor, revisit features/target."), lines
 
+@S.styled
 def cv_figure(folds: pd.DataFrame, holdout_r2: float | None) -> Any:
     """Bar chart of per-fold R² with CV median and random-split reference lines."""
     import matplotlib.pyplot as plt
@@ -206,6 +207,7 @@ class TrainRunMixin(Qw.QMainWindow):
         r2 = 1.0 - float(((obs - pred) ** 2).sum()) / ss_tot if ss_tot > 0 else float("nan")
         rmse = float(np.sqrt(((obs - pred) ** 2).mean()))
 
+        @S.styled
         def _holdout_figure(_df: pd.DataFrame | None = None) -> Any:
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(8, 3.4), gridspec_kw={"width_ratios": [1, 1.15]})
             lo, hi = min(obs.min(), pred.min()), max(obs.max(), pred.max())

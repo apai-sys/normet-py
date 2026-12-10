@@ -146,6 +146,7 @@ struct ShortcutRow: Identifiable, Sendable {
         .init(keys: "⌘R", en: "Train model", zh: "训练模型"),
         .init(keys: "⇧⌘R", en: "Normalise", zh: "归一化"),
         .init(keys: "⌥⌘A", en: "Show or hide the AI assistant", zh: "显示或隐藏 AI 助手"),
+        .init(keys: "⇧⌘P", en: "Publication figure studio & export (PDF/SVG/EPS/TIFF/PNG)", zh: "出版级图件排版预览与导出（PDF/SVG/EPS/TIFF/PNG）"),
         .init(keys: "⌘P", en: "Print the panel on screen", zh: "打印当前面板"),
         .init(keys: "⌘S", en: "Save the session", zh: "保存会话"),
         .init(keys: "⌘E", en: "Export the current page's result as a copy", zh: "把当前页结果另存为副本"),
@@ -211,7 +212,15 @@ struct NormetCommands: Commands {
             Button(L.text("Export Current Result…", "导出当前结果…")) { NormetFileActions.exportResultDialog(model) }.keyboardShortcut("e", modifiers: .command).disabled(model.currentResultPath == nil)
             Button(L.text("Export the Working Table…", "导出工作表格…")) { NormetFileActions.exportTableDialog(model) }.disabled(model.tablePath == nil)
         }
-        CommandGroup(replacing: .printItem) { Button(L.text("Print…", "打印…")) { printKeyWindow("Normet") }.keyboardShortcut("p", modifiers: .command) }
+        CommandGroup(replacing: .printItem) {
+            Button(L.text("Publication Figure…", "出版级图件排版…")) {
+                model.openPrintFigure()
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(model.availableFigureKinds.isEmpty)
+            Divider()
+            Button(L.text("Print…", "打印…")) { printKeyWindow("Normet") }.keyboardShortcut("p", modifiers: .command)
+        }
         CommandGroup(after: .sidebar) {
             Toggle(L.text("Parameter rail", "参数栏"), isOn: $model.showControlsRail).keyboardShortcut("b", modifiers: .command)
             Toggle(L.text("AI assistant", "AI 助手"), isOn: $model.showAssistant).keyboardShortcut("a", modifiers: [.command, .option])

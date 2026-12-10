@@ -121,13 +121,13 @@ def polar_plot(
 
     Z = grid.reindex(index=pd.Index(sub["_wd_bin"].cat.categories), columns=pd.Index(sub["_ws_bin"].cat.categories)).to_numpy(dtype=float)
     Z[~np.isfinite(Z)] = np.nan
-    Theta, R = np.meshgrid(np.deg2rad(0.5 * (wd_edges[:-1] + wd_edges[1:])), 0.5 * (ws_edges[:-1] + ws_edges[1:]), indexing="ij")
+    Theta, R = np.meshgrid(np.deg2rad(wd_edges), ws_edges, indexing="ij")
 
     own_fig, fig = ax is None, None
     try:
-        fig, ax = _ensure_fig_ax(ax, figsize=(4.2, 3.6), projection="polar")
+        fig, ax = _ensure_fig_ax(ax, figsize=(4.4, 3.8), projection="polar")
         _setup_compass(ax)
-        mesh = ax.pcolormesh(Theta, R, Z, cmap=cmap, shading="nearest", rasterized=True)
+        mesh = ax.pcolormesh(Theta, R, Z, cmap=cmap, shading="flat", rasterized=True)
         ax.grid(True, color="white", lw=0.4, alpha=0.6)
         if ax.figure is not None:
             S.colorbar(ax.figure, mesh, ax, label=f"{statistic} {S.formula(target)}", fraction=0.05, pad=0.1)

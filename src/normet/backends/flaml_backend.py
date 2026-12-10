@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -77,10 +79,9 @@ def train_flaml(
         "save_model": False,
         "path": ".",
         "filename": "automl.joblib",
-        "verbose": verbose,
+        "verbose": 3 if verbose else 0,
+        "n_jobs": n_cores if n_cores is not None else max(1, min((os.cpu_count() or 4) - 1, 8)),
     }
-    if n_cores is not None:
-        default_cfg.setdefault("n_jobs", n_cores)
     if model_config:
         if "time_budget" in model_config and "max_iter" not in model_config:
             default_cfg.pop("max_iter", None)
@@ -113,8 +114,28 @@ def train_flaml(
 
     automl = _import_flaml_automl()()
     emit = log.info if verbose else log.debug
-    emit("Training FLAML AutoML: X shape=%s, target='%s'", X_tr.shape, target)
-    automl.fit(X_train=X_tr, y_train=y_tr, seed=seed, **automl_kwargs)
+    emit("Training FLAML AutoML: X shape=%s, target='%s' (n_jobs=%s)", X_tr.shape, target, automl_kwargs.get("n_jobs", "auto"))
+
+    flaml_logger = logging.getLogger("flaml.automl")
+    prev_level = flaml_logger.level
+    progress_handler: logging.Handler | None = None
+    if verbose:
+        class _FlamlProgressHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                msg = record.getMessage().strip()
+                if msg and ("iteration" in msg or "best" in msg.lower() or "current" in msg.lower()):
+                    log.info("FLAML: %s", msg)
+
+        progress_handler = _FlamlProgressHandler(level=logging.INFO)
+        flaml_logger.addHandler(progress_handler)
+        if flaml_logger.level == logging.NOTSET or flaml_logger.level > logging.INFO:
+            flaml_logger.setLevel(logging.INFO)
+    try:
+        automl.fit(X_train=X_tr, y_train=y_tr, seed=seed, **automl_kwargs)
+    finally:
+        if progress_handler is not None:
+            flaml_logger.removeHandler(progress_handler)
+            flaml_logger.setLevel(prev_level)
     emit("FLAML best_estimator=%s | best_config=%s", automl.best_estimator, automl.best_config)
     if default_cfg.get("save_model", False):
         save_flaml(automl, path=default_cfg.get("path", "."), filename=default_cfg.get("filename", "automl.joblib"))

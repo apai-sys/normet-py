@@ -93,7 +93,7 @@ enum Snapshot {
         model.showAssistant = options.assistant
         if options.liveRoot {
             if !options.assistantDemo { await model.assistantChat.loadProviders(model) }
-            return writeLiveRoot(model, to: folder, size: options.snapshotSize ?? CGSize(width: 1320, height: 900))
+            return await writeLiveRoot(model, to: folder, size: options.snapshotSize ?? CGSize(width: 1320, height: 900))
         }
         return writeAll(model, to: folder, size: options.snapshotSize ?? size, assistantDemo: options.assistantDemo)
     }
@@ -213,7 +213,7 @@ enum Snapshot {
         return written
     }
 
-    static func writeLiveRoot(_ model: AppModel, to folder: String, size: CGSize) -> Int {
+    static func writeLiveRoot(_ model: AppModel, to folder: String, size: CGSize) async -> Int {
         let url = URL(fileURLWithPath: folder, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         let panels: [Panel] = [.overview, .data, .model, .normalise, .decompose, .scm, .report, .settings]
@@ -240,7 +240,9 @@ enum Snapshot {
             model.panel = panel
             window.layoutIfNeeded()
             host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+            try? await Task.sleep(for: .milliseconds(450))
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
             let target = window.contentView?.superview ?? host
             if let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
                 target.cacheDisplay(in: target.bounds, to: rep)
@@ -252,6 +254,34 @@ enum Snapshot {
             }
         }
         window.close()
+        // Also capture the live PrintFigureView studio proof sheet when a figure kind is available.
+        if let firstKind = model.availableFigureKinds.first {
+            let pRect = NSRect(origin: .zero, size: CGSize(width: 1120, height: 760))
+            let pWin = NSWindow(contentRect: pRect, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            pWin.isReleasedWhenClosed = false
+            pWin.appearance = NSApp.appearance
+            let pView = PrintFigureView(model: model, initialKind: firstKind)
+                .environment(\.controlActiveState, .key)
+            let pHost = NSHostingView(rootView: pView)
+            pHost.frame = pRect
+            pWin.contentView = pHost
+            pWin.orderBack(nil)
+            // Let .task load presets and render the first matplotlib print proof via the live bridge.
+            for _ in 0..<24 {
+                try? await Task.sleep(for: .milliseconds(150))
+                pWin.layoutIfNeeded()
+                pHost.layoutSubtreeIfNeeded()
+            }
+            if let target = pWin.contentView,
+               let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
+                target.cacheDisplay(in: target.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: url.appendingPathComponent("95_print_figure.png"))
+                    written += 1
+                }
+            }
+            pWin.close()
+        }
         return written
     }
 

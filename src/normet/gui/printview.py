@@ -207,6 +207,7 @@ class PrintDialog(QDialog):
         self.legend_ncol = make_spin(1, 6, 1, tip="The legend's entries in this many columns.", cls=Qw.QSpinBox)
         self.legend_frame = make_check("Frame", tip="A box and background behind the legend.")
         self.dpi_cb = _combo([(f"{d} dpi", d) for d in (300, 600, 1200)], tip="A TIFF's or PNG's resolution -- journals commonly ask 300 for colour, 600 for grey, 1200 for line art. PDF, EPS and SVG are vector files: resolution does not apply.")
+        self.text_scale = _dspin(0.75, 1.40, 1.00, 0.05, 2, "×", "Multiplier on the journal guide's font sizes (1.00× keeps the guide's exact floor).")
         self.legend_row = hbox((self.legend_cb, 1), self.legend_size, self.legend_ncol, self.legend_frame, margins=(0, 0, 0, 0), wrap=True)
 
         form = Qw.QFormLayout()
@@ -214,6 +215,7 @@ class PrintDialog(QDialog):
             ("Journal", self.preset_cb), ("Width", hbox((self.width_cb, 1), self.width_mm)),
             ("Height", hbox((self.height_auto, 1), self.height_mm)), ("Panel labels", hbox((self.labels_cb, 1), self.start_cb, self.bold_chk)),
             *( [("Line width", self.line_width), ("Marker size", self.marker_size)] if data_lines else [] ),
+            ("Text scale", self.text_scale),
             ("Legend", self.legend_row), ("", self.formula_chk), ("", self.title_chk),
             ("Raster resolution", self.dpi_cb), ("View", self.zoom_cb),
         ):
@@ -221,7 +223,7 @@ class PrintDialog(QDialog):
 
         self.source = cfg(Qw.QLabel(), openExternalLinks=True, wordWrap=True, textFormat=Qc.Qt.TextFormat.RichText)
         self.checks = cfg(Qw.QListWidget(), wordWrap=True)
-        save, close = cfg(make_btn("Save…", lambda: self._save()), default=True), make_btn("Close", self.accept)
+        save, close = cfg(make_btn("Save…", lambda: self._save()), default=True, property=("variant", "primary")), make_btn("Close", self.accept)
         hint = cfg(Qw.QLabel("Double-click a label or a tick's numbers to size them, the legend or a colour bar to edit it; drag a legend or a colour bar where it reads best."), styleSheet=f"color: {muted_color()};", wordWrap=True)
         panel = cfg(Qw.QWidget(), fixedWidth=420)
         vbox(form, self.source, Qw.QLabel("What the journal's guide asks, read from the figure:"), (self.checks, 1), hint, hbox(None, close, save), parent=panel, margins=(4, 4, 4, 4))
@@ -252,7 +254,7 @@ class PrintDialog(QDialog):
 
         self.preset_cb.currentIndexChanged.connect(self._preset_changed)
         self.width_cb.currentIndexChanged.connect(self._width_chosen)
-        for w in (self.width_mm, self.height_mm, self.legend_size, self.legend_ncol):
+        for w in (self.width_mm, self.height_mm, self.legend_size, self.legend_ncol, self.text_scale):
             w.valueChanged.connect(self._apply)
         for c in (self.height_auto, self.bold_chk, self.formula_chk, self.title_chk, self.legend_frame):
             c.toggled.connect(self._apply)
@@ -618,7 +620,7 @@ class PrintDialog(QDialog):
         preset = self.preset()
         self.source.setText(f"The guide: <a href='{preset.source}'>{preset.name}</a>" + "".join(f"<br>{n}" for n in preset.notes))
         self.height_mm.setEnabled(not self.height_auto.isChecked())
-        self._put_back = FS.to_print(self.fig, preset, self.width_mm.value(), None if self.height_auto.isChecked() else self.height_mm.value(), labels=self.labels_cb.currentData(), label_bold=self.bold_chk.isChecked(), start=self.start_cb.currentData(), formulas=self.formula_chk.isChecked(), title=self.title_chk.isChecked())
+        self._put_back = FS.to_print(self.fig, preset, self.width_mm.value(), None if self.height_auto.isChecked() else self.height_mm.value(), labels=self.labels_cb.currentData(), label_bold=self.bold_chk.isChecked(), start=self.start_cb.currentData(), formulas=self.formula_chk.isChecked(), title=self.title_chk.isChecked(), text_scale=self.text_scale.value())
         self.start_cb.setEnabled(self.labels_cb.currentData() is not None)
         for leg in self._all_legends():
             leg.set_draggable(True)
@@ -673,12 +675,14 @@ class PrintDialog(QDialog):
         self._refit()
 
     def _show_checks(self, found: list[FS.Finding]) -> None:
+        from .theme import role_color
         from .uilang import tr
+
         self.checks.clear()
+        ok_col, warn_col = Qg.QColor(role_color("ok")), Qg.QColor(role_color("warn"))
         for f in found:
             item = Qw.QListWidgetItem(("✓  " if f.ok else "⚠  ") + tr(f.said))
-            if not f.ok:
-                item.setForeground(Qg.QColor("#c0392b"))
+            item.setForeground(ok_col if f.ok else warn_col)
             self.checks.addItem(item)
 
     @property

@@ -170,6 +170,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var showAssistant = true { didSet { defaults.set(showAssistant, forKey: Self.showAssistantKey) } }
     let assistantChat = ChatModel()
     var showPalette = false
+    var printFigureRequest: PrintFigureRequest?
     var metSite = ""; var metLat = ""; var metLon = ""; var metFrom = "2020-01-01"; var metTo = "2020-12-31"
     var stationProvider = "uk"; var stationSource = "aurn"; var stationCountry = ""; var stationKey = ""
     var stationPollutants = "PM2.5, NO2, O3"; var stationCodes = ""; var stationFrom = ""; var stationTo = ""; var stationMet = "openmeteo"
@@ -1579,7 +1580,8 @@ private extension Dictionary where Key == String, Value == JSONValue {
             ("scm-uncertainty", scmUncertaintyPath != nil, scmUncertaintyPath),
             ("jepa-anomalies", eventsPath != nil && eventScorePath != nil, eventScoreSource?.path),
             ("polar", tablePath != nil, tablePath), ("roses", tablePath != nil, tablePath),
-            ("cycles", tablePath != nil && !cycleColumn.isEmpty, tablePath), ("series", tablePath != nil && !target.isEmpty, tablePath),
+            ("cycles", tablePath != nil && !cycleColumn.isEmpty, tablePath),
+            ("series", tablePath != nil && !target.isEmpty, tablePath),
         ]
     }
     var availableFigureKinds: [String] { figureSpecs.filter(\.available).map(\.kind) }
@@ -1651,6 +1653,121 @@ private extension Dictionary where Key == String, Value == JSONValue {
         return cmd + ["--out", "figure." + figureFormat]
     }
     func runFigure() async { await runJob("figure", figureRequest()) }
+
+    var defaultPrintFigureKind: String {
+        let preferred: String? = switch panel ?? .overview {
+        case .data:
+            switch dataSubTab {
+            case "cycles": "cycles"
+            case "wind": "roses"
+            case "tools": imputePath != nil ? "imputation" : "series"
+            default: "series"
+            }
+        case .normalise: "normalise"
+        case .decompose: "decomposition"
+        case .events: "jepa-anomalies"
+        case .worldModel: worldRolloutPath != nil ? "world-rollout" : (worldModelPath != nil ? "separability-landscape" : "normalise")
+        case .pdp: pdpPath != nil ? "pdp" : (chronosPDPPath != nil ? "chronos-pdp" : (attentionPath != nil ? "attention" : nil))
+        case .polar: "polar"
+        case .scm: scmPath != nil ? "scm" : nil
+        case .network: "embedding"
+        case .transport:
+            clusterCentroidsPath != nil ? "clusters"
+                : (sourceInversionPath != nil ? "footprints" : (receptorGridPath != nil ? "receptor-grid" : nil))
+        default: nil
+        }
+        if let preferred, availableFigureKinds.contains(preferred) { return preferred }
+        return effectiveFigureKind
+    }
+
+    func openPrintFigure(kind: String? = nil) {
+        let available = availableFigureKinds
+        guard !available.isEmpty else { return }
+        let chosen = kind.flatMap { available.contains($0) ? $0 : nil } ?? defaultPrintFigureKind
+        figureKind = chosen
+        printFigureRequest = PrintFigureRequest(kind: chosen)
+    }
+
+    func figureKindLabel(_ kind: String) -> String {
+        let L = language
+        switch kind {
+        case "normalise": return L.text("Normalised series", "归一化序列")
+        case "decomposition": return L.text("Decomposition", "分解")
+        case "imputation": return L.text("Gap imputation", "缺失填补")
+        case "clusters": return L.text("Air-mass clusters", "气团聚类")
+        case "embedding": return L.text("Site embedding", "站点嵌入")
+        case "attention": return L.text("Chronos attention", "Chronos 注意力")
+        case "pdp": return L.text("Partial dependence", "偏依赖")
+        case "chronos-pdp": return L.text("Chronos dependence", "Chronos 依赖")
+        case "scm": return L.text("Synthetic control", "合成控制")
+        case "honest-did": return L.text("HonestDiD bounds", "HonestDiD 区间")
+        case "receptor-grid": return L.text("Transport source map", "传输源区地图")
+        case "footprints": return L.text("Footprint inversion", "足迹反演")
+        case "world-rollout": return L.text("World-model rollout", "世界模型轨迹")
+        case "separability-landscape": return L.text("Separability landscape", "可分性景观")
+        case "shapley": return L.text("Shapley interactions", "Shapley 交互")
+        case "scm-event-study": return L.text("SCM event study", "合成控制事件研究")
+        case "scm-placebo": return L.text("SCM placebo bands", "合成控制安慰剂带")
+        case "scm-uncertainty": return L.text("SCM uncertainty bands", "合成控制不确定性带")
+        case "jepa-anomalies": return L.text("JEPA anomaly strip", "JEPA 异常带")
+        case "polar": return L.text("Polar plot", "极坐标图")
+        case "roses": return L.text("Wind and pollution roses", "风玫瑰与污染玫瑰")
+        case "cycles": return L.text("Cycle profiles", "周期曲线")
+        case "series": return L.text("Series", "序列曲线")
+        default: return kind
+        }
+    }
+
+    func printFigureBaseParams(for kind: String) -> [String: JSONValue]? {
+        guard let spec = figureSpecs.first(where: { $0.kind == kind }), spec.available, let input = spec.input else {
+            return nil
+        }
+        let exists = { (p: String) in FileManager.default.fileExists(atPath: p) }
+        var p: [String: JSONValue] = ["input": .string(input), "kind": .string(kind)]
+        switch kind {
+        case "clusters":
+            p.put("summary", clusterSummaryPath)
+            p.put("labels_path", clusterLabelsPath)
+            p.put("tsv", clusterTSVPath)
+            if figureShowTSV { p["show_tsv"] = .bool(true) }
+        case "attention":
+            p.put("time", attentionTimePath)
+            p.put("summary", attentionSummaryPath)
+        case "scm", "scm-event-study", "scm-placebo", "scm-uncertainty":
+            p.put("cutoff", cutoff.trimmed)
+            if kind == "scm-event-study", let band = scmPlaceboPath, exists(band) { p["band"] = .string(band) }
+        case "receptor-grid":
+            p.put("region_files", regionFilePaths)
+        case "world-rollout":
+            if let s = worldRolloutSummaryPath, exists(s) { p["summary"] = .string(s) }
+        case "separability-landscape":
+            p.put("model", worldModelPath)
+        case "shapley":
+            if figureShapleyMean { p["stat"] = .string("mean") }
+        case "jepa-anomalies":
+            p.put("score", eventScorePath)
+            p.put("events", eventsPath)
+            p.put("value_col", eventScoreSource?.column)
+        case "polar", "roses":
+            p.put("value_col", polarValue)
+            p.put("wd_col", polarWindDirection)
+            p.put("ws_col", polarWindSpeed)
+            if kind == "polar" { p.put("statistic", polarStatistic) }
+        case "cycles":
+            p.put("value_col", cycleColumn.isEmpty ? target : cycleColumn)
+        case "series":
+            let col = (panel == .data && !cycleColumn.isEmpty) ? cycleColumn : (target.isEmpty ? cycleColumn : target)
+            p.put("value_col", col)
+        case "honest-did":
+            p.put("method", scmHonestMethodDone.isEmpty ? scmHonestMethod : scmHonestMethodDone)
+            let lvl = scmHonestCIDone ?? scmHonestCI
+            if lvl > 0 { p["ci_level"] = .double(lvl) }
+            if let b = scmHonestBreakdownM, b.isFinite { p["breakdown_m"] = .double(b) }
+        default:
+            break
+        }
+        return p
+    }
 
     func polarParams() -> [String: JSONValue]? {
         guard let path = tablePath else { return nil }
@@ -2151,6 +2268,9 @@ private extension Dictionary where Key == String, Value == JSONValue {
     private func rpc(_ method: String, _ params: [String: JSONValue]?, _ apply: @escaping @MainActor (JSONValue) async throws -> Void) async {
         guard let params else { return }
         await perform { try await apply(try await self.call(method, params)) }
+    }
+    func callBridge(_ method: String, _ params: [String: JSONValue] = [:]) async throws -> JSONValue {
+        try await call(method, params)
     }
     private func call(_ method: String, _ params: [String: JSONValue] = [:], onEvent: (@Sendable (JSONValue) -> Void)? = nil) async throws -> JSONValue {
         guard let client else { throw BridgeError.notStarted }
