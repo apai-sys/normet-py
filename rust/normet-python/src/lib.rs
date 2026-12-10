@@ -27,6 +27,8 @@ use normet_core::{
     TreeEnsemble, NUMPY1_REDUCE_CHUNK,
 };
 
+type PyArray1Pair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
 /// Theil-Sen slope and Sen (1968) interval from `(x, y, z_alpha)`.
 ///
 /// Returns `(slope, low, high, n_pairs, degenerate)`; `z_alpha` is the
@@ -397,7 +399,7 @@ fn exact_tree_pdp_one<'py>(
     grid: PyReadonlyArray1<'py, f64>,
     back_transform_mode: u8,
     smearing_factor: f64,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<PyArray1Pair<'py>> {
     let n_rows = x_data.shape()[0];
     let n_features = x_data.shape()[1];
     let l = left.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -521,7 +523,7 @@ fn batch_tree_predict_resampled<'py>(
     sample_indices: PyReadonlyArray2<'py, i64>,
     back_transform_mode: u8,
     smearing_factor: f64,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<PyArray1Pair<'py>> {
     let n_rows = x_fixed.shape()[0];
     let n_features = x_fixed.shape()[1];
     let n_pool = w_pool.shape()[0];
@@ -699,7 +701,7 @@ fn rts_kalman_1d<'py>(
     q_var: PyReadonlyArray1<'py, f64>,
     init_mean: f64,
     init_var: f64,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<PyArray1Pair<'py>> {
     let o = obs.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
     let ov = obs_var.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
     let ph = phi.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;

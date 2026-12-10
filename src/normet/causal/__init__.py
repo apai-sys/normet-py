@@ -3,12 +3,40 @@
 
 from typing import Any
 
-# --- Core methods ------------------------------------------------------------
 from .ascm import scm_ascm
+from .bands import (
+    effect_bands_space,
+    effect_bands_time,
+    plot_effect_with_bands,
+    plot_event_study,
+    plot_uncertainty_bands,
+    uncertainty_bands,
+)
+from .batch import run_scm_staggered, scm_all
+from .deweathered import (
+    DeweatheredSCMResult,
+    TransportSCMResult,
+    deweathered_scm,
+    transport_adjusted_scm,
+)
+from .diagnostics import loo_weight_stability, scm_diagnostics
+from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
+from .panel import prepare_panel
+from .placebo import placebo_in_space, placebo_in_time
+from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
+from .run_scm import run_scm
 from .scm import scm
 from .sdid import sdid
+from .spatial import (
+    bearing,
+    donor_spatial_summary,
+    donut_hole_sensitivity,
+    haversine,
+    screen_donors,
+    spatial_summary,
+)
+from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
 
-# mlscm may require optional deps; fail gracefully with a helpful error.
 try:
     from .mlscm import mlscm
 
@@ -26,37 +54,6 @@ except Exception as _e:
         )
 
 
-# --- Bands & uncertainty -----------------------------------------------------
-from .bands import (
-    effect_bands_space,
-    effect_bands_time,
-    plot_effect_with_bands,
-    plot_event_study,
-    plot_uncertainty_bands,
-    uncertainty_bands,
-)
-
-# --- Batch runner ------------------------------------------------------------
-from .batch import run_scm_staggered, scm_all
-from .deweathered import (
-    DeweatheredSCMResult,
-    TransportSCMResult,
-    deweathered_scm,
-    transport_adjusted_scm,
-)
-from .diagnostics import loo_weight_stability, scm_diagnostics
-from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
-from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
-from .spatial import (
-    bearing,
-    donor_spatial_summary,
-    donut_hole_sensitivity,
-    haversine,
-    screen_donors,
-    spatial_summary,
-)
-
-# Bayesian SCM is heavy (PyMC); graceful fallback if PyMC missing.
 try:
     from .bayesian_scm import bayesian_scm  # noqa: F401
 
@@ -73,14 +70,6 @@ except Exception as _bay_err:
         )
 
 
-# --- Placebo tests -----------------------------------------------------------
-# --- Panel preparation --------------------------------------------------------
-from .panel import prepare_panel
-from .placebo import placebo_in_space, placebo_in_time
-from .run_scm import run_scm
-from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
-
-# --- Simple backend registry -------------------------------------------------
 BACKENDS = {
     "scm": scm,
     "ascm": scm_ascm,
@@ -93,55 +82,19 @@ BACKENDS = {
 }
 
 __all__ = [
-    # run_scm
-    "scm",
-    "scm_ascm",
-    "sdid",
-    "mlscm",
-    "run_scm",
-    # placebo
-    "placebo_in_space",
-    "placebo_in_time",
-    # bands
-    "effect_bands_space",
-    "effect_bands_time",
-    "uncertainty_bands",
-    "plot_effect_with_bands",
-    "plot_event_study",
-    "plot_uncertainty_bands",
-    # panel prep
-    "prepare_panel",
-    # batch
-    "run_scm_staggered",
-    "scm_all",
-    # diagnostics
-    "scm_diagnostics",
-    "loo_weight_stability",
-    "PreTrend",
-    "HonestDiDResult",
-    "pre_trend_test",
-    "honest_did_bounds",
-    # spatial diagnostics & screening
-    "bearing",
-    "donor_spatial_summary",
-    "donut_hole_sensitivity",
-    "haversine",
-    "screen_donors",
-    "spatial_summary",
-    # variants
-    "scm_abadie",
-    "did_baseline",
-    "scm_mcnnm",
-    "scm_robust",
-    # inference
-    "conformal_effect_interval",
-    "conformal_inference",
-    "rmspe_ratio_test",
+    "scm", "scm_ascm", "sdid", "mlscm", "run_scm",
+    "placebo_in_space", "placebo_in_time",
+    "effect_bands_space", "effect_bands_time", "uncertainty_bands",
+    "plot_effect_with_bands", "plot_event_study", "plot_uncertainty_bands",
+    "prepare_panel", "run_scm_staggered", "scm_all",
+    "scm_diagnostics", "loo_weight_stability",
+    "PreTrend", "HonestDiDResult", "pre_trend_test", "honest_did_bounds",
+    "bearing", "donor_spatial_summary", "donut_hole_sensitivity",
+    "haversine", "screen_donors", "spatial_summary",
+    "scm_abadie", "did_baseline", "scm_mcnnm", "scm_robust",
+    "conformal_effect_interval", "conformal_inference", "rmspe_ratio_test",
     "bayesian_scm",
-    "DeweatheredSCMResult",
-    "TransportSCMResult",
-    "deweathered_scm",
-    "transport_adjusted_scm",
-    # registry
+    "DeweatheredSCMResult", "TransportSCMResult",
+    "deweathered_scm", "transport_adjusted_scm",
     "BACKENDS",
 ]

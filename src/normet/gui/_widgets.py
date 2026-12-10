@@ -1,173 +1,215 @@
-"""Shared widgets for the normet Qt GUI.
-
-Design language: a scrollable parameter
-panel on the left with grouped, numbered workflow steps and prominent
-"▶ Run" buttons; result tabs on the right rendered on a :class:`CanvasTab`
-— a matplotlib figure with a navigation toolbar, optionally topped by a
-verdict banner (green / amber / red), free-text notes, a compact table and
-an export button.
-
-Spin/combo/list boxes normally grab the scroll wheel even without focus,
-which fights the surrounding scroll area — scrolling the panel silently
-changes whatever value happens to be under the cursor.  The ``NoWheel*``
-variants require a click (focus) first and otherwise let the wheel event
-bubble up, so hovering-and-scrolling scrolls the panel, not the widget.
-
-Figures follow the window's light/dark appearance (:mod:`.theme`); what the
-toolbar saves is always in the figure's own light colours.
-"""
+"""Shared widgets and declarative form/tab/dialog builders for the normet Qt GUI."""
 
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import numbers
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import (
-    QAbstractAnimation,
-    QEasingCurve,
-    QEvent,
-    QPointF,
-    QPropertyAnimation,
-    QRect,
-    QSize,
-    Qt,
-    QTimer,
-)
-from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import (
-    QApplication,
-    QComboBox,
-    QDoubleSpinBox,
-    QGraphicsOpacityEffect,
-    QHBoxLayout,
-    QLabel,
-    QLayout,
-    QListWidget,
-    QMenu,
-    QProgressBar,
-    QPushButton,
-    QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-    QWidgetItem,
-)
+from PySide6 import QtCore as Qc
+from PySide6 import QtGui as Qg
+from PySide6 import QtWidgets as Qw
 
 from .theme import apply_figure_theme, is_dark_mode, muted_color, theme_manager
 
+VERDICT_COLOR = {"ok": "#248a3d", "warn": "#b25e00", "error": "#c42b1c"}
+VERDICT_COLOR_DARK = {"ok": "#32d74b", "warn": "#ff9f0a", "error": "#ff6961"}
+RUN_BUTTON_STYLE = (
+    "QPushButton { font-weight:600; padding:7px 14px; color: #ffffff; background-color: #2c2c2e; border: 1px solid #2c2c2e; border-radius: 7px; }"
+    "QPushButton:hover { background-color: #3a3a3c; border-color: #3a3a3c; }"
+    "QPushButton:pressed { background-color: #1c1c1e; border-color: #1c1c1e; }"
+    "QPushButton:disabled { color: palette(placeholder-text); background-color: palette(button); border-color: palette(mid); }"
+)
+TOGGLE_BUTTON_STYLE = "QPushButton:checked { background-color: palette(highlight); color: palette(highlighted-text); font-weight: 600; border: 1px solid palette(highlight); }"
+ACTION_ICONS = ("export", "scm", "data", "transport")
+RESOLUTIONS: tuple[tuple[str, str | None, float], ...] = (
+    ("As recorded", None, 0.0), ("Hourly", "h", 3600.0), ("Daily", "D", 86400.0),
+    ("Weekly", "W", 7 * 86400.0), ("Monthly", "MS", 30.4 * 86400.0), ("Yearly", "YS", 365.25 * 86400.0),
+)
 
 def __getattr__(name: str) -> Any:
-    """``ThemedToolbar`` now lives in :mod:`._toolbar`, so this module -- and
-    therefore ``import normet.gui.main_window`` -- does not load matplotlib.
-
-    Kept importable from here because the theme test and older callers ask for
-    it by this module's name.
-    """
     if name == "ThemedToolbar":
         from ._toolbar import ThemedToolbar
-
         return ThemedToolbar
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-
-#: Traffic-light palette for verdict banners, per theme: the saturated Apple system
-#: colours read on a light window; their lighter dark-mode variants on a dark one.
-VERDICT_COLOR = {"ok": "#248a3d", "warn": "#b25e00", "error": "#c42b1c"}
-VERDICT_COLOR_DARK = {"ok": "#32d74b", "warn": "#ff9f0a", "error": "#ff6961"}
-
-
-def verdict_color(level: str, dark: bool | None = None) -> str:
-    """The verdict-banner colour for *level* ("ok", "warn", "error") in the window's theme."""
-    if dark is None:
-        dark = is_dark_mode()
-    table = VERDICT_COLOR_DARK if dark else VERDICT_COLOR
-    return table.get(level, "palette(text)")
-
-
-def hint_style(small: bool = False) -> str:
-    """The muted secondary-hint / file-label style for the window's current theme
-    (see theme.muted_color); ask again after a theme change."""
-    size = "font-size:11px;" if small else ""
-    return f"color:{muted_color()};{size}"
-
-
-#: Restrained Apple Sequoia primary action style (1:1 parity with cume; zero blue chrome).
-RUN_BUTTON_STYLE = (
-    "QPushButton { font-weight:600; padding:7px 14px;"
-    " color: #ffffff; background-color: #2c2c2e;"
-    " border: 1px solid #2c2c2e; border-radius: 7px; }"
-    "QPushButton:hover { background-color: #3a3a3c; border-color: #3a3a3c; }"
-    "QPushButton:pressed { background-color: #1c1c1e; border-color: #1c1c1e; }"
-    "QPushButton:disabled { color: palette(placeholder-text);"
-    " background-color: palette(button); border-color: palette(mid); }"
-)
-
-#: Checkable "filter" button styled via palette(highlight) so standalone widgets follow
-#: the window palette (which MainWindow sets to Sequoia graphite/ivory).
-TOGGLE_BUTTON_STYLE = """
-QPushButton:checked {
-    background-color: palette(highlight);
-    color: palette(highlighted-text);
-    font-weight: 600;
-    border: 1px solid palette(highlight);
-}
-"""
-
-
-def wrap_row(layout: QLayout) -> QWidget:
-    """A layout as a widget, for a form row that holds several controls."""
-    w = QWidget()
-    layout.setContentsMargins(0, 0, 0, 0)
-    w.setLayout(layout)
+def cfg(w: Any, **kw: Any) -> Any:
+    """Apply Qt setters (`foo=v` -> `w.setFoo(v)`), `props={...}`, `on={sig: fn}`, and return *w*."""
+    for k, v in kw.items():
+        if v is None:
+            continue
+        if k == "props":
+            for pk, pv in v.items():
+                w.setProperty(pk, pv)
+        elif k == "on":
+            for sig, fn in v.items():
+                getattr(w, sig).connect(fn)
+        else:
+            fn = getattr(w, "set" + "".join(p[0].upper() + p[1:] for p in k.split("_")))
+            fn(*v) if isinstance(v, tuple) else fn(v)
     return w
 
+def verdict_color(level: str, dark: bool | None = None) -> str:
+    return (VERDICT_COLOR_DARK if (is_dark_mode() if dark is None else dark) else VERDICT_COLOR).get(level, "palette(text)")
+
+def hint_style(small: bool = False) -> str:
+    return f"color:{muted_color()};{'font-size:11px;' if small else ''}"
+
+def wrap_row(layout: Qw.QLayout, margins: tuple[int, int, int, int] | None = (0, 0, 0, 0)) -> Qw.QWidget:
+    w = Qw.QWidget()
+    if margins is not None:
+        layout.setContentsMargins(*margins)
+    w.setLayout(layout)
+    return w
 
 class _NoWheelMixin:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocusPolicy(Qc.Qt.FocusPolicy.StrongFocus)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        if self.hasFocus():
-            super().wheelEvent(event)
+        super().wheelEvent(event) if self.hasFocus() else event.ignore()
+
+class NoWheelSpinBox(_NoWheelMixin, Qw.QSpinBox):
+    pass
+
+class NoWheelDoubleSpinBox(_NoWheelMixin, Qw.QDoubleSpinBox):
+    pass
+
+class NoWheelComboBox(_NoWheelMixin, Qw.QComboBox):
+    pass
+
+class NoWheelListWidget(_NoWheelMixin, Qw.QListWidget):
+    pass
+
+def run_button(text: str, tooltip: str = "") -> Qw.QPushButton:
+    return cfg(Qw.QPushButton(text), property=("variant", "primary"), toolTip=tooltip or None)
+
+def toggle_button(text: str, tooltip: str = "") -> Qw.QPushButton:
+    return cfg(Qw.QPushButton(text), checkable=True, property=("variant", "toggle"), styleSheet=TOGGLE_BUTTON_STYLE, toolTip=tooltip or None)
+
+def make_form(parent: Qw.QWidget | None = None, *, margins: tuple[int, int, int, int] | None = None) -> Qw.QFormLayout:
+    form = Qw.QFormLayout(parent) if parent is not None else Qw.QFormLayout()
+    return cfg(form, labelAlignment=Qc.Qt.AlignmentFlag.AlignLeft | Qc.Qt.AlignmentFlag.AlignVCenter, contentsMargins=margins)
+
+def make_spin(
+    lo: float, hi: float, val: float, *, step: float | None = None, decimals: int | None = None,
+    suffix: str = "", prefix: str = "", special: str = "", tip: str = "", enabled: bool = True,
+    double: bool = False, wheel: bool = False, cls: type | None = None, on_change: Callable[..., Any] | None = None,
+) -> Any:
+    spin_cls = cls or ((Qw.QDoubleSpinBox if wheel else NoWheelDoubleSpinBox) if double else (Qw.QSpinBox if wheel else NoWheelSpinBox))
+    return cfg(
+        spin_cls(), range=(lo, hi), decimals=decimals, singleStep=step, suffix=suffix or None,
+        prefix=prefix or None, specialValueText=special or None, toolTip=tip or None, value=val,
+        enabled=False if not enabled else None, on={"valueChanged": on_change} if on_change is not None else None,
+    )
+
+def make_combo(
+    items: Sequence[Any] = (), *, data_items: Sequence[tuple[str, Any]] = (), tip: str = "",
+    current: str | None = None, on_change: Callable[..., Any] | None = None, wheel: bool = False, cls: type | None = None,
+) -> Qw.QComboBox:
+    box = (cls or (Qw.QComboBox if wheel else NoWheelComboBox))()
+    for it in items:
+        box.addItem(it[0], it[1]) if isinstance(it, tuple) and len(it) == 2 else box.addItem(it)
+    for label, data in data_items:
+        box.addItem(label, data)
+    return cfg(box, currentText=current, toolTip=tip or None, on={"currentTextChanged": on_change} if on_change is not None else None)
+
+def make_check(text: str, checked: bool = False, *, tip: str = "", on_toggle: Callable[..., Any] | None = None) -> Qw.QCheckBox:
+    return cfg(Qw.QCheckBox(text), checked=True if checked else None, toolTip=tip or None, on={"toggled": on_toggle} if on_toggle is not None else None)
+
+def make_btn(
+    text: str, on_click: Callable[..., Any] | None = None, *, tip: str = "", enabled: bool = True,
+    shortcut: str | None = None, primary: bool = False, icon: str = "",
+) -> Qw.QPushButton:
+    btn = run_button(text, tip) if primary else cfg(Qw.QPushButton(text), toolTip=tip or None)
+    cfg(btn, enabled=False if not enabled else None, shortcut=shortcut or None, on={"clicked": on_click} if on_click is not None else None)
+    return set_action_icon(btn, icon) if icon else btn
+
+def make_checklist(
+    *, max_h: int | None = None, min_h: int | None = None, tip: str = "", items: Sequence[str] = (), checked: Sequence[str] = (),
+) -> Qw.QListWidget:
+    lw = cfg(Qw.QListWidget(), selectionMode=Qw.QAbstractItemView.SelectionMode.NoSelection, minimumHeight=min_h, maximumHeight=max_h, toolTip=tip or None)
+    if items:
+        tick = set(checked)
+        for name in items:
+            it = Qw.QListWidgetItem(name)
+            it.setFlags(it.flags() | Qc.Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qc.Qt.CheckState.Checked if name in tick else Qc.Qt.CheckState.Unchecked)
+            lw.addItem(it)
+    return lw
+
+def _box(
+    cls: type[Qw.QBoxLayout], *items: Any, stretch: bool = False, margins: tuple[int, int, int, int] | None = None,
+    spacing: int | None = None, wrap: bool = False, parent: Qw.QWidget | None = None,
+) -> Any:
+    lay = cls(parent) if parent is not None else cls()
+    cfg(lay, contentsMargins=margins if margins is not None else ((0, 0, 0, 0) if parent is not None else None), spacing=spacing)
+    for w in items:
+        if w is None:
+            lay.addStretch(1)
+        elif isinstance(w, int):
+            lay.addSpacing(w)
+        elif isinstance(w, Qw.QLayout):
+            lay.addLayout(w)
+        elif isinstance(w, tuple):
+            lay.addLayout(*w) if isinstance(w[0], Qw.QLayout) else lay.addWidget(*w)
         else:
-            event.ignore()
+            lay.addWidget(w)
+    if stretch:
+        lay.addStretch(1)
+    return wrap_row(lay, None if margins is not None else (0, 0, 0, 0)) if wrap else lay
 
+def hbox(*items: Any, stretch: bool = False, margins: tuple[int, int, int, int] | None = None, spacing: int | None = None, wrap: bool = False, parent: Qw.QWidget | None = None) -> Any:
+    return _box(Qw.QHBoxLayout, *items, stretch=stretch, margins=margins, spacing=spacing, wrap=wrap, parent=parent)
 
-class NoWheelSpinBox(_NoWheelMixin, QSpinBox):
-    pass
+def vbox(*items: Any, stretch: bool = False, margins: tuple[int, int, int, int] | None = None, spacing: int | None = None, wrap: bool = False, parent: Qw.QWidget | None = None) -> Any:
+    return _box(Qw.QVBoxLayout, *items, stretch=stretch, margins=margins, spacing=spacing, wrap=wrap, parent=parent)
 
+def show_text_dialog(parent: Qw.QWidget, title: str, intro: str, text: str, *, size: tuple[int, int] = (720, 520)) -> Qw.QDialog:
+    dlg = cfg(Qw.QDialog(parent), windowTitle=title)
+    dlg.resize(*size)
+    buttons = cfg(Qw.QDialogButtonBox(Qw.QDialogButtonBox.StandardButton.Close), on={"rejected": dlg.reject})
+    buttons.addButton("Copy", Qw.QDialogButtonBox.ButtonRole.ActionRole).clicked.connect(lambda: Qw.QApplication.clipboard().setText(text))
+    vbox(cfg(Qw.QLabel(intro), wordWrap=True), cfg(Qw.QPlainTextEdit(text), readOnly=True, property=("normetKeepText", True)), buttons, parent=dlg, margins=(12, 12, 12, 12))
+    dlg.open()
+    return dlg
 
-class NoWheelDoubleSpinBox(_NoWheelMixin, QDoubleSpinBox):
-    pass
+def init_studio_chrome(
+    win: Any, panel: Qw.QWidget, action_bar: Qw.QWidget | None, content: Qw.QWidget, *,
+    sizes: list[int], status: str, notices: bool = False, cancel_tip: str = "", collapsible: bool = True,
+) -> Qw.QSplitter:
+    right = Qw.QWidget()
+    items: list[Any] = [action_bar] if action_bar is not None else []
+    if notices:
+        from .notices import NoticeStack
+        win.notices = NoticeStack()
+        items.append(win.notices)
+    vbox(*items, (content, 1), parent=right, margins=(0, 4, 4, 0))
+    splitter = Qw.QSplitter(Qc.Qt.Orientation.Horizontal)
+    for idx, (w, s) in enumerate(((panel, 0), (right, 1))):
+        splitter.addWidget(w)
+        splitter.setStretchFactor(idx, s)
+    if not collapsible:
+        splitter.setCollapsible(0, False)
+    splitter.setSizes(sizes)
+    win.setCentralWidget(splitter)
+    win.progress = SmoothProgress()
+    win.progress.layout().setContentsMargins(0, 0, 8, 0)
+    win.cancel_btn = make_btn("Cancel", win._abandon, tip=cancel_tip, enabled=False)
+    for w in (win.cancel_btn, win.progress):
+        win.statusBar().addPermanentWidget(w)
+    win.statusBar().showMessage(status)
+    return splitter
 
-
-class NoWheelComboBox(_NoWheelMixin, QComboBox):
-    pass
-
-
-class NoWheelListWidget(_NoWheelMixin, QListWidget):
-    pass
-
-
-def run_button(text: str, tooltip: str = "") -> QPushButton:
-    """A prominent workflow action button ("▶  Run …") using Sequoia primary variant."""
-    btn = QPushButton(text)
-    btn.setProperty("variant", "primary")
-    if tooltip:
-        btn.setToolTip(tooltip)
-    return btn
-
-
-class SortItem(QTableWidgetItem):
-    """A cell shown as text and sorted by a value of its own -- a number where the text
-    is one, so 10 comes after 9 -- with the cells that have none last."""
+class SortItem(Qw.QTableWidgetItem):
+    """Table cell displayed as text and sorted by a numeric/explicit key (None last)."""
 
     def __init__(self, text: str, key: Any = None):
         super().__init__(text)
@@ -182,13 +224,7 @@ class SortItem(QTableWidgetItem):
         except TypeError:
             return str(a) < str(b)
 
-
 def _cell_text(value: Any) -> str:
-    """A value as the tables show it, the native convention (``CellText.format``,
-    DataPanel.swift:1223): missing as an em dash, booleans as words, whole numbers
-    without a decimal part, other reals to four significant figures. The plain
-    ``str(cell)`` before read full-precision floats in result tables (the audit's
-    first finding, 2026-12-07)."""
     if value is None:
         return "—"
     if isinstance(value, bool):
@@ -196,22 +232,12 @@ def _cell_text(value: Any) -> str:
     if isinstance(value, numbers.Integral):
         return str(int(value))
     if isinstance(value, numbers.Real):
-        number = float(value)
-        if math.isnan(number):
-            return "—"
-        if abs(number) < 1e12 and number == round(number):
-            return str(int(number))
-        return f"{number:.4g}"
+        n = float(value)
+        return "—" if math.isnan(n) else (str(int(n)) if abs(n) < 1e12 and n == round(n) else f"{n:.4g}")
     return str(value)
 
-
-def fill_sortable(table: QTableWidget, header: list[str], rows: list[list[Any]]) -> None:
-    """Put `rows` in `table` and let it be sorted by any column; a cell may be a plain
-    value or a (text, sort-key) pair, and numeric text sorts by its number."""
-    table.setSortingEnabled(False)
-    table.setColumnCount(len(header))
-    table.setHorizontalHeaderLabels(header)
-    table.setRowCount(len(rows))
+def fill_sortable(table: Qw.QTableWidget, header: list[str], rows: list[list[Any]]) -> None:
+    cfg(table, sortingEnabled=False, columnCount=len(header), horizontalHeaderLabels=header, rowCount=len(rows))
     for r, row in enumerate(rows):
         for c, cell in enumerate(row):
             if isinstance(cell, tuple):
@@ -225,183 +251,103 @@ def fill_sortable(table: QTableWidget, header: list[str], rows: list[list[Any]])
                         key = None
             table.setItem(r, c, SortItem(str(text), key))
     table.resizeColumnsToContents()
-    # Sortable, but left in the order given until a header is clicked.
-    table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+    table.horizontalHeader().setSortIndicator(-1, Qc.Qt.SortOrder.AscendingOrder)
     table.setSortingEnabled(True)
 
+def copy_table_rows(table: Qw.QTableWidget, rows: list[int]) -> None:
+    Qw.QApplication.clipboard().setText("\n".join("\t".join(table.item(r, c).text() if table.item(r, c) else "" for c in range(table.columnCount())) for r in rows))
 
-def copy_table_rows(table: QTableWidget, rows: list[int]) -> None:
-    """The picked rows of a table as TSV on the clipboard."""
-    lines = []
-    for r in rows:
-        lines.append(
-            "\t".join(
-                table.item(r, c).text() if table.item(r, c) else ""
-                for c in range(table.columnCount())
-            )
-        )
-    QApplication.clipboard().setText("\n".join(lines))
-
-
-def table_context_menu(table: QTableWidget, pos) -> None:
-    """Right-click a table row: copy it as TSV."""
-    row = table.rowAt(pos.y())
-    if row < 0:
+def table_context_menu(table: Qw.QTableWidget, pos) -> None:
+    if (row := table.rowAt(pos.y())) < 0:
         return
     table.selectRow(row)
-    menu = QMenu(table)
+    menu = Qw.QMenu(table)
     menu.addAction("Copy row", lambda: copy_table_rows(table, [row]))
     menu.exec(table.mapToGlobal(pos))
 
-
-def toggle_button(text: str, tooltip: str = "") -> QPushButton:
-    """A checkable select-all/deselect-all filter button using Sequoia toggle variant."""
-    btn = QPushButton(text)
-    btn.setCheckable(True)
-    btn.setProperty("variant", "toggle")
-    btn.setStyleSheet(TOGGLE_BUTTON_STYLE)
-    if tooltip:
-        btn.setToolTip(tooltip)
-    return btn
-
-
-#: The action bar's monochrome icons, drawn in the window's ink rather than set as
-#: emoji: a coloured emoji glyph sits apart from the text beside it and does not
-#: follow a dark window (the 2026-12-07 UI audit, finding 20). Each is a line
-#: drawing in a 16 pt square, at 1x and 2x.
-ACTION_ICONS = ("export", "scm", "data", "transport")
-
-
-def _draw_action_icon(p: QPainter, name: str, s: float) -> None:
-    """The lines of one action icon, in a 16-unit square scaled by `s`."""
-
+def _draw_action_icon(p: Qg.QPainter, name: str, s: float) -> None:
     def line(x1: float, y1: float, x2: float, y2: float) -> None:
-        p.drawLine(QPointF(x1 * s, y1 * s), QPointF(x2 * s, y2 * s))
+        p.drawLine(Qc.QPointF(x1 * s, y1 * s), Qc.QPointF(x2 * s, y2 * s))
 
     def poly(*xy: float) -> None:
-        p.drawPolyline([QPointF(x * s, y * s) for x, y in zip(xy[::2], xy[1::2], strict=True)])
+        p.drawPolyline([Qc.QPointF(x * s, y * s) for x, y in zip(xy[::2], xy[1::2], strict=True)])
 
-    if name == "export":  # an arrow down into a tray
+    if name == "export":
         line(8, 3, 8, 10)
         poly(5, 7, 8, 10, 11, 7)
         poly(4, 12, 4, 13.5, 12, 13.5, 12, 12)
-    elif name == "scm":  # a conical flask
+    elif name == "scm":
         poly(6.5, 3, 6.5, 7, 3.5, 12.5, 12.5, 12.5, 9.5, 7, 9.5, 3)
         line(5.5, 3, 10.5, 3)
         line(5.2, 10, 10.8, 10)
-    elif name == "data":  # a globe
-        p.drawEllipse(QPointF(8 * s, 8 * s), 5 * s, 5 * s)
-        p.drawEllipse(QPointF(8 * s, 8 * s), 2.2 * s, 5 * s)
+    elif name == "data":
+        p.drawEllipse(Qc.QPointF(8 * s, 8 * s), 5 * s, 5 * s)
+        p.drawEllipse(Qc.QPointF(8 * s, 8 * s), 2.2 * s, 5 * s)
         line(3, 8, 13, 8)
-    elif name == "transport":  # a compass with its needle
-        p.drawEllipse(QPointF(8 * s, 8 * s), 5.5 * s, 5.5 * s)
+    elif name == "transport":
+        p.drawEllipse(Qc.QPointF(8 * s, 8 * s), 5.5 * s, 5.5 * s)
         p.save()
         p.setBrush(p.pen().color())
         poly(8, 4.2, 10.2, 11.4, 8, 9.6, 5.8, 11.4, 8, 4.2)
         p.restore()
 
-
-def action_icon(name: str, dark: bool | None = None) -> QIcon:
-    """`name`'s action icon in the window's ink; None asks the system's theme."""
-    if dark is None:
-        dark = is_dark_mode()
-    tint = QColor("#F2F2F7" if dark else "#1C1C1E")
-    icon = QIcon()
+def action_icon(name: str, dark: bool | None = None) -> Qg.QIcon:
+    tint, icon = Qg.QColor("#F2F2F7" if (is_dark_mode() if dark is None else dark) else "#1C1C1E"), Qg.QIcon()
     for px, dpr in ((16, 1.0), (32, 2.0)):
-        pm = QPixmap(px, px)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(tint, max(1.0, 1.3 * px / 16.0))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
+        pm = Qg.QPixmap(px, px)
+        pm.fill(Qc.Qt.GlobalColor.transparent)
+        p = Qg.QPainter(pm)
+        p.setRenderHint(Qg.QPainter.RenderHint.Antialiasing)
+        p.setPen(cfg(Qg.QPen(tint, max(1.0, 1.3 * px / 16.0)), capStyle=Qc.Qt.PenCapStyle.RoundCap, joinStyle=Qc.Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qc.Qt.BrushStyle.NoBrush)
         _draw_action_icon(p, name, px / 16.0)
         p.end()
         pm.setDevicePixelRatio(dpr)
         icon.addPixmap(pm)
     return icon
 
-
-def set_action_icon(button: QPushButton, name: str) -> QPushButton:
-    """Give an action-bar `button` its monochrome icon, kept tinted for the theme."""
-    button.setIconSize(QSize(16, 16))
-
+def set_action_icon(button: Qw.QPushButton, name: str) -> Qw.QPushButton:
+    button.setIconSize(Qc.QSize(16, 16))
     def paint(dark: bool) -> None:
         button.setIcon(action_icon(name, dark))
-
     theme_manager().themeChanged.connect(paint)
     paint(theme_manager().dark)
     return button
 
-
 def app_icon_path() -> str:
-    """The app's icon, a 256 px PNG shipped in the package (and so in the app)."""
     from importlib.resources import files
-
     return str(files("normet.gui").joinpath("assets", "normet.png"))
 
+def _apply_hint_style(lbl: Qw.QLabel, small: bool, dark: bool | None = None) -> None:
+    lbl.setStyleSheet(f"color:{muted_color(dark)};{'font-size:11px;' if small else ''}")
 
-def hint_label(text: str, small: bool = True) -> QLabel:
-    """A muted, word-wrapped helper label, recoloured when the theme changes."""
-    lbl = QLabel(text)
-    lbl.setWordWrap(True)
+def _style_verdict(lbl: Qw.QLabel, level: str, dark: bool | None = None) -> None:
+    lbl.setStyleSheet(f"color:{verdict_color(level, dark)};font-weight:600;padding:4px;")
+
+def hint_label(text: str, small: bool = True) -> Qw.QLabel:
+    lbl = cfg(Qw.QLabel(text), wordWrap=True)
     _apply_hint_style(lbl, small)
     try:
         theme_manager().themeChanged.connect(lambda dark: _apply_hint_style(lbl, small, dark))
-    except RuntimeError:  # no application yet: the colour asked for stands
+    except RuntimeError:
         pass
     return lbl
 
-
-def _apply_hint_style(lbl: QLabel, small: bool, dark: bool | None = None) -> None:
-    size = "font-size:11px;" if small else ""
-    lbl.setStyleSheet(f"color:{muted_color(dark)};{size}")
-
-
-def _style_verdict(lbl: QLabel, level: str, dark: bool | None = None) -> None:
-    lbl.setStyleSheet(f"color:{verdict_color(level, dark)};font-weight:600;padding:4px;")
-
-
 def as_figure(obj: Any):
-    """Resolve a matplotlib Figure from a plotting helper's return value.
-
-    normet's plotting functions variously return a Figure, an Axes, or draw on
-    the current pyplot figure and return None.
-    """
     import matplotlib.pyplot as plt
-
     if obj is None:
         return plt.gcf()
-    if hasattr(obj, "add_subplot"):  # Figure
+    if hasattr(obj, "add_subplot"):
         return obj
-    fig = getattr(obj, "figure", None)  # Axes (or anything carrying one)
-    if fig is None and hasattr(obj, "get_figure"):
-        fig = obj.get_figure()
+    fig = getattr(obj, "figure", None) or (obj.get_figure() if hasattr(obj, "get_figure") else None)
     return fig if fig is not None else plt.gcf()
-
 
 @functools.cache
 def _canvas_class() -> type:
-    """FullWidthCanvas, made on first use: matplotlib's Qt canvas is imported with it."""
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from shiboken6 import isValid
 
     class FullWidthCanvas(FigureCanvasQTAgg):
-        """A canvas that draws only what is seen, and covers its whole widget.
-
-        A canvas on a tab nobody has opened has nothing to show, and drawing it costs as
-        much as drawing the one on screen: after each step every tab's figure was drawn,
-        the hidden ones too. So a hidden canvas keeps its draw until it is shown, and
-        draws once then.
-
-        On resize matplotlib sets the figure to width/dpi inches, and for some widths
-        that round trip lands just under the integer in binary floating point (9.04 x
-        100 comes back 903.9999999999999), so Agg renders one column short and the
-        widget's right-most pixel keeps whatever was there. A ten-millionth of an inch
-        makes the product land on the integer."""
-
         _draw_held = False
 
         def draw_idle(self) -> None:
@@ -417,58 +363,38 @@ def _canvas_class() -> type:
                 super().draw_idle()
 
         def _draw_idle(self) -> None:
-            # A draw queued for a canvas deleted meanwhile (its figure made again).
-            if not isValid(self):
-                return
-            super()._draw_idle()
+            if isValid(self):
+                super()._draw_idle()
 
         def resizeEvent(self, event: Any) -> None:  # noqa: N802
             super().resizeEvent(event)
-            ratio = self.device_pixel_ratio
-            w, h = self.width() * ratio, self.height() * ratio
+            w, h = self.width() * self.device_pixel_ratio, self.height() * self.device_pixel_ratio
             if w > 0 and h > 0:
                 dpi = self.figure.dpi
                 self.figure.set_size_inches(w / dpi + 1e-9, h / dpi + 1e-9, forward=False)
 
     return FullWidthCanvas
 
-
 def adaptive_layout(fig: Any) -> None:
-    """Solve the figure's margins at every draw, not once at its design size.
-
-    A one-off ``tight_layout()`` fixes the margins as fractions of the size the figure
-    was made at; on a canvas of another shape they no longer leave the room its labels
-    need -- titles run into the panel above, tick labels are cut. A layout engine
-    measures the texts at each draw. A figure that chose its own engine keeps it."""
     from matplotlib.layout_engine import PlaceHolderLayoutEngine
+    if isinstance(fig.get_layout_engine(), (type(None), PlaceHolderLayoutEngine)):
+        try:
+            fig.set_layout_engine("constrained", h_pad=0.04, w_pad=0.04, hspace=0.02, wspace=0.02)
+        except Exception:  # noqa: BLE001
+            pass
 
-    if not isinstance(fig.get_layout_engine(), (type(None), PlaceHolderLayoutEngine)):
-        return
-    try:
-        fig.set_layout_engine("constrained", h_pad=0.04, w_pad=0.04, hspace=0.02, wspace=0.02)
-    except Exception:  # noqa: BLE001 - keep the margins it was made with
-        pass
+class FlowLayout(Qw.QLayout):
+    """Wrapping horizontal flow layout."""
 
-
-class FlowLayout(QLayout):
-    """A row of widgets that wraps onto further rows when the width runs out."""
-
-    def __init__(
-        self, parent: QWidget | None = None, spacing: int = 8, center: bool = False
-    ) -> None:
+    def __init__(self, parent: Qw.QWidget | None = None, spacing: int = 8, center: bool = False) -> None:
         super().__init__(parent)
-        self._items: list[Any] = []
-        self._gap = spacing
-        # Each widget centred in the height of its line's controls; one laid out with
-        # Qt.AlignTop (setAlignment) hangs from their top instead -- a box taller than
-        # the buttons beside it, its top on theirs rather than above them.
-        self._center = center
+        self._items, self._gap, self._center = [], spacing, center
 
     def addItem(self, item: Any) -> None:  # noqa: N802
         self._items.append(item)
 
-    def addWidget(self, w: QWidget) -> None:  # noqa: N802
-        self.addItem(QWidgetItem(w))
+    def addWidget(self, w: Qw.QWidget) -> None:  # noqa: N802
+        self.addItem(Qw.QWidgetItem(w))
         self.addChildWidget(w)
         self.invalidate()
 
@@ -481,175 +407,96 @@ class FlowLayout(QLayout):
     def takeAt(self, i: int) -> Any:  # noqa: N802
         return self._items.pop(i) if 0 <= i < len(self._items) else None
 
-    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
-        return Qt.Orientation(0)
+    def expandingDirections(self) -> Qc.Qt.Orientation:  # noqa: N802
+        return Qc.Qt.Orientation(0)
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
 
     def heightForWidth(self, width: int) -> int:  # noqa: N802
-        return self._place(QRect(0, 0, width, 0), move=False)
+        return self._place(Qc.QRect(0, 0, width, 0), move=False)
 
-    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+    def setGeometry(self, rect: Qc.QRect) -> None:  # noqa: N802
         super().setGeometry(rect)
         self._place(rect, move=True)
 
-    def sizeHint(self) -> QSize:  # noqa: N802
+    def sizeHint(self) -> Qc.QSize:  # noqa: N802
         return self.minimumSize()
 
-    def minimumSize(self) -> QSize:  # noqa: N802
-        size = QSize()
+    def minimumSize(self) -> Qc.QSize:  # noqa: N802
+        size = Qc.QSize()
         for item in self._items:
             size = size.expandedTo(item.minimumSize())
         m = self.contentsMargins()
-        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size + Qc.QSize(m.left() + m.right(), m.top() + m.bottom())
 
-    def _place(self, rect: QRect, move: bool) -> int:
+    def _place(self, rect: Qc.QRect, move: bool) -> int:
         m = self.contentsMargins()
         r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
-        x, y, row_h = r.x(), r.y(), 0
-        lines: list[list[tuple[Any, int, int]]] = [[]]
+        x, y, row_h, lines = r.x(), r.y(), 0, [[]]
         for item in self._items:
             hint = item.sizeHint()
             if x + hint.width() > r.right() + 1 and row_h > 0:
                 x, y, row_h = r.x(), y + row_h + self._gap, 0
                 lines.append([])
             lines[-1].append((item, x, y))
-            x += hint.width() + self._gap
-            row_h = max(row_h, hint.height())
+            x, row_h = x + hint.width() + self._gap, max(row_h, hint.height())
         if move:
             for line in lines:
-                hangs = [it.alignment() & Qt.AlignmentFlag.AlignTop for it, _x, _y in line]
-                tall = max(
-                    (
-                        it.sizeHint().height()
-                        for (it, _x, _y), h in zip(line, hangs, strict=True)
-                        if not h
-                    ),
-                    default=0,
-                )
+                hangs = [it.alignment() & Qc.Qt.AlignmentFlag.AlignTop for it, _, _ in line]
+                tall = max((it.sizeHint().height() for (it, _, _), h in zip(line, hangs, strict=True) if not h), default=0)
                 for (item, ix, iy), hang in zip(line, hangs, strict=True):
                     hint = item.sizeHint()
-                    dy = (tall - hint.height()) // 2 if self._center and not hang else 0
-                    item.setGeometry(QRect(ix, iy + dy, hint.width(), hint.height()))
+                    item.setGeometry(Qc.QRect(ix, iy + ((tall - hint.height()) // 2 if self._center and not hang else 0), hint.width(), hint.height()))
         return y + row_h - rect.y() + m.bottom()
 
-
-#: What a time-series figure can be drawn at: (label, pandas rule, seconds).
-#: ``None`` is the series as recorded.
-RESOLUTIONS: tuple[tuple[str, str | None, float], ...] = (
-    ("As recorded", None, 0.0),
-    ("Hourly", "h", 3600.0),
-    ("Daily", "D", 86400.0),
-    ("Weekly", "W", 7 * 86400.0),
-    ("Monthly", "MS", 30.4 * 86400.0),
-    ("Yearly", "YS", 365.25 * 86400.0),
-)
-
-
 def _time_index(df: pd.DataFrame) -> pd.DatetimeIndex | None:
-    """The frame's timestamps: its index, or its ``date`` column."""
-    if isinstance(df.index, pd.DatetimeIndex):
-        return df.index
-    if "date" in df.columns:
-        idx = pd.DatetimeIndex(pd.to_datetime(df["date"], errors="coerce"))
-        return idx
-    return None
-
+    return df.index if isinstance(df.index, pd.DatetimeIndex) else (pd.DatetimeIndex(pd.to_datetime(df["date"], errors="coerce")) if "date" in df.columns else None)
 
 def resample_frame(df: pd.DataFrame, rule: str | None) -> pd.DataFrame:
-    """*df*'s numeric columns averaged to *rule* (a pandas offset alias).
-
-    A frame with a ``date`` column comes back with one, a frame indexed by
-    time comes back indexed by time; ``rule=None`` (or a frame with no
-    timestamps) returns *df* itself. Empty periods stay as NaN, so the lines
-    break across gaps instead of bridging them.
-    """
-    idx = _time_index(df)
-    if rule is None or idx is None:
+    if rule is None or (idx := _time_index(df)) is None:
         return df
     by_date = not isinstance(df.index, pd.DatetimeIndex)
-    d = df.drop(columns="date") if by_date else df
-    d = d.select_dtypes("number").set_axis(idx, axis=0)
-    d = d[d.index.notna()]
-    out = d.resample(rule).mean()
-    if by_date:
-        out = out.rename_axis("date").reset_index()
-    return out
-
+    d = (df.drop(columns="date") if by_date else df).select_dtypes("number").set_axis(idx, axis=0)
+    out = d[d.index.notna()].resample(rule).mean()
+    return out.rename_axis("date").reset_index() if by_date else out
 
 def _step_seconds(idx: pd.DatetimeIndex) -> float:
-    """The record's usual time step, in seconds (0 when it cannot tell)."""
     idx = idx[idx.notna()]
     if len(idx) < 2:
         return 0.0
     step = pd.Series(idx).sort_values().diff().dropna().median()
     return float(step.total_seconds()) if pd.notna(step) else 0.0
 
-
 def _follow_language(tab: CanvasTab) -> None:
-    """Have *tab* redraw its figure when the window's language changes; held
-    weakly, so a closed window's tabs are not kept alive by it."""
-    import weakref
-
     from . import uilang
-
     ref = weakref.ref(tab)
-
     def changed(_code: str) -> None:
-        t = ref()
-        if t is None:
-            return
-        try:
-            t._relanguage()
-        except RuntimeError:  # its Qt side deleted already
-            pass
-
+        if (t := ref()) is not None:
+            try:
+                t._relanguage()
+            except RuntimeError:
+                pass
     uilang.on_change(changed)
 
+class CanvasTab(Qw.QWidget):
+    """Result tab holding optional controls, verdict banner, notes, sortable table, and figure."""
 
-class CanvasTab(QWidget):
-    """A result tab: verdict banner + notes + table + matplotlib figure.
-
-    All content is rebuilt on each ``show_*`` call; the previous figure is
-    closed so long GUI sessions do not accumulate matplotlib state. The figure
-    is shown in the window's light or dark colours and follows a change.
-    """
+    DENSE_POINTS = 2000
 
     def __init__(self, placeholder: str = "Run an analysis to see results here.") -> None:
         super().__init__()
         self._placeholder = placeholder
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self.canvas = None
-        self._verdict: QLabel | None = None
-        self._verdict_level: str | None = None
-        #: The time-series result being shown (see :meth:`show_timeseries`).
-        self._series: tuple[Callable[[pd.DataFrame], Any], pd.DataFrame, dict[str, Any]] | None
-        self._series = None
-        #: Several results the tab can show, one at a time (see :meth:`show_views`):
-        #: the selector's label, each result by name, and the one shown.
-        self._views: tuple[str, dict[str, tuple[Any, ...]], str] | None = None
-        #: The resolution chosen on this tab (a RESOLUTIONS label), or None
-        #: for the default each result asks for.
-        self._resolution: str | None = None
-        #: Controls of the tab's owner on the Resolution row, before it and at its right
-        #: end: kept, not rebuilt, as the row is at each draw.
-        self.bar_lead: QWidget | None = None
-        self.bar_tail: list[QWidget] = []
-        #: Of those, the ones taller than the row's buttons: their top on the buttons'.
-        self.bar_top: list[QWidget] = []
-        #: The pandas rule the time series on show is averaged to (None: as recorded).
-        self.rule: str | None = None
+        self._layout = vbox(parent=self, margins=(0, 0, 0, 0))
+        self.canvas = self._verdict = self._verdict_level = self._series = self._views = self._resolution = self.bar_lead = self.rule = None
+        self.bar_tail, self.bar_top = [], []
         self._show_placeholder()
         theme_manager().themeChanged.connect(self._retheme)
         _follow_language(self)
 
     def _relanguage(self) -> None:
-        """The figure's texts written again in the window's language (.uilang)."""
         if self.canvas is not None:
             from .uilang import figure_texts
-
             figure_texts(self.canvas.figure)
             self.canvas.draw_idle()
 
@@ -660,108 +507,51 @@ class CanvasTab(QWidget):
             apply_figure_theme(self.canvas.figure, dark)
             self.canvas.draw_idle()
 
-    # ------------------------------------------------------------------ util
     def _show_placeholder(self) -> None:
-        lbl = QLabel(self._placeholder)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setWordWrap(True)
-        lbl.setStyleSheet(f"color:{muted_color()};")
-        self._layout.addWidget(lbl)
+        self._layout.addWidget(cfg(Qw.QLabel(self._placeholder), alignment=Qc.Qt.AlignmentFlag.AlignCenter, wordWrap=True, styleSheet=f"color:{muted_color()};"))
 
     def clear(self) -> None:
         import matplotlib.pyplot as plt
-
         going = {self._layout.itemAt(i).widget() for i in range(self._layout.count())}
         for kept in (self.bar_lead, *self.bar_tail):
             if kept is not None and kept.parentWidget() in going:
-                kept.hide()  # out of the row before it goes (not the row made to follow it)
+                kept.hide()
                 kept.setParent(self)
         while self._layout.count():
-            w = self._layout.takeAt(0).widget()
-            if w is not None:
+            if (w := self._layout.takeAt(0).widget()) is not None:
                 w.setParent(None)
                 w.deleteLater()
         if self.canvas is not None:
             plt.close(self.canvas.figure)
-        self.canvas = None
-        self._series = None
-        self._views = None
-        self._verdict = None
-        self._verdict_level = None
+        self.canvas = self._series = self._views = self._verdict = self._verdict_level = None
 
-    # --------------------------------------------------------------- content
     def show_message(self, *lines: str) -> None:
-        """Replace the tab content with informational text."""
         self.clear()
         for text in lines:
-            lbl = QLabel(text)
-            lbl.setWordWrap(True)
-            lbl.setStyleSheet("padding:6px;")
-            self._layout.addWidget(lbl)
+            self._layout.addWidget(cfg(Qw.QLabel(text), wordWrap=True, styleSheet="padding:6px;"))
         self._layout.addStretch(1)
 
-    def show_figure(self, fig: Any, top_widget: QWidget | None = None) -> None:
+    def show_figure(self, fig: Any, top_widget: Qw.QWidget | None = None) -> None:
         self.show_result(fig=fig, top_widget=top_widget)
 
-    def show_timeseries(
-        self,
-        render: Callable[[pd.DataFrame], Any],
-        data: pd.DataFrame,
-        *,
-        default: str | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Show a time-series result with a *Resolution* selector above it.
-
-        *render* draws a figure from a frame like *data* (indexed by time, or
-        with a ``date`` column); it is called again with *data* averaged to
-        the chosen resolution whenever that changes. *default* is the
-        RESOLUTIONS label used until one is chosen on this tab; *kwargs* go
-        to :meth:`show_result` (verdict, lines, ...) and are kept as they are.
-        """
-        self._series = (render, data, {"_default": default, **kwargs})
-        self._views = None
+    def show_timeseries(self, render: Callable[[pd.DataFrame], Any], data: pd.DataFrame, *, default: str | None = None, **kwargs: Any) -> None:
+        self._series, self._views = (render, data, {"_default": default, **kwargs}), None
         self._draw_series()
 
-    def show_views(
-        self,
-        views: dict[str, tuple[Callable[[pd.DataFrame], Any], pd.DataFrame, dict[str, Any]]],
-        current: str,
-        label: str = "Method",
-    ) -> None:
-        """Several time-series results on one tab, each ``(render, data, kwargs)`` as
-        :meth:`show_timeseries` takes them; a selector named *label* beside
-        *Resolution* picks the one drawn, and the resolution holds across them."""
+    def show_views(self, views: dict[str, tuple[Callable[[pd.DataFrame], Any], pd.DataFrame, dict[str, Any]]], current: str, label: str = "Method") -> None:
         render, data, kwargs = views[current]
-        self._series = (render, data, {"_default": None, **kwargs})
-        self._views = (label, views, current)
+        self._series, self._views = (render, data, {"_default": None, **kwargs}), (label, views, current)
         self._draw_series()
 
     def _usable_resolutions(self, data: pd.DataFrame) -> list[tuple[str, str | None, bool]]:
-        """Each resolution, and whether it is coarser than the record's step
-        and still leaves at least two points to draw."""
         idx = _time_index(data)
         step = _step_seconds(idx) if idx is not None else 0.0
-        span = (
-            float((idx.max() - idx.min()).total_seconds()) if idx is not None and len(idx) else 0.0
-        )
-        out = []
-        for label, rule, secs in RESOLUTIONS:
-            ok = rule is None or (idx is not None and secs > step * 1.01 and span >= 2 * secs)
-            out.append((label, rule, ok))
-        return out
-
-    #: A finer-than-daily record of more points than this opens as daily means: months
-    #: of hours drawn as they are are a solid band no line can be read in.
-    DENSE_POINTS = 2000
+        span = float((idx.max() - idx.min()).total_seconds()) if idx is not None and len(idx) else 0.0
+        return [(lbl, rule, rule is None or (idx is not None and secs > step * 1.01 and span >= 2 * secs)) for lbl, rule, secs in RESOLUTIONS]
 
     def _dense_default(self, data: pd.DataFrame) -> str:
-        """The resolution a result opens at: daily means for a dense sub-daily record,
-        else as recorded. The selector changes it, and keeps what is chosen."""
         idx = _time_index(data)
-        if idx is not None and len(idx) > self.DENSE_POINTS and _step_seconds(idx) < 86400:
-            return "Daily"
-        return "As recorded"
+        return "Daily" if idx is not None and len(idx) > self.DENSE_POINTS and _step_seconds(idx) < 86400 else "As recorded"
 
     def _draw_series(self) -> None:
         if self._series is None:
@@ -769,93 +559,49 @@ class CanvasTab(QWidget):
         render, data, opts = self._series
         kwargs = {k: v for k, v in opts.items() if k != "_default"}
         options = self._usable_resolutions(data)
-        usable = {label: rule for label, rule, ok in options if ok}
+        usable = {lbl: rule for lbl, rule, ok in options if ok}
         label = self._resolution or opts.get("_default") or self._dense_default(data)
-        if label not in usable:
-            label = "As recorded"
-
-        bar = QWidget()
-        groups: list[QWidget] = []  # each kept whole where the row wraps
-
-        def group(*widgets: QWidget) -> QWidget:
-            host = QWidget()
-            h = QHBoxLayout(host)
-            h.setContentsMargins(0, 0, 0, 0)
-            for w in widgets:
-                h.addWidget(w)
-            groups.append(host)
-            return host
-
-        views = self._views
+        label = label if label in usable else "As recorded"
+        bar, groups, views = Qw.QWidget(), [], self._views
         if views is not None and len(views[1]) > 1:
             title, results, shown = views
-            pick = NoWheelComboBox()
-            pick.addItems(list(results))
-            pick.setCurrentText(shown)
-            pick.setToolTip("Which of the results to draw.")
-
             def picked(key: str) -> None:
-                render_, data_, kwargs_ = results[key]
-                self._series = (render_, data_, {"_default": None, **kwargs_})
-                self._views = (title, results, key)
-                QTimer.singleShot(0, self._draw_series)
-
-            pick.currentTextChanged.connect(picked)
-            group(QLabel(title), pick)
+                r_, d_, kw_ = results[key]
+                self._series, self._views = (r_, d_, {"_default": None, **kw_}), (title, results, key)
+                Qc.QTimer.singleShot(0, self._draw_series)
+            groups.append(hbox(Qw.QLabel(title), make_combo(list(results), current=shown, tip="Which of the results to draw.", on_change=picked), margins=(0, 0, 0, 0), wrap=True))
         combo = NoWheelComboBox()
-        for name, _rule, ok in options:
+        for name, _, ok in options:
             combo.addItem(name)
             if not ok:
-                item = combo.model().item(combo.count() - 1)
-                item.setEnabled(False)
-                item.setToolTip("Not coarser than the record's own time step, or too few points.")
-        combo.setCurrentText(label)
-        combo.setToolTip(
-            "Draw the figure at this time step: each period's mean of every series\n"
-            "(bands too). Only the figure changes; the result and its export do not."
-        )
+                cfg(combo.model().item(combo.count() - 1), enabled=False, toolTip="Not coarser than the record's own time step, or too few points.")
+        cfg(combo, currentText=label, toolTip="Draw the figure at this time step: each period's mean of every series\n(bands too). Only the figure changes; the result and its export do not.")
         if _time_index(data) is not None:
-            # Only a result with a time axis has periods to average; for the rest
-            # (a fold table) a selector with one usable entry is noise.
-            group(QLabel("Resolution"), combo)
+            groups.append(hbox(Qw.QLabel("Resolution"), combo, margins=(0, 0, 0, 0), wrap=True))
         if self.bar_lead is not None or self.bar_tail:
-            # The owner's controls too: a row that wraps where the window is narrow,
-            # rather than one that holds the window wide.
-            flow = FlowLayout(bar, spacing=12, center=True)
-            flow.setContentsMargins(4, 2, 4, 0)
+            flow = cfg(FlowLayout(bar, spacing=12, center=True), contentsMargins=(4, 2, 4, 0))
             for w in [self.bar_lead, *groups, *self.bar_tail]:
                 if w is not None:
                     flow.addWidget(w)
                     if w in self.bar_top:
-                        flow.setAlignment(w, Qt.AlignmentFlag.AlignTop)
+                        flow.setAlignment(w, Qc.Qt.AlignmentFlag.AlignTop)
                     w.show()
         else:
-            row = QHBoxLayout(bar)
-            row.setContentsMargins(4, 2, 4, 0)
+            row = hbox(parent=bar, margins=(4, 2, 4, 0))
             for i, w in enumerate(groups):
                 if i:
                     row.addSpacing(12)
                 row.addWidget(w)
             row.addStretch(1)
-
-        def chosen(name: str) -> None:
-            self._resolution = name
-            # Rebuilt after the signal returns: the combo is part of what goes.
-            QTimer.singleShot(0, self._draw_series)
-
-        combo.currentTextChanged.connect(chosen)
-
+        combo.currentTextChanged.connect(lambda name: (setattr(self, "_resolution", name), Qc.QTimer.singleShot(0, self._draw_series)))
         try:
             self.rule = usable[label]
-            fig = render(resample_frame(data, usable[label]))
-        except Exception:  # noqa: BLE001 - fall back to the series as recorded
+            fig = render(resample_frame(data, self.rule))
+        except Exception:  # noqa: BLE001
             if usable[label] is None:
                 raise
-            import logging
-
             logging.getLogger(__name__).exception("Figure at %s failed", label)
-            self._resolution = "As recorded"
-            self.rule = None
+            self._resolution, self.rule = "As recorded", None
             fig = render(data)
             combo.blockSignals(True)
             combo.setCurrentText("As recorded")
@@ -865,142 +611,68 @@ class CanvasTab(QWidget):
         self._series, self._views = series, views
 
     def show_result(
-        self,
-        fig: Any = None,
-        *,
-        verdict: tuple[str, str] | None = None,
-        lines: list[str] | None = None,
-        header: list[str] | None = None,
-        rows: list[list[Any]] | None = None,
-        export_fn: Any = None,
-        top_widget: QWidget | None = None,
-        own_words: bool = False,
+        self, fig: Any = None, *, verdict: tuple[str, str] | None = None, lines: list[str] | None = None,
+        header: list[str] | None = None, rows: list[list[Any]] | None = None, export_fn: Any = None,
+        top_widget: Qw.QWidget | None = None, own_words: bool = False,
     ) -> None:
-        """Show a verdict banner + notes + compact table + figure.
-
-        Parameters
-        ----------
-        fig
-            Figure/Axes/None (resolved via :func:`as_figure` unless None).
-        verdict
-            ``(level, text)`` with level in {"ok", "warn", "error"}.
-        lines
-            Plain informational lines shown under the verdict.
-        header, rows
-            A compact table (e.g. diagnostics) shown above the figure.
-        own_words
-            The table's cells are the window's words (a subset's name), not the data's:
-            translated as the window is (``uilang.translate_cells``).
-        export_fn
-            Callback for a "⬇ Export data (CSV)" button.
-        top_widget
-            Arbitrary control row inserted at the very top (e.g. selectors).
-        """
         self.clear()
         if top_widget is not None:
             self._layout.addWidget(top_widget)
         if export_fn is not None:
-            btn = QPushButton("⬇  Export data (CSV)")
-            btn.setMaximumWidth(190)
-            btn.clicked.connect(export_fn)
-            self._layout.addWidget(btn)
+            self._layout.addWidget(cfg(make_btn("⬇  Export data (CSV)", export_fn), maximumWidth=190))
         if verdict is not None:
             level, text = verdict
-            lbl = QLabel(text)
-            lbl.setWordWrap(True)
+            lbl = cfg(Qw.QLabel(text), wordWrap=True)
             _style_verdict(lbl, level)
             self._verdict, self._verdict_level = lbl, level
             self._layout.addWidget(lbl)
         for text in lines or []:
-            lbl = QLabel(text)
-            lbl.setWordWrap(True)
-            self._layout.addWidget(lbl)
+            self._layout.addWidget(cfg(Qw.QLabel(text), wordWrap=True))
         if header and rows:
-            table = QTableWidget()
-            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table = cfg(
+                Qw.QTableWidget(), editTriggers=Qw.QTableWidget.EditTrigger.NoEditTriggers, maximumHeight=300,
+                contextMenuPolicy=Qc.Qt.ContextMenuPolicy.CustomContextMenu, on={"customContextMenuRequested": table_context_menu},
+            )
             fill_sortable(table, list(header), [list(row) for row in rows])
             if own_words:
                 from .uilang import translate_cells
-
                 translate_cells(table)
-            table.setMaximumHeight(300)  # the audit: 160 px was a five-row strip
-            table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            table.customContextMenuRequested.connect(table_context_menu)
             self._layout.addWidget(table)
         if fig is not None:
             fig = as_figure(fig)
             adaptive_layout(fig)
             apply_figure_theme(fig, theme_manager().dark)
-            from .uilang import figure_texts
-
-            figure_texts(fig)  # in the window's language; the English kept to go back
-            self.canvas = _canvas_class()(fig)
             from ._toolbar import ThemedToolbar
-
+            from .figure_interact import readout as _fig_readout
+            from .uilang import figure_texts
+            figure_texts(fig)
+            self.canvas = _canvas_class()(fig)
+            hover = cfg(Qw.QLabel(""), styleSheet=hint_style(), alignment=Qc.Qt.AlignmentFlag.AlignLeft | Qc.Qt.AlignmentFlag.AlignBottom)
             self._layout.addWidget(ThemedToolbar(self.canvas, self))
             self._layout.addWidget(self.canvas, 1)
-            # The figure's mouse read-out, at its lower left as the Data tab's: what is
-            # under the cursor (a component's value at a time, a contribution's σ ...).
-            from .figure_interact import readout as _fig_readout
-
-            hover = QLabel("")
-            hover.setStyleSheet(hint_style())
-            hover.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
             self._layout.addWidget(hover)
-            self.canvas.mpl_connect(
-                "motion_notify_event", lambda e: hover.setText(_fig_readout(fig, e))
-            )
+            self.canvas.mpl_connect("motion_notify_event", lambda e: hover.setText(_fig_readout(fig, e)))
             self.canvas.mpl_connect("figure_leave_event", lambda _e: hover.setText(""))
-            self.canvas.draw_idle()  # now if the tab is in view, else when it comes into view
+            self.canvas.draw_idle()
         else:
             self._layout.addStretch(1)
 
+class SmoothProgress(Qw.QWidget):
+    """Thin animated progress bar that creeps while quiet and fades out on completion."""
 
-class SmoothProgress(QWidget):
-    """A run's progress: a thin rounded bar in the system's accent colour.
-
-    A worker reports in steps -- the base runs settle together near the end of their
-    fit, each error estimate starts at its own place -- and a bar set to each value
-    jumped from one to the next (the user: it "always jumps"). This one moves to each
-    value over a fraction of a second, never goes back within a run, creeps on while a
-    step reports nothing (to at most CREEP points past the last value reported, slowing
-    as it nears them), fills when the run ends and fades out a moment later. Faded out
-    it keeps its place, so nothing beside it in the status bar moves.
-
-    value() is the percentage last reported, as the QProgressBar's was (the Assistant
-    reads it)."""
-
-    SCALE = 10  # the bar's units per percent: it moves in tenths of one
-    CREEP = 8.0  # how far past the last report the bar may creep, in percent
+    SCALE, CREEP = 10, 8.0
 
     def __init__(self, parent=None, height: int = 6):
         super().__init__(parent)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addStretch(1)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 100 * self.SCALE)
-        self.bar.setValue(0)  # a new QProgressBar's is -1
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(height)
-        lay.addWidget(self.bar)
-        lay.addStretch(1)
-        self.setMinimumWidth(120)
-        self.setMaximumWidth(260)
-        self._shade = QGraphicsOpacityEffect(self.bar)
-        self._shade.setOpacity(0.0)
+        self.bar = cfg(Qw.QProgressBar(), range=(0, 100 * self.SCALE), value=0, textVisible=False, fixedHeight=height)
+        vbox(None, self.bar, None, parent=self, margins=(0, 0, 0, 0))
+        cfg(self, minimumWidth=120, maximumWidth=260)
+        self._shade = cfg(Qw.QGraphicsOpacityEffect(self.bar), opacity=0.0)
         self.bar.setGraphicsEffect(self._shade)
-        self._moving = QPropertyAnimation(self.bar, b"value", self)
-        self._moving.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._fading = QPropertyAnimation(self._shade, b"opacity", self)
-        self._fading.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        self._fading.finished.connect(self._faded)
-        self._creep = QTimer(self)
-        self._creep.setInterval(100)
-        self._creep.timeout.connect(self._step)
-        self._hold = QTimer(self)
-        self._hold.setSingleShot(True)
-        self._hold.timeout.connect(lambda: self._fade_to(0.0, 450))
+        self._moving = cfg(Qc.QPropertyAnimation(self.bar, b"value", self), easingCurve=Qc.QEasingCurve.Type.OutCubic)
+        self._fading = cfg(Qc.QPropertyAnimation(self._shade, b"opacity", self), easingCurve=Qc.QEasingCurve.Type.InOutQuad, on={"finished": self._faded})
+        self._creep = cfg(Qc.QTimer(self), interval=100, on={"timeout": self._step})
+        self._hold = cfg(Qc.QTimer(self), singleShot=True, on={"timeout": lambda: self._run_anim(self._fading, self._shade.opacity(), 0.0, 450)})
         self._pct, self._at, self._running = 0, 0.0, False
         self.restyle()
 
@@ -1010,36 +682,32 @@ class SmoothProgress(QWidget):
     def running(self) -> bool:
         return self._running
 
-    def start(self):
-        """A run begins: the bar fades in, empty -- or empties quickly, where the run
-        before it has only just ended."""
+    @staticmethod
+    def _run_anim(anim: Qc.QPropertyAnimation, start: Any, end: Any, ms: int) -> None:
+        anim.stop()
+        cfg(anim, startValue=start, endValue=end, duration=ms)
+        anim.start()
+
+    def start(self) -> None:
         if self._running:
             return
         self._hold.stop()
         self._moving.stop()
         self._pct, self._at, self._running = 0, time.monotonic(), True
-        if self._shade.opacity() > 0.0 and self.bar.value() > 0:
-            self._animate(self.bar.value(), 0, 200)
-        else:
-            self.bar.setValue(0)
-        self._fade_to(1.0, 180)
+        self._run_anim(self._moving, self.bar.value(), 0, 200) if self._shade.opacity() > 0.0 and self.bar.value() > 0 else self.bar.setValue(0)
+        self._run_anim(self._fading, self._shade.opacity(), 1.0, 180)
         self._creep.start()
 
-    def report(self, pct):
-        """The worker's percentage: moved to, not jumped to, and never back within a run."""
+    def report(self, pct) -> None:
         if not self._running:
             self.start()
-        pct = max(0, min(100, int(pct)))
-        if pct <= self._pct:
+        if (pct := max(0, min(100, int(pct)))) <= self._pct:
             return
         self._pct, self._at = pct, time.monotonic()
-        cur, end = self.bar.value(), pct * self.SCALE
-        if end > cur:
-            self._animate(cur, end, int(min(900, 220 + 0.6 * (end - cur))))
+        if (end := pct * self.SCALE) > (cur := self.bar.value()):
+            self._run_anim(self._moving, cur, end, int(min(900, 220 + 0.6 * (end - cur))))
 
-    def finish(self, done: bool = True):
-        """The run has ended: the bar fills if it was done, and fades out a moment later.
-        Nothing happens where no run was under way."""
+    def finish(self, done: bool = True) -> None:
         if not self._running:
             return
         self._running = False
@@ -1050,70 +718,33 @@ class SmoothProgress(QWidget):
         else:
             self._hold.start(250)
 
-    def report_end(self):
+    def report_end(self) -> None:
         self._pct = 100
-        cur, end = self.bar.value(), 100 * self.SCALE
-        if end > cur:
-            self._animate(cur, end, int(min(700, 220 + 0.6 * (end - cur))))
+        if (end := 100 * self.SCALE) > (cur := self.bar.value()):
+            self._run_anim(self._moving, cur, end, int(min(700, 220 + 0.6 * (end - cur))))
 
-    def _animate(self, start: int, end: int, ms: int):
-        self._moving.stop()
-        self._moving.setStartValue(start)
-        self._moving.setEndValue(end)
-        self._moving.setDuration(ms)
-        self._moving.start()
-
-    def _step(self):
-        """A step reporting nothing: on toward a little past its last report, slower as
-        it nears it, and no further."""
-        if (
-            self._moving.state() == QAbstractAnimation.State.Running
-            or time.monotonic() - self._at < 0.8
-        ):
+    def _step(self) -> None:
+        if self._moving.state() == Qc.QAbstractAnimation.State.Running or time.monotonic() - self._at < 0.8:
             return
         cap = int((self._pct + min(self.CREEP, (100 - self._pct) * 0.3)) * self.SCALE)
-        cur = self.bar.value()
-        if cur < cap:
+        if (cur := self.bar.value()) < cap:
             self.bar.setValue(cur + max(1, (cap - cur) // 40))
 
-    def _fade_to(self, opacity: float, ms: int):
-        self._fading.stop()
-        self._fading.setStartValue(self._shade.opacity())
-        self._fading.setEndValue(opacity)
-        self._fading.setDuration(ms)
-        self._fading.start()
-
-    def _faded(self):
+    def _faded(self) -> None:
         if not self._running and self._shade.opacity() <= 0.01:
             self.bar.setValue(0)
             self._pct = 0
 
-    def restyle(self):
-        """The bar's colours from the application's palette: the accent, on a track of the
-        text's colour faintly mixed into the window's."""
-        pal = QApplication.palette()
-        role = QPalette.ColorRole
+    def restyle(self) -> None:
+        pal, role = Qw.QApplication.palette(), Qg.QPalette.ColorRole
         accent = pal.color(role.Accent) if hasattr(role, "Accent") else pal.color(role.Highlight)
-        ground, ink = pal.color(role.Window), pal.color(role.WindowText)
-        t = 0.16 if ground.lightnessF() < 0.5 else 0.12
-        track = QColor.fromRgbF(
-            *(
-                a + (b - a) * t
-                for a, b in zip(
-                    (ground.redF(), ground.greenF(), ground.blueF()),
-                    (ink.redF(), ink.greenF(), ink.blueF()),
-                    strict=True,
-                )
-            )
-        )
+        g, ink = pal.color(role.Window), pal.color(role.WindowText)
+        t = 0.16 if g.lightnessF() < 0.5 else 0.12
+        track = Qg.QColor.fromRgbF(*(a + (b - a) * t for a, b in zip((g.redF(), g.greenF(), g.blueF()), (ink.redF(), ink.greenF(), ink.blueF()), strict=True)))
         r = self.bar.height() // 2
-        self.bar.setStyleSheet(
-            f"QProgressBar {{ border: none; border-radius: {r}px; background: {track.name()}; }}"
-            f"QProgressBar::chunk {{ border-radius: {r}px; background: {accent.name()}; }}"
-        )
+        self.bar.setStyleSheet(f"QProgressBar {{ border: none; border-radius: {r}px; background: {track.name()}; }} QProgressBar::chunk {{ border-radius: {r}px; background: {accent.name()}; }}")
 
-    def changeEvent(self, e):
-        # Light or dark: this widget has no style sheet of its own, so it hears of it.
+    def changeEvent(self, e) -> None:  # noqa: N802
         super().changeEvent(e)
-        if e.type() == QEvent.Type.PaletteChange:
+        if e.type() == Qc.QEvent.Type.PaletteChange:
             self.restyle()

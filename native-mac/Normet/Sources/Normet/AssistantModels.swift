@@ -1,700 +1,291 @@
 import AppKit
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
+
+private extension KeyedDecodingContainer {
+    func d<T: Decodable>(_ k: Key, _ fallback: T) throws -> T { try decodeIfPresent(T.self, forKey: k) ?? fallback }
+    func o<T: Decodable>(_ k: Key) throws -> T? { try decodeIfPresent(T.self, forKey: k) }
+}
 
 // MARK: - Assistant wire models
 
 extension AssistantModel: Decodable {
     private enum CodingKeys: String, CodingKey { case name, label, detail, alive, efforts }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? name
-        detail = try c.decodeIfPresent(String.self, forKey: .detail)
-        alive = try c.decodeIfPresent(Bool.self, forKey: .alive)
-        efforts = try c.decodeIfPresent([String].self, forKey: .efforts) ?? []
+        name = try c.d(.name, ""); label = try c.d(.label, name); detail = try c.o(.detail); alive = try c.o(.alive); efforts = try c.d(.efforts, [])
     }
 }
 
-/// An agent the analyst can talk to: a provider the engine ships (an API or a local
-/// server), an hpc-agent forward, or a subscription command-line agent. Decodes both
-/// the provider shape `assistant_providers` sends and the older one-shot payload.
 extension AssistantProvider: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, label, kind, models, installed, address, hpc, custom
-        case needsKey = "needs_key"
-        case hasKey = "has_key"
-        case keySet = "key_set"
-        case keyEnv = "key_env"
-        case savedAddress = "saved_address"
-        case defaultModel = "default_model"
-        case baseURL = "base_url"
+        case needsKey = "needs_key", hasKey = "has_key", keySet = "key_set", keyEnv = "key_env"
+        case savedAddress = "saved_address", defaultModel = "default_model", baseURL = "base_url"
     }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
-        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "api"
-        models = try c.decodeIfPresent([AssistantModel].self, forKey: .models) ?? []
-        keySet = try c.decodeIfPresent(Bool.self, forKey: .keySet) ?? false
-        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? true
-        needsKey = try c.decodeIfPresent(Bool.self, forKey: .needsKey)
-        hasKey = try c.decodeIfPresent(Bool.self, forKey: .hasKey)
-        keyEnv = try c.decodeIfPresent(String.self, forKey: .keyEnv)
-        custom = try c.decodeIfPresent(Bool.self, forKey: .custom)
-        address = try c.decodeIfPresent(String.self, forKey: .address)
-        savedAddress = try c.decodeIfPresent(String.self, forKey: .savedAddress)
-        hpc = try c.decodeIfPresent(Bool.self, forKey: .hpc)
-        defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel)
-        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
+        id = try c.d(.id, ""); label = try c.d(.label, id); kind = try c.d(.kind, "api")
+        models = try c.d(.models, []); keySet = try c.d(.keySet, false); installed = try c.d(.installed, true)
+        needsKey = try c.o(.needsKey); hasKey = try c.o(.hasKey); custom = try c.o(.custom); hpc = try c.o(.hpc)
+        keyEnv = try c.o(.keyEnv); address = try c.o(.address); savedAddress = try c.o(.savedAddress)
+        defaultModel = try c.o(.defaultModel); baseURL = try c.o(.baseURL)
     }
 }
 
-/// `assistant_providers`: the API providers and local servers, the command-line
-/// agents beside them, and the model spec the command line's environment selects.
-/// The agents are marked and given a `cli:` id, as `assistant_start` names them.
 struct AssistantProviderList: Decodable, Sendable {
-    var providers: [AssistantProvider] = []
-    var agents: [AssistantProvider] = []
-    var selected: String = ""
-
+    var providers: [AssistantProvider] = [], agents: [AssistantProvider] = []; var selected = ""
     enum CodingKeys: String, CodingKey { case providers, agents, selected }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        providers = try c.decodeIfPresent([AssistantProvider].self, forKey: .providers) ?? []
-        let rawAgents = try c.decodeIfPresent([AssistantProvider].self, forKey: .agents) ?? []
-        agents = rawAgents.map { agent in
-            AssistantProvider(
-                id: "cli:" + agent.id, label: agent.label, kind: "cli",
-                models: agent.models, keySet: true, installed: agent.installed)
+        providers = try c.d(.providers, [])
+        agents = (try c.d(.agents, [AssistantProvider]())).map {
+            AssistantProvider(id: "cli:" + $0.id, label: $0.label, kind: "cli", models: $0.models, keySet: true, installed: $0.installed)
         }
-        selected = try c.decodeIfPresent(String.self, forKey: .selected) ?? ""
+        selected = try c.d(.selected, "")
     }
-
-    /// Everything the picker offers, the window's providers first.
     var merged: [AssistantProvider] { providers + agents }
 }
 
-/// `assistant_models`: what a provider serves at this moment. A server that does not
-/// answer comes back with `ok` false and the reason in `error`, never as an RPC failure.
 struct AssistantModelList: Decodable, Sendable {
-    var provider: String = ""
-    var kind: String? = nil
-    var ok: Bool? = nil
-    var error: String? = nil
-    var baseURL: String? = nil
-    var models: [AssistantModel] = []
-
-    enum CodingKeys: String, CodingKey {
-        case provider, kind, ok, error, models
-        case baseURL = "base_url"
-    }
-
+    var provider = ""; var kind, error, baseURL: String?; var ok: Bool?; var models: [AssistantModel] = []
+    enum CodingKeys: String, CodingKey { case provider, kind, ok, error, models, baseURL = "base_url" }
     private enum LegacyKeys: String, CodingKey { case providerID = "provider_id" }
-
-    init(provider: String, kind: String? = nil, ok: Bool? = nil, error: String? = nil,
-         baseURL: String? = nil, models: [AssistantModel] = []) {
-        self.provider = provider
-        self.kind = kind
-        self.ok = ok
-        self.error = error
-        self.baseURL = baseURL
-        self.models = models
+    init(provider: String, kind: String? = nil, ok: Bool? = nil, error: String? = nil, baseURL: String? = nil, models: [AssistantModel] = []) {
+        self.provider = provider; self.kind = kind; self.ok = ok; self.error = error; self.baseURL = baseURL; self.models = models
     }
-
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-        provider = try c.decodeIfPresent(String.self, forKey: .provider)
-            ?? legacy.decodeIfPresent(String.self, forKey: .providerID) ?? ""
-        kind = try c.decodeIfPresent(String.self, forKey: .kind)
-        ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
-        error = try c.decodeIfPresent(String.self, forKey: .error)
-        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
-        models = try c.decodeIfPresent([AssistantModel].self, forKey: .models) ?? []
+        let c = try decoder.container(keyedBy: CodingKeys.self), l = try decoder.container(keyedBy: LegacyKeys.self)
+        provider = try c.o(.provider) ?? l.o(.providerID) ?? ""
+        kind = try c.o(.kind); ok = try c.o(.ok); error = try c.o(.error); baseURL = try c.o(.baseURL); models = try c.d(.models, [])
     }
 }
 
-/// Persisted preferences in `~/.normet/assistant.json`; keys in the macOS Keychain,
-/// whose `normet` service the Qt window also uses.
-struct AssistantServerEntry: Decodable, Sendable, Equatable {
-    var address: String
-    var key: Bool = false
-}
+struct AssistantServerEntry: Decodable, Sendable, Equatable { var address: String; var key = false }
 
 struct AssistantSettingsPayload: Decodable, Sendable {
-    var modelSpec: String = ""
-    var effort: String = "medium"
-    var effortAPI: String = "auto"
-    var typed: [String] = []
-    var address: [String: String] = [:]
-    var servers: [String: AssistantServerEntry] = [:]
-    var textZoom: Double = 0
-    var saveFolder: String = ""
-    var auto: Bool = false
-    var hasKey: [String: Bool] = [:]
-
+    var modelSpec = "", effort = "medium", effortAPI = "auto", saveFolder = ""
+    var typed: [String] = []; var address: [String: String] = [:]; var servers: [String: AssistantServerEntry] = [:]
+    var textZoom: Double = 0; var auto = false; var hasKey: [String: Bool] = [:]
     enum CodingKeys: String, CodingKey {
         case effort, typed, address, servers, auto
-        case modelSpec = "model_spec"
-        case effortAPI = "effort_api"
-        case textZoom = "text_zoom"
-        case saveFolder = "save_folder"
-        case hasKey = "has_key"
+        case modelSpec = "model_spec", effortAPI = "effort_api", textZoom = "text_zoom", saveFolder = "save_folder", hasKey = "has_key"
     }
-
     init() {}
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        modelSpec = try c.decodeIfPresent(String.self, forKey: .modelSpec) ?? ""
-        effort = try c.decodeIfPresent(String.self, forKey: .effort) ?? "medium"
-        effortAPI = try c.decodeIfPresent(String.self, forKey: .effortAPI) ?? "auto"
-        typed = try c.decodeIfPresent([String].self, forKey: .typed) ?? []
-        address = try c.decodeIfPresent([String: String].self, forKey: .address) ?? [:]
-        servers = try c.decodeIfPresent([String: AssistantServerEntry].self, forKey: .servers) ?? [:]
-        textZoom = try c.decodeIfPresent(Double.self, forKey: .textZoom) ?? 0
-        saveFolder = try c.decodeIfPresent(String.self, forKey: .saveFolder) ?? ""
-        auto = try c.decodeIfPresent(Bool.self, forKey: .auto) ?? false
-        hasKey = try c.decodeIfPresent([String: Bool].self, forKey: .hasKey) ?? [:]
+        modelSpec = try c.d(.modelSpec, ""); effort = try c.d(.effort, "medium"); effortAPI = try c.d(.effortAPI, "auto")
+        typed = try c.d(.typed, []); address = try c.d(.address, [:]); servers = try c.d(.servers, [:])
+        textZoom = try c.d(.textZoom, 0); saveFolder = try c.d(.saveFolder, ""); auto = try c.d(.auto, false); hasKey = try c.d(.hasKey, [:])
     }
 }
 
-private struct SessionStart: Decodable, Sendable {
-    let sessionID: String
-    enum CodingKeys: String, CodingKey { case sessionID = "session_id" }
-}
+private struct SessionStart: Decodable, Sendable { let sessionID: String; enum CodingKeys: String, CodingKey { case sessionID = "session_id" } }
+struct AssistantNameAdjudication: Decodable, Equatable, Sendable { let index: Int; let name, basis: String; let starred: Bool }
+struct AssistantClaimFlag: Codable, Equatable, Sendable, Identifiable { var id: String { "\(metric)=\(claimed)" }; let metric, claimed: String; var reason = "" }
+struct AssistantClaimAudit: Codable, Equatable, Sendable { let status: String; let checked, matched: Int; var flagged: [AssistantClaimFlag] = []; var summary = "" }
 
-/// Per-factor adjudication against marker rules and source-profile libraries, where a
-/// backend's naming tool offers one.
-struct AssistantNameAdjudication: Decodable, Equatable, Sendable {
-    let index: Int
-    let name: String
-    let basis: String
-    let starred: Bool
-}
-
-/// One flagged quantitative claim from the turn's anti-hallucination verifier.
-struct AssistantClaimFlag: Codable, Equatable, Sendable, Identifiable {
-    var id: String { "\(metric)=\(claimed)" }
-    let metric: String
-    let claimed: String
-    var reason: String = ""
-}
-
-/// Turn-level anti-hallucination numeric verification summary (`claim_audit` event).
-struct AssistantClaimAudit: Codable, Equatable, Sendable {
-    let status: String          // "verified" | "warning" | "unverified"
-    let checked: Int
-    let matched: Int
-    var flagged: [AssistantClaimFlag] = []
-    var summary: String = ""
-}
-
-/// One streamed event from a turn: assistant text and reasoning (whole or in chunks),
-/// a tool call or its result, live progress on a job it waits for, a figure it drew,
-/// token usage, a `<!-- next: ... -->` prompt suggestion, a result or run a tool left,
-/// a recommended set-up, naming/interpretation/constraint proposals, an open/save
-/// offer, the end of the turn, or a failure.
 struct AssistantEvent: Decodable, Sendable {
     let type: String
-    var id: String? = nil
-    var text: String? = nil
-    var name: String? = nil
-    var args: String? = nil
-    var error: Bool? = nil
-    var input: Int? = nil
-    var output: Int? = nil
-    var results: String? = nil
-    var kind: String? = nil
-    var bundle: String? = nil
-    var derivedFrom: String? = nil
-    var example: String? = nil
-    var data: String? = nil
-    var factors: Int? = nil
-    var target: String? = nil
-    var predictors: [String]? = nil
-    var confidence: String? = nil
-    var reasons: String? = nil
-    var changeIf: String? = nil
-    var bend: Int? = nil
-    var bendSummary: String? = nil
-    var carriedOut: Bool? = nil
-    var path: String? = nil
-    var items: [String]? = nil
-    var autoFolder: String? = nil
-    // Progress, figures, factor naming, interpretation & constraint proposals.
-    var jobID: String? = nil
-    var title: String? = nil
-    var dataURL: String? = nil
-    var names: [String]? = nil
-    var adjudication: [AssistantNameAdjudication]? = nil
-    var lang: String? = nil
-    var profiles: [String]? = nil
-    var aValue: Double? = nil
-    var spec: String? = nil
-    var summary: String? = nil
-    // Anti-hallucination numeric audit fields (`claim_audit`)
-    var status: String? = nil
-    var checked: Int? = nil
-    var matched: Int? = nil
-    var flagged: [AssistantClaimFlag]? = nil
-
+    var id, text, name, args, results, kind, bundle, derivedFrom, example, data: String?
+    var error, carriedOut: Bool?; var input, output, factors, bend, checked, matched: Int?
+    var target, confidence, reasons, changeIf, bendSummary, path, autoFolder: String?
+    var predictors, items, names, profiles: [String]?
+    var jobID, title, dataURL, lang, spec, summary, status: String?
+    var adjudication: [AssistantNameAdjudication]?; var aValue: Double?; var flagged: [AssistantClaimFlag]?
     enum CodingKeys: String, CodingKey {
-        case id, type, text, name, args, error, input, output
-        case results, kind, bundle, example, data
-        case derivedFrom = "derived_from"
-        case factors, target, predictors, confidence, reasons, bend
-        case changeIf = "change_if"
-        case bendSummary = "bend_summary"
-        case carriedOut = "carried_out"
+        case id, type, text, name, args, error, input, output, results, kind, bundle, example, data
+        case derivedFrom = "derived_from", factors, target, predictors, confidence, reasons, bend
+        case changeIf = "change_if", bendSummary = "bend_summary", carriedOut = "carried_out"
         case path, items, names, adjudication, lang, profiles, spec, summary, title
-        case autoFolder = "auto_folder"
-        case jobID = "job_id"
-        case dataURL = "data_url"
-        case aValue = "a_value"
-        case status, checked, matched, flagged
+        case autoFolder = "auto_folder", jobID = "job_id", dataURL = "data_url", aValue = "a_value", status, checked, matched, flagged
     }
 }
 
-/// One tool call in an assistant turn, with its compact arguments and expandable output.
 struct AssistantStep: Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    var args: String = ""
-    var output: String = ""
-    /// The latest live line a job this step waits for has printed.
-    var progress: String = ""
-    var isError = false
-    var completed = false
-    var startedAt: Date? = nil
-    var finishedAt: Date? = nil
-
-    init(id: String, name: String, args: String = "", output: String = "",
-         isError: Bool = false, completed: Bool = false,
-         startedAt: Date? = nil, finishedAt: Date? = nil) {
-        self.id = id
-        self.name = name
-        self.args = args
-        self.output = output
-        self.isError = isError
-        self.completed = completed
-        self.startedAt = startedAt
-        self.finishedAt = finishedAt
+    let id, name: String; var args = "", output = "", progress = ""; var isError = false, completed = false; var startedAt, finishedAt: Date?
+    init(id: String, name: String, args: String = "", output: String = "", isError: Bool = false, completed: Bool = false, startedAt: Date? = nil, finishedAt: Date? = nil) {
+        self.id = id; self.name = name; self.args = args; self.output = output; self.isError = isError; self.completed = completed; self.startedAt = startedAt; self.finishedAt = finishedAt
     }
-
     var callLine: String { args.isEmpty ? name : "\(name)(\(args))" }
-
-    var elapsedSeconds: TimeInterval? {
-        guard let start = startedAt, let end = finishedAt else { return nil }
-        return max(0, end.timeIntervalSince(start))
-    }
+    var elapsedSeconds: TimeInterval? { startedAt.flatMap { s in finishedAt.map { max(0, $0.timeIntervalSince(s)) } } }
 }
 
-/// A file or image attached by the analyst in the composer for the next turn.
 struct AssistantAttachment: Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case file, image }
-    let id = UUID()
-    let kind: Kind
-    let name: String
-    var path: String? = nil
-    var mediaType: String? = nil
-    var dataURL: String? = nil
+    let id = UUID(); let kind: Kind; let name: String; var path, mediaType, dataURL: String?
 }
 
-/// Built-in workflow slash commands offered in the composer when typing `/`.
 struct AssistantSlashCommand: Identifiable, Equatable, Sendable {
-    let id: String
-    let symbol: String
-    let titleEn: String
-    let titleZh: String
-    let promptEn: String
-    let promptZh: String
-    var localAction: String? = nil   // "export" or "new"
-
+    let id, symbol, titleEn, titleZh, promptEn, promptZh: String; var localAction: String? = nil
     static let all: [AssistantSlashCommand] = [
-        .init(
-            id: "/inspect", symbol: "tablecells",
-            titleEn: "Inspect dataset", titleZh: "检查数据集",
-            promptEn: "Inspect the open table's coverage, gaps, variable roles and its correlation with the target.",
-            promptZh: "检查当前表格的覆盖范围、缺失、变量角色，以及各变量与目标的相关性。"
-        ),
-        .init(
-            id: "/setup", symbol: "slider.horizontal.3",
-            titleEn: "Propose a set-up", titleZh: "推荐建模设置",
-            promptEn: "Inspect the table and propose a target and predictor set for the model.",
-            promptZh: "查看表格并推荐目标变量与预测变量组合。"
-        ),
-        .init(
-            id: "/train", symbol: "point.3.connected.trianglepath.dotted",
-            titleEn: "Train and read the fit", titleZh: "训练并解读拟合",
-            promptEn: "Train the model with this set-up, read the fit, and say what would improve it.",
-            promptZh: "用当前设置训练模型，解读拟合结果，并说明如何改进。"
-        ),
-        .init(
-            id: "/normalise", symbol: "waveform.path.ecg",
-            titleEn: "Normalise the record", titleZh: "归一化整段记录",
-            promptEn: "Normalise the record with this model and summarise the result.",
-            promptZh: "用这个模型归一化整段记录并总结结果。"
-        ),
-        .init(
-            id: "/diagnose", symbol: "stethoscope",
-            titleEn: "One-shot full diagnosis", titleZh: "一键全面诊断",
-            promptEn: "Run full_diagnosis() on the active run/table to evaluate model fit, causal-physics diagnostics (thermal mediation T->E->Y, diurnal BLH EIV leakage), and trend in one pass.",
-            promptZh: "对当前运行或数据表调用 full_diagnosis()，一次性并行完成模型拟合、热力双向因果中介审计、夜间 BLH 测量误差审计与趋势检验并给出结论。"
-        ),
-        .init(
-            id: "/mediation", symbol: "thermometer.medium",
-            titleEn: "Audit thermal mediation (T→E→Y)", titleZh: "审计热力双向因果",
-            promptEn: "Audit thermal bidirectional causality (T->E->Y heating/BVOC mediation) on the active dataset and recommend standard back-door (Estimand A) vs decoupled direct thermal (Estimand C).",
-            promptZh: "审计当前数据集的热力双向因果中介效应（冬季供暖/夏季挥发 T→E→Y），并比较标准后门调整（估计量 A）与解耦直接热效应（估计量 C）。"
-        ),
-        .init(
-            id: "/eiv", symbol: "cloud.fog",
-            titleEn: "Audit diurnal BLH EIV leakage", titleZh: "审计夜间 BLH 测量误差",
-            promptEn: "Audit diurnal reanalysis BLH errors-in-variables (nocturnal proxy leakage) on the active dataset and recommend SIMEX attenuation correction or zero-sonde latent BLH fusion.",
-            promptZh: "审计再分析资料夜间 BLH 测量误差（Errors-in-Variables）与残差泄漏，并给出 SIMEX 或无探空潜变量 BLH 融合建议。"
-        ),
-        .init(
-            id: "/decompose", symbol: "chart.bar.doc.horizontal",
-            titleEn: "Decompose the signal", titleZh: "分解信号",
-            promptEn: "Decompose the emission signal and summarise its components and trend.",
-            promptZh: "分解排放信号，并总结各分量与趋势。"
-        ),
-        .init(
-            id: "/publish", symbol: "shippingbox",
-            titleEn: "Report & reproducible bundle", titleZh: "生成报告与可复现包",
-            promptEn: "Draft publication-ready Methods and Interpretation sections, write the HTML report, and offer to save the reproducible script and .normet session bundle.",
-            promptZh: "起草方法段落与结果解读，生成 HTML 报告，并打包保存可复现脚本与 .normet 会话文件。"
-        ),
-        .init(
-            id: "/figure", symbol: "photo",
-            titleEn: "Inspect figures", titleZh: "查看分析图像",
-            promptEn: "Render and inspect the key figures (view_figure) and summarise what stands out.",
-            promptZh: "调用 view_figure 查看关键图像，并总结值得关注的模式。"
-        ),
-        .init(
-            id: "/jobs", symbol: "list.bullet.rectangle",
-            titleEn: "Check running jobs", titleZh: "查看运行中的任务",
-            promptEn: "Check the jobs panel and report the state of every running or recent job.",
-            promptZh: "查看任务面板，并报告每个运行中或近期任务的进展。"
-        ),
-        .init(
-            id: "/report", symbol: "doc.richtext",
-            titleEn: "Draft report text", titleZh: "起草报告正文",
-            promptEn: "Draft the methods paragraph and the result summary for the report.",
-            promptZh: "为报告起草方法段落与结果摘要。"
-        ),
-        .init(
-            id: "/export", symbol: "square.and.arrow.up",
-            titleEn: "Export Markdown", titleZh: "导出为 Markdown",
-            promptEn: "", promptZh: "", localAction: "export"
-        ),
-        .init(
-            id: "/new", symbol: "square.and.pencil",
-            titleEn: "New chat", titleZh: "开启新对话",
-            promptEn: "", promptZh: "", localAction: "new"
-        ),
+        .init(id: "/inspect", symbol: "tablecells", titleEn: "Inspect dataset", titleZh: "检查数据集",
+              promptEn: "Inspect the open table's coverage, gaps, variable roles and its correlation with the target.",
+              promptZh: "检查当前表格的覆盖范围、缺失、变量角色，以及各变量与目标的相关性。"),
+        .init(id: "/setup", symbol: "slider.horizontal.3", titleEn: "Propose a set-up", titleZh: "推荐建模设置",
+              promptEn: "Inspect the table and propose a target and predictor set for the model.",
+              promptZh: "查看表格并推荐目标变量与预测变量组合。"),
+        .init(id: "/train", symbol: "point.3.connected.trianglepath.dotted", titleEn: "Train and read the fit", titleZh: "训练并解读拟合",
+              promptEn: "Train the model with this set-up, read the fit, and say what would improve it.",
+              promptZh: "用当前设置训练模型，解读拟合结果，并说明如何改进。"),
+        .init(id: "/normalise", symbol: "waveform.path.ecg", titleEn: "Normalise the record", titleZh: "归一化整段记录",
+              promptEn: "Normalise the record with this model and summarise the result.",
+              promptZh: "用这个模型归一化整段记录并总结结果。"),
+        .init(id: "/diagnose", symbol: "stethoscope", titleEn: "One-shot full diagnosis", titleZh: "一键全面诊断",
+              promptEn: "Run full_diagnosis() on the active run/table to evaluate model fit, causal-physics diagnostics (thermal mediation T->E->Y, diurnal BLH EIV leakage), and trend in one pass.",
+              promptZh: "对当前运行或数据表调用 full_diagnosis()，一次性并行完成模型拟合、热力双向因果中介审计、夜间 BLH 测量误差审计与趋势检验并给出结论。"),
+        .init(id: "/mediation", symbol: "thermometer.medium", titleEn: "Audit thermal mediation (T→E→Y)", titleZh: "审计热力双向因果",
+              promptEn: "Audit thermal bidirectional causality (T->E->Y heating/BVOC mediation) on the active dataset and recommend standard back-door (Estimand A) vs decoupled direct thermal (Estimand C).",
+              promptZh: "审计当前数据集的热力双向因果中介效应（冬季供暖/夏季挥发 T→E→Y），并比较标准后门调整（估计量 A）与解耦直接热效应（估计量 C）。"),
+        .init(id: "/eiv", symbol: "cloud.fog", titleEn: "Audit diurnal BLH EIV leakage", titleZh: "审计夜间 BLH 测量误差",
+              promptEn: "Audit diurnal reanalysis BLH errors-in-variables (nocturnal proxy leakage) on the active dataset and recommend SIMEX attenuation correction or zero-sonde latent BLH fusion.",
+              promptZh: "审计再分析资料夜间 BLH 测量误差（Errors-in-Variables）与残差泄漏，并给出 SIMEX 或无探空潜变量 BLH 融合建议。"),
+        .init(id: "/decompose", symbol: "chart.bar.doc.horizontal", titleEn: "Decompose the signal", titleZh: "分解信号",
+              promptEn: "Decompose the emission signal and summarise its components and trend.",
+              promptZh: "分解排放信号，并总结各分量与趋势。"),
+        .init(id: "/publish", symbol: "shippingbox", titleEn: "Report & reproducible bundle", titleZh: "生成报告与可复现包",
+              promptEn: "Draft publication-ready Methods and Interpretation sections, write the HTML report, and offer to save the reproducible script and .normet session bundle.",
+              promptZh: "起草方法段落与结果解读，生成 HTML 报告，并打包保存可复现脚本与 .normet 会话文件。"),
+        .init(id: "/figure", symbol: "photo", titleEn: "Inspect figures", titleZh: "查看分析图像",
+              promptEn: "Render and inspect the key figures (view_figure) and summarise what stands out.",
+              promptZh: "调用 view_figure 查看关键图像，并总结值得关注的模式。"),
+        .init(id: "/jobs", symbol: "list.bullet.rectangle", titleEn: "Check running jobs", titleZh: "查看运行中的任务",
+              promptEn: "Check the jobs panel and report the state of every running or recent job.",
+              promptZh: "查看任务面板，并报告每个运行中或近期任务的进展。"),
+        .init(id: "/report", symbol: "doc.richtext", titleEn: "Draft report text", titleZh: "起草报告正文",
+              promptEn: "Draft the methods paragraph and the result summary for the report.",
+              promptZh: "为报告起草方法段落与结果摘要。"),
+        .init(id: "/export", symbol: "square.and.arrow.up", titleEn: "Export Markdown", titleZh: "导出为 Markdown", promptEn: "", promptZh: "", localAction: "export"),
+        .init(id: "/new", symbol: "square.and.pencil", titleEn: "New chat", titleZh: "开启新对话", promptEn: "", promptZh: "", localAction: "new"),
     ]
 
     static func matching(_ draft: String) -> [AssistantSlashCommand] {
-        guard draft.hasPrefix("/"), !draft.contains("\n") else { return [] }
-        let token = draft.split(separator: " ", maxSplits: 1).first.map(String.init)?.lowercased() ?? "/"
-        if draft.contains(" ") { return [] }
+        guard draft.hasPrefix("/"), !draft.contains("\n"), !draft.contains(" ") else { return [] }
+        let token = draft.lowercased()
         if token == "/" { return all }
-        return all.filter {
-            $0.id.hasPrefix(token)
-                || $0.titleEn.lowercased().contains(String(token.dropFirst()))
-                || $0.titleZh.contains(String(token.dropFirst()))
-        }
+        let needle = String(token.dropFirst())
+        return all.filter { $0.id.hasPrefix(token) || $0.titleEn.lowercased().contains(needle) || $0.titleZh.contains(needle) }
     }
 
     static func expand(_ raw: String, lang: Language) -> (localAction: String?, prompt: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return (nil, trimmed) }
         let parts = trimmed.split(separator: " ", maxSplits: 1).map(String.init)
-        let cmd = parts[0].lowercased()
-        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let cmd = parts[0].lowercased(), rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         if cmd == "/md" || cmd == "/export" { return ("export", "") }
         if cmd == "/clear" || cmd == "/new" { return ("new", "") }
         if cmd == "/trend" {
-            let base = lang == .chinese
-                ? "对去气象序列执行 Mann-Kendall 与 Theil-Sen 趋势检验（含块自举置信区间）。"
-                : "Run Mann-Kendall and Theil-Sen trend analysis with block-bootstrap uncertainty on the normalised series."
+            let base = lang.text("Run Mann-Kendall and Theil-Sen trend analysis with block-bootstrap uncertainty on the normalised series.",
+                                 "对去气象序列执行 Mann-Kendall 与 Theil-Sen 趋势检验（含块自举置信区间）。")
             return (nil, rest.isEmpty ? base : "\(base) \(rest)")
         }
-        if let found = all.first(where: { $0.id == cmd }) {
-            if let action = found.localAction { return (action, "") }
-            let base = lang == .chinese ? found.promptZh : found.promptEn
-            return (nil, rest.isEmpty ? base : "\(base) \(rest)")
-        }
-        return (nil, trimmed)
+        guard let found = all.first(where: { $0.id == cmd }) else { return (nil, trimmed) }
+        if let action = found.localAction { return (action, "") }
+        let base = lang.text(found.promptEn, found.promptZh)
+        return (nil, rest.isEmpty ? base : "\(base) \(rest)")
     }
 }
 
-/// An inline PNG figure emitted by the assistant's `view_figure` tool.
 struct AssistantFigure: Codable, Equatable, Sendable, Identifiable {
-    var id: String { "\(kind)|\(path ?? title)" }
-    let kind: String
-    let title: String
-    var dataURL: String = ""
-    var path: String? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case kind, title, path
-        case dataURL = "data_url"
-    }
+    var id: String { "\(kind)|\(path ?? title)" }; let kind, title: String; var dataURL = ""; var path: String? = nil
+    enum CodingKeys: String, CodingKey { case kind, title, path, dataURL = "data_url" }
 }
-
-// MARK: - Saved conversation records (`~/.normet/assistant_sessions`)
 
 struct AssistantHistorySummary: Codable, Equatable, Sendable, Identifiable {
-    let id: String
-    let title: String
-    var createdAt: Double = 0
-    var updatedAt: Double = 0
-    var provider: String = ""
-    var model: String = ""
-    var dataset: String = ""
-    var results: String = ""
-    var messageCount: Int = 0
-    var usageIn: Int = 0
-    var usageOut: Int = 0
-
+    let id, title: String; var createdAt: Double = 0, updatedAt: Double = 0
+    var provider = "", model = "", dataset = "", results = ""; var messageCount = 0, usageIn = 0, usageOut = 0
     enum CodingKeys: String, CodingKey {
         case id, title, provider, model, dataset, results
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-        case messageCount = "message_count"
-        case usageIn = "usage_in"
-        case usageOut = "usage_out"
+        case createdAt = "created_at", updatedAt = "updated_at", messageCount = "message_count", usageIn = "usage_in", usageOut = "usage_out"
     }
 }
 
-struct AssistantHistoryList: Codable, Sendable {
-    let sessions: [AssistantHistorySummary]
-}
-
+struct AssistantHistoryList: Codable, Sendable { let sessions: [AssistantHistorySummary] }
 struct AssistantHistoryStepDTO: Codable, Sendable {
-    var name: String = ""
-    var call: String = ""
-    var error: Bool = false
-
+    var name = "", call = ""; var error = false
     enum CodingKeys: String, CodingKey { case name, call, error }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
-        call = try c.decodeIfPresent(String.self, forKey: .call) ?? name
-        error = try c.decodeIfPresent(Bool.self, forKey: .error) ?? false
+        name = try c.d(.name, ""); call = try c.d(.call, name); error = try c.d(.error, false)
     }
 }
-
 struct AssistantHistoryMessageDTO: Codable, Sendable {
-    let role: String
-    var text: String = ""
-    var reasoning: String? = nil
-    var steps: [AssistantHistoryStepDTO]? = nil
-    var figures: [AssistantFigure]? = nil
-    var notes: [String]? = nil
-
+    let role: String; var text = ""; var reasoning: String? = nil; var steps: [AssistantHistoryStepDTO]? = nil
+    var figures: [AssistantFigure]? = nil; var notes: [String]? = nil
     enum CodingKeys: String, CodingKey { case role, text, reasoning, steps, figures, notes }
-
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "assistant"
-        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
-        reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
-        steps = try c.decodeIfPresent([AssistantHistoryStepDTO].self, forKey: .steps)
-        figures = try c.decodeIfPresent([AssistantFigure].self, forKey: .figures)
-        notes = try c.decodeIfPresent([String].self, forKey: .notes)
+        role = try c.d(.role, "assistant"); text = try c.d(.text, ""); reasoning = try c.o(.reasoning)
+        steps = try c.o(.steps); figures = try c.o(.figures); notes = try c.o(.notes)
     }
 }
-
 struct AssistantHistoryRecord: Codable, Sendable {
-    let id: String
-    var title: String = ""
-    var createdAt: Double = 0
-    var updatedAt: Double = 0
-    var provider: String = ""
-    var model: String = ""
-    var dataset: String = ""
-    var results: String = ""
-    var usageIn: Int = 0
-    var usageOut: Int = 0
-    var messages: [AssistantHistoryMessageDTO] = []
-
+    let id: String; var title = "", provider = "", model = "", dataset = "", results = ""
+    var createdAt: Double = 0, updatedAt: Double = 0; var usageIn = 0, usageOut = 0; var messages: [AssistantHistoryMessageDTO] = []
     enum CodingKeys: String, CodingKey {
         case id, title, provider, model, dataset, results, messages
-        case createdAt = "created_at"
-        case updatedAt = "updated_at"
-        case usageIn = "usage_in"
-        case usageOut = "usage_out"
+        case createdAt = "created_at", updatedAt = "updated_at", usageIn = "usage_in", usageOut = "usage_out"
     }
 }
+struct AssistantHistoryLoadResponse: Codable, Sendable { let session: AssistantHistoryRecord }
+struct AssistantHistorySaveResponse: Codable, Sendable { let session: AssistantHistorySummary }
+struct AssistantHistoryExportResponse: Codable, Sendable { let markdown: String }
+struct AssistantHistoryBundleResponse: Codable, Sendable { let path: String; let figures: Int }
 
-struct AssistantHistoryLoadResponse: Codable, Sendable {
-    let session: AssistantHistoryRecord
-}
-
-struct AssistantHistorySaveResponse: Codable, Sendable {
-    let session: AssistantHistorySummary
-}
-
-struct AssistantHistoryExportResponse: Codable, Sendable {
-    let markdown: String
-}
-
-struct AssistantHistoryBundleResponse: Codable, Sendable {
-    let path: String
-    let figures: Int
-}
-
-/// A result a tool left that the app can show: a run archive the steps read, or a
-/// result file the panels can open.
 struct AssistantFit: Equatable, Sendable {
-    let path: String
-    let kind: String?
-    var summary: String = ""
-    var derivedFrom: String? = nil
-
-    /// A run archive is what `train` or `normalise` wrote (`--run-path`).
-    var isRunArchive: Bool {
-        kind == "run" || (path as NSString).pathExtension.lowercased() == "joblib"
-    }
+    let path: String; let kind: String?; var summary = ""; var derivedFrom: String? = nil
+    var isRunArchive: Bool { kind == "run" || (path as NSString).pathExtension.lowercased() == "joblib" }
 }
-
-/// A target and predictor set the assistant recommends: its reasons and confidence,
-/// what would change the call, and whether full automatic already applied it.
 struct AssistantProposal: Equatable, Sendable {
-    let factors: Int
-    let target: String
-    let predictors: [String]
-    let confidence: String
-    let reasons: String
-    let changeIf: String
-    /// The bend a scan context supplied, where one was; normet has no factor scan.
-    let bend: Int?
-    let bendSummary: String?
-    let carriedOut: Bool
-    var applied: Bool = false
-    var appliedTarget: String? = nil
+    let factors: Int; let target: String; let predictors: [String]; let confidence, reasons, changeIf: String
+    let bend: Int?; let bendSummary: String?; let carriedOut: Bool; var applied = false; var appliedTarget: String? = nil
 }
-
-/// A factor-naming proposal gated behind explicit analyst confirmation unless Auto is on.
-/// The plumbing accepts and displays one where a backend's naming tool emits it.
 struct AssistantNamesProposal: Equatable, Sendable {
-    let names: [String]
-    let reasons: String
-    let results: String
-    let adjudication: [AssistantNameAdjudication]
-    let carriedOut: Bool
-    var applied: Bool = false
-    var appliedPath: String? = nil
-    var applyError: String? = nil
+    let names: [String]; let reasons, results: String; let adjudication: [AssistantNameAdjudication]
+    let carriedOut: Bool; var applied = false; var appliedPath, applyError: String?
 }
-
-/// A report interpretation proposal gated behind explicit analyst confirmation.
 struct AssistantInterpretationProposal: Equatable, Sendable {
-    let text: String
-    let reasons: String
-    let lang: String
-    let results: String
-    let carriedOut: Bool
-    var applied: Bool = false
-    var applyError: String? = nil
+    let text, reasons, lang, results: String; let carriedOut: Bool; var applied = false; var applyError: String? = nil
 }
-
-/// A reference-profile constraint proposal staged into the model form on click.
 struct AssistantConstraintsProposal: Equatable, Sendable {
-    let profiles: [String]
-    let aValue: Double
-    let spec: String
-    let summary: String
-    let reasons: String
-    let results: String
-    var applied: Bool = false
+    let profiles: [String]; let aValue: Double; let spec, summary, reasons, results: String; var applied = false
 }
-
-/// A file the assistant offers to open on screen.
-struct AssistantOpening: Equatable, Sendable {
-    let path: String
-    let reasons: String
-    let carriedOut: Bool
-    var applied: Bool = false
-    var openError: String? = nil
-}
-
-/// Files the assistant offers to save into a folder the analyst picks.
+struct AssistantOpening: Equatable, Sendable { let path, reasons: String; let carriedOut: Bool; var applied = false; var openError: String? = nil }
 struct AssistantSave: Equatable, Sendable {
-    let items: [String]
-    let reasons: String
-    let results: String
-    var carriedOut: Bool = false
-    var autoFolder: String = ""
-    var applied: Bool = false
-    var isSaving: Bool = false
-    var savedNote: String? = nil
-    var saveError: String? = nil
-    var savedFolder: String = ""
+    let items: [String]; let reasons, results: String; var carriedOut = false, autoFolder = "", applied = false, isSaving = false
+    var savedNote, saveError: String?; var savedFolder = ""
 }
-
 struct AssistantPoll: Decodable, Sendable {
-    let events: [AssistantEvent]
-    let active: Bool
-
+    let events: [AssistantEvent]; let active: Bool
     enum CodingKeys: String, CodingKey { case events, active }
-
     private enum LegacyKeys: String, CodingKey { case running }
-
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-        events = try c.decodeIfPresent([AssistantEvent].self, forKey: .events) ?? []
-        // The older one-shot turn used `running`; the contract uses `active`.
-        active = try c.decodeIfPresent(Bool.self, forKey: .active)
-            ?? legacy.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        let c = try decoder.container(keyedBy: CodingKeys.self), l = try decoder.container(keyedBy: LegacyKeys.self)
+        events = try c.d(.events, []); active = try c.o(.active) ?? l.o(.running) ?? false
     }
 }
 
 extension JSONValue {
-    /// Decode a bridge result into one of the assistant's wire models.
-    func decoded<T: Decodable>(_ type: T.Type) throws -> T {
-        let data = try JSONEncoder().encode(self)
-        return try JSONDecoder().decode(type, from: data)
-    }
+    func decoded<T: Decodable>(_ type: T.Type) throws -> T { try JSONDecoder().decode(type, from: try JSONEncoder().encode(self)) }
 }
 
-/// Extraction and live-stream hiding of the model's `<!-- next: ... -->` line.
 enum AssistantNextSuggestion {
-    private static let nextRegex = try! NSRegularExpression(
-        pattern: #"\s*<!--\s*next:\s*(.*?)\s*-->\s*"#,
-        options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let nextRegex = try! NSRegularExpression(pattern: #"\s*<!--\s*next:\s*(.*?)\s*-->\s*"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
 
     static func split(_ raw: String) -> (clean: String, next: String?) {
         guard !raw.isEmpty else { return (raw, nil) }
-        let ns = raw as NSString
-        let full = NSRange(location: 0, length: ns.length)
-        let matches = nextRegex.matches(in: raw, range: full)
-        guard let last = matches.last, last.numberOfRanges > 1 else { return (raw, nil) }
-        let captured = ns.substring(with: last.range(at: 1))
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        let cleaned = nextRegex.stringByReplacingMatches(in: raw, range: full, withTemplate: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let ns = raw as NSString, full = NSRange(location: 0, length: ns.length)
+        guard let last = nextRegex.matches(in: raw, range: full).last, last.numberOfRanges > 1 else { return (raw, nil) }
+        let captured = ns.substring(with: last.range(at: 1)).components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        let cleaned = nextRegex.stringByReplacingMatches(in: raw, range: full, withTemplate: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return (cleaned, captured.isEmpty ? nil : captured)
     }
 
     static func withoutPartial(_ live: String) -> String {
         let (clean, _) = split(live)
-        if let openRange = clean.range(of: "<!--", options: .backwards),
-           clean[openRange.lowerBound...].range(of: "-->") == nil {
-            return String(clean[..<openRange.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = clean.range(of: "<!--", options: .backwards), clean[open.lowerBound...].range(of: "-->") == nil {
+            return String(clean[..<open.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return clean
     }
@@ -702,97 +293,45 @@ enum AssistantNextSuggestion {
 
 // MARK: - Transcript
 
-/// One turn or divider shown in the conversation transcript.
 struct ChatMessage: Identifiable, Equatable, Sendable {
     enum Role: Equatable, Sendable { case user, assistant, divider }
-    let id = UUID()
-    let role: Role
-    var text: String = ""
-    var rawText: String = ""
-    /// The older one-shot answer's step names, kept for the legacy `ask_stream` path.
-    var steps: [String] = []
-    /// Internal reasoning / thinking chunks (displayed collapsed).
-    var reasoning: String = ""
-    var stepItems: [AssistantStep] = []
-    var notes: [String] = []
-    var failed = false
-    var interrupted = false
-    var attachments: [AssistantAttachment] = []
-    var figures: [AssistantFigure] = []
-    var fits: [AssistantFit] = []
-    var proposals: [AssistantProposal] = []
-    var namesProposals: [AssistantNamesProposal] = []
-    var interpretations: [AssistantInterpretationProposal] = []
-    var constraintProposals: [AssistantConstraintsProposal] = []
-    var openings: [AssistantOpening] = []
-    var saves: [AssistantSave] = []
-    var claimAudit: AssistantClaimAudit? = nil
+    let id = UUID(); let role: Role
+    var text = "", rawText = "", reasoning = ""; var steps: [String] = []; var stepItems: [AssistantStep] = []
+    var notes: [String] = []; var failed = false, interrupted = false; var attachments: [AssistantAttachment] = []
+    var figures: [AssistantFigure] = []; var fits: [AssistantFit] = []; var proposals: [AssistantProposal] = []
+    var namesProposals: [AssistantNamesProposal] = []; var interpretations: [AssistantInterpretationProposal] = []
+    var constraintProposals: [AssistantConstraintsProposal] = []; var openings: [AssistantOpening] = []
+    var saves: [AssistantSave] = []; var claimAudit: AssistantClaimAudit? = nil
 
-    init(role: Role, text: String = "") {
-        self.role = role
-        self.text = text
-        self.rawText = text
-    }
+    init(role: Role, text: String = "") { self.role = role; self.text = text; self.rawText = text }
 
-    /// Every searchable text segment in this message (for `⌘F` coverage).
     var searchableText: String {
-        var chunks: [String] = [text, reasoning]
-        for s in stepItems { chunks.append(s.callLine); chunks.append(s.output); chunks.append(s.progress) }
-        chunks.append(contentsOf: notes)
-        for p in proposals {
-            chunks.append(p.target); chunks.append(p.predictors.joined(separator: " "))
-            chunks.append(p.reasons); chunks.append(p.changeIf)
-            if let bs = p.bendSummary { chunks.append(bs) }
-        }
-        for np in namesProposals {
-            chunks.append(np.names.joined(separator: " ")); chunks.append(np.reasons)
-        }
-        for ip in interpretations { chunks.append(ip.text); chunks.append(ip.reasons) }
-        for cp in constraintProposals {
-            chunks.append(cp.spec); chunks.append(cp.summary); chunks.append(cp.reasons)
-        }
-        for o in openings { chunks.append(o.path); chunks.append(o.reasons) }
-        for sv in saves {
-            chunks.append(sv.reasons)
-            if let note = sv.savedNote { chunks.append(note) }
-        }
-        for f in figures { chunks.append(f.title); chunks.append(f.kind) }
-        for f in fits { chunks.append(f.path) }
-        return chunks.joined(separator: "\n")
+        ([text, reasoning] + notes
+         + stepItems.flatMap { [$0.callLine, $0.output, $0.progress] }
+         + proposals.flatMap { [$0.target, $0.predictors.joined(separator: " "), $0.reasons, $0.changeIf, $0.bendSummary ?? ""] }
+         + namesProposals.flatMap { [$0.names.joined(separator: " "), $0.reasons] }
+         + interpretations.flatMap { [$0.text, $0.reasons] }
+         + constraintProposals.flatMap { [$0.spec, $0.summary, $0.reasons] }
+         + openings.flatMap { [$0.path, $0.reasons] }
+         + saves.flatMap { [$0.reasons, $0.savedNote ?? ""] }
+         + figures.flatMap { [$0.title, $0.kind] } + fits.map(\.path)).joined(separator: "\n")
     }
 
-    /// Plain-text representation for `Copy message` / `Copy conversation`.
     var transcriptEntry: String {
         if role == .divider { return "— \(text) —" }
         if role == .user { return "› " + text }
-        var parts: [String] = []
-        for s in stepItems {
-            var line = "● " + s.callLine
-            if s.isError && !s.output.isEmpty {
-                line += "\n⎿ " + String(s.output.prefix(400))
-            }
-            parts.append(line)
-        }
+        var parts = stepItems.map { "● " + $0.callLine + ($0.isError && !$0.output.isEmpty ? "\n⎿ " + String($0.output.prefix(400)) : "") }
         for p in proposals {
-            parts.append("Recommended setup: target \(p.target); predictors "
-                         + p.predictors.joined(separator: ", "))
+            parts.append("Recommended setup: target \(p.target); predictors " + p.predictors.joined(separator: ", "))
             if !p.reasons.isEmpty { parts.append(p.reasons) }
             if !p.changeIf.isEmpty { parts.append("What would change this call: \(p.changeIf)") }
         }
-        for np in namesProposals {
-            parts.append("Proposed factor names: " + np.names.joined(separator: ", "))
-        }
-        for cp in constraintProposals {
-            parts.append("Proposed constraints: \(cp.spec) (a-value \(cp.aValue))")
-        }
-        for ip in interpretations {
-            parts.append("Proposed interpretation:\n\(ip.text)")
-        }
-        for o in openings { parts.append("Open: \(o.path)") }
-        for sv in saves { parts.append("Save: " + sv.items.joined(separator: ", ")) }
-        for f in figures { parts.append("[Figure: \(f.title)]") }
-        for f in fits { parts.append("Results: \(f.path)") }
-        for n in notes where !n.isEmpty { parts.append("· " + n) }
+        parts += namesProposals.map { "Proposed factor names: " + $0.names.joined(separator: ", ") }
+            + constraintProposals.map { "Proposed constraints: \($0.spec) (a-value \($0.aValue))" }
+            + interpretations.map { "Proposed interpretation:\n\($0.text)" }
+            + openings.map { "Open: \($0.path)" } + saves.map { "Save: " + $0.items.joined(separator: ", ") }
+            + figures.map { "[Figure: \($0.title)]" } + fits.map { "Results: \($0.path)" }
+            + notes.filter { !$0.isEmpty }.map { "· " + $0 }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !body.isEmpty { parts.append("Normet:\n" + body) }
         return parts.joined(separator: "\n")
@@ -801,423 +340,169 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
 
 // MARK: - Chat model
 
-/// The conversation, held by `AppModel` rather than the column's view, so closing the
-/// column and opening it again keeps what was said and the agent's session.
-@MainActor
-@Observable
-final class ChatModel {
-    var providers: [AssistantProvider] = []
-    var provider: AssistantProvider?
-    var model: String = ""
-    var effort: String = ""
-    var apiKey: String = ""
-    var baseURL: String = ""
-    var auto = false
-    var arbiter = false
-
-    /// Draft text lives on the model so closing and reopening the inspector never discards it.
-    var draft: String = ""
-    /// Files or pasted images staged in the composer for the next turn.
-    var pendingAttachments: [AssistantAttachment] = []
-    /// Monotonic counters so palette/menu commands can focus the composer or open history.
-    var composerFocusRequest: Int = 0
-    var openHistoryRequest: Int = 0
-    var messages: [ChatMessage] = []
-    var sending = false
-    var error: String?
-
-    /// Bumped whenever any part of the latest message grows, so scroll-stickiness catches
-    /// streaming text, reasoning, steps, notes and cards alike.
-    var transcriptRevision: Int = 0
-
-    var currentActivity: String = ""
-    var turnStartedAt: Date?
-    var usageIn: Int = 0
-    var usageOut: Int = 0
-    var modelSuggestion: String?
-
-    var typedHistory: [String] = []
-    private var typedIndex: Int?
-    private var typedDraft: String = ""
-    var textZoom: Double = 0
-    var saveFolder: String = ""
-    var savedAddresses: [String: String] = [:]
-    var savedServers: [String: AssistantServerEntry] = [:]
-    var hasKeyByProvider: [String: Bool] = [:]
-    private var savedModelSpec: String = ""
-    private var savedEffortCLI: String = "medium"
-    private var savedEffortAPI: String = "auto"
-    private var settingsLoaded = false
-    /// `(tableKey, providerID)` pairs approved for sending summary readings this launch.
-    var consentedPairs: Set<String> = []
-
-    var pendingNotes: [String] = []
-    var catalogue: AssistantModelList?
-    var readingModels = false
-    var readingProviders = false
-    var archiveID: String = ChatModel.makeArchiveID()
-    var savedSessions: [AssistantHistorySummary] = []
-    var loadingHistory = false
-
-    private var sessionID: String?
-    private var lastClient: BridgeClient?
-    private var pollTask: Task<Void, Never>?
-    private var loadModelsGeneration = 0
-    private var settingsSaveQueue: Task<Void, Never>?
-    private var cancelBeforeStart = false
-    private var pushWaiters: [CheckedContinuation<Void, Never>] = []
-    private var pendingPushSignal = false
-    private var pendingSeedHistory: [[String: JSONValue]]? = nil
-    private var ownRun: AssistantFit?
-    private var seenChanges = 0
-
-    /// The app the session was started on, kept so a reset can close it there.
+@MainActor @Observable final class ChatModel {
+    var providers: [AssistantProvider] = []; var provider: AssistantProvider?
+    var model = ""; var effort = ""; var apiKey = ""; var baseURL = ""; var auto = false; var arbiter = false
+    var draft = ""; var pendingAttachments: [AssistantAttachment] = []; var composerFocusRequest = 0; var openHistoryRequest = 0
+    var messages: [ChatMessage] = []; var sending = false; var error: String?; var transcriptRevision = 0
+    var currentActivity = ""; var turnStartedAt: Date?; var usageIn = 0; var usageOut = 0; var modelSuggestion: String?
+    var typedHistory: [String] = []; private var typedIndex: Int?; private var typedDraft = ""
+    var textZoom: Double = 0; var saveFolder = ""; var savedAddresses: [String: String] = [:]
+    var savedServers: [String: AssistantServerEntry] = [:]; var hasKeyByProvider: [String: Bool] = [:]
+    private var savedModelSpec = ""; private var savedEffortCLI = "medium"; private var savedEffortAPI = "auto"; private var settingsLoaded = false
+    var consentedPairs: Set<String> = []; var pendingNotes: [String] = []; var catalogue: AssistantModelList?
+    var readingModels = false; var readingProviders = false; var archiveID = ChatModel.makeArchiveID()
+    var savedSessions: [AssistantHistorySummary] = []; var loadingHistory = false
+    private var sessionID: String?; private var lastClient: BridgeClient?; private var pollTask: Task<Void, Never>?
+    private var loadModelsGeneration = 0; private var settingsSaveQueue: Task<Void, Never>?; private var cancelBeforeStart = false
+    private var pushWaiters: [CheckedContinuation<Void, Never>] = []; private var pendingPushSignal = false
+    private var pendingSeedHistory: [[String: JSONValue]]?; private var ownRun: AssistantFit?; private var seenChanges = 0
     @ObservationIgnored private weak var lastApp: AppModel?
 
-    static func makeArchiveID() -> String {
-        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
-    }
+    static func makeArchiveID() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased() }
+    var modelChoices: [AssistantModel] { (provider?.isServer == true ? catalogue?.models : nil).flatMap { $0.isEmpty ? nil : $0 } ?? provider?.models ?? [] }
+    var efforts: [String] { modelChoices.first { $0.name == model }?.efforts ?? [] }
+    var pickerEfforts: [String] { let raw = efforts; return raw.isEmpty ? [] : (provider?.isServer == true && !raw.contains("auto") ? ["auto"] + raw : raw) }
+    func hasSavedKey(for id: String) -> Bool { hasKeyByProvider[id] == true || providers.first { $0.id == id }?.hasStoredKey == true }
 
-    /// What the model picker offers: what a provider serves now, else its own list.
-    var modelChoices: [AssistantModel] {
-        if provider?.isServer == true, let c = catalogue, !c.models.isEmpty {
-            return c.models
-        }
-        return provider?.models ?? []
-    }
+    // MARK: - Consent & push wake-up
 
-    var efforts: [String] {
-        modelChoices.first(where: { $0.name == model })?.efforts ?? []
+    private func consentKey(_ app: AppModel) -> String? {
+        guard let t = app.table, let p = provider else { return nil }
+        return "\((t.source as NSString).lastPathComponent)|\(p.id)"
     }
-
-    var pickerEfforts: [String] {
-        let raw = efforts
-        guard !raw.isEmpty else { return [] }
-        if provider?.isServer == true, !raw.contains("auto") {
-            return ["auto"] + raw
-        }
-        return raw
-    }
-
-    func hasSavedKey(for providerID: String) -> Bool {
-        if hasKeyByProvider[providerID] == true { return true }
-        return providers.first(where: { $0.id == providerID })?.hasStoredKey == true
-    }
-
-    // MARK: - Data consent
-
-    private var consentPair: String? {
-        guard let table = lastApp?.table, let p = provider else { return nil }
-        return "\((table.source as NSString).lastPathComponent)|\(p.id)"
-    }
-
-    /// True if sending summary readings of the open table needs a one-time consent
-    /// dialog (skipped for a local server or when no table is open).
-    func needsDataConsent(_ app: AppModel) -> Bool {
-        guard app.table != nil, let p = provider, !p.isLocal else { return false }
-        let key = "\((app.table?.source as NSString?)?.lastPathComponent ?? "")|\(p.id)"
-        return !consentedPairs.contains(key)
-    }
-
-    func grantDataConsent(_ app: AppModel) {
-        guard app.table != nil, let p = provider else { return }
-        let key = "\((app.table?.source as NSString?)?.lastPathComponent ?? "")|\(p.id)"
-        consentedPairs.insert(key)
-    }
-
-    func revokeDataConsent(_ app: AppModel) {
-        guard app.table != nil, let p = provider else { return }
-        let key = "\((app.table?.source as NSString?)?.lastPathComponent ?? "")|\(p.id)"
-        consentedPairs.remove(key)
-    }
-
-    func hasDataConsent(_ app: AppModel) -> Bool {
-        guard app.table != nil, let p = provider else { return false }
-        let key = "\((app.table?.source as NSString?)?.lastPathComponent ?? "")|\(p.id)"
-        return consentedPairs.contains(key)
-    }
+    func needsDataConsent(_ app: AppModel) -> Bool { guard let p = provider, !p.isLocal, let k = consentKey(app) else { return false }; return !consentedPairs.contains(k) }
+    func grantDataConsent(_ app: AppModel) { if let k = consentKey(app) { consentedPairs.insert(k) } }
+    func revokeDataConsent(_ app: AppModel) { if let k = consentKey(app) { consentedPairs.remove(k) } }
+    func hasDataConsent(_ app: AppModel) -> Bool { consentKey(app).map(consentedPairs.contains) ?? false }
 
     func consentHostDescription(_ app: AppModel) -> String {
         guard let p = provider else { return "" }
+        let L = app.language
         switch p.id {
-        case "claude-code":
-            return app.language.text("Anthropic, through Claude Code and your sign-in",
-                                      "Anthropic（通过 Claude Code 及你的账号）")
-        case "codex":
-            return app.language.text("OpenAI, through Codex and your ChatGPT sign-in",
-                                      "OpenAI（通过 Codex 及你的账号）")
-        case "copilot":
-            return app.language.text("GitHub, through Copilot CLI and your sign-in",
-                                      "GitHub（通过 Copilot CLI 及你的账号）")
-        case "agy":
-            return app.language.text("Google, through agy and your subscription",
-                                      "Google（通过 agy 及你的订阅）")
+        case "claude-code": return L.text("Anthropic, through Claude Code and your sign-in", "Anthropic（通过 Claude Code 及你的账号）")
+        case "codex": return L.text("OpenAI, through Codex and your ChatGPT sign-in", "OpenAI（通过 Codex 及你的账号）")
+        case "copilot": return L.text("GitHub, through Copilot CLI and your sign-in", "GitHub（通过 Copilot CLI 及你的账号）")
+        case "agy": return L.text("Google, through agy and your subscription", "Google（通过 agy 及你的订阅）")
         default:
-            if p.isForwarded {
-                return app.language.text("\(p.id), your job on that cluster through hpc-agent's tunnel",
-                                         "\(p.id)（通过 hpc-agent 隧道连接的集群作业）")
-            }
+            if p.isForwarded { return L.text("\(p.id), your job on that cluster through hpc-agent's tunnel", "\(p.id)（通过 hpc-agent 隧道连接的集群作业）") }
             let addr = baseURL.isEmpty ? (p.savedAddress ?? p.address ?? p.id) : baseURL
             return URL(string: addr)?.host ?? addr
         }
     }
 
-    // MARK: - Push event wake-up
-
-    /// Called by `AppModel` when the bridge pushes `{"event": "assistant", ...}`.
     func notifyPushEvent(sessionID pushedID: String?) {
         guard pushedID == nil || pushedID == sessionID else { return }
-        if pushWaiters.isEmpty {
-            pendingPushSignal = true
-        } else {
-            let waiters = pushWaiters
-            pushWaiters.removeAll()
-            for w in waiters { w.resume() }
-        }
+        if pushWaiters.isEmpty { pendingPushSignal = true } else { resumePushWaiters() }
     }
-
-    private func resumePushWaiters() {
-        let waiters = pushWaiters
-        pushWaiters.removeAll()
-        for w in waiters { w.resume() }
-    }
-
+    private func resumePushWaiters() { let w = pushWaiters; pushWaiters.removeAll(); w.forEach { $0.resume() } }
     private func waitForPushOrFallback(nanoseconds: UInt64) async {
-        if pendingPushSignal {
-            pendingPushSignal = false
-            return
-        }
-        let watchdog = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled else { return }
-            self?.resumePushWaiters()
-        }
+        if pendingPushSignal { pendingPushSignal = false; return }
+        let dog = Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: nanoseconds); if !Task.isCancelled { self?.resumePushWaiters() } }
         await withTaskCancellationHandler {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                if self.pendingPushSignal {
-                    self.pendingPushSignal = false
-                    cont.resume()
-                } else {
-                    self.pushWaiters.append(cont)
-                }
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                if pendingPushSignal { pendingPushSignal = false; c.resume() } else { pushWaiters.append(c) }
             }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.resumePushWaiters() }
-        }
-        watchdog.cancel()
+        } onCancel: { Task { @MainActor [weak self] in self?.resumePushWaiters() } }
+        dog.cancel()
     }
+    func invalidateSessionForEngineRestart() { let was = sending; detach(); if was { settleLastReply(markInterrupted: true) } }
 
-    /// Called when the bridge process is replaced: the next turn opens a fresh session.
-    func invalidateSessionForEngineRestart() {
-        pollTask?.cancel()
-        pollTask = nil
-        resumePushWaiters()
-        sessionID = nil
-        lastClient = nil
-        if sending {
-            sending = false
-            currentActivity = ""
-            turnStartedAt = nil
-            settleLastReply(markInterrupted: true)
-        }
-    }
+    // MARK: - History & suggestions
 
-    // MARK: - Prompt history & next-step suggestions
-
-    /// Up / Down history navigation, shell style.
     func historyStep(up: Bool, currentDraft: String) -> String? {
         guard !typedHistory.isEmpty else { return nil }
         if up {
-            if let idx = typedIndex {
-                if idx > 0 { typedIndex = idx - 1 }
-            } else {
-                typedDraft = currentDraft
-                typedIndex = typedHistory.count - 1
-            }
+            if let idx = typedIndex { if idx > 0 { typedIndex = idx - 1 } } else { typedDraft = currentDraft; typedIndex = typedHistory.count - 1 }
             return typedIndex.map { typedHistory[$0] }
-        } else {
-            guard let idx = typedIndex else { return nil }
-            if idx < typedHistory.count - 1 {
-                typedIndex = idx + 1
-                return typedHistory[idx + 1]
-            } else {
-                typedIndex = nil
-                return typedDraft
-            }
         }
+        guard let idx = typedIndex else { return nil }
+        if idx < typedHistory.count - 1 { typedIndex = idx + 1; return typedHistory[idx + 1] }
+        typedIndex = nil; return typedDraft
     }
 
     func recordTyped(_ prompt: String, _ app: AppModel?) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if typedHistory.last != trimmed {
-            typedHistory.append(trimmed)
-            if typedHistory.count > 50 {
-                typedHistory.removeFirst(typedHistory.count - 50)
-            }
-        }
-        typedIndex = nil
-        typedDraft = ""
-        if let app {
-            saveSettings(app, ["typed_append": .string(trimmed)])
-        }
+        if typedHistory.last != trimmed { typedHistory.append(trimmed); if typedHistory.count > 50 { typedHistory.removeFirst(typedHistory.count - 50) } }
+        resetHistoryNavigation()
+        if let app { saveSettings(app, ["typed_append": .string(trimmed)]) }
     }
+    func resetHistoryNavigation() { typedIndex = nil; typedDraft = "" }
 
-    func resetHistoryNavigation() {
-        typedIndex = nil
-        typedDraft = ""
-    }
-
-    /// Suggested next prompt for Tab completion: the model's own `<!-- next: ... -->`
-    /// offer first, else the workflow's next step.
     func suggestedPrompt(_ app: AppModel) -> String {
         if sending { return "" }
-        if let next = modelSuggestion?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !next.isEmpty {
-            return next
-        }
-        if app.table == nil {
-            return app.language.text("What data do I need to train a model?",
-                                     "训练模型需要哪些数据？")
-        }
-        if app.target.isEmpty {
-            return app.language.text("Inspect the table and propose a target and predictors.",
-                                     "查看表格并推荐目标与预测变量。")
-        }
-        if app.trained == nil {
-            return app.language.text("Train the model with this set-up and read the fit.",
-                                     "用这套设置训练模型并解读拟合结果。")
-        }
-        if app.normalisedPath == nil {
-            return app.language.text("Normalise the record with this model and summarise it.",
-                                     "用这个模型归一化整段记录并总结结果。")
-        }
-        return app.language.text("Decompose the emission signal and summarise the trend.",
-                                 "分解排放信号并总结趋势。")
+        if let next = modelSuggestion?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty { return next }
+        let L = app.language
+        if app.table == nil { return L.text("What data do I need to train a model?", "训练模型需要哪些数据？") }
+        if app.target.isEmpty { return L.text("Inspect the table and propose a target and predictors.", "查看表格并推荐目标与预测变量。") }
+        if app.trained == nil { return L.text("Train the model with this set-up and read the fit.", "用这套设置训练模型并解读拟合结果。") }
+        if app.normalisedPath == nil { return L.text("Normalise the record with this model and summarise it.", "用这个模型归一化整段记录并总结结果。") }
+        return L.text("Decompose the emission signal and summarise the trend.", "分解排放信号并总结趋势。")
     }
 
-    /// Curated workflow-stage welcome cards (distinct from the composer's Tab ghost line).
     func welcomePrompts(_ app: AppModel) -> [String] {
+        let L = app.language
         if app.table == nil {
-            return [
-                app.language.text("What data do I need to train a model?",
-                                  "训练模型需要哪些数据？"),
-                app.language.text("Summarize what the current workspace holds.",
-                                  "总结当前工作区已有哪些内容。"),
-                app.language.text("How do I choose a target and predictors?",
-                                  "我该如何选择目标变量与预测变量？"),
-            ]
+            return [L.text("What data do I need to train a model?", "训练模型需要哪些数据？"),
+                    L.text("Summarize what the current workspace holds.", "总结当前工作区已有哪些内容。"),
+                    L.text("How do I choose a target and predictors?", "我该如何选择目标变量与预测变量？")]
         }
         if app.target.isEmpty {
-            return [
-                app.language.text("Inspect the table and propose a target and predictors.",
-                                  "查看表格并推荐目标与预测变量。"),
-                app.language.text("Which meteorological covariates should I use?",
-                                  "应该选哪些气象协变量？"),
-                app.language.text("Summarize the table's coverage and gaps.",
-                                  "总结表格的覆盖范围与缺失情况。"),
-            ]
+            return [L.text("Inspect the table and propose a target and predictors.", "查看表格并推荐目标与预测变量。"),
+                    L.text("Which meteorological covariates should I use?", "应该选哪些气象协变量？"),
+                    L.text("Summarize the table's coverage and gaps.", "总结表格的覆盖范围与缺失情况。")]
         }
         if app.trained == nil {
-            return [
-                app.language.text("Train the model with this set-up and read the fit.",
-                                  "用这套设置训练模型并解读拟合结果。"),
-                app.language.text("Which predictors carry most of the signal?",
-                                  "哪些预测变量贡献了主要信号？"),
-                app.language.text("Say what would improve this fit.",
-                                  "说明如何改进当前拟合。"),
-            ]
+            return [L.text("Train the model with this set-up and read the fit.", "用这套设置训练模型并解读拟合结果。"),
+                    L.text("Which predictors carry most of the signal?", "哪些预测变量贡献了主要信号？"),
+                    L.text("Say what would improve this fit.", "说明如何改进当前拟合。")]
         }
-        return [
-            app.language.text("Read the fit and say what would improve it.",
-                              "解读拟合结果并说明如何改进。"),
-            app.language.text("Normalise the record with this model.",
-                              "用这个模型归一化整段记录。"),
-            app.language.text("Decompose the emission signal and summarize the trend.",
-                              "分解排放信号并总结趋势。"),
-        ]
+        return [L.text("Read the fit and say what would improve it.", "解读拟合结果并说明如何改进。"),
+                L.text("Normalise the record with this model.", "用这个模型归一化整段记录。"),
+                L.text("Decompose the emission signal and summarize the trend.", "分解排放信号并总结趋势。")]
     }
 
     func zoomBy(_ step: Double, _ app: AppModel?) {
         let next = step == 0 ? 0.0 : max(-4.0, min(8.0, textZoom + step))
         guard next != textZoom else { return }
-        textZoom = next
-        if let app {
-            saveSettings(app, ["text_zoom": .double(next)])
-        }
+        textZoom = next; if let app { saveSettings(app, ["text_zoom": .double(next)]) }
     }
-
-    func transcriptPlainText() -> String {
-        messages.map(\.transcriptEntry).filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
+    func transcriptPlainText() -> String { messages.map(\.transcriptEntry).filter { !$0.isEmpty }.joined(separator: "\n\n") }
 
     // MARK: - Settings & providers
 
     func applySettingsPayload(_ s: AssistantSettingsPayload) {
-        savedModelSpec = s.modelSpec
-        savedEffortCLI = s.effort
-        savedEffortAPI = s.effortAPI
-        typedHistory = Array(s.typed.suffix(50))
-        savedAddresses = s.address
-        savedServers = s.servers
-        textZoom = s.textZoom
-        saveFolder = s.saveFolder
-        hasKeyByProvider = s.hasKey
+        savedModelSpec = s.modelSpec; savedEffortCLI = s.effort; savedEffortAPI = s.effortAPI
+        typedHistory = Array(s.typed.suffix(50)); savedAddresses = s.address; savedServers = s.servers
+        textZoom = s.textZoom; saveFolder = s.saveFolder; hasKeyByProvider = s.hasKey
         if !sending { auto = s.auto }
     }
 
-    /// A saved session's provider choice, applied where the provider is already known.
     func adoptSessionChoice(providerID: String, model: String, baseURL: String) {
         guard !providerID.isEmpty else { return }
         savedModelSpec = model.isEmpty ? providerID : modelSpec(providerID, model)
         if !baseURL.isEmpty { savedAddresses[providerID] = baseURL }
-        if let match = providers.first(where: { $0.id == providerID }) {
-            select(match, preferredModel: model)
-        }
+        if let m = providers.first(where: { $0.id == providerID }) { select(m, preferredModel: model) }
     }
 
-    private func modelSpec(_ providerID: String, _ model: String) -> String {
-        if model.isEmpty { return providerID }
-        if model.hasPrefix(providerID + ":") { return model }
-        return providerID + ":" + model
-    }
+    private func modelSpec(_ id: String, _ m: String) -> String { m.isEmpty ? id : (m.hasPrefix(id + ":") ? m : id + ":" + m) }
+    func loadSettings(_ app: AppModel) async { if let p = try? await rpcDecoded(app, "assistant_settings", as: AssistantSettingsPayload.self) { applySettingsPayload(p); settingsLoaded = true } }
 
-    func loadSettings(_ app: AppModel) async {
-        do {
-            let reply = try await rpc(app, "assistant_settings")
-            applySettingsPayload(try reply.decoded(AssistantSettingsPayload.self))
-            settingsLoaded = true
-        } catch {
-            // Older bridge or disconnected: keep defaults cleanly.
-        }
-    }
-
-    /// Serialised settings save so concurrent updates never race.
     func saveSettings(_ app: AppModel, _ params: [String: JSONValue]) {
-        let previous = settingsSaveQueue
+        let prev = settingsSaveQueue
         settingsSaveQueue = Task { [weak self] in
-            await previous?.value
-            guard let self else { return }
-            if let reply = try? await self.rpc(app, "assistant_save_settings", params),
-               let updated = try? reply.decoded(AssistantSettingsPayload.self) {
-                self.applySettingsPayload(updated)
-            }
+            await prev?.value
+            if let self, let u = try? await self.rpcDecoded(app, "assistant_save_settings", params, as: AssistantSettingsPayload.self) { self.applySettingsPayload(u) }
         }
     }
 
     func persistCurrentSelection(_ app: AppModel) {
         guard let p = provider else { return }
-        let spec = modelSpec(p.id, model)
-        savedModelSpec = spec
+        let spec = modelSpec(p.id, model); savedModelSpec = spec
         var payload: [String: JSONValue] = ["model_spec": .string(spec)]
         if !effort.isEmpty {
-            if p.isCLI {
-                savedEffortCLI = effort
-                payload["effort"] = .string(effort)
-            } else {
-                savedEffortAPI = effort
-                payload["effort_api"] = .string(effort)
-            }
+            if p.isCLI { savedEffortCLI = effort; payload["effort"] = .string(effort) } else { savedEffortAPI = effort; payload["effort_api"] = .string(effort) }
         }
         saveSettings(app, payload)
     }
@@ -1225,197 +510,101 @@ final class ChatModel {
     func persistProviderConnection(_ app: AppModel, clearKey: Bool = false) {
         guard let p = provider, p.isServer else { return }
         var payload: [String: JSONValue] = ["provider": .string(p.id)]
-        if !p.isForwarded {
-            payload["base_url"] = .string(baseURL)
-        }
-        if clearKey {
-            apiKey = ""
-            payload["clear_api_key"] = .bool(true)
-        } else {
-            let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedKey.isEmpty {
-                payload["api_key"] = .string(trimmedKey)
-            }
-        }
+        if !p.isForwarded { payload["base_url"] = .string(baseURL) }
+        if clearKey { apiKey = ""; payload["clear_api_key"] = .bool(true) }
+        else { let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines); if !k.isEmpty { payload["api_key"] = .string(k) } }
         saveSettings(app, payload)
     }
 
-    /// Add or change a custom OpenAI-compatible server.
     func saveServer(name: String, address: String, key: String, app: AppModel) async throws {
-        var params: [String: JSONValue] = [
-            "server_name": .string(name),
-            "server_address": .string(address),
-            "server_needs_key": .bool(!key.isEmpty),
-        ]
+        var params: [String: JSONValue] = ["server_name": .string(name), "server_address": .string(address), "server_needs_key": .bool(!key.isEmpty)]
         if !key.isEmpty { params["api_key"] = .string(key) }
-        let reply = try await rpc(app, "assistant_save_settings", params)
-        applySettingsPayload(try reply.decoded(AssistantSettingsPayload.self))
+        applySettingsPayload(try await rpcDecoded(app, "assistant_save_settings", params, as: AssistantSettingsPayload.self))
         await loadProviders(app)
-        if let added = providers.first(where: { $0.id == name }) {
-            select(added)
-            persistCurrentSelection(app)
-        }
+        if let added = providers.first(where: { $0.id == name }) { select(added); persistCurrentSelection(app) }
     }
 
     func removeServer(_ name: String, _ app: AppModel) async {
-        guard let reply = try? await rpc(
-            app, "assistant_save_settings", ["drop_server": .string(name)]),
-              let updated = try? reply.decoded(AssistantSettingsPayload.self) else { return }
-        applySettingsPayload(updated)
-        await loadProviders(app)
+        guard let u = try? await rpcDecoded(app, "assistant_save_settings", ["drop_server": .string(name)], as: AssistantSettingsPayload.self) else { return }
+        applySettingsPayload(u); await loadProviders(app)
     }
 
-    /// Read the agents and their models, restoring the last provider/model/effort.
     func loadProviders(_ app: AppModel, fresh: Bool = false) async {
         guard app.isConnected else { return }
-        readingProviders = true
-        defer { readingProviders = false }
-        if !settingsLoaded {
-            await loadSettings(app)
-        }
+        readingProviders = true; defer { readingProviders = false }
+        if !settingsLoaded { await loadSettings(app) }
         do {
-            var params: [String: JSONValue] = [:]
-            if fresh { params["fresh"] = .bool(true) }
-            let reply = try await rpc(app, "assistant_providers", params)
-            let list = try reply.decoded(AssistantProviderList.self)
-            providers = list.merged
-            guard !providers.isEmpty else { return }
-            guard let chosen = provider else {
-                if !sending { restoreInitialProvider(selected: list.selected) }
-                return
-            }
-            guard let updated = providers.first(where: { $0.id == chosen.id }) else {
-                if !sending { select(providers.first) }
-                return
-            }
+            let list = try await rpcDecoded(app, "assistant_providers", fresh ? ["fresh": .bool(true)] : [:], as: AssistantProviderList.self)
+            providers = list.merged; guard !providers.isEmpty else { return }
+            guard let chosen = provider else { if !sending { restoreInitialProvider(selected: list.selected) }; return }
+            guard let updated = providers.first(where: { $0.id == chosen.id }) else { if !sending { select(providers.first) }; return }
             provider = updated
             if !sending {
-                let validModels = updated.isServer ? modelChoices.map(\.name)
-                    : updated.models.map(\.name)
-                if !validModels.isEmpty, !validModels.contains(model) {
-                    model = validModels.first ?? ""
-                    onModelChange()
-                }
+                let valid = (updated.isServer ? modelChoices : updated.models).map(\.name)
+                if !valid.isEmpty, !valid.contains(model) { model = valid[0]; onModelChange() }
             }
         } catch { self.error = msg(error) }
     }
 
     private func restoreInitialProvider(selected: String) {
         let spec = savedModelSpec.isEmpty ? selected : savedModelSpec
-        if !spec.isEmpty, let (match, wanted) = matchingProvider(spec) {
-            select(match, preferredModel: wanted)
-            return
+        if !spec.isEmpty, let m = providers.filter({ spec == $0.id || spec.hasPrefix($0.id + ":") }).max(by: { $0.id.count < $1.id.count }) {
+            let prefix = m.id + ":"
+            select(m, preferredModel: spec.hasPrefix(prefix) ? String(spec.dropFirst(prefix.count)) : ""); return
         }
-        let ranked = providers.sorted { lhs, rhs in
-            func score(_ provider: AssistantProvider) -> Int {
-                switch provider.kind {
-                case "hpc": return provider.models.isEmpty ? 4 : 6
-                case "local": return provider.models.isEmpty ? 2 : 5
-                case "cli": return provider.installed ? 3 : 0
-                default: return provider.hasStoredKey ? 3 : 1
-                }
-            }
-            return score(lhs) > score(rhs)
+        func score(_ p: AssistantProvider) -> Int {
+            switch p.kind { case "hpc": p.models.isEmpty ? 4 : 6; case "local": p.models.isEmpty ? 2 : 5; case "cli": p.installed ? 3 : 0; default: p.hasStoredKey ? 3 : 1 }
         }
-        select(ranked.first ?? providers.first)
+        select(providers.max { score($0) < score($1) } ?? providers.first)
     }
 
-    /// A saved model spec names a provider and a model; a CLI provider's id carries a
-    /// colon of its own ("cli:claude-code"), so match the longest known id prefix.
-    private func matchingProvider(_ spec: String) -> (AssistantProvider, String)? {
-        let matches = providers.filter { spec == $0.id || spec.hasPrefix($0.id + ":") }
-        guard let match = matches.max(by: { $0.id.count < $1.id.count }) else { return nil }
-        let prefix = match.id + ":"
-        let wanted = spec.hasPrefix(prefix) ? String(spec.dropFirst(prefix.count)) : ""
-        return (match, wanted)
-    }
-
-    /// A model as the provider names it: a full name, a short one, or a saved spec's rest.
     private func resolvedModel(_ preferred: String, in p: AssistantProvider) -> String {
         guard !preferred.isEmpty else { return p.defaultModelName }
         let names = p.models.map(\.name)
         if names.contains(preferred) { return preferred }
-        let full = p.id + ":" + preferred
-        if names.contains(full) { return full }
-        if let suffix = names.first(where: { $0.hasSuffix(":" + preferred) }) { return suffix }
-        return preferred
+        if names.contains(p.id + ":" + preferred) { return p.id + ":" + preferred }
+        return names.first { $0.hasSuffix(":" + preferred) } ?? preferred
     }
 
-    func select(_ p: AssistantProvider?, preferredModel: String = "",
-                app: AppModel? = nil, announceSwitch: Bool = true) {
+    func select(_ p: AssistantProvider?, preferredModel: String = "", app: AppModel? = nil, announceSwitch: Bool = true) {
         let changed = provider?.id != p?.id
-        provider = p
-        catalogue = nil
-        apiKey = ""
-        if let p {
-            baseURL = savedAddresses[p.id] ?? p.savedAddress ?? p.address ?? p.baseURL ?? ""
-            model = resolvedModel(preferredModel, in: p)
-            effort = preferredEffort(for: p, choices: pickerEfforts)
-        } else {
-            baseURL = ""
-            model = ""
-            effort = ""
-        }
-        if changed {
-            resetSession(dividerLabel: (announceSwitch && !messages.isEmpty)
-                ? switchLabel(app: app) : nil)
-        }
+        provider = p; catalogue = nil; apiKey = ""
+        if let p { baseURL = savedAddresses[p.id] ?? p.savedAddress ?? p.address ?? p.baseURL ?? ""; model = resolvedModel(preferredModel, in: p); effort = preferredEffort(for: p, choices: pickerEfforts) }
+        else { baseURL = ""; model = ""; effort = "" }
+        if changed { resetSession(dividerLabel: announceSwitch && !messages.isEmpty ? switchLabel(app: app) : nil) }
     }
 
     private func switchLabel(app: AppModel?) -> String {
-        let name = [provider?.label, model.isEmpty ? nil : model].compactMap { $0 }
-            .joined(separator: " · ")
-        if let app {
-            return app.language.text("New session with \(name)", "已切换至新会话：\(name)")
-        }
-        return "New session with \(name)"
+        let name = [provider?.label, model.isEmpty ? nil : model].compactMap { $0 }.joined(separator: " · ")
+        return app?.language.text("New session with \(name)", "已切换至新会话：\(name)") ?? "New session with \(name)"
     }
-
-    private func preferredEffort(for provider: AssistantProvider, choices: [String]) -> String {
+    private func preferredEffort(for p: AssistantProvider, choices: [String]) -> String {
         guard !choices.isEmpty else { return "" }
-        let wanted = provider.isCLI ? savedEffortCLI : savedEffortAPI
-        if choices.contains(wanted) { return wanted }
-        return choices.first ?? ""
+        let wanted = p.isCLI ? savedEffortCLI : savedEffortAPI
+        return choices.contains(wanted) ? wanted : choices[0]
     }
 
-    /// Read what the provider serves now, guarding against stale responses when the
-    /// analyst switches providers quickly.
     func loadModels(_ app: AppModel) async {
         guard let p = provider, p.isServer else { catalogue = nil; return }
-        loadModelsGeneration &+= 1
-        let gen = loadModelsGeneration
-        readingModels = true
-        defer { if gen == loadModelsGeneration { readingModels = false } }
+        loadModelsGeneration &+= 1; let gen = loadModelsGeneration
+        readingModels = true; defer { if gen == loadModelsGeneration { readingModels = false } }
         var params: [String: JSONValue] = ["provider": .string(p.id)]
         if !baseURL.isEmpty { params["base_url"] = .string(baseURL) }
         if !apiKey.isEmpty { params["api_key"] = .string(apiKey) }
         do {
-            let reply = try await rpc(app, "assistant_models", params)
-            var list = try reply.decoded(AssistantModelList.self)
+            var list = try await rpcDecoded(app, "assistant_models", params, as: AssistantModelList.self)
             if list.ok == nil { list.ok = (list.error ?? "").isEmpty }
             if list.provider.isEmpty { list.provider = p.id }
-            guard !Task.isCancelled, gen == loadModelsGeneration, provider?.id == p.id else {
-                return
-            }
+            guard !Task.isCancelled, gen == loadModelsGeneration, provider?.id == p.id else { return }
             catalogue = list
             if !sending, list.ok == true {
                 if !list.models.contains(where: { $0.name == model }) {
-                    if let first = list.models.first(where: { $0.alive != false })
-                        ?? list.models.first {
-                        model = first.name
-                        effort = preferredEffort(for: p, choices: pickerEfforts)
-                    }
-                } else if effort.isEmpty || !pickerEfforts.contains(effort) {
-                    effort = preferredEffort(for: p, choices: pickerEfforts)
-                }
+                    if let first = list.models.first(where: { $0.alive != false }) ?? list.models.first { model = first.name; effort = preferredEffort(for: p, choices: pickerEfforts) }
+                } else if effort.isEmpty || !pickerEfforts.contains(effort) { effort = preferredEffort(for: p, choices: pickerEfforts) }
             }
         } catch {
-            guard !Task.isCancelled, gen == loadModelsGeneration, provider?.id == p.id else {
-                return
-            }
-            catalogue = AssistantModelList(
-                provider: p.id, kind: p.isForwarded ? "hpc" : "server", ok: false,
-                error: msg(error), models: [])
+            guard !Task.isCancelled, gen == loadModelsGeneration, provider?.id == p.id else { return }
+            catalogue = AssistantModelList(provider: p.id, kind: p.isForwarded ? "hpc" : "server", ok: false, error: msg(error))
         }
     }
 
@@ -1424,270 +613,131 @@ final class ChatModel {
         resetSession(dividerLabel: messages.isEmpty ? nil : switchLabel(app: app))
     }
 
-    /// Ends the conversation's bridge-side session and forgets it.
     func resetSession(dividerLabel: String? = nil) {
         let wasSending = sending
-        pollTask?.cancel()
-        pollTask = nil
-        sending = false
-        currentActivity = ""
-        turnStartedAt = nil
+        pollTask?.cancel(); pollTask = nil; sending = false; currentActivity = ""; turnStartedAt = nil
         if let id = sessionID {
-            Task { [weak self] in
-                guard let app = self?.lastApp, let client = self?.lastClient else { return }
-                _ = try? await client.call("assistant_close", ["session_id": .string(id)])
-                _ = app
-            }
+            Task { [weak self] in guard self?.lastApp != nil, let c = self?.lastClient else { return }; _ = try? await c.call("assistant_close", ["session_id": .string(id)]) }
         }
-        sessionID = nil
-        ownRun = nil
-        if wasSending {
-            settleLastReply(markInterrupted: true)
-        }
-        if let label = dividerLabel, !label.isEmpty, messages.last?.role != .divider {
-            messages.append(ChatMessage(role: .divider, text: label))
-            transcriptRevision &+= 1
-        }
+        sessionID = nil; ownRun = nil
+        if wasSending { settleLastReply(markInterrupted: true) }
+        if let label = dividerLabel, !label.isEmpty, messages.last?.role != .divider { messages.append(ChatMessage(role: .divider, text: label)); transcriptRevision &+= 1 }
     }
 
-    /// Drop the bridge session without an RPC (the engine is being disconnected).
     func detach() {
-        pollTask?.cancel()
-        pollTask = nil
-        resumePushWaiters()
-        sending = false
-        currentActivity = ""
-        turnStartedAt = nil
-        sessionID = nil
-        lastClient = nil
-        ownRun = nil
+        pollTask?.cancel(); pollTask = nil; resumePushWaiters()
+        sending = false; currentActivity = ""; turnStartedAt = nil; sessionID = nil; lastClient = nil; ownRun = nil
     }
 
     func newChat(_ app: AppModel? = nil) {
         if let app { saveCurrentSession(app) }
-        resetSession()
-        messages = []
-        pendingAttachments = []
-        archiveID = Self.makeArchiveID()
-        pendingSeedHistory = nil
-        error = nil
-        modelSuggestion = nil
-        pendingNotes = []
-        usageIn = 0
-        usageOut = 0
-        ownRun = nil
-        resetHistoryNavigation()
-        transcriptRevision &+= 1
+        resetSession(); messages = []; pendingAttachments = []; archiveID = Self.makeArchiveID(); pendingSeedHistory = nil
+        error = nil; modelSuggestion = nil; pendingNotes = []; usageIn = 0; usageOut = 0; ownRun = nil
+        resetHistoryNavigation(); transcriptRevision &+= 1
     }
 
-    // MARK: - Composer file & image attachments
+    // MARK: - Attachments & history archive
 
-    private static let imageExtensions: [String: String] = [
-        "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
-        "webp": "image/webp", "gif": "image/gif",
-    ]
+    private static let imageExtensions = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"]
 
     func addFileAttachment(url: URL) {
-        guard url.isFileURL else { return }
-        let path = url.path
-        guard FileManager.default.fileExists(atPath: path),
-              !pendingAttachments.contains(where: { $0.path == path }),
-              pendingAttachments.count < 8 else { return }
-        let ext = url.pathExtension.lowercased()
-        if let mime = Self.imageExtensions[ext] {
-            var dataURL: String? = nil
-            if let raw = try? Data(contentsOf: url), raw.count <= 8 * 1024 * 1024 {
-                dataURL = "data:\(mime);base64," + raw.base64EncodedString()
-            }
-            pendingAttachments.append(AssistantAttachment(
-                kind: .image, name: url.lastPathComponent, path: path,
-                mediaType: mime, dataURL: dataURL))
-        } else {
-            pendingAttachments.append(AssistantAttachment(
-                kind: .file, name: url.lastPathComponent, path: path))
-        }
+        guard url.isFileURL, FileManager.default.fileExists(atPath: url.path), !pendingAttachments.contains(where: { $0.path == url.path }), pendingAttachments.count < 8 else { return }
+        if let mime = Self.imageExtensions[url.pathExtension.lowercased()] {
+            let urlStr = (try? Data(contentsOf: url)).flatMap { $0.count <= 8 * 1024 * 1024 ? "data:\(mime);base64," + $0.base64EncodedString() : nil }
+            pendingAttachments.append(AssistantAttachment(kind: .image, name: url.lastPathComponent, path: url.path, mediaType: mime, dataURL: urlStr))
+        } else { pendingAttachments.append(AssistantAttachment(kind: .file, name: url.lastPathComponent, path: url.path)) }
     }
 
     func addPastedImage(_ image: NSImage, name: String = "pasted-image.png") {
-        guard pendingAttachments.count < 8 else { return }
-        let maxSide: CGFloat = 1600
-        let orig = image.size
-        guard orig.width > 0, orig.height > 0 else { return }
-        let scale = min(1.0, maxSide / max(orig.width, orig.height))
-        let target = NSSize(width: max(1, floor(orig.width * scale)),
-                            height: max(1, floor(orig.height * scale)))
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(target.width), pixelsHigh: Int(target.height),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-        guard let rep else { return }
+        let orig = image.size; guard pendingAttachments.count < 8, orig.width > 0, orig.height > 0 else { return }
+        let scale = min(1.0, 1600 / max(orig.width, orig.height))
+        let target = NSSize(width: max(1, floor(orig.width * scale)), height: max(1, floor(orig.height * scale)))
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(target.width), pixelsHigh: Int(target.height),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
         NSGraphicsContext.saveGraphicsState()
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
-            NSGraphicsContext.current = ctx
-            ctx.imageInterpolation = .high
-            image.draw(in: NSRect(origin: .zero, size: target),
-                       from: NSRect(origin: .zero, size: orig),
-                       operation: .copy, fraction: 1.0)
+            NSGraphicsContext.current = ctx; ctx.imageInterpolation = .high
+            image.draw(in: NSRect(origin: .zero, size: target), from: NSRect(origin: .zero, size: orig), operation: .copy, fraction: 1.0)
         }
         NSGraphicsContext.restoreGraphicsState()
         guard let png = rep.representation(using: .png, properties: [:]) else { return }
-        pendingAttachments.append(AssistantAttachment(
-            kind: .image, name: name, path: nil, mediaType: "image/png",
-            dataURL: "data:image/png;base64," + png.base64EncodedString()))
+        pendingAttachments.append(AssistantAttachment(kind: .image, name: name, path: nil, mediaType: "image/png", dataURL: "data:image/png;base64," + png.base64EncodedString()))
     }
-
-    func removeAttachment(id: UUID) {
-        pendingAttachments.removeAll(where: { $0.id == id })
-    }
-
-    // MARK: - Persistent conversation history, export, regenerate & edit
+    func removeAttachment(id: UUID) { pendingAttachments.removeAll { $0.id == id } }
 
     private func historySeedPayload(from list: [ChatMessage]) -> [[String: JSONValue]] {
-        var turns: [[String: JSONValue]] = []
-        for m in list where m.role == .user || m.role == .assistant {
-            let trimmed = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            turns.append([
-                "role": .string(m.role == .user ? "user" : "assistant"),
-                "text": .string(trimmed),
-            ])
+        list.compactMap { m in
+            guard m.role == .user || m.role == .assistant else { return nil }
+            let t = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : ["role": .string(m.role == .user ? "user" : "assistant"), "text": .string(t)]
         }
-        return turns
     }
 
-    private func archiveMessagesPayload() -> [JSONValue] {
-        messages.compactMap { m -> JSONValue? in
-            let roleStr: String
-            switch m.role {
-            case .user: roleStr = "user"
-            case .assistant: roleStr = "assistant"
-            case .divider: roleStr = "divider"
-            }
-            var obj: [String: JSONValue] = [
-                "role": .string(roleStr), "text": .string(m.text),
-            ]
+    private func exportRecord(_ app: AppModel) -> [String: JSONValue] {
+        let msgs: [JSONValue] = messages.map { m in
+            var obj: [String: JSONValue] = ["role": .string(m.role == .user ? "user" : (m.role == .divider ? "divider" : "assistant")), "text": .string(m.text)]
             if !m.reasoning.isEmpty { obj["reasoning"] = .string(m.reasoning) }
-            if !m.stepItems.isEmpty {
-                obj["steps"] = .array(m.stepItems.map { s in
-                    .object([
-                        "name": .string(s.name), "call": .string(s.callLine),
-                        "error": .bool(s.isError),
-                    ])
-                })
-            }
+            if !m.stepItems.isEmpty { obj["steps"] = .array(m.stepItems.map { .object(["name": .string($0.name), "call": .string($0.callLine), "error": .bool($0.isError)]) }) }
             if !m.figures.isEmpty {
                 obj["figures"] = .array(m.figures.map { f in
-                    var fo: [String: JSONValue] = [
-                        "kind": .string(f.kind), "title": .string(f.title),
-                        "data_url": .string(f.dataURL),
-                    ]
-                    if let path = f.path { fo["path"] = .string(path) }
-                    return .object(fo)
+                    var fo: [String: JSONValue] = ["kind": .string(f.kind), "title": .string(f.title), "data_url": .string(f.dataURL)]
+                    if let p = f.path { fo["path"] = .string(p) }; return .object(fo)
                 })
             }
             return .object(obj)
         }
+        return ["id": .string(archiveID), "provider": .string(provider?.id ?? ""), "model": .string(model),
+                "dataset": .string((app.table?.source as NSString?)?.lastPathComponent ?? ""),
+                "results": .string(resultsRead(app) ?? ""), "usage_in": .int(usageIn), "usage_out": .int(usageOut), "messages": .array(msgs)]
     }
 
     func saveCurrentSession(_ app: AppModel) {
-        guard app.isConnected,
-              messages.contains(where: { $0.role == .user || $0.role == .assistant }) else {
-            return
-        }
-        var params: [String: JSONValue] = [
-            "id": .string(archiveID),
-            "provider": .string(provider?.id ?? ""),
-            "model": .string(model),
-            "dataset": .string((app.table?.source as NSString?)?.lastPathComponent ?? ""),
-            "results": .string(resultsRead(app) ?? ""),
-            "usage_in": .int(usageIn),
-            "usage_out": .int(usageOut),
-            "messages": .array(archiveMessagesPayload()),
-        ]
-        if let firstUser = messages.first(where: {
-            $0.role == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) {
-            let clean = firstUser.text.replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard app.isConnected, messages.contains(where: { $0.role == .user || $0.role == .assistant }) else { return }
+        var params = exportRecord(app)
+        if let first = messages.first(where: { $0.role == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            let clean = first.text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             params["title"] = .string(clean.count > 64 ? String(clean.prefix(61)) + "…" : clean)
         }
         Task { [weak self] in
-            guard let self, let client = app.client else { return }
-            if let reply = try? await client.call("assistant_history_save", params),
-               let saved = try? reply.decoded(AssistantHistorySaveResponse.self) {
-                if let idx = self.savedSessions.firstIndex(where: { $0.id == saved.session.id }) {
-                    self.savedSessions[idx] = saved.session
-                } else {
-                    self.savedSessions.insert(saved.session, at: 0)
-                }
-            }
+            guard let self, let saved = try? await self.rpcDecoded(app, "assistant_history_save", params, as: AssistantHistorySaveResponse.self) else { return }
+            if let idx = self.savedSessions.firstIndex(where: { $0.id == saved.session.id }) { self.savedSessions[idx] = saved.session }
+            else { self.savedSessions.insert(saved.session, at: 0) }
         }
     }
 
     func loadSavedSessions(_ app: AppModel) async {
         guard app.isConnected else { return }
-        loadingHistory = true
-        defer { loadingHistory = false }
-        if let reply = try? await rpc(app, "assistant_history_list"),
-           let res = try? reply.decoded(AssistantHistoryList.self) {
-            savedSessions = res.sessions
-        }
+        loadingHistory = true; defer { loadingHistory = false }
+        if let res = try? await rpcDecoded(app, "assistant_history_list", as: AssistantHistoryList.self) { savedSessions = res.sessions }
     }
 
     func restoreSavedSession(id: String, _ app: AppModel) async {
         guard app.isConnected, !sending else { return }
         saveCurrentSession(app)
         do {
-            let reply = try await rpc(app, "assistant_history_load", ["id": .string(id)])
-            let res = try reply.decoded(AssistantHistoryLoadResponse.self)
-            let rec = res.session
-            resetSession()
-            archiveID = rec.id
-            usageIn = rec.usageIn
-            usageOut = rec.usageOut
-            error = nil
-            modelSuggestion = nil
-            pendingNotes = []
+            let rec = try await rpcDecoded(app, "assistant_history_load", ["id": .string(id)], as: AssistantHistoryLoadResponse.self).session
+            resetSession(); archiveID = rec.id; usageIn = rec.usageIn; usageOut = rec.usageOut
+            error = nil; modelSuggestion = nil; pendingNotes = []
             messages = rec.messages.map { dto in
-                let role: ChatMessage.Role = dto.role == "user" ? .user
-                    : (dto.role == "divider" ? .divider : .assistant)
-                var m = ChatMessage(role: role, text: dto.text)
+                var m = ChatMessage(role: dto.role == "user" ? .user : (dto.role == "divider" ? .divider : .assistant), text: dto.text)
                 if let r = dto.reasoning { m.reasoning = r }
-                if let steps = dto.steps {
-                    m.stepItems = steps.map {
-                        AssistantStep(id: UUID().uuidString,
-                                      name: $0.name.isEmpty ? $0.call : $0.name,
-                                      args: "", output: "", isError: $0.error, completed: true)
-                    }
-                }
+                if let steps = dto.steps { m.stepItems = steps.map { AssistantStep(id: UUID().uuidString, name: $0.name.isEmpty ? $0.call : $0.name, isError: $0.error, completed: true) } }
                 if let figs = dto.figures { m.figures = figs }
                 return m
             }
-            let seeds = historySeedPayload(from: messages)
-            pendingSeedHistory = seeds.isEmpty ? nil : seeds
-            transcriptRevision &+= 1
-        } catch {
-            self.error = msg(error)
-        }
+            let seeds = historySeedPayload(from: messages); pendingSeedHistory = seeds.isEmpty ? nil : seeds; transcriptRevision &+= 1
+        } catch { self.error = msg(error) }
     }
 
     func deleteSavedSession(id: String, _ app: AppModel) async {
         guard app.isConnected else { return }
         _ = try? await rpc(app, "assistant_history_delete", ["id": .string(id)])
-        savedSessions.removeAll(where: { $0.id == id })
+        savedSessions.removeAll { $0.id == id }
     }
 
-    private func exportRecord(_ app: AppModel) -> [String: JSONValue] {
-        [
-            "id": .string(archiveID),
-            "provider": .string(provider?.id ?? ""),
-            "model": .string(model),
-            "dataset": .string((app.table?.source as NSString?)?.lastPathComponent ?? ""),
-            "results": .string(resultsRead(app) ?? ""),
-            "usage_in": .int(usageIn),
-            "usage_out": .int(usageOut),
-            "messages": .array(archiveMessagesPayload()),
-        ]
+    private func pickExportURL(name: String, type: UTType) -> URL? {
+        let p = NSSavePanel(); p.nameFieldStringValue = name; p.allowedContentTypes = [type]; p.canCreateDirectories = true
+        return p.runModal() == .OK ? p.url : nil
     }
 
     func exportMarkdown(_ app: AppModel) {
@@ -1695,446 +745,225 @@ final class ChatModel {
         let record = exportRecord(app)
         Task {
             do {
-                let reply = try await rpc(app, "assistant_history_export",
-                                          ["record": .object(record)])
-                let res = try reply.decoded(AssistantHistoryExportResponse.self)
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = "normet_chat_\(archiveID).md"
-                panel.allowedContentTypes = [.plainText]
-                panel.canCreateDirectories = true
-                if panel.runModal() == .OK, let url = panel.url {
+                let res = try await rpcDecoded(app, "assistant_history_export", ["record": .object(record)], as: AssistantHistoryExportResponse.self)
+                if let url = pickExportURL(name: "normet_chat_\(archiveID).md", type: .plainText) {
                     try res.markdown.write(to: url, atomically: true, encoding: .utf8)
-                    appendSystemNote(app.language.text(
-                        "Exported conversation to \(url.lastPathComponent).",
-                        "已将对话导出为 \(url.lastPathComponent)。"))
+                    appendSystemNote(app.language.text("Exported conversation to \(url.lastPathComponent).", "已将对话导出为 \(url.lastPathComponent)。"))
                 }
-            } catch {
-                self.error = msg(error)
-            }
+            } catch { self.error = msg(error) }
         }
     }
 
     func exportBundle(_ app: AppModel) {
-        guard !messages.isEmpty else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "normet_chat_\(archiveID).zip"
-        panel.allowedContentTypes = [.zip]
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard !messages.isEmpty, let url = pickExportURL(name: "normet_chat_\(archiveID).zip", type: .zip) else { return }
         let record = exportRecord(app)
         Task {
             do {
-                let reply = try await rpc(app, "assistant_history_export_bundle", [
-                    "path": .string(url.path), "record": .object(record),
-                ])
-                let res = try reply.decoded(AssistantHistoryBundleResponse.self)
+                let res = try await rpcDecoded(app, "assistant_history_export_bundle", ["path": .string(url.path), "record": .object(record)], as: AssistantHistoryBundleResponse.self)
                 appendSystemNote(res.figures > 0
-                    ? app.language.text(
-                        "Exported bundle \(url.lastPathComponent) (\(res.figures) figure(s)).",
-                        "已打包导出 \(url.lastPathComponent)（含 \(res.figures) 张图像）。")
-                    : app.language.text("Exported bundle \(url.lastPathComponent).",
-                                        "已打包导出 \(url.lastPathComponent)。"))
-            } catch {
-                self.error = msg(error)
-            }
+                    ? app.language.text("Exported bundle \(url.lastPathComponent) (\(res.figures) figure(s)).", "已打包导出 \(url.lastPathComponent)（含 \(res.figures) 张图像）。")
+                    : app.language.text("Exported bundle \(url.lastPathComponent).", "已打包导出 \(url.lastPathComponent)。"))
+            } catch { self.error = msg(error) }
         }
     }
 
-    /// Remove the trailing assistant reply and resend the last user prompt on a cleanly
-    /// re-seeded session so the model never sees the discarded draft.
-    func regenerateLastReply(_ app: AppModel) {
-        guard !sending,
-              let uIdx = messages.lastIndex(where: { $0.role == .user }) else { return }
-        let prompt = messages[uIdx].text
-        let prior = Array(messages[..<uIdx])
-        messages = prior
-        let seeds = historySeedPayload(from: prior)
-        pendingSeedHistory = seeds.isEmpty ? nil : seeds
-        resetSession()
-        send(app, prompt, typed: false)
+    private func rewind(to index: Int) {
+        let prior = Array(messages[..<index]); messages = prior
+        let seeds = historySeedPayload(from: prior); pendingSeedHistory = seeds.isEmpty ? nil : seeds; resetSession()
     }
-
-    /// Rewind the conversation to a prior user message, putting its text back in `draft`.
+    func regenerateLastReply(_ app: AppModel) {
+        guard !sending, let u = messages.lastIndex(where: { $0.role == .user }) else { return }
+        let prompt = messages[u].text; rewind(to: u); send(app, prompt, typed: false)
+    }
     func editAndResend(messageID: UUID) {
-        guard !sending,
-              let idx = messages.firstIndex(where: { $0.id == messageID && $0.role == .user })
-        else { return }
-        draft = messages[idx].text
-        let prior = Array(messages[..<idx])
-        messages = prior
-        let seeds = historySeedPayload(from: prior)
-        pendingSeedHistory = seeds.isEmpty ? nil : seeds
-        resetSession()
-        transcriptRevision &+= 1
+        guard !sending, let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .user }) else { return }
+        draft = messages[i].text; rewind(to: i); transcriptRevision &+= 1
     }
 
     func stop(_ app: AppModel) {
         guard sending else { return }
         currentActivity = app.language.text("Stopping…", "正在停止…")
         guard let id = sessionID else {
-            // Stop arrived while `assistant_start` is still in flight.
-            cancelBeforeStart = true
-            pollTask?.cancel()
-            pollTask = nil
-            sending = false
-            currentActivity = ""
-            turnStartedAt = nil
-            settleLastReply(markInterrupted: true)
-            return
+            cancelBeforeStart = true; pollTask?.cancel(); pollTask = nil
+            sending = false; currentActivity = ""; turnStartedAt = nil; settleLastReply(markInterrupted: true); return
         }
-        Task { [weak self] in
-            do {
-                _ = try await self?.rpc(app, "assistant_cancel", ["session_id": .string(id)])
-            } catch {
-                self?.currentActivity = ""
-            }
-        }
+        Task { [weak self] in do { _ = try await self?.rpc(app, "assistant_cancel", ["session_id": .string(id)]) } catch { self?.currentActivity = "" } }
     }
 
     func setMode(_ app: AppModel) {
         guard let id = sessionID else { return }
-        Task {
-            _ = try? await rpc(app, "assistant_set_mode", [
-                "session_id": .string(id), "auto": .bool(auto), "arbiter": .bool(arbiter),
-            ])
-        }
+        Task { _ = try? await rpc(app, "assistant_set_mode", ["session_id": .string(id), "auto": .bool(auto), "arbiter": .bool(arbiter)]) }
     }
-
-    /// Push fresh window context to an idle session so the backend never lags behind edits.
     func syncContext(_ app: AppModel) {
         guard let id = sessionID, !sending else { return }
-        Task {
-            _ = try? await rpc(app, "assistant_context", [
-                "session_id": .string(id), "context": context(app),
-            ])
-        }
+        Task { _ = try? await rpc(app, "assistant_context", ["session_id": .string(id), "context": context(app)]) }
     }
-
     func contextLabel(_ app: AppModel) -> String {
-        var parts: [String] = []
-        if let table = app.table {
-            parts.append(app.language.text("Table: ", "表格：") + (table.source as NSString).lastPathComponent)
-        } else {
-            parts.append(app.language.text("Table: none", "表格：无"))
-        }
-        parts.append(app.language.text("target: ", "目标：")
-                     + (app.target.isEmpty ? app.language.text("none", "无") : app.target))
-        if let run = app.runArchive {
-            parts.append(app.language.text("run: ", "运行：") + (run as NSString).lastPathComponent)
-        }
+        let L = app.language
+        var parts = [app.table.map { L.text("Table: ", "表格：") + ($0.source as NSString).lastPathComponent } ?? L.text("Table: none", "表格：无"),
+                     L.text("target: ", "目标：") + (app.target.isEmpty ? L.text("none", "无") : app.target)]
+        if let run = app.runArchive { parts.append(L.text("run: ", "运行：") + (run as NSString).lastPathComponent) }
         return parts.joined(separator: " · ")
     }
-
-    func resultsRead(_ app: AppModel) -> String? {
-        if let own = ownRun, app.resultsChanges == seenChanges {
-            return own.path
-        }
-        return app.normalisedPath
-    }
-
-    func lookAtResults(_ app: AppModel) {
-        guard app.resultsChanges != seenChanges else { return }
-        seenChanges = app.resultsChanges
-        ownRun = nil
-    }
-
-    func take(_ fit: AssistantFit, _ app: AppModel) {
-        ownRun = fit
-        if auto, fit.isRunArchive, !fit.path.isEmpty {
-            app.chooseRun(fit.path)
-            seenChanges = app.resultsChanges
-        }
-    }
-
+    func resultsRead(_ app: AppModel) -> String? { (ownRun != nil && app.resultsChanges == seenChanges) ? ownRun?.path : app.normalisedPath }
+    func lookAtResults(_ app: AppModel) { guard app.resultsChanges != seenChanges else { return }; seenChanges = app.resultsChanges; ownRun = nil }
+    func take(_ fit: AssistantFit, _ app: AppModel) { ownRun = fit; if auto, fit.isRunArchive, !fit.path.isEmpty { app.chooseRun(fit.path); seenChanges = app.resultsChanges } }
     func isActive(_ fit: AssistantFit, _ app: AppModel) -> Bool {
-        if fit.isRunArchive {
-            return fit.path == app.runArchive
-                || (app.runArchive == nil && fit.path == app.latestRun)
-        }
-        if fit.path == app.tablePath { return true }
-        if fit.path == app.normalisedPath { return true }
-        return false
+        fit.isRunArchive ? (fit.path == app.runArchive || (app.runArchive == nil && fit.path == app.latestRun)) : (fit.path == app.tablePath || fit.path == app.normalisedPath)
     }
 
     // MARK: - Card actions & receipts
 
-    /// Apply a recommended set-up: the target and the predictor ticks. An analyst's
-    /// Apply trains at once; full automatic's card leaves the fit to the chain's own
-    /// `train` step, so the same set-up is never fitted twice.
+    private func editMessage(_ id: UUID, _ body: (inout ChatMessage) -> Void) {
+        if let idx = messages.firstIndex(where: { $0.id == id }) { body(&messages[idx]) }
+    }
+
     func applyProposal(messageID: UUID, index: Int, _ app: AppModel, train: Bool = true) {
-        guard let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-              messages[mIdx].proposals.indices.contains(index) else { return }
-        let proposal = messages[mIdx].proposals[index]
-        messages[mIdx].proposals[index].applied = true
-        messages[mIdx].proposals[index].appliedTarget = proposal.target
-        let target = proposal.target.isEmpty ? app.target : proposal.target
-        if !target.isEmpty { app.target = target }
-        let calendar = Set(AppModel.calendarVariables)
-        let wanted = Set(proposal.predictors).subtracting([target])
-        app.covariates = wanted.subtracting(calendar)
-        let calendarPicks = wanted.intersection(calendar)
-        if !calendarPicks.isEmpty { app.timeVariables = calendarPicks }
+        var captured: AssistantProposal?
+        editMessage(messageID) { m in
+            guard m.proposals.indices.contains(index) else { return }
+            captured = m.proposals[index]; m.proposals[index].applied = true; m.proposals[index].appliedTarget = m.proposals[index].target
+        }
+        guard let p = captured else { return }
+        let target = p.target.isEmpty ? app.target : p.target; if !target.isEmpty { app.target = target }
+        let cal = Set(AppModel.calendarVariables), wanted = Set(p.predictors).subtracting([target])
+        app.covariates = wanted.subtracting(cal); let calPicks = wanted.intersection(cal); if !calPicks.isEmpty { app.timeVariables = calPicks }
         app.panel = .model
-        let actor = proposal.carriedOut ? "carried out" : "applied"
-        if train {
-            Task { await app.runTrain() }
-            pendingNotes.append(app.language.text(
-                "[The set-up was \(actor): target \(target); predictors "
-                    + proposal.predictors.joined(separator: ", ") + "; training started.]",
-                "[已\(proposal.carriedOut ? "自动" : "")应用建模设置：目标 \(target)；预测变量 "
-                    + proposal.predictors.joined(separator: "、") + "；训练已开始。]"))
-        } else {
-            pendingNotes.append(app.language.text(
-                "[The set-up was \(actor): target \(target); predictors "
-                    + proposal.predictors.joined(separator: ", ")
-                    + "; the chain's train step fits it.]",
-                "[已\(proposal.carriedOut ? "自动" : "")应用建模设置：目标 \(target)；预测变量 "
-                    + proposal.predictors.joined(separator: "、") + "；由流程的训练步骤拟合。]"))
-        }
+        let actor = p.carriedOut ? "carried out" : "applied", autoZH = p.carriedOut ? "自动" : ""
+        let predEN = p.predictors.joined(separator: ", "), predZH = p.predictors.joined(separator: "、")
+        if train { Task { await app.runTrain() } }
+        let suffixEN = train ? "training started." : "the chain's train step fits it."
+        let suffixZH = train ? "训练已开始。" : "由流程的训练步骤拟合。"
+        pendingNotes.append(app.language.text("[The set-up was \(actor): target \(target); predictors \(predEN); \(suffixEN)]", "[已\(autoZH)应用建模设置：目标 \(target)；预测变量 \(predZH)；\(suffixZH)]"))
     }
 
-    /// Apply factor names where a backend's naming tool emitted them. Normet has no
-    /// naming tool, so this runs only when one is ported; the RPC would say so.
     func applyNames(messageID: UUID, index: Int, _ app: AppModel) {
-        guard let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-              messages[mIdx].namesProposals.indices.contains(index) else { return }
-        let prop = messages[mIdx].namesProposals[index]
-        messages[mIdx].namesProposals[index].applyError = nil
+        var captured: AssistantNamesProposal?
+        editMessage(messageID) { if $0.namesProposals.indices.contains(index) { captured = $0.namesProposals[index]; $0.namesProposals[index].applyError = nil } }
+        guard let prop = captured else { return }
         Task {
             do {
-                var params: [String: JSONValue] = [
-                    "results": .string(prop.results),
-                    "names": .array(prop.names.map { .string($0) }),
-                ]
+                var params: [String: JSONValue] = ["results": .string(prop.results), "names": .array(prop.names.map { .string($0) })]
                 if let sid = sessionID { params["session_id"] = .string(sid) }
-                let answer = try await rpc(app, "assistant_apply_names", params)
-                let target = answer["results"]?.stringValue ?? prop.results
-                if let idx = messages.firstIndex(where: { $0.id == messageID }),
-                   messages[idx].namesProposals.indices.contains(index) {
-                    messages[idx].namesProposals[index].applied = true
-                    messages[idx].namesProposals[index].appliedPath = target
-                }
-                ownRun = AssistantFit(path: target, kind: "run", summary: target,
-                                       derivedFrom: prop.results)
-                pendingNotes.append(
-                    "[The analyst applied the proposed factor names: \(prop.names.joined(separator: ", ")).]")
-            } catch {
-                if let idx = messages.firstIndex(where: { $0.id == messageID }),
-                   messages[idx].namesProposals.indices.contains(index) {
-                    messages[idx].namesProposals[index].applyError = msg(error)
-                }
-            }
+                let target = (try await rpc(app, "assistant_apply_names", params)).s("results") ?? prop.results
+                editMessage(messageID) { if $0.namesProposals.indices.contains(index) { $0.namesProposals[index].applied = true; $0.namesProposals[index].appliedPath = target } }
+                ownRun = AssistantFit(path: target, kind: "run", summary: target, derivedFrom: prop.results)
+                pendingNotes.append("[The analyst applied the proposed factor names: \(prop.names.joined(separator: ", ")).]")
+            } catch { editMessage(messageID) { if $0.namesProposals.indices.contains(index) { $0.namesProposals[index].applyError = msg(error) } } }
         }
     }
 
-    /// Write a report interpretation where a backend's interpretation tool emitted one.
     func applyInterpretation(messageID: UUID, index: Int, _ app: AppModel) {
-        guard let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-              messages[mIdx].interpretations.indices.contains(index) else { return }
-        let prop = messages[mIdx].interpretations[index]
-        messages[mIdx].interpretations[index].applyError = nil
+        var captured: AssistantInterpretationProposal?
+        editMessage(messageID) { if $0.interpretations.indices.contains(index) { captured = $0.interpretations[index]; $0.interpretations[index].applyError = nil } }
+        guard let prop = captured else { return }
         Task {
             do {
-                var params: [String: JSONValue] = [
-                    "results": .string(prop.results), "text": .string(prop.text),
-                    "lang": .string(prop.lang), "model": .string(model),
-                    "provider": .string(provider?.id ?? ""),
-                ]
+                var params: [String: JSONValue] = ["results": .string(prop.results), "text": .string(prop.text), "lang": .string(prop.lang),
+                                                   "model": .string(model), "provider": .string(provider?.id ?? "")]
                 if let sid = sessionID { params["session_id"] = .string(sid) }
                 _ = try await rpc(app, "assistant_apply_interpretation", params)
-                if let idx = messages.firstIndex(where: { $0.id == messageID }),
-                   messages[idx].interpretations.indices.contains(index) {
-                    messages[idx].interpretations[index].applied = true
-                }
+                editMessage(messageID) { if $0.interpretations.indices.contains(index) { $0.interpretations[index].applied = true } }
                 pendingNotes.append("[The analyst wrote the Interpretation section into the report.]")
-            } catch {
-                if let idx = messages.firstIndex(where: { $0.id == messageID }),
-                   messages[idx].interpretations.indices.contains(index) {
-                    messages[idx].interpretations[index].applyError = msg(error)
-                }
-            }
+            } catch { editMessage(messageID) { if $0.interpretations.indices.contains(index) { $0.interpretations[index].applyError = msg(error) } } }
         }
     }
 
-    /// Stage a reference-profile constraint into the model form. Normet's model has no
-    /// reference profiles, so the card records the proposal and leaves the form as is.
     func applyConstraints(messageID: UUID, index: Int, _ app: AppModel) {
-        guard let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-              messages[mIdx].constraintProposals.indices.contains(index) else { return }
-        let prop = messages[mIdx].constraintProposals[index]
-        messages[mIdx].constraintProposals[index].applied = true
+        var captured: AssistantConstraintsProposal?
+        editMessage(messageID) { if $0.constraintProposals.indices.contains(index) { captured = $0.constraintProposals[index]; $0.constraintProposals[index].applied = true } }
+        guard let prop = captured else { return }
         app.panel = .model
-        pendingNotes.append(
-            "[The analyst staged reference constraints \(prop.spec) (a-value \(String(format: "%g", prop.aValue))).]")
+        pendingNotes.append("[The analyst staged reference constraints \(prop.spec) (a-value \(String(format: "%g", prop.aValue))).]")
     }
 
     func applyOpening(messageID: UUID, index: Int, path: String, _ app: AppModel) {
         guard FileManager.default.fileExists(atPath: path) else {
-            if let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-               messages[mIdx].openings.indices.contains(index) {
-                messages[mIdx].openings[index].openError = app.language.text(
-                    "File not found: \(path)", "未找到文件：\(path)")
-            }
-            return
+            editMessage(messageID) { if $0.openings.indices.contains(index) { $0.openings[index].openError = app.language.text("File not found: \(path)", "未找到文件：\(path)") } }; return
         }
-        if let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-           messages[mIdx].openings.indices.contains(index) {
-            messages[mIdx].openings[index].applied = true
-            messages[mIdx].openings[index].openError = nil
-        }
-        let short = (path as NSString).lastPathComponent
-        pendingNotes.append("[The analyst opened \(short) on screen.]")
+        editMessage(messageID) { if $0.openings.indices.contains(index) { $0.openings[index].applied = true; $0.openings[index].openError = nil } }
+        pendingNotes.append("[The analyst opened \((path as NSString).lastPathComponent) on screen.]")
         openFile(path, app)
     }
 
-    /// The extensions the window itself opens; anything else is revealed in Finder.
-    static let openableExtensions: Set<String> = [
-        "json", "joblib", "csv", "tsv", "xlsx", "xls", "parquet", "feather",
-    ]
-
-    /// Open a file the assistant named: a session goes through the app's restore path,
-    /// a run archive becomes the archive the run-archive steps read, a result table is
-    /// read by the series panels, and a data table is opened as one.
+    static let openableExtensions: Set<String> = ["json", "joblib", "csv", "tsv", "xlsx", "xls", "parquet", "feather"]
     func openFile(_ path: String, _ app: AppModel) {
-        guard FileManager.default.fileExists(atPath: path) else {
-            self.error = app.language.text("File not found: \(path)", "文件不存在：\(path)")
-            return
-        }
+        guard FileManager.default.fileExists(atPath: path) else { error = app.language.text("File not found: \(path)", "文件不存在：\(path)"); return }
         switch (path as NSString).pathExtension.lowercased() {
-        case "json":
-            Task { await app.loadSession(from: path) }
-        case "joblib":
-            app.chooseRun(path)
-            app.panel = .pdp
-        case "csv", "tsv":
-            Task { await app.readResult(path) }
-            app.panel = .normalise
-        case "xlsx", "xls", "parquet", "feather":
-            Task { await app.load(path: path) }
-            app.panel = .data
-        default:
-            revealInFinder(path)
+        case "json": Task { await app.loadSession(from: path) }
+        case "joblib": app.chooseRun(path); app.panel = .pdp
+        case "csv", "tsv": Task { await app.readResult(path) }; app.panel = .normalise
+        case "xlsx", "xls", "parquet", "feather": Task { await app.load(path: path) }; app.panel = .data
+        default: revealInFinder(path)
         }
     }
 
-    func recordSaveReceipt(messageID: UUID, index: Int, folder: String,
-                           writtenCount: Int, note: String, automatic: Bool = false,
-                           app: AppModel) {
-        if let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-           messages[mIdx].saves.indices.contains(index) {
-            messages[mIdx].saves[index].applied = true
-            messages[mIdx].saves[index].isSaving = false
-            messages[mIdx].saves[index].saveError = nil
-            messages[mIdx].saves[index].savedNote = note
-            messages[mIdx].saves[index].savedFolder = folder
+    func recordSaveReceipt(messageID: UUID, index: Int, folder: String, writtenCount: Int, note: String, automatic: Bool = false, app: AppModel) {
+        editMessage(messageID) { m in
+            guard m.saves.indices.contains(index) else { return }
+            m.saves[index].applied = true; m.saves[index].isSaving = false; m.saves[index].saveError = nil
+            m.saves[index].savedNote = note; m.saves[index].savedFolder = folder
         }
-        let actorEN = automatic ? "Automatically" : "The analyst"
-        let actorZH = automatic ? "已自动" : "分析者"
-        pendingNotes.append(app.language.text(
-            "[\(actorEN) saved \(writtenCount) file(s) into \(folder).]",
-            "[\(actorZH)保存了 \(writtenCount) 个文件到 \(folder)。]"))
+        pendingNotes.append(app.language.text("[\(automatic ? "Automatically" : "The analyst") saved \(writtenCount) file(s) into \(folder).]",
+                                              "[\(automatic ? "已自动" : "分析者")保存了 \(writtenCount) 个文件到 \(folder)。]"))
         transcriptRevision &+= 1
     }
 
     func retryAutoSave(messageID: UUID, index: Int, _ app: AppModel) {
-        guard let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-              messages[mIdx].saves.indices.contains(index) else { return }
-        let save = messages[mIdx].saves[index]
-        guard !save.autoFolder.isEmpty else { return }
-        Task {
-            await performAutoSave(messageID: messageID, index: index,
-                                  save: save, folder: save.autoFolder, app: app)
-        }
+        guard let m = messages.first(where: { $0.id == messageID }), m.saves.indices.contains(index), !m.saves[index].autoFolder.isEmpty else { return }
+        let save = m.saves[index]
+        Task { await performAutoSave(messageID: messageID, index: index, save: save, folder: save.autoFolder, app: app) }
     }
 
-    /// Make a run archive the one the run-archive steps read, or a result file the
-    /// one the series panels show.
     func makeFitActive(_ fit: AssistantFit, _ app: AppModel) {
-        ownRun = fit
-        seenChanges = app.resultsChanges
-        let short = (fit.path as NSString).lastPathComponent
+        ownRun = fit; seenChanges = app.resultsChanges; let short = (fit.path as NSString).lastPathComponent
         if fit.isRunArchive {
-            app.chooseRun(fit.path)
-            app.panel = .pdp
-            pendingNotes.append(app.language.text(
-                "[The analyst made \(short) the run archive the steps read.]",
-                "[分析者已将 \(short) 设为各步骤读取的运行档案。]"))
+            app.chooseRun(fit.path); app.panel = .pdp
+            pendingNotes.append(app.language.text("[The analyst made \(short) the run archive the steps read.]", "[分析者已将 \(short) 设为各步骤读取的运行档案。]"))
         } else {
             openFile(fit.path, app)
-            pendingNotes.append(app.language.text(
-                "[The analyst showed \(short) on screen.]",
-                "[分析者在窗口中显示了 \(short)。]"))
+            pendingNotes.append(app.language.text("[The analyst showed \(short) on screen.]", "[分析者在窗口中显示了 \(short)。]"))
         }
     }
 
     func updateSaveFolder(_ folder: String, _ app: AppModel) {
-        let clean = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        saveFolder = clean
-        saveSettings(app, ["save_folder": .string(clean)])
+        saveFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines); saveSettings(app, ["save_folder": .string(saveFolder)])
     }
-
     func appendSystemNote(_ text: String) {
-        if let last = messages.indices.last, messages[last].role == .assistant {
-            messages[last].notes.append(text)
-        } else {
-            messages.append(ChatMessage(role: .divider, text: text))
-        }
+        if let last = messages.indices.last, messages[last].role == .assistant { messages[last].notes.append(text) }
+        else { messages.append(ChatMessage(role: .divider, text: text)) }
         transcriptRevision &+= 1
     }
 
     // MARK: - Session & push-driven streaming turn
 
-    private func rpc(_ app: AppModel, _ method: String,
-                     _ params: [String: JSONValue] = [:],
-                     timeout: TimeInterval = 300) async throws -> JSONValue {
+    private func rpc(_ app: AppModel, _ method: String, _ params: [String: JSONValue] = [:], timeout: TimeInterval = 300) async throws -> JSONValue {
         guard let client = app.client else { throw BridgeError.notStarted }
         return try await client.call(method, params, timeout: timeout)
     }
+    private func rpcDecoded<T: Decodable>(_ app: AppModel, _ method: String, _ params: [String: JSONValue] = [:], as type: T.Type) async throws -> T {
+        try (try await rpc(app, method, params)).decoded(type)
+    }
 
     private func context(_ app: AppModel) -> JSONValue {
-        var table: [String: JSONValue] = [:]
-        if let summary = app.table {
-            table["name"] = .string((summary.source as NSString).lastPathComponent)
-            table["path"] = .string(app.tablePath ?? summary.source)
-            table["rows"] = .int(summary.rows)
-            table["columns"] = .array(summary.columns.map { .string($0) })
+        let table: [String: JSONValue] = app.table.map {
+            ["name": .string(($0.source as NSString).lastPathComponent), "path": .string(app.tablePath ?? $0.source),
+             "rows": .int($0.rows), "columns": .array($0.columns.map { .string($0) })]
+        } ?? [:]
+        var ctx: [String: JSONValue] = ["table": .object(table), "target": .string(app.target),
+                                        "predictors": .array(app.predictorList.map { .string($0) }),
+                                        "backend": .string(app.backend), "ui_lang": .string(app.language.rawValue)]
+        if let p = app.tablePath { ctx["data"] = .string(p) }
+        if let r = app.runArchive { ctx["run"] = .string(r) }
+        if let res = app.normalisedPath { ctx["results"] = .string(res) }
+        if let pan = app.panel { ctx["panel"] = .string(pan.rawValue) }
+        if let t = app.table {
+            let span = t.start.flatMap { s in t.end.map { ", \(s) → \($0)" } } ?? ""
+            ctx["dataset_summary"] = .string("\(t.rows) rows, \(t.columns.count) columns\(span)")
         }
-        var ctx: [String: JSONValue] = [
-            "table": .object(table),
-            "target": .string(app.target),
-            "predictors": .array(app.predictorList.map { .string($0) }),
-            "backend": .string(app.backend),
-            "ui_lang": .string(app.language.rawValue),
-        ]
-        if let path = app.tablePath { ctx["data"] = .string(path) }
-        if let run = app.runArchive { ctx["run"] = .string(run) }
-        if let result = app.normalisedPath { ctx["results"] = .string(result) }
-        if let panel = app.panel { ctx["panel"] = .string(panel.rawValue) }
-
-        var bits: [String] = []
-        if let table = app.table {
-            bits.append("\(table.rows) rows, \(table.columns.count) columns")
-            if let start = table.start, let end = table.end { bits.append("\(start) → \(end)") }
-        }
-        if !bits.isEmpty { ctx["dataset_summary"] = .string(bits.joined(separator: ", ")) }
-        if let result = resultsRead(app) {
-            ctx["results_summary"] = .string(
-                app.language.text("normalised results ", "归一化结果 ")
-                    + (result as NSString).lastPathComponent)
-        }
-        // A list of the running job records, as normet_assistant.state_parts reads
-        // them; a bare count loses the job's name in the model's state line.
-        var activeJobs: [JSONValue] = []
-        if let job = app.job, !job.isFinished {
-            activeJobs.append(.object([
-                "id": .string(job.id),
-                "kind": .string(job.label.isEmpty ? job.state : job.label),
-            ]))
-        }
-        if !activeJobs.isEmpty { ctx["active_jobs"] = .array(activeJobs) }
-        if let scan = app.currentResultPath, app.decompositionPath == scan {
-            ctx["scan_summary"] = .string((scan as NSString).lastPathComponent)
-        }
+        if let res = resultsRead(app) { ctx["results_summary"] = .string(app.language.text("normalised results ", "归一化结果 ") + (res as NSString).lastPathComponent) }
+        if let job = app.job, !job.isFinished { ctx["active_jobs"] = .array([.object(["id": .string(job.id), "kind": .string(job.label.isEmpty ? job.state : job.label)])]) }
+        if let scan = app.currentResultPath, app.decompositionPath == scan { ctx["scan_summary"] = .string((scan as NSString).lastPathComponent) }
         return .object(ctx)
     }
 
@@ -2142,358 +971,182 @@ final class ChatModel {
         lastApp = app
         if let id = sessionID, lastClient === app.client { return id }
         sessionID = nil
-        guard let p = provider else {
-            throw BridgeError.failed(app.language.text(
-                "No provider selected.", "未选择智能体或模型提供方。"))
-        }
-        persistCurrentSelection(app)
-        persistProviderConnection(app)
-        var params: [String: JSONValue] = [
-            "provider": .string(p.id),
-            "model": .string(model),
-            "effort": .string(effort),
-            "context": context(app),
-            "auto": .bool(auto),
-            "arbiter": .bool(arbiter),
-        ]
-        if p.isServer {
-            if !apiKey.isEmpty { params["api_key"] = .string(apiKey) }
-            if !baseURL.isEmpty { params["base_url"] = .string(baseURL) }
-        }
-        if let seeds = pendingSeedHistory, !seeds.isEmpty {
-            params["history"] = .array(seeds.map { .object($0) })
-        }
-        let reply = try await rpc(app, "assistant_start", params)
-        let started = try reply.decoded(SessionStart.self)
+        guard let p = provider else { throw BridgeError.failed(app.language.text("No provider selected.", "未选择智能体或模型提供方。")) }
+        persistCurrentSelection(app); persistProviderConnection(app)
+        var params: [String: JSONValue] = ["provider": .string(p.id), "model": .string(model), "effort": .string(effort),
+                                           "context": context(app), "auto": .bool(auto), "arbiter": .bool(arbiter)]
+        if p.isServer { if !apiKey.isEmpty { params["api_key"] = .string(apiKey) }; if !baseURL.isEmpty { params["base_url"] = .string(baseURL) } }
+        if let seeds = pendingSeedHistory, !seeds.isEmpty { params["history"] = .array(seeds.map { .object($0) }) }
+        let started = try await rpcDecoded(app, "assistant_start", params, as: SessionStart.self)
         pendingSeedHistory = nil
         if Task.isCancelled || cancelBeforeStart {
             cancelBeforeStart = false
-            Task { [weak self] in
-                _ = try? await self?.rpc(app, "assistant_close",
-                                          ["session_id": .string(started.sessionID)])
-            }
+            Task { [weak self] in _ = try? await self?.rpc(app, "assistant_close", ["session_id": .string(started.sessionID)]) }
             throw CancellationError()
         }
-        lastClient = app.client
-        sessionID = started.sessionID
-        // Re-sync modes in case Auto/Arbiter changed while `assistant_start` ran.
-        setMode(app)
+        lastClient = app.client; sessionID = started.sessionID; setMode(app)
         return started.sessionID
     }
 
     func send(_ app: AppModel, _ text: String, typed: Bool = true) {
-        let rawPrompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let attachments = typed ? pendingAttachments : []
-        let prompt = rawPrompt.isEmpty && !attachments.isEmpty
-            ? app.language.text("Please inspect the attached item(s).", "请查看并分析所附内容。")
-            : rawPrompt
+        let rawPrompt = text.trimmingCharacters(in: .whitespacesAndNewlines), attachments = typed ? pendingAttachments : []
+        let prompt = rawPrompt.isEmpty && !attachments.isEmpty ? app.language.text("Please inspect the attached item(s).", "请查看并分析所附内容。") : rawPrompt
         guard !prompt.isEmpty, !sending else { return }
-        error = nil
-        modelSuggestion = nil
-        cancelBeforeStart = false
-        if typed {
-            pendingAttachments = []
-            if !rawPrompt.isEmpty { recordTyped(rawPrompt, app) }
-        }
+        error = nil; modelSuggestion = nil; cancelBeforeStart = false
+        if typed { pendingAttachments = []; if !rawPrompt.isEmpty { recordTyped(rawPrompt, app) } }
         lookAtResults(app)
-        var userMsg = ChatMessage(role: .user, text: prompt)
-        userMsg.attachments = attachments
-        messages.append(userMsg)
-        messages.append(ChatMessage(role: .assistant))
-        transcriptRevision &+= 1
-        let notesToSend = pendingNotes
-        pendingNotes = []
-        sending = true
-        turnStartedAt = Date()
-        currentActivity = app.language.text("Thinking…", "思考中…")
-        pollTask = Task { await self.run(app, prompt, notes: notesToSend, attachments: attachments) }
+        var userMsg = ChatMessage(role: .user, text: prompt); userMsg.attachments = attachments
+        messages.append(userMsg); messages.append(ChatMessage(role: .assistant)); transcriptRevision &+= 1
+        let notes = pendingNotes; pendingNotes = []
+        sending = true; turnStartedAt = Date(); currentActivity = app.language.text("Thinking…", "思考中…")
+        pollTask = Task { await self.run(app, prompt, notes: notes, attachments: attachments) }
     }
 
-    private func run(_ app: AppModel, _ prompt: String, notes: [String],
-                     attachments: [AssistantAttachment] = []) async {
+    private func run(_ app: AppModel, _ prompt: String, notes: [String], attachments: [AssistantAttachment] = []) async {
         var sentOK = false
         do {
             let id = try await ensureSession(app)
-            var sendParams: [String: JSONValue] = [
-                "session_id": .string(id),
-                "text": .string(prompt),
-                "context": context(app),
-            ]
-            if !notes.isEmpty {
-                sendParams["notes"] = .array(notes.map { .string($0) })
-            }
+            var params: [String: JSONValue] = ["session_id": .string(id), "text": .string(prompt), "context": context(app)]
+            if !notes.isEmpty { params["notes"] = .array(notes.map { .string($0) }) }
             if !attachments.isEmpty {
-                sendParams["attachments"] = .array(attachments.map { att in
-                    var obj: [String: JSONValue] = [
-                        "kind": .string(att.kind.rawValue), "name": .string(att.name),
-                    ]
-                    if let p = att.path { obj["path"] = .string(p) }
-                    if let mt = att.mediaType { obj["media_type"] = .string(mt) }
-                    if let du = att.dataURL { obj["data_url"] = .string(du) }
-                    return .object(obj)
+                params["attachments"] = .array(attachments.map { a in
+                    var o: [String: JSONValue] = ["kind": .string(a.kind.rawValue), "name": .string(a.name)]
+                    if let p = a.path { o["path"] = .string(p) }; if let mt = a.mediaType { o["media_type"] = .string(mt) }; if let du = a.dataURL { o["data_url"] = .string(du) }
+                    return .object(o)
                 })
             }
-            _ = try await rpc(app, "assistant_send", sendParams)
-            sentOK = true
+            _ = try await rpc(app, "assistant_send", params); sentOK = true
             while !Task.isCancelled {
-                let reply = try await rpc(app, "assistant_poll", ["session_id": .string(id)])
-                let poll = try reply.decoded(AssistantPoll.self)
+                let poll = try await rpcDecoded(app, "assistant_poll", ["session_id": .string(id)], as: AssistantPoll.self)
                 if !poll.events.isEmpty { apply(poll.events, app) }
                 if !poll.active { break }
-                // Sleep until the bridge pushes `{"event": "assistant"}`, or 1.2 s.
                 await waitForPushOrFallback(nanoseconds: 1_200_000_000)
             }
         } catch {
             if !Task.isCancelled {
                 self.error = msg(error)
-                // Remove the empty placeholder when submission failed before any output.
-                if !sentOK, let last = messages.indices.last,
-                   messages[last].role == .assistant,
-                   messages[last].text.isEmpty,
-                   messages[last].stepItems.isEmpty {
-                    messages.remove(at: last)
-                }
+                if !sentOK, let last = messages.indices.last, messages[last].role == .assistant, messages[last].text.isEmpty, messages[last].stepItems.isEmpty { messages.remove(at: last) }
             }
         }
-        if !Task.isCancelled {
-            settleLastReply(markInterrupted: false)
-            sending = false
-            currentActivity = ""
-            turnStartedAt = nil
-            transcriptRevision &+= 1
-            saveCurrentSession(app)
-        }
+        if !Task.isCancelled { settleLastReply(markInterrupted: false); sending = false; currentActivity = ""; turnStartedAt = nil; transcriptRevision &+= 1; saveCurrentSession(app) }
     }
 
     private func settleLastReply(markInterrupted: Bool) {
         guard let last = messages.indices.last, messages[last].role == .assistant else { return }
         let (clean, next) = AssistantNextSuggestion.split(messages[last].rawText)
-        messages[last].text = clean
-        if let next, !markInterrupted { modelSuggestion = next }
+        messages[last].text = clean; if let next, !markInterrupted { modelSuggestion = next }
         if markInterrupted { messages[last].interrupted = true }
-        let settledNow = Date()
+        let now = Date()
         for i in messages[last].stepItems.indices where !messages[last].stepItems[i].completed {
-            messages[last].stepItems[i].completed = true
-            if messages[last].stepItems[i].finishedAt == nil {
-                messages[last].stepItems[i].finishedAt = settledNow
-            }
+            messages[last].stepItems[i].completed = true; if messages[last].stepItems[i].finishedAt == nil { messages[last].stepItems[i].finishedAt = now }
         }
     }
 
-    private func msg(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-    }
+    private func msg(_ error: Error) -> String { (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
 
     func apply(_ events: [AssistantEvent], _ app: AppModel) {
         guard !messages.isEmpty else { return }
-        let last = messages.count - 1
-        let msgID = messages[last].id
+        let last = messages.count - 1, msgID = messages[last].id, L = app.language
         for e in events {
             switch e.type {
             case "text":
-                let chunk = e.text ?? ""
-                messages[last].rawText += chunk
-                messages[last].text = AssistantNextSuggestion.withoutPartial(messages[last].rawText)
-                currentActivity = app.language.text("Writing…", "生成回答中…")
+                messages[last].rawText += e.text ?? ""
+                messages[last].text = AssistantNextSuggestion.withoutPartial(messages[last].rawText); currentActivity = L.text("Writing…", "生成回答中…")
             case "reasoning":
                 if let r = e.text?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
-                    if !messages[last].reasoning.isEmpty { messages[last].reasoning += "\n\n" }
-                    messages[last].reasoning += r
-                    currentActivity = app.language.text("Reasoning…", "深度推理中…")
+                    messages[last].reasoning += (messages[last].reasoning.isEmpty ? "" : "\n\n") + r; currentActivity = L.text("Reasoning…", "深度推理中…")
                 }
             case "reasoning_delta":
-                if let r = e.text, !r.isEmpty {
-                    messages[last].reasoning += r
-                    currentActivity = app.language.text("Reasoning…", "深度推理中…")
-                }
+                if let r = e.text, !r.isEmpty { messages[last].reasoning += r; currentActivity = L.text("Reasoning…", "深度推理中…") }
             case "figure":
-                let fig = AssistantFigure(
-                    kind: e.kind ?? "figure",
-                    title: e.title ?? e.kind ?? app.language.text("Figure", "图像"),
-                    dataURL: e.dataURL ?? "", path: e.path)
-                if !fig.dataURL.isEmpty || (fig.path?.isEmpty == false) {
-                    messages[last].figures.append(fig)
-                }
+                let fig = AssistantFigure(kind: e.kind ?? "figure", title: e.title ?? e.kind ?? L.text("Figure", "图像"), dataURL: e.dataURL ?? "", path: e.path)
+                if !fig.dataURL.isEmpty || fig.path?.isEmpty == false { messages[last].figures.append(fig) }
             case "step":
-                if let n = e.name {
-                    let stepID = e.id ?? UUID().uuidString
-                    messages[last].stepItems.append(AssistantStep(
-                        id: stepID, name: n, args: e.args ?? "", startedAt: Date()))
-                    currentActivity = "\(n)…"
-                }
+                if let n = e.name { messages[last].stepItems.append(AssistantStep(id: e.id ?? UUID().uuidString, name: n, args: e.args ?? "", startedAt: Date())); currentActivity = "\(n)…" }
             case "tool_result":
-                let idx = messages[last].stepItems.firstIndex { step in
-                    if let eid = e.id, !eid.isEmpty { return step.id == eid }
-                    return !step.completed && step.name == (e.name ?? "")
+                if let idx = messages[last].stepItems.firstIndex(where: { s in (e.id?.isEmpty == false) ? s.id == e.id : (!s.completed && s.name == (e.name ?? "")) }) {
+                    messages[last].stepItems[idx].output = e.text ?? ""; messages[last].stepItems[idx].progress = ""
+                    messages[last].stepItems[idx].isError = e.error == true; messages[last].stepItems[idx].completed = true; messages[last].stepItems[idx].finishedAt = Date()
                 }
-                if let idx {
-                    messages[last].stepItems[idx].output = e.text ?? ""
-                    messages[last].stepItems[idx].progress = ""
-                    messages[last].stepItems[idx].isError = (e.error == true)
-                    messages[last].stepItems[idx].completed = true
-                    messages[last].stepItems[idx].finishedAt = Date()
-                }
-                currentActivity = app.language.text("Thinking…", "思考中…")
+                currentActivity = L.text("Thinking…", "思考中…")
             case "progress":
                 if let line = e.text?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty {
-                    currentActivity = line
-                    if let runningIdx = messages[last].stepItems.lastIndex(where: { !$0.completed }) {
-                        messages[last].stepItems[runningIdx].progress = line
-                    }
+                    currentActivity = line; if let idx = messages[last].stepItems.lastIndex(where: { !$0.completed }) { messages[last].stepItems[idx].progress = line }
                 }
             case "note":
-                if let t = e.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-                    messages[last].notes.append(t)
-                    currentActivity = t
-                }
-            case "usage":
-                usageIn += e.input ?? 0
-                usageOut += e.output ?? 0
-            case "suggestion":
-                if let t = e.text, !t.isEmpty { modelSuggestion = t }
+                if let t = e.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { messages[last].notes.append(t); currentActivity = t }
+            case "usage": usageIn += e.input ?? 0; usageOut += e.output ?? 0
+            case "suggestion": if let t = e.text, !t.isEmpty { modelSuggestion = t }
             case "claim_audit":
                 if let st = e.status, let chk = e.checked, chk > 0 {
-                    messages[last].claimAudit = AssistantClaimAudit(
-                        status: st,
-                        checked: chk,
-                        matched: e.matched ?? chk,
-                        flagged: e.flagged ?? [],
-                        summary: e.summary ?? ""
-                    )
+                    messages[last].claimAudit = AssistantClaimAudit(status: st, checked: chk, matched: e.matched ?? chk, flagged: e.flagged ?? [], summary: e.summary ?? "")
                 }
             case "results":
-                if let path = e.results ?? e.bundle, !path.isEmpty {
-                    let fit = AssistantFit(path: path, kind: e.kind, summary: path,
-                                            derivedFrom: e.derivedFrom)
-                    take(fit, app)
-                    messages[last].fits.append(fit)
-                }
+                if let path = e.results ?? e.bundle, !path.isEmpty { let fit = AssistantFit(path: path, kind: e.kind, summary: path, derivedFrom: e.derivedFrom); take(fit, app); messages[last].fits.append(fit) }
             case "proposal":
-                let target = e.target ?? ""
-                let predictors = e.predictors ?? []
-                let factors = e.factors ?? predictors.count
-                let proposal = AssistantProposal(
-                    factors: factors, target: target, predictors: predictors,
-                    confidence: e.confidence ?? "", reasons: e.reasons ?? "",
-                    changeIf: e.changeIf ?? "", bend: e.bend,
-                    bendSummary: e.bendSummary, carriedOut: e.carriedOut == true)
-                let proposalIndex = messages[last].proposals.count
-                messages[last].proposals.append(proposal)
-                // Full automatic ticks the set-up at once; the chain's train step fits.
-                if proposal.carriedOut {
-                    applyProposal(messageID: msgID, index: proposalIndex, app, train: false)
-                }
+                let preds = e.predictors ?? [], idx = messages[last].proposals.count
+                let p = AssistantProposal(factors: e.factors ?? preds.count, target: e.target ?? "", predictors: preds, confidence: e.confidence ?? "",
+                                          reasons: e.reasons ?? "", changeIf: e.changeIf ?? "", bend: e.bend, bendSummary: e.bendSummary, carriedOut: e.carriedOut == true)
+                messages[last].proposals.append(p); if p.carriedOut { applyProposal(messageID: msgID, index: idx, app, train: false) }
             case "names":
                 if let names = e.names, !names.isEmpty {
-                    messages[last].namesProposals.append(AssistantNamesProposal(
-                        names: names, reasons: e.reasons ?? "",
-                        results: e.results ?? resultsRead(app) ?? "",
-                        adjudication: e.adjudication ?? [],
-                        carriedOut: e.carriedOut == true))
+                    messages[last].namesProposals.append(AssistantNamesProposal(names: names, reasons: e.reasons ?? "", results: e.results ?? resultsRead(app) ?? "", adjudication: e.adjudication ?? [], carriedOut: e.carriedOut == true))
                 }
             case "interpretation":
                 if let body = e.text, !body.isEmpty {
-                    messages[last].interpretations.append(AssistantInterpretationProposal(
-                        text: body, reasons: e.reasons ?? "",
-                        lang: e.lang ?? app.language.rawValue,
-                        results: e.results ?? resultsRead(app) ?? "",
-                        carriedOut: e.carriedOut == true))
+                    messages[last].interpretations.append(AssistantInterpretationProposal(text: body, reasons: e.reasons ?? "", lang: e.lang ?? app.language.rawValue, results: e.results ?? resultsRead(app) ?? "", carriedOut: e.carriedOut == true))
                 }
             case "constraints":
                 if let profiles = e.profiles, !profiles.isEmpty {
-                    messages[last].constraintProposals.append(AssistantConstraintsProposal(
-                        profiles: profiles, aValue: e.aValue ?? 0.2, spec: e.spec ?? "",
-                        summary: e.summary ?? "", reasons: e.reasons ?? "",
-                        results: e.results ?? resultsRead(app) ?? ""))
+                    messages[last].constraintProposals.append(AssistantConstraintsProposal(profiles: profiles, aValue: e.aValue ?? 0.2, spec: e.spec ?? "", summary: e.summary ?? "", reasons: e.reasons ?? "", results: e.results ?? resultsRead(app) ?? ""))
                 }
             case "open":
                 if let path = e.path, !path.isEmpty {
-                    let opening = AssistantOpening(path: path, reasons: e.reasons ?? "",
-                                                   carriedOut: e.carriedOut == true)
-                    messages[last].openings.append(opening)
-                    if opening.carriedOut {
-                        openFile(path, app)
-                    }
+                    let opening = AssistantOpening(path: path, reasons: e.reasons ?? "", carriedOut: e.carriedOut == true)
+                    messages[last].openings.append(opening); if opening.carriedOut { openFile(path, app) }
                 }
             case "save":
                 if let items = e.items, !items.isEmpty {
-                    let carried = e.carriedOut == true
-                    let autoFolder = e.autoFolder ?? ""
-                    let saveItem = AssistantSave(
-                        items: items, reasons: e.reasons ?? "", results: e.results ?? "",
-                        carriedOut: carried, autoFolder: autoFolder,
-                        isSaving: carried && !autoFolder.isEmpty)
-                    let saveIdx = messages[last].saves.count
-                    messages[last].saves.append(saveItem)
-                    if carried, !autoFolder.isEmpty {
-                        Task {
-                            await performAutoSave(messageID: msgID, index: saveIdx,
-                                                  save: saveItem, folder: autoFolder, app: app)
-                        }
-                    }
+                    let carried = e.carriedOut == true, autoFolder = e.autoFolder ?? "", idx = messages[last].saves.count
+                    let item = AssistantSave(items: items, reasons: e.reasons ?? "", results: e.results ?? "", carriedOut: carried, autoFolder: autoFolder, isSaving: carried && !autoFolder.isEmpty)
+                    messages[last].saves.append(item)
+                    if carried, !autoFolder.isEmpty { Task { await performAutoSave(messageID: msgID, index: idx, save: item, folder: autoFolder, app: app) } }
                 }
             case "error":
-                messages[last].failed = true
-                let errLine = e.text ?? app.language.text("Error", "错误")
-                messages[last].rawText += (messages[last].rawText.isEmpty ? "" : "\n") + errLine
+                messages[last].failed = true; messages[last].rawText += (messages[last].rawText.isEmpty ? "" : "\n") + (e.text ?? L.text("Error", "错误"))
                 messages[last].text = AssistantNextSuggestion.withoutPartial(messages[last].rawText)
-            case "done":
-                settleLastReply(markInterrupted: false)
+            case "done": settleLastReply(markInterrupted: false)
             default: break
             }
         }
         transcriptRevision &+= 1
     }
 
-    private func performAutoSave(messageID: UUID, index: Int, save: AssistantSave,
-                                 folder: String, app: AppModel) async {
+    private func performAutoSave(messageID: UUID, index: Int, save: AssistantSave, folder: String, app: AppModel) async {
         do {
             let written = try await saveItems(save, folder: folder, app: app)
             let names = written.map { ($0 as NSString).lastPathComponent }
-            let note = names.isEmpty
-                ? app.language.text("Saved to \(folder).", "已保存到 \(folder)。")
-                : app.language.text("Saved to \(folder): " + names.joined(separator: ", ") + ".",
-                                    "已保存到 \(folder)：" + names.joined(separator: "、") + "。")
-            recordSaveReceipt(messageID: messageID, index: index, folder: folder,
-                              writtenCount: written.count, note: note, automatic: true, app: app)
+            let note = names.isEmpty ? app.language.text("Saved to \(folder).", "已保存到 \(folder)。")
+                : app.language.text("Saved to \(folder): " + names.joined(separator: ", ") + ".", "已保存到 \(folder)：" + names.joined(separator: "、") + "。")
+            recordSaveReceipt(messageID: messageID, index: index, folder: folder, writtenCount: written.count, note: note, automatic: true, app: app)
         } catch {
-            if let mIdx = messages.firstIndex(where: { $0.id == messageID }),
-               messages[mIdx].saves.indices.contains(index) {
-                messages[mIdx].saves[index].isSaving = false
-                messages[mIdx].saves[index].saveError = msg(error)
-                transcriptRevision &+= 1
-            }
+            editMessage(messageID) { guard $0.saves.indices.contains(index) else { return }; $0.saves[index].isSaving = false; $0.saves[index].saveError = msg(error); transcriptRevision &+= 1 }
         }
     }
 
-    /// Carry out a save card with the bridge's own writers.
     func saveItems(_ save: AssistantSave, folder: String, app: AppModel) async throws -> [String] {
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        let reply = try await rpc(app, "assistant_save_items", [
-            "folder": .string(folder),
-            "items": .array(save.items.map { .string($0) }),
-            "data_path": .string(app.tablePath ?? ""),
-            "results_path": .string(save.results),
-            "lang": .string(app.language.rawValue),
-        ], timeout: 900)
-        return (reply["written"]?.arrayValue ?? []).compactMap(\.stringValue)
+        return (try await rpc(app, "assistant_save_items", [
+            "folder": .string(folder), "items": .array(save.items.map { .string($0) }),
+            "data_path": .string(app.tablePath ?? ""), "results_path": .string(save.results), "lang": .string(app.language.rawValue),
+        ], timeout: 900)).strs("written")
     }
 }
 
-extension AssistantProvider {
-    /// A server on this machine, whose readings never leave it.
-    var isLocal: Bool { kind == "local" }
-}
-
+extension AssistantProvider { var isLocal: Bool { kind == "local" } }
 extension AppModel {
-    /// A cheap fingerprint of the result-bearing paths, so a run the analyst opened
-    /// by hand is noticed even where no explicit change counter is kept.
     var resultsChanges: Int {
-        var hasher = Hasher()
-        hasher.combine(tablePath)
-        hasher.combine(normalisedPath)
-        hasher.combine(runArchive)
-        hasher.combine(decompositionPath)
-        return hasher.finalize() & 0x7fff_ffff
+        var h = Hasher(); h.combine(tablePath); h.combine(normalisedPath); h.combine(runArchive); h.combine(decompositionPath)
+        return h.finalize() & 0x7fff_ffff
     }
 }

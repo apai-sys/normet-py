@@ -1,53 +1,17 @@
-"""A session script read back (File -> Load Session Script): what its calls set.
-
-The script the command log writes (:mod:`.commandlog`) is Python, run as it is to
-repeat the session. Before it runs, its calls are read as written -- without running
-anything -- for what the panel should show afterwards: the target and predictors the
-model was trained on, each step's settings. Each known call's literal arguments are
-kept by the function's name, as the window keeps what it ran (the Methods paragraph is
-written from them); an argument that is a name (``df``, ``model``) is kept as None.
-"""
+"""Parse and replay saved command-log session scripts."""
 
 from __future__ import annotations
 
 import ast
+import os
 from typing import Any
 
 from . import _chronos
 
-#: The functions a session script calls, as the command log writes them.
-KNOWN = (
-    "build_model",
-    "load_estimator",
-    "normalise",
-    "deweather",
-    "decompose",
-    "rolling",
-    "compute_multiscale",
-    "pdp",
-    "finetune",
-    "trend_call",
-    "trend_breaks_call",
-    "events_call",
-)
-
-#: What the window's tasks return, by the name the script assigns it to.
-RESULTS = {
-    "normalised": "normalise",
-    "decomposition": "decompose",
-    "rolled": "rolling",
-    "pd_values": "pdp",
-    "trend_result": "trend",
-}
-
-_TREND_SERIES = {
-    "emi_total": "emission part (emi_total)",
-    "long-term": "long-term trend (separated)",
-    "met_total": "meteorology part (met_total)",
-}
-
+KNOWN = ("build_model", "load_estimator", "normalise", "deweather", "decompose", "rolling", "compute_multiscale", "pdp", "finetune", "trend_call", "trend_breaks_call", "events_call")
+RESULTS = {"normalised": "normalise", "decomposition": "decompose", "rolled": "rolling", "pd_values": "pdp", "trend_result": "trend"}
+_TREND_SERIES = {"emi_total": "emission part (emi_total)", "long-term": "long-term trend (separated)", "met_total": "meteorology part (met_total)"}
 CALENDAR = ("date_unix", "day_julian", "weekday", "hour")
-
 
 def _value(node: ast.AST) -> Any:
     try:
@@ -55,144 +19,77 @@ def _value(node: ast.AST) -> Any:
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
 
-
 def read_calls(text: str) -> dict[str, dict[str, Any]]:
-    """Each known call in ``text``, the last of each name: its literal keyword arguments
-    and, as ``args``, its positional ones (a name, not a literal, as None)."""
-    tree = ast.parse(text)
+    """Extract literal arguments for each known call in *text* (last call per function wins)."""
     out: dict[str, dict[str, Any]] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name not in KNOWN:
-            continue
-        call: dict[str, Any] = {kw.arg: _value(kw.value) for kw in node.keywords if kw.arg}
-        call["args"] = [_value(a) for a in node.args]
-        out[name] = call
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name in KNOWN:
+                out[name] = {**{kw.arg: _value(kw.value) for kw in node.keywords if kw.arg}, "args": [_value(a) for a in node.args]}
     return out
 
+def _copy_keys(src: dict[str, Any], dst: dict[str, Any], mapping: tuple[tuple[str, str], ...]) -> None:
+    for k_src, k_dst in mapping:
+        if src.get(k_src) is not None:
+            dst[k_dst] = src[k_src]
 
 def config_from_calls(calls: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """The panel's settings (as get_config writes them) the calls ran with."""
+    """Reconstruct GUI config dictionary from parsed session script calls."""
     c: dict[str, Any] = {}
-    train = calls.get("build_model")
-    if train:
-        args = train.get("args") or []
+    if train := calls.get("build_model"):
+        args, cfg = train.get("args") or [], train.get("model_config") or {}
         if len(args) > 1 and isinstance(args[1], str):
             c["target"] = args[1]
-        covs = train.get("covariates") or []
-        c["features"] = [v for v in covs if v not in CALENDAR]
-        c["backend"] = train.get("backend", "flaml")
-        for key in ("split_method", "train_fraction", "seed"):
-            if train.get(key) is not None:
-                c[key] = train[key]
-        cfg = train.get("model_config") or {}
-        if "max_iter" in cfg:
-            c["max_iter"] = cfg["max_iter"]
-        elif "time_budget" in cfg:
-            # A script written before the trial bound named a wall-clock
-            # budget; the panel reads its value as trials.
-            c["max_iter"] = cfg["time_budget"]
+        c["features"], c["backend"] = [v for v in (train.get("covariates") or []) if v not in CALENDAR], train.get("backend", "flaml")
+        _copy_keys(train, c, (("split_method", "split_method"), ("train_fraction", "train_fraction"), ("seed", "seed")))
+        if "max_iter" in cfg or "time_budget" in cfg:
+            c["max_iter"] = cfg.get("max_iter", cfg.get("time_budget"))
         if cfg.get("estimator_list"):
             c["flaml_estimators"] = list(cfg["estimator_list"])
-        if "n_trials" in cfg:
-            c["lgb_trials"] = cfg["n_trials"]
-        if "nrounds" in cfg:
-            c["lgb_rounds"] = cfg["nrounds"]
-        if "early_stopping_rounds" in cfg:
-            c["lgb_early"] = cfg["early_stopping_rounds"]
-        if "cv_folds" in cfg:
-            c["lgb_cv_folds"] = cfg["cv_folds"]
-    load = calls.get("load_estimator")
-    if load:
+        _copy_keys(cfg, c, (("n_trials", "lgb_trials"), ("nrounds", "lgb_rounds"), ("early_stopping_rounds", "lgb_early"), ("cv_folds", "lgb_cv_folds")))
+    if load := calls.get("load_estimator"):
         args = load.get("args") or []
         if len(args) > 1 and isinstance(args[1], str):
             c["target"] = args[1]
         if len(args) > 2 and isinstance(args[2], list):
             c["features"] = [v for v in args[2] if v not in CALENDAR]
         c["backend"] = _chronos.BACKEND
-    norm = calls.get("normalise")
-    if norm:
+    if norm := calls.get("normalise"):
         if norm.get("variables_resample"):
             c["norm_vars"] = list(norm["variables_resample"])
-        if norm.get("n_samples") is not None:
-            c["norm_samples"] = norm["n_samples"]
+        _copy_keys(norm, c, (("n_samples", "norm_samples"),))
         c["norm_quantiles"] = bool(norm.get("return_quantiles"))
-    dec = calls.get("decompose")
-    if dec:
+    if dec := calls.get("decompose"):
         c["decom_method"] = dec.get("method", "emission")
-        if dec.get("n_samples") is not None:
-            c["decom_samples"] = dec["n_samples"]
-        if dec.get("attribution"):
-            c["decom_attribution"] = dec["attribution"]
-        groups = dec.get("groups")
-        if isinstance(groups, dict):
+        _copy_keys(dec, c, (("n_samples", "decom_samples"), ("attribution", "decom_attribution")))
+        if isinstance((groups := dec.get("groups")), dict):
             c["decom_groups"] = "; ".join(f"{k}: {', '.join(v)}" for k, v in groups.items())
-    roll = calls.get("rolling")
-    if roll:
-        for src, dst in (
-            ("window_days", "roll_window"),
-            ("rolling_every", "roll_step"),
-            ("n_samples", "roll_samples"),
-        ):
-            if roll.get(src) is not None:
-                c[dst] = roll[src]
-    ms = calls.get("compute_multiscale")
-    if ms:
-        for src, dst in (
-            ("fast_days", "ms_fast"),
-            ("meso_days", "ms_meso"),
-            ("slow_days", "ms_slow"),
-            ("n_samples", "ms_samples"),
-        ):
-            if ms.get(src) is not None:
-                c[dst] = ms[src]
-    pdp = calls.get("pdp")
-    if pdp and pdp.get("grid_points") is not None:
+    if roll := calls.get("rolling"):
+        _copy_keys(roll, c, (("window_days", "roll_window"), ("rolling_every", "roll_step"), ("n_samples", "roll_samples")))
+    if ms := calls.get("compute_multiscale"):
+        _copy_keys(ms, c, (("fast_days", "ms_fast"), ("meso_days", "ms_meso"), ("slow_days", "ms_slow"), ("n_samples", "ms_samples")))
+    if (pdp := calls.get("pdp")) and pdp.get("grid_points") is not None:
         c["pdp_grid"] = pdp["grid_points"]
-    tre = calls.get("trend_call")
-    if tre:
-        c["tre_segments"] = 1
-        args = tre.get("args") or []
+    if tre := calls.get("trend_call"):
+        c["tre_segments"], args = 1, tre.get("args") or []
         if len(args) > 1 and isinstance(args[1], str):
             c["trend_series"] = _TREND_SERIES.get(args[1], "observed target")
-        for src, dst in (
-            ("aggregate", "tre_aggregate"),
-            ("bootstrap_scheme", "tre_bootstrap"),
-            ("replicate_estimator", "tre_estimator"),
-            ("block_length", "tre_block"),
-            ("n_bootstrap", "tre_n_bootstrap"),
-        ):
-            if tre.get(src) is not None:
-                c[dst] = tre[src]
-    tre_breaks = calls.get("trend_breaks_call")
-    if tre_breaks:
-        args = tre_breaks.get("args") or []
-        if len(args) > 1 and isinstance(args[1], str):
+        _copy_keys(tre, c, (("aggregate", "tre_aggregate"), ("bootstrap_scheme", "tre_bootstrap"), ("replicate_estimator", "tre_estimator"), ("block_length", "tre_block"), ("n_bootstrap", "tre_n_bootstrap")))
+    if tb := calls.get("trend_breaks_call"):
+        if len(args := tb.get("args") or []) > 1 and isinstance(args[1], str):
             c["trend_series"] = _TREND_SERIES.get(args[1], "observed target")
-        if tre_breaks.get("max_segments") is not None:
-            c["tre_segments"] = tre_breaks["max_segments"]
-        if tre_breaks.get("n_bootstrap") is not None:
-            c["tre_n_bootstrap"] = tre_breaks["n_bootstrap"]
+        _copy_keys(tb, c, (("max_segments", "tre_segments"), ("n_bootstrap", "tre_n_bootstrap")))
     return c
 
-
 def run_script(text: str, workdir: str | None = None) -> dict[str, Any]:
-    """Run a session script and return what it made, by the names the log gives them
-    (``df``, ``df_prep``, ``model``, ``normalised``, ...). It runs as the analyst's own
-    Python does -- the window asks first -- in the folder it was saved in, so a CSV it
-    reads by a relative path is found."""
-    import os
-
+    """Execute a session script in *workdir* and return its standard result variables."""
     ns: dict[str, Any] = {"__name__": "__normet_session__"}
     here = os.getcwd()
     try:
         if workdir:
             os.chdir(workdir)
-        exec(compile(text, "<session script>", "exec"), ns)  # noqa: S102 - the analyst's own script
+        exec(compile(text, "<session script>", "exec"), ns)  # noqa: S102
     finally:
         os.chdir(here)
-    keep = ("df", "df_prep", "model", "multiscale", *RESULTS)
-    return {k: ns[k] for k in keep if k in ns}
+    return {k: ns[k] for k in ("df", "df_prep", "model", "multiscale", *RESULTS) if k in ns}

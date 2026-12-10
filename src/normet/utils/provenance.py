@@ -1,15 +1,4 @@
-# src/normet/utils/provenance.py
-"""
-Lightweight provenance wrappers.
-
-``NormetRun`` bundles a result, the trained model (optional), the prepared
-data (optional), and a metadata dict describing *how* the result was produced.
-Use :func:`make_run` to construct one, and :func:`save_run` / :func:`load_run`
-to persist a runnable archive (joblib pickle + JSON sidecar).
-
-This module never touches existing returns — existing pipelines (`do_all`,
-`normalise`, etc.) keep their tuple/DataFrame shapes. Users opt in.
-"""
+"""Lightweight provenance containers (:class:`NormetRun`) and joblib+JSON archiving."""
 
 from __future__ import annotations
 
@@ -30,13 +19,12 @@ from .cache import config_hash, dataframe_hash
 from .logging import get_logger
 
 log = get_logger(__name__)
-
 __all__ = ["NormetRun", "make_run", "save_run", "load_run"]
 
 
 def _normet_version() -> str:
     try:
-        from importlib.metadata import version  # py3.8+
+        from importlib.metadata import version
 
         return version("normet")
     except Exception:
@@ -45,20 +33,7 @@ def _normet_version() -> str:
 
 @dataclass
 class NormetRun:
-    """
-    Container bundling a result, optional artefacts, and provenance metadata.
-
-    Attributes
-    ----------
-    result : Any
-        Primary output — typically a ``pandas.DataFrame``.
-    model : object, optional
-        Trained model.
-    df_prep : pandas.DataFrame, optional
-        Prepared/featured data the model was trained on.
-    metadata : dict
-        Provenance dictionary; see :func:`make_run`.
-    """
+    """Container bundling a result, optional model/prepared frame, and provenance metadata."""
 
     result: Any
     model: Any | None = None
@@ -66,11 +41,7 @@ class NormetRun:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __repr__(self) -> str:
-        """Return a short human-readable summary."""
-        kind = self.metadata.get("kind", "run")
-        ts = self.metadata.get("timestamp", "?")
-        ver = self.metadata.get("normet_version", "?")
-        return f"<NormetRun kind={kind} normet={ver} at={ts}>"
+        return f"<NormetRun kind={self.metadata.get('kind', 'run')} normet={self.metadata.get('normet_version', '?')} at={self.metadata.get('timestamp', '?')}>"
 
 
 def make_run(
@@ -84,33 +55,7 @@ def make_run(
     seed: int | None = None,
     extra: dict[str, Any] | None = None,
 ) -> NormetRun:
-    """
-    Build a :class:`NormetRun` with auto-filled provenance metadata.
-
-    Parameters
-    ----------
-    result : Any
-        The result you want to archive (e.g., the normalised DataFrame).
-    kind : str
-        Short label describing the pipeline (e.g., "do_all", "normalise", "scm").
-    config : dict, optional
-        Configuration that produced the result (model_config, n_samples, etc.).
-        Hashed into ``metadata.config_hash`` for cache keys.
-    df : pandas.DataFrame, optional
-        Input data; its content hash is stored as ``metadata.data_hash``.
-    df_prep : pandas.DataFrame, optional
-        Stored on the run for downstream reuse (e.g., modStats).
-    model : object, optional
-        Trained model object; stored on the run.
-    seed : int, optional
-        Random seed used. Stored verbatim in metadata.
-    extra : dict, optional
-        Free-form additions merged into ``metadata.extra``.
-
-    Returns
-    -------
-    NormetRun
-    """
+    """Build a :class:`NormetRun` with auto-filled environment, data, and config provenance."""
     meta: dict[str, Any] = {
         "kind": kind,
         "normet_version": _normet_version(),
@@ -139,7 +84,6 @@ def make_run(
 
 
 def _coerce_json_safe(obj: Any) -> Any:
-    """Best-effort conversion of metadata into JSON-serialisable primitives."""
     if obj is None or isinstance(obj, bool | int | float | str):
         return obj
     if isinstance(obj, list | tuple):
@@ -149,59 +93,21 @@ def _coerce_json_safe(obj: Any) -> Any:
     return repr(obj)
 
 
-def save_run(
-    run: NormetRun,
-    path: str | Path,
-    *,
-    compress: int = 3,
-) -> dict[str, str]:
-    """
-    Persist a :class:`NormetRun` to disk.
-
-    Layout: ``{path}.joblib`` + ``{path}.meta.json`` sidecar.
-
-    Parameters
-    ----------
-    run : NormetRun
-        Run to save.
-    path : str | Path
-        Base path; suffixes are appended automatically.
-    compress : int, default 3
-        Forwarded to :func:`joblib.dump` (0 disables compression).
-
-    Returns
-    -------
-    dict
-        Mapping ``{"artifact": ..., "metadata": ...}`` with the saved paths.
-    """
+def save_run(run: NormetRun, path: str | Path, *, compress: int = 3) -> dict[str, str]:
+    """Persist a :class:`NormetRun` as ``{path}.joblib`` + ``{path}.meta.json``."""
     joblib = require("joblib", hint="pip install joblib")
     p = Path(path)
-    if p.suffix == ".joblib":
-        p = p.with_suffix("")
+    p = p.with_suffix("") if p.suffix == ".joblib" else p
     p.parent.mkdir(parents=True, exist_ok=True)
-    art = p.with_suffix(".joblib")
-    meta = p.with_suffix(".meta.json")
-
+    art, meta = p.with_suffix(".joblib"), p.with_suffix(".meta.json")
     joblib.dump(run, str(art), compress=compress)
-    with open(meta, "w", encoding="utf-8") as f:
-        json.dump(_coerce_json_safe(run.metadata), f, indent=2, sort_keys=True)
+    meta.write_text(json.dumps(_coerce_json_safe(run.metadata), indent=2, sort_keys=True), encoding="utf-8")
     log.info("Saved NormetRun → %s (+ %s)", art, meta.name)
     return {"artifact": str(art), "metadata": str(meta)}
 
 
 def load_run(path: str | Path) -> NormetRun:
-    """
-    Load a :class:`NormetRun` previously saved via :func:`save_run`.
-
-    Parameters
-    ----------
-    path : str | Path
-        Either the ``.joblib`` artefact path or the base path used at save.
-
-    Returns
-    -------
-    NormetRun
-    """
+    """Load a :class:`NormetRun` previously saved via :func:`save_run`."""
     joblib = require("joblib", hint="pip install joblib")
     p = Path(path)
     art = p if p.suffix == ".joblib" else p.with_suffix(".joblib")

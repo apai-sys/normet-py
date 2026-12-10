@@ -203,7 +203,7 @@ impl CrpsScratch {
         // integrand is constant on each interval between them.
         self.grid.clear();
         self.grid.extend_from_slice(&self.values);
-        if !self.grid.iter().any(|&g| g == y) {
+        if !self.grid.contains(&y) {
             let at = self.grid.partition_point(|&g| g < y);
             self.grid.insert(at, y);
         }

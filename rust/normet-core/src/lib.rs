@@ -16,6 +16,9 @@
 //! The third is the Sirois-Bottenheim pair loop behind
 //! `cluster_trajectories(metric="angle")`.
 
+#![forbid(unsafe_code)]
+#![allow(clippy::too_many_arguments)]
+
 pub mod angles;
 pub mod crps;
 pub mod fast_ops;

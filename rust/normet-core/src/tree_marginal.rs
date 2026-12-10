@@ -560,9 +560,7 @@ pub fn exact_tree_rolling(
             // Compute bin_counts[lu * n_bins + bin] in ONE pass over w_pool.
             let mut win_prob = vec![0.0f64; n_local * n_win];
             if !has_res[0] {
-                for w in 0..n_win {
-                    win_prob[w] = 1.0;
-                }
+                win_prob[..n_win].fill(1.0);
             } else {
                 let mut bin_counts = vec![0.0f64; n_local * n_bins];
                 let mut stack = [0usize; 128];
@@ -875,8 +873,9 @@ pub fn exact_tree_pdp_one(
                             stack.push((next, lo, hi));
                         } else if ens.cat_mask[u] != 0 {
                             // Categorical split on PDP variable: evaluate each grid point in [lo, hi).
-                            for g_i in lo..hi {
-                                let next = if ens.go_left(u, grid[g_i]) {
+                            for (offset, &gv) in grid[lo..hi].iter().enumerate() {
+                                let g_i = lo + offset;
+                                let next = if ens.go_left(u, gv) {
                                     l as usize
                                 } else {
                                     ens.right[u] as usize
@@ -1080,7 +1079,7 @@ pub fn batch_tree_predict_resampled(
 mod tests {
     use super::*;
 
-    fn sample_ensemble() -> (
+    type SampleEnsemble = (
         Vec<i32>,
         Vec<i32>,
         Vec<i32>,
@@ -1089,7 +1088,9 @@ mod tests {
         Vec<f64>,
         Vec<usize>,
         Vec<usize>,
-    ) {
+    );
+
+    fn sample_ensemble() -> SampleEnsemble {
         // Tree 0: splits on fixed feat 0 (thresh 0.5), then resampled feat 1 (thresh 2.0 / 3.0)
         // Tree 1: pure resampled feat 1 (thresh 1.5)
         // Tree 2: pure fixed feat 0 (thresh 0.2)

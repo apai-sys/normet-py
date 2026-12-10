@@ -1,4 +1,4 @@
-"""I/O adapters: data sources, and table files read as time series."""
+"""I/O adapters: data sources, table time-series reader, and HYSPLIT trajectories."""
 
 from .eea import EEA_POLLUTANT_CODES, fetch_eea_data
 from .era5 import ERA5_AQ_VARIABLES_DEFAULT, fetch_era5_timeseries
@@ -31,38 +31,16 @@ from .trajectory import (
 from .ukaq import UKAQ_SOURCES, fetch_ukaq_measurements, list_ukaq_stations
 
 __all__ = [
-    "TABLE_SUFFIXES",
-    "read_table",
-    "read_time_series",
-    "find_dates",
-    "parse_dates",
-    "on_clock",
-    "clock_to_utc",
-    "utc_to_clock",
-    "fetch_openaq_measurements",
-    "openaq_locations",
-    "openaq_sensors",
-    "fetch_era5_timeseries",
-    "ERA5_AQ_VARIABLES_DEFAULT",
-    "fetch_openmeteo_timeseries",
-    "OPENMETEO_HOURLY_DEFAULT",
-    "EEA_POLLUTANT_CODES",
-    "fetch_eea_data",
-    "UKAQ_SOURCES",
-    "fetch_ukaq_measurements",
-    "list_ukaq_stations",
-    "read_trajectory_tdump",
-    "read_trajectory_endpoints",
-    "trajectory_endpoint_weights",
-    "trajectory_features",
-    "build_trajectory_features",
-    "join_trajectory_features",
-    "run_back_trajectories",
-    "load_source_regions",
-    "is_trajectory_qc_column",
-    "TRAJ_QC_SUFFIXES",
-    "ALL_DIAGNOSTICS",
-    "ARL_GDAS1_BASE_URL",
-    "gdas1_filenames",
-    "fetch_gdas1",
+    "TABLE_SUFFIXES", "read_table", "read_time_series", "find_dates", "parse_dates",
+    "on_clock", "clock_to_utc", "utc_to_clock",
+    "fetch_openaq_measurements", "openaq_locations", "openaq_sensors",
+    "fetch_era5_timeseries", "ERA5_AQ_VARIABLES_DEFAULT",
+    "fetch_openmeteo_timeseries", "OPENMETEO_HOURLY_DEFAULT",
+    "EEA_POLLUTANT_CODES", "fetch_eea_data",
+    "UKAQ_SOURCES", "fetch_ukaq_measurements", "list_ukaq_stations",
+    "read_trajectory_tdump", "read_trajectory_endpoints", "trajectory_endpoint_weights",
+    "trajectory_features", "build_trajectory_features", "join_trajectory_features",
+    "run_back_trajectories", "load_source_regions", "is_trajectory_qc_column",
+    "TRAJ_QC_SUFFIXES", "ALL_DIAGNOSTICS",
+    "ARL_GDAS1_BASE_URL", "gdas1_filenames", "fetch_gdas1",
 ]

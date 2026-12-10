@@ -1,21 +1,4 @@
-# src/normet/i18n.py
-"""normet's reports in a language other than English.
-
-A report is written in English and translated whole -- the page's text and its figures'
--- through a catalogue of English templates and their translations (``normet.gui.ui_zh``
-for Chinese). A template is the English text with ``{n0}``, ``{n1}``, ... where a number
-stands (12, 0.35, -1.2e-3) and ``{s0}``, ``{s1}``, ... where a name, a list or other free
-text does (a column's name, a file's); its translation uses the same marks in its own
-order. What a ``{s}`` holds is written with the catalogue's phrases (``INNER``) where it
-has them and as it is otherwise; a word the catalogue names only as a ``{s}``'s whole
-(``SLOTS``) is written in the language there and nowhere else. A date written with its
-month's name, as a figure's date axis writes one (2023-Jul-05), is written in the
-language's order (``DATE_PARTS``). A text no template matches stays English.
-
-The window's catalogue engine (``normet.gui._i18n``) reads this module; the report's
-(``normet.reporting.report``) builds its catalogue from the window's texts (``ui_zh``) laid over
-its own few report words.
-"""
+"""Bilingual template translation engine for reports, UI, and figures."""
 
 from __future__ import annotations
 
@@ -25,25 +8,35 @@ from collections.abc import Sequence
 from functools import cache
 from typing import Any
 
-#: The languages a report is written in, by code.
 LANGUAGES: dict[str, str] = {"en": "English", "zh": "中文"}
-
+HTML_LANG = {"en": "en", "zh": "zh-CN"}
 _NUM = r"[-+−]?\d+(?:,\d{3})*(?:\.\d+)?(?:[eE][-+]?\d+)?"
 _MARK = re.compile(r"\{([ns])(\d+)\}")
 _SPACE = re.compile(r"\s+")
-#: The page's lang attribute for each of LANGUAGES.
-HTML_LANG = {"en": "en", "zh": "zh-CN"}
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-#: A date written with its month's name, as a figure's date axis writes one: 2023-Jul,
-#: Jul-05, 2023-Jul-05 14:00.
-_DATE = re.compile(
-    r"(?:(\d{4})-)?(" + "|".join(_MONTHS) + r")(?:-(\d{1,2}))?( \d{1,2}:\d{2}(?::\d{2}))?"
-)
-#: The same, day first, as the window's date axes write one: 8 Jun, 8 Jun 2023, Jun 2023,
-#: 14:00 8 Jun.
-_DAY_FIRST = re.compile(
-    r"(?:(\d{1,2}:\d{2}) )?(?:(\d{1,2}) )?(" + "|".join(_MONTHS) + r")(?: (\d{4}))?"
-)
+_MONTH_ALT = "|".join(_MONTHS)
+_DATE = re.compile(rf"(?:(\d{{4}})-)?({_MONTH_ALT})(?:-(\d{{1,2}}))?( \d{{1,2}}:\d{{2}}(?::\d{{2}}))?")
+_DAY_FIRST = re.compile(rf"(?:(\d{{1,2}}:\d{{2}}) )?(?:(\d{{1,2}}) )?({_MONTH_ALT})(?: (\d{{4}}))?")
+_WORDLIKE = r"(?:\w|\{[ns]\d+\})"
+_COUNTED = re.compile(r"( )([a-z]{3,})(?![\w{])")
+_SLOT_UNIT = re.compile(r"(.+?)( \([^()]*\))?")
+_CJK_CHAR = re.compile(r"[㐀-鿿豈-﫿]")
+_LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
+TAG_SPLIT = re.compile(r"(<!--.*?-->|<[^>]*>)", re.S)
+NOT_PROSE = ("script", "style", "pre", "code")
+_FONTS = {
+    "zh": (
+        "Hiragino Sans GB", "PingFang SC", "STHeiti", "Heiti SC",
+        "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Noto Sans SC",
+        "Source Han Sans SC", "WenQuanYi Zen Hei", "Arial Unicode MS",
+    )
+}
+
+_Pat = re.Pattern[str]
+Catalogue = tuple[
+    dict[str, str], Sequence[tuple[_Pat, str]], Sequence[tuple[_Pat, _Pat, str]],
+    tuple[str, ...] | None, dict[str, str],
+]
 
 
 def check_language(lang: str) -> str:
@@ -52,48 +45,32 @@ def check_language(lang: str) -> str:
     return lang
 
 
-_WORDLIKE = r"(?:\w|\{[ns]\d+\})"
-
-_COUNTED = re.compile(r"( )([a-z]{3,})(?![\w{])")
-
-
 def _either_number(word: str) -> str:
-    """A counted word's pattern, singular or plural: pull(s), entr(y|ies), match(es)."""
+    """Singular/plural regex pattern for a counted English word."""
     if word.endswith("ies"):
-        stem = word[:-3]
-        return re.escape(stem) + "(?:y|ies)"
+        return re.escape(word[:-3]) + "(?:y|ies)"
     if word.endswith("y") and word[-2] not in "aeiou":
         return re.escape(word[:-1]) + "(?:y|ies)"
     if word.endswith(("ches", "shes", "sses", "xes")):
         return re.escape(word[:-2]) + "(?:es)?"
     if word.endswith(("ch", "sh", "ss", "x")):
         return re.escape(word) + "(?:es)?"
-    if word.endswith("s"):
-        return re.escape(word[:-1]) + "s?"
-    return re.escape(word) + "s?"
+    return re.escape(word[:-1] if word.endswith("s") else word) + "s?"
 
 
-def _compile(template: str, whole: bool = True, sentences: bool = True) -> re.Pattern[str]:
-    """A template's pattern: its text as it is, a number for each {n}, anything for each
-    {s}. A phrase found inside a text (`whole=False`) does not start or end inside a word
-    -- where its own first or last character is a word's, or a mark's -- and a {s} in it
-    starts with a character that is not a space."""
+def _compile(template: str, whole: bool = True, sentences: bool = True) -> _Pat:
     parts, pos = [], 0
     for m in _MARK.finditer(template):
         parts.append(re.escape(template[pos : m.start()]))
-        name = m.group(1) + m.group(2)
-        free = r".+?" if whole else r"\S.*?"
-        if not sentences:
-            # A {s} within its sentence and its part: the window strings sentences, and
-            # the facts of a line (" · ", " | "), together, and a template's {s} would
-            # otherwise take the ones before or after its own.
+        kind, name = m.group(1), m.group(1) + m.group(2)
+        if sentences:
+            free = r".+?" if whole else r"\S.*?"
+        else:
             free = r"(?:(?!\. [A-Z(]| · | \| ).)+?" if whole else r"\S(?:(?!\. [A-Z(]| · | \| ).)*?"
-        parts.append(f"(?P<{name}>{_NUM})" if m.group(1) == "n" else f"(?P<{name}>{free})")
+        parts.append(f"(?P<{name}>{_NUM if kind == 'n' else free})")
         pos = m.end()
-        word = _COUNTED.match(template, pos) if m.group(1) == "n" and not sentences else None
+        word = _COUNTED.match(template, pos) if kind == "n" and not sentences else None
         if word:
-            # The window writes "1 pull" and "2 pulls" from one f-string: the word after a
-            # number matches either, as the translation does not change with it.
             parts.append(re.escape(word.group(1)) + _either_number(word.group(2)))
             pos = word.end()
     parts.append(re.escape(template[pos:]))
@@ -106,16 +83,6 @@ def _compile(template: str, whole: bool = True, sentences: bool = True) -> re.Pa
     return re.compile(body, re.S)
 
 
-_Pat = re.Pattern[str]
-Catalogue = tuple[
-    dict[str, str],
-    Sequence[tuple[_Pat, str]],
-    Sequence[tuple[_Pat, _Pat, str]],
-    tuple[str, ...] | None,
-    dict[str, str],
-]
-
-
 def build_catalogue(
     texts: dict[str, str],
     inner: dict[str, str] | None = None,
@@ -123,16 +90,9 @@ def build_catalogue(
     sentences: bool = True,
     slots: dict[str, str] | None = None,
 ) -> Catalogue:
-    """A catalogue `translate` reads, from templates and their translations (`texts`),
-    the phrases a name holds (`inner`), a date's parts and the words translated only as a
-    {s}'s whole (`slots`), as `normet.gui.ui_zh` gives them -- for another set of texts
-    than a report's: the window's (`normet.gui.uilang`).
-    `sentences` false: a template's {s} stays within its own sentence."""
-    phrases_in = inner or {}
+    """Compile templates, inner phrases, date formats, and slot words into a catalogue."""
     exact, patterns = {}, []
     for en, tr in texts.items():
-        # A text is matched with its whitespace runs as one space (a figure's line breaks
-        # too); its translation keeps its own.
         en = _SPACE.sub(" ", en).strip()
         if _MARK.search(en):
             patterns.append((len(_MARK.sub("", en)), _compile(en, sentences=sentences), tr))
@@ -140,49 +100,37 @@ def build_catalogue(
             exact[en] = tr
     patterns.sort(key=lambda p: -p[0])
     phrases = [
-        (
-            _compile(_SPACE.sub(" ", en), whole=False, sentences=sentences),
-            _compile(_SPACE.sub(" ", en), sentences=sentences),
-            tr,
-        )
-        for en, tr in phrases_in.items()
+        (_compile(_SPACE.sub(" ", en), whole=False, sentences=sentences), _compile(_SPACE.sub(" ", en), sentences=sentences), tr)
+        for en, tr in (inner or {}).items()
     ]
     return exact, [(p, tr) for _, p, tr in patterns], phrases, date_parts, dict(slots or {})
 
 
-#: A mode's name and the unit it may carry: "size (µm)".
-_SLOT_UNIT = re.compile(r"(.+?)( \([^()]*\))?")
-
-
 def _slot_word(part: str, slots: dict[str, str]) -> str | None:
     m = _SLOT_UNIT.fullmatch(part)
-    if m and m.group(1) in slots:
-        return slots[m.group(1)] + (m.group(2) or "")
-    return None
+    return slots[m.group(1)] + (m.group(2) or "") if m and m.group(1) in slots else None
 
 
 def _phrases(text: str, cat: Catalogue) -> str:
-    """`text` with each of the catalogue's phrases in it written as the language writes it
-    -- and the rest (a column's name, a file's) as it is. A text that is one of the
-    catalogue's whole-slot words, or a list of them joined with " × ", is written in the
-    language word by word."""
-    parts = text.split(" × ")
-    words = [_slot_word(p, cat[4]) for p in parts]
+    words = [_slot_word(p, cat[4]) for p in text.split(" × ")]
     if all(w is not None for w in words):
         return " × ".join(w for w in words if w is not None)
     for pattern, _, tr in cat[2]:
-
-        def fill(m: re.Match[str], tr: str = tr) -> str:
-            return tr.format(**m.groupdict())
-
-        text = pattern.sub(fill, text)
+        text = pattern.sub(lambda m, t=tr: t.format(**m.groupdict()), text)
     return text
 
 
+def _fmt_date(year: str | None, month: str, day: str | None, time: str, date: tuple[str, ...]) -> str:
+    return (
+        (date[0].format(int(year)) if year else "")
+        + date[1].format(_MONTHS.index(month) + 1)
+        + (date[2].format(int(day)) if day else "")
+        + time
+    )
+
+
 def translate(text: str, lang: str, catalogue: Catalogue | None = None) -> str | None:
-    """`text` in `lang`, or None where the catalogue has no template for it. Whitespace
-    runs read as one space. `catalogue` (`build_catalogue`) in place of the language's
-    report catalogue."""
+    """Translate ``text`` into ``lang``, returning ``None`` when unmatched."""
     if lang == "en":
         return text
     cat = catalogue if catalogue is not None else _catalogue(lang)
@@ -191,79 +139,46 @@ def translate(text: str, lang: str, catalogue: Catalogue | None = None) -> str |
     if key in exact:
         return exact[key]
     for pattern, tr in patterns:
-        m = pattern.fullmatch(key)
-        if m:
-            return tr.format(
-                **{k: (_phrases(v, cat) if k[0] == "s" else v) for k, v in m.groupdict().items()}
-            )
+        if m := pattern.fullmatch(key):
+            return tr.format(**{k: (_phrases(v, cat) if k[0] == "s" else v) for k, v in m.groupdict().items()})
     for _, whole, tr in inner:
-        m = whole.fullmatch(key)
-        if m:
+        if m := whole.fullmatch(key):
             return tr.format(**m.groupdict())
-    m = _DATE.fullmatch(key)
-    if m and date:
-        year, month, day, time = m.groups()
-        return (
-            (date[0].format(int(year)) if year else "")
-            + date[1].format(_MONTHS.index(month) + 1)
-            + (date[2].format(int(day)) if day else "")
-            + (time or "")
-        )
-    m = _DAY_FIRST.fullmatch(key)
-    if m and date:
-        time, day, month, year = m.groups()
-        return (
-            (date[0].format(int(year)) if year else "")
-            + date[1].format(_MONTHS.index(month) + 1)
-            + (date[2].format(int(day)) if day else "")
-            + (" " + time if time else "")
-        )
+    if date and (m := _DATE.fullmatch(key)):
+        yr, mo, dy, tm = m.groups()
+        return _fmt_date(yr, mo, dy, tm or "", date)
+    if date and (m := _DAY_FIRST.fullmatch(key)):
+        tm, dy, mo, yr = m.groups()
+        return _fmt_date(yr, mo, dy, " " + tm if tm else "", date)
     return None
 
 
 @cache
 def _catalogue(lang: str) -> Catalogue:
-    """The report's own catalogue: the window's texts (normet.gui.ui_zh) and the report's
-    few words of its own (normet.reporting.report._REPORT_ZH) laid over one another."""
     if lang == "en":
         return build_catalogue({})
     from ..gui import ui_zh
     from ..reporting.report import _REPORT_ZH
 
-    texts = {**ui_zh.TEXTS, **_REPORT_ZH}
-    inner = {**ui_zh.INNER}
-    return build_catalogue(texts, inner, ui_zh.DATE_PARTS, sentences=False)
+    return build_catalogue({**ui_zh.TEXTS, **_REPORT_ZH}, {**ui_zh.INNER}, ui_zh.DATE_PARTS, sentences=False)
 
 
 @cache
 def _back_translation(lang: str) -> dict[str, str]:
-    """The catalogue the other way round: a translation back to the English text it is
-    of. Where more than one English text is translated the same way the first wins."""
     out: dict[str, str] = {}
     for en, tr in _catalogue(lang)[0].items():
         out.setdefault(tr, en)
     return out
 
 
-_CJK_CHAR = re.compile(r"[㐀-鿿豈-﫿]")
-_LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
-
-
 def written_language(text: str) -> str | None:
-    """The language of LANGUAGES `text` is written in: Chinese where its Chinese
-    characters outnumber its English words, English where it has words and no more
-    Chinese, None where it has neither (a number)."""
-    cjk = len(_CJK_CHAR.findall(text or ""))
-    words = len(_LATIN_WORD.findall(text or ""))
-    if cjk > words:
-        return "zh"
-    return "en" if words else None
+    """Detect whether ``text`` is primarily ``'zh'``, ``'en'``, or neither (``None``)."""
+    cjk, words = len(_CJK_CHAR.findall(text or "")), len(_LATIN_WORD.findall(text or ""))
+    return "zh" if cjk > words else ("en" if words else None)
 
 
 def localize_names(names: list[str], lang: str) -> list[str]:
-    """Names as a report in `lang` writes them: a name the catalogue knows is written in
-    `lang` (and back), and a name it does not know -- the analyst's own -- stays as it is
-    written."""
+    """Translate known catalogue names into ``lang`` (or back to English)."""
     check_language(lang)
     if lang == "en":
         back: dict[str, str] = {}
@@ -275,23 +190,14 @@ def localize_names(names: list[str], lang: str) -> list[str]:
     return [exact.get(n, n) for n in names]
 
 
-#: Where a page of rich text is cut: at each tag and comment, which split leaves
-#: the runs of text between them whole (html_texts, localize_html).
-TAG_SPLIT = re.compile(r"(<!--.*?-->|<[^>]*>)", re.S)
-#: Elements whose text is not prose: code (the session's commands) stays as it is written.
-NOT_PROSE = ("script", "style", "pre", "code")
-
-
 def tag_name(piece: str) -> str:
-    """A tag piece's element, lower case ("</pre>" -> "pre"); "" where it names none."""
+    """Extract lowercase element name from an HTML tag piece."""
     m = re.match(r"</?\s*([A-Za-z][\w-]*)", piece)
     return m.group(1).lower() if m else ""
 
 
 def html_texts(page: str) -> list[str]:
-    """The texts of a page a reader reads: between its tags, outside <script>, <style>
-    and code (<pre>, <code>), entities read as the characters they stand for, whitespace
-    as one space."""
+    """Extract readable prose segments from an HTML document."""
     out, skip = [], 0
     for piece in TAG_SPLIT.split(page):
         if piece.startswith("<"):
@@ -305,9 +211,7 @@ def html_texts(page: str) -> list[str]:
 
 
 def localize_html(page: str, lang: str, catalogue: Catalogue | None = None) -> str:
-    """The page with its texts in `lang`; its markup, scripts, styles, code and figures as
-    they are (a figure's text is translated as it is drawn: `localize_figure`). A text
-    with no template stays English. `catalogue` as `translate` takes it."""
+    """Translate prose nodes and ``<html lang>`` in an HTML page."""
     if lang == "en":
         return page
     pieces, skip = TAG_SPLIT.split(page), 0
@@ -321,43 +225,18 @@ def localize_html(page: str, lang: str, catalogue: Catalogue | None = None) -> s
                 pieces[i] = (
                     re.sub(r"""\blang=(["'])[^"']*\1""", f'lang="{code}"', piece)
                     if re.search(r"\blang=", piece)
-                    else piece[:5] + f' lang="{code}"' + piece[5:]
+                    else f'{piece[:5]} lang="{code}"{piece[5:]}'
                 )
-            continue
-        if skip > 0 or not piece.strip():
-            continue
-        tr = translate(_html.unescape(piece), lang, catalogue)
-        if tr is not None:
+        elif skip <= 0 and piece.strip() and (tr := translate(_html.unescape(piece), lang, catalogue)) is not None:
             lead = piece[: len(piece) - len(piece.lstrip())]
             trail = piece[len(piece.rstrip()) :]
             pieces[i] = lead + _html.escape(tr, quote=False) + trail
     return "".join(pieces)
 
 
-#: Fonts with the language's characters, the first a machine has taken: macOS's, Windows',
-#: then Linux's.
-_FONTS = {
-    "zh": (
-        "Hiragino Sans GB",
-        "PingFang SC",
-        "STHeiti",
-        "Heiti SC",
-        "Microsoft YaHei",
-        "SimHei",
-        "Noto Sans CJK SC",
-        "Noto Sans SC",
-        "Source Han Sans SC",
-        "WenQuanYi Zen Hei",
-        "Arial Unicode MS",
-    )
-}
-
-
 @cache
 def figure_font(lang: str) -> str | None:
-    """The font a figure's text in `lang` falls back to for the characters its own font
-    lacks -- None where the machine has none, and the figure's text then stays English
-    rather than show boxes."""
+    """Find the first installed fallback font covering ``lang``, or ``None``."""
     if lang not in _FONTS:
         return None
     from matplotlib import font_manager as fm
@@ -372,20 +251,16 @@ def figure_font(lang: str) -> str | None:
 
 
 def _words(s: str, lang: str) -> str:
-    """A tick label in `lang` where it is words (a day, a month, a date with its month's
-    name); a number, or mathtext, as it is."""
     if "$" in s or not re.search(r"[A-Za-z]{2}", s):
         return s
-    if "\n" in s:  # a date axis's day over its year: each line apart
+    if "\n" in s:
         return "\n".join(_words(line, lang) for line in s.split("\n"))
     return translate(s, lang) or s
 
 
 @cache
 def translating_formatter() -> type:
-    """A tick formatter that writes another's labels in a language. A figure's tick labels
-    are written by its axes' formatters each time it is drawn -- a label set as words
-    (set_xticklabels) too -- so the formatter is what is translated, not the labels."""
+    """Return a matplotlib ``Formatter`` wrapper that localizes word tick labels."""
     from matplotlib.ticker import Formatter
 
     class Translating(Formatter):
@@ -415,14 +290,8 @@ def translating_formatter() -> type:
 
 
 def localize_figure(fig: Any, lang: str) -> None:
-    """A figure's texts -- titles, labels, legends, notes, and its tick labels where they
-    are words (days, months, a date axis's month names) -- in `lang`, drawn with the
-    language's characters from `figure_font` where a text's own font lacks them. Numbers
-    and names match no template and stay as they are."""
-    if lang == "en":
-        return
-    font = figure_font(lang)
-    if font is None:
+    """Localize text artists and word tick formatters on a matplotlib figure."""
+    if lang == "en" or (font := figure_font(lang)) is None:
         return
     from matplotlib.text import Text
 
@@ -442,17 +311,10 @@ def localize_figure(fig: Any, lang: str) -> None:
             t.set_text(tr)
             fallback(t)
         elif _CJK_CHAR.search(s):
-            # A name the analyst wrote in the language's characters -- a factor's, a
-            # site's, a column's -- is data and is not translated, but it needs the
-            # font all the same, or the figure draws boxes for it.
             fallback(t)
     for ax in fig.axes:
         for axis in (ax.xaxis, ax.yaxis):
-            # Axes sharing an axis share its formatters: each is wrapped once.
-            for get, put in (
-                (axis.get_major_formatter, axis.set_major_formatter),
-                (axis.get_minor_formatter, axis.set_minor_formatter),
-            ):
+            for get, put in ((axis.get_major_formatter, axis.set_major_formatter), (axis.get_minor_formatter, axis.set_minor_formatter)):
                 if not isinstance(get(), translating):
                     put(translating(get(), lang))
             labels = axis.get_ticklabels(which="both")

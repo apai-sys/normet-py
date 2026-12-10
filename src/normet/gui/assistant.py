@@ -1,36 +1,8 @@
-"""View → Assistant: a language model working with the analyst in the window.
-
-The model reads what the window holds
--- the table, the model trained, the normalised series, the decomposition --
-through the readings the MCP server gives (:mod:`normet.agent.readings`), and
-runs the window's steps the way their buttons do, so what it does is on screen
-as the analyst's own runs are. Where it helps most is what to model and how to
-read the result: it RECOMMENDS a target and predictors as a card with an Apply
-button, and nothing is applied until the analyst clicks it -- the click ticks them
-in the panel and starts training, and the next message tells the model so.
-
-When a turn ends, the box written in offers the message the analyst is most likely
-to send next: the model's own (its ``<!-- next: ... -->`` line, kept off the panel),
-else one read off the window as it stands (``suggested_message``); Tab in the empty
-box fills it in.
-
-Models are named as :mod:`normet.agent.llm` names them
-(``"anthropic:claude-sonnet-5-5"``, ``"deepseek:deepseek-chat"``,
-``"lmstudio:local-model"``), or are a command-line agent signed in to the user's
-own plan (:mod:`.assistant_cli`). A key is read from the macOS keychain
-(service "normet", account the provider: Key… stores it there), then from
-the provider's environment variable; it is never written anywhere else.
-
-Two more kinds of model are named the same way. A cluster's, forwarded to this machine
-by hpc-agent (``"bede:hf.co/unsloth/GLM-5.3-Flash-GGUF:UD-Q4_K_XL"``): the list offers
-those that answer now, and the address is the forward's, found each time a message is
-sent. And a server of the analyst's own (``"lab:qwen3"``), any OpenAI-compatible
-address: Key… on a name the library does not know asks for the address and keeps it
-in the settings.
-"""
+"""View -> Assistant: language-model dock working with normet's window tools."""
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import os
@@ -40,81 +12,32 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QDockWidget,
-    QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMenu,
-    QMessageBox,
-    QPlainTextEdit,
-    QPushButton,
-    QSizePolicy,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6 import QtCore as Qc
+from PySide6 import QtGui as Qg
+from PySide6 import QtWidgets as Qw
 
 from normet.agent import assistant_loop as _loop
+from normet.agent import assistant_shared as _sh
 from normet.agent import llm, readings
 from normet.agent.assistant_kernel import (
     KERNEL_SLASH_COMMANDS,
     expand_kernel_slash_command,
     verify_reply_numeric_claims,
 )
-from normet.agent.assistant_shared import (
-    AUTO_NUDGES as AUTO_NUDGES,
-)
-from normet.agent.assistant_shared import (
-    AUTO_RETRIES as AUTO_RETRIES,
-)
-from normet.agent.assistant_shared import (
-    AUTO_STALLS as AUTO_STALLS,
-)
-from normet.agent.assistant_shared import (
-    CHAIN,
-    documents_folder,
-    format_nudge,
-    format_reply_language,
-    split_next,
-)
-from normet.agent.assistant_shared import (
-    REPLY_IN as REPLY_IN,
-)
-from normet.agent.assistant_shared import (
-    UNPARSED as UNPARSED,
-)
-from normet.agent.assistant_shared import (
-    key_variable as _key_variable,
-)
-from normet.agent.assistant_shared import (
-    keychain_get as _shared_keychain_get,
-)
-from normet.agent.assistant_shared import (
-    keychain_store as _shared_keychain_store,
-)
-from normet.agent.assistant_shared import (
-    shipped_folder as _shipped,
-)
-from normet.agent.assistant_shared import (
-    visible_part as without_next,
-)
 from normet.agent.mcp_http import ToolServer
 from normet.core.i18n import written_language
 
 from . import _code, assistant_cli, uilang
+from ._widgets import cfg, hbox, make_btn, vbox
 from .chatview import ChatView, Look, composer_sheet
 from .theme import theme_manager
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
+
+AUTO_NUDGES, AUTO_RETRIES, AUTO_STALLS = _sh.AUTO_NUDGES, _sh.AUTO_RETRIES, _sh.AUTO_STALLS
+CHAIN, REPLY_IN, UNPARSED = _sh.CHAIN, _sh.REPLY_IN, _sh.UNPARSED
+without_next, split_next, documents_folder = _sh.visible_part, _sh.split_next, _sh.documents_folder
 
 SYSTEM = """\
 You are an assistant to an analyst using normet, which removes the effect of weather
@@ -165,9 +88,6 @@ analyst is most likely to send next: in their language, as they would type it, f
 from what you just said -- an offer you made, its acceptance; a question you asked, its
 likely answer. The panel puts it in their box as a suggestion, not in your reply.
 """
-
-#: What SYSTEM says of a proposal waiting for the analyst, and what full automatic says
-#: instead (system_prompt).
 _ASKED = """\
   Say what you left out and why. After proposing, stop and let the analyst answer: their
   Apply trains the model, and their next message says so -- do not train it again.
@@ -182,150 +102,73 @@ _AUTO = """\
   its reading once it has ended). Say what ran and where it stands.
 """
 
-#: The models offered: API models by provider:model, then the command-line agents.
-API_MODELS = (
-    "anthropic:claude-sonnet-5-5",
-    "anthropic:claude-opus-5-5",
-    "anthropic:claude-haiku-5-5",
-    "deepseek:deepseek-chat",
-)
-
-#: Full automatic (the panel's Auto, kept in the settings): what the Assistant proposes is
-#: applied at once, and a turn is worked to the chain's end.
-AUTO_KEY = "assistant/auto"
-#: Rounds of tool calls one message may take before the model is stopped (full automatic:
-#: counted from the last step done, a round that only waits not counted).
-MAX_ROUNDS = 30
-#: Tokens a reply may take. A model that thinks first spends them on its thinking too:
-#: at 4096, a thinking model's answer to a long question came back empty (cume's measure).
-MAX_TOKENS = 16384
-#: The tool-result rounds the payload keeps whole: older ones fold to their head line --
-#: the tokens a long session spends are mostly the full readings it would otherwise carry
-#: for good; the panel's conversation is untouched, and a fresh reading one call away.
-KEEP_ROUNDS = 2
-FOLDED = llm.ContextPolicy.FOLDED
-#: Readings the payload keeps whole however old in full automatic -- the latest of each:
-#: what the set-up, the fit and the reading of the results stand on, read early in a
-#: chain and decided on late.
-PINNED = ("inspect_data", "model_fit", "normalised", "decomposition", "results")
-#: What each reading points at next, said at its tail: the model spends a round finding
-#: out only where it does not know.
+API_MODELS = ("anthropic:claude-sonnet-5-5", "anthropic:claude-opus-5-5", "anthropic:claude-haiku-5-5", "deepseek:deepseek-chat")
+AUTO_KEY, SAVE_KEY, SERVERS_KEY, EXTRA_KEY, TYPED_KEY = "assistant/auto", "assistant/save_folder", "assistant/servers", "assistant/extra_models", "assistant/typed"
+MAX_ROUNDS, MAX_TOKENS, KEEP_ROUNDS, AUTO_RETRY_WAIT = 30, 16384, 2, 20.0
+FOLDED, PINNED = llm.ContextPolicy.FOLDED, ("inspect_data", "model_fit", "normalised", "decomposition", "results")
 NEXT_TEXT = {
-    "inspect_data": "propose_setup -- the target and the meteorological predictors, with "
-    "your reasons (what you left out and why)",
-    "model_fit": "where the testing rows fit well (R2, FAC2), normalise; where they do "
-    "not, say what to change -- predictors, the budget, the backend",
-    "normalised": "decompose: 'emission' splits the normalised series by time scale, "
-    "'meteorology' the weather's part by variable; rolling or multiscale show how the "
-    "weather's part moves over the record",
-    "decomposition": "results reads each tab; trend tests the series for a trend "
-    "(Mann-Kendall, Theil-Sen, the block-bootstrap-corrected p where the record is "
-    "autocorrelated); pdp shows how the model answers each variable; polar_plot where "
-    "the target comes from by the wind",
-    "rolling": "multiscale reads the bands between rolling widths (it needs the "
-    "normalisation); results reads every tab",
+    "inspect_data": "propose_setup -- the target and the meteorological predictors, with your reasons (what you left out and why)",
+    "model_fit": "where the testing rows fit well (R2, FAC2), normalise; where they do not, say what to change -- predictors, the budget, the backend",
+    "normalised": "decompose: 'emission' splits the normalised series by time scale, 'meteorology' the weather's part by variable; rolling or multiscale show how the weather's part moves over the record",
+    "decomposition": "results reads each tab; trend tests the series for a trend (Mann-Kendall, Theil-Sen, the block-bootstrap-corrected p where the record is autocorrelated); pdp shows how the model answers each variable; polar_plot where the target comes from by the wind",
+    "rolling": "multiscale reads the bands between rolling widths (it needs the normalisation); results reads every tab",
     "pdp": "results reads every tab; polar_plot reads the target by wind direction",
 }
-#: Full automatic: a failed or empty call to the model tried again this many times in a
-#: turn (after the provider's own retries, normet.agent.llm._post), this long apart, s.
-AUTO_RETRY_WAIT = 20.0
-#: What each step left takes, as the nudge says it.
 CHAIN_TEXT = {
-    "wait": "the step under way: wait_for_run",
-    "data": "the data looked at: inspect_data, with the target",
-    "setup": "the target and predictors: propose_setup (applied at once)",
-    "train": "the model: train, and say how well it fits the testing rows",
-    "normalise": "the normalisation: normalise",
-    "decompose": "the decomposition: decompose (method='meteorology' on chronos, where "
-    "the emission one is not available)",
+    "wait": "the step under way: wait_for_run", "data": "the data looked at: inspect_data, with the target",
+    "setup": "the target and predictors: propose_setup (applied at once)", "train": "the model: train, and say how well it fits the testing rows",
+    "normalise": "the normalisation: normalise", "decompose": "the decomposition: decompose (method='meteorology' on chronos, where the emission one is not available)",
 }
-#: How the panel names each step left, in its note.
-CHAIN_WORDS = {
-    "wait": "the run under way",
-    "data": "a look at the data",
-    "setup": "the set-up",
-    "train": "training",
-    "normalise": "the normalisation",
-    "decompose": "the decomposition",
+CHAIN_WORDS = {"wait": "the run under way", "data": "a look at the data", "setup": "the set-up", "train": "training", "normalise": "the normalisation", "decompose": "the decomposition"}
+LOCAL, ADD_SERVER, SAVE_ITEMS = ("lmstudio",), "Add a server…", ("report", "results", "script", "session")
+SAVE_TEXT = {
+    "report": "an HTML report for each result tab that has been run", "results": "each result table as CSV",
+    "script": "the command log as a Python script that repeats the session", "session": "the whole session as a normet results file (File -> Load Results reads it back)",
 }
+INPUT_PLACEHOLDER = "Ask about the data, or type / for commands… (Enter sends)"
+_NAME, _SESSION_KEYS, _MUTED = re.compile(r"^[A-Za-z0-9_.-]+$"), {}, "color: palette(placeholder-text);"
+_TREND_SERIES_LABELS = {"long-term": "long-term trend (separated)", "emission": "emission part (emi_total)", "met": "meteorology part (met_total)", "observed": "observed target"}
 
-
-def _settings() -> QSettings:
-    return QSettings("apai-sys", "normet-gui")
-
+def _settings() -> Qc.QSettings:
+    return Qc.QSettings("apai-sys", "normet-gui")
 
 def auto_on() -> bool:
-    """Full automatic, as the panel's Auto last set it."""
     return bool(_settings().value(AUTO_KEY, False, type=bool))
 
-
-#: Providers that run on this machine: nothing leaves it, so no consent is asked.
-LOCAL = ("lmstudio",)
-#: The model list's last item: name a server of the analyst's own (an OpenAI-compatible
-#: one, e.g. a llama.cpp or vLLM behind a tunnel at 127.0.0.1:PORT) and the model it
-#: serves. Kept out of :func:`models_offered`, which the tests and the settings read.
-ADD_SERVER = "Add a server…"
-#: Settings: where full automatic saves (the folder chosen), and what may be saved.
-SAVE_KEY = "assistant/save_folder"
-SAVE_ITEMS = ("report", "results", "script", "session")
-#: What each item saved is, as the card and the model are told.
-SAVE_TEXT = {
-    "report": "an HTML report for each result tab that has been run",
-    "results": "each result table as CSV",
-    "script": "the command log as a Python script that repeats the session",
-    "session": "the whole session as a normet results file (File -> Load Results reads it back)",
-}
-
-
 def chosen_folder() -> str | None:
-    """The folder the analyst chose for full automatic's saves, if it is still there."""
     chosen = str(_settings().value(SAVE_KEY, "") or "")
     return chosen if chosen and os.path.isdir(chosen) else None
 
-
 def auto_folder(data_path: str | None) -> str:
-    """Where full automatic saves: the folder chosen in Auto's menu; else beside the data,
-    its folder's normet-auto/, where that is the analyst's own folder and can be written;
-    else Documents/normet/normet-auto -- an example's table is inside the application,
-    and a save beside it would be found by no one."""
-    chosen = chosen_folder()
-    if chosen:
+    if chosen := chosen_folder():
         return chosen
     d = os.path.dirname(os.path.abspath(data_path)) if data_path else ""
-    if d and os.path.isdir(d) and os.access(d, os.W_OK) and not _shipped(d):
-        return os.path.join(d, "normet-auto")
-    return documents_folder()
+    return os.path.join(d, "normet-auto") if d and os.path.isdir(d) and os.access(d, os.W_OK) and not _sh.shipped_folder(d) else _sh.documents_folder()
 
+def _start_folder(win: MainWindow) -> str:
+    start = auto_folder(getattr(win, "_data_path", None))
+    if not os.path.isdir(start):
+        parent = os.path.dirname(start)
+        start = parent if os.path.isdir(parent) else os.path.expanduser("~")
+    return start
 
 def _folder_link(folder: str) -> str:
-    """A folder named in a note, a click away from being shown."""
-    return f'<a href="{QUrl.fromLocalFile(folder).toString()}">{html.escape(folder)}</a>'
-
+    return f'<a href="{Qc.QUrl.fromLocalFile(folder).toString()}">{html.escape(folder)}</a>'
 
 def dataset_key(win: MainWindow) -> str:
-    """What consent is asked once for: the table's file, else the table open."""
     return getattr(win, "_data_path", None) or f"unsaved table {id(win.df_raw)}"
 
-
 def dataset_keys(win: MainWindow) -> list[str]:
-    """Every data set the tools can read: the table open, and the SCM Studio's panel
-    (its own data set, whatever the main window holds)."""
     keys = [dataset_key(win)] if win.df_raw is not None else []
-    scm = getattr(win, "_scm_window", None)
-    df = getattr(scm, "df", None)
-    if df is not None:
+    if (df := getattr(getattr(win, "_scm_window", None), "df", None)) is not None:
         keys.append(f"SCM panel {id(df)}")
     return keys
 
-
 def save_into(win: MainWindow, folder: str, items: list[str]) -> tuple[list[str], list[str]]:
-    """Write *items* (SAVE_ITEMS) of the window into *folder*: the paths written, and
-    what could not be written, each with why. Runs on the window's thread."""
+    """Write requested *items* from *win* into *folder*; returns ``(written, skipped)``."""
     import pandas as pd
-
     os.makedirs(folder, exist_ok=True)
-    written: list[str] = []
-    skipped: list[str] = []
+    written, skipped = [], []
     tables = {k: v for k, v in win.results.items() if isinstance(v, pd.DataFrame)}
     for item in dict.fromkeys(items):
         try:
@@ -340,18 +183,10 @@ def save_into(win: MainWindow, folder: str, items: list[str]) -> tuple[list[str]
                 from normet import generate_html_report, make_run
 
                 from ._shell import report_language
-
                 if not tables:
                     skipped.append("report (no result table yet)")
                 for key, table in tables.items():
-                    run = make_run(
-                        table,
-                        kind=key,
-                        config=win.get_config(),
-                        df=win.df_raw,
-                        model=win.model,
-                        seed=win.seed_spin.value(),
-                    )
+                    run = make_run(table, kind=key, config=win.get_config(), df=win.df_raw, model=win.model, seed=win.seed_spin.value())
                     path = os.path.join(folder, f"normet_{key}_report.html")
                     generate_html_report(run, path, lang=report_language())
                     written.append(path)
@@ -370,62 +205,28 @@ def save_into(win: MainWindow, folder: str, items: list[str]) -> tuple[list[str]
                 import joblib
 
                 from ._saved import SUFFIX
-
                 path = os.path.join(folder, "normet_session" + SUFFIX)
                 joblib.dump(win.session_bundle(), path, compress=3)
                 written.append(path)
-        except Exception as exc:  # noqa: BLE001 -- said, the others still written
+        except Exception as exc:  # noqa: BLE001
             skipped.append(f"{item} ({type(exc).__name__}: {exc})")
     return written, skipped
-
 
 def _next(key: str) -> str:
     return "\nThen: " + NEXT_TEXT[key] + "."
 
-
 def system_prompt() -> str:
-    """SYSTEM, with full automatic on what it says of proposals waiting for a click
-    replaced by what happens instead, and carry_out's language (:mod:`._code`) said."""
-    text = SYSTEM.replace(_ASKED, _AUTO) if auto_on() else SYSTEM
-    return text.replace("CODE_CONVENTIONS", f"written in {_code.CONVENTIONS}")
-
-
-# -- keys -------------------------------------------------------------------------------
-_SESSION_KEYS: dict[str, str] = {}
-
+    return (SYSTEM.replace(_ASKED, _AUTO) if auto_on() else SYSTEM).replace("CODE_CONVENTIONS", f"written in {_code.CONVENTIONS}")
 
 def keychain_get(provider: str) -> str | None:
-    """The key the macOS keychain holds for *provider* (service "normet"), or None."""
-    return _shared_keychain_get(provider, skip_test_home=False)
-
+    return _sh.keychain_get(provider, skip_test_home=False)
 
 def keychain_store(provider: str, key: str) -> bool:
-    """Keep *key* in the macOS keychain for *provider*; False where there is none."""
-    return _shared_keychain_store(provider, key, skip_test_home=False)
-
+    return _sh.keychain_store(provider, key, skip_test_home=False)
 
 def find_key(provider: str) -> str | None:
-    """The provider's key: typed in this session, the keychain, ~/.zshrc, the environment.
-    The environment comes last: a shell's is a copy made when it started, and a key
-    changed in ~/.zshrc since is the one that works."""
     env = (llm.provider_spec(provider) or ("", "", None))[2]
-    return (
-        _SESSION_KEYS.get(provider)
-        or keychain_get(provider)
-        or (llm._zshrc_key(env) if env else None)
-        or (os.environ.get(env) if env else None)
-    )
-
-
-# -- servers of the analyst's own, and the models hpc-agent forwards ------------------------
-#: Settings: the servers named (provider -> address, whether it takes a key), and the
-#: models last used on them.
-SERVERS_KEY = "assistant/servers"
-EXTRA_KEY = "assistant/extra_models"
-#: Settings: the messages sent from the box, newest last (its Up/Down history).
-TYPED_KEY = "assistant/typed"
-_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
-
+    return _SESSION_KEYS.get(provider) or keychain_get(provider) or (llm._zshrc_key(env) if env else None) or (os.environ.get(env) if env else None)
 
 def _stored(key: str) -> Any:
     try:
@@ -433,32 +234,21 @@ def _stored(key: str) -> Any:
     except ValueError:
         return None
 
-
 def saved_servers() -> dict[str, dict[str, Any]]:
-    """The servers the analyst named, as the settings hold them."""
-    got = _stored(SERVERS_KEY)
-    return got if isinstance(got, dict) else {}
-
+    return got if isinstance(got := _stored(SERVERS_KEY), dict) else {}
 
 def load_servers() -> None:
-    """Name the servers of earlier sessions to the model loop (a bad entry is skipped)."""
     for name, s in saved_servers().items():
         try:
-            llm.register_provider(
-                name, s["address"], key_env=_key_variable(name) if s.get("key") else None
-            )
+            llm.register_provider(name, s["address"], key_env=_sh.key_variable(name) if s.get("key") else None)
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
 
-
 def keep_server(name: str, address: str, needs_key: bool) -> None:
-    """Name a server now and for the next sessions. ``ValueError`` if the name or the
-    address cannot be one."""
-    llm.register_provider(name, address, key_env=_key_variable(name) if needs_key else None)
+    llm.register_provider(name, address, key_env=_sh.key_variable(name) if needs_key else None)
     servers = saved_servers()
     servers[name] = {"address": address.strip().rstrip("/"), "key": needs_key}
     _settings().setValue(SERVERS_KEY, json.dumps(servers))
-
 
 def drop_server(name: str) -> None:
     llm.forget_provider(name)
@@ -466,307 +256,161 @@ def drop_server(name: str) -> None:
     if servers.pop(name, None) is not None:
         _settings().setValue(SERVERS_KEY, json.dumps(servers))
 
-
 def remember_model(name: str) -> None:
-    """A model used on a server of the analyst's own is in the list next time."""
     if name.partition(":")[0] not in llm.custom_providers():
         return
     got = _stored(EXTRA_KEY)
-    kept = [m for m in (got if isinstance(got, list) else []) if m != name]
-    _settings().setValue(EXTRA_KEY, json.dumps([name, *kept][:20]))
-
+    _settings().setValue(EXTRA_KEY, json.dumps([name, *[m for m in (got if isinstance(got, list) else []) if m != name]][:20]))
 
 def models_offered() -> list[str]:
-    """The API models, those hpc-agent forwards now, and those used on the analyst's servers."""
     got = _stored(EXTRA_KEY)
-    extra = [m for m in (got if isinstance(got, list) else []) if isinstance(m, str)]
-    return list(dict.fromkeys([*API_MODELS, *llm.hpc_models(), *extra]))
+    return list(dict.fromkeys([*API_MODELS, *llm.hpc_models(), *(m for m in (got if isinstance(got, list) else []) if isinstance(m, str))]))
 
+class _Bridge(Qc.QObject):
+    ask = Qc.Signal(object)
 
-# -- the window's tools -------------------------------------------------------------------
-class _Bridge(QObject):
-    """Carries a call from the model's thread to the window's, where widgets are."""
-
-    ask = Signal(object)
-
-    def __init__(self, parent: QObject) -> None:
+    def __init__(self, parent: Qc.QObject) -> None:
         super().__init__(parent)
-        self.ask.connect(self._run, Qt.ConnectionType.QueuedConnection)
-
-    def _run(self, job: Callable[[], None]) -> None:
-        job()
-
+        self.ask.connect(lambda job: job(), Qc.Qt.ConnectionType.QueuedConnection)
 
 def _checked(widget: Any) -> list[str]:
-    return [
-        widget.item(i).text()
-        for i in range(widget.count())
-        if widget.item(i).checkState() == Qt.CheckState.Checked
-    ]
-
+    return [widget.item(i).text() for i in range(widget.count()) if widget.item(i).checkState() == Qc.Qt.CheckState.Checked]
 
 def _set_checked(widget: Any, names: list[str]) -> list[str]:
-    """Tick *names* in a check list and untick the rest; the names it does not hold."""
     have = {widget.item(i).text() for i in range(widget.count())}
     for i in range(widget.count()):
-        item = widget.item(i)
-        item.setCheckState(
-            Qt.CheckState.Checked if item.text() in names else Qt.CheckState.Unchecked
-        )
+        it = widget.item(i)
+        it.setCheckState(Qc.Qt.CheckState.Checked if it.text() in names else Qc.Qt.CheckState.Unchecked)
     return [n for n in names if n not in have]
 
+def _on_gui(fn: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(fn)
+    def wrapper(self: WindowTools, *args: Any, **kwargs: Any) -> Any:
+        return self._gui(lambda: fn(self, *args, **kwargs))
+    return wrapper
 
 class WindowTools:
-    """The tools the model is given: readings of the window, and steps run in it."""
+    """Readings of the open window and actions driving its steps."""
 
-    def __init__(self, win: MainWindow, dock: AssistantDock) -> None:
-        self.win, self.dock = win, dock
-        self.stop = threading.Event()
-        #: The tools called without error (full automatic's chain_left reads from it).
-        self.called: set[str] = set()
-        #: Each reading's stamp at its last read (_same_once): what it depends on.
-        self._readings: dict[str, tuple] = {}
-
-    def _sig(self, key: str) -> tuple:
-        """What the reading *key* depends on, stamped at each read: the window's state and
-        the very objects read (a step run again makes a new one)."""
-        w = self.win
-        own = {
-            "inspect_data": (id(w.df_raw), w.target_combo.currentText()),
-            "model_fit": (id(w.model),),
-            "normalised": (id(w.results.get("normalise")),),
-            "decomposition": (id(w.results.get("decompose")),),
-        }.get(key, ())
-        return (*state_parts(w), *own)
-
-    def _same_once(self, key: str) -> str | None:
-        """The short answer when the reading is as it was at its last one (None else),
-        given once: the whole is in the rounds the model already has, and asking once more
-        reads it out whole. A step under way is no replay: the reading moves."""
-        w = self.win
-        if w.runner.busy:
-            return None
-        sig = self._sig(key)
-        if self._readings.get(key) != sig:
-            self._readings[key] = sig
-            return None
-        self._readings.pop(key, None)  # the next asking comes whole again
-        return (
-            "Unchanged since you last read it. The whole reading is in your earlier rounds "
-            "while they last: one more call and it comes whole."
-        )
-
-    def _reading(self, key: str, read: Callable[[], str]) -> str:
-        """A reading of the window's, said short where unchanged since the last (once), its
-        pointer to the next step at its tail."""
-
-        def go() -> str:
-            same = self._same_once(key)
-            if same is not None:
-                return same
-            return read() + (_next(key) if key in NEXT_TEXT else "")
-
-        return str(self._gui(go))
-
-    #: Each tool, and what the window must hold for it to be offered: one with nothing to
-    #: act on is not offered, so not called. Read again at every round of a message: a
-    #: step a tool runs brings its own.
     OFFERED = (
-        ("window", None),
-        ("inspect_data", "data"),
-        ("model_fit", "model"),
-        ("normalised", "normalised"),
-        ("decomposition", "decomposed"),
-        ("wait_for_run", None),
-        ("log", None),
-        ("propose_setup", "data"),
-        ("train", "data"),
-        ("normalise", "model"),
-        ("decompose", "model"),
-        ("trend", "decomposed"),
-        ("trend_breaks", "decomposed"),
-        ("rolling", "model"),
-        ("multiscale", "normalised"),
-        ("pdp", "model"),
-        ("polar_plot", "data"),
-        ("results", None),
-        ("propose_save", "data"),
-        ("scm_open", None),
-        ("scm_fit", "panel"),
-        ("scm_placebo", "scm"),
-        ("scm_bands", "scm"),
-        ("api_help", None),
-        ("carry_out", None),
+        ("window", None), ("inspect_data", "data"), ("model_fit", "model"), ("normalised", "normalised"), ("decomposition", "decomposed"),
+        ("wait_for_run", None), ("log", None), ("propose_setup", "data"), ("train", "data"), ("normalise", "model"), ("decompose", "model"),
+        ("trend", "decomposed"), ("trend_breaks", "decomposed"), ("rolling", "model"), ("multiscale", "normalised"), ("pdp", "model"),
+        ("polar_plot", "data"), ("results", None), ("propose_save", "data"), ("scm_open", None), ("scm_fit", "panel"),
+        ("scm_placebo", "scm"), ("scm_bands", "scm"), ("api_help", None), ("carry_out", None),
     )
-    #: Why a tool is not offered, as a model calling it anyway is told.
     WANTING = {
-        "data": "no table is open",
-        "model": "no model is trained: train first",
-        "normalised": "nothing is normalised: normalise first",
-        "decomposed": "nothing is decomposed: decompose first",
-        "panel": "the SCM Studio has no panel open: scm_open first",
+        "data": "no table is open", "model": "no model is trained: train first", "normalised": "nothing is normalised: normalise first",
+        "decomposed": "nothing is decomposed: decompose first", "panel": "the SCM Studio has no panel open: scm_open first",
         "scm": "no synthetic control is fitted: scm_fit first",
     }
-    #: Where a request goes that a tool's own arguments do not cover.
     BEYOND = {
-        "train": "a model with any other setting is normet's build_model in carry_out "
-        "(api_help('build_model'))",
-        "normalise": "a normalisation with any other setting is normet's normalise in "
-        "carry_out (api_help('normalise'))",
-        "decompose": "a decomposition with any other setting is normet's decompose in "
-        "carry_out (api_help('decompose'))",
+        "train": "a model with any other setting is normet's build_model in carry_out (api_help('build_model'))",
+        "normalise": "a normalisation with any other setting is normet's normalise in carry_out (api_help('normalise'))",
+        "decompose": "a decomposition with any other setting is normet's decompose in carry_out (api_help('decompose'))",
         "trend": "a trend of any other series is normet's trend in carry_out (api_help('trend'))",
-        "trend_breaks": (
-            "a segment split of any other series is normet's detect_trend_breaks in "
-            "carry_out (api_help('detect_trend_breaks'))"
-        ),
+        "trend_breaks": "a segment split of any other series is normet's detect_trend_breaks in carry_out (api_help('detect_trend_breaks'))",
         "api_help": "name is one of normet's calls, as api_help('') lists them",
         "carry_out": "code is normet's calls on the table open; reasons are said to the analyst",
     }
-    #: Arguments a model names otherwise, taken as the tool's own.
     SYNONYMS = {
         "carry_out": {"call": "code", "calls": "code", "script": "code", "reason": "reasons"},
-        "api_help": {
-            "topic": "name",
-            "query": "name",
-            "symbol": "name",
-            "function": "name",
-            "call": "name",
-        },
+        "api_help": {"topic": "name", "query": "name", "symbol": "name", "function": "name", "call": "name"},
         "normalise": {"variables": "resample_vars", "variables_resample": "resample_vars"},
         "pdp": {"var_list": "variables", "vars": "variables"},
         "polar_plot": {"var": "variable", "pollutant": "variable", "stat": "statistic"},
-        "train": {
-            "n_trials": "budget",
-            "max_iter": "budget",
-            "time_budget": "budget",
-            "split": "split_method",
-        },
+        "train": {"n_trials": "budget", "max_iter": "budget", "time_budget": "budget", "split": "split_method"},
         "propose_setup": {"predictors": "features", "covariates": "features", "reason": "reasons"},
         "propose_save": {"what": "items", "files": "items", "reason": "reasons"},
     }
-    #: What an agent writes about its own call into the call's arguments, spelt without
-    #: case or underscores -- dropped, not refused.
     ENVELOPE = {"servername", "toolname", "toolaction", "toolsummary"}
-    #: Each argument said in its schema, by (tool, argument) or by argument.
     ARG_TEXT: dict[Any, str] = {
         "reasons": "your reasons, in the analyst's words, shown on the card",
         ("propose_setup", "confidence"): "how sure you are, from 0 to 1 (0.7 = fairly sure)",
         ("propose_save", "items"): "any of 'report', 'results', 'script', 'session'",
         ("propose_setup", "features"): "the predictors: the table's meteorological columns",
         ("api_help", "name"): "one of normet's calls, e.g. 'rolling'; '' lists them",
-        ("carry_out", "code"): "normet's calls on the table open (df), as api_help shows "
-        "them, printing what the analyst should read",
+        ("carry_out", "code"): "normet's calls on the table open (df), as api_help shows them, printing what the analyst should read",
         ("train", "budget"): "the search trials for the model",
-        ("trend", "series"): "'emission' (the decomposition's emission part), 'met' "
-        "(its weather part), or 'observed' (the target as recorded)",
-        ("trend", "seasonal"): "'auto' (the window's own choice), 'none' (the "
-        "classical test), or '24' (hourly), '7' (daily), '12' (monthly) calendar "
-        "periods",
-        ("trend_breaks", "series"): "'long-term' (the separated long-term trend, "
-        "the default -- the cycles already taken out), 'emission' (its emission "
-        "part), 'met' (its weather part) or 'observed' (the target as recorded)",
-        ("trend_breaks", "segments"): "2 to 4: the most segments the fit may split "
-        "the record into (it stops earlier where a split earns no keep)",
+        ("trend", "series"): "'emission' (the decomposition's emission part), 'met' (its weather part), or 'observed' (the target as recorded)",
+        ("trend", "seasonal"): "'auto' (the window's own choice), 'none' (the classical test), or '24' (hourly), '7' (daily), '12' (monthly) calendar periods",
+        ("trend_breaks", "series"): "'long-term' (the separated long-term trend, the default -- the cycles already taken out), 'emission' (its emission part), 'met' (its weather part) or 'observed' (the target as recorded)",
+        ("trend_breaks", "segments"): "2 to 4: the most segments the fit may split the record into (it stops earlier where a split earns no keep)",
         ("scm_fit", "cutoff"): "the intervention date, YYYY-MM-DD",
     }
 
+    def __init__(self, win: MainWindow, dock: AssistantDock) -> None:
+        self.win, self.dock, self.stop, self.called, self._readings = win, dock, threading.Event(), set(), {}
+
+    def _sig(self, key: str) -> tuple:
+        w = self.win
+        own = {"inspect_data": (id(w.df_raw), w.target_combo.currentText()), "model_fit": (id(w.model),), "normalised": (id(w.results.get("normalise")),), "decomposition": (id(w.results.get("decompose")),)}.get(key, ())
+        return (*state_parts(w), *own)
+
+    def _same_once(self, key: str) -> str | None:
+        if self.win.runner.busy:
+            return None
+        sig = self._sig(key)
+        if self._readings.get(key) != sig:
+            self._readings[key] = sig
+            return None
+        self._readings.pop(key, None)
+        return "Unchanged since you last read it. The whole reading is in your earlier rounds while they last: one more call and it comes whole."
+
+    def _reading(self, key: str, read: Callable[[], str]) -> str:
+        return str(self._gui(lambda: same if (same := self._same_once(key)) is not None else read() + (_next(key) if key in NEXT_TEXT else "")))
+
     def _holds(self) -> set[str]:
         w = self.win
-        have = set()
-        if w.df_raw is not None:
-            have.add("data")
-        if w.model is not None:
-            have.add("model")
-        if "normalise" in w.results:
-            have.add("normalised")
-        if "decompose" in w.results:
-            have.add("decomposed")
-        scm = getattr(w, "_scm_window", None)
-        if scm is not None and getattr(scm, "df", None) is not None:
+        have = {k for k, cond in (("data", w.df_raw is not None), ("model", w.model is not None), ("normalised", "normalise" in w.results), ("decomposed", "decompose" in w.results)) if cond}
+        if (scm := getattr(w, "_scm_window", None)) is not None and getattr(scm, "df", None) is not None:
             have.add("panel")
             if getattr(scm, "result", None) is not None:
                 have.add("scm")
         return have
 
     def check_arguments(self, t: llm.Tool, args: dict[str, Any]) -> str | None:
-        """What is wrong with a call's arguments against the tool's own, said so the model
-        can write it again -- None where nothing is. A synonym of an argument (SYNONYMS)
-        is renamed in *args* to the argument it stands for; the agent's own account of
-        the call (ENVELOPE) is dropped from *args*."""
         import difflib
-
         props = t.schema.get("properties", {})
-        for k in [
-            k for k in args if k not in props and k.lower().replace("_", "") in self.ENVELOPE
-        ]:
+        for k in [k for k in args if k not in props and k.lower().replace("_", "") in self.ENVELOPE]:
             del args[k]
         for other, own in self.SYNONYMS.get(t.name, {}).items():
             if other in args and own not in args:
                 args[own] = args.pop(other)
         need = t.schema.get("required", [])
-        unknown = [k for k in args if k not in props]
-        missing = [k for k in need if k not in args]
+        unknown, missing = [k for k in args if k not in props], [k for k in need if k not in args]
         if not unknown and not missing:
             return None
-        said = []
-        for k in unknown:
-            close = difflib.get_close_matches(k, list(props), n=1)
-            said.append(
-                f"{k!r} is not one of its arguments"
-                + (f" (did you mean {close[0]!r}?)" if close else "")
-            )
+        said = [f"{k!r} is not one of its arguments" + (f" (did you mean {close[0]!r}?)" if (close := difflib.get_close_matches(k, list(props), n=1)) else "") for k in unknown]
         if missing:
             said.append("it needs " + ", ".join(missing))
         takes = ", ".join(p + ("" if p in need else " (optional)") for p in props) or "nothing"
-        return (
-            f"{t.name} takes {takes}: "
-            + "; ".join(said)
-            + "."
-            + (f" {self.BEYOND[t.name]}." if t.name in self.BEYOND else "")
-        )
+        return f"{t.name} takes {takes}: {'; '.join(said)}." + (f" {self.BEYOND[t.name]}." if t.name in self.BEYOND else "")
 
     def not_offered(self, name: str) -> str:
-        """Why a tool was not found, as the model calling it is told."""
-        need = dict(self.OFFERED).get(name, "")
-        if name in dict(self.OFFERED) and need not in self._gui(self._holds):
+        offered = dict(self.OFFERED)
+        if name in offered and (need := offered.get(name, "")) not in self._gui(self._holds):
             return f"{name} is not offered now: {self.WANTING.get(need, need)}"
         return f"no tool {name!r}"
 
     def _gui(self, fn: Callable[[], Any]) -> Any:
-        """*fn* run on the window's thread, its answer (or its exception) brought back."""
-        if QThread.currentThread() is self.win.thread():
+        if Qc.QThread.currentThread() is self.win.thread():
             return fn()
-        box: dict[str, Any] = {}
-        done = threading.Event()
-
+        box, done = {}, threading.Event()
         def job() -> None:
             try:
                 box["out"] = fn()
-            except Exception as exc:  # noqa: BLE001 -- told to the model
+            except Exception as exc:  # noqa: BLE001
                 box["exc"] = exc
             done.set()
-
         self.dock.bridge.ask.emit(job)
         done.wait()
         if "exc" in box:
             raise box["exc"]
         return box.get("out")
 
-    def _step(
-        self,
-        start: Callable[[], None],
-        marker: Callable[[], Any],
-        describe: Callable[[], str],
-        window: Any = None,
-    ) -> str:
-        """Run a step of the window's (``start``, on its thread) to its end, as its
-        button does, and say what it made (``describe``); ``marker`` is what the
-        step replaces when it succeeds. ``window``: the window whose runner runs it
-        (a studio's), the main window's where left out."""
-        ended = threading.Event()
-        box: dict[str, Any] = {}
-
+    def _step(self, start: Callable[[], None], marker: Callable[[], Any], describe: Callable[[], str], window: Any = None) -> str:
+        ended, box = threading.Event(), {}
         def begin() -> None:
             runner = (window or self.win).runner
             if runner.busy:
@@ -776,9 +420,7 @@ class WindowTools:
             box["before"] = marker()
             try:
                 start()
-            except Exception as exc:  # noqa: BLE001 -- raised again in the tool's thread
-                # A setting the panel refuses: said to the model, and the tool's thread
-                # not left waiting for a step that never started.
+            except Exception as exc:  # noqa: BLE001
                 box["exc"] = exc
                 ended.set()
                 return
@@ -786,14 +428,10 @@ class WindowTools:
                 box["error"] = "the window did not start it (it says why on screen)"
                 ended.set()
                 return
-
             def finished() -> None:
                 runner.finished.disconnect(finished)
-                # Let the step's own result slot run first: it is queued as well.
-                QTimer.singleShot(0, ended.set)
-
+                Qc.QTimer.singleShot(0, ended.set)
             runner.finished.connect(finished)
-
         self.dock.bridge.ask.emit(begin)
         while not ended.wait(0.25):
             if self.stop.is_set():
@@ -802,940 +440,445 @@ class WindowTools:
             raise box["exc"]
         if "error" in box:
             return str(box["error"])
+        return str(self._gui(lambda: "the step did not finish: the window says why on screen (and in its log)" if marker() is box.get("before") else describe()))
 
-        def after() -> str:
-            if marker() is box.get("before"):
-                return "the step did not finish: the window says why on screen (and in its log)"
-            return describe()
-
-        return str(self._gui(after))
-
-    # readings
+    @_on_gui
     def window(self) -> str:
-        """The window as it stands: the table open, the target and predictors ticked,
-        the model and the results made."""
-        return str(self._gui(lambda: state_text(self.win)))
+        """The window as it stands: table open, target/predictors, model and results."""
+        return state_text(self.win)
 
     def inspect_data(self, target: str | None = None) -> str:
-        """The table open in the window: its size and span, the time step and gaps,
-        and each numeric column's role, missing values, range and -- with target, the
-        window's target where left out -- its correlation with the target."""
-
+        """Read the open table's size, span, step, gaps, column roles and target correlations."""
         def read() -> str:
             if self.win.df_raw is None:
                 raise ValueError("no table is open in the window")
-            t = target or self.win.target_combo.currentText() or None
-            return readings.data_reading(self.win.df_raw, t, name="The table open")
-
+            return readings.data_reading(self.win.df_raw, target or self.win.target_combo.currentText() or None, name="The table open")
         return self._reading("inspect_data", read)
 
     def model_fit(self) -> str:
-        """How well the trained model predicts: normet.modStats on the rows held out
-        ('testing'), the training rows and all, and its feature importance."""
-
+        """Read the trained model's modStats (testing/training/all) and feature importance."""
         def read() -> str:
             if self.win.model is None or self.win.df_prep is None:
                 raise ValueError("no model is trained in the window yet")
-            if self.win._is_chronos():
-                return chronos_reading(self.win)
-            return readings.model_reading(self.win.df_prep, self.win.model)
-
+            return self._fit_now()
         return self._reading("model_fit", read)
 
     def normalised(self) -> str:
-        """The normalised series on screen against the observed one: means overall
-        and by year or month, and the meteorological part (observed − normalised)."""
-
+        """Read the normalised series against observed means and meteorological contribution."""
         def read() -> str:
-            result = self.win.results.get("normalise")
-            if result is None:
+            if (result := self.win.results.get("normalise")) is None:
                 raise ValueError("nothing is normalised in the window yet")
             return readings.normalised_reading(result)
-
         return self._reading("normalised", read)
 
     def decomposition(self) -> str:
-        """The decomposition on screen: each component's mean, spread and range."""
-
+        """Read each decomposition component's mean, spread and range."""
         def read() -> str:
-            result = self.win.results.get("decompose")
-            if result is None:
+            if (result := self.win.results.get("decompose")) is None:
                 raise ValueError("nothing is decomposed in the window yet")
             return readings.decomposition_reading(result)
-
         return self._reading("decomposition", read)
 
     def wait_for_run(self, max_wait: float = 600.0) -> str:
-        """Wait for the step the window is running -- one the analyst started, or one
-        before -- to end (at most max_wait seconds), then say how the window stands."""
+        """Wait for the window's running step to finish (up to max_wait s)."""
         t0 = time.monotonic()
         while self._gui(lambda: self.win.runner.busy):
             if time.monotonic() - t0 > float(max_wait):
-                return (
-                    f"still running after {max_wait:.0f} s ({self.win.runner.task_name}); "
-                    "call wait_for_run again"
-                )
+                return f"still running after {max_wait:.0f} s ({self.win.runner.task_name}); call wait_for_run again"
             if self.stop.wait(0.5):
                 return "stopped by the analyst; the window's step carries on"
         return "nothing is running. The window: " + self.window()
 
     def log(self, lines: int = 40) -> str:
-        """The last lines of the window's log: what it ran, warnings and errors."""
-        text = str(self._gui(lambda: self.win.log_view.toPlainText()))
-        return "\n".join(text.splitlines()[-max(1, int(lines)) :]) or "(the log is empty)"
+        """Return the last *lines* of the window's log."""
+        return "\n".join(str(self._gui(lambda: self.win.log_view.toPlainText())).splitlines()[-max(1, int(lines)) :]) or "(the log is empty)"
 
-    # proposals
-    def propose_setup(
-        self,
-        target: str,
-        features: list[str],
-        reasons: str,
-        confidence: float,
-        resample_vars: list[str] | None = None,
-    ) -> str:
-        """Recommend the target and the predictors (features) to train on, and the
-        variables to resample when normalising (resample_vars: the meteorological
-        ones, as a rule): a card with your reasons, how sure you are (confidence, 0
-        to 1) and an Apply button, which ticks them in the window's panel."""
-
+    def propose_setup(self, target: str, features: list[str], reasons: str, confidence: float, resample_vars: list[str] | None = None) -> str:
+        """Recommend target, predictors and resample_vars as an interactive card."""
         def check() -> None:
-            df = self.win.df_raw
-            if df is None:
+            if (df := self.win.df_raw) is None:
                 raise ValueError("no table is open in the window")
-            missing = [c for c in [target, *features] if c not in df.columns]
-            if missing:
+            if missing := [c for c in [target, *features] if c not in df.columns]:
                 raise ValueError(f"the table has no column {', '.join(missing)}")
             if target in features:
                 raise ValueError("the target cannot also be a predictor")
-
         self._gui(check)
         resample = list(resample_vars or [])
-        body = (
-            f"**Target:** {target}\n\n**Predictors:** {', '.join(features)}"
-            + (f"\n\n**Resample when normalising:** {', '.join(resample)}" if resample else "")
-            + f"\n\n{reasons}\n\n*Confidence {max(0.0, min(1.0, float(confidence))):.0%}*"
-        )
-
+        body = f"**Target:** {target}\n\n**Predictors:** {', '.join(features)}" + (f"\n\n**Resample when normalising:** {', '.join(resample)}" if resample else "") + f"\n\n{reasons}\n\n*Confidence {max(0.0, min(1.0, float(confidence))):.0%}*"
         def apply() -> str:
             self.win.target_combo.setCurrentText(target)
             unknown = _set_checked(self.win.feature_list, features)
             self.dock.pending_resample = resample
             return "Applied" + (f" ({', '.join(unknown)} not in the list)" if unknown else "")
-
-        def apply_and_train() -> str:
-            # The analyst's click: the set-up ticked and the model trained at once, as
-            # the card's button says; the next message tells the model.
-            said = apply()
-            self.dock.train_applied(f"target {target}; predictors {', '.join(features)}")
-            return said
-
         if auto_on():
             said = str(self._gui(apply))
             self.dock.post_card.emit("Proposed set-up", body, apply, said, "Apply", "setup")
-            return (
-                f"{said} at once (full automatic is on): the panel has the target and "
-                "predictors ticked. Go on with the chain."
-            )
-        self.dock.post_card.emit(
-            "Proposed set-up", body, apply_and_train, "", "Apply and train", "setup"
-        )
-        return (
-            "Shown to the analyst as a card; its Apply ticks the set-up and starts training. "
-            "Stop here and let them answer."
-        )
-
-    # steps
-    def train(
-        self,
-        backend: str | None = None,
-        budget: int | None = None,
-        split_method: str | None = None,
-        train_fraction: float | None = None,
-        seed: int | None = None,
-    ) -> str:
-        """Train the model with the window's panel (target, predictors) -- once the
-        analyst has agreed the set-up. Each setting given is set in the panel first, as
-        the analyst would: backend (one the Backend list offers), budget (its search
-        trials), split_method (random, ts, month_ts, season_ts), train_fraction
-        (0.1 to 0.95), seed. Returns the fit."""
-
-        def start() -> None:
-            w = self.win
-            if backend is not None:
-                _choose(w.backend_combo, backend, "backend")
-            if budget is not None:
-                w.budget_spin.setValue(int(budget))
-            if split_method is not None:
-                _choose(w.split_combo, split_method, "split_method")
-            if train_fraction is not None:
-                w.train_fraction_spin.setValue(float(train_fraction))
-            if seed is not None:
-                w.seed_spin.setValue(int(seed))
-            w._run_train()
-
-        return self._step(start, lambda: self.win.model, self._fit_now)
+            return f"{said} at once (full automatic is on): the panel has the target and predictors ticked. Go on with the chain."
+        self.dock.post_card.emit("Proposed set-up", body, lambda: (said := apply(), self.dock.train_applied(f"target {target}; predictors {', '.join(features)}"), said)[2], "", "Apply and train", "setup")
+        return "Shown to the analyst as a card; its Apply ticks the set-up and starts training. Stop here and let them answer."
 
     def _fit_now(self) -> str:
-        if self.win._is_chronos():
-            return chronos_reading(self.win)
-        return readings.model_reading(self.win.df_prep, self.win.model)
+        return chronos_reading(self.win) if self.win._is_chronos() else readings.model_reading(self.win.df_prep, self.win.model)
 
-    def normalise(
-        self,
-        resample_vars: list[str] | None = None,
-        n_samples: int | None = None,
-        quantiles: bool | None = None,
-    ) -> str:
-        """Normalise with the trained model, resampling resample_vars (the set-up the
-        analyst applied, or the panel's ticks, where left out), with n_samples
-        Monte-Carlo draws and (quantiles) the 5-95 % band, where given. Returns the
-        reading."""
-
+    def train(self, backend: str | None = None, budget: int | None = None, split_method: str | None = None, train_fraction: float | None = None, seed: int | None = None) -> str:
+        """Train the model with the panel's set-up and optional overrides; returns the fit."""
         def start() -> None:
-            names = resample_vars or self.dock.pending_resample
-            if names:
+            w = self.win
+            for combo, val, name in ((w.backend_combo, backend, "backend"), (w.split_combo, split_method, "split_method")):
+                if val is not None:
+                    _choose(combo, val, name)
+            for spin, val, cast in ((w.budget_spin, budget, int), (w.train_fraction_spin, train_fraction, float), (w.seed_spin, seed, int)):
+                if val is not None:
+                    spin.setValue(cast(val))
+            w._run_train()
+        return self._step(start, lambda: self.win.model, self._fit_now)
+
+    def normalise(self, resample_vars: list[str] | None = None, n_samples: int | None = None, quantiles: bool | None = None) -> str:
+        """Run meteorological normalisation with optional overrides; returns the reading."""
+        def start() -> None:
+            if names := (resample_vars or self.dock.pending_resample):
                 _set_checked(self.win.norm_vars, list(names))
             if n_samples is not None:
                 self.win.norm_samples.setValue(int(n_samples))
             if quantiles is not None:
                 self.win.norm_quantiles.setChecked(bool(quantiles))
             self.win._run_normalise()
-
-        return self._step(
-            start,
-            lambda: self.win.results.get("normalise"),
-            lambda: readings.normalised_reading(self.win.results["normalise"]),
-        )
+        return self._step(start, lambda: self.win.results.get("normalise"), lambda: readings.normalised_reading(self.win.results["normalise"]))
 
     def decompose(self, method: str = "emission", n_samples: int | None = None) -> str:
-        """Decompose with the trained model: method 'emission' splits the normalised
-        series into time scales; 'meteorology' splits observed − normalised by
-        meteorological variable; n_samples, its draws, where given. Returns the
-        reading."""
+        """Decompose with method 'emission' or 'meteorology'; returns the reading."""
         if method not in ("emission", "meteorology"):
             raise ValueError("method is 'emission' or 'meteorology'")
         if method == "emission" and self._gui(self.win._is_chronos):
-            raise ValueError(
-                "the emission decomposition is not available on chronos: it reads the "
-                "calendar off the target's own history, so the time-scale components would "
-                "come back near zero. Use method='meteorology', or train with flaml or lightgbm."
-            )
-
+            raise ValueError("the emission decomposition is not available on chronos: it reads the calendar off the target's own history, so the time-scale components would come back near zero. Use method='meteorology', or train with flaml or lightgbm.")
         def start() -> None:
             self.win.decom_method.setCurrentText(method)
             if n_samples is not None:
                 self.win.decom_samples.setValue(int(n_samples))
             self.win._run_decompose()
-
-        return self._step(
-            start,
-            lambda: self.win.results.get("decompose"),
-            lambda: readings.decomposition_reading(self.win.results["decompose"]),
-        )
+        return self._step(start, lambda: self.win.results.get("decompose"), lambda: readings.decomposition_reading(self.win.results["decompose"]))
 
     def trend(self, series: str = "emission", seasonal: str = "auto") -> str:
-        """The window's trend analysis (Mann-Kendall, Theil-Sen slope with its interval,
-        and the block-bootstrap-corrected p where the record is autocorrelated) on
-        series 'emission' (the decomposition's emission part), 'met' (its weather
-        part) or 'observed' (the target as recorded); seasonal is 'auto', 'none' or
-        the calendar period in steps of the record ('24', '7', '12'). Returns the
-        verdict -- which p stands for the trend."""
+        """Run Mann-Kendall / Theil-Sen trend test on 'emission', 'met' or 'observed'."""
         if series not in ("emission", "met", "observed"):
             raise ValueError("series is 'emission', 'met' or 'observed'")
         if seasonal not in ("auto", "none", "24", "7", "12"):
             raise ValueError("seasonal is 'auto', 'none', '24', '7' or '12'")
         if series == "emission" and self._gui(self.win._is_chronos):
-            raise ValueError(
-                "the emission part does not exist on chronos: its decomposition "
-                "cannot make it. Take series='observed' instead, or 'met' once the "
-                "meteorological decomposition has run."
-            )
-
+            raise ValueError("the emission part does not exist on chronos: its decomposition cannot make it. Take series='observed' instead, or 'met' once the meteorological decomposition has run.")
         def start() -> None:
-            # The single segment: this tool is the one-slope test (its segments go
-            # to trend_breaks), so a Segments row left higher is brought back.
             self.win.tre_segments.setValue(1)
-            self.win.trend_series.setCurrentText(
-                {
-                    "emission": "emission part (emi_total)",
-                    "met": "meteorology part (met_total)",
-                    "observed": "observed target",
-                }[series]
-            )
+            self.win.trend_series.setCurrentText(_TREND_SERIES_LABELS[series])
             self.win.tre_seasonal.setCurrentText(seasonal)
             self.win._run_trend()
+        return self._step(start, lambda: self.win.results.get("trend"), lambda: readings.trend_reading(self.win._trend_raw, name=self.win._trend_name or "series"))
 
-        return self._step(
-            start,
-            lambda: self.win.results.get("trend"),
-            lambda: readings.trend_reading(
-                self.win._trend_raw, name=self.win._trend_name or "series"
-            ),
-        )
-
-    def trend_breaks(
-        self, series: str = "long-term", segments: int = 2, n_bootstrap: int | None = None
-    ) -> str:
-        """The window's segmented trend analysis (normet.detect_trend_breaks): where the
-        trend breaks, if it does, each segment with its own Theil-Sen slope and
-        interval, and the block-bootstrap p of the search. series is 'long-term'
-        (the decomposition's separated long-term component -- the cleaner input,
-        the default), 'emission' (its emission part), 'met' (its weather part) or
-        'observed' (the target as recorded); segments is 2 to 4; n_bootstrap the
-        replicates of the search under the null. Returns the verdict -- where the
-        break is, and which p stands for it."""
-        if series not in ("long-term", "emission", "met", "observed"):
+    def trend_breaks(self, series: str = "long-term", segments: int = 2, n_bootstrap: int | None = None) -> str:
+        """Run segmented trend break detection (2..4 segments) on the chosen series."""
+        if series not in _TREND_SERIES_LABELS:
             raise ValueError("series is 'long-term' (the default), 'emission', 'met' or 'observed'")
         if not 2 <= int(segments) <= 4:
             raise ValueError("segments is 2 to 4")
         if series in ("emission", "long-term") and self._gui(self.win._is_chronos):
-            raise ValueError(
-                "the emission part and its separated long-term trend do not exist "
-                "on chronos: its decomposition cannot make them. Take "
-                "series='observed' instead, or 'met' once the meteorological "
-                "decomposition has run."
-            )
-
+            raise ValueError("the emission part and its separated long-term trend do not exist on chronos: its decomposition cannot make them. Take series='observed' instead, or 'met' once the meteorological decomposition has run.")
         def start() -> None:
-            # Segments first, then the series: raising the Segments row may move a
-            # default emission-part choice to the long-term one, and the series
-            # named here must be the one that stands.
             self.win.tre_segments.setValue(int(segments))
-            self.win.trend_series.setCurrentText(
-                {
-                    "long-term": "long-term trend (separated)",
-                    "emission": "emission part (emi_total)",
-                    "met": "meteorology part (met_total)",
-                    "observed": "observed target",
-                }[series]
-            )
+            self.win.trend_series.setCurrentText(_TREND_SERIES_LABELS[series])
             if n_bootstrap is not None:
                 self.win.tre_n_bootstrap.setValue(int(n_bootstrap))
             self.win._run_trend()
+        return self._step(start, lambda: self.win.results.get("trend"), lambda: readings.trend_breaks_reading(self.win._trend_raw, name=self.win._trend_name or "series"))
 
-        return self._step(
-            start,
-            lambda: self.win.results.get("trend"),
-            lambda: readings.trend_breaks_reading(
-                self.win._trend_raw, name=self.win._trend_name or "series"
-            ),
-        )
-
-    def rolling(
-        self,
-        window_days: int | None = None,
-        step_days: int | None = None,
-        n_samples: int | None = None,
-    ) -> str:
-        """Rolling normalisation with the trained model: the record normalised window by
-        window (window_days long, a new one every step_days, n_samples draws each, where
-        given), resampling the Normalise ticks. Returns the reading."""
-
+    def rolling(self, window_days: int | None = None, step_days: int | None = None, n_samples: int | None = None) -> str:
+        """Run rolling normalisation across moving windows; returns the reading."""
         def start() -> None:
-            w = self.win
-            if window_days is not None:
-                w.roll_window.setValue(int(window_days))
-            if step_days is not None:
-                w.roll_step.setValue(int(step_days))
-            if n_samples is not None:
-                w.roll_samples.setValue(int(n_samples))
-            w._run_rolling()
+            for spin, val in ((self.win.roll_window, window_days), (self.win.roll_step, step_days), (self.win.roll_samples, n_samples)):
+                if val is not None:
+                    spin.setValue(int(val))
+            self.win._run_rolling()
+        return self._step(start, lambda: self.win.results.get("rolling"), lambda: readings.rolling_reading(self.win.results["rolling"]) + _next("rolling"))
 
-        return self._step(
-            start,
-            lambda: self.win.results.get("rolling"),
-            lambda: readings.rolling_reading(self.win.results["rolling"]) + _next("rolling"),
-        )
-
-    def multiscale(
-        self,
-        fast_days: int | None = None,
-        meso_days: int | None = None,
-        slow_days: int | None = None,
-    ) -> str:
-        """Multi-scale decomposition (needs the normalisation): rolling normalisations at
-        three window widths (fast, meso, slow, in days, where given) and the bands
-        between them. Returns what the Multi-scale tab says."""
-
+    def multiscale(self, fast_days: int | None = None, meso_days: int | None = None, slow_days: int | None = None) -> str:
+        """Run multi-scale rolling band decomposition; returns the tab reading."""
         def start() -> None:
-            w = self.win
-            for spin, days in (
-                (w.ms_fast, fast_days),
-                (w.ms_meso, meso_days),
-                (w.ms_slow, slow_days),
-            ):
-                if days is not None:
-                    spin.setValue(int(days))
-            w._run_multiscale()
-
-        return self._step(
-            start,
-            lambda: getattr(self.win, "_multiscale_raw", None),
-            lambda: _tab_says(self.win.tab_multiscale),
-        )
+            for spin, val in ((self.win.ms_fast, fast_days), (self.win.ms_meso, meso_days), (self.win.ms_slow, slow_days)):
+                if val is not None:
+                    spin.setValue(int(val))
+            self.win._run_multiscale()
+        return self._step(start, lambda: getattr(self.win, "_multiscale_raw", None), lambda: _tab_says(self.win.tab_multiscale))
 
     def pdp(self, variables: list[str] | None = None, grid_points: int | None = None) -> str:
-        """Partial dependence of the trained model on variables (the PDP list's ticks
-        where left out), at grid_points values each. Returns the reading."""
-
+        """Compute partial dependence on *variables* at *grid_points* values."""
         def start() -> None:
-            w = self.win
-            if variables:
-                unknown = _set_checked(w.pdp_vars, list(variables))
-                if unknown:
-                    raise ValueError(f"the model has no variable {', '.join(unknown)}")
+            if variables and (unknown := _set_checked(self.win.pdp_vars, list(variables))):
+                raise ValueError(f"the model has no variable {', '.join(unknown)}")
             if grid_points is not None:
-                w.pdp_grid.setValue(int(grid_points))
-            w._run_pdp()
-
-        return self._step(
-            start,
-            lambda: self.win.results.get("pdp"),
-            lambda: readings.pdp_reading(self.win.results["pdp"]) + _next("pdp"),
-        )
+                self.win.pdp_grid.setValue(int(grid_points))
+            self.win._run_pdp()
+        return self._step(start, lambda: self.win.results.get("pdp"), lambda: readings.pdp_reading(self.win.results["pdp"]) + _next("pdp"))
 
     def polar_plot(self, variable: str | None = None, statistic: str = "mean") -> str:
-        """The polar plot (Analysis > Polar Plot) of variable (the target where left out)
-        by wind direction and speed, statistic mean, median, p95 or max: opened for the
-        analyst, and read here as the variable's mean by wind direction (8 sectors) and
-        by wind speed."""
+        """Open the wind polar plot for *variable* and return direction/speed means."""
         from .polar_window import STATISTICS, wind_columns
-
         stats = [s for _label, s in STATISTICS]
         if statistic not in stats:
             raise ValueError(f"statistic is one of {', '.join(stats)}")
-
         def show() -> str:
-            w = self.win
-            if w.df_raw is None:
+            if (w := self.win).df_raw is None:
                 raise ValueError("no table is open in the window")
-            frame = w.df_raw.set_index("date") if "date" in w.df_raw.columns else w.df_raw
-            frame, ws, wd = wind_columns(frame)
+            frame, ws, wd = wind_columns(w.df_raw.set_index("date") if "date" in w.df_raw.columns else w.df_raw)
             if ws is None or wd is None:
-                raise ValueError(
-                    "the table has no wind speed and direction (ws, wd, or u10 and v10)"
-                )
-            var = variable or w.target_combo.currentText()
-            if var not in frame.columns:
+                raise ValueError("the table has no wind speed and direction (ws, wd, or u10 and v10)")
+            if (var := variable or w.target_combo.currentText()) not in frame.columns:
                 raise ValueError(f"the table has no column {var}")
             w.open_polar_plot()
-            pw = getattr(w, "_polar_window", None)
-            if pw is not None:
+            if (pw := getattr(w, "_polar_window", None)) is not None:
                 _choose(pw.var_combo, var, "variable")
                 pw.stat_combo.setCurrentIndex(stats.index(statistic))
             return _wind_reading(frame, var, ws, wd)
-
         return str(self._gui(show))
 
+    @_on_gui
     def results(self) -> str:
-        """What every result tab of the window says now (its verdict and notes), the
-        steps not yet run left out."""
-        return str(self._gui(lambda: _all_tabs_say(self.win)))
+        """Read every populated result tab's verdict, notes and tables."""
+        return _all_tabs_say(self.win)
 
-    # the SCM Studio
     def propose_save(self, items: list[str], reasons: str) -> str:
-        """Offer to save what is on screen: any of "report" (an HTML report for each result
-        tab that has been run), "results" (each result table as CSV), "script" (the
-        command log as a Python script that repeats the session) and "session" (the
-        results file File -> Load Results reads back). A card with an Apply button: the
-        analyst picks the folder, and it is written there."""
+        """Offer to save report, results, script or session files to a chosen folder."""
         want = [str(i).strip().lower() for i in items]
-        bad = [i for i in want if i not in SAVE_ITEMS]
-        if bad or not want:
-            raise ValueError(
-                f"items: any of {', '.join(SAVE_ITEMS)} ({', '.join(bad) or 'none'} given)"
-            )
+        if (bad := [i for i in want if i not in SAVE_ITEMS]) or not want:
+            raise ValueError(f"items: any of {', '.join(SAVE_ITEMS)} ({', '.join(bad) or 'none'} given)")
         want = list(dict.fromkeys(want))
-        body = (
-            "**Save:**\n\n" + "\n".join(f"- {i}: {SAVE_TEXT[i]}" for i in want) + f"\n\n{reasons}"
-        )
+        body = "**Save:**\n\n" + "\n".join(f"- {i}: {SAVE_TEXT[i]}" for i in want) + f"\n\n{reasons}"
         if auto_on():
             said = str(self._gui(lambda: self.dock.save_items(want, auto=True)))
             self.dock.post_card.emit("Save", body, lambda: said, said, "Save", "")
             folder, written, skipped = self.dock.last_saved
-            return (
-                f"Carried out at once (full automatic is on): {said} into {folder}: "
-                + (", ".join(os.path.basename(p) for p in written) or "nothing")
-                + ("; not saved: " + "; ".join(skipped) if skipped else "")
-                + ". Go on with the chain."
-            )
-
-        def save() -> str:
-            return self.dock.save_items(want, auto=False)
-
-        self.dock.post_card.emit("Save", body, save, "", "Save", "")
-        return (
-            "Shown to the analyst with a Save button; nothing is written until they click it "
-            "and pick a folder. Stop here and let them answer."
-        )
+            return f"Carried out at once (full automatic is on): {said} into {folder}: " + (", ".join(os.path.basename(p) for p in written) or "nothing") + ("; not saved: " + "; ".join(skipped) if skipped else "") + ". Go on with the chain."
+        self.dock.post_card.emit("Save", body, lambda: self.dock.save_items(want, auto=False), "", "Save", "")
+        return "Shown to the analyst with a Save button; nothing is written until they click it and pick a folder. Stop here and let them answer."
 
     def _scm(self) -> Any:
-        w = getattr(self.win, "_scm_window", None)
-        if w is None or w.df is None:
+        if (w := getattr(self.win, "_scm_window", None)) is None or w.df is None:
             raise ValueError("the SCM Studio has no panel open: scm_open first")
         return w
 
+    @_on_gui
     def scm_open(self, example: str = "") -> str:
-        """Open the SCM Studio (synthetic control): with example 'ulez' or 'synthetic',
-        that example panel; else the main window's table, where it is a panel (a unit
-        column repeated over dates). Returns the design it shows."""
+        """Open the SCM Studio with *example* ('ulez'/'synthetic') or the main panel."""
+        self.win.open_scm_studio()
+        w = self.win._scm_window
+        if example:
+            w.load_example(example)
+        elif w.df is None and getattr(w, "_main_df", None) is not None:
+            if w._panel_candidate(w._main_df) is None:
+                raise ValueError("the table open is not a panel: no unit column repeats over dates")
+            w._use_main_data()
+        if w.df is None:
+            raise ValueError("no panel: give example='ulez', or open a panel in the SCM Studio")
+        return _scm_design(w)
 
-        def opened() -> str:
-            self.win.open_scm_studio()
-            w = self.win._scm_window
-            if example:
-                w.load_example(example)
-            elif w.df is None and getattr(w, "_main_df", None) is not None:
-                if w._panel_candidate(w._main_df) is None:
-                    raise ValueError(
-                        "the table open is not a panel: no unit column repeats over dates"
-                    )
-                w._use_main_data()
-            if w.df is None:
-                raise ValueError("no panel: give example='ulez', or open a panel in the SCM Studio")
-            return _scm_design(w)
-
-        return str(self._gui(opened))
-
-    def scm_fit(
-        self,
-        treated: str | None = None,
-        cutoff: str | None = None,
-        backend: str | None = None,
-        donors: list[str] | None = None,
-    ) -> str:
-        """Fit the synthetic control in the SCM Studio: the treated unit, the cutoff date
-        (YYYY-MM-DD), the backend (one its Backend list offers) and the donors ticked,
-        where given. Returns its fit and what the tab says."""
-
+    def scm_fit(self, treated: str | None = None, cutoff: str | None = None, backend: str | None = None, donors: list[str] | None = None) -> str:
+        """Fit a synthetic control in the SCM Studio and return diagnostics."""
         def start() -> None:
             w = self._scm()
-            if treated is not None:
-                _choose(w.treated_combo, treated, "treated")
+            for combo, val, name in ((w.treated_combo, treated, "treated"), (w.backend_combo, backend, "backend")):
+                if val is not None:
+                    _choose(combo, val, name)
             if cutoff is not None:
-                from PySide6.QtCore import QDate
-
-                d = QDate.fromString(str(cutoff)[:10], "yyyy-MM-dd")
-                if not d.isValid():
+                if not (d := Qc.QDate.fromString(str(cutoff)[:10], "yyyy-MM-dd")).isValid():
                     raise ValueError("cutoff is a date, YYYY-MM-DD")
                 w.cutoff_edit.setDate(d)
-            if backend is not None:
-                _choose(w.backend_combo, backend, "backend")
-            if donors:
-                unknown = _set_checked(w.donor_list, list(donors))
-                if unknown:
-                    raise ValueError(f"the panel has no unit {', '.join(unknown)}")
+            if donors and (unknown := _set_checked(w.donor_list, list(donors))):
+                raise ValueError(f"the panel has no unit {', '.join(unknown)}")
             w._run_fit()
-
         w = self._gui(self._scm)
-        return self._step(
-            start, lambda: getattr(w, "result", None), lambda: _scm_fit_reading(w), window=w
-        )
+        return self._step(start, lambda: getattr(w, "result", None), lambda: _scm_fit_reading(w), window=w)
 
     def scm_placebo(self, kind: str = "space") -> str:
-        """Placebo tests of the fit in the SCM Studio: kind 'space' (every donor as if
-        treated) or 'time' (the cutoff moved back). Returns what the tab says."""
+        """Run space or time placebo tests in the SCM Studio."""
         if kind not in ("space", "time"):
             raise ValueError("kind is 'space' or 'time'")
         w = self._gui(self._scm)
-        run = w._run_placebo_space if kind == "space" else w._run_placebo_time
         tab = w.tab_pspace if kind == "space" else w.tab_ptime
-        return self._step(run, lambda: _tab_says(tab), lambda: _tab_says(tab), window=w)
+        return self._step(w._run_placebo_space if kind == "space" else w._run_placebo_time, lambda: _tab_says(tab), lambda: _tab_says(tab), window=w)
 
     def scm_bands(self, method: str | None = None) -> str:
-        """Uncertainty bands around the effect in the SCM Studio, by method (one its
-        Uncertainty list offers, as jackknife), where given. Returns what the tab says."""
+        """Compute SCM uncertainty bands with optional *method* override."""
         w = self._gui(self._scm)
-
         def start() -> None:
             if method is not None:
                 _choose(w.unc_method, method, "method")
             w._run_uncertainty()
+        return self._step(start, lambda: _tab_says(w.tab_unc), lambda: _tab_says(w.tab_unc), window=w)
 
-        return self._step(
-            start, lambda: _tab_says(w.tab_unc), lambda: _tab_says(w.tab_unc), window=w
-        )
-
-    # the rest of normet's API
     def api_help(self, name: str = "") -> str:
-        """normet's API, for what carry_out runs: name="" lists its calls, a line each;
-        a name shows the call in full (its arguments and what it does)."""
-        own = {n for n, _need in self.OFFERED}
-        if name.strip() in own:
-            return (
-                f"{name.strip()} is not a call for carry_out: it is a tool of yours -- call it "
-                "as your tool list describes it."
-            )
+        """List normet's API calls (name='') or show one call's signature and docstring."""
+        if name.strip() in {n for n, _ in self.OFFERED}:
+            return f"{name.strip()} is not a call for carry_out: it is a tool of yours -- call it as your tool list describes it."
         return _code.api_help(name)
 
     def carry_out(self, code: str, reasons: str) -> str:
-        """What the window's own steps do not do, from the rest of normet's API --
-        written as code (the system prompt says in what language, and what is bound:
-        the table open as df), run on the window's table. It is shown to the analyst as a
-        card with your reasons and runs when they click Run; full automatic runs it at
-        once. Returns what it printed and the tables it made (or that it waits for the
-        analyst)."""
+        """Propose or run Python code using normet's API on the open table."""
         if not code.strip():
             raise ValueError("no code")
         body = f"```\n{code.strip()}\n```\n\n{reasons}"
-
-        def inputs() -> tuple[Any, Any, Any]:
-            return self.win.df_raw, self.win.df_prep, self.win.model
-
         if auto_on():
             self.dock.post_card.emit("Run in the window", body, lambda: "Ran", "Ran", "Run", "run")
-            df, df_prep, model = self._gui(inputs)
-            said = _code.run_code(code, df, df_prep, model)
-            return "Ran at once (full automatic is on).\n\n" + said
-
-        def run() -> str:
-            self.dock.run_code(code)
-            return "Running…"
-
-        self.dock.post_card.emit("Run in the window", body, run, "", "Run", "run")
-        return (
-            "Shown to the analyst as a card; Run carries it out on the table, and their "
-            "next message says what it gave. Stop here and let them answer."
-        )
+            df, df_prep, model = self._gui(lambda: (self.win.df_raw, self.win.df_prep, self.win.model))
+            return "Ran at once (full automatic is on).\n\n" + _code.run_code(code, df, df_prep, model)
+        self.dock.post_card.emit("Run in the window", body, lambda: (self.dock.run_code(code), "Running…")[1], "", "Run", "run")
+        return "Shown to the analyst as a card; Run carries it out on the table, and their next message says what it gave. Stop here and let them answer."
 
     def tools(self) -> list[llm.Tool]:
-        """The tools the window offers now (OFFERED), each argument described."""
         have = self._gui(self._holds)
         offered = {n for n, need in self.OFFERED if need is None or need in have}
         out = [t for t in self.all_tools() if t.name in offered]
         for t in out:
             for arg, schema in t.schema.get("properties", {}).items():
-                text = self.ARG_TEXT.get((t.name, arg)) or self.ARG_TEXT.get(arg)
-                if text:
+                if text := (self.ARG_TEXT.get((t.name, arg)) or self.ARG_TEXT.get(arg)):
                     schema["description"] = text
         return out
 
     def all_tools(self) -> list[llm.Tool]:
-        return [
-            llm.as_tool(f)
-            for f in (
-                self.window,
-                self.inspect_data,
-                self.model_fit,
-                self.normalised,
-                self.decomposition,
-                self.wait_for_run,
-                self.log,
-                self.propose_setup,
-                self.train,
-                self.normalise,
-                self.decompose,
-                self.trend,
-                self.trend_breaks,
-                self.rolling,
-                self.multiscale,
-                self.pdp,
-                self.polar_plot,
-                self.results,
-                self.propose_save,
-                self.scm_open,
-                self.scm_fit,
-                self.scm_placebo,
-                self.scm_bands,
-                self.api_help,
-                self.carry_out,
-            )
-        ]
-
+        return [llm.as_tool(getattr(self, name)) for name, _ in self.OFFERED]
 
 def _choose(combo: Any, text: str, what: str) -> None:
-    """*text* chosen in a list box, or a ValueError naming what it offers."""
     offered = [combo.itemText(i) for i in range(combo.count())]
     if text not in offered:
         raise ValueError(f"{what} is one of {', '.join(offered)}, not {text!r}")
     combo.setCurrentText(text)
 
-
 def _tab_says(tab: Any) -> str:
-    """What a result tab shows in words: its verdict, notes and table, as text."""
-    from PySide6.QtWidgets import QLabel, QTableWidget
-
-    lines = [
-        lbl.text().strip()
-        for lbl in tab.findChildren(QLabel)
-        if lbl.isVisibleTo(tab) and lbl.text().strip() and "<" not in lbl.text()
-    ]
-    for tw in tab.findChildren(QTableWidget):
+    lines = [lbl.text().strip() for lbl in tab.findChildren(Qw.QLabel) if lbl.isVisibleTo(tab) and lbl.text().strip() and "<" not in lbl.text()]
+    for tw in tab.findChildren(Qw.QTableWidget):
         if not tw.isVisibleTo(tab) or not tw.rowCount():
             continue
-        header = [
-            (tw.horizontalHeaderItem(c).text() if tw.horizontalHeaderItem(c) else "")
-            for c in range(tw.columnCount())
-        ]
-        rows = [
-            [(tw.item(r, c).text() if tw.item(r, c) else "") for c in range(tw.columnCount())]
-            for r in range(min(tw.rowCount(), 30))
-        ]
+        header = [(tw.horizontalHeaderItem(c).text() if tw.horizontalHeaderItem(c) else "") for c in range(tw.columnCount())]
+        rows = [[(tw.item(r, c).text() if tw.item(r, c) else "") for c in range(tw.columnCount())] for r in range(min(tw.rowCount(), 30))]
         lines += ["", readings.table(header, rows)]
     return "\n".join(lines) or "The tab shows nothing in words yet."
 
-
 def _all_tabs_say(win: MainWindow) -> str:
-    out = []
-    for i in range(win.tabs.count()):
-        tab = win.tabs.widget(i)
-        said = _tab_says(tab)
-        if said and not said.startswith("The tab shows nothing"):
-            out.append(f"## {win.tabs.tabText(i)}\n{said}")
+    out = [f"## {win.tabs.tabText(i)}\n{said}" for i in range(win.tabs.count()) if (said := _tab_says(win.tabs.widget(i))) and not said.startswith("The tab shows nothing")]
     return "\n\n".join(out) or "No result tab says anything yet: nothing has run."
 
-
 def _wind_reading(frame: Any, var: str, ws: str, wd: str) -> str:
-    """*var*'s mean by wind direction (8 sectors) and by wind speed (quartiles)."""
     import pandas as pd
-
-    d = frame[[var, ws, wd]].apply(pd.to_numeric, errors="coerce").dropna()
-    if d.empty:
+    if (d := frame[[var, ws, wd]].apply(pd.to_numeric, errors="coerce").dropna()).empty:
         raise ValueError(f"no rows have {var}, {ws} and {wd} all")
     names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-    sector = pd.Categorical(
-        [names[int(((x % 360) + 22.5) // 45) % 8] for x in d[wd]], categories=names
-    )
-    by_dir = d.groupby(sector, observed=False)[var].agg(["mean", "count"])
-    speed = pd.qcut(d[ws], 4, duplicates="drop")
-    by_speed = d.groupby(speed, observed=True)[var].mean()
+    by_dir = d.groupby(pd.Categorical([names[int(((x % 360) + 22.5) // 45) % 8] for x in d[wd]], categories=names), observed=False)[var].agg(["mean", "count"])
+    by_speed = d.groupby(pd.qcut(d[ws], 4, duplicates="drop"), observed=True)[var].mean()
     share = 100.0 * by_dir["count"] / by_dir["count"].sum()
-    return "\n".join(
-        [
-            f"{var} by wind direction ({len(d):,} rows with wind; the polar plot is open):",
-            "",
-            readings.table(
-                ["from", f"mean {var}", "% of hours"],
-                [[k, r["mean"], s] for (k, r), s in zip(by_dir.iterrows(), share, strict=True)],
-            ),
-            "",
-            f"{var} by wind speed ({ws}, quartiles):",
-            "",
-            readings.table(
-                [f"{ws} range", f"mean {var}"],
-                [[f"{iv.left:.2f}–{iv.right:.2f}", v] for iv, v in by_speed.items()],
-            ),
-        ]
-    )
-
+    return "\n".join([
+        f"{var} by wind direction ({len(d):,} rows with wind; the polar plot is open):", "",
+        readings.table(["from", f"mean {var}", "% of hours"], [[k, r["mean"], s] for (k, r), s in zip(by_dir.iterrows(), share, strict=True)]),
+        "", f"{var} by wind speed ({ws}, quartiles):", "",
+        readings.table([f"{ws} range", f"mean {var}"], [[f"{iv.left:.2f}–{iv.right:.2f}", v] for iv, v in by_speed.items()]),
+    ])
 
 def _scm_design(w: Any) -> str:
-    """The SCM Studio's design as it stands: the panel, the treated unit, the cutoff."""
     n_units = w.df[w.unit_combo.currentText()].nunique() if w.unit_combo.currentText() else 0
-    donors = _checked(w.donor_list)
-    return (
-        f"The SCM Studio has a panel of {len(w.df):,} rows, {n_units} units; outcome "
-        f"{w.outcome_combo.currentText()}, unit column {w.unit_combo.currentText()}, date column "
-        f"{w.date_combo.currentText()}. Treated unit {w.treated_combo.currentText()}, cutoff "
-        f"{w.cutoff_edit.date().toString('yyyy-MM-dd')}, {len(donors)} donors ticked, backend "
-        f"{w.backend_combo.currentText()} (offered: "
-        + ", ".join(w.backend_combo.itemText(i) for i in range(w.backend_combo.count()))
-        + ")."
-    )
-
+    offered = ", ".join(w.backend_combo.itemText(i) for i in range(w.backend_combo.count()))
+    return f"The SCM Studio has a panel of {len(w.df):,} rows, {n_units} units; outcome {w.outcome_combo.currentText()}, unit column {w.unit_combo.currentText()}, date column {w.date_combo.currentText()}. Treated unit {w.treated_combo.currentText()}, cutoff {w.cutoff_edit.date().toString('yyyy-MM-dd')}, {len(_checked(w.donor_list))} donors ticked, backend {w.backend_combo.currentText()} (offered: {offered})."
 
 def _scm_fit_reading(w: Any) -> str:
     d = w.diagnostics or {}
-    keys = ("pre_r2", "pre_rmse", "att", "effective_n_donors", "n_donors", "top_donors")
-    rows = [[k, d.get(k)] for k in keys if k in d]
-    head = readings.table(["diagnostic", "value"], rows) if rows else ""
-    return "\n".join(s for s in (head, _tab_says(w.tab_fit)) if s)
-
+    rows = [[k, d.get(k)] for k in ("pre_r2", "pre_rmse", "att", "effective_n_donors", "n_donors", "top_donors") if k in d]
+    return "\n".join(s for s in (readings.table(["diagnostic", "value"], rows) if rows else "", _tab_says(w.tab_fit)) if s)
 
 def chronos_reading(win: MainWindow) -> str:
-    """Chronos's quality check as text: how far its forecast moves when the
-    future meteorology is shuffled -- the zero-shot stand-in for a model's fit."""
     est = win.model
-    head = (
-        f"The model is {getattr(est, 'model_name', 'chronos')} "
-        f"(on {getattr(est, 'device', '?')}), "
-        "zero-shot: nothing is fitted, so there is no held-out fit or feature importance. "
-        "Its check is covariate sensitivity -- how far the median forecast moves when the "
-        "future meteorology is shuffled. Near zero, the model is reading the series' own "
-        "history, not the weather, and its normalised series means little."
-    )
+    head = f"The model is {getattr(est, 'model_name', 'chronos')} (on {getattr(est, 'device', '?')}), zero-shot: nothing is fitted, so there is no held-out fit or feature importance. Its check is covariate sensitivity -- how far the median forecast moves when the future meteorology is shuffled. Near zero, the model is reading the series' own history, not the weather, and its normalised series means little."
     if win.chronos_check is None:
         return head + "\nThe check could not be run on this record (see the Model tab)."
     shift, (level, said) = win.chronos_check
-    rows = [
-        ["mean absolute median shift", shift.get("mean_abs_shift")],
-        ["max absolute median shift", shift.get("max_abs_shift")],
-        ["shift as % of the prediction", shift.get("pct_of_prediction")],
-    ]
-    return "\n".join(
-        [
-            head,
-            "",
-            readings.table(["", "value"], rows),
-            "",
-            f"The window's verdict ({level}): {said}",
-        ]
-    )
-
-
-#: The box written in before its first turn, and again on New chat (a turn's suggestion
-#: is set over it).
-INPUT_PLACEHOLDER = "Ask about the data, or type / for commands… (Enter sends)"
-
+    rows = [["mean absolute median shift", shift.get("mean_abs_shift")], ["max absolute median shift", shift.get("max_abs_shift")], ["shift as % of the prediction", shift.get("pct_of_prediction")]]
+    return "\n".join([head, "", readings.table(["", "value"], rows), "", f"The window's verdict ({level}): {said}"])
 
 def suggested_message(win: MainWindow, called: set[str]) -> str:
-    """What the box written in offers once a turn has ended, where the model suggested
-    nothing: the window's next step, read off the window as it stands (``called``, the
-    tools the model has called)."""
     if win.df_raw is None:
         return "What can you do in this window?"
     if win.runner.busy:
         return "Wait for the step under way, then tell me how it went."
     if win.model is None:
-        if "propose_setup" in called:
-            return "Train the model with the set-up in the panel."
-        return "Look at the data and propose a target and predictors."
+        return "Train the model with the set-up in the panel." if "propose_setup" in called else "Look at the data and propose a target and predictors."
     if "normalise" not in win.results:
         return "How well does the model fit? If it is good enough, normalise."
     if "decompose" not in win.results:
         return "What does the normalised series show? Then decompose it."
     return "Summarise what the analysis shows."
 
-
 def unstamp(text: str) -> str:
-    """A reply with the ``[Window now: …]`` line it was sent with taken off its head:
-    an agent that repeats its prompt's first line would show it as its own."""
-    # Its bracket is not always kept: a model was seen to echo "Window now: ...]" bare.
     return re.sub(r"^\s*\[?Window now:[^\]\n]*\]\s*", "", text)
 
-
 def state_text(win: MainWindow) -> str:
-    """The window as it stands, in a line: told the model with each message."""
     return "; ".join(state_parts(win))
 
-
 def state_brief(parts: list[str]) -> str:
-    """The line sent when the window is as it was at the message before: its table alone,
-    said as unchanged -- repeating the whole state would spend its tokens telling the
-    model what it knows."""
     return f"as before -- {parts[0]}; unchanged since the last message"
 
-
 def state_parts(win: MainWindow) -> list[str]:
-    """What the window holds as a message is sent, in parts (state_text joins them;
-    state_brief says a message's state apart from the one before)."""
     if win.df_raw is None:
         return ["no table open"]
     parts = [f"table: {win.file_label.text().splitlines()[0]} ({len(win.df_raw):,} rows)"]
-    left = 0 if win.df_loaded is None else len(win.df_loaded) - len(win.df_raw)
-    if left:
+    if left := (0 if win.df_loaded is None else len(win.df_loaded) - len(win.df_raw)):
         parts[0] += f", {left:,} rows left out of every step (Data tab, Exclude)"
-    target = win.target_combo.currentText()
-    if target:
+    if target := win.target_combo.currentText():
         parts.append(f"target: {target}")
-    feats = [f for f in _checked(win.feature_list) if f != target]
-    parts.append(f"predictors ticked: {', '.join(feats) or 'none'}")
-    parts.append(f"backend: {win.backend_combo.currentText()}")
+    parts += [f"predictors ticked: {', '.join(f for f in _checked(win.feature_list) if f != target) or 'none'}", f"backend: {win.backend_combo.currentText()}"]
     if win.model is not None:
         parts.append(f"model trained on: {', '.join(win.trained_features)}")
-    made = [k for k in ("normalise", "decompose", "rolling", "pdp", "trend") if k in win.results]
-    if made:
-        from . import uilang
+    if made := [k for k in ("normalise", "decompose", "rolling", "pdp", "trend") if k in win.results]:
         from ._shell import report_language
-
-        parts.append(f"results: {', '.join(made)}")
-        # The analyst picks it in the Export menu's HTML report.
-        parts.append(f"the report in {uilang.LANGUAGES[report_language()]}")
+        parts += [f"results: {', '.join(made)}", f"the report in {uilang.LANGUAGES[report_language()]}"]
     if win.runner.busy:
         parts.append(f"running: {win.runner.task_name}")
-    scm = getattr(win, "_scm_window", None)
-    if scm is not None and getattr(scm, "df", None) is not None:
-        parts.append(
-            "SCM Studio: a panel open"
-            + (", a fit made" if getattr(scm, "result", None) is not None else "")
-        )
+    if (scm := getattr(win, "_scm_window", None)) is not None and getattr(scm, "df", None) is not None:
+        parts.append("SCM Studio: a panel open" + (", a fit made" if getattr(scm, "result", None) is not None else ""))
     if auto_on():
         parts.append("the Assistant's full automatic is on: what it proposes is applied at once")
     return parts
 
-
 def chain_left(win: MainWindow, called: set[str]) -> list[str]:
-    """The steps of full automatic's chain (CHAIN) not yet done, read off the window and
-    the tools the model has called (``called``); "wait" first where a step is under way,
-    and [] where no table is open -- there is nothing to start from."""
     if win.df_raw is None:
         return []
     trained = win.model is not None
-    done = {
-        "data": trained or "inspect_data" in called,
-        "setup": trained or "propose_setup" in called,
-        "train": trained,
-        "normalise": "normalise" in win.results,
-        "decompose": "decompose" in win.results,
-    }
+    done = {"data": trained or "inspect_data" in called, "setup": trained or "propose_setup" in called, "train": trained, "normalise": "normalise" in win.results, "decompose": "decompose" in win.results}
     left = [s for s in CHAIN if not done[s]]
-    if win.runner.busy:
-        left.insert(0, "wait")
-    return left
-
+    return ["wait", *left] if win.runner.busy else left
 
 def reply_language_text(talk: str | None = None) -> str:
-    """The language a turn the window starts itself is answered in."""
-    return format_reply_language(talk, uilang.language())
-
+    return _sh.format_reply_language(talk, uilang.language())
 
 def window_task_text(text: str, talk: str | None = None) -> str:
-    """A turn the window starts itself (``AssistantDock.task``) as the model is sent it."""
     return f"{text}\n\n[{reply_language_text(talk)}]"
 
-
 def nudge_text(left: list[str], state: str, talk: str | None = None) -> str:
-    """What full automatic tells a model that ended its turn with the chain unfinished."""
-    return format_nudge(
-        left,
-        f"Window now: {state}.",
-        CHAIN_TEXT,
-        CHAIN_TEXT["wait"],
-        reply_language_text(talk),
-    )
+    return _sh.format_nudge(left, f"Window now: {state}.", CHAIN_TEXT, CHAIN_TEXT["wait"], reply_language_text(talk))
 
-
-# -- the conversation ---------------------------------------------------------------------
-_MUTED = "color: palette(placeholder-text);"
-
-
-class _Composer(QPlainTextEdit):
-    """The box the analyst writes in: Enter (or Cmd/Ctrl+Enter) sends, Shift+Enter starts
-    a new line, and Tab in the empty box fills in the message suggested (``suggestion``,
-    shown as its placeholder), as Claude Code's box does."""
-
-    send = Signal()
+class _Composer(Qw.QPlainTextEdit):
+    send = Qc.Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.suggestion = ""
 
-    def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
-            e.modifiers() & Qt.KeyboardModifier.ShiftModifier
-        ):
+    def keyPressEvent(self, e: Qg.QKeyEvent) -> None:  # noqa: N802
+        if e.key() in (Qc.Qt.Key.Key_Return, Qc.Qt.Key.Key_Enter) and not (e.modifiers() & Qc.Qt.KeyboardModifier.ShiftModifier):
             self.send.emit()
             return
-        if e.key() == Qt.Key.Key_Tab and self.suggestion and not self.toPlainText().strip():
+        if e.key() == Qc.Qt.Key.Key_Tab and self.suggestion and not self.toPlainText().strip():
             self.setPlainText(self.suggestion)
-            self.moveCursor(QTextCursor.MoveOperation.End)
+            self.moveCursor(Qg.QTextCursor.MoveOperation.End)
             return
         super().keyPressEvent(e)
 
+class _ChatThread(Qc.QThread):
+    event, failed, talk, auto = Qc.Signal(object), Qc.Signal(str), None, False
 
-class _ChatThread(QThread):
-    """One message of the analyst's, worked to the model's reply."""
-
-    event = Signal(object)
-    failed = Signal(str)
-    #: The language the analyst writes in (``written_language``): a turn full automatic
-    #: asks for itself is answered in it (nudge_text).
-    talk: str | None = None
-    auto = False
-
-    def __init__(
-        self, model: llm.ChatModel, messages: list[dict[str, Any]], tools: WindowTools
-    ) -> None:
+    def __init__(self, model: llm.ChatModel, messages: list[dict[str, Any]], tools: WindowTools) -> None:
         super().__init__()
         self.model, self.messages, self.box = model, messages, tools
 
@@ -1743,656 +886,295 @@ class _ChatThread(QThread):
         self.event.emit({"type": "note", "text": text})
 
     def _left(self) -> list[str]:
-        """Full automatic's steps not yet done (chain_left), read on the window's thread."""
         return list(self.box._gui(lambda: chain_left(self.box.win, self.box.called)))
 
     def _again(self, failures: int, wait: float) -> bool:
-        """Full automatic: whether a failed or empty call to the model is made again --
-        after ``wait`` seconds, which the analyst's Stop cuts short."""
         if not self.auto or failures > AUTO_RETRIES:
             return False
         self.box.stop.wait(wait)
         return not self.box.stop.is_set()
 
     def _mend(self) -> None:
-        """A reply with neither text nor a tool call is refused when sent back ("content
-        or tool_calls must be set"): kept in words instead."""
         for m in self.messages:
-            if (
-                m["role"] == "assistant"
-                and not m.get("calls")
-                and not (m.get("text") or "").strip()
-            ):
+            if m["role"] == "assistant" and not m.get("calls") and not (m.get("text") or "").strip():
                 m["text"] = "(empty reply)"
 
     def _close(self, text: str) -> None:
-        # Every provider wants the turns to alternate: the model has the last word.
         if self.messages and self.messages[-1]["role"] != "assistant":
             self.messages.append({"role": "assistant", "text": text, "calls": []})
 
     def _policy(self) -> llm.ContextPolicy:
-        return llm.ContextPolicy(
-            KEEP_ROUNDS,
-            PINNED if self.auto else (),
-            reset_on_tools=("train", "normalise", "decompose"),
-        )
+        return llm.ContextPolicy(KEEP_ROUNDS, PINNED if self.auto else (), reset_on_tools=("train", "normalise", "decompose"))
 
     def _payload(self) -> list[dict[str, Any]]:
-        """``self.messages`` as the next call gets it (:class:`normet.agent.llm.ContextPolicy`)."""
         return self._policy().prepare(self.messages)
 
     def _pinned(self) -> set[str]:
-        """The ids of the results kept whole however old (full automatic)."""
         return llm.ContextPolicy(KEEP_ROUNDS, PINNED)._pinned_ids(self.messages)
 
     def run(self) -> None:
-        """Delegate the multi-round LLM/tool/Full-Automatic loop to the shared v2 core."""
-        self.auto = auto_on()
-        turn_tool_outputs: list[str] = []
-        last_reply_text: list[str] = [""]
-
-        def _mend_or_close(note: str | None) -> None:
-            if note is None:
-                self._mend()
-            else:
-                self._close(note)
-
-        def _not_offered(name: str, _by_name: dict[str, Any]) -> str:
-            check = getattr(self.box, "not_offered", None)
-            return str(check(name)) if check else f"no tool {name!r}"
-
-        def _check_args(t: Any, args: dict[str, Any]) -> str | None:
-            fn = getattr(self.box, "check_arguments", None)
-            return fn(t, args) if fn else None
-
-        def _sleep(seconds: float) -> bool:
-            self.box.stop.wait(seconds)
-            return self.box.stop.is_set()
-
-        def _on_reply(
-            reply: Any,
-            stored_text: str,
-            _reasoning: str,
-            _streamed_text: bool,
-            _streamed_reasoning: bool,
-        ) -> None:
+        self.auto, turn_tool_outputs, last_reply = auto_on(), [], [""]
+        def _on_reply(reply: Any, stored_text: str, _r: str, _st: bool, _sr: bool) -> None:
             if stored_text:
-                last_reply_text[0] = stored_text
-            self.event.emit(
-                {
-                    "type": "model",
-                    "text": reply.text,
-                    "calls": [{"name": c.name, "arguments": c.arguments} for c in reply.calls],
-                }
-            )
-
-        def _on_tool_result(c: Any, text: str, error: bool) -> None:
+                last_reply[0] = stored_text
+            self.event.emit({"type": "model", "text": reply.text, "calls": [{"name": c.name, "arguments": c.arguments} for c in reply.calls]})
+        def _on_tool(c: Any, text: str, error: bool) -> None:
             if not error:
                 turn_tool_outputs.append(str(text or ""))
-            self.event.emit(
-                {
-                    "type": "tool",
-                    "name": c.name,
-                    "arguments": c.arguments,
-                    "output": text,
-                    "error": error,
-                }
-            )
-
+            self.event.emit({"type": "tool", "name": c.name, "arguments": c.arguments, "output": text, "error": error})
         def _on_done(_sug: str | None) -> None:
-            clean, _ = split_next(unstamp(last_reply_text[0]))
-            if clean and turn_tool_outputs:
-                audit = verify_reply_numeric_claims(clean, turn_tool_outputs)
-                if audit.get("checked", 0) > 0:
-                    self.event.emit({"type": "claim_audit", **audit})
-
-        cfg = _loop.AgenticLoopConfig(
-            model=self.model,
-            system_prompt=system_prompt,
-            messages=self.messages,
-            prepare_payload=lambda msgs: self._policy().prepare(msgs),
-            get_tools=self.box.tools,
-            is_cancelled=self.box.stop.is_set,
-            mend_messages=_mend_or_close,
-            check_arguments=_check_args,
-            not_offered=_not_offered,
-            pop_images=lambda: [],
-            called=self.box.called,
-            auto=self.auto,
-            chain_left=self._left,
-            build_nudge=lambda left: nudge_text(
-                left, str(self.box._gui(lambda: state_text(self.box.win))), self.talk
+            clean, _ = split_next(unstamp(last_reply[0]))
+            if clean and turn_tool_outputs and (audit := verify_reply_numeric_claims(clean, turn_tool_outputs)).get("checked", 0) > 0:
+                self.event.emit({"type": "claim_audit", **audit})
+        _loop.run_agentic_turn(
+            _loop.AgenticLoopConfig(
+                model=self.model, system_prompt=system_prompt, messages=self.messages,
+                prepare_payload=lambda msgs: self._policy().prepare(msgs), get_tools=self.box.tools,
+                is_cancelled=self.box.stop.is_set, mend_messages=lambda note: self._mend() if note is None else self._close(note),
+                check_arguments=lambda t, a: fn(t, a) if (fn := getattr(self.box, "check_arguments", None)) else None,
+                not_offered=lambda n, _b: str(fn(n)) if (fn := getattr(self.box, "not_offered", None)) else f"no tool {n!r}",
+                pop_images=lambda: [], called=self.box.called, auto=self.auto, chain_left=self._left,
+                build_nudge=lambda left: nudge_text(left, str(self.box._gui(lambda: state_text(self.box.win))), self.talk),
+                sleep_cancellable=lambda s: (self.box.stop.wait(s), self.box.stop.is_set())[1],
+                wait_tool_names=frozenset({"wait_for_run"}), max_parallel_tools=1, max_rounds=MAX_ROUNDS, free_waits=10,
+                retry_wait=AUTO_RETRY_WAIT, strip_next_from_messages=False, cancel_tool_text="stopped by the analyst before this call ran",
+                nudge_note_template="Full automatic: not finished, so it goes on -- left: {left}.",
+                format_nudge_left=lambda left: ", ".join(CHAIN_WORDS[s] for s in left), mutate_call_arguments=True,
             ),
-            sleep_cancellable=_sleep,
-            wait_tool_names=frozenset({"wait_for_run"}),
-            max_parallel_tools=1,
-            max_rounds=MAX_ROUNDS,
-            free_waits=10,
-            retry_wait=AUTO_RETRY_WAIT,
-            strip_next_from_messages=False,
-            cancel_tool_text="stopped by the analyst before this call ran",
-            nudge_note_template="Full automatic: not finished, so it goes on -- left: {left}.",
-            format_nudge_left=lambda left: ", ".join(CHAIN_WORDS[s] for s in left),
-            mutate_call_arguments=True,
+            _loop.LoopCallbacks(
+                on_reply=_on_reply, on_usage=lambda u: self.event.emit({"type": "usage", "usage": u}),
+                on_tool_result=_on_tool, on_note=self._note, on_error=self.failed.emit,
+                on_stopped=lambda _r: self._note("Stopped."), on_done=_on_done,
+            ),
         )
-        cb = _loop.LoopCallbacks(
-            on_reply=_on_reply,
-            on_usage=lambda u: self.event.emit({"type": "usage", "usage": u}),
-            on_tool_result=_on_tool_result,
-            on_note=self._note,
-            on_error=lambda msg: self.failed.emit(msg),
-            on_stopped=lambda _r: self._note("Stopped."),
-            on_done=_on_done,
-        )
-        _loop.run_agentic_turn(cfg, cb)
 
-
-class _ModelBox(QComboBox):
-    """The model list, rescanned for hpc-agent's forwards each time it is opened."""
-
+class _ModelBox(Qw.QComboBox):
     def __init__(self, on_open: Callable[[], None]) -> None:
         super().__init__()
         self._on_open = on_open
 
-    def showPopup(self) -> None:  # noqa: N802 -- Qt's name
+    def showPopup(self) -> None:  # noqa: N802
         self._on_open()
         super().showPopup()
 
+def _ok_cancel(dlg: Qw.QDialog) -> Qw.QDialogButtonBox:
+    return cfg(Qw.QDialogButtonBox(Qw.QDialogButtonBox.StandardButton.Ok | Qw.QDialogButtonBox.StandardButton.Cancel), on={"accepted": dlg.accept, "rejected": dlg.reject})
 
-class _ServerDialog(QDialog):
-    """A provider's key and, for a server of the analyst's own, its address.
+def _muted_note(text: str, wrap: bool = True) -> Qw.QLabel:
+    return cfg(Qw.QLabel(text), wordWrap=wrap, styleSheet=_MUTED)
 
-    ``kind``: ``"builtin"`` (key only), ``"hpc"`` (a cluster whose models hpc-agent
-    forwards: its address is the forward's, so only the key), ``"custom"`` (key and
-    address; the address emptied removes the server).
-    """
-
-    def __init__(self, parent: QWidget, provider: str, kind: str, address: str = "") -> None:
+class _ServerDialog(Qw.QDialog):
+    def __init__(self, parent: Qw.QWidget, provider: str, kind: str, address: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle("API key" if kind == "builtin" else "Model server")
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"Key for {provider}:"))
-        self.key_edit = QLineEdit()
-        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        lay.addWidget(self.key_edit)
-        self.addr_edit = QLineEdit(address)
+        self.key_edit = cfg(Qw.QLineEdit(), echoMode=Qw.QLineEdit.EchoMode.Password)
+        self.addr_edit = cfg(Qw.QLineEdit(address), placeholderText="http://127.0.0.1:11443/v1" if kind == "custom" else None)
+        items: list[Any] = [Qw.QLabel(f"Key for {provider}:"), self.key_edit]
         if kind == "hpc":
-            hint = QLabel(
-                "The address is hpc-agent's forward, found at each message. Without a key "
-                "here, the one hpc-agent keeps in OpenCode's config is used."
-            )
-            hint.setWordWrap(True)
-            hint.setStyleSheet(_MUTED)
-            lay.addWidget(hint)
+            items.append(_muted_note("The address is hpc-agent's forward, found at each message. Without a key here, the one hpc-agent keeps in OpenCode's config is used."))
         elif kind == "custom":
-            lay.addWidget(QLabel("Address of the server (OpenAI-compatible):"))
-            self.addr_edit.setPlaceholderText("http://127.0.0.1:11443/v1")
-            lay.addWidget(self.addr_edit)
-            if address:
-                hint = QLabel("Empty the address to remove this server.")
-                hint.setStyleSheet(_MUTED)
-                lay.addWidget(hint)
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        box.accepted.connect(self.accept)
-        box.rejected.connect(self.reject)
-        lay.addWidget(box)
+            items += [Qw.QLabel("Address of the server (OpenAI-compatible):"), self.addr_edit, *([_muted_note("Empty the address to remove this server.", wrap=False)] if address else [])]
+        vbox(*items, _ok_cancel(self), parent=self, margins=(12, 12, 12, 12))
 
-
-class _AddServerDialog(QDialog):
-    """A server of the analyst's own, named in one dialog: the name the model list knows
-    it by, the address it answers at (an OpenAI-compatible API, the ``/v1`` the calls go
-    under -- a llama.cpp or vLLM on this machine, or one a tunnel forwards to
-    127.0.0.1:PORT), the model it serves, and a key if it wants one.
-
-    The list's "Add a server…" opens it; what it gives is kept through ``apply_server``,
-    as Key… keeps an address, so the two paths write the same settings and a server added
-    here is edited, or removed, there.  The checks run before the dialog closes, while
-    there is still a dialog to say what is wrong in.
-    """
-
-    def __init__(self, parent: QWidget) -> None:
+class _AddServerDialog(Qw.QDialog):
+    def __init__(self, parent: Qw.QWidget) -> None:
         super().__init__(parent)
         self.setWindowTitle("Add a server")
-        lay = QVBoxLayout(self)
-        name_lab = QLabel("Name of the server")
-        name_lab.setWordWrap(True)
-        self.name_edit = QLineEdit("local")
-        lay.addWidget(name_lab)
-        lay.addWidget(self.name_edit)
-        addr_lab = QLabel("Address of the server (OpenAI-compatible).")
-        addr_lab.setWordWrap(True)
-        self.addr_edit = QLineEdit()
-        self.addr_edit.setPlaceholderText("http://127.0.0.1:8080/v1")
-        lay.addWidget(addr_lab)
-        lay.addWidget(self.addr_edit)
-        model_lab = QLabel("Model the server serves")
-        model_lab.setWordWrap(True)
-        self.model_edit = QLineEdit()
-        self.model_edit.setPlaceholderText("qwen3:32b")
-        lay.addWidget(model_lab)
-        lay.addWidget(self.model_edit)
-        key_lab = QLabel("API key, if the server wants one")
-        key_lab.setWordWrap(True)
-        self.key_edit = QLineEdit()
-        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        lay.addWidget(key_lab)
-        lay.addWidget(self.key_edit)
-        self.error = QLabel("")
-        self.error.setWordWrap(True)
-        lay.addWidget(self.error)
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        box.accepted.connect(self.accept)
-        box.rejected.connect(self.reject)
-        lay.addWidget(box)
+        items: list[Any] = []
+        for attr, title, initial, ph, secret in (
+            ("name_edit", "Name of the server", "local", "", False),
+            ("addr_edit", "Address of the server (OpenAI-compatible).", "", "http://127.0.0.1:8080/v1", False),
+            ("model_edit", "Model the server serves", "", "qwen3:32b", False),
+            ("key_edit", "API key, if the server wants one", "", "", True),
+        ):
+            edit = cfg(Qw.QLineEdit(initial), placeholderText=ph or None, echoMode=Qw.QLineEdit.EchoMode.Password if secret else None)
+            setattr(self, attr, edit)
+            items += [cfg(Qw.QLabel(title), wordWrap=True), edit]
+        self.error = cfg(Qw.QLabel(""), wordWrap=True)
+        vbox(*items, self.error, _ok_cancel(self), parent=self, margins=(12, 12, 12, 12))
 
     def accept(self) -> None:
-        name = self.name_edit.text().strip()
-        address = self.addr_edit.text().strip()
-        if not _NAME.match(name):
-            self.error.setText("A name is letters, digits, '_', '-' and '.'.")
-            return
-        if name in assistant_cli.AGENTS or name in llm.hpc_clusters():
-            self.error.setText(f"{name} is a model's own name; choose another one.")
-            return
-        if not address.startswith(("http://", "https://")):
-            self.error.setText("The address begins with http:// or https://.")
-            return
-        if not self.model_edit.text().strip():
-            self.error.setText("Give the model the server serves.")
-            return
+        name, address = self.name_edit.text().strip(), self.addr_edit.text().strip()
+        for bad, msg in (
+            (not _NAME.match(name), "A name is letters, digits, '_', '-' and '.'."),
+            (name in assistant_cli.AGENTS or name in llm.hpc_clusters(), f"{name} is a model's own name; choose another one."),
+            (not address.startswith(("http://", "https://")), "The address begins with http:// or https://."),
+            (not self.model_edit.text().strip(), "Give the model the server serves."),
+        ):
+            if bad:
+                self.error.setText(msg)
+                return
         super().accept()
 
-
-class _ContextChip(QToolButton):
-    """The header's context chip: one line, cut short with … as the native header's
-    chip is (lineLimit(1)). It takes the room its text asks for when the dock has it,
-    and yields before the dock does: at a narrow dock the chip narrows and cuts, never
-    the panel (its minimumSizeHint is small, though its text's width is its size hint;
-    the Ignored policy alone collapsed it to 24 px beside the modes row's stretch)."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
+class _ContextChip(Qw.QToolButton):
+    def __init__(self, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
         self._full = ""
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self.setMinimumWidth(24)
+        cfg(self, sizePolicy=(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Preferred), minimumWidth=24)
 
-    def minimumSizeHint(self):
-        from PySide6.QtCore import QSize
-
-        return QSize(24, super().minimumSizeHint().height())
+    def minimumSizeHint(self) -> Qc.QSize:  # noqa: N802
+        return Qc.QSize(24, super().minimumSizeHint().height())
 
     def set_full_text(self, text: str) -> None:
         self._full = text
         self.setToolTip(text)
         self._fit_text()
 
-    def resizeEvent(self, event) -> None:
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._fit_text()
 
     def _fit_text(self) -> None:
-        if not self._full:
-            return
-        width = self.width() - 16 if self.width() > 64 else 220
-        uilang.set_elided(self, self._full, max(32, width))
+        if self._full:
+            uilang.set_elided(self, self._full, max(32, self.width() - 16 if self.width() > 64 else 220))
 
+class _PromptCard(Qw.QFrame):
+    chosen = Qc.Signal(str)
 
-class _PromptCard(QFrame):
-    """One of the welcome's questions: a click fills the message box and sends
-    nothing, as the native panel's prompt cards do (AssistantSettingsViews.swift,
-    `prompt`)."""
-
-    chosen = Signal(str)
-
-    def __init__(self, question: str, look: Look, parent: QWidget | None = None) -> None:
+    def __init__(self, question: str, look: Look, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("welcome_card")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Insert into message box")
-        self._look = look
-        self._hover = False
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(11, 9, 11, 9)
-        lay.setSpacing(8)
-        self.label = QLabel(question)
-        self.label.setWordWrap(True)
-        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.label, 1)
-        self._glyph = QLabel("⤵")
-        self._glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self._glyph, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._look, self._hover = look, False
+        self.label, self._glyph = cfg(Qw.QLabel(question), wordWrap=True), Qw.QLabel("⤵")
+        for w in (self.label, self._glyph):
+            w.setAttribute(Qc.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        cfg(self, objectName="welcome_card", cursor=Qc.Qt.CursorShape.PointingHandCursor, toolTip="Insert into message box")
+        hbox((self.label, 1), (self._glyph, 0, Qc.Qt.AlignmentFlag.AlignVCenter), parent=self, margins=(11, 9, 11, 9), spacing=8)
         self.style_look(look)
 
     def style_look(self, look: Look) -> None:
-        self._look = look
-        c = QColor.name
-        ground = look.hover if self._hover else look.card
-        self.setStyleSheet(
-            f"QFrame#welcome_card {{ background: {c(ground)};"
-            f" border: 1px solid {c(look.border)}; border-radius: 10px; }}"
-        )
-        self.label.setFont(look.font(max(11.0, look.size - 0.5)))
-        self.label.setStyleSheet(f"color: {c(look.text)};")
-        self._glyph.setFont(look.font(look.small))
-        self._glyph.setStyleSheet(f"color: {c(look.muted)};")
+        self._look, c = look, Qg.QColor.name
+        self.setStyleSheet(f"QFrame#welcome_card {{ background: {c(look.hover if self._hover else look.card)}; border: 1px solid {c(look.border)}; border-radius: 10px; }}")
+        cfg(self.label, font=look.font(max(11.0, look.size - 0.5)), styleSheet=f"color: {c(look.text)};")
+        cfg(self._glyph, font=look.font(look.small), styleSheet=f"color: {c(look.muted)};")
 
-    def enterEvent(self, event) -> None:
+    def enterEvent(self, event: Any) -> None:  # noqa: N802
         self._hover = True
         self.style_look(self._look)
         super().enterEvent(event)
 
-    def leaveEvent(self, event) -> None:
+    def leaveEvent(self, event: Any) -> None:  # noqa: N802
         self._hover = False
         self.style_look(self._look)
         super().leaveEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
+        if event.button() == Qc.Qt.MouseButton.LeftButton:
             self.chosen.emit(self.label.text())
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
+class _Welcome(Qw.QWidget):
+    chosen = Qc.Signal(str)
 
-class _Welcome(QWidget):
-    """The empty conversation's welcome, as the native panel draws it: what the
-    assistant reads, and the three questions of the moment (the native window's
-    `welcome` and `welcomePrompts`, AssistantSettingsViews.swift)."""
-
-    chosen = Signal(str)
-
-    def __init__(self, look: Look, parent: QWidget | None = None) -> None:
+    def __init__(self, look: Look, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
-        self._look = look
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 6, 0, 0)
-        v.setSpacing(12)
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        self.tile = QLabel("✦")
-        self.tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.tile.setFixedSize(32, 32)
-        head.addWidget(self.tile, 0, Qt.AlignmentFlag.AlignTop)
-        words = QVBoxLayout()
-        words.setSpacing(2)
-        self.title = QLabel("Ask about your analysis")
-        self.subtitle = QLabel("Reads the active table, fits and results through normet's tools.")
-        self.subtitle.setWordWrap(True)
-        words.addWidget(self.title)
-        words.addWidget(self.subtitle)
-        head.addLayout(words, 1)
-        v.addLayout(head)
-        self.cards_lay = QVBoxLayout()
-        self.cards_lay.setSpacing(8)
-        v.addLayout(self.cards_lay)
-        self.cards: list[_PromptCard] = []
+        self._look, self.cards = look, []
+        self.tile = cfg(Qw.QLabel("✦"), alignment=Qc.Qt.AlignmentFlag.AlignCenter, fixedSize=(32, 32))
+        self.title, self.subtitle = Qw.QLabel("Ask about your analysis"), cfg(Qw.QLabel("Reads the active table, fits and results through normet's tools."), wordWrap=True)
+        self.cards_lay = vbox(spacing=8)
+        vbox(hbox((self.tile, 0, Qc.Qt.AlignmentFlag.AlignTop), (vbox(self.title, self.subtitle, spacing=2), 1), spacing=10), self.cards_lay, parent=self, margins=(0, 6, 0, 0), spacing=12)
         self.style_look(look)
 
     def style_look(self, look: Look) -> None:
-        self._look = look
-        c = QColor.name
-        self.tile.setFont(look.font(16))
-        self.tile.setStyleSheet(
-            f"background: {c(look.hover)}; color: {c(look.accent)}; border-radius: 8px;"
-        )
-        self.title.setFont(look.font(14, bold=True))
-        self.title.setStyleSheet(f"color: {c(look.text)};")
-        self.subtitle.setFont(look.font(look.small))
-        self.subtitle.setStyleSheet(f"color: {c(look.muted)};")
+        self._look, c = look, Qg.QColor.name
+        cfg(self.tile, font=look.font(16), styleSheet=f"background: {c(look.hover)}; color: {c(look.accent)}; border-radius: 8px;")
+        cfg(self.title, font=look.font(14, bold=True), styleSheet=f"color: {c(look.text)};")
+        cfg(self.subtitle, font=look.font(look.small), styleSheet=f"color: {c(look.muted)};")
         for card in self.cards:
             card.style_look(look)
 
     def set_prompts(self, questions: list[str]) -> None:
-        """The questions the window's state offers; the cards are rebuilt (the state
-        changes as the analyst opens a table and runs it)."""
         while self.cards_lay.count():
-            item = self.cards_lay.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            if (w := self.cards_lay.takeAt(0).widget()) is not None:
+                w.deleteLater()
         self.cards = []
-        for question in questions:
-            card = _PromptCard(question, self._look)
-            card.chosen.connect(self.chosen.emit)
+        for q in questions:
+            card = cfg(_PromptCard(q, self._look), on={"chosen": self.chosen.emit})
             self.cards_lay.addWidget(card)
             self.cards.append(card)
 
+class AssistantDock(Qw.QDockWidget):
+    """Dockable AI Assistant panel with model selector, slash menu, and proposal cards."""
 
-class AssistantDock(QDockWidget):
-    """The Assistant panel: a model, a conversation, proposals the analyst applies."""
-
-    #: (title, body, apply, applied, action, kind): a proposal card (``ChatView.card``).
-    post_card = Signal(str, str, object, str, str, str)
-    _tool_started = Signal(str, object)
-    _tool_ended = Signal(str, str, bool)
+    post_card = Qc.Signal(str, str, object, str, str, str)
+    _tool_started, _tool_ended = Qc.Signal(str, object), Qc.Signal(str, str, bool)
 
     def __init__(self, win: MainWindow) -> None:
         super().__init__("Assistant", win)
-        self.setObjectName("assistantDock")
-        self.win = win
-        self.bridge = _Bridge(self)
-        self.tools = WindowTools(win, self)
-        self.pending_resample: list[str] = []
-        self.messages: list[dict[str, Any]] = []
-        #: What the analyst did in the window that the model is told with their next
-        #: message (a set-up applied and trained), in brackets ahead of it.
-        self.notes: list[str] = []
-        #: The model's own suggestion of the next message, this turn's (split_next).
-        self._model_next: str | None = None
-        #: The window's state as the last message told it (state_brief).
-        self._state_parts: list[str] | None = None
-        #: The tokens the conversation has taken (an API model's).
-        self.usage = {"input": 0, "output": 0}
-        #: A command-line agent's reply as it is written, whole (its suggestion split off
-        #: at the turn's end).
-        self._cli_text = ""
-        self._thread: _ChatThread | None = None
-        self._cli: assistant_cli.CliChat | None = None
-        self._server: ToolServer | None = None
-        self._open_tools: list[QLabel] = []
-        self._retried = False
-        #: (provider, data set) pairs the analyst allowed readings to be sent for
-        #: (_consent): asked once each, this session.
-        self.consented: set[tuple[str, str]] = set()
-        #: The language of the analyst's last message in this chat (``written_language``).
-        self._talk: str | None = None
-        #: The box's history, a shell's: what was sent from it, the last 50, kept in
-        #: the settings beside the model (Up and Down at the box's first and last
-        #: line, eventFilter). ``_typed_at`` is which one is shown; None is the draft.
-        self._typed: list[str] = [t for t in (_stored(TYPED_KEY) or []) if isinstance(t, str)][-50:]
-        self._typed_at: int | None = None
-        self._typed_draft = ""
-        #: The button of the card whose Apply is being carried out (_post_card), for what
-        #: the click starts to mark when it has ended.
-        self._acting: QPushButton | None = None
-        #: What the last save wrote: (folder, paths written, what was not written).
+        cfg(self, objectName="assistantDock", minimumWidth=300)
+        self.win, self.bridge, self.tools = win, _Bridge(self), WindowTools(win, self)
+        self.pending_resample, self.messages, self.notes, self._open_tools = [], [], [], []
+        self._model_next = self._state_parts = self._thread = self._cli = self._server = self._talk = self._typed_at = self._acting = self._welcome = None
+        self.usage, self._cli_text, self._retried, self.consented, self._typed_draft = {"input": 0, "output": 0}, "", False, set(), ""
+        self._typed = [t for t in (_stored(TYPED_KEY) or []) if isinstance(t, str)][-50:]
         self.last_saved: tuple[str, list[str], list[str]] = ("", [], [])
-        #: The agents' entries in the model list: label -> (agent, model).
         self._agents = {label: (agent, model) for label, agent, model in assistant_cli.choices()}
-
-        body = QWidget()
-        v = QVBoxLayout(body)
-        top = QHBoxLayout()
+        body = Qw.QWidget()
+        v = vbox(parent=body, margins=(9, 9, 9, 9), spacing=6)
         load_servers()
-        self.model_box = _ModelBox(self._refresh_models)
-        self.model_box.setEditable(True)
-        self.model_box.addItems([*models_offered(), *self._agents])
-        self.model_box.addItem(ADD_SERVER)
-        self.model_box.setToolTip(
-            "An API model as provider:model (anthropic, openai, deepseek, gemini, "
-            "lmstudio); a model hpc-agent forwards from a cluster (bede:model, csf3:model); "
-            "a server of your own (name:model, its address given by Key…); or a command-line "
-            "agent signed in to your own plan: Claude Code, Codex, Antigravity agy or GitHub "
-            "Copilot. Add a server… names one of your own in one dialog."
-        )
-        self.model_box.setCurrentText(str(_settings().value("assistant/model", API_MODELS[0])))
-        # An editable box's line sits at its end once the text is set: a model name too
-        # long for the row showed its tail (Antigravity agy · gemini-3.8-flash read
-        # "gravity agy…" in the snapshot). Choosing from the popup puts it back to the
-        # start; typing is left where the caret is.
-        self.model_box.activated.connect(lambda _i=0: self._model_name_start())
-        self._model_name_start()
-        #: The model picked before Add a server… opened: what Cancel puts back.
-        self._model_before_server = self.model_box.currentText()
-        self.model_box.currentTextChanged.connect(self._model_chosen)
-        self.effort_box = QComboBox()
-        self.effort_box.setToolTip(
-            "Effort: how long the model thinks before it answers; auto leaves the server's own."
-        )
-        self.effort_box.currentTextChanged.connect(self._effort_changed)
-        self.key_btn = QPushButton("Key…")
-        self.key_btn.setToolTip(
-            "Store this provider's API key in the macOS keychain (or for this session); "
-            "for a server of your own, also its address."
-        )
-        self.key_btn.clicked.connect(self.ask_key)
-        # Full automatic: the button's own part is the switch; its menu says what it does.
-        self.auto_btn = QToolButton()
-        self.auto_btn.setText("Auto")
-        self.auto_btn.setCheckable(True)
-        self.auto_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-        self.auto_btn.setToolTip(
-            "Full automatic: the set-up the Assistant proposes is applied at once, and it "
-            "works the analysis through -- data, set-up, training, normalisation, "
-            "decomposition -- without waiting for you."
-        )
-        auto_menu = QMenu(self.auto_btn)
-        auto_menu.addAction("Save folder…", lambda: self._pick_auto_folder())
-        auto_menu.addAction("What full automatic does…", self._about_auto)
-        self.auto_btn.setMenu(auto_menu)
-        self.auto_btn.setChecked(auto_on())
-        self.auto_btn.toggled.connect(self._auto_chosen)
-        # A click (not a programmatic switch) turning it on asks where its saves go; a
-        # cancelled choice leaves it off.
-        self.auto_btn.clicked.connect(self._auto_clicked)
-        # The row is what decides how narrow the dock can go: by default the
-        # combos are as wide as their longest entry and Fusion's buttons 80 px,
-        # which held the dock at 510 px and the window at that much more.
-        for box in (self.model_box, self.effort_box):
-            box.setSizeAdjustPolicy(
-                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-            )
-        self.model_box.setMinimumContentsLength(10)
-        self.effort_box.setMinimumContentsLength(4)
-        self.key_btn.setMinimumWidth(44)
-        top.addWidget(self.model_box, 1)
-        top.addWidget(self.effort_box)
-        top.addWidget(self.key_btn)
-        # One height across the rows: the Auto button's popup indicator left it a few
-        # pixels shorter than Key… and the boxes.
-        row_h = max(
-            w.sizeHint().height()
-            for w in (self.model_box, self.effort_box, self.key_btn, self.auto_btn)
-        )
-        for w in (self.model_box, self.effort_box, self.key_btn, self.auto_btn):
-            w.setFixedHeight(row_h)
-        v.addLayout(top)
-        # The modes' own row, as the native header's third: Auto on the left, the
-        # context chip on the right. The row is what makes Auto legible beside the
-        # chip, and the chip (Ignored) adds nothing to the dock's least width.
-        modes = QHBoxLayout()
-        modes.setSpacing(5)
-        modes.addWidget(self.auto_btn)
-        modes.addStretch(1)
-        self.context_btn = _ContextChip()
-        self.context_btn.setObjectName("context_chip")
-        self.context_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.context_btn.setToolTip("Inspect attached context & privacy")
-        self.context_btn.clicked.connect(self.show_context)
-        modes.addWidget(self.context_btn)
-        v.addLayout(modes)
-        self._refresh_context_chip()
+        self._build_header(v)
         self.view = ChatView()
-        #: The empty conversation's welcome (``_show_welcome``); None once a message
-        #: has gone in.
-        self._welcome: _Welcome | None = None
-        v.addWidget(self.view, 1)
-        #: The line that turns while the model works (``ChatView.working``), above the box
-        #: written in.
         self.working = self.view.working
+        v.addWidget(self.view, 1)
         v.addWidget(self.working)
-        # The box the analyst writes in: rounded, growing with what is written, its
-        # buttons inside it.
-        self.composer_box = QFrame()
-        self.composer_box.setObjectName("composer")
-        box = QVBoxLayout(self.composer_box)
-        box.setContentsMargins(10, 6, 8, 6)
-        box.setSpacing(4)
-        self.composer = _Composer()
-        self.composer.setObjectName("composer_input")
-        self.composer.setFrameShape(QFrame.Shape.NoFrame)
-        self.composer.setPlaceholderText(INPUT_PLACEHOLDER)
-        self.composer.send.connect(self.send)
-        self.composer.textChanged.connect(self._fit_input)
-        self.composer.installEventFilter(self)
-        box.addWidget(self.composer)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        # What the turn is doing (a step running in the window), and at its end the tokens
-        # the conversation has taken.
-        self.status = QLabel("")
-        self.status.setObjectName("composer_status")
-        self.status.setStyleSheet(_MUTED)
-        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.status, 1)
-        self.new_btn = QPushButton("New chat")
-        self.new_btn.setObjectName("composer_new")
-        self.new_btn.setToolTip("Start a new conversation.")
-        self.new_btn.clicked.connect(self.new_conversation)
-        self.slash_btn = QToolButton()
-        self.slash_btn.setObjectName("composer_slash")
-        self.slash_btn.setText("/")
-        self.slash_btn.setToolTip("Slash commands (/inspect, /train, /diagnose, /mediation, /eiv…)")
-        self.slash_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        slash_menu = QMenu(self.slash_btn)
-        for cmd_name, cmd_desc in KERNEL_SLASH_COMMANDS.items():
-            act = slash_menu.addAction(f"{cmd_name}  —  {cmd_desc[:54]}")
-            act.triggered.connect(lambda _checked=False, c=cmd_name: self._insert_slash(c))
-        self.slash_btn.setMenu(slash_menu)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("composer_stop")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop)
-        self.send_btn = QPushButton("Send")
-        self.send_btn.setObjectName("composer_send")
-        self.send_btn.clicked.connect(self.send)
-        for btn in (self.slash_btn, self.new_btn, self.stop_btn, self.send_btn):
-            row.addWidget(btn)
-        box.addLayout(row)
-        v.addWidget(self.composer_box)
+        self._build_composer(v)
         self.setWidget(body)
-        self.setMinimumWidth(300)
         self.view.restyled.connect(self._style_composer)
         self._style_composer(self.view.look)
-        # Cmd/Ctrl+F finds in the conversation from anywhere in the panel, the box
-        # written in too.
-        find = QShortcut(QKeySequence(QKeySequence.StandardKey.Find), body)
-        find.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        find.activated.connect(self.view.open_find)
-        # The system's appearance changing (light, dark) reaches the conversation through
-        # the theme manager: its own style sheet keeps the palette's events from it.
+        cfg(Qg.QShortcut(Qg.QKeySequence(Qg.QKeySequence.StandardKey.Find), body), context=Qc.Qt.ShortcutContext.WidgetWithChildrenShortcut, on={"activated": self.view.open_find})
         theme_manager().themeChanged.connect(self._follow_theme)
-        # A step the analyst ran ending (a set-up applied and trained): the suggestion
-        # follows the window.
         win.runner.finished.connect(self._step_ended)
-
-        self.post_card.connect(self._post_card)
-        self._tool_started.connect(self._on_tool_started)
-        self._tool_ended.connect(self._on_tool_ended)
+        cfg(self, on={"post_card": self._post_card, "_tool_started": self._on_tool_started, "_tool_ended": self._on_tool_ended})
         self._sync_key_button()
         self._fill_efforts()
-        # An agent installed where only the login shell's PATH reaches (nvm, fnm, Volta,
-        # asdf, mise, bun, pnpm, homebrew): that PATH is read off the window's thread --
-        # seconds -- and find_cli looks on it from then on (the model list names every
-        # agent whether or not it is found yet, so nothing is redrawn).
         if not all(assistant_cli.find_cli(cmd) for cmd, _ in assistant_cli.AGENTS.values()):
             assistant_cli.login_path_in_background()
         self._show_welcome()
 
-    # -- the box written in -----------------------------------------------------------
+    def _build_header(self, v: Qw.QVBoxLayout) -> None:
+        self.model_box = cfg(
+            _ModelBox(self._refresh_models), editable=True,
+            toolTip="An API model as provider:model (anthropic, openai, deepseek, gemini, lmstudio); a model hpc-agent forwards from a cluster (bede:model, csf3:model); a server of your own (name:model, its address given by Key…); or a command-line agent signed in to your own plan: Claude Code, Codex, Antigravity agy or GitHub Copilot. Add a server… names one of your own in one dialog.",
+            sizeAdjustPolicy=Qw.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon, minimumContentsLength=10,
+            on={"activated": lambda _i=0: self._model_name_start()},
+        )
+        self.model_box.addItems([*models_offered(), *self._agents, ADD_SERVER])
+        self.model_box.setCurrentText(str(_settings().value("assistant/model", API_MODELS[0])))
+        self._model_name_start()
+        self._model_before_server = self.model_box.currentText()
+        self.model_box.currentTextChanged.connect(self._model_chosen)
+        self.effort_box = cfg(Qw.QComboBox(), toolTip="Effort: how long the model thinks before it answers; auto leaves the server's own.", sizeAdjustPolicy=Qw.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon, minimumContentsLength=4, on={"currentTextChanged": self._effort_changed})
+        self.key_btn = cfg(make_btn("Key…", self.ask_key, tip="Store this provider's API key in the macOS keychain (or for this session); for a server of your own, also its address."), minimumWidth=44)
+        self.auto_btn = cfg(Qw.QToolButton(), text="Auto", checkable=True, checked=auto_on(), popupMode=Qw.QToolButton.ToolButtonPopupMode.MenuButtonPopup, toolTip="Full automatic: the set-up the Assistant proposes is applied at once, and it works the analysis through -- data, set-up, training, normalisation, decomposition -- without waiting for you.", on={"toggled": self._auto_chosen, "clicked": self._auto_clicked})
+        auto_menu = Qw.QMenu(self.auto_btn)
+        auto_menu.addAction("Save folder…", lambda: self._pick_auto_folder())
+        auto_menu.addAction("What full automatic does…", self._about_auto)
+        self.auto_btn.setMenu(auto_menu)
+        controls = (self.model_box, self.effort_box, self.key_btn, self.auto_btn)
+        row_h = max(w.sizeHint().height() for w in controls)
+        for w in controls:
+            w.setFixedHeight(row_h)
+        self.context_btn = cfg(_ContextChip(), objectName="context_chip", cursor=Qc.Qt.CursorShape.PointingHandCursor, toolTip="Inspect attached context & privacy", on={"clicked": self.show_context})
+        v.addLayout(hbox((self.model_box, 1), self.effort_box, self.key_btn))
+        v.addLayout(hbox(self.auto_btn, None, self.context_btn, spacing=5))
+        self._refresh_context_chip()
+
+    def _build_composer(self, v: Qw.QVBoxLayout) -> None:
+        self.composer_box = cfg(Qw.QFrame(), objectName="composer")
+        self.composer = cfg(_Composer(), objectName="composer_input", frameShape=Qw.QFrame.Shape.NoFrame, placeholderText=INPUT_PLACEHOLDER, on={"send": self.send, "textChanged": self._fit_input})
+        self.composer.installEventFilter(self)
+        self.status = cfg(Qw.QLabel(""), objectName="composer_status", styleSheet=_MUTED, sizePolicy=(Qw.QSizePolicy.Policy.Ignored, Qw.QSizePolicy.Policy.Preferred))
+        self.slash_btn = cfg(Qw.QToolButton(), objectName="composer_slash", text="/", toolTip="Slash commands (/inspect, /train, /diagnose, /mediation, /eiv…)", popupMode=Qw.QToolButton.ToolButtonPopupMode.InstantPopup)
+        slash_menu = Qw.QMenu(self.slash_btn)
+        for cmd_name, cmd_desc in KERNEL_SLASH_COMMANDS.items():
+            slash_menu.addAction(f"{cmd_name}  —  {cmd_desc[:54]}").triggered.connect(lambda _c=False, c=cmd_name: self._insert_slash(c))
+        self.slash_btn.setMenu(slash_menu)
+        for attr, label, obj, slot, tip, enabled in (("new_btn", "New chat", "composer_new", self.new_conversation, "Start a new conversation.", True), ("stop_btn", "Stop", "composer_stop", self.stop, "", False), ("send_btn", "Send", "composer_send", self.send, "", True)):
+            setattr(self, attr, cfg(make_btn(label, slot, tip=tip, enabled=enabled), objectName=obj))
+        vbox(self.composer, hbox((self.status, 1), self.slash_btn, self.new_btn, self.stop_btn, self.send_btn, spacing=6), parent=self.composer_box, margins=(10, 6, 8, 6), spacing=4)
+        v.addWidget(self.composer_box)
+
     def _style_composer(self, look: Look) -> None:
         self.composer_box.setStyleSheet(composer_sheet(look))
         self.composer.setFont(look.font())
@@ -2403,111 +1185,65 @@ class AssistantDock(QDockWidget):
         self._fit_input()
 
     def _fit_input(self) -> None:
-        """The box as tall as what is written in it: two lines to eight."""
-        lines = int(self.composer.document().documentLayout().documentSize().height())
-        margin = int(self.composer.document().documentMargin())
-        self.composer.setFixedHeight(
-            max(2, min(8, lines)) * self.composer.fontMetrics().lineSpacing() + 2 * margin + 4
-        )
+        lines, margin = int(self.composer.document().documentLayout().documentSize().height()), int(self.composer.document().documentMargin())
+        self.composer.setFixedHeight(max(2, min(8, lines)) * self.composer.fontMetrics().lineSpacing() + 2 * margin + 4)
 
     def _follow_theme(self, _dark: bool = False) -> None:
         self.view.follow_palette()
 
-    def changeEvent(self, e: QEvent) -> None:  # noqa: N802
+    def changeEvent(self, e: Qc.QEvent) -> None:  # noqa: N802
         super().changeEvent(e)
-        if e.type() == QEvent.Type.PaletteChange and hasattr(self, "view"):
+        if e.type() == Qc.QEvent.Type.PaletteChange and hasattr(self, "view"):
             self.view.follow_palette()
 
-    # -- the suggestion ---------------------------------------------------------------
     def _suggest(self, text: str) -> None:
-        """The message offered in the box written in: its placeholder, Tab fills it."""
         self.composer.suggestion = text
         self.composer.setPlaceholderText(text or INPUT_PLACEHOLDER)
 
     def _step_ended(self) -> None:
-        # A step the analyst ran changes what the chip names (the table a model was
-        # trained from) and what the welcome offers: both written again.
         self._refresh_context_chip()
         if not self.busy() and self.messages_sent():
             self._say_tokens()
             self._suggest(suggested_message(self.win, self.tools.called))
 
     def _say_tokens(self) -> None:
-        """The tokens the conversation has taken, in the box's status line: an API model's
-        usage, and a command-line agent's as it reports it per turn (``turn_done``; none
-        for Copilot, which reports requests)."""
-        used = self.usage["input"] or self.usage["output"]
-        self.status.setText(
-            f"tokens: {self.usage['input']:,} in, {self.usage['output']:,} out" if used else ""
-        )
+        self.status.setText(f"tokens: {self.usage['input']:,} in, {self.usage['output']:,} out" if (self.usage["input"] or self.usage["output"]) else "")
 
     def messages_sent(self) -> bool:
-        """Whether the conversation has begun (a suggestion means something only then)."""
         return bool(self.messages) or self._cli is not None
 
     def train_applied(self, what: str) -> None:
-        """The set-up the analyst applied on a card (*what*), trained at once; the model
-        is told with their next message."""
         if self.win.runner.busy:
             self.view.note("A step is running: train once it has ended.")
-            self.notes.append(
-                f"[The analyst applied the proposed set-up ({what}); a step was running, "
-                "so training did not start.]"
-            )
+            self.notes.append(f"[The analyst applied the proposed set-up ({what}); a step was running, so training did not start.]")
             return
         self.win._run_train()
         if not self.win.runner.busy:
             self.view.note("Training did not start: the window says why.")
-            self.notes.append(
-                f"[The analyst applied the proposed set-up ({what}), but the window did "
-                "not start training (it says why on screen).]"
-            )
+            self.notes.append(f"[The analyst applied the proposed set-up ({what}), but the window did not start training (it says why on screen).]")
             return
         self.view.note("Training started in the window.")
         self.status.setText(f"{self.win.runner.task_name} running in the window…")
-        self.notes.append(
-            f"[The analyst applied the proposed set-up ({what}) and training started in "
-            "the window: wait_for_run, then model_fit reads it. Do not train it again.]"
-        )
+        self.notes.append(f"[The analyst applied the proposed set-up ({what}) and training started in the window: wait_for_run, then model_fit reads it. Do not train it again.]")
 
-    def _post_card(
-        self, title: str, body: str, apply: Callable[[], str], applied: str, action: str, kind: str
-    ) -> None:
-        """A proposal card in the conversation. Its Apply is carried out with the card's
-        button known (``self._acting``), for what the click starts to mark or reopen when
-        it has ended."""
-        ref: list[QPushButton] = []
-
+    def _post_card(self, title: str, body: str, apply: Callable[[], str], applied: str, action: str, kind: str) -> None:
+        ref: list[Qw.QPushButton] = []
         def acting() -> str:
             self._acting = ref[0] if ref else None
             try:
                 return apply()
             finally:
                 self._acting = None
-
         ref.append(self.view.card(title, body, acting, applied, action, kind))
 
     @staticmethod
-    def _reopen(button: QPushButton | None, action: str) -> None:
-        """A card's button spent by its click but not used (a cancelled folder, a step in
-        the way): ready to be clicked again once the click has been handled."""
-        if button is None:
-            return
-
-        def again() -> None:
-            button.setText(action)
-            button.setEnabled(True)
-
-        QTimer.singleShot(0, again)
+    def _reopen(button: Qw.QPushButton | None, action: str) -> None:
+        if button is not None:
+            Qc.QTimer.singleShot(0, lambda: (button.setText(action), button.setEnabled(True)))
 
     def run_code(self, code: str) -> None:
-        """The code of a card the analyst ran (carry_out), on the window's table, off the
-        interface thread; what it gave shown and told to the model with the next
-        message."""
-        w = self.win
-        card = self._acting  # the card whose Run was clicked, marked when the code has ended
+        w, card = self.win, self._acting
         item = self.view.tool("carry_out", {"lines": len(code.strip().splitlines())})
-
         def done(said: str) -> None:
             failed = "\nError:\n" in f"\n{said}"
             self.view.tool_done(item, said, failed)
@@ -2516,215 +1252,131 @@ class AssistantDock(QDockWidget):
             self.notes.append("[The analyst ran your code. What it gave:\n" + said + "]")
             if not self.busy() and self.messages_sent():
                 self._suggest(suggested_message(w, self.tools.called))
-
         def failed(message: str) -> None:
             self.view.tool_done(item, message, True)
             if card is not None:
                 self.view.card_done(card, "Failed")
             self.notes.append(f"[The analyst ran your code; it failed: {message}]")
-
-        if not w.runner.submit(
-            "carry out",
-            _code.run_code,
-            done,
-            failed,
-            code,
-            w.df_raw,
-            w.df_prep,
-            w.model,
-        ):
+        if not w.runner.submit("carry out", _code.run_code, done, failed, code, w.df_raw, w.df_prep, w.model):
             self.view.tool_done(item, "A step is running: run it again once it has ended.", True)
             self._reopen(card, "Run")
 
-    def eventFilter(self, obj: QObject, ev: QEvent) -> bool:  # noqa: N802
-        box = getattr(self, "composer", None)  # events come while the dock is built
-        if (
-            box is not None
-            and obj is box
-            and ev.type()
-            in (
-                QEvent.Type.FocusIn,
-                QEvent.Type.FocusOut,
-            )
-        ):
-            # The box's edge in the accent colour while it is written in.
-            self.composer_box.setProperty("focus", ev.type() == QEvent.Type.FocusIn)
-            self.composer_box.style().unpolish(self.composer_box)
-            self.composer_box.style().polish(self.composer_box)
-        if (
-            box is not None
-            and obj is box
-            and isinstance(ev, QKeyEvent)
-            and ev.type() == QEvent.Type.KeyPress
-            and ev.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)
-            and ev.modifiers() == Qt.KeyboardModifier.NoModifier
-            and self._typed_key(ev.key())
-        ):
-            return True
+    def eventFilter(self, obj: Qc.QObject, ev: Qc.QEvent) -> bool:  # noqa: N802
+        if (box := getattr(self, "composer", None)) is not None and obj is box:
+            if ev.type() in (Qc.QEvent.Type.FocusIn, Qc.QEvent.Type.FocusOut):
+                self.composer_box.setProperty("focus", ev.type() == Qc.QEvent.Type.FocusIn)
+                self.composer_box.style().unpolish(self.composer_box)
+                self.composer_box.style().polish(self.composer_box)
+            elif isinstance(ev, Qg.QKeyEvent) and ev.type() == Qc.QEvent.Type.KeyPress and ev.key() in (Qc.Qt.Key.Key_Up, Qc.Qt.Key.Key_Down) and ev.modifiers() == Qc.Qt.KeyboardModifier.NoModifier and self._typed_key(ev.key()):
+                return True
         return super().eventFilter(obj, ev)
 
-    def _typed_key(self, key: Qt.Key) -> bool:
-        """Up or Down in the box: what was sent before, a shell's history -- Up at
-        the box's first line, Down at its last. Inside a longer text the caret moves
-        as Qt moves it, so a message written over lines can be walked to its edge
-        first. False where the key is the box's own."""
+    def _typed_key(self, key: Qc.Qt.Key) -> bool:
         box = self.composer
-        at_first = box.textCursor().blockNumber() == 0
-        at_last = box.textCursor().blockNumber() == box.document().blockCount() - 1
-        if not (at_first if key == Qt.Key.Key_Up else at_last) or not self._typed:
+        blk = box.textCursor().blockNumber()
+        if not ((blk == 0) if key == Qc.Qt.Key.Key_Up else (blk == box.document().blockCount() - 1)) or not self._typed:
             return False
-        if key == Qt.Key.Key_Up:
+        if key == Qc.Qt.Key.Key_Up:
             if self._typed_at is None:
-                self._typed_draft = box.toPlainText()
-                self._typed_at = len(self._typed) - 1
+                self._typed_draft, self._typed_at = box.toPlainText(), len(self._typed) - 1
             elif self._typed_at > 0:
                 self._typed_at -= 1
             self._typed_show(self._typed[self._typed_at])
-        elif self._typed_at is not None:
-            if self._typed_at < len(self._typed) - 1:
-                self._typed_at += 1
-                self._typed_show(self._typed[self._typed_at])
-            else:  # past the newest: the draft, as it was left
-                self._typed_at = None
-                self._typed_show(self._typed_draft)
-        else:
+            return True
+        if self._typed_at is None:
             return False
+        if self._typed_at < len(self._typed) - 1:
+            self._typed_at += 1
+            self._typed_show(self._typed[self._typed_at])
+        else:
+            self._typed_at = None
+            self._typed_show(self._typed_draft)
         return True
 
     def _typed_show(self, text: str) -> None:
         self.composer.setPlainText(text)
-        self.composer.moveCursor(QTextCursor.MoveOperation.End)
+        self.composer.moveCursor(Qg.QTextCursor.MoveOperation.End)
 
     def _remember_typed(self, text: str) -> None:
-        """The box's history, a shell's: a message kept once it is sent, the same one
-        after itself not kept twice; the oldest fall away past 50."""
         if not self._typed or self._typed[-1] != text:
             self._typed.append(text)
             del self._typed[:-50]
         self._typed_at, self._typed_draft = None, ""
         _settings().setValue(TYPED_KEY, json.dumps(self._typed))
 
-    # -- the model -------------------------------------------------------------------
     def _is_agent(self) -> bool:
         return self.model_box.currentText() in self._agents
 
     def _fill_efforts(self) -> None:
-        """The efforts the chosen model is offered at, the last one chosen kept;
-        hidden for a model offered at none.
-
-        A CLI agent's are the agent's own (:func:`assistant_cli.efforts`, put on its
-        command line); an API model's are its provider's
-        (:func:`normet.agent.llm.reasoning_efforts`, sent in the request as
-        ``reasoning_effort`` or ``output_config.effort``), first of them ``auto``:
-        nothing sent, the server's own default. The two choices are kept apart (an
-        agent's effort is not an API server's)."""
         name = self.model_box.currentText().strip()
-        agent = self._agents.get(name)
-        if agent:
-            offered = assistant_cli.efforts(*agent)
-            key, default = "assistant/effort", "medium"
+        if agent := self._agents.get(name):
+            offered, key, default = assistant_cli.efforts(*agent), "assistant/effort", "medium"
         else:
             provider, _, model = name.partition(":")
-            offered = llm.reasoning_efforts(provider, model)
-            if offered:
-                offered = ("auto", *offered)
-            key, default = "assistant/effort_api", "auto"
+            raw = llm.reasoning_efforts(provider, model)
+            offered, key, default = (("auto", *raw) if raw else ()), "assistant/effort_api", "auto"
         self.effort_box.blockSignals(True)
         self.effort_box.clear()
         self.effort_box.addItems(list(offered))
         kept = str(_settings().value(key, default))
-        self.effort_box.setCurrentText(
-            kept if kept in offered else (offered[len(offered) // 2] if offered else "")
-        )
+        self.effort_box.setCurrentText(kept if kept in offered else (offered[len(offered) // 2] if offered else ""))
         self.effort_box.blockSignals(False)
         self.effort_box.setVisible(bool(offered))
 
     def _effort_changed(self, effort: str) -> None:
         if effort:
-            key = "assistant/effort" if self._is_agent() else "assistant/effort_api"
-            _settings().setValue(key, effort)
+            _settings().setValue("assistant/effort" if self._is_agent() else "assistant/effort_api", effort)
         self._close_cli()
 
     def _sync_key_button(self) -> None:
         name = self.model_box.currentText().strip()
-        provider = name.partition(":")[0]
-        self.key_btn.setEnabled(
-            not self._is_agent() and ":" in name and bool(_NAME.match(provider))
-        )
+        self.key_btn.setEnabled(not self._is_agent() and ":" in name and bool(_NAME.match(name.partition(":")[0])))
 
     def _model_name_start(self) -> None:
-        """The model box's line at its start: a name wider than the box reads from its
-        first letters, as the native header's chip does, not from its tail."""
-        edit = self.model_box.lineEdit()
-        if edit is not None:
+        if (edit := self.model_box.lineEdit()) is not None:
             edit.setCursorPosition(0)
 
     def _model_chosen(self, name: str) -> None:
-        """Add a server… (the list's last item) opens its dialog; every other choice is
-        the model Cancel puts back, and is remembered as before."""
         if name == ADD_SERVER:
-            # After the popup has closed, so the dialog is not opened from inside the
-            # list's own selection event.
-            QTimer.singleShot(0, self.add_server)
+            Qc.QTimer.singleShot(0, self.add_server)
             return
         self._model_before_server = name
         self._model_changed(name)
 
     def add_server(self) -> None:
-        """Name a server of the analyst's own and choose the model it serves, in one
-        dialog -- the same settings Key… keeps for a name typed by hand, so a server added
-        here is edited, or removed, there."""
         dlg = _AddServerDialog(self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        if dlg.exec() != Qw.QDialog.DialogCode.Accepted:
             self.model_box.setCurrentText(self._model_before_server)
             return
-        name = dlg.name_edit.text().strip()
-        model = dlg.model_edit.text().strip()
-        said = self.apply_server(name, dlg.key_edit.text(), dlg.addr_edit.text())
-        self.view.note(said)
+        name, model = dlg.name_edit.text().strip(), dlg.model_edit.text().strip()
+        self.view.note(self.apply_server(name, dlg.key_edit.text(), dlg.addr_edit.text()))
         if name not in llm.custom_providers() and name not in llm.PROVIDERS:
-            # apply_server refused it (the name is a cluster's, or the address was bad):
-            # the dialog is closed by now, so the list goes back to the model before.
             self.model_box.setCurrentText(self._model_before_server)
             return
         full = f"{name}:{model}"
         remember_model(full)
         if self.model_box.findText(full) < 0:
-            # Before the list's last item, Add a server…, which stays last.
             self.model_box.insertItem(max(self.model_box.count() - 1, 0), full)
         self.model_box.setCurrentText(full)
 
     def _model_changed(self, name: str) -> None:
-        """The analyst chose another model: remembered for the next session."""
         self._sync_key_button()
         self._fill_efforts()
         _settings().setValue("assistant/model", name)
         self._close_cli()
 
     def _refresh_models(self) -> None:
-        """The list follows the agents: a model hpc-agent forwards now, or one a
-        command-line agent has started offering (agy's plan changes without a release
-        of this package), is in it; one no longer offered is not. The one chosen
-        stays, so a typed name is never lost."""
         clusters, live = llm.hpc_clusters(), llm.hpc_models()
-        # Read the agents' own lists again: agy answers with what its plan has now,
-        # which no release of this package tracks. The agent entries are rebuilt
-        # from the fresh list, the API/hpc ones below follow hpc-agent.
-        from .assistant_cli import choices, forget_model_cache
-
-        forget_model_cache()
+        assistant_cli.forget_model_cache()
         self.model_box.blockSignals(True)
         for label in list(self._agents):
-            index = self.model_box.findText(label)
-            if index >= 0:
-                self.model_box.removeItem(index)
-        self._agents = {label: (agent, model) for label, agent, model in choices()}
+            if (idx := self.model_box.findText(label)) >= 0:
+                self.model_box.removeItem(idx)
+        self._agents = {label: (agent, model) for label, agent, model in assistant_cli.choices()}
         self.model_box.insertItems(self.model_box.count() - 2, list(self._agents))
         current = self.model_box.currentText()
-        self.model_box.blockSignals(True)
         for i in reversed(range(self.model_box.count())):
-            text = self.model_box.itemText(i)
-            if text.partition(":")[0] in clusters and text not in live and text != current:
+            if (text := self.model_box.itemText(i)).partition(":")[0] in clusters and text not in live and text != current:
                 self.model_box.removeItem(i)
         for m in live:
             if self.model_box.findText(m) < 0:
@@ -2733,48 +1385,30 @@ class AssistantDock(QDockWidget):
         self.model_box.blockSignals(False)
 
     def ask_key(self) -> None:
-        provider = self.model_box.currentText().partition(":")[0].strip()
-        if not _NAME.match(provider):
+        if not _NAME.match(provider := self.model_box.currentText().partition(":")[0].strip()):
             return
-        kind = (
-            "builtin"
-            if provider in llm.PROVIDERS
-            else "hpc"
-            if provider in llm.hpc_clusters()
-            else "custom"
-        )
+        kind = "builtin" if provider in llm.PROVIDERS else ("hpc" if provider in llm.hpc_clusters() else "custom")
         known = llm.custom_providers().get(provider)
         dlg = _ServerDialog(self, provider, kind, known[1] if known else "")
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        self.view.note(self.apply_server(provider, dlg.key_edit.text(), dlg.addr_edit.text()))
+        if dlg.exec() == Qw.QDialog.DialogCode.Accepted:
+            self.view.note(self.apply_server(provider, dlg.key_edit.text(), dlg.addr_edit.text()))
 
     def apply_server(self, provider: str, key: str, address: str = "") -> str:
-        """Keep what the Key… dialog gave; returns what to tell the analyst.
-
-        A key goes to the keychain (this session where there is none). A provider the
-        library does not know is a server of the analyst's own: it needs an address, which
-        is named to the model loop and kept in the settings; the address emptied removes it.
-        """
-        key, address = key.strip(), address.strip()
-        said = []
+        key, address, said = key.strip(), address.strip(), []
         if provider not in llm.PROVIDERS and provider not in llm.hpc_clusters():
-            had = provider in llm.custom_providers()
             if not address:
-                if had:
+                if provider in llm.custom_providers():
                     drop_server(provider)
                     return f"The {provider} server is removed."
                 return f"Give the address of {provider} to add it as a server."
-            needs_key = bool(key) or bool(saved_servers().get(provider, {}).get("key"))
             try:
-                keep_server(provider, address, needs_key)
+                keep_server(provider, address, bool(key) or bool(saved_servers().get(provider, {}).get("key")))
             except ValueError as exc:
                 return str(exc)
             said.append(f"The {provider} server is kept at {address}.")
         if key:
             _SESSION_KEYS[provider] = key
-            where = "the macOS keychain" if keychain_store(provider, key) else "this session"
-            said.append(f"The {provider} key is kept in {where}.")
+            said.append(f"The {provider} key is kept in {'the macOS keychain' if keychain_store(provider, key) else 'this session'}.")
         self._sync_key_button()
         return " ".join(said) or "Nothing changed."
 
@@ -2782,303 +1416,135 @@ class AssistantDock(QDockWidget):
         name = self.model_box.currentText().strip()
         provider = name.partition(":")[0]
         if ":" in name and _NAME.match(provider) and llm.provider_spec(provider) is None:
-            raise ValueError(
-                f"No server is named {provider!r}: click Key… to give its address, or use "
-                "one of " + ", ".join(llm.known_providers())
-            )
+            raise ValueError(f"No server is named {provider!r}: click Key… to give its address, or use one of " + ", ".join(llm.known_providers()))
         effort = self.effort_box.currentText() if self.effort_box.count() else ""
-        model = llm.Model(
-            name,
-            api_key=find_key(provider) if llm.provider_spec(provider) else None,
-            max_tokens=MAX_TOKENS,
-            effort=None if effort in ("", "auto") else effort,
-        )
-        llm.ca_bundle()  # certificates for the provider's HTTPS where the system has none
+        model = llm.Model(name, api_key=find_key(provider) if llm.provider_spec(provider) else None, max_tokens=MAX_TOKENS, effort=None if effort in ("", "auto") else effort)
+        llm.ca_bundle()
         remember_model(name)
         return model
 
-    # -- a message -------------------------------------------------------------------
     def busy(self) -> bool:
-        if self._thread is not None and self._thread.isRunning():
-            return True
-        return self._cli is not None and self._cli.running()
+        return (self._thread is not None and self._thread.isRunning()) or (self._cli is not None and self._cli.running())
 
     def _provider(self) -> str:
-        """The provider of the model named: its agent's name for a command-line agent,
-        else the part before the colon."""
         agent = self._agents.get(self.model_box.currentText())
         return agent[0] if agent else self.model_box.currentText().strip().partition(":")[0]
 
     def context_label(self) -> str:
-        """The chip's English text, as the native header's chip names it (contextLabel,
-        AssistantModels.swift:1759): the table open and its target."""
-        win = self.win
-        if win.df_raw is None:
-            table = "Table: none"
-        else:
-            source = getattr(win, "_data_path", None)
-            table = "Table: " + (os.path.basename(source) if source else "open")
-        return table + " · target: " + (self._target() or "none")
+        table = "Table: none" if self.win.df_raw is None else "Table: " + (os.path.basename(src) if (src := getattr(self.win, "_data_path", None)) else "open")
+        return f"{table} · target: {self._target() or 'none'}"
 
     def _target(self) -> str:
-        """The target column chosen in the window, if there is one."""
         combo = getattr(self.win, "target_combo", None)
         try:
             return combo.currentText().strip() if combo is not None else ""
-        except RuntimeError:  # the window's own widget, already gone
+        except RuntimeError:
             return ""
 
     def _refresh_context_chip(self) -> None:
-        """Write the chip again: the table, its target and the fit change under it as
-        the analyst works (the window calls this as a step ends, and the panel when it
-        opens)."""
-        btn = getattr(self, "context_btn", None)
-        if btn is not None:
+        if (btn := getattr(self, "context_btn", None)) is not None:
             btn.set_full_text(self.context_label())
-        welcome = getattr(self, "_welcome", None)
-        if welcome is not None:
+        if (welcome := getattr(self, "_welcome", None)) is not None:
             welcome.set_prompts(self.welcome_prompts())
 
     def _style_context_chip(self, look: Look) -> None:
-        """The chip in the conversation's palette: an inset pill with muted text, as
-        the native header draws it (Theme.inset, Theme.mutedText)."""
-        c = QColor.name
-        self.context_btn.setStyleSheet(
-            f"QToolButton#context_chip {{ background: {c(look.hover)};"
-            f" color: {c(look.muted)}; border: none; border-radius: 6px;"
-            f" padding: 2px 7px; }}"
-            f"QToolButton#context_chip:hover {{ color: {c(look.text)}; }}"
-        )
-        self.context_btn.setFont(look.font(look.small))
+        c = Qg.QColor.name
+        cfg(self.context_btn, styleSheet=f"QToolButton#context_chip {{ background: {c(look.hover)}; color: {c(look.muted)}; border: none; border-radius: 6px; padding: 2px 7px; }} QToolButton#context_chip:hover {{ color: {c(look.text)}; }}", font=look.font(look.small))
 
     def welcome_prompts(self) -> list[str]:
-        """The welcome's questions for what the window holds, the native window's own
-        choice (welcomePrompts, AssistantModels.swift:1046): the way in, the table's
-        columns, the set-up, or the fit."""
         if self.win.df_raw is None:
-            return [
-                "What data do I need to train a model?",
-                "Summarize what the current workspace holds.",
-                "How do I choose a target and predictors?",
-            ]
+            return ["What data do I need to train a model?", "Summarize what the current workspace holds.", "How do I choose a target and predictors?"]
         if not self._target():
-            return [
-                "Inspect the table and propose a target and predictors.",
-                "Which meteorological covariates should I use?",
-                "Summarize the table's coverage and gaps.",
-            ]
+            return ["Inspect the table and propose a target and predictors.", "Which meteorological covariates should I use?", "Summarize the table's coverage and gaps."]
         if getattr(self.win, "model", None) is None:
-            return [
-                "Train the model with this set-up and read the fit.",
-                "Which predictors carry most of the signal?",
-                "Say what would improve this fit.",
-            ]
-        return [
-            "Read the fit and say what would improve it.",
-            "Normalise the record with this model.",
-            "Decompose the emission signal and summarize the trend.",
-        ]
+            return ["Train the model with this set-up and read the fit.", "Which predictors carry most of the signal?", "Say what would improve this fit."]
+        return ["Read the fit and say what would improve it.", "Normalise the record with this model.", "Decompose the emission signal and summarize the trend."]
 
     def _show_welcome(self) -> None:
-        """The welcome in an empty conversation: what the assistant reads, and the
-        questions this window's state offers (a click fills the box, sends nothing)."""
         if self._welcome is not None:
             self._welcome.set_prompts(self.welcome_prompts())
             return
-        welcome = _Welcome(self.view.look)
-        welcome.set_prompts(self.welcome_prompts())
-        welcome.chosen.connect(self._fill_from_welcome)
-        self._welcome = welcome
-        self.view.welcome(welcome)
+        self._welcome = cfg(_Welcome(self.view.look), on={"chosen": self._fill_from_welcome})
+        self._welcome.set_prompts(self.welcome_prompts())
+        self.view.welcome(self._welcome)
 
     def _hide_welcome(self) -> None:
-        """Taken out as the first message goes in (the native panel's `messages.isEmpty`
-        switch)."""
-        if self._welcome is None:
-            return
-        self.view._lay.removeWidget(self._welcome)
-        self._welcome.deleteLater()
-        self._welcome = None
+        if self._welcome is not None:
+            self.view._lay.removeWidget(self._welcome)
+            self._welcome.deleteLater()
+            self._welcome = None
 
     def _fill_from_welcome(self, question: str) -> None:
         self.composer.setPlainText(question)
         self.composer.setFocus()
-        self.composer.moveCursor(QTextCursor.MoveOperation.End)
+        self.composer.moveCursor(Qg.QTextCursor.MoveOperation.End)
 
     def show_context(self) -> None:
-        """The chip's dialog: what the assistant is told of the window and the consent
-        it sends it under (the native panel's AssistantContextPopover)."""
-        win = self.win
-        provider = self._provider()
-        local = provider in LOCAL
-        keys = dataset_keys(win)
-        consented = (
-            not local and bool(keys) and all((provider, key) in self.consented for key in keys)
+        win, provider, look, c = self.win, self._provider(), self.view.look, Qg.QColor.name
+        local, keys = provider in LOCAL, dataset_keys(win)
+        consented = not local and bool(keys) and all((provider, k) in self.consented for k in keys)
+        dlg = cfg(Qw.QDialog(self), windowTitle="Attached context & privacy")
+        detail = " · ".join([os.path.basename(getattr(win, "_data_path", "") or "") or "open, unsaved", f"{int(win.df_raw.shape[0])} rows", f"{int(win.df_raw.shape[1])} columns"]) if win.df_raw is not None else "No dataset open"
+        rows = [hbox(cfg(Qw.QLabel(lbl + ":"), styleSheet=f"color: {c(look.muted)};", minimumWidth=88), (cfg(Qw.QLabel(val), wordWrap=True), 1)) for lbl, val in (("Dataset", detail), ("Active results", "a trained model is on screen" if win.results else "None"), ("Target", self._target() or "None"))]
+        btns = [None, *([make_btn("Revoke", lambda: ([self.consented.discard((provider, k)) for k in keys], dlg.accept()))] if consented else []), make_btn("Close", dlg.accept)]
+        vbox(
+            cfg(Qw.QLabel("Attached context & privacy"), styleSheet="font-weight: 600;"), *rows,
+            cfg(Qw.QLabel("Provider data consent"), styleSheet="font-weight: 600;"),
+            cfg(Qw.QLabel("Local — nothing leaves this machine" if local else ("Approved for this dataset" if consented else "Will ask before sending")), styleSheet=f"color: {c(look.ok if local or consented else look.muted)};"),
+            cfg(Qw.QLabel("Summary readings only — raw concentration and uncertainty matrices never leave this machine."), wordWrap=True, styleSheet=f"color: {c(look.muted)};"),
+            hbox(*btns), parent=dlg, margins=(12, 12, 12, 12), spacing=8,
         )
-        look = self.view.look
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Attached context & privacy")
-        v = QVBoxLayout(dlg)
-        v.setSpacing(8)
-        title = QLabel("Attached context & privacy")
-        title.setStyleSheet("font-weight: 600;")
-        v.addWidget(title)
-        if win.df_raw is not None:
-            detail = " · ".join(
-                [
-                    os.path.basename(getattr(win, "_data_path", "") or "") or "open, unsaved",
-                    f"{int(win.df_raw.shape[0])} rows",
-                    f"{int(win.df_raw.shape[1])} columns",
-                ]
-            )
-        else:
-            detail = "No dataset open"
-        rows = [
-            ("Dataset", detail),
-            ("Active results", "a trained model is on screen" if win.results else "None"),
-            ("Target", self._target() or "None"),
-        ]
-        for label, value in rows:
-            row = QHBoxLayout()
-            name = QLabel(label + ":")
-            name.setStyleSheet(f"color: {QColor.name(look.muted)};")
-            name.setMinimumWidth(88)
-            val = QLabel(value)
-            val.setWordWrap(True)
-            row.addWidget(name)
-            row.addWidget(val, 1)
-            v.addLayout(row)
-        heading = QLabel("Provider data consent")
-        heading.setStyleSheet("font-weight: 600;")
-        v.addWidget(heading)
-        consent = QLabel(
-            "Local — nothing leaves this machine"
-            if local
-            else ("Approved for this dataset" if consented else "Will ask before sending")
-        )
-        consent.setStyleSheet(
-            f"color: {QColor.name(look.ok if local or consented else look.muted)};"
-        )
-        v.addWidget(consent)
-        note = QLabel(
-            "Summary readings only — raw concentration and uncertainty matrices never "
-            "leave this machine."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color: {QColor.name(look.muted)};")
-        v.addWidget(note)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        if consented:
-            revoke = QPushButton("Revoke")
-
-            def revoke_consent() -> None:
-                for key in keys:
-                    self.consented.discard((provider, key))
-                dlg.accept()
-
-            revoke.clicked.connect(revoke_consent)
-            buttons.addWidget(revoke)
-        close = QPushButton("Close")
-        close.clicked.connect(dlg.accept)
-        buttons.addWidget(close)
-        v.addLayout(buttons)
         dlg.exec()
 
     def _confirm(self, title: str, text: str) -> bool:
-        box = QMessageBox.StandardButton
-        # No is the default: the Enter that sent the message must not also consent.
-        return QMessageBox.question(self, title, text, box.Yes | box.No, box.No) == box.Yes
+        b = Qw.QMessageBox.StandardButton
+        return Qw.QMessageBox.question(self, title, text, b.Yes | b.No, b.No) == b.Yes
 
     def _consent(self, path: str | None = None) -> bool:
-        """Asked once per data set and provider before readings of it leave this machine:
-        the table open and the SCM Studio's panel, or the file *path*."""
-        provider = self._provider()
-        keys = [path] if path else dataset_keys(self.win)
-        if provider in LOCAL or not keys:
-            return True
-        keys = [(provider, k) for k in keys]
-        if all(k in self.consented for k in keys):
+        provider, keys = self._provider(), [path] if path else dataset_keys(self.win)
+        pairs = [(provider, k) for k in keys]
+        if provider in LOCAL or not keys or all(p in self.consented for p in pairs):
             return True
         spec = llm.provider_spec(provider)
         host = (
-            {
-                "claude-code": "Anthropic, through Claude Code and your sign-in",
-                "codex": "OpenAI, through Codex and your ChatGPT sign-in",
-                "agy": "Google, through agy and your subscription",
-                "copilot": "GitHub, through Copilot's CLI and your sign-in",
-            }.get(provider)
-            or (
-                f"{provider}, your job on that cluster through hpc-agent's tunnel"
-                if provider in llm.hpc_clusters()
-                and provider not in llm.PROVIDERS
-                and provider not in llm.custom_providers()
-                else None
-            )
-            or (QUrl(spec[1]).host() if spec else "")
-            or provider
+            {"claude-code": "Anthropic, through Claude Code and your sign-in", "codex": "OpenAI, through Codex and your ChatGPT sign-in", "agy": "Google, through agy and your subscription", "copilot": "GitHub, through Copilot's CLI and your sign-in"}.get(provider)
+            or (f"{provider}, your job on that cluster through hpc-agent's tunnel" if provider in llm.hpc_clusters() and provider not in llm.PROVIDERS and provider not in llm.custom_providers() else None)
+            or (Qc.QUrl(spec[1]).host() if spec else "") or provider
         )
         if not self._confirm(
-            "Send to " + provider + "?",
-            f"The assistant sends what normet's tools read of the table open to {provider} "
-            f"({host}): the table's size and span, each column's name, role, missing values, "
-            "range and correlation with the target, the model's fit scores and feature "
-            "importance, the normalised and decomposed series' means and ranges, the trend "
-            "statistics -- and what the code it writes for you prints -- with your "
-            "messages.\n\nIt does not send the table itself, row by row."
-            "\n\nAllow it for this data set?",
+            f"Send to {provider}?",
+            f"The assistant sends what normet's tools read of the table open to {provider} ({host}): the table's size and span, each column's name, role, missing values, range and correlation with the target, the model's fit scores and feature importance, the normalised and decomposed series' means and ranges, the trend statistics -- and what the code it writes for you prints -- with your messages.\n\nIt does not send the table itself, row by row.\n\nAllow it for this data set?",
         ):
             return False
-        self.consented.update(keys)
+        self.consented.update(pairs)
         return True
 
     def send(self, text: str | None = None) -> None:
-        text = (text if isinstance(text, str) else self.composer.toPlainText()).strip()
-        if not text or self.busy():
-            return
-        self._dispatch(text, typed=True)
+        if (text := (text if isinstance(text, str) else self.composer.toPlainText()).strip()) and not self.busy():
+            self._dispatch(text, typed=True)
 
     def can_task(self) -> bool:
-        """The window may start a turn of its own: the dock is idle, a model is named,
-        and this data set has been consented on already -- a window's own turn must not
-        ask what the analyst has not answered, and must not interrupt a turn under way."""
         if self.busy() or not self.model_box.currentText().strip():
             return False
-        provider = self._provider()
-        if provider in LOCAL:
+        if (provider := self._provider()) in LOCAL:
             return True
-        keys = dataset_keys(self.win)
-        if not keys:
-            return False
-        return all((provider, k) in self.consented for k in keys)
+        return bool(keys := dataset_keys(self.win)) and all((provider, k) in self.consented for k in keys)
 
     def task(self, text: str) -> bool:
-        """A turn the window starts itself, without the analyst typing. The same road as
-        send(): one message, the model's tools, its cards; what differs is where the words
-        come from, and that a consent the analyst has not given is NOT asked for -- the
-        turn just does not start. True where it started."""
-        text = str(text).strip()
-        if not text:
+        if not (text := str(text).strip()):
             return False
         if self.busy():
             self.view.note("The assistant is mid-turn: the window's ask waits for it.")
             return False
-        if not self.model_box.currentText().strip():
-            return False
-        if not self.can_task():
+        if not self.model_box.currentText().strip() or not self.can_task():
             return False
         self._dispatch(text, typed=False)
         return True
 
     def _insert_slash(self, cmd: str) -> None:
-        """Populate the composer with a slash command (cume parity)."""
-        self.composer.setPlainText(cmd + " ")
-        self.composer.setFocus()
-        self.composer.moveCursor(QTextCursor.MoveOperation.End)
+        self._fill_from_welcome(cmd + " ")
 
     def _dispatch(self, text: str, typed: bool) -> None:
-        """One message to the model: the analyst's own (*typed*), or one the window asks
-        (``task``, in the language of the chat)."""
         self._hide_welcome()
         model = None
         if not self._is_agent():
@@ -3087,16 +1553,11 @@ class AssistantDock(QDockWidget):
             except (ValueError, RuntimeError) as exc:
                 self.view.note(str(exc) if typed else "Not asked: " + str(exc), error=True)
                 return
-        if self._is_agent() and self._cli is None:
-            # Not found (yet: the login shell's PATH is read in the background): say so
-            # while the message is still in the box.
-            agent = self._agents[self.model_box.currentText()][0]
-            command = assistant_cli.AGENTS[agent][0]
-            if assistant_cli.find_cli(command) is None:
-                self.view.note(f"'{command}' is not installed, or not on PATH.", error=True)
-                return
+        elif self._cli is None and assistant_cli.find_cli(command := assistant_cli.AGENTS[self._agents[self.model_box.currentText()][0]][0]) is None:
+            self.view.note(f"'{command}' is not installed, or not on PATH.", error=True)
+            return
         if not self._consent():
-            return  # a message refused stays in the box, to be sent again
+            return
         expanded = expand_kernel_slash_command(text) if typed else text
         if typed:
             self._remember_typed(text)
@@ -3108,7 +1569,6 @@ class AssistantDock(QDockWidget):
             expanded = window_task_text(text, self._talk)
         told = "".join(n + "\n" for n in self.notes)
         self.notes.clear()
-        # The whole state where it moved since the last message; a brief line where not.
         parts = state_parts(self.win)
         state = state_brief(parts) if parts == self._state_parts else "; ".join(parts)
         self._state_parts = parts
@@ -3120,47 +1580,34 @@ class AssistantDock(QDockWidget):
             self._send_cli(stamped)
             return
         self.messages.append({"role": "user", "content": stamped})
-        self._thread = _ChatThread(model, self.messages, self.tools)
+        self._thread = cfg(_ChatThread(model, self.messages, self.tools), on={"event": self._on_event, "failed": lambda msg: self.view.note(msg, error=True), "finished": self._idle})
         self._thread.talk = self._talk
-        self._thread.event.connect(self._on_event)
-        self._thread.failed.connect(lambda msg: self.view.note(msg, error=True))
-        self._thread.finished.connect(self._idle)
         self._working(True)
         self._thread.start()
 
     def _on_event(self, e: dict[str, Any]) -> None:
-        if e["type"] == "note":
+        kind = e["type"]
+        if kind == "note":
             self.view.note(e["text"])
-        elif e["type"] == "usage":
+        elif kind == "usage":
             for k in ("input", "output"):
                 self.usage[k] += int(e["usage"].get(k, 0) or 0)
-        elif e["type"] == "model":
+        elif kind == "model":
             text, said = split_next(unstamp(e.get("text") or ""))
             if said:
                 self._model_next = said
             self.view.reply(text)
             for c in e.get("calls") or []:
-                self._open_tools.append(self.view.tool(c["name"], c["arguments"]))
-                self._say_running(c["name"])
-        elif e["type"] == "tool":
-            if self._open_tools:
-                self.view.tool_done(self._open_tools.pop(0), e["output"], e["error"])
-            self._doing("Thinking…")
-        elif e["type"] == "claim_audit":
-            if hasattr(self.view, "claim_audit"):
-                self.view.claim_audit(e)
-            elif e.get("summary"):
-                self.view.note(str(e["summary"]), error=(e.get("status") == "warning"))
+                self._on_tool_started(c["name"], c["arguments"])
+        elif kind == "tool":
+            self._on_tool_ended(e.get("name", ""), e["output"], e["error"])
+        elif kind == "claim_audit":
+            self.view.claim_audit(e) if hasattr(self.view, "claim_audit") else (self.view.note(str(e["summary"]), error=(e.get("status") == "warning")) if e.get("summary") else None)
 
     def _say_running(self, name: str) -> None:
-        """What the turn is doing, in the box's status line: a step of the window's, or a
-        reading."""
-        steps = ("train", "normalise", "decompose", "wait_for_run")
-        self._doing(f"{name} running in the window…" if name in steps else f"{name}…")
+        self._doing(f"{name} running in the window…" if name in ("train", "normalise", "decompose", "wait_for_run") else f"{name}…")
 
     def _doing(self, what: str) -> None:
-        """What the turn is doing now: in the box's status line, and on the line that turns
-        while the model works (not once the turn has ended)."""
         self.status.setText(what)
         if self.busy():
             self.view.working.say(what)
@@ -3169,16 +1616,13 @@ class AssistantDock(QDockWidget):
         self._open_tools.append(self.view.tool(name, arguments))
         self._say_running(name)
 
-    def _on_tool_ended(self, name: str, output: str, error: bool) -> None:
+    def _on_tool_ended(self, _name: str, output: str, error: bool) -> None:
         if self._open_tools:
             self.view.tool_done(self._open_tools.pop(0), output, error)
         self._doing("Thinking…")
 
     def _working(self, on: bool) -> None:
-        if on:
-            self.view.working.say("Thinking…")
-        else:
-            self.view.working.stop()
+        self.view.working.say("Thinking…") if on else self.view.working.stop()
         self.send_btn.setEnabled(not on)
         self.stop_btn.setEnabled(on)
 
@@ -3186,103 +1630,52 @@ class AssistantDock(QDockWidget):
         self._working(False)
         self._open_tools.clear()
         self._say_tokens()
-        # The next message offered: the model's, following the conversation (an offer it
-        # made, the reply to it); else the window's next step. Tab in the empty box fills
-        # it; the next turn's end sets a fresher one.
         self._suggest(self._model_next or suggested_message(self.win, self.tools.called))
         self._model_next = None
 
     def _auto_chosen(self, on: bool) -> None:
         _settings().setValue(AUTO_KEY, bool(on))
-        self.view.note(
-            "Full automatic on: what the Assistant proposes is applied at once, and it works "
-            "the analysis through."
-            if on
-            else "Full automatic off: proposals wait for Apply again."
-        )
+        self.view.note("Full automatic on: what the Assistant proposes is applied at once, and it works the analysis through." if on else "Full automatic off: proposals wait for Apply again.")
 
     def _auto_clicked(self, on: bool) -> None:
-        # No folder, no full automatic: a cancelled choice leaves it off.
         if on and not self._pick_auto_folder("Full automatic: where should its results be saved?"):
             self.auto_btn.setChecked(False)
 
     def _pick_auto_folder(self, title: str = "Full automatic: save into folder") -> bool:
-        """The folder full automatic's saves go into, chosen and kept; False where the
-        choice was cancelled."""
-        start = auto_folder(getattr(self.win, "_data_path", None))
-        if not os.path.isdir(start):
-            parent = os.path.dirname(start)
-            start = parent if os.path.isdir(parent) else os.path.expanduser("~")
-        folder = QFileDialog.getExistingDirectory(self, title, start)
-        if not folder:
+        if not (folder := Qw.QFileDialog.getExistingDirectory(self, title, _start_folder(self.win))):
             return False
         _settings().setValue(SAVE_KEY, folder)
         self._say_auto_folder()
         return True
 
     def _say_auto_folder(self) -> None:
-        """Where full automatic's saves go now, with a link that shows the folder."""
-        chosen = chosen_folder()
-        where = (
-            _folder_link(chosen)
-            if chosen
-            else "beside the data (its folder's normet-auto/); an example's, and data in a "
-            "folder that cannot be written, in " + _folder_link(documents_folder())
-        )
-        self.view.note("Full automatic saves into " + where + ".", rich=True)
+        where = _folder_link(chosen) if (chosen := chosen_folder()) else "beside the data (its folder's normet-auto/); an example's, and data in a folder that cannot be written, in " + _folder_link(_sh.documents_folder())
+        self.view.note(f"Full automatic saves into {where}.", rich=True)
 
     def save_items(self, items: list[str], auto: bool = False) -> str:
-        """Write *items* (SAVE_ITEMS) of the window into a folder: full automatic's
-        (``auto_folder``), else the one the analyst picks. Says where in the conversation
-        and, with the next message, to the model; returns the card button's text. What was
-        written is kept in ``last_saved`` (folder, paths, what was not)."""
-        w = self.win
         card = self._acting
-        if auto:
-            folder = auto_folder(getattr(w, "_data_path", None))
-        else:
-            start = auto_folder(getattr(w, "_data_path", None))
-            if not os.path.isdir(start):
-                parent = os.path.dirname(start)
-                start = parent if os.path.isdir(parent) else os.path.expanduser("~")
-            folder = QFileDialog.getExistingDirectory(self, "Save into folder", start)
-            if not folder:
-                self._reopen(card, "Save")  # cancelled: the card can be used again
-                return "Not saved"
-        written, skipped = save_into(w, folder, items)
+        folder = auto_folder(getattr(self.win, "_data_path", None)) if auto else Qw.QFileDialog.getExistingDirectory(self, "Save into folder", _start_folder(self.win))
+        if not folder:
+            self._reopen(card, "Save")
+            return "Not saved"
+        written, skipped = save_into(self.win, folder, items)
         self.last_saved = (folder, written, skipped)
-        self.view.note(
-            f"Saved into {_folder_link(folder)}: "
-            + html.escape(", ".join(os.path.basename(p) for p in written) or "nothing")
-            + (" — not saved: " + html.escape("; ".join(skipped)) if skipped else ""),
-            rich=True,
-            error=not written,
-        )
-        if not auto:  # full automatic's tool result tells the model itself
-            self.notes.append(
-                f"[The analyst saved {len(written)} file(s) into {folder}: "
-                + ", ".join(os.path.basename(p) for p in written)
-                + ("; not saved: " + "; ".join(skipped) if skipped else "")
-                + ".]"
-            )
+        names = ", ".join(os.path.basename(p) for p in written)
+        self.view.note(f"Saved into {_folder_link(folder)}: {html.escape(names or 'nothing')}" + (f" — not saved: {html.escape('; '.join(skipped))}" if skipped else ""), rich=True, error=not written)
+        if not auto:
+            self.notes.append(f"[The analyst saved {len(written)} file(s) into {folder}: {names}" + (f"; not saved: {'; '.join(skipped)}" if skipped else "") + ".]")
         return f"Saved {len(written)} file(s)" if written else "Nothing saved"
 
     def _about_auto(self) -> None:
-        QMessageBox.information(
-            self,
-            "Full automatic",
+        Qw.QMessageBox.information(
+            self, "Full automatic",
             "With Auto on, the Assistant works without waiting for you:\n\n"
             "• the target and predictors it proposes are applied at once;\n"
-            "• it goes through the analysis in the window's order -- the data, the set-up, "
-            "training, normalisation, decomposition -- reading each result;\n"
-            "• if it stops with steps left, it is told what is left and goes on (up to 8 "
-            "times; it stops when two reminders in a row change nothing);\n"
+            "• it goes through the analysis in the window's order -- the data, the set-up, training, normalisation, decomposition -- reading each result;\n"
+            "• if it stops with steps left, it is told what is left and goes on (up to 8 times; it stops when two reminders in a row change nothing);\n"
             "• a failed or empty answer from the model is asked again, twice at most;\n"
-            "• what it saves (propose_save) goes into the folder chosen as Auto is turned on "
-            "(Save folder… in its menu changes it), else beside the data in normet-auto/.\n\n"
-            "Stop ends it at any time. With an API model all of this applies; a command-line "
-            "agent has the set-up applied at once and works the chain as its own loop "
-            "allows.",
+            "• what it saves (propose_save) goes into the folder chosen as Auto is turned on (Save folder… in its menu changes it), else beside the data in normet-auto/.\n\n"
+            "Stop ends it at any time. With an API model all of this applies; a command-line agent has the set-up applied at once and works the chain as its own loop allows.",
         )
 
     def stop(self) -> None:
@@ -3297,45 +1690,26 @@ class AssistantDock(QDockWidget):
         self.notes.clear()
         self.pending_resample = []
         self.tools.called.clear()
-        self.usage = {"input": 0, "output": 0}
-        self._model_next = None
-        self._state_parts = None
-        self._talk = None
-        self._typed_at, self._typed_draft = None, ""
         self.tools._readings.clear()
+        self.usage = {"input": 0, "output": 0}
+        self._model_next = self._state_parts = self._talk = self._typed_at = self._welcome = None
+        self._typed_draft = ""
         self._close_cli()
-        # The view's clear takes the welcome widget with the messages: the reference is
-        # dropped first, and the welcome put back for the new, empty conversation.
-        self._welcome = None
         self.view.clear()
         self._show_welcome()
         self.status.setText("")
         self._suggest("")
 
-    # -- a command-line agent --------------------------------------------------------
     def _send_cli(self, text: str) -> None:
         if self._cli is None:
             if self._server is None:
-                # Every tool: an agent lists them once, as its session starts, and a tool
-                # the window cannot run yet says why when it is called.
-                self._server = ToolServer(
-                    self.tools.all_tools,
-                    instructions=system_prompt(),
-                    on_call=lambda n, a: self._tool_started.emit(n, a),
-                    on_result=lambda n, t, err: self._tool_ended.emit(n, t, err),
-                )
+                self._server = ToolServer(self.tools.all_tools, instructions=system_prompt(), on_call=lambda n, a: self._tool_started.emit(n, a), on_result=lambda n, t, err: self._tool_ended.emit(n, t, err))
             agent, model = self._agents[self.model_box.currentText()]
             effort = self.effort_box.currentText() if self.effort_box.count() else ""
-            self._cli = assistant_cli.make_chat(agent, model, effort, self._server)
-            if self._cli is None:
-                command = assistant_cli.AGENTS[agent][0]
-                self.view.note(f"'{command}' is not installed, or not on PATH.", error=True)
+            if (cli := assistant_cli.make_chat(agent, model, effort, self._server)) is None:
+                self.view.note(f"'{assistant_cli.AGENTS[agent][0]}' is not installed, or not on PATH.", error=True)
                 return
-            self._cli.text.connect(self._cli_text_in)
-            self._cli.step.connect(self._cli_step)
-            self._cli.turn_done.connect(self._cli_turn)
-            self._cli.failed.connect(lambda msg: self.view.note(msg, error=True))
-            self._cli.ended.connect(self._cli_ended)
+            self._cli = cfg(cli, on={"text": self._cli_text_in, "step": self._cli_step, "turn_done": self._cli_turn, "failed": lambda msg: self.view.note(msg, error=True), "ended": self._cli_ended})
             self._retried = False
         self._working(True)
         try:
@@ -3345,35 +1719,23 @@ class AssistantDock(QDockWidget):
             self._idle()
 
     def _cli_step(self, name: str) -> None:
-        """A tool of the agent's own (the window's are shown as the server takes them)."""
         self.view.note(f"the agent's own step: {name}")
         self._doing(f"agent: {name}…")
 
     def _cli_turn(self, usage: dict) -> None:
-        """The agent's turn ended: the tokens it says it took, into the conversation's."""
         for k in ("input", "output"):
             self.usage[k] += int(usage.get(k, 0) or 0)
-        self._doing("Thinking…")  # the work goes on; the next words stop it
+        self._doing("Thinking…")
 
     def _cli_text_in(self, t: str) -> None:
-        """The agent's words as they arrive: the reply written so far shown whole, its
-        suggestion's line (whole or begun) kept off the panel."""
         if not self.view.writing:
             self._cli_text = ""
         self._cli_text += t
         self.view.reply_live(without_next(unstamp(self._cli_text)))
-        self.view.working.stop()  # the words themselves show the work
+        self.view.working.stop()
 
     def _cli_ended(self) -> None:
-        """The agent's message ended: asked once more on its own where its stream broke
-        mid-answer (agy), else the panel is idle."""
-        cli = self._cli
-        if (
-            cli is not None
-            and cli.interrupted
-            and not self._retried
-            and not self.tools.stop.is_set()
-        ):
+        if (cli := self._cli) is not None and cli.interrupted and not self._retried and not self.tools.stop.is_set():
             self._retried = True
             self.view.note("The agent's stream was interrupted: asking it to continue.")
             cli.send(assistant_cli.STREAM_INTERRUPTED, system_prompt())
@@ -3392,7 +1754,6 @@ class AssistantDock(QDockWidget):
             self._cli = None
 
     def shutdown(self) -> None:
-        """The window is closing: stop what runs, close the agent and the server."""
         self.stop()
         self._close_cli()
         if self._server is not None:
