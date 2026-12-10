@@ -598,6 +598,100 @@ class InputsMixin(QMainWindow):
         QMessageBox.information(self, "Calibration summary", res.summary())
         self.statusBar().showMessage(f"Calibrated {met_col} -> {res.output_col}.")
 
+    def fuse_blh_dialog(self) -> None:
+        """Zero-sonde latent BLH RTS Kalman fusion using BLH-independent stability proxies."""
+        from PySide6.QtWidgets import (
+            QCheckBox,
+            QComboBox,
+            QDialog,
+            QDialogButtonBox,
+            QFormLayout,
+            QLabel,
+            QVBoxLayout,
+        )
+
+        from normet import fuse_latent_blh
+
+        if self.df_raw is None:
+            QMessageBox.information(
+                self, "No data", "Load a table carrying BLH and meteorological columns first."
+            )
+            return
+        numeric = [c for c in self.df_raw.columns if pd.api.types.is_numeric_dtype(self.df_raw[c])]
+        if len(numeric) < 2:
+            QMessageBox.information(
+                self,
+                "Insufficient columns",
+                "Need at least BLH plus one meteorological stability proxy column.",
+            )
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Fuse latent BLH (Zero-Sonde RTS Kalman)")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(
+            QLabel(
+                "Combine noisy reanalysis BLH with BLH-independent nocturnal stability proxies\n"
+                "(wind speed, cooling rate, diurnal temp range) via cross-fitted Berkson projection\n"
+                "and RTS Kalman smoothing — no radiosonde/ceilometer required."
+            )
+        )
+        form = QFormLayout()
+        blh_combo = QComboBox()
+        blh_combo.addItems(numeric)
+        if "blh" in numeric:
+            blh_combo.setCurrentText("blh")
+        ws_combo = QComboBox()
+        ws_combo.addItems(numeric)
+        if "ws" in numeric:
+            ws_combo.setCurrentText("ws")
+        temp_combo = QComboBox()
+        temp_combo.addItems(numeric)
+        for cand in ("t2m", "temp", "air_temp", "temperature"):
+            if cand in numeric:
+                temp_combo.setCurrentText(cand)
+                break
+        tau_spin = NoWheelDoubleSpinBox()
+        tau_spin.setRange(0.5, 48.0)
+        tau_spin.setDecimals(1)
+        tau_spin.setSingleStep(1.0)
+        tau_spin.setValue(4.0)
+        tau_spin.setSuffix(" h")
+        model_combo = QComboBox()
+        model_combo.addItems(["ridge", "lightgbm"])
+        rep_chk = QCheckBox("Replace column in place (archive original as *_raw)")
+        form.addRow("BLH column", blh_combo)
+        form.addRow("Wind speed column", ws_combo)
+        form.addRow("Temperature column", temp_combo)
+        form.addRow("Kalman τ", tau_spin)
+        form.addRow("Proxy model", model_combo)
+        form.addRow(rep_chk)
+        lay.addLayout(form)
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        blh_col = blh_combo.currentText()
+        try:
+            res = fuse_latent_blh(
+                self.df_raw,
+                blh_col=blh_col,
+                ws_col=ws_combo.currentText(),
+                temp_col=temp_combo.currentText(),
+                model_type=model_combo.currentText(),
+                kalman_tau_hours=float(tau_spin.value()),
+                replace=rep_chk.isChecked(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "BLH fusion failed", str(exc))
+            return
+        self._ingest(res.df, f"fused {res.output_col}")
+        QMessageBox.information(self, "Latent BLH fusion summary", res.summary())
+        self.statusBar().showMessage(f"Fused {blh_col} -> {res.output_col}.")
+
     def load_csv(self, path: str, remember: bool = False) -> None:
         """Load the table at *path* (any file :func:`normet.io.read_time_series` reads)
         into the Data tab, its times on UTC from the time zone chosen, and populate the

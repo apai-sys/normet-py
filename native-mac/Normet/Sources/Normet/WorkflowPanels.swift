@@ -1351,14 +1351,35 @@ struct NormaliseSetupCard: View {
                 }
             }
             FormRow(language.text("Conditioning", "条件设置")) {
-                HStack(spacing: 12) {
-                    NumberStepper(
-                        label: language.text("kNN k (0=auto)", "近邻 k（0=自动）"),
-                        value: $model.pathConditionalK, range: 0...1000, step: 10)
-                    ToggleChip(
-                        text: language.text("Log-space (log1p)", "对数空间"),
-                        on: model.pathLogTransform
-                    ) { model.pathLogTransform.toggle() }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        NumberStepper(
+                            label: language.text("kNN k (0=auto)", "近邻 k（0=自动）"),
+                            value: $model.pathConditionalK, range: 0...1000, step: 10)
+                        ToggleChip(
+                            text: language.text("Log-space (log1p)", "对数空间"),
+                            on: model.pathLogTransform
+                        ) { model.pathLogTransform.toggle() }
+                    }
+                    HStack(spacing: 12) {
+                        ToggleChip(
+                            text: language.text(
+                                "Decouple smooth T→Y (Estimand C)",
+                                "解耦平滑直接热力项（估计量 C）"),
+                            on: model.pathDecoupleDirectThermal,
+                            help: language.text(
+                                "Remove smooth direct thermal/chemical response via RKD while retaining non-smooth kinked heating emissions.",
+                                "利用拐点回归扣除平滑直接热力/化学响应，仅保留非光滑供暖排放。")
+                        ) { model.pathDecoupleDirectThermal.toggle() }
+                        if model.pathDecoupleDirectThermal {
+                            TextField(
+                                language.text("Base °C (auto)", "基准 °C（自动）"),
+                                text: $model.pathHeatingBase
+                            )
+                            .frame(width: 112)
+                            .textFieldStyle(.roundedBorder)
+                        }
+                    }
                 }
             }
         }
@@ -1409,6 +1430,20 @@ struct NormaliseSetupCard: View {
                     NumberStepper(
                         label: language.text("Replicates", "重复数"),
                         value: $model.simexReplicates, range: 2...40, step: 2)
+                }
+                HStack(spacing: 12) {
+                    Text(language.text("Error AR(1) ρ", "误差自相关 ρ"))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        "0.00",
+                        value: $model.simexErrorAutocorr,
+                        format: .number.precision(.fractionLength(2))
+                    )
+                    .frame(width: 68)
+                    .textFieldStyle(.roundedBorder)
+                    Text(language.text("(0 = iid; e.g. 0.70 synoptic)", "（0=白噪声；如 0.70 天气尺度）"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Segments(
                     label: language.text("Error mode", "误差模型"),

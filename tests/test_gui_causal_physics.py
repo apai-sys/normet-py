@@ -42,10 +42,12 @@ def test_qt_new_engines_visibility_and_helpers() -> None:
 
     from normet.gui._run_analyse import (
         diurnal_eiv_audit_call,
+        fuse_blh_call,
         mediation_audit_call,
         normalise_path_frame,
         normalise_tracer_frame,
         simex_deweather_frame,
+        world_model_frame,
     )
     from normet.gui.commandlog import _KNOWN
     from normet.gui.main_window import MainWindow
@@ -57,11 +59,23 @@ def test_qt_new_engines_visibility_and_helpers() -> None:
         win._ingest(df, "sample.csv")
 
         engines = [win.norm_engine.itemText(i) for i in range(win.norm_engine.count())]
-        assert {"path_conditional", "tracer_ratio", "simex_eiv"} <= set(engines)
+        assert {"path_conditional", "tracer_ratio", "simex_eiv", "world_model"} <= set(engines)
+
+        win.norm_engine.setCurrentText("world_model")
+        assert not win._wm_box.isHidden()
+        assert [win.wm_bg_combo.itemText(i) for i in range(win.wm_bg_combo.count())] == [
+            "none",
+            "auto",
+            "quantile",
+        ]
 
         win.norm_engine.setCurrentText("path_conditional")
         assert not win._path_box.isHidden()
-        assert win._tracer_box.isHidden() and win._simex_box.isHidden()
+        assert win._tracer_box.isHidden() and win._simex_box.isHidden() and win._wm_box.isHidden()
+        assert not win.path_decouple_chk.isChecked()
+        assert not win.path_heating_base_spin.isEnabled()
+        win.path_decouple_chk.setChecked(True)
+        assert win.path_heating_base_spin.isEnabled()
 
         win.norm_engine.setCurrentText("tracer_ratio")
         assert not win._tracer_box.isHidden()
@@ -70,6 +84,7 @@ def test_qt_new_engines_visibility_and_helpers() -> None:
         win.norm_engine.setCurrentText("simex_eiv")
         assert not win._simex_box.isHidden()
         assert win.simex_var_combo.currentText() == "blh"
+        assert win.simex_autocorr_spin.value() == 0.0
 
         # Worker helpers run end to end and are registered in commandlog._SPECS.
         for key in (
@@ -78,6 +93,7 @@ def test_qt_new_engines_visibility_and_helpers() -> None:
             "normet.gui._run_analyse.simex_deweather_frame",
             "normet.gui._run_analyse.mediation_audit_call",
             "normet.gui._run_analyse.diurnal_eiv_audit_call",
+            "normet.gui._run_analyse.fuse_blh_call",
         ):
             assert key in _KNOWN
 
@@ -91,13 +107,28 @@ def test_qt_new_engines_visibility_and_helpers() -> None:
             ["t2m"],
             n_samples=10,
             conditional_k=20,
+            decouple_direct_thermal=True,
+            heating_base_c=16.0,
         )
-        assert {"observed", "normalised", "full_normalised", "thermal_divergence"} <= set(
-            f_path.columns
-        )
+        assert {
+            "observed",
+            "normalised",
+            "full_normalised",
+            "thermal_divergence",
+            "mediated_normalised",
+            "direct_thermal_effect",
+        } <= set(f_path.columns)
 
-        f_sim = simex_deweather_frame(df, "value", ["ws", "blh"], "blh", 0.3, n_sim=2)
+        f_sim = simex_deweather_frame(
+            df, "value", ["ws", "blh"], "blh", 0.3, error_autocorr=0.6, n_sim=2
+        )
         assert {"observed", "normalised", "naive_normalised"} <= set(f_sim.columns)
+
+        f_wm = world_model_frame(df, "value", ["ws", "blh"], background="auto", n_samples=10)
+        assert {"observed", "normalised"} <= set(f_wm.columns)
+
+        fused = fuse_blh_call(df, blh_col="blh", ws_col="ws", temp_col="t2m")
+        assert "blh_latent" in fused.df.columns
 
         med = mediation_audit_call(df, "value", temp_col="t2m", dispersion_vars=["ws", "blh"])
         assert "Thermal Mediation Audit" in med.summary()

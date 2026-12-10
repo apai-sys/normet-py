@@ -392,6 +392,12 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
         "from normet.gui._run_analyse import diurnal_eiv_audit_call",
         "The GUI's own helper around normet.audit_diurnal_eiv (afternoon vs. nocturnal BLH audit).",
     ),
+    "normet.gui._run_analyse.fuse_blh_call": (
+        "Fuse latent BLH",
+        "fused_blh",
+        "from normet.gui._run_analyse import fuse_blh_call",
+        "The GUI's own helper around normet.fuse_latent_blh (zero-sonde RTS Kalman BLH fusion).",
+    ),
     "normet.gui._run_analyse.jepa_events_call": (
         "Events (latent)",
         "scores, events",

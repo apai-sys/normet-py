@@ -3762,6 +3762,50 @@ def _build_cli() -> Any:
     )
     @click.option("--paired", is_flag=True, default=None)
     @click.option("--no-full-reference", "no_full_reference", is_flag=True, default=None)
+    @click.option(
+        "--decouple-direct-thermal",
+        "decouple_direct_thermal",
+        is_flag=True,
+        default=None,
+        help=(
+            "Compute Estimand C (mediated_normalised): remove the smooth direct thermal/chemical "
+            "effect (T -> Y) via RKD while retaining non-smooth kinked thermal emissions (T -> E -> Y)."
+        ),
+    )
+    @click.option(
+        "--temp-col",
+        "temp_col",
+        default=None,
+        help="Temperature column for Estimand C decoupling (inferred from --thermal-vars when omitted).",
+    )
+    @click.option(
+        "--heating-base",
+        "heating_base_c",
+        type=float,
+        default=None,
+        help="Heating degree-day threshold in °C for Estimand C decoupling (auto-selected when omitted).",
+    )
+    @click.option(
+        "--include-warm-kink",
+        "include_warm_kink",
+        is_flag=True,
+        default=None,
+        help="Also retain a warm-side CDD/BVOC kink in Estimand C decoupling.",
+    )
+    @click.option(
+        "--cooling-base",
+        "cooling_base_c",
+        type=float,
+        default=None,
+        help="Warm-side cooling/BVOC threshold in °C (default 24.0).",
+    )
+    @click.option(
+        "--smooth-degree",
+        "smooth_degree",
+        type=click.Choice(["1", "2"]),
+        default=None,
+        help="Polynomial degree for the smooth direct thermal trend in Estimand C (1 or 2; default 1).",
+    )
     @click.option("--cutoff-days", "cutoff_days", type=float, default=None)
     @click.option("--n-splits", "n_splits", type=int, default=None)
     @click.option("--seed", type=int, default=None)
@@ -3799,6 +3843,14 @@ def _build_cli() -> Any:
             back_transform=cfg.get("back_transform") or "arithmetic",
             paired=bool(cfg.get("paired")),
             compute_full_reference=not bool(cfg.get("no_full_reference")),
+            decouple_direct_thermal=bool(cfg.get("decouple_direct_thermal")),
+            temp_col=cfg.get("temp_col") or None,
+            heating_base_c=(
+                float(cfg["heating_base_c"]) if cfg.get("heating_base_c") is not None else None
+            ),
+            include_warm_kink=bool(cfg.get("include_warm_kink")),
+            cooling_base_c=_cfg_float(cfg, "cooling_base_c", 24.0),
+            smooth_degree=_cfg_int(cfg, "smooth_degree", 1),
             cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
             n_splits=_cfg_int(cfg, "n_splits", 5),
             seed=_cfg_int(cfg, "seed", 7_654_321),
@@ -4034,6 +4086,89 @@ def _build_cli() -> Any:
         click.echo(f"[calibrate-met] wrote {out_path}")
         click.echo(res.summary())
 
+    # ---- fuse-blh (zero-sonde latent multi-proxy BLH RTS Kalman fusion, Trap 3) ----
+    @cli.command("fuse-blh")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--blh-col", "blh_col", default="blh", help="Noisy reanalysis BLH column.")
+    @click.option(
+        "--proxy-cols",
+        "proxy_cols",
+        default=None,
+        help="Optional comma-separated BLH-independent stability proxy columns.",
+    )
+    @click.option("--ws-col", "ws_col", default="ws", help="Wind speed column (default ws).")
+    @click.option("--temp-col", "temp_col", default="t2m", help="Temperature column (default t2m).")
+    @click.option(
+        "--model-type", "model_type", type=click.Choice(["ridge", "lightgbm"]), default="ridge"
+    )
+    @click.option(
+        "--kalman-tau-hours",
+        "kalman_tau_hours",
+        type=float,
+        default=4.0,
+        help="AR(1) persistence timescale in hours for RTS Kalman smoothing (default 4.0).",
+    )
+    @click.option(
+        "--day-noise-fraction",
+        "day_noise_fraction",
+        type=float,
+        default=0.15,
+        help="Baseline fraction of afternoon log-BLH innovation variance attributed to obs noise.",
+    )
+    @click.option(
+        "--night-noise-ratio",
+        "night_noise_ratio",
+        type=float,
+        default=None,
+        help="Optional fixed night/day observation-noise variance ratio (auto-estimated when omitted).",
+    )
+    @click.option(
+        "--replace", is_flag=True, default=False, help="Replace blh-col in place (archiving *_raw)."
+    )
+    @click.option("--output-col", "output_col", default=None)
+    @click.option("--summary-out", "summary_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    def fuse_blh_cmd(
+        input: Path,
+        blh_col: str,
+        proxy_cols: str | None,
+        ws_col: str,
+        temp_col: str,
+        model_type: str,
+        kalman_tau_hours: float,
+        day_noise_fraction: float,
+        night_noise_ratio: float | None,
+        replace: bool,
+        output_col: str | None,
+        summary_out: Path | None,
+        out_path: Path,
+    ) -> None:
+        """Zero-sonde latent BLH RTS Kalman fusion using BLH-independent stability proxies."""
+        import json
+
+        from .. import fuse_latent_blh
+
+        df = _load_table(input)
+        res = fuse_latent_blh(
+            df,
+            blh_col=blh_col,
+            proxy_cols=_split_csv(proxy_cols),
+            ws_col=ws_col,
+            temp_col=temp_col,
+            model_type=model_type,
+            kalman_tau_hours=kalman_tau_hours,
+            day_noise_fraction=day_noise_fraction,
+            night_noise_ratio=night_noise_ratio,
+            output_col=output_col,
+            replace=replace,
+        )
+        _save_table(res.df, out_path)
+        if summary_out is not None:
+            summary_out.parent.mkdir(parents=True, exist_ok=True)
+            summary_out.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        click.echo(f"[fuse-blh] wrote {out_path}")
+        click.echo(res.summary())
+
     # ---- simex-deweather (model-agnostic SIMEX EIV debiasing, Trap 3) ----
     @cli.command("simex-deweather")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
@@ -4059,6 +4194,20 @@ def _build_cli() -> Any:
     )
     @click.option(
         "--diurnal-night-multiplier", "diurnal_night_multiplier", type=float, default=None
+    )
+    @click.option(
+        "--error-autocorr",
+        "error_autocorr",
+        type=float,
+        default=None,
+        help="Lag-1 AR(1) autocorrelation rho in [0, 0.99] for correlated SIMEX pseudo-errors.",
+    )
+    @click.option(
+        "--error-tau-hours",
+        "error_tau_hours",
+        type=float,
+        default=None,
+        help="Alternative OU/AR(1) error correlation timescale in hours (overrides --error-autocorr).",
     )
     @click.option(
         "--lambdas", default=None, help="Comma-separated SIMEX lambda grid (default 0,0.5,1,1.5,2)."
@@ -4122,6 +4271,10 @@ def _build_cli() -> Any:
             reanalysis_cols=rep_map,
             noise_mode=cfg.get("noise_mode") or "multiplicative",
             diurnal_night_multiplier=_cfg_float(cfg, "diurnal_night_multiplier", 1.0),
+            error_autocorr=_cfg_float(cfg, "error_autocorr", 0.0),
+            error_tau_hours=(
+                float(cfg["error_tau_hours"]) if cfg.get("error_tau_hours") is not None else None
+            ),
             lambdas=lambdas_t,
             n_sim=_cfg_int(cfg, "n_sim", 8),
             extrapolant=cfg.get("extrapolant") or "quadratic",
@@ -4747,6 +4900,22 @@ def _build_cli() -> Any:
         default=None,
         help="Augment meteorological features with physics interactions (u/v, ws*blh, temp*ssrd).",
     )
+    @click.option(
+        "--background",
+        "background",
+        default=None,
+        help=(
+            "Explicit additive background C_bg subtracted before the latent box-model warp: "
+            "'auto', 'quantile', a non-negative float, or a JSON per-species mapping."
+        ),
+    )
+    @click.option(
+        "--bg-quantile",
+        "bg_quantile",
+        type=float,
+        default=None,
+        help="Lower quantile used when --background=quantile or auto (default 0.05).",
+    )
     @click.option("--unpaired", is_flag=True, default=None, help="Skip the paired/ratio pairing.")
     @click.option("--seed", type=int, default=None)
     @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
@@ -4789,10 +4958,41 @@ def _build_cli() -> Any:
         df = _load_table(input)
         wm_method = str(cfg.get("wm_method") or "auto")
         met_interactions = bool(cfg.get("met_interactions"))
+
+        def _parse_background_spec(raw: Any) -> float | str | dict[str, Any] | None:
+            if raw is None:
+                return None
+            if isinstance(raw, dict):
+                return raw
+            if isinstance(raw, (int, float)):
+                return float(raw)
+            text = str(raw).strip()
+            if not text or text.lower() in ("none", "off"):
+                return None
+            if text.lower() in ("auto", "quantile"):
+                return text.lower()
+            if text.startswith("{"):
+                parsed = json.loads(text)
+                if not isinstance(parsed, dict):
+                    raise click.UsageError(
+                        "--background JSON must be a mapping of species to float/'quantile'/'auto'."
+                    )
+                return parsed
+            try:
+                return float(text)
+            except ValueError as exc:
+                raise click.UsageError(
+                    "--background must be 'auto', 'quantile', a number, or a JSON mapping."
+                ) from exc
+
+        bg_spec = _parse_background_spec(cfg.get("background"))
+        bg_quantile = _cfg_float(cfg, "bg_quantile", 0.05)
         config = WorldModelConfig(
             met_head=str(cfg.get("met_head") or "gam"),
             backend=str(cfg.get("wm_backend") or "separable"),
             met_interactions=met_interactions,
+            background=bg_spec,
+            bg_quantile=bg_quantile,
             seed=_cfg_int(cfg, "seed", 7_654_321),
         )
         model = fit_world_model(df, targets, met_vars, config=config)
@@ -4811,7 +5011,7 @@ def _build_cli() -> Any:
             model_path = str(model.save(Path(cfg["model_out"])))
 
         gain = {k: float(v) for k, v in res.separability_gain.items()}
-        summary = {
+        summary: dict[str, Any] = {
             "species": list(res.species),
             "met_vars": met_vars,
             "rows": int(len(res.df)),
@@ -4819,10 +5019,15 @@ def _build_cli() -> Any:
             "backend": config.backend,
             "method": wm_method,
             "met_interactions": met_interactions,
+            "background": config.background,
+            "bg_quantile": float(config.bg_quantile),
             "n_samples": _cfg_int(cfg, "n_samples", 100),
             "paired": not bool(cfg.get("unpaired")),
             "separability_gain": gain,
         }
+        bg_arr = getattr(model, "_bg_offset", None)
+        if bg_arr is not None and len(bg_arr) == len(res.species):
+            summary["bg_offset"] = {sp: float(b) for sp, b in zip(res.species, bg_arr, strict=True)}
         if model_path is not None:
             summary["model_path"] = model_path
         if cfg.get("summary_path"):
@@ -5156,6 +5361,26 @@ def _build_cli() -> Any:
         help="Run archive holding the fitted model, for the factual baseline.",
     )
     @click.option("--no-nonlinear", "no_nonlinear", is_flag=True, default=None)
+    @click.option(
+        "--no-audit-mediation",
+        "no_audit_mediation",
+        is_flag=True,
+        default=None,
+        help="Skip the integrated Trap 1 thermal mediation audit (T -> E -> Y).",
+    )
+    @click.option(
+        "--no-audit-eiv",
+        "no_audit_eiv",
+        is_flag=True,
+        default=None,
+        help="Skip the integrated Trap 3 diurnal well-mixed layer BLH EIV audit.",
+    )
+    @click.option(
+        "--temp-col",
+        "temp_col",
+        default=None,
+        help="Explicit temperature column for the integrated thermal mediation audit.",
+    )
     @click.option("--seed", type=int, default=None)
     @click.option(
         "--out",
@@ -5183,6 +5408,9 @@ def _build_cli() -> Any:
             observed_col=cfg.get("observed_col") or "observed",
             model=model,
             nonlinear_wrf=not bool(cfg.get("no_nonlinear")),
+            audit_mediation=not bool(cfg.get("no_audit_mediation")),
+            audit_eiv=not bool(cfg.get("no_audit_eiv")),
+            temp_col=cfg.get("temp_col") or None,
             seed=_cfg_int(cfg, "seed", 7_654_321),
         )
         Path(cfg["out_path"]).write_text(separability_report(diag) + "\n", encoding="utf-8")

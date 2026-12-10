@@ -3905,3 +3905,56 @@ def test_bridge_causal_physics_methods(
     assert r_eiv["ok"], r_eiv
     assert "Diurnal Well-Mixed Layer EIV Audit" in r_eiv["result"]["text"]
     assert r_eiv["result"]["severity"] in ("low", "moderate", "high")
+
+    # 5. fuse_blh (zero-sonde latent BLH RTS Kalman fusion)
+    assert (
+        "fuse_blh"
+        in bridge.handle({"id": 105, "method": "info", "params": {}})["result"]["commands"]
+    )
+    r_fuse = bridge.handle(
+        {
+            "id": 106,
+            "method": "fuse_blh",
+            "params": {
+                "path": str(src),
+                "blh_col": "blh",
+                "ws_col": "ws",
+                "temp_col": "t2m",
+                "kalman_tau_hours": 4.0,
+            },
+        }
+    )
+    assert r_fuse["ok"], r_fuse
+    assert r_fuse["result"]["output_col"] == "blh_latent"
+    assert Path(r_fuse["result"]["path"]).exists()
+    assert "Latent Multi-Proxy BLH Fusion" in r_fuse["result"]["text"]
+    assert r_fuse["result"]["data"]["estimated_night_noise_sd"] > 0.0
+    assert r_fuse["result"]["data"]["kalman_weight_day"] > 0.0
+
+    # 6. diagnose integrates Trap 1 & Trap 3 summaries in its payload
+    import types
+
+    df_prep = pd.DataFrame(
+        {"ws": ws, "blh": blh_obs, "t2m": t2m},
+        index=pd.DatetimeIndex(dates, name="date"),
+    )
+    monkeypatch.setattr(
+        bridge, "_load_run", lambda _p: types.SimpleNamespace(df_prep=df_prep, model=None)
+    )
+    r_diag = bridge.handle(
+        {
+            "id": 107,
+            "method": "diagnose",
+            "params": {
+                "run": str(tmp_path / "dummy.joblib"),
+                "result": str(norm_csv),
+                "met_cols": ["ws", "blh", "t2m"],
+                "no_nonlinear": True,
+            },
+        }
+    )
+    assert r_diag["ok"], r_diag
+    assert r_diag["result"]["thermal_mediation"] is not None
+    assert r_diag["result"]["diurnal_eiv"] is not None
+    assert "Thermal mediation audit" in r_diag["result"]["text"]
+    assert "Diurnal BLH EIV audit" in r_diag["result"]["text"]

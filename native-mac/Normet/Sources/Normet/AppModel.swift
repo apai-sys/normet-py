@@ -311,6 +311,8 @@ final class AppModel {
     var pathThermalVars: Set<String> = []
     var pathConditionalK: Int = 0
     var pathLogTransform: Bool = true
+    var pathDecoupleDirectThermal: Bool = false
+    var pathHeatingBase: String = ""
     /// Trap 1 & 3 (tracer_ratio): conservative co-emitted primary tracer column & background mode.
     var tracerColumn: String = ""
     var tracerBgMode: String = "quantile"
@@ -320,6 +322,7 @@ final class AppModel {
     var simexNoiseMode: String = "multiplicative"
     var simexExtrap: String = "quadratic"
     var simexReplicates: Int = 8
+    var simexErrorAutocorr: Double = 0.0
     /// The DML settings the chemistry engines share; 0 keeps the engine's own.
     var chemCutoffDays: Double = 0
     var chemSplits: Int = 0
@@ -422,6 +425,8 @@ final class AppModel {
     var worldModelMethod: String = "auto"
     var worldModelInteractions = false
     var worldModelUnpaired = false
+    /// Explicit additive background C_bg mode ("none", "auto", "quantile").
+    var worldModelBackground: String = "none"
     /// 0 keeps the engine's seed.
     var worldModelSeed: Int = 0
     /// The archive the last fit saved, which the rollout card loads back.
@@ -556,6 +561,13 @@ final class AppModel {
     var calLogPositive: Bool = true
     var calReplace: Bool = false
     var calSummaryText: String = ""
+    // Trap 3 zero-sonde latent BLH RTS Kalman fusion controls
+    var fuseBlhColumn: String = ""
+    var fuseWsColumn: String = ""
+    var fuseTempColumn: String = ""
+    var fuseKalmanTau: Double = 4.0
+    var fuseReplace: Bool = false
+    var fuseSummaryText: String = ""
     /// The physics features added to the working table, when they were.
     var featureAddition: FeatureAddition?
     /// The met-features job's own dials: the unit column the memory state
@@ -1406,6 +1418,7 @@ final class AppModel {
         eivAuditSeverity = ""
         eivAuditWarnings = []
         calSummaryText = ""
+        fuseSummaryText = ""
         multiscaleSeries = nil
         multiscaleBands = []
         multiscaleNotes = []
@@ -1913,6 +1926,9 @@ final class AppModel {
         simexNoisyVar = ""
         calMetColumn = ""
         calRefColumn = ""
+        fuseBlhColumn = ""
+        fuseWsColumn = ""
+        fuseTempColumn = ""
         ensureChemistryColumns()
         // The Ox engine takes the NO leg when the table has one; "(none)" is
         // the analyst's explicit choice and is never overwritten.
@@ -2270,6 +2286,16 @@ final class AppModel {
                     return col != calMetColumn
                         && (lo.contains("sonde") || lo.contains("lidar") || lo.contains("ref"))
                 }) ?? ""
+        }
+        if !names.contains(fuseBlhColumn) {
+            fuseBlhColumn = ["blh", "BLH"].first(where: names.contains) ?? ""
+        }
+        if !names.contains(fuseWsColumn) {
+            fuseWsColumn = ["ws", "WS", "wind_speed"].first(where: names.contains) ?? ""
+        }
+        if !names.contains(fuseTempColumn) {
+            fuseTempColumn =
+                ["t2m", "T2M", "temp", "air_temp", "temperature"].first(where: names.contains) ?? ""
         }
     }
 
@@ -2849,6 +2875,13 @@ final class AppModel {
                     command += ["--conditional-k", String(pathConditionalK)]
                 }
                 if pathLogTransform { command += ["--log-transform"] }
+                if pathDecoupleDirectThermal {
+                    command += ["--decouple-direct-thermal"]
+                    let trimmedBase = pathHeatingBase.trimmingCharacters(in: .whitespaces)
+                    if !trimmedBase.isEmpty, Double(trimmedBase) != nil {
+                        command += ["--heating-base", trimmedBase]
+                    }
+                }
                 command += ["--out", "normalised.csv", "--summary-out", "path_summary.txt"]
                 let record = NormaliseRecord(
                     engine: engine, fit: fit, modelRun: nil, samples: samples,
@@ -2877,7 +2910,7 @@ final class AppModel {
             var covs = covariateList
             if !covs.contains(simexNoisyVar) { covs.append(simexNoisyVar) }
             let noiseJson = "{\"\(simexNoisyVar)\": \(simexNoiseSD)}"
-            let command = [
+            var command = [
                 "simex-deweather", path,
                 "--target", fit.target,
                 "--covariates", covs.joined(separator: ","),
@@ -2887,6 +2920,12 @@ final class AppModel {
                 "--n-sim", String(max(2, simexReplicates)),
                 "--method", "world_model",
                 "--seed", String(fit.split.seed),
+            ]
+            if simexErrorAutocorr > 0 {
+                let rho = min(0.99, max(0.0, simexErrorAutocorr))
+                command += ["--error-autocorr", String(format: "%.2f", rho)]
+            }
+            command += [
                 "--out", "normalised.csv",
                 "--curve-out", "simex_curve.csv",
                 "--summary-out", "simex_summary.json",
@@ -3268,8 +3307,8 @@ final class AppModel {
         await start(command, label: "events")
     }
 
-    func runWorldModel() async {
-        guard let path = tablePath, !target.isEmpty, !covariateList.isEmpty else { return }
+    func worldModelCommand() -> [String]? {
+        guard let path = tablePath, !target.isEmpty, !covariateList.isEmpty else { return nil }
         let species = worldTargets.trimmingCharacters(in: .whitespaces)
         var command = [
             "world-model", path, "--target", species.isEmpty ? target : species,
@@ -3279,6 +3318,9 @@ final class AppModel {
         if worldModelSamples > 0 { command += ["--n-samples", String(worldModelSamples)] }
         if worldModelMethod != "auto" { command += ["--method", worldModelMethod] }
         if worldModelInteractions { command += ["--met-interactions"] }
+        if worldModelBackground != "none" && !worldModelBackground.isEmpty {
+            command += ["--background", worldModelBackground]
+        }
         if worldModelUnpaired { command += ["--unpaired"] }
         if worldModelSeed > 0 { command += ["--seed", String(worldModelSeed)] }
         // The archive is what the rollout card loads; the torch and tree heads
@@ -3287,6 +3329,11 @@ final class AppModel {
             command += ["--model-out", "world_model.json.gz"]
         }
         command += ["--out", "world_model.csv", "--summary", "world_model_summary.json"]
+        return command
+    }
+
+    func runWorldModel() async {
+        guard let command = worldModelCommand() else { return }
         await start(command, label: "world-model")
     }
 
@@ -4258,6 +4305,38 @@ final class AppModel {
             self.tableRevision += 1
             self.resetResults()
             self.calSummaryText = raw["text"]?.stringValue ?? ""
+            if let outCol = raw["output_col"]?.stringValue, !outCol.isEmpty {
+                self.covariates.insert(outCol)
+            }
+            await self.refreshWorkingTable()
+        }
+    }
+
+    /// Parameters for Trap 3 zero-sonde latent BLH RTS Kalman fusion (`fuse_blh`).
+    func fuseBlhParams() -> [String: JSONValue]? {
+        guard let source = sourcePath, !fuseBlhColumn.isEmpty else { return nil }
+        var params: [String: JSONValue] = [
+            "path": .string(source),
+            "blh_col": .string(fuseBlhColumn),
+            "kalman_tau_hours": .double(max(0.5, fuseKalmanTau)),
+            "replace": .bool(fuseReplace),
+        ]
+        if !fuseWsColumn.isEmpty { params["ws_col"] = .string(fuseWsColumn) }
+        if !fuseTempColumn.isEmpty { params["temp_col"] = .string(fuseTempColumn) }
+        return params
+    }
+
+    func runFuseBlh() async {
+        guard let params = fuseBlhParams() else { return }
+        await perform {
+            let raw = try await self.call("fuse_blh", params)
+            self.fuseSummaryText = raw["text"]?.stringValue ?? ""
+            guard let merged = raw["path"]?.stringValue else { return }
+            self.sourcePath = merged
+            self.tablePath = merged
+            self.tableRevision += 1
+            self.resetResults()
+            self.fuseSummaryText = raw["text"]?.stringValue ?? ""
             if let outCol = raw["output_col"]?.stringValue, !outCol.isEmpty {
                 self.covariates.insert(outCol)
             }

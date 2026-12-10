@@ -47,9 +47,11 @@ __all__ = [
     "MetCalibrationResult",
     "SimexResult",
     "DiurnalEIVAudit",
+    "LatentBLHResult",
     "calibrate_met_errors",
     "simex_deweather",
     "audit_diurnal_eiv",
+    "fuse_latent_blh",
 ]
 
 
@@ -584,6 +586,8 @@ class SimexResult:
     wrf_naive: float
     wrf_simex: float
     warnings: list[str] = field(default_factory=list)
+    error_autocorr: float = 0.0
+    error_tau_hours: float | None = None
 
     def to_normet_frame(self) -> pd.DataFrame:
         """Return a standard ``observed/normalised`` frame with SIMEX-debiased trajectory."""
@@ -605,6 +609,10 @@ class SimexResult:
             "attenuation_ratio": float(self.attenuation_ratio),
             "wrf_naive": float(self.wrf_naive),
             "wrf_simex": float(self.wrf_simex),
+            "error_autocorr": float(self.error_autocorr),
+            "error_tau_hours": None
+            if self.error_tau_hours is None
+            else float(self.error_tau_hours),
             "warnings": list(self.warnings),
         }
 
@@ -755,6 +763,55 @@ def _estimate_ensemble_noise_sd(
     return float(np.sqrt(max(0.0, float(np.mean(per_row_var)))))
 
 
+def _generate_unit_ar1_noise(
+    rng: np.random.Generator,
+    n: int,
+    dt_hours: np.ndarray | None,
+    *,
+    error_autocorr: float = 0.0,
+    error_tau_hours: float | None = None,
+) -> np.ndarray:
+    """Draw unit-variance stationary Gaussian noise with optional AR(1)/OU persistence.
+
+    When ``error_tau_hours is None`` and ``error_autocorr == 0.0``, returns
+    standard i.i.d. ``N(0, 1)`` draws (bit-identical to white-noise SIMEX).
+    Otherwise enforces ``u_i = phi_i * u_{i-1} + sqrt(1 - phi_i^2) * z_i``,
+    preserving exact unit marginal variance ``Var(u_i) = 1`` at every step
+    while replicating multi-hour synoptic measurement-error persistence.
+    """
+    z = rng.standard_normal(n)
+    if n <= 1 or (error_tau_hours is None and error_autocorr <= 0.0):
+        return z
+
+    if error_tau_hours is not None:
+        tau = float(error_tau_hours)
+        if dt_hours is not None and len(dt_hours) == n:
+            dt_pos = np.where(np.isfinite(dt_hours) & (dt_hours > 0.0), dt_hours, np.inf)
+            phi = np.where(dt_pos <= 10.0 * tau, np.exp(-dt_pos / tau), 0.0)
+        else:
+            phi = np.full(n, float(np.exp(-1.0 / tau)), dtype=np.float64)
+        phi = np.clip(phi, 0.0, 0.995)
+    else:
+        rho = float(np.clip(error_autocorr, 0.0, 0.995))
+        if dt_hours is not None and len(dt_hours) == n:
+            fin_dt = dt_hours[np.isfinite(dt_hours) & (dt_hours > 0.0)]
+            med_dt = float(np.median(fin_dt)) if fin_dt.size > 0 else 1.0
+            ratio = np.where(
+                np.isfinite(dt_hours) & (dt_hours > 0.0), dt_hours / max(med_dt, 1e-6), np.inf
+            )
+            phi = np.where(np.isfinite(ratio), np.power(rho, ratio), 0.0)
+            phi = np.clip(phi, 0.0, 0.995)
+        else:
+            phi = np.full(n, rho, dtype=np.float64)
+
+    scale = np.sqrt(np.maximum(0.0, 1.0 - phi * phi))
+    u = np.empty(n, dtype=np.float64)
+    u[0] = z[0]
+    for i in range(1, n):
+        u[i] = phi[i] * u[i - 1] + scale[i] * z[i]
+    return u
+
+
 def simex_deweather(
     df: pd.DataFrame,
     target: str = "value",
@@ -765,6 +822,8 @@ def simex_deweather(
     noise_mode: str = "multiplicative",
     diurnal_night_multiplier: float = 1.0,
     night_hours: Sequence[int] = (22, 23, 0, 1, 2, 3, 4, 5),
+    error_autocorr: float = 0.0,
+    error_tau_hours: float | None = None,
     lambdas: Sequence[float] = (0.0, 0.5, 1.0, 1.5, 2.0),
     n_sim: int = 8,
     extrapolant: str = "quadratic",
@@ -874,6 +933,10 @@ def simex_deweather(
         raise ConfigError(f"`method` must be 'world_model', 'standard', or 'dml', got {method!r}.")
     if float(diurnal_night_multiplier) <= 0.0:
         raise ConfigError("`diurnal_night_multiplier` must be positive.")
+    if not (0.0 <= float(error_autocorr) < 1.0):
+        raise ConfigError(f"`error_autocorr` must lie in [0.0, 1.0), got {error_autocorr!r}.")
+    if error_tau_hours is not None and float(error_tau_hours) <= 0.0:
+        raise ConfigError(f"`error_tau_hours` must be positive, got {error_tau_hours!r}.")
 
     work = _ensure_dated_frame(df)
     if target not in work.columns:
@@ -1041,6 +1104,8 @@ def simex_deweather(
     base_vals = {
         v: pd.to_numeric(work[v], errors="coerce").to_numpy(dtype=np.float64) for v in noisy_vars
     }
+    dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
+    use_ar1 = error_tau_hours is not None or float(error_autocorr) > 0.0
 
     mean_series_by_lam: list[np.ndarray] = []
     curve_rows: list[dict[str, float | int]] = []
@@ -1076,7 +1141,18 @@ def simex_deweather(
 
         for p_i in range(n_pairs):
             z_draws: dict[str, np.ndarray] = {
-                nv: rng.standard_normal(len(work)) for nv in noisy_vars
+                nv: (
+                    _generate_unit_ar1_noise(
+                        rng,
+                        len(work),
+                        dt_hours,
+                        error_autocorr=float(error_autocorr),
+                        error_tau_hours=error_tau_hours,
+                    )
+                    if use_ar1
+                    else rng.standard_normal(len(work))
+                )
+                for nv in noisy_vars
             }
             for sign_i, sign in enumerate((1.0, -1.0)):
                 df_pert = work.copy()
@@ -1202,6 +1278,8 @@ def simex_deweather(
         wrf_naive=wrf_naive,
         wrf_simex=wrf_simex,
         warnings=warn_list,
+        error_autocorr=float(error_autocorr),
+        error_tau_hours=None if error_tau_hours is None else float(error_tau_hours),
     )
 
 
@@ -1616,5 +1694,489 @@ def audit_diurnal_eiv(
         proxy_correlations=pd.DataFrame(corr_rows),
         daily_divergence=daily_df,
         severity=severity,
+        warnings=warn_list,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. Zero-external-sonde Latent Multi-Proxy BLH State-Space Fusion (RTS Kalman)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class LatentBLHResult:
+    """Output of :func:`fuse_latent_blh`.
+
+    Fuses a noisy reanalysis boundary-layer height column (e.g. ERA5 ``blh``)
+    with independent physical stability proxies via cross-fitted Berkson/IV
+    projection and a diurnal-precision Rauch–Tung–Striebel (RTS) Kalman
+    smoother, requiring no external radiosonde or lidar observations.
+    """
+
+    df: pd.DataFrame
+    blh_col: str
+    output_col: str
+    proxy_iv_col: str
+    latent_sd_col: str
+    proxy_cols: list[str]
+    model_type: str
+    proxy_r2_oof: float
+    estimated_day_noise_sd: float
+    estimated_night_noise_sd: float
+    estimated_signal_sd: float
+    kalman_weight_day: float
+    kalman_weight_night: float
+    kalman_tau_hours: float
+    warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serialisable scalar summary of latent BLH fusion."""
+        return {
+            "blh_col": self.blh_col,
+            "output_col": self.output_col,
+            "proxy_iv_col": self.proxy_iv_col,
+            "latent_sd_col": self.latent_sd_col,
+            "proxy_cols": list(self.proxy_cols),
+            "model_type": self.model_type,
+            "proxy_r2_oof": float(self.proxy_r2_oof),
+            "estimated_day_noise_sd": float(self.estimated_day_noise_sd),
+            "estimated_night_noise_sd": float(self.estimated_night_noise_sd),
+            "estimated_signal_sd": float(self.estimated_signal_sd),
+            "kalman_weight_day": float(self.kalman_weight_day),
+            "kalman_weight_night": float(self.kalman_weight_night),
+            "kalman_tau_hours": float(self.kalman_tau_hours),
+            "warnings": list(self.warnings),
+        }
+
+    def summary(self) -> str:
+        """Human-readable summary of zero-sonde latent BLH EIV fusion."""
+        lines = [
+            f"Latent Multi-Proxy BLH Fusion ({self.blh_col} -> {self.output_col}, "
+            f"model={self.model_type}, tau={self.kalman_tau_hours:.1f}h)",
+            f"  Independent proxies ({len(self.proxy_cols)}): {', '.join(self.proxy_cols)}",
+            f"  Proxy IV OOF R² (log)   : {100.0 * self.proxy_r2_oof:.1f}%",
+            f"  Est. log-BLH noise SD   : day={self.estimated_day_noise_sd:.3f}, "
+            f"night={self.estimated_night_noise_sd:.3f} (signal={self.estimated_signal_sd:.3f})",
+            f"  Mean Kalman gain (re)   : day={self.kalman_weight_day:.2f} vs. "
+            f"night={self.kalman_weight_night:.2f}",
+        ]
+        if self.warnings:
+            lines.append("  Warnings: " + "; ".join(self.warnings))
+        return "\n".join(lines)
+
+
+def _rts_kalman_smooth_1d(
+    r_obs: np.ndarray,
+    dt_hours: np.ndarray,
+    obs_var: np.ndarray,
+    *,
+    signal_var: float,
+    tau_hours: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact 1D Rauch–Tung–Striebel Kalman smoother for AR(1) BLH anomaly.
+
+    State:  ``a_t = phi_t * a_{t-1} + xi_t``, ``Var(xi_t) = (1 - phi_t^2) * signal_var``.
+    Obs:    ``r_t = a_t + eta_t``, ``Var(eta_t) = obs_var[t]``.
+
+    Returns ``(a_smooth, p_smooth, kalman_gain)``.
+    """
+    n = len(r_obs)
+    a_pred = np.zeros(n, dtype=np.float64)
+    p_pred = np.full(n, max(signal_var, 1e-8), dtype=np.float64)
+    a_filt = np.zeros(n, dtype=np.float64)
+    p_filt = np.full(n, max(signal_var, 1e-8), dtype=np.float64)
+    gains = np.zeros(n, dtype=np.float64)
+    phis = np.zeros(n, dtype=np.float64)
+
+    sig_v = max(float(signal_var), 1e-8)
+    for t in range(n):
+        if t == 0 or tau_hours <= 0.0:
+            phi_t = 0.0
+            a_p = 0.0
+            p_p = sig_v
+        else:
+            dt = float(dt_hours[t])
+            if np.isfinite(dt) and 0.0 < dt <= 24.0:
+                phi_t = float(np.exp(-dt / float(tau_hours)))
+            else:
+                phi_t = 0.0
+            q_t = max(0.0, (1.0 - phi_t * phi_t) * sig_v)
+            a_p = phi_t * a_filt[t - 1]
+            p_p = (phi_t * phi_t) * p_filt[t - 1] + q_t
+
+        phis[t] = phi_t
+        a_pred[t] = a_p
+        p_pred[t] = p_p
+
+        if np.isfinite(r_obs[t]) and np.isfinite(obs_var[t]):
+            r_v = max(float(obs_var[t]), 1e-8)
+            k_t = p_p / (p_p + r_v)
+            gains[t] = k_t
+            a_filt[t] = a_p + k_t * (float(r_obs[t]) - a_p)
+            p_filt[t] = max(1e-10, (1.0 - k_t) * p_p)
+        else:
+            gains[t] = 0.0
+            a_filt[t] = a_p
+            p_filt[t] = p_p
+
+    # Backward RTS smoothing pass.
+    a_smooth = a_filt.copy()
+    p_smooth = p_filt.copy()
+    for t in range(n - 2, -1, -1):
+        phi_next = phis[t + 1]
+        if phi_next > 0.0 and p_pred[t + 1] > 1e-12:
+            j_t = (phi_next * p_filt[t]) / p_pred[t + 1]
+            a_smooth[t] = a_filt[t] + j_t * (a_smooth[t + 1] - a_pred[t + 1])
+            p_smooth[t] = max(1e-10, p_filt[t] + (j_t * j_t) * (p_smooth[t + 1] - p_pred[t + 1]))
+
+    return a_smooth, p_smooth, gains
+
+
+def fuse_latent_blh(
+    df: pd.DataFrame,
+    blh_col: str = "blh",
+    *,
+    proxy_cols: Sequence[str] | None = None,
+    ws_col: str = "ws",
+    temp_col: str = "t2m",
+    floor: float = 10.0,
+    model_type: str = "ridge",
+    n_cv_splits: int = 5,
+    kalman_tau_hours: float = 4.0,
+    day_noise_fraction: float = 0.15,
+    night_noise_ratio: float | None = None,
+    day_hours: Sequence[int] = (13, 14, 15, 16),
+    night_hours: Sequence[int] = (22, 23, 0, 1, 2, 3, 4, 5),
+    output_col: str | None = None,
+    replace: bool = False,
+    seed: int = DEFAULT_SEED,
+) -> LatentBLHResult:
+    """Fuse noisy reanalysis BLH with independent stability proxies via latent RTS Kalman EIV.
+
+    Requires **no external radiosonde or lidar observations**. Combines two
+    statistically orthogonal channels for latent log-BLH :math:`x_t = \\ln H_t^*`:
+
+    1. **Cross-fitted Instrumental-Variable / Berkson structural projection**:
+       regresses :math:`y_t = \\ln H_t^{\\text{obs}} = x_t + \\eta_t` onto
+       independent surface/thermodynamic stability proxies :math:`\\mathbf{P}_t`
+       (never including ``blh_col`` or BLH-derived products) across blocked
+       time folds so that reanalysis BLH error :math:`\\eta_t` is projected out:
+       :math:`\\hat{x}_t^{\\text{phys}} = \\hat{\\mathbb{E}}[x_t \\mid \\mathbf{P}_t]`.
+    2. **Diurnal-precision Rauch–Tung–Striebel (RTS) Kalman smoother**:
+       decomposes the innovation :math:`r_t = y_t - \\hat{x}_t^{\\text{phys}} = a_t + \\eta_t`
+       by comparing afternoon CBL variance against nocturnal SBL variance to
+       infer state-dependent observation noise :math:`\\hat{R}_t`, then fuses
+       the reanalysis anomaly with physical persistence (:math:`\\tau_{\\text{blh}}`).
+       During accurate afternoon CBL hours the Kalman gain stays high (preserving
+       ERA5 synoptic detail); during noisy nocturnal SBL hours the gain drops
+       sharply, suppressing nocturnal EIV attenuation in favour of the noise-free
+       Berkson stability-proxy structural state.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Input DataFrame containing ``date`` (or DatetimeIndex), ``blh_col``,
+        and meteorological stability proxy columns.
+    blh_col : str, default "blh"
+        Noisy reanalysis boundary-layer height column.
+    proxy_cols : sequence of str, optional
+        Explicit independent stability/meteorological proxy columns (must not
+        include ``blh_col`` or BLH-derived features). When ``None``, derives
+        surface stability proxies automatically if ``temp_col`` is present and
+        selects all available BLH-independent proxies.
+    ws_col, temp_col : str
+        Wind speed and surface temperature column names used for automatic
+        stability-proxy derivation.
+    floor : float, default 10.0
+        Positive lower bound (m) applied before log transform and on decode.
+    model_type : {"ridge", "lightgbm"}, default "ridge"
+        Cross-fitted proxy structural model.
+    n_cv_splits : int, default 5
+        Number of blocked-time cross-fitting folds.
+    kalman_tau_hours : float, default 4.0
+        Physical AR(1) persistence timescale (hours) for the unresolved BLH
+        anomaly in the RTS smoother. Set ``0.0`` for pointwise precision-weighted
+        fusion without temporal smoothing.
+    day_noise_fraction : float, default 0.15
+        Fraction of afternoon CBL innovation variance attributed to daytime
+        reanalysis observation noise (``0 < day_noise_fraction < 1``).
+    night_noise_ratio : float, optional
+        Optional explicit ratio ``R_night / R_day``; when ``None``, inferred
+        directly from excess nocturnal innovation variance over daytime signal.
+    day_hours : sequence of int, default (13, 14, 15, 16)
+        Well-mixed afternoon convective anchor hours.
+    night_hours : sequence of int, default (22, 23, 0, 1, 2, 3, 4, 5)
+        Nocturnal stable boundary-layer hours.
+    output_col : str, optional
+        Name of fused BLH column (defaults to ``f"{blh_col}_latent"`` or
+        ``blh_col`` when ``replace=True``).
+    replace : bool, default False
+        If ``True``, replaces ``blh_col`` in place (archiving raw input in
+        ``f"{blh_col}_raw"``).
+    seed : int, default ``DEFAULT_SEED``
+        Random seed (used when ``model_type="lightgbm"``).
+
+    Returns
+    -------
+    LatentBLHResult
+    """
+    if model_type not in ("ridge", "lightgbm"):
+        raise ConfigError(f"`model_type` must be 'ridge' or 'lightgbm', got {model_type!r}.")
+    if float(floor) <= 0.0:
+        raise ConfigError(f"`floor` must be positive, got {floor!r}.")
+    if not (0.0 < float(day_noise_fraction) < 1.0):
+        raise ConfigError(
+            f"`day_noise_fraction` must lie strictly in (0, 1), got {day_noise_fraction!r}."
+        )
+    if float(kalman_tau_hours) < 0.0:
+        raise ConfigError(f"`kalman_tau_hours` must be non-negative, got {kalman_tau_hours!r}.")
+    if night_noise_ratio is not None and float(night_noise_ratio) < 1.0:
+        raise ConfigError(
+            f"`night_noise_ratio` must be >= 1.0 when provided, got {night_noise_ratio!r}."
+        )
+
+    work = _ensure_dated_frame(df)
+    if blh_col not in work.columns:
+        raise DataError(f"BLH column {blh_col!r} not found in DataFrame.")
+
+    # Auto-derive BLH-independent surface stability proxies when needed.
+    blh_dependent = {blh_col, "ventilation_coef", "mechanical_mixing_scale"}
+    work_feat = work.copy()
+    if (
+        proxy_cols is None
+        and temp_col in work_feat.columns
+        and (
+            "nocturnal_cooling_rate" not in work_feat.columns
+            or "diurnal_temp_range" not in work_feat.columns
+        )
+    ):
+        enriched = add_met_physics_features(
+            work_feat,
+            ws_col=ws_col if ws_col in work_feat.columns else None,
+            wd_col=None,
+            blh_col=None,
+            temp_col=temp_col,
+            rh_col=None,
+            dewpoint_col=None,
+            ssrd_col=None,
+            precip_col=None,
+            include_stability=True,
+        )
+        for c_new in ("nocturnal_cooling_rate", "diurnal_temp_range", "shear_stability_proxy"):
+            if c_new in enriched.columns and c_new not in work_feat.columns:
+                work_feat[c_new] = enriched[c_new]
+
+    if proxy_cols is not None:
+        bad = [c for c in proxy_cols if c in blh_dependent]
+        if bad:
+            raise ConfigError(
+                f"`proxy_cols` must be independent of `{blh_col}` to avoid EIV leakage; got {bad}."
+            )
+        use_proxies = [
+            str(c)
+            for c in proxy_cols
+            if c in work_feat.columns and pd.api.types.is_numeric_dtype(work_feat[c])
+        ]
+    else:
+        preferred = [
+            "dtheta_dz",
+            "bulk_richardson",
+            "radiative_cooling_flux",
+            "shear_stability_proxy",
+            "nocturnal_cooling_rate",
+            "diurnal_temp_range",
+            ws_col,
+            temp_col,
+            "temp",
+            "rh",
+            "RH",
+            "ssrd",
+            "u_star",
+        ]
+        use_proxies = list(
+            dict.fromkeys(
+                c
+                for c in preferred
+                if c in work_feat.columns
+                and c not in blh_dependent
+                and pd.api.types.is_numeric_dtype(work_feat[c])
+            )
+        )
+
+    if not use_proxies:
+        raise DataError(
+            "No BLH-independent numeric proxy columns found; supply `proxy_cols` or include "
+            "surface meteorology (ws, t2m, dtheta_dz, etc.)."
+        )
+
+    dates = pd.DatetimeIndex(work_feat["date"])
+    blh_raw = pd.to_numeric(work_feat[blh_col], errors="coerce").to_numpy(dtype=np.float64)
+    ok_y = np.isfinite(blh_raw) & (blh_raw > 0.0)
+    if int(ok_y.sum()) < 30:
+        raise DataError(
+            f"Need at least 30 positive finite `{blh_col}` observations, got {int(ok_y.sum())}."
+        )
+    y_log = np.where(ok_y, np.log(np.maximum(blh_raw, float(floor))), np.nan)
+
+    # Build proxy design matrix with quadratic terms + diurnal/seasonal harmonics & interactions.
+    hours = dates.hour.to_numpy(dtype=np.float64)
+    doy = dates.dayofyear.to_numpy(dtype=np.float64)
+    h_sin = np.sin(2.0 * np.pi * hours / 24.0)
+    h_cos = np.cos(2.0 * np.pi * hours / 24.0)
+    h_sin2 = np.sin(4.0 * np.pi * hours / 24.0)
+    h_cos2 = np.cos(4.0 * np.pi * hours / 24.0)
+    d_sin = np.sin(2.0 * np.pi * doy / 365.25)
+    d_cos = np.cos(2.0 * np.pi * doy / 365.25)
+
+    p_cols_list: list[np.ndarray] = [h_sin, h_cos, h_sin2, h_cos2, d_sin, d_cos]
+    for c in use_proxies:
+        v = pd.to_numeric(work_feat[c], errors="coerce").to_numpy(dtype=np.float64)
+        fin = np.isfinite(v)
+        mu = float(np.nanmean(v)) if np.any(fin) else 0.0
+        sd = float(np.nanstd(v)) if np.any(fin) else 1.0
+        sd = sd if (np.isfinite(sd) and sd > 1e-12) else 1.0
+        z = np.where(fin, (v - mu) / sd, 0.0)
+        p_cols_list.extend([z, z * z, z * h_sin, z * h_cos])
+    X_proxy = np.column_stack(p_cols_list)
+
+    def _fit_pred_proxy(
+        Xtr: np.ndarray, ytr: np.ndarray, Xte: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if model_type == "ridge":
+            return _fit_predict_ridge_cv(Xtr, ytr, Xte)
+        from ..utils._lazy import require
+
+        lgb = require("lightgbm", hint="pip install lightgbm")
+        est = lgb.LGBMRegressor(
+            n_estimators=120,
+            learning_rate=0.05,
+            num_leaves=15,
+            min_child_samples=max(10, len(ytr) // 30),
+            subsample=0.8,
+            colsample_bytree=0.8,
+            random_state=int(seed),
+            n_jobs=1,
+            verbose=-1,
+        )
+        est.fit(Xtr, ytr)
+        return np.asarray(est.predict(Xtr), dtype=np.float64), np.asarray(
+            est.predict(Xte), dtype=np.float64
+        )
+
+    # Blocked cross-fitting on valid rows so eta_t never leaks into x_phys[t].
+    valid_idx = np.flatnonzero(ok_y)
+    n_valid = len(valid_idx)
+    k_splits = min(max(2, int(n_cv_splits)), max(2, n_valid // 10))
+    edges = np.linspace(0, n_valid, k_splits + 1, dtype=int)
+    x_phys = np.full(len(work_feat), np.nan, dtype=np.float64)
+    all_v = np.arange(n_valid)
+    for s_i, e_i in zip(edges[:-1], edges[1:], strict=True):
+        te_v = np.arange(s_i, e_i)
+        tr_v = np.concatenate([all_v[:s_i], all_v[e_i:]])
+        if tr_v.size < 10 or te_v.size == 0:
+            continue
+        _, p_te = _fit_pred_proxy(
+            X_proxy[valid_idx[tr_v]], y_log[valid_idx[tr_v]], X_proxy[valid_idx[te_v]]
+        )
+        x_phys[valid_idx[te_v]] = p_te
+
+    # Fill any rows where blh_col was missing using full proxy fit.
+    if np.any(~np.isfinite(x_phys)):
+        _, p_all = _fit_pred_proxy(X_proxy[valid_idx], y_log[valid_idx], X_proxy)
+        x_phys = np.where(np.isfinite(x_phys), x_phys, p_all)
+
+    # Proxy IV OOF R^2 in log-BLH space.
+    ok_oof = ok_y & np.isfinite(x_phys)
+    ss_res = float(np.sum((y_log[ok_oof] - x_phys[ok_oof]) ** 2))
+    ss_tot = float(np.sum((y_log[ok_oof] - float(np.mean(y_log[ok_oof]))) ** 2))
+    proxy_r2 = float(max(0.0, 1.0 - ss_res / max(ss_tot, 1e-12)))
+
+    # Stage 2: Diurnal variance decomposition of innovation r_t = y_log - x_phys.
+    resid = y_log - x_phys
+    h_int = dates.hour.to_numpy()
+    day_set = {int(h) % 24 for h in day_hours}
+    night_set = {int(h) % 24 for h in night_hours}
+    is_day = np.isin(h_int, list(day_set))
+    is_night = np.isin(h_int, list(night_set))
+
+    r_day = resid[ok_oof & is_day]
+    r_night = resid[ok_oof & is_night]
+    v_all = float(np.var(resid[ok_oof]))
+    v_day = float(np.var(r_day)) if r_day.size >= 10 else v_all
+    v_night = float(np.var(r_night)) if r_night.size >= 10 else v_all
+
+    f_day = float(day_noise_fraction)
+    sig_var = max((1.0 - f_day) * v_day, 1e-6)
+    r_var_day = max(f_day * v_day, 1e-6)
+    if night_noise_ratio is not None:
+        r_var_night = max(r_var_day, float(night_noise_ratio) * r_var_day)
+    else:
+        r_var_night = max(r_var_day, v_night - sig_var)
+    r_var_trans = float(np.sqrt(r_var_day * r_var_night))
+
+    obs_var = np.where(is_day, r_var_day, np.where(is_night, r_var_night, r_var_trans))
+    dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
+
+    # Stage 3: Exact RTS Kalman smoother on the anomaly a_t = x_t - x_phys[t].
+    a_smooth, p_smooth, gains = _rts_kalman_smooth_1d(
+        resid, dt_hours, obs_var, signal_var=sig_var, tau_hours=float(kalman_tau_hours)
+    )
+    x_fused = x_phys + a_smooth
+    sd_post = np.sqrt(np.maximum(p_smooth, 0.0))
+
+    # Physical-scale MMSE reconstruction E[exp(x) | data] = exp(mu + 0.5 * var).
+    blh_fused = np.maximum(float(floor), np.exp(np.clip(x_fused + 0.5 * p_smooth, -2.0, 10.0)))
+    blh_proxy_iv = np.maximum(float(floor), np.exp(np.clip(x_phys, -2.0, 10.0)))
+
+    out_df = work.copy()
+    if replace:
+        raw_backup = f"{blh_col}_raw"
+        if raw_backup not in out_df.columns:
+            out_df[raw_backup] = out_df[blh_col]
+        out_col = blh_col
+    else:
+        out_col = output_col or f"{blh_col}_latent"
+    iv_col = f"{blh_col}_proxy_iv"
+    sd_col = f"{blh_col}_latent_sd"
+    out_df[out_col] = blh_fused
+    out_df[iv_col] = blh_proxy_iv
+    out_df[sd_col] = sd_post
+
+    k_day = (
+        float(np.mean(gains[ok_oof & is_day])) if np.any(ok_oof & is_day) else float(np.mean(gains))
+    )
+    k_night = (
+        float(np.mean(gains[ok_oof & is_night]))
+        if np.any(ok_oof & is_night)
+        else float(np.mean(gains))
+    )
+
+    warn_list: list[str] = []
+    if proxy_r2 < 0.25:
+        warn_list.append(
+            f"Weak stability-proxy R² ({100.0 * proxy_r2:.1f}%): add upper-air dtheta_dz, "
+            "bulk_richardson, or radiative_cooling_flux to sharpen latent BLH estimation."
+        )
+    if r_var_night <= r_var_day * 1.15 and night_noise_ratio is None:
+        warn_list.append(
+            "Nocturnal innovation variance did not markedly exceed daytime variance; "
+            "pass explicit `night_noise_ratio` if nocturnal BLH EIV is known to be elevated."
+        )
+
+    return LatentBLHResult(
+        df=out_df,
+        blh_col=blh_col,
+        output_col=out_col,
+        proxy_iv_col=iv_col,
+        latent_sd_col=sd_col,
+        proxy_cols=use_proxies,
+        model_type=model_type,
+        proxy_r2_oof=proxy_r2,
+        estimated_day_noise_sd=float(np.sqrt(r_var_day)),
+        estimated_night_noise_sd=float(np.sqrt(r_var_night)),
+        estimated_signal_sd=float(np.sqrt(sig_var)),
+        kalman_weight_day=k_day,
+        kalman_weight_night=k_night,
+        kalman_tau_hours=float(kalman_tau_hours),
         warnings=warn_list,
     )

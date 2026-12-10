@@ -263,13 +263,78 @@ class TestPathConditionalNormalisation:
             n_samples=25,
             n_splits=3,
             embargo=2,
-            compute_full_reference=False,
+            compute_full_reference=True,
             seed=22,
         )
         assert res.activity_vars == ["activity_gas"]
-        assert res.trend_full_per_year is None
-        assert "full_normalised" not in res.df.columns
+        assert res.trend_full_per_year is not None
+        assert "full_normalised" in res.df.columns
         assert len(res.df) == len(df)
+        # On-manifold P(M_disp, M_dual | A_t) retains strong alignment with the held activity mediator.
+        act = df.set_index("date")["activity_gas"].reindex(res.df.index)
+        assert float(res.df["full_normalised"].corr(act)) > 0.50
+
+    def test_decouple_direct_thermal_separates_direct_from_kink_emissions(self) -> None:
+        # Both strong positive direct T -> Y (+2.5/C, e.g. photochemical/SOA acceleration)
+        # and strong winter heating kink (+2.4/C below 16 C).
+        df = _make_heating_box_data(
+            n_days=365 * 2,
+            heating_gamma=2.4,
+            heating_base_c=16.0,
+            direct_temp_slope=2.5,
+            trend_per_year=-2.5,
+            seed=29,
+        )
+        res = normalise_path_conditional(
+            df,
+            target="value",
+            dispersion_vars=["ws", "blh"],
+            thermal_vars=["t2m"],
+            method="standard",
+            backend="lightgbm",
+            model_config={"n_trials": 1, "cv_folds": 2},
+            conditional_k=45,
+            n_samples=60,
+            log_transform=False,
+            compute_full_reference=True,
+            decouple_direct_thermal=True,
+            heating_base_c=16.0,
+            seed=29,
+        )
+        assert {
+            "mediated_normalised",
+            "direct_thermal_effect",
+            "thermal_kink_effect",
+        } <= set(res.df.columns)
+        assert res.trend_mediated_per_year is not None
+        assert res.mediation_audit is not None
+        assert "Estimand C (mediated)" in res.summary()
+
+        t_aligned = df.set_index("date")["t2m"].reindex(res.df.index)
+        warm = t_aligned >= 16.0
+        # On the warm side (no heating), Estimand A still rises strongly with T (direct T -> Y),
+        # whereas Estimand C removes the smooth direct slope nearly completely.
+        slope_a_warm = float(
+            np.polyfit(t_aligned[warm], res.df.loc[warm, "dispersion_normalised"], 1)[0]
+        )
+        slope_c_warm = float(
+            np.polyfit(t_aligned[warm], res.df.loc[warm, "mediated_normalised"], 1)[0]
+        )
+        assert slope_a_warm > 1.0
+        assert abs(slope_c_warm) < abs(slope_a_warm) * 0.25
+
+        # Across the full record, Estimand C matches true total emission E_struct + E_heat
+        # strictly better than Estimand A (contaminated by direct T -> Y) and Estimand B.
+        true_e = df.set_index("date")["true_e_total"].reindex(res.df.index)
+        corr_c = float(res.df["mediated_normalised"].corr(true_e))
+        corr_a = float(res.df["dispersion_normalised"].corr(true_e))
+        corr_b = float(res.df["full_normalised"].corr(true_e))
+        assert corr_c > 0.85
+        assert corr_c > corr_a + 0.05
+        assert corr_c > corr_b + 0.25
+
+        f_c = res.to_normet_frame("mediated")
+        assert np.allclose(f_c["normalised"], res.df["mediated_normalised"])
 
     def test_overlap_and_missing_column_errors(self) -> None:
         df = _make_heating_box_data(n_days=60)

@@ -141,7 +141,7 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
     df_tr = pd.read_csv(tr_out)
     assert {"observed", "normalised", "ratio"} <= set(df_tr.columns)
 
-    # 3. normalise-path
+    # 3. normalise-path with Estimand C decoupling
     path_out = tmp_path / "path.csv"
     r3 = runner.invoke(
         cli,
@@ -160,6 +160,9 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
             "10",
             "--conditional-k",
             "20",
+            "--decouple-direct-thermal",
+            "--heating-base",
+            "16.0",
             "--out",
             str(path_out),
         ],
@@ -172,6 +175,9 @@ def test_cli_mediation_and_tracer_commands(tmp_path: Path) -> None:
         "dispersion_normalised",
         "full_normalised",
         "thermal_divergence",
+        "mediated_normalised",
+        "direct_thermal_effect",
+        "thermal_kink_effect",
     } <= set(df_p.columns)
 
 
@@ -204,9 +210,39 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert "blh_calibrated" in pd.read_csv(cal_out).columns
     assert "reliability_overall" in json.loads(cal_sum.read_text(encoding="utf-8"))
 
-    # 2. simex-deweather
+    # 1b. fuse-blh (zero-sonde RTS Kalman fusion)
+    fuse_out = tmp_path / "fused.csv"
+    fuse_sum = tmp_path / "fused.json"
+    r1b = runner.invoke(
+        cli,
+        [
+            "fuse-blh",
+            str(inp),
+            "--blh-col",
+            "blh",
+            "--ws-col",
+            "ws",
+            "--temp-col",
+            "t2m",
+            "--kalman-tau-hours",
+            "4.0",
+            "--summary-out",
+            str(fuse_sum),
+            "--out",
+            str(fuse_out),
+        ],
+    )
+    assert r1b.exit_code == 0, r1b.output
+    assert "blh_latent" in pd.read_csv(fuse_out).columns
+    fuse_payload = json.loads(fuse_sum.read_text(encoding="utf-8"))
+    assert "estimated_night_noise_sd" in fuse_payload
+    assert "proxy_r2_oof" in fuse_payload
+    assert "kalman_weight_day" in fuse_payload
+
+    # 2. simex-deweather (with AR(1) autocorrelated error option)
     sim_out = tmp_path / "simex.csv"
     curve_out = tmp_path / "curve.csv"
+    sim_sum = tmp_path / "simex.json"
     r2 = runner.invoke(
         cli,
         [
@@ -218,6 +254,8 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
             "ws,blh",
             "--reanalysis-cols",
             '{"blh": ["blh", "blh_merra2"]}',
+            "--error-autocorr",
+            "0.7",
             "--lambdas",
             "0,0.5,1.0,1.5",
             "--n-sim",
@@ -226,6 +264,8 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
             "world_model",
             "--curve-out",
             str(curve_out),
+            "--summary-out",
+            str(sim_sum),
             "--out",
             str(sim_out),
         ],
@@ -233,6 +273,35 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert r2.exit_code == 0, r2.output
     assert {"observed", "normalised", "naive_normalised"} <= set(pd.read_csv(sim_out).columns)
     assert len(pd.read_csv(curve_out)) == 4
+    assert json.loads(sim_sum.read_text(encoding="utf-8"))["error_autocorr"] == pytest.approx(0.7)
+
+    # 2b. world-model with explicit background subtraction (--background auto)
+    wm_out = tmp_path / "wm.csv"
+    wm_sum = tmp_path / "wm.json"
+    r_wm = runner.invoke(
+        cli,
+        [
+            "world-model",
+            str(inp),
+            "--target",
+            "value",
+            "--met",
+            "ws,blh",
+            "--background",
+            "auto",
+            "--bg-quantile",
+            "0.05",
+            "--summary",
+            str(wm_sum),
+            "--out",
+            str(wm_out),
+        ],
+    )
+    assert r_wm.exit_code == 0, r_wm.output
+    wm_payload = json.loads(wm_sum.read_text(encoding="utf-8"))
+    assert wm_payload["background"] == "auto"
+    assert "value" in wm_payload["bg_offset"]
+    assert wm_payload["bg_offset"]["value"] >= 0.0
 
     # 3. audit-eiv on the simex output aligned with input meteorology
     eiv_txt = tmp_path / "eiv.txt"
@@ -258,6 +327,49 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
         "high",
     )
 
+    # 4. diagnose includes integrated Trap 1 & Trap 3 audits by default, and flags suppress them
+    diag_txt = tmp_path / "diag.txt"
+    r4 = runner.invoke(
+        cli,
+        [
+            "diagnose",
+            str(sim_out),
+            "--met",
+            str(inp),
+            "--met-vars",
+            "ws,blh,t2m",
+            "--no-nonlinear",
+            "--out",
+            str(diag_txt),
+        ],
+    )
+    assert r4.exit_code == 0, r4.output
+    diag_body = diag_txt.read_text(encoding="utf-8")
+    assert "Thermal mediation audit" in diag_body
+    assert "Diurnal BLH EIV audit" in diag_body
+
+    diag_off = tmp_path / "diag_off.txt"
+    r4_off = runner.invoke(
+        cli,
+        [
+            "diagnose",
+            str(sim_out),
+            "--met",
+            str(inp),
+            "--met-vars",
+            "ws,blh,t2m",
+            "--no-nonlinear",
+            "--no-audit-mediation",
+            "--no-audit-eiv",
+            "--out",
+            str(diag_off),
+        ],
+    )
+    assert r4_off.exit_code == 0, r4_off.output
+    off_body = diag_off.read_text(encoding="utf-8")
+    assert "Thermal mediation audit" not in off_body
+    assert "Diurnal BLH EIV audit" not in off_body
+
 
 def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inp = _hourly_fixture(tmp_path / "data.csv", n_days=25)
@@ -274,6 +386,11 @@ def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "Regression Calibration" in cal_text
     assert cal_csv.exists()
 
+    fuse_csv = tmp_path / "fuse_agent.csv"
+    fuse_text = tools.fuse_blh(str(inp), blh_col="blh", out_path=str(fuse_csv))
+    assert "Latent Multi-Proxy BLH Fusion" in fuse_text
+    assert fuse_csv.exists()
+
     # Build a synthetic normalised CSV for sync audit_eiv.
     df_in = pd.read_csv(inp)
     norm_csv = tmp_path / "norm.csv"
@@ -288,14 +405,35 @@ def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         tools, "_start", lambda kind, argv, label: captured.append((kind, argv)) or f"job:{kind}"
     )
-    tools.start_normalise_path("value", ["ws", "blh"], ["t2m"], data=str(inp), conditional_k=30)
+    tools.start_normalise_path(
+        "value",
+        ["ws", "blh"],
+        ["t2m"],
+        data=str(inp),
+        conditional_k=30,
+        decouple_direct_thermal=True,
+        heating_base_c=16.0,
+    )
     tools.start_normalise_tracer("value", "CO", data=str(inp), dispersion_vars=["ws"])
-    tools.start_simex_deweather("value", ["ws", "blh"], noise_sd={"blh": 0.3}, data=str(inp))
+    tools.start_simex_deweather(
+        "value", ["ws", "blh"], noise_sd={"blh": 0.3}, error_autocorr=0.7, data=str(inp)
+    )
+    tools.start_world_model(["value"], ["ws", "blh"], data=str(inp), background="auto")
 
-    assert [k for k, _ in captured] == ["normalise_path", "normalise_tracer", "simex_deweather"]
+    assert [k for k, _ in captured] == [
+        "normalise_path",
+        "normalise_tracer",
+        "simex_deweather",
+        "world_model",
+    ]
     assert captured[0][1][0] == "normalise-path"
     assert "--dispersion-vars" in captured[0][1]
+    assert "--decouple-direct-thermal" in captured[0][1]
+    assert "--heating-base" in captured[0][1]
     assert captured[1][1][0] == "normalise-tracer"
     assert "--tracer" in captured[1][1]
     assert captured[2][1][0] == "simex-deweather"
     assert "--noise-sd" in captured[2][1]
+    assert "--error-autocorr" in captured[2][1]
+    assert captured[3][1][0] == "world-model"
+    assert "--background" in captured[3][1]

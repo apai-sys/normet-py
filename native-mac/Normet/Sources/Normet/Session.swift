@@ -39,6 +39,8 @@ struct SessionState: Codable, Sendable, Equatable {
     var pathThermalVars: [String] = []
     var pathConditionalK = 0
     var pathLogTransform = true
+    var pathDecoupleDirectThermal = false
+    var pathHeatingBase = ""
     var tracerColumn = ""
     var tracerBgMode = "quantile"
     var simexNoisyVar = ""
@@ -46,6 +48,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var simexNoiseMode = "multiplicative"
     var simexExtrap = "quadratic"
     var simexReplicates = 8
+    var simexErrorAutocorr = 0.0
     var decomposeMethod = "emission"
     var decomposeAttribution = "auto"
     var decomposeGroups = ""
@@ -235,6 +238,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var worldModelMethod = "auto"
     var worldModelInteractions = false
     var worldModelUnpaired = false
+    var worldModelBackground = "none"
     var worldModelSeed = 0
     var worldRolloutStart = ""
     var worldRolloutEnd = ""
@@ -602,8 +606,10 @@ extension SessionState {
         case poolSource, poolPath, oxO3Column, oxNO2Column, oxNOColumn, oxUnit
         case regimePrecursors, decomposeMethod, decomposeAttribution, decomposeGroups
         case pathThermalVars, pathConditionalK, pathLogTransform
+        case pathDecoupleDirectThermal, pathHeatingBase
         case tracerColumn, tracerBgMode
         case simexNoisyVar, simexNoiseSD, simexNoiseMode, simexExtrap, simexReplicates
+        case simexErrorAutocorr
         case decomposeInteractions, seriesColumn, trendSeasonal, trendSegments
         case decomposeEngine, decomposeEstimate
         case chronosMode, chronosEstimate, chronosLogTransform, chronosGateSurprise
@@ -649,7 +655,7 @@ extension SessionState {
         case figureColorbarLoc, figureColorbarWidth, figureColorbarHeight
         case networkFactors
         case worldTargets, worldModelBackend, worldModelSamples, worldModelMethod
-        case worldModelInteractions, worldModelUnpaired, worldModelSeed
+        case worldModelInteractions, worldModelUnpaired, worldModelBackground, worldModelSeed
         case worldRolloutStart, worldRolloutEnd, worldRolloutScenario
         case worldRolloutScale, worldRolloutShifts, worldRolloutSpeciesScale
         case worldRolloutBoots, worldRolloutBlockHours, worldRolloutCarryover
@@ -805,6 +811,9 @@ extension SessionState {
             try c.decodeIfPresent([String].self, forKey: .pathThermalVars) ?? []
         pathConditionalK = try c.decodeIfPresent(Int.self, forKey: .pathConditionalK) ?? 0
         pathLogTransform = try c.decodeIfPresent(Bool.self, forKey: .pathLogTransform) ?? true
+        pathDecoupleDirectThermal =
+            try c.decodeIfPresent(Bool.self, forKey: .pathDecoupleDirectThermal) ?? false
+        pathHeatingBase = try c.decodeIfPresent(String.self, forKey: .pathHeatingBase) ?? ""
         tracerColumn = try c.decodeIfPresent(String.self, forKey: .tracerColumn) ?? ""
         tracerBgMode = try c.decodeIfPresent(String.self, forKey: .tracerBgMode) ?? "quantile"
         simexNoisyVar = try c.decodeIfPresent(String.self, forKey: .simexNoisyVar) ?? ""
@@ -813,6 +822,7 @@ extension SessionState {
             try c.decodeIfPresent(String.self, forKey: .simexNoiseMode) ?? "multiplicative"
         simexExtrap = try c.decodeIfPresent(String.self, forKey: .simexExtrap) ?? "quadratic"
         simexReplicates = try c.decodeIfPresent(Int.self, forKey: .simexReplicates) ?? 8
+        simexErrorAutocorr = try c.decodeIfPresent(Double.self, forKey: .simexErrorAutocorr) ?? 0.0
         decomposeMethod = try c.decodeIfPresent(String.self, forKey: .decomposeMethod) ?? "emission"
         decomposeAttribution =
             try c.decodeIfPresent(String.self, forKey: .decomposeAttribution) ?? "auto"
@@ -1001,6 +1011,8 @@ extension SessionState {
         worldModelMethod = try c.decodeIfPresent(String.self, forKey: .worldModelMethod) ?? "auto"
         worldModelInteractions = try c.decodeIfPresent(Bool.self, forKey: .worldModelInteractions) ?? false
         worldModelUnpaired = try c.decodeIfPresent(Bool.self, forKey: .worldModelUnpaired) ?? false
+        worldModelBackground =
+            try c.decodeIfPresent(String.self, forKey: .worldModelBackground) ?? "none"
         worldModelSeed = try c.decodeIfPresent(Int.self, forKey: .worldModelSeed) ?? 0
         worldRolloutStart =
             try c.decodeIfPresent(String.self, forKey: .worldRolloutStart) ?? ""
@@ -1482,6 +1494,8 @@ extension AppModel {
             pathThermalVars: pathThermalVars.sorted(),
             pathConditionalK: pathConditionalK,
             pathLogTransform: pathLogTransform,
+            pathDecoupleDirectThermal: pathDecoupleDirectThermal,
+            pathHeatingBase: pathHeatingBase,
             tracerColumn: tracerColumn,
             tracerBgMode: tracerBgMode,
             simexNoisyVar: simexNoisyVar,
@@ -1489,6 +1503,7 @@ extension AppModel {
             simexNoiseMode: simexNoiseMode,
             simexExtrap: simexExtrap,
             simexReplicates: simexReplicates,
+            simexErrorAutocorr: simexErrorAutocorr,
             decomposeMethod: decomposeMethod,
             decomposeAttribution: decomposeAttribution,
             decomposeGroups: decomposeGroups,
@@ -1659,6 +1674,7 @@ extension AppModel {
             worldModelMethod: worldModelMethod,
             worldModelInteractions: worldModelInteractions,
             worldModelUnpaired: worldModelUnpaired,
+            worldModelBackground: worldModelBackground,
             worldModelSeed: worldModelSeed,
             worldRolloutStart: worldRolloutStart,
             worldRolloutEnd: worldRolloutEnd,
@@ -2089,6 +2105,8 @@ extension AppModel {
         pathThermalVars = Set(state.pathThermalVars)
         pathConditionalK = state.pathConditionalK
         pathLogTransform = state.pathLogTransform
+        pathDecoupleDirectThermal = state.pathDecoupleDirectThermal
+        pathHeatingBase = state.pathHeatingBase
         tracerColumn = state.tracerColumn
         tracerBgMode = state.tracerBgMode
         simexNoisyVar = state.simexNoisyVar
@@ -2096,6 +2114,7 @@ extension AppModel {
         simexNoiseMode = state.simexNoiseMode
         simexExtrap = state.simexExtrap
         simexReplicates = state.simexReplicates
+        simexErrorAutocorr = state.simexErrorAutocorr
         decomposeMethod = state.decomposeMethod
         decomposeAttribution = state.decomposeAttribution
         decomposeGroups = state.decomposeGroups
@@ -2298,6 +2317,7 @@ extension AppModel {
         worldModelMethod = state.worldModelMethod
         worldModelInteractions = state.worldModelInteractions
         worldModelUnpaired = state.worldModelUnpaired
+        worldModelBackground = state.worldModelBackground
         worldModelSeed = state.worldModelSeed
         worldRolloutStart = state.worldRolloutStart
         worldRolloutEnd = state.worldRolloutEnd

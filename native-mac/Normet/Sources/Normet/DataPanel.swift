@@ -251,54 +251,6 @@ struct DataPanel: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             }
-            if model.numericColumns.count >= 2 {
-                Rule()
-                DisclosureGroup(
-                    language.text(
-                        "Calibrate meteorological errors (EIV Regression Calibration)",
-                        "校准气象测量误差（EIV 回归校准）")
-                ) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            Picker(
-                                language.text("Noisy", "含噪列"),
-                                selection: $model.calMetColumn
-                            ) {
-                                Text("—").tag("")
-                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
-                            }
-                            .pickerStyle(.menu)
-                            .fixedSize()
-                            Picker(
-                                language.text("Reference", "真值参照列"),
-                                selection: $model.calRefColumn
-                            ) {
-                                Text("—").tag("")
-                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
-                            }
-                            .pickerStyle(.menu)
-                            .fixedSize()
-                            ToggleChip(
-                                text: language.text("Log-positive", "对数正值"),
-                                on: model.calLogPositive
-                            ) { model.calLogPositive.toggle() }
-                            ToggleChip(
-                                text: language.text("Replace", "原地替换"),
-                                on: model.calReplace
-                            ) { model.calReplace.toggle() }
-                            Spacer(minLength: 0)
-                            Button(language.text("Calibrate", "运行校准")) {
-                                Task { await model.runCalibrateMet() }
-                            }
-                            .disabled(model.calibrateMetParams() == nil || model.busy)
-                        }
-                        if !model.calSummaryText.isEmpty {
-                            MonoBlock(text: model.calSummaryText)
-                        }
-                    }
-                    .padding(.top, 6)
-                }
-            }
             HStack(spacing: 8) {
                 TextField(
                     language.text("Group column", "分组列"),
@@ -376,6 +328,65 @@ struct DataPanel: View {
                         }
                         if !model.calSummaryText.isEmpty {
                             MonoBlock(text: model.calSummaryText)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                DisclosureGroup(
+                    language.text(
+                        "Fuse latent BLH (Zero-Sonde RTS Kalman)",
+                        "零探空潜变量 BLH 融合（RTS 卡尔曼）")
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Picker(
+                                language.text("BLH", "BLH 列"),
+                                selection: $model.fuseBlhColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            Picker(
+                                language.text("WS", "风速"),
+                                selection: $model.fuseWsColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            Picker(
+                                language.text("Temp", "温度"),
+                                selection: $model.fuseTempColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            Text("τ")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            DecimalField(
+                                label: language.text("Kalman tau, hours", "卡尔曼时标（小时）"),
+                                value: $model.fuseKalmanTau)
+                            Text("h")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ToggleChip(
+                                text: language.text("Replace", "原地替换"),
+                                on: model.fuseReplace
+                            ) { model.fuseReplace.toggle() }
+                            Spacer(minLength: 0)
+                            Button(language.text("Fuse BLH", "运行融合")) {
+                                Task { await model.runFuseBlh() }
+                            }
+                            .disabled(model.fuseBlhParams() == nil || model.busy)
+                        }
+                        if !model.fuseSummaryText.isEmpty {
+                            MonoBlock(text: model.fuseSummaryText)
                         }
                     }
                     .padding(.top, 6)

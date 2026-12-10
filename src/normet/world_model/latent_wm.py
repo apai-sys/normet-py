@@ -78,6 +78,8 @@ class WorldModelConfig:
     carryover_min_phi: float = 0.15
     alphas: tuple[float, ...] = (0.5, 2.0, 10.0, 50.0, 200.0)
     fixed_gamma: float | None = None
+    background: float | str | Mapping[str, float | str] | None = None
+    bg_quantile: float = 0.05
     learn_mixing: bool = True
     torch_epochs: int = 250
     torch_lr: float = 2e-2
@@ -290,6 +292,7 @@ class SeparableWorldModel:
         self._species: list[str] = []
         self._met_cols: list[str] = []
         self._coord_order: str = "warp_then_mix"
+        self._bg_offset: np.ndarray = np.empty(0, dtype=float)
         self._gammas: np.ndarray = np.empty(0, dtype=float)
         self._z_mu: np.ndarray = np.empty(0, dtype=float)
         self._z_sd: np.ndarray = np.empty(0, dtype=float)
@@ -384,19 +387,104 @@ class SeparableWorldModel:
         self._last_decode_clamp_fraction = float(clamped_total) / float(max(Z.size, 1))
         return Y
 
+    def _subtract_bg(self, Y: np.ndarray) -> np.ndarray:
+        """Subtract learned/configured regional background before power warp."""
+        if self._bg_offset.size == 0 or not bool(np.any(self._bg_offset != 0.0)):
+            return Y
+        return np.maximum(Y - self._bg_offset[None, :], 0.0)
+
+    def _add_bg(self, Y_exc: np.ndarray) -> np.ndarray:
+        """Restore regional background after inverse power decode."""
+        if self._bg_offset.size == 0 or not bool(np.any(self._bg_offset != 0.0)):
+            return Y_exc
+        return Y_exc + self._bg_offset[None, :]
+
+    def _resolve_background_offset(
+        self,
+        Y: np.ndarray,
+        X_cal: np.ndarray,
+        X_met: np.ndarray,
+        X_met_raw: np.ndarray,
+    ) -> np.ndarray:
+        """Resolve per-species regional background offset ``C_bg`` (0 when disabled)."""
+        n, m_dim = Y.shape
+        spec = self.config.background
+        bg = np.zeros(m_dim, dtype=float)
+        if spec is None:
+            return bg
+
+        q = float(self.config.bg_quantile)
+        if not (0.0 <= q < 0.5):
+            raise ValueError(f"`bg_quantile` must lie in [0, 0.5), got {q!r}.")
+
+        has_auto = spec == "auto" or (
+            isinstance(spec, Mapping) and any(v == "auto" for v in spec.values())
+        )
+        proj: _FoldProjector | None = None
+        if has_auto and X_met.shape[1] > 0:
+            folds = _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6)
+            proj = _build_fold_projector(X_cal, X_met, X_met_raw, folds)
+
+        for j, sp in enumerate(self._species):
+            sp_spec = spec.get(sp, 0.0) if isinstance(spec, Mapping) else spec
+            if sp_spec is None:
+                bg[j] = 0.0
+            elif isinstance(sp_spec, (int, float, np.floating)):
+                val = float(sp_spec)
+                if val < 0.0:
+                    raise ValueError(f"`background` must be non-negative, got {val!r}.")
+                bg[j] = val
+            elif sp_spec == "quantile":
+                yj = Y[:, j]
+                bg[j] = max(0.0, float(np.percentile(yj, 100.0 * q)))
+            elif sp_spec == "auto":
+                yj = Y[:, j]
+                hi_bg = max(0.0, float(np.percentile(yj, 100.0 * max(q, 0.15))))
+                if proj is None or hi_bg <= 1e-9 or float(np.min(yj)) < -1e-9:
+                    bg[j] = 0.0
+                    continue
+                cand_bgs = np.linspace(0.0, hi_bg, 7, dtype=float)
+                g_cands = (
+                    (float(self.config.fixed_gamma),)
+                    if self.config.fixed_gamma is not None
+                    else (0.0, 0.25, 0.5, 1.0)
+                )
+                best_l = float("inf")
+                best_b = 0.0
+                for b_try in cand_bgs:
+                    y_exc = np.maximum(yj - float(b_try), 0.0)
+                    for g_try in g_cands:
+                        z_try = _shifted_power(y_exc, g_try)[:, None]
+                        zn_try, _, _ = _standardize_fit(z_try)
+                        rc, het, fvu = _fast_oof_separability_proj(zn_try, proj)
+                        loss_try = (
+                            self.config.lambda_rc * rc + self.config.lambda_het * het + 0.10 * fvu
+                        )
+                        if loss_try < best_l:
+                            best_l = loss_try
+                            best_b = float(b_try)
+                bg[j] = best_b
+            else:
+                raise ValueError(
+                    "`background` must be None, float, 'quantile', 'auto', or a species mapping; "
+                    f"got {sp_spec!r}."
+                )
+        return bg
+
     def encode(self, Y: np.ndarray | pd.DataFrame) -> np.ndarray:
         """Map physical observations ``(N, M)`` bijectively into latent coordinates."""
         self._require_fitted()
         Y_arr = np.asarray(Y, dtype=float)
         if Y_arr.ndim == 1:
             Y_arr = Y_arr[:, None]
+        Y_exc = self._subtract_bg(Y_arr)
         if self.config.backend == "torch":
-            return self._encode_torch(Y_arr)
+            return self._encode_torch(Y_exc)
         if self._coord_order == "mix_then_warp":
-            C = Y_arr @ self._W.T
+            C = Y_exc @ self._W.T
             Z = self._apply_power_encode(C)
             return (Z - self._z_mu[None, :]) / self._z_sd[None, :]
-        Z = self._apply_power_encode(Y_arr)
+        Z = self._apply_power_encode(Y_exc)
         Zn = (Z - self._z_mu[None, :]) / self._z_sd[None, :]
         return Zn @ self._W.T
 
@@ -407,14 +495,14 @@ class SeparableWorldModel:
         if S_arr.ndim == 1:
             S_arr = S_arr[:, None]
         if self.config.backend == "torch":
-            return self._decode_torch(S_arr)
+            return self._add_bg(self._decode_torch(S_arr))
         if self._coord_order == "mix_then_warp":
             Z = S_arr * self._z_sd[None, :] + self._z_mu[None, :]
             C = self._apply_power_decode(Z)
-            return C @ self._W_inv.T
+            return self._add_bg(C @ self._W_inv.T)
         Zn = S_arr @ self._W_inv.T
         Z = Zn * self._z_sd[None, :] + self._z_mu[None, :]
-        return self._apply_power_decode(Z)
+        return self._add_bg(self._apply_power_decode(Z))
 
     @staticmethod
     def _augment_met_physics(
@@ -545,13 +633,15 @@ class SeparableWorldModel:
         X_cal = _build_calendar_basis(idx_tr, state=self._cal_basis)
         X_met, X_met_raw = self._build_met_features(df_tr, fit_state=True)
         self._n_cal = X_cal.shape[1]
+        self._bg_offset = self._resolve_background_offset(Y, X_cal, X_met, X_met_raw)
+        Y_exc = self._subtract_bg(Y)
 
         if self.config.backend == "torch":
             self._coord_order = "warp_then_mix"
             X_met_torch = (
                 _standardize_fit(X_met_raw)[0]
                 if X_met_raw.shape[1] > 0
-                else np.empty((len(Y), 0), dtype=float)
+                else np.empty((len(Y_exc), 0), dtype=float)
             )
             self._met_design_state = {
                 "met_head": "linear",
@@ -559,10 +649,10 @@ class SeparableWorldModel:
                 if X_met_raw.shape[1] > 0
                 else (np.empty(0), np.empty(0)),
             }
-            self._fit_torch(Y, X_cal, X_met_torch)
+            self._fit_torch(Y_exc, X_cal, X_met_torch)
             X_met = X_met_torch
         else:
-            self._fit_separable_numpy(Y, X_cal, X_met, X_met_raw)
+            self._fit_separable_numpy(Y_exc, X_cal, X_met, X_met_raw)
 
         self._is_fitted = True
 
@@ -593,6 +683,7 @@ class SeparableWorldModel:
             "met_head": self.config.met_head,
             "coordinate_order": self._coord_order,
             "gammas": [float(g) for g in self._gammas],
+            "bg_offset": [float(b) for b in self._bg_offset],
             "latent_phi1": [float(p) for p in phis],
             "base_met_collinearity_r2": base_met_r2,
         }
@@ -1134,19 +1225,20 @@ class SeparableWorldModel:
         valid = np.isfinite(anchor[:, 0])
         if not np.any(valid):
             return out
+        bg0 = float(self._bg_offset[0]) if self._bg_offset.size > 0 else 0.0
         if self._coord_order == "mix_then_warp":
             z_anchor = anchor * self._z_sd[None, :] + self._z_mu[None, :]
             delta = np.nanquantile((effect * self._z_sd[None, :])[:, 0], quad_u)
             grid = z_anchor[valid, 0:1] + delta[None, :]
             decoded = self._apply_power_decode(grid.reshape(-1, 1)).reshape(-1, n_quad)
-            out[valid] = np.mean(decoded * float(self._W_inv[0, 0]), axis=1)
+            out[valid] = np.mean(decoded * float(self._W_inv[0, 0]), axis=1) + bg0
         else:
             zn_anchor = anchor @ self._W_inv.T
             delta = np.nanquantile((effect @ self._W_inv.T)[:, 0], quad_u)
             grid = zn_anchor[valid, 0:1] + delta[None, :]
             z = grid.reshape(-1, 1) * self._z_sd[None, :] + self._z_mu[None, :]
             decoded = self._apply_power_decode(z).reshape(-1, n_quad)
-            out[valid] = np.mean(decoded, axis=1)
+            out[valid] = np.mean(decoded, axis=1) + bg0
         return out
 
     def audit(self, df: pd.DataFrame, *, nonlinear: bool = False) -> dict[str, Any]:
@@ -1407,16 +1499,20 @@ class SeparableWorldModel:
                 for q in quantiles:
                     q_arrays[float(q)] = np.full((n, m_dim), np.nan, dtype=float)
 
+            bg_vec = (
+                self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
+            )
             if self._coord_order == "mix_then_warp":
                 # Single-species case (m_dim == 1)
                 w_sign = float(self._W_inv[0, 0])
+                bg0 = float(bg_vec[0])
                 z_anchor = anchor_lat * self._z_sd[None, :] + self._z_mu[None, :]
                 z_pool = met_pool * self._z_sd[None, :]
                 if np.any(valid_anchor):
                     z_quad_delta = np.nanquantile(z_pool[:, 0], quad_u)
                     z_grid = z_anchor[valid_anchor, 0:1] + z_quad_delta[None, :]
                     c_grid = self._apply_power_decode(z_grid.reshape(-1, 1)).reshape(-1, nq)
-                    mean_phys[valid_anchor, 0] = np.mean(c_grid * w_sign, axis=1)
+                    mean_phys[valid_anchor, 0] = np.mean(c_grid * w_sign, axis=1) + bg0
                     if quantiles:
                         z_sorted = np.sort(z_pool[np.isfinite(z_pool[:, 0]), 0])
                         n_s = len(z_sorted)
@@ -1431,14 +1527,14 @@ class SeparableWorldModel:
                                 z_anchor[valid_anchor, 0:1] + z_sorted[lo]
                             )[:, 0]
                             if hi == lo:
-                                q_arrays[qf][valid_anchor, 0] = c_lo * w_sign
+                                q_arrays[qf][valid_anchor, 0] = c_lo * w_sign + bg0
                             else:
                                 c_hi = self._apply_power_decode(
                                     z_anchor[valid_anchor, 0:1] + z_sorted[hi]
                                 )[:, 0]
                                 q_arrays[qf][valid_anchor, 0] = (
                                     (1.0 - alpha) * c_lo + alpha * c_hi
-                                ) * w_sign
+                                ) * w_sign + bg0
             else:
                 # warp_then_mix: Zn = (anchor + met_pool) @ W_inv.T is additive per species
                 zn_anchor = anchor_lat @ self._W_inv.T
@@ -1453,7 +1549,7 @@ class SeparableWorldModel:
                     y_grid = self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
                         -1, nq, m_dim
                     )
-                    mean_phys[valid_anchor] = np.mean(y_grid, axis=1)
+                    mean_phys[valid_anchor] = np.mean(y_grid, axis=1) + bg_vec[None, :]
                     if quantiles:
                         zn_sorted = [
                             np.sort(zn_pool[np.isfinite(zn_pool[:, j]), j]) for j in range(m_dim)
@@ -1479,9 +1575,9 @@ class SeparableWorldModel:
                             ] + self._z_mu[None, :]
                             y_lo = self._apply_power_decode(z_lo)
                             y_hi = self._apply_power_decode(z_hi)
-                            q_arrays[qf][valid_anchor] = (1.0 - alphas[None, :]) * y_lo + alphas[
-                                None, :
-                            ] * y_hi
+                            q_arrays[qf][valid_anchor] = (
+                                (1.0 - alphas[None, :]) * y_lo + alphas[None, :] * y_hi
+                            ) + bg_vec[None, :]
 
             if m_dim == 1:
                 out_cols["observed"] = Y_arr[:, 0]
@@ -1762,12 +1858,15 @@ class SeparableWorldModel:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_d = dict(self.config.__dict__)
         cfg_d["alphas"] = list(self.config.alphas)
+        if isinstance(cfg_d.get("background"), Mapping):
+            cfg_d["background"] = dict(cfg_d["background"])
         payload = {
             "version": 1,
             "config": cfg_d,
             "species": self._species,
             "met_cols": self._met_cols,
             "coord_order": self._coord_order,
+            "bg_offset": self._bg_offset.tolist(),
             "gammas": self._gammas.tolist(),
             "z_mu": self._z_mu.tolist(),
             "z_sd": self._z_sd.tolist(),
@@ -1802,6 +1901,9 @@ class SeparableWorldModel:
         model._species = [str(s) for s in payload["species"]]
         model._met_cols = [str(c) for c in payload["met_cols"]]
         model._coord_order = str(payload["coord_order"])
+        model._bg_offset = np.asarray(
+            payload.get("bg_offset", [0.0] * len(model._species)), dtype=float
+        )
         model._gammas = np.asarray(payload["gammas"], dtype=float)
         model._z_mu = np.asarray(payload["z_mu"], dtype=float)
         model._z_sd = np.asarray(payload["z_sd"], dtype=float)

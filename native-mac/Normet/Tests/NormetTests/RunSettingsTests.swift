@@ -2840,18 +2840,25 @@ struct RunSettingsTests {
         model.covariates = ["ws", "blh", "t2m"]
         model.pathThermalVars = ["t2m"]
         model.pathConditionalK = 40
+        model.pathDecoupleDirectThermal = true
+        model.pathHeatingBase = "16"
         model.tracerColumn = "co"
         model.simexNoisyVar = "blh"
         model.simexNoiseSD = 0.35
         model.simexExtrap = "rational"
+        model.simexErrorAutocorr = 0.70
+        model.worldModelBackground = "auto"
 
-        // 1. Path-conditional P(M_disp | M_dual)
+        // 1. Path-conditional P(M_disp | M_dual) with Estimand C decoupling
         model.normaliseEngine = "path"
         let pathReq = try #require(model.normaliseRequest())
         #expect(pathReq.command.first == "normalise-path")
         #expect(pathReq.command.contains("--dispersion-vars"))
         #expect(pathReq.command.contains("--thermal-vars"))
         #expect(pathReq.command.contains("--conditional-k"))
+        #expect(pathReq.command.contains("--decouple-direct-thermal"))
+        #expect(pathReq.command.contains("--heating-base"))
+        #expect(pathReq.command.contains("16"))
 
         // 2. Conservative tracer ratio
         model.normaliseEngine = "tracer"
@@ -2859,12 +2866,20 @@ struct RunSettingsTests {
         #expect(tracerReq.command.first == "normalise-tracer")
         #expect(tracerReq.command.contains("--tracer"))
 
-        // 3. Model-agnostic SIMEX EIV debiasing
+        // 3. Model-agnostic SIMEX EIV debiasing with AR(1) autocorrelation
         model.normaliseEngine = "simex"
         let simexReq = try #require(model.normaliseRequest())
         #expect(simexReq.command.first == "simex-deweather")
         #expect(simexReq.command.contains("--noise-sd"))
         #expect(simexReq.command.contains("rational"))
+        #expect(simexReq.command.contains("--error-autocorr"))
+        #expect(simexReq.command.contains("0.70"))
+
+        // 3b. World model with explicit background subtraction
+        let wmCmd = try #require(model.worldModelCommand())
+        #expect(wmCmd.first == "world-model")
+        #expect(wmCmd.contains("--background"))
+        #expect(wmCmd.contains("auto"))
 
         // 4. Synchronous bridge diagnostics & stability feature flags
         let stab = try #require(model.metFeaturesParams(includeMemory: false, includeStability: true))
@@ -2882,6 +2897,16 @@ struct RunSettingsTests {
         let cal = try #require(model.calibrateMetParams())
         #expect(cal["met_col"] == .string("blh"))
         #expect(cal["reference_col"] == .string("blh_sonde"))
+
+        model.fuseBlhColumn = "blh"
+        model.fuseWsColumn = "ws"
+        model.fuseTempColumn = "t2m"
+        model.fuseKalmanTau = 4.0
+        let fuse = try #require(model.fuseBlhParams())
+        #expect(fuse["blh_col"] == .string("blh"))
+        #expect(fuse["ws_col"] == .string("ws"))
+        #expect(fuse["temp_col"] == .string("t2m"))
+        #expect(fuse["kalman_tau_hours"] == .double(4.0))
     }
 
     /// The `--model-config` the engine is handed.

@@ -30,10 +30,12 @@ from .diagnostics import (
 )
 from .eiv import (
     DiurnalEIVAudit,
+    LatentBLHResult,
     MetCalibrationResult,
     SimexResult,
     audit_diurnal_eiv,
     calibrate_met_errors,
+    fuse_latent_blh,
     simex_deweather,
 )
 from .events import (
@@ -139,9 +141,11 @@ __all__ = [
     "MetCalibrationResult",
     "SimexResult",
     "DiurnalEIVAudit",
+    "LatentBLHResult",
     "calibrate_met_errors",
     "simex_deweather",
     "audit_diurnal_eiv",
+    "fuse_latent_blh",
     "decom_emi",
     "decom_emi_shapley",
     "decom_met",

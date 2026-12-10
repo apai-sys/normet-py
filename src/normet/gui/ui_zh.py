@@ -1755,12 +1755,16 @@ TEXTS.update(
         "Folds the LightGBM hyperparameter search cross-validates on. Separate from the walk-forward CV below, which scores the chosen form.": "LightGBM 超参数搜索所用交叉验证的折数。与下方为所选形式打分的 walk-forward 交叉验证相互独立。",
         # -- Trap 1 & Trap 3 causal-physics controls -----------------------------------
         "Calibrate &met errors (EIV)…": "校准气象误差（EIV）…",
+        "Fuse latent &BLH (zero-sonde EIV)…": "零探空潜变量 BLH 融合（RTS 卡尔曼）…",
         "Check thermal &mediation (T→E→Y)…": "检查温度中介（T→E→Y）…",
         "Check &EIV / nocturnal BLH…": "检查夜间 BLH 测量误差（EIV）…",
         "Thermal mediation audit (T→E→Y)": "温度中介审计（T→E→Y）",
         "Diurnal well-mixed layer EIV audit": "昼夜充分混合层 EIV 审计",
         "Thermal vars": "热力/辐射变量",
         "Conditioning k": "条件近邻 k",
+        "Decouple smooth T→Y (Estimand C)": "解耦平滑直接热力项 T→Y（估计量 C）",
+        "Heating base": "供暖基准温度",
+        "WM background": "世界模型本底",
         "Tracer column": "示踪物列",
         "Background": "本底模式",
         "Noisy variable": "含噪变量",
@@ -1768,5 +1772,11 @@ TEXTS.update(
         "Error model": "误差模型",
         "Extrapolant": "外推曲线",
         "Replicates": "重采样次数",
+        "Error AR(1) ρ": "误差自相关 AR(1) ρ",
+        "BLH column": "BLH 列",
+        "Wind speed column": "风速列",
+        "Temperature column": "温度列",
+        "Kalman τ": "卡尔曼时标 τ",
+        "Proxy model": "代理模型",
     }
 )

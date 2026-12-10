@@ -4347,9 +4347,18 @@ def _diagnose(params: dict[str, Any]) -> dict[str, Any]:
         observed_col=str(params.get("observed_col", "observed")),
         model=run.model,
         nonlinear_wrf=not bool(params.get("no_nonlinear")),
+        audit_mediation=bool(params.get("audit_mediation", True)),
+        audit_eiv=bool(params.get("audit_eiv", True)),
+        temp_col=(str(params["temp_col"]) if params.get("temp_col") else None),
         seed=int(params.get("seed", 7_654_321)),
     )
     summary = diag.summary()
+
+    def _clean_dict(d: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not isinstance(d, dict):
+            return None
+        return {k: (_finite_json(v) if isinstance(v, float) else v) for k, v in d.items()}
+
     return {
         "text": separability_report(diag, str(params.get("language") or "en")),
         "summary": [
@@ -4358,6 +4367,8 @@ def _diagnose(params: dict[str, Any]) -> dict[str, Any]:
         ],
         "wrf_linear": float(diag.wrf_linear),
         "wrf_nonlinear": None if diag.wrf_nonlinear is None else float(diag.wrf_nonlinear),
+        "thermal_mediation": _clean_dict(getattr(diag, "thermal_mediation", None)),
+        "diurnal_eiv": _clean_dict(getattr(diag, "diurnal_eiv", None)),
         "warnings": [str(w) for w in diag.warnings],
     }
 
@@ -4462,6 +4473,53 @@ def _calibrate_met(params: dict[str, Any]) -> dict[str, Any]:
             "source": os.path.abspath(path),
             "met_col": res.met_col,
             "reference_col": res.reference_col,
+            "output_col": res.output_col,
+            "rows": int(len(res.df)),
+        },
+    )
+    data = {k: (_finite_json(v) if isinstance(v, float) else v) for k, v in res.to_dict().items()}
+    return {
+        "path": out,
+        "source": path,
+        "output_col": res.output_col,
+        "rows": int(len(res.df)),
+        "text": res.summary(),
+        "warnings": [str(w) for w in res.warnings],
+        "data": data,
+    }
+
+
+def _fuse_blh(params: dict[str, Any]) -> dict[str, Any]:
+    """Zero-sonde latent BLH RTS Kalman fusion using BLH-independent stability proxies."""
+    from normet import fuse_latent_blh
+
+    path = str(params["path"])
+    frame = _read_table(path)
+    proxies = _split_list(params.get("proxy_cols")) or None
+    night_ratio = (
+        float(params["night_noise_ratio"]) if params.get("night_noise_ratio") is not None else None
+    )
+    res = fuse_latent_blh(
+        frame,
+        blh_col=str(params.get("blh_col") or "blh"),
+        proxy_cols=proxies,
+        ws_col=str(params.get("ws_col") or "ws"),
+        temp_col=str(params.get("temp_col") or "t2m"),
+        model_type=str(params.get("model_type") or "ridge"),
+        kalman_tau_hours=float(params.get("kalman_tau_hours", 4.0)),
+        day_noise_fraction=float(params.get("day_noise_fraction", 0.15)),
+        night_noise_ratio=night_ratio,
+        output_col=(str(params["output_col"]) if params.get("output_col") else None),
+        replace=bool(params.get("replace", False)),
+    )
+    stem = os.path.splitext(os.path.basename(path))[0]
+    out = _beside_result(
+        os.path.join(jobs().home, "fused_blh"),
+        stem,
+        res.df,
+        {
+            "source": os.path.abspath(path),
+            "blh_col": res.blh_col,
             "output_col": res.output_col,
             "rows": int(len(res.df)),
         },
@@ -5154,6 +5212,7 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "audit_mediation",
             "audit_eiv",
             "calibrate_met",
+            "fuse_blh",
             "rolling",
             "pdp",
             "chronos-pdp",
@@ -5285,6 +5344,7 @@ ASYNC_METHODS = frozenset(
         "audit_mediation",
         "audit_eiv",
         "calibrate_met",
+        "fuse_blh",
         "network",
         "embed_sites",
         "save_estimator",
@@ -5329,6 +5389,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "audit_mediation": _audit_mediation,
     "audit_eiv": _audit_eiv,
     "calibrate_met": _calibrate_met,
+    "fuse_blh": _fuse_blh,
     "rolling": _rolling,
     "world_rollout": _world_rollout,
     "world_benchmark": _world_benchmark,

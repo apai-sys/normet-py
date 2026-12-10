@@ -433,8 +433,146 @@ class TestAuditDiurnalEIV:
             "MetCalibrationResult",
             "SimexResult",
             "DiurnalEIVAudit",
+            "LatentBLHResult",
             "calibrate_met_errors",
             "simex_deweather",
             "audit_diurnal_eiv",
+            "fuse_latent_blh",
         ):
             assert hasattr(normet, name)
+
+
+class TestAutocorrelatedSimexAndLatentBLH:
+    """First-principles tests for AR(1) SIMEX and zero-sonde RTS Kalman latent BLH fusion."""
+
+    def test_simex_ar1_unit_variance_and_autocorrelated_debiasing(self) -> None:
+        from normet.analysis.eiv import _generate_unit_ar1_noise
+
+        rng_chk = np.random.default_rng(123)
+        dt = np.ones(4000, dtype=float)
+        u = _generate_unit_ar1_noise(rng_chk, 4000, dt, error_tau_hours=8.0)
+        assert abs(float(np.var(u)) - 1.0) < 0.10
+        lag1 = float(np.corrcoef(u[:-1], u[1:])[0, 1])
+        assert abs(lag1 - float(np.exp(-1.0 / 8.0))) < 0.05
+
+        # Autocorrelated synoptic BLH error with downward true BLH drift (large N_eff).
+        rng = np.random.default_rng(88)
+        n = 1500
+        dates = pd.date_range("2020-01-01", periods=n, freq="D")
+        t_yr = np.arange(n, dtype=float) / 365.25
+        log_blh_true = np.log(400.0) - 0.35 * t_yr + rng.normal(0.0, 0.45, n)
+        sigma_eta = 0.45
+        eta_ar = sigma_eta * _generate_unit_ar1_noise(rng, n, np.full(n, 24.0), error_autocorr=0.75)
+        log_blh_obs = log_blh_true + eta_ar
+        true_trend = -4.0
+        y = (
+            40.0
+            + true_trend * t_yr
+            - 14.0 * (log_blh_true - np.log(400.0))
+            + rng.normal(0.0, 1.0, n)
+        )
+        df = pd.DataFrame({"date": dates, "value": y, "blh": np.exp(log_blh_obs)})
+
+        def _ols_dw(frame: pd.DataFrame) -> pd.Series:
+            x = np.log(np.maximum(frame["blh"].to_numpy(dtype=float), 1.0))
+            t = (pd.DatetimeIndex(frame["date"]) - dates[0]).total_seconds().to_numpy() / (
+                86400.0 * 365.25
+            )
+            X = np.column_stack([np.ones(len(frame)), t, x - np.mean(x)])
+            coef = np.linalg.lstsq(X, frame["value"].to_numpy(dtype=float), rcond=None)[0]
+            return pd.Series(
+                frame["value"].to_numpy(dtype=float) - coef[2] * (x - np.mean(x)),
+                index=pd.DatetimeIndex(frame["date"]),
+            )
+
+        res = simex_deweather(
+            df,
+            target="value",
+            covariates=["blh"],
+            noise_sd={"blh": sigma_eta},
+            noise_mode="multiplicative",
+            error_autocorr=0.75,
+            lambdas=(0.0, 0.5, 1.0, 1.5, 2.0),
+            n_sim=16,
+            extrapolant="rational",
+            trend_estimator="ols",
+            deweather_fn=_ols_dw,
+            seed=88,
+        )
+        assert res.error_autocorr == pytest.approx(0.75)
+        assert res.to_dict()["error_autocorr"] == pytest.approx(0.75)
+        assert (
+            abs(res.trend_simex_per_year - true_trend)
+            < abs(res.trend_naive_per_year - true_trend) * 0.45
+        )
+
+    def test_fuse_latent_blh_zero_sonde_improves_nocturnal_blh_and_cuts_eiv_leakage(self) -> None:
+        from normet import LatentBLHResult, fuse_latent_blh
+
+        df = _make_nocturnal_eiv_data(
+            n_days=240,
+            true_trend_per_year=-4.0,
+            nocturnal_stagnation_drift=-0.50,
+            night_log_noise_sd=0.80,
+            day_log_noise_sd=0.10,
+            seed=61,
+        )
+        # Drop external sonde completely: zero external validation data!
+        df_no_sonde = df.drop(columns=["blh_sonde", "blh_merra2"])
+        df_feat = add_met_physics_features(
+            df_no_sonde,
+            upper_temp_col="t_100m",
+            upper_height_m=100.0,
+            net_lw_col="net_lw",
+            include_stability=True,
+        )
+
+        fused = fuse_latent_blh(df_feat, blh_col="blh")
+        assert isinstance(fused, LatentBLHResult)
+        assert fused.output_col == "blh_latent"
+        assert "blh" not in fused.proxy_cols
+        assert "ventilation_coef" not in fused.proxy_cols
+        # Automatically discovers nocturnal noise >> daytime noise without soundings.
+        assert fused.estimated_night_noise_sd > fused.estimated_day_noise_sd * 2.0
+        # Daytime Kalman gain stays high (trusts CBL ERA5), nocturnal gain drops sharply.
+        assert fused.kalman_weight_day > fused.kalman_weight_night + 0.25
+        assert "Latent Multi-Proxy BLH Fusion" in fused.summary()
+        assert fused.to_dict()["output_col"] == "blh_latent"
+
+        # Compare against unseen ground-truth blh_true on nocturnal SBL hours.
+        night_m = df_feat["date"].dt.hour.isin([22, 23, 0, 1, 2, 3, 4, 5]).to_numpy()
+        log_true = np.log(df_feat["blh_true"].to_numpy(dtype=float))
+        log_raw = np.log(df_feat["blh"].to_numpy(dtype=float))
+        log_fused = np.log(fused.df["blh_latent"].to_numpy(dtype=float))
+
+        corr_raw = float(np.corrcoef(log_raw[night_m], log_true[night_m])[0, 1])
+        corr_fused = float(np.corrcoef(log_fused[night_m], log_true[night_m])[0, 1])
+        assert corr_fused > corr_raw + 0.20
+
+        # Centered nocturnal log-error SD drops dramatically (classical random EIV crushed).
+        sd_raw = float(np.std((log_raw - log_true)[night_m]))
+        sd_fused = float(np.std((log_fused - log_true)[night_m]))
+        assert sd_fused < sd_raw * 0.65
+
+        # Downstream deweathering with blh_latent sharply reduces nocturnal EIV leakage.
+        y_log = np.log(df_feat["value"].to_numpy(dtype=float))
+        x_ws = np.log(df_feat["ws"].to_numpy(dtype=float))
+
+        def _dw_with(blh_arr: np.ndarray) -> pd.DataFrame:
+            xb = np.log(blh_arr)
+            X = np.column_stack([np.ones(len(xb)), xb - np.mean(xb), x_ws - np.mean(x_ws)])
+            c = np.linalg.lstsq(X, y_log, rcond=None)[0]
+            y_n = np.exp(y_log - c[1] * (xb - np.mean(xb)) - c[2] * (x_ws - np.mean(x_ws)))
+            return pd.DataFrame(
+                {"date": df_feat["date"], "observed": df_feat["value"], "normalised": y_n}
+            )
+
+        aud_raw = audit_diurnal_eiv(_dw_with(df_feat["blh"].to_numpy(dtype=float)), df_feat)
+        aud_fused = audit_diurnal_eiv(
+            _dw_with(fused.df["blh_latent"].to_numpy(dtype=float)), df_feat
+        )
+        assert aud_fused.night_proxy_leakage_r2 < aud_raw.night_proxy_leakage_r2 * 0.50
+
+        # Guardrail: passing blh-dependent columns in proxy_cols raises ConfigError.
+        with pytest.raises(ConfigError):
+            fuse_latent_blh(df_feat, blh_col="blh", proxy_cols=["ws", "ventilation_coef"])

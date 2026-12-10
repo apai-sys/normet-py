@@ -458,13 +458,22 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         log_transform: bool = False,
         paired: bool = False,
         compute_full_reference: bool = True,
+        decouple_direct_thermal: bool = False,
+        temp_col: str | None = None,
+        heating_base_c: float | None = None,
+        include_warm_kink: bool = False,
+        cooling_base_c: float | None = None,
+        smooth_degree: int | None = None,
         seed: int | None = None,
         label: str = "",
     ) -> str:
         """Start a job: conditional path-specific deweathering P(M_disp | M_dual) that
         fits all covariates but resamples only pure dispersion variables conditionally on
         thermal/radiative variables, preserving T -> E -> Y emissions (Estimand A) while
-        also reporting structural Estimand B. Writes path_normalised.csv; poll normet_job_status."""
+        also reporting structural Estimand B. Set decouple_direct_thermal=True to also
+        compute Estimand C (mediated_normalised), which removes smooth direct thermal/chemical
+        effects while keeping non-smooth kinked heating/BVOC emissions. Writes path_normalised.csv;
+        poll normet_job_status."""
         return t.start_normalise_path(
             target,
             dispersion_vars,
@@ -480,6 +489,12 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
             log_transform=log_transform,
             paired=paired,
             compute_full_reference=compute_full_reference,
+            decouple_direct_thermal=decouple_direct_thermal,
+            temp_col=temp_col,
+            heating_base_c=heating_base_c,
+            include_warm_kink=include_warm_kink,
+            cooling_base_c=cooling_base_c,
+            smooth_degree=smooth_degree,
             seed=seed,
             label=label,
         )
@@ -527,6 +542,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         data: str | None = None,
         noise_mode: str | None = None,
         diurnal_night_multiplier: float | None = None,
+        error_autocorr: float | None = None,
+        error_tau_hours: float | None = None,
         lambdas: list[float] | None = None,
         n_sim: int | None = None,
         extrapolant: str | None = None,
@@ -541,7 +558,9 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
     ) -> str:
         """Start a job: model-agnostic SIMEX Errors-in-Variables debiasing for noisy
         reanalysis covariates (e.g. ERA5 nocturnal BLH). Accepts explicit noise_sd or
-        multi-reanalysis replicate columns. Writes simex_normalised.csv and simex_curve.csv."""
+        multi-reanalysis replicate columns, plus optional AR(1)/OU temporal correlation
+        (error_autocorr or error_tau_hours) for persistent synoptic errors. Writes
+        simex_normalised.csv and simex_curve.csv."""
         return t.start_simex_deweather(
             target,
             covariates,
@@ -551,6 +570,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
             example=example,
             noise_mode=noise_mode,
             diurnal_night_multiplier=diurnal_night_multiplier,
+            error_autocorr=error_autocorr,
+            error_tau_hours=error_tau_hours,
             lambdas=lambdas,
             n_sim=n_sim,
             extrapolant=extrapolant,
@@ -654,6 +675,39 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         )
 
     @tool
+    def normet_fuse_blh(
+        input_path: str,
+        blh_col: str = "blh",
+        proxy_cols: list[str] | None = None,
+        ws_col: str = "ws",
+        temp_col: str = "t2m",
+        model_type: str = "ridge",
+        kalman_tau_hours: float = 4.0,
+        day_noise_fraction: float = 0.15,
+        night_noise_ratio: float | None = None,
+        replace: bool = False,
+        output_col: str | None = None,
+        out_path: str | None = None,
+    ) -> str:
+        """Zero-sonde latent BLH RTS Kalman fusion using BLH-independent stability proxies
+        (nocturnal cooling rate, diurnal temp range, wind speed, shear/Richardson proxies)
+        to shrink nocturnal classical EIV without external soundings. Synchronous tool."""
+        return t.fuse_blh(
+            input_path,
+            blh_col=blh_col,
+            proxy_cols=proxy_cols,
+            ws_col=ws_col,
+            temp_col=temp_col,
+            model_type=model_type,
+            kalman_tau_hours=kalman_tau_hours,
+            day_noise_fraction=day_noise_fraction,
+            night_noise_ratio=night_noise_ratio,
+            replace=replace,
+            output_col=output_col,
+            out_path=out_path,
+        )
+
+    @tool
     def normet_start_world_model(
         targets: list[str],
         met_vars: list[str],
@@ -661,6 +715,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         data: str | None = None,
         met_head: str | None = None,
         model_backend: str | None = None,
+        background: float | str | dict[str, float | str] | None = None,
+        bg_quantile: float | None = None,
         n_samples: int | None = None,
         paired: bool = True,
         seed: int | None = None,
@@ -670,10 +726,11 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         target in its latent space. Unlike normet_start_do_all it fits several
         species at once (and tests whether their mixing commutes with the weather
         warp), and its meteorological action is a monotone quantile-spline GAM by
-        default (met_head: 'gam', 'linear', 'poly' or 'tree'). Writes
-        world_model.csv with <species>_observed/_normalised/_factual and
-        world_model_summary.json, whose separability_gain can be negative;
-        poll normet_job_status."""
+        default (met_head: 'gam', 'linear', 'poly' or 'tree'). Set background
+        ('auto', 'quantile', float, or per-species dict) to subtract additive
+        background C_bg before the log-separable warp. Writes world_model.csv with
+        <species>_observed/_normalised/_factual and world_model_summary.json, whose
+        separability_gain can be negative; poll normet_job_status."""
         return t.start_world_model(
             targets,
             met_vars,
@@ -681,6 +738,8 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
             example=example,
             met_head=met_head,
             model_backend=model_backend,
+            background=background,
+            bg_quantile=bg_quantile,
             n_samples=n_samples,
             paired=paired,
             seed=seed,

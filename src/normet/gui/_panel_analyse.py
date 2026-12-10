@@ -218,6 +218,23 @@ class AnalysePanelMixin(QMainWindow):
         self._regime_box.setVisible(False)
         nf.addRow(self._regime_box)
 
+        # Trap 2: explicit additive background C_bg for separable world model
+        self._wm_box = QWidget()
+        wm_form = QFormLayout(self._wm_box)
+        wm_form.setContentsMargins(0, 0, 0, 0)
+        wm_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.wm_bg_combo = NoWheelComboBox()
+        self.wm_bg_combo.addItems(["none", "auto", "quantile"])
+        self.wm_bg_combo.setToolTip(
+            "Explicit additive background C_bg subtracted before the separable log/power warp:\n"
+            "none: legacy zero-background fit.\n"
+            "auto: pick C_bg in [0, q05] minimizing multiplicative residual interaction.\n"
+            "quantile: subtract the 5th-percentile background floor."
+        )
+        wm_form.addRow("WM background", self.wm_bg_combo)
+        self._wm_box.setVisible(False)
+        nf.addRow(self._wm_box)
+
         # Trap 1: conditional path-specific engine P(M_disp | M_dual)
         self._path_box = QWidget()
         path_form = QFormLayout(self._path_box)
@@ -241,6 +258,26 @@ class AnalysePanelMixin(QMainWindow):
         self.path_log_chk = QCheckBox("Log-space (log1p)")
         self.path_log_chk.setChecked(True)
         path_form.addRow(self.path_log_chk)
+        self.path_decouple_chk = QCheckBox("Decouple smooth T→Y (Estimand C)")
+        self.path_decouple_chk.setChecked(False)
+        self.path_decouple_chk.setToolTip(
+            "Remove smooth direct thermal/chemical response (T -> Y) via RKD while retaining\n"
+            "non-smooth kinked thermal emissions (T -> E -> Y) as mediated_normalised."
+        )
+        path_form.addRow(self.path_decouple_chk)
+        self.path_heating_base_spin = NoWheelDoubleSpinBox()
+        self.path_heating_base_spin.setRange(-50.0, 40.0)
+        self.path_heating_base_spin.setDecimals(1)
+        self.path_heating_base_spin.setSingleStep(1.0)
+        self.path_heating_base_spin.setValue(-50.0)
+        self.path_heating_base_spin.setSpecialValueText("auto")
+        self.path_heating_base_spin.setSuffix(" °C")
+        self.path_heating_base_spin.setEnabled(False)
+        self.path_heating_base_spin.setToolTip(
+            "Heating degree-day threshold in °C for Estimand C (auto = grid-searched)."
+        )
+        self.path_decouple_chk.toggled.connect(self.path_heating_base_spin.setEnabled)
+        path_form.addRow("Heating base", self.path_heating_base_spin)
         self._path_box.setVisible(False)
         nf.addRow(self._path_box)
 
@@ -289,6 +326,17 @@ class AnalysePanelMixin(QMainWindow):
         self.simex_nsim_spin.setRange(2, 40)
         self.simex_nsim_spin.setValue(8)
         simex_form.addRow("Replicates", self.simex_nsim_spin)
+        self.simex_autocorr_spin = NoWheelDoubleSpinBox()
+        self.simex_autocorr_spin.setRange(0.0, 0.99)
+        self.simex_autocorr_spin.setDecimals(2)
+        self.simex_autocorr_spin.setSingleStep(0.05)
+        self.simex_autocorr_spin.setValue(0.0)
+        self.simex_autocorr_spin.setSpecialValueText("0 (iid)")
+        self.simex_autocorr_spin.setToolTip(
+            "Lag-1 AR(1) autocorrelation rho for persistent synoptic/nocturnal measurement errors\n"
+            "(0 = white noise; e.g. 0.70 for multi-hour ERA5 SBL persistence)."
+        )
+        simex_form.addRow("Error AR(1) ρ", self.simex_autocorr_spin)
         self._simex_box.setVisible(False)
         nf.addRow(self._simex_box)
 
@@ -428,6 +476,7 @@ class AnalysePanelMixin(QMainWindow):
         self._dml_box.setVisible(engine == "dml")
         self._ox_box.setVisible(engine == "ox_invariant")
         self._regime_box.setVisible(engine == "regime_conditioned")
+        self._wm_box.setVisible(engine == "world_model")
         self._path_box.setVisible(engine == "path_conditional")
         self._tracer_box.setVisible(engine == "tracer_ratio")
         self._simex_box.setVisible(engine == "simex_eiv")

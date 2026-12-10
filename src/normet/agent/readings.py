@@ -570,6 +570,51 @@ def separability_report(diag: Any, lang: str = "en") -> str:
             if zh
             else "No factual baseline: the residual separability could not be computed."
         )
+    tm = getattr(diag, "thermal_mediation", None)
+    if isinstance(tm, dict) and tm:
+        risk = tm.get("over_adjustment_risk", "unknown")
+        p_val = tm.get("heating_kink_p_value")
+        share = tm.get("hdd_variance_share")
+        if zh:
+            parts = [f"风险={risk}"]
+            if p_val is not None:
+                parts.append(f"HDD 拐点 p={float(p_val):.3g}")
+            if share is not None:
+                parts.append(f"HDD 解释份额={float(share):.3f}")
+            lines.append("")
+            lines.append("温度中介审计（T→E→Y）：" + "，".join(parts))
+        else:
+            parts = [f"risk={risk}"]
+            if p_val is not None:
+                parts.append(f"HDD kink p={float(p_val):.3g}")
+            if share is not None:
+                parts.append(f"HDD share={float(share):.3f}")
+            lines.append("")
+            lines.append("Thermal mediation audit (T -> E -> Y): " + ", ".join(parts))
+    de = getattr(diag, "diurnal_eiv", None)
+    if isinstance(de, dict) and de:
+        sev = de.get("severity", "unknown")
+        t_day = de.get("trend_day_anchor_per_year")
+        t_night = de.get("trend_night_per_year")
+        r2_n = de.get("night_proxy_leakage_r2")
+        if zh:
+            parts = [f"严重度={sev}"]
+            if t_day is not None and t_night is not None:
+                parts.append(
+                    f"午后锚点趋势={float(t_day):+.3g}/年，夜间趋势={float(t_night):+.3g}/年"
+                )
+            if r2_n is not None:
+                parts.append(f"夜间稳定度代理泄漏 R²={float(r2_n):.3f}")
+            lines.append("昼夜 BLH 测量误差审计（EIV）：" + "，".join(parts))
+        else:
+            parts = [f"severity={sev}"]
+            if t_day is not None and t_night is not None:
+                parts.append(
+                    f"day anchor trend={float(t_day):+.3g}/yr, night trend={float(t_night):+.3g}/yr"
+                )
+            if r2_n is not None:
+                parts.append(f"night proxy leakage R^2={float(r2_n):.3f}")
+            lines.append("Diurnal BLH EIV audit: " + ", ".join(parts))
     warns = list(diag.warnings)
     if warns:
         lines.append("")

@@ -129,6 +129,11 @@ class ShellMixin(QMainWindow):
             "External-validation Regression Calibration for noisy reanalysis\n"
             "covariates such as ERA5 BLH (normet.calibrate_met_errors)."
         )
+        act = fm.addAction("Fuse latent &BLH (zero-sonde EIV)…", self.fuse_blh_dialog)
+        act.setToolTip(
+            "Zero-sonde latent BLH RTS Kalman fusion using BLH-independent\n"
+            "stability proxies (normet.fuse_latent_blh)."
+        )
         self.recent_menu = fm.addMenu("Open &Recent")
         self._rebuild_recent_menu()
         fm.addSeparator()

@@ -222,6 +222,8 @@ def world_model_frame(
     *,
     met_head: str = "gam",
     model_backend: str = "separable",
+    background: float | str | None = None,
+    bg_quantile: float = 0.05,
     n_samples: int = 100,
     seed: int = 7_654_321,
     method: str = "auto",
@@ -244,6 +246,8 @@ def world_model_frame(
             met_head=met_head,
             backend=model_backend,
             met_interactions=met_interactions,
+            background=background,
+            bg_quantile=bg_quantile,
             seed=seed,
         ),
     )
@@ -338,6 +342,9 @@ def normalise_path_frame(
     conditional_k: int | None = None,
     n_samples: int = 200,
     log_transform: bool = True,
+    decouple_direct_thermal: bool = False,
+    heating_base_c: float | None = None,
+    include_warm_kink: bool = False,
     n_cores: int | None = None,
     seed: int = 7_654_321,
 ) -> pd.DataFrame:
@@ -355,6 +362,9 @@ def normalise_path_frame(
         n_samples=n_samples,
         log_transform=log_transform,
         compute_full_reference=True,
+        decouple_direct_thermal=decouple_direct_thermal,
+        heating_base_c=heating_base_c,
+        include_warm_kink=include_warm_kink,
         n_cores=n_cores,
         seed=seed,
     )
@@ -396,6 +406,8 @@ def simex_deweather_frame(
     noise_sd: float,
     *,
     noise_mode: str = "multiplicative",
+    error_autocorr: float = 0.0,
+    error_tau_hours: float | None = None,
     extrapolant: str = "quadratic",
     n_sim: int = 8,
     seed: int = 7_654_321,
@@ -409,6 +421,8 @@ def simex_deweather_frame(
         covariates=list(covariates),
         noise_sd={noisy_var: float(noise_sd)},
         noise_mode=noise_mode,
+        error_autocorr=float(error_autocorr),
+        error_tau_hours=error_tau_hours,
         n_sim=int(n_sim),
         extrapolant=extrapolant,
         method="world_model",
@@ -417,6 +431,32 @@ def simex_deweather_frame(
     frame = res.df.copy()
     frame.attrs["simex_summary"] = res.summary()
     return frame
+
+
+def fuse_blh_call(
+    df: pd.DataFrame,
+    blh_col: str = "blh",
+    *,
+    proxy_cols: Sequence[str] | None = None,
+    ws_col: str = "ws",
+    temp_col: str = "t2m",
+    model_type: str = "ridge",
+    kalman_tau_hours: float = 4.0,
+    replace: bool = False,
+) -> Any:
+    """Zero-sonde latent BLH RTS Kalman fusion as one helper (``fuse_latent_blh``)."""
+    from normet import fuse_latent_blh
+
+    return fuse_latent_blh(
+        df,
+        blh_col=blh_col,
+        proxy_cols=list(proxy_cols) if proxy_cols else None,
+        ws_col=ws_col,
+        temp_col=temp_col,
+        model_type=model_type,
+        kalman_tau_hours=float(kalman_tau_hours),
+        replace=bool(replace),
+    )
 
 
 def mediation_audit_call(
@@ -680,6 +720,7 @@ class AnalyseRunMixin(QMainWindow):
                 noisy_var,
                 float(self.simex_noise_spin.value()),
                 noise_mode=self.simex_mode_combo.currentText(),
+                error_autocorr=float(self.simex_autocorr_spin.value()),
                 extrapolant=self.simex_extrap_combo.currentText(),
                 n_sim=int(self.simex_nsim_spin.value()),
                 seed=self.seed_spin.value(),
@@ -712,6 +753,9 @@ class AnalyseRunMixin(QMainWindow):
                 return
             k_val = int(self.path_k_spin.value()) or None
             backend = "lightgbm" if self._is_chronos() else self.backend_combo.currentText()
+            decouple = self.path_decouple_chk.isChecked()
+            base_raw = float(self.path_heating_base_spin.value())
+            heating_base = None if base_raw <= -49.9 else base_raw
             self.runner.submit(
                 "normalise (path conditional)",
                 normalise_path_frame,
@@ -726,6 +770,8 @@ class AnalyseRunMixin(QMainWindow):
                 conditional_k=k_val,
                 n_samples=self.norm_samples.value(),
                 log_transform=self.path_log_chk.isChecked(),
+                decouple_direct_thermal=decouple,
+                heating_base_c=heating_base,
                 n_cores=self._n_cores(self.norm_cores),
                 seed=self.seed_spin.value(),
             )
@@ -761,6 +807,8 @@ class AnalyseRunMixin(QMainWindow):
                 )
                 return
 
+            wm_bg_raw = self.wm_bg_combo.currentText() if hasattr(self, "wm_bg_combo") else "none"
+            wm_bg = None if wm_bg_raw == "none" else wm_bg_raw
             self.runner.submit(
                 "normalise (world model)",
                 world_model_frame,
@@ -769,6 +817,7 @@ class AnalyseRunMixin(QMainWindow):
                 self.df_raw,
                 target,
                 met_covariates,
+                background=wm_bg,
                 n_samples=self.norm_samples.value(),
                 seed=self.seed_spin.value(),
                 method=self.norm_method.currentText(),

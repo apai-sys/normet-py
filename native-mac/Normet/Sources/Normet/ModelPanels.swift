@@ -100,6 +100,21 @@ struct WorldModelPanel: View {
                         value: $model.worldModelSeed, range: 0...9_999_999, step: 1)
                 }
             }
+            FormRow(
+                language.text("Background", "本底扣除"),
+                help: language.text(
+                    "Optional additive background C_bg subtracted before the separable log/power warp (auto minimizes multiplicative residual interaction).",
+                    "在可分离对数/幂变换前扣除的加性本底 C_bg（auto 自动搜索使乘性残差交互最小的本底值）。")
+            ) {
+                Segments(
+                    label: language.text("Background", "本底扣除"),
+                    selection: $model.worldModelBackground,
+                    options: [
+                        ("none", language.text("None", "无")),
+                        ("auto", language.text("Auto", "自动")),
+                        ("quantile", language.text("5% quantile", "5% 分位")),
+                    ])
+            }
             HStack(spacing: 10) {
                 ToggleChip(
                     text: language.text("Meteorological interactions", "气象交互项"),

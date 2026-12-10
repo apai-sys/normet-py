@@ -514,6 +514,8 @@ class Tools:
         example: str | None = None,
         met_head: str | None = None,
         model_backend: str | None = None,
+        background: float | str | dict[str, float | str] | None = None,
+        bg_quantile: float | None = None,
         n_samples: int | None = None,
         paired: bool = True,
         seed: int | None = None,
@@ -531,12 +533,21 @@ class Tools:
             raise ValueError("give the target column(s) to de-weather")
         if not met_vars:
             raise ValueError("give the meteorological covariates to condition on")
+        bg_opt: str | None
+        if background is None:
+            bg_opt = None
+        elif isinstance(background, dict):
+            bg_opt = json.dumps(background)
+        else:
+            bg_opt = str(background)
         argv = ["world-model", self._source(data, example)]
         argv += self._options(
             target=targets,
             met=met_vars,
             met_head=met_head,
             model_backend=model_backend,
+            background=bg_opt,
+            bg_quantile=bg_quantile,
             n_samples=n_samples,
             seed=seed,
         )
@@ -600,6 +611,12 @@ class Tools:
         log_transform: bool = False,
         paired: bool = False,
         compute_full_reference: bool = True,
+        decouple_direct_thermal: bool = False,
+        temp_col: str | None = None,
+        heating_base_c: float | None = None,
+        include_warm_kink: bool = False,
+        cooling_base_c: float | None = None,
+        smooth_degree: int | None = None,
         seed: int | None = None,
         label: str = "",
     ) -> str:
@@ -618,6 +635,10 @@ class Tools:
             conditional_k=conditional_k,
             stratify_by=stratify_by,
             n_samples=n_samples,
+            temp_col=temp_col,
+            heating_base=heating_base_c,
+            cooling_base=cooling_base_c,
+            smooth_degree=smooth_degree,
             seed=seed,
         )
         if log_transform:
@@ -626,6 +647,10 @@ class Tools:
             argv.append("--paired")
         if not compute_full_reference:
             argv.append("--no-full-reference")
+        if decouple_direct_thermal:
+            argv.append("--decouple-direct-thermal")
+        if include_warm_kink:
+            argv.append("--include-warm-kink")
         argv += ["--out", _OUTPUTS["normalise_path"], "--summary-out", "path_summary.txt"]
         return self._start("normalise_path", argv, label)
 
@@ -669,6 +694,8 @@ class Tools:
         example: str | None = None,
         noise_mode: str | None = None,
         diurnal_night_multiplier: float | None = None,
+        error_autocorr: float | None = None,
+        error_tau_hours: float | None = None,
         lambdas: list[float] | None = None,
         n_sim: int | None = None,
         extrapolant: str | None = None,
@@ -693,6 +720,8 @@ class Tools:
             reanalysis_cols=json.dumps(reanalysis_cols) if reanalysis_cols else None,
             noise_mode=noise_mode,
             diurnal_night_multiplier=diurnal_night_multiplier,
+            error_autocorr=error_autocorr,
+            error_tau_hours=error_tau_hours,
             lambdas=",".join(str(x) for x in lambdas) if lambdas else None,
             n_sim=n_sim,
             extrapolant=extrapolant,
@@ -814,6 +843,45 @@ class Tools:
             os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
             res.df.to_csv(dest, index=False)
             return res.summary() + f"\nWrote calibrated table: {dest}"
+        return res.summary()
+
+    def fuse_blh(
+        self,
+        input_path: str,
+        blh_col: str = "blh",
+        proxy_cols: list[str] | None = None,
+        ws_col: str = "ws",
+        temp_col: str = "t2m",
+        model_type: str = "ridge",
+        kalman_tau_hours: float = 4.0,
+        day_noise_fraction: float = 0.15,
+        night_noise_ratio: float | None = None,
+        replace: bool = False,
+        output_col: str | None = None,
+        out_path: str | None = None,
+    ) -> str:
+        """Synchronous zero-sonde latent BLH RTS Kalman fusion."""
+        from normet import fuse_latent_blh
+
+        df = self._table(self.path(input_path))
+        res = fuse_latent_blh(
+            df,
+            blh_col=blh_col,
+            proxy_cols=proxy_cols,
+            ws_col=ws_col,
+            temp_col=temp_col,
+            model_type=model_type,
+            kalman_tau_hours=kalman_tau_hours,
+            day_noise_fraction=day_noise_fraction,
+            night_noise_ratio=night_noise_ratio,
+            output_col=output_col,
+            replace=replace,
+        )
+        if out_path is not None:
+            dest = self.path(out_path, must_exist=False)
+            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+            res.df.to_csv(dest, index=False)
+            return res.summary() + f"\nWrote fused BLH table: {dest}"
         return res.summary()
 
     def start_icn_decompose(

@@ -712,6 +712,8 @@ class NormalisationDiagnostics:
     mc_se_summary: dict[str, float] | None = None
     residual_diagnostics: dict[str, float] | None = None
     counterfactual_diagnostics: dict[str, Any] | None = None
+    thermal_mediation: dict[str, Any] | None = None
+    diurnal_eiv: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
     def summary(self) -> pd.DataFrame:
@@ -738,6 +740,27 @@ class NormalisationDiagnostics:
                 if isinstance(v, dict):
                     continue
                 rows.append((f"cf_{k}", v))
+        if self.thermal_mediation:
+            for k in (
+                "over_adjustment_risk",
+                "heating_base_c",
+                "heating_kink_slope",
+                "heating_kink_p_value",
+                "hdd_variance_share",
+            ):
+                if k in self.thermal_mediation:
+                    rows.append((f"mediation_{k}", self.thermal_mediation[k]))
+        if self.diurnal_eiv:
+            for k in (
+                "severity",
+                "trend_night_minus_day_per_year",
+                "trend_diff_p_value",
+                "day_proxy_leakage_r2",
+                "night_proxy_leakage_r2",
+                "stagnation_divergence_spearman",
+            ):
+                if k in self.diurnal_eiv:
+                    rows.append((f"eiv_{k}", self.diurnal_eiv[k]))
         return pd.DataFrame(rows, columns=["metric", "value"])
 
     def __str__(self) -> str:
@@ -756,6 +779,15 @@ class NormalisationDiagnostics:
             f"NormalisationDiagnostics: WRF(lin)={100 * self.wrf_linear:.1f}%, WRF(nl)={wrf_nl}",
             f"  support={sup}, extrapolation_rate={ext}, overcorrection_flags={self.overcorrection_flags or 'none'}",
         ]
+        if self.thermal_mediation or self.diurnal_eiv:
+            parts: list[str] = []
+            if self.thermal_mediation:
+                parts.append(
+                    f"Trap1_mediation={self.thermal_mediation.get('over_adjustment_risk', 'n/a')}"
+                )
+            if self.diurnal_eiv:
+                parts.append(f"Trap3_eiv={self.diurnal_eiv.get('severity', 'n/a')}")
+            lines.append("  causal_physics: " + ", ".join(parts))
         if self.warnings:
             lines.append("  warnings: " + "; ".join(self.warnings))
         return "\n".join(lines)
@@ -771,6 +803,9 @@ def diagnose_normalisation(
     resample_df: pd.DataFrame | None = None,
     model: object | None = None,
     nonlinear_wrf: bool = True,
+    audit_mediation: bool = True,
+    audit_eiv: bool = True,
+    temp_col: str | None = None,
     seed: int = DEFAULT_SEED,
 ) -> NormalisationDiagnostics:
     """Run meteorological-removal, over-correction, support, and residual audits.
@@ -1011,6 +1046,62 @@ def diagnose_normalisation(
                 seed=seed,
             )
 
+    # Trap 1: Automatic zero-external-data RKD/HDD thermal mediation audit when temperature is present.
+    med_diag: dict[str, Any] | None = None
+    temp_aliases = {"t2m", "temp", "temperature", "air_temp", "tas", "t_2m"}
+    resolved_temp = (
+        temp_col
+        if (temp_col is not None and temp_col in met_al.columns)
+        else next((c for c in inferred if c.lower() in temp_aliases), None)
+    )
+    if audit_mediation and resolved_temp is not None and n >= 40:
+        try:
+            from .mediation import audit_thermal_mediation
+
+            disp_for_med = [
+                c
+                for c in inferred
+                if c != resolved_temp and c.lower() not in {"ssrd", "rh", "d2m", "dewpoint"}
+            ]
+            med_df = met_al[[resolved_temp, *disp_for_med]].reset_index(drop=True)
+            med_df["__obs__"] = y_obs
+            med_df["date"] = norm_al.index.to_numpy()
+            med_res = audit_thermal_mediation(
+                med_df,
+                target="__obs__",
+                temp_col=resolved_temp,
+                dispersion_vars=disp_for_med or None,
+            )
+            med_diag = med_res.to_dict()
+        except Exception:
+            med_diag = None
+
+    # Trap 3: Automatic zero-external-data diurnal CBL vs SBL EIV leakage audit on sub-daily records.
+    eiv_diag: dict[str, Any] | None = None
+    if audit_eiv and n >= 48:
+        hrs = pd.DatetimeIndex(norm_al.index).hour.to_numpy()
+        if (
+            int(np.isin(hrs, [13, 14, 15, 16]).sum()) >= 15
+            and int(np.isin(hrs, [22, 23, 0, 1, 2, 3, 4, 5]).sum()) >= 15
+        ):
+            try:
+                from .eiv import audit_diurnal_eiv
+
+                blh_c = next((c for c in inferred if c.lower() in {"blh", "pblh"}), "blh")
+                ws_c = next((c for c in inferred if c.lower() in {"ws", "wind_speed"}), "ws")
+                eiv_res = audit_diurnal_eiv(
+                    norm_al,
+                    met_al,
+                    normalised_col=normalised_col,
+                    observed_col=observed_col,
+                    blh_col=blh_c,
+                    ws_col=ws_c,
+                    temp_col=resolved_temp or "t2m",
+                )
+                eiv_diag = eiv_res.to_dict()
+            except Exception:
+                eiv_diag = None
+
     warn_list: list[str] = []
     if np.isfinite(wrf_lin) and wrf_lin < 0.5:
         warn_list.append(
@@ -1076,6 +1167,21 @@ def diagnose_normalisation(
                 f"Upper-boundary saturation rate is {100 * ceiling_rate:.1f}% (> 10%); "
                 "ceiling clipping weakens disturbance separability."
             )
+    if med_diag is not None and med_diag.get("over_adjustment_risk") in ("high", "moderate"):
+        warn_list.append(
+            f"Trap 1 thermal-mediation risk is {med_diag['over_adjustment_risk']} "
+            f"(heating kink p={float(med_diag['heating_kink_p_value']):.3g}, "
+            f"base={float(med_diag['heating_base_c']):.1f} C): full temperature resampling "
+            "may over-adjust T -> E -> Y emissions; consider normalise_path_conditional()."
+        )
+    if eiv_diag is not None and eiv_diag.get("severity") in ("high", "moderate"):
+        warn_list.append(
+            f"Trap 3 nocturnal BLH EIV leakage severity is {eiv_diag['severity']} "
+            f"(night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs "
+            f"day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider "
+            "add_met_physics_features(include_stability=True), fuse_latent_blh(), "
+            "calibrate_met_errors(), or simex_deweather()."
+        )
 
     return NormalisationDiagnostics(
         wrf_linear=float(wrf_lin),
@@ -1092,5 +1198,7 @@ def diagnose_normalisation(
         mc_se_summary=mc_se_summary,
         residual_diagnostics=residual_diag,
         counterfactual_diagnostics=cf_diag,
+        thermal_mediation=med_diag,
+        diurnal_eiv=eiv_diag,
         warnings=warn_list,
     )
