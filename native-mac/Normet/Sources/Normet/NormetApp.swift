@@ -8,6 +8,22 @@ struct NormetApp: App {
     /// render. Read once, before the window exists.
     private static let options = LaunchOptions()
 
+    init() {
+        // A bare SwiftPM binary starts as background-only unless promoted to `.regular`,
+        // matching CumeApp so its window comes to the front and appears in the Dock.
+        NSApplication.shared.setActivationPolicy(.regular)
+        if let icon = Self.dockIcon() {
+            NSApplication.shared.applicationIconImage = icon
+        }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    private static func dockIcon() -> NSImage? {
+        guard EngineConfig.bundled == nil,
+              let root = EngineConfig.checkoutAroundExecutable else { return nil }
+        return NSImage(contentsOfFile: root + "/packaging/assets/normet.icns")
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
