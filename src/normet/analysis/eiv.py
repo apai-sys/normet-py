@@ -1789,6 +1789,44 @@ def _rts_kalman_smooth_1d(
     phis = np.zeros(n, dtype=np.float64)
 
     sig_v = max(float(signal_var), 1e-8)
+    from ..core.rust_accel import load_rust
+
+    rs = load_rust()
+    if rs is not None and n > 0:
+        if tau_hours > 0.0:
+            valid_dt = np.isfinite(dt_hours) & (dt_hours > 0.0) & (dt_hours <= 24.0)
+            phis = np.where(
+                valid_dt, np.exp(-np.where(valid_dt, dt_hours, 0.0) / float(tau_hours)), 0.0
+            )
+            phis[0] = 0.0
+        else:
+            phis = np.zeros(n, dtype=np.float64)
+        q_vars = np.maximum(0.0, (1.0 - phis * phis) * sig_v)
+        q_vars[0] = sig_v
+        a_sm, p_sm = rs.rts_kalman_1d(
+            np.ascontiguousarray(r_obs, dtype=np.float64),
+            np.ascontiguousarray(obs_var, dtype=np.float64),
+            np.ascontiguousarray(phis, dtype=np.float64),
+            np.ascontiguousarray(q_vars, dtype=np.float64),
+            0.0,
+            sig_v,
+        )
+        # Forward Kalman gains K_t = P_{t|t-1} / (P_{t|t-1} + R_t) for diagnostic reporting.
+        a_sm_arr = np.asarray(a_sm, dtype=np.float64)
+        p_sm_arr = np.asarray(p_sm, dtype=np.float64)
+        gains = np.zeros(n, dtype=np.float64)
+        p_prev = sig_v
+        for t in range(n):
+            p_p = sig_v if t == 0 else max(phis[t] * phis[t] * p_prev + q_vars[t], 1e-12)
+            r_t = float(obs_var[t])
+            if np.isfinite(r_obs[t]) and np.isfinite(r_t) and r_t > 0.0:
+                k_t = p_p / (p_p + r_t)
+                gains[t] = k_t
+                p_prev = max((1.0 - k_t) * p_p, 1e-12)
+            else:
+                p_prev = p_p
+        return a_sm_arr, p_sm_arr, gains
+
     for t in range(n):
         if t == 0 or tau_hours <= 0.0:
             phi_t = 0.0

@@ -18,10 +18,20 @@
 
 pub mod angles;
 pub mod crps;
+pub mod fast_ops;
+pub mod tree_marginal;
 pub mod trend;
 
 pub use angles::{angle_distance_matrix, angle_distance_matrix_chunked, AngleError};
 pub use crps::{crps_rows, crps_rows_chunked, CrpsError, CrpsScratch, NUMPY1_REDUCE_CHUNK};
+pub use fast_ops::{
+    block_bootstrap_ols_moving, block_bootstrap_ols_residual, knn_l2_indices, mann_kendall_s,
+    rts_kalman_1d,
+};
+pub use tree_marginal::{
+    batch_tree_predict, batch_tree_predict_resampled, exact_tree_normalise,
+    exact_tree_normalise_multi, exact_tree_pdp_one, exact_tree_rolling, TreeEnsemble,
+};
 pub use trend::{theil_sen_interval, TheilSenError, TheilSenInterval};
 
 #[doc(hidden)]

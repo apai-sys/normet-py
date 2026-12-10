@@ -1061,6 +1061,19 @@ def _build_knn_indices(
         return out, (counts if need_counts else None)
 
     k_eff = min(k_target, n_pool)
+    from ..core.rust_accel import load_rust
+
+    rs = load_rust()
+    if rs is not None and n_rows * n_pool <= 200_000_000:
+        idx = np.asarray(
+            rs.knn_l2_indices(
+                np.ascontiguousarray(z_df, dtype=np.float64),
+                np.ascontiguousarray(z_pool, dtype=np.float64),
+                int(k_eff),
+            ),
+            dtype=np.int64,
+        )
+        return idx.reshape(n_rows, k_eff), None
     tree = cKDTree(z_pool)
     _, loc = tree.query(z_df, k=k_eff)
     return np.asarray(loc, dtype=np.int64).reshape(n_rows, k_eff), None
@@ -2588,12 +2601,66 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         or _cfg.control_variates
         or _cfg.batch_size is not None
     )
+
+    from ..core.rust_accel import (
+        extract_tree_ensemble,
+        load_rust,
+        rust_batch_predict_resampled,
+        rust_exact_normalise,
+    )
+    from ..model.predict import ml_predict as _orig_ml_predict
+
+    _rust_ok = ml_predict is _orig_ml_predict and load_rust() is not None
+
+    def _try_rust_exact_tree() -> pd.DataFrame | None:
+        if not _rust_ok or is_log_arith or _cfg.return_quantiles or _cfg.return_discretisation_band:
+            return None
+        ens = extract_tree_ensemble(model)
+        if ens is None:
+            return None
+        x_mat = ens.prepare_matrix(df)
+        w_mat = ens.prepare_matrix(resample_df)
+        if x_mat is None or w_mat is None:
+            return None
+        res_set = set(variables_resample)
+        is_res = np.array([1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8)
+        preds = rust_exact_normalise(ens, x_mat, w_mat, is_res)
+        if preds is None:
+            return None
+        obs_raw = df["value"].to_numpy(dtype=float)
+        obs_vals = np.expm1(obs_raw) if _cfg.log_transform else obs_raw
+        df_one = pd.DataFrame(
+            {
+                "date": df["date"].to_numpy(),
+                "observed": obs_vals,
+                "normalised": preds,
+            }
+        )
+        df_out = df_one.groupby("date", as_index=True)[["observed", "normalised"]].mean()
+        if is_log_geom:
+            df_out["normalised"] = np.expm1(df_out["normalised"].to_numpy(dtype=float))
+        df_out = _attach_paired_columns(
+            df_out,
+            df,
+            model,
+            _cfg,
+            phi=phi,
+            paired_mode=paired_mode,
+            is_log_arith=is_log_arith,
+            is_log_geom=is_log_geom,
+            n_cores_eff=n_cores_eff,
+        )
+        return df_out
+
     if _cfg.method in ("fast", "quantized"):
         if mc_only_reasons:
             raise ConfigError(
                 f"`method={_cfg.method!r}` cannot be combined with "
                 f"{', '.join(mc_only_reasons)}; use method='mc' (or method='auto')."
             )
+        exact_df = _try_rust_exact_tree()
+        if exact_df is not None:
+            return exact_df
         return _normalise_quantized_fast(
             df,
             resample_df,
@@ -2608,6 +2675,9 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         )
 
     if _cfg.method == "auto" and not mc_only_reasons and not mc_soft_flags:
+        exact_df = _try_rust_exact_tree()
+        if exact_df is not None:
+            return exact_df
         return _normalise_quantized_fast(
             df,
             resample_df,
@@ -2620,6 +2690,95 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             is_log_geom=is_log_geom,
             n_cores_eff=n_cores_eff,
         )
+
+    # Fast Safe-Rust parallel batch MC / conditional-k evaluator (preserves exact RNG indices!).
+    if (
+        _rust_ok
+        and _cfg.aggregate
+        and not _cfg.return_quantiles
+        and not _cfg.control_variates
+        and len(draws) == 1
+        and not df["date"].duplicated().any()
+    ):
+        ens = extract_tree_ensemble(model)
+        if ens is not None:
+            stream0, cols0, pool0 = draws[0]
+            x_mat = ens.prepare_matrix(df)
+            w_mat = ens.prepare_matrix(pool0)
+            if x_mat is not None and w_mat is not None:
+                res_set = set(cols0)
+                is_res = np.array(
+                    [1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8
+                )
+                n_r = len(df)
+                n_s = int(_cfg.n_samples)
+                idx_mat = np.empty((n_r, n_s), dtype=np.int64)
+                p_strata0 = pool_strata_map.get(stream0)
+                z_pool0 = z_pool_map.get(stream0) if z_pool_map is not None else None
+                knn0 = knn_map.get(stream0)
+                for d_i, seed_i in enumerate(random_seeds):
+                    idx_mat[:, d_i] = _draw_sample_indices(
+                        stream0,
+                        int(seed_i),
+                        base_seed=int(_cfg.seed),
+                        sample_pos=d_i,
+                        n_pool=len(pool0),
+                        n_rows=n_r,
+                        replace=bool(_cfg.replace),
+                        sampling=str(_cfg.sampling),
+                        df_strata=df_strata,
+                        p_strata=p_strata0,
+                        block_hours=_cfg.block_hours,
+                        block_mode=str(_cfg.block_mode),
+                        z_pool=z_pool0,
+                        knn_spec=knn0,
+                        cycle_cache=draw_cycle_cache,
+                    )
+                if is_log_arith:
+                    bt_mode = 3 if _cfg.back_transform == "smearing" else 1
+                elif is_log_geom:
+                    bt_mode = 2
+                else:
+                    bt_mode = 0
+                rust_out = rust_batch_predict_resampled(
+                    ens,
+                    x_mat,
+                    w_mat,
+                    is_res,
+                    idx_mat,
+                    back_transform_mode=bt_mode,
+                    smearing_factor=float(phi),
+                )
+                if rust_out is not None:
+                    means_r, stds_r = rust_out
+                    obs_raw = df["value"].to_numpy(dtype=float)
+                    obs_vals = np.expm1(obs_raw) if _cfg.log_transform else obs_raw
+                    df_out = pd.DataFrame(
+                        {"observed": obs_vals, "normalised": means_r},
+                        index=pd.Index(df["date"].to_numpy(), name="date"),
+                    ).sort_index()
+                    if _cfg.return_mc_se:
+                        se_vals = (
+                            stds_r / np.sqrt(float(n_s))
+                            if n_s >= 2
+                            else np.full(n_r, np.nan, dtype=float)
+                        )
+                        se_series = pd.Series(
+                            se_vals, index=pd.Index(df["date"].to_numpy(), name="date")
+                        ).sort_index()
+                        df_out["mc_se"] = se_series
+                    df_out = _attach_paired_columns(
+                        df_out,
+                        df,
+                        model,
+                        _cfg,
+                        phi=phi,
+                        paired_mode=paired_mode,
+                        is_log_arith=is_log_arith,
+                        is_log_geom=is_log_geom,
+                        n_cores_eff=n_cores_eff,
+                    )
+                    return df_out
 
     # Resolve the effective batch size. None -> auto-derive from the data
     # footprint (normet-R's heuristic: as many resampled copies of `df` as fit

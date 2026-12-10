@@ -7,5 +7,6 @@ license = "MIT"
 description = "Pure-Rust numerical kernels shared by the normet Python and R packages"
 
 [dependencies]
+rayon = "1.12"
 
 [dev-dependencies]

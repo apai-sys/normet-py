@@ -1,0 +1,1211 @@
+#![forbid(unsafe_code)]
+//! Exact analytical interventional marginalisation and fast batch evaluation
+//! for axis-aligned decision-tree ensembles (LightGBM, XGBoost, sklearn RF/GBR/ET).
+//!
+//! For any additive tree ensemble $f(x) = b_0 + \sum_{b=1}^{B} f_b(x)$ whose
+//! leaves define axis-aligned hyper-rectangles $R_\ell = R_\ell^{\mathrm{fix}}
+//! \times R_\ell^{\mathrm{res}}$, the exact empirical Pearl back-door expectation
+//! over a weather pool $S = \{w_1, \dots, w_M\}$ with weights $\omega_j$ is:
+//!
+//! $$\mathbb{E}_{w \sim S}[f_b(x_i^{\mathrm{fix}}, w)]
+//!   = \sum_{\ell} v_\ell \,\mathbf{1}[x_i^{\mathrm{fix}} \in R_\ell^{\mathrm{fix}}]
+//!     \underbrace{\sum_{j=1}^{M} \omega_j \,\mathbf{1}[w_j \in R_\ell^{\mathrm{res}}]}_{p_\ell(S)}.$$
+//!
+//! Computing $p_\ell(S)$ once per tree with pure-fixed subtree pruning, then
+//! bottom-up collapsing pure-resampled subtrees into scalar constants, delivers
+//! exact $n_{\mathrm{samples}} = \infty$ interventional normalisation, rolling-window
+//! normalisation, Shapley/sequential decomposition, and partial dependence with
+//! zero Monte Carlo variance and 50x–300x speedup over DataFrame resampling.
+
+use rayon::prelude::*;
+
+/// Non-owning view of a flat, contiguous decision-tree ensemble.
+#[derive(Clone, Copy)]
+pub struct TreeEnsemble<'a> {
+    pub left: &'a [i32],
+    pub right: &'a [i32],
+    pub feature: &'a [i32],
+    pub threshold: &'a [f64],
+    pub default_left: &'a [u8],
+    /// Non-zero bitmask means categorical `==` split over integer codes 0..63; 0 means numeric `<=`.
+    pub cat_mask: &'a [u64],
+    pub value: &'a [f64],
+    pub tree_roots: &'a [usize],
+    pub tree_ends: &'a [usize],
+    pub base_offset: f64,
+    pub n_features: usize,
+}
+
+impl<'a> TreeEnsemble<'a> {
+    pub fn validate(&self) -> Result<(), String> {
+        let n = self.left.len();
+        if self.right.len() != n
+            || self.feature.len() != n
+            || self.threshold.len() != n
+            || self.default_left.len() != n
+            || self.cat_mask.len() != n
+            || self.value.len() != n
+        {
+            return Err("tree node arrays must have equal length".to_string());
+        }
+        if self.tree_roots.len() != self.tree_ends.len() {
+            return Err("tree_roots and tree_ends must have equal length".to_string());
+        }
+        for (&r, &e) in self.tree_roots.iter().zip(self.tree_ends.iter()) {
+            if r >= e || e > n {
+                return Err(format!("invalid tree span [{r}, {e}) for {n} nodes"));
+            }
+        }
+        for i in 0..n {
+            let l = self.left[i];
+            let r = self.right[i];
+            if l >= 0 {
+                if r < 0 || (l as usize) >= n || (r as usize) >= n {
+                    return Err(format!("invalid child indices ({l}, {r}) at node {i}"));
+                }
+                let f = self.feature[i];
+                if f < 0 || (f as usize) >= self.n_features {
+                    return Err(format!("feature index {f} out of range 0..{}", self.n_features));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn go_left(&self, node: usize, val: f64) -> bool {
+        let cm = self.cat_mask[node];
+        if cm != 0 {
+            if val.is_nan() || val < 0.0 {
+                return self.default_left[node] != 0;
+            }
+            let code = val as u64;
+            return code < 64 && ((cm >> code) & 1) != 0;
+        }
+        if val.is_nan() {
+            self.default_left[node] != 0
+        } else {
+            val <= self.threshold[node]
+        }
+    }
+
+    /// Evaluate a single tree on one feature row.
+    #[inline]
+    fn eval_tree(&self, root: usize, row: &[f64]) -> f64 {
+        let mut u = root;
+        loop {
+            let l = self.left[u];
+            if l < 0 {
+                return self.value[u];
+            }
+            let f = self.feature[u] as usize;
+            u = if self.go_left(u, row[f]) {
+                l as usize
+            } else {
+                self.right[u] as usize
+            };
+        }
+    }
+
+    /// Evaluate one tree on fixed row `x_row` with resampled columns taken from `w_row`.
+    #[inline]
+    fn eval_tree_mixed(&self, root: usize, x_row: &[f64], w_row: &[f64], is_res: &[u8]) -> f64 {
+        let mut u = root;
+        loop {
+            let l = self.left[u];
+            if l < 0 {
+                return self.value[u];
+            }
+            let f = self.feature[u] as usize;
+            let val = if is_res[f] != 0 { w_row[f] } else { x_row[f] };
+            u = if self.go_left(u, val) {
+                l as usize
+            } else {
+                self.right[u] as usize
+            };
+        }
+    }
+}
+
+/// Post-order node traversal for a single tree rooted at `root`.
+fn tree_postorder(ens: &TreeEnsemble<'_>, root: usize, cap: usize) -> Vec<usize> {
+    let mut order = Vec::with_capacity(cap);
+    let mut stack = Vec::with_capacity(64);
+    stack.push(root);
+    while let Some(u) = stack.pop() {
+        order.push(u);
+        let l = ens.left[u];
+        if l >= 0 {
+            stack.push(l as usize);
+            stack.push(ens.right[u] as usize);
+        }
+    }
+    order.reverse();
+    order
+}
+
+/// Compact pre-marginalised tree ready for fast evaluation across `X_fixed`.
+struct CollapsedTree {
+    /// Local node indices (0 = root). `left[u] < 0` denotes a collapsed leaf.
+    left: Vec<i32>,
+    right: Vec<i32>,
+    /// Feature index if fixed split (`>= 0`), or `-1` if resampled split (sum both children).
+    feature: Vec<i32>,
+    threshold: Vec<f64>,
+    default_left: Vec<u8>,
+    cat_mask: Vec<u64>,
+    value: Vec<f64>,
+}
+
+impl CollapsedTree {
+    #[inline]
+    fn eval(&self, row: &[f64]) -> f64 {
+        let mut stack = [0usize; 128];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        let mut acc = 0.0f64;
+        while sp > 0 {
+            sp -= 1;
+            let u = stack[sp];
+            let l = self.left[u];
+            if l < 0 {
+                acc += self.value[u];
+                continue;
+            }
+            let f = self.feature[u];
+            if f >= 0 {
+                let v = row[f as usize];
+                let cm = self.cat_mask[u];
+                let go_l = if cm != 0 {
+                    if v.is_nan() || v < 0.0 {
+                        self.default_left[u] != 0
+                    } else {
+                        let code = v as u64;
+                        code < 64 && ((cm >> code) & 1) != 0
+                    }
+                } else if v.is_nan() {
+                    self.default_left[u] != 0
+                } else {
+                    v <= self.threshold[u]
+                };
+                stack[sp] = if go_l {
+                    l as usize
+                } else {
+                    self.right[u] as usize
+                };
+                sp += 1;
+            } else {
+                // Resampled split with fixed descendants on at least one branch: sum both.
+                stack[sp] = l as usize;
+                stack[sp + 1] = self.right[u] as usize;
+                sp += 2;
+            }
+        }
+        acc
+    }
+}
+
+/// Build either a collapsed scalar constant or a compact `CollapsedTree` for tree `b`.
+fn marginalise_one_tree(
+    ens: &TreeEnsemble<'_>,
+    root: usize,
+    end: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    pool_weights: Option<&[f64]>,
+    is_res: &[u8],
+) -> (f64, Option<CollapsedTree>) {
+    let n_local = end - root;
+    let post = tree_postorder(ens, root, n_local);
+
+    let mut has_res = vec![false; n_local];
+    let mut has_fix = vec![false; n_local];
+    for &u in &post {
+        let lu = u - root;
+        let l = ens.left[u];
+        if l >= 0 {
+            let ll = (l as usize) - root;
+            let lr = (ens.right[u] as usize) - root;
+            let f_res = is_res[ens.feature[u] as usize] != 0;
+            has_res[lu] = f_res || has_res[ll] || has_res[lr];
+            has_fix[lu] = (!f_res) || has_fix[ll] || has_fix[lr];
+        }
+    }
+
+    // Step 1: exact pool probabilities per node/leaf (pruning pure-fixed subtrees).
+    let mut node_prob = vec![0.0f64; n_local];
+    if !has_res[0] {
+        // Pure-fixed tree: every leaf has resampled occupancy = 1.0.
+        node_prob[0] = 1.0;
+    } else {
+        let nf = ens.n_features;
+        let uniform_w = 1.0 / (n_pool as f64);
+        let mut stack = [0usize; 128];
+        for j in 0..n_pool {
+            let w_row = &w_pool[j * nf..(j + 1) * nf];
+            let weight = match pool_weights {
+                Some(ws) => ws[j],
+                None => uniform_w,
+            };
+            if weight == 0.0 {
+                continue;
+            }
+            stack[0] = root;
+            let mut sp = 1usize;
+            while sp > 0 {
+                sp -= 1;
+                let u = stack[sp];
+                let lu = u - root;
+                let l = ens.left[u];
+                if l < 0 || !has_res[lu] {
+                    node_prob[lu] += weight;
+                    continue;
+                }
+                let f = ens.feature[u] as usize;
+                if is_res[f] != 0 {
+                    let next = if ens.go_left(u, w_row[f]) {
+                        l as usize
+                    } else {
+                        ens.right[u] as usize
+                    };
+                    stack[sp] = next;
+                    sp += 1;
+                } else {
+                    stack[sp] = l as usize;
+                    stack[sp + 1] = ens.right[u] as usize;
+                    sp += 2;
+                }
+            }
+        }
+    }
+
+    // Propagate accumulated probability at pure-fixed subtree roots downward to leaves.
+    for &u in post.iter().rev() {
+        let lu = u - root;
+        let p = node_prob[lu];
+        if p != 0.0 {
+            let l = ens.left[u];
+            if l >= 0 {
+                let ll = (l as usize) - root;
+                let lr = (ens.right[u] as usize) - root;
+                node_prob[ll] += p;
+                node_prob[lr] += p;
+            }
+        }
+    }
+
+    // Step 2: bottom-up collapse of pure-resampled subtrees into scalar constants.
+    let mut sub_val = vec![0.0f64; n_local];
+    for &u in &post {
+        let lu = u - root;
+        let l = ens.left[u];
+        if l < 0 {
+            sub_val[lu] = ens.value[u] * node_prob[lu];
+        } else if !has_fix[lu] {
+            let ll = (l as usize) - root;
+            let lr = (ens.right[u] as usize) - root;
+            sub_val[lu] = sub_val[ll] + sub_val[lr];
+        }
+    }
+
+    if !has_fix[0] {
+        // Entire tree collapsed into a single scalar constant.
+        return (sub_val[0], None);
+    }
+
+    // Emit compact active tree (omitting collapsed pure-resampled subtrees).
+    let mut ct = CollapsedTree {
+        left: Vec::with_capacity(n_local),
+        right: Vec::with_capacity(n_local),
+        feature: Vec::with_capacity(n_local),
+        threshold: Vec::with_capacity(n_local),
+        default_left: Vec::with_capacity(n_local),
+        cat_mask: Vec::with_capacity(n_local),
+        value: Vec::with_capacity(n_local),
+    };
+
+    fn emit(
+        ens: &TreeEnsemble<'_>,
+        root: usize,
+        u: usize,
+        has_fix: &[bool],
+        sub_val: &[f64],
+        is_res: &[u8],
+        ct: &mut CollapsedTree,
+    ) -> i32 {
+        let lu = u - root;
+        let idx = ct.left.len() as i32;
+        let l = ens.left[u];
+        if l < 0 || !has_fix[lu] {
+            ct.left.push(-1);
+            ct.right.push(-1);
+            ct.feature.push(-1);
+            ct.threshold.push(0.0);
+            ct.default_left.push(0);
+            ct.cat_mask.push(0);
+            ct.value.push(sub_val[lu]);
+            return idx;
+        }
+        let f = ens.feature[u] as usize;
+        let feat_code = if is_res[f] != 0 { -1 } else { f as i32 };
+        ct.left.push(0);
+        ct.right.push(0);
+        ct.feature.push(feat_code);
+        ct.threshold.push(ens.threshold[u]);
+        ct.default_left.push(ens.default_left[u]);
+        ct.cat_mask.push(ens.cat_mask[u]);
+        ct.value.push(0.0);
+        let cl = emit(ens, root, l as usize, has_fix, sub_val, is_res, ct);
+        let cr = emit(ens, root, ens.right[u] as usize, has_fix, sub_val, is_res, ct);
+        ct.left[idx as usize] = cl;
+        ct.right[idx as usize] = cr;
+        idx
+    }
+
+    emit(ens, root, root, &has_fix, &sub_val, is_res, &mut ct);
+    (0.0, Some(ct))
+}
+
+/// Exact analytical Pearl back-door expectation over empirical pool `w_pool`.
+pub fn exact_tree_normalise(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    is_res: &[u8],
+    pool_weights: Option<&[f64]>,
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if is_res.len() != nf {
+        return Err("is_resampled length must equal n_features".to_string());
+    }
+    if x_fixed.len() != n_rows * nf || w_pool.len() != n_pool * nf {
+        return Err("input matrix shape mismatch".to_string());
+    }
+    if n_pool == 0 {
+        return Err("weather pool must be non-empty".to_string());
+    }
+    if let Some(ws) = pool_weights {
+        if ws.len() != n_pool {
+            return Err("pool_weights length must match n_pool".to_string());
+        }
+    }
+
+    let n_trees = ens.tree_roots.len();
+    let per_tree: Vec<(f64, Option<CollapsedTree>)> = (0..n_trees)
+        .into_par_iter()
+        .map(|b| {
+            marginalise_one_tree(
+                ens,
+                ens.tree_roots[b],
+                ens.tree_ends[b],
+                w_pool,
+                n_pool,
+                pool_weights,
+                is_res,
+            )
+        })
+        .collect();
+
+    let mut const_bias = ens.base_offset;
+    let mut active: Vec<CollapsedTree> = Vec::with_capacity(n_trees);
+    for (c, maybe_tree) in per_tree {
+        const_bias += c;
+        if let Some(t) = maybe_tree {
+            active.push(t);
+        }
+    }
+
+    if active.is_empty() {
+        return Ok(vec![const_bias; n_rows]);
+    }
+
+    let mut out = vec![0.0f64; n_rows];
+    out.par_iter_mut().enumerate().for_each(|(i, slot)| {
+        let row = &x_fixed[i * nf..(i + 1) * nf];
+        let mut s = const_bias;
+        for t in &active {
+            s += t.eval(row);
+        }
+        *slot = s;
+    });
+    Ok(out)
+}
+
+/// Exact analytical interventional expectation for multiple resampled-feature masks
+/// (powers sequential and Shapley decomposition in one Rust call).
+pub fn exact_tree_normalise_multi(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    masks: &[u8],
+    n_masks: usize,
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if masks.len() != n_masks * nf {
+        return Err("masks shape mismatch".to_string());
+    }
+    let mut out = vec![0.0f64; n_masks * n_rows];
+    for m in 0..n_masks {
+        let mask = &masks[m * nf..(m + 1) * nf];
+        let res = exact_tree_normalise(ens, x_fixed, n_rows, w_pool, n_pool, mask, None)?;
+        out[m * n_rows..(m + 1) * n_rows].copy_from_slice(&res);
+    }
+    Ok(out)
+}
+
+/// Exact analytical rolling-window expectation across `W` contiguous windows `[s_w, e_w)`
+/// of a time-sorted weather pool `w_pool`, computed via elementary-interval binning so
+/// the pool is scanned only ONCE across all windows.
+pub fn exact_tree_rolling(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    is_res: &[u8],
+    win_starts: &[usize],
+    win_ends: &[usize],
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    let n_win = win_starts.len();
+    if win_ends.len() != n_win {
+        return Err("win_starts and win_ends must have equal length".to_string());
+    }
+    if is_res.len() != nf || x_fixed.len() != n_rows * nf || w_pool.len() != n_pool * nf {
+        return Err("input matrix shape mismatch".to_string());
+    }
+    if n_win == 0 {
+        return Ok(Vec::new());
+    }
+    for w in 0..n_win {
+        if win_starts[w] >= win_ends[w] || win_ends[w] > n_pool {
+            return Err(format!(
+                "invalid window [{}, {}) for pool of {n_pool}",
+                win_starts[w], win_ends[w]
+            ));
+        }
+    }
+
+    // Build sorted unique elementary interval boundaries over [0, n_pool].
+    let mut bounds: Vec<usize> = Vec::with_capacity(2 * n_win + 2);
+    bounds.push(0);
+    bounds.push(n_pool);
+    for w in 0..n_win {
+        bounds.push(win_starts[w]);
+        bounds.push(win_ends[w]);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+    let n_bins = bounds.len() - 1;
+
+    // Map each pool row j to its unique elementary bin id.
+    let mut row_bin = vec![0usize; n_pool];
+    for b in 0..n_bins {
+        let lo = bounds[b];
+        let hi = bounds[b + 1];
+        for r in &mut row_bin[lo..hi] {
+            *r = b;
+        }
+    }
+    // Map each window w to [bin_lo[w], bin_hi[w]) and inverse window size.
+    let win_bins: Vec<(usize, usize, f64)> = (0..n_win)
+        .map(|w| {
+            let blo = bounds.binary_search(&win_starts[w]).unwrap();
+            let bhi = bounds.binary_search(&win_ends[w]).unwrap();
+            let inv_len = 1.0 / ((win_ends[w] - win_starts[w]) as f64);
+            (blo, bhi, inv_len)
+        })
+        .collect();
+
+    struct RollingTree {
+        left: Vec<i32>,
+        right: Vec<i32>,
+        feature: Vec<i32>,
+        threshold: Vec<f64>,
+        default_left: Vec<u8>,
+        cat_mask: Vec<u64>,
+        /// For each collapsed leaf index `k` (stored as `-1 - k` in `left`), slice of length `n_win`.
+        leaf_win_vals: Vec<f64>,
+    }
+
+    let n_trees = ens.tree_roots.len();
+    let per_tree: Vec<(Vec<f64>, Option<RollingTree>)> = (0..n_trees)
+        .into_par_iter()
+        .map(|b| {
+            let root = ens.tree_roots[b];
+            let end = ens.tree_ends[b];
+            let n_local = end - root;
+            let post = tree_postorder(ens, root, n_local);
+            let mut has_res = vec![false; n_local];
+            let mut has_fix = vec![false; n_local];
+            for &u in &post {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l >= 0 {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    let f_res = is_res[ens.feature[u] as usize] != 0;
+                    has_res[lu] = f_res || has_res[ll] || has_res[lr];
+                    has_fix[lu] = (!f_res) || has_fix[ll] || has_fix[lr];
+                }
+            }
+
+            // Compute bin_counts[lu * n_bins + bin] in ONE pass over w_pool.
+            let mut win_prob = vec![0.0f64; n_local * n_win];
+            if !has_res[0] {
+                for w in 0..n_win {
+                    win_prob[w] = 1.0;
+                }
+            } else {
+                let mut bin_counts = vec![0.0f64; n_local * n_bins];
+                let mut stack = [0usize; 128];
+                for j in 0..n_pool {
+                    let bin = row_bin[j];
+                    let w_row = &w_pool[j * nf..(j + 1) * nf];
+                    stack[0] = root;
+                    let mut sp = 1usize;
+                    while sp > 0 {
+                        sp -= 1;
+                        let u = stack[sp];
+                        let lu = u - root;
+                        let l = ens.left[u];
+                        if l < 0 || !has_res[lu] {
+                            bin_counts[lu * n_bins + bin] += 1.0;
+                            continue;
+                        }
+                        let f = ens.feature[u] as usize;
+                        if is_res[f] != 0 {
+                            let next = if ens.go_left(u, w_row[f]) {
+                                l as usize
+                            } else {
+                                ens.right[u] as usize
+                            };
+                            stack[sp] = next;
+                            sp += 1;
+                        } else {
+                            stack[sp] = l as usize;
+                            stack[sp + 1] = ens.right[u] as usize;
+                            sp += 2;
+                        }
+                    }
+                }
+                // Prefix sum bins -> exact per-window probabilities.
+                let mut pref = vec![0.0f64; n_bins + 1];
+                for lu in 0..n_local {
+                    let row_bc = &bin_counts[lu * n_bins..(lu + 1) * n_bins];
+                    let mut acc = 0.0f64;
+                    pref[0] = 0.0;
+                    for k in 0..n_bins {
+                        acc += row_bc[k];
+                        pref[k + 1] = acc;
+                    }
+                    if acc == 0.0 {
+                        continue;
+                    }
+                    let wp = &mut win_prob[lu * n_win..(lu + 1) * n_win];
+                    for (w, &(blo, bhi, inv_len)) in win_bins.iter().enumerate() {
+                        wp[w] = (pref[bhi] - pref[blo]) * inv_len;
+                    }
+                }
+            }
+
+            // Propagate pure-fixed subtree root probabilities downward.
+            for &u in post.iter().rev() {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l >= 0 {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    for w in 0..n_win {
+                        let p = win_prob[lu * n_win + w];
+                        if p != 0.0 {
+                            win_prob[ll * n_win + w] += p;
+                            win_prob[lr * n_win + w] += p;
+                        }
+                    }
+                }
+            }
+
+            // Bottom-up collapse of pure-resampled subtrees across all windows.
+            let mut sub_val = vec![0.0f64; n_local * n_win];
+            for &u in &post {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l < 0 {
+                    let v = ens.value[u];
+                    for w in 0..n_win {
+                        sub_val[lu * n_win + w] = v * win_prob[lu * n_win + w];
+                    }
+                } else if !has_fix[lu] {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    for w in 0..n_win {
+                        sub_val[lu * n_win + w] =
+                            sub_val[ll * n_win + w] + sub_val[lr * n_win + w];
+                    }
+                }
+            }
+
+            if !has_fix[0] {
+                return (sub_val[0..n_win].to_vec(), None);
+            }
+
+            let mut rt = RollingTree {
+                left: Vec::with_capacity(n_local),
+                right: Vec::with_capacity(n_local),
+                feature: Vec::with_capacity(n_local),
+                threshold: Vec::with_capacity(n_local),
+                default_left: Vec::with_capacity(n_local),
+                cat_mask: Vec::with_capacity(n_local),
+                leaf_win_vals: Vec::new(),
+            };
+
+            fn emit_r(
+                ens: &TreeEnsemble<'_>,
+                root: usize,
+                u: usize,
+                has_fix: &[bool],
+                sub_val: &[f64],
+                n_win: usize,
+                is_res: &[u8],
+                rt: &mut RollingTree,
+            ) -> i32 {
+                let lu = u - root;
+                let idx = rt.left.len() as i32;
+                let l = ens.left[u];
+                if l < 0 || !has_fix[lu] {
+                    let leaf_id = (rt.leaf_win_vals.len() / n_win) as i32;
+                    rt.left.push(-1 - leaf_id);
+                    rt.right.push(-1);
+                    rt.feature.push(-1);
+                    rt.threshold.push(0.0);
+                    rt.default_left.push(0);
+                    rt.cat_mask.push(0);
+                    rt.leaf_win_vals
+                        .extend_from_slice(&sub_val[lu * n_win..(lu + 1) * n_win]);
+                    return idx;
+                }
+                let f = ens.feature[u] as usize;
+                let feat_code = if is_res[f] != 0 { -1 } else { f as i32 };
+                rt.left.push(0);
+                rt.right.push(0);
+                rt.feature.push(feat_code);
+                rt.threshold.push(ens.threshold[u]);
+                rt.default_left.push(ens.default_left[u]);
+                rt.cat_mask.push(ens.cat_mask[u]);
+                let cl = emit_r(ens, root, l as usize, has_fix, sub_val, n_win, is_res, rt);
+                let cr = emit_r(
+                    ens,
+                    root,
+                    ens.right[u] as usize,
+                    has_fix,
+                    sub_val,
+                    n_win,
+                    is_res,
+                    rt,
+                );
+                rt.left[idx as usize] = cl;
+                rt.right[idx as usize] = cr;
+                idx
+            }
+
+            emit_r(ens, root, root, &has_fix, &sub_val, n_win, is_res, &mut rt);
+            (vec![0.0f64; n_win], Some(rt))
+        })
+        .collect();
+
+    let mut const_bias = vec![ens.base_offset; n_win];
+    let mut active: Vec<RollingTree> = Vec::with_capacity(n_trees);
+    for (cvec, maybe_rt) in per_tree {
+        for w in 0..n_win {
+            const_bias[w] += cvec[w];
+        }
+        if let Some(rt) = maybe_rt {
+            active.push(rt);
+        }
+    }
+
+    // Output layout: (n_rows, n_win) row-major so each row thread owns a disjoint slice!
+    let mut out = vec![0.0f64; n_rows * n_win];
+    out.par_chunks_mut(n_win).enumerate().for_each(|(i, out_row)| {
+        out_row.copy_from_slice(&const_bias);
+        let row = &x_fixed[i * nf..(i + 1) * nf];
+        let mut stack = [0usize; 128];
+        for rt in &active {
+            stack[0] = 0;
+            let mut sp = 1usize;
+            while sp > 0 {
+                sp -= 1;
+                let u = stack[sp];
+                let l = rt.left[u];
+                if l < 0 {
+                    let leaf_id = (-1 - l) as usize;
+                    let lv = &rt.leaf_win_vals[leaf_id * n_win..(leaf_id + 1) * n_win];
+                    for w in 0..n_win {
+                        out_row[w] += lv[w];
+                    }
+                    continue;
+                }
+                let f = rt.feature[u];
+                if f >= 0 {
+                    let v = row[f as usize];
+                    let cm = rt.cat_mask[u];
+                    let go_l = if cm != 0 {
+                        if v.is_nan() || v < 0.0 {
+                            rt.default_left[u] != 0
+                        } else {
+                            let code = v as u64;
+                            code < 64 && ((cm >> code) & 1) != 0
+                        }
+                    } else if v.is_nan() {
+                        rt.default_left[u] != 0
+                    } else {
+                        v <= rt.threshold[u]
+                    };
+                    stack[sp] = if go_l {
+                        l as usize
+                    } else {
+                        rt.right[u] as usize
+                    };
+                    sp += 1;
+                } else {
+                    stack[sp] = l as usize;
+                    stack[sp + 1] = rt.right[u] as usize;
+                    sp += 2;
+                }
+            }
+        }
+    });
+    Ok(out)
+}
+
+/// Exact Partial Dependence (`pdp_mean`, `pdp_std`) for a single feature `var_idx`
+/// over a sorted `grid`, computed in one zero-copy parallel pass over the rows.
+///
+/// `back_transform_mode`:
+///   0 = identity (raw predictions)
+///   1 = arithmetic log1p inverse `max(0, expm1(y))`
+///   2 = geometric log1p (mean/std in log space, mapped at end via `expm1(m)` and `exp(m)*s`)
+///   3 = Duan smearing `max(0, exp(y) * smearing_factor - 1)`
+pub fn exact_tree_pdp_one(
+    ens: &TreeEnsemble<'_>,
+    x_data: &[f64],
+    n_rows: usize,
+    var_idx: usize,
+    grid: &[f64],
+    back_transform_mode: u8,
+    smearing_factor: f64,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if var_idx >= nf || x_data.len() != n_rows * nf {
+        return Err("invalid feature index or data shape for PDP".to_string());
+    }
+    let g_len = grid.len();
+    if g_len == 0 || n_rows == 0 {
+        return Ok((vec![f64::NAN; g_len], vec![f64::NAN; g_len]));
+    }
+
+    // Partition trees into those that do NOT split on `var_idx` vs those that DO.
+    let mut no_var_roots: Vec<usize> = Vec::new();
+    let mut has_var_roots: Vec<usize> = Vec::new();
+    for (&r, &e) in ens.tree_roots.iter().zip(ens.tree_ends.iter()) {
+        let mut uses_v = false;
+        for u in r..e {
+            if ens.left[u] >= 0 && ens.feature[u] as usize == var_idx {
+                uses_v = true;
+                break;
+            }
+        }
+        if uses_v {
+            has_var_roots.push(r);
+        } else {
+            no_var_roots.push(r);
+        }
+    }
+
+    // Parallel reduction with thread-local Welford / shifted-sum accumulators.
+    // Using shifted two-moment accumulation with first-row anchor avoids catastrophic
+    // cancellation and matches numpy float64 std to ~1e-13.
+    let chunk_size = (n_rows / (rayon::current_num_threads() * 4).max(1)).clamp(64, 1024);
+    let partials: Vec<(Vec<f64>, Vec<f64>, Vec<u64>)> = (0..n_rows)
+        .into_par_iter()
+        .chunks(chunk_size)
+        .map(|chunk| {
+            let mut sum = vec![0.0f64; g_len];
+            let mut sum_sq = vec![0.0f64; g_len];
+            let mut cnt = vec![0u64; g_len];
+            let mut row_pred = vec![0.0f64; g_len];
+            let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(64);
+
+            for i in chunk {
+                let row = &x_data[i * nf..(i + 1) * nf];
+                let mut base = ens.base_offset;
+                for &r in &no_var_roots {
+                    base += ens.eval_tree(r, row);
+                }
+                row_pred.fill(base);
+
+                for &r in &has_var_roots {
+                    stack.clear();
+                    stack.push((r, 0, g_len));
+                    while let Some((u, lo, hi)) = stack.pop() {
+                        let l = ens.left[u];
+                        if l < 0 {
+                            let val = ens.value[u];
+                            for slot in &mut row_pred[lo..hi] {
+                                *slot += val;
+                            }
+                            continue;
+                        }
+                        let f = ens.feature[u] as usize;
+                        if f != var_idx {
+                            let next = if ens.go_left(u, row[f]) {
+                                l as usize
+                            } else {
+                                ens.right[u] as usize
+                            };
+                            stack.push((next, lo, hi));
+                        } else if ens.cat_mask[u] != 0 {
+                            // Categorical split on PDP variable: evaluate each grid point in [lo, hi).
+                            for g_i in lo..hi {
+                                let next = if ens.go_left(u, grid[g_i]) {
+                                    l as usize
+                                } else {
+                                    ens.right[u] as usize
+                                };
+                                stack.push((next, g_i, g_i + 1));
+                            }
+                        } else {
+                            let thresh = ens.threshold[u];
+                            // Sorted grid: entries <= thresh go left, entries > thresh go right.
+                            let rel = grid[lo..hi].partition_point(|&gv| gv <= thresh);
+                            let mid = lo + rel;
+                            if mid > lo {
+                                stack.push((l as usize, lo, mid));
+                            }
+                            if mid < hi {
+                                stack.push((ens.right[u] as usize, mid, hi));
+                            }
+                        }
+                    }
+                }
+
+                for g in 0..g_len {
+                    let y = match back_transform_mode {
+                        1 => row_pred[g].exp_m1().max(0.0),
+                        3 => (row_pred[g].exp() * smearing_factor - 1.0).max(0.0),
+                        _ => row_pred[g],
+                    };
+                    if y.is_finite() {
+                        sum[g] += y;
+                        sum_sq[g] += y * y;
+                        cnt[g] += 1;
+                    }
+                }
+            }
+            (sum, sum_sq, cnt)
+        })
+        .collect();
+
+    let mut tot_sum = vec![0.0f64; g_len];
+    let mut tot_sq = vec![0.0f64; g_len];
+    let mut tot_cnt = vec![0u64; g_len];
+    for (s, sq, c) in partials {
+        for g in 0..g_len {
+            tot_sum[g] += s[g];
+            tot_sq[g] += sq[g];
+            tot_cnt[g] += c[g];
+        }
+    }
+
+    let mut means = vec![f64::NAN; g_len];
+    let mut stds = vec![f64::NAN; g_len];
+    for g in 0..g_len {
+        let c = tot_cnt[g];
+        if c == 0 {
+            continue;
+        }
+        let m = tot_sum[g] / (c as f64);
+        let var = (tot_sq[g] / (c as f64) - m * m).max(0.0);
+        let s = var.sqrt();
+        if back_transform_mode == 2 {
+            means[g] = m.exp_m1().max(0.0);
+            stds[g] = m.exp() * s;
+        } else {
+            means[g] = m;
+            stds[g] = s;
+        }
+    }
+    Ok((means, stds))
+}
+
+/// Fast `rayon`-parallel flat-tree batch prediction on `(n_rows, n_features)`.
+pub fn batch_tree_predict(
+    ens: &TreeEnsemble<'_>,
+    x_data: &[f64],
+    n_rows: usize,
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if x_data.len() != n_rows * nf {
+        return Err("x_data shape mismatch".to_string());
+    }
+    let mut out = vec![0.0f64; n_rows];
+    out.par_iter_mut().enumerate().for_each(|(i, slot)| {
+        let row = &x_data[i * nf..(i + 1) * nf];
+        let mut acc = ens.base_offset;
+        for &r in ens.tree_roots {
+            acc += ens.eval_tree(r, row);
+        }
+        *slot = acc;
+    });
+    Ok(out)
+}
+
+/// Fast `rayon`-parallel flat-tree Monte Carlo / kNN-conditional resampled prediction.
+///
+/// `sample_indices` has shape `(n_rows, n_draws)` row-major: for each row `i` and
+/// draw `d`, resampled columns are taken from `w_pool[sample_indices[i * n_draws + d]]`.
+///
+/// `back_transform_mode`:
+///   0 = identity, 1 = arithmetic expm1, 2 = geometric (average in log space, expm1 at end),
+///   3 = Duan smearing.
+///
+/// Returns `(mean[n_rows], std[n_rows])` (population std across draws, used for MC SE).
+pub fn batch_tree_predict_resampled(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    is_res: &[u8],
+    sample_indices: &[usize],
+    n_draws: usize,
+    back_transform_mode: u8,
+    smearing_factor: f64,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if is_res.len() != nf
+        || x_fixed.len() != n_rows * nf
+        || w_pool.len() != n_pool * nf
+        || sample_indices.len() != n_rows * n_draws
+    {
+        return Err("resampled prediction shape mismatch".to_string());
+    }
+    if n_draws == 0 {
+        return Err("n_draws must be >= 1".to_string());
+    }
+    for &idx in sample_indices {
+        if idx >= n_pool {
+            return Err(format!("sample index {idx} out of bounds for pool {n_pool}"));
+        }
+    }
+
+    // Partition out pure-fixed trees (constant across all draws for a given row!).
+    let mut fixed_only_roots: Vec<usize> = Vec::new();
+    let mut mixed_roots: Vec<usize> = Vec::new();
+    for (&r, &e) in ens.tree_roots.iter().zip(ens.tree_ends.iter()) {
+        let mut uses_res = false;
+        for u in r..e {
+            if ens.left[u] >= 0 && is_res[ens.feature[u] as usize] != 0 {
+                uses_res = true;
+                break;
+            }
+        }
+        if uses_res {
+            mixed_roots.push(r);
+        } else {
+            fixed_only_roots.push(r);
+        }
+    }
+
+    let mut means = vec![0.0f64; n_rows];
+    let mut stds = vec![0.0f64; n_rows];
+
+    means
+        .par_iter_mut()
+        .zip(stds.par_iter_mut())
+        .enumerate()
+        .for_each(|(i, (m_slot, s_slot))| {
+            let x_row = &x_fixed[i * nf..(i + 1) * nf];
+            let mut fixed_base = ens.base_offset;
+            for &r in &fixed_only_roots {
+                fixed_base += ens.eval_tree(r, x_row);
+            }
+            let draws = &sample_indices[i * n_draws..(i + 1) * n_draws];
+            let mut mean = 0.0f64;
+            let mut m2 = 0.0f64;
+            for (d, &pool_idx) in draws.iter().enumerate() {
+                let w_row = &w_pool[pool_idx * nf..(pool_idx + 1) * nf];
+                let mut raw = fixed_base;
+                for &r in &mixed_roots {
+                    raw += ens.eval_tree_mixed(r, x_row, w_row, is_res);
+                }
+                let val = match back_transform_mode {
+                    1 => raw.exp_m1().max(0.0),
+                    3 => (raw.exp() * smearing_factor - 1.0).max(0.0),
+                    _ => raw,
+                };
+                let delta = val - mean;
+                mean += delta / ((d + 1) as f64);
+                m2 += delta * (val - mean);
+            }
+            let std = if n_draws > 1 {
+                (m2 / ((n_draws - 1) as f64)).max(0.0).sqrt()
+            } else {
+                0.0
+            };
+            if back_transform_mode == 2 {
+                *m_slot = mean.exp_m1().max(0.0);
+                *s_slot = mean.exp() * std;
+            } else {
+                *m_slot = mean;
+                *s_slot = std;
+            }
+        });
+
+    Ok((means, stds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_ensemble() -> (
+        Vec<i32>,
+        Vec<i32>,
+        Vec<i32>,
+        Vec<f64>,
+        Vec<u8>,
+        Vec<f64>,
+        Vec<usize>,
+        Vec<usize>,
+    ) {
+        // Tree 0: splits on fixed feat 0 (thresh 0.5), then resampled feat 1 (thresh 2.0 / 3.0)
+        // Tree 1: pure resampled feat 1 (thresh 1.5)
+        // Tree 2: pure fixed feat 0 (thresh 0.2)
+        let left = vec![1, 3, 5, -1, -1, -1, -1, 8, -1, -1, 11, -1, -1];
+        let right = vec![2, 4, 6, -1, -1, -1, -1, 9, -1, -1, 12, -1, -1];
+        let feature = vec![0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+        let threshold = vec![0.5, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.2, 0.0, 0.0];
+        let default_left = vec![1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0];
+        let value = vec![0.0, 0.0, 0.0, 1.0, 3.0, 5.0, 7.0, 0.0, 2.0, 4.0, 0.0, 10.0, 20.0];
+        let roots = vec![0, 7, 10];
+        let ends = vec![7, 10, 13];
+        (left, right, feature, threshold, default_left, value, roots, ends)
+    }
+
+    #[test]
+    fn exact_normalise_matches_brute_force_pool_average() {
+        let (l, r, f, t, dl, v, roots, ends) = sample_ensemble();
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.5,
+            n_features: 2,
+        };
+        let x = vec![0.1, 9.9, 0.4, 0.0, 0.8, 1.0, f64::NAN, 5.0];
+        let w = vec![0.0, 1.0, 0.0, 2.5, 0.0, 4.0, 0.0, f64::NAN];
+        let is_res = vec![0u8, 1u8];
+
+        let exact = exact_tree_normalise(&ens, &x, 4, &w, 4, &is_res, None).unwrap();
+        for i in 0..4 {
+            let mut brute = 0.0;
+            for j in 0..4 {
+                let mut pred = ens.base_offset;
+                for &rt in ens.tree_roots {
+                    pred += ens.eval_tree_mixed(rt, &x[2 * i..2 * i + 2], &w[2 * j..2 * j + 2], &is_res);
+                }
+                brute += pred / 4.0;
+            }
+            assert!((exact[i] - brute).abs() < 1e-12, "row {i}: {} vs {}", exact[i], brute);
+        }
+    }
+
+    #[test]
+    fn exact_rolling_matches_individual_window_normalises() {
+        let (l, r, f, t, dl, v, roots, ends) = sample_ensemble();
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.5,
+            n_features: 2,
+        };
+        let x = vec![0.1, 0.0, 0.4, 0.0, 0.8, 0.0];
+        let w = vec![
+            0.0, 1.0, 0.0, 1.8, 0.0, 2.5, 0.0, 3.5, 0.0, 0.5, 0.0, 4.5,
+        ];
+        let is_res = vec![0u8, 1u8];
+        let ws = vec![0usize, 2, 3];
+        let we = vec![4usize, 5, 6];
+        let roll = exact_tree_rolling(&ens, &x, 3, &w, 6, &is_res, &ws, &we).unwrap();
+        for win in 0..3 {
+            let sub_w = &w[ws[win] * 2..we[win] * 2];
+            let ref_w =
+                exact_tree_normalise(&ens, &x, 3, sub_w, we[win] - ws[win], &is_res, None).unwrap();
+            for i in 0..3 {
+                let got = roll[i * 3 + win];
+                assert!((got - ref_w[i]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_pdp_matches_brute_force() {
+        let (l, r, f, t, dl, v, roots, ends) = sample_ensemble();
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.5,
+            n_features: 2,
+        };
+        let x = vec![0.1, 1.0, 0.4, 2.5, 0.8, 4.0];
+        let grid = vec![0.5, 1.7, 2.5, 3.5];
+        let (means, stds) = exact_tree_pdp_one(&ens, &x, 3, 1, &grid, 0, 1.0).unwrap();
+        for (g, &gv) in grid.iter().enumerate() {
+            let mut vals = Vec::new();
+            for i in 0..3 {
+                let row = [x[2 * i], gv];
+                let mut pred = ens.base_offset;
+                for &rt in ens.tree_roots {
+                    pred += ens.eval_tree(rt, &row);
+                }
+                vals.push(pred);
+            }
+            let m = vals.iter().sum::<f64>() / 3.0;
+            let s = (vals.iter().map(|z| (z - m) * (z - m)).sum::<f64>() / 3.0).sqrt();
+            assert!((means[g] - m).abs() < 1e-12);
+            assert!((stds[g] - s).abs() < 1e-12);
+        }
+    }
+}

@@ -452,6 +452,12 @@ def _s_statistic(group: np.ndarray) -> int:
     n = group.size
     if n < 2:
         return 0
+    from ..core.rust_accel import load_rust
+
+    rs = load_rust()
+    if rs is not None:
+        s_val, _ = rs.mann_kendall_s(np.ascontiguousarray(group, dtype=np.float64))
+        return int(s_val)
     total = 0
     chunk = max(1, int(2_000_000 // n))
     for i in range(0, n, chunk):
@@ -892,6 +898,43 @@ def _block_bootstrap_slopes(
         fit = base_intercept + base_slope * x
         resid = y - fit
     slopes = np.empty(n_bootstrap)
+    from ..core.rust_accel import load_rust
+
+    rs = load_rust()
+    if estimator == "ols" and rs is not None and n_starts > 0:
+        starts_mat = np.empty((n_bootstrap, full), dtype=np.int64)
+        rem_arr = np.empty(n_bootstrap if remain > 0 else 0, dtype=np.int64)
+        for b in range(n_bootstrap):
+            if full:
+                starts_mat[b] = rng.integers(0, n_starts, size=full)
+            if remain > 0:
+                rem_arr[b] = int(rng.integers(0, n_starts))
+        if scheme == "residual":
+            assert fit is not None and resid is not None
+            return np.asarray(
+                rs.block_bootstrap_ols_residual(
+                    np.ascontiguousarray(x, dtype=np.float64),
+                    np.ascontiguousarray(fit, dtype=np.float64),
+                    np.ascontiguousarray(resid, dtype=np.float64),
+                    starts_mat,
+                    int(block_length),
+                    rem_arr,
+                    int(remain),
+                ),
+                dtype=np.float64,
+            )
+        return np.asarray(
+            rs.block_bootstrap_ols_moving(
+                np.ascontiguousarray(x, dtype=np.float64),
+                np.ascontiguousarray(y, dtype=np.float64),
+                starts_mat,
+                int(block_length),
+                rem_arr,
+                int(remain),
+            ),
+            dtype=np.float64,
+        )
+
     for b in range(n_bootstrap):
         starts = rng.integers(0, n_starts, size=full)
         idx = (
@@ -1549,8 +1592,10 @@ def trend(
     # would change what an integer index resolves to (a ``RangeIndex`` with a
     # hole becomes a plain int index, which a fresh ``_to_series`` would read
     # as nanoseconds-since-epoch timestamps).
+    from ..core.rust_accel import load_rust
+
     test = mann_kendall(s, seasonal_period=seasonal_period)
-    slope = theil_sen(s)
+    slope = theil_sen(s, backend="rust" if load_rust() is not None else "python")
 
     xtime = _time_grid(s, x, positional)
     y = x.to_numpy()

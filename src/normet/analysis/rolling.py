@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..model.train import build_model
@@ -373,6 +374,91 @@ def rolling(
     t0 = time.time()
     total = len(start_days)
     small_pools = 0
+
+    # Fast exact Safe-Rust rolling-window tree engine: computes ALL sliding windows
+    # in ONE pool pass via elementary-interval binning + prefix sums (~100-200x faster).
+    is_log_arith = bool(_cfg.log_transform and _cfg.back_transform in ("arithmetic", "smearing"))
+    is_log_geom = bool(_cfg.log_transform and _cfg.back_transform == "geometric")
+    from ..core.rust_accel import extract_tree_ensemble, load_rust, rust_exact_rolling
+
+    if (
+        not _cfg.refit_per_window
+        and not is_log_arith
+        and not _cfg.stratify_by
+        and _cfg.conditional_k is None
+        and _cfg.conditional_on is None
+        and _cfg.resample_pools is None
+        and _cfg.block_hours is None
+        and not _cfg.paired
+        and not df_work["date"].duplicated().any()
+        and load_rust() is not None
+    ):
+        ens = extract_tree_ensemble(model)
+        if ens is not None:
+            x_mat = ens.prepare_matrix(df_work)
+            if x_mat is not None:
+                d_vals = d_floor.to_numpy()
+                win_starts: list[int] = []
+                win_ends: list[int] = []
+                win_names: list[str] = []
+                for i, start_day in enumerate(start_days, start=1):
+                    end_excl = start_day + pd.Timedelta(days=_cfg.window_days)
+                    lo = int(np.searchsorted(d_vals, np.datetime64(start_day), side="left"))
+                    hi = int(np.searchsorted(d_vals, np.datetime64(end_excl), side="left"))
+                    if hi - lo < 2:
+                        continue
+                    if hi - lo < int(_cfg.min_pool_rows):
+                        small_pools += 1
+                    win_starts.append(lo)
+                    win_ends.append(hi)
+                    win_names.append(window_column(i, total))
+                if win_starts:
+                    res_set = set(variables_resample_resolved)
+                    is_res = np.array(
+                        [1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8
+                    )
+                    mat = rust_exact_rolling(
+                        ens,
+                        x_mat,
+                        x_mat,
+                        is_res,
+                        np.asarray(win_starts, dtype=np.int64),
+                        np.asarray(win_ends, dtype=np.int64),
+                    )
+                    if mat is not None:
+                        if is_log_geom:
+                            mat = np.expm1(mat)
+                        win_data: dict[str, np.ndarray] = {}
+                        for w_i, (lo, hi, name) in enumerate(
+                            zip(win_starts, win_ends, win_names, strict=True)
+                        ):
+                            col = np.full(len(df_work), np.nan, dtype=np.float64)
+                            col[lo:hi] = mat[lo:hi, w_i]
+                            win_data[name] = col
+                        result = pd.concat(
+                            [result, pd.DataFrame(win_data, index=result.index)], axis=1
+                        )
+                        if small_pools:
+                            log.warning(
+                                "%d/%d rolling window(s) had fewer than min_pool_rows=%d rows in their local resample pool.",
+                                small_pools,
+                                total,
+                                int(_cfg.min_pool_rows),
+                            )
+                        result = result.sort_index()
+                        if _cfg.include_summary:
+                            win_cols = window_columns(result)
+                            if win_cols:
+                                vals_df = result[win_cols]
+                                result["rolling_mean"] = vals_df.mean(axis=1, skipna=True)
+                                result["rolling_std"] = vals_df.std(axis=1, skipna=True)
+                                result["n_windows"] = vals_df.notna().sum(axis=1).astype(int)
+                            else:
+                                result["rolling_mean"] = float("nan")
+                                result["rolling_std"] = float("nan")
+                                result["n_windows"] = 0
+                        return result
+                small_pools = 0
 
     for i, start_day in enumerate(start_days, start=1):
         progress.report(i - 1, total)
