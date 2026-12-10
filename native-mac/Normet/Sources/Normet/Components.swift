@@ -40,7 +40,7 @@ struct FixedPage<Content: View>: View {
 /// full-bleed results & interactive plots canvas on the right (stacks cleanly when narrow).
 struct WorkbenchSplit<Controls: View, Results: View>: View {
     @Bindable var model: AppModel
-    var minSplitWidth: CGFloat = 740
+    var minSplitWidth: CGFloat = 600
     @ViewBuilder var controls: () -> Controls
     @ViewBuilder var results: () -> Results
     @State private var dragStartWidth: CGFloat?
@@ -51,18 +51,21 @@ struct WorkbenchSplit<Controls: View, Results: View>: View {
             if geo.size.width >= minSplitWidth {
                 HStack(spacing: 0) {
                     if model.showControlsRail {
-                        let railW = min(max(model.controlsRailWidth, 290), min(460, geo.size.width * 0.44))
+                        let minRail: CGFloat = 256
+                        let maxRail = max(minRail, min(420, geo.size.width * 0.43))
+                        let railW = min(max(model.controlsRailWidth, minRail), maxRail)
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 12) { controls() }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 10) { controls() }
+                                .frame(width: max(180, railW - 20), alignment: .leading)
+                                .padding(10)
                         }
                         .environment(\.workbenchDensity, .rail)
-                        .frame(width: railW)
+                        .frame(width: railW, alignment: .leading)
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .background(Theme.sidebar.opacity(0.55))
+                        .background(Theme.sidebar.opacity(0.6))
+                        .clipped()
 
-                        splitDivider(maxRail: min(460, geo.size.width * 0.44))
+                        splitDivider(minRail: minRail, maxRail: maxRail)
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: Theme.gap) { results() }
@@ -87,7 +90,7 @@ struct WorkbenchSplit<Controls: View, Results: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func splitDivider(maxRail: CGFloat) -> some View {
+    private func splitDivider(minRail: CGFloat, maxRail: CGFloat) -> some View {
         ZStack {
             Rectangle().fill(hoveringDivider ? Theme.accent.opacity(0.45) : Theme.hairline)
                 .frame(width: hoveringDivider ? 2 : 1)
@@ -103,12 +106,12 @@ struct WorkbenchSplit<Controls: View, Results: View>: View {
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
                     if dragStartWidth == nil { dragStartWidth = model.controlsRailWidth }
-                    let proposed = (dragStartWidth ?? 348) + value.translation.width
-                    model.controlsRailWidth = min(max(proposed, 290), max(290, maxRail))
+                    let proposed = (dragStartWidth ?? 308) + value.translation.width
+                    model.controlsRailWidth = min(max(proposed, minRail), maxRail)
                 }
                 .onEnded { _ in dragStartWidth = nil }
         )
-        .onTapGesture(count: 2) { model.controlsRailWidth = 348 }
+        .onTapGesture(count: 2) { model.controlsRailWidth = 308 }
         .help(model.language.text("Drag to resize parameter rail · double-click to reset", "拖动调整参数栏宽度 · 双击复位"))
     }
 }
@@ -128,16 +131,16 @@ struct SubTabBar: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     ForEach(items) { item in
                         let active = selection == item.id
                         Button { selection = item.id } label: {
                             VStack(spacing: 5) {
-                                HStack(spacing: 5) {
+                                HStack(spacing: 4) {
                                     if let sym = item.symbol {
-                                        Image(systemName: sym).font(.system(size: 11, weight: active ? .semibold : .regular))
+                                        Image(systemName: sym).font(.system(size: 10.5, weight: active ? .semibold : .regular))
                                     }
-                                    Text(item.title).font(.callout.weight(active ? .semibold : .medium)).lineLimit(1)
+                                    Text(item.title).font(.caption.weight(active ? .semibold : .medium)).lineLimit(1)
                                     if let dot = item.dot { Circle().fill(dot).frame(width: 6, height: 6) }
                                     if let badge = item.badge, !badge.isEmpty {
                                         Text(badge).font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
@@ -146,7 +149,7 @@ struct SubTabBar: View {
                                     }
                                 }
                                 .foregroundStyle(active ? Theme.text : Theme.mutedText)
-                                .padding(.horizontal, 8).padding(.top, 4)
+                                .padding(.horizontal, 6).padding(.top, 4)
                                 Rectangle().fill(active ? Theme.accent : Color.clear).frame(height: 2)
                                     .clipShape(Capsule())
                             }
@@ -292,10 +295,40 @@ struct FormRow<Control: View>: View {
 }
 
 struct Segments<Value: Hashable>: View {
+    @Environment(\.workbenchDensity) private var density
     let label: String; @Binding var selection: Value; let options: [(value: Value, title: String)]
+
+    private var wrapsInRail: Bool {
+        guard density == .rail else { return false }
+        let chars = options.reduce(0) { $0 + $1.title.count }
+        return options.count >= 3 || chars > 12
+    }
+
     var body: some View {
-        Picker(label, selection: $selection) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        if wrapsInRail {
+            Flow(spacing: 5) {
+                ForEach(options, id: \.value) { opt in
+                    let active = selection == opt.value
+                    Button { selection = opt.value } label: {
+                        Text(opt.title)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? Theme.onAction : Theme.text)
+                            .padding(.horizontal, 9).padding(.vertical, 4.5)
+                            .background(active ? Theme.accentFill : Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay {
+                                if !active {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+        } else {
+            Picker(label, selection: $selection) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
     }
 }
 
@@ -331,23 +364,28 @@ struct DecimalRow: View {
 }
 
 struct MenuRow<Value: Hashable>: View {
+    @Environment(\.workbenchDensity) private var density
     let label: String; var help = ""; @Binding var selection: Value; let options: [(value: Value, title: String)]; var width: CGFloat? = 240
     var body: some View {
         FormRow(label, help: help) {
             Picker(label, selection: $selection) { ForEach(options, id: \.value) { Text($0.title).tag($0.value) } }
-                .pickerStyle(.menu).labelsHidden().frame(maxWidth: width)
+                .pickerStyle(.menu).labelsHidden()
+                .frame(maxWidth: density == .rail ? .infinity : width, alignment: .leading)
         }
     }
 }
 
 struct ColumnMenuRow: View {
+    @Environment(\.workbenchDensity) private var density
     let label: String; var help = ""; @Binding var selection: String; let columns: [String]; var noneTitle: String? = nil; var width: CGFloat = 240
     var body: some View {
         FormRow(label, help: help) {
             Picker(label, selection: $selection) {
                 if let noneTitle { Text(noneTitle).tag("") }
                 ForEach(columns, id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: width)
+            }
+            .pickerStyle(.menu).labelsHidden()
+            .frame(maxWidth: density == .rail ? .infinity : width, alignment: .leading)
         }
     }
 }

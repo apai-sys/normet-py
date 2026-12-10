@@ -289,12 +289,15 @@ struct SeriesChart: View {
             }
         }
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 6)) { mark in
+            AxisMarks(values: .automatic(desiredCount: 4)) { mark in
                 AxisTick(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Theme.baseline)
                 AxisValueLabel {
                     if let idx = mark.as(Int.self), current.x.indices.contains(idx) {
-                        let lbl = SeriesChartLookup.xLabel(current, at: idx)
-                        Text(lbl.count > 10 ? String(lbl.prefix(10)) : lbl).font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
+                        Text(Self.compactTickLabel(current, at: idx))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Theme.mutedText)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
             }
@@ -306,6 +309,21 @@ struct SeriesChart: View {
             }
         }
         .chartXScale(domain: domain).chartLegend(.hidden)
+    }
+
+    private static func compactTickLabel(_ payload: SeriesPayload, at idx: Int) -> String {
+        let raw = SeriesChartLookup.xLabel(payload, at: idx)
+        guard raw.count >= 10 else { return raw }
+        let datePart = String(raw.prefix(10))
+        if let first = payload.x.first, let last = payload.x.last,
+           first.count >= 7, last.count >= 7 {
+            let sameYear = first.prefix(4) == last.prefix(4)
+            let sameMonth = first.prefix(7) == last.prefix(7)
+            if sameMonth { return String(datePart.suffix(5)) } // MM-DD
+            if sameYear { return String(datePart.prefix(7)) }  // YYYY-MM
+            return String(datePart.prefix(7))                  // YYYY-MM
+        }
+        return datePart
     }
 
     private func chartIconButton(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {

@@ -267,7 +267,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var attentionContextPatches = 0; var attentionOutputPatches = 0; var attentionAnchorUsed = ""
     var uncertaintyText = ""; var uncertaintyModels = 5; var uncertaintyBackend = "lightgbm"; var uncertaintyResample = ""
     var uncertaintySeed = 0; var uncertaintyCores = 0; var uncertaintyModelConfig = ""; var panel: Panel? = .overview
-    var showControlsRail = true; var controlsRailWidth: CGFloat = 348
+    var showControlsRail = true; var controlsRailWidth: CGFloat = 308
     var dataSubTab = "overview"; var normaliseSubTab = "series"
     var lastPanelByWorkspace: [Workspace: Panel] = [:]
     var cvScores: SeriesPayload?; var cvReading = ""; var cvFolds = 5; var cvGap = 0
@@ -423,7 +423,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             tablePath = path; sourcePath = path
             if let r = try? await call("inspect", ["path": .string(path)]) { tableReading = r.s("text", "") }
         }
-        adoptDefaults(); await loadCycles(); await loadStats()
+        adoptDefaults(); await loadCycles(); await loadStats(); await loadWindView(); await loadRecord()
     }
 
     private func adoptDefaults() {

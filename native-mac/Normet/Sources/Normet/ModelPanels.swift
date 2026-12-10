@@ -733,10 +733,10 @@ struct SCMPanel: View {
             TextRow(label: L.text("Treated units", "处理单元"), placeholder: "T1, T2", text: $model.scmStaggeredTreated, help: L.text("Comma-separated treated units. Every other unit is a donor unless still untreated at the focal cutoff and admitted below.", "逗号分隔的处理单元。其余单元都是供体，除非在焦点断点仍未处理且下方允许纳入。"), width: 300)
             TextRow(label: L.text("Cutoffs", "断点"), placeholder: "T1=2020-01-01, T2=2021-03-01", text: $model.scmStaggeredCutoffs, help: L.text("One per treated unit: NAME=DATE pairs, or dates in the units' order when every unit has its own.", "每个处理单元一个：NAME=DATE 对，或按单元顺序排列的日期。"), width: 360)
             FormRow(L.text("Design", "设计"), help: L.text("The pool may include later-treated units while they are still untreated; the horizon counts panel periods after each cutoff (0 keeps every point).", "尚未处理的后续处理单元可进入供体池；视野按断点后的面板期计数（0 表示全部）。")) {
-                HStack(spacing: 10) {
+                Flow(spacing: 8) {
                     ToggleChip(L.text("Not-yet-treated donors", "尚未处理供体"), isOn: $model.scmStaggeredIncludeNYT, help: L.text("Admit units whose own cutoff is still in the future.", "允许自身断点尚在未来的单元入池。"))
                     NumberStepper(label: L.text("Horizon", "视野"), value: $model.scmStaggeredHorizon, range: 0...1_000)
-                    Picker(L.text("Engine", "引擎"), selection: $model.scmStaggeredBackend) { ForEach(AppModel.scmStaggeredBackends, id: \.self) { Text($0).tag($0) } }.labelsHidden().frame(maxWidth: 130)
+                    Picker(L.text("Engine", "引擎"), selection: $model.scmStaggeredBackend) { ForEach(AppModel.scmStaggeredBackends, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 130, alignment: .leading)
                 }
             }
             ActionRow(title: L.text("Fit the staggered design", "拟合交错设计"), symbol: "person.3.sequence", hint: model.scmStaggeredParams() == nil ? L.text("Name the treated units and their cutoffs", "请填写处理单元及其断点") : "",

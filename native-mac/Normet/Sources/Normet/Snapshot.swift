@@ -7,7 +7,7 @@ struct LaunchOptions: Sendable, Equatable {
     var panel: Panel?
     var open, example, snapshot, appearance: String?
     var language: Language?
-    var assistant = false, assistantDemo = false
+    var assistant = false, assistantDemo = false, liveRoot = false
     var decomposition, result, engine, decomposeMethod, session: String?
     var snapshotSize: CGSize?
     var selftest = false
@@ -26,6 +26,7 @@ struct LaunchOptions: Sendable, Equatable {
             case "--language": if let v { language = Language(rawValue: v) }; i += 2
             case "--assistant": assistant = true; i += 1
             case "--assistant-demo": assistantDemo = true; assistant = true; i += 1
+            case "--live-root": liveRoot = true; i += 1
             case "--decomposition": decomposition = v; i += 2
             case "--result": result = v; i += 2
             case "--engine": engine = v; i += 2
@@ -84,12 +85,16 @@ enum Snapshot {
             if let panel = options.panel { model.panel = panel }
             return nil
         }
-        if model.table == nil, let first = model.examples.first { await model.load(example: first.key) }
+        if !options.liveRoot, model.table == nil, let first = model.examples.first { await model.load(example: first.key) }
         if let path = options.result { await model.readResult(path) }
         if let path = options.decomposition { await model.readDecomposition(path) }
         await model.refreshJobs()
         if options.assistantDemo { seedAssistantDemo(model) }
         model.showAssistant = options.assistant
+        if options.liveRoot {
+            if !options.assistantDemo { await model.assistantChat.loadProviders(model) }
+            return writeLiveRoot(model, to: folder, size: options.snapshotSize ?? CGSize(width: 1320, height: 900))
+        }
         return writeAll(model, to: folder, size: options.snapshotSize ?? size, assistantDemo: options.assistantDemo)
     }
 
@@ -205,6 +210,48 @@ enum Snapshot {
             save(AssistantContextPopover(chat: model.assistantChat).environment(model).padding(12).background(Theme.canvas),
                  CGSize(width: 370, height: 380), "99_assistant_context.png")
         }
+        return written
+    }
+
+    static func writeLiveRoot(_ model: AppModel, to folder: String, size: CGSize) -> Int {
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let panels: [Panel] = [.overview, .data, .model, .normalise, .decompose, .scm, .report, .settings]
+        let rect = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSApp.appearance
+        window.toolbarStyle = .unified
+        window.titleVisibility = .visible
+        let root = RootView(model: model)
+            .frame(width: size.width, height: size.height)
+            .environment(\.controlActiveState, .key)
+        let host = NSHostingView(rootView: root)
+        host.frame = rect
+        window.contentView = host
+        window.orderBack(nil)
+        var written = 0
+        for (idx, panel) in panels.enumerated() {
+            model.panel = panel
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+            let target = window.contentView?.superview ?? host
+            if let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
+                target.cacheDisplay(in: target.bounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    let name = String(format: "%02d_%@.png", idx, panel.rawValue)
+                    try? png.write(to: url.appendingPathComponent(name))
+                    written += 1
+                }
+            }
+        }
+        window.close()
         return written
     }
 

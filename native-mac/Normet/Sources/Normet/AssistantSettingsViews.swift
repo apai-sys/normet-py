@@ -131,15 +131,23 @@ private struct AssistantColumn: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent).accessibilityHidden(true)
-                Picker(L.text("Agent", "智能体"), selection: Binding(
-                    get: { chat.provider?.id ?? "" },
-                    set: { id in chat.select(chat.providers.first { $0.id == id }, app: app); chat.persistCurrentSelection(app) }
-                )) {
-                    ForEach(chat.providers) { p in Text(p.kind == "api" ? "\(p.label) (API)" : p.label).tag(p.id) }
+                if chat.providers.isEmpty {
+                    HStack(spacing: 5) {
+                        if chat.readingProviders { ProgressView().controlSize(.mini) }
+                        Text(chat.readingProviders ? L.text("Loading agents…", "加载智能体…") : L.text("No agent", "未检测到智能体"))
+                            .font(.caption).foregroundStyle(Theme.mutedText).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Picker(L.text("Agent", "智能体"), selection: Binding(
+                        get: { chat.provider?.id ?? "" },
+                        set: { id in chat.select(chat.providers.first { $0.id == id }, app: app); chat.persistCurrentSelection(app) }
+                    )) {
+                        ForEach(chat.providers) { p in Text(p.kind == "api" ? "\(p.label) (API)" : p.label).tag(p.id) }
+                    }
+                    .pickerStyle(.menu).labelsHidden().controlSize(.small).disabled(chat.sending)
+                    .help(provider?.label ?? L.text("Select AI agent", "选择 AI 智能体"))
                 }
-                .labelsHidden().controlSize(.small).disabled(chat.sending || chat.providers.isEmpty)
-                .help(provider?.label ?? L.text("Select AI agent", "选择 AI 智能体"))
-                if chat.readingProviders && chat.providers.isEmpty { ProgressView().controlSize(.mini) }
 
                 if !isServer {
                     headerIconButton("arrow.clockwise", L.text("Refresh agent models", "刷新此智能体提供的模型")) {

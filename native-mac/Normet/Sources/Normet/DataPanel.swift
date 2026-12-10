@@ -9,8 +9,7 @@ struct DataPanel: View {
     var body: some View {
         if let table = model.table {
             WorkbenchSplit(model: model) {
-                railHeader
-                timestampCard(table)
+                railHeader(table)
                 workingTable(table)
             } results: {
                 summaryTiles(table)
@@ -57,16 +56,16 @@ struct DataPanel: View {
 
     private func dataSubTabs(_ table: TableSummary) -> [SubTabBar.Item] {
         [
-            .init(id: "overview", title: L.text("Overview", "序列与预览"), symbol: "chart.xyaxis.line"),
+            .init(id: "overview", title: L.text("Overview", "概览"), symbol: "chart.xyaxis.line"),
             .init(id: "cycles", title: L.text("Cycles", "周期"), symbol: "clock"),
             .init(id: "wind", title: L.text("Wind", "风况"), symbol: "wind"),
-            .init(id: "columns", title: L.text("Columns & Stats", "列与统计"), symbol: "tablecells", badge: "\(table.columns.count)"),
-            .init(id: "tools", title: L.text("QA/QC · Lag · Impute", "筛查·滞后·填补"), symbol: "checklist",
+            .init(id: "columns", title: L.text("Columns", "列与统计"), symbol: "tablecells", badge: "\(table.columns.count)"),
+            .init(id: "tools", title: L.text("Tools", "清洗·滞后"), symbol: "checklist",
                   dot: (model.screenSummary != nil || model.lagSummary != nil || model.imputeSeries != nil) ? Theme.good : nil),
         ]
     }
 
-    private var railHeader: some View {
+    private func railHeader(_ table: TableSummary) -> some View {
         Card(L.text("Data source", "数据源")) {
             Flow(spacing: 6) {
                 openButton.controlSize(.small)
@@ -76,11 +75,7 @@ struct DataPanel: View {
                     .fixedSize().controlSize(.small).disabled(model.examples.isEmpty)
             }
             if let path = model.tablePath { PathChip(path: path, revealLabel: L.text("Show in Finder", "在访达中显示")) }
-        }
-    }
-
-    private func timestampCard(_ table: TableSummary) -> some View {
-        Card {
+            Rule()
             ColumnMenuRow(label: L.text("Timestamp column", "时间戳列"),
                           help: L.text("Automatic takes date, datetime, timestamp or time, in that order.",
                                        "自动按 date、datetime、timestamp、time 顺序取用。"),
@@ -116,20 +111,29 @@ struct DataPanel: View {
     }
 
     private func record(_ table: TableSummary) -> some View {
-        Card(L.text("The record", "序列"),
-             subtitle: L.text("The chosen variable over the whole table, reduced to what the chart can show.", "所选变量在整张表上的时间序列，按绘图预算压缩。")) {
-            let choices = table.numericFields.map(\.name)
+        let choices = table.numericFields.map(\.name)
+        return Card(L.text("The record", "序列"),
+                    subtitle: L.text("The chosen variable over the whole table, reduced to what the chart can show.", "所选变量在整张表上的时间序列，按绘图预算压缩。")) {
             if choices.isEmpty {
                 Text(L.text("No numeric column to draw.", "没有可绘制的数值列。")).foregroundStyle(.secondary)
+            } else if let s = model.recordSeries, s.columns[model.cycleColumn] != nil {
+                SeriesChart(payload: s, names: [model.cycleColumn], language: L)
+                Caption(L.text("\(s.shown.formatted()) of \(s.rows.formatted()) rows drawn", "绘制 \(s.shown.formatted()) / \(s.rows.formatted()) 行"))
             } else {
-                ColumnMenuRow(label: L.text("Time series of", "时间序列变量"), selection: $model.cycleColumn, columns: choices)
-                if let s = model.recordSeries, s.columns[model.cycleColumn] != nil {
-                    SeriesChart(payload: s, names: [model.cycleColumn], language: L)
-                    Caption(L.text("\(s.shown.formatted()) of \(s.rows.formatted()) rows drawn", "绘制 \(s.shown.formatted()) / \(s.rows.formatted()) 行"))
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L.text("Loading series…", "正在读取时间序列…")).font(.callout).foregroundStyle(.secondary)
+                }.padding(.vertical, 12)
+            }
+        } accessory: {
+            if !choices.isEmpty {
+                Picker(L.text("Time series of", "时间序列变量"), selection: $model.cycleColumn) {
+                    ForEach(choices, id: \.self) { Text($0).tag($0) }
                 }
+                .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
             }
         }
-        .task(id: model.cycleColumn) { await model.loadRecord() }
+        .task(id: "\(model.tablePath ?? "")|\(model.cycleColumn)") { await model.loadRecord() }
     }
 
     private func workingTable(_ table: TableSummary) -> some View {

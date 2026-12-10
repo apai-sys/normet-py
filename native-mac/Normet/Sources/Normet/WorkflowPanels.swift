@@ -13,7 +13,7 @@ private struct SeriesColumnRow: View {
             Picker(L.text("Column", "列"), selection: $model.seriesColumn) {
                 ForEach(series.columns.keys.sorted(), id: \.self) { Text($0).tag($0) }
                 if model.hasLongTermSeries { Text(L.text("Long-term (separated)", "长期项（分离）")).tag("long-term") }
-            }.labelsHidden().frame(maxWidth: 260)
+            }.pickerStyle(.menu).labelsHidden().frame(maxWidth: 260, alignment: .leading)
         }
     }
 }
@@ -84,12 +84,11 @@ struct ModelPanel: View {
             Rule()
             FormRow(L.text("Covariates", "协变量")) {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
+                    Flow(spacing: 6) {
                         Button(L.text("All", "全选")) { model.covariates = Set(candidates.map(\.name)) }
                         Button(L.text("Meteorology only", "仅气象")) { model.covariates = Set(candidates.filter { $0.role == "met" }.map(\.name)) }
                         Button(L.text("None", "清空")) { model.covariates = [] }
-                        Spacer(minLength: 0)
-                        Caption(L.text("\(model.covariateList.count) of \(candidates.count) chosen", "已选 \(model.covariateList.count) / \(candidates.count)"))
+                        Caption(L.text("\(model.covariateList.count)/\(candidates.count)", "已选 \(model.covariateList.count)/\(candidates.count)"))
                     }.controlSize(.small)
                     CovariateChips(model: model, fields: candidates)
                     Divider()
@@ -104,12 +103,11 @@ struct ModelPanel: View {
 
     private var timeVariables: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            Flow(spacing: 6) {
                 Text(L.text("Time variables", "时间变量")).font(.callout.weight(.medium))
                 Button(L.text("All", "全选")) { model.timeVariables = Set(AppModel.calendarVariables) }
                 Button(L.text("None", "清空")) { model.timeVariables = [] }
-                Spacer(minLength: 0)
-                Caption(L.text("\(model.timeList.count) of \(AppModel.calendarVariables.count) chosen", "已选 \(model.timeList.count) / \(AppModel.calendarVariables.count)"))
+                Caption(L.text("\(model.timeList.count)/\(AppModel.calendarVariables.count)", "已选 \(model.timeList.count)/\(AppModel.calendarVariables.count)"))
             }.controlSize(.small)
             TimeVariableChips(model: model)
             Caption(L.text("Derived from the timestamps and learned from like any covariate. What is resampled is chosen on Normalise.",

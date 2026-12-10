@@ -11,12 +11,12 @@ struct NormetApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
-                .frame(minWidth: model.showAssistant ? 1200 : 1040, minHeight: 700)
+                .frame(minWidth: model.showAssistant ? 1185 : 980, minHeight: 680)
                 .task { await launch() }
         }
-        .windowToolbarStyle(.unified)
+        .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 1320, height: 900)
+        .defaultSize(width: 1420, height: 900)
         .commands {
             NormetCommands(model: model)
         }

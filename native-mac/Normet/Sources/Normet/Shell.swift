@@ -9,37 +9,30 @@ struct RootView: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(model: model).navigationSplitViewColumnWidth(min: 192, ideal: 208, max: 260)
+            Sidebar(model: model).navigationSplitViewColumnWidth(min: 188, ideal: 204, max: 248)
         } detail: {
             DetailColumn(model: model)
                 .navigationTitle((model.panel ?? .overview).title(L))
                 .navigationSubtitle(model.table.map { ($0.source as NSString).lastPathComponent } ?? "")
-                .frame(minWidth: 530, minHeight: 520)
+                .frame(minWidth: 560, minHeight: 520)
         }
         .foregroundStyle(Theme.text).tint(Theme.accent)
         .inspector(isPresented: $model.showAssistant) {
-            AssistantView(model: model).inspectorColumnWidth(min: 320, ideal: 380, max: 720)
+            AssistantView(model: model).inspectorColumnWidth(min: 300, ideal: 360, max: 680)
         }
         .onChange(of: model.showAssistant) { _, shown in
             guard shown, let w = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-            // Mirror cume: on compact screens (< 1360pt), auto-tuck the left parameter rail
+            // Mirror cume: on very compact windows (< 1220pt), auto-tuck the left parameter rail
             // so the center results canvas keeps generous room beside the AI inspector.
-            if w.frame.width < 1360, model.activePanelSupportsSplit, model.showControlsRail {
+            if w.frame.width < 1220, model.activePanelSupportsSplit, model.showControlsRail {
                 withAnimation(.easeInOut(duration: 0.16)) { model.showControlsRail = false }
             }
-            guard w.frame.width < 1200 else { return }
-            var f = w.frame; f.size.width = 1200; w.setFrame(f, display: true, animate: true)
+            guard w.frame.width < 1185 else { return }
+            var f = w.frame; f.size.width = 1185; w.setFrame(f, display: true, animate: true)
         }
         .sheet(isPresented: $model.showPalette) { CommandPalette(model: model) }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if model.activePanelSupportsSplit {
-                    Button { model.showControlsRail.toggle() } label: {
-                        Label(model.showControlsRail ? L.text("Hide parameters", "收起参数栏") : L.text("Show parameters", "展开参数栏"),
-                              systemImage: "sidebar.left")
-                    }
-                    .help(model.showControlsRail ? L.text("Collapse parameter rail (⌘B)", "收起参数栏（⌘B）") : L.text("Expand parameter rail (⌘B)", "展开参数栏（⌘B）"))
-                }
                 Menu {
                     Button { NormetFileActions.openDialog(model) } label: { Label(L.text("Open a table…", "打开表格…"), systemImage: "folder") }
                     if !model.examples.isEmpty {
@@ -122,7 +115,7 @@ struct WorkspaceTabBar: View {
                         }
                         .foregroundStyle(model.showControlsRail ? Theme.text : Theme.mutedText)
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(model.showControlsRail ? Theme.card : Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(model.showControlsRail ? Theme.accentWash : Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75) }
                     }
                     .buttonStyle(.plain)
@@ -154,7 +147,7 @@ struct WorkspaceTabBar: View {
                                         stepIndicator(state)
                                     }
                                     .padding(.horizontal, 8).padding(.vertical, 4)
-                                    .background(selected ? Theme.card : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .background(selected ? Theme.accentWash : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     .overlay {
                                         if selected {
                                             RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75)
@@ -172,8 +165,8 @@ struct WorkspaceTabBar: View {
                     Spacer(minLength: 0)
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background(Theme.sidebar.opacity(0.65))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Theme.card)
             Rule()
         }
     }
@@ -227,55 +220,57 @@ struct PanelHost: View {
 
 struct Sidebar: View {
     @Bindable var model: AppModel
+
     var body: some View {
-        VStack(spacing: 0) {
-            List {
-                Section {
-                    ForEach(Workspace.primary) { workspaceRow($0) }
-                } header: {
-                    Text(model.language.text("Workflow", "分析工作流"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.mutedText)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.language.text("Workflow", "分析工作流"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.mutedText)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+
+                ForEach(Workspace.primary) { workspace in
+                    SidebarWorkspaceRow(
+                        workspace: workspace,
+                        title: workspace.title(model.language),
+                        selected: model.activeWorkspace == workspace,
+                        state: model.workspaceState(for: workspace),
+                        busyJobs: false
+                    ) {
+                        model.selectWorkspace(workspace)
+                    }
                 }
-                Section {
-                    ForEach(Workspace.utility) { workspaceRow($0) }
+
+                Rule()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+
+                ForEach(Workspace.utility) { workspace in
+                    SidebarWorkspaceRow(
+                        workspace: workspace,
+                        title: workspace.title(model.language),
+                        selected: model.activeWorkspace == workspace,
+                        state: model.workspaceState(for: workspace),
+                        busyJobs: workspace == .jobs && model.busy
+                    ) {
+                        model.selectWorkspace(workspace)
+                    }
                 }
             }
-            .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 26)
+            .padding(.horizontal, 8)
+
+            Spacer(minLength: 8)
+
             VStack(alignment: .leading, spacing: 6) {
                 Rule()
                 tableCard.padding(.horizontal, 10).padding(.top, 4)
-            }.padding(.bottom, 10)
-        }.background(Theme.sidebar)
-    }
-
-    private func workspaceRow(_ workspace: Workspace) -> some View {
-        let selected = model.activeWorkspace == workspace
-        let state = model.workspaceState(for: workspace)
-        return Button { model.selectWorkspace(workspace) } label: {
-            HStack(spacing: 6) {
-                Label {
-                    Text(workspace.title(model.language))
-                } icon: {
-                    Image(systemName: workspace.symbol)
-                        .foregroundStyle(selected ? Theme.accent : Theme.mutedText)
-                }
-                .fontWeight(selected ? .semibold : .regular)
-                Spacer(minLength: 4)
-                if workspace == .jobs && model.busy {
-                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
-                } else if state == .running {
-                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
-                } else if state == .done && workspace != .overview {
-                    Circle().fill(Theme.good).frame(width: 6, height: 6)
-                } else if state == .stale {
-                    Circle().fill(Theme.warning).frame(width: 6, height: 6)
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .padding(.bottom, 10)
         }
-        .buttonStyle(.plain).foregroundStyle(selected ? Theme.accent : Theme.text)
-        .listRowBackground(selection(selected)).accessibilityAddTraits(selected ? .isSelected : []).id(workspace)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.sidebar.ignoresSafeArea())
     }
 
     @ViewBuilder private var tableCard: some View {
@@ -306,9 +301,53 @@ struct Sidebar: View {
         .background(Theme.inset, in: shape)
         .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 0.75).allowsHitTesting(false) }
     }
+}
 
-    private func selection(_ selected: Bool) -> some View {
-        RoundedRectangle(cornerRadius: Theme.controlRadius).fill(selected ? Theme.accentWash : Color.clear).padding(.horizontal, 5)
+private struct SidebarWorkspaceRow: View {
+    let workspace: Workspace
+    let title: String
+    let selected: Bool
+    let state: PipelineStepState
+    let busyJobs: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: workspace.symbol)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Theme.mutedText)
+                    .frame(width: 18, alignment: .center)
+                Text(title)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.text : Theme.text.opacity(0.88))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if busyJobs || state == .running {
+                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
+                } else if state == .done && workspace != .overview {
+                    Circle().fill(Theme.good).frame(width: 6, height: 6)
+                } else if state == .stale {
+                    Circle().fill(Theme.warning).frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Theme.accentWash : (hovering ? Theme.hover : Color.clear), in: shape)
+            .overlay {
+                if selected {
+                    shape.strokeBorder(Theme.hairline, lineWidth: 0.75)
+                }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .id(workspace)
     }
 }
 

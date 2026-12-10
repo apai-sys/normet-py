@@ -90,7 +90,7 @@ struct ReportPanel: View {
                 FormRow(L.text("Panel letters", "面板字母"),
                         help: L.text("Letter the figure's panels a b c, (a) (b) (c), A B C or (A) (B) (C), bold or plain; a figure that is panels c and d of a composite starts at c.",
                                      "为图的面板标注 a b c、(a) (b) (c)、A B C 或 (A) (B) (C)，可粗体；作为拼图 c、d 面板的图可自 c 起。")) {
-                    HStack(spacing: 10) {
+                    Flow(spacing: 8) {
                         ToggleChip(text: model.figurePanelLetters ? "a b c" : L.text("None", "无"), on: model.figurePanelLetters) { model.figurePanelLetters.toggle() }
                         if model.figurePanelLetters {
                             Segments(label: L.text("Style", "样式"), selection: $model.figurePanelStyle, options: [("a", "a"), ("(a)", "(a)"), ("A", "A"), ("(A)", "(A)")])
@@ -113,16 +113,20 @@ struct ReportPanel: View {
                 FormRow(L.text("Legend", "图例"),
                         help: L.text("Where every legend sits, its entries' columns, its text size and its frame; as drawn and 0 keep the figure's own.",
                                      "每个图例的位置、条目列数、文字大小与边框；按原样与 0 保持图的原设置。")) {
-                    HStack(spacing: 10) {
+                    Flow(spacing: 8) {
                         Picker(L.text("Where", "位置"), selection: $model.figureLegendLoc) {
                             Text(L.text("As drawn", "按原样")).tag(""); Text(L.text("Best", "最佳")).tag("best")
                             Text("Upper right").tag("upper right"); Text("Upper left").tag("upper left")
                             Text("Lower right").tag("lower right"); Text("Lower left").tag("lower left")
-                        }.labelsHidden().frame(maxWidth: 150)
-                        NumberStepper(label: L.text("Columns", "列数"), value: $model.figureLegendColumns, range: 0...6)
-                        Caption(L.text("cols · 0 keeps", "列 · 0 保持"))
-                        DecimalField(label: L.text("Text size", "字号"), value: $model.figureLegendSize)
-                        Caption(L.text("pt · 0 guide", "pt · 0 指南"))
+                        }.pickerStyle(.menu).labelsHidden().fixedSize()
+                        HStack(spacing: 4) {
+                            NumberStepper(label: L.text("Columns", "列数"), value: $model.figureLegendColumns, range: 0...6)
+                            Caption(L.text("cols · 0 keeps", "列 · 0 保持"))
+                        }
+                        HStack(spacing: 4) {
+                            DecimalField(label: L.text("Text size", "字号"), value: $model.figureLegendSize)
+                            Caption(L.text("pt · 0 guide", "pt · 0 指南"))
+                        }
                         Segments(label: L.text("Frame", "边框"), selection: $model.figureLegendFrame,
                                  options: [("keep", L.text("As drawn", "按原样")), ("on", L.text("Frame", "有框")), ("off", L.text("None", "无框"))])
                     }
@@ -130,30 +134,32 @@ struct ReportPanel: View {
                 FormRow(L.text("Lines", "线条"),
                         help: L.text("The data lines' width and marker size; 0 keeps theirs. A line drawn without markers takes round ones when the size is raised.",
                                      "数据线宽与点径；0 保持原样。未画点的线在调大点径后改为圆点。")) {
-                    HStack(spacing: 10) {
-                        DecimalField(label: L.text("Line width", "线宽"), value: $model.figureLineWidth); Caption(L.text("pt · 0 keeps", "pt · 0 保持"))
-                        DecimalField(label: L.text("Marker size", "点径"), value: $model.figureMarkerSize); Caption(L.text("pt · 0 keeps", "pt · 0 保持"))
+                    Flow(spacing: 8) {
+                        HStack(spacing: 4) { DecimalField(label: L.text("Line width", "线宽"), value: $model.figureLineWidth); Caption(L.text("pt · 0 keeps", "pt · 0 保持")) }
+                        HStack(spacing: 4) { DecimalField(label: L.text("Marker size", "点径"), value: $model.figureMarkerSize); Caption(L.text("pt · 0 keeps", "pt · 0 保持")) }
                     }
                 }
                 FormRow(L.text("Ticks", "刻度"),
                         help: L.text("Every tick label's size and rotation; 0 size and an empty rotation keep the figure's own.", "所有刻度标签的字号与旋转；字号 0 与空旋转保持图的原设置。")) {
-                    HStack(spacing: 10) {
-                        DecimalField(label: L.text("Tick size", "刻度字号"), value: $model.figureTickSize); Caption(L.text("pt · 0 keeps", "pt · 0 保持"))
-                        TextField(L.text("Rotation", "旋转"), text: $model.figureTickRotation)
-                            .textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 72).accessibilityLabel(L.text("Tick rotation", "刻度旋转"))
-                        Caption(L.text("° · empty keeps", "° · 空保持"))
+                    Flow(spacing: 8) {
+                        HStack(spacing: 4) { DecimalField(label: L.text("Tick size", "刻度字号"), value: $model.figureTickSize); Caption(L.text("pt · 0 keeps", "pt · 0 保持")) }
+                        HStack(spacing: 4) {
+                            TextField(L.text("Rotation", "旋转"), text: $model.figureTickRotation)
+                                .textFieldStyle(.roundedBorder).monospacedDigit().frame(width: 72).accessibilityLabel(L.text("Tick rotation", "刻度旋转"))
+                            Caption(L.text("° · empty keeps", "° · 空保持"))
+                        }
                     }
                 }
                 FormRow(L.text("Colour bar", "色标"),
                         help: L.text("Every colour bar to another side of its panel, and pinned to a width and height in millimetres; as drawn and 0 keep it where and as it was made.",
                                      "把每个色标移到面板的另一侧，并可钉定为指定宽高的毫米尺寸；按原样与 0 保持原位置与尺寸。")) {
-                    HStack(spacing: 10) {
+                    Flow(spacing: 8) {
                         Picker(L.text("Colour bar", "色标"), selection: $model.figureColorbarLoc) {
                             Text(L.text("As drawn", "按原样")).tag(""); Text(L.text("Right", "右")).tag("right")
                             Text(L.text("Left", "左")).tag("left"); Text(L.text("Top", "上")).tag("top"); Text(L.text("Bottom", "下")).tag("bottom")
-                        }.labelsHidden().frame(maxWidth: 150)
-                        DecimalField(label: L.text("Bar width", "色标宽"), value: $model.figureColorbarWidth); Caption("mm")
-                        DecimalField(label: L.text("Bar height", "色标高"), value: $model.figureColorbarHeight); Caption(L.text("mm · 0 keeps", "mm · 0 保持"))
+                        }.pickerStyle(.menu).labelsHidden().fixedSize()
+                        HStack(spacing: 4) { DecimalField(label: L.text("Bar width", "色标宽"), value: $model.figureColorbarWidth); Caption("mm") }
+                        HStack(spacing: 4) { DecimalField(label: L.text("Bar height", "色标高"), value: $model.figureColorbarHeight); Caption(L.text("mm · 0 keeps", "mm · 0 保持")) }
                     }
                 }
                 if model.effectiveFigureKind == "clusters" {
