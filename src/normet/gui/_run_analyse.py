@@ -711,9 +711,7 @@ class AnalyseRunMixin(QMainWindow):
                 )
                 return
             k_val = int(self.path_k_spin.value()) or None
-            backend = self.backend_combo.currentText()
-            if backend == "chronos-2":
-                backend = "lightgbm"
+            backend = "lightgbm" if self._is_chronos() else self.backend_combo.currentText()
             self.runner.submit(
                 "normalise (path conditional)",
                 normalise_path_frame,
