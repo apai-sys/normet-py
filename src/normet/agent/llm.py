@@ -1181,6 +1181,7 @@ class ContextPolicy:
 
     keep: int = 2
     pinned: tuple[str, ...] = ()
+    reset_on_tools: tuple[str, ...] = ()
 
     def prepare(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """*messages* as the next call gets it: the older rounds shaped as the policy
@@ -1227,7 +1228,9 @@ class ContextPolicy:
 
     def _pinned_ids(self, messages: list[dict[str, Any]]) -> set[str]:
         """The ids of the results kept whole however old: the latest of each pinned
-        reading, the one that did not fail."""
+        reading, the one that did not fail. When ``reset_on_tools`` is configured, any
+        successful run-producing tool call establishes a fresh epoch so pinned outputs
+        from superseded runs are automatically folded."""
         name_of: dict[str, str] = {}
         for m in messages:
             if m["role"] == "assistant":
@@ -1235,13 +1238,20 @@ class ContextPolicy:
                     cid = c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
                     name = c.get("name") if isinstance(c, dict) else getattr(c, "name", "")
                     name_of[str(cid)] = str(name)
+        reset_set = set(self.reset_on_tools)
         latest: dict[str, str] = {}
         for m in messages:
             if m["role"] == "tool":
                 for r in m.get("results", []):
-                    name = name_of.get(str(r.get("id")))
-                    if name in self.pinned and not r.get("error"):
-                        latest[name] = str(r["id"])
+                    if r.get("error"):
+                        continue
+                    rid = str(r.get("id"))
+                    name = name_of.get(rid)
+                    if name in reset_set:
+                        # A new run superseded earlier run-scoped pinned diagnostics.
+                        latest = {k: v for k, v in latest.items() if k == "inspect_data"}
+                    if name in self.pinned:
+                        latest[name] = rid
         return set(latest.values())
 
 

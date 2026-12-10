@@ -80,9 +80,14 @@ extension View {
         modifier(Surface(radius: radius, clipped: clipped))
     }
 
-    /// The one thing a card is for. There is at most one on a card.
+    /// The one thing a card is for. Solid graphite/ivory primary CTA (1:1 parity with
+    /// cume's `NativePrimaryButtonStyle`) so it never washes out in inactive windows.
     func prominent() -> some View {
-        buttonStyle(.borderedProminent).tint(Theme.accentFill)
+        buttonStyle(NativePrimaryButtonStyle())
+    }
+
+    func nativePrimaryAction() -> some View {
+        buttonStyle(NativePrimaryButtonStyle())
     }
 
     /// A well set into a card: monospaced engine text, an editor.
@@ -93,6 +98,43 @@ extension View {
                     .strokeBorder(Theme.hairline)
                     .allowsHitTesting(false)
             }
+    }
+}
+
+private struct NativePrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        let vPad: CGFloat = switch controlSize {
+        case .mini: 3
+        case .small: 5
+        case .large: 9
+        default: 6
+        }
+        let hPad: CGFloat = switch controlSize {
+        case .mini: 8
+        case .small: 10
+        case .large: 16
+        default: 12
+        }
+        configuration.label
+            .font(controlSize == .small || controlSize == .mini
+                  ? .callout.weight(.semibold) : .body.weight(.semibold))
+            .foregroundStyle(isEnabled ? Theme.onAction : Theme.mutedText)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(isEnabled ? Theme.accentFill : Theme.inset)
+            )
+            .overlay {
+                if !isEnabled {
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .strokeBorder(Theme.hairline)
+                }
+            }
+            .opacity(configuration.isPressed ? 0.84 : 1)
     }
 }
 

@@ -35,8 +35,6 @@ import html
 import json
 import os
 import re
-import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -64,7 +62,50 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from normet.agent import assistant_loop as _loop
 from normet.agent import llm, readings
+from normet.agent.assistant_kernel import (
+    KERNEL_SLASH_COMMANDS,
+    expand_kernel_slash_command,
+    verify_reply_numeric_claims,
+)
+from normet.agent.assistant_shared import (
+    AUTO_NUDGES as AUTO_NUDGES,
+)
+from normet.agent.assistant_shared import (
+    AUTO_RETRIES as AUTO_RETRIES,
+)
+from normet.agent.assistant_shared import (
+    AUTO_STALLS as AUTO_STALLS,
+)
+from normet.agent.assistant_shared import (
+    CHAIN,
+    documents_folder,
+    format_nudge,
+    format_reply_language,
+    split_next,
+)
+from normet.agent.assistant_shared import (
+    REPLY_IN as REPLY_IN,
+)
+from normet.agent.assistant_shared import (
+    UNPARSED as UNPARSED,
+)
+from normet.agent.assistant_shared import (
+    key_variable as _key_variable,
+)
+from normet.agent.assistant_shared import (
+    keychain_get as _shared_keychain_get,
+)
+from normet.agent.assistant_shared import (
+    keychain_store as _shared_keychain_store,
+)
+from normet.agent.assistant_shared import (
+    shipped_folder as _shipped,
+)
+from normet.agent.assistant_shared import (
+    visible_part as without_next,
+)
 from normet.agent.mcp_http import ToolServer
 from normet.core.i18n import written_language
 
@@ -167,11 +208,6 @@ FOLDED = llm.ContextPolicy.FOLDED
 #: what the set-up, the fit and the reading of the results stand on, read early in a
 #: chain and decided on late.
 PINNED = ("inspect_data", "model_fit", "normalised", "decomposition", "results")
-#: Told to a model whose call's arguments were not JSON: cut off at its output limit.
-UNPARSED = (
-    "Your call's arguments were not valid JSON -- most likely cut off at your output "
-    "limit. Call the tool again with shorter text (reasons in a few sentences)."
-)
 #: What each reading points at next, said at its tail: the model spends a round finding
 #: out only where it does not know.
 NEXT_TEXT = {
@@ -190,16 +226,9 @@ NEXT_TEXT = {
     "normalisation); results reads every tab",
     "pdp": "results reads every tab; polar_plot reads the target by wind direction",
 }
-#: Full automatic: the times in a row the model is told the chain is unfinished without
-#: the window moving, before its turn is let end; and the nudges a turn takes at most.
-AUTO_STALLS = 2
-AUTO_NUDGES = 8
 #: Full automatic: a failed or empty call to the model tried again this many times in a
 #: turn (after the provider's own retries, normet.agent.llm._post), this long apart, s.
-AUTO_RETRIES = 2
 AUTO_RETRY_WAIT = 20.0
-#: The chain full automatic works, in the window's order (chain_left).
-CHAIN = ("data", "setup", "train", "normalise", "decompose")
 #: What each step left takes, as the nudge says it.
 CHAIN_TEXT = {
     "wait": "the step under way: wait_for_run",
@@ -246,25 +275,6 @@ SAVE_TEXT = {
     "script": "the command log as a Python script that repeats the session",
     "session": "the whole session as a normet results file (File -> Load Results reads it back)",
 }
-
-
-def documents_folder() -> str:
-    """Documents/normet/normet-auto: full automatic's folder where the data's own cannot
-    take it."""
-    return os.path.join(os.path.expanduser("~"), "Documents", "normet", "normet-auto")
-
-
-def _shipped(folder: str) -> bool:
-    """A folder inside the application or the package -- where the shipped examples are:
-    a file written there is lost to the analyst inside the app, and breaks a signed
-    app's seal."""
-    import normet
-
-    real = os.path.realpath(folder) + os.sep
-    roots = [os.path.dirname(os.path.abspath(normet.__file__)), getattr(sys, "_MEIPASS", None)]
-    return ".app" + os.sep + "Contents" + os.sep in real or any(
-        r and real.startswith(os.path.realpath(r) + os.sep) for r in roots
-    )
 
 
 def chosen_folder() -> str | None:
@@ -386,33 +396,12 @@ _SESSION_KEYS: dict[str, str] = {}
 
 def keychain_get(provider: str) -> str | None:
     """The key the macOS keychain holds for *provider* (service "normet"), or None."""
-    if sys.platform != "darwin":
-        return None
-    try:
-        out = subprocess.run(
-            ["security", "find-generic-password", "-s", "normet", "-a", provider, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return (out.stdout.strip() or None) if out.returncode == 0 else None
+    return _shared_keychain_get(provider, skip_test_home=False)
 
 
 def keychain_store(provider: str, key: str) -> bool:
     """Keep *key* in the macOS keychain for *provider*; False where there is none."""
-    if sys.platform != "darwin":
-        return False
-    try:
-        out = subprocess.run(
-            ["security", "add-generic-password", "-U", "-s", "normet", "-a", provider, "-w", key],
-            capture_output=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return out.returncode == 0
+    return _shared_keychain_store(provider, key, skip_test_home=False)
 
 
 def find_key(provider: str) -> str | None:
@@ -449,10 +438,6 @@ def saved_servers() -> dict[str, dict[str, Any]]:
     """The servers the analyst named, as the settings hold them."""
     got = _stored(SERVERS_KEY)
     return got if isinstance(got, dict) else {}
-
-
-def _key_variable(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "_", name).upper() + "_API_KEY"
 
 
 def load_servers() -> None:
@@ -1590,28 +1575,7 @@ def chronos_reading(win: MainWindow) -> str:
 
 #: The box written in before its first turn, and again on New chat (a turn's suggestion
 #: is set over it).
-INPUT_PLACEHOLDER = "Ask about the data, or what to model… (Enter sends)"
-
-_NEXT = re.compile(r"\s*<!--\s*next:\s*(.*?)\s*-->\s*", re.S | re.I)
-
-
-def split_next(text: str) -> tuple[str, str | None]:
-    """A reply and the next message its model suggests (its ``<!-- next: ... -->`` line,
-    the system prompt's), apart: the suggestion goes to the box written in, the reply to
-    the panel without it. ``(text, None)`` where the reply gives none."""
-    found = list(_NEXT.finditer(text or ""))
-    if not found:
-        return text, None
-    said = " ".join(found[-1].group(1).split()) or None
-    return _NEXT.sub("\n", text).strip(), said
-
-
-def without_next(live: str) -> str:
-    """A reply as it is still being written, the suggestion's line kept off the panel --
-    whole or begun."""
-    text, _ = split_next(live)
-    at = text.rfind("<!--")
-    return text[:at].rstrip() if at >= 0 and "-->" not in text[at:] else text
+INPUT_PLACEHOLDER = "Ask about the data, or type / for commands… (Enter sends)"
 
 
 def suggested_message(win: MainWindow, called: set[str]) -> str:
@@ -1710,25 +1674,9 @@ def chain_left(win: MainWindow, called: set[str]) -> list[str]:
     return left
 
 
-#: The languages a model is asked to reply in, by the window's language (uilang).
-REPLY_IN = {"en": "English", "zh": "Simplified Chinese (简体中文)"}
-
-
 def reply_language_text(talk: str | None = None) -> str:
-    """The language a turn the window starts itself is answered in. No analyst wrote it,
-    and its words are English, so "answer in the language the analyst writes in" would
-    read it as English. The conversation's language where the analyst has written in this
-    chat (*talk*, their last message's, ``written_language``) -- an English window talked
-    to in Chinese is answered in Chinese -- else the window's."""
-    if talk in REPLY_IN:
-        return (
-            f"Reply in {REPLY_IN[talk]}, the language the analyst writes to you in: "
-            "no one typed this, the window asks it."
-        )
-    return (
-        f"Reply in {REPLY_IN.get(uilang.language(), 'English')}, the window's "
-        "language: no one typed this, the window asks it."
-    )
+    """The language a turn the window starts itself is answered in."""
+    return format_reply_language(talk, uilang.language())
 
 
 def window_task_text(text: str, talk: str | None = None) -> str:
@@ -1738,12 +1686,12 @@ def window_task_text(text: str, talk: str | None = None) -> str:
 
 def nudge_text(left: list[str], state: str, talk: str | None = None) -> str:
     """What full automatic tells a model that ended its turn with the chain unfinished."""
-    steps = "; ".join(CHAIN_TEXT[s] for s in left)
-    return (
-        "[Full automatic: the analysis is not finished, and no one will answer -- go on. "
-        f"Still to do, in order: {steps}. Window now: {state}. Carry on with the first. "
-        "Where a step cannot be done, say why in a line and go to the next; end once every "
-        "step is done or cannot be. " + reply_language_text(talk) + "]"
+    return format_nudge(
+        left,
+        f"Window now: {state}.",
+        CHAIN_TEXT,
+        CHAIN_TEXT["wait"],
+        reply_language_text(talk),
     )
 
 
@@ -1823,172 +1771,120 @@ class _ChatThread(QThread):
             self.messages.append({"role": "assistant", "text": text, "calls": []})
 
     def _policy(self) -> llm.ContextPolicy:
-        return llm.ContextPolicy(KEEP_ROUNDS, PINNED if self.auto else ())
+        return llm.ContextPolicy(
+            KEEP_ROUNDS,
+            PINNED if self.auto else (),
+            reset_on_tools=("train", "normalise", "decompose"),
+        )
 
     def _payload(self) -> list[dict[str, Any]]:
-        """``self.messages`` as the next call gets it: rounds older than the last
-        KEEP_ROUNDS have their tool results folded to the head line (FOLDED) and their
-        reasoning left out (:class:`normet.agent.llm.ContextPolicy`). A long session
-        otherwise carries every full reading to every round -- the largest thing it
-        spends; the panel's conversation is not touched, and a fresh reading is one call
-        of the same tool away. Full automatic keeps the latest of each PINNED reading
-        whole."""
+        """``self.messages`` as the next call gets it (:class:`normet.agent.llm.ContextPolicy`)."""
         return self._policy().prepare(self.messages)
 
     def _pinned(self) -> set[str]:
-        """The ids of the results kept whole however old (full automatic): the latest of
-        each PINNED reading that did not fail."""
+        """The ids of the results kept whole however old (full automatic)."""
         return llm.ContextPolicy(KEEP_ROUNDS, PINNED)._pinned_ids(self.messages)
 
-    def _call(self, c: llm.Call, by_name: dict[str, llm.Tool]) -> tuple[str, bool]:
-        """A call of the model's carried out: its arguments checked first (renamed where a
-        synonym, refused where wrong, said so the model can write it again)."""
-        t = by_name.get(c.name)
-        if t is None:
-            check = getattr(self.box, "not_offered", None)
-            return (check(c.name) if check else f"no tool {c.name!r}"), True
-        if "_unparsed" in c.arguments:
-            return UNPARSED, True
-        check_arguments = getattr(self.box, "check_arguments", None)
-        problem = check_arguments(t, c.arguments) if check_arguments else None
-        if problem:
-            return problem, True
-        try:
-            text = str(t.fn(**c.arguments))
-        except Exception as exc:  # noqa: BLE001 -- told to the model
-            return f"{type(exc).__name__}: {exc}", True
-        self.box.called.add(c.name)
-        return text, False
-
     def run(self) -> None:
-        """The rounds of one message: the model called, and its tool calls carried out,
-        until it answers without one. With full automatic on (no one to answer): a turn
-        the model ends with the chain unfinished (chain_left) is told what is left and
-        goes on, until the window stops moving (AUTO_STALLS) or AUTO_NUDGES nudges; the
-        MAX_ROUNDS budget runs from the last step done, and a round that only waits for a
-        step is not counted; the latest PINNED readings are kept whole (_payload); a
-        failed call to the model, or an empty reply, is made again (AUTO_RETRIES)."""
+        """Delegate the multi-round LLM/tool/Full-Automatic loop to the shared v2 core."""
         self.auto = auto_on()
-        rounds = failures = nudges = stalls = 0
-        free_waits = 10
-        best = len([s for s in self._left() if s != "wait"]) if self.auto else 0
-        nudged: list[str] | None = None
-        try:
-            while rounds < MAX_ROUNDS:
-                if self.box.stop.is_set():
-                    self._close("(stopped by the analyst)")
-                    self._note("Stopped.")
-                    return
+        turn_tool_outputs: list[str] = []
+        last_reply_text: list[str] = [""]
+
+        def _mend_or_close(note: str | None) -> None:
+            if note is None:
                 self._mend()
-                # The tools the window offers now: a step run a round ago brings its own.
-                tools = self.box.tools()
-                by_name = {t.name: t for t in tools}
-                try:
-                    reply = self.model.chat(system_prompt(), self._payload(), tools)
-                except Exception as exc:  # noqa: BLE001 -- shown in the panel
-                    failures += 1
-                    if self._again(failures, AUTO_RETRY_WAIT):
-                        self._note(
-                            f"The call to the model failed ({type(exc).__name__}: {exc}); full "
-                            "automatic tries again."
-                        )
-                        continue
-                    raise
-                rounds += 1
-                self.event.emit({"type": "usage", "usage": dict(reply.usage)})
-                if not reply.calls and not (reply.text or "").strip():
-                    raw = reply.raw if isinstance(reply.raw, dict) else {}
-                    why = (
-                        ((raw.get("choices") or [{}])[0]).get("finish_reason")
-                        or raw.get("stop_reason")
-                        or "none given"
-                    )
-                    self.messages.append(
-                        {"role": "assistant", "text": "(empty reply)", "calls": []}
-                    )
-                    failures += 1
-                    if self._again(failures, 0.0):
-                        self.messages.append(
-                            {
-                                "role": "user",
-                                "content": f"[Your reply was empty (finish reason: {why}). Full "
-                                "automatic: go on with the analysis, a step at a time.]",
-                            }
-                        )
-                        continue
-                    self.failed.emit(
-                        f"The model's reply was empty (finish reason: {why})"
-                        + (
-                            "; it reached its output limit while thinking. Ask again, perhaps "
-                            "for less at a time."
-                            if why in ("length", "max_tokens")
-                            else ". Ask again."
-                        )
-                    )
-                    return
-                self.messages.append(
-                    {
-                        "role": "assistant",
-                        "text": reply.text,
-                        "calls": reply.calls,
-                        "reasoning": reply.reasoning,
-                    }
-                )
-                self.event.emit(
-                    {
-                        "type": "model",
-                        "text": reply.text,
-                        "calls": [{"name": c.name, "arguments": c.arguments} for c in reply.calls],
-                    }
-                )
-                if not reply.calls:
-                    left = self._left() if self.auto and nudges < AUTO_NUDGES else []
-                    # Told again only while the window moves: the same steps left at two
-                    # nudges running is a model that cannot do them.
-                    stalls = stalls + 1 if left and left == nudged else 0
-                    if not left or stalls >= AUTO_STALLS:
-                        return
-                    nudges += 1
-                    nudged = left
-                    state = str(self.box._gui(lambda: state_text(self.box.win)))
-                    self.messages.append(
-                        {"role": "user", "content": nudge_text(left, state, self.talk)}
-                    )
-                    self._note(
-                        "Full automatic: not finished, so it goes on -- left: "
-                        + ", ".join(CHAIN_WORDS[s] for s in left)
-                        + "."
-                    )
-                    continue
-                results = []
-                for c in reply.calls:
-                    if self.box.stop.is_set():
-                        text, error = "stopped by the analyst before this call ran", True
-                    else:
-                        text, error = self._call(c, by_name)
-                    self.event.emit(
-                        {
-                            "type": "tool",
-                            "name": c.name,
-                            "arguments": c.arguments,
-                            "output": text,
-                            "error": error,
-                        }
-                    )
-                    results.append({"id": c.id, "text": text, "error": error})
-                self.messages.append({"role": "tool", "results": results})
-                if self.auto:
-                    if free_waits and all(c.name == "wait_for_run" for c in reply.calls):
-                        free_waits -= 1
-                        rounds -= 1  # waiting is not working
-                    now = len([s for s in self._left() if s != "wait"])
-                    if now < best:
-                        best, rounds = now, 0  # a step done: the budget anew
-            self._close("(stopped: too many rounds of tool calls)")
-            self.failed.emit(f"Stopped after {MAX_ROUNDS} rounds of tool calls.")
-        except Exception as exc:  # noqa: BLE001 -- the provider's word, shown in the panel
-            self._close("(no reply: the call failed)")
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            else:
+                self._close(note)
+
+        def _not_offered(name: str, _by_name: dict[str, Any]) -> str:
+            check = getattr(self.box, "not_offered", None)
+            return str(check(name)) if check else f"no tool {name!r}"
+
+        def _check_args(t: Any, args: dict[str, Any]) -> str | None:
+            fn = getattr(self.box, "check_arguments", None)
+            return fn(t, args) if fn else None
+
+        def _sleep(seconds: float) -> bool:
+            self.box.stop.wait(seconds)
+            return self.box.stop.is_set()
+
+        def _on_reply(
+            reply: Any,
+            stored_text: str,
+            _reasoning: str,
+            _streamed_text: bool,
+            _streamed_reasoning: bool,
+        ) -> None:
+            if stored_text:
+                last_reply_text[0] = stored_text
+            self.event.emit(
+                {
+                    "type": "model",
+                    "text": reply.text,
+                    "calls": [{"name": c.name, "arguments": c.arguments} for c in reply.calls],
+                }
+            )
+
+        def _on_tool_result(c: Any, text: str, error: bool) -> None:
+            if not error:
+                turn_tool_outputs.append(str(text or ""))
+            self.event.emit(
+                {
+                    "type": "tool",
+                    "name": c.name,
+                    "arguments": c.arguments,
+                    "output": text,
+                    "error": error,
+                }
+            )
+
+        def _on_done(_sug: str | None) -> None:
+            clean, _ = split_next(unstamp(last_reply_text[0]))
+            if clean and turn_tool_outputs:
+                audit = verify_reply_numeric_claims(clean, turn_tool_outputs)
+                if audit.get("checked", 0) > 0:
+                    self.event.emit({"type": "claim_audit", **audit})
+
+        cfg = _loop.AgenticLoopConfig(
+            model=self.model,
+            system_prompt=system_prompt,
+            messages=self.messages,
+            prepare_payload=lambda msgs: self._policy().prepare(msgs),
+            get_tools=self.box.tools,
+            is_cancelled=self.box.stop.is_set,
+            mend_messages=_mend_or_close,
+            check_arguments=_check_args,
+            not_offered=_not_offered,
+            pop_images=lambda: [],
+            called=self.box.called,
+            auto=self.auto,
+            chain_left=self._left,
+            build_nudge=lambda left: nudge_text(
+                left, str(self.box._gui(lambda: state_text(self.box.win))), self.talk
+            ),
+            sleep_cancellable=_sleep,
+            wait_tool_names=frozenset({"wait_for_run"}),
+            max_parallel_tools=1,
+            max_rounds=MAX_ROUNDS,
+            free_waits=10,
+            retry_wait=AUTO_RETRY_WAIT,
+            strip_next_from_messages=False,
+            cancel_tool_text="stopped by the analyst before this call ran",
+            nudge_note_template="Full automatic: not finished, so it goes on -- left: {left}.",
+            format_nudge_left=lambda left: ", ".join(CHAIN_WORDS[s] for s in left),
+            mutate_call_arguments=True,
+        )
+        cb = _loop.LoopCallbacks(
+            on_reply=_on_reply,
+            on_usage=lambda u: self.event.emit({"type": "usage", "usage": u}),
+            on_tool_result=_on_tool_result,
+            on_note=self._note,
+            on_error=lambda msg: self.failed.emit(msg),
+            on_stopped=lambda _r: self._note("Stopped."),
+            on_done=_on_done,
+        )
+        _loop.run_agentic_turn(cfg, cb)
 
 
 class _ModelBox(QComboBox):
@@ -2446,6 +2342,16 @@ class AssistantDock(QDockWidget):
         self.new_btn.setObjectName("composer_new")
         self.new_btn.setToolTip("Start a new conversation.")
         self.new_btn.clicked.connect(self.new_conversation)
+        self.slash_btn = QToolButton()
+        self.slash_btn.setObjectName("composer_slash")
+        self.slash_btn.setText("/")
+        self.slash_btn.setToolTip("Slash commands (/inspect, /train, /diagnose, /mediation, /eiv…)")
+        self.slash_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        slash_menu = QMenu(self.slash_btn)
+        for cmd_name, cmd_desc in KERNEL_SLASH_COMMANDS.items():
+            act = slash_menu.addAction(f"{cmd_name}  —  {cmd_desc[:54]}")
+            act.triggered.connect(lambda _checked=False, c=cmd_name: self._insert_slash(c))
+        self.slash_btn.setMenu(slash_menu)
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("composer_stop")
         self.stop_btn.setEnabled(False)
@@ -2453,7 +2359,7 @@ class AssistantDock(QDockWidget):
         self.send_btn = QPushButton("Send")
         self.send_btn.setObjectName("composer_send")
         self.send_btn.clicked.connect(self.send)
-        for btn in (self.new_btn, self.stop_btn, self.send_btn):
+        for btn in (self.slash_btn, self.new_btn, self.stop_btn, self.send_btn):
             row.addWidget(btn)
         box.addLayout(row)
         v.addWidget(self.composer_box)
@@ -3164,6 +3070,12 @@ class AssistantDock(QDockWidget):
         self._dispatch(text, typed=False)
         return True
 
+    def _insert_slash(self, cmd: str) -> None:
+        """Populate the composer with a slash command (cume parity)."""
+        self.composer.setPlainText(cmd + " ")
+        self.composer.setFocus()
+        self.composer.moveCursor(QTextCursor.MoveOperation.End)
+
     def _dispatch(self, text: str, typed: bool) -> None:
         """One message to the model: the analyst's own (*typed*), or one the window asks
         (``task``, in the language of the chat)."""
@@ -3185,21 +3097,22 @@ class AssistantDock(QDockWidget):
                 return
         if not self._consent():
             return  # a message refused stays in the box, to be sent again
+        expanded = expand_kernel_slash_command(text) if typed else text
         if typed:
             self._remember_typed(text)
             self.composer.clear()
             self.view.you(text)
-            self._talk = written_language(text) or self._talk
+            self._talk = written_language(expanded) or self._talk
         else:
             self.view.note("The window asks: " + text)
-            text = window_task_text(text, self._talk)
+            expanded = window_task_text(text, self._talk)
         told = "".join(n + "\n" for n in self.notes)
         self.notes.clear()
         # The whole state where it moved since the last message; a brief line where not.
         parts = state_parts(self.win)
         state = state_brief(parts) if parts == self._state_parts else "; ".join(parts)
         self._state_parts = parts
-        stamped = f"[Window now: {state}]\n{told}{text}"
+        stamped = f"[Window now: {state}]\n{told}{expanded}"
         self.tools.stop.clear()
         self._model_next = None
         self.status.setText("Thinking…")
@@ -3233,6 +3146,11 @@ class AssistantDock(QDockWidget):
             if self._open_tools:
                 self.view.tool_done(self._open_tools.pop(0), e["output"], e["error"])
             self._doing("Thinking…")
+        elif e["type"] == "claim_audit":
+            if hasattr(self.view, "claim_audit"):
+                self.view.claim_audit(e)
+            elif e.get("summary"):
+                self.view.note(str(e["summary"]), error=(e.get("status") == "warning"))
 
     def _say_running(self, name: str) -> None:
         """What the turn is doing, in the box's status line: a step of the window's, or a

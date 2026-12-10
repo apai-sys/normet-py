@@ -416,12 +416,7 @@ struct AssistantCustomServerSheet: View {
     private func removeServer(_ srv: String) {
         statusError = nil
         Task {
-            do {
-                await chat.removeServer(srv, app)
-            } catch {
-                statusError = (error as? LocalizedError)?.errorDescription
-                    ?? error.localizedDescription
-            }
+            await chat.removeServer(srv, app)
         }
     }
 }

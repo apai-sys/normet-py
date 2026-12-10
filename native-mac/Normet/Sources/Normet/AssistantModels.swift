@@ -177,6 +177,23 @@ struct AssistantNameAdjudication: Decodable, Equatable, Sendable {
     let starred: Bool
 }
 
+/// One flagged quantitative claim from the turn's anti-hallucination verifier.
+struct AssistantClaimFlag: Codable, Equatable, Sendable, Identifiable {
+    var id: String { "\(metric)=\(claimed)" }
+    let metric: String
+    let claimed: String
+    var reason: String = ""
+}
+
+/// Turn-level anti-hallucination numeric verification summary (`claim_audit` event).
+struct AssistantClaimAudit: Codable, Equatable, Sendable {
+    let status: String          // "verified" | "warning" | "unverified"
+    let checked: Int
+    let matched: Int
+    var flagged: [AssistantClaimFlag] = []
+    var summary: String = ""
+}
+
 /// One streamed event from a turn: assistant text and reasoning (whole or in chunks),
 /// a tool call or its result, live progress on a job it waits for, a figure it drew,
 /// token usage, a `<!-- next: ... -->` prompt suggestion, a result or run a tool left,
@@ -220,6 +237,11 @@ struct AssistantEvent: Decodable, Sendable {
     var aValue: Double? = nil
     var spec: String? = nil
     var summary: String? = nil
+    // Anti-hallucination numeric audit fields (`claim_audit`)
+    var status: String? = nil
+    var checked: Int? = nil
+    var matched: Int? = nil
+    var flagged: [AssistantClaimFlag]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, type, text, name, args, error, input, output
@@ -234,6 +256,7 @@ struct AssistantEvent: Decodable, Sendable {
         case jobID = "job_id"
         case dataURL = "data_url"
         case aValue = "a_value"
+        case status, checked, matched, flagged
     }
 }
 
@@ -318,10 +341,34 @@ struct AssistantSlashCommand: Identifiable, Equatable, Sendable {
             promptZh: "用这个模型归一化整段记录并总结结果。"
         ),
         .init(
+            id: "/diagnose", symbol: "stethoscope",
+            titleEn: "One-shot full diagnosis", titleZh: "一键全面诊断",
+            promptEn: "Run full_diagnosis() on the active run/table to evaluate model fit, causal-physics diagnostics (thermal mediation T->E->Y, diurnal BLH EIV leakage), and trend in one pass.",
+            promptZh: "对当前运行或数据表调用 full_diagnosis()，一次性并行完成模型拟合、热力双向因果中介审计、夜间 BLH 测量误差审计与趋势检验并给出结论。"
+        ),
+        .init(
+            id: "/mediation", symbol: "thermometer.medium",
+            titleEn: "Audit thermal mediation (T→E→Y)", titleZh: "审计热力双向因果",
+            promptEn: "Audit thermal bidirectional causality (T->E->Y heating/BVOC mediation) on the active dataset and recommend standard back-door (Estimand A) vs decoupled direct thermal (Estimand C).",
+            promptZh: "审计当前数据集的热力双向因果中介效应（冬季供暖/夏季挥发 T→E→Y），并比较标准后门调整（估计量 A）与解耦直接热效应（估计量 C）。"
+        ),
+        .init(
+            id: "/eiv", symbol: "cloud.fog",
+            titleEn: "Audit diurnal BLH EIV leakage", titleZh: "审计夜间 BLH 测量误差",
+            promptEn: "Audit diurnal reanalysis BLH errors-in-variables (nocturnal proxy leakage) on the active dataset and recommend SIMEX attenuation correction or zero-sonde latent BLH fusion.",
+            promptZh: "审计再分析资料夜间 BLH 测量误差（Errors-in-Variables）与残差泄漏，并给出 SIMEX 或无探空潜变量 BLH 融合建议。"
+        ),
+        .init(
             id: "/decompose", symbol: "chart.bar.doc.horizontal",
             titleEn: "Decompose the signal", titleZh: "分解信号",
             promptEn: "Decompose the emission signal and summarise its components and trend.",
             promptZh: "分解排放信号，并总结各分量与趋势。"
+        ),
+        .init(
+            id: "/publish", symbol: "shippingbox",
+            titleEn: "Report & reproducible bundle", titleZh: "生成报告与可复现包",
+            promptEn: "Draft publication-ready Methods and Interpretation sections, write the HTML report, and offer to save the reproducible script and .normet session bundle.",
+            promptZh: "起草方法段落与结果解读，生成 HTML 报告，并打包保存可复现脚本与 .normet 会话文件。"
         ),
         .init(
             id: "/figure", symbol: "photo",
@@ -373,6 +420,12 @@ struct AssistantSlashCommand: Identifiable, Equatable, Sendable {
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         if cmd == "/md" || cmd == "/export" { return ("export", "") }
         if cmd == "/clear" || cmd == "/new" { return ("new", "") }
+        if cmd == "/trend" {
+            let base = lang == .chinese
+                ? "对去气象序列执行 Mann-Kendall 与 Theil-Sen 趋势检验（含块自举置信区间）。"
+                : "Run Mann-Kendall and Theil-Sen trend analysis with block-bootstrap uncertainty on the normalised series."
+            return (nil, rest.isEmpty ? base : "\(base) \(rest)")
+        }
         if let found = all.first(where: { $0.id == cmd }) {
             if let action = found.localAction { return (action, "") }
             let base = lang == .chinese ? found.promptZh : found.promptEn
@@ -673,6 +726,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     var constraintProposals: [AssistantConstraintsProposal] = []
     var openings: [AssistantOpening] = []
     var saves: [AssistantSave] = []
+    var claimAudit: AssistantClaimAudit? = nil
 
     init(role: Role, text: String = "") {
         self.role = role
@@ -2297,6 +2351,16 @@ final class ChatModel {
                 usageOut += e.output ?? 0
             case "suggestion":
                 if let t = e.text, !t.isEmpty { modelSuggestion = t }
+            case "claim_audit":
+                if let st = e.status, let chk = e.checked, chk > 0 {
+                    messages[last].claimAudit = AssistantClaimAudit(
+                        status: st,
+                        checked: chk,
+                        matched: e.matched ?? chk,
+                        flagged: e.flagged ?? [],
+                        summary: e.summary ?? ""
+                    )
+                }
             case "results":
                 if let path = e.results ?? e.bundle, !path.isEmpty {
                     let fit = AssistantFit(path: path, kind: e.kind, summary: path,

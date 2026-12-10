@@ -148,6 +148,10 @@ class MainWindow(
         self._build_menu()
         self._sync_enabled()
 
+        from .theme import apply_workbench_theme
+
+        apply_workbench_theme(self)
+
         settings = QSettings("apai-sys", "normet-gui")
         geo = settings.value("geometry")
         if geo is not None:

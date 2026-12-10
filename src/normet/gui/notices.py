@@ -18,9 +18,9 @@ from .theme import is_dark_mode, theme_manager
 #: #ff3b30 used for every window clipped against the dark background (the
 #: 2026-12-07 UI audit, finding 18).
 KINDS = {
-    "info": ("#007aff", "#0a84ff"),
-    "warn": ("#ff9500", "#ffb340"),
-    "fail": ("#ff3b30", "#ff6961"),
+    "info": ("#2c2c2e", "#e5e5ea"),
+    "warn": ("#b25e00", "#ff9f0a"),
+    "fail": ("#c42b1c", "#ff6961"),
 }
 
 
@@ -76,12 +76,12 @@ class NoticeBar(QFrame):
         lay.addWidget(self.close_btn)
 
     def _paint(self, dark: bool) -> None:
-        """The bar in the window's theme: a tint of its colour over the window's own
-        background, with the kind's ink on its left edge."""
+        """The bar in the window's theme: a restrained Sequoia tinted capsule with hairline border."""
         c = QColor(notice_color(self.kind, dark))
         self.setStyleSheet(
-            f"#notice {{ background: rgba({c.red()}, {c.green()}, {c.blue()}, 34);"
-            f" border-left: 3px solid {c.name()}; }}"
+            f"#notice {{ background: rgba({c.red()}, {c.green()}, {c.blue()}, 26);"
+            f" border: 1px solid rgba({c.red()}, {c.green()}, {c.blue()}, 54);"
+            f" border-left: 3px solid {c.name()}; border-radius: 7px; }}"
         )
 
     def close_notice(self) -> None:

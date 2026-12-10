@@ -135,6 +135,11 @@ struct AssistantMessageRow: View {
                     }
                 }
 
+                if message.role == .assistant, !isStreaming, let audit = message.claimAudit,
+                   audit.checked > 0 {
+                    AssistantClaimAuditBadge(audit: audit, baseFontSize: baseFontSize)
+                }
+
                 if !message.notes.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(message.notes.enumerated()), id: \.offset) { _, note in
@@ -636,6 +641,77 @@ struct AssistantStepRow: View {
     }
 }
 
+// MARK: - Anti-hallucination numeric claim verification badge (1:1 parity with cume)
+
+struct AssistantClaimAuditBadge: View {
+    @Environment(AppModel.self) private var app
+    let audit: AssistantClaimAudit
+    let baseFontSize: CGFloat
+    @State private var showDetails = false
+
+    private var L: Language { app.language }
+    private var isWarning: Bool { audit.status == "warning" || !audit.flagged.isEmpty }
+    private var badgeColor: Color { isWarning ? Theme.warning : Theme.good }
+
+    var body: some View {
+        Button {
+            if isWarning { showDetails.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                    .font(.system(size: 9.5))
+                if isWarning {
+                    Text(L.text(
+                        "\(audit.flagged.count) unverified metric(s) (\(audit.matched)/\(audit.checked) grounded)",
+                        "\(audit.flagged.count) 项指标待核对（已核验 \(audit.matched)/\(audit.checked)）"
+                    ))
+                } else {
+                    Text(L.text(
+                        "Grounded (\(audit.matched)/\(audit.checked) metrics verified)",
+                        "数值已核验（\(audit.matched)/\(audit.checked) 项指标匹配引擎输出）"
+                    ))
+                }
+            }
+            .font(.system(size: max(9.5, baseFontSize - 2.5), weight: .medium))
+            .foregroundStyle(badgeColor)
+            .padding(.horizontal, 7).padding(.vertical, 2.5)
+            .background(badgeColor.opacity(0.11), in: Capsule())
+            .overlay(Capsule().strokeBorder(badgeColor.opacity(0.32), lineWidth: 0.75))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showDetails, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    L.text("Quantitative Claim Audit", "数值核验详情"),
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.warning)
+                if !audit.summary.isEmpty {
+                    Text(audit.summary)
+                        .font(.caption)
+                        .foregroundStyle(Theme.mutedText)
+                }
+                ForEach(audit.flagged) { flag in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("\(flag.metric)=\(flag.claimed)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Theme.text)
+                        Text(flag.reason)
+                            .font(.caption)
+                            .foregroundStyle(Theme.mutedText)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: 340, alignment: .leading)
+        }
+        .help(audit.summary.isEmpty
+              ? L.text("Verified against this turn's engine tool outputs", "已与本轮引擎工具输出交叉核验")
+              : audit.summary)
+    }
+}
+
 // MARK: - Card action button
 
 private struct CardActionButton: View {
@@ -648,7 +724,7 @@ private struct CardActionButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: prominent ? .semibold : .medium))
-                .foregroundStyle(prominent ? Color.white : Theme.text)
+                .foregroundStyle(prominent ? Theme.onAction : Theme.text)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(
                     prominent

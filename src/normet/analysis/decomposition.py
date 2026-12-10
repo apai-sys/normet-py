@@ -1603,53 +1603,115 @@ def decom_emi(
     norm_log_flag = bool(is_log_space and _cfg.scale != "multiplicative")
 
     fits: dict[str, np.ndarray] = {}
-    for i, var_to_fix in enumerate(present_time_vars, start=1):
-        if var_to_fix != "base":
-            resample_vars = [v for v in resample_vars if v != var_to_fix]
+    _rust_done = False
+    if (
+        normalise is _DEFAULT_NORMALISE
+        and _cfg.normalise_method in ("auto", "fast")
+        and _cfg.resample_pools is None
+        and _cfg.conditional_on is None
+        and _cfg.stratify_by is None
+        and _cfg.conditional_k is None
+        and _cfg.cache is None
+        and not _cfg.memory_save
+    ):
+        from ..core.rust_accel import extract_tree_ensemble, rust_exact_normalise_multi
 
-        _log_decomposition_progress(_cfg.verbose, start, i, len(present_time_vars), var_to_fix)
-        if (
-            var_to_fix == "base"
-            and _cfg.exact_base
-            and _can_use_analytic_base(model, _cfg, model_feats, resample_vars)
-        ):
-            fits["base"] = _analytic_base_value(
-                df_work,
-                model,
-                _cfg,
-                is_log_space=is_log_space,
-                n_cores_eff=n_cores_eff,
-                n_rows=len(result),
-            )
-            continue
+        ens = extract_tree_ensemble(model)
+        if ens is not None:
+            x_mat = ens.prepare_matrix(df_work)
+            pool_frame = df_work if _cfg.resample_df is None else _cfg.resample_df
+            w_mat = x_mat if pool_frame is df_work else ens.prepare_matrix(pool_frame)
+            if x_mat is not None and w_mat is not None:
+                step_masks = np.zeros(
+                    (len(present_time_vars), len(ens.feature_names)), dtype=np.uint8
+                )
+                cur_res = list(resample_vars)
+                for idx_s, vfix in enumerate(present_time_vars):
+                    if vfix != "base":
+                        cur_res = [v for v in cur_res if v != vfix]
+                    rset = set(cur_res)
+                    for j_f, fname in enumerate(ens.feature_names):
+                        if fname in rset:
+                            step_masks[idx_s, j_f] = 1
+                raw_multi = rust_exact_normalise_multi(ens, x_mat, w_mat, step_masks)
+                if raw_multi is not None:
+                    dates_arr = df_work["date"].to_numpy()
+                    dates_idx = pd.Index(dates_arr, name="date")
+                    dates_unique = dates_idx.is_unique
+                    order_dates = np.argsort(dates_arr, kind="mergesort") if dates_unique else None
+                    sorted_idx = pd.Index(dates_arr[order_dates], name="date") if dates_unique else None
+                    for idx_s, vfix in enumerate(present_time_vars):
+                        raw_v = raw_multi[idx_s]
+                        if dates_unique:
+                            assert order_dates is not None and sorted_idx is not None
+                            v_ord = raw_v[order_dates]
+                            if norm_log_flag:
+                                v_ord = np.expm1(v_ord)
+                            vals = (
+                                pd.Series(v_ord, index=sorted_idx)
+                                .reindex(result.index)
+                                .to_numpy(dtype=float)
+                            )
+                        else:
+                            s_out = pd.Series(raw_v, index=dates_idx).groupby(level=0).mean()
+                            if norm_log_flag:
+                                s_out = pd.Series(
+                                    np.expm1(s_out.to_numpy(dtype=float)), index=s_out.index
+                                )
+                            vals = s_out.reindex(result.index).to_numpy(dtype=float)
+                        if _cfg.scale == "multiplicative" and not is_log_space:
+                            vals = np.log1p(np.maximum(vals, 0.0))
+                        fits[vfix] = vals
+                    _rust_done = True
 
-        step_strat = _step_stratify_by(_cfg.stratify_by, resample_vars)
-        with progress.part(i - 1, len(present_time_vars)):
-            df_norm = normalise(
-                df=df_work,
-                model=model,
-                covariates=model_feats,
-                variables_resample=resample_vars,
-                n_samples=_cfg.n_samples,
-                replace=True,
-                aggregate=True,
-                seed=_cfg.seed,
-                n_cores=n_cores_eff,
-                resample_df=_cfg.resample_df,
-                resample_pools=_cfg.resample_pools,
-                conditional_on=_cfg.conditional_on,
-                stratify_by=step_strat,
-                conditional_k=_cfg.conditional_k,
-                log_transform=norm_log_flag,
-                memory_save=_cfg.memory_save,
-                cache=_cfg.cache,
-                method=_cfg.normalise_method,
-                n_strata=_cfg.normalise_n_strata,
-            )
-        vals = _normet_draws_array(df_norm, result.index, want_draws=False)
-        if _cfg.scale == "multiplicative" and not is_log_space:
-            vals = np.log1p(np.maximum(vals, 0.0))
-        fits[var_to_fix] = vals
+    if not _rust_done:
+        for i, var_to_fix in enumerate(present_time_vars, start=1):
+            if var_to_fix != "base":
+                resample_vars = [v for v in resample_vars if v != var_to_fix]
+
+            _log_decomposition_progress(_cfg.verbose, start, i, len(present_time_vars), var_to_fix)
+            if (
+                var_to_fix == "base"
+                and _cfg.exact_base
+                and _can_use_analytic_base(model, _cfg, model_feats, resample_vars)
+            ):
+                fits["base"] = _analytic_base_value(
+                    df_work,
+                    model,
+                    _cfg,
+                    is_log_space=is_log_space,
+                    n_cores_eff=n_cores_eff,
+                    n_rows=len(result),
+                )
+                continue
+
+            step_strat = _step_stratify_by(_cfg.stratify_by, resample_vars)
+            with progress.part(i - 1, len(present_time_vars)):
+                df_norm = normalise(
+                    df=df_work,
+                    model=model,
+                    covariates=model_feats,
+                    variables_resample=resample_vars,
+                    n_samples=_cfg.n_samples,
+                    replace=True,
+                    aggregate=True,
+                    seed=_cfg.seed,
+                    n_cores=n_cores_eff,
+                    resample_df=_cfg.resample_df,
+                    resample_pools=_cfg.resample_pools,
+                    conditional_on=_cfg.conditional_on,
+                    stratify_by=step_strat,
+                    conditional_k=_cfg.conditional_k,
+                    log_transform=norm_log_flag,
+                    memory_save=_cfg.memory_save,
+                    cache=_cfg.cache,
+                    method=_cfg.normalise_method,
+                    n_strata=_cfg.normalise_n_strata,
+                )
+            vals = _normet_draws_array(df_norm, result.index, want_draws=False)
+            if _cfg.scale == "multiplicative" and not is_log_space:
+                vals = np.log1p(np.maximum(vals, 0.0))
+            fits[var_to_fix] = vals
 
     series_map: dict[str, np.ndarray] = {
         "__base__": fits["base"],
@@ -2032,7 +2094,61 @@ def _run_met_attribution(
         and callable(getattr(model, "predict", None))
     )
 
-    if use_fused:
+    _rust_val_fn: Callable[[list[str]], np.ndarray] | None = None
+    if (
+        use_fused
+        and cfg.normalise_method in ("auto", "fast")
+        and cfg.resample_pools is None
+        and cfg.conditional_on is None
+        and cfg.stratify_by is None
+    ):
+        from ..core.rust_accel import extract_tree_ensemble, rust_exact_normalise
+
+        ens = extract_tree_ensemble(model)
+        if ens is not None:
+            x_mat = ens.prepare_matrix(df_work)
+            pool_frame = df_work if cfg.resample_df is None else cfg.resample_df
+            w_mat = x_mat if pool_frame is df_work else ens.prepare_matrix(pool_frame)
+            if x_mat is not None and w_mat is not None:
+                dates_arr = df_work["date"].to_numpy()
+                dates_idx = pd.Index(dates_arr, name="date")
+                dates_unique = dates_idx.is_unique
+                order_dates = np.argsort(dates_arr, kind="mergesort") if dates_unique else None
+                sorted_idx = pd.Index(dates_arr[order_dates], name="date") if dates_unique else None
+                fnames = ens.feature_names
+
+                def _rust_eval_coalition(resample: list[str]) -> np.ndarray:
+                    rset = set(resample)
+                    mask = np.array([1 if c in rset else 0 for c in fnames], dtype=np.uint8)
+                    raw_v = rust_exact_normalise(ens, x_mat, w_mat, mask)
+                    if raw_v is None:
+                        raise RuntimeError("normet_rust unavailable")
+                    if dates_unique:
+                        assert order_dates is not None and sorted_idx is not None
+                        v_ord = raw_v[order_dates]
+                        if norm_log_flag:
+                            v_ord = np.expm1(v_ord)
+                        arr = (
+                            pd.Series(v_ord, index=sorted_idx)
+                            .reindex(result.index)
+                            .to_numpy(dtype=float)
+                        )
+                    else:
+                        s_out = pd.Series(raw_v, index=dates_idx).groupby(level=0).mean()
+                        if norm_log_flag:
+                            s_out = pd.Series(
+                                np.expm1(s_out.to_numpy(dtype=float)), index=s_out.index
+                            )
+                        arr = s_out.reindex(result.index).to_numpy(dtype=float)
+                    if is_mult and not is_log_space:
+                        arr = np.log1p(np.maximum(arr, 0.0))
+                    return arr
+
+                _rust_val_fn = _rust_eval_coalition
+
+    if _rust_val_fn is not None:
+        value_of = _rust_val_fn
+    elif use_fused:
         all_player_vars = [f for _, feats in players for f in feats]
         value_of = _build_fused_coalition_evaluator(
             df_work,

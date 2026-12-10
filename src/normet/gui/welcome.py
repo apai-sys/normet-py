@@ -73,7 +73,7 @@ class Card(QFrame):
         super().__init__(parent)
         self.setObjectName("welcomeCard")
         self.setStyleSheet(
-            "#welcomeCard { border: 1px solid palette(mid); border-radius: 8px;"
+            "#welcomeCard { border: 1px solid palette(mid); border-radius: 10px;"
             " background: palette(base); }"
         )
         self.setFixedWidth(CARD_WIDTH)
@@ -99,8 +99,10 @@ class Card(QFrame):
         b.setFlat(True)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setStyleSheet(
-            "QPushButton { text-align: left; padding: 2px 0; color: palette(link); }"
-            " QPushButton:disabled { color: palette(placeholder-text); }"
+            "QPushButton { text-align: left; padding: 2px 0; font-weight: 600;"
+            " color: palette(text); }"
+            " QPushButton:hover { text-decoration: underline; }"
+            " QPushButton:disabled { color: palette(placeholder-text); font-weight: 400; }"
         )
         b.setToolTip(tip or text)
         b.setEnabled(enabled)
@@ -159,7 +161,7 @@ class Welcome(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         self.open_btn = QPushButton("Open Data…")
-        self.open_btn.setStyleSheet("font-weight:600; padding:8px 16px;")
+        self.open_btn.setProperty("variant", "primary")
         self.open_btn.clicked.connect(lambda: actions["open_csv"]())
         row.addWidget(self.open_btn)
         if "assistant" in actions:

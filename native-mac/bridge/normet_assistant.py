@@ -89,10 +89,8 @@ the Qt window's assistant, which keeps its preferences in ``QSettings``.
 
 from __future__ import annotations
 
-import inspect
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -106,6 +104,86 @@ try:  # the bundled bridge may run without Qt; the signal slots are plain callab
 except ImportError:  # pragma: no cover - a Qt-less bridge still answers API models
     Qt = None
 
+from normet.agent import assistant_loop as _loop
+from normet.agent.assistant_kernel import (
+    KERNEL_SLASH_COMMANDS as KERNEL_SLASH_COMMANDS,
+)
+from normet.agent.assistant_kernel import (
+    expand_kernel_slash_command,
+    verify_reply_numeric_claims,
+)
+from normet.agent.assistant_shared import (
+    AUTO_NUDGES as AUTO_NUDGES,
+)
+from normet.agent.assistant_shared import (
+    AUTO_RETRIES as AUTO_RETRIES,
+)
+from normet.agent.assistant_shared import (
+    AUTO_RETRY_WAIT,
+    CHAIN,
+    KEYCHAIN_SERVICE,
+    TOOL_ENVELOPE,
+    TOOL_SYNONYMS,
+    config_dir,
+    documents_folder,
+    format_nudge,
+    load_settings,
+    save_settings,
+    split_next,
+    validate_tool_arguments,
+)
+from normet.agent.assistant_shared import (
+    AUTO_STALLS as AUTO_STALLS,
+)
+from normet.agent.assistant_shared import (
+    PROVIDER_NAME_RE as _PROVIDER_NAME_RE,
+)
+from normet.agent.assistant_shared import (
+    REPLY_IN as REPLY_IN,
+)
+from normet.agent.assistant_shared import (
+    SETTINGS_NAME as SETTINGS_NAME,
+)
+from normet.agent.assistant_shared import (
+    UNPARSED as UNPARSED,
+)
+from normet.agent.assistant_shared import (
+    filter_kwargs as _filter_kwargs,
+)
+from normet.agent.assistant_shared import (
+    format_reply_language as reply_language_text,
+)
+from normet.agent.assistant_shared import (
+    format_tool_args as _format_args,
+)
+from normet.agent.assistant_shared import (
+    is_test_home as _is_test_home,
+)
+from normet.agent.assistant_shared import (
+    key_variable as _key_variable,
+)
+from normet.agent.assistant_shared import (
+    keychain_get as _keychain_get,
+)
+from normet.agent.assistant_shared import (
+    settings_path as settings_path,
+)
+from normet.agent.assistant_shared import (
+    shipped_folder as _shipped,
+)
+from normet.agent.assistant_shared import (
+    visible_part as _visible_part,
+)
+from normet.agent.assistant_shared import (
+    zshrc_key as _zshrc_key,
+)
+from normet.agent.assistant_state import (
+    MULTIMODAL_API_PROVIDERS,
+    READ_ONLY_TOOLS,
+    active_store_jobs_brief,
+    filter_tools_by_stage,
+    run_full_diagnosis,
+)
 from normet.core.i18n import written_language
 from normet.gui import assistant_cli as C
 
@@ -188,20 +266,6 @@ _AUTO = """\
 SYSTEM = SYSTEM.replace("_ASKED", _ASKED)
 
 # -- workflow guidance, window state & full-automatic chain ------------------------------
-#: Told to a model whose tool call arguments were cut off / invalid JSON (Qt panel).
-UNPARSED = (
-    "Your call's arguments were not valid JSON -- most likely cut off at your output "
-    "limit. Call the tool again with shorter text."
-)
-
-#: Full automatic continuation bounds, cume's Session's. The retry wait is cume's 4 s
-#: (the Qt panel waits 20 s between its own retries; the native session retries at
-#: once, and a provider's own backoff is already behind it).
-AUTO_STALLS = 2
-AUTO_NUDGES = 8
-AUTO_RETRIES = 2
-AUTO_RETRY_WAIT = 4.0
-
 #: Rounds of tool calls one message may take before the model is stopped.
 MAX_ROUNDS = 30
 
@@ -211,9 +275,6 @@ TOOL_WAIT = 600.0
 #: How often a waiting tool looks at its job.
 JOB_POLL = 0.5
 
-#: The workflow chain Full automatic checks when the model pauses early (the window's
-#: order: the data, the set-up, the model, the normalisation, the decomposition).
-CHAIN = ("data", "setup", "train", "normalise", "decompose")
 CHAIN_TEXT = {
     "wait": "the step under way: job_status",
     "data": "the data looked at: inspect_data, with the target",
@@ -231,8 +292,6 @@ NEXT_TEXT = {
     "normalise": "decompose",
     "decompose": "propose_save([...])",
 }
-
-REPLY_IN = {"en": "English", "zh": "Simplified Chinese (简体中文)"}
 
 #: The save card's items, and what each is (the Qt window's own words; copied here
 #: because ``normet.gui.assistant`` imports QtWidgets).
@@ -253,62 +312,16 @@ def _next(key: str) -> str:
     return "\nThen: " + NEXT_TEXT[key] + "." if key in NEXT_TEXT else ""
 
 
-# -- settings helpers; the Keychain convention matches the Qt window's --------------------
-KEYCHAIN_SERVICE = "normet"
-SETTINGS_NAME = "assistant.json"
-_PROVIDER_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_NEXT_RE = re.compile(r"\s*<!--\s*next:\s*(.*?)\s*-->\s*", re.S | re.I)
 #: Keys typed in this session and not yet in the Keychain (or with none available).
 _session_keys: dict[str, str] = {}
-
-#: Envelope fields a CLI agent (agy) wraps its tool call in; they are not arguments.
-TOOL_ENVELOPE = frozenset({"servername", "toolname", "toolaction", "toolsummary"})
-#: A model's own names for an argument, remapped before the tool runs.
-TOOL_SYNONYMS: dict[str, dict[str, str]] = {
-    "inspect_data": {"column": "target", "y": "target"},
-    "propose_setup": {"features": "predictors", "covariates": "predictors", "y": "target"},
-    "job_status": {"id": "job_id", "job": "job_id"},
-    "propose_open": {"file": "path"},
-    "view_figure": {"figure": "kind", "chart": "kind"},
-}
 
 #: Most events buffered for one session; the oldest quarter is dropped past it.
 MAX_SESSION_EVENTS = 2048
 
 
 def check_arguments(t: Any, args: dict[str, Any]) -> str | None:
-    """Sanitise CLI envelope fields, remap synonyms, and validate against the schema.
-
-    Returns the problem in words for the model (with a close-match hint for a
-    misspelt argument), or ``None`` when the call may run. The arguments are
-    changed in place, so the same dict is what the tool receives.
-    """
-    if not isinstance(args, dict):
-        return f"{t.name}: arguments must be a JSON object"
-    props = (getattr(t, "schema", None) or {}).get("properties", {})
-    for key in [
-        k for k in list(args) if k not in props and k.lower().replace("_", "") in TOOL_ENVELOPE
-    ]:
-        del args[key]
-    for alias, canonical in TOOL_SYNONYMS.get(t.name, {}).items():
-        if alias in args and canonical not in args:
-            args[canonical] = args.pop(alias)
-    need = (getattr(t, "schema", None) or {}).get("required", [])
-    unknown = [k for k in args if k not in props]
-    missing = [k for k in need if k not in args]
-    if not unknown and not missing:
-        return None
-    import difflib
-
-    problems: list[str] = []
-    for k in unknown:
-        close = difflib.get_close_matches(k, list(props), n=2)
-        hint = f" (did you mean {', '.join(close)}?)" if close else ""
-        problems.append(f"{k!r} is not an argument{hint}")
-    if missing:
-        problems.append("missing required: " + ", ".join(missing))
-    takes = ", ".join(p + ("" if p in need else " (optional)") for p in props) or "nothing"
-    return f"{t.name} takes {takes}: " + "; ".join(problems) + "."
+    """Sanitise CLI envelope fields, remap synonyms, and validate against the schema."""
+    return validate_tool_arguments(t, args, synonyms=TOOL_SYNONYMS, envelope=TOOL_ENVELOPE)
 
 
 class _DummyLock:
@@ -325,87 +338,6 @@ def _ctx_lock(session: Any) -> Any:
     """A session's lock, or a no-op one where a card's test stand-in has none."""
     lock = getattr(session, "_lock", None)
     return lock if lock is not None else _DummyLock()
-
-
-def _filter_kwargs(
-    fn: Callable[..., Any], kw: dict[str, Any], skip: tuple[str, ...] = ()
-) -> dict[str, Any]:
-    """Keep only keyword arguments that ``fn`` accepts, dropping any named in *skip*."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return {k: v for k, v in kw.items() if k not in skip}
-    accepts_var = any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    allowed = set(sig.parameters)
-    return {k: v for k, v in kw.items() if k not in skip and (accepts_var or k in allowed)}
-
-
-def split_next(text: str) -> tuple[str, str | None]:
-    """Separate a reply from its trailing ``<!-- next: ... -->`` suggestion."""
-    found = list(_NEXT_RE.finditer(text or ""))
-    if not found:
-        return text or "", None
-    said = " ".join(found[-1].group(1).split()) or None
-    return _NEXT_RE.sub("\n", text or "").strip(), said
-
-
-def _visible_part(text: str) -> str:
-    """The reply as it should stream: complete `next` comments removed, and an unclosed
-    trailing one held back so the analyst never sees the machinery."""
-    out = _NEXT_RE.sub("\n", text or "")
-    at = out.find("<!--")
-    return out[:at] if at >= 0 else out
-
-
-def _format_args(args: Any) -> str:
-    """Compact ``k=v`` preview of tool arguments for the transcript's tool step row."""
-    if not isinstance(args, dict) or not args:
-        return ""
-    parts: list[str] = []
-    for key, value in args.items():
-        if value is None or value == "" or value == [] or value == {}:
-            continue
-        rep = repr(value)
-        if len(rep) > 48:
-            rep = rep[:45] + "…"
-        parts.append(f"{key}={rep}")
-    joined = ", ".join(parts)
-    return (joined[:117] + "…") if len(joined) > 120 else joined
-
-
-def config_dir() -> str:
-    """``~/.normet``, where the Qt window keeps its settings and sessions.
-
-    ``NORMET_HOME`` moves it for a test or a second profile; the Qt window itself
-    follows ``$HOME``, so the two share one folder on the analyst's Mac.
-    """
-    folder = os.environ.get("NORMET_HOME") or os.path.join(os.path.expanduser("~"), ".normet")
-    return os.path.abspath(os.path.expanduser(folder))
-
-
-def settings_path() -> str:
-    return os.path.join(config_dir(), SETTINGS_NAME)
-
-
-def _is_test_home() -> bool:
-    return os.environ.get("NORMET_NO_KEYCHAIN") == "1"
-
-
-def _keychain_get(provider: str) -> str | None:
-    if sys.platform != "darwin" or _is_test_home():
-        return None
-    try:
-        out = subprocess.run(
-            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
 def keychain_store(provider: str, key: str) -> bool:
@@ -431,47 +363,6 @@ def keychain_store(provider: str, key: str) -> bool:
     return out.returncode == 0
 
 
-def _zshrc_key(env: str, path: str = os.path.join("~", ".zshrc")) -> str | None:
-    """The value of the last ``export ENV=...`` line of ~/.zshrc, as a shell leaves it."""
-    try:
-        with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
-    except OSError:
-        return None
-    value = None
-    for line in lines:
-        match = re.match(rf"\s*export\s+{re.escape(env)}=(\S+)\s*(#.*)?$", line)
-        if match:
-            value = match.group(1).strip().strip("'\"")
-    return value or None
-
-
-def load_settings() -> dict[str, Any]:
-    try:
-        with open(settings_path(), encoding="utf-8") as fh:
-            data = json.load(fh)
-            return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_settings(data: dict[str, Any]) -> None:
-    """Write the settings whole, through a temporary file of their own."""
-    path = settings_path()
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".part"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, sort_keys=True)
-        os.replace(tmp, path)
-    except OSError:
-        pass
-
-
-def _key_variable(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "_", name).upper() + "_API_KEY"
-
-
 def _servers() -> dict[str, dict[str, Any]]:
     """The custom OpenAI-compatible servers kept in the settings file, by name."""
     out: dict[str, dict[str, Any]] = {}
@@ -485,10 +376,7 @@ def _servers() -> dict[str, dict[str, Any]]:
 
 
 def load_servers() -> None:
-    """Name the servers of earlier sessions to the model loop (a bad entry is skipped).
-
-    Idempotent: a name already registered is written again with the same address.
-    """
+    """Name the servers of earlier sessions to the model loop (a bad entry is skipped)."""
     from normet.agent import llm
 
     for name, entry in _servers().items():
@@ -501,11 +389,7 @@ def load_servers() -> None:
 
 
 def find_key(provider: str) -> str | None:
-    """Resolve a provider's key without exposing it: session -> Keychain -> ~/.zshrc -> env.
-
-    A custom server carries no environment variable of its own; its key was typed for
-    that name and lives in the Keychain (or this session where the Keychain refused it).
-    """
+    """Resolve a provider's key without exposing it: session -> Keychain -> ~/.zshrc -> env."""
     if not provider:
         return None
     from normet.agent import llm
@@ -521,29 +405,8 @@ def find_key(provider: str) -> str | None:
     )
 
 
-def _shipped(folder: str) -> bool:
-    """A folder inside the application or the package -- where the shipped examples are:
-    a file written there is lost to the analyst inside the app, and breaks a signed
-    app's seal."""
-    import normet
-
-    real = os.path.realpath(folder) + os.sep
-    roots = [os.path.dirname(os.path.abspath(normet.__file__)), getattr(sys, "_MEIPASS", None)]
-    return ".app" + os.sep + "Contents" + os.sep in real or any(
-        root and real.startswith(os.path.realpath(root) + os.sep) for root in roots
-    )
-
-
-def documents_folder() -> str:
-    """Documents/normet/normet-auto: full automatic's folder where the data's own cannot
-    take it (the Qt window's own)."""
-    return os.path.join(os.path.expanduser("~"), "Documents", "normet", "normet-auto")
-
-
 def auto_folder(ctx: dict[str, Any] | None = None) -> str:
-    """Where a save card's files go under full automatic: the folder chosen in Auto's
-    setting; else beside the data, its folder's normet-auto/, where that is the
-    analyst's own and can be written; else Documents/normet/normet-auto."""
+    """Where a save card's files go under full automatic."""
     chosen = str(load_settings().get("save_folder") or "").strip()
     if chosen and os.path.isdir(os.path.expanduser(chosen)):
         return os.path.abspath(os.path.expanduser(chosen))
@@ -736,7 +599,7 @@ def _one_line(value: Any, limit: int = 240) -> str:
     return (text[: limit - 1] + "…") if len(text) > limit else text
 
 
-def state_parts(ctx: dict[str, Any]) -> list[str]:
+def state_parts(ctx: dict[str, Any], tools: Any = None) -> list[str]:
     """Concise summary of what the window holds, for the model's state line."""
     table = ctx.get("table") if isinstance(ctx.get("table"), dict) else {}
     path = _table_path(ctx)
@@ -772,8 +635,6 @@ def state_parts(ctx: dict[str, Any]) -> list[str]:
     results = _results_path(ctx)
     if results:
         parts.append(f"normalised table {os.path.basename(results)} at {results}")
-    # The app's own summaries, where it sends them: what the table, the result, the
-    # panel and the running jobs hold, in its words rather than a second reading here.
     for key, label in (
         ("dataset_summary", "dataset summary"),
         ("results_summary", "result summary"),
@@ -784,12 +645,12 @@ def state_parts(ctx: dict[str, Any]) -> list[str]:
         if said:
             parts.append(f"{label}: {said}")
     jobs = _active_job_names(ctx)
+    if tools is not None:
+        store_jobs = active_store_jobs_brief(tools)
+        if store_jobs and not jobs:
+            jobs = store_jobs
     if jobs:
         parts.append(f"active jobs: {', '.join(jobs[:6])}")
-    # A waiting tool sets ``pending`` (see ``build_tools._submit``); a window that
-    # counts its running work instead sends ``active_jobs`` as a number, as cume's
-    # app does. Either means a step is under way, so the model is told and Full
-    # automatic's chain inserts its ``wait`` step.
     if ctx.get("pending") or _active_job_count(ctx) > 0:
         parts.append("a job is still running")
     return parts
@@ -818,42 +679,20 @@ def _active_job_count(ctx: dict[str, Any]) -> int:
         return 0
 
 
-def state_text(ctx: dict[str, Any]) -> str:
-    return "[Window now: " + "; ".join(state_parts(ctx)) + ".]"
+def state_text(ctx: dict[str, Any], tools: Any = None) -> str:
+    return "[Window now: " + "; ".join(state_parts(ctx, tools=tools)) + ".]"
 
 
 def state_brief(parts: list[str]) -> str:
-    """The state line for a message when nothing changed since the last one: the model
-    that has seen the whole summary need not be sent it again every turn."""
+    """The state line for a message when nothing changed since the last one."""
     first = parts[0] if parts else "no table open"
     rest = parts[1] if len(parts) > 1 else ""
     said = "; ".join(x for x in (first, rest) if x)
     return f"[Window now: as before -- {said}; unchanged since the last message.]"
 
 
-def reply_language_text(talk: str | None = None, ui_lang: str = "en") -> str:
-    """Tell an automated nudge which language to reply in."""
-    if talk in REPLY_IN:
-        return (
-            f"Reply in {REPLY_IN[talk]}, the language the analyst writes to you in: "
-            "no one typed this, the window asks it."
-        )
-    code = ui_lang if ui_lang in REPLY_IN else "en"
-    return (
-        f"Reply in {REPLY_IN[code]}, the window's language: "
-        "no one typed this, the window asks it."
-    )
-
-
 def chain_left(ctx: dict[str, Any], called: set) -> list[str]:
-    """Steps of Full automatic's chain not yet done.
-
-    ``called`` is every tool that answered without error this session; the window's
-    own state -- a run archive, a normalised table -- counts a step done where it
-    already shows its outcome, so a model that starts from an analysis the analyst
-    made is not asked to redo it. ``[]`` where no table or run is open: there is
-    nothing to start from.
-    """
+    """Steps of Full automatic's chain not yet done."""
     if not _table_path(ctx) and not _run_path(ctx):
         return []
     done = {
@@ -864,9 +703,6 @@ def chain_left(ctx: dict[str, Any], called: set) -> list[str]:
         "decompose": "decompose" in called,
     }
     left = [step for step in CHAIN if not done[step]]
-    # ``pending`` is the session's own record of the job a tool is waiting on; a
-    # window's integer count means a step is running there. The old ``busy`` key
-    # was never sent by any client.
     if ctx.get("pending") or _active_job_count(ctx) > 0:
         left.insert(0, "wait")
     return left
@@ -874,13 +710,12 @@ def chain_left(ctx: dict[str, Any], called: set) -> list[str]:
 
 def nudge_text(left: list[str], state: str, talk: str | None = None, ui_lang: str = "en") -> str:
     """Message nudging a model that paused before Full automatic's chain finished."""
-    steps = [("the step under way: job_status" if s == "wait" else CHAIN_TEXT[s]) for s in left]
-    return (
-        "[Full automatic: the analysis is not finished, and no one will answer -- go "
-        "on. Still to do, in order: " + "; ".join(steps) + ". " + state + " Carry on "
-        "with the first. Where a step cannot be done, say why in a line and go to the "
-        "next; end once every step is done or cannot be. "
-        + reply_language_text(talk, ui_lang) + "]"
+    return format_nudge(
+        left,
+        state,
+        CHAIN_TEXT,
+        "the step under way: job_status",
+        reply_language_text(talk, ui_lang),
     )
 
 
@@ -1356,6 +1191,8 @@ def build_tools(
     ctx: dict[str, Any],
     publish: Callable[[str, str, str | None, dict[str, Any]], None] | None = None,
     session: Any = None,
+    *,
+    state_gated: bool = False,
 ) -> list[Any]:
     """The tool list the model is given: the engine's readings, its steps' jobs, and
     the cards.
@@ -1745,6 +1582,42 @@ def build_tools(
                 pending.append(b64)
         return caption
 
+    def audit_mediation(target: str | None = None) -> str:
+        """Audit thermal bidirectional causality (T -> E -> Y heating/BVOC mediation) on
+        the open table and report HDD/CDD variance share and Estimand A vs C guidance."""
+        path = _table_path(ctx)
+        if not path:
+            raise ValueError("no table is open: open one in the window, or name the file")
+        wanted = target or str(ctx.get("target") or "").strip()
+        if not wanted:
+            raise ValueError("name the target column for mediation audit")
+        return str(tools.audit_mediation(path, target=wanted))
+
+    def audit_eiv(target: str | None = None) -> str:
+        """Audit diurnal reanalysis BLH errors-in-variables (nocturnal proxy leakage)
+        on the open table and recommend SIMEX or latent BLH fusion."""
+        path = _table_path(ctx)
+        if not path:
+            raise ValueError("no table is open: open one in the window, or name the file")
+        wanted = target or str(ctx.get("target") or "").strip()
+        if not wanted:
+            raise ValueError("name the target column for EIV audit")
+        return str(tools.audit_eiv(path, target=wanted))
+
+    def full_diagnosis(include_figures: bool = False) -> str:
+        """Run model fit, normalised summary, Mann-Kendall/Theil-Sen trend, thermal
+        mediation audit (T -> E -> Y), and diurnal BLH EIV audit concurrently in one pass."""
+        prov = str(getattr(session, "provider", "") or "").lower()
+        is_mm = prov in MULTIMODAL_API_PROVIDERS
+        return run_full_diagnosis(
+            tools,
+            ctx,
+            last_run=str(getattr(session, "_last_run", "") or ""),
+            render_figure=view_figure if callable(getattr(tools, "figure", None)) else None,
+            include_figures=bool(include_figures),
+            is_multimodal_api=is_mm,
+        )
+
     specs: list[Any] = [L.as_tool(inspect_data)]
     # `jobs` is `Tools.list_jobs`: the name the model is promised, not the method's.
     readings = {
@@ -1756,6 +1629,11 @@ def build_tools(
     for name, function in readings.items():
         if callable(function):
             specs.append(L.as_tool(function, name=name))
+    if callable(getattr(tools, "audit_mediation", None)):
+        specs.append(L.as_tool(audit_mediation))
+    if callable(getattr(tools, "audit_eiv", None)):
+        specs.append(L.as_tool(audit_eiv))
+    specs.append(L.as_tool(full_diagnosis))
     specs.append(L.as_tool(job_status))
     specs.extend(
         [
@@ -1768,6 +1646,10 @@ def build_tools(
             L.as_tool(view_figure),
         ]
     )
+    if state_gated:
+        return filter_tools_by_stage(
+            specs, ctx=ctx, last_run=str(getattr(session, "_last_run", "") or "")
+        )
     return specs
 
 
@@ -1867,6 +1749,7 @@ class Session:
         if history:
             self._load_prior_history(history)
         self._cli_turn_text = ""
+        self._cli_turn_tool_outputs: list[str] = []
         self._cli_shown = ""
         self._cli_interrupted = False
         self._talk: str | None = None
@@ -1963,6 +1846,8 @@ class Session:
     def _on_cli_tool_result(self, name: str, text: Any, error: bool) -> None:
         if not error:
             self._called.add(name)
+            if hasattr(self, "_cli_turn_tool_outputs"):
+                self._cli_turn_tool_outputs.append(str(text or ""))
         self._emit("tool_result", name=name, text=str(text or "")[:4000], error=bool(error))
 
     def _on_cli_failed(self, text: str) -> None:
@@ -2049,6 +1934,7 @@ class Session:
                 "interpretation",
                 "constraints",
                 "figure",
+                "claim_audit",
             ):
                 self._turn_visible = True
             if kind == "error":
@@ -2071,14 +1957,16 @@ class Session:
         run = context.pop("run", None)
         results = context.pop("results", None)
         with self._lock:
+            is_active = bool(getattr(self, "_active", False))
             if isinstance(table, dict) and table:
                 self.ctx["table"] = table
-            else:
+            elif not is_active:
                 self.ctx.pop("table", None)
             for key, value in (("data", data), ("run", run), ("results", results)):
                 if isinstance(value, str) and value.strip():
                     self.ctx[key] = value
-                else:
+                elif not is_active:
+                    # Never clobber assistant-produced run/results mid-turn.
                     self.ctx.pop(key, None)
             # The app's summaries are taken as sent: a message that names none of them
             # clears the last one, as it does for the files.
@@ -2218,10 +2106,15 @@ class Session:
     ) -> None:
         # Framed before the turn is marked active: a failure here (a bad state or
         # language reading) must not leave the session stuck saying it is answering.
-        lang = written_language(text)
-        parts = state_parts(self.ctx)
+        expanded = expand_kernel_slash_command(text)
+        lang = written_language(expanded)
+        parts = state_parts(self.ctx, tools=self._given_tools)
         previous = getattr(self, "_last_state", None)
-        state_line = state_brief(parts) if previous == parts else state_text(self.ctx)
+        state_line = (
+            state_brief(parts)
+            if previous == parts
+            else state_text(self.ctx, tools=self._given_tools)
+        )
         prefix = [state_line]
         if self._kind == "cli" and getattr(self, "_seed_history_prompt", ""):
             prefix.append(self._seed_history_prompt)
@@ -2229,7 +2122,7 @@ class Session:
         prefix.extend(str(n).strip() for n in (notes or []) if str(n).strip())
         att_lines, att_images = self._prepare_attachments(attachments)
         prefix.extend(att_lines)
-        framed = "\n".join(prefix) + "\n\n" + text
+        framed = "\n".join(prefix) + "\n\n" + expanded
         with self._lock:
             if self._active:
                 raise RuntimeError("the assistant is still answering the last message")
@@ -2238,6 +2131,7 @@ class Session:
             self._turn_visible = False
             self._turn_errored = False
             self._cli_turn_text = ""
+            self._cli_turn_tool_outputs = []
             self._cli_shown = ""
             self._cli_interrupted = False
             if lang:
@@ -2373,7 +2267,11 @@ class Session:
                 self._emit("error", text=C.STREAM_INTERRUPTED)
                 break
             break
-        _, next_said = split_next(getattr(self, "_cli_turn_text", ""))
+        clean_cli, next_said = split_next(getattr(self, "_cli_turn_text", ""))
+        if clean_cli and getattr(self, "_cli_turn_tool_outputs", None):
+            audit = verify_reply_numeric_claims(clean_cli, self._cli_turn_tool_outputs)
+            if audit.get("checked", 0) > 0:
+                self._emit("claim_audit", **audit)
         if next_said:
             self._emit("suggestion", text=next_said)
         if not self._cancelled():
@@ -2401,7 +2299,11 @@ class Session:
 
         from normet.agent import llm
 
-        policy = llm.ContextPolicy(keep=4, pinned=("inspect_data", "read_result"))
+        policy = llm.ContextPolicy(
+            keep=4,
+            pinned=("inspect_data", "read_result", "full_diagnosis"),
+            reset_on_tools=("train", "normalise", "decompose"),
+        )
         saved = str((load_settings().get("address") or {}).get(self.provider) or "")
         model = model_for(
             self.provider,
@@ -2414,258 +2316,156 @@ class Session:
         if images:
             user_msg["images"] = list(images)
         self._messages.append(user_msg)
-        last_suggestion: str | None = None
         called = getattr(self, "_called", None)
         if called is None:
             called = set()
             self._called = called
         ui_lang = str(self.ctx.get("ui_lang") or "en")
-        nudges = 0
-        stalls = 0
-        nudged: list[str] = []
-        failures = 0
-        rounds = 0
-        best = len([s for s in self._chain_left() if s != "wait"]) if self.auto else 0
 
-        while rounds < MAX_ROUNDS:
-            rounds += 1
-            if self._cancelled():
-                self._mend_messages()
-                return
-            tools = build_tools(self._engine(), self.ctx, self._publish, self)
-            streamed_text = False
-            streamed_reasoning = False
+        turn_tool_outputs: list[str] = []
+        last_reply_text: list[str] = [""]
 
-            def _on_stream_text(chunk: str) -> None:
-                nonlocal streamed_text
-                if chunk and not self._cancelled():
-                    streamed_text = True
-                    self._emit("text", text=chunk)
+        def _not_offered(name: str, by_name: dict[str, Any]) -> str:
+            close = difflib.get_close_matches(name, list(by_name), n=3)
+            hint = f"; did you mean {', '.join(close)}?" if close else ""
+            return f"no tool {name!r}{hint} -- the tool list names them"
 
-            def _on_stream_reasoning(chunk: str) -> None:
-                nonlocal streamed_reasoning
-                if chunk and not self._cancelled():
-                    streamed_reasoning = True
-                    self._emit("reasoning_delta", text=chunk)
+        def _pop_images() -> list[str]:
+            with _ctx_lock(self):
+                imgs = list(self._pending_tool_images)
+                self._pending_tool_images.clear()
+                return imgs
 
-            try:
-                # A scripted model in a test, or an older adapter, has the plain
-                # signature: streaming is used only where the model offers it.
-                chat_params = inspect.signature(model.chat).parameters
-                if "on_text" in chat_params:
-                    reply = model.chat(
-                        self.system,
-                        policy.prepare(self._messages),
-                        tools,
-                        on_text=_on_stream_text,
-                        on_reasoning=_on_stream_reasoning,
-                        should_stop=self._cancelled,
-                    )
-                else:
-                    reply = model.chat(self.system, policy.prepare(self._messages), tools)
-            except Exception as exc:  # noqa: BLE001
-                if self.auto and failures < AUTO_RETRIES and not self._cancelled():
-                    failures += 1
-                    self._emit(
-                        "note",
-                        text=(f"Model call failed ({type(exc).__name__}); retrying "
-                              f"({failures} of {AUTO_RETRIES})…"),
-                    )
-                    if self._sleep_cancellable(AUTO_RETRY_WAIT):
-                        self._mend_messages()
-                        return
-                    rounds -= 1
-                    continue
-                raise
-            if self._cancelled():
-                # A Stop while the model was answering: the answer is not acted on,
-                # and no tool of it runs.
-                self._mend_messages()
-                return
-            self._emit_usage(getattr(reply, "usage", None))
-            reasoning_text = str(getattr(reply, "reasoning", None) or "").strip()
-            if reasoning_text and not streamed_reasoning:
-                self._emit("reasoning", text=reasoning_text)
-            clean_text, next_said = split_next(reply.text)
-            if next_said:
-                last_suggestion = next_said
-            if not reply.calls and not clean_text:
-                reason = self._finish_reason(reply)
-                if self.auto and failures < AUTO_RETRIES and not self._cancelled():
-                    failures += 1
-                    self._emit(
-                        "note",
-                        text=(f"Empty reply (finish_reason={reason or 'unknown'}); "
-                              f"retrying ({failures} of {AUTO_RETRIES})…"),
-                    )
-                    # A provider that requires alternating turns wants an assistant
-                    # turn before the nudge's user turn.
-                    self._messages.append({"role": "assistant", "text": "", "calls": []})
-                    self._messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[Your reply was empty (finish reason: "
-                                f"{reason or 'unknown'}). Full automatic: go on with the "
-                                "analysis, a step at a time. "
-                                + reply_language_text(getattr(self, "_talk", None), ui_lang)
-                                + "]"
-                            ),
-                        }
-                    )
-                    rounds -= 1
-                    continue
-                self._mend_messages("(empty reply)")
-                if not self._turn_visible:
-                    if reason == "length":
-                        self._emit(
-                            "error",
-                            text=("The model reached its output token limit before "
-                                  "producing a reply (finish_reason=length). Lower "
-                                  "Effort or ask a shorter follow-up."),
-                        )
-                    elif reasoning_text:
-                        self._emit(
-                            "error",
-                            text=("The model returned only internal reasoning and no "
-                                  f"final answer (finish_reason={reason or 'unknown'}). "
-                                  "Try asking again or lowering Effort."),
-                        )
-                    else:
-                        self._emit(
-                            "error",
-                            text=("The model returned an empty reply "
-                                  f"(finish_reason={reason or 'unknown'})."),
-                        )
-                return
+        def _on_reply(
+            _reply: Any,
+            clean_text: str,
+            reasoning_text: str,
+            streamed_text: bool,
+            streamed_reasoning: bool,
+        ) -> None:
+            r_clean = reasoning_text.strip()
+            if r_clean and not streamed_reasoning:
+                self._emit("reasoning", text=r_clean)
             if clean_text and not streamed_text:
                 self._emit("text", text=clean_text)
-            self._messages.append(
-                {
-                    "role": "assistant",
-                    "text": clean_text,
-                    "calls": reply.calls,
-                    # Keep reasoning on tool-call rounds (DeepSeek/vLLM thinking models
-                    # expect it back); older rounds are stripped by ContextPolicy.
-                    "reasoning": getattr(reply, "reasoning", None),
-                }
-            )
-            if not reply.calls:
-                if self.auto and nudges < AUTO_NUDGES:
-                    left = self._chain_left()
-                    if left:
-                        stalls = stalls + 1 if left == nudged else 0
-                        if stalls < AUTO_STALLS:
-                            nudges += 1
-                            nudged = left
-                            with self._lock:
-                                ctx_snap = dict(self.ctx)
-                            self._messages.append(
-                                {
-                                    "role": "user",
-                                    "content": nudge_text(
-                                        left,
-                                        state_text(ctx_snap),
-                                        getattr(self, "_talk", None),
-                                        ui_lang,
-                                    ),
-                                }
-                            )
-                            self._emit(
-                                "note",
-                                text=("Full automatic: continuing — "
-                                      + ", ".join(left) + " left."),
-                            )
-                            continue
-                if last_suggestion:
-                    self._emit("suggestion", text=last_suggestion)
-                return
-            results = []
-            by_name = {tool.name: tool for tool in tools}
-            cancelled_mid_calls = False
-            for call in reply.calls:
-                if self._cancelled():
-                    cancelled_mid_calls = True
-                    results.append(
-                        {"id": call.id, "text": "(cancelled by the analyst)", "error": True}
+            if clean_text:
+                last_reply_text[0] = clean_text
+
+        def _on_call(c: Any, call_args: dict[str, Any]) -> None:
+            with _ctx_lock(self):
+                self._pending_tool_images.clear()
+            self._emit("step", id=c.id, name=c.name, args=_format_args(call_args))
+
+        def _on_tool_result(c: Any, txt: str, err: bool) -> None:
+            if not err:
+                turn_tool_outputs.append(str(txt or ""))
+            self._emit("tool_result", id=c.id, name=c.name, text=txt[:4000], error=err)
+
+        def _on_done(sug: str | None) -> None:
+            if last_reply_text[0] and turn_tool_outputs:
+                audit = verify_reply_numeric_claims(last_reply_text[0], turn_tool_outputs)
+                if audit.get("checked", 0) > 0:
+                    self._emit("claim_audit", **audit)
+            if sug:
+                self._emit("suggestion", text=sug)
+
+        def _on_empty_fatal(reason: str, reasoning_text: str) -> None:
+            self._mend_messages("(empty reply)")
+            if not self._turn_visible:
+                if reason == "length":
+                    self._emit(
+                        "error",
+                        text=(
+                            "The model reached its output token limit before "
+                            "producing a reply (finish_reason=length). Lower "
+                            "Effort or ask a shorter follow-up."
+                        ),
                     )
-                    continue
-                tool = by_name.get(call.name)
-                call_args = (
-                    dict(call.arguments) if isinstance(call.arguments, dict) else call.arguments
-                )
-                if tool is not None and isinstance(call_args, dict) and "_unparsed" not in call_args:
-                    arg_problem = check_arguments(tool, call_args)
+                elif reasoning_text.strip():
+                    self._emit(
+                        "error",
+                        text=(
+                            "The model returned only internal reasoning and no "
+                            f"final answer (finish_reason={reason or 'unknown'}). "
+                            "Try asking again or lowering Effort."
+                        ),
+                    )
                 else:
-                    arg_problem = None
-                self._emit("step", id=call.id, name=call.name, args=_format_args(call_args))
-                if tool is None:
-                    close = difflib.get_close_matches(call.name, list(by_name), n=3)
-                    hint = f"; did you mean {', '.join(close)}?" if close else ""
-                    err_txt = f"no tool {call.name!r}{hint} -- the tool list names them"
-                    results.append({"id": call.id, "text": err_txt, "error": True})
                     self._emit(
-                        "tool_result", id=call.id, name=call.name, text=err_txt, error=True
+                        "error",
+                        text=(
+                            "The model returned an empty reply "
+                            f"(finish_reason={reason or 'unknown'})."
+                        ),
                     )
-                    continue
-                if isinstance(call_args, dict) and "_unparsed" in call_args:
-                    results.append({"id": call.id, "text": UNPARSED, "error": True})
-                    self._emit(
-                        "tool_result", id=call.id, name=call.name, text=UNPARSED, error=True
-                    )
-                    continue
-                if arg_problem:
-                    results.append({"id": call.id, "text": arg_problem, "error": True})
-                    self._emit(
-                        "tool_result",
-                        id=call.id,
-                        name=call.name,
-                        text=arg_problem,
-                        error=True,
-                    )
-                    continue
-                try:
-                    with _ctx_lock(self):
-                        self._pending_tool_images.clear()
-                    out_txt = str(tool.fn(**call_args))
-                    with _ctx_lock(self):
-                        tool_images = list(self._pending_tool_images)
-                        self._pending_tool_images.clear()
-                    called.add(call.name)
-                    entry: dict[str, Any] = {"id": call.id, "text": out_txt}
-                    if tool_images:
-                        entry["images"] = tool_images
-                    results.append(entry)
-                    self._emit(
-                        "tool_result",
-                        id=call.id,
-                        name=call.name,
-                        text=out_txt[:4000],
-                        error=False,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    err_txt = f"{type(exc).__name__}: {exc}"
-                    results.append({"id": call.id, "text": err_txt, "error": True})
-                    self._emit(
-                        "tool_result",
-                        id=call.id,
-                        name=call.name,
-                        text=err_txt[:4000],
-                        error=True,
-                    )
-            self._messages.append({"role": "tool", "results": results})
-            if cancelled_mid_calls:
-                self._mend_messages()
-                return
-            if self.auto:
-                now = len([s for s in self._chain_left() if s != "wait"])
-                if now < best:
-                    best, rounds = now, 0  # a chain step completed: reset round budget
-        if not self._cancelled():
-            self._emit(
-                "error",
-                text=f"Stopped after {MAX_ROUNDS} tool-call rounds without a final answer.",
+
+        def _build_nudge(left: list[str]) -> str:
+            with self._lock:
+                ctx_snap = dict(self.ctx)
+            return nudge_text(
+                left,
+                state_text(ctx_snap, tools=self._given_tools),
+                getattr(self, "_talk", None),
+                ui_lang,
             )
+
+        cfg = _loop.AgenticLoopConfig(
+            model=model,
+            system_prompt=lambda: self.system,
+            messages=self._messages,
+            prepare_payload=policy.prepare,
+            get_tools=lambda: build_tools(
+                self._engine(), self.ctx, self._publish, self, state_gated=True
+            ),
+            is_cancelled=self._cancelled,
+            mend_messages=lambda note: self._mend_messages(note) if note else None,
+            check_arguments=check_arguments,
+            not_offered=_not_offered,
+            pop_images=_pop_images,
+            called=called,
+            auto=self.auto,
+            chain_left=self._chain_left,
+            build_nudge=_build_nudge,
+            build_empty_retry_prompt=lambda why: (
+                f"[Your reply was empty (finish reason: {why or 'unknown'}). "
+                "Full automatic: go on with the analysis, a step at a time. "
+                + reply_language_text(getattr(self, "_talk", None), ui_lang)
+                + "]"
+            ),
+            sleep_cancellable=self._sleep_cancellable,
+            wait_tool_names=frozenset({"job_status"}),
+            read_only_tools=READ_ONLY_TOOLS,
+            max_parallel_tools=4,
+            max_rounds=MAX_ROUNDS,
+            free_waits=0,
+            retry_wait=AUTO_RETRY_WAIT,
+            strip_next_from_messages=True,
+            cancel_tool_text="(cancelled by the analyst)",
+            retry_note_template="Model call failed ({exc_type}); retrying ({failures} of {max_retries})…",
+            empty_retry_note_template=(
+                "Empty reply (finish_reason={reason}); retrying ({failures} of {max_retries})…"
+            ),
+            nudge_note_template="Full automatic: continuing — {left} left.",
+            max_rounds_error_template=(
+                "Stopped after {max_rounds} tool-call rounds without a final answer."
+            ),
+            reraise_on_exception=True,
+            mutate_call_arguments=False,
+            reset_round_on_retry=True,
+        )
+        cb = _loop.LoopCallbacks(
+            on_text_delta=lambda ch: self._emit("text", text=ch),
+            on_reasoning_delta=lambda ch: self._emit("reasoning_delta", text=ch),
+            on_reply=_on_reply,
+            on_usage=self._emit_usage,
+            on_call=_on_call,
+            on_tool_result=_on_tool_result,
+            on_note=lambda txt: self._emit("note", text=txt),
+            on_error=lambda txt: self._emit("error", text=txt),
+            on_done=_on_done,
+            on_empty_reply_fatal=_on_empty_fatal,
+        )
+        _loop.run_agentic_turn(cfg, cb)
 
     def _cancel_pending_job(self) -> None:
         """Stop the job a waiting step named, if any: a Stop during train/normalise/

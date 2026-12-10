@@ -198,20 +198,9 @@ private struct AssistantComposerInput: NSViewRepresentable {
 
         let measuredH: CGFloat
         if text.isEmpty {
-            if placeholder.isEmpty {
-                measuredH = lineH
-            } else {
-                let prefix = isSuggestion ? "⇥ " : ""
-                let style = NSMutableParagraphStyle()
-                style.lineBreakMode = .byWordWrapping
-                style.lineSpacing = 1.5
-                let rect = ((prefix + placeholder) as NSString).boundingRect(
-                    with: NSSize(width: textW, height: lineH * 2 + 6),
-                    options: [.usesLineFragmentOrigin],
-                    attributes: [.font: font, .paragraphStyle: style]
-                )
-                measuredH = min(lineH * 2 + 4, max(lineH, ceil(rect.height)))
-            }
+            // Keep an empty composer strictly 1-line tall so dynamic suggestion text
+            // never oscillates between 1 and 2 lines and shakes the transcript above.
+            measuredH = lineH
         } else {
             let sample = text.hasSuffix("\n") ? (text + " ") : text
             let style = NSMutableParagraphStyle()
@@ -454,6 +443,11 @@ struct AssistantComposerCard: View {
                     .padding(.horizontal, 12).padding(.top, 8)
             }
 
+            if app.table != nil && matches.isEmpty {
+                quickWorkflowStrip
+                    .padding(.horizontal, 12).padding(.top, 6)
+            }
+
             VStack(spacing: 4) {
                 if !chat.pendingAttachments.isEmpty {
                     attachmentChipsBar
@@ -518,6 +512,7 @@ struct AssistantComposerCard: View {
                                          "添加数据文件、结果或图片…"))
 
                     composerFooterStatus
+                        .frame(height: 18, alignment: .leading)
                     Spacer(minLength: 4)
                     if chat.sending {
                         Button { chat.stop(app) } label: {
@@ -534,7 +529,7 @@ struct AssistantComposerCard: View {
                         Button(action: onSend) {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(canSend ? Color.white : Theme.mutedText)
+                                .foregroundStyle(canSend ? Theme.onAction : Theme.mutedText)
                                 .frame(width: 26, height: 26)
                                 .background(canSend ? Theme.accentFill : Theme.hairline.opacity(0.7),
                                             in: Circle())
@@ -561,6 +556,48 @@ struct AssistantComposerCard: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .background(Theme.card)
+    }
+
+    private var quickWorkflowCommands: [AssistantSlashCommand] {
+        let hasRun = app.runArchive != nil || app.normalisedPath != nil
+        let ids: [String] = hasRun
+            ? ["/diagnose", "/mediation", "/eiv", "/decompose", "/publish"]
+            : ["/inspect", "/setup", "/train", "/figure"]
+        return ids.compactMap { id in AssistantSlashCommand.all.first(where: { $0.id == id }) }
+    }
+
+    private var quickWorkflowStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(quickWorkflowCommands) { cmd in
+                    Button {
+                        let (_, prompt) = AssistantSlashCommand.expand(cmd.id, lang: app.language)
+                        guard !prompt.isEmpty else { return }
+                        chat.draft = prompt
+                        if !chat.sending && canSend {
+                            onSend()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: cmd.symbol)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.accent)
+                            Text(cmd.id)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Theme.inset, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(chat.sending)
+                    .opacity(chat.sending ? 0.45 : 1.0)
+                    .help(L.text(cmd.titleEn, cmd.titleZh))
+                }
+            }
+        }
+        .frame(height: 24)
     }
 
     private func slashPicker(_ commands: [AssistantSlashCommand]) -> some View {

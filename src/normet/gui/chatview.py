@@ -107,10 +107,14 @@ class Look:
         self.border = _mix(ground, ink, 0.20 if dark else 0.13)
         self.code = _mix(ground, ink, 0.09 if dark else 0.045)
         self.hover = _mix(ground, ink, 0.06 if dark else 0.035)
-        self.accent = pal.color(role.Accent) if hasattr(role, "Accent") else pal.color(role.Link)
-        self.on_accent = QColor("#ffffff" if self.accent.lightnessF() < 0.62 else "#000000")
-        self.ok = QColor("#4cc38a" if dark else "#2f9e5a")
-        self.err = QColor("#ff7b72" if dark else "#c62828")
+        # Restrained Apple Sequoia neutral graphite/ivory accent (1:1 parity with cume).
+        self.accent = QColor("#e5e5ea" if dark else "#2c2c2e")
+        self.on_accent = QColor("#1c1c1e" if dark else "#ffffff")
+        self.ok = QColor("#32d74b" if dark else "#248a3d")
+        self.warn = QColor("#ff9f0a" if dark else "#b25e00")
+        self.err = QColor("#ff6961" if dark else "#c42b1c")
+        self.ok_ground = _mix(ground, self.ok, 0.12 if dark else 0.08)
+        self.warn_ground = _mix(ground, self.warn, 0.14 if dark else 0.08)
         self.err_ground = _mix(ground, self.err, 0.13 if dark else 0.07)
         base = QApplication.font().pointSizeF()
         self.size = max(9.0, (base if base > 0 else 13.0) + zoom)
@@ -118,7 +122,7 @@ class Look:
         self.code_size = max(8.0, self.size - 2.0)  # a fixed-width face reads larger
         self.mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
         #: What it was made from: a palette event with the same is no change.
-        self.key = (ground.rgb(), ink.rgb(), self.size)
+        self.key = (ground.rgb(), ink.rgb(), self.accent.rgb(), self.size)
 
     def font(self, size: float | None = None, *, mono: bool = False, bold: bool = False) -> QFont:
         f = (
@@ -143,7 +147,16 @@ QWidget#chat QLabel {{ color: {c(k.text)}; background: transparent; }}
 QWidget#chat QLabel[tone="muted"] {{ color: {c(k.muted)}; }}
 QWidget#chat QLabel[tone="faint"] {{ color: {c(k.faint)}; }}
 QWidget#chat QLabel[tone="ok"] {{ color: {c(k.ok)}; }}
+QWidget#chat QLabel[tone="warn"] {{ color: {c(k.warn)}; }}
 QWidget#chat QLabel[tone="error"] {{ color: {c(k.err)}; }}
+QFrame#claim_audit[status="verified"] {{
+    background: {c(k.ok_ground)}; border: 1px solid {c(k.ok)};
+    border-radius: 10px; padding: 2px 8px;
+}}
+QFrame#claim_audit[status="warning"] {{
+    background: {c(k.warn_ground)}; border: 1px solid {c(k.warn)};
+    border-radius: 10px; padding: 2px 8px;
+}}
 QFrame#you {{ background: {c(k.bubble)}; border-radius: 12px; }}
 QFrame#proposal {{ background: {c(k.card)}; border: 1px solid {c(k.border)};
                    border-radius: 10px; }}
@@ -181,10 +194,10 @@ QPushButton#composer_send {{ background: {c(k.accent)}; color: {c(k.on_accent)};
                              border-radius: 6px; padding: 4px 14px; font-weight: 600; }}
 QPushButton#composer_send:hover {{ background: {c(k.accent.lighter(112))}; }}
 QPushButton#composer_send:disabled {{ background: {c(k.border)}; color: {c(k.muted)}; }}
-QPushButton#composer_stop, QPushButton#composer_new {{
+QPushButton#composer_stop, QPushButton#composer_new, QToolButton#composer_slash {{
     background: transparent; color: {c(k.text)}; border: 1px solid {c(k.border)};
-    border-radius: 6px; padding: 4px 12px; }}
-QPushButton#composer_new:hover {{ background: {c(k.hover)}; }}
+    border-radius: 6px; padding: 4px 10px; }}
+QPushButton#composer_new:hover, QToolButton#composer_slash:hover {{ background: {c(k.hover)}; }}
 QPushButton#composer_stop:disabled, QPushButton#composer_new:disabled {{ color: {c(k.faint)}; }}
 """
 
@@ -1066,6 +1079,33 @@ class ChatView(QScrollArea):
         if hasattr(w, "plain"):
             return str(w.plain())  # type: ignore[attr-defined]
         return w.text() if isinstance(w, QLabel) else ""
+
+    def claim_audit(self, audit: dict[str, Any]) -> QFrame | None:
+        """Render a compact quantitative Claim Audit badge (1:1 parity with cume)."""
+        checked = int(audit.get("checked") or 0)
+        if checked <= 0:
+            return None
+        status = str(audit.get("status") or "unverified")
+        summary = str(audit.get("summary") or "").strip()
+        flagged = audit.get("flagged") or []
+        frame = QFrame()
+        frame.setObjectName("claim_audit")
+        frame.setProperty("status", "verified" if status == "verified" else "warning")
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(8, 3, 8, 3)
+        row.setSpacing(6)
+        glyph = "✓" if status == "verified" else "⚠"
+        matched = int(audit.get("matched") or 0)
+        lbl = QLabel(f"{glyph} {summary or f'{matched}/{checked} metrics verified'}")
+        lbl.setProperty("tone", "ok" if status == "verified" else "warn")
+        lbl.setFont(self.look.font(self.look.small, bold=True))
+        if flagged:
+            tip = "\n".join(str(f.get("reason") or "") for f in flagged if isinstance(f, dict))
+            frame.setToolTip(tip)
+        row.addWidget(lbl)
+        row.addStretch(1)
+        self._append(frame)
+        return frame
 
     def toPlainText(self) -> str:  # noqa: N802 -- Qt's name for a widget's text
         """The conversation as text, as Copy conversation copies it."""

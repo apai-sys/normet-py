@@ -9,43 +9,42 @@ import SwiftUI
 /// card, a selected row or a status reads the same in all three windows.
 enum Theme {
 
-    // MARK: Surfaces
+    // MARK: Surfaces (1:1 Apple Sequoia neutral graphite/ivory parity with cume)
 
     /// Behind the cards: the detail column's own background.
-    static let canvas = role(0xF5F6F8, 0x1B1C1F)
+    static let canvas = role(0xF5F5F7, 0x1C1C1E)
+    /// Sidebar ground.
+    static let sidebar = role(0xEFEFF2, 0x222225)
     /// A card, a chart, a table.
-    static let card = role(0xFFFFFF, 0x242629)
+    static let card = role(0xFFFFFF, 0x262629)
     /// Something set into a card: a code block, a chip, a well.
-    static let inset = role(0xF0F2F5, 0x1D1F22)
+    static let inset = role(0xF2F2F5, 0x1E1E21)
     /// The line round a card and between its rows.
-    static let hairline = role(
-        Shade(0x000000, 0.09), Shade(0xFFFFFF, 0.09),
-        contrast: Shade(0x000000, 0.45), Shade(0xFFFFFF, 0.45))
+    static let hairline = role(0xE0E0E5, 0x36363A, contrast: 0x8E8E93, 0x8E8E93)
     /// What a row is washed with under the pointer.
-    static let hover = role(Shade(0x000000, 0.04), Shade(0xFFFFFF, 0.05))
+    static let hover = role(Shade(0x000000, 0.04), Shade(0xFFFFFF, 0.055))
 
-    static let text = role(0x20252C, 0xF2F4F8)
-    static let mutedText = role(0x59636E, 0xB4BDCA)
+    static let text = role(0x1D1D1F, 0xF5F5F7)
+    static let mutedText = role(0x6E6E73, 0x98989D)
 
-    // MARK: Accent
+    // MARK: Accent (Restrained graphite/ivory — zero blue UI chrome)
 
-    /// Text, icons and marks. At least 4.5:1 on both surfaces, in both modes.
-    static let accent = role(0x0072B2, 0x3D94D6, contrast: 0x005A8C, 0x6DB3E8)
-    /// Under white text: the dark mode's accent is too light for it, so a
-    /// prominent button is filled with a deeper step.
-    static let accentFill = role(0x0072B2, 0x2878B8, contrast: 0x005A8C, 0x1F639A)
+    /// Text, icons and marks. High contrast on both surfaces, in both modes.
+    static let accent = role(0x2C2C2E, 0xE5E5EA, contrast: 0x1C1C1E, 0xFFFFFF)
+    /// Solid primary CTA fill (graphite in light mode, ivory in dark mode).
+    static let accentFill = role(0x2C2C2E, 0xE5E5EA, contrast: 0x1C1C1E, 0xFFFFFF)
+    /// Foreground ink drawn on top of `accentFill`.
+    static let onAction = role(0xFFFFFF, 0x1C1C1E)
     /// A selected row, and the tile an icon sits on.
-    static let accentWash = role(
-        Shade(0x0072B2, 0.10), Shade(0x3D94D6, 0.18),
-        contrast: Shade(0x005A8C, 0.18), Shade(0x6DB3E8, 0.28))
+    static let accentWash = role(0xE8E8ED, 0x323236, contrast: 0xDCDCE2, 0x3E3E44)
 
     // MARK: Status
 
     /// Kept for states, never for a series, and always beside an icon and a word.
-    static let good = role(0x0AAC23, 0x0AAC23, contrast: 0x006C10, 0x53C556)
-    static let warning = role(0xFBB315, 0xFBB315, contrast: 0x8A5A00, 0xFFD061)
-    static let serious = role(0xF18A59, 0xF18A59, contrast: 0xA3410F, 0xFFAB84)
-    static let critical = role(0xDC3C3D, 0xE5605F, contrast: 0xA61B1C, 0xFF8F8E)
+    static let good = role(0x248A3D, 0x32D74B, contrast: 0x19692C, 0x62E676)
+    static let warning = role(0xB25E00, 0xFF9F0A, contrast: 0x8A4800, 0xFFBC42)
+    static let serious = role(0xD55E00, 0xFF9F0A, contrast: 0xA3410F, 0xFFBC42)
+    static let critical = role(0xC42B1C, 0xFF6961, contrast: 0x9B1C10, 0xFF928B)
 
     // MARK: Charts
 
@@ -56,7 +55,7 @@ enum Theme {
     static let series3 = role(0x009E73, 0x1FA97C)
     /// A reference series the others are read against (observed, factual).
     static let context = role(0x8A929C, 0x7F8793)
-    static let gridline = role(0xE7E7E7, 0x36383C, contrast: 0xB8B8B8, 0x6A6D73)
+    static let gridline = role(0xE5E5EA, 0x38383C, contrast: 0xAEAEB2, 0x636366)
     static let baseline = role(0xB4B7BC, 0x5A5E65, contrast: 0x5C5F64, 0xA6AAB1)
     /// The pointer's crosshair: a reading aid, so it is neither series' colour.
     static let crosshair = role(0x7B8088, 0x9A9FA8)

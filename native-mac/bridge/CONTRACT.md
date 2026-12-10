@@ -117,7 +117,9 @@ answers `{"events": [...], "active": bool}`; events are
   waiting on; only the newest queued line is kept;
 - `note` (`text`) — quiet session updates: an interrupted CLI stream being
   continued, a Full automatic nudge, a retry;
-- `usage` (`input`, `output`), `suggestion` (`text` — the trailing
+- `usage` (`input`, `output`), `claim_audit` (`status`, `checked`, `matched`,
+  `flagged`, `summary` — quantitative cross-check of cited metrics against the
+  turn's engine tool outputs), `suggestion` (`text` — the trailing
   `<!-- next: ... -->`, split off), `error` (`text`) and `done`;
 - `results` (`results`, `kind` "run" | "normalise" | "decompose", `bundle`,
   and `data`/`normalised`/`run` where they apply) — a step's job ended and

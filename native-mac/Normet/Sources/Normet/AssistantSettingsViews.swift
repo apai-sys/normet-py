@@ -14,6 +14,10 @@ private struct BottomOffsetKey: PreferenceKey {
 private final class TranscriptScrollTracker {
     var bottomMaxY: CGFloat = 0
     var viewportHeight: CGFloat = 0
+    /// Suppresses stick-to-bottom flips while a programmatic `scrollTo("bottom")` settles.
+    var programmaticScrollUntil: Date = .distantPast
+    /// Coalesces rapid streaming `scrollTo("bottom")` calls so SwiftUI layout never oscillates.
+    var lastStreamScrollAt: Date = .distantPast
 }
 
 private struct AssistantIconTile: View {
@@ -650,20 +654,37 @@ private struct AssistantColumn: View {
                     )
                     .onPreferenceChange(BottomOffsetKey.self) { maxY in
                         guard maxY.isFinite else { return }
+                        if abs(maxY - scrollTracker.bottomMaxY) < 2.0 { return }
                         scrollTracker.bottomMaxY = maxY
                         updateStickToBottom()
                     }
                     .onChange(of: chat.messages.count) { _, _ in
                         if !showFindBar {
                             stickToBottom = true
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            scrollTracker.programmaticScrollUntil = Date().addingTimeInterval(0.25)
+                            scrollTracker.lastStreamScrollAt = Date()
+                            var tx = Transaction(animation: nil)
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
                                 proxy.scrollTo("bottom", anchor: .bottom)
                             }
                         }
                     }
                     .onChange(of: chat.transcriptRevision) { _, _ in
                         if stickToBottom && !showFindBar {
-                            proxy.scrollTo("bottom", anchor: .bottom)
+                            let now = Date()
+                            // Coalesce streaming scroll updates (~12 Hz) without animation to
+                            // eliminate layout-preference feedback jitter during SSE streaming.
+                            if !chat.sending
+                                || now.timeIntervalSince(scrollTracker.lastStreamScrollAt) >= 0.08 {
+                                scrollTracker.lastStreamScrollAt = now
+                                scrollTracker.programmaticScrollUntil = now.addingTimeInterval(0.22)
+                                var tx = Transaction(animation: nil)
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    proxy.scrollTo("bottom", anchor: .bottom)
+                                }
+                            }
                         }
                     }
                 }
@@ -702,7 +723,7 @@ private struct AssistantColumn: View {
         let maxY = scrollTracker.bottomMaxY
         if maxY <= vh + 44 {
             if !stickToBottom { stickToBottom = true }
-        } else if maxY > vh + 110 {
+        } else if maxY > vh + 110 && Date() >= scrollTracker.programmaticScrollUntil {
             if stickToBottom { stickToBottom = false }
         }
     }

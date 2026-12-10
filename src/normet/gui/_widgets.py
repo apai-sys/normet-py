@@ -78,8 +78,8 @@ def __getattr__(name: str) -> Any:
 
 #: Traffic-light palette for verdict banners, per theme: the saturated Apple system
 #: colours read on a light window; their lighter dark-mode variants on a dark one.
-VERDICT_COLOR = {"ok": "#34c759", "warn": "#ff9500", "error": "#ff3b30"}
-VERDICT_COLOR_DARK = {"ok": "#30d158", "warn": "#ff9f0a", "error": "#ff453a"}
+VERDICT_COLOR = {"ok": "#248a3d", "warn": "#b25e00", "error": "#c42b1c"}
+VERDICT_COLOR_DARK = {"ok": "#32d74b", "warn": "#ff9f0a", "error": "#ff6961"}
 
 
 def verdict_color(level: str, dark: bool | None = None) -> str:
@@ -97,24 +97,19 @@ def hint_style(small: bool = False) -> str:
     return f"color:{muted_color()};{size}"
 
 
-#: A workflow's primary action wears the system's accent, as the native window's
-#: default button does; the colours are palette roles, so a theme switch repaints it,
-#: and the disabled state is grey rather than filled (the 2026-12-07 UI audit,
-#: finding 2).
+#: Restrained Apple Sequoia primary action style (1:1 parity with cume; zero blue chrome).
 RUN_BUTTON_STYLE = (
-    "QPushButton { font-weight:600; padding:8px;"
-    " color: palette(highlighted-text); background-color: palette(highlight);"
-    " border: 1px solid palette(highlight); border-radius: 6px; }"
+    "QPushButton { font-weight:600; padding:7px 14px;"
+    " color: #ffffff; background-color: #2c2c2e;"
+    " border: 1px solid #2c2c2e; border-radius: 7px; }"
+    "QPushButton:hover { background-color: #3a3a3c; border-color: #3a3a3c; }"
+    "QPushButton:pressed { background-color: #1c1c1e; border-color: #1c1c1e; }"
     "QPushButton:disabled { color: palette(placeholder-text);"
     " background-color: palette(button); border-color: palette(mid); }"
 )
 
-#: Checkable "filter" button — unmistakably highlighted while pressed/active,
-#: for one-click select-all/deselect-all toggles (e.g. "Time variables").
-#: The checked fill is the window's accent, as a native toggle's is, and follows
-#: the theme through its palette roles; it used to be a fixed blue with white
-#: text, which sat apart from the accent and did not follow a dark window (the
-#: 2026-12-07 UI audit, finding 18).
+#: Checkable "filter" button styled via palette(highlight) so standalone widgets follow
+#: the window palette (which MainWindow sets to Sequoia graphite/ivory).
 TOGGLE_BUTTON_STYLE = """
 QPushButton:checked {
     background-color: palette(highlight);
@@ -162,9 +157,9 @@ class NoWheelListWidget(_NoWheelMixin, QListWidget):
 
 
 def run_button(text: str, tooltip: str = "") -> QPushButton:
-    """A prominent workflow action button ("▶  Run …")."""
+    """A prominent workflow action button ("▶  Run …") using Sequoia primary variant."""
     btn = QPushButton(text)
-    btn.setStyleSheet(RUN_BUTTON_STYLE)
+    btn.setProperty("variant", "primary")
     if tooltip:
         btn.setToolTip(tooltip)
     return btn
@@ -260,11 +255,10 @@ def table_context_menu(table: QTableWidget, pos) -> None:
 
 
 def toggle_button(text: str, tooltip: str = "") -> QPushButton:
-    """A checkable select-all/deselect-all filter button, clearly highlighted
-    while active (one click ticks the matching items, the next click
-    unticks them)."""
+    """A checkable select-all/deselect-all filter button using Sequoia toggle variant."""
     btn = QPushButton(text)
     btn.setCheckable(True)
+    btn.setProperty("variant", "toggle")
     btn.setStyleSheet(TOGGLE_BUTTON_STYLE)
     if tooltip:
         btn.setToolTip(tooltip)
