@@ -9,7 +9,7 @@ struct RootView: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(model: model).navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+            Sidebar(model: model).navigationSplitViewColumnWidth(min: 192, ideal: 208, max: 260)
         } detail: {
             DetailColumn(model: model)
                 .navigationTitle((model.panel ?? .overview).title(L))
@@ -21,7 +21,13 @@ struct RootView: View {
             AssistantView(model: model).inspectorColumnWidth(min: 320, ideal: 380, max: 720)
         }
         .onChange(of: model.showAssistant) { _, shown in
-            guard shown, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.frame.width < 1200 else { return }
+            guard shown, let w = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+            // Mirror cume: on compact screens (< 1360pt), auto-tuck the left parameter rail
+            // so the center results canvas keeps generous room beside the AI inspector.
+            if w.frame.width < 1360, model.activePanelSupportsSplit, model.showControlsRail {
+                withAnimation(.easeInOut(duration: 0.16)) { model.showControlsRail = false }
+            }
+            guard w.frame.width < 1200 else { return }
             var f = w.frame; f.size.width = 1200; w.setFrame(f, display: true, animate: true)
         }
         .sheet(isPresented: $model.showPalette) { CommandPalette(model: model) }
@@ -76,8 +82,9 @@ struct DetailColumn: View {
     @Bindable var model: AppModel
     var body: some View {
         VStack(spacing: 0) {
-            if (model.panel ?? .overview) != .assistant {
-                PipelineStepperBar(model: model)
+            if (model.panel ?? .overview) != .assistant,
+               model.activeWorkspace.panels.count > 1 || model.activePanelSupportsSplit {
+                WorkspaceTabBar(model: model)
             }
             if let error = model.errorText {
                 Notice(model.language.text("Something went wrong", "出错了"), message: error, tone: .critical,
@@ -93,16 +100,20 @@ struct DetailColumn: View {
     }
 }
 
-/// Top interactive pipeline step strip (mirrors Qt's tabs + live step lights for 1-click navigation).
-struct PipelineStepperBar: View {
+/// Top horizontal workspace tab strip (1:1 parity with cume's `WorkspaceTabStrip`):
+/// displays ONLY the sub-tabs belonging to the active sidebar workspace, eliminating duplication.
+struct WorkspaceTabBar: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
 
     var body: some View {
+        let tabs = model.activeWorkspace.panels
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if model.activePanelSupportsSplit {
-                    Button { model.showControlsRail.toggle() } label: {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { model.showControlsRail.toggle() }
+                    } label: {
                         HStack(spacing: 4) {
                             Image(systemName: model.showControlsRail ? "sidebar.left" : "sidebar.squares.left")
                                 .font(.system(size: 11, weight: .medium))
@@ -117,36 +128,48 @@ struct PipelineStepperBar: View {
                     .buttonStyle(.plain)
                     .help(model.showControlsRail ? L.text("Collapse parameter rail (⌘B)", "收起参数栏（⌘B）") : L.text("Expand parameter rail (⌘B)", "展开参数栏（⌘B）"))
 
-                    Rectangle().fill(Theme.hairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                    if tabs.count > 1 {
+                        Rectangle().fill(Theme.hairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                    }
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 3) {
-                        ForEach(AppModel.pipelinePanels) { step in
-                            let selected = (model.panel ?? .overview) == step
-                            let state = model.stepState(for: step)
-                            Button { model.panel = step } label: {
-                                HStack(spacing: 5) {
-                                    stepIndicator(state, selected: selected)
-                                    Text(step.title(L))
-                                        .font(.caption.weight(selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? Theme.text : Theme.mutedText)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(selected ? Theme.card : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay {
-                                    if selected {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75)
+                if tabs.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 3) {
+                            ForEach(tabs) { step in
+                                let selected = (model.panel ?? .overview) == step
+                                let state = model.stepState(for: step)
+                                Button {
+                                    model.lastPanelByWorkspace[step.workspace] = step
+                                    model.panel = step
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: step.symbol)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(selected ? Theme.accent : Theme.mutedText)
+                                        Text(step.title(L))
+                                            .font(.caption.weight(selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? Theme.text : Theme.mutedText)
+                                            .lineLimit(1)
+                                        stepIndicator(state)
                                     }
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .background(selected ? Theme.card : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .help(stepHelp(step, state: state))
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
-                            .help(stepHelp(step, state: state))
-                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 5)
@@ -155,16 +178,16 @@ struct PipelineStepperBar: View {
         }
     }
 
-    @ViewBuilder private func stepIndicator(_ state: PipelineStepState, selected: Bool) -> some View {
+    @ViewBuilder private func stepIndicator(_ state: PipelineStepState) -> some View {
         switch state {
         case .running:
-            ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
+            ProgressView().controlSize(.mini).scaleEffect(0.6).frame(width: 7, height: 7)
         case .done:
-            Circle().fill(Theme.good).frame(width: 6.5, height: 6.5)
+            Circle().fill(Theme.good).frame(width: 5.5, height: 5.5)
         case .stale:
-            Circle().fill(Theme.warning).frame(width: 6.5, height: 6.5)
+            Circle().fill(Theme.warning).frame(width: 5.5, height: 5.5)
         case .idle:
-            Circle().fill(selected ? Theme.accent.opacity(0.6) : Theme.mutedText.opacity(0.35)).frame(width: 5.5, height: 5.5)
+            EmptyView()
         }
     }
 
@@ -200,47 +223,50 @@ struct PanelHost: View {
     }
 }
 
-// MARK: - Sidebar
+// MARK: - Sidebar (1:1 parity with cume: 5 primary workspaces + Jobs & Settings)
 
 struct Sidebar: View {
     @Bindable var model: AppModel
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(PanelGroup.allCases.filter { $0 != .app }) { group in
-                        if group == .home { ForEach(group.panels) { row($0) } }
-                        else { Section { ForEach(group.panels) { row($0) } } header: { Text(group.title(model.language)).foregroundStyle(Theme.mutedText) } }
-                    }
+            List {
+                Section {
+                    ForEach(Workspace.primary) { workspaceRow($0) }
+                } header: {
+                    Text(model.language.text("Workflow", "分析工作流"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.mutedText)
                 }
-                .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 25)
-                .task(id: model.panel) { proxy.scrollTo(model.panel ?? .overview) }
+                Section {
+                    ForEach(Workspace.utility) { workspaceRow($0) }
+                }
             }
+            .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 26)
             VStack(alignment: .leading, spacing: 6) {
                 Rule()
                 tableCard.padding(.horizontal, 10).padding(.top, 4)
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(PanelGroup.app.panels) { panel in
-                        let selected = (model.panel ?? .overview) == panel
-                        row(panel).padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(selection(selected))
-                    }
-                }.padding(.horizontal, 6)
             }.padding(.bottom, 10)
         }.background(Theme.sidebar)
     }
 
-    private func row(_ panel: Panel) -> some View {
-        let selected = (model.panel ?? .overview) == panel
-        let state = model.stepState(for: panel)
-        return Button { model.panel = panel } label: {
+    private func workspaceRow(_ workspace: Workspace) -> some View {
+        let selected = model.activeWorkspace == workspace
+        let state = model.workspaceState(for: workspace)
+        return Button { model.selectWorkspace(workspace) } label: {
             HStack(spacing: 6) {
-                Label { Text(panel.title(model.language)) } icon: { Image(systemName: panel.symbol).foregroundStyle(selected ? Theme.accent : Theme.mutedText) }
-                    .fontWeight(selected ? .semibold : .regular)
+                Label {
+                    Text(workspace.title(model.language))
+                } icon: {
+                    Image(systemName: workspace.symbol)
+                        .foregroundStyle(selected ? Theme.accent : Theme.mutedText)
+                }
+                .fontWeight(selected ? .semibold : .regular)
                 Spacer(minLength: 4)
-                if state == .running {
+                if workspace == .jobs && model.busy {
                     ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
-                } else if state == .done {
+                } else if state == .running {
+                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
+                } else if state == .done && workspace != .overview {
                     Circle().fill(Theme.good).frame(width: 6, height: 6)
                 } else if state == .stale {
                     Circle().fill(Theme.warning).frame(width: 6, height: 6)
@@ -249,7 +275,7 @@ struct Sidebar: View {
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(selected ? Theme.accent : Theme.text)
-        .listRowBackground(selection(selected)).accessibilityAddTraits(selected ? .isSelected : []).id(panel)
+        .listRowBackground(selection(selected)).accessibilityAddTraits(selected ? .isSelected : []).id(workspace)
     }
 
     @ViewBuilder private var tableCard: some View {

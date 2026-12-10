@@ -245,7 +245,7 @@ struct WindowCanvas: View {
     var body: some View {
         let panel = model.panel ?? .overview
         HStack(spacing: 0) {
-            Sidebar(model: model).frame(width: 230)
+            Sidebar(model: model).frame(width: 208)
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 1) {

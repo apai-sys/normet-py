@@ -269,6 +269,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var uncertaintySeed = 0; var uncertaintyCores = 0; var uncertaintyModelConfig = ""; var panel: Panel? = .overview
     var showControlsRail = true; var controlsRailWidth: CGFloat = 348
     var dataSubTab = "overview"; var normaliseSubTab = "series"
+    var lastPanelByWorkspace: [Workspace: Panel] = [:]
     var cvScores: SeriesPayload?; var cvReading = ""; var cvFolds = 5; var cvGap = 0
     var busy: Bool { job.map { !$0.isFinished } ?? false }
     private var pollTask: Task<Void, Never>?; private var pendingFit: FitSettings?; private var pendingRevision = 0
@@ -2160,6 +2161,71 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
 }
 
+// MARK: - Workspace navigation (1:1 parity with cume: 5 primary workspaces + Jobs & Settings)
+
+/// Top-level sidebar destination. Keeps `Panel` as the fine-grained route for shortcuts,
+/// Command Palette, deep links and snapshots, while the sidebar shows 5 calm workspaces
+/// instead of 21 flat rows — eliminating duplication with the top workspace tab bar.
+enum Workspace: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case overview, data, workbench, advanced, deliver, jobs, settings
+
+    var id: String { rawValue }
+    static let primary: [Workspace] = [.overview, .data, .workbench, .advanced, .deliver]
+    static let utility: [Workspace] = [.jobs, .settings]
+
+    var symbol: String {
+        switch self {
+        case .overview: "rectangle.3.group"
+        case .data: "tablecells"
+        case .workbench: "slider.horizontal.below.square.and.square.filled"
+        case .advanced: "circle.hexagongrid"
+        case .deliver: "doc.richtext"
+        case .jobs: "list.bullet.rectangle"
+        case .settings: "gearshape"
+        }
+    }
+
+    func title(_ L: Language) -> String {
+        switch self {
+        case .overview: L.text("Overview", "概览")
+        case .data: L.text("Data", "数据")
+        case .workbench: L.text("Workbench", "建模工作台")
+        case .advanced: L.text("Extended models", "扩展模型")
+        case .deliver: L.text("Report & methods", "报告与方法")
+        case .jobs: L.text("Jobs", "任务")
+        case .settings: L.text("Settings", "设置")
+        }
+    }
+
+    var panels: [Panel] {
+        switch self {
+        case .overview: [.overview]
+        case .data: [.data, .polar, .dataStudio]
+        case .workbench: [.model, .normalise, .decompose, .trend, .events, .rolling, .pdp, .uncertainty]
+        case .advanced: [.worldModel, .scm, .network, .transport, .benchmark]
+        case .deliver: [.report, .methods]
+        case .jobs: [.jobs]
+        case .settings: [.settings]
+        }
+    }
+
+    var defaultPanel: Panel { panels[0] }
+}
+
+extension Panel {
+    var workspace: Workspace {
+        switch self {
+        case .overview: .overview
+        case .data, .polar, .dataStudio: .data
+        case .model, .normalise, .decompose, .trend, .events, .rolling, .pdp, .uncertainty: .workbench
+        case .worldModel, .scm, .network, .transport, .benchmark: .advanced
+        case .report, .methods, .assistant: .deliver
+        case .jobs: .jobs
+        case .settings: .settings
+        }
+    }
+}
+
 // MARK: - Workbench HCI pipeline & keyboard helpers
 
 enum PipelineStepState: Equatable, Sendable { case idle, running, done, stale }
@@ -2167,6 +2233,23 @@ enum PipelineStepState: Equatable, Sendable { case idle, running, done, stale }
 extension AppModel {
     static let pipelinePanels: [Panel] = [.data, .model, .normalise, .decompose, .trend, .events, .worldModel, .rolling, .pdp, .uncertainty]
     static let splitPanels: Set<Panel> = [.data, .model, .normalise, .decompose, .trend, .events, .worldModel, .rolling, .pdp, .uncertainty]
+
+    var activeWorkspace: Workspace { (panel ?? .overview).workspace }
+
+    func selectWorkspace(_ workspace: Workspace) {
+        if let cur = panel { lastPanelByWorkspace[cur.workspace] = cur }
+        if workspace == activeWorkspace { return }
+        let target = lastPanelByWorkspace[workspace] ?? workspace.defaultPanel
+        panel = workspace.panels.contains(target) ? target : workspace.defaultPanel
+    }
+
+    func workspaceState(for workspace: Workspace) -> PipelineStepState {
+        let states = workspace.panels.map { stepState(for: $0) }
+        if states.contains(.running) { return .running }
+        if states.contains(.stale) { return .stale }
+        if states.contains(.done) { return .done }
+        return .idle
+    }
 
     var activePanelSupportsSplit: Bool { Self.splitPanels.contains(panel ?? .overview) }
 

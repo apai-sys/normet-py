@@ -156,5 +156,15 @@ struct UXAndChartTests {
 
         model.completed.insert("normalise")
         #expect(model.stepState(for: .normalise) == .done)
+        #expect(model.workspaceState(for: .workbench) == .done)
+
+        // Switching workspaces remembers the last active sub-tab per workspace (cume parity).
+        model.selectWorkspace(.workbench)
+        #expect(model.panel == .model)
+        model.panel = .decompose
+        model.selectWorkspace(.data)
+        #expect(model.panel == .data)
+        model.selectWorkspace(.workbench)
+        #expect(model.panel == .decompose)
     }
 }
