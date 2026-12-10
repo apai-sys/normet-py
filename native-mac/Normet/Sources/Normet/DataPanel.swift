@@ -7,25 +7,95 @@ struct DataPanel: View {
     private var L: Language { model.language }
 
     var body: some View {
-        Page {
-            bar
-            if let table = model.table {
-                summary(table); record(table); workingTable(table); columns(table)
-                cycles(table); wind(table); statistics; screening(table); lagStructure(table); imputation(table)
-                if !table.preview.isEmpty {
-                    Card(L.text("First rows", "前几行"),
-                         subtitle: L.text("\(table.preview.count) of \(table.rows.formatted())", "共 \(table.rows.formatted()) 行，显示前 \(table.preview.count) 行")) {
-                        PreviewGrid(columns: table.columns, rows: table.preview, language: L)
+        if let table = model.table {
+            WorkbenchSplit(model: model) {
+                railHeader
+                timestampCard(table)
+                workingTable(table)
+            } results: {
+                summaryTiles(table)
+                SubTabBar(items: dataSubTabs(table), selection: $model.dataSubTab)
+                switch model.dataSubTab {
+                case "cycles":
+                    cycles(table)
+                case "wind":
+                    wind(table)
+                case "columns":
+                    columns(table)
+                    statistics
+                case "tools":
+                    screening(table)
+                    lagStructure(table)
+                    imputation(table)
+                default:
+                    record(table)
+                    if !table.preview.isEmpty {
+                        Card(L.text("First rows", "前几行"),
+                             subtitle: L.text("\(table.preview.count) of \(table.rows.formatted())", "共 \(table.rows.formatted()) 行，显示前 \(table.preview.count) 行")) {
+                            PreviewGrid(columns: table.columns, rows: table.preview, language: L)
+                        }
                     }
+                    ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.tableReading, language: L)
                 }
-                ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.tableReading, language: L)
-            } else {
+            }
+        } else {
+            Page {
+                bar
                 EmptyCard(L.text("No table yet", "还没有表格"), symbol: "tablecells",
                           message: L.text("Open a CSV, Excel or Parquet table, or pick one of the bundled examples — MY1 is a London kerbside record with its meteorology.",
                                           "打开 CSV、Excel 或 Parquet 表格，或选择内置示例——MY1 是带气象的伦敦路边站记录。")) {
-                    openButton.prominent().controlSize(.large)
+                    HStack(spacing: 10) {
+                        openButton.prominent().controlSize(.large)
+                        if let first = model.examples.first {
+                            Button(L.text("Load \(first.title)", "载入 \(first.title)")) { Task { await model.load(example: first.key) } }.controlSize(.large)
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    private func dataSubTabs(_ table: TableSummary) -> [SubTabBar.Item] {
+        [
+            .init(id: "overview", title: L.text("Overview", "序列与预览"), symbol: "chart.xyaxis.line"),
+            .init(id: "cycles", title: L.text("Cycles", "周期"), symbol: "clock"),
+            .init(id: "wind", title: L.text("Wind", "风况"), symbol: "wind"),
+            .init(id: "columns", title: L.text("Columns & Stats", "列与统计"), symbol: "tablecells", badge: "\(table.columns.count)"),
+            .init(id: "tools", title: L.text("QA/QC · Lag · Impute", "筛查·滞后·填补"), symbol: "checklist",
+                  dot: (model.screenSummary != nil || model.lagSummary != nil || model.imputeSeries != nil) ? Theme.good : nil),
+        ]
+    }
+
+    private var railHeader: some View {
+        Card(L.text("Data source", "数据源")) {
+            Flow(spacing: 6) {
+                openButton.controlSize(.small)
+                Menu {
+                    ForEach(model.examples) { ex in Button(ex.title) { Task { await model.load(example: ex.key) } } }
+                } label: { Label(L.text("Examples", "示例"), systemImage: "sparkles.rectangle.stack") }
+                    .fixedSize().controlSize(.small).disabled(model.examples.isEmpty)
+            }
+            if let path = model.tablePath { PathChip(path: path, revealLabel: L.text("Show in Finder", "在访达中显示")) }
+        }
+    }
+
+    private func timestampCard(_ table: TableSummary) -> some View {
+        Card {
+            ColumnMenuRow(label: L.text("Timestamp column", "时间戳列"),
+                          help: L.text("Automatic takes date, datetime, timestamp or time, in that order.",
+                                       "自动按 date、datetime、timestamp、time 顺序取用。"),
+                          selection: $model.dateColumn, columns: table.columns, noneTitle: L.text("Automatic", "自动"))
+        }
+    }
+
+    private func summaryTiles(_ table: TableSummary) -> some View {
+        TileGrid(minimum: 118, spacing: 8) {
+            StatTile(label: L.text("Rows", "行数"), value: table.rows.formatted())
+            StatTile(label: L.text("Columns", "列数"), value: "\(table.columns.count)")
+            StatTile(label: L.text("From", "起"), value: table.start.map { String($0.prefix(10)) } ?? "—", detail: table.start.map { String($0.dropFirst(11)) } ?? "")
+            StatTile(label: L.text("To", "止"), value: table.end.map { String($0.prefix(10)) } ?? "—", detail: table.end.map { String($0.dropFirst(11)) } ?? "")
+            StatTile(label: L.text("Targets", "目标列"), value: "\(table.targetFields.count)", detail: table.targetFields.map(\.name).joined(separator: ", "))
+            StatTile(label: L.text("Meteorology", "气象列"), value: "\(table.metFields.count)", detail: table.metFields.map(\.name).joined(separator: ", "))
         }
     }
 
@@ -42,23 +112,6 @@ struct DataPanel: View {
                 .fixedSize().disabled(model.examples.isEmpty)
             Spacer(minLength: 0)
             if let path = model.tablePath { PathChip(path: path, revealLabel: L.text("Show in Finder", "在访达中显示")) }
-        }
-    }
-
-    private func summary(_ table: TableSummary) -> some View {
-        Card {
-            TileGrid {
-                StatTile(label: L.text("Rows", "行数"), value: table.rows.formatted())
-                StatTile(label: L.text("Columns", "列数"), value: "\(table.columns.count)")
-                StatTile(label: L.text("From", "起"), value: table.start.map { String($0.prefix(10)) } ?? "—", detail: table.start.map { String($0.dropFirst(11)) } ?? "")
-                StatTile(label: L.text("To", "止"), value: table.end.map { String($0.prefix(10)) } ?? "—", detail: table.end.map { String($0.dropFirst(11)) } ?? "")
-                StatTile(label: L.text("Targets", "目标列"), value: "\(table.targetFields.count)", detail: table.targetFields.map(\.name).joined(separator: ", "))
-                StatTile(label: L.text("Meteorology", "气象列"), value: "\(table.metFields.count)", detail: table.metFields.map(\.name).joined(separator: ", "))
-            }
-            ColumnMenuRow(label: L.text("Timestamp column", "时间戳列"),
-                          help: L.text("The column the engine reads timestamps from. Automatic takes date, datetime, timestamp or time, in that order; jobs pass it to the CLI when it is not `date`.",
-                                       "引擎读取时间戳的列。自动模式按 date、datetime、timestamp、time 的顺序取用；不是 `date` 时任务会把它传给 CLI。"),
-                          selection: $model.dateColumn, columns: table.columns, noneTitle: L.text("Automatic", "自动"))
         }
     }
 
@@ -81,12 +134,12 @@ struct DataPanel: View {
 
     private func workingTable(_ table: TableSummary) -> some View {
         Card(L.text("Working table", "工作表"),
-             subtitle: L.text("Attach meteorology by timestamp, join trajectory features, and leave spans out of every step.",
-                              "按时间戳附加气象、并入轨迹特征，并把指定时段从所有步骤中排除。")) {
-            HStack(spacing: 10) {
+             subtitle: L.text("Attach meteorology, physics features, EIV/BLH correction, and excluded spans.",
+                              "附加气象、物理特征、EIV/BLH 校准与排除时段。")) {
+            Flow(spacing: 6) {
                 Button { NormetFileActions.attachMetDialog(model) } label: {
-                    Label(L.text("Attach meteorology…", "附加气象…"), systemImage: "link.badge.plus")
-                }.disabled(model.sourcePath == nil || model.busy)
+                    Label(L.text("Attach met…", "附加气象…"), systemImage: "link.badge.plus")
+                }.controlSize(.small).disabled(model.sourcePath == nil || model.busy)
                 Menu {
                     Button(L.text("Physics features", "物理特征")) { Task { await model.runMetFeatures(includeMemory: false, includeStability: false) } }
                     Button(L.text("Physics and memory features", "物理与记忆特征")) { Task { await model.runMetFeatures(includeMemory: true, includeStability: false) } }
@@ -98,73 +151,71 @@ struct DataPanel: View {
                         Task { await model.runMetFeatures(includeMemory: true, includeStability: true) }
                     }
                 } label: { Label(L.text("Add met features", "添加气象特征"), systemImage: "function") }
-                    .fixedSize().disabled(model.sourcePath == nil || model.busy)
+                    .fixedSize().controlSize(.small).disabled(model.sourcePath == nil || model.busy)
                 Button {
                     if let p = chooseFile([.commaSeparatedText, .data]) { Task { await model.joinTrajectoryFeatures(path: p) } }
                 } label: {
-                    Label(L.text("Join trajectory features…", "并入轨迹特征…"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                }.disabled(model.sourcePath == nil || model.busy)
-                Spacer(minLength: 0)
-                if let a = model.metAttachment {
-                    Text(L.text("\(a.fileName): \(a.matched.formatted()) of \(a.rows.formatted()) timestamps matched (\(String(format: "%.0f", a.coverage * 100)) %)",
-                                "\(a.fileName)：匹配 \(a.matched.formatted()) / \(a.rows.formatted()) 个时间戳 (\(String(format: "%.0f", a.coverage * 100)) %)")).font(.callout).foregroundStyle(.secondary)
-                }
+                    Label(L.text("Join trajectory…", "并入轨迹…"), systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                }.controlSize(.small).disabled(model.sourcePath == nil || model.busy)
+            }
+            if let a = model.metAttachment {
+                Text(L.text("\(a.fileName): \(a.matched.formatted())/\(a.rows.formatted()) matched (\(String(format: "%.0f", a.coverage * 100)) %)",
+                            "\(a.fileName)：匹配 \(a.matched.formatted())/\(a.rows.formatted()) (\(String(format: "%.0f", a.coverage * 100)) %)")).font(.caption).foregroundStyle(.secondary)
             }
             if let j = model.trajectoryJoin {
-                Text(L.text("\(j.fileName): \(j.added.count) trajectory column(s) joined on \(j.matched.formatted()) of \(j.rows.formatted()) rows (\(String(format: "%.0f", j.coverage * 100)) %)",
-                            "\(j.fileName)：\(j.added.count) 个轨迹列并入 \(j.matched.formatted()) / \(j.rows.formatted()) 行 (\(String(format: "%.0f", j.coverage * 100)) %)")).font(.callout).foregroundStyle(.secondary)
+                Text(L.text("\(j.fileName): \(j.added.count) col(s) joined (\(String(format: "%.0f", j.coverage * 100)) %)",
+                            "\(j.fileName)：并入 \(j.added.count) 列 (\(String(format: "%.0f", j.coverage * 100)) %)")).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 10) {
+            Flow(spacing: 8) {
                 TextField(L.text("Group column", "分组列"), text: $model.metFeatureGroup)
-                    .textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 148)
-                HStack(spacing: 5) {
-                    Caption(L.text("Residence", "滞留"))
+                    .textFieldStyle(.roundedBorder).font(.caption.monospaced()).frame(width: 112)
+                HStack(spacing: 4) {
+                    Caption(L.text("τ", "滞留"))
                     DecimalField(label: L.text("Residence time, hours", "滞留时间（小时）"), value: $model.metFeatureTau)
                     Caption("h")
                 }
                 Segments(label: L.text("Temperature unit", "温度单位"), selection: $model.metFeatureTempUnit,
                          options: [("auto", L.text("auto", "自动")), ("C", "°C"), ("K", "K")])
-                Spacer(minLength: 0)
             }
             if let f = model.featureAddition, !f.added.isEmpty {
                 Text(L.text("Features added: \(f.added.joined(separator: ", "))", "已添加特征：\(f.added.joined(separator: "、"))"))
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if model.numericColumns.count >= 2 {
                 VStack(spacing: 8) {
-                    DisclosureGroup(L.text("Calibrate meteorological errors (EIV Regression Calibration)", "校准气象测量误差（EIV 回归校准）")) {
+                    DisclosureGroup(L.text("Calibrate met errors (EIV)", "校准气象测量误差（EIV）")) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 10) {
+                            Flow(spacing: 6) {
                                 InlineColumnPicker(label: L.text("Noisy", "含噪列"), selection: $model.calMetColumn, columns: model.numericColumns)
-                                InlineColumnPicker(label: L.text("Reference", "真值参照列"), selection: $model.calRefColumn, columns: model.numericColumns)
+                                InlineColumnPicker(label: L.text("Ref", "真值列"), selection: $model.calRefColumn, columns: model.numericColumns)
                                 ToggleChip(text: L.text("Log-positive", "对数正值"), on: model.calLogPositive) { model.calLogPositive.toggle() }
                                 ToggleChip(text: L.text("Replace", "原地替换"), on: model.calReplace) { model.calReplace.toggle() }
-                                Spacer(minLength: 0)
-                                Button(L.text("Calibrate", "运行校准")) { Task { await model.runCalibrateMet() } }
-                                    .disabled(model.calibrateMetParams() == nil || model.busy)
                             }
+                            Button(L.text("Calibrate", "运行校准")) { Task { await model.runCalibrateMet() } }
+                                .controlSize(.small).disabled(model.calibrateMetParams() == nil || model.busy)
                             if !model.calSummaryText.isEmpty { MonoBlock(text: model.calSummaryText) }
                         }.padding(.top, 8)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8).well()
-                    DisclosureGroup(L.text("Fuse latent BLH (Zero-Sonde RTS Kalman)", "零探空潜变量 BLH 融合（RTS 卡尔曼）")) {
+                    .padding(.horizontal, 10).padding(.vertical, 7).well()
+                    DisclosureGroup(L.text("Fuse latent BLH (RTS Kalman)", "零探空潜变量 BLH 融合")) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 10) {
+                            Flow(spacing: 6) {
                                 InlineColumnPicker(label: L.text("BLH", "BLH 列"), selection: $model.fuseBlhColumn, columns: model.numericColumns)
                                 InlineColumnPicker(label: L.text("WS", "风速"), selection: $model.fuseWsColumn, columns: model.numericColumns)
                                 InlineColumnPicker(label: L.text("Temp", "温度"), selection: $model.fuseTempColumn, columns: model.numericColumns)
-                                Caption("τ")
-                                DecimalField(label: L.text("Kalman tau, hours", "卡尔曼时标（小时）"), value: $model.fuseKalmanTau)
-                                Caption("h")
+                                HStack(spacing: 4) {
+                                    Caption("τ")
+                                    DecimalField(label: L.text("Kalman tau, hours", "卡尔曼时标（小时）"), value: $model.fuseKalmanTau)
+                                    Caption("h")
+                                }
                                 ToggleChip(text: L.text("Replace", "原地替换"), on: model.fuseReplace) { model.fuseReplace.toggle() }
-                                Spacer(minLength: 0)
-                                Button(L.text("Fuse BLH", "运行融合")) { Task { await model.runFuseBlh() } }
-                                    .disabled(model.fuseBlhParams() == nil || model.busy)
                             }
+                            Button(L.text("Fuse BLH", "运行融合")) { Task { await model.runFuseBlh() } }
+                                .controlSize(.small).disabled(model.fuseBlhParams() == nil || model.busy)
                             if !model.fuseSummaryText.isEmpty { MonoBlock(text: model.fuseSummaryText) }
                         }.padding(.top, 8)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 8).well()
+                    .padding(.horizontal, 10).padding(.vertical, 7).well()
                 }.padding(.top, 2)
             }
             Rule()

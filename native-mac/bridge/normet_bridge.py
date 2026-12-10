@@ -683,6 +683,8 @@ def _assistant_providers(params: dict[str, Any]) -> dict[str, Any]:
             continue
         _, base, key_env = spec
         is_cluster, is_local = name in clusters, ("127.0.0.1" in base or "localhost" in base)
+        if is_cluster and not any(f["alive"] for f in by_cluster.get(name, [])):
+            continue
         models = [_model_entry(f"{name}:{m}", m, _efforts(name, m)) for m in api_by_prov.get(name, [])]
         models += [_model_entry(f["full_name"], f["model"], _efforts(name, f["model"])) for f in by_cluster.get(name, [])]
         if (not models and not is_cluster and "127.0.0.1" in base) or "localhost" in base:

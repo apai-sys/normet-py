@@ -3,7 +3,20 @@ import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Pages
+// MARK: - Pages & Workbench Split
+
+enum WorkbenchDensity: Sendable { case regular, rail }
+
+private struct WorkbenchDensityKey: EnvironmentKey {
+    static let defaultValue: WorkbenchDensity = .regular
+}
+
+extension EnvironmentValues {
+    var workbenchDensity: WorkbenchDensity {
+        get { self[WorkbenchDensityKey.self] }
+        set { self[WorkbenchDensityKey.self] = newValue }
+    }
+}
 
 struct Page<Content: View>: View {
     @ViewBuilder var content: () -> Content
@@ -20,6 +33,132 @@ struct FixedPage<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.gap) { content() }
             .padding(Theme.pagePadding).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Adaptive side-by-side scientific workbench: collapsible resizable parameter rail on the left,
+/// full-bleed results & interactive plots canvas on the right (stacks cleanly when narrow).
+struct WorkbenchSplit<Controls: View, Results: View>: View {
+    @Bindable var model: AppModel
+    var minSplitWidth: CGFloat = 740
+    @ViewBuilder var controls: () -> Controls
+    @ViewBuilder var results: () -> Results
+    @State private var dragStartWidth: CGFloat?
+    @State private var hoveringDivider = false
+
+    var body: some View {
+        GeometryReader { geo in
+            if geo.size.width >= minSplitWidth {
+                HStack(spacing: 0) {
+                    if model.showControlsRail {
+                        let railW = min(max(model.controlsRailWidth, 290), min(460, geo.size.width * 0.44))
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) { controls() }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .environment(\.workbenchDensity, .rail)
+                        .frame(width: railW)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(Theme.sidebar.opacity(0.55))
+
+                        splitDivider(maxRail: min(460, geo.size.width * 0.44))
+                    }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Theme.gap) { results() }
+                            .padding(Theme.pagePadding)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.gap) {
+                        if model.showControlsRail { controls() }
+                        results()
+                    }
+                    .padding(Theme.pagePadding)
+                    .frame(maxWidth: Theme.pageWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func splitDivider(maxRail: CGFloat) -> some View {
+        ZStack {
+            Rectangle().fill(hoveringDivider ? Theme.accent.opacity(0.45) : Theme.hairline)
+                .frame(width: hoveringDivider ? 2 : 1)
+        }
+        .frame(width: 7)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { over in
+            hoveringDivider = over
+            if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == nil { dragStartWidth = model.controlsRailWidth }
+                    let proposed = (dragStartWidth ?? 348) + value.translation.width
+                    model.controlsRailWidth = min(max(proposed, 290), max(290, maxRail))
+                }
+                .onEnded { _ in dragStartWidth = nil }
+        )
+        .onTapGesture(count: 2) { model.controlsRailWidth = 348 }
+        .help(model.language.text("Drag to resize parameter rail · double-click to reset", "拖动调整参数栏宽度 · 双击复位"))
+    }
+}
+
+/// Apple Sequoia underline sub-tab bar (mirrors Qt's `#pageTabBar` for instant result view switching).
+struct SubTabBar: View {
+    struct Item: Identifiable {
+        let id: String
+        let title: String
+        var symbol: String? = nil
+        var badge: String? = nil
+        var dot: Color? = nil
+    }
+    let items: [Item]
+    @Binding var selection: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(items) { item in
+                        let active = selection == item.id
+                        Button { selection = item.id } label: {
+                            VStack(spacing: 5) {
+                                HStack(spacing: 5) {
+                                    if let sym = item.symbol {
+                                        Image(systemName: sym).font(.system(size: 11, weight: active ? .semibold : .regular))
+                                    }
+                                    Text(item.title).font(.callout.weight(active ? .semibold : .medium)).lineLimit(1)
+                                    if let dot = item.dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                                    if let badge = item.badge, !badge.isEmpty {
+                                        Text(badge).font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(Theme.inset, in: Capsule())
+                                    }
+                                }
+                                .foregroundStyle(active ? Theme.text : Theme.mutedText)
+                                .padding(.horizontal, 8).padding(.top, 4)
+                                Rectangle().fill(active ? Theme.accent : Color.clear).frame(height: 2)
+                                    .clipShape(Capsule())
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }
+            }
+            Rule()
+        }
     }
 }
 
@@ -87,15 +226,16 @@ private struct NativePrimaryButtonStyle: ButtonStyle {
 struct Rule: View { var body: some View { Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true) } }
 
 struct Card<Accessory: View, Content: View>: View {
+    @Environment(\.workbenchDensity) private var density
     private let title, subtitle: String?; private let accessory: Accessory; private let content: Content
     init(_ title: String? = nil, subtitle: String? = nil, @ViewBuilder content: () -> Content, @ViewBuilder accessory: () -> Accessory) {
         self.title = title; self.subtitle = subtitle; self.content = content(); self.accessory = accessory()
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: density == .rail ? 10 : 12) {
             if let title { CardHeader(title, subtitle: subtitle) { accessory } }
             content
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).surface()
+        }.padding(density == .rail ? 12 : 16).frame(maxWidth: .infinity, alignment: .leading).surface()
     }
 }
 extension Card where Accessory == EmptyView {
@@ -127,17 +267,27 @@ struct PanelBar<Content: View>: View {
 // MARK: - Forms & Shared Panel Helpers
 
 struct FormRow<Control: View>: View {
+    @Environment(\.workbenchDensity) private var density
     private let label, help: String; private let control: Control
     init(_ label: String, help: String = "", @ViewBuilder control: () -> Control) { self.label = label; self.help = help; self.control = control() }
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(.secondary).frame(width: Theme.labelWidth, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
+        if density == .rail {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(label).font(.caption.weight(.semibold)).foregroundStyle(Theme.mutedText)
                 control
-                if !help.isEmpty { Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if !help.isEmpty { Text(help).font(.caption2).foregroundStyle(Theme.mutedText).fixedSize(horizontal: false, vertical: true) }
             }
-            Spacer(minLength: 0)
-        }.frame(minHeight: 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label).foregroundStyle(.secondary).frame(width: Theme.labelWidth, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    control
+                    if !help.isEmpty { Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+                Spacer(minLength: 0)
+            }.frame(minHeight: 28)
+        }
     }
 }
 
@@ -233,12 +383,20 @@ struct Caption: View {
 }
 
 struct ValueRow: View {
+    @Environment(\.workbenchDensity) private var density
     let label, value: String; var mono = false
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(.secondary).frame(width: Theme.labelWidth, alignment: .leading)
-            Text(value).font(mono ? .callout.monospaced() : .body).textSelection(.enabled).lineLimit(2).truncationMode(.middle).help(value)
-            Spacer(minLength: 0)
+        if density == .rail {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.caption.weight(.semibold)).foregroundStyle(Theme.mutedText)
+                Text(value).font(mono ? .caption.monospaced() : .callout).textSelection(.enabled).lineLimit(3).truncationMode(.middle).help(value)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label).foregroundStyle(.secondary).frame(width: Theme.labelWidth, alignment: .leading)
+                Text(value).font(mono ? .callout.monospaced() : .body).textSelection(.enabled).lineLimit(2).truncationMode(.middle).help(value)
+                Spacer(minLength: 0)
+            }
         }
     }
 }

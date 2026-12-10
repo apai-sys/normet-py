@@ -56,9 +56,25 @@ struct ModelPanel: View {
     }
 
     var body: some View {
-        Page {
-            if model.table == nil { NeedsTableCard(model: model) }
-            else { variables; training; TrainedModelCard(model: model); CVCard(model: model) }
+        if model.table == nil {
+            Page { NeedsTableCard(model: model) }
+        } else {
+            WorkbenchSplit(model: model) {
+                variables
+                training
+            } results: {
+                if model.trained != nil {
+                    TrainedModelCard(model: model)
+                } else {
+                    EmptyCard(L.text("No trained model yet", "还没有已训练模型"), symbol: Panel.model.symbol,
+                              message: L.text("Choose target, covariates and backend on the left, then click Train model (⌘R).", "在左侧选择目标列、协变量与后端参数，点击「训练模型」（或按 ⌘R）。")) {
+                        Button { endEditing(); Task { await model.runTrain() } } label: {
+                            Label(L.text("Train model", "训练模型"), systemImage: "play.fill")
+                        }.prominent().controlSize(.large).disabled(!model.canFit)
+                    }
+                }
+                CVCard(model: model)
+            }
         }
     }
 
@@ -330,41 +346,66 @@ struct NormalisePanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
-            if model.table != nil { NormaliseSetupCard(model: model); if model.zeroShotEngine { ChronosBacktestCard(model: model) } }
-            if let series = model.series {
-                PanelBar {
-                    OpenResultButton(model: model)
-                    Button { Task { await model.readResult(series.path) } } label: { Label(L.text("Reload", "重新读取"), systemImage: "arrow.clockwise") }
-                    Spacer(minLength: 0); PathChip(path: series.path)
+        if model.table == nil && model.series == nil {
+            Page { NeedsTableCard(model: model, offersResult: true) }
+        } else {
+            WorkbenchSplit(model: model) {
+                if model.table != nil {
+                    NormaliseSetupCard(model: model)
+                    if model.zeroShotEngine { ChronosBacktestCard(model: model) }
+                } else {
+                    NeedsTableCard(model: model, offersResult: true)
                 }
-                if model.seriesIsFromEarlierModel {
-                    Notice(L.text("This series was made with an earlier model", "该序列由此前的模型生成"),
-                           message: L.text("Run Normalise again to use the model trained last.", "重新运行归一化即可使用最新训练的模型。"), tone: .warning)
+            } results: {
+                if let series = model.series {
+                    PanelBar {
+                        OpenResultButton(model: model)
+                        Button { Task { await model.readResult(series.path) } } label: { Label(L.text("Reload", "重新读取"), systemImage: "arrow.clockwise") }
+                        Spacer(minLength: 0); PathChip(path: series.path)
+                    }
+                    if model.seriesIsFromEarlierModel {
+                        Notice(L.text("This series was made with an earlier model", "该序列由此前的模型生成"),
+                               message: L.text("Run Normalise again to use the model trained last.", "重新运行归一化即可使用最新训练的模型。"), tone: .warning)
+                    }
+                    SubTabBar(items: normaliseSubTabs, selection: $model.normaliseSubTab)
+                    if model.normaliseSubTab == "diagnostics" {
+                        separability
+                        auditCard(L.text("Thermal mediation (T → E → Y)", "温度中介审计（T → E → Y）"),
+                                  L.text("Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions from smooth physical/chemical temperature effects.", "通过拐点回归（RKD/HDD）分离非光滑的温度驱动排放（如冬季供暖）与光滑的物理/化学温度效应。"),
+                                  L.text("Check mediation", "检查温度中介"), "thermometer.medium",
+                                  model.auditMediationParams() == nil ? L.text("Needs a table with a temperature column (t2m / temp)", "需要包含温度列（t2m / temp）的数据表") : "",
+                                  model.auditMediationParams() == nil || model.busy,
+                                  L.text("Over-adjustment risk: \(model.mediationAuditRisk.uppercased())", "过度调整风险：\(model.mediationAuditRisk.uppercased())"),
+                                  model.mediationAuditWarnings, model.mediationAuditText, model.runAuditMediation)
+                        auditCard(L.text("Nocturnal BLH / EIV leakage", "夜间 BLH 测量误差审计（EIV）"),
+                                  L.text("Contrasts afternoon convective boundary layer anchor trends (13:00–16:00 LT) against nocturnal SBL trends and stability-proxy residual leakage.", "对比午后充分混合层基准趋势（13:00–16:00）与夜间稳定边界层趋势，检验再分析 BLH 测量误差泄漏。"),
+                                  L.text("Check EIV", "检查 EIV 泄漏"), "moon.stars",
+                                  model.normalisedPath == nil ? L.text("Needs a normalised series", "需要先生成归一化序列") : "",
+                                  model.auditEIVParams() == nil || model.busy,
+                                  L.text("EIV leakage severity: \(model.eivAuditSeverity.uppercased())", "EIV 泄漏程度：\(model.eivAuditSeverity.uppercased())"),
+                                  model.eivAuditWarnings, model.eivAuditText, model.runAuditEIV)
+                    } else {
+                        SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L)
+                        ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.reading, language: L)
+                    }
+                } else {
+                    EmptyCard(L.text("No normalised series yet", "还没有归一化序列"), symbol: Panel.normalise.symbol,
+                              message: L.text("Configure method and resampling on the left and run Normalise (⇧⌘R), or open a previous result CSV.", "在左侧选择方法与重采样设置后运行归一化（⇧⌘R），或打开之前运行写出的结果文件。")) {
+                        OpenResultButton(model: model).controlSize(.large)
+                    }
                 }
-                SeriesCard(title: L.text("Observed and normalised", "观测与归一化序列"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L)
-                ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.reading, language: L)
-                separability
-                auditCard(L.text("Thermal mediation (T → E → Y)", "温度中介审计（T → E → Y）"),
-                          L.text("Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions from smooth physical/chemical temperature effects.", "通过拐点回归（RKD/HDD）分离非光滑的温度驱动排放（如冬季供暖）与光滑的物理/化学温度效应。"),
-                          L.text("Check mediation", "检查温度中介"), "thermometer.medium",
-                          model.auditMediationParams() == nil ? L.text("Needs a table with a temperature column (t2m / temp)", "需要包含温度列（t2m / temp）的数据表") : "",
-                          model.auditMediationParams() == nil || model.busy,
-                          L.text("Over-adjustment risk: \(model.mediationAuditRisk.uppercased())", "过度调整风险：\(model.mediationAuditRisk.uppercased())"),
-                          model.mediationAuditWarnings, model.mediationAuditText, model.runAuditMediation)
-                auditCard(L.text("Nocturnal BLH / EIV leakage", "夜间 BLH 测量误差审计（EIV）"),
-                          L.text("Contrasts afternoon convective boundary layer anchor trends (13:00–16:00 LT) against nocturnal SBL trends and stability-proxy residual leakage.", "对比午后充分混合层基准趋势（13:00–16:00）与夜间稳定边界层趋势，检验再分析 BLH 测量误差泄漏。"),
-                          L.text("Check EIV", "检查 EIV 泄漏"), "moon.stars",
-                          model.normalisedPath == nil ? L.text("Needs a normalised series", "需要先生成归一化序列") : "",
-                          model.auditEIVParams() == nil || model.busy,
-                          L.text("EIV leakage severity: \(model.eivAuditSeverity.uppercased())", "EIV 泄漏程度：\(model.eivAuditSeverity.uppercased())"),
-                          model.eivAuditWarnings, model.eivAuditText, model.runAuditEIV)
-            } else if model.table == nil { NeedsTableCard(model: model, offersResult: true) }
-            else {
-                EmptyCard(L.text("No normalised series yet", "还没有归一化序列"), symbol: Panel.normalise.symbol,
-                          message: L.text("Run Normalise above, or open a result file a run wrote earlier.", "运行上方的归一化，或打开之前运行写出的结果文件。")) { OpenResultButton(model: model).controlSize(.large) }
             }
         }
+    }
+
+    private var normaliseSubTabs: [SubTabBar.Item] {
+        let hasAudit = !model.separabilityText.isEmpty || !model.mediationAuditText.isEmpty || !model.eivAuditText.isEmpty
+        let hasWarn = !model.separabilityWarnings.isEmpty || !model.mediationAuditWarnings.isEmpty || !model.eivAuditWarnings.isEmpty
+        return [
+            .init(id: "series", title: L.text("Series & Reading", "归一化序列"), symbol: "waveform.path.ecg"),
+            .init(id: "diagnostics", title: L.text("Separability & Causal Audits", "可分离性与因果审计"), symbol: "checkmark.shield",
+                  dot: hasWarn ? Theme.warning : (hasAudit ? Theme.good : nil)),
+        ]
     }
 
     private func auditCard(_ title: String, _ subtitle: String, _ action: String, _ symbol: String, _ hint: String,
@@ -869,10 +910,12 @@ struct DecomposePanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
-            if model.table == nil { NeedsTableCard(model: model) }
-            else {
+        if model.table == nil {
+            Page { NeedsTableCard(model: model) }
+        } else {
+            WorkbenchSplit(model: model) {
                 setup
+            } results: {
                 if let series = model.decompositionSeries {
                     SeriesCard(title: L.text("Components", "分解结果"), payload: series, names: series.drawable(["observed", "emi_total", "emi_base", "met_total", "met_base"]), language: L)
                     if let c = model.decompositionComponents { ComponentCards(model: model, payload: c) }
@@ -884,7 +927,7 @@ struct DecomposePanel: View {
                         ReadingCard(title: L.text("The interaction reading", "交互解读"), text: model.decompositionInteractionsReading, language: L)
                     }
                 } else {
-                    EmptyCard(L.text("No decomposition yet", "还没有分解结果"), symbol: Panel.decompose.symbol, message: L.text("The step fits its own model on the table with the target and covariates chosen on Model.", "该步骤使用“模型”页选定的目标与协变量，在表格上单独拟合模型。"))
+                    EmptyCard(L.text("No decomposition yet", "还没有分解结果"), symbol: Panel.decompose.symbol, message: L.text("Choose emission or meteorology decomposition on the left, then click Decompose (⌘↩).", "在左侧选择排放或气象因子分解设置，点击「开始分解」（或按 ⌘↩）。"))
                 }
             }
         }
@@ -906,10 +949,12 @@ struct DecomposePanel: View {
                            help: L.text("Sequential fixes the players one at a time and the split depends on their order. Shapley averages each player's effect over every order: 2^k normalisations, exact for at most 10 players. Auto uses Shapley when the group field names any, else sequential.", "顺序法逐个固定参与者，拆分结果依赖顺序。Shapley 对每种顺序平均每个参与者的效应：2^k 次归一化，最多 10 个玩家时精确。自动：分组栏非空时用 Shapley，否则用顺序法。"),
                            selection: $model.decomposeAttribution, options: [("auto", L.text("Auto", "自动")), ("sequential", L.text("Sequential", "顺序")), ("shapley", "Shapley")])
                 FormRow(L.text("Groups", "变量分组"), help: L.text("name=column,column; groups separated by semicolons. A covariate in no group is a contribution of its own; list every ticked covariate at most once.", "名称=列,列；组之间用分号分隔。未列入任何组的协变量单独成项；每个已勾选协变量最多出现一次。")) {
-                    HStack(spacing: 8) {
-                        TextField("Wind=ws,u10; Thermo=t2m,rh2m", text: $model.decomposeGroups).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 360)
-                        Button(L.text("Suggest groups", "建议分组")) { model.suggestDecomposeGroups() }
-                        Button(L.text("Each alone", "各自单独")) { model.decomposeGroups = "" }
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField("Wind=ws,u10; Thermo=t2m,rh2m", text: $model.decomposeGroups).textFieldStyle(.roundedBorder).font(.callout.monospaced())
+                        HStack(spacing: 6) {
+                            Button(L.text("Suggest groups", "建议分组")) { model.suggestDecomposeGroups() }.controlSize(.small)
+                            Button(L.text("Each alone", "各自单独")) { model.decomposeGroups = "" }.controlSize(.small)
+                        }
                     }
                 }
                 FormRow(L.text("Pairwise interactions", "两两交互"), help: L.text("Also splits each player's share into a main effect and pairwise Grabisch–Roubens interactions with every other player, from the exact Shapley run: no extra fits.", "同时把每个参与者的份额拆成主效应和与其他参与者的两两 Grabisch–Roubens 交互，复用精确 Shapley 的拟合，不增加计算。")) {
@@ -957,8 +1002,8 @@ struct TrendPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
-            if let series = model.series {
+        if let series = model.series {
+            WorkbenchSplit(model: model) {
                 Card(L.text("Trend test", "趋势检验"), subtitle: L.text("Theil–Sen slope with Mann–Kendall; a block bootstrap when the residuals are autocorrelated.", "Theil–Sen 斜率与 Mann–Kendall 检验；残差自相关时附加分块自助法。")) {
                     SeriesColumnRow(model: model, series: series)
                     ValueRow(label: L.text("File", "文件"), value: (series.path as NSString).lastPathComponent, mono: true)
@@ -978,9 +1023,10 @@ struct TrendPanel: View {
                     ActionRow(title: model.trendSegments > 1 ? L.text("Find trend breaks", "查找趋势断点") : L.text("Run the trend test", "运行趋势检验"),
                               symbol: "chart.line.uptrend.xyaxis", disabled: model.busy, task: model.runTrend)
                 }.onAppear { model.ensureSeriesColumn() }
+            } results: {
                 if let n = model.trendResult {
                     Card(L.text("Result", "结果"), subtitle: n.column) {
-                        TileGrid(minimum: 170) {
+                        TileGrid(minimum: 155) {
                             StatTile(label: L.text("Slope per year", "年斜率"), value: fmtVal(n.slopePerYear, "%.4g"), detail: "Theil–Sen")
                             StatTile(label: L.text("p-value", "p 值"), value: fmtVal(n.pValue, "%.4g"), detail: "Mann–Kendall")
                             StatTile(label: L.text("95 % interval per year", "年斜率 95% 区间"), value: n.low.flatMap { lo in n.high.map { "\(fmtVal(lo, "%.4g")) … \(fmtVal($0, "%.4g"))" } } ?? "—",
@@ -988,10 +1034,15 @@ struct TrendPanel: View {
                             StatTile(label: L.text("Autocorrelated residuals", "残差自相关"), value: n.autocorrelated ? L.text("Yes", "是") : L.text("No", "否"))
                         }
                     }
+                    if !model.trendBreaks.isEmpty { breaks }
+                    ReadingCard(title: L.text("Full result", "完整结果"), text: model.trendText, language: L)
+                } else {
+                    EmptyCard(L.text("No trend test yet", "尚未运行趋势检验"), symbol: Panel.trend.symbol,
+                              message: L.text("Adjust seasonal pairing, segments and bootstrap options on the left, then run the trend test (⌘↩).", "在左侧设置季节配对、分段与自助法参数，点击「运行趋势检验」（或按 ⌘↩）。"))
                 }
-                if !model.trendBreaks.isEmpty { breaks }
-                ReadingCard(title: L.text("Full result", "完整结果"), text: model.trendText, language: L)
-            } else { NeedsSeriesCard(model: model) }
+            }
+        } else {
+            Page { NeedsSeriesCard(model: model) }
         }
     }
 
@@ -1022,7 +1073,7 @@ struct EventsPanel: View {
     private var L: Language { model.language }
     private var jepaReady: Bool { model.tablePath != nil && !model.target.isEmpty && !model.covariateList.isEmpty }
     var body: some View {
-        Page {
+        WorkbenchSplit(model: model) {
             Card(L.text("Anomalous episodes", "异常时段"), subtitle: L.text("Flag episodes in the normalised series; written to events.csv.", "在归一化序列上标记异常时段，写入 events.csv。")) {
                 if let series = model.series { SeriesColumnRow(model: model, series: series) }
                 MenuRow(label: L.text("Method", "方法"), selection: $model.eventsMethod,
@@ -1034,7 +1085,7 @@ struct EventsPanel: View {
                     covSummary(L.text("None: the forecast is unconditional", "无：预测为无条件"))
                     SegmentRow(label: L.text("Direction", "方向"), selection: $model.eventsDirection, options: [("both", L.text("Both", "双侧")), ("high", L.text("High", "偏高")), ("low", L.text("Low", "偏低"))])
                     FormRow(L.text("Window", "窗口"), help: L.text("Context and forecast lengths in hours; 0 uses the Chronos card's setting.", "以小时计的历史与预测长度；0 表示沿用 Chronos 卡片的设置。")) {
-                        HStack(spacing: 14) {
+                        Flow(spacing: 8) {
                             DialStepper(label: L.text("Context", "历史"), value: $model.eventsContextLength, range: 0...8192, step: 128)
                             DialStepper(label: L.text("Forecast", "预测"), value: $model.eventsPredictionLength, range: 0...2048, step: 24)
                         }
@@ -1056,14 +1107,20 @@ struct EventsPanel: View {
                           hint: ready ? "" : (model.eventsMethod == "jepa" ? L.text("Open a table and tick a target and weather covariates first", "请先打开表格，并在“模型”页选择目标和气象协变量") : L.text("Normalise or open a result CSV first", "请先运行归一化或打开结果 CSV")),
                           running: model.busy, disabled: !ready || model.busy, task: model.runEvents)
             }
+        } results: {
+            if let scores = model.eventScoreSeries {
+                SeriesCard(title: L.text("Score strip", "分数条"), payload: scores, names: scores.columns["threshold"] != nil ? ["score", "threshold"] : ["score"],
+                           language: L, context: [], dashed: ["threshold"], detail: L.text("Per-timestamp anomaly score · the dashed line is the threshold k", "每个时刻的异常分数 · 虚线为阈值 k"))
+            }
             if let ev = model.eventsTable {
                 Card(L.text("Episodes", "事件列表"), subtitle: ev.rows > ev.preview.count ? L.text("\(ev.rows.formatted()) found · first \(ev.preview.count) shown", "共 \(ev.rows.formatted()) 个，显示前 \(ev.preview.count) 个") : L.text("\(ev.rows.formatted()) found", "共 \(ev.rows.formatted()) 个")) {
                     if ev.preview.isEmpty { Text(L.text("No episode crossed the threshold.", "没有时段超过阈值。")).foregroundStyle(.secondary) } else { PreviewGrid(columns: ev.columns, rows: ev.preview, language: L) }
                 } accessory: { finderIcon(ev.source, L.text("Show events.csv in Finder", "在访达中显示 events.csv")) }
-            } else if (model.eventsMethod == "jepa" ? model.tablePath : model.normalisedPath) == nil { NeedsSeriesCard(model: model) }
-            if let scores = model.eventScoreSeries {
-                SeriesCard(title: L.text("Score strip", "分数条"), payload: scores, names: scores.columns["threshold"] != nil ? ["score", "threshold"] : ["score"],
-                           language: L, context: [], dashed: ["threshold"], detail: L.text("Per-timestamp anomaly score · the dashed line is the threshold k", "每个时刻的异常分数 · 虚线为阈值 k"))
+            } else if (model.eventsMethod == "jepa" ? model.tablePath : model.normalisedPath) == nil {
+                NeedsSeriesCard(model: model)
+            } else if model.eventScoreSeries == nil {
+                EmptyCard(L.text("No events run yet", "尚未运行事件识别"), symbol: Panel.events.symbol,
+                          message: L.text("Configure method and threshold k on the left, then click Find events (⌘↩).", "在左侧选择检测方法与阈值 k，点击「查找事件」（或按 ⌘↩）。"))
             }
             ReadingCard(title: L.text("The engine's reading", "引擎的解读"), text: model.eventsReading, language: L)
         }
@@ -1121,47 +1178,59 @@ struct RollingPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
-            Card(L.text("Windows", "窗口"), subtitle: L.text("Each window is resampled from its own period, so the estimate follows the weather the record had then.", "每个窗口只从自身时段重采样，估计随记录当时的天气变化。")) {
-                HStack(spacing: 18) { dayStepper(L.text("Window", "窗口"), $model.rollingWindowDays, 2...365); dayStepper(L.text("Step", "步长"), $model.rollingStepDays, 1...30); Spacer(minLength: 0) }
+        WorkbenchSplit(model: model) {
+            Card(L.text("Windows", "窗口"), subtitle: L.text("Each window is resampled from its own period.", "每个窗口只从自身时段重采样。")) {
+                Flow(spacing: 12) {
+                    dayStepper(L.text("Window", "窗口"), $model.rollingWindowDays, 2...365)
+                    dayStepper(L.text("Step", "步长"), $model.rollingStepDays, 1...30)
+                }
             }
             RunArchiveCard(model: model, title: L.text("Rolling normalisation", "滚动归一化"),
-                           subtitle: L.text("The run's model applied window by window, each resampled from its own period.", "用本次运行的模型逐窗口归一化，每个窗口只从自身时段重采样。"),
+                           subtitle: L.text("The run's model applied window by window.", "用本次运行的模型逐窗口归一化。"),
                            action: L.text("Run the rolling normalisation", "运行滚动归一化"), run: model.runRolling) {
                 StepperRow(label: L.text("Resample draws", "重采样次数"), value: $model.rollingSamples, range: 5...1000, step: 5, help: L.text("How many resampled copies each window's estimate averages over.", "每个窗口的估计平均了多少个重采样副本。"))
                 StepperRow(label: L.text("Cores", "并行核数"), value: $model.rollingCores, range: 0...64, help: L.text("Window fits run in parallel on this many cores; 0 leaves it to the engine.", "以该核数并行拟合各窗口；0 由引擎决定。"))
             }
+            multiscaleControls
+        } results: {
             if let s = model.rollingSeries {
                 SeriesCard(title: L.text("Rolling mean", "滚动均值"), payload: s, names: s.drawable(["observed", "rolling_mean"], limit: 2), language: L, detail: L.text("mean of \(s.windowCount) windows", "\(s.windowCount) 个窗口的均值"))
             }
-            multiscale
+            if let series = model.multiscaleSeries {
+                multiscaleResults(series)
+            }
+            if model.rollingSeries == nil && model.multiscaleSeries == nil {
+                EmptyCard(L.text("No rolling or multi-scale result yet", "尚未运行滚动或多尺度分析"), symbol: Panel.rolling.symbol,
+                          message: L.text("Configure window width, step and multi-scale bands on the left, then run (⌘↩).", "在左侧设置窗口长度、步长或多尺度频带，点击运行（或按 ⌘↩）。"))
+            }
         }
     }
 
-    private var multiscale: some View {
+    private var multiscaleControls: some View {
         Card(L.text("Multi-scale decomposition", "多尺度分解"),
-             subtitle: L.text("Differences Y_fast − Y_meso − Y_slow − Y_∞ isolate the residual specific to each timescale — like wavelet detail coefficients. Needs the normalisation as its full-record baseline.", "Y_fast − Y_meso − Y_slow − Y_∞ 的差分把残差定位到各自的时间尺度——类似小波细节系数。需要先有归一化结果作为全记录基线。")) {
-            HStack(spacing: 18) {
+             subtitle: L.text("Isolate fast / meso / slow weather residuals against Y_∞.", "以全记录归一化 Y_∞ 为基线分离快/中/慢时间尺度残差。")) {
+            Flow(spacing: 10) {
                 dayStepper(L.text("Fast", "快"), $model.multiscaleFastDays, 1...3650)
                 dayStepper(L.text("Meso", "中"), $model.multiscaleMesoDays, 1...3650)
                 dayStepper(L.text("Slow", "慢"), $model.multiscaleSlowDays, 1...3650)
-                HStack(spacing: 8) { Text(L.text("Samples", "样本数")).foregroundStyle(.secondary); NumberStepper(label: L.text("Samples", "样本数"), value: $model.multiscaleSamples, range: 1...2000, step: 10) }
-                Spacer(minLength: 0)
+                HStack(spacing: 6) { Text(L.text("Samples", "样本数")).foregroundStyle(.secondary); NumberStepper(label: L.text("Samples", "样本数"), value: $model.multiscaleSamples, range: 1...2000, step: 10) }
             }
             Rule()
             ActionRow(title: L.text("Decompose the scales", "分解尺度"), symbol: "chart.bar.xaxis",
                       hint: model.runArchive == nil ? L.text("Choose the run archive a training run wrote", "选择训练运行写出的档案") : (model.normalisedPath == nil ? L.text("Normalise first: Y_∞ is the baseline", "请先归一化：Y_∞ 是基线") : (model.busy ? L.text("A job is running", "有任务正在运行") : "")),
                       running: model.busy, disabled: model.runArchive == nil || model.normalisedPath == nil || model.busy, task: model.runMultiscale)
-            if let series = model.multiscaleSeries {
-                Rule()
-                if let dom = model.multiscaleDominant, let band = model.multiscaleBands.first(where: { $0.key == dom }) {
-                    let bname = dom == "D_fast" ? L.text("fast (sub-monthly)", "快（月内）") : dom == "D_meso" ? L.text("meso (intra-seasonal)", "中（季内）") : dom == "D_slow" ? L.text("slow (non-stationarity)", "慢（非平稳）") : dom
-                    Notice(L.text("Dominant residual timescale: \(bname)", "主导残差尺度：\(bname)"),
-                           message: L.text("σ = \(String(format: "%.3g", band.sigma)) over the band's residual. The largest band is where the model's weather response is least adequate.", "该带残差 σ = \(String(format: "%.3g", band.sigma))。σ 最大的尺度正是模型天气响应最不足的地方。"), tone: .warning)
-                }
-                if !model.multiscaleNotes.isEmpty { Text(model.multiscaleNotes.joined(separator: "\n")).font(.callout).foregroundStyle(.secondary) }
-                SeriesCard(title: L.text("Scale family and differences", "尺度族与差分"), payload: series, names: series.drawable(["Y_fast", "Y_meso", "Y_slow", "Y_inf", "D_fast", "D_meso", "D_slow"]), language: L)
+        }
+    }
+
+    private func multiscaleResults(_ series: SeriesPayload) -> some View {
+        VStack(alignment: .leading, spacing: Theme.gap) {
+            if let dom = model.multiscaleDominant, let band = model.multiscaleBands.first(where: { $0.key == dom }) {
+                let bname = dom == "D_fast" ? L.text("fast (sub-monthly)", "快（月内）") : dom == "D_meso" ? L.text("meso (intra-seasonal)", "中（季内）") : dom == "D_slow" ? L.text("slow (non-stationarity)", "慢（非平稳）") : dom
+                Notice(L.text("Dominant residual timescale: \(bname)", "主导残差尺度：\(bname)"),
+                       message: L.text("σ = \(String(format: "%.3g", band.sigma)) over the band's residual. The largest band is where the model's weather response is least adequate.", "该带残差 σ = \(String(format: "%.3g", band.sigma))。σ 最大的尺度正是模型天气响应最不足的地方。"), tone: .warning)
             }
+            if !model.multiscaleNotes.isEmpty { Card(L.text("Scale notes", "尺度诊断")) { Text(model.multiscaleNotes.joined(separator: "\n")).font(.callout).foregroundStyle(.secondary) } }
+            SeriesCard(title: L.text("Scale family and differences", "尺度族与差分"), payload: series, names: series.drawable(["Y_fast", "Y_meso", "Y_slow", "Y_inf", "D_fast", "D_meso", "D_slow"]), language: L)
         }
     }
 
@@ -1174,7 +1243,7 @@ struct PDPPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
+        WorkbenchSplit(model: model) {
             RunArchiveCard(model: model, title: L.text("Partial dependence", "部分依赖"),
                            subtitle: L.text("What the model predicts as one covariate is moved, the others held as they are.", "其他协变量保持原样时，模型随某一个协变量变化给出的预测。"),
                            action: model.pdpKind == "ale" ? L.text("Compute ALE", "计算 ALE") : L.text("Compute partial dependence", "计算部分依赖"), run: model.runPDP) {
@@ -1186,56 +1255,88 @@ struct PDPPanel: View {
                 if model.pdpKind == "ale" { StepperRow(label: L.text("Bins", "分位箱"), value: $model.pdpBins, range: 5...100, step: 5) }
                 else { StepperRow(label: L.text("Grid points", "网格点数"), value: $model.pdpGridPoints, range: 5...200, step: 5) }
             }
+            chronosPDPCard
+            chronosAttentionCard
+        } results: {
             if !model.pdpCurves.isEmpty {
                 Card(L.text("Response by variable", "各变量的响应"), subtitle: L.text("Line: mean prediction. Band: one standard deviation across rows. The panels share one y axis.", "线：平均预测；阴影：各行之间的一个标准差。各图共用同一纵轴。")) {
                     PDPGrid(curves: model.pdpCurves, language: L)
                 } accessory: { if let p = model.pdpPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) } }
             }
-            chronosPDPCard; chronosAttentionCard
+            if !model.chronosPDPCurves.isEmpty {
+                Card(L.text("Chronos in-context dependence", "Chronos 上下文内依赖曲线")) {
+                    TileGrid(minimum: 140) {
+                        StatTile(label: L.text("Variables", "变量数"), value: "\(model.chronosPDPVariablesDone.count)")
+                        StatTile(label: L.text("Grid points", "网格点"), value: model.chronosPDPRows.formatted())
+                        StatTile(label: L.text("Origins", "起点"), value: "\(model.chronosPDPAnchorsUsed)")
+                    }
+                    PDPGrid(curves: model.chronosPDPCurves, language: L)
+                    if let p = model.chronosPDPPath { PathChip(path: p) }
+                }
+            }
+            if !model.attentionGroups.isEmpty {
+                Card(L.text("Chronos attention share", "Chronos 注意力分配"), subtitle: L.text("Origin \(model.attentionAnchorUsed)", "起点 \(model.attentionAnchorUsed)")) {
+                    TileGrid(minimum: 140) {
+                        StatTile(label: L.text("Target self", "目标自身"), value: fmtVal(model.attentionTargetShare, "%.1f %%", scale: 100))
+                        StatTile(label: L.text("Covariates", "协变量"), value: fmtVal(model.attentionCovariateShare, "%.1f %%", scale: 100))
+                        StatTile(label: L.text("Layers", "层数"), value: "\(model.attentionNLayers)")
+                        StatTile(label: L.text("Patches", "片段"), value: "\(model.attentionContextPatches)/\(model.attentionOutputPatches)")
+                    }
+                    ForEach(model.attentionGroups.prefix(12)) { g in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(g.variable).font(.caption.monospaced()); Text(g.role).font(.caption).foregroundStyle(Theme.mutedText)
+                                Spacer(minLength: 0); Text(fmtVal(g.share, "%.1f %%", scale: 100)).font(.caption.monospacedDigit())
+                            }
+                            ShareBar(fraction: g.share)
+                        }
+                    }
+                    if let s = model.attentionTimeSeries {
+                        Text(L.text("Attention by context patch", "按上下文片段的注意力")).font(.caption.weight(.semibold))
+                        SeriesChart(payload: s, names: s.drawable(["share"], limit: 1), language: L, context: [])
+                    }
+                    if let p = model.attentionTimePath { PathChip(path: p) }
+                }
+            }
+            if model.pdpCurves.isEmpty && model.chronosPDPCurves.isEmpty && model.attentionGroups.isEmpty {
+                EmptyCard(L.text("No response curves yet", "尚未计算响应曲线"), symbol: Panel.pdp.symbol,
+                          message: L.text("Pick a trained run archive and PDP or ALE on the left, then compute (⌘↩).", "在左侧选择训练档案并切换偏依赖或 ALE，点击计算（或按 ⌘↩）。"))
+            }
         }
     }
 
     private var chronosPDPCard: some View {
         Card(L.text("Chronos in-context dependence", "Chronos 上下文内依赖"),
-             subtitle: L.text("The forecast model itself, not a fitted surrogate: the historical context is held fixed and one covariate is moved across its own quantile range at several forecast origins. The band is the model's lower/upper quantile envelope.", "直接读取预测模型本身，而非拟合的替代模型：历史上下文保持固定，在多个预测起点把单个协变量沿其分位区间移动；阴影为模型的上下分位包络。")) {
+             subtitle: L.text("Move one covariate across its quantile range at forecast origins.", "在多个预测起点沿分位区间移动单个协变量。")) {
             TextRow(label: L.text("Variables", "变量"), placeholder: L.text("Every met covariate", "全部气象协变量"), text: $model.chronosPDPVars,
                     help: L.text("Comma-separated; empty moves every meteorological covariate the model sees.", "逗号分隔；留空则移动模型看到的全部气象协变量。"), mono: true, width: 320)
-            FormRow(L.text("Origins, grid, horizon", "起点、网格、步长"), help: L.text("How many forecast origins to average over, how many grid points each curve has, and the forecast horizon (0 keeps the model's prediction length).", "平均使用的预测起点数、每条曲线的网格点数，以及预测步长（0 沿用模型的预测长度）。")) {
-                HStack(spacing: 8) {
+            FormRow(L.text("Origins, grid, horizon", "起点、网格、步长"), help: L.text("Origins, grid points, and forecast horizon (0 = model default).", "预测起点数、网格点数与步长（0 = 模型默认）。")) {
+                Flow(spacing: 8) {
                     DialStepper(label: L.text("origins", "起点"), value: $model.chronosPDPAnchors, range: 1...32)
                     DialStepper(label: L.text("grid", "网格"), value: $model.chronosPDPGrid, range: 5...100, step: 5)
                     DialStepper(label: L.text("horizon", "步长"), value: $model.chronosPDPHorizon, range: 0...720, step: 6)
                 }
             }
-            FormRow(L.text("Range, past only", "区间、仅历史"), help: L.text("LO,HI quantiles of each covariate's grid, and covariates the forecast never sees.", "每个协变量网格的 LO,HI 分位，以及预测阶段看不到的协变量。")) {
-                HStack(spacing: 8) {
-                    TextField("0.01,0.99", text: $model.chronosPDPRange).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 110)
-                    TextField(L.text("Past-only covariates", "仅历史协变量"), text: $model.chronosPDPPastOnly).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 220)
+            FormRow(L.text("Range, past only", "区间、仅历史"), help: L.text("LO,HI quantiles and past-only covariates.", "分位区间 LO,HI 与仅历史协变量。")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("0.01,0.99", text: $model.chronosPDPRange).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 120)
+                    TextField(L.text("Past-only covariates", "仅历史协变量"), text: $model.chronosPDPPastOnly).textFieldStyle(.roundedBorder).font(.callout.monospaced())
                 }
             }
             ActionRow(title: L.text("Read the in-context dependence", "读取上下文内依赖"), symbol: "chart.xyaxis.line",
                       hint: model.chronosPDPParams() == nil ? L.text("Open a table and name a target on the Model page", "请先打开表格并在模型页指定目标") : "",
                       running: model.busy, disabled: model.chronosPDPParams() == nil || model.busy, task: model.runChronosPDP)
-            if !model.chronosPDPCurves.isEmpty {
-                TileGrid(minimum: 170) {
-                    StatTile(label: L.text("Variables", "变量数"), value: "\(model.chronosPDPVariablesDone.count)")
-                    StatTile(label: L.text("Grid points", "网格点"), value: model.chronosPDPRows.formatted())
-                    StatTile(label: L.text("Origins", "起点"), value: "\(model.chronosPDPAnchorsUsed)")
-                }
-                PDPGrid(curves: model.chronosPDPCurves, language: L)
-                if let p = model.chronosPDPPath { PathChip(path: p) }
-            }
         }
     }
 
     private var chronosAttentionCard: some View {
         Card(L.text("Chronos attention", "Chronos 注意力"),
-             subtitle: L.text("Where the target's forecast patches look: the share of attention on the target itself, on known-future and past-only covariates, and across the historical context patches. One forward pass, no surrogate.", "目标预测片段把注意力放在哪里：目标自身、已知未来与仅历史协变量，以及历史上下文片段各占多少。一次前向传播，无需替代模型。")) {
-            FormRow(L.text("Origin, horizon, layers", "起点、步长、层"), help: L.text("The forecast origin (empty takes the last horizon rows), the forecast horizon, and 'all', one transformer layer index or comma-separated indices.", "预测起点（留空取最后若干步长行）、预测步长，以及 all、单个 Transformer 层号或逗号分隔的层号。")) {
-                HStack(spacing: 8) {
-                    TextField(L.text("Last rows", "最后若干行"), text: $model.attentionAnchor).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 160)
+             subtitle: L.text("Share of forecast-patch attention across target, covariates, and context.", "目标预测片段在目标、协变量与历史上下文上的注意力占比。")) {
+            FormRow(L.text("Origin, horizon, layers", "起点、步长、层"), help: L.text("Forecast origin, horizon, and transformer layer indices.", "预测起点、步长与 Transformer 层号。")) {
+                Flow(spacing: 8) {
+                    TextField(L.text("Last rows", "最后若干行"), text: $model.attentionAnchor).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 120)
                     DialStepper(label: L.text("horizon", "步长"), value: $model.attentionHorizon, range: 0...720, step: 6)
-                    TextField("all", text: $model.attentionLayers).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 90)
+                    TextField("all", text: $model.attentionLayers).textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(width: 72)
                 }
             }
             TextRow(label: L.text("Past only", "仅历史"), placeholder: L.text("Past-only covariates", "仅历史协变量"), text: $model.attentionPastOnly,
@@ -1243,29 +1344,6 @@ struct PDPPanel: View {
             ActionRow(title: L.text("Read the attention", "读取注意力"), symbol: "eye",
                       hint: model.chronosAttentionParams() == nil ? L.text("Open a table and name a target on the Model page", "请先打开表格并在模型页指定目标") : "",
                       running: model.busy, disabled: model.chronosAttentionParams() == nil || model.busy, task: model.runChronosAttention)
-            if !model.attentionGroups.isEmpty {
-                TileGrid(minimum: 170) {
-                    StatTile(label: L.text("Target self", "目标自身"), value: fmtVal(model.attentionTargetShare, "%.1f %%", scale: 100))
-                    StatTile(label: L.text("Covariates", "协变量"), value: fmtVal(model.attentionCovariateShare, "%.1f %%", scale: 100))
-                    StatTile(label: L.text("Layers", "层数"), value: "\(model.attentionNLayers)")
-                    StatTile(label: L.text("Patches", "片段"), value: "\(model.attentionContextPatches)/\(model.attentionOutputPatches)")
-                }
-                Caption(L.text("Origin \(model.attentionAnchorUsed)", "起点 \(model.attentionAnchorUsed)"), muted: true)
-                ForEach(model.attentionGroups.prefix(12)) { g in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(g.variable).font(.caption.monospaced()); Text(g.role).font(.caption).foregroundStyle(Theme.mutedText)
-                            Spacer(minLength: 0); Text(fmtVal(g.share, "%.1f %%", scale: 100)).font(.caption.monospacedDigit())
-                        }
-                        ShareBar(fraction: g.share)
-                    }
-                }
-                if let s = model.attentionTimeSeries {
-                    Text(L.text("Attention by context patch", "按上下文片段的注意力")).font(.caption.weight(.semibold))
-                    SeriesChart(payload: s, names: s.drawable(["share"], limit: 1), language: L, context: [])
-                }
-                if let p = model.attentionTimePath { PathChip(path: p) }
-            }
         }
     }
 }
@@ -1274,7 +1352,7 @@ struct UncertaintyPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
+        WorkbenchSplit(model: model) {
             RunArchiveCard(model: model, title: L.text("Uncertainty", "不确定性"),
                            subtitle: L.text("How much of the estimate's spread is the resampling, how much the model form, and how much their interaction.", "估计值的不确定性中有多少来自重采样、多少来自模型形式、多少来自两者交互。"),
                            action: L.text("Decompose the uncertainty", "分解不确定性"), symbol: "square.stack.3d.up", draws: true,
@@ -1285,7 +1363,7 @@ struct UncertaintyPanel: View {
                 TextRow(label: L.text("Resample variables", "重采样变量"), placeholder: "ws, temp, RH", text: $model.uncertaintyResample,
                         help: L.text("Comma-separated covariates the weather draws resample; empty takes every non-calendar covariate, as normalise does.", "逗号分隔的参与天气重采样的协变量；留空则沿用 normalise 的做法，取全部非日历协变量。"), width: 260)
                 FormRow(L.text("Seed", "种子"), help: L.text("Zero keeps the engine's seed; all ensemble members share it so only the model form varies.", "零表示沿用引擎默认；所有集成成员共享该种子，因此只有模型形式在变化。")) {
-                    HStack(spacing: 8) {
+                    Flow(spacing: 8) {
                         NumberStepper(label: L.text("Seed", "种子"), value: $model.uncertaintySeed, range: 0...1_000_000)
                         NumberStepper(label: L.text("Cores", "核数"), value: $model.uncertaintyCores, range: 0...64)
                         Caption(model.uncertaintyCores == 0 ? L.text("1 core", "1 核") : L.text("cores", "核"))
@@ -1294,7 +1372,13 @@ struct UncertaintyPanel: View {
                 TextRow(label: L.text("Member settings", "成员设置"), placeholder: "{\"n_trials\": 6}", text: $model.uncertaintyModelConfig,
                         help: L.text("A JSON object of backend settings for each member, e.g. {\"n_trials\": 6}; empty keeps the engine's short search.", "每个成员的后端设置 JSON 对象，例如 {\"n_trials\": 6}；留空沿用引擎的短搜索。"), mono: true, width: 320)
             }
-            ReadingCard(title: L.text("Summary", "汇总"), text: model.uncertaintyText, language: L)
+        } results: {
+            if !model.uncertaintyText.isEmpty {
+                ReadingCard(title: L.text("Summary", "汇总"), text: model.uncertaintyText, language: L)
+            } else {
+                EmptyCard(L.text("No uncertainty decomposition yet", "尚未运行不确定性分解"), symbol: Panel.uncertainty.symbol,
+                          message: L.text("Choose ensemble size and resampling settings on the left, then run (⌘↩).", "在左侧设置集成成员数与重采样参数，点击分解不确定性（或按 ⌘↩）。"))
+            }
         }
     }
 }

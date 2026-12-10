@@ -267,6 +267,8 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var attentionContextPatches = 0; var attentionOutputPatches = 0; var attentionAnchorUsed = ""
     var uncertaintyText = ""; var uncertaintyModels = 5; var uncertaintyBackend = "lightgbm"; var uncertaintyResample = ""
     var uncertaintySeed = 0; var uncertaintyCores = 0; var uncertaintyModelConfig = ""; var panel: Panel? = .overview
+    var showControlsRail = true; var controlsRailWidth: CGFloat = 348
+    var dataSubTab = "overview"; var normaliseSubTab = "series"
     var cvScores: SeriesPayload?; var cvReading = ""; var cvFolds = 5; var cvGap = 0
     var busy: Bool { job.map { !$0.isFinished } ?? false }
     private var pollTask: Task<Void, Never>?; private var pendingFit: FitSettings?; private var pendingRevision = 0
@@ -2155,6 +2157,121 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     private func perform(_ body: @escaping @MainActor () async throws -> Void) async {
         errorText = nil; do { try await body() } catch { errorText = error.localizedDescription }
+    }
+}
+
+// MARK: - Workbench HCI pipeline & keyboard helpers
+
+enum PipelineStepState: Equatable, Sendable { case idle, running, done, stale }
+
+extension AppModel {
+    static let pipelinePanels: [Panel] = [.data, .model, .normalise, .decompose, .trend, .events, .worldModel, .rolling, .pdp, .uncertainty]
+    static let splitPanels: Set<Panel> = [.data, .model, .normalise, .decompose, .trend, .events, .worldModel, .rolling, .pdp, .uncertainty]
+
+    var activePanelSupportsSplit: Bool { Self.splitPanels.contains(panel ?? .overview) }
+
+    func stepState(for step: Panel) -> PipelineStepState {
+        if busy, let j = job {
+            let lbl = j.label.lowercased()
+            let match: Bool = switch step {
+            case .model: lbl.contains("train") || lbl == "cv"
+            case .normalise: lbl.contains("normalise") || lbl.contains("deweather") || lbl.contains("diagnose") || lbl.contains("audit")
+            case .decompose: lbl.contains("decompose")
+            case .trend: lbl.contains("trend")
+            case .events: lbl.contains("event")
+            case .worldModel: lbl.contains("world")
+            case .rolling: lbl.contains("rolling") || lbl.contains("multiscale")
+            case .pdp: lbl.contains("pdp") || lbl.contains("attention")
+            case .uncertainty: lbl.contains("uncertainty")
+            default: false
+            }
+            if match { return .running }
+        }
+        switch step {
+        case .data: return table != nil ? .done : .idle
+        case .model:
+            if trained != nil { return modelIsStale ? .stale : .done }
+            return (completed.contains("train") || completed.contains("world-model") || normalisation?.engine == "dml") ? .done : .idle
+        case .normalise:
+            if series != nil || completed.contains("normalise") || completed.contains("world-model") {
+                return seriesIsFromEarlierModel ? .stale : .done
+            }
+            return .idle
+        case .decompose: return (decompositionSeries != nil || completed.contains("decompose")) ? .done : .idle
+        case .trend: return (trendResult != nil || !trendText.isEmpty || completed.contains("trend")) ? .done : .idle
+        case .events: return (eventsTable != nil || completed.contains("events")) ? .done : .idle
+        case .worldModel: return (worldModelPath != nil || completed.contains("world-model")) ? .done : .idle
+        case .rolling: return (rollingSeries != nil || multiscaleSeries != nil || completed.contains("rolling")) ? .done : .idle
+        case .pdp: return (!pdpCurves.isEmpty || !chronosPDPCurves.isEmpty || completed.contains("pdp")) ? .done : .idle
+        case .uncertainty: return (!uncertaintyText.isEmpty || completed.contains("uncertainty")) ? .done : .idle
+        case .methods: return !methodsText.isEmpty ? .done : .idle
+        default: return .idle
+        }
+    }
+
+    var coreCompletedCount: Int {
+        let core: [Panel] = [.data, .model, .normalise, .decompose, .trend, .events, .methods]
+        return core.filter { let s = stepState(for: $0); return s == .done || s == .stale }.count
+    }
+
+    var suggestedNextPanel: Panel? {
+        guard table != nil else { return .data }
+        if stepState(for: .model) == .idle { return .model }
+        if stepState(for: .normalise) == .idle || stepState(for: .normalise) == .stale { return .normalise }
+        if stepState(for: .decompose) == .idle { return .decompose }
+        if stepState(for: .trend) == .idle { return .trend }
+        if stepState(for: .events) == .idle { return .events }
+        if stepState(for: .methods) == .idle { return .methods }
+        return nil
+    }
+
+    func stepWorkflow(by delta: Int) {
+        let list = Self.pipelinePanels
+        let cur = panel ?? .overview
+        if let idx = list.firstIndex(of: cur) {
+            let next = (idx + delta + list.count) % list.count
+            panel = list[next]
+        } else {
+            panel = delta >= 0 ? list.first : list.last
+        }
+    }
+
+    var currentPanelRunInfo: (title: String, enabled: Bool)? {
+        let L = language
+        switch panel ?? .overview {
+        case .model: return (L.text("Train model", "训练模型"), canFit)
+        case .normalise: return (L.text("Normalise", "运行归一化"), canNormalise)
+        case .decompose: return (L.text("Decompose", "开始分解"), canDecompose)
+        case .trend: return (L.text("Run trend test", "运行趋势检验"), series != nil && !busy)
+        case .events:
+            let ready = eventsMethod == "jepa" ? (tablePath != nil && !target.isEmpty && !covariateList.isEmpty) : normalisedPath != nil
+            return (L.text("Find events", "查找事件"), ready && !busy)
+        case .worldModel: return (L.text("Fit world model", "拟合世界模型"), canFit)
+        case .rolling: return (L.text("Run rolling", "运行滚动归一化"), runArchive != nil && !busy)
+        case .pdp: return (pdpKind == "ale" ? L.text("Compute ALE", "计算 ALE") : L.text("Compute PDP", "计算部分依赖"), runArchive != nil && !busy)
+        case .uncertainty: return (L.text("Decompose uncertainty", "分解不确定性"), runArchive != nil && !uncertaintyUnavailable && !busy)
+        case .methods: return (L.text("Write Methods", "生成方法学"), !busy)
+        default: return nil
+        }
+    }
+
+    func runCurrentPanel() async {
+        endEditing()
+        switch panel ?? .overview {
+        case .model: if canFit { await runTrain() }
+        case .normalise: if canNormalise { await runNormalise() }
+        case .decompose: if canDecompose { await runDecompose() }
+        case .trend: if series != nil && !busy { await runTrend() }
+        case .events:
+            let ready = eventsMethod == "jepa" ? (tablePath != nil && !target.isEmpty && !covariateList.isEmpty) : normalisedPath != nil
+            if ready && !busy { await runEvents() }
+        case .worldModel: if canFit { await runWorldModel() }
+        case .rolling: if runArchive != nil && !busy { await runRolling() }
+        case .pdp: if runArchive != nil && !busy { await runPDP() }
+        case .uncertainty: if runArchive != nil && !uncertaintyUnavailable && !busy { await runUncertainty() }
+        case .methods: if !busy { await buildMethods() }
+        default: break
+        }
     }
 }
 

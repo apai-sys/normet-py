@@ -27,6 +27,37 @@ struct RootView: View {
         .sheet(isPresented: $model.showPalette) { CommandPalette(model: model) }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if model.activePanelSupportsSplit {
+                    Button { model.showControlsRail.toggle() } label: {
+                        Label(model.showControlsRail ? L.text("Hide parameters", "收起参数栏") : L.text("Show parameters", "展开参数栏"),
+                              systemImage: "sidebar.left")
+                    }
+                    .help(model.showControlsRail ? L.text("Collapse parameter rail (⌘B)", "收起参数栏（⌘B）") : L.text("Expand parameter rail (⌘B)", "展开参数栏（⌘B）"))
+                }
+                Menu {
+                    Button { NormetFileActions.openDialog(model) } label: { Label(L.text("Open a table…", "打开表格…"), systemImage: "folder") }
+                    if !model.examples.isEmpty {
+                        Divider()
+                        ForEach(model.examples) { ex in Button(ex.title) { Task { await model.load(example: ex.key) } } }
+                    }
+                } label: { Label(L.text("Data", "数据"), systemImage: "folder") }
+                    .help(L.text("Open a table or bundled example (⌘O)", "打开数据表或内置示例（⌘O）"))
+                if model.busy {
+                    Button { Task { await model.cancelJob() } } label: {
+                        Label(L.text("Stop", "停止"), systemImage: "stop.circle.fill").foregroundStyle(Theme.critical)
+                    }.help(L.text("Cancel running job (⌘.)", "取消当前运行中的任务（⌘.）"))
+                } else if let run = model.currentPanelRunInfo {
+                    Button { Task { await model.runCurrentPanel() } } label: {
+                        Label(run.title, systemImage: "play.fill")
+                    }
+                    .disabled(!run.enabled)
+                    .help("\(run.title) (⌘↩)")
+                }
+                if model.currentResultPath != nil {
+                    Button { NormetFileActions.exportResultDialog(model) } label: {
+                        Label(L.text("Export", "导出"), systemImage: "square.and.arrow.up")
+                    }.help(L.text("Export current result (⌘E)", "导出当前结果（⌘E）"))
+                }
                 Button { model.showPalette = true } label: { Label(L.text("Command Palette…", "命令面板…"), systemImage: "magnifyingglass") }
                     .help(L.text("Command Palette (⌘K)", "命令面板（⌘K）"))
                 Button { model.showAssistant.toggle() } label: { Label(L.text("AI assistant", "AI 助手"), systemImage: "sidebar.right") }
@@ -45,6 +76,9 @@ struct DetailColumn: View {
     @Bindable var model: AppModel
     var body: some View {
         VStack(spacing: 0) {
+            if (model.panel ?? .overview) != .assistant {
+                PipelineStepperBar(model: model)
+            }
             if let error = model.errorText {
                 Notice(model.language.text("Something went wrong", "出错了"), message: error, tone: .critical,
                        closeLabel: model.language.text("Dismiss", "关闭"), onClose: { model.errorText = nil })
@@ -56,6 +90,93 @@ struct DetailColumn: View {
             PanelHost(model: model, panel: model.panel ?? .overview)
             StatusBar(model: model)
         }.background(Theme.canvas)
+    }
+}
+
+/// Top interactive pipeline step strip (mirrors Qt's tabs + live step lights for 1-click navigation).
+struct PipelineStepperBar: View {
+    @Bindable var model: AppModel
+    private var L: Language { model.language }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if model.activePanelSupportsSplit {
+                    Button { model.showControlsRail.toggle() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.showControlsRail ? "sidebar.left" : "sidebar.squares.left")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(model.showControlsRail ? L.text("Parameters", "参数栏") : L.text("Show params", "展开参数"))
+                                .font(.caption.weight(.medium)).lineLimit(1)
+                        }
+                        .foregroundStyle(model.showControlsRail ? Theme.text : Theme.mutedText)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(model.showControlsRail ? Theme.card : Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75) }
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.showControlsRail ? L.text("Collapse parameter rail (⌘B)", "收起参数栏（⌘B）") : L.text("Expand parameter rail (⌘B)", "展开参数栏（⌘B）"))
+
+                    Rectangle().fill(Theme.hairline).frame(width: 1, height: 16).padding(.horizontal, 2)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 3) {
+                        ForEach(AppModel.pipelinePanels) { step in
+                            let selected = (model.panel ?? .overview) == step
+                            let state = model.stepState(for: step)
+                            Button { model.panel = step } label: {
+                                HStack(spacing: 5) {
+                                    stepIndicator(state, selected: selected)
+                                    Text(step.title(L))
+                                        .font(.caption.weight(selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? Theme.text : Theme.mutedText)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(selected ? Theme.card : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(stepHelp(step, state: state))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Theme.sidebar.opacity(0.65))
+            Rule()
+        }
+    }
+
+    @ViewBuilder private func stepIndicator(_ state: PipelineStepState, selected: Bool) -> some View {
+        switch state {
+        case .running:
+            ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
+        case .done:
+            Circle().fill(Theme.good).frame(width: 6.5, height: 6.5)
+        case .stale:
+            Circle().fill(Theme.warning).frame(width: 6.5, height: 6.5)
+        case .idle:
+            Circle().fill(selected ? Theme.accent.opacity(0.6) : Theme.mutedText.opacity(0.35)).frame(width: 5.5, height: 5.5)
+        }
+    }
+
+    private func stepHelp(_ step: Panel, state: PipelineStepState) -> String {
+        let key = step.shortcutNumber.map { " (⌘\($0))" } ?? ""
+        let st: String = switch state {
+        case .done: L.text("done", "已完成")
+        case .stale: L.text("out of date — rerun recommended", "已过期，建议重新运行")
+        case .running: L.text("running…", "运行中…")
+        case .idle: L.text("not run yet", "尚未运行")
+        }
+        return "\(step.title(L))\(key) — \(st)"
     }
 }
 
@@ -111,9 +232,21 @@ struct Sidebar: View {
 
     private func row(_ panel: Panel) -> some View {
         let selected = (model.panel ?? .overview) == panel
+        let state = model.stepState(for: panel)
         return Button { model.panel = panel } label: {
-            Label { Text(panel.title(model.language)) } icon: { Image(systemName: panel.symbol).foregroundStyle(selected ? Theme.accent : Theme.mutedText) }
-                .fontWeight(selected ? .semibold : .regular).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Label { Text(panel.title(model.language)) } icon: { Image(systemName: panel.symbol).foregroundStyle(selected ? Theme.accent : Theme.mutedText) }
+                    .fontWeight(selected ? .semibold : .regular)
+                Spacer(minLength: 4)
+                if state == .running {
+                    ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 8, height: 8)
+                } else if state == .done {
+                    Circle().fill(Theme.good).frame(width: 6, height: 6)
+                } else if state == .stale {
+                    Circle().fill(Theme.warning).frame(width: 6, height: 6)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(selected ? Theme.accent : Theme.text)
         .listRowBackground(selection(selected)).accessibilityAddTraits(selected ? .isSelected : []).id(panel)
@@ -171,16 +304,41 @@ struct StatusBar: View {
                     Button { Task { await model.connect() } } label: { Label(L.text("Reconnect", "重新连接"), systemImage: "arrow.clockwise") }.buttonStyle(.link)
                 }
                 Spacer(minLength: 8)
-                if let job = model.job {
-                    if model.busy {
-                        ProgressView().controlSize(.mini)
-                        Text("\(job.label) · \(DurationText.short(job.elapsed))").monospacedDigit().lineLimit(1).help(job.command)
-                        Button(L.text("Cancel", "取消")) { Task { await model.cancelJob() } }.controlSize(.small)
-                    } else {
-                        Label { Text("\(job.label) · \(job.state) · \(DurationText.short(job.elapsed))").lineLimit(1) }
+                if let job = model.job, model.busy {
+                    ProgressView().controlSize(.mini)
+                    Text("\(job.label) · \(DurationText.short(job.elapsed))").monospacedDigit().lineLimit(1).help(job.command)
+                    Button(L.text("Cancel", "取消")) { Task { await model.cancelJob() } }.controlSize(.small)
+                } else {
+                    if let job = model.job {
+                        Label { Text("\(job.label) · \(DurationText.short(job.elapsed))").monospacedDigit().lineLimit(1) }
                             icon: { Image(systemName: Tone(jobState: job.state).symbol).foregroundStyle(Tone(jobState: job.state).color) }
                             .foregroundStyle(.secondary).help(job.command)
+                        Text("·").foregroundStyle(.tertiary)
                     }
+                    Text(L.text("\(model.coreCompletedCount)/7 steps", "已完成 \(model.coreCompletedCount)/7 步"))
+                        .monospacedDigit().foregroundStyle(Theme.mutedText)
+                    if let next = model.suggestedNextPanel, next != (model.panel ?? .overview) {
+                        Button { model.panel = next } label: {
+                            HStack(spacing: 3) {
+                                Text(L.text("Next: \(next.title(L))", "下一步：\(next.title(L))"))
+                                Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Theme.card, in: Capsule())
+                            .overlay { Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75) }
+                        }.buttonStyle(.plain)
+                    }
+                    Button { model.askAssistant(model.contextualAssistantPrompt()) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles").font(.system(size: 9.5))
+                            Text(L.text("Ask AI", "问 AI"))
+                        }
+                        .foregroundStyle(Theme.mutedText)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Theme.inset, in: Capsule())
+                        .overlay { Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75) }
+                    }.buttonStyle(.plain).help(L.text("Ask the AI assistant about this panel (⇧⌘A)", "就此面板询问 AI 助手（⇧⌘A）"))
                 }
             }.font(.caption).padding(.horizontal, Theme.pagePadding).frame(minHeight: 30)
         }.background(Theme.sidebar)

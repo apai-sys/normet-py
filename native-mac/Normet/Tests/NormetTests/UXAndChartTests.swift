@@ -110,4 +110,51 @@ struct UXAndChartTests {
         #expect(!NormetFileActions.isSupportedDropURL(URL(fileURLWithPath: "/tmp/a.png")))
         #expect(!NormetFileActions.isSupportedDropURL(URL(string: "https://example.com/a.csv")!))
     }
+
+    @Test func chart_resolution_aggregates_hourly_series_to_daily_and_monthly() {
+        var xs: [String] = []
+        var vals: [Double?] = []
+        // 3 days x 24 hours = 72 hourly points across two months
+        let dates = ["2024-01-30", "2024-01-31", "2024-02-01"]
+        for (dIdx, day) in dates.enumerated() {
+            for h in 0..<24 {
+                xs.append(String(format: "%@T%02d:00:00", day, h))
+                vals.append(Double((dIdx + 1) * 10))
+            }
+        }
+        let payload = SeriesPayload(path: "/tmp/h.csv", rows: 72, shown: 72, x: xs, columns: ["observed": vals])
+        #expect(SeriesChartLookup.supportsResolution(payload))
+
+        let daily = SeriesChartLookup.aggregate(payload, names: ["observed"], resolution: .daily)
+        #expect(daily.x == dates)
+        #expect(daily.columns["observed"] == [10.0, 20.0, 30.0])
+
+        let monthly = SeriesChartLookup.aggregate(payload, names: ["observed"], resolution: .monthly)
+        #expect(monthly.x == ["2024-01", "2024-02"])
+        #expect(monthly.columns["observed"] == [15.0, 30.0])
+
+        let zoomed = payload.rows(["observed"], range: 24...47)
+        #expect(zoomed.count == 24)
+        #expect(zoomed.first?.value == 20.0)
+    }
+
+    @Test @MainActor func workbench_pipeline_stepping_and_status_tracking() {
+        let model = AppModel()
+        #expect(model.panel == .overview)
+        #expect(!model.activePanelSupportsSplit)
+        #expect(model.suggestedNextPanel == .data)
+
+        model.stepWorkflow(by: 1)
+        #expect(model.panel == .data)
+        #expect(model.activePanelSupportsSplit)
+
+        model.stepWorkflow(by: 1)
+        #expect(model.panel == .model)
+
+        model.stepWorkflow(by: -1)
+        #expect(model.panel == .data)
+
+        model.completed.insert("normalise")
+        #expect(model.stepState(for: .normalise) == .done)
+    }
 }

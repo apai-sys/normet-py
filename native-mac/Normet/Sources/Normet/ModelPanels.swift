@@ -8,14 +8,22 @@ struct WorldModelPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
     var body: some View {
-        Page {
-            if model.table == nil { NeedsTableCard(model: model) }
-            else {
+        if model.table == nil {
+            Page { NeedsTableCard(model: model) }
+        } else {
+            WorkbenchSplit(model: model) {
                 setup
-                if model.worldModelPath != nil || model.worldRolloutPath != nil || model.completed.contains("world-model") { rolloutCard }
+                if model.worldModelPath != nil || model.worldRolloutPath != nil || model.completed.contains("world-model") { rolloutControls }
+            } results: {
                 if model.completed.contains("world-model"), let series = model.series {
                     SeriesCard(title: L.text("Normalised by the world model", "世界模型归一化结果"), payload: series, names: series.drawable(["observed", "normalised", "factual"]), language: L)
+                    if let rSeries = model.worldRolloutSeries { rolloutResults(rSeries) }
                     ReadingCard(title: L.text("Separability and diagnostics", "可分离性与诊断"), text: model.reading, language: L)
+                } else if let rSeries = model.worldRolloutSeries {
+                    rolloutResults(rSeries)
+                } else {
+                    EmptyCard(L.text("No world-model fit yet", "尚未拟合世界模型"), symbol: Panel.worldModel.symbol,
+                              message: L.text("Configure the action head and background on the left, then click Fit the world model (⌘↩).", "在左侧设置气象头与本底扣除，点击「拟合世界模型」（或按 ⌘↩）。"))
                 }
             }
         }
@@ -53,52 +61,58 @@ struct WorldModelPanel: View {
         }
     }
 
-    private var rolloutCard: some View {
+    private var rolloutControls: some View {
         Card(L.text("Counterfactual rollout", "反事实滚动"),
-             subtitle: L.text("Roll the fitted model over one window: keep the disturbance (the counterfactual is the record), remove it to see the weather alone, shift one variable, or change a precursor.", "在窗口上滚动已拟合模型：保留扰动（反事实即记录）、移除扰动看纯气象轨迹、平移单个变量，或改变前体浓度。")) {
-            FormRow(L.text("Window", "窗口"), help: L.text("Inclusive; the rollout reads the record's own timestamps. The window can sit anywhere in the table, not just an episode.", "含端点；滚动按记录自身的时间戳读取。窗口可位于表内任意时段，而不必是事件段。")) {
-                HStack(spacing: 8) {
-                    TextField("YYYY-MM-DD", text: $model.worldRolloutStart).textFieldStyle(.roundedBorder).monospacedDigit().frame(maxWidth: 150)
+             subtitle: L.text("Roll the fitted model over one window with shifts or disturbance scaling.", "在窗口上滚动已拟合模型：调节扰动、平移气象或缩放物种。")) {
+            FormRow(L.text("Window", "窗口"), help: L.text("Inclusive dates from the table.", "含端点的记录日期。")) {
+                HStack(spacing: 6) {
+                    TextField("YYYY-MM-DD", text: $model.worldRolloutStart).textFieldStyle(.roundedBorder).monospacedDigit()
                     Text("→").foregroundStyle(.secondary)
-                    TextField("YYYY-MM-DD", text: $model.worldRolloutEnd).textFieldStyle(.roundedBorder).monospacedDigit().frame(maxWidth: 150)
+                    TextField("YYYY-MM-DD", text: $model.worldRolloutEnd).textFieldStyle(.roundedBorder).monospacedDigit()
                 }
             }
-            FormRow(L.text("Scenario weather", "情景气象"), help: L.text("Optional CSV with a date column and the model's meteorological variables; it replaces the window's weather. Leave empty to use the record.", "可选 CSV：含 date 列与模型的气象变量，用来替换窗口气象；留空使用记录本身。")) {
-                FilePickRow(language: L, path: model.worldRolloutScenario.isEmpty ? nil : model.worldRolloutScenario, placeholder: L.text("Optional: date + meteorological columns", "可选：date 与气象列")) {
+            FormRow(L.text("Scenario weather", "情景气象")) {
+                FilePickRow(language: L, path: model.worldRolloutScenario.isEmpty ? nil : model.worldRolloutScenario, placeholder: L.text("Optional CSV", "可选 CSV")) {
                     if let p = chooseFile([.commaSeparatedText]) { model.worldRolloutScenario = p }
                 }
             }
-            FormRow(L.text("What-ifs", "情景设定"), help: L.text("1 keeps the fitted disturbance, 0 removes it. Shifts use the column's own name: ws=*1.2 dilutes the wind, temp=+2 warms it; a species scale changes the weather-only level of that species.", "1 保留拟合扰动，0 移除扰动。平移按列名：ws=*1.2 稀释风速、temp=+2 升温；物种缩放改变该物种的纯气象水平。")) {
-                HStack(spacing: 10) {
-                    DecimalField(label: L.text("Disturbance", "扰动"), value: $model.worldRolloutScale)
-                    TextField(L.text("Shifts, e.g. ws=*1.2, temp=+2", "平移，如 ws=*1.2, temp=+2"), text: $model.worldRolloutShifts).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
-                    TextField(L.text("Species, e.g. NO2=0.8", "物种，如 NO2=0.8"), text: $model.worldRolloutSpeciesScale).textFieldStyle(.roundedBorder).frame(maxWidth: 190)
+            FormRow(L.text("What-ifs", "情景设定"), help: L.text("Disturbance 1=keep, 0=remove; shifts e.g. ws=*1.2, temp=+2.", "扰动 1=保留、0=移除；平移如 ws=*1.2, temp=+2。")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Caption(L.text("Disturbance", "扰动"))
+                        DecimalField(label: L.text("Disturbance", "扰动"), value: $model.worldRolloutScale)
+                    }
+                    TextField(L.text("Shifts, e.g. ws=*1.2, temp=+2", "平移，如 ws=*1.2, temp=+2"), text: $model.worldRolloutShifts).textFieldStyle(.roundedBorder)
+                    TextField(L.text("Species, e.g. NO2=0.8", "物种，如 NO2=0.8"), text: $model.worldRolloutSpeciesScale).textFieldStyle(.roundedBorder)
                 }
             }
-            FormRow(L.text("Draws and carryover", "抽样与遗留"), help: L.text("A moving-block bootstrap around the counterfactual (0 draws no band) and its block length; the AR carryover seeds the first step from the record's last residuals.", "围绕反事实的移动块自助（0 不画带）及其块长；AR 遗留用记录末尾残差给第一步定初值。")) {
-                HStack(spacing: 10) {
-                    NumberStepper(label: L.text("Bootstrap", "自助"), value: $model.worldRolloutBoots, range: 0...500, step: 20)
-                    NumberStepper(label: L.text("Block h", "块长 h"), value: $model.worldRolloutBlockHours, range: 1...168)
+            FormRow(L.text("Draws and carryover", "抽样与遗留")) {
+                Flow(spacing: 8) {
+                    DialStepper(label: L.text("Boot", "自助"), value: $model.worldRolloutBoots, range: 0...500, step: 20)
+                    DialStepper(label: L.text("Block h", "块长 h"), value: $model.worldRolloutBlockHours, range: 1...168)
                     ToggleChip(L.text("AR carryover", "AR 遗留"), isOn: $model.worldRolloutCarryover, help: L.text("Seed the rollout from the residuals just before the window.", "用窗口前最后一段残差为滚动定初值。"))
                 }
             }
             ActionRow(title: L.text("Roll the counterfactual", "滚动反事实"), symbol: "point.forward.to.point.dashed",
-                      hint: model.busy ? L.text("A job is running", "有任务正在运行") : (model.worldModelPath == nil ? L.text("Fit a separable model first; the torch and tree heads keep no archive.", "请先拟合可分离模型；torch 与 tree 头不保存归档。") : (model.worldRolloutParams() == nil ? L.text("Name the window", "请填写窗口") : "")),
+                      hint: model.busy ? L.text("A job is running", "有任务正在运行") : (model.worldModelPath == nil ? L.text("Fit a separable model first.", "请先拟合可分离模型。") : (model.worldRolloutParams() == nil ? L.text("Name the window", "请填写窗口") : "")),
                       running: model.busy, disabled: model.worldRolloutParams() == nil || model.busy, task: model.runWorldRollout)
-            if let series = model.worldRolloutSeries {
-                RolloutChart(series: series, species: model.worldRolloutSpecies, language: L)
-                TileGrid(minimum: 170) {
-                    StatTile(label: L.text("Window steps", "窗口步数"), value: "\(model.worldRolloutSteps)")
-                    StatTile(label: L.text("Primary species", "主物种"), value: model.worldRolloutPrimary.isEmpty ? "—" : model.worldRolloutPrimary)
-                    StatTile(label: L.text("Mean difference", "平均差"), value: fmtVal(model.worldRolloutMeanDiff, "%+.3f"))
-                    StatTile(label: L.text("Change", "变化"), value: fmtVal(model.worldRolloutPct, "%+.1f %%"))
-                }
-                let rho = fmtVal(model.worldRolloutCertRho), rc = fmtVal(model.worldRolloutCertRC), red = fmtVal(model.worldRolloutCertReduction, "%+.1f %%", scale: 100)
-                let verdict = model.worldRolloutCertReliable ? L.text("separable", "可分离") : L.text("read jointly", "按联合读取")
-                Caption(L.text("latent ρ = \(rho), RC = \(rc), rho_lb reduction \(red) · \(verdict).", "潜空间 ρ = \(rho)，RC = \(rc)，rho_lb 降幅 \(red) · \(verdict)。"))
-                if let p = model.worldRolloutPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) }
-                if let t = model.worldRolloutTable { PreviewGrid(columns: t.columns, rows: t.preview, language: L) }
+        }
+    }
+
+    private func rolloutResults(_ series: SeriesPayload) -> some View {
+        Card(L.text("Counterfactual rollout", "反事实滚动结果")) {
+            RolloutChart(series: series, species: model.worldRolloutSpecies, language: L)
+            TileGrid(minimum: 150) {
+                StatTile(label: L.text("Window steps", "窗口步数"), value: "\(model.worldRolloutSteps)")
+                StatTile(label: L.text("Primary species", "主物种"), value: model.worldRolloutPrimary.isEmpty ? "—" : model.worldRolloutPrimary)
+                StatTile(label: L.text("Mean difference", "平均差"), value: fmtVal(model.worldRolloutMeanDiff, "%+.3f"))
+                StatTile(label: L.text("Change", "变化"), value: fmtVal(model.worldRolloutPct, "%+.1f %%"))
             }
+            let rho = fmtVal(model.worldRolloutCertRho), rc = fmtVal(model.worldRolloutCertRC), red = fmtVal(model.worldRolloutCertReduction, "%+.1f %%", scale: 100)
+            let verdict = model.worldRolloutCertReliable ? L.text("separable", "可分离") : L.text("read jointly", "按联合读取")
+            Caption(L.text("latent ρ = \(rho), RC = \(rc), rho_lb reduction \(red) · \(verdict).", "潜空间 ρ = \(rho)，RC = \(rc)，rho_lb 降幅 \(red) · \(verdict)。"))
+            if let p = model.worldRolloutPath { PathChip(path: p, revealLabel: L.text("Show in Finder", "在访达中显示")) }
+            if let t = model.worldRolloutTable { PreviewGrid(columns: t.columns, rows: t.preview, language: L) }
         }
     }
 }

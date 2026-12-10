@@ -138,6 +138,10 @@ struct ShortcutRow: Identifiable, Sendable {
     static let all: [ShortcutRow] = [
         .init(keys: "⌘O", en: "Open a data table", zh: "打开数据表"),
         .init(keys: "⌘K", en: "Command palette: jump to any panel, action, or example", zh: "命令面板：快速搜索面板、操作或示例数据"),
+        .init(keys: "⌘B", en: "Show or hide the left parameter rail", zh: "展开或收起左侧参数栏"),
+        .init(keys: "⌘↩", en: "Run the active panel's primary step", zh: "运行当前面板的主操作"),
+        .init(keys: "⌘[ / ⌘]", en: "Previous / next workflow step", zh: "切换上一步 / 下一步工作流"),
+        .init(keys: "⌘.", en: "Cancel the running job", zh: "取消正在运行的任务"),
         .init(keys: "⌘1 … ⌘9", en: "Jump to core panels", zh: "跳转到核心面板"),
         .init(keys: "⌘R", en: "Train model", zh: "训练模型"),
         .init(keys: "⇧⌘R", en: "Normalise", zh: "归一化"),
@@ -209,6 +213,7 @@ struct NormetCommands: Commands {
         }
         CommandGroup(replacing: .printItem) { Button(L.text("Print…", "打印…")) { printKeyWindow("Normet") }.keyboardShortcut("p", modifiers: .command) }
         CommandGroup(after: .sidebar) {
+            Toggle(L.text("Parameter rail", "参数栏"), isOn: $model.showControlsRail).keyboardShortcut("b", modifiers: .command)
             Toggle(L.text("AI assistant", "AI 助手"), isOn: $model.showAssistant).keyboardShortcut("a", modifiers: [.command, .option])
             Button(L.text("Ask AI about this panel", "就此面板询问 AI")) { model.askAssistant(model.contextualAssistantPrompt()) }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button(L.text("New AI chat", "新建 AI 对话")) { model.assistantChat.newChat(model) }
@@ -218,7 +223,18 @@ struct NormetCommands: Commands {
         CommandMenu(L.text("Workflow", "工作流")) {
             ForEach(Panel.allCases.filter { $0 != .assistant }) { panelMenuItem($0) }
             Divider()
+            Button(L.text("Previous step", "上一步")) { model.stepWorkflow(by: -1) }.keyboardShortcut("[", modifiers: .command)
+            Button(L.text("Next step", "下一步")) { model.stepWorkflow(by: 1) }.keyboardShortcut("]", modifiers: .command)
             Button(L.text("Command Palette…", "命令面板…")) { model.showPalette = true }.keyboardShortcut("k", modifiers: .command)
+            Divider()
+            Button(model.currentPanelRunInfo?.title ?? L.text("Run active step", "运行当前步骤")) {
+                Task { await model.runCurrentPanel() }
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!(model.currentPanelRunInfo?.enabled ?? false))
+            Button(L.text("Cancel running job", "取消当前任务")) { Task { await model.cancelJob() } }
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(!model.busy)
             Divider()
             Button(L.text("Train model", "训练模型")) { endEditing(); Task { await model.runTrain() } }.keyboardShortcut("r", modifiers: .command).disabled(!model.canFit)
             Button(L.text("Normalise", "归一化")) { endEditing(); Task { await model.runNormalise() } }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(!model.canNormalise)
