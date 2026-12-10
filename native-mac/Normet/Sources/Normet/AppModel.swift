@@ -306,6 +306,20 @@ final class AppModel {
     var oxUnit: String = "ug_m3"
     /// The primary tracers whose de-weathered trajectories condition the regime.
     var regimePrecursors: Set<String> = []
+    /// Trap 1 (path_conditional): bidirectional thermal/radiative variables held fixed
+    /// while pure dispersion variables are resampled conditionally P(M_disp | M_dual).
+    var pathThermalVars: Set<String> = []
+    var pathConditionalK: Int = 0
+    var pathLogTransform: Bool = true
+    /// Trap 1 & 3 (tracer_ratio): conservative co-emitted primary tracer column & background mode.
+    var tracerColumn: String = ""
+    var tracerBgMode: String = "quantile"
+    /// Trap 3 (simex_eiv): model-agnostic SIMEX measurement-error debiasing settings.
+    var simexNoisyVar: String = ""
+    var simexNoiseSD: Double = 0.35
+    var simexNoiseMode: String = "multiplicative"
+    var simexExtrap: String = "quadratic"
+    var simexReplicates: Int = 8
     /// The DML settings the chemistry engines share; 0 keeps the engine's own.
     var chemCutoffDays: Double = 0
     var chemSplits: Int = 0
@@ -529,6 +543,19 @@ final class AppModel {
     /// Whether the certificate also fits the nonlinear weather-response bound.
     var separabilityNonlinear = true
     var separabilitySeed: Int = 0
+    // Trap 1 (thermal mediation RKD/HDD) and Trap 3 (diurnal EIV) audit outputs
+    var mediationAuditText: String = ""
+    var mediationAuditRisk: String = ""
+    var mediationAuditWarnings: [String] = []
+    var eivAuditText: String = ""
+    var eivAuditSeverity: String = ""
+    var eivAuditWarnings: [String] = []
+    // Trap 3 external-validation Regression Calibration controls
+    var calMetColumn: String = ""
+    var calRefColumn: String = ""
+    var calLogPositive: Bool = true
+    var calReplace: Bool = false
+    var calSummaryText: String = ""
     /// The physics features added to the working table, when they were.
     var featureAddition: FeatureAddition?
     /// The met-features job's own dials: the unit column the memory state
@@ -1372,6 +1399,13 @@ final class AppModel {
         separabilityRows = []
         separabilityWarnings = []
         separabilityWrf = nil
+        mediationAuditText = ""
+        mediationAuditRisk = ""
+        mediationAuditWarnings = []
+        eivAuditText = ""
+        eivAuditSeverity = ""
+        eivAuditWarnings = []
+        calSummaryText = ""
         multiscaleSeries = nil
         multiscaleBands = []
         multiscaleNotes = []
@@ -1874,6 +1908,11 @@ final class AppModel {
         oxNO2Column = ""
         oxNOColumn = ""
         regimePrecursors = []
+        pathThermalVars = []
+        tracerColumn = ""
+        simexNoisyVar = ""
+        calMetColumn = ""
+        calRefColumn = ""
         ensureChemistryColumns()
         // The Ox engine takes the NO leg when the table has one; "(none)" is
         // the analyst's explicit choice and is never overwritten.
@@ -2206,6 +2245,32 @@ final class AppModel {
             let usual: Set<String> = ["NO2", "NO", "NOX", "CO", "SO2"]
             regimePrecursors = Set(names.filter { usual.contains($0.uppercased()) })
         }
+        pathThermalVars.formIntersection(names)
+        if pathThermalVars.isEmpty {
+            let thermalNames: Set<String> = [
+                "T2M", "TEMP", "AIR_TEMP", "TEMPERATURE", "SSRD", "SRAD", "RH", "D2M",
+            ]
+            pathThermalVars = Set(names.filter { thermalNames.contains($0.uppercased()) })
+        }
+        if !names.contains(tracerColumn) {
+            let tracerOrder = ["CO", "NOx", "NOX", "NO", "Rn222", "RN222"]
+            tracerColumn = tracerOrder.first(where: names.contains) ?? ""
+        }
+        if !names.contains(simexNoisyVar) {
+            let noisyOrder = ["blh", "BLH", "ws", "WS"]
+            simexNoisyVar = noisyOrder.first(where: names.contains) ?? (names.first ?? "")
+        }
+        if !names.contains(calMetColumn) {
+            calMetColumn = ["blh", "BLH", "ws", "WS"].first(where: names.contains) ?? ""
+        }
+        if !names.contains(calRefColumn) {
+            calRefColumn =
+                names.first(where: { col in
+                    let lo = col.lowercased()
+                    return col != calMetColumn
+                        && (lo.contains("sonde") || lo.contains("lidar") || lo.contains("ref"))
+                }) ?? ""
+        }
     }
 
     /// Keep the polar pickers on columns the table has.
@@ -2323,7 +2388,9 @@ final class AppModel {
     var normaliseEngines: [String] {
         var engines = ["standard", "chronos"]
         if trained?.settings.isWorldModel != true { engines.append("mc") }
-        if !usesWorldModel { engines += ["dml", "crossfit", "ox", "regime"] }
+        if !usesWorldModel {
+            engines += ["dml", "crossfit", "ox", "regime", "path", "tracer", "simex"]
+        }
         return engines
     }
 
@@ -2337,8 +2404,8 @@ final class AppModel {
     var zeroShotEngine: Bool { effectiveEngine == "chronos" }
 
     /// Engines that take their resample values from the working table itself and
-    /// never from a separate dataset: the chemistry engines and Chronos.
-    var tableOnlyEngine: Bool { chemistryEngine || zeroShotEngine }
+    /// never from a separate dataset: the chemistry, causal-physics engines and Chronos.
+    var tableOnlyEngine: Bool { chemistryEngine || causalPhysicsEngine || zeroShotEngine }
 
     /// The zero-shot run's own readiness: a target and the meteorological
     /// covariates to condition on, with no model to train first.
@@ -2414,12 +2481,17 @@ final class AppModel {
     /// The engines that fit their own models on the table instead of using the
     /// trained one.
     var normaliseFitsItsOwnModel: Bool {
-        ["dml", "crossfit", "ox", "regime"].contains(effectiveEngine)
+        ["dml", "crossfit", "ox", "regime", "path", "tracer", "simex"].contains(effectiveEngine)
     }
 
     /// The two engines of the chemistry module: they read species columns rather
     /// than the model's target, and take their resample values from the table.
     var chemistryEngine: Bool { ["ox", "regime"].contains(effectiveEngine) }
+
+    /// First-principles causal-physics engines addressing Trap 1 (over-adjustment)
+    /// and Trap 3 (measurement-error attenuation): path-conditional, tracer-ratio,
+    /// and SIMEX EIV debiasing.
+    var causalPhysicsEngine: Bool { ["path", "tracer", "simex"].contains(effectiveEngine) }
 
     /// A world model resamples all of its meteorology together: nothing to tick.
     var resamplesAllTogether: Bool {
@@ -2511,9 +2583,60 @@ final class AppModel {
                 )
             }
             return nil
+        case "path":
+            if orderedPathThermal.isEmpty {
+                return (
+                    language.text("Tick at least one thermal variable", "请至少勾选一个热力/辐射变量"),
+                    language.text(
+                        "Path-conditional deweathering holds bidirectional thermal variables fixed and conditions dispersion resampling on them.",
+                        "条件路径去气象固定双向热力变量，并在其条件下对纯扩散变量重采样。")
+                )
+            }
+            if pathDispersionList.isEmpty {
+                return (
+                    language.text("Need a dispersion variable outside thermal vars", "至少需要一个热力变量之外的纯扩散变量"),
+                    language.text(
+                        "Tick at least one pure dispersion variable (e.g. ws, blh) that is not ticked as a thermal variable.",
+                        "请至少勾选一个未列入热力变量的纯扩散变量（如 ws、blh）。")
+                )
+            }
+            return nil
+        case "tracer":
+            if tracerColumn.isEmpty || tracerColumn == fitSettings.target {
+                return (
+                    language.text("Choose a distinct tracer column", "请选择不同于目标列的示踪物列"),
+                    language.text(
+                        "Tracer-ratio elimination divides target excess by a co-emitted conservative tracer (CO, NOx, or Rn-222).",
+                        "示踪物比值消元法将目标增量除以共排保守示踪物（如 CO、NOx 或 Rn-222）。")
+                )
+            }
+            return nil
+        case "simex":
+            if simexNoisyVar.isEmpty || simexNoiseSD <= 0 {
+                return (
+                    language.text("Pick a noisy covariate and positive SD", "请选择含噪协变量并设置正误差标准差"),
+                    language.text(
+                        "SIMEX perturbs the noisy covariate at increasing variance multiples and extrapolates to zero error.",
+                        "SIMEX 在递增误差水平下扰动含噪协变量并外推回零误差极限。")
+                )
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    /// Thermal variables ticked for path-conditional deweathering, in table order.
+    var orderedPathThermal: [String] {
+        let inTable = numericColumns.filter { pathThermalVars.contains($0) && $0 != fitSettings.target }
+        let rest = pathThermalVars.subtracting(inTable).filter { $0 != fitSettings.target }.sorted()
+        return inTable + rest
+    }
+
+    /// Pure dispersion variables resampled by `path`: resampled covariates excluding thermal vars.
+    var pathDispersionList: [String] {
+        let therm = Set(orderedPathThermal)
+        return resampleList.filter { !therm.contains($0) && $0 != fitSettings.target }
     }
 
     /// The ticked precursors, in the table's column order.
@@ -2527,12 +2650,19 @@ final class AppModel {
     /// own, the means to fit one; Chronos needs none), the chemistry engine's
     /// columns, something to resample, a dataset that can supply it, and no job.
     var canNormalise: Bool {
-        let model =
-            zeroShotEngine
-            ? zeroShotReady
-            : (normaliseFitsItsOwnModel ? canFit : trained != nil)
+        let model: Bool
+        if zeroShotEngine {
+            model = zeroShotReady
+        } else if effectiveEngine == "tracer" {
+            model = tablePath != nil && !fitSettings.target.isEmpty && !busy
+        } else if effectiveEngine == "simex" {
+            model = tablePath != nil && !fitSettings.target.isEmpty && !covariateList.isEmpty && !busy
+        } else {
+            model = normaliseFitsItsOwnModel ? canFit : trained != nil
+        }
+        let needsResample = effectiveEngine != "tracer" && effectiveEngine != "simex"
         return model && chemistryProblem == nil && zeroShotProblem == nil && !busy
-            && !resampleList.isEmpty && poolReady
+            && (!needsResample || !resampleList.isEmpty) && poolReady
     }
 
     /// The formats the engine reads a resample dataset from.
@@ -2700,6 +2830,70 @@ final class AppModel {
                 oxNO: engine == "ox" && !oxNOColumn.isEmpty ? oxNOColumn : nil,
                 oxUnit: engine == "ox" ? oxUnit : nil,
                 precursors: engine == "regime" ? orderedPrecursors : nil)
+            return (command, record)
+        }
+        if causalPhysicsEngine {
+            guard let path = tablePath else { return nil }
+            let fit = fitSettings
+            if engine == "path" {
+                var command = [
+                    "normalise-path", path,
+                    "--target", fit.target,
+                    "--dispersion-vars", pathDispersionList.joined(separator: ","),
+                    "--thermal-vars", orderedPathThermal.joined(separator: ","),
+                    "--backend", fit.backend,
+                    "--n-samples", String(samples),
+                    "--seed", String(fit.split.seed),
+                ] + fit.modelConfigOptions
+                if pathConditionalK > 0 {
+                    command += ["--conditional-k", String(pathConditionalK)]
+                }
+                if pathLogTransform { command += ["--log-transform"] }
+                command += ["--out", "normalised.csv", "--summary-out", "path_summary.txt"]
+                let record = NormaliseRecord(
+                    engine: engine, fit: fit, modelRun: nil, samples: samples,
+                    variables: pathDispersionList, pool: nil)
+                return (command, record)
+            }
+            if engine == "tracer" {
+                var command = [
+                    "normalise-tracer", path,
+                    "--target", fit.target,
+                    "--tracer", tracerColumn,
+                    "--target-bg", tracerBgMode,
+                    "--tracer-bg", tracerBgMode,
+                ]
+                let dispCols = covariateList.filter { $0 != tracerColumn && $0 != fit.target }
+                if !dispCols.isEmpty {
+                    command += ["--dispersion-vars", dispCols.joined(separator: ",")]
+                }
+                command += ["--out", "normalised.csv"]
+                let record = NormaliseRecord(
+                    engine: engine, fit: fit, modelRun: nil, samples: 1,
+                    variables: [tracerColumn], pool: nil)
+                return (command, record)
+            }
+            // engine == "simex"
+            var covs = covariateList
+            if !covs.contains(simexNoisyVar) { covs.append(simexNoisyVar) }
+            let noiseJson = "{\"\(simexNoisyVar)\": \(simexNoiseSD)}"
+            let command = [
+                "simex-deweather", path,
+                "--target", fit.target,
+                "--covariates", covs.joined(separator: ","),
+                "--noise-sd", noiseJson,
+                "--noise-mode", simexNoiseMode,
+                "--extrapolant", simexExtrap,
+                "--n-sim", String(max(2, simexReplicates)),
+                "--method", "world_model",
+                "--seed", String(fit.split.seed),
+                "--out", "normalised.csv",
+                "--curve-out", "simex_curve.csv",
+                "--summary-out", "simex_summary.json",
+            ]
+            let record = NormaliseRecord(
+                engine: engine, fit: fit, modelRun: nil, samples: max(2, simexReplicates),
+                variables: covs, pool: nil)
             return (command, record)
         }
         // Chronos zero-shot: no saved model and no fit of its own. The met
@@ -3153,6 +3347,7 @@ final class AppModel {
     static let configCommands: Set<String> = [
         "do-all", "train", "normalise", "decompose", "deweather", "finetune",
         "icn-decompose", "benchmark", "normalise-ox", "normalise-regime",
+        "normalise-path", "normalise-tracer", "simex-deweather",
         "impute", "backtest", "events", "world-model", "scm", "cv",
     ]
 
@@ -3252,6 +3447,9 @@ final class AppModel {
             separabilityRows = []
             separabilityWarnings = []
             separabilityWrf = nil
+            eivAuditText = ""
+            eivAuditSeverity = ""
+            eivAuditWarnings = []
             if label == "world-model" {
                 worldModelPath = nil
                 worldRolloutPath = nil
@@ -3980,16 +4178,104 @@ final class AppModel {
         }
     }
 
-    /// Add the physics (and optionally memory) features the met columns allow to
+    /// Parameters for Trap 1 RKD/HDD thermal mediation audit (`audit_mediation`).
+    func auditMediationParams() -> [String: JSONValue]? {
+        guard let path = tablePath, !fitSettings.target.isEmpty else { return nil }
+        let tempCol =
+            numericColumns.first {
+                ["t2m", "temp", "air_temp", "temperature"].contains($0.lowercased())
+            } ?? ""
+        guard !tempCol.isEmpty else { return nil }
+        let disp = covariateList.filter { $0 != tempCol && $0 != fitSettings.target }
+        var params: [String: JSONValue] = [
+            "path": .string(path),
+            "target": .string(fitSettings.target),
+            "temp_col": .string(tempCol),
+            "log_transform": .bool(true),
+        ]
+        if !disp.isEmpty {
+            params["dispersion_vars"] = .array(disp.map { .string($0) })
+        }
+        return params
+    }
+
+    func runAuditMediation() async {
+        guard let params = auditMediationParams() else { return }
+        await perform {
+            let raw = try await self.call("audit_mediation", params)
+            self.mediationAuditText = raw["text"]?.stringValue ?? ""
+            self.mediationAuditRisk = raw["risk"]?.stringValue ?? ""
+            self.mediationAuditWarnings =
+                raw["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+    }
+
+    /// Parameters for Trap 3 diurnal well-mixed layer EIV leakage audit (`audit_eiv`).
+    func auditEIVParams() -> [String: JSONValue]? {
+        guard let result = normalisedPath else { return nil }
+        var params: [String: JSONValue] = ["result": .string(result)]
+        if let met = tablePath { params["met_path"] = .string(met) }
+        return params
+    }
+
+    func runAuditEIV() async {
+        guard let params = auditEIVParams() else { return }
+        await perform {
+            let raw = try await self.call("audit_eiv", params)
+            self.eivAuditText = raw["text"]?.stringValue ?? ""
+            self.eivAuditSeverity = raw["severity"]?.stringValue ?? ""
+            self.eivAuditWarnings =
+                raw["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+    }
+
+    /// Parameters for Trap 3 external-validation Regression Calibration (`calibrate_met`).
+    func calibrateMetParams() -> [String: JSONValue]? {
+        guard let source = sourcePath, !calMetColumn.isEmpty, !calRefColumn.isEmpty,
+            calMetColumn != calRefColumn
+        else { return nil }
+        let cond = numericColumns.filter {
+            $0 != calMetColumn && $0 != calRefColumn && $0 != fitSettings.target
+        }
+        return [
+            "path": .string(source),
+            "met_col": .string(calMetColumn),
+            "reference_col": .string(calRefColumn),
+            "conditioning_cols": .array(Array(cond.prefix(8)).map { .string($0) }),
+            "log_positive": .bool(calLogPositive),
+            "replace": .bool(calReplace),
+        ]
+    }
+
+    func runCalibrateMet() async {
+        guard let params = calibrateMetParams() else { return }
+        await perform {
+            let raw = try await self.call("calibrate_met", params)
+            self.calSummaryText = raw["text"]?.stringValue ?? ""
+            guard let merged = raw["path"]?.stringValue else { return }
+            self.sourcePath = merged
+            self.tablePath = merged
+            self.tableRevision += 1
+            self.resetResults()
+            self.calSummaryText = raw["text"]?.stringValue ?? ""
+            if let outCol = raw["output_col"]?.stringValue, !outCol.isEmpty {
+                self.covariates.insert(outCol)
+            }
+            await self.refreshWorkingTable()
+        }
+    }
+
+    /// Add the physics (and optionally memory/stability) features the met columns allow to
     /// the working table, and tick them on Model.
     /// The met-features call's parameters; nil until a table is open. The
-    /// group, tau and unit are sent only when they differ from the engine's
-    /// defaults, so an untouched page asks for exactly the default features.
-    func metFeaturesParams(includeMemory: Bool) -> [String: JSONValue]? {
+    /// group, tau, unit and stability flags are sent only when they differ from
+    /// the engine's defaults, so an untouched page asks for exactly the default features.
+    func metFeaturesParams(includeMemory: Bool, includeStability: Bool = false) -> [String: JSONValue]? {
         guard let source = sourcePath else { return nil }
         var params: [String: JSONValue] = [
             "path": .string(source), "include_memory": .bool(includeMemory),
         ]
+        if includeStability { params["include_stability"] = .bool(true) }
         let group = metFeatureGroup.trimmingCharacters(in: .whitespaces)
         if !group.isEmpty { params["group_col"] = .string(group) }
         if metFeatureTau > 0, metFeatureTau != 12.0 {
@@ -4001,8 +4287,10 @@ final class AppModel {
         return params
     }
 
-    func runMetFeatures(includeMemory: Bool) async {
-        guard let params = metFeaturesParams(includeMemory: includeMemory) else { return }
+    func runMetFeatures(includeMemory: Bool, includeStability: Bool = false) async {
+        guard let params = metFeaturesParams(
+            includeMemory: includeMemory, includeStability: includeStability)
+        else { return }
         await perform {
             let raw = try await self.call("met_features", params)
             guard let merged = raw["path"]?.stringValue else { return }

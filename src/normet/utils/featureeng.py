@@ -434,8 +434,17 @@ def add_met_physics_features(
     dewpoint_col: str | None = "d2m",
     ssrd_col: str | None = "ssrd",
     precip_col: str | None = "tp",
+    upper_temp_col: str | None = None,
+    upper_height_m: float = 100.0,
+    upper_pressure_hpa: float | None = None,
+    surface_pressure_hpa: float = 1013.25,
+    net_lw_col: str | None = None,
+    friction_velocity_col: str | None = None,
     temp_unit: str = "auto",
     include_memory: bool = False,
+    include_stability: bool = False,
+    heating_base_c: float = 18.0,
+    cooling_base_c: float = 24.0,
     residence_tau_hours: float = 12.0,
     group_col: str | None = None,
 ) -> pd.DataFrame:
@@ -447,20 +456,36 @@ def add_met_physics_features(
       - ``vpd`` (vapour pressure deficit, kPa) and ``dewpoint_depression`` (deg C),
         plus ``rh_derived`` (%) when ``dewpoint_col`` is present without ``rh_col``
       - when ``include_memory=True``, causal first-order ODE residence integrals:
-        ``stagnation_memory``, ``photochemical_dose``, and ``wet_scavenging_memory``.
+        ``stagnation_memory``, ``photochemical_dose``, and ``wet_scavenging_memory``
+      - when ``include_stability=True`` (or when ``upper_temp_col``, ``net_lw_col``,
+        or ``friction_velocity_col`` is supplied), independent boundary-layer
+        stability and thermal-emission proxies that reduce reliance on noisy
+        reanalysis nocturnal BLH diagnostics: ``nocturnal_cooling_rate``,
+        ``diurnal_temp_range``, ``shear_stability_proxy``, ``hdd``, ``cdd``,
+        ``dtheta_dz`` (K / 100 m), ``bulk_richardson``, ``radiative_cooling_flux``,
+        and ``mechanical_mixing_scale``.
 
-    The memory integrals are causal and stateful, so a panel of several sites must
-    be accumulated per site: with ``group_col`` set, the state resets at each
-    group and rows are ordered by group then date. Without it the whole frame is
-    treated as one record, which mixes one site's air mass into the next site's
-    features. Decay is applied per elapsed hour (``exp(-dt / tau)``), so hourly,
-    daily and irregular records all correspond to the same physical kernel; when
-    no datetime column or index is available, one row is taken as one hour.
+    The memory and stability integrals are causal and stateful, so a panel of
+    several sites must be accumulated per site: with ``group_col`` set, the
+    state resets at each group and rows are ordered by group then date. Without
+    it the whole frame is treated as one record, which mixes one site's air mass
+    into the next site's features. Decay is applied per elapsed hour
+    (``exp(-dt / tau)``), so hourly, daily and irregular records all correspond
+    to the same physical kernel; when no datetime column or index is available,
+    one row is taken as one hour.
     """
     if temp_unit not in ("auto", "C", "K"):
         raise ValueError(f"`temp_unit` must be 'auto', 'C', or 'K', got {temp_unit!r}.")
     if float(residence_tau_hours) <= 0.0:
         raise ValueError(f"`residence_tau_hours` must be positive, got {residence_tau_hours!r}.")
+    if float(upper_height_m) <= 0.0:
+        raise ValueError(f"`upper_height_m` must be positive, got {upper_height_m!r}.")
+    if upper_pressure_hpa is not None and not (
+        0.0 < float(upper_pressure_hpa) < float(surface_pressure_hpa)
+    ):
+        raise ValueError(
+            "`upper_pressure_hpa` must lie strictly between 0 and `surface_pressure_hpa`."
+        )
 
     out = df.copy()
     if ws_col and wd_col and ws_col in out.columns and wd_col in out.columns:
@@ -477,6 +502,7 @@ def add_met_physics_features(
             out[blh_col], errors="coerce"
         )
 
+    t_c: np.ndarray | None = None
     if temp_col and temp_col in out.columns:
         t_raw = pd.to_numeric(out[temp_col], errors="coerce").to_numpy(dtype=float)
         fin_t = t_raw[np.isfinite(t_raw)]
@@ -600,6 +626,149 @@ def add_met_physics_features(
             out["wet_scavenging_memory"] = _causal_ema(tp_clean, decay_tp, reset=reset_mask)[
                 inv_idx
             ]
+
+    # Independent boundary-layer stability & radiative-cooling proxies (Trap 3 EIV
+    # mitigation) plus degree-hour thermal-emission basis (Trap 1).
+    if net_lw_col and net_lw_col in out.columns:
+        out["radiative_cooling_flux"] = -pd.to_numeric(out[net_lw_col], errors="coerce").to_numpy(
+            dtype=float
+        )
+
+    if friction_velocity_col and friction_velocity_col in out.columns:
+        u_star = pd.to_numeric(out[friction_velocity_col], errors="coerce").to_numpy(dtype=float)
+        if blh_col and blh_col in out.columns:
+            blh_v = pd.to_numeric(out[blh_col], errors="coerce").to_numpy(dtype=float)
+            out["mechanical_mixing_scale"] = np.maximum(u_star, 0.0) * np.maximum(blh_v, 0.0)
+
+    if upper_temp_col and upper_temp_col in out.columns and t_c is not None:
+        tu_raw = pd.to_numeric(out[upper_temp_col], errors="coerce").to_numpy(dtype=float)
+        fin_u = tu_raw[np.isfinite(tu_raw)]
+        is_u_k = (temp_unit == "K") or (
+            temp_unit == "auto" and fin_u.size > 0 and float(np.median(fin_u)) > 150.0
+        )
+        tu_c = tu_raw - 273.15 if is_u_k else tu_raw
+        t_sfc_k = t_c + 273.15
+        t_up_k = tu_c + 273.15
+        if upper_pressure_hpa is not None:
+            # Potential temperature theta = T * (P0 / P)^(Rd / cp), Rd/cp = 0.2854.
+            kappa = 0.2854
+            p0 = 1000.0
+            p_sfc = float(surface_pressure_hpa)
+            p_up = float(upper_pressure_hpa)
+            theta_sfc = t_sfc_k * ((p0 / p_sfc) ** kappa)
+            theta_up = t_up_k * ((p0 / p_up) ** kappa)
+            d_theta = theta_up - theta_sfc
+            t_bar = 0.5 * (t_sfc_k + t_up_k)
+            # Hypsometric layer thickness dz = (Rd * T_bar / g) * ln(P_sfc / P_up).
+            dz_m: np.ndarray | float = (287.05 / 9.80665) * t_bar * float(np.log(p_sfc / p_up))
+            theta_bar = 0.5 * (theta_sfc + theta_up)
+        else:
+            # Dry adiabatic lapse rate Gamma_d = 0.0098 K/m.
+            dz_m = float(upper_height_m)
+            d_theta = (tu_c - t_c) + 0.0098 * dz_m
+            theta_bar = 0.5 * (t_sfc_k + t_up_k)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out["dtheta_dz"] = (d_theta / dz_m) * 100.0  # K per 100 m
+            if ws_col and ws_col in out.columns:
+                ws_v = np.maximum(
+                    pd.to_numeric(out[ws_col], errors="coerce").to_numpy(dtype=float), 0.0
+                )
+                out["bulk_richardson"] = (
+                    (9.80665 / np.maximum(theta_bar, 150.0))
+                    * (d_theta * dz_m)
+                    / (ws_v * ws_v + 0.25)
+                )
+
+    if include_stability and len(out) > 0 and t_c is not None:
+        n_s = len(out)
+        date_idx_s: pd.DatetimeIndex | None = None
+        if "date" in out.columns and pd.api.types.is_datetime64_any_dtype(out["date"]):
+            date_idx_s = pd.DatetimeIndex(out["date"])
+        elif isinstance(out.index, pd.DatetimeIndex):
+            date_idx_s = out.index
+        date_codes_s = (
+            date_idx_s.to_numpy(dtype="datetime64[ns]").astype("int64")
+            if date_idx_s is not None
+            else None
+        )
+        reset_s: np.ndarray | None = None
+        if group_col is not None:
+            if group_col not in out.columns:
+                raise ValueError(f"`group_col` {group_col!r} is not a column of `df`.")
+            g_arr = out[group_col].to_numpy(dtype=object)
+            g_codes = pd.factorize(g_arr)[0]
+            ord_s = (
+                np.lexsort((date_codes_s, g_codes))
+                if date_codes_s is not None
+                else np.argsort(g_codes, kind="stable")
+            )
+            g_sorted = g_arr[ord_s]
+            reset_s = np.empty(n_s, dtype=bool)
+            reset_s[0] = True
+            reset_s[1:] = g_sorted[1:] != g_sorted[:-1]
+        elif date_codes_s is not None:
+            ord_s = np.argsort(date_codes_s, kind="stable")
+        else:
+            ord_s = np.arange(n_s, dtype=np.int64)
+        inv_s = np.empty(n_s, dtype=np.int64)
+        inv_s[ord_s] = np.arange(n_s, dtype=np.int64)
+
+        dt_s = np.ones(n_s, dtype=np.float64)
+        if date_idx_s is not None:
+            step_s = pd.Series(date_idx_s[ord_s]).diff().dt.total_seconds().to_numpy(dtype=float)
+            step_s = step_s / 3600.0
+            step_s[0] = np.nan
+            if reset_s is not None:
+                step_s[reset_s] = np.nan
+            dt_s = step_s
+
+        t_ord = t_c[ord_s]
+        cooling_ord = np.full(n_s, np.nan, dtype=np.float64)
+        if n_s > 1:
+            dt_valid = np.isfinite(dt_s[1:]) & (dt_s[1:] > 0.0) & (dt_s[1:] <= 6.0)
+            raw_diff = t_ord[1:] - t_ord[:-1]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cooling_ord[1:] = np.where(dt_valid, -raw_diff / dt_s[1:], np.nan)
+            if reset_s is not None:
+                cooling_ord[reset_s] = np.nan
+        cooling_rate = cooling_ord[inv_s]
+        out["nocturnal_cooling_rate"] = cooling_rate
+
+        # Causal 24-hour diurnal temperature amplitude (clear-sky radiative inversion proxy).
+        dtr_ord = np.full(n_s, np.nan, dtype=np.float64)
+        seg_starts = np.flatnonzero(reset_s) if reset_s is not None else np.array([0], dtype=int)
+        if seg_starts.size == 0 or int(seg_starts[0]) != 0:
+            seg_starts = np.concatenate(([0], seg_starts))
+        seg_stops = np.append(seg_starts[1:], n_s)
+        for s0, s1 in zip(seg_starts, seg_stops, strict=True):
+            t_seg = pd.Series(t_ord[s0:s1])
+            if date_idx_s is not None:
+                # Use time-based trailing 24h window so irregular/hourly records agree.
+                ts_seg = pd.Series(t_ord[s0:s1], index=date_idx_s[ord_s[s0:s1]])
+                r_max = ts_seg.rolling("24h", min_periods=2).max().to_numpy(dtype=float)
+                r_min = ts_seg.rolling("24h", min_periods=2).min().to_numpy(dtype=float)
+            else:
+                r_max = t_seg.rolling(24, min_periods=2).max().to_numpy(dtype=float)
+                r_min = t_seg.rolling(24, min_periods=2).min().to_numpy(dtype=float)
+            dtr_ord[s0:s1] = r_max - r_min
+        out["diurnal_temp_range"] = dtr_ord[inv_s]
+
+        out["hdd"] = np.where(
+            np.isfinite(t_c), np.maximum(0.0, float(heating_base_c) - t_c), np.nan
+        )
+        out["cdd"] = np.where(
+            np.isfinite(t_c), np.maximum(0.0, t_c - float(cooling_base_c)), np.nan
+        )
+
+        if ws_col and ws_col in out.columns:
+            ws_v2 = np.maximum(
+                pd.to_numeric(out[ws_col], errors="coerce").to_numpy(dtype=float), 0.0
+            )
+            out["shear_stability_proxy"] = np.where(
+                np.isfinite(cooling_rate) & np.isfinite(ws_v2),
+                np.maximum(0.0, cooling_rate) / (ws_v2 * ws_v2 + 0.5),
+                np.nan,
+            )
 
     return out
 

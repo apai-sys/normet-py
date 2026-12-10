@@ -327,6 +327,136 @@ def separability_call(
     )
 
 
+def normalise_path_frame(
+    df: pd.DataFrame,
+    target: str,
+    dispersion_vars: Sequence[str],
+    thermal_vars: Sequence[str],
+    *,
+    method: str = "standard",
+    backend: str = "lightgbm",
+    conditional_k: int | None = None,
+    n_samples: int = 200,
+    log_transform: bool = True,
+    n_cores: int | None = None,
+    seed: int = 7_654_321,
+) -> pd.DataFrame:
+    """Path-conditional deweathering as one worker task (``normalise_path_conditional``)."""
+    from normet import normalise_path_conditional
+
+    res = normalise_path_conditional(
+        df,
+        target=target,
+        dispersion_vars=list(dispersion_vars),
+        thermal_vars=list(thermal_vars),
+        method=method,
+        backend=backend,
+        conditional_k=conditional_k,
+        n_samples=n_samples,
+        log_transform=log_transform,
+        compute_full_reference=True,
+        n_cores=n_cores,
+        seed=seed,
+    )
+    frame = res.df.copy()
+    frame.attrs["path_summary"] = res.summary()
+    return frame
+
+
+def normalise_tracer_frame(
+    df: pd.DataFrame,
+    target: str,
+    tracer_col: str,
+    *,
+    bg_mode: str = "quantile",
+    dispersion_vars: Sequence[str] | None = None,
+) -> pd.DataFrame:
+    """Conservative co-emitted tracer-ratio deweathering (``normalise_tracer_ratio``)."""
+    from normet import normalise_tracer_ratio
+
+    bg_spec: float | str = 0.0 if bg_mode == "0.0" else bg_mode
+    res = normalise_tracer_ratio(
+        df,
+        target=target,
+        tracer_col=tracer_col,
+        target_bg=bg_spec,
+        tracer_bg=bg_spec,
+        dispersion_vars=list(dispersion_vars) if dispersion_vars else None,
+    )
+    frame = res.df.copy()
+    frame.attrs["tracer_summary"] = res.summary()
+    return frame
+
+
+def simex_deweather_frame(
+    df: pd.DataFrame,
+    target: str,
+    covariates: Sequence[str],
+    noisy_var: str,
+    noise_sd: float,
+    *,
+    noise_mode: str = "multiplicative",
+    extrapolant: str = "quadratic",
+    n_sim: int = 8,
+    seed: int = 7_654_321,
+) -> pd.DataFrame:
+    """Model-agnostic SIMEX EIV debiasing (``simex_deweather``)."""
+    from normet import simex_deweather
+
+    res = simex_deweather(
+        df,
+        target=target,
+        covariates=list(covariates),
+        noise_sd={noisy_var: float(noise_sd)},
+        noise_mode=noise_mode,
+        n_sim=int(n_sim),
+        extrapolant=extrapolant,
+        method="world_model",
+        seed=seed,
+    )
+    frame = res.df.copy()
+    frame.attrs["simex_summary"] = res.summary()
+    return frame
+
+
+def mediation_audit_call(
+    df: pd.DataFrame,
+    target: str,
+    *,
+    temp_col: str = "t2m",
+    dispersion_vars: Sequence[str] | None = None,
+    log_transform: bool = True,
+) -> Any:
+    """RKD/HDD thermal mediation audit as one worker task (``audit_thermal_mediation``)."""
+    from normet import audit_thermal_mediation
+
+    return audit_thermal_mediation(
+        df,
+        target=target,
+        temp_col=temp_col,
+        dispersion_vars=list(dispersion_vars) if dispersion_vars else None,
+        log_transform=log_transform,
+    )
+
+
+def diurnal_eiv_audit_call(
+    df_norm: pd.DataFrame,
+    df_met: pd.DataFrame,
+    *,
+    normalised_col: str = "normalised",
+    observed_col: str = "observed",
+) -> Any:
+    """Diurnal well-mixed layer EIV leakage audit as one worker task (``audit_diurnal_eiv``)."""
+    from normet import audit_diurnal_eiv
+
+    return audit_diurnal_eiv(
+        df_norm,
+        df_met,
+        normalised_col=normalised_col,
+        observed_col=observed_col,
+    )
+
+
 def jepa_events_call(
     frame: pd.DataFrame,
     target: str,
@@ -489,6 +619,120 @@ def events_figure(
 
 class AnalyseRunMixin(QMainWindow):
     def _run_normalise(self) -> None:
+        engine = self.norm_engine.currentText()
+        if engine == "tracer_ratio":
+            if self.df_raw is None:
+                self.notify("Load a dataset first.", key="need-data-tracer")
+                return
+            target = self.target_combo.currentText()
+            tracer_col = self.tracer_col_combo.currentText()
+            if not tracer_col or tracer_col == target:
+                self.notify(
+                    "Choose a conservative tracer column distinct from the target.",
+                    key="tracer-needs-distinct",
+                )
+                return
+            met_covs = [
+                f
+                for f in (self.trained_features or self._selected_features())
+                if f not in TIME_VARS and f != tracer_col
+            ]
+            self.runner.submit(
+                "normalise (tracer ratio)",
+                normalise_tracer_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                target,
+                tracer_col,
+                bg_mode=self.tracer_bg_mode.currentText(),
+                dispersion_vars=met_covs or None,
+            )
+            return
+
+        if engine == "simex_eiv":
+            if self.df_raw is None:
+                self.notify("Load a dataset first.", key="need-data-simex")
+                return
+            target = self.target_combo.currentText()
+            noisy_var = self.simex_var_combo.currentText()
+            met_covs = [
+                f
+                for f in (self.trained_features or self._selected_features())
+                if f not in TIME_VARS
+            ]
+            if noisy_var and noisy_var not in met_covs:
+                met_covs.append(noisy_var)
+            if not met_covs or not noisy_var:
+                self.notify(
+                    "Tick meteorological covariates and pick the noisy variable for SIMEX.",
+                    key="simex-needs-covariates",
+                )
+                return
+            self.runner.submit(
+                "normalise (SIMEX EIV)",
+                simex_deweather_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                target,
+                met_covs,
+                noisy_var,
+                float(self.simex_noise_spin.value()),
+                noise_mode=self.simex_mode_combo.currentText(),
+                extrapolant=self.simex_extrap_combo.currentText(),
+                n_sim=int(self.simex_nsim_spin.value()),
+                seed=self.seed_spin.value(),
+            )
+            return
+
+        if engine == "path_conditional":
+            if self.df_raw is None:
+                self.notify("Load a dataset first.", key="need-data-path")
+                return
+            target = self.target_combo.currentText()
+            thermal = [c for c in _checked_items(self.path_thermal_vars) if c != target]
+            if not thermal:
+                self.notify(
+                    "Tick at least one bidirectional thermal variable under Normalise → path_conditional.",
+                    key="path-needs-thermal",
+                )
+                return
+            selected = self._selected_norm_vars() or [
+                f
+                for f in (self.trained_features or self._selected_features())
+                if f not in TIME_VARS
+            ]
+            disp = [c for c in selected if c not in TIME_VARS and c not in thermal and c != target]
+            if not disp:
+                self.notify(
+                    "Need at least one pure dispersion variable distinct from Thermal vars.",
+                    key="path-needs-disp",
+                )
+                return
+            k_val = int(self.path_k_spin.value()) or None
+            backend = self.backend_combo.currentText()
+            if backend == "chronos-2":
+                backend = "lightgbm"
+            self.runner.submit(
+                "normalise (path conditional)",
+                normalise_path_frame,
+                self._normalise_done,
+                self._show_error,
+                self.df_raw,
+                target,
+                disp,
+                thermal,
+                method="standard",
+                backend=backend,
+                conditional_k=k_val,
+                n_samples=self.norm_samples.value(),
+                log_transform=self.path_log_chk.isChecked(),
+                n_cores=self._n_cores(self.norm_cores),
+                seed=self.seed_spin.value(),
+            )
+            return
+
         if not self._check_model():
             return
         resample_vars = self._selected_norm_vars()
@@ -498,7 +742,6 @@ class AnalyseRunMixin(QMainWindow):
                 key="need-resample-vars",
             )
             return
-        engine = self.norm_engine.currentText()
         if engine in ("ox_invariant", "regime_conditioned") and self._is_chronos():
             self.notify(
                 "The chemistry engines build an AutoML model; choose flaml or lightgbm.",
@@ -1323,6 +1566,108 @@ class AnalyseRunMixin(QMainWindow):
         lay.addWidget(buttons)
         self._separability_dialog = dlg
         dlg.open()
+
+    def _show_audit_dialog(self, title: str, intro: str, text: str) -> None:
+        from PySide6.QtWidgets import (
+            QApplication,
+            QDialog,
+            QDialogButtonBox,
+            QLabel,
+            QPlainTextEdit,
+            QVBoxLayout,
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.resize(720, 520)
+        lay = QVBoxLayout(dlg)
+        note = QLabel(intro)
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        view = QPlainTextEdit(text)
+        view.setReadOnly(True)
+        view.setProperty("normetKeepText", True)
+        lay.addWidget(view)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        copy = buttons.addButton("Copy", QDialogButtonBox.ButtonRole.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        self._audit_dialog = dlg
+        dlg.open()
+
+    def _run_mediation_audit(self) -> None:
+        """File → Check thermal mediation (T→E→Y): RKD/HDD audit for over-adjustment risk."""
+        if self.df_raw is None:
+            self.notify("Load a dataset first.", key="med-needs-data")
+            return
+        target = self.target_combo.currentText()
+        numeric = [c for c in self.df_raw.columns if pd.api.types.is_numeric_dtype(self.df_raw[c])]
+        temp_col = next(
+            (c for c in numeric if c.lower() in ("t2m", "temp", "air_temp", "temperature")), None
+        )
+        if temp_col is None:
+            self.notify(
+                "No temperature column (t2m / temp / air_temp) found in the loaded table.",
+                key="med-needs-temp",
+            )
+            return
+        disp = [
+            c
+            for c in numeric
+            if c.lower() in ("ws", "wd", "blh", "tp", "ventilation_coef", "u_wind", "v_wind")
+            and c != target
+        ]
+        self.runner.submit(
+            "thermal mediation audit",
+            mediation_audit_call,
+            self._mediation_audit_done,
+            self._show_error,
+            self.df_raw,
+            target,
+            temp_col=temp_col,
+            dispersion_vars=disp or None,
+            log_transform=True,
+        )
+
+    def _mediation_audit_done(self, audit: Any) -> None:
+        self._show_audit_dialog(
+            "Thermal mediation audit (T→E→Y)",
+            "Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions "
+            "(e.g. winter space heating) from smooth physical/chemical temperature effects.",
+            audit.summary(),
+        )
+
+    def _run_eiv_audit(self) -> None:
+        """File → Check EIV / nocturnal BLH: diurnal well-mixed layer leakage audit."""
+        result = self.results.get("normalise")
+        if result is None or not isinstance(result, pd.DataFrame):
+            self.notify(
+                "Run the normalisation first: the EIV audit compares afternoon vs. nocturnal "
+                "deweathered series.",
+                key="eiv-needs-normalise",
+            )
+            return
+        met_df = self.df_raw if self.df_raw is not None else self.df_prep
+        if met_df is None:
+            self.notify("Load the meteorological table first.", key="eiv-needs-met")
+            return
+        self.runner.submit(
+            "diurnal EIV audit",
+            diurnal_eiv_audit_call,
+            self._eiv_audit_done,
+            self._show_error,
+            result,
+            met_df,
+        )
+
+    def _eiv_audit_done(self, audit: Any) -> None:
+        self._show_audit_dialog(
+            "Diurnal well-mixed layer EIV audit",
+            "Contrasts afternoon convective boundary layer anchor trends (13:00–16:00 LT) "
+            "against nocturnal stable boundary layer trends and stability-proxy residual leakage.",
+            audit.summary(),
+        )
 
     def _run_events(self) -> None:
         """Flag the record's event windows on a worker: score every

@@ -28,11 +28,27 @@ from .diagnostics import (
     diagnose_normalisation,
     support_audit,
 )
+from .eiv import (
+    DiurnalEIVAudit,
+    MetCalibrationResult,
+    SimexResult,
+    audit_diurnal_eiv,
+    calibrate_met_errors,
+    simex_deweather,
+)
 from .events import (
     HindsightEpisodeResult,
     anomaly_scores,
     detect_events,
     hindsight_episode_counterfactual,
+)
+from .mediation import (
+    PathConditionalResult,
+    ThermalMediationAudit,
+    TracerRatioResult,
+    audit_thermal_mediation,
+    normalise_path_conditional,
+    normalise_tracer_ratio,
 )
 from .normalise import (
     CrossFitNormaliseResult,
@@ -114,6 +130,18 @@ __all__ = [
     "counterfactual_separability_audit",
     "diagnose_normalisation",
     "support_audit",
+    "PathConditionalResult",
+    "ThermalMediationAudit",
+    "TracerRatioResult",
+    "normalise_path_conditional",
+    "audit_thermal_mediation",
+    "normalise_tracer_ratio",
+    "MetCalibrationResult",
+    "SimexResult",
+    "DiurnalEIVAudit",
+    "calibrate_met_errors",
+    "simex_deweather",
+    "audit_diurnal_eiv",
     "decom_emi",
     "decom_emi_shapley",
     "decom_met",

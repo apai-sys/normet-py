@@ -796,7 +796,10 @@ struct RunSettingsTests {
         model.samples = 40
         #expect(
             model.normaliseEngines
-                == ["standard", "chronos", "mc", "dml", "crossfit", "ox", "regime"])
+                == [
+                    "standard", "chronos", "mc", "dml", "crossfit", "ox", "regime",
+                    "path", "tracer", "simex",
+                ])
 
         var request = try #require(model.normaliseRequest())
         #expect(!request.command.contains("--n-samples"))
@@ -887,7 +890,10 @@ struct RunSettingsTests {
         model.restoreTrainingDefaults()
         #expect(
             model.normaliseEngines
-                == ["standard", "chronos", "dml", "crossfit", "ox", "regime"])
+                == [
+                    "standard", "chronos", "dml", "crossfit", "ox", "regime",
+                    "path", "tracer", "simex",
+                ])
         model.normaliseEngine = "dml"
         #expect(model.effectiveEngine == "dml" && !model.resamplesAllTogether)
         #expect(model.resampleList == ["ws"])
@@ -2804,6 +2810,78 @@ struct RunSettingsTests {
         model.figureTickRotation = "flat"
         request = try #require(model.figureRequest())
         #expect(!request.contains("--tick-rotation"))
+    }
+
+    @Test func causal_physics_engines_and_audits_build_exact_requests() throws {
+        let model = model()
+        model.sourcePath = "/tmp/source.csv"
+        model.tablePath = "/tmp/source.csv"
+        model.table = TableSummary(
+            try json(
+                """
+                {
+                  "source": "/tmp/source.csv",
+                  "rows": 500,
+                  "columns": ["date", "no2", "co", "ws", "blh", "blh_sonde", "t2m"],
+                  "span": ["2023-01-01", "2023-02-01"],
+                  "step": ["hourly", "逐小时"],
+                  "fields": [
+                    {"name": "no2", "numeric": true, "role": "pollutant", "missing": 0},
+                    {"name": "co", "numeric": true, "role": "pollutant", "missing": 0},
+                    {"name": "ws", "numeric": true, "role": "met", "missing": 0},
+                    {"name": "blh", "numeric": true, "role": "met", "missing": 0},
+                    {"name": "blh_sonde", "numeric": true, "role": "met", "missing": 400},
+                    {"name": "t2m", "numeric": true, "role": "met", "missing": 0}
+                  ],
+                  "preview": []
+                }
+                """))
+        model.target = "no2"
+        model.covariates = ["ws", "blh", "t2m"]
+        model.pathThermalVars = ["t2m"]
+        model.pathConditionalK = 40
+        model.tracerColumn = "co"
+        model.simexNoisyVar = "blh"
+        model.simexNoiseSD = 0.35
+        model.simexExtrap = "rational"
+
+        // 1. Path-conditional P(M_disp | M_dual)
+        model.normaliseEngine = "path"
+        let pathReq = try #require(model.normaliseRequest())
+        #expect(pathReq.command.first == "normalise-path")
+        #expect(pathReq.command.contains("--dispersion-vars"))
+        #expect(pathReq.command.contains("--thermal-vars"))
+        #expect(pathReq.command.contains("--conditional-k"))
+
+        // 2. Conservative tracer ratio
+        model.normaliseEngine = "tracer"
+        let tracerReq = try #require(model.normaliseRequest())
+        #expect(tracerReq.command.first == "normalise-tracer")
+        #expect(tracerReq.command.contains("--tracer"))
+
+        // 3. Model-agnostic SIMEX EIV debiasing
+        model.normaliseEngine = "simex"
+        let simexReq = try #require(model.normaliseRequest())
+        #expect(simexReq.command.first == "simex-deweather")
+        #expect(simexReq.command.contains("--noise-sd"))
+        #expect(simexReq.command.contains("rational"))
+
+        // 4. Synchronous bridge diagnostics & stability feature flags
+        let stab = try #require(model.metFeaturesParams(includeMemory: false, includeStability: true))
+        #expect(stab["include_stability"] == .bool(true))
+
+        let med = try #require(model.auditMediationParams())
+        #expect(med["temp_col"] == .string("t2m"))
+
+        model.normalisedPath = "/tmp/normalised.csv"
+        let eiv = try #require(model.auditEIVParams())
+        #expect(eiv["result"] == .string("/tmp/normalised.csv"))
+
+        model.calMetColumn = "blh"
+        model.calRefColumn = "blh_sonde"
+        let cal = try #require(model.calibrateMetParams())
+        #expect(cal["met_col"] == .string("blh"))
+        #expect(cal["reference_col"] == .string("blh_sonde"))
     }
 
     /// The `--model-config` the engine is handed.

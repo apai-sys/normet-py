@@ -1753,5 +1753,20 @@ TEXTS.update(
         "Boosting rounds for the final LightGBM fit (num_boost_round). Early stopping may end it sooner.": "最终 LightGBM 拟合的 boosting 轮数（num_boost_round）。早停可能使其提前结束。",
         "Rounds without improvement before a LightGBM fit stops (0: no early stopping). 30 is the project protocol.": "LightGBM 拟合停止前无改进的轮数（0：不早停）。30 是本项目方案。",
         "Folds the LightGBM hyperparameter search cross-validates on. Separate from the walk-forward CV below, which scores the chosen form.": "LightGBM 超参数搜索所用交叉验证的折数。与下方为所选形式打分的 walk-forward 交叉验证相互独立。",
+        # -- Trap 1 & Trap 3 causal-physics controls -----------------------------------
+        "Calibrate &met errors (EIV)…": "校准气象误差（EIV）…",
+        "Check thermal &mediation (T→E→Y)…": "检查温度中介（T→E→Y）…",
+        "Check &EIV / nocturnal BLH…": "检查夜间 BLH 测量误差（EIV）…",
+        "Thermal mediation audit (T→E→Y)": "温度中介审计（T→E→Y）",
+        "Diurnal well-mixed layer EIV audit": "昼夜充分混合层 EIV 审计",
+        "Thermal vars": "热力/辐射变量",
+        "Conditioning k": "条件近邻 k",
+        "Tracer column": "示踪物列",
+        "Background": "本底模式",
+        "Noisy variable": "含噪变量",
+        "Noise SD": "误差标准差",
+        "Error model": "误差模型",
+        "Extrapolant": "外推曲线",
+        "Replicates": "重采样次数",
     }
 )

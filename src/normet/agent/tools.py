@@ -67,6 +67,9 @@ _OUTPUTS = {
     "events": "events.csv",
     "normalise_ox": "ox_species.csv",
     "normalise_regime": "regime_normalised.csv",
+    "normalise_path": "path_normalised.csv",
+    "normalise_tracer": "tracer_normalised.csv",
+    "simex_deweather": "simex_normalised.csv",
     "icn_decompose": "icn_decomposition.csv",
     "shapley_interactions": "interactions.csv",
     "benchmark": "benchmark/benchmark.csv",
@@ -581,6 +584,238 @@ class Tools:
         argv += ["--out", "regime_normalised.csv", "--precursors-out", "regime_precursors.csv"]
         return self._start("normalise_regime", argv, label)
 
+    def start_normalise_path(
+        self,
+        target: str,
+        dispersion_vars: list[str],
+        thermal_vars: list[str],
+        data: str | None = None,
+        example: str | None = None,
+        activity_vars: list[str] | None = None,
+        method: str | None = None,
+        backend: str | None = None,
+        conditional_k: int | None = None,
+        stratify_by: list[str] | None = None,
+        n_samples: int | None = None,
+        log_transform: bool = False,
+        paired: bool = False,
+        compute_full_reference: bool = True,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Conditional path-specific deweathering preserving T -> E -> Y (``normet normalise-path``)."""
+        if not dispersion_vars:
+            raise ValueError("give the pure dispersion covariates to resample")
+        if not thermal_vars:
+            raise ValueError("give the thermal/radiative covariates to condition on")
+        argv = ["normalise-path", self._source(data, example)] + self._options(
+            target=target,
+            dispersion_vars=dispersion_vars,
+            thermal_vars=thermal_vars,
+            activity_vars=activity_vars,
+            method=method,
+            backend=backend,
+            conditional_k=conditional_k,
+            stratify_by=stratify_by,
+            n_samples=n_samples,
+            seed=seed,
+        )
+        if log_transform:
+            argv.append("--log-transform")
+        if paired:
+            argv.append("--paired")
+        if not compute_full_reference:
+            argv.append("--no-full-reference")
+        argv += ["--out", _OUTPUTS["normalise_path"], "--summary-out", "path_summary.txt"]
+        return self._start("normalise_path", argv, label)
+
+    def start_normalise_tracer(
+        self,
+        target: str,
+        tracer_col: str,
+        data: str | None = None,
+        example: str | None = None,
+        target_bg: str | float | None = None,
+        tracer_bg: str | float | None = None,
+        bg_quantile: float | None = None,
+        min_tracer_excess: float | None = None,
+        reference_excess: str | float | None = None,
+        chem_vars: list[str] | None = None,
+        dispersion_vars: list[str] | None = None,
+        label: str = "",
+    ) -> str:
+        """Conservative co-emitted tracer-ratio dispersion elimination (``normet normalise-tracer``)."""
+        argv = ["normalise-tracer", self._source(data, example)] + self._options(
+            target=target,
+            tracer=tracer_col,
+            target_bg=target_bg,
+            tracer_bg=tracer_bg,
+            bg_quantile=bg_quantile,
+            min_tracer_excess=min_tracer_excess,
+            reference_excess=reference_excess,
+            chem_vars=chem_vars,
+            dispersion_vars=dispersion_vars,
+            out=_OUTPUTS["normalise_tracer"],
+        )
+        return self._start("normalise_tracer", argv, label)
+
+    def start_simex_deweather(
+        self,
+        target: str,
+        covariates: list[str],
+        noise_sd: dict[str, float] | None = None,
+        reanalysis_cols: dict[str, list[str]] | None = None,
+        data: str | None = None,
+        example: str | None = None,
+        noise_mode: str | None = None,
+        diurnal_night_multiplier: float | None = None,
+        lambdas: list[float] | None = None,
+        n_sim: int | None = None,
+        extrapolant: str | None = None,
+        trend_estimator: str | None = None,
+        method: str | None = None,
+        backend: str | None = None,
+        n_samples: int | None = None,
+        log_transform: bool = False,
+        paired: bool = False,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Model-agnostic SIMEX EIV debiasing (``normet simex-deweather``)."""
+        if not covariates:
+            raise ValueError("give the meteorological covariates")
+        if not noise_sd and not reanalysis_cols:
+            raise ValueError("provide noise_sd or reanalysis_cols for at least one covariate")
+        argv = ["simex-deweather", self._source(data, example)] + self._options(
+            target=target,
+            covariates=covariates,
+            noise_sd=json.dumps(noise_sd) if noise_sd else None,
+            reanalysis_cols=json.dumps(reanalysis_cols) if reanalysis_cols else None,
+            noise_mode=noise_mode,
+            diurnal_night_multiplier=diurnal_night_multiplier,
+            lambdas=",".join(str(x) for x in lambdas) if lambdas else None,
+            n_sim=n_sim,
+            extrapolant=extrapolant,
+            trend_estimator=trend_estimator,
+            method=method,
+            backend=backend,
+            n_samples=n_samples,
+            seed=seed,
+        )
+        if log_transform:
+            argv.append("--log-transform")
+        if paired:
+            argv.append("--paired")
+        argv += [
+            "--out",
+            _OUTPUTS["simex_deweather"],
+            "--curve-out",
+            "simex_curve.csv",
+            "--summary-out",
+            "simex_summary.json",
+        ]
+        return self._start("simex_deweather", argv, label)
+
+    def audit_mediation(
+        self,
+        target: str,
+        data: str | None = None,
+        example: str | None = None,
+        temp_col: str = "t2m",
+        dispersion_vars: list[str] | None = None,
+        heating_base_c: float | None = None,
+        include_warm_kink: bool = False,
+        cooling_base_c: float = 24.0,
+        smooth_degree: int = 1,
+        log_transform: bool = False,
+        switch_dates: list[str] | None = None,
+        rdd_window_days: float = 14.0,
+    ) -> str:
+        """Synchronous RKD/HDD/RDD audit for temperature-driven emissions (T -> E -> Y)."""
+        from normet import audit_thermal_mediation
+
+        df = self._table(self._source(data, example))
+        res = audit_thermal_mediation(
+            df,
+            target=target,
+            temp_col=temp_col,
+            dispersion_vars=dispersion_vars,
+            heating_base_c=heating_base_c,
+            include_warm_kink=include_warm_kink,
+            cooling_base_c=cooling_base_c,
+            smooth_degree=smooth_degree,
+            log_transform=log_transform,
+            switch_dates=switch_dates,
+            rdd_window_days=rdd_window_days,
+        )
+        return res.summary()
+
+    def audit_eiv(
+        self,
+        path: str,
+        met_path: str | None = None,
+        normalised_col: str = "normalised",
+        observed_col: str = "observed",
+        stability_proxy_cols: list[str] | None = None,
+        blh_col: str = "blh",
+        ws_col: str = "ws",
+        temp_col: str = "t2m",
+        day_hours: list[int] | None = None,
+        night_hours: list[int] | None = None,
+    ) -> str:
+        """Synchronous diurnal well-mixed layer EIV leakage audit."""
+        from normet import audit_diurnal_eiv
+
+        df_norm = self._table(self.path(path))
+        df_met = self._table(self.path(met_path)) if met_path is not None else None
+        res = audit_diurnal_eiv(
+            df_norm,
+            df_met,
+            normalised_col=normalised_col,
+            observed_col=observed_col,
+            stability_proxy_cols=stability_proxy_cols,
+            blh_col=blh_col,
+            ws_col=ws_col,
+            temp_col=temp_col,
+            day_hours=tuple(day_hours) if day_hours else (13, 14, 15, 16),
+            night_hours=tuple(night_hours) if night_hours else (22, 23, 0, 1, 2, 3, 4, 5),
+        )
+        return res.summary()
+
+    def calibrate_met(
+        self,
+        input_path: str,
+        met_col: str = "blh",
+        reference_col: str | None = None,
+        reference_path: str | None = None,
+        conditioning_cols: list[str] | None = None,
+        model_type: str = "ridge",
+        log_positive: bool = True,
+        replace: bool = False,
+        out_path: str | None = None,
+    ) -> str:
+        """Synchronous Regression Calibration of noisy reanalysis meteorology."""
+        from normet import calibrate_met_errors
+
+        df = self._table(self.path(input_path))
+        ref_df = self._table(self.path(reference_path)) if reference_path is not None else None
+        res = calibrate_met_errors(
+            df,
+            met_col=met_col,
+            reference_col=reference_col,
+            reference_df=ref_df,
+            conditioning_cols=conditioning_cols,
+            model_type=model_type,
+            log_positive=log_positive,
+            replace=replace,
+        )
+        if out_path is not None:
+            dest = self.path(out_path, must_exist=False)
+            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+            res.df.to_csv(dest, index=False)
+            return res.summary() + f"\nWrote calibrated table: {dest}"
+        return res.summary()
+
     def start_icn_decompose(
         self,
         target: str,
@@ -669,6 +904,10 @@ class Tools:
         self,
         input_path: str,
         include_memory: bool = False,
+        include_stability: bool = False,
+        upper_temp_col: str | None = None,
+        upper_height_m: float | None = None,
+        net_lw_col: str | None = None,
         group_col: str | None = None,
         residence_tau_hours: float | None = None,
         temp_unit: str | None = None,
@@ -678,7 +917,12 @@ class Tools:
         argv = ["met-features", self.path(input_path)]
         if include_memory:
             argv.append("--include-memory")
+        if include_stability:
+            argv.append("--include-stability")
         argv += self._options(
+            upper_temp=upper_temp_col,
+            upper_height_m=upper_height_m,
+            net_lw=net_lw_col,
             group_col=group_col,
             residence_tau_hours=residence_tau_hours,
             temp_unit=temp_unit,
@@ -978,8 +1222,27 @@ class Tools:
             return readings.world_model_reading(self._table(full), summary)
 
         df = self._table(full)
-        if kind in ("normalised", "do_all", "deweather"):
-            return readings.normalised_reading(df)
+        if kind in (
+            "normalised",
+            "do_all",
+            "deweather",
+            "normalise_path",
+            "normalise_tracer",
+            "simex_deweather",
+        ):
+            text = readings.normalised_reading(df)
+            if kind == "normalise_path":
+                side = os.path.join(os.path.dirname(full), "path_summary.txt")
+                if os.path.isfile(side) and self._allowed(side):
+                    with open(side, encoding="utf-8") as fh:
+                        text = fh.read().strip() + "\n\n" + text
+            elif kind == "simex_deweather":
+                side_j = self._read_optional_json(
+                    os.path.join(os.path.dirname(full), "simex_summary.json")
+                )
+                if side_j is not None:
+                    text = json.dumps(side_j, indent=2) + "\n\n" + text
+            return text
         if kind in ("decomposition", "decompose", "icn_decompose"):
             return readings.decomposition_reading(df)
         if kind == "scm":

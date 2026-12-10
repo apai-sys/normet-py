@@ -688,6 +688,8 @@ struct NormalisePanel: View {
                     title: language.text("The engine's reading", "引擎的解读"),
                     text: model.reading, language: language)
                 separability
+                mediationAuditCard
+                eivAuditCard
             } else if model.table == nil {
                 NeedsTableCard(model: model, offersResult: true)
             } else {
@@ -763,6 +765,76 @@ struct NormalisePanel: View {
             }
         }
     }
+
+    /// Trap 1: RKD / HDD / RDD audit for bidirectional temperature-driven emissions (T -> E -> Y).
+    private var mediationAuditCard: some View {
+        Card(
+            language.text("Thermal mediation (T → E → Y)", "温度中介审计（T → E → Y）"),
+            subtitle: language.text(
+                "Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions from smooth physical/chemical temperature effects.",
+                "通过拐点回归（RKD/HDD）分离非光滑的温度驱动排放（如冬季供暖）与光滑的物理/化学温度效应。")
+        ) {
+            ActionRow(
+                title: language.text("Check mediation", "检查温度中介"),
+                symbol: "thermometer.medium",
+                hint: model.auditMediationParams() == nil
+                    ? language.text(
+                        "Needs a table with a temperature column (t2m / temp)",
+                        "需要包含温度列（t2m / temp）的数据表")
+                    : "",
+                running: model.busy,
+                disabled: model.auditMediationParams() == nil || model.busy
+            ) {
+                Task { await model.runAuditMediation() }
+            }
+            if !model.mediationAuditText.isEmpty {
+                Rule()
+                if !model.mediationAuditWarnings.isEmpty {
+                    Notice(
+                        language.text(
+                            "Over-adjustment risk: \(model.mediationAuditRisk.uppercased())",
+                            "过度调整风险：\(model.mediationAuditRisk.uppercased())"),
+                        message: model.mediationAuditWarnings.joined(separator: "\n"),
+                        tone: .warning)
+                }
+                MonoBlock(text: model.mediationAuditText)
+            }
+        }
+    }
+
+    /// Trap 3: zero-external-data diurnal well-mixed layer EIV leakage audit.
+    private var eivAuditCard: some View {
+        Card(
+            language.text("Nocturnal BLH / EIV leakage", "夜间 BLH 测量误差审计（EIV）"),
+            subtitle: language.text(
+                "Contrasts afternoon convective boundary layer anchor trends (13:00–16:00 LT) against nocturnal SBL trends and stability-proxy residual leakage.",
+                "对比午后充分混合层基准趋势（13:00–16:00）与夜间稳定边界层趋势，检验再分析 BLH 测量误差泄漏。")
+        ) {
+            ActionRow(
+                title: language.text("Check EIV", "检查 EIV 泄漏"),
+                symbol: "moon.stars",
+                hint: model.normalisedPath == nil
+                    ? language.text("Needs a normalised series", "需要先生成归一化序列")
+                    : "",
+                running: model.busy,
+                disabled: model.auditEIVParams() == nil || model.busy
+            ) {
+                Task { await model.runAuditEIV() }
+            }
+            if !model.eivAuditText.isEmpty {
+                Rule()
+                if !model.eivAuditWarnings.isEmpty {
+                    Notice(
+                        language.text(
+                            "EIV leakage severity: \(model.eivAuditSeverity.uppercased())",
+                            "EIV 泄漏程度：\(model.eivAuditSeverity.uppercased())"),
+                        message: model.eivAuditWarnings.joined(separator: "\n"),
+                        tone: .warning)
+                }
+                MonoBlock(text: model.eivAuditText)
+            }
+        }
+    }
 }
 
 /// How the series is normalised: the engine, the model behind it, the dataset and
@@ -824,6 +896,15 @@ struct NormaliseSetupCard: View {
             if model.effectiveEngine == "regime" {
                 precursorTicks
             }
+            if model.effectiveEngine == "path" {
+                pathConditionalControls
+            }
+            if model.effectiveEngine == "tracer" {
+                tracerRatioControls
+            }
+            if model.effectiveEngine == "simex" {
+                simexControls
+            }
             if model.effectiveEngine == "dml" {
                 dmlOptions
             }
@@ -854,7 +935,9 @@ struct NormaliseSetupCard: View {
             if !model.normalisePredictors.isEmpty {
                 variables
             }
-            if model.effectiveEngine == "mc" || model.chemistryEngine {
+            if model.effectiveEngine == "mc" || model.chemistryEngine
+                || model.effectiveEngine == "path"
+            {
                 FormRow(
                     language.text("Resample draws", "重采样次数"),
                     help: language.text(
@@ -977,6 +1060,9 @@ struct NormaliseSetupCard: View {
         case "crossfit": language.text("Cross-fit (blocked)", "交叉拟合（分块）")
         case "ox": language.text("Ox–NOx", "Ox–NOx")
         case "regime": language.text("Regime", "体制条件")
+        case "path": language.text("Path-conditional (T→E→Y)", "条件路径（保留温驱排放）")
+        case "tracer": language.text("Tracer ratio", "示踪物比值消元")
+        case "simex": language.text("SIMEX (EIV debias)", "SIMEX（误差去偏）")
         case "chronos": language.text("Chronos zero-shot", "Chronos 零样本")
         default: language.text("Fast track", "快轨")
         }
@@ -1004,6 +1090,18 @@ struct NormaliseSetupCard: View {
             language.text(
                 "The target is de-weathered with the de-weathered trajectories of its primary tracers held fixed, keeping emission-driven regime changes.",
                 "以一次示踪物去气象化后的轨迹为条件对目标物去气象化，保留排放驱动的体制变化。")
+        case "path":
+            language.text(
+                "Fits all covariates, then resamples only pure dispersion variables conditionally on bidirectional thermal/radiative variables P(M_disp | M_dual), preserving T -> E -> Y emissions.",
+                "拟合全部协变量，仅在热力/辐射变量条件下对纯扩散变量重采样 P(M_disp | M_dual)，保留温度驱动排放。")
+        case "tracer":
+            language.text(
+                "Divides background-subtracted target excess by a co-emitted conservative tracer (CO, NOx, or Rn-222), algebraically cancelling dispersion and BLH measurement errors.",
+                "将扣除本底后的目标增量除以共排保守示踪物（CO、NOx 或 Rn-222），直接代数消去物理扩散与 BLH 测量误差。")
+        case "simex":
+            language.text(
+                "Simulation–Extrapolation (SIMEX): perturbs noisy reanalysis covariates at increasing error levels and extrapolates back to zero measurement error.",
+                "模拟外推（SIMEX）：在递增噪声水平下扰动含噪再分析协变量并外推回零误差极限。")
         case "chronos":
             language.text(
                 "Nothing is trained: the Chronos checkpoint conditions on the meteorology, which is marginalised by resampling. Needs the foundation extra.",
@@ -1227,6 +1325,106 @@ struct NormaliseSetupCard: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Trap 1: thermal variables held fixed for conditional kNN dispersion resampling.
+    private var pathConditionalControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FormRow(
+                language.text("Thermal vars", "热力/辐射变量"),
+                help: language.text(
+                    "Bidirectional thermal/radiative variables held fixed at observed values and used to condition the dispersion kNN pool.",
+                    "固定在观测值上并用于条件 kNN 匹配的双向热力/辐射变量（如 t2m、ssrd、rh）。")
+            ) {
+                Flow(spacing: 6) {
+                    ForEach(model.numericColumns, id: \.self) { name in
+                        ToggleChip(text: name, on: model.pathThermalVars.contains(name)) {
+                            if model.pathThermalVars.contains(name) {
+                                model.pathThermalVars.remove(name)
+                            } else {
+                                model.pathThermalVars.insert(name)
+                            }
+                        }
+                    }
+                }
+            }
+            FormRow(language.text("Conditioning", "条件设置")) {
+                HStack(spacing: 12) {
+                    NumberStepper(
+                        label: language.text("kNN k (0=auto)", "近邻 k（0=自动）"),
+                        value: $model.pathConditionalK, range: 0...1000, step: 10)
+                    ToggleChip(
+                        text: language.text("Log-space (log1p)", "对数空间"),
+                        on: model.pathLogTransform
+                    ) { model.pathLogTransform.toggle() }
+                }
+            }
+        }
+    }
+
+    /// Trap 1 & 3: conservative co-emitted tracer selection.
+    private var tracerRatioControls: some View {
+        FormRow(
+            language.text("Tracer ratio", "示踪物比值"),
+            help: language.text(
+                "Co-emitted conservative primary tracer sharing the same dilution operator (CO, traffic NOx, or Rn-222).",
+                "与目标物共享同一扩散算子的共排保守示踪物（如 CO、交通源 NOx 或 Rn-222）。")
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                columnMenu(language.text("Tracer", "示踪物"), $model.tracerColumn)
+                Segments(
+                    label: language.text("Background", "本底"),
+                    selection: $model.tracerBgMode,
+                    options: [
+                        ("quantile", language.text("5% quantile", "5% 分位")),
+                        ("rolling_quantile", language.text("Rolling 5%", "滚动 5%")),
+                        ("0.0", "0"),
+                    ])
+            }
+        }
+    }
+
+    /// Trap 3: SIMEX measurement-error debiasing controls.
+    private var simexControls: some View {
+        FormRow(
+            language.text("SIMEX EIV", "SIMEX 误差设置"),
+            help: language.text(
+                "Noisy covariate (e.g. ERA5 blh), error SD (relative log-SD under multiplicative mode), and extrapolant curve.",
+                "含噪协变量（如 ERA5 blh）、误差标准差（乘性模式下为相对对数标准差）及外推曲线。")
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                columnMenu(language.text("Noisy", "含噪列"), $model.simexNoisyVar)
+                HStack(spacing: 12) {
+                    Text(language.text("Noise SD", "误差 SD"))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        "0.35",
+                        value: $model.simexNoiseSD,
+                        format: .number.precision(.fractionLength(2))
+                    )
+                    .frame(width: 68)
+                    .textFieldStyle(.roundedBorder)
+                    NumberStepper(
+                        label: language.text("Replicates", "重复数"),
+                        value: $model.simexReplicates, range: 2...40, step: 2)
+                }
+                Segments(
+                    label: language.text("Error mode", "误差模型"),
+                    selection: $model.simexNoiseMode,
+                    options: [
+                        ("multiplicative", language.text("Multiplicative", "乘性")),
+                        ("additive", language.text("Additive", "加性")),
+                    ])
+                Segments(
+                    label: language.text("Extrapolant", "外推曲线"),
+                    selection: $model.simexExtrap,
+                    options: [
+                        ("quadratic", language.text("Quadratic", "二次")),
+                        ("rational", language.text("Rational", "有理函数")),
+                        ("linear", language.text("Linear", "线性")),
+                    ])
             }
         }
     }

@@ -90,7 +90,16 @@ class AnalysePanelMixin(QMainWindow):
         nf.addRow(self.norm_quantiles)
         self.norm_engine = NoWheelComboBox()
         self.norm_engine.addItems(
-            ["standard", "dml", "ox_invariant", "regime_conditioned", "world_model"]
+            [
+                "standard",
+                "dml",
+                "ox_invariant",
+                "regime_conditioned",
+                "world_model",
+                "path_conditional",
+                "tracer_ratio",
+                "simex_eiv",
+            ]
         )
         self.norm_engine.setToolTip(
             "standard: fitted model + Monte-Carlo weather resampling.\n"
@@ -102,7 +111,14 @@ class AnalysePanelMixin(QMainWindow):
             "regime_conditioned: deweather the target holding deweathered primary\n"
             "precursors (NOx, CO, ...) at their emission-driven trajectories.\n"
             "world_model: separable latent model — a monotone meteorological action\n"
-            "in latent space; no trained model is needed beyond the covariates."
+            "in latent space; no trained model is needed beyond the covariates.\n"
+            "path_conditional: resample pure dispersion variables conditionally on\n"
+            "bidirectional thermal/radiative variables P(M_disp | M_dual), preserving\n"
+            "temperature-driven emissions (T -> E -> Y).\n"
+            "tracer_ratio: algebraically cancel physical dispersion & BLH EIV via a\n"
+            "co-emitted conservative primary tracer (CO, NOx, or Rn-222).\n"
+            "simex_eiv: model-agnostic Simulation-Extrapolation (SIMEX) debiasing for\n"
+            "noisy reanalysis covariates such as nocturnal ERA5 BLH."
         )
         self.norm_engine.currentTextChanged.connect(self._norm_engine_changed)
         nf.addRow("Engine", self.norm_engine)
@@ -201,6 +217,81 @@ class AnalysePanelMixin(QMainWindow):
         regime_form.addRow("Precursors", self.regime_precursors)
         self._regime_box.setVisible(False)
         nf.addRow(self._regime_box)
+
+        # Trap 1: conditional path-specific engine P(M_disp | M_dual)
+        self._path_box = QWidget()
+        path_form = QFormLayout(self._path_box)
+        path_form.setContentsMargins(0, 0, 0, 0)
+        path_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.path_thermal_vars = QListWidget()
+        self.path_thermal_vars.setMaximumHeight(96)
+        self.path_thermal_vars.setToolTip(
+            "Bidirectional thermal/radiative variables held fixed at observed values\n"
+            "and used for on-manifold kNN conditioning (e.g. t2m, ssrd, rh)."
+        )
+        path_form.addRow("Thermal vars", self.path_thermal_vars)
+        self.path_k_spin = NoWheelSpinBox()
+        self.path_k_spin.setRange(0, 2000)
+        self.path_k_spin.setValue(0)
+        self.path_k_spin.setSpecialValueText("auto")
+        self.path_k_spin.setToolTip(
+            "kNN neighbourhood size in standardised thermal_vars space (auto = 10% of pool)."
+        )
+        path_form.addRow("Conditioning k", self.path_k_spin)
+        self.path_log_chk = QCheckBox("Log-space (log1p)")
+        self.path_log_chk.setChecked(True)
+        path_form.addRow(self.path_log_chk)
+        self._path_box.setVisible(False)
+        nf.addRow(self._path_box)
+
+        # Trap 1 & 3: conservative tracer-ratio dispersion elimination
+        self._tracer_box = QWidget()
+        tracer_form = QFormLayout(self._tracer_box)
+        tracer_form.setContentsMargins(0, 0, 0, 0)
+        tracer_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.tracer_col_combo = NoWheelComboBox()
+        self.tracer_col_combo.setToolTip(
+            "Co-emitted conservative primary tracer sharing the same dilution operator\n"
+            "(e.g. CO, traffic NOx, or Rn-222)."
+        )
+        tracer_form.addRow("Tracer column", self.tracer_col_combo)
+        self.tracer_bg_mode = NoWheelComboBox()
+        self.tracer_bg_mode.addItems(["quantile", "rolling_quantile", "0.0"])
+        self.tracer_bg_mode.setToolTip("Background subtraction mode for target and tracer.")
+        tracer_form.addRow("Background", self.tracer_bg_mode)
+        self._tracer_box.setVisible(False)
+        nf.addRow(self._tracer_box)
+
+        # Trap 3: model-agnostic SIMEX EIV debiasing
+        self._simex_box = QWidget()
+        simex_form = QFormLayout(self._simex_box)
+        simex_form.setContentsMargins(0, 0, 0, 0)
+        simex_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.simex_var_combo = NoWheelComboBox()
+        self.simex_var_combo.setToolTip("Noisy meteorological covariate to perturb (e.g. blh).")
+        simex_form.addRow("Noisy variable", self.simex_var_combo)
+        self.simex_noise_spin = NoWheelDoubleSpinBox()
+        self.simex_noise_spin.setRange(0.01, 5000.0)
+        self.simex_noise_spin.setDecimals(2)
+        self.simex_noise_spin.setSingleStep(0.05)
+        self.simex_noise_spin.setValue(0.35)
+        self.simex_noise_spin.setToolTip(
+            "Measurement-error SD (log-scale relative SD when multiplicative, e.g. 0.35 = ~35%)."
+        )
+        simex_form.addRow("Noise SD", self.simex_noise_spin)
+        self.simex_mode_combo = NoWheelComboBox()
+        self.simex_mode_combo.addItems(["multiplicative", "additive"])
+        simex_form.addRow("Error model", self.simex_mode_combo)
+        self.simex_extrap_combo = NoWheelComboBox()
+        self.simex_extrap_combo.addItems(["quadratic", "rational", "linear"])
+        simex_form.addRow("Extrapolant", self.simex_extrap_combo)
+        self.simex_nsim_spin = NoWheelSpinBox()
+        self.simex_nsim_spin.setRange(2, 40)
+        self.simex_nsim_spin.setValue(8)
+        simex_form.addRow("Replicates", self.simex_nsim_spin)
+        self._simex_box.setVisible(False)
+        nf.addRow(self._simex_box)
+
         self._norm_engine_changed(self.norm_engine.currentText())
         self._chronos_norm_box = QWidget()
         cn_form = QFormLayout(self._chronos_norm_box)
@@ -337,6 +428,9 @@ class AnalysePanelMixin(QMainWindow):
         self._dml_box.setVisible(engine == "dml")
         self._ox_box.setVisible(engine == "ox_invariant")
         self._regime_box.setVisible(engine == "regime_conditioned")
+        self._path_box.setVisible(engine == "path_conditional")
+        self._tracer_box.setVisible(engine == "tracer_ratio")
+        self._simex_box.setVisible(engine == "simex_eiv")
 
     def _refresh_chem_columns(self, numeric: list[str]) -> None:
         """Offer the loaded table's columns to the chemistry engine selectors."""
@@ -365,6 +459,33 @@ class AnalysePanelMixin(QMainWindow):
             )
             item.setCheckState(state)
             self.regime_precursors.addItem(item)
+
+        # Populate Trap 1 (path_conditional thermal vars & tracer ratio) and Trap 3 (SIMEX) selectors.
+        self.path_thermal_vars.clear()
+        default_thermal = {"T2M", "TEMP", "AIR_TEMP", "TEMPERATURE", "SSRD", "SRAD", "RH", "D2M"}
+        for column in numeric:
+            item = QListWidgetItem(column)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if column.upper() in default_thermal
+                else Qt.CheckState.Unchecked
+            )
+            self.path_thermal_vars.addItem(item)
+
+        self.tracer_col_combo.clear()
+        self.tracer_col_combo.addItems(numeric)
+        for preferred in ("CO", "NOX", "NOx", "NO", "Rn222", "RN222"):
+            if preferred in numeric:
+                self.tracer_col_combo.setCurrentText(preferred)
+                break
+
+        self.simex_var_combo.clear()
+        self.simex_var_combo.addItems(numeric)
+        for preferred in ("blh", "BLH", "ws", "WS"):
+            if preferred in numeric:
+                self.simex_var_combo.setCurrentText(preferred)
+                break
 
     def _build_decompose_box(self) -> QGroupBox:
         """Step 3: emission or meteorology, attribution and groups."""

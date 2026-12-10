@@ -1,0 +1,440 @@
+# tests/test_eiv.py
+"""First-principles synthetic ground-truth and unit tests for Trap 3 (EIV & stability proxies)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import normet
+from normet import (
+    DiurnalEIVAudit,
+    MetCalibrationResult,
+    SimexResult,
+    add_met_physics_features,
+    audit_diurnal_eiv,
+    calibrate_met_errors,
+    simex_deweather,
+)
+from normet.core.exceptions import ConfigError, DataError
+
+
+def _make_nocturnal_eiv_data(
+    *,
+    n_days: int = 365,
+    true_trend_per_year: float = -4.0,
+    nocturnal_stagnation_drift: float = -0.35,
+    night_log_noise_sd: float = 0.70,
+    day_log_noise_sd: float = 0.10,
+    seed: int = 101,
+) -> pd.DataFrame:
+    """Hourly synthetic dataset where ERA5 nocturnal BLH suffers severe state-dependent EIV."""
+    rng = np.random.default_rng(seed)
+    n = n_days * 24
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    t_yr = np.arange(n, dtype=float) / (24.0 * 365.25)
+    hour = dates.hour.to_numpy(dtype=float)
+    doy = dates.dayofyear.to_numpy(dtype=float)
+
+    is_night = np.isin(hour.astype(int), [22, 23, 0, 1, 2, 3, 4, 5])
+
+    # Clear-sky synoptic stability factor (slowly strengthens over time at night).
+    synoptic = rng.normal(0.0, 1.0, n_days)
+    syn_h = np.repeat(synoptic, 24)
+    clear_sky = np.clip(0.5 + 0.35 * syn_h + 0.2 * t_yr, 0.0, 1.5)
+
+    # Temperature has larger diurnal amplitude on clear stable nights.
+    t_base = 12.0 - 8.0 * np.cos(2.0 * np.pi * doy / 365.25)
+    t_diurnal = -(4.0 + 4.0 * clear_sky) * np.cos(2.0 * np.pi * (hour - 2.0) / 24.0)
+    t2m = t_base + t_diurnal + rng.normal(0.0, 0.5, n)
+
+    # Upper-air 100m temperature shows positive potential-temperature inversion on clear nights.
+    inv_strength = np.where(is_night, 1.2 + 2.8 * clear_sky, -0.8)
+    t_100m = t2m - 0.98 + inv_strength + rng.normal(0.0, 0.2, n)
+
+    ws = np.clip(
+        3.5 - 1.2 * clear_sky * np.where(is_night, 1.0, 0.3) + rng.normal(0.0, 0.5, n),
+        0.4,
+        10.0,
+    )
+
+    # True BLH: deep in afternoon (~1100 m), shallow on stable nights (drifting shallower over time).
+    blh_day_base = 1000.0 + 200.0 * np.sin(2.0 * np.pi * (hour - 8.0) / 24.0)
+    blh_night_true = 180.0 * np.exp(-0.55 * clear_sky + nocturnal_stagnation_drift * t_yr)
+    blh_true = np.where(
+        is_night,
+        np.clip(blh_night_true + rng.normal(0.0, 12.0, n), 25.0, 600.0),
+        np.clip(blh_day_base - 120.0 * clear_sky + rng.normal(0.0, 70.0, n), 150.0, 2200.0),
+    )
+
+    # ERA5 noisy BLH: biased high and very noisy at night, relatively accurate in daytime.
+    log_err = np.where(
+        is_night,
+        0.45 + rng.normal(0.0, night_log_noise_sd, n),
+        rng.normal(0.0, day_log_noise_sd, n),
+    )
+    blh_era5 = np.clip(blh_true * np.exp(log_err), 25.0, 3000.0)
+    # Second independent reanalysis product (MERRA-2 style) for ensemble spread estimation.
+    log_err_2 = np.where(
+        is_night,
+        0.30 + rng.normal(0.0, night_log_noise_sd, n),
+        rng.normal(0.0, day_log_noise_sd, n),
+    )
+    blh_merra2 = np.clip(blh_true * np.exp(log_err_2), 25.0, 3000.0)
+
+    # True log-additive concentration: identical emission trend day & night!
+    log_e_true = np.log(40.0) + (true_trend_per_year / 40.0) * t_yr
+    log_c = (
+        log_e_true
+        - 0.65 * (np.log(blh_true) - np.log(400.0))
+        - 0.25 * (np.log(ws) - np.log(3.0))
+        + rng.normal(0.0, 0.08, n)
+    )
+    conc = np.exp(log_c)
+
+    # Sparse 00Z / 12Z radiosonde validation column (available only every 12 hours on first 180 days).
+    sonde = np.full(n, np.nan, dtype=float)
+    sonde_mask = ((dates.hour == 0) | (dates.hour == 12)) & (np.arange(n) < 180 * 24)
+    sonde[sonde_mask] = blh_true[sonde_mask] * np.exp(rng.normal(0.0, 0.05, int(sonde_mask.sum())))
+
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "value": conc,
+            "blh": blh_era5,
+            "blh_merra2": blh_merra2,
+            "blh_true": blh_true,
+            "blh_sonde": sonde,
+            "ws": ws,
+            "wd": (180.0 + 60.0 * np.sin(2.0 * np.pi * hour / 24.0)) % 360.0,
+            "t2m": t2m,
+            "t_100m": t_100m,
+            "rh": np.clip(60.0 - 1.5 * (t2m - 12.0), 20.0, 95.0),
+            "net_lw": np.where(is_night, -65.0 * clear_sky, -25.0),
+            "u_star": np.maximum(0.05, 0.09 * ws),
+        }
+    )
+
+
+class TestStabilityPhysicsFeatures:
+    """Verify additive stability proxies and bit-identity of existing features."""
+
+    def test_existing_features_unchanged_by_default(self) -> None:
+        df = _make_nocturnal_eiv_data(n_days=10, seed=1)
+        out_default = add_met_physics_features(df, include_memory=True)
+        expected_base = {
+            "u_wind",
+            "v_wind",
+            "ventilation_coef",
+            "vpd",
+            "dewpoint_depression",
+            "stagnation_memory",
+        }
+        assert expected_base <= set(out_default.columns)
+        # None of the new opt-in stability columns appear unless requested.
+        for new_col in (
+            "nocturnal_cooling_rate",
+            "diurnal_temp_range",
+            "shear_stability_proxy",
+            "hdd",
+            "cdd",
+            "dtheta_dz",
+            "bulk_richardson",
+            "radiative_cooling_flux",
+            "mechanical_mixing_scale",
+        ):
+            assert new_col not in out_default.columns
+
+    def test_stability_proxies_exact_physics_and_group_isolation(self) -> None:
+        df = _make_nocturnal_eiv_data(n_days=10, seed=2)
+        out = add_met_physics_features(
+            df,
+            upper_temp_col="t_100m",
+            upper_height_m=100.0,
+            net_lw_col="net_lw",
+            friction_velocity_col="u_star",
+            include_stability=True,
+            heating_base_c=18.0,
+            cooling_base_c=24.0,
+        )
+        for col in (
+            "nocturnal_cooling_rate",
+            "diurnal_temp_range",
+            "shear_stability_proxy",
+            "hdd",
+            "cdd",
+            "dtheta_dz",
+            "bulk_richardson",
+            "radiative_cooling_flux",
+            "mechanical_mixing_scale",
+        ):
+            assert col in out.columns
+
+        # Check exact dry-adiabatic potential temperature gradient: dtheta/dz = (T100 - T2 + 0.98) K/100m.
+        expected_dtheta = (df["t_100m"] - df["t2m"]) + 0.98
+        assert np.allclose(out["dtheta_dz"], expected_dtheta, equal_nan=True)
+        assert np.allclose(out["radiative_cooling_flux"], -df["net_lw"])
+        assert np.allclose(out["hdd"], np.maximum(0.0, 18.0 - df["t2m"]))
+        # Nocturnal inversion should have positive dtheta_dz and bulk_richardson on average.
+        night_m = df["date"].dt.hour.isin([0, 1, 2, 3])
+        day_m = df["date"].dt.hour.isin([13, 14, 15])
+        assert float(out.loc[night_m, "dtheta_dz"].mean()) > float(
+            out.loc[day_m, "dtheta_dz"].mean()
+        )
+        assert float(out.loc[night_m, "bulk_richardson"].mean()) > 0.0
+
+        # Pressure-level hypsometric calculation works too.
+        out_p = add_met_physics_features(
+            df, upper_temp_col="t_100m", upper_pressure_hpa=950.0, surface_pressure_hpa=1013.25
+        )
+        assert np.all(np.isfinite(out_p["dtheta_dz"]))
+
+        # Multi-site group isolation: site B should not inherit site A's temperature history.
+        df_a = df.iloc[:48].copy()
+        df_b = df.iloc[:48].copy()
+        df_b["t2m"] = df_b["t2m"] + 25.0
+        df_a["site"] = "A"
+        df_b["site"] = "B"
+        panel = pd.concat([df_a, df_b], ignore_index=True)
+        out_panel = add_met_physics_features(panel, include_stability=True, group_col="site")
+        out_b_alone = add_met_physics_features(df_b, include_stability=True)
+        sub_b = out_panel.loc[out_panel["site"] == "B"].reset_index(drop=True)
+        assert np.allclose(
+            sub_b["nocturnal_cooling_rate"].to_numpy(),
+            out_b_alone["nocturnal_cooling_rate"].to_numpy(),
+            equal_nan=True,
+        )
+        assert np.allclose(
+            sub_b["diurnal_temp_range"].to_numpy(),
+            out_b_alone["diurnal_temp_range"].to_numpy(),
+            equal_nan=True,
+        )
+
+
+class TestCalibrateMetErrors:
+    """Verify Regression Calibration reduces nocturnal BLH RMSE & bias out of fold."""
+
+    def test_sparse_sonde_calibration_improves_nocturnal_blh(self) -> None:
+        df = _make_nocturnal_eiv_data(n_days=240, seed=41)
+        df_feat = add_met_physics_features(
+            df, upper_temp_col="t_100m", upper_height_m=100.0, include_stability=True
+        )
+        cal = calibrate_met_errors(
+            df_feat,
+            met_col="blh",
+            reference_col="blh_sonde",
+            conditioning_cols=["ws", "t2m", "dtheta_dz", "diurnal_temp_range"],
+            log_positive=True,
+            model_type="ridge",
+        )
+        assert isinstance(cal, MetCalibrationResult)
+        assert cal.output_col == "blh_calibrated"
+        assert cal.n_validation >= 300
+        # Daytime reliability must be higher than nocturnal reliability on ERA5-like data.
+        assert cal.reliability_day > cal.reliability_night
+        # Out-of-fold nocturnal RMSE and bias must improve substantially.
+        assert cal.night_rmse_after < cal.night_rmse_before * 0.75
+        assert abs(cal.night_bias_after) < abs(cal.night_bias_before) * 0.5
+        assert cal.corr_after > cal.corr_before
+        assert np.all(cal.df["blh_calibrated"] > 0.0)
+        assert "Regression Calibration" in cal.summary()
+
+        # Verify separate reference_df merge_asof path + replace=True.
+        ref_only = df_feat.loc[df_feat["blh_sonde"].notna(), ["date", "blh_sonde"]].copy()
+        cal2 = calibrate_met_errors(
+            df_feat.drop(columns=["blh_sonde"]),
+            met_col="blh",
+            reference_df=ref_only,
+            reference_col="blh_sonde",
+            conditioning_cols=["ws", "dtheta_dz"],
+            replace=True,
+        )
+        assert cal2.output_col == "blh"
+        assert "blh_raw" in cal2.df.columns
+
+
+class TestSimexDeweather:
+    """Verify model-agnostic SIMEX recovers attenuated trends under classical EIV."""
+
+    def test_simex_debiases_attenuated_trend_exact_synthetic(self) -> None:
+        # Pure classical log-EIV where BLH drifts downward while emission trend is -5/yr.
+        # Naive deweathering attenuates the BLH coefficient, leaking the BLH drift
+        # (which raises concentration) into the deweathered trend -> naive trend is too high!
+        rng = np.random.default_rng(77)
+        n = 500
+        dates = pd.date_range("2021-01-01", periods=n, freq="2D")
+        t_yr = np.arange(n, dtype=float) * 2.0 / 365.25
+
+        # True log(BLH) drifts downward over time (more stagnation in later years).
+        log_blh_true = np.log(400.0) - 0.35 * t_yr + rng.normal(0.0, 0.45, n)
+        sigma_eta = 0.45
+        log_blh_obs = log_blh_true + rng.normal(0.0, sigma_eta, n)
+
+        # True log(C) = intercept + true_slope * t - 1.0 * log(BLH_true) + eps.
+        # In linear coordinates around mean ~ 30, use linear-in-log-BLH simple deweatherer.
+        true_trend = -4.0
+        y = (
+            40.0
+            + true_trend * t_yr
+            - 14.0 * (log_blh_true - np.log(400.0))
+            + rng.normal(0.0, 1.0, n)
+        )
+
+        df = pd.DataFrame(
+            {
+                "date": dates,
+                "value": y,
+                "blh": np.exp(log_blh_obs),
+                "blh_rep2": np.exp(log_blh_true + rng.normal(0.0, sigma_eta, n)),
+                "ws": np.clip(3.0 + rng.normal(0.0, 0.7, n), 0.5, 8.0),
+            }
+        )
+
+        # Fast OLS-in-log-BLH deweathering callable to test exact classical EIV mechanics.
+        def _ols_deweather(frame: pd.DataFrame) -> pd.Series:
+            x = np.log(np.maximum(frame["blh"].to_numpy(dtype=float), 1.0))
+            t = (pd.DatetimeIndex(frame["date"]) - dates[0]).total_seconds().to_numpy() / (
+                86400.0 * 365.25
+            )
+            X = np.column_stack([np.ones(len(frame)), t, x - np.mean(x)])
+            coef = np.linalg.lstsq(X, frame["value"].to_numpy(dtype=float), rcond=None)[0]
+            y_dw = frame["value"].to_numpy(dtype=float) - coef[2] * (x - np.mean(x))
+            return pd.Series(y_dw, index=pd.DatetimeIndex(frame["date"]))
+
+        res = simex_deweather(
+            df,
+            target="value",
+            covariates=["blh"],
+            noise_sd={"blh": sigma_eta},
+            noise_mode="multiplicative",
+            lambdas=(0.0, 0.5, 1.0, 1.5, 2.0),
+            n_sim=12,
+            extrapolant="quadratic",
+            trend_estimator="ols",
+            deweather_fn=_ols_deweather,
+            seed=77,
+        )
+        assert isinstance(res, SimexResult)
+        # Because BLH drifts down (raising C) and is attenuated, naive trend is biased UPWARD
+        # (less negative than -4.0); quadratic SIMEX cuts the bias in half conservatively,
+        # and Cook & Stefanski's exact rational extrapolant recovers close to truth.
+        assert res.trend_naive_per_year > true_trend + 0.8
+        assert (
+            abs(res.trend_simex_per_year - true_trend)
+            < abs(res.trend_naive_per_year - true_trend) * 0.55
+        )
+        assert len(res.curve) == 5
+        assert "SIMEX EIV Debiasing" in res.summary()
+
+        res_rat = simex_deweather(
+            df,
+            target="value",
+            covariates=["blh"],
+            noise_sd={"blh": sigma_eta},
+            noise_mode="multiplicative",
+            lambdas=(0.0, 0.5, 1.0, 1.5, 2.0),
+            n_sim=12,
+            extrapolant="rational",
+            trend_estimator="ols",
+            deweather_fn=_ols_deweather,
+            seed=77,
+        )
+        assert res_rat.extrapolant == "rational"
+        assert (
+            abs(res_rat.trend_simex_per_year - true_trend)
+            < abs(res_rat.trend_naive_per_year - true_trend) * 0.30
+        )
+
+        # Also test automatic ensemble spread estimation via reanalysis_cols + world_model backend.
+        res_wm = simex_deweather(
+            df,
+            target="value",
+            covariates=["blh", "ws"],
+            reanalysis_cols={"blh": ["blh", "blh_rep2"]},
+            noise_mode="multiplicative",
+            lambdas=(0.0, 0.5, 1.0, 1.5),
+            n_sim=4,
+            method="world_model",
+            seed=78,
+        )
+        assert 0.25 < res_wm.noise_sd["blh"] < 0.70
+        assert len(res_wm.df) == len(df)
+        assert {"observed", "normalised", "naive_normalised"} <= set(
+            res_wm.to_normet_frame().columns
+        )
+
+    def test_simex_validation_errors(self) -> None:
+        df = _make_nocturnal_eiv_data(n_days=5)
+        with pytest.raises(ConfigError):
+            simex_deweather(df, covariates=["blh"])
+        with pytest.raises(ConfigError):
+            simex_deweather(df, covariates=["blh"], noise_sd={"blh": 0.2}, lambdas=(0.5, 1.0))
+
+
+class TestAuditDiurnalEIV:
+    """Verify zero-external-data diurnal well-mixed layer EIV leakage detection."""
+
+    def test_detects_nocturnal_blh_leakage_vs_clean_reference(self) -> None:
+        df = _make_nocturnal_eiv_data(
+            n_days=240,
+            true_trend_per_year=-4.0,
+            nocturnal_stagnation_drift=-0.50,
+            night_log_noise_sd=0.80,
+            seed=55,
+        )
+        df_feat = add_met_physics_features(
+            df, upper_temp_col="t_100m", upper_height_m=100.0, include_stability=True
+        )
+
+        # 1) Naive log-linear deweathering using noisy ERA5 BLH only -> nocturnal leakage!
+        x_noisy = np.log(df_feat["blh"].to_numpy(dtype=float))
+        x_ws = np.log(df_feat["ws"].to_numpy(dtype=float))
+        y_log = np.log(df_feat["value"].to_numpy(dtype=float))
+        X_n = np.column_stack(
+            [np.ones(len(df_feat)), x_noisy - np.mean(x_noisy), x_ws - np.mean(x_ws)]
+        )
+        c_n = np.linalg.lstsq(X_n, y_log, rcond=None)[0]
+        y_norm_noisy = np.exp(
+            y_log - c_n[1] * (x_noisy - np.mean(x_noisy)) - c_n[2] * (x_ws - np.mean(x_ws))
+        )
+
+        df_norm_noisy = pd.DataFrame(
+            {"date": df_feat["date"], "observed": df_feat["value"], "normalised": y_norm_noisy}
+        )
+        audit_bad = audit_diurnal_eiv(df_norm_noisy, df_feat)
+        assert isinstance(audit_bad, DiurnalEIVAudit)
+        assert audit_bad.severity in ("moderate", "high")
+        assert audit_bad.night_proxy_leakage_r2 > audit_bad.day_proxy_leakage_r2 + 0.05
+        # Afternoon well-mixed anchor trend should be much closer to true -4.0/yr than nocturnal trend.
+        assert abs(audit_bad.trend_day_anchor_per_year - (-4.0)) < abs(
+            audit_bad.trend_night_per_year - (-4.0)
+        )
+        assert "Diurnal Well-Mixed Layer EIV Audit" in audit_bad.summary()
+
+        # 2) Clean oracle deweathering using noiseless true BLH -> low leakage severity!
+        x_true = np.log(df_feat["blh_true"].to_numpy(dtype=float))
+        X_t = np.column_stack(
+            [np.ones(len(df_feat)), x_true - np.mean(x_true), x_ws - np.mean(x_ws)]
+        )
+        c_t = np.linalg.lstsq(X_t, y_log, rcond=None)[0]
+        y_norm_clean = np.exp(
+            y_log - c_t[1] * (x_true - np.mean(x_true)) - c_t[2] * (x_ws - np.mean(x_ws))
+        )
+        df_norm_clean = pd.DataFrame(
+            {"date": df_feat["date"], "observed": df_feat["value"], "normalised": y_norm_clean}
+        )
+        audit_ok = audit_diurnal_eiv(df_norm_clean, df_feat)
+        assert audit_ok.night_proxy_leakage_r2 < audit_bad.night_proxy_leakage_r2 * 0.25
+        assert audit_ok.severity == "low"
+
+    def test_top_level_exports(self) -> None:
+        for name in (
+            "MetCalibrationResult",
+            "SimexResult",
+            "DiurnalEIVAudit",
+            "calibrate_met_errors",
+            "simex_deweather",
+            "audit_diurnal_eiv",
+        ):
+            assert hasattr(normet, name)

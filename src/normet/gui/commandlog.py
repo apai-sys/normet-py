@@ -359,6 +359,39 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
         "The GUI's own helper around normet.diagnose_normalisation; its report is the "
         "counterfactual certificate, not a result the later steps read.",
     ),
+    "normet.gui._run_analyse.normalise_path_frame": (
+        "Normalise (path conditional)",
+        "normalised",
+        "from normet.gui._run_analyse import normalise_path_frame",
+        "The GUI's own helper around normet.normalise_path_conditional; resamples "
+        "pure dispersion variables conditionally on thermal variables P(M_disp | M_dual).",
+    ),
+    "normet.gui._run_analyse.normalise_tracer_frame": (
+        "Normalise (tracer ratio)",
+        "normalised",
+        "from normet.gui._run_analyse import normalise_tracer_frame",
+        "The GUI's own helper around normet.normalise_tracer_ratio; algebraically "
+        "cancels physical dispersion via a co-emitted conservative tracer.",
+    ),
+    "normet.gui._run_analyse.simex_deweather_frame": (
+        "Normalise (SIMEX EIV)",
+        "normalised",
+        "from normet.gui._run_analyse import simex_deweather_frame",
+        "The GUI's own helper around normet.simex_deweather; extrapolates back to "
+        "zero covariate measurement error.",
+    ),
+    "normet.gui._run_analyse.mediation_audit_call": (
+        "Thermal mediation audit",
+        "mediation_audit",
+        "from normet.gui._run_analyse import mediation_audit_call",
+        "The GUI's own helper around normet.audit_thermal_mediation (RKD/HDD test).",
+    ),
+    "normet.gui._run_analyse.diurnal_eiv_audit_call": (
+        "Diurnal EIV audit",
+        "eiv_audit",
+        "from normet.gui._run_analyse import diurnal_eiv_audit_call",
+        "The GUI's own helper around normet.audit_diurnal_eiv (afternoon vs. nocturnal BLH audit).",
+    ),
     "normet.gui._run_analyse.jepa_events_call": (
         "Events (latent)",
         "scores, events",
