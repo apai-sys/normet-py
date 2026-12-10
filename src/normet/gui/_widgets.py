@@ -6,6 +6,7 @@ import functools
 import logging
 import math
 import numbers
+import sys
 import time
 import weakref
 from collections.abc import Callable, Sequence
@@ -353,11 +354,27 @@ def as_figure(obj: Any):
 
 @functools.cache
 def _canvas_class() -> type:
+    from matplotlib.backend_bases import cursors
+    from matplotlib.backends import backend_qt
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from shiboken6 import isValid
 
+    if sys.platform == "darwin":
+        # Qt 6.11 QCocoaCursor crashes (SIGTRAP in CGImageCreate) on WaitCursor/SizeAllCursor.
+        backend_qt.cursord[cursors.WAIT] = Qc.Qt.CursorShape.BusyCursor
+        backend_qt.cursord[cursors.MOVE] = Qc.Qt.CursorShape.OpenHandCursor
+
     class FullWidthCanvas(FigureCanvasQTAgg):
         _draw_held = False
+
+        def setCursor(self, cursor: Any) -> None:  # noqa: N802
+            if sys.platform == "darwin":
+                shape = cursor.shape() if isinstance(cursor, Qg.QCursor) else cursor
+                if shape == Qc.Qt.CursorShape.WaitCursor:
+                    cursor = Qc.Qt.CursorShape.BusyCursor
+                elif shape == Qc.Qt.CursorShape.SizeAllCursor:
+                    cursor = Qc.Qt.CursorShape.OpenHandCursor
+            super().setCursor(cursor)
 
         def draw_idle(self) -> None:
             if not self.isVisible():

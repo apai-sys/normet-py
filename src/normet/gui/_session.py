@@ -238,7 +238,7 @@ class SessionMixin(Qw.QMainWindow):
             return
         self.statusBar().showMessage("Building report…")
         Qw.QApplication.processEvents(Qc.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
-        Qw.QApplication.setOverrideCursor(Qc.Qt.CursorShape.WaitCursor)
+        Qw.QApplication.setOverrideCursor(Qc.Qt.CursorShape.BusyCursor)
         try:
             from normet import generate_html_report, make_run
 
