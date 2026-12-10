@@ -35,8 +35,8 @@ private struct Surface: ViewModifier {
     }
     private func ground(_ content: some View) -> some View {
         content
-            .background { shape.fill(Theme.card).shadow(color: .black.opacity(scheme == .dark ? 0 : 0.05), radius: 2, y: 1) }
-            .overlay { shape.strokeBorder(Theme.hairline).allowsHitTesting(false) }
+            .background { shape.fill(Theme.card).shadow(color: .black.opacity(scheme == .dark ? 0 : 0.045), radius: 3, y: 1) }
+            .overlay { shape.strokeBorder(Theme.hairline, lineWidth: scheme == .dark ? 0.9 : 0.75).allowsHitTesting(false) }
     }
 }
 
@@ -320,14 +320,20 @@ func fmtVal(_ value: Double?, _ spec: String = "%.3f", scale: Double = 1) -> Str
 
 struct StatTile: View {
     let label, value: String; var detail = ""
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous) }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption).foregroundStyle(Theme.mutedText).lineLimit(1)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
-            if !detail.isEmpty { Text(detail).font(.caption2).foregroundStyle(Theme.mutedText).lineLimit(1).truncationMode(.middle) }
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled)
+            if !detail.isEmpty {
+                Text(detail).font(.caption2).foregroundStyle(Theme.mutedText).lineLimit(1).truncationMode(.tail).help(detail)
+            }
         }
-        .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.inset, in: RoundedRectangle(cornerRadius: Theme.controlRadius)).accessibilityElement(children: .combine)
+        .padding(.horizontal, 11).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 68, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.inset, in: shape)
+        .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 0.75).allowsHitTesting(false) }
+        .accessibilityElement(children: .combine)
     }
 }
 

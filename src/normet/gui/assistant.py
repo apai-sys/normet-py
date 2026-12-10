@@ -1111,7 +1111,7 @@ class AssistantDock(Qw.QDockWidget):
         self.last_saved: tuple[str, list[str], list[str]] = ("", [], [])
         self._agents = {label: (agent, model) for label, agent, model in assistant_cli.choices()}
         body = Qw.QWidget()
-        v = vbox(parent=body, margins=(9, 9, 9, 9), spacing=6)
+        v = vbox(parent=body, margins=(10, 8, 10, 10), spacing=8)
         load_servers()
         self._build_header(v)
         self.view = ChatView()
@@ -1491,7 +1491,7 @@ class AssistantDock(Qw.QDockWidget):
             cfg(Qw.QLabel("Attached context & privacy"), styleSheet="font-weight: 600;"), *rows,
             cfg(Qw.QLabel("Provider data consent"), styleSheet="font-weight: 600;"),
             cfg(Qw.QLabel("Local — nothing leaves this machine" if local else ("Approved for this dataset" if consented else "Will ask before sending")), styleSheet=f"color: {c(look.ok if local or consented else look.muted)};"),
-            cfg(Qw.QLabel("Summary readings only — raw concentration and uncertainty matrices never leave this machine."), wordWrap=True, styleSheet=f"color: {c(look.muted)};"),
+            cfg(Qw.QLabel("Summary readings only — raw time-series tables never leave this machine."), wordWrap=True, styleSheet=f"color: {c(look.muted)};"),
             hbox(*btns), parent=dlg, margins=(12, 12, 12, 12), spacing=8,
         )
         dlg.exec()

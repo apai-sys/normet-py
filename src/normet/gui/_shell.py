@@ -33,7 +33,7 @@ STEP_LIGHTS = (
     ("multiscale", "Multi-scale"), ("trend", "Trend"), ("events", "Events"),
     ("uncertainty", "Uncertainty"), ("rolling", "Rolling"), ("pdp", "PDP"),
 )
-LIGHT_ON, LIGHT_OFF = "#34c759", "#aeaeb2"
+LIGHT_ON, LIGHT_OFF, LIGHT_OFF_DARK = "#34c759", "#c7c7cc", "#545458"
 _STEP_PAGES = {
     "data": "Data", "model": "Model", "normalise": "Normalise", "decompose": "Decompose",
     "multiscale": "Decompose", "trend": "Decompose", "events": "Decompose",
@@ -183,8 +183,9 @@ class ShellMixin(Qw.QMainWindow):
         from .notices import NoticeStack
 
         splitter = Qw.QSplitter(Qc.Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(1)
         self.notices = NoticeStack()
-        right = vbox(self._build_action_bar(), self.notices, (self._build_tabs(), 1), margins=(0, 4, 4, 0), wrap=True)
+        right = vbox(self._build_action_bar(), self.notices, (self._build_tabs(), 1), margins=(0, 0, 0, 0), spacing=0, wrap=True)
         splitter.addWidget(self._build_param_panel())
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
@@ -194,7 +195,8 @@ class ShellMixin(Qw.QMainWindow):
         self.setCentralWidget(splitter)
 
     def _build_tabs(self) -> Qw.QTabWidget:
-        self.tabs = cfg(Qw.QTabWidget(), document_mode=True)
+        self.tabs = cfg(Qw.QTabWidget(), object_name="resultTabs", document_mode=True)
+        self.tabs.tabBar().setObjectName("pageTabBar")
         self.welcome = Welcome({
             "open_csv": self._open_csv, "open_path": lambda p: self.load_csv(p, remember=True),
             "load_example": self.load_example, "scm_example": self.open_scm_example,
@@ -204,7 +206,7 @@ class ShellMixin(Qw.QMainWindow):
         self.data_summary = cfg(Qw.QLabel("Open data, or load an example from the File menu, to begin."), word_wrap=True)
         self.data_tab = cfg(DataTab(), on={"exclusionsChanged": self._set_exclusions})
         self.data_preview = self.data_tab.overview
-        self._data_parts = vbox(self.data_summary, (self.data_tab, 1), margins=(0, 0, 0, 0), wrap=True)
+        self._data_parts = vbox(self.data_summary, (self.data_tab, 1), margins=(10, 8, 10, 8), spacing=6, wrap=True)
         self.tabs.addTab(vbox((self.welcome, 1), (self._data_parts, 1), margins=(0, 0, 0, 0), wrap=True), "Data")
         for attr, title, placeholder in _RESULT_TABS:
             tab = CanvasTab(placeholder)
@@ -272,7 +274,13 @@ class ShellMixin(Qw.QMainWindow):
 
         self.assistant = AssistantDock(self)
         self.addDockWidget(Qc.Qt.DockWidgetArea.RightDockWidgetArea, self.assistant)
+        if hasattr(self, "assistant_btn"):
+            self.assistant.visibilityChanged.connect(self.assistant_btn.setChecked)
         self.assistant.hide()
+
+    def _toggle_assistant(self, show: bool | None = None) -> None:
+        want = self.assistant.isHidden() if show is None else show
+        self.show_assistant() if want else self.assistant.hide()
 
     def toggle_panel(self, show: bool | None = None) -> None:
         show = self.param_panel.isHidden() if show is None else show
@@ -284,6 +292,7 @@ class ShellMixin(Qw.QMainWindow):
         self.assistant.hide()
 
     def show_assistant(self) -> None:
+        self.assistant._refresh_context_chip()
         self.assistant.show()
         self.assistant.raise_()
         self.assistant.composer.setFocus()
@@ -291,17 +300,20 @@ class ShellMixin(Qw.QMainWindow):
     def _build_status_bar(self) -> None:
         self.progress = SmoothProgress()
         self.progress.layout().setContentsMargins(0, 0, 8, 0)
-        self.cancel_btn = make_btn("Cancel", self._abandon_task, enabled=False, tip="Abandon the running task: the UI unlocks now and the result is\ndiscarded when the background computation eventually finishes.")
+        self.cancel_btn = cfg(
+            make_btn("Cancel", self._abandon_task, enabled=False, tip="Abandon the running task: the UI unlocks now and the result is\ndiscarded when the background computation eventually finishes."),
+            style_sheet="padding: 2px 8px; font-size: 11px;",
+        )
         Qg.QShortcut(Qc.Qt.Key.Key_Escape, self).activated.connect(self._abandon_task)
         self._step_lights: dict[str, Qw.QLabel] = {}
         for key, _name in STEP_LIGHTS:
-            lbl = cfg(Qw.QLabel(), text_format=Qc.Qt.TextFormat.RichText, cursor=Qc.Qt.CursorShape.PointingHandCursor)
+            lbl = cfg(Qw.QLabel(), props={"stepLight": True}, text_format=Qc.Qt.TextFormat.RichText, cursor=Qc.Qt.CursorShape.PointingHandCursor)
             lbl.installEventFilter(self)
             self._step_lights[key] = lbl
-        lights = hbox(*self._step_lights.values(), margins=(0, 0, 6, 0), spacing=8, wrap=True)
+        lights = hbox(*self._step_lights.values(), margins=(0, 0, 4, 0), spacing=4, wrap=True)
         for w in (lights, self.cancel_btn, self.progress):
             self.statusBar().addPermanentWidget(w)
-        self._update_step_lights()
+        theme.on_theme(self, lambda _dark: self._update_step_lights())
 
     def eventFilter(self, obj, event) -> bool:
         if obj in self._step_lights.values() and (
@@ -319,8 +331,11 @@ class ShellMixin(Qw.QMainWindow):
 
     def _update_step_lights(self) -> None:
         done = {"data": self.df_raw is not None, "model": self.model is not None, **{k: k in self.results for k, _ in STEP_LIGHTS[2:]}}
+        off = LIGHT_OFF_DARK if theme.is_dark_mode() else LIGHT_OFF
         for key, name in STEP_LIGHTS:
-            cfg(self._step_lights[key], text=f'<span style="color:{LIGHT_ON if done[key] else LIGHT_OFF}">●</span> {name}', tool_tip=f"{name}: {'done' if done[key] else 'not run yet'} — click to open")
+            cfg(self._step_lights[key], text=f'<span style="color:{LIGHT_ON if done[key] else off}">●</span> {name}', tool_tip=f"{name}: {'done' if done[key] else 'not run yet'} — click to open")
+        if hasattr(self, "assistant"):
+            self.assistant._refresh_context_chip()
 
     def _rebuild_recent_menu(self) -> None:
         self.recent_menu.clear()
@@ -399,9 +414,9 @@ class ShellMixin(Qw.QMainWindow):
         dlg.open()
 
     def _build_action_bar(self) -> Qw.QWidget:
-        bar = Qw.QWidget()
-        h = FlowLayout(bar, spacing=6)
-        h.setContentsMargins(4, 0, 4, 0)
+        bar = cfg(Qw.QWidget(), object_name="workbenchBar")
+        h = FlowLayout(bar, spacing=4)
+        h.setContentsMargins(8, 5, 8, 5)
         self.panel_btn = make_btn("◀ Collapse Panel", lambda: self.toggle_panel(), tip="Fold the parameter panel away or bring it back (Ctrl+B / ⌘B).")
         h.addWidget(self.panel_btn)
         self.export_btn = make_btn("Export", enabled=False, icon="export", tip="The current tab's result table as CSV,\nor the result as a single-file HTML report.")
@@ -423,4 +438,9 @@ class ShellMixin(Qw.QMainWindow):
             h.addWidget(btn)
         set_action_icon(self.export_btn, "export")
         h.addWidget(self.export_btn)
+        self.assistant_btn = cfg(
+            make_btn("Assistant", lambda: self._toggle_assistant(), tip="Toggle the AI Assistant dock (Ctrl+Shift+A / ⇧⌘A).", icon="assistant"),
+            checkable=True,
+        )
+        h.addWidget(self.assistant_btn)
         return bar

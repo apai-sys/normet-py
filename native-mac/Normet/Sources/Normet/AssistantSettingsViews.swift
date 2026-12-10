@@ -81,8 +81,8 @@ private struct AssistantColumn: View {
             Button(L.text("Cancel", "取消"), role: .cancel) { pendingConsentPrompt = nil }
         } message: {
             Text(L.text(
-                "The assistant sends summary readings from normet's tools to \(chat.provider?.id ?? "") (\(chat.consentHostDescription(app))): table size and span, variable names and roles, fit statistics, and result summaries — along with your messages.\n\nIt does not send the raw concentration or covariate matrices.",
-                "助手将把 normet 工具读取的摘要结果发送给 \(chat.provider?.id ?? "")（\(chat.consentHostDescription(app))）：表维度与时间跨度、变量名与角色、拟合统计量、结果摘要，连同你的消息。\n\n不会发送原始浓度矩阵或协变量矩阵。"))
+                "The assistant sends summary readings from normet's tools to \(chat.provider?.id ?? "") (\(chat.consentHostDescription(app))): table size and span, variable names and roles, fit statistics, and result summaries — along with your messages.\n\nIt does not send the raw time-series rows.",
+                "助手将把 normet 工具读取的摘要结果发送给 \(chat.provider?.id ?? "")（\(chat.consentHostDescription(app))）：表维度与时间跨度、变量名与角色、拟合统计量、结果摘要，连同你的消息。\n\n不会发送原始时间序列数据行。"))
         }
         .alert(L.text("Enable Full Automatic?", "开启全自动模式？"), isPresented: $showAutoAlert) {
             Button(L.text("Choose save folder & enable…", "选择保存文件夹并开启…")) {
@@ -251,7 +251,7 @@ private struct AssistantColumn: View {
             if isServer, let c = chat.catalogue, c.ok == false, let e = c.error, !e.isEmpty {
                 Text(e).font(.caption2).foregroundStyle(Theme.warning).lineLimit(2).truncationMode(.middle)
             }
-        }.padding(.horizontal, 12).padding(.vertical, 8).background(Theme.card)
+        }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity).background(Theme.card)
     }
 
     private var overflowMenu: some View {
@@ -301,8 +301,11 @@ private struct AssistantColumn: View {
             HStack(spacing: 4) {
                 Image(systemName: "paperclip").font(.system(size: 9.5)).foregroundStyle(Theme.accent)
                 Text(chat.contextLabel(app)).font(.system(size: 11)).foregroundStyle(Theme.mutedText).lineLimit(1).truncationMode(.middle)
-            }.padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).contentShape(Rectangle())
+            }
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(L.text("Inspect attached context & privacy", "查看当前上下文与隐私边界"))
         .popover(isPresented: $showContextInspector, arrowEdge: .bottom) { AssistantContextPopover(chat: chat) }
@@ -353,7 +356,7 @@ private struct AssistantColumn: View {
                             Color.clear.frame(height: 1).id("bottom").background(
                                 GeometryReader { Color.clear.preference(key: BottomOffsetKey.self, value: $0.frame(in: .named("chatScroll")).maxY) }
                             )
-                        }.padding(.horizontal, 14).padding(.vertical, 12)
+                        }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: 820, alignment: .leading).frame(maxWidth: .infinity)
                     }
                     .coordinateSpace(name: "chatScroll")
                     .background(GeometryReader { geo in

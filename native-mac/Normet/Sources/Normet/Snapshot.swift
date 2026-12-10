@@ -132,7 +132,9 @@ enum Snapshot {
                              "wind_speed 缺失超过 5 % 的行，或目标缺口超过 10 %。"),
             bend: nil, bendSummary: nil, carriedOut: false)]
         answer.figures = [AssistantFigure(kind: "partial_dependence", title: L.text("wind_speed partial dependence", "wind_speed 部分依赖"), dataURL: demoFigurePNG(), path: nil)]
-        answer.notes = [L.text("Readings are summaries; the raw matrices stay on this machine.", "读数均为摘要；原始矩阵保留在本机。")]
+        answer.claimAudit = AssistantClaimAudit(status: "verified", checked: 3, matched: 3, flagged: [],
+                                                summary: L.text("3/3 metrics verified against inspect_data", "3/3 项指标已与 inspect_data 引擎输出核验"))
+        answer.notes = [L.text("Readings are summaries; the raw tables stay on this machine.", "读数均为摘要；原始数据表保留在本机。")]
         answer.saves = [AssistantSave(items: ["report", "results", "script", "session"],
                                       reasons: L.text("Keeps the fit, its tables and the command that made it in one folder.", "把拟合、结果表与生成它的命令保存在同一个文件夹。"),
                                       results: model.normalisedPath ?? model.runArchive ?? "")]
@@ -254,7 +256,7 @@ struct WindowCanvas: View {
                 }
                 .padding(.horizontal, Theme.pagePadding)
                 .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                .background(Theme.card)
+                .background(Theme.sidebar)
                 Rule()
                 DetailColumn(model: model)
             }

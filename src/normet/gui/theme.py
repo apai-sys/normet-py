@@ -53,10 +53,41 @@ _CHECKBOX_PATHS: dict[tuple[bool, bool, bool], str] = {}
 def _settings() -> Qc.QSettings:
     return Qc.QSettings("apai-sys", "normet-gui")
 
+def _sequoia_palette(dark: bool) -> Qg.QPalette:
+    """Build an explicit Apple Sequoia neutral QPalette so Light/Dark switches apply everywhere."""
+    t = surface_tokens(dark)
+    pal = Qg.QPalette()
+    r = Qg.QPalette.ColorRole
+    mapping = {
+        r.Window: t["canvas"], r.WindowText: t["ink"], r.Base: t["surface"], r.AlternateBase: t["surface_alt"],
+        r.ToolTipBase: t["surface"], r.ToolTipText: t["ink"], r.Text: t["ink"],
+        r.PlaceholderText: MUTED_DARK if dark else MUTED,
+        r.Button: t["surface_alt"] if dark else t["surface"], r.ButtonText: t["ink"],
+        r.Mid: "#3a3a3c" if dark else "#d1d1d6", r.Dark: "#48484a" if dark else "#aeaeb2",
+        r.Highlight: t["btn_primary_bg"], r.HighlightedText: t["btn_primary_fg"],
+        r.Link: role_color("link", dark),
+    }
+    for role, col in mapping.items():
+        pal.setColor(role, Qg.QColor(col))
+    if hasattr(r, "Accent"):
+        pal.setColor(r.Accent, Qg.QColor(t["btn_primary_bg"]))
+    return pal
+
 def is_dark_mode(app: Qw.QApplication | None = None) -> bool:
     """Whether the application is showing a dark palette now."""
     app = app or Qw.QApplication.instance()  # type: ignore[assignment]
-    return app is not None and app.palette().color(Qg.QPalette.ColorRole.Window).lightnessF() < 0.5
+    if app is None:
+        return False
+    if app.palette().color(Qg.QPalette.ColorRole.Window).lightnessF() < 0.5:
+        return True
+    hints = app.styleHints()
+    if hasattr(hints, "colorScheme"):
+        try:
+            if hints.colorScheme() == Qc.Qt.ColorScheme.Dark:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
 
 def muted_color(dark: bool | None = None) -> str:
     """Secondary-text colour for the window's theme."""
@@ -161,11 +192,44 @@ QMainWindow::separator {{ width: 1px; height: 1px; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
 QSplitter::handle:vertical {{ height: 1px; }}
 QMainWindow::separator:hover, QSplitter::handle:hover {{ background-color: {t['btn_checked_border']}; }}
+QWidget#workbenchBar {{ background-color: {t['canvas']}; border-bottom: 1px solid {t['border_subtle']}; }}
+QWidget#workbenchBar QPushButton {{ background-color: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px 8px; color: {t['ink']}; font-weight: 500; }}
+QWidget#workbenchBar QPushButton:hover {{ background-color: {t['hover']}; border-color: {t['border_subtle']}; }}
+QWidget#workbenchBar QPushButton:pressed {{ background-color: {t['pressed']}; }}
+QWidget#workbenchBar QPushButton:disabled {{ background-color: transparent; border-color: transparent; color: {t['ink_disabled']}; }}
+QWidget#workbenchBar QPushButton:checked {{ background-color: {t['surface']}; color: {t['ink']}; border-color: {t['border']}; font-weight: 600; }}
+QWidget#workbenchBar QPushButton::menu-indicator {{ subcontrol-origin: padding; subcontrol-position: right center; right: 4px; }}
+QWidget#panelRail {{ background-color: {t['canvas']}; border-right: 1px solid {t['border_subtle']}; }}
+QTabBar#panelSegmentBar {{ background-color: {t['canvas']}; border-bottom: 1px solid {t['border_subtle']}; padding: 5px 6px; }}
+QTabBar#panelSegmentBar::tab {{ background: transparent; color: {t['ink_muted']}; border: 1px solid transparent; border-radius: 6px; padding: 4px 7px; margin: 1px; font-weight: 500; }}
+QTabBar#panelSegmentBar::tab:hover {{ background-color: {t['hover']}; color: {t['ink']}; }}
+QTabBar#panelSegmentBar::tab:selected {{ background-color: {t['surface']}; color: {t['ink']}; border-color: {t['border_subtle']}; font-weight: 600; }}
+QTabWidget#resultTabs::pane {{ background: transparent; border: none; border-top: 1px solid {t['border_subtle']}; }}
+QTabBar#pageTabBar {{ background: transparent; border: none; padding: 2px 10px 0 10px; }}
+QTabBar#pageTabBar::tab {{ background: transparent; color: {t['ink_muted']}; border: none; border-bottom: 2px solid transparent; border-radius: 0px; padding: 6px 11px; margin: 0 2px 0 0; font-weight: 500; }}
+QTabBar#pageTabBar::tab:hover {{ color: {t['ink']}; background-color: {t['hover']}; border-top-left-radius: 5px; border-top-right-radius: 5px; }}
+QTabBar#pageTabBar::tab:selected {{ color: {t['ink']}; background: transparent; border-bottom: 2px solid {t['ink']}; font-weight: 600; }}
+QTabBar#pageTabBar QToolButton {{ background-color: {t['canvas']}; border: 1px solid {t['border_subtle']}; border-radius: 5px; margin: 2px; }}
+QTabBar#pageTabBar QToolButton:hover {{ background-color: {t['hover']}; }}
 {chk_rule}
 QTabWidget::pane {{ background: transparent; border: none; }}
 QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QGroupBox {{ background-color: transparent; border: none; border-top: 1px solid {t['border_subtle']}; border-radius: 0px; margin-top: 18px; padding: 8px 4px 4px 4px; font-weight: 600; }}
+QGroupBox[untitled="true"] {{ border-top: none; margin-top: 2px; padding-top: 2px; }}
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 2px; top: 2px; padding: 0 4px 0 0; color: {t['ink_muted']}; font-weight: 600; }}
+QFrame#welcomeCard {{ background-color: {t['surface']}; border: 1px solid {t['border_subtle']}; border-radius: 12px; }}
+QLabel#welcomeTitle {{ font-size: 20px; font-weight: 600; color: {t['ink']}; }}
+QLabel#welcomeLead {{ font-size: 13px; color: {t['ink_muted']}; }}
+QLabel#welcomeCardTitle {{ font-size: 13px; font-weight: 600; color: {t['ink']}; }}
+QPushButton#welcomeLink {{ background: transparent; border: none; border-radius: 6px; text-align: left; padding: 4px 6px; font-weight: 600; color: {t['ink']}; }}
+QPushButton#welcomeLink:hover {{ background-color: {t['hover']}; }}
+QPushButton#welcomeLink:disabled {{ color: {t['ink_disabled']}; font-weight: 400; }}
+QLabel#welcomeSub {{ color: {t['ink_muted']}; font-size: 11px; padding-left: 6px; }}
+QFrame#emptyStateCard {{ background-color: {t['surface']}; border: 1px solid {t['border_subtle']}; border-radius: 12px; }}
+QLabel#emptyStateBadge {{ background-color: {t['surface_subtle']}; color: {t['ink_muted']}; border-radius: 10px; font-size: 16px; }}
+QLabel#emptyStateBody {{ color: {t['ink_muted']}; font-size: 13px; padding: 2px 4px 4px 4px; }}
+QLabel[stepLight="true"] {{ font-size: 11px; color: {t['ink_muted']}; padding: 1px 4px; border-radius: 4px; }}
+QLabel[stepLight="true"]:hover {{ background-color: {t['hover']}; color: {t['ink']}; }}
 QPushButton {{ background-color: {t['control_bg']}; color: {t['ink']}; border: 1px solid {t['border']}; border-radius: 6px; padding: 4px 10px; }}
 QPushButton:hover {{ background-color: {t['surface']}; border-color: {t['ink_muted']}; }}
 QPushButton:pressed {{ background-color: {t['pressed']}; }}
@@ -197,7 +261,7 @@ QHeaderView::section {{ background-color: {t['surface_alt']}; color: {t['ink_mut
 QTabBar::tab {{ background: transparent; color: {t['ink_muted']}; border: 1px solid transparent; border-radius: 6px; padding: 4px 10px; margin: 2px 2px 2px 0; font-weight: 500; }}
 QTabBar::tab:hover {{ background-color: {t['hover']}; color: {t['ink']}; }}
 QTabBar::tab:selected {{ background-color: {t['surface']}; color: {t['ink']}; border-color: {t['border_subtle']}; font-weight: 600; }}
-QStatusBar {{ background-color: {t['canvas']}; color: {t['ink_muted']}; border-top: 1px solid {t['border_subtle']}; }}
+QStatusBar {{ background-color: {t['canvas']}; color: {t['ink_muted']}; border-top: 1px solid {t['border_subtle']}; padding: 1px 6px; font-size: 11px; }}
 QStatusBar::item {{ border: none; }}
 QMenu {{ background-color: {t['surface']}; color: {t['ink']}; border: 1px solid {t['border']}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 5px 22px 5px 12px; border-radius: 5px; }}
@@ -245,13 +309,9 @@ def on_theme(widget: Any, fn: Callable[[bool], None]) -> None:
         widget.destroyed.connect(lambda: _safe_disconnect(mgr.themeChanged, _slot))
 
 def apply_workbench_theme(widget: Any) -> None:
-    """Apply :func:`workbench_stylesheet` and neutral Sequoia highlight palette to a window."""
+    """Apply :func:`workbench_stylesheet` and neutral Sequoia palette to a window."""
     def _apply(dark: bool, w: Any = widget) -> None:
-        t = surface_tokens(dark)
-        pal = Qg.QPalette(w.palette())
-        pal.setColor(Qg.QPalette.ColorRole.Highlight, Qg.QColor(t["btn_primary_bg"]))
-        pal.setColor(Qg.QPalette.ColorRole.HighlightedText, Qg.QColor(t["btn_primary_fg"]))
-        w.setPalette(pal)
+        w.setPalette(_sequoia_palette(dark))
         w.setStyleSheet(workbench_stylesheet(dark))
 
     on_theme(widget, _apply)
@@ -361,9 +421,10 @@ class ThemeManager(Qc.QObject):
     def __init__(self, parent: Qc.QObject | None = None) -> None:
         super().__init__(parent or Qw.QApplication.instance())
         self._dark = is_dark_mode()
+        self._refreshing = False
         if (app := Qw.QApplication.instance()) is not None:
             if hasattr(hints := app.styleHints(), "colorSchemeChanged"):
-                hints.colorSchemeChanged.connect(lambda _scheme: self._check())
+                hints.colorSchemeChanged.connect(self._on_scheme_changed)
             app.installEventFilter(self)
 
     @property
@@ -371,15 +432,31 @@ class ThemeManager(Qc.QObject):
         return self._dark
 
     def eventFilter(self, watched: Qc.QObject, event: Qc.QEvent) -> bool:  # noqa: N802
-        if event.type() == Qc.QEvent.Type.ApplicationPaletteChange:
+        if event.type() == Qc.QEvent.Type.ApplicationPaletteChange and not self._refreshing:
             self._check()
         return super().eventFilter(watched, event)
 
-    def _check(self) -> None:
-        if (dark := is_dark_mode()) != self._dark:
-            self._dark = dark
+    def _on_scheme_changed(self, scheme: Any = None) -> None:
+        if scheme == Qc.Qt.ColorScheme.Dark:
+            self._apply_dark(True)
+        elif scheme == Qc.Qt.ColorScheme.Light:
+            self._apply_dark(False)
+        else:
+            self._check()
+
+    def _apply_dark(self, dark: bool) -> None:
+        if dark == self._dark:
+            return
+        self._dark = dark
+        self._refreshing = True
+        try:
             _refresh_widget_palettes()
-            self.themeChanged.emit(dark)
+        finally:
+            self._refreshing = False
+        self.themeChanged.emit(dark)
+
+    def _check(self) -> None:
+        self._apply_dark(is_dark_mode())
 
     def set_appearance(self, appearance: str) -> None:
         """Pin the window to "light", "dark", or "system"."""
@@ -391,10 +468,17 @@ class ThemeManager(Qc.QObject):
 
 def apply_stored_appearance() -> None:
     """Set the application's colour scheme from the stored View → Appearance choice."""
-    if not can_set_appearance():
+    app = Qw.QApplication.instance()
+    if app is None:
         return
-    schemes = {"system": Qc.Qt.ColorScheme.Unknown, "light": Qc.Qt.ColorScheme.Light, "dark": Qc.Qt.ColorScheme.Dark}
-    Qw.QApplication.instance().styleHints().setColorScheme(schemes[stored_appearance()])  # type: ignore[union-attr]
+    choice = stored_appearance()
+    if can_set_appearance():
+        schemes = {"system": Qc.Qt.ColorScheme.Unknown, "light": Qc.Qt.ColorScheme.Light, "dark": Qc.Qt.ColorScheme.Dark}
+        app.styleHints().setColorScheme(schemes[choice])  # type: ignore[union-attr]
+    if choice in ("light", "dark"):
+        app.setPalette(_sequoia_palette(choice == "dark"))
+    else:
+        app.setPalette(Qg.QPalette())
 
 _MANAGER: ThemeManager | None = None
 

@@ -114,52 +114,58 @@ struct DataPanel: View {
                 Text(L.text("\(j.fileName): \(j.added.count) trajectory column(s) joined on \(j.matched.formatted()) of \(j.rows.formatted()) rows (\(String(format: "%.0f", j.coverage * 100)) %)",
                             "\(j.fileName)：\(j.added.count) 个轨迹列并入 \(j.matched.formatted()) / \(j.rows.formatted()) 行 (\(String(format: "%.0f", j.coverage * 100)) %)")).font(.callout).foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 TextField(L.text("Group column", "分组列"), text: $model.metFeatureGroup)
-                    .textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 150)
-                Caption(L.text("residence", "滞留"))
-                DecimalField(label: L.text("Residence time, hours", "滞留时间（小时）"), value: $model.metFeatureTau)
-                Caption("h")
+                    .textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 148)
+                HStack(spacing: 5) {
+                    Caption(L.text("Residence", "滞留"))
+                    DecimalField(label: L.text("Residence time, hours", "滞留时间（小时）"), value: $model.metFeatureTau)
+                    Caption("h")
+                }
                 Segments(label: L.text("Temperature unit", "温度单位"), selection: $model.metFeatureTempUnit,
                          options: [("auto", L.text("auto", "自动")), ("C", "°C"), ("K", "K")])
+                Spacer(minLength: 0)
             }
             if let f = model.featureAddition, !f.added.isEmpty {
                 Text(L.text("Features added: \(f.added.joined(separator: ", "))", "已添加特征：\(f.added.joined(separator: "、"))"))
                     .font(.callout).foregroundStyle(.secondary)
             }
             if model.numericColumns.count >= 2 {
-                Rule()
-                DisclosureGroup(L.text("Calibrate meteorological errors (EIV Regression Calibration)", "校准气象测量误差（EIV 回归校准）")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            InlineColumnPicker(label: L.text("Noisy", "含噪列"), selection: $model.calMetColumn, columns: model.numericColumns)
-                            InlineColumnPicker(label: L.text("Reference", "真值参照列"), selection: $model.calRefColumn, columns: model.numericColumns)
-                            ToggleChip(text: L.text("Log-positive", "对数正值"), on: model.calLogPositive) { model.calLogPositive.toggle() }
-                            ToggleChip(text: L.text("Replace", "原地替换"), on: model.calReplace) { model.calReplace.toggle() }
-                            Spacer(minLength: 0)
-                            Button(L.text("Calibrate", "运行校准")) { Task { await model.runCalibrateMet() } }
-                                .disabled(model.calibrateMetParams() == nil || model.busy)
-                        }
-                        if !model.calSummaryText.isEmpty { MonoBlock(text: model.calSummaryText) }
-                    }.padding(.top, 6)
-                }
-                DisclosureGroup(L.text("Fuse latent BLH (Zero-Sonde RTS Kalman)", "零探空潜变量 BLH 融合（RTS 卡尔曼）")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            InlineColumnPicker(label: L.text("BLH", "BLH 列"), selection: $model.fuseBlhColumn, columns: model.numericColumns)
-                            InlineColumnPicker(label: L.text("WS", "风速"), selection: $model.fuseWsColumn, columns: model.numericColumns)
-                            InlineColumnPicker(label: L.text("Temp", "温度"), selection: $model.fuseTempColumn, columns: model.numericColumns)
-                            Caption("τ")
-                            DecimalField(label: L.text("Kalman tau, hours", "卡尔曼时标（小时）"), value: $model.fuseKalmanTau)
-                            Caption("h")
-                            ToggleChip(text: L.text("Replace", "原地替换"), on: model.fuseReplace) { model.fuseReplace.toggle() }
-                            Spacer(minLength: 0)
-                            Button(L.text("Fuse BLH", "运行融合")) { Task { await model.runFuseBlh() } }
-                                .disabled(model.fuseBlhParams() == nil || model.busy)
-                        }
-                        if !model.fuseSummaryText.isEmpty { MonoBlock(text: model.fuseSummaryText) }
-                    }.padding(.top, 6)
-                }
+                VStack(spacing: 8) {
+                    DisclosureGroup(L.text("Calibrate meteorological errors (EIV Regression Calibration)", "校准气象测量误差（EIV 回归校准）")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                InlineColumnPicker(label: L.text("Noisy", "含噪列"), selection: $model.calMetColumn, columns: model.numericColumns)
+                                InlineColumnPicker(label: L.text("Reference", "真值参照列"), selection: $model.calRefColumn, columns: model.numericColumns)
+                                ToggleChip(text: L.text("Log-positive", "对数正值"), on: model.calLogPositive) { model.calLogPositive.toggle() }
+                                ToggleChip(text: L.text("Replace", "原地替换"), on: model.calReplace) { model.calReplace.toggle() }
+                                Spacer(minLength: 0)
+                                Button(L.text("Calibrate", "运行校准")) { Task { await model.runCalibrateMet() } }
+                                    .disabled(model.calibrateMetParams() == nil || model.busy)
+                            }
+                            if !model.calSummaryText.isEmpty { MonoBlock(text: model.calSummaryText) }
+                        }.padding(.top, 8)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8).well()
+                    DisclosureGroup(L.text("Fuse latent BLH (Zero-Sonde RTS Kalman)", "零探空潜变量 BLH 融合（RTS 卡尔曼）")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                InlineColumnPicker(label: L.text("BLH", "BLH 列"), selection: $model.fuseBlhColumn, columns: model.numericColumns)
+                                InlineColumnPicker(label: L.text("WS", "风速"), selection: $model.fuseWsColumn, columns: model.numericColumns)
+                                InlineColumnPicker(label: L.text("Temp", "温度"), selection: $model.fuseTempColumn, columns: model.numericColumns)
+                                Caption("τ")
+                                DecimalField(label: L.text("Kalman tau, hours", "卡尔曼时标（小时）"), value: $model.fuseKalmanTau)
+                                Caption("h")
+                                ToggleChip(text: L.text("Replace", "原地替换"), on: model.fuseReplace) { model.fuseReplace.toggle() }
+                                Spacer(minLength: 0)
+                                Button(L.text("Fuse BLH", "运行融合")) { Task { await model.runFuseBlh() } }
+                                    .disabled(model.fuseBlhParams() == nil || model.busy)
+                            }
+                            if !model.fuseSummaryText.isEmpty { MonoBlock(text: model.fuseSummaryText) }
+                        }.padding(.top, 8)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8).well()
+                }.padding(.top, 2)
             }
             Rule()
             VStack(alignment: .leading, spacing: 8) {

@@ -287,7 +287,7 @@ struct AssistantComposerCard: View {
                 .strokeBorder(dropTargeted || composerFocused ? Theme.accent : Theme.hairline, lineWidth: dropTargeted ? 1.75 : 1).allowsHitTesting(false))
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { handleFileDrop($0) }
             .padding(.horizontal, 12).padding(.vertical, 8)
-        }.background(Theme.card)
+        }.frame(maxWidth: 820).frame(maxWidth: .infinity).background(Theme.card)
     }
 
     private var quickWorkflowCommands: [AssistantSlashCommand] {

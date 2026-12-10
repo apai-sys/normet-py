@@ -188,7 +188,7 @@ TEXTS = {
     'Dataset': '数据集', 'Active results': '当前结果', 'Target': '目标', 'No dataset open': '未打开数据集', 'a trained model is on screen': '窗口中显示已训练的模型',
     '{n0} rows': '{n0} 行', '{n0} columns': '{n0} 列', 'Provider data consent': '模型数据授权', 'Local — nothing leaves this machine': '本地运行——数据不离开本机',
     'Approved for this dataset': '当前数据集已授权', 'Will ask before sending': '首次发送前将征求授权',
-    'Summary readings only — raw concentration and uncertainty matrices never leave this machine.': '仅发送工具摘要读数——原始浓度矩阵与不确定度矩阵绝不会离开本机。', 'Revoke': '撤销',
+    'Summary readings only — raw time-series tables never leave this machine.': '仅发送工具摘要读数——原始时间序列数据表绝不会离开本机。', 'Revoke': '撤销',
     'An API model as provider:model (anthropic, openai, deepseek, gemini, lmstudio); a model hpc-agent forwards from a cluster (bede:model, csf3:model); a server of your own (name:model, its address given by Key…); or a command-line agent signed in to your own plan: Claude Code, Codex, Antigravity agy or GitHub Copilot. Add a server… names one of your own in one dialog.': '以 provider:model 形式指定的 API 模型（anthropic、openai、deepseek、gemini、lmstudio）；hpc-agent 从集群转发的模型（bede:模型、csf3:模型）；你自己的服务器（名称:模型，地址在“密钥…”里填写）；或已登录你自己订阅的命令行智能体：Claude Code、Codex、Antigravity agy 或 GitHub Copilot。“添加服务器…”可在同一个对话框中命名你自己的服务器。',
     'How hard the agent thinks: more effort is slower and spends more of your plan.': '智能体的思考强度：强度越高越慢，消耗的订阅额度也越多。', 'Key…': '密钥…',
     "Store this provider's API key in the macOS keychain (or for this session); for a server of your own, also its address.": '将此提供商的 API 密钥保存到 macOS 钥匙串（或仅本次会话）；你自己的服务器还要保存其地址。',

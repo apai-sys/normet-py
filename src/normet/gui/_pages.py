@@ -13,18 +13,19 @@ from ._widgets import cfg, vbox
 class StepPanel(Qw.QWidget):
     """Left panel organizing workflow step group boxes into top-bar pages."""
 
-    def __init__(self, pages: Sequence[tuple[str, Sequence[Qw.QGroupBox]]], least: int = 300, parent: Qw.QWidget | None = None) -> None:
+    def __init__(self, pages: Sequence[tuple[str, Sequence[Qw.QGroupBox]]], least: int = 336, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("panelRail")
         self.names, self.stack = tuple(name for name, _ in pages), Qw.QStackedWidget()
         for _, boxes in pages:
             if boxes:
                 boxes[0].setTitle("")
-            page = cfg(vbox(*boxes, stretch=True, margins=(6, 6, 6, 6), wrap=True), size_policy=(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Preferred))
+                boxes[0].setProperty("untitled", True)
+            page = cfg(vbox(*boxes, stretch=True, margins=(10, 8, 10, 10), spacing=6, wrap=True), size_policy=(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Preferred))
             self.stack.addWidget(page)
         self.scroll = cfg(Qw.QScrollArea(), widget=self.stack, widget_resizable=True, horizontal_scroll_bar_policy=Qc.Qt.ScrollBarPolicy.ScrollBarAlwaysOff, frame_shape=Qw.QScrollArea.Shape.NoFrame)
         self.bar = cfg(
-            Qw.QTabBar(), expanding=True, document_mode=True, uses_scroll_buttons=False,
-            style_sheet="QTabBar::tab { padding: 4px 4px; background: palette(window); color: palette(window-text); border: none; } QTabBar::tab:selected { background: palette(base); }",
+            Qw.QTabBar(), object_name="panelSegmentBar", expanding=True, document_mode=True, uses_scroll_buttons=False,
             on={"currentChanged": self.show_index},
         )
         for name in self.names:

@@ -7,12 +7,13 @@ import os
 from collections.abc import Callable, Sequence
 
 from PySide6 import QtCore as Qc
+from PySide6 import QtGui as Qg
 from PySide6 import QtWidgets as Qw
 
 from . import uilang
-from ._widgets import FlowLayout, cfg, hbox, vbox
+from ._widgets import FlowLayout, app_icon_path, cfg, hbox, vbox
 
-RECENT_SHOWN, CARD_WIDTH = 5, 270
+RECENT_SHOWN, CARD_WIDTH = 5, 276
 
 def _size(n: float) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
@@ -50,25 +51,23 @@ class Card(Qw.QFrame):
 
     def __init__(self, title: str, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
-        cfg(self, object_name="welcomeCard", style_sheet="#welcomeCard { border: 1px solid palette(mid); border-radius: 10px; background: palette(base); }", fixed_width=CARD_WIDTH)
-        self._lay = vbox(cfg(Qw.QLabel(title), style_sheet="font-weight: 600; font-size: 14px;"), 4, None, margins=(14, 12, 14, 12), spacing=2, parent=self)
+        cfg(self, object_name="welcomeCard", fixed_width=CARD_WIDTH)
+        self._lay = vbox(cfg(Qw.QLabel(title), object_name="welcomeCardTitle"), 6, None, margins=(16, 14, 16, 14), spacing=2, parent=self)
         self.rows: list[tuple[Qw.QPushButton, Qw.QLabel]] = []
 
     def add(self, text: str, line: str, run: Callable[[], object], tip: str = "", enabled: bool = True) -> Qw.QPushButton:
         b = cfg(
-            Qw.QPushButton(text), flat=True, cursor=Qc.Qt.CursorShape.PointingHandCursor, tool_tip=tip or text, enabled=enabled,
-            style_sheet="QPushButton { text-align: left; padding: 2px 0; font-weight: 600; color: palette(text); } QPushButton:hover { text-decoration: underline; } QPushButton:disabled { color: palette(placeholder-text); font-weight: 400; }",
+            Qw.QPushButton(text), object_name="welcomeLink", flat=True, cursor=Qc.Qt.CursorShape.PointingHandCursor, tool_tip=tip or text, enabled=enabled,
             on={"clicked": lambda _=False: run()},
         )
-        inner = CARD_WIDTH - 28
-        uilang.set_elided(b, text, inner)
-        sub = cfg(Qw.QLabel(), style_sheet="color: palette(placeholder-text); font-size: 11px;", tool_tip=line, word_wrap=True, text=line, fixed_width=inner)
+        inner = CARD_WIDTH - 32
+        uilang.set_elided(b, text, inner - 12)
+        sub = cfg(Qw.QLabel(), object_name="welcomeSub", tool_tip=line, word_wrap=True, text=line, fixed_width=inner)
         sub.ensurePolished()
-        sub.setFixedHeight(2 * sub.fontMetrics().lineSpacing())
         n = self._lay.count() - 1
         self._lay.insertWidget(n, b)
         self._lay.insertWidget(n + 1, sub)
-        self._lay.insertSpacing(n + 2, 4)
+        self._lay.insertSpacing(n + 2, 8)
         self.rows.append((b, sub))
         return b
 
@@ -78,19 +77,26 @@ class Welcome(Qw.QWidget):
     def __init__(self, actions: dict[str, Callable[..., object]], parent: Qw.QWidget | None = None):
         super().__init__(parent)
         self._actions, self.cards = actions, {}
-        title = cfg(Qw.QLabel("Start with a time series"), style_sheet="font-size:18px; font-weight:600;", alignment=Qc.Qt.AlignmentFlag.AlignCenter)
-        said = cfg(_Paragraph("Open a table of times, a pollutant and its meteorology — CSV, Excel, Parquet and more — or drop one onto the window; or start from an example below."), word_wrap=True, alignment=Qc.Qt.AlignmentFlag.AlignCenter)
+        hero_items: list[object] = []
+        pix = Qg.QPixmap(app_icon_path())
+        if not pix.isNull():
+            r = self.devicePixelRatioF()
+            pix = pix.scaled(round(52 * r), round(52 * r), Qc.Qt.AspectRatioMode.KeepAspectRatio, Qc.Qt.TransformationMode.SmoothTransformation)
+            pix.setDevicePixelRatio(r)
+            hero_items += [cfg(Qw.QLabel(), pixmap=pix, alignment=Qc.Qt.AlignmentFlag.AlignCenter), 8]
+        title = cfg(Qw.QLabel("Start with a time series"), object_name="welcomeTitle", alignment=Qc.Qt.AlignmentFlag.AlignCenter)
+        said = cfg(_Paragraph("Open a table of times, a pollutant and its meteorology — CSV, Excel, Parquet and more — or drop one onto the window; or start from an example below."), object_name="welcomeLead", word_wrap=True, alignment=Qc.Qt.AlignmentFlag.AlignCenter)
         said.setMinimumHeight(said.heightForWidth(_Paragraph.WIDEST))
         self._said = said
         self.open_btn = cfg(Qw.QPushButton("Open Data…"), props={"variant": "primary"}, on={"clicked": lambda: actions["open_csv"]()})
         btns: list[Qw.QWidget] = [self.open_btn]
         if "assistant" in actions:
-            self.ask_btn = cfg(Qw.QPushButton("Ask the Assistant"), style_sheet="padding:8px 16px;", on={"clicked": lambda: actions["assistant"]()})
+            self.ask_btn = cfg(Qw.QPushButton("Ask the Assistant"), style_sheet="padding: 7px 14px; border-radius: 7px;", on={"clicked": lambda: actions["assistant"]()})
             btns.append(self.ask_btn)
         self._cards_host = _CardsHost()
-        self._row = FlowLayout(self._cards_host, spacing=12)
+        self._row = FlowLayout(self._cards_host, spacing=14)
         self._row.setContentsMargins(0, 0, 0, 0)
-        outer = vbox(None, title, (said, 0, Qc.Qt.AlignmentFlag.AlignHCenter), 8, hbox(None, *btns, None), 20, (self._cards_host, 0, Qc.Qt.AlignmentFlag.AlignHCenter), margins=(11, 11, 11, 11), parent=self)
+        outer = vbox(None, *hero_items, title, 4, (said, 0, Qc.Qt.AlignmentFlag.AlignHCenter), 12, hbox(None, *btns, None, spacing=10), 24, (self._cards_host, 0, Qc.Qt.AlignmentFlag.AlignHCenter), margins=(20, 16, 20, 16), parent=self)
         outer.addStretch(2)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -123,5 +129,5 @@ class Welcome(Qw.QWidget):
         for c in self.cards.values():
             self._row.addWidget(c)
         self._row.invalidate()
-        self._cards_host.wanted = min(len(self.cards) * CARD_WIDTH + (len(self.cards) - 1) * 12, 3 * CARD_WIDTH + 24)
+        self._cards_host.wanted = min(len(self.cards) * CARD_WIDTH + (len(self.cards) - 1) * 14, 3 * CARD_WIDTH + 28)
         self._cards_host.updateGeometry()

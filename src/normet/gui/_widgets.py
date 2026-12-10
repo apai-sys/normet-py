@@ -27,7 +27,7 @@ RUN_BUTTON_STYLE = (
     "QPushButton:disabled { color: palette(placeholder-text); background-color: palette(button); border-color: palette(mid); }"
 )
 TOGGLE_BUTTON_STYLE = "QPushButton:checked { background-color: palette(highlight); color: palette(highlighted-text); font-weight: 600; border: 1px solid palette(highlight); }"
-ACTION_ICONS = ("export", "scm", "data", "transport")
+ACTION_ICONS = ("export", "scm", "data", "transport", "assistant")
 RESOLUTIONS: tuple[tuple[str, str | None, float], ...] = (
     ("As recorded", None, 0.0), ("Hourly", "h", 3600.0), ("Daily", "D", 86400.0),
     ("Weekly", "W", 7 * 86400.0), ("Monthly", "MS", 30.4 * 86400.0), ("Yearly", "YS", 365.25 * 86400.0),
@@ -290,6 +290,15 @@ def _draw_action_icon(p: Qg.QPainter, name: str, s: float) -> None:
         p.setBrush(p.pen().color())
         poly(8, 4.2, 10.2, 11.4, 8, 9.6, 5.8, 11.4, 8, 4.2)
         p.restore()
+    elif name == "assistant":
+        # Crisp four-point sparkle matching Apple Sequoia / cume AI glyph
+        path = Qg.QPainterPath()
+        path.moveTo(8 * s, 2.2 * s)
+        path.quadTo(8 * s, 8 * s, 13.8 * s, 8 * s)
+        path.quadTo(8 * s, 8 * s, 8 * s, 13.8 * s)
+        path.quadTo(8 * s, 8 * s, 2.2 * s, 8 * s)
+        path.quadTo(8 * s, 8 * s, 8 * s, 2.2 * s)
+        p.drawPath(path)
 
 def action_icon(name: str, dark: bool | None = None) -> Qg.QIcon:
     tint, icon = Qg.QColor("#F2F2F7" if (is_dark_mode() if dark is None else dark) else "#1C1C1E"), Qg.QIcon()
@@ -508,7 +517,13 @@ class CanvasTab(Qw.QWidget):
             self.canvas.draw_idle()
 
     def _show_placeholder(self) -> None:
-        self._layout.addWidget(cfg(Qw.QLabel(self._placeholder), alignment=Qc.Qt.AlignmentFlag.AlignCenter, wordWrap=True, styleSheet=f"color:{muted_color()};"))
+        card = cfg(Qw.QFrame(), objectName="emptyStateCard", minimumWidth=340, maximumWidth=460)
+        badge = cfg(Qw.QLabel("✦"), objectName="emptyStateBadge", alignment=Qc.Qt.AlignmentFlag.AlignCenter, fixedSize=(36, 36))
+        body = cfg(Qw.QLabel(self._placeholder), objectName="emptyStateBody", alignment=Qc.Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        body.setMinimumWidth(280)
+        vbox((badge, 0, Qc.Qt.AlignmentFlag.AlignHCenter), body, parent=card, margins=(28, 24, 28, 26), spacing=12)
+        holder = vbox(None, (card, 0, Qc.Qt.AlignmentFlag.AlignHCenter), None, margins=(24, 24, 24, 24), wrap=True)
+        self._layout.addWidget(holder, 1)
 
     def clear(self) -> None:
         import matplotlib.pyplot as plt
@@ -666,7 +681,7 @@ class SmoothProgress(Qw.QWidget):
         super().__init__(parent)
         self.bar = cfg(Qw.QProgressBar(), range=(0, 100 * self.SCALE), value=0, textVisible=False, fixedHeight=height)
         vbox(None, self.bar, None, parent=self, margins=(0, 0, 0, 0))
-        cfg(self, minimumWidth=120, maximumWidth=260)
+        cfg(self, minimumWidth=96, maximumWidth=180)
         self._shade = cfg(Qw.QGraphicsOpacityEffect(self.bar), opacity=0.0)
         self.bar.setGraphicsEffect(self._shade)
         self._moving = cfg(Qc.QPropertyAnimation(self.bar, b"value", self), easingCurve=Qc.QEasingCurve.Type.OutCubic)

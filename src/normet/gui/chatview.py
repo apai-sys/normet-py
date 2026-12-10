@@ -65,17 +65,18 @@ class Look:
 def sheet(k: Look) -> str:
     c = Qg.QColor.name
     return (
-        f"QScrollArea#chatview {{ background: {c(k.ground)}; border: none; border-radius: 10px; }}"
+        f"QScrollArea#chatview {{ background: {c(k.ground)}; border: 1px solid {c(k.border)}; border-radius: 10px; }}"
         "QScrollArea#chatview > QWidget#qt_scrollarea_viewport, QWidget#chat, QScrollArea#wide, QScrollArea#wide > QWidget > QWidget { background: transparent; border: none; }"
         f"QWidget#chat QLabel {{ color: {c(k.text)}; background: transparent; }}"
         f'QWidget#chat QLabel[tone="muted"] {{ color: {c(k.muted)}; }} QWidget#chat QLabel[tone="faint"] {{ color: {c(k.faint)}; }}'
         f'QWidget#chat QLabel[tone="ok"] {{ color: {c(k.ok)}; }} QWidget#chat QLabel[tone="warn"] {{ color: {c(k.warn)}; }} QWidget#chat QLabel[tone="error"] {{ color: {c(k.err)}; }}'
-        f'QFrame#claim_audit[status="verified"] {{ background: {c(k.ok_ground)}; border: 1px solid {c(k.ok)}; border-radius: 10px; padding: 2px 8px; }}'
-        f'QFrame#claim_audit[status="warning"] {{ background: {c(k.warn_ground)}; border: 1px solid {c(k.warn)}; border-radius: 10px; padding: 2px 8px; }}'
+        f'QFrame#claim_audit[status="verified"] {{ background: {c(k.ok_ground)}; border: 1px solid {c(k.ok)}; border-radius: 10px; padding: 2px 9px; }}'
+        f'QFrame#claim_audit[status="warning"] {{ background: {c(k.warn_ground)}; border: 1px solid {c(k.warn)}; border-radius: 10px; padding: 2px 9px; }}'
         f"QFrame#you {{ background: {c(k.bubble)}; border-radius: 12px; }} QFrame#proposal {{ background: {c(k.card)}; border: 1px solid {c(k.border)}; border-radius: 10px; }}"
         f"QFrame#trouble {{ background: {c(k.err_ground)}; border-radius: 8px; }}"
-        f'QFrame#tool {{ border-radius: 6px; }} QFrame#tool[open="true"], QFrame#tool[clickable="true"]:hover {{ background: {c(k.hover)}; }}'
-        f"QPushButton#apply {{ background: {c(k.accent)}; color: {c(k.on_accent)}; border: none; border-radius: 6px; padding: 4px 14px; font-weight: 600; }}"
+        f'QFrame#tool {{ border-radius: 7px; }} QFrame#tool[open="true"], QFrame#tool[clickable="true"]:hover {{ background: {c(k.hover)}; }}'
+        f"QPushButton#apply {{ background: {c(k.accent)}; color: {c(k.on_accent)}; border: none; border-radius: 7px; padding: 5px 14px; font-weight: 600; }}"
+        f"QPushButton#apply:hover {{ background: {c(k.accent.lighter(112) if not k.dark else k.accent.darker(108))}; }}"
         f"QPushButton#apply:disabled {{ background: {c(k.border)}; color: {c(k.muted)}; }}"
         f"QToolButton#to_end {{ background: {c(k.card if k.dark else k.ground)}; color: {c(k.text)}; border: 1px solid {c(k.border)}; border-radius: 14px; }}"
         f"QToolButton#to_end:hover {{ background: {c(k.hover)}; }}"
@@ -87,12 +88,14 @@ def sheet(k: Look) -> str:
 def composer_sheet(k: Look) -> str:
     c = Qg.QColor.name
     return (
-        f"QFrame#composer {{ background: {c(k.ground)}; border: 1px solid {c(k.border)}; border-radius: 10px; }}"
+        f"QFrame#composer {{ background: {c(k.ground)}; border: 1px solid {c(k.border)}; border-radius: 12px; }}"
         f'QFrame#composer[focus="true"] {{ border: 1px solid {c(k.accent)}; }}'
         f"QPlainTextEdit#composer_input {{ background: transparent; border: none; color: {c(k.text)}; }}"
-        f"QPushButton#composer_send {{ background: {c(k.accent)}; color: {c(k.on_accent)}; border: none; border-radius: 6px; padding: 4px 14px; font-weight: 600; }}"
-        f"QPushButton#composer_send:hover {{ background: {c(k.accent.lighter(112))}; }} QPushButton#composer_send:disabled {{ background: {c(k.border)}; color: {c(k.muted)}; }}"
-        f"QPushButton#composer_stop, QPushButton#composer_new, QToolButton#composer_slash {{ background: transparent; color: {c(k.text)}; border: 1px solid {c(k.border)}; border-radius: 6px; padding: 4px 10px; }}"
+        f"QPushButton#composer_send {{ background: {c(k.accent)}; color: {c(k.on_accent)}; border: none; border-radius: 7px; padding: 4px 14px; font-weight: 600; }}"
+        f"QPushButton#composer_send:hover {{ background: {c(k.accent.lighter(112) if not k.dark else k.accent.darker(108))}; }} QPushButton#composer_send:disabled {{ background: {c(k.border)}; color: {c(k.muted)}; }}"
+        f"QPushButton#composer_stop, QPushButton#composer_new {{ background: transparent; color: {c(k.text)}; border: 1px solid {c(k.border)}; border-radius: 7px; padding: 4px 10px; }}"
+        f"QToolButton#composer_slash {{ background: transparent; color: {c(k.text)}; border: 1px solid {c(k.border)}; border-radius: 7px; padding: 4px 18px 4px 10px; }}"
+        f"QToolButton#composer_slash::menu-indicator {{ subcontrol-origin: padding; subcontrol-position: right center; right: 5px; }}"
         f"QPushButton#composer_new:hover, QToolButton#composer_slash:hover {{ background: {c(k.hover)}; }} QPushButton#composer_stop:disabled, QPushButton#composer_new:disabled {{ color: {c(k.faint)}; }}"
     )
 
@@ -237,7 +240,7 @@ class _You(Qw.QFrame):
         super().__init__()
         self.text, self.label = text, _label(text, k, rich=False, keep=True)
         cfg(self, objectName="you")
-        vbox(self.label, parent=self, margins=(10, 6, 10, 6))
+        vbox(self.label, parent=self, margins=(12, 7, 12, 7))
         self.fit(k, room)
 
     def fit(self, k: Look, room: int) -> None:
@@ -448,7 +451,7 @@ class ChatView(Qw.QScrollArea):
     def __init__(self, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
         host = cfg(Qw.QWidget(), objectName="chat")
-        self._lay = vbox(None, parent=host, margins=(8, 8, 8, 8), spacing=8)
+        self._lay = vbox(None, parent=host, margins=(10, 10, 10, 10), spacing=10)
         cfg(self, objectName="chatview", widgetResizable=True, frameShape=Qw.QFrame.Shape.NoFrame, horizontalScrollBarPolicy=Qc.Qt.ScrollBarPolicy.ScrollBarAlwaysOff, widget=host)
         self._reply: _Reply | None = None
         try:

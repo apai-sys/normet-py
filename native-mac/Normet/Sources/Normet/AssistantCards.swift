@@ -3,12 +3,21 @@ import SwiftUI
 
 // MARK: - Shared chrome
 
-extension View {
-    func assistantCard(radius: CGFloat = 10) -> some View {
-        background(Theme.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+private struct AssistantCardSurface: ViewModifier {
+    let radius: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+
+    func body(content: Content) -> some View {
+        content
+            .background(Theme.card, in: shape)
+            .overlay(shape.strokeBorder(Theme.hairline, lineWidth: scheme == .dark ? 0.9 : 0.75))
+            .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 2.5, y: 1)
     }
+}
+
+extension View {
+    func assistantCard(radius: CGFloat = 10) -> some View { modifier(AssistantCardSurface(radius: radius)) }
     func helpAndLabel(_ text: String) -> some View { help(text).accessibilityLabel(text) }
 }
 
@@ -628,7 +637,9 @@ struct AssistantFigureCard: View {
             Button { showPreview = true } label: {
                 figureContent.frame(maxWidth: .infinity).frame(maxHeight: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .padding(4)
+                    .background(Theme.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75))
             }.buttonStyle(.plain).help(L.text("Click to inspect full figure", "点击查看大图"))
         }
         .padding(9).frame(maxWidth: .infinity, alignment: .leading).assistantCard()

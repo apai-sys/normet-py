@@ -92,18 +92,21 @@ struct Sidebar: View {
                         else { Section { ForEach(group.panels) { row($0) } } header: { Text(group.title(model.language)).foregroundStyle(Theme.mutedText) } }
                     }
                 }
-                .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 22)
+                .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 25)
                 .task(id: model.panel) { proxy.scrollTo(model.panel ?? .overview) }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Rule().padding(.bottom, 6)
-                Text(model.language.text("Table", "表格")).foregroundStyle(Theme.mutedText).font(.caption.weight(.semibold)).padding(.horizontal, 10)
-                tableRow.padding(.horizontal, 10).padding(.vertical, 4)
-                ForEach(PanelGroup.app.panels) { panel in
-                    row(panel).padding(.horizontal, 10).padding(.vertical, 5).background(selection((model.panel ?? .overview) == panel))
-                }
-            }.padding(.horizontal, 6).padding(.bottom, 10)
-        }
+            VStack(alignment: .leading, spacing: 6) {
+                Rule()
+                tableCard.padding(.horizontal, 10).padding(.top, 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(PanelGroup.app.panels) { panel in
+                        let selected = (model.panel ?? .overview) == panel
+                        row(panel).padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(selection(selected))
+                    }
+                }.padding(.horizontal, 6)
+            }.padding(.bottom, 10)
+        }.background(Theme.sidebar)
     }
 
     private func row(_ panel: Panel) -> some View {
@@ -116,23 +119,33 @@ struct Sidebar: View {
         .listRowBackground(selection(selected)).accessibilityAddTraits(selected ? .isSelected : []).id(panel)
     }
 
-    @ViewBuilder private var tableRow: some View {
-        if let table = model.table {
-            Button { model.panel = .data } label: {
-                Label {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text((table.source as NSString).lastPathComponent).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                        Text(model.language.text("\(table.rows.formatted()) rows", "\(table.rows.formatted()) 行") + (model.target.isEmpty ? "" : " · \(model.target)"))
-                            .font(.caption).foregroundStyle(Theme.mutedText).lineLimit(1)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                } icon: { Image(systemName: "tablecells.fill").foregroundStyle(Theme.accent) }
-                .contentShape(Rectangle())
+    @ViewBuilder private var tableCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Group {
+            if let table = model.table {
+                Button { model.panel = .data } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tablecells.fill").font(.system(size: 12)).foregroundStyle(Theme.accent)
+                            .frame(width: 24, height: 24).background(Theme.accentWash, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((table.source as NSString).lastPathComponent).font(.callout.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                            Text(model.language.text("\(table.rows.formatted()) rows", "\(table.rows.formatted()) 行") + (model.target.isEmpty ? "" : " · \(model.target)"))
+                                .font(.caption2).monospacedDigit().foregroundStyle(Theme.mutedText).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.padding(.horizontal, 8).padding(.vertical, 7).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(table.source)
+                .contextMenu { if let p = model.tablePath { Button(model.language.text("Show in Finder", "在访达中显示")) { revealInFinder(p) } } }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "tablecells").font(.caption).foregroundStyle(Theme.mutedText)
+                    Text(model.language.text("No table open", "尚未打开表格")).font(.caption).foregroundStyle(Theme.mutedText)
+                    Spacer(minLength: 0)
+                }.padding(.horizontal, 9).padding(.vertical, 7)
             }
-            .buttonStyle(.plain).help(table.source)
-            .contextMenu { if let p = model.tablePath { Button(model.language.text("Show in Finder", "在访达中显示")) { revealInFinder(p) } } }
-        } else {
-            Text(model.language.text("No table open", "尚未打开表格")).font(.caption).foregroundStyle(.secondary)
         }
+        .background(Theme.inset, in: shape)
+        .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 0.75).allowsHitTesting(false) }
     }
 
     private func selection(_ selected: Bool) -> some View {
@@ -170,7 +183,7 @@ struct StatusBar: View {
                     }
                 }
             }.font(.caption).padding(.horizontal, Theme.pagePadding).frame(minHeight: 30)
-        }.background(Theme.card)
+        }.background(Theme.sidebar)
     }
 }
 

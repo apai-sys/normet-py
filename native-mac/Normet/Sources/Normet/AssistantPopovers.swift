@@ -74,7 +74,7 @@ struct AssistantConnectionPopover: View {
             }
             HStack {
                 Button(L.text("Close", "关闭")) { dismiss() }; Spacer()
-                Button(L.text("Save & refresh", "保存并刷新")) { saveAndRefresh() }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button(L.text("Save & refresh", "保存并刷新")) { saveAndRefresh() }.prominent().controlSize(.small)
             }
         }
         .padding(14).frame(width: 356)
@@ -226,7 +226,7 @@ struct AssistantCustomServerSheet: View {
             HStack {
                 Button(L.text("Close", "关闭")) { dismiss() }; Spacer()
                 if saving { ProgressView().controlSize(.small) }
-                Button(L.text("Save server", "保存服务器")) { saveServer() }.buttonStyle(.borderedProminent)
+                Button(L.text("Save server", "保存服务器")) { saveServer() }.prominent()
                     .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty || address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(16).frame(width: 440)
@@ -318,8 +318,9 @@ struct AssistantHistoryPopover: View {
                 Image(systemName: "trash").font(.caption).foregroundStyle(Theme.mutedText)
             }.buttonStyle(.borderless).helpAndLabel(L.text("Delete conversation", "删除此对话"))
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(isCurrent ? Theme.accentWash.opacity(0.6) : Theme.inset.opacity(0.55), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.horizontal, 9).padding(.vertical, 7)
+        .background(isCurrent ? Theme.accentWash.opacity(0.65) : Theme.inset.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isCurrent ? Theme.accent.opacity(0.32) : Theme.hairline, lineWidth: 0.75))
     }
 }
 
@@ -363,11 +364,12 @@ struct AssistantContextPopover: View {
                     Button(L.text("Revoke", "撤销"), role: .destructive) { chat.revokeDataConsent(app) }.controlSize(.mini)
                 }
             }
-            Text(L.text("Summary readings only — raw concentration and uncertainty matrices never leave this machine.",
-                        "仅发送工具摘要读数——原始浓度矩阵与不确定度矩阵绝不会离开本机。"))
+            Text(L.text("Summary readings only — raw time-series tables never leave this machine.",
+                        "仅发送工具摘要读数——原始时间序列数据表绝不会离开本机。"))
                 .font(.caption2).foregroundStyle(Theme.mutedText).fixedSize(horizontal: false, vertical: true)
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.75))
         }.padding(12).frame(width: 340)
     }
 
