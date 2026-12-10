@@ -7,6 +7,38 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **First-principles remedies for bidirectional temperature over-adjustment (Trap 1) and
+  covariate measurement-error attenuation (Trap 3) across Python, CLI, MCP, Qt GUI and
+  the macOS native app.**
+  - `normet.analysis.mediation` adds `normalise_path_conditional` (fits all covariates,
+    resamples only pure dispersion variables from the on-manifold conditional distribution
+    `P(M_disp | M_dual)`, and reports both Estimand A preserving `T -> E -> Y` and
+    structural Estimand B with A2 kNN support diagnostics), `audit_thermal_mediation`
+    (Regression Kink Design for HDD/CDD thresholds with physical inverse-ventilation
+    nuisance controls, Andrews/Newey–West HAC inference, and optional heating-season
+    switch-date RDD), and `normalise_tracer_ratio` (algebraic elimination of physical
+    dispersion and BLH EIV via a co-emitted conservative tracer such as CO, traffic NOx,
+    or Rn-222).
+  - `normet.analysis.eiv` adds `calibrate_met_errors` (external-validation Regression
+    Calibration converting classical EIV into zero-attenuation Berkson error with daytime
+    vs. nocturnal reliability ratios and out-of-fold RMSE), `simex_deweather`
+    (model-agnostic Simulation–Extrapolation supporting additive/multiplicative errors,
+    diurnal noise multipliers, multi-reanalysis ensemble spread estimation, and linear,
+    quadratic, or Cook–Stefanski rational extrapolants), and `audit_diurnal_eiv`
+    (zero-external-data afternoon well-mixed CBL vs. nocturnal SBL trend-drift and
+    stability-proxy leakage audit).
+  - `add_met_physics_features` gains opt-in nocturnal stability and thermal-emission
+    proxies (`include_stability=True`: `nocturnal_cooling_rate`, `diurnal_temp_range`,
+    `shear_stability_proxy`, `hdd`, `cdd`; plus optional `upper_temp_col` -> `dtheta_dz`
+    and `bulk_richardson`, `net_lw_col` -> `radiative_cooling_flux`, and
+    `friction_velocity_col` -> `mechanical_mixing_scale`), leaving default outputs
+    bit-identical.
+  - Exposed via CLI (`normalise-path`, `normalise-tracer`, `audit-mediation`,
+    `calibrate-met`, `simex-deweather`, `audit-eiv`, and extended `met-features`), 6 new
+    agent/MCP tools (33 total in `toolset="all"`), Qt GUI (`path_conditional`,
+    `tracer_ratio`, `simex_eiv` engines plus File-menu mediation/EIV audits and met
+    calibration), and the macOS native app + bridge (`path`, `tracer`, `simex` engines,
+    `audit_mediation`, `audit_eiv`, and `calibrate_met`).
 - **The print view's tick labels and colour-bar size reach the CLI and
   the app.** `normet figure` gains `--tick-size` and `--tick-rotation`
   (every axis's labels, a bar's included) and `--colorbar-width-mm` /

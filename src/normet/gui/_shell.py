@@ -121,8 +121,13 @@ class ShellMixin(QMainWindow):
         act.setShortcut("Ctrl+D")
         act = fm.addAction("Add met &physics features…", self.add_met_features)
         act.setToolTip(
-            "Derive wind components, ventilation and VPD from the loaded\n"
-            "meteorology, optionally with causal ODE memory features."
+            "Derive wind components, ventilation, VPD, causal ODE memory,\n"
+            "and nocturnal stability/HDD proxies from the loaded meteorology."
+        )
+        act = fm.addAction("Calibrate &met errors (EIV)…", self.calibrate_met_dialog)
+        act.setToolTip(
+            "External-validation Regression Calibration for noisy reanalysis\n"
+            "covariates such as ERA5 BLH (normet.calibrate_met_errors)."
         )
         self.recent_menu = fm.addMenu("Open &Recent")
         self._rebuild_recent_menu()
@@ -139,6 +144,17 @@ class ShellMixin(QMainWindow):
             "After a normalisation: how much weather was removed, whether the\n"
             "meteorology still explains the residual, and the counterfactual\n"
             "separability bounds (normet.diagnose_normalisation)."
+        )
+        act = fm.addAction("Check thermal &mediation (T→E→Y)…", self._run_mediation_audit)
+        act.setToolTip(
+            "Test for non-smooth temperature-driven emissions (RKD/HDD) to detect\n"
+            "potential over-adjustment bias (normet.audit_thermal_mediation)."
+        )
+        act = fm.addAction("Check &EIV / nocturnal BLH…", self._run_eiv_audit)
+        act.setToolTip(
+            "After a normalisation: compare afternoon well-mixed anchor trends\n"
+            "against nocturnal trends to detect BLH measurement-error leakage\n"
+            "(normet.audit_diurnal_eiv)."
         )
         # The exports have one home, the action bar's Export menu (the user,
         # 2026-11-12): the result table and the report's languages side by side

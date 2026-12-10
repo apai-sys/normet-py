@@ -3812,3 +3812,96 @@ def test_assistant_history_rpcs_attachments_and_the_push_line(bridge, tmp_path, 
         time.sleep(0.02)
     assert pushed == []
     bridge.handle({"id": 13, "method": "assistant_close", "params": {"session_id": session_id}})
+
+
+def test_bridge_causal_physics_methods(
+    bridge, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bridge exposes stability proxies, mediation audit, diurnal EIV audit, and met calibration."""
+    monkeypatch.setenv("NORMET_JOBS", str(tmp_path / "jobs"))
+
+    rng = np.random.default_rng(33)
+    n = 24 * 20
+    dates = pd.date_range("2023-01-01", periods=n, freq="h")
+    hour = dates.hour.to_numpy(dtype=float)
+    t2m = 10.0 - 5.0 * np.cos(2.0 * np.pi * hour / 24.0) + rng.normal(0.0, 2.0, n)
+    ws = np.clip(3.0 + rng.normal(0.0, 0.7, n), 0.5, 9.0)
+    blh_true = np.clip(450.0 - 220.0 * np.cos(2.0 * np.pi * hour / 24.0), 60.0, 1400.0)
+    blh_obs = blh_true * np.exp(rng.normal(0.0, 0.35, n))
+    sonde = np.where((dates.hour == 0) | (dates.hour == 12), blh_true, np.nan)
+    val = np.maximum(
+        1.0, 5.0 + (20.0 + 1.5 * np.maximum(0.0, 16.0 - t2m)) * 1000.0 / (ws * blh_true)
+    )
+    src = tmp_path / "site.csv"
+    pd.DataFrame(
+        {
+            "date": dates,
+            "value": val,
+            "ws": ws,
+            "blh": blh_obs,
+            "blh_sonde": sonde,
+            "t2m": t2m,
+        }
+    ).to_csv(src, index=False)
+
+    # 1. met_features with include_stability
+    r_feat = bridge.handle(
+        {
+            "id": 101,
+            "method": "met_features",
+            "params": {"path": str(src), "include_memory": False, "include_stability": True},
+        }
+    )
+    assert r_feat["ok"], r_feat
+    assert "nocturnal_cooling_rate" in r_feat["result"]["added"]
+    assert "hdd" in r_feat["result"]["added"]
+
+    # 2. audit_mediation
+    r_med = bridge.handle(
+        {
+            "id": 102,
+            "method": "audit_mediation",
+            "params": {
+                "path": str(src),
+                "target": "value",
+                "temp_col": "t2m",
+                "dispersion_vars": ["ws", "blh"],
+            },
+        }
+    )
+    assert r_med["ok"], r_med
+    assert "Thermal Mediation Audit" in r_med["result"]["text"]
+    assert r_med["result"]["risk"] in ("low", "moderate", "high")
+
+    # 3. calibrate_met
+    r_cal = bridge.handle(
+        {
+            "id": 103,
+            "method": "calibrate_met",
+            "params": {
+                "path": str(src),
+                "met_col": "blh",
+                "reference_col": "blh_sonde",
+                "conditioning_cols": ["ws", "t2m"],
+            },
+        }
+    )
+    assert r_cal["ok"], r_cal
+    assert r_cal["result"]["output_col"] == "blh_calibrated"
+    assert Path(r_cal["result"]["path"]).exists()
+
+    # 4. audit_eiv
+    norm_csv = tmp_path / "norm.csv"
+    pd.DataFrame(
+        {"observed": val, "normalised": val}, index=pd.DatetimeIndex(dates, name="date")
+    ).to_csv(norm_csv)
+    r_eiv = bridge.handle(
+        {
+            "id": 104,
+            "method": "audit_eiv",
+            "params": {"result": str(norm_csv), "met_path": str(src)},
+        }
+    )
+    assert r_eiv["ok"], r_eiv
+    assert "Diurnal Well-Mixed Layer EIV Audit" in r_eiv["result"]["text"]
+    assert r_eiv["result"]["severity"] in ("low", "moderate", "high")

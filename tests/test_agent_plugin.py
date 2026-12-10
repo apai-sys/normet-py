@@ -346,8 +346,12 @@ def test_build_server_core_toolset_registers_only_core(monkeypatch):
     monkeypatch.setattr(m, "_sdk", lambda: (FakeServer, object, RuntimeError))
     all_tools = m.build_server(object(), toolset="all")
     core_tools = m.build_server(object(), toolset="core")
-    assert len(all_tools.names) == 27
+    assert len(all_tools.names) == 33
     assert "normet_start_world_model" in all_tools.names
+    assert "normet_start_normalise_path" in all_tools.names
+    assert "normet_start_simex_deweather" in all_tools.names
+    assert "normet_audit_mediation" in all_tools.names
+    assert "normet_audit_eiv" in all_tools.names
     assert set(core_tools.names) == set(m.CORE_TOOLS)
     assert len(core_tools.names) == 14
     with pytest.raises(ValueError):

@@ -455,7 +455,9 @@ class InputsMixin(QMainWindow):
         self.statusBar().showMessage(f"Benchmark {bench.family} scored against known truth.")
 
     def add_met_features(self) -> None:
-        """Add derived physics columns (ventilation, VPD, wind, optionally memory)."""
+        """Add derived physics columns (ventilation, VPD, wind, ODE memory, stability proxies)."""
+        from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
+
         from normet import add_met_physics_features
 
         if self.df_raw is None:
@@ -464,19 +466,35 @@ class InputsMixin(QMainWindow):
             )
             return
         has_site = "site" in self.df_raw.columns
-        answer = QMessageBox.question(
-            self,
-            "Meteorological physics features",
-            "Add the base features (wind components, ventilation, VPD)?\n\n"
-            "Also add causal ODE memory features — stagnation memory, photochemical\n"
-            "dose, wet scavenging? They need a dated record"
-            + (" and are accumulated per site.\n" if has_site else ".\n"),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Meteorological physics features")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(
+            QLabel(
+                "Derive physical features (wind u/v, ventilation ws·blh, VPD)"
+                + (" per site:" if has_site else ":")
+            )
         )
-        memory = answer == QMessageBox.StandardButton.Yes
+        mem_chk = QCheckBox("Causal ODE memory (stagnation, photochemical dose, wet scavenging)")
+        stab_chk = QCheckBox(
+            "Nocturnal stability & thermal proxies (cooling rate, DTR, shear proxy, HDD/CDD)"
+        )
+        stab_chk.setChecked(True)
+        lay.addWidget(mem_chk)
+        lay.addWidget(stab_chk)
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
         enriched = add_met_physics_features(
-            self.df_raw, include_memory=memory, group_col="site" if has_site else None
+            self.df_raw,
+            include_memory=mem_chk.isChecked(),
+            include_stability=stab_chk.isChecked(),
+            group_col="site" if has_site else None,
         )
         added = [c for c in enriched.columns if c not in self.df_raw.columns]
         if not added:
@@ -489,6 +507,96 @@ class InputsMixin(QMainWindow):
             return
         self._ingest(enriched, f"physics features (+{len(added)})")
         self.statusBar().showMessage(f"Added physics features: {', '.join(added)}.")
+
+    def calibrate_met_dialog(self) -> None:
+        """File → Calibrate met errors (EIV): Regression Calibration on the loaded table."""
+        from PySide6.QtWidgets import (
+            QCheckBox,
+            QComboBox,
+            QDialog,
+            QDialogButtonBox,
+            QFormLayout,
+            QLabel,
+            QVBoxLayout,
+        )
+
+        from normet import calibrate_met_errors
+
+        if self.df_raw is None:
+            QMessageBox.information(
+                self, "No data", "Load a table carrying both the noisy and reference columns first."
+            )
+            return
+        numeric = [c for c in self.df_raw.columns if pd.api.types.is_numeric_dtype(self.df_raw[c])]
+        if len(numeric) < 2:
+            QMessageBox.information(
+                self,
+                "Insufficient columns",
+                "Need at least two numeric columns (noisy covariate + validation reference).",
+            )
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Calibrate meteorological errors (Regression Calibration)")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(
+            QLabel(
+                "Calibrate a noisy reanalysis covariate (e.g. ERA5 blh) against a sparse "
+                "validation column (e.g. radiosonde/ceilometer BLH) to convert classical EIV "
+                "into zero-attenuation Berkson error."
+            )
+        )
+        form = QFormLayout()
+        met_combo = QComboBox()
+        met_combo.addItems(numeric)
+        if "blh" in numeric:
+            met_combo.setCurrentText("blh")
+        ref_combo = QComboBox()
+        ref_combo.addItems(numeric)
+        for cand in numeric:
+            if any(tok in cand.lower() for tok in ("sonde", "lidar", "ref", "obs", "true")):
+                ref_combo.setCurrentText(cand)
+                break
+        log_chk = QCheckBox("Calibrate in log space (strictly positive variables like BLH)")
+        log_chk.setChecked(True)
+        rep_chk = QCheckBox("Replace column in place (archive original as *_raw)")
+        form.addRow("Noisy column", met_combo)
+        form.addRow("Reference column", ref_combo)
+        form.addRow(log_chk)
+        form.addRow(rep_chk)
+        lay.addLayout(form)
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        lay.addWidget(btns)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        met_col = met_combo.currentText()
+        ref_col = ref_combo.currentText()
+        if met_col == ref_col:
+            QMessageBox.warning(self, "Calibration", "Noisy and reference columns must differ.")
+            return
+        cond = [
+            c
+            for c in numeric
+            if c not in (met_col, ref_col) and c != self.target_combo.currentText()
+        ]
+        try:
+            res = calibrate_met_errors(
+                self.df_raw,
+                met_col=met_col,
+                reference_col=ref_col,
+                conditioning_cols=cond[:8],
+                log_positive=log_chk.isChecked(),
+                replace=rep_chk.isChecked(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Calibration failed", str(exc))
+            return
+        self._ingest(res.df, f"calibrated {res.output_col}")
+        QMessageBox.information(self, "Calibration summary", res.summary())
+        self.statusBar().showMessage(f"Calibrated {met_col} -> {res.output_col}.")
 
     def load_csv(self, path: str, remember: bool = False) -> None:
         """Load the table at *path* (any file :func:`normet.io.read_time_series` reads)

@@ -186,10 +186,25 @@ struct DataPanel: View {
                 .disabled(model.sourcePath == nil || model.busy)
                 Menu {
                     Button(language.text("Physics features", "物理特征")) {
-                        Task { await model.runMetFeatures(includeMemory: false) }
+                        Task { await model.runMetFeatures(includeMemory: false, includeStability: false) }
                     }
                     Button(language.text("Physics and memory features", "物理与记忆特征")) {
-                        Task { await model.runMetFeatures(includeMemory: true) }
+                        Task { await model.runMetFeatures(includeMemory: true, includeStability: false) }
+                    }
+                    Divider()
+                    Button(
+                        language.text(
+                            "Physics + nocturnal stability & HDD proxies",
+                            "物理特征 + 夜间稳定度与供暖代理（HDD）")
+                    ) {
+                        Task { await model.runMetFeatures(includeMemory: false, includeStability: true) }
+                    }
+                    Button(
+                        language.text(
+                            "Physics + memory + stability & HDD proxies",
+                            "全量：物理 + 记忆 + 稳定度与供暖代理")
+                    ) {
+                        Task { await model.runMetFeatures(includeMemory: true, includeStability: true) }
                     }
                 } label: {
                     Label(
@@ -236,6 +251,54 @@ struct DataPanel: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             }
+            if model.numericColumns.count >= 2 {
+                Rule()
+                DisclosureGroup(
+                    language.text(
+                        "Calibrate meteorological errors (EIV Regression Calibration)",
+                        "校准气象测量误差（EIV 回归校准）")
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Picker(
+                                language.text("Noisy", "含噪列"),
+                                selection: $model.calMetColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            Picker(
+                                language.text("Reference", "真值参照列"),
+                                selection: $model.calRefColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            ToggleChip(
+                                text: language.text("Log-positive", "对数正值"),
+                                on: model.calLogPositive
+                            ) { model.calLogPositive.toggle() }
+                            ToggleChip(
+                                text: language.text("Replace", "原地替换"),
+                                on: model.calReplace
+                            ) { model.calReplace.toggle() }
+                            Spacer(minLength: 0)
+                            Button(language.text("Calibrate", "运行校准")) {
+                                Task { await model.runCalibrateMet() }
+                            }
+                            .disabled(model.calibrateMetParams() == nil || model.busy)
+                        }
+                        if !model.calSummaryText.isEmpty {
+                            MonoBlock(text: model.calSummaryText)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+            }
             HStack(spacing: 8) {
                 TextField(
                     language.text("Group column", "分组列"),
@@ -269,6 +332,54 @@ struct DataPanel: View {
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            }
+            if model.numericColumns.count >= 2 {
+                Rule()
+                DisclosureGroup(
+                    language.text(
+                        "Calibrate meteorological errors (EIV Regression Calibration)",
+                        "校准气象测量误差（EIV 回归校准）")
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Picker(
+                                language.text("Noisy", "含噪列"),
+                                selection: $model.calMetColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            Picker(
+                                language.text("Reference", "真值参照列"),
+                                selection: $model.calRefColumn
+                            ) {
+                                Text("—").tag("")
+                                ForEach(model.numericColumns, id: \.self) { Text($0).tag($0) }
+                            }
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                            ToggleChip(
+                                text: language.text("Log-positive", "对数正值"),
+                                on: model.calLogPositive
+                            ) { model.calLogPositive.toggle() }
+                            ToggleChip(
+                                text: language.text("Replace", "原地替换"),
+                                on: model.calReplace
+                            ) { model.calReplace.toggle() }
+                            Spacer(minLength: 0)
+                            Button(language.text("Calibrate", "运行校准")) {
+                                Task { await model.runCalibrateMet() }
+                            }
+                            .disabled(model.calibrateMetParams() == nil || model.busy)
+                        }
+                        if !model.calSummaryText.isEmpty {
+                            MonoBlock(text: model.calSummaryText)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
             }
             Rule()
             VStack(alignment: .leading, spacing: 8) {

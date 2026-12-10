@@ -4222,12 +4222,26 @@ def _met_features(params: dict[str, Any]) -> dict[str, Any]:
     path = str(params["path"])
     frame = _read_table(path)
     before = [str(c) for c in frame.columns]
+    extra_kw: dict[str, Any] = {}
+    if params.get("include_stability"):
+        extra_kw["include_stability"] = True
+    if params.get("upper_temp_col"):
+        extra_kw["upper_temp_col"] = str(params["upper_temp_col"])
+    if params.get("upper_height_m") is not None:
+        extra_kw["upper_height_m"] = float(params["upper_height_m"])
+    if params.get("net_lw_col"):
+        extra_kw["net_lw_col"] = str(params["net_lw_col"])
+    if params.get("heating_base_c") is not None:
+        extra_kw["heating_base_c"] = float(params["heating_base_c"])
+    if params.get("cooling_base_c") is not None:
+        extra_kw["cooling_base_c"] = float(params["cooling_base_c"])
     enriched = add_met_physics_features(
         frame,
         include_memory=bool(params.get("include_memory")),
         residence_tau_hours=float(params.get("residence_tau_hours", 12.0)),
         group_col=(str(params["group_col"]) if params.get("group_col") else None),
         temp_unit=str(params.get("temp_unit") or "auto"),
+        **extra_kw,
     )
     added = [str(c) for c in enriched.columns if str(c) not in before]
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -4239,6 +4253,7 @@ def _met_features(params: dict[str, Any]) -> dict[str, Any]:
             "source": os.path.abspath(path),
             "added": added,
             "include_memory": bool(params.get("include_memory")),
+            "include_stability": bool(params.get("include_stability")),
             "residence_tau_hours": float(params.get("residence_tau_hours", 12.0)),
             "rows": int(len(enriched)),
         },
@@ -4344,6 +4359,122 @@ def _diagnose(params: dict[str, Any]) -> dict[str, Any]:
         "wrf_linear": float(diag.wrf_linear),
         "wrf_nonlinear": None if diag.wrf_nonlinear is None else float(diag.wrf_nonlinear),
         "warnings": [str(w) for w in diag.warnings],
+    }
+
+
+def _audit_mediation(params: dict[str, Any]) -> dict[str, Any]:
+    """RKD/HDD/RDD thermal mediation audit (T -> E -> Y over-adjustment risk)."""
+    from normet import audit_thermal_mediation
+
+    path = str(params["path"])
+    frame = _read_table(path)
+    target = str(params["target"])
+    temp_col = str(params.get("temp_col") or "t2m")
+    disp = _split_list(params.get("dispersion_vars")) or None
+    switch_dates = _split_list(params.get("switch_dates")) or None
+    res = audit_thermal_mediation(
+        frame,
+        target=target,
+        temp_col=temp_col,
+        dispersion_vars=disp,
+        heating_base_c=(
+            float(params["heating_base_c"]) if params.get("heating_base_c") is not None else None
+        ),
+        include_warm_kink=bool(params.get("include_warm_kink")),
+        cooling_base_c=float(params.get("cooling_base_c", 24.0)),
+        smooth_degree=int(params.get("smooth_degree", 1)),
+        log_transform=bool(params.get("log_transform", True)),
+        switch_dates=switch_dates,
+        rdd_window_days=float(params.get("rdd_window_days", 14.0)),
+    )
+    data = {k: (_finite_json(v) if isinstance(v, float) else v) for k, v in res.to_dict().items()}
+    return {
+        "text": res.summary(),
+        "risk": res.over_adjustment_risk,
+        "heating_base_c": _finite_json(res.heating_base_c),
+        "heating_kink_p_value": _finite_json(res.heating_kink_p_value),
+        "hdd_variance_share": _finite_json(res.hdd_variance_share),
+        "warnings": [str(w) for w in res.warnings],
+        "data": data,
+    }
+
+
+def _audit_eiv(params: dict[str, Any]) -> dict[str, Any]:
+    """Diurnal well-mixed layer EIV leakage audit (afternoon CBL vs. nocturnal SBL)."""
+    import pandas as pd
+
+    from normet import audit_diurnal_eiv
+
+    result_path = str(params["result"])
+    df_norm = pd.read_csv(result_path, index_col=0, parse_dates=True)
+    met_path = params.get("met_path")
+    df_met = _read_table(str(met_path)) if met_path else None
+    proxies = _split_list(params.get("stability_proxy_cols")) or None
+    res = audit_diurnal_eiv(
+        df_norm,
+        df_met,
+        normalised_col=str(params.get("normalised_col") or "normalised"),
+        observed_col=str(params.get("observed_col") or "observed"),
+        stability_proxy_cols=proxies,
+        blh_col=str(params.get("blh_col") or "blh"),
+        ws_col=str(params.get("ws_col") or "ws"),
+        temp_col=str(params.get("temp_col") or "t2m"),
+    )
+    data = {k: (_finite_json(v) if isinstance(v, float) else v) for k, v in res.to_dict().items()}
+    return {
+        "text": res.summary(),
+        "severity": res.severity,
+        "trend_day_anchor_per_year": _finite_json(res.trend_day_anchor_per_year),
+        "trend_night_per_year": _finite_json(res.trend_night_per_year),
+        "night_proxy_leakage_r2": _finite_json(res.night_proxy_leakage_r2),
+        "day_proxy_leakage_r2": _finite_json(res.day_proxy_leakage_r2),
+        "warnings": [str(w) for w in res.warnings],
+        "data": data,
+    }
+
+
+def _calibrate_met(params: dict[str, Any]) -> dict[str, Any]:
+    """External-validation Regression Calibration for noisy reanalysis covariates."""
+    from normet import calibrate_met_errors
+
+    path = str(params["path"])
+    frame = _read_table(path)
+    ref_path = params.get("reference_path")
+    ref_df = _read_table(str(ref_path)) if ref_path else None
+    cond_cols = _split_list(params.get("conditioning_cols")) or None
+    res = calibrate_met_errors(
+        frame,
+        met_col=str(params.get("met_col") or "blh"),
+        reference_col=(str(params["reference_col"]) if params.get("reference_col") else None),
+        reference_df=ref_df,
+        conditioning_cols=cond_cols,
+        log_positive=bool(params.get("log_positive", True)),
+        model_type=str(params.get("model_type") or "ridge"),
+        output_col=(str(params["output_col"]) if params.get("output_col") else None),
+        replace=bool(params.get("replace", False)),
+    )
+    stem = os.path.splitext(os.path.basename(path))[0]
+    out = _beside_result(
+        os.path.join(jobs().home, "calibrated"),
+        stem,
+        res.df,
+        {
+            "source": os.path.abspath(path),
+            "met_col": res.met_col,
+            "reference_col": res.reference_col,
+            "output_col": res.output_col,
+            "rows": int(len(res.df)),
+        },
+    )
+    data = {k: (_finite_json(v) if isinstance(v, float) else v) for k, v in res.to_dict().items()}
+    return {
+        "path": out,
+        "source": path,
+        "output_col": res.output_col,
+        "rows": int(len(res.df)),
+        "text": res.summary(),
+        "warnings": [str(w) for w in res.warnings],
+        "data": data,
     }
 
 
@@ -5009,6 +5140,9 @@ def _info(_params: dict[str, Any]) -> dict[str, Any]:
             "trend",
             "trend-breaks",
             "diagnose",
+            "audit_mediation",
+            "audit_eiv",
+            "calibrate_met",
             "rolling",
             "pdp",
             "chronos-pdp",
@@ -5137,6 +5271,9 @@ ASYNC_METHODS = frozenset(
         "trend_breaks",
         "multiscale",
         "diagnose",
+        "audit_mediation",
+        "audit_eiv",
+        "calibrate_met",
         "network",
         "embed_sites",
         "save_estimator",
@@ -5178,6 +5315,9 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "met_features": _met_features,
     "multiscale": _multiscale,
     "diagnose": _diagnose,
+    "audit_mediation": _audit_mediation,
+    "audit_eiv": _audit_eiv,
+    "calibrate_met": _calibrate_met,
     "rolling": _rolling,
     "world_rollout": _world_rollout,
     "world_benchmark": _world_benchmark,

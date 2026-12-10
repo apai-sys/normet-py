@@ -443,6 +443,217 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
         )
 
     @tool
+    def normet_start_normalise_path(
+        target: str,
+        dispersion_vars: list[str],
+        thermal_vars: list[str],
+        example: str | None = None,
+        data: str | None = None,
+        activity_vars: list[str] | None = None,
+        method: str | None = None,
+        backend: str | None = None,
+        conditional_k: int | None = None,
+        stratify_by: list[str] | None = None,
+        n_samples: int | None = None,
+        log_transform: bool = False,
+        paired: bool = False,
+        compute_full_reference: bool = True,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Start a job: conditional path-specific deweathering P(M_disp | M_dual) that
+        fits all covariates but resamples only pure dispersion variables conditionally on
+        thermal/radiative variables, preserving T -> E -> Y emissions (Estimand A) while
+        also reporting structural Estimand B. Writes path_normalised.csv; poll normet_job_status."""
+        return t.start_normalise_path(
+            target,
+            dispersion_vars,
+            thermal_vars,
+            data=data,
+            example=example,
+            activity_vars=activity_vars,
+            method=method,
+            backend=backend,
+            conditional_k=conditional_k,
+            stratify_by=stratify_by,
+            n_samples=n_samples,
+            log_transform=log_transform,
+            paired=paired,
+            compute_full_reference=compute_full_reference,
+            seed=seed,
+            label=label,
+        )
+
+    @tool
+    def normet_start_normalise_tracer(
+        target: str,
+        tracer_col: str,
+        example: str | None = None,
+        data: str | None = None,
+        target_bg: str | float | None = None,
+        tracer_bg: str | float | None = None,
+        bg_quantile: float | None = None,
+        min_tracer_excess: float | None = None,
+        reference_excess: str | float | None = None,
+        chem_vars: list[str] | None = None,
+        dispersion_vars: list[str] | None = None,
+        label: str = "",
+    ) -> str:
+        """Start a job: algebraic dispersion elimination using a co-emitted conservative
+        tracer ratio (CO, traffic NOx, or Rn-222), cancelling physical dilution and BLH
+        measurement errors without fitting a dispersion model. Writes tracer_normalised.csv."""
+        return t.start_normalise_tracer(
+            target,
+            tracer_col,
+            data=data,
+            example=example,
+            target_bg=target_bg,
+            tracer_bg=tracer_bg,
+            bg_quantile=bg_quantile,
+            min_tracer_excess=min_tracer_excess,
+            reference_excess=reference_excess,
+            chem_vars=chem_vars,
+            dispersion_vars=dispersion_vars,
+            label=label,
+        )
+
+    @tool
+    def normet_start_simex_deweather(
+        target: str,
+        covariates: list[str],
+        noise_sd: dict[str, float] | None = None,
+        reanalysis_cols: dict[str, list[str]] | None = None,
+        example: str | None = None,
+        data: str | None = None,
+        noise_mode: str | None = None,
+        diurnal_night_multiplier: float | None = None,
+        lambdas: list[float] | None = None,
+        n_sim: int | None = None,
+        extrapolant: str | None = None,
+        trend_estimator: str | None = None,
+        method: str | None = None,
+        backend: str | None = None,
+        n_samples: int | None = None,
+        log_transform: bool = False,
+        paired: bool = False,
+        seed: int | None = None,
+        label: str = "",
+    ) -> str:
+        """Start a job: model-agnostic SIMEX Errors-in-Variables debiasing for noisy
+        reanalysis covariates (e.g. ERA5 nocturnal BLH). Accepts explicit noise_sd or
+        multi-reanalysis replicate columns. Writes simex_normalised.csv and simex_curve.csv."""
+        return t.start_simex_deweather(
+            target,
+            covariates,
+            noise_sd=noise_sd,
+            reanalysis_cols=reanalysis_cols,
+            data=data,
+            example=example,
+            noise_mode=noise_mode,
+            diurnal_night_multiplier=diurnal_night_multiplier,
+            lambdas=lambdas,
+            n_sim=n_sim,
+            extrapolant=extrapolant,
+            trend_estimator=trend_estimator,
+            method=method,
+            backend=backend,
+            n_samples=n_samples,
+            log_transform=log_transform,
+            paired=paired,
+            seed=seed,
+            label=label,
+        )
+
+    @tool
+    def normet_audit_mediation(
+        target: str,
+        example: str | None = None,
+        data: str | None = None,
+        temp_col: str = "t2m",
+        dispersion_vars: list[str] | None = None,
+        heating_base_c: float | None = None,
+        include_warm_kink: bool = False,
+        cooling_base_c: float = 24.0,
+        smooth_degree: int = 1,
+        log_transform: bool = False,
+        switch_dates: list[str] | None = None,
+        rdd_window_days: float = 14.0,
+    ) -> str:
+        """Test for temperature-driven emissions (T -> E -> Y) via Regression Kink Design
+        (HDD/CDD slope kink) and optional heating switch-date RDD with HAC standard errors.
+        Synchronous diagnostic (not a background job)."""
+        return t.audit_mediation(
+            target,
+            data=data,
+            example=example,
+            temp_col=temp_col,
+            dispersion_vars=dispersion_vars,
+            heating_base_c=heating_base_c,
+            include_warm_kink=include_warm_kink,
+            cooling_base_c=cooling_base_c,
+            smooth_degree=smooth_degree,
+            log_transform=log_transform,
+            switch_dates=switch_dates,
+            rdd_window_days=rdd_window_days,
+        )
+
+    @tool
+    def normet_audit_eiv(
+        path: str,
+        met_path: str | None = None,
+        normalised_col: str = "normalised",
+        observed_col: str = "observed",
+        stability_proxy_cols: list[str] | None = None,
+        blh_col: str = "blh",
+        ws_col: str = "ws",
+        temp_col: str = "t2m",
+        day_hours: list[int] | None = None,
+        night_hours: list[int] | None = None,
+    ) -> str:
+        """Audit nocturnal boundary-layer EIV leakage without external soundings by
+        comparing afternoon convective-boundary-layer anchor trends against nocturnal
+        trends and stability-proxy residual leakage. Synchronous diagnostic."""
+        return t.audit_eiv(
+            path,
+            met_path=met_path,
+            normalised_col=normalised_col,
+            observed_col=observed_col,
+            stability_proxy_cols=stability_proxy_cols,
+            blh_col=blh_col,
+            ws_col=ws_col,
+            temp_col=temp_col,
+            day_hours=day_hours,
+            night_hours=night_hours,
+        )
+
+    @tool
+    def normet_calibrate_met(
+        input_path: str,
+        met_col: str = "blh",
+        reference_col: str | None = None,
+        reference_path: str | None = None,
+        conditioning_cols: list[str] | None = None,
+        model_type: str = "ridge",
+        log_positive: bool = True,
+        replace: bool = False,
+        out_path: str | None = None,
+    ) -> str:
+        """Calibrate noisy reanalysis covariates via external-validation Regression
+        Calibration (converting Classical EIV into Berkson error) and report daytime vs.
+        nocturnal reliability ratios and out-of-fold RMSE. Synchronous tool."""
+        return t.calibrate_met(
+            input_path,
+            met_col=met_col,
+            reference_col=reference_col,
+            reference_path=reference_path,
+            conditioning_cols=conditioning_cols,
+            model_type=model_type,
+            log_positive=log_positive,
+            replace=replace,
+            out_path=out_path,
+        )
+
+    @tool
     def normet_start_world_model(
         targets: list[str],
         met_vars: list[str],
@@ -937,7 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
         "--toolset",
         choices=("all", "core"),
         default="all",
-        help="Tools to expose: 'all' (27) or 'core' (14, the standard de-weathering workflow).",
+        help="Tools to expose: 'all' (33) or 'core' (14, the standard de-weathering workflow).",
     )
     p.add_argument(
         "--transport",

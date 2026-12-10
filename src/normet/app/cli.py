@@ -3702,6 +3702,498 @@ def _build_cli() -> Any:
             _save_table(res.precursors.reset_index(), Path(cfg["precursors_out"]))
         click.echo(f"[normalise-regime] wrote {cfg['out_path']}")
 
+    # ---- normalise-path (conditional path-specific deweathering, Trap 1) ----
+    @cli.command("normalise-path")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target pollutant column.")
+    @click.option(
+        "--dispersion-vars",
+        "dispersion_vars",
+        required=False,
+        help="Comma-separated pure dispersion covariates to resample (e.g. ws,wd,blh).",
+    )
+    @click.option(
+        "--thermal-vars",
+        "thermal_vars",
+        required=False,
+        help="Comma-separated bidirectional thermal/radiative covariates held fixed (e.g. t2m,ssrd).",
+    )
+    @click.option(
+        "--activity-vars",
+        "activity_vars",
+        default=None,
+        help="Optional comma-separated front-door activity mediators held fixed in both estimands.",
+    )
+    @click.option(
+        "--method",
+        type=click.Choice(["standard", "crossfit", "dml"]),
+        default=None,
+        help="Normalisation engine (default standard).",
+    )
+    @click.option("--backend", default=None, help="Regression backend (default lightgbm).")
+    @click.option("--model-config", "model_config", default=None)
+    @click.option("--conditional-k", "conditional_k", type=int, default=None)
+    @click.option("--stratify-by", "stratify_by", default=None)
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--log-transform", "log_transform", is_flag=True, default=None)
+    @click.option(
+        "--back-transform",
+        "back_transform",
+        type=click.Choice(["arithmetic", "geometric", "smearing"]),
+        default=None,
+    )
+    @click.option("--paired", is_flag=True, default=None)
+    @click.option("--no-full-reference", "no_full_reference", is_flag=True, default=None)
+    @click.option("--cutoff-days", "cutoff_days", type=float, default=None)
+    @click.option("--n-splits", "n_splits", type=int, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--summary-out", "summary_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def normalise_path_cmd(input: Path, **opts: Any) -> None:
+        """Path-specific conditional deweathering preserving T -> E -> Y (``normalise_path_conditional``)."""
+        from .. import normalise_path_conditional
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        disp = _split_csv(cfg.get("dispersion_vars"))
+        therm = _split_csv(cfg.get("thermal_vars"))
+        if not disp:
+            raise click.UsageError("--dispersion-vars is required.")
+        if not therm:
+            raise click.UsageError("--thermal-vars is required.")
+        df = _load_table(input)
+        res = normalise_path_conditional(
+            df,
+            target=target,
+            dispersion_vars=disp,
+            thermal_vars=therm,
+            activity_vars=_split_csv(cfg.get("activity_vars")),
+            method=cfg.get("method") or "standard",
+            backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
+            conditional_k=int(cfg["conditional_k"])
+            if cfg.get("conditional_k") is not None
+            else None,
+            stratify_by=_split_csv(cfg.get("stratify_by")),
+            n_samples=_cfg_int(cfg, "n_samples", 200),
+            log_transform=bool(cfg.get("log_transform")),
+            back_transform=cfg.get("back_transform") or "arithmetic",
+            paired=bool(cfg.get("paired")),
+            compute_full_reference=not bool(cfg.get("no_full_reference")),
+            cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            seed=_cfg_int(cfg, "seed", 7_654_321),
+        )
+        _save_table(res.df.reset_index(), Path(cfg["out_path"]))
+        if cfg.get("summary_out"):
+            Path(cfg["summary_out"]).write_text(res.summary() + "\n", encoding="utf-8")
+        click.echo(f"[normalise-path] wrote {cfg['out_path']}")
+        click.echo(res.summary())
+
+    # ---- normalise-tracer (conservative co-emitted tracer ratio, Trap 1 & 3) ----
+    @cli.command("normalise-tracer")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target pollutant column.")
+    @click.option(
+        "--tracer",
+        "tracer_col",
+        required=False,
+        help="Conservative tracer column (e.g. CO, Rn222).",
+    )
+    @click.option(
+        "--target-bg",
+        "target_bg",
+        default=None,
+        help="Numeric background or 'quantile' / 'rolling_quantile'.",
+    )
+    @click.option(
+        "--tracer-bg",
+        "tracer_bg",
+        default=None,
+        help="Numeric background or 'quantile' / 'rolling_quantile'.",
+    )
+    @click.option("--bg-quantile", "bg_quantile", type=float, default=None)
+    @click.option("--bg-window-days", "bg_window_days", type=float, default=None)
+    @click.option("--min-tracer-excess", "min_tracer_excess", type=float, default=None)
+    @click.option(
+        "--reference-excess", "reference_excess", default=None, help="Numeric, 'median', or 'mean'."
+    )
+    @click.option(
+        "--chem-vars",
+        "chem_vars",
+        default=None,
+        help="Optional comma-separated chemistry covariates.",
+    )
+    @click.option(
+        "--dispersion-vars",
+        "dispersion_vars",
+        default=None,
+        help="Optional dispersion columns to audit WRF.",
+    )
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def normalise_tracer_cmd(input: Path, **opts: Any) -> None:
+        """Algebraic dispersion elimination via co-emitted conservative tracer ratio."""
+        from .. import normalise_tracer_ratio
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        tracer_col = _require_option(cfg, "tracer_col", "--tracer")
+
+        def _parse_bg(val: Any, default: str = "quantile") -> float | str:
+            if val is None or str(val).strip() == "":
+                return default
+            s = str(val).strip()
+            if s in ("quantile", "rolling_quantile"):
+                return s
+            return float(s)
+
+        ref_raw = cfg.get("reference_excess")
+        ref_val: float | str = "median"
+        if ref_raw is not None and str(ref_raw).strip() != "":
+            rs = str(ref_raw).strip()
+            ref_val = rs if rs in ("median", "mean") else float(rs)
+
+        df = _load_table(input)
+        res = normalise_tracer_ratio(
+            df,
+            target=target,
+            tracer_col=tracer_col,
+            target_bg=_parse_bg(cfg.get("target_bg")),
+            tracer_bg=_parse_bg(cfg.get("tracer_bg")),
+            bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
+            bg_window_days=_cfg_float(cfg, "bg_window_days", 30.0),
+            min_tracer_excess=(
+                float(cfg["min_tracer_excess"])
+                if cfg.get("min_tracer_excess") is not None
+                else None
+            ),
+            reference_tracer_excess=ref_val,
+            chem_vars=_split_csv(cfg.get("chem_vars")),
+            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
+        )
+        _save_table(res.df.reset_index(), Path(cfg["out_path"]))
+        click.echo(f"[normalise-tracer] wrote {cfg['out_path']}")
+        click.echo(res.summary())
+
+    # ---- audit-mediation (RKD / HDD / switch-date RDD audit, Trap 1) ----
+    @cli.command("audit-mediation")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target column (raw or dispersion-normalised).")
+    @click.option("--temp-col", "temp_col", default=None, help="Temperature column (default t2m).")
+    @click.option(
+        "--dispersion-vars",
+        "dispersion_vars",
+        default=None,
+        help="Dispersion controls (e.g. ws,blh).",
+    )
+    @click.option(
+        "--heating-base",
+        "heating_base",
+        type=float,
+        default=None,
+        help="Heating balance point (C).",
+    )
+    @click.option("--include-warm-kink", "include_warm_kink", is_flag=True, default=None)
+    @click.option("--cooling-base", "cooling_base", type=float, default=None)
+    @click.option("--smooth-degree", "smooth_degree", type=click.Choice(["1", "2"]), default=None)
+    @click.option("--log-transform", "log_transform", is_flag=True, default=None)
+    @click.option(
+        "--switch-dates",
+        "switch_dates",
+        default=None,
+        help="Comma-separated YYYY-MM-DD heating switch dates.",
+    )
+    @click.option("--rdd-window-days", "rdd_window_days", type=float, default=None)
+    @click.option("--json-out", "json_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def audit_mediation_cmd(input: Path, **opts: Any) -> None:
+        """Audit temperature-driven emission mediation (T -> E -> Y) via RKD/HDD/RDD."""
+        import json
+
+        from .. import audit_thermal_mediation
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        df = _load_table(input)
+        res = audit_thermal_mediation(
+            df,
+            target=target,
+            temp_col=cfg.get("temp_col") or "t2m",
+            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
+            heating_base_c=(
+                float(cfg["heating_base"]) if cfg.get("heating_base") is not None else None
+            ),
+            include_warm_kink=bool(cfg.get("include_warm_kink")),
+            cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0),
+            smooth_degree=int(cfg["smooth_degree"]) if cfg.get("smooth_degree") is not None else 1,
+            log_transform=bool(cfg.get("log_transform")),
+            switch_dates=_split_csv(cfg.get("switch_dates")),
+            rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0),
+        )
+        out_p = Path(cfg["out_path"])
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if out_p.suffix.lower() == ".json":
+            out_p.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        else:
+            out_p.write_text(res.summary() + "\n", encoding="utf-8")
+        if cfg.get("json_out"):
+            jp = Path(cfg["json_out"])
+            jp.parent.mkdir(parents=True, exist_ok=True)
+            jp.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        click.echo(f"[audit-mediation] → {out_p}")
+        click.echo(res.summary())
+
+    # ---- calibrate-met (external-validation Regression Calibration, Trap 3) ----
+    @cli.command("calibrate-met")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--met-col", "met_col", default="blh", help="Noisy meteorological column to calibrate."
+    )
+    @click.option(
+        "--reference-col", "reference_col", default=None, help="Ground-truth validation column."
+    )
+    @click.option(
+        "--reference-file",
+        "reference_file",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Optional separate CSV/Parquet table carrying reference measurements.",
+    )
+    @click.option(
+        "--conditioning-cols",
+        "conditioning_cols",
+        default=None,
+        help="Auxiliary conditioning predictors.",
+    )
+    @click.option(
+        "--model-type", "model_type", type=click.Choice(["ridge", "lightgbm"]), default="ridge"
+    )
+    @click.option("--no-log-positive", "no_log_positive", is_flag=True, default=False)
+    @click.option(
+        "--replace", is_flag=True, default=False, help="Replace met-col in place (archiving *_raw)."
+    )
+    @click.option("--output-col", "output_col", default=None)
+    @click.option("--summary-out", "summary_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    def calibrate_met_cmd(
+        input: Path,
+        met_col: str,
+        reference_col: str | None,
+        reference_file: Path | None,
+        conditioning_cols: str | None,
+        model_type: str,
+        no_log_positive: bool,
+        replace: bool,
+        output_col: str | None,
+        summary_out: Path | None,
+        out_path: Path,
+    ) -> None:
+        """Calibrate noisy reanalysis covariates via Regression Calibration (Classical -> Berkson)."""
+        import json
+
+        from .. import calibrate_met_errors
+
+        df = _load_table(input)
+        ref_df = _load_table(reference_file) if reference_file is not None else None
+        res = calibrate_met_errors(
+            df,
+            met_col=met_col,
+            reference_col=reference_col,
+            reference_df=ref_df,
+            conditioning_cols=_split_csv(conditioning_cols),
+            log_positive=not no_log_positive,
+            model_type=model_type,
+            output_col=output_col,
+            replace=replace,
+        )
+        _save_table(res.df, out_path)
+        if summary_out is not None:
+            summary_out.parent.mkdir(parents=True, exist_ok=True)
+            summary_out.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        click.echo(f"[calibrate-met] wrote {out_path}")
+        click.echo(res.summary())
+
+    # ---- simex-deweather (model-agnostic SIMEX EIV debiasing, Trap 3) ----
+    @cli.command("simex-deweather")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option("--target", required=False, help="Target pollutant column.")
+    @click.option("--covariates", required=False, help="Comma-separated covariates.")
+    @click.option(
+        "--noise-sd",
+        "noise_sd",
+        default=None,
+        help="JSON mapping of noisy covariate to error SD, e.g. '{\"blh\": 0.35}'.",
+    )
+    @click.option(
+        "--reanalysis-cols",
+        "reanalysis_cols",
+        default=None,
+        help="JSON mapping of noisy covariate to replicate columns for automatic spread estimation.",
+    )
+    @click.option(
+        "--noise-mode",
+        "noise_mode",
+        type=click.Choice(["multiplicative", "additive"]),
+        default=None,
+    )
+    @click.option(
+        "--diurnal-night-multiplier", "diurnal_night_multiplier", type=float, default=None
+    )
+    @click.option(
+        "--lambdas", default=None, help="Comma-separated SIMEX lambda grid (default 0,0.5,1,1.5,2)."
+    )
+    @click.option("--n-sim", "n_sim", type=int, default=None)
+    @click.option(
+        "--extrapolant",
+        type=click.Choice(["quadratic", "rational", "linear"]),
+        default=None,
+    )
+    @click.option(
+        "--trend-estimator",
+        "trend_estimator",
+        type=click.Choice(["theil_sen", "ols"]),
+        default=None,
+    )
+    @click.option("--method", type=click.Choice(["world_model", "standard", "dml"]), default=None)
+    @click.option("--backend", default=None)
+    @click.option("--n-samples", "n_samples", type=int, default=None)
+    @click.option("--log-transform", "log_transform", is_flag=True, default=None)
+    @click.option("--paired", is_flag=True, default=None)
+    @click.option("--seed", type=int, default=None)
+    @click.option("--curve-out", "curve_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--summary-out", "summary_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def simex_deweather_cmd(input: Path, **opts: Any) -> None:
+        """Model-agnostic SIMEX Errors-in-Variables debiasing for deweathering."""
+        import json
+
+        from .. import simex_deweather
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        target = _require_option(cfg, "target", "--target")
+        covs = _split_csv(_require_option(cfg, "covariates", "--covariates")) or []
+
+        def _parse_json_obj(raw: Any, flag: str) -> dict[str, Any] | None:
+            if raw is None:
+                return None
+            if isinstance(raw, dict):
+                return raw
+            text = str(raw).strip()
+            if not text:
+                return None
+            parsed = json.loads(text)
+            if not isinstance(parsed, dict):
+                raise click.UsageError(f"{flag} must be a JSON object.")
+            return parsed
+
+        noise_map = _parse_json_obj(cfg.get("noise_sd"), "--noise-sd")
+        rep_map = _parse_json_obj(cfg.get("reanalysis_cols"), "--reanalysis-cols")
+        lam_raw = _split_csv(cfg.get("lambdas"))
+        lambdas_t = tuple(float(x) for x in lam_raw) if lam_raw else (0.0, 0.5, 1.0, 1.5, 2.0)
+
+        df = _load_table(input)
+        res = simex_deweather(
+            df,
+            target=target,
+            covariates=covs,
+            noise_sd={k: float(v) for k, v in noise_map.items()} if noise_map else None,
+            reanalysis_cols=rep_map,
+            noise_mode=cfg.get("noise_mode") or "multiplicative",
+            diurnal_night_multiplier=_cfg_float(cfg, "diurnal_night_multiplier", 1.0),
+            lambdas=lambdas_t,
+            n_sim=_cfg_int(cfg, "n_sim", 8),
+            extrapolant=cfg.get("extrapolant") or "quadratic",
+            trend_estimator=cfg.get("trend_estimator") or "theil_sen",
+            method=cfg.get("method") or "world_model",
+            backend=cfg.get("backend") or "lightgbm",
+            n_samples=_cfg_int(cfg, "n_samples", 100),
+            log_transform=bool(cfg.get("log_transform")),
+            paired=bool(cfg.get("paired")),
+            seed=_cfg_int(cfg, "seed", 7_654_321),
+        )
+        _save_table(res.df.reset_index(), Path(cfg["out_path"]))
+        if cfg.get("curve_out"):
+            _save_table(res.curve, Path(cfg["curve_out"]))
+        if cfg.get("summary_out"):
+            sp = Path(cfg["summary_out"])
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        click.echo(f"[simex-deweather] wrote {cfg['out_path']}")
+        click.echo(res.summary())
+
+    # ---- audit-eiv (diurnal well-mixed layer EIV leakage audit, Trap 3) ----
+    @cli.command("audit-eiv")
+    @click.argument("input", type=click.Path(exists=True, path_type=Path))
+    @click.option(
+        "--met",
+        "met_path",
+        type=click.Path(exists=True, path_type=Path),
+        default=None,
+        help="Meteorological table aligned by timestamp (default: input table).",
+    )
+    @click.option("--normalised-col", "normalised_col", default=None)
+    @click.option("--observed-col", "observed_col", default=None)
+    @click.option("--stability-proxies", "stability_proxies", default=None)
+    @click.option("--blh-col", "blh_col", default=None)
+    @click.option("--ws-col", "ws_col", default=None)
+    @click.option("--temp-col", "temp_col", default=None)
+    @click.option(
+        "--day-hours",
+        "day_hours",
+        default=None,
+        help="Comma-separated afternoon hours (default 13,14,15,16).",
+    )
+    @click.option(
+        "--night-hours",
+        "night_hours",
+        default=None,
+        help="Comma-separated nocturnal hours (default 22,23,0,1,2,3,4,5).",
+    )
+    @click.option("--json-out", "json_out", type=click.Path(path_type=Path), default=None)
+    @click.option("--out", "out_path", type=click.Path(path_type=Path), required=True)
+    @click.option("--config", "config_path", type=click.Path(exists=True, path_type=Path))
+    def audit_eiv_cmd(input: Path, **opts: Any) -> None:
+        """Audit nocturnal boundary-layer EIV leakage via daytime vs. nocturnal consistency."""
+        import json
+
+        from .. import audit_diurnal_eiv
+
+        cfg = _merge_cli_over_yaml(_load_yaml(opts.pop("config_path", None)), opts)
+        df_norm = _load_table(input)
+        df_met = _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else None
+        day_h_raw = _split_csv(cfg.get("day_hours"))
+        night_h_raw = _split_csv(cfg.get("night_hours"))
+        res = audit_diurnal_eiv(
+            df_norm,
+            df_met,
+            normalised_col=cfg.get("normalised_col") or "normalised",
+            observed_col=cfg.get("observed_col") or "observed",
+            stability_proxy_cols=_split_csv(cfg.get("stability_proxies")),
+            blh_col=cfg.get("blh_col") or "blh",
+            ws_col=cfg.get("ws_col") or "ws",
+            temp_col=cfg.get("temp_col") or "t2m",
+            day_hours=tuple(int(h) for h in day_h_raw) if day_h_raw else (13, 14, 15, 16),
+            night_hours=(
+                tuple(int(h) for h in night_h_raw) if night_h_raw else (22, 23, 0, 1, 2, 3, 4, 5)
+            ),
+        )
+        out_p = Path(cfg["out_path"])
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if out_p.suffix.lower() == ".json":
+            out_p.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        else:
+            out_p.write_text(res.summary() + "\n", encoding="utf-8")
+        if cfg.get("json_out"):
+            jp = Path(cfg["json_out"])
+            jp.parent.mkdir(parents=True, exist_ok=True)
+            jp.write_text(json.dumps(res.to_dict(), indent=2) + "\n", encoding="utf-8")
+        click.echo(f"[audit-eiv] → {out_p}")
+        click.echo(res.summary())
+
     # ---- impute (Chronos-2 gap filling) ----
     @cli.command("impute")
     @click.argument("input", type=click.Path(exists=True, path_type=Path))
@@ -4111,9 +4603,34 @@ def _build_cli() -> Any:
         help="Add causal first-order ODE residence integrals (needs a dated record).",
     )
     @click.option(
+        "--include-stability",
+        is_flag=True,
+        help="Add nocturnal stability & degree-hour proxies (cooling rate, DTR, shear proxy, HDD/CDD).",
+    )
+    @click.option(
+        "--upper-temp",
+        "upper_temp_col",
+        default=None,
+        help="Upper-level temperature column for dtheta/dz and Ri_b.",
+    )
+    @click.option("--upper-height-m", "upper_height_m", type=float, default=100.0)
+    @click.option("--upper-pressure-hpa", "upper_pressure_hpa", type=float, default=None)
+    @click.option("--surface-pressure-hpa", "surface_pressure_hpa", type=float, default=1013.25)
+    @click.option(
+        "--net-lw", "net_lw_col", default=None, help="Surface net longwave radiation column."
+    )
+    @click.option(
+        "--friction-velocity",
+        "friction_velocity_col",
+        default=None,
+        help="Friction velocity u* column.",
+    )
+    @click.option("--heating-base", "heating_base_c", type=float, default=18.0)
+    @click.option("--cooling-base", "cooling_base_c", type=float, default=24.0)
+    @click.option(
         "--group-col",
         default=None,
-        help="Panel unit column (e.g. site) so the memory state resets per unit.",
+        help="Panel unit column (e.g. site) so the memory/stability state resets per unit.",
     )
     @click.option("--residence-tau-hours", type=float, default=12.0)
     @click.option("--temp-unit", type=click.Choice(["auto", "C", "K"]), default="auto")
@@ -4121,23 +4638,41 @@ def _build_cli() -> Any:
     def met_features_cmd(
         input: Path,
         include_memory: bool,
+        include_stability: bool,
+        upper_temp_col: str | None,
+        upper_height_m: float,
+        upper_pressure_hpa: float | None,
+        surface_pressure_hpa: float,
+        net_lw_col: str | None,
+        friction_velocity_col: str | None,
+        heating_base_c: float,
+        cooling_base_c: float,
         group_col: str | None,
         residence_tau_hours: float,
         temp_unit: str,
         out_path: Path,
     ) -> None:
-        """Add meteorological physics features (ventilation, VPD, wind, ODE memory).
+        """Add meteorological physics features (ventilation, VPD, wind, ODE memory, stability proxies).
 
         Whichever columns the table's meteorology supports are added without
-        touching the inputs; with ``--include-memory`` the causal residence
-        integrals are accumulated per ``--group-col`` unit when one is given.
+        touching the inputs; with ``--include-memory`` or ``--include-stability``
+        the causal integrals are accumulated per ``--group-col`` unit when one is given.
         """
         from .. import add_met_physics_features
 
         df = _load_table(input)
         out = add_met_physics_features(
             df,
+            upper_temp_col=upper_temp_col,
+            upper_height_m=upper_height_m,
+            upper_pressure_hpa=upper_pressure_hpa,
+            surface_pressure_hpa=surface_pressure_hpa,
+            net_lw_col=net_lw_col,
+            friction_velocity_col=friction_velocity_col,
             include_memory=include_memory,
+            include_stability=include_stability,
+            heating_base_c=heating_base_c,
+            cooling_base_c=cooling_base_c,
             group_col=group_col,
             residence_tau_hours=residence_tau_hours,
             temp_unit=temp_unit,
