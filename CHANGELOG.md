@@ -736,6 +736,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`aurn_live` station latitudes and longitudes are no longer swapped.**
+  DEFRA's SOS API emits `[lat, lon, "NaN"]` despite calling its features
+  GeoJSON (measured on `/stations` and `/timeseries` on 2026-12-10), and
+  the adapter read `[lon, lat]`: every live station came back with a
+  valid-looking but mirrored position (London at latitude -0.213). The
+  order is now latitude first, and `list_ukaq_stations("aurn_live")`
+  agrees with the archive sources.
 - **A Chronos-3 checkpoint on an auto-selected MPS device falls back to
   the CPU at load.** Chronos-3 keeps float64 tensors that MPS cannot
   serve; the pipeline loaded and then raised `Cannot convert a MPS Tensor

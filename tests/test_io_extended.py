@@ -727,7 +727,7 @@ def test_list_ukaq_stations_aurn_live_mocked(monkeypatch):
         {
             "type": "Feature",
             "properties": {"id": "100", "label": "London N. Kensington"},
-            "geometry": {"type": "Point", "coordinates": [-0.213, 51.521]},
+            "geometry": {"type": "Point", "coordinates": [51.521, -0.213]},
         },
         {
             "type": "Feature",
@@ -764,6 +764,23 @@ def test_list_ukaq_stations_aurn_live_mocked(monkeypatch):
     assert pd.isna(birmingham["code"])  # not in the mocked site-code lookup
 
 
+def test_aurn_live_point_reads_defra_latitude_first():
+    """DEFRA's SOS emits ``[lat, lon, "NaN"]``, not GeoJSON's ``[lon, lat]``.
+
+    Live response on 2026-12-10, on both /stations and /timeseries: Belfast
+    Centre ``[54.59965, -5.92883, "NaN"]``. Reading it longitude-first put
+    the latitude at -0.213 for London -- valid-looking and silent.
+    """
+    from normet.io.ukaq import _aurn_live_point
+
+    belfast = {"type": "Point", "coordinates": [54.59965, -5.9288329998058655, "NaN"]}
+    assert _aurn_live_point(belfast) == (54.59965, -5.9288329998058655)
+    london = {"coordinates": [51.52105, -0.2134189999929615, "NaN"]}
+    assert _aurn_live_point(london) == (51.52105, -0.2134189999929615)
+    assert _aurn_live_point({}) == (None, None)
+    assert _aurn_live_point({"coordinates": ["x"]}) == (None, None)
+
+
 @pytest.mark.skipif(not requests_available, reason="requests not installed")
 def test_list_ukaq_stations_aurn_live_by_pollutant_mocked(monkeypatch):
     import requests
@@ -779,7 +796,7 @@ def test_list_ukaq_stations_aurn_live_by_pollutant_mocked(monkeypatch):
             "station": {
                 "type": "Feature",
                 "properties": {"id": "100", "label": "London N. Kensington"},
-                "geometry": {"type": "Point", "coordinates": [-0.213, 51.521]},
+                "geometry": {"type": "Point", "coordinates": [51.521, -0.213]},
             },
         },
     ]
@@ -815,7 +832,7 @@ def test_list_ukaq_stations_aurn_live_all_variables_mocked(monkeypatch):
                     "id": "ts-1",
                     "station": {
                         "properties": {"id": "100", "label": "London N. Kensington"},
-                        "geometry": {"coordinates": [-0.213, 51.521]},
+                        "geometry": {"coordinates": [51.521, -0.213]},
                     },
                 }
             ]
@@ -848,7 +865,7 @@ def test_fetch_ukaq_measurements_aurn_live_mocked(monkeypatch):
             "id": "ts-1",
             "station": {
                 "properties": {"id": "100", "label": "London N. Kensington"},
-                "geometry": {"coordinates": [-0.213, 51.521]},
+                "geometry": {"coordinates": [51.521, -0.213]},
             },
         },
     ]
@@ -911,7 +928,7 @@ def test_fetch_ukaq_measurements_aurn_live_skips_none_values(monkeypatch):
             "id": "ts-1",
             "station": {
                 "properties": {"id": "100", "label": "London N. Kensington"},
-                "geometry": {"coordinates": [-0.213, 51.521]},
+                "geometry": {"coordinates": [51.521, -0.213]},
             },
         },
     ]

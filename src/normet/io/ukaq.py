@@ -230,15 +230,17 @@ def _aurn_live_split_label(label: str) -> str:
 
 
 def _aurn_live_point(geometry: Any) -> tuple[float | None, float | None]:
-    """``(latitude, longitude)`` from a station's GeoJSON ``Point`` geometry.
+    """``(latitude, longitude)`` from a station's ``Point`` geometry.
 
-    The SOS API serves station positions as standard GeoJSON, and RFC 7946
-    orders a position **longitude first** (``[lon, lat]``) -- the same order
-    :func:`normet.io.eea._parse_feature` reads the ArcGIS layer's features
-    with. Taking ``coordinates[0]`` as the latitude (as this adapter used
-    to) gave every UK station a latitude between about -8 and +2 and a
-    longitude between 50 and 61: both inside the valid ranges, so nothing
-    raised, and London came back at latitude -0.213, longitude 51.521.
+    DEFRA's SOS API is *not* in RFC 7946 order despite calling its features
+    GeoJSON: it emits ``[lat, lon, alt]``, with the altitude as the string
+    ``"NaN"``. Measured on both ``/stations`` and ``/timeseries`` on
+    2026-12-10: Belfast Centre ``[54.59965, -5.92883, "NaN"]`` and London N.
+    Kensington ``[51.52105, -0.21342, "NaN"]``. Reading ``coordinates[0]`` as
+    the longitude (as this adapter did after 2026-11-28, when the probe saw
+    the other order) put London at latitude -0.213, longitude 51.521 -- both
+    inside the valid ranges, so nothing raised. If station positions ever look
+    mirrored again, check the live order here first.
 
     A missing/blank geometry, or one whose coordinates are not two numbers,
     yields ``(None, None)`` rather than raising: the rest of the station
@@ -247,7 +249,7 @@ def _aurn_live_point(geometry: Any) -> tuple[float | None, float | None]:
     """
     coords = (geometry or {}).get("coordinates") or []
     try:
-        lon, lat = float(coords[0]), float(coords[1])
+        lat, lon = float(coords[0]), float(coords[1])
     except (IndexError, KeyError, TypeError, ValueError):
         return None, None
     return lat, lon
