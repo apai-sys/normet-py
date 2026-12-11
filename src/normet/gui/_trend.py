@@ -9,8 +9,14 @@ import pandas as pd
 
 MIN_ROWS = 15
 
+
 def _datetime_index(frame: pd.DataFrame) -> pd.DatetimeIndex | None:
-    return frame.index if isinstance(frame.index, pd.DatetimeIndex) else (pd.to_datetime(frame["date"], errors="coerce") if "date" in frame.columns else None)
+    return (
+        frame.index
+        if isinstance(frame.index, pd.DatetimeIndex)
+        else (pd.to_datetime(frame["date"], errors="coerce") if "date" in frame.columns else None)
+    )
+
 
 def trend_series(frame: pd.DataFrame, column: str) -> pd.Series:
     """Return *column* from *frame* indexed by datetime when available."""
@@ -21,6 +27,7 @@ def trend_series(frame: pd.DataFrame, column: str) -> pd.Series:
         s.index = idx
     s.name = column
     return s
+
 
 def auto_seasonal(index: pd.DatetimeIndex, n: int) -> tuple[int | None, str]:
     """Detect repeating calendar period from *index* median step, returning (period, fallback_note)."""
@@ -37,13 +44,25 @@ def auto_seasonal(index: pd.DatetimeIndex, n: int) -> tuple[int | None, str]:
     else:
         return None, ""
     if n % period:
-        return None, f"The record carries a {cycle} cycle of {period} steps but holds {n % period} extra ones, so the seasonal test cannot run; the classical test ran instead."
+        return (
+            None,
+            f"The record carries a {cycle} cycle of {period} steps but holds {n % period} extra ones, so the seasonal test cannot run; the classical test ran instead.",
+        )
     return period, ""
 
+
 def trend_call(
-    frame: pd.DataFrame, column: str, *, series_name: str | None = None, seasonal_period: int | None = None,
-    n_bootstrap: int = 1000, seed: int = 7_654_321, aggregate: str = "none", block_length: int | None = None,
-    bootstrap_scheme: str = "moving", replicate_estimator: str = "ols",
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    series_name: str | None = None,
+    seasonal_period: int | None = None,
+    n_bootstrap: int = 1000,
+    seed: int = 7_654_321,
+    aggregate: str = "none",
+    block_length: int | None = None,
+    bootstrap_scheme: str = "moving",
+    replicate_estimator: str = "ols",
 ) -> Any:
     """Run :func:`normet.trend` on a column (or ``"long-term"``) of *frame*."""
     from normet import trend
@@ -53,7 +72,17 @@ def trend_call(
         if not isinstance(series.index, pd.DatetimeIndex):
             raise ValueError("monthly aggregation needs a datetime index (or a 'date' column)")
         series = series.resample("ME").mean().dropna()
-    return trend(series, name=series_name or (None if series.name is None else str(series.name)), seasonal_period=seasonal_period, block_length=block_length, n_bootstrap=n_bootstrap, seed=seed, bootstrap_scheme=bootstrap_scheme, replicate_estimator=replicate_estimator)
+    return trend(
+        series,
+        name=series_name or (None if series.name is None else str(series.name)),
+        seasonal_period=seasonal_period,
+        block_length=block_length,
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+        bootstrap_scheme=bootstrap_scheme,
+        replicate_estimator=replicate_estimator,
+    )
+
 
 def long_term_series(frame: pd.DataFrame) -> pd.Series:
     """Return separated long-term level ``date_unix + emi_base`` from an emission decomposition."""
@@ -66,34 +95,74 @@ def long_term_series(frame: pd.DataFrame) -> pd.Series:
     s.name = "long-term trend (separated)"
     return s
 
+
 def trend_breaks_call(
-    frame: pd.DataFrame, column: str, *, series_name: str | None = None, max_segments: int = 2,
-    n_bootstrap: int = 500, seed: int = 7_654_321, alpha: float = 0.05,
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    series_name: str | None = None,
+    max_segments: int = 2,
+    n_bootstrap: int = 500,
+    seed: int = 7_654_321,
+    alpha: float = 0.05,
 ) -> Any:
     """Run :func:`normet.detect_trend_breaks` on a column (or ``"long-term"``) of *frame*."""
     from normet import detect_trend_breaks
 
     series = long_term_series(frame) if column == "long-term" else trend_series(frame, column)
-    return detect_trend_breaks(series, name=series_name or (None if series.name is None else str(series.name)), max_segments=int(max_segments), n_bootstrap=int(n_bootstrap), seed=seed, alpha=alpha)
+    return detect_trend_breaks(
+        series,
+        name=series_name or (None if series.name is None else str(series.name)),
+        max_segments=int(max_segments),
+        n_bootstrap=int(n_bootstrap),
+        seed=seed,
+        alpha=alpha,
+    )
+
 
 def _quoted(res: Any) -> float:
     return res.p_wald_boot if res.p_wald_boot is not None else res.test.p
 
+
 def trend_verdict(res: Any, name: str = "series") -> tuple[str, str]:
     """Return ``(level, message)`` verdict for a single-slope trend result."""
-    slope, quoted, per = res.slope, _quoted(res), ("per day" if res.slope.time_unit == "day" else "per step")
+    slope, quoted, per = (
+        res.slope,
+        _quoted(res),
+        ("per day" if res.slope.time_unit == "day" else "per step"),
+    )
     if res.ar_autocorrelated and res.p_wald_boot is None:
-        return ("warn", f"{name}: AR(1) residual autocorrelation (acf {res.ar1_acf:.2f}) was found but the block bootstrap gave no usable interval -- the slope stands without an honest error bar; do not quote a trend from the record yet.")
+        return (
+            "warn",
+            f"{name}: AR(1) residual autocorrelation (acf {res.ar1_acf:.2f}) was found but the block bootstrap gave no usable interval -- the slope stands without an honest error bar; do not quote a trend from the record yet.",
+        )
     ci = f", 95% CI [{slope.ci_low:.4g}, {slope.ci_high:.4g}]"
     if res.ar_autocorrelated and res.test.p < 0.05 and quoted >= 0.05:
-        return ("warn", f"{name}: the classical Mann-Kendall test is significant (p {res.test.p:.3g}) but the record is autocorrelated (AR(1) acf {res.ar1_acf:.2f}) and the block-bootstrap correction does not confirm it (p {quoted:.3g}). Do not quote a trend from the record yet.")
+        return (
+            "warn",
+            f"{name}: the classical Mann-Kendall test is significant (p {res.test.p:.3g}) but the record is autocorrelated (AR(1) acf {res.ar1_acf:.2f}) and the block-bootstrap correction does not confirm it (p {quoted:.3g}). Do not quote a trend from the record yet.",
+        )
     if res.ar_autocorrelated and quoted < 0.05:
-        also = " and the block-bootstrap-corrected test" if res.test.p < 0.05 else f" that the classical test missed (MK p {res.test.p:.3g}); the block bootstrap found it"
-        return ("ok", f"{name}: significant {res.test.direction} trend{also}, slope {slope.slope:.4g} {per}{ci}; the corrected p is {quoted:.3g}, the one to quote.")
+        also = (
+            " and the block-bootstrap-corrected test"
+            if res.test.p < 0.05
+            else f" that the classical test missed (MK p {res.test.p:.3g}); the block bootstrap found it"
+        )
+        return (
+            "ok",
+            f"{name}: significant {res.test.direction} trend{also}, slope {slope.slope:.4g} {per}{ci}; the corrected p is {quoted:.3g}, the one to quote.",
+        )
     if quoted < 0.05:
         extra = f", MK p {res.test.p:.3g}" if res.ar_autocorrelated else f" (MK p {res.test.p:.3g})"
-        return ("ok", f"{name}: significant {res.test.direction} trend, slope {slope.slope:.4g} {per}{ci}, p {quoted:.3g}{extra}.")
-    return ("warn", f"{name}: no significant trend at the 5% level (p {quoted:.3g}); slope {slope.slope:.4g} {per}{ci}.")
+        return (
+            "ok",
+            f"{name}: significant {res.test.direction} trend, slope {slope.slope:.4g} {per}{ci}, p {quoted:.3g}{extra}.",
+        )
+    return (
+        "warn",
+        f"{name}: no significant trend at the 5% level (p {quoted:.3g}); slope {slope.slope:.4g} {per}{ci}.",
+    )
+
 
 def _break_index_value(value: Any) -> Any:
     if isinstance(value, pd.Timestamp):
@@ -101,6 +170,7 @@ def _break_index_value(value: Any) -> Any:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return int(value)
     return np.atleast_1d(value).item() if hasattr(value, "item") else value
+
 
 def _fmt_break(value: Any) -> str:
     try:
@@ -110,16 +180,30 @@ def _fmt_break(value: Any) -> str:
     except Exception:  # noqa: BLE001
         return str(value)
 
+
 def trend_breaks_verdict(res: Any, name: str = "series") -> tuple[str, str]:
     """Return ``(level, message)`` verdict for a segmented trend result."""
     if res.n_segments > 1:
         breaks = ", ".join(f"{v} ({_fmt_break(v)})" for v in res.starts[1:])
-        return ("ok", f"{name}: the trend breaks -- {res.n_segments} segments, at {breaks}. The block bootstrap gives p={res.p_value:.3g} < {res.alpha} over {res.n_bootstrap} resamples (block length {res.block_length}), the p to quote; the split cuts the single-slope SSE by {res.improvement_pct:.1f}%. The segment table gives each Theil-Sen slope and its interval; compare adjacent segments on those.")
+        return (
+            "ok",
+            f"{name}: the trend breaks -- {res.n_segments} segments, at {breaks}. The block bootstrap gives p={res.p_value:.3g} < {res.alpha} over {res.n_bootstrap} resamples (block length {res.block_length}), the p to quote; the split cuts the single-slope SSE by {res.improvement_pct:.1f}%. The segment table gives each Theil-Sen slope and its interval; compare adjacent segments on those.",
+        )
     p = res.p_value if res.p_value is not None else float("nan")
-    return ("warn", f"{name}: no break the gates accept for {res.max_segments} segments -- one regime reported. The search's best cut sits at {_fmt_break(res.best_break)} and would cut the single-slope SSE by {res.best_split_pct:.1f}%, but the same search on {res.n_bootstrap} block-bootstrapped resamples reaches at least that with p={p:.3g} >= {res.alpha}, so it is noise, not a regime change; the record trends as one slope (the table's).")
+    return (
+        "warn",
+        f"{name}: no break the gates accept for {res.max_segments} segments -- one regime reported. The search's best cut sits at {_fmt_break(res.best_break)} and would cut the single-slope SSE by {res.best_split_pct:.1f}%, but the same search on {res.n_bootstrap} block-bootstrapped resamples reaches at least that with p={p:.3g} >= {res.alpha}, so it is noise, not a regime change; the record trends as one slope (the table's).",
+    )
+
 
 def _time_days(index: Any) -> np.ndarray:
-    return np.asarray((index - index[0]).total_seconds() / 86400.0 if isinstance(index, pd.DatetimeIndex) else index.to_numpy(dtype=float), dtype=float)
+    return np.asarray(
+        (index - index[0]).total_seconds() / 86400.0
+        if isinstance(index, pd.DatetimeIndex)
+        else index.to_numpy(dtype=float),
+        dtype=float,
+    )
+
 
 def _segment_lines(series: pd.Series, res: Any) -> list[tuple[Any, np.ndarray, float]]:
     out, data = [], series.dropna()
@@ -133,8 +217,15 @@ def _segment_lines(series: pd.Series, res: Any) -> list[tuple[Any, np.ndarray, f
             continue
         if len(part) >= 2:
             d = time.loc[part.index].to_numpy(dtype=float)
-            out.append((part.index, float(part.to_numpy(dtype=float).mean()) + float(seg.slope) * (d - d.mean()), float(seg.slope)))
+            out.append(
+                (
+                    part.index,
+                    float(part.to_numpy(dtype=float).mean()) + float(seg.slope) * (d - d.mean()),
+                    float(seg.slope),
+                )
+            )
     return out
+
 
 def _finish_trend_fig(fig: Any, ax: Any, series: pd.Series, *, legend: bool = True) -> Any:
     from normet.viz import style as S
@@ -150,6 +241,7 @@ def _finish_trend_fig(fig: Any, ax: Any, series: pd.Series, *, legend: bool = Tr
     _figure_note(fig, {"series": [(ax, series.index, [("series", series.to_numpy())])]})
     return fig
 
+
 def trend_breaks_fig(series: pd.Series, res: Any) -> Any:
     """Plot *series* with piecewise Theil-Sen segment lines and break markers."""
     import matplotlib as mpl
@@ -159,9 +251,24 @@ def trend_breaks_fig(series: pd.Series, res: Any) -> Any:
 
     with mpl.rc_context(S.rc()):
         fig, ax = plt.subplots(figsize=(8, 3))
-        S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
-        lines, per = _segment_lines(series, res), ("per day" if res.time_unit == "day" else "per step")
-        labels = [f"segment {i} ({s.slope:+.4g} {per})" for i, s in enumerate(res.segments, 1)] if res.n_segments > 1 else [f"Theil-Sen slope ({res.segments[0].slope:.4g} {per})"]
+        S.line(
+            ax,
+            series.index,
+            series.to_numpy(),
+            lw=0.6,
+            color=S.OBSERVED,
+            alpha=0.55,
+            label="series",
+        )
+        lines, per = (
+            _segment_lines(series, res),
+            ("per day" if res.time_unit == "day" else "per step"),
+        )
+        labels = (
+            [f"segment {i} ({s.slope:+.4g} {per})" for i, s in enumerate(res.segments, 1)]
+            if res.n_segments > 1
+            else [f"Theil-Sen slope ({res.segments[0].slope:.4g} {per})"]
+        )
         for (idx, y, _), name in zip(lines, labels, strict=False):
             S.line(ax, idx, y, lw=1.4, color=S.MODELLED, label=name)
         if res.n_segments > 1:
@@ -169,8 +276,15 @@ def trend_breaks_fig(series: pd.Series, res: Any) -> Any:
             for start in res.starts[1:]:
                 at = _break_index_value(start)
                 ax.axvline(at, color=S.REFERENCE, ls="--", lw=0.7)
-                ax.annotate(f"break\n{_fmt_break(start)}", xy=(at, mid_level), xytext=(4, 0), textcoords="offset points", fontsize=S.SMALL_SIZE + 0.5)
+                ax.annotate(
+                    f"break\n{_fmt_break(start)}",
+                    xy=(at, mid_level),
+                    xytext=(4, 0),
+                    textcoords="offset points",
+                    fontsize=S.SMALL_SIZE + 0.5,
+                )
         return _finish_trend_fig(fig, ax, series, legend=bool(lines))
+
 
 def trend_fig(series: pd.Series, res: Any) -> Any:
     """Plot *series* with its Theil-Sen robust trend line."""
@@ -181,9 +295,24 @@ def trend_fig(series: pd.Series, res: Any) -> Any:
 
     with mpl.rc_context(S.rc()):
         fig, ax = plt.subplots(figsize=(8, 3))
-        S.line(ax, series.index, series.to_numpy(), lw=0.6, color=S.OBSERVED, alpha=0.55, label="series")
+        S.line(
+            ax,
+            series.index,
+            series.to_numpy(),
+            lw=0.6,
+            color=S.OBSERVED,
+            alpha=0.55,
+            label="series",
+        )
         if len(series) >= 2 and series.dropna().size >= MIN_ROWS:
             d, slope = _time_days(series.index), float(res.slope.slope)
             per = "per day" if res.slope.time_unit == "day" else "per step"
-            S.line(ax, series.index, float(series.mean()) + slope * (d - d.mean()), lw=1.4, color=S.MODELLED, label=f"Theil–Sen slope ({slope:.4g} {per})")
+            S.line(
+                ax,
+                series.index,
+                float(series.mean()) + slope * (d - d.mean()),
+                lw=1.4,
+                color=S.MODELLED,
+                label=f"Theil–Sen slope ({slope:.4g} {per})",
+            )
         return _finish_trend_fig(fig, ax, series)

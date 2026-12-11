@@ -84,28 +84,50 @@ def bayesian_scm(
         raise ValueError(f"ar_order must be 0 or 1, got {ar_order}")
 
     panel, donors = pivot_panel(
-        df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, donors=donors
+        df,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        donors=donors,
     )
     if cutoff_date is None:
         from ..analysis.events import detect_events
 
         events = detect_events(panel[treated_unit], method="iqr", k=3.0)
         if events.empty:
-            raise ValueError("No `cutoff_date` provided, and no anomalies detected in the treated unit outcome series.")
+            raise ValueError(
+                "No `cutoff_date` provided, and no anomalies detected in the treated unit outcome series."
+            )
         cutoff_date = str(pd.to_datetime(events.sort_values("start").iloc[0]["start"]).date())
         log.info("Automatically detected cutoff date from anomaly events: %s", cutoff_date)
 
     pm = require("pymc", hint="pip install pymc")
     np_module = require("numpy")
-    pre = panel[panel.index < pd.to_datetime(cutoff_date)][donors + [treated_unit]].dropna(how="any")
+    pre = panel[panel.index < pd.to_datetime(cutoff_date)][donors + [treated_unit]].dropna(
+        how="any"
+    )
     if pre.shape[0] < 5:
         raise ValueError("Not enough complete pre-treatment rows for Bayesian SCM.")
 
-    X_pre, y_pre, J = pre[donors].to_numpy(dtype=float), pre[treated_unit].to_numpy(dtype=float), len(donors)
-    int_prior_eff = float(intercept_prior) if intercept_prior is not None else max(float(np.std(y_pre, ddof=1)) * 2.0, 1.0)
+    X_pre, y_pre, J = (
+        pre[donors].to_numpy(dtype=float),
+        pre[treated_unit].to_numpy(dtype=float),
+        len(donors),
+    )
+    int_prior_eff = (
+        float(intercept_prior)
+        if intercept_prior is not None
+        else max(float(np.std(y_pre, ddof=1)) * 2.0, 1.0)
+    )
     log.info(
         "Fitting Bayesian SCM | T_pre=%d | J=%d | ar=%d | intercept=%s | draws=%d × chains=%d",
-        X_pre.shape[0], J, int(ar_order), include_intercept, draws, chains,
+        X_pre.shape[0],
+        J,
+        int(ar_order),
+        include_intercept,
+        draws,
+        chains,
     )
 
     with pm.Model() as model:
@@ -118,12 +140,26 @@ def bayesian_scm(
             pm.Normal("y_obs", mu=mu, sigma=sigma, observed=y_pre)
         else:
             rho = pm.Uniform("rho", lower=-0.99, upper=0.99)
-            pm.Normal("y_obs_0", mu=mu[0], sigma=sigma / pm.math.sqrt(1.0 - rho**2), observed=y_pre[0])
-            pm.Normal("y_obs_rest", mu=mu[1:] + rho * (y_pre[:-1] - mu[:-1]), sigma=sigma, observed=y_pre[1:])
+            pm.Normal(
+                "y_obs_0", mu=mu[0], sigma=sigma / pm.math.sqrt(1.0 - rho**2), observed=y_pre[0]
+            )
+            pm.Normal(
+                "y_obs_rest",
+                mu=mu[1:] + rho * (y_pre[:-1] - mu[:-1]),
+                sigma=sigma,
+                observed=y_pre[1:],
+            )
 
     idata = _sample(
-        pm, model, draws=int(draws), tune=int(tune), chains=int(chains),
-        target_accept=float(target_accept), cores=n_cores, random_seed=int(seed), progressbar=progressbar,
+        pm,
+        model,
+        draws=int(draws),
+        tune=int(tune),
+        chains=int(chains),
+        target_accept=float(target_accept),
+        cores=n_cores,
+        random_seed=int(seed),
+        progressbar=progressbar,
     )
 
     def _flat(var: str) -> np.ndarray:
@@ -163,7 +199,11 @@ def bayesian_scm(
     n_divergences = 0
     try:
         az = require("arviz", hint="pip install arviz")
-        diag_vars = ["w", "sigma"] + (["intercept"] if include_intercept else []) + (["rho"] if int(ar_order) == 1 else [])
+        diag_vars = (
+            ["w", "sigma"]
+            + (["intercept"] if include_intercept else [])
+            + (["rho"] if int(ar_order) == 1 else [])
+        )
         summ = az.summary(idata, var_names=diag_vars)
         if "r_hat" in summ.columns and summ["r_hat"].notna().any():
             max_r_hat = float(summ["r_hat"].max())
@@ -178,12 +218,22 @@ def bayesian_scm(
 
     converged = bool((np.isnan(max_r_hat) or max_r_hat <= 1.05) and n_divergences == 0)
     if (not np.isnan(max_r_hat) and max_r_hat > 1.05) or n_divergences > 0:
-        log.warning("Bayesian SCM convergence warning | max_r_hat=%.3f | min_ess_bulk=%.1f | divergences=%d", max_r_hat, min_ess_bulk, n_divergences)
+        log.warning(
+            "Bayesian SCM convergence warning | max_r_hat=%.3f | min_ess_bulk=%.1f | divergences=%d",
+            max_r_hat,
+            min_ess_bulk,
+            n_divergences,
+        )
 
     mcmc_diag: dict[str, Any] = {
-        "max_r_hat": max_r_hat, "min_ess_bulk": min_ess_bulk, "min_ess_tail": min_ess_tail,
-        "n_divergences": n_divergences, "converged": converged, "ar_order": int(ar_order),
-        "include_intercept": bool(include_intercept), "predictive_band": bool(predictive_band),
+        "max_r_hat": max_r_hat,
+        "min_ess_bulk": min_ess_bulk,
+        "min_ess_tail": min_ess_tail,
+        "n_divergences": n_divergences,
+        "converged": converged,
+        "ar_order": int(ar_order),
+        "include_intercept": bool(include_intercept),
+        "predictive_band": bool(predictive_band),
         "sigma_mean": float(np.mean(sigma_s)),
     }
     if int_s is not None:
@@ -207,7 +257,11 @@ def bayesian_scm(
     )
     out_df.attrs["mcmc_diagnostics"] = mcmc_diag
     weights_summary = pd.DataFrame(
-        {"mean": w_mean, "ci_low": np.nanquantile(posterior, alpha, axis=0), "ci_high": np.nanquantile(posterior, 1.0 - alpha, axis=0)},
+        {
+            "mean": w_mean,
+            "ci_low": np.nanquantile(posterior, alpha, axis=0),
+            "ci_high": np.nanquantile(posterior, 1.0 - alpha, axis=0),
+        },
         index=donors,
     )
     return {

@@ -19,11 +19,21 @@ __all__ = ["scm_abadie", "did_baseline", "scm_mcnnm", "scm_robust"]
 
 
 def _pivot_panel(
-    df: pd.DataFrame, date_col: str, unit_col: str, outcome_col: str, treated_unit: str, donors: list[str] | None
+    df: pd.DataFrame,
+    date_col: str,
+    unit_col: str,
+    outcome_col: str,
+    treated_unit: str,
+    donors: list[str] | None,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Thin positional adapter over :func:`._common.pivot_panel`."""
     return pivot_panel(
-        df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, donors=donors
+        df,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        donors=donors,
     )
 
 
@@ -60,14 +70,24 @@ def scm_abadie(
         y_mu, X_mu, X_fit, y_fit = 0.0, np.zeros(len(donors), dtype=float), X_pre, y_pre
 
     w = solve_simplex_weights(
-        X_fit, y_fit, allow_negative=allow_negative_weights,
-        l2_penalty=l2_penalty, l1_penalty=l1_penalty, sum_to_one=sum_to_one,
+        X_fit,
+        y_fit,
+        allow_negative=allow_negative_weights,
+        l2_penalty=l2_penalty,
+        l1_penalty=l1_penalty,
+        sum_to_one=sum_to_one,
     )
     intercept = float(y_mu - np.dot(X_mu, w)) if demean else 0.0
     out = _build_synthetic_df(
-        panel.index, panel[treated_unit].to_numpy(dtype=float), intercept + panel[donors].to_numpy(dtype=float) @ w
+        panel.index,
+        panel[treated_unit].to_numpy(dtype=float),
+        intercept + panel[donors].to_numpy(dtype=float) @ w,
     )
-    return {"synthetic": out, "weights": pd.Series(w, index=donors, name="weight"), "intercept": intercept}
+    return {
+        "synthetic": out,
+        "weights": pd.Series(w, index=donors, name="weight"),
+        "intercept": intercept,
+    }
 
 
 def did_baseline(
@@ -103,7 +123,9 @@ def _soft_threshold_svd(
 
         U, s, Vt = randomized_svd(M, n_components=int(max_rank), random_state=random_state)
         if s.size and float(s.min()) > lam:
-            log.debug("soft-threshold: all %d randomized singular values exceed lam=%.3g.", s.size, lam)
+            log.debug(
+                "soft-threshold: all %d randomized singular values exceed lam=%.3g.", s.size, lam
+            )
     else:
         U, s, Vt = np.linalg.svd(M, full_matrices=False)
     return (U * np.maximum(s - lam, 0.0)) @ Vt
@@ -140,12 +162,16 @@ def _mcnnm_core(
             R = R - time_fe[:, None]
             with np.errstate(invalid="ignore"):
                 denom = M_obs.sum(axis=0)
-                unit_fe = np.where(denom > 0, np.where(M_obs, R, 0.0).sum(axis=0) / np.maximum(denom, 1), 0.0)
+                unit_fe = np.where(
+                    denom > 0, np.where(M_obs, R, 0.0).sum(axis=0) / np.maximum(denom, 1), 0.0
+                )
             R = R - unit_fe[None, :]
         if with_time_fe:
             with np.errstate(invalid="ignore"):
                 denom = M_obs.sum(axis=1)
-                time_fe = np.where(denom > 0, np.where(M_obs, R, 0.0).sum(axis=1) / np.maximum(denom, 1), 0.0)
+                time_fe = np.where(
+                    denom > 0, np.where(M_obs, R, 0.0).sum(axis=1) / np.maximum(denom, 1), 0.0
+                )
 
         target = np.where(M_obs, Y_full - _fe_mat(), L)
         L_new = _soft_threshold_svd(target, lam, max_rank=max_rank, random_state=random_state)
@@ -156,7 +182,9 @@ def _mcnnm_core(
             break
         prev_diff = diff
     else:
-        log.warning("MC-NNM did not converge in %d iterations (last diff=%.2e).", max_iter, prev_diff)
+        log.warning(
+            "MC-NNM did not converge in %d iterations (last diff=%.2e).", max_iter, prev_diff
+        )
 
     return L + _fe_mat()
 
@@ -235,8 +263,15 @@ def _mcnnm_cv_lambda(
         y_val = Y_full[val[:, 0], val[:, 1]]
         for li, lam in enumerate(lam_grid):
             Y_hat = _mcnnm_core(
-                Y_full, M_train, float(lam), max_iter=max_iter, tol=tol,
-                with_unit_fe=with_unit_fe, with_time_fe=with_time_fe, max_rank=max_rank, random_state=random_state,
+                Y_full,
+                M_train,
+                float(lam),
+                max_iter=max_iter,
+                tol=tol,
+                with_unit_fe=with_unit_fe,
+                with_time_fe=with_time_fe,
+                max_rank=max_rank,
+                random_state=random_state,
             )
             errs[li] += float(np.mean((y_val - Y_hat[val[:, 0], val[:, 1]]) ** 2))
         n_used += 1
@@ -286,34 +321,62 @@ def scm_mcnnm(
             sigma_max = 1.0
         sigma_max = sigma_max if sigma_max > 0 else 1.0
         if cv and cv > 1:
-            grid = np.geomspace(1e-3 * sigma_max, sigma_max, 8) if lam_grid is None else np.asarray(lam_grid, dtype=float)
+            grid = (
+                np.geomspace(1e-3 * sigma_max, sigma_max, 8)
+                if lam_grid is None
+                else np.asarray(lam_grid, dtype=float)
+            )
             lam, _ = _mcnnm_cv_lambda(
-                Y_full, M_obs, list(grid), cv=int(cv), max_iter=max_iter, tol=tol,
-                with_unit_fe=with_unit_fe, with_time_fe=with_time_fe, max_rank=max_rank,
+                Y_full,
+                M_obs,
+                list(grid),
+                cv=int(cv),
+                max_iter=max_iter,
+                tol=tol,
+                with_unit_fe=with_unit_fe,
+                with_time_fe=with_time_fe,
+                max_rank=max_rank,
                 random_state=DEFAULT_SEED if random_state is None else random_state,
-                cv_strategy=cv_strategy, block_len=block_len, pre_len=int(pre_mask.sum()),
+                cv_strategy=cv_strategy,
+                block_len=block_len,
+                pre_len=int(pre_mask.sum()),
             )
             log.info("MC-NNM selected lam=%.4g via %d-fold (%s) CV.", lam, int(cv), cv_strategy)
         else:
             lam = 0.1 * sigma_max
 
     Y_hat = _mcnnm_core(
-        Y_full, M_obs, float(lam), max_iter=max_iter, tol=tol,
-        with_unit_fe=with_unit_fe, with_time_fe=with_time_fe, max_rank=max_rank, random_state=random_state,
+        Y_full,
+        M_obs,
+        float(lam),
+        max_iter=max_iter,
+        tol=tol,
+        with_unit_fe=with_unit_fe,
+        with_time_fe=with_time_fe,
+        max_rank=max_rank,
+        random_state=random_state,
     )
     return {
-        "synthetic": _build_synthetic_df(panel.index, panel[treated_unit].to_numpy(), Y_hat[:, treated_idx]),
+        "synthetic": _build_synthetic_df(
+            panel.index, panel[treated_unit].to_numpy(), Y_hat[:, treated_idx]
+        ),
         "weights": pd.Series(np.nan, index=donors, name="weight"),
         "rank_lambda": float(lam),
     }
 
 
-def _hsvt(M: np.ndarray, rank: int | None = None, energy: float = 0.95) -> tuple[np.ndarray, int, np.ndarray]:
+def _hsvt(
+    M: np.ndarray, rank: int | None = None, energy: float = 0.95
+) -> tuple[np.ndarray, int, np.ndarray]:
     """Hard singular-value thresholding returning ``(denoised, rank, singular_values)``."""
     U, s, Vt = np.linalg.svd(M, full_matrices=False)
     if s.size == 0:
         return M.copy(), 0, s
-    k = int(np.clip(rank, 1, s.size)) if rank is not None else int(np.clip(np.searchsorted(np.cumsum(s**2) / np.sum(s**2), energy) + 1, 1, s.size))
+    k = (
+        int(np.clip(rank, 1, s.size))
+        if rank is not None
+        else int(np.clip(np.searchsorted(np.cumsum(s**2) / np.sum(s**2), energy) + 1, 1, s.size))
+    )
     s_keep = s.copy()
     s_keep[k:] = 0.0
     return (U * s_keep) @ Vt, k, s
@@ -349,7 +412,11 @@ def scm_robust(
     fit_rows = np.asarray(panel.index < cutoff_ts) & np.isfinite(y)
     if fit_rows.sum() < 2:
         raise ValueError("Not enough observed pre-treatment rows to fit robust SCM.")
-    A, b, J = np.hstack([np.ones((int(fit_rows.sum()), 1)), X_hat[fit_rows]]), y[fit_rows], len(donors)
+    A, b, J = (
+        np.hstack([np.ones((int(fit_rows.sum()), 1)), X_hat[fit_rows]]),
+        y[fit_rows],
+        len(donors),
+    )
     if alpha and alpha > 0:
         pen = np.eye(J + 1) * float(alpha)
         pen[0, 0] = 0.0
@@ -360,4 +427,9 @@ def scm_robust(
     intercept, w = float(coef[0]), coef[1:]
     out = _build_synthetic_df(panel.index, panel[treated_unit].to_numpy(), intercept + X_hat @ w)
     log.info("Robust SCM | retained rank=%d | donors=%d | p_obs=%.3f", k, J, p)
-    return {"synthetic": out, "weights": pd.Series(w, index=donors, name="weight"), "rank": int(k), "intercept": intercept}
+    return {
+        "synthetic": out,
+        "weights": pd.Series(w, index=donors, name="weight"),
+        "rank": int(k),
+        "intercept": intercept,
+    }

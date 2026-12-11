@@ -28,10 +28,15 @@ def _gdas1_file_range(path: str | Path) -> tuple[pd.Timestamp, pd.Timestamp] | N
     m = _GDAS1_NAME.search(Path(path).name)
     if m is None or m.group(1) not in _GDAS_MONTHS:
         return None
-    month_start = pd.Timestamp(year=2000 + int(m.group(2)), month=_GDAS_MONTHS.index(m.group(1)) + 1, day=1)
+    month_start = pd.Timestamp(
+        year=2000 + int(m.group(2)), month=_GDAS_MONTHS.index(m.group(1)) + 1, day=1
+    )
     week = int(m.group(3))
     start = month_start + pd.Timedelta(days=(week - 1) * 7)
-    end = min(month_start + pd.Timedelta(days=week * 7) - pd.Timedelta(seconds=1), month_start + pd.offsets.MonthBegin(1) - pd.Timedelta(seconds=1))
+    end = min(
+        month_start + pd.Timedelta(days=week * 7) - pd.Timedelta(seconds=1),
+        month_start + pd.offsets.MonthBegin(1) - pd.Timedelta(seconds=1),
+    )
     return start, end
 
 
@@ -40,10 +45,12 @@ def gdas1_filenames(date_from: Any, date_to: Any) -> list[str]:
     d0, d1 = pd.Timestamp(date_from).normalize(), pd.Timestamp(date_to).normalize()
     if d1 < d0:
         d0, d1 = d1, d0
-    return list(dict.fromkeys(
-        f"gdas1.{_GDAS_MONTHS[ts.month - 1]}{ts.year % 100:02d}.w{_gdas1_week(ts.day)}"
-        for ts in pd.date_range(d0, d1, freq="D")
-    ))
+    return list(
+        dict.fromkeys(
+            f"gdas1.{_GDAS_MONTHS[ts.month - 1]}{ts.year % 100:02d}.w{_gdas1_week(ts.day)}"
+            for ts in pd.date_range(d0, d1, freq="D")
+        )
+    )
 
 
 def fetch_gdas1(

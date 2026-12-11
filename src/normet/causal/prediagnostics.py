@@ -55,9 +55,14 @@ class HonestDiDResult:
 
 def _insufficient(n: int, min_periods: int, se_type: str = "ols") -> PreTrend:
     return PreTrend(
-        slope=float("nan"), p_slope=float("nan"), rmpe_drift=float("nan"), n_periods=int(n),
+        slope=float("nan"),
+        p_slope=float("nan"),
+        rmpe_drift=float("nan"),
+        n_periods=int(n),
         verdict=f"insufficient: {n} pre-period point{'s' if n != 1 else ''}, {min_periods} are needed for a trend test",
-        se_slope=float("nan"), se_type=se_type, hac_lags=0,
+        se_slope=float("nan"),
+        se_type=se_type,
+        hac_lags=0,
     )
 
 
@@ -133,7 +138,16 @@ def pre_trend_test(
         verdict = f"ok: no significant pre-trend (p={p:.3g}, drift={drift:.2f})"
 
     log.info("pre-trend (%s) on %d pre-period points: %s", se_mode, n, verdict)
-    return PreTrend(slope=slope, p_slope=p, rmpe_drift=drift, n_periods=n, verdict=verdict, se_slope=se_slope, se_type=se_mode, hac_lags=int(lags_used))
+    return PreTrend(
+        slope=slope,
+        p_slope=p,
+        rmpe_drift=drift,
+        n_periods=n,
+        verdict=verdict,
+        se_slope=se_slope,
+        se_type=se_mode,
+        hac_lags=int(lags_used),
+    )
 
 
 def _imbens_manski_cv(half_width: float, se: float, alpha: float) -> float:
@@ -172,7 +186,9 @@ def honest_did_bounds(
     """Compute Rambachan & Roth (2023) sensitivity bounds with Imbens–Manski robust CIs."""
     method_eff = (method or "relative_magnitude").lower()
     if method_eff not in {"relative_magnitude", "level_magnitude", "smoothness"}:
-        raise ValueError(f"method must be 'relative_magnitude', 'level_magnitude', or 'smoothness', got {method!r}")
+        raise ValueError(
+            f"method must be 'relative_magnitude', 'level_magnitude', or 'smoothness', got {method!r}"
+        )
     if not (0.0 < float(ci_level) < 1.0):
         raise ValueError(f"ci_level must be in (0, 1), got {ci_level}")
 
@@ -222,7 +238,11 @@ def honest_did_bounds(
         hw_per_m = float((n_post + 1) * (n_post + 2)) / 6.0
         diffs = np.diff(e_pre, n=2) if n_pre >= 4 else np.diff(e_pre)
         ref = float(np.std(diffs, ddof=1 if diffs.size >= 2 else 0))
-        default_grid = [0.0, 0.1 * ref, 0.25 * ref, 0.5 * ref, 1.0 * ref, 2.0 * ref] if (ref > 0.0 and np.isfinite(ref)) else [0.0, 0.01, 0.05, 0.1, 0.25, 0.5]
+        default_grid = (
+            [0.0, 0.1 * ref, 0.25 * ref, 0.5 * ref, 1.0 * ref, 2.0 * ref]
+            if (ref > 0.0 and np.isfinite(ref))
+            else [0.0, 0.01, 0.05, 0.1, 0.25, 0.5]
+        )
 
     grid_arr = np.asarray(default_grid if m_grid is None else list(m_grid), dtype=float)
     if np.any(grid_arr < 0.0) or not np.all(np.isfinite(grid_arr)):
@@ -235,14 +255,23 @@ def honest_did_bounds(
         id_lo, id_hi = center - hw, center + hw
         c_im = _imbens_manski_cv(hw, se_eff, alpha)
         ci_lo, ci_hi = id_lo - c_im * se_eff, id_hi + c_im * se_eff
-        rows.append({
-            "M": float(m_val), "id_low": float(id_lo), "id_high": float(id_hi),
-            "ci_low": float(ci_lo), "ci_high": float(ci_hi),
-            "contains_zero_id": bool(id_lo <= 0.0 <= id_hi),
-            "contains_zero_ci": bool(ci_lo <= 0.0 <= ci_hi),
-        })
+        rows.append(
+            {
+                "M": float(m_val),
+                "id_low": float(id_lo),
+                "id_high": float(id_hi),
+                "ci_low": float(ci_lo),
+                "ci_high": float(ci_hi),
+                "contains_zero_id": bool(id_lo <= 0.0 <= id_hi),
+                "contains_zero_ci": bool(ci_lo <= 0.0 <= ci_hi),
+            }
+        )
 
-    breakdown_id = 0.0 if abs(center) == 0.0 else (float("inf") if hw_per_m <= 0.0 else float(abs(center) / hw_per_m))
+    breakdown_id = (
+        0.0
+        if abs(center) == 0.0
+        else (float("inf") if hw_per_m <= 0.0 else float(abs(center) / hw_per_m))
+    )
     if abs(center) <= _imbens_manski_cv(0.0, se_eff, alpha) * se_eff:
         breakdown_ci = 0.0
     elif hw_per_m <= 0.0:
@@ -257,7 +286,15 @@ def honest_did_bounds(
         breakdown_ci = float(brentq(_margin, 0.0, abs(center) / hw_per_m + 1.0))
 
     return HonestDiDResult(
-        table=pd.DataFrame(rows), att=att, se=se_eff, method=method_eff, ci_level=float(ci_level),
-        breakdown_m=breakdown_ci, breakdown_m_id=breakdown_id, reference_scale=ref,
-        pre_slope=pre_slope, n_pre=n_pre, n_post=n_post,
+        table=pd.DataFrame(rows),
+        att=att,
+        se=se_eff,
+        method=method_eff,
+        ci_level=float(ci_level),
+        breakdown_m=breakdown_ci,
+        breakdown_m_id=breakdown_id,
+        reference_scale=ref,
+        pre_slope=pre_slope,
+        n_pre=n_pre,
+        n_post=n_post,
     )

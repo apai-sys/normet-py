@@ -24,9 +24,16 @@ _ALE_COLS = ["variable", "value", "ale", "bin_low", "bin_high", "n_bin"]
 
 def _validate_back_transform(back_transform: str, smearing_factor: float) -> float:
     if back_transform not in ("arithmetic", "smearing", "geometric"):
-        raise ValueError(f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}.")
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
     sf_obj: object = smearing_factor
-    if isinstance(sf_obj, bool) or not isinstance(sf_obj, numbers.Real) or not np.isfinite(float(sf_obj)) or float(sf_obj) <= 0.0:
+    if (
+        isinstance(sf_obj, bool)
+        or not isinstance(sf_obj, numbers.Real)
+        or not np.isfinite(float(sf_obj))
+        or float(sf_obj) <= 0.0
+    ):
         raise ValueError(f"`smearing_factor` must be a positive finite float, got {sf_obj!r}.")
     return float(sf_obj)
 
@@ -49,7 +56,9 @@ def _training_rows(df: pd.DataFrame, training_only: bool) -> pd.DataFrame:
     return df
 
 
-def _value_grid(series: pd.Series, quantile_range: tuple[float, float], grid_points: int) -> np.ndarray | None:
+def _value_grid(
+    series: pd.Series, quantile_range: tuple[float, float], grid_points: int
+) -> np.ndarray | None:
     s = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
     fin = s[np.isfinite(s)]
     if fin.size == 0:
@@ -61,7 +70,9 @@ def _value_grid(series: pd.Series, quantile_range: tuple[float, float], grid_poi
     return np.linspace(float(lo), float(hi), int(max(2, grid_points)))
 
 
-def _accumulate_ale(var: str, edges: np.ndarray, bin_idx: np.ndarray, diffs: np.ndarray) -> pd.DataFrame:
+def _accumulate_ale(
+    var: str, edges: np.ndarray, bin_idx: np.ndarray, diffs: np.ndarray
+) -> pd.DataFrame:
     deltas, lows, highs, vals, counts = [], [], [], [], []
     for k in range(len(edges) - 1):
         mask_k = bin_idx == k
@@ -92,7 +103,11 @@ def _accumulate_ale(var: str, edges: np.ndarray, bin_idx: np.ndarray, diffs: np.
 
 
 def _wm_setup(
-    df: pd.DataFrame, model: Any, var_list: list[str] | None, target: str | None, training_only: bool
+    df: pd.DataFrame,
+    model: Any,
+    var_list: list[str] | None,
+    target: str | None,
+    training_only: bool,
 ) -> tuple[pd.DataFrame, list[str], list[str], int, np.ndarray, np.ndarray]:
     from ..world_model._common import _ensure_datetime_frame
 
@@ -100,7 +115,11 @@ def _wm_setup(
     df_s = _ensure_datetime_frame(_training_rows(df, training_only))
     all_met = [c for c in model._met_cols if c in df_s.columns]
     vars_eval = all_met if var_list is None else [v for v in var_list if v in all_met]
-    sp_idx = list(model._species).index(target) if (target is not None and target in model._species) else 0
+    sp_idx = (
+        list(model._species).index(target)
+        if (target is not None and target in model._species)
+        else 0
+    )
     if not vars_eval or df_s.empty:
         return df_s, all_met, [], sp_idx, np.empty((0, 0)), np.empty((0, 0))
     X_cal = model._calendar_basis(pd.DatetimeIndex(df_s.index))
@@ -121,7 +140,9 @@ def _wm_pdp(
     verbose: bool,
 ) -> pd.DataFrame:
     """Fast Partial Dependence for :class:`~normet.world_model.SeparableWorldModel`."""
-    df_s, all_met, vars_eval, sp_idx, X_cal, base_lat = _wm_setup(df, model, var_list, target, training_only)
+    df_s, all_met, vars_eval, sp_idx, X_cal, base_lat = _wm_setup(
+        df, model, var_list, target, training_only
+    )
     if not vars_eval:
         return pd.DataFrame(columns=_PDP_COLS)
     pieces: list[pd.DataFrame] = []
@@ -142,7 +163,9 @@ def _wm_pdp(
             means.append(float(np.nanmean(y_phys)) if has_fin else np.nan)
             stds.append(float(np.nanstd(y_phys)) if has_fin else np.nan)
         work[var] = orig_col
-        pieces.append(pd.DataFrame({"variable": var, "value": grid, "pdp_mean": means, "pdp_std": stds}))
+        pieces.append(
+            pd.DataFrame({"variable": var, "value": grid, "pdp_mean": means, "pdp_std": stds})
+        )
     return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=_PDP_COLS)
 
 
@@ -158,7 +181,9 @@ def _wm_ale(
     verbose: bool,
 ) -> pd.DataFrame:
     """Fast Accumulated Local Effects for :class:`~normet.world_model.SeparableWorldModel`."""
-    df_s, all_met, vars_eval, sp_idx, X_cal_all, base_lat_all = _wm_setup(df, model, var_list, target, training_only)
+    df_s, all_met, vars_eval, sp_idx, X_cal_all, base_lat_all = _wm_setup(
+        df, model, var_list, target, training_only
+    )
     if not vars_eval:
         return pd.DataFrame(columns=_ALE_COLS)
     q_lo, q_hi = float(quantile_range[0]), float(quantile_range[1])
@@ -183,7 +208,9 @@ def _wm_ale(
         X_pair[var] = pair_vals
         Xm_pair, Xmr_pair = model._build_met_features(X_pair, fit_state=False)
         x_cal_in, base_in = X_cal_all[in_range], base_lat_all[in_range]
-        _, met_pair = model._predict_latent_components(np.vstack([x_cal_in, x_cal_in]), Xm_pair, Xmr_pair)
+        _, met_pair = model._predict_latent_components(
+            np.vstack([x_cal_in, x_cal_in]), Xm_pair, Xmr_pair
+        )
         y_pair = model.decode(np.vstack([base_in, base_in]) + met_pair)[:, sp_idx]
         piece = _accumulate_ale(var, edges, bin_idx, y_pair[m_in:] - y_pair[:m_in])
         if not piece.empty:
@@ -196,7 +223,9 @@ def _resolve_model_and_data(
 ) -> tuple[pd.DataFrame, list[str]]:
     model_type = getattr(model, "backend", None)
     if not model_type or not backend_registry.has(model_type):
-        raise TypeError(f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}")
+        raise TypeError(
+            f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}"
+        )
     try:
         feature_names = [str(c) for c in extract_features(model)]
     except Exception as exc:
@@ -213,23 +242,42 @@ def _resolve_model_and_data(
         vars_for_eval = [v for v in var_list if v in feature_names]
         missing = [v for v in var_list if v not in feature_names]
         if missing:
-            (log.info if verbose else log.debug)("Skipping vars not present in features: %s", missing)
+            (log.info if verbose else log.debug)(
+                "Skipping vars not present in features: %s", missing
+            )
     return _training_rows(df, training_only)[feature_names].copy(), vars_for_eval
 
 
 def pdp(
-    df: pd.DataFrame, model: object, *, var_list: list[str] | None = None, training_only: bool = True,
-    n_cores: int | None = None, grid_points: int = 50, quantile_range: tuple[float, float] = (0.01, 0.99),
-    log_transform: bool = False, back_transform: str = "geometric", smearing_factor: float = 1.0,
-    verbose: bool = False, target: str | None = None, n_anchors: int = 8, horizon: int | None = None,
+    df: pd.DataFrame,
+    model: object,
+    *,
+    var_list: list[str] | None = None,
+    training_only: bool = True,
+    n_cores: int | None = None,
+    grid_points: int = 50,
+    quantile_range: tuple[float, float] = (0.01, 0.99),
+    log_transform: bool = False,
+    back_transform: str = "geometric",
+    smearing_factor: float = 1.0,
+    verbose: bool = False,
+    target: str | None = None,
+    n_anchors: int = 8,
+    horizon: int | None = None,
 ) -> pd.DataFrame:
     """Compute Partial Dependence profiles (``variable``, ``value``, ``pdp_mean``, ``pdp_std``)."""
     from ..world_model.latent_wm import SeparableWorldModel
 
     if isinstance(model, SeparableWorldModel):
         return _wm_pdp(
-            df, model, var_list=var_list, grid_points=grid_points, quantile_range=quantile_range,
-            target=target, training_only=training_only, verbose=verbose,
+            df,
+            model,
+            var_list=var_list,
+            grid_points=grid_points,
+            quantile_range=quantile_range,
+            target=target,
+            training_only=training_only,
+            verbose=verbose,
         )
 
     model_type = getattr(model, "backend", None)
@@ -239,14 +287,26 @@ def pdp(
 
         if isinstance(model, ChronosEstimator):
             work = df if isinstance(df.index, pd.DatetimeIndex) else to_indexed_frame(df)
-            target_col = target or model.target_col or ("value" if "value" in work.columns else None)
-            if target_col is None or target_col not in work.columns:
-                raise ValueError("Cannot infer target column for ChronosEstimator PDP; pass `target=`.")
-            return chronos_pdp(
-                model, work, target_col, var_list=var_list, grid_points=grid_points,
-                quantile_range=quantile_range, n_anchors=n_anchors, horizon=horizon,
+            target_col = (
+                target or model.target_col or ("value" if "value" in work.columns else None)
             )
-        raise TypeError(f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}")
+            if target_col is None or target_col not in work.columns:
+                raise ValueError(
+                    "Cannot infer target column for ChronosEstimator PDP; pass `target=`."
+                )
+            return chronos_pdp(
+                model,
+                work,
+                target_col,
+                var_list=var_list,
+                grid_points=grid_points,
+                quantile_range=quantile_range,
+                n_anchors=n_anchors,
+                horizon=horizon,
+            )
+        raise TypeError(
+            f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}"
+        )
 
     sf = _validate_back_transform(back_transform, smearing_factor)
     X_df, vars_for_pdp = _resolve_model_and_data(df, model, var_list, training_only, verbose)
@@ -258,7 +318,7 @@ def pdp(
     if ml_predict is _orig_ml_predict and load_rust() is not None:
         ens = extract_tree_ensemble(model)
         if ens is not None and (x_mat := ens.prepare_matrix(X_df)) is not None:
-            bt_mode = ({"geometric": 2, "smearing": 3}.get(back_transform, 1) if log_transform else 0)
+            bt_mode = {"geometric": 2, "smearing": 3}.get(back_transform, 1) if log_transform else 0
             feat_index = {name: idx for idx, name in enumerate(ens.feature_names)}
             rust_pieces: list[pd.DataFrame] = []
             for var in vars_for_pdp:
@@ -267,22 +327,43 @@ def pdp(
                     continue
                 v_idx = feat_index.get(var)
                 out_pair = (
-                    None if v_idx is None else rust_exact_pdp_one(
-                        ens, x_mat, v_idx, np.ascontiguousarray(grid, dtype=np.float64),
-                        back_transform_mode=bt_mode, smearing_factor=float(sf),
+                    None
+                    if v_idx is None
+                    else rust_exact_pdp_one(
+                        ens,
+                        x_mat,
+                        v_idx,
+                        np.ascontiguousarray(grid, dtype=np.float64),
+                        back_transform_mode=bt_mode,
+                        smearing_factor=float(sf),
                     )
                 )
                 if out_pair is None:
                     rust_pieces = []
                     break
-                rust_pieces.append(pd.DataFrame({"variable": var, "value": grid, "pdp_mean": out_pair[0], "pdp_std": out_pair[1]}))
+                rust_pieces.append(
+                    pd.DataFrame(
+                        {
+                            "variable": var,
+                            "value": grid,
+                            "pdp_mean": out_pair[0],
+                            "pdp_std": out_pair[1],
+                        }
+                    )
+                )
             else:
-                return pd.concat(rust_pieces, ignore_index=True) if rust_pieces else pd.DataFrame(columns=_PDP_COLS)
+                return (
+                    pd.concat(rust_pieces, ignore_index=True)
+                    if rust_pieces
+                    else pd.DataFrame(columns=_PDP_COLS)
+                )
 
     def _one(var: str) -> pd.DataFrame:
         grid = _value_grid(X_df[var], quantile_range, grid_points)
         if grid is None or len(grid) == 0:
-            (log.info if verbose else log.debug)("Variable '%s' has insufficient numeric spread; skipping.", var)
+            (log.info if verbose else log.debug)(
+                "Variable '%s' has insufficient numeric spread; skipping.", var
+            )
             return pd.DataFrame(columns=_PDP_COLS)
         n = len(X_df)
         per_block = max(1, 1_000_000 // max(n, 1))
@@ -293,7 +374,9 @@ def pdp(
             X_stack[var] = np.repeat(g, n)
             yhat = np.asarray(ml_predict(model, X_stack, num_threads=1), dtype=float)
             if log_transform and back_transform != "geometric":
-                yhat = _back_transform_preds(yhat, log_transform=True, back_transform=back_transform, smearing_factor=sf)
+                yhat = _back_transform_preds(
+                    yhat, log_transform=True, back_transform=back_transform, smearing_factor=sf
+                )
             for j in range(len(g)):
                 by = yhat[j * n : (j + 1) * n]
                 if by.size == 0 or not np.isfinite(by).any():
@@ -302,7 +385,9 @@ def pdp(
                 elif log_transform and back_transform == "geometric":
                     mz, sz = float(np.nanmean(by)), float(np.nanstd(by))
                     means.append(max(0.0, float(np.expm1(mz))) if np.isfinite(mz) else np.nan)
-                    stds.append(float(np.exp(mz) * sz) if (np.isfinite(mz) and np.isfinite(sz)) else np.nan)
+                    stds.append(
+                        float(np.exp(mz) * sz) if (np.isfinite(mz) and np.isfinite(sz)) else np.nan
+                    )
                 else:
                     means.append(float(np.nanmean(by)))
                     stds.append(float(np.nanstd(by)))
@@ -310,15 +395,30 @@ def pdp(
 
     from joblib import Parallel, delayed
 
-    pieces = [p for p in Parallel(n_jobs=n_cores_eff, prefer="threads")(delayed(_one)(v) for v in vars_for_pdp) if not p.empty]
+    pieces = [
+        p
+        for p in Parallel(n_jobs=n_cores_eff, prefer="threads")(
+            delayed(_one)(v) for v in vars_for_pdp
+        )
+        if not p.empty
+    ]
     return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=_PDP_COLS)
 
 
 def ale(
-    df: pd.DataFrame, model: object, *, var_list: list[str] | None = None, training_only: bool = True,
-    n_bins: int = 20, quantile_range: tuple[float, float] = (0.01, 0.99), log_transform: bool = False,
-    back_transform: str = "geometric", smearing_factor: float = 1.0, n_cores: int | None = None,
-    verbose: bool = False, target: str | None = None,
+    df: pd.DataFrame,
+    model: object,
+    *,
+    var_list: list[str] | None = None,
+    training_only: bool = True,
+    n_bins: int = 20,
+    quantile_range: tuple[float, float] = (0.01, 0.99),
+    log_transform: bool = False,
+    back_transform: str = "geometric",
+    smearing_factor: float = 1.0,
+    n_cores: int | None = None,
+    verbose: bool = False,
+    target: str | None = None,
 ) -> pd.DataFrame:
     """Compute first-order Accumulated Local Effects (Apley & Zhu 2020)."""
     sf = _validate_back_transform(back_transform, smearing_factor)
@@ -330,14 +430,22 @@ def ale(
         raise ValueError(f"`quantile_range` must have length 2, got {quantile_range!r}.")
     q_lo, q_hi = float(quantile_range[0]), float(quantile_range[1])
     if not (np.isfinite(q_lo) and np.isfinite(q_hi) and 0.0 <= q_lo < q_hi <= 1.0):
-        raise ValueError(f"`quantile_range` must satisfy 0 <= q_lo < q_hi <= 1, got {quantile_range!r}.")
+        raise ValueError(
+            f"`quantile_range` must satisfy 0 <= q_lo < q_hi <= 1, got {quantile_range!r}."
+        )
 
     from ..world_model.latent_wm import SeparableWorldModel
 
     if isinstance(model, SeparableWorldModel):
         return _wm_ale(
-            df, model, var_list=var_list, n_bins=n_bins_int, quantile_range=(q_lo, q_hi),
-            target=target, training_only=training_only, verbose=verbose,
+            df,
+            model,
+            var_list=var_list,
+            n_bins=n_bins_int,
+            quantile_range=(q_lo, q_hi),
+            target=target,
+            training_only=training_only,
+            verbose=verbose,
         )
 
     X_df, vars_for_ale = _resolve_model_and_data(df, model, var_list, training_only, verbose)
@@ -347,11 +455,15 @@ def ale(
         s = pd.to_numeric(X_df[var], errors="coerce").to_numpy(dtype=float)
         valid_mask = np.isfinite(s)
         if int(valid_mask.sum()) < 2:
-            (log.info if verbose else log.debug)("Variable '%s' has fewer than 2 finite values; skipping.", var)
+            (log.info if verbose else log.debug)(
+                "Variable '%s' has fewer than 2 finite values; skipping.", var
+            )
             return pd.DataFrame(columns=_ALE_COLS)
         edges = np.unique(np.quantile(s[valid_mask], np.linspace(q_lo, q_hi, n_bins_int + 1)))
         if len(edges) < 2:
-            (log.info if verbose else log.debug)("Variable '%s' has degenerate quantile edges; skipping.", var)
+            (log.info if verbose else log.debug)(
+                "Variable '%s' has degenerate quantile edges; skipping.", var
+            )
             return pd.DataFrame(columns=_ALE_COLS)
         in_range = valid_mask & (s >= edges[0]) & (s <= edges[-1])
         X_in = X_df.loc[in_range].copy()
@@ -364,8 +476,17 @@ def ale(
         for start in range(0, len(X_in), 500_000):
             end = min(len(X_in), start + 500_000)
             yhat_pair = _back_transform_preds(
-                np.asarray(ml_predict(model, pd.concat([X_lo.iloc[start:end], X_hi.iloc[start:end]], ignore_index=True), num_threads=1), dtype=float),
-                log_transform=log_transform, back_transform=back_transform, smearing_factor=sf,
+                np.asarray(
+                    ml_predict(
+                        model,
+                        pd.concat([X_lo.iloc[start:end], X_hi.iloc[start:end]], ignore_index=True),
+                        num_threads=1,
+                    ),
+                    dtype=float,
+                ),
+                log_transform=log_transform,
+                back_transform=back_transform,
+                smearing_factor=sf,
             )
             m = end - start
             diffs_chunks.append(yhat_pair[m:] - yhat_pair[:m])
@@ -373,5 +494,11 @@ def ale(
 
     from joblib import Parallel, delayed
 
-    pieces = [p for p in Parallel(n_jobs=n_cores_eff, prefer="threads")(delayed(_one)(v) for v in vars_for_ale) if not p.empty]
+    pieces = [
+        p
+        for p in Parallel(n_jobs=n_cores_eff, prefer="threads")(
+            delayed(_one)(v) for v in vars_for_ale
+        )
+        if not p.empty
+    ]
     return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=_ALE_COLS)

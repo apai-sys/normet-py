@@ -7,15 +7,25 @@ from typing import Literal
 StabilityTier = Literal["stable", "experimental"]
 
 _STABLE_MODULES = (
-    "normet.analysis.normalise", "normet.analysis.decomposition", "normet.analysis.trend",
-    "normet.analysis.transport", "normet.analysis.chemistry", "normet.analysis.diagnostics",
-    "normet.analysis.uncertainty", "normet.analysis.verification", "normet.analysis.rolling",
-    "normet.causal.inference", "normet.causal.deweathered", "normet.causal.bands",
+    "normet.analysis.normalise",
+    "normet.analysis.decomposition",
+    "normet.analysis.trend",
+    "normet.analysis.transport",
+    "normet.analysis.chemistry",
+    "normet.analysis.diagnostics",
+    "normet.analysis.uncertainty",
+    "normet.analysis.verification",
+    "normet.analysis.rolling",
+    "normet.causal.inference",
+    "normet.causal.deweathered",
+    "normet.causal.bands",
     "normet.pipeline.do_all",
 )
 _EXPERIMENTAL_MODULES = (
-    "normet.world_model.latent_wm", "normet.world_model.jepa",
-    "normet.foundation.in_context", "normet.foundation.calibration",
+    "normet.world_model.latent_wm",
+    "normet.world_model.jepa",
+    "normet.foundation.in_context",
+    "normet.foundation.calibration",
     "normet.counterfactual.harmonic",
 )
 MODULE_STABILITY: dict[str, StabilityTier] = {
@@ -28,7 +38,13 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
     "causal_inference": ("run_scm", "conformal_inference", "deweathered_scm"),
     "experimental_engines": ("SeparableWorldModel", "normalise_in_context", "jepa_select_donors"),
 }
-__all__ = ["API_GROUPS", "MODULE_STABILITY", "StabilityTier", "get_api_stability", "list_apis_by_stability"]
+__all__ = [
+    "API_GROUPS",
+    "MODULE_STABILITY",
+    "StabilityTier",
+    "get_api_stability",
+    "list_apis_by_stability",
+]
 
 
 def get_api_stability(module_name: str) -> StabilityTier | None:

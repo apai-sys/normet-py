@@ -22,10 +22,16 @@ class Command:
     shortcut: str = ""
     checked: bool | None = None
 
+
 def _clean(text: str) -> str:
     return text.replace("&&", "\0").replace("&", "").replace("\0", "&")
 
-def menu_commands(window: Qw.QMainWindow, skip: Iterable[Any] = (), extra: Iterable[tuple[str, Qw.QMenu | None]] = ()) -> list[Command]:
+
+def menu_commands(
+    window: Qw.QMainWindow,
+    skip: Iterable[Any] = (),
+    extra: Iterable[tuple[str, Qw.QMenu | None]] = (),
+) -> list[Command]:
     """Collect visible non-separator menu actions across the menubar and *extra* menus."""
     skip_set, out, menus = set(skip), [], {m.menuAction(): m for m in window.findChildren(Qw.QMenu)}
 
@@ -37,7 +43,16 @@ def menu_commands(window: Qw.QMainWindow, skip: Iterable[Any] = (), extra: Itera
             if (sub := menus.get(act)) is not None:
                 walk(sub, [*path, _clean(act.text())])
             else:
-                out.append(Command(_clean(act.text()), " › ".join(path), act.trigger, act.isEnabled(), act.shortcut().toString(Qg.QKeySequence.SequenceFormat.NativeText), act.isChecked() if act.isCheckable() else None))
+                out.append(
+                    Command(
+                        _clean(act.text()),
+                        " › ".join(path),
+                        act.trigger,
+                        act.isEnabled(),
+                        act.shortcut().toString(Qg.QKeySequence.SequenceFormat.NativeText),
+                        act.isChecked() if act.isCheckable() else None,
+                    )
+                )
 
     for act in window.menuBar().actions():
         if act in menus and act.isVisible():
@@ -47,17 +62,33 @@ def menu_commands(window: Qw.QMainWindow, skip: Iterable[Any] = (), extra: Itera
             walk(menu, [path])
     return out
 
+
 def _button_menus(window: Qw.QMainWindow) -> list[tuple[str, Qw.QMenu | None]]:
-    return [("Export", btn.menu())] if (btn := getattr(window, "export_btn", None)) is not None else []
+    return (
+        [("Export", btn.menu())] if (btn := getattr(window, "export_btn", None)) is not None else []
+    )
+
 
 def tab_commands(tabs: Qw.QTabWidget) -> list[Command]:
-    return [Command(tabs.tabText(i), "Tab", lambda w=tabs.widget(i): tabs.setCurrentWidget(w), tabs.isTabEnabled(i)) for i in range(tabs.count())]
+    return [
+        Command(
+            tabs.tabText(i),
+            "Tab",
+            lambda w=tabs.widget(i): tabs.setCurrentWidget(w),
+            tabs.isTabEnabled(i),
+        )
+        for i in range(tabs.count())
+    ]
+
 
 def button_commands(window: Qw.QMainWindow) -> list[Command]:
     """Collect buttons carrying keyboard shortcuts, grouped by their left-panel page."""
     out, stack, pages = [], getattr(window, "panel_stack", None), getattr(window, "PANEL_PAGES", ())
     for btn in window.findChildren(Qw.QAbstractButton):
-        key, text = btn.shortcut().toString(Qg.QKeySequence.SequenceFormat.NativeText), _clean(btn.text()).strip()
+        key, text = (
+            btn.shortcut().toString(Qg.QKeySequence.SequenceFormat.NativeText),
+            _clean(btn.text()).strip(),
+        )
         if not key or not text:
             continue
         where, w = "Button", btn
@@ -69,6 +100,7 @@ def button_commands(window: Qw.QMainWindow) -> list[Command]:
         out.append(Command(text, where, btn.click, btn.isEnabled(), key))
     return out
 
+
 def matches(commands: list[Command], query: str) -> list[Command]:
     """Filter and rank *commands* matching all words in *query* (enabled first)."""
     if not (words := query.lower().split()):
@@ -77,22 +109,47 @@ def matches(commands: list[Command], query: str) -> list[Command]:
     for n, c in enumerate(commands):
         name, where = c.text.lower(), c.where.lower()
         if all(w in name or w in where for w in words):
-            ranked.append((not c.enabled, 0 if name.startswith(q) else (1 if all(w in name for w in words) else 2), n, c))
+            ranked.append(
+                (
+                    not c.enabled,
+                    0 if name.startswith(q) else (1 if all(w in name for w in words) else 2),
+                    n,
+                    c,
+                )
+            )
     return [c for *_, c in sorted(ranked, key=lambda r: r[:3])]
+
 
 class CommandPalette(Qw.QDialog):
     """Frameless searchable command popup."""
 
     def __init__(self, commands: list[Command], parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent, Qc.Qt.WindowType.Popup | Qc.Qt.WindowType.FramelessWindowHint)
-        cfg(self, object_name="commandPalette", style_sheet="#commandPalette { border: 1px solid palette(mid); }")
+        cfg(
+            self,
+            object_name="commandPalette",
+            style_sheet="#commandPalette { border: 1px solid palette(mid); }",
+        )
         self._commands, self.chosen, self._most = commands, None, None
-        self.field = cfg(Qw.QLineEdit(), placeholder_text="Find a command or a tab", clear_button_enabled=True, on={"textChanged": self._fill})
+        self.field = cfg(
+            Qw.QLineEdit(),
+            placeholder_text="Find a command or a tab",
+            clear_button_enabled=True,
+            on={"textChanged": self._fill},
+        )
         self.field.installEventFilter(self)
         self.list = cfg(
-            Qw.QTreeWidget(), column_count=3, header_hidden=True, root_is_decorated=False, uniform_row_heights=True,
-            selection_mode=Qw.QAbstractItemView.SelectionMode.SingleSelection, focus_policy=Qc.Qt.FocusPolicy.NoFocus,
-            on={"itemActivated": lambda _i, _c: self._run(), "itemClicked": lambda _i, _c: self._run()},
+            Qw.QTreeWidget(),
+            column_count=3,
+            header_hidden=True,
+            root_is_decorated=False,
+            uniform_row_heights=True,
+            selection_mode=Qw.QAbstractItemView.SelectionMode.SingleSelection,
+            focus_policy=Qc.Qt.FocusPolicy.NoFocus,
+            on={
+                "itemActivated": lambda _i, _c: self._run(),
+                "itemClicked": lambda _i, _c: self._run(),
+            },
         )
         head = self.list.header()
         head.setStretchLastSection(False)
@@ -103,7 +160,10 @@ class CommandPalette(Qw.QDialog):
         self._fill("")
 
     def shown(self) -> list[Command]:
-        return [self.list.topLevelItem(i).data(0, Qc.Qt.ItemDataRole.UserRole) for i in range(self.list.topLevelItemCount())]
+        return [
+            self.list.topLevelItem(i).data(0, Qc.Qt.ItemDataRole.UserRole)
+            for i in range(self.list.topLevelItemCount())
+        ]
 
     def _fill(self, query: str) -> None:
         self.list.clear()
@@ -112,7 +172,9 @@ class CommandPalette(Qw.QDialog):
             mark = "" if c.checked is None else ("✓ " if c.checked else "    ")
             item = Qw.QTreeWidgetItem([mark + c.text, c.where, c.shortcut])
             item.setData(0, Qc.Qt.ItemDataRole.UserRole, c)
-            item.setTextAlignment(2, Qc.Qt.AlignmentFlag.AlignRight | Qc.Qt.AlignmentFlag.AlignVCenter)
+            item.setTextAlignment(
+                2, Qc.Qt.AlignmentFlag.AlignRight | Qc.Qt.AlignmentFlag.AlignVCenter
+            )
             for col in (1, 2):
                 item.setForeground(col, self.palette().placeholderText())
             if not c.enabled:
@@ -127,7 +189,9 @@ class CommandPalette(Qw.QDialog):
     def _fit(self) -> None:
         rows = self.list.topLevelItemCount()
         row = self.list.sizeHintForRow(0) if rows else 0
-        self.list.setFixedHeight(2 * self.list.frameWidth() + min(rows, 14) * max(row, 1) + (4 if rows else 0))
+        self.list.setFixedHeight(
+            2 * self.list.frameWidth() + min(rows, 14) * max(row, 1) + (4 if rows else 0)
+        )
         self.adjustSize()
         if self._most is not None:
             self.setMaximumHeight(self._most)
@@ -155,7 +219,9 @@ class CommandPalette(Qw.QDialog):
         return super().eventFilter(obj, event)
 
     def _run(self) -> None:
-        if (item := self.list.currentItem()) is not None and item.flags() & Qc.Qt.ItemFlag.ItemIsEnabled:
+        if (
+            item := self.list.currentItem()
+        ) is not None and item.flags() & Qc.Qt.ItemFlag.ItemIsEnabled:
             self.chosen = item.data(0, Qc.Qt.ItemDataRole.UserRole)
             self.accept()
 
@@ -167,6 +233,7 @@ class CommandPalette(Qw.QDialog):
         self._fit()
         top = window.mapToGlobal(window.rect().topLeft())
         self.move(top.x() + (g.width() - w) // 2, top.y() + 60)
+
 
 def open_palette(window: Qw.QMainWindow, skip: Iterable[Any] = ()) -> CommandPalette:
     """Open command palette over *window*, running chosen command after popup closes."""
@@ -189,4 +256,13 @@ def open_palette(window: Qw.QMainWindow, skip: Iterable[Any] = ()) -> CommandPal
     dlg.field.setFocus()
     return dlg
 
-__all__ = ["Command", "CommandPalette", "button_commands", "matches", "menu_commands", "open_palette", "tab_commands"]
+
+__all__ = [
+    "Command",
+    "CommandPalette",
+    "button_commands",
+    "matches",
+    "menu_commands",
+    "open_palette",
+    "tab_commands",
+]

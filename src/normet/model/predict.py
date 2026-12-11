@@ -27,7 +27,9 @@ def ml_predict(
     """Predict with a registered AutoML model, aligning features and chunking large inputs."""
     model_type = getattr(model, "backend", None)
     if not model_type or not backend_registry.has(model_type):
-        raise TypeError(f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}")
+        raise TypeError(
+            f"Unsupported model backend '{model_type}'. Expected one of: {', '.join(backend_registry.available)}"
+        )
 
     try:
         feature_cols = model_feature_names(model)
@@ -53,14 +55,23 @@ def ml_predict(
     n_rows = len(X)
     if n_rows == 0:
         return np.array([], dtype=float)
-    pkw = {"num_threads": max(1, int(num_threads))} if num_threads is not None and model_type == "lightgbm" else {}
+    pkw = (
+        {"num_threads": max(1, int(num_threads))}
+        if num_threads is not None and model_type == "lightgbm"
+        else {}
+    )
 
     try:
         default_cs = max(1_000, (256 * 1024**2) // (max(1, X.shape[1]) * 8))
         cs = int(chunk_size) if chunk_size is not None else int(default_cs)
         if cs > 0 and n_rows > cs:
             parts = [
-                np.asarray(model.predict(X.iloc[s : s + cs] if hasattr(X, "iloc") else X[s : s + cs], **pkw), dtype=float).reshape(-1)
+                np.asarray(
+                    model.predict(
+                        X.iloc[s : s + cs] if hasattr(X, "iloc") else X[s : s + cs], **pkw
+                    ),
+                    dtype=float,
+                ).reshape(-1)
                 for s in range(0, n_rows, cs)
             ]
             yhat = np.concatenate(parts, axis=0)
@@ -84,6 +95,12 @@ def ml_predict_dask(
     require("dask.array", hint="pip install dask[array]")
 
     def _one(part: pd.DataFrame) -> np.ndarray:
-        return np.empty(0, dtype=float) if len(part) == 0 else ml_predict(model, part, chunk_size=chunk_size, strict_features=strict_features)
+        return (
+            np.empty(0, dtype=float)
+            if len(part) == 0
+            else ml_predict(model, part, chunk_size=chunk_size, strict_features=strict_features)
+        )
 
-    return ddf.map_partitions(lambda p: pd.Series(_one(p), index=p.index), meta=("yhat", "f8")).to_dask_array(lengths=True)
+    return ddf.map_partitions(
+        lambda p: pd.Series(_one(p), index=p.index), meta=("yhat", "f8")
+    ).to_dask_array(lengths=True)

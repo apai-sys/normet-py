@@ -15,9 +15,34 @@ from .logging import get_logger
 log = get_logger(__name__)
 __all__ = ["Stats", "modStats", "exceedance_stats", "compare_models"]
 
-_DEFAULT_STATS: list[str] = ["n", "FAC2", "MB", "MGE", "NMB", "NMGE", "RMSE", "r", "COE", "IOA", "R2"]
+_DEFAULT_STATS: list[str] = [
+    "n",
+    "FAC2",
+    "MB",
+    "MGE",
+    "NMB",
+    "NMGE",
+    "RMSE",
+    "r",
+    "COE",
+    "IOA",
+    "R2",
+]
 _TIME_GROUP_TOKENS = {"season", "month", "hour", "weekday", "year", "day_of_year"}
-_SEASON_BY_MONTH = {12: "DJF", 1: "DJF", 2: "DJF", 3: "MAM", 4: "MAM", 5: "MAM", 6: "JJA", 7: "JJA", 8: "JJA", 9: "SON", 10: "SON", 11: "SON"}
+_SEASON_BY_MONTH = {
+    12: "DJF",
+    1: "DJF",
+    2: "DJF",
+    3: "MAM",
+    4: "MAM",
+    5: "MAM",
+    6: "JJA",
+    7: "JJA",
+    8: "JJA",
+    9: "SON",
+    10: "SON",
+    11: "SON",
+}
 
 
 def _numeric_column(values: Any) -> np.ndarray:
@@ -27,7 +52,12 @@ def _numeric_column(values: Any) -> np.ndarray:
 
 def _fac2(y_pred: np.ndarray, y_true: np.ndarray) -> float:
     """Fraction of predictions within a factor of 2 of observations."""
-    ratio = np.divide(y_pred, y_true + 1e-9, out=np.full_like(y_pred, np.nan, dtype=float), where=np.isfinite(y_true) & (y_true != 0))
+    ratio = np.divide(
+        y_pred,
+        y_true + 1e-9,
+        out=np.full_like(y_pred, np.nan, dtype=float),
+        where=np.isfinite(y_true) & (y_true != 0),
+    )
     mask = np.isfinite(ratio)
     if not np.any(mask):
         return np.nan
@@ -52,7 +82,9 @@ def _stats_from_arrays(
     n = yhat.size
     wanted = set(statistic)
     if n == 0:
-        out: dict[str, Any] = dict.fromkeys(wanted | ({"p_level"} if "r" in wanted else set()), np.nan)
+        out: dict[str, Any] = dict.fromkeys(
+            wanted | ({"p_level"} if "r" in wanted else set()), np.nan
+        )
         if "n" in wanted:
             out["n"] = 0
         return pd.DataFrame([out])
@@ -117,10 +149,20 @@ def _stats_from_arrays(
 
     denom_abs_obs = float(np.sum(np.abs(yobs - mu_obs)))
     if "COE" in wanted:
-        res["COE"] = float(1.0 - (np.sum(adiff) / denom_abs_obs)) if denom_abs_obs != 0.0 else np.nan
+        res["COE"] = (
+            float(1.0 - (np.sum(adiff) / denom_abs_obs)) if denom_abs_obs != 0.0 else np.nan
+        )
     if "IOA" in wanted:
         lhs, rhs = float(np.sum(adiff)), float(2.0 * denom_abs_obs)
-        res["IOA"] = 1.0 if (rhs == 0.0 and lhs == 0.0) else (np.nan if rhs == 0.0 else (float(1.0 - lhs / rhs) if lhs <= rhs else float(rhs / lhs - 1.0)))
+        res["IOA"] = (
+            1.0
+            if (rhs == 0.0 and lhs == 0.0)
+            else (
+                np.nan
+                if rhs == 0.0
+                else (float(1.0 - lhs / rhs) if lhs <= rhs else float(rhs / lhs - 1.0))
+            )
+        )
 
     r_val = p_val = np.nan
     if wanted & {"r", "R2", "KGE"}:
@@ -130,8 +172,14 @@ def _stats_from_arrays(
             r_val, p_val = _stats.pearsonr(yhat, yobs)
             if effective_n and n >= 4 and np.isfinite(r_val):
                 rho = _lag1_autocorr(yhat) * _lag1_autocorr(yobs)
-                n_eff = max(3.0, min(float(n), float(n) * max(1e-6, 1.0 - rho) / max(1e-6, 1.0 + rho)))
-                t_stat = abs(float(r_val)) * float(np.sqrt((n_eff - 2.0) / max(1e-15, 1.0 - min(float(r_val * r_val), 1.0 - 1e-15))))
+                n_eff = max(
+                    3.0, min(float(n), float(n) * max(1e-6, 1.0 - rho) / max(1e-6, 1.0 + rho))
+                )
+                t_stat = abs(float(r_val)) * float(
+                    np.sqrt(
+                        (n_eff - 2.0) / max(1e-15, 1.0 - min(float(r_val * r_val), 1.0 - 1e-15))
+                    )
+                )
                 p_val = float(2.0 * _stats.t.sf(t_stat, df=n_eff - 2.0))
         except Exception:
             r_val = p_val = np.nan
@@ -139,7 +187,14 @@ def _stats_from_arrays(
     if "KGE" in wanted:
         sd_pred, sd_obs = float(np.std(yhat)), float(np.std(yobs))
         res["KGE"] = (
-            float(1.0 - np.sqrt((float(r_val) - 1.0) ** 2 + (sd_pred / sd_obs - 1.0) ** 2 + (mu_pred / mu_obs - 1.0) ** 2))
+            float(
+                1.0
+                - np.sqrt(
+                    (float(r_val) - 1.0) ** 2
+                    + (sd_pred / sd_obs - 1.0) ** 2
+                    + (mu_pred / mu_obs - 1.0) ** 2
+                )
+            )
             if (np.isfinite(r_val) and sd_obs > 1e-12 and abs(mu_obs) > 1e-12)
             else np.nan
         )
@@ -161,7 +216,15 @@ def _stats_from_arrays(
             res["intercept"] = ic_val
     if "r" in wanted:
         res["r"] = float(r_val)
-        res["p_level"] = "" if (not np.isfinite(p_val) or p_val >= 0.1) else ("+" if p_val >= 0.05 else ("*" if p_val >= 0.01 else ("**" if p_val >= 0.001 else "***")))
+        res["p_level"] = (
+            ""
+            if (not np.isfinite(p_val) or p_val >= 0.1)
+            else (
+                "+"
+                if p_val >= 0.05
+                else ("*" if p_val >= 0.01 else ("**" if p_val >= 0.001 else "***"))
+            )
+        )
     if "R2" in wanted:
         res["R2"] = float(r_val * r_val) if np.isfinite(r_val) else np.nan
 
@@ -171,14 +234,23 @@ def _stats_from_arrays(
 
 
 def Stats(
-    df: pd.DataFrame, mod: str = "value_predict", obs: str = "value",
-    statistic: list[str] | None = None, *, effective_n: bool = False,
+    df: pd.DataFrame,
+    mod: str = "value_predict",
+    obs: str = "value",
+    statistic: list[str] | None = None,
+    *,
+    effective_n: bool = False,
 ) -> pd.DataFrame:
     """Compute requested evaluation statistics from two DataFrame columns."""
     missing = [c for c in (mod, obs) if c not in df.columns]
     if missing:
         raise ValueError(f"Stats: columns not found in DataFrame: {missing}")
-    return _stats_from_arrays(_numeric_column(df[mod]), _numeric_column(df[obs]), statistic or _DEFAULT_STATS, effective_n=effective_n)
+    return _stats_from_arrays(
+        _numeric_column(df[mod]),
+        _numeric_column(df[obs]),
+        statistic or _DEFAULT_STATS,
+        effective_n=effective_n,
+    )
 
 
 def _expand_time_token(df: pd.DataFrame, token: str, *, weekday_start: int = 0) -> pd.Series:
@@ -197,29 +269,51 @@ def _expand_time_token(df: pd.DataFrame, token: str, *, weekday_start: int = 0) 
 
 
 def _invert_log_vals(z: np.ndarray, back_transform: str, phi: float) -> np.ndarray:
-    return np.clip(phi * np.exp(z) - 1.0, 0.0, None) if back_transform == "smearing" else np.clip(np.expm1(z), 0.0, None)
+    return (
+        np.clip(phi * np.exp(z) - 1.0, 0.0, None)
+        if back_transform == "smearing"
+        else np.clip(np.expm1(z), 0.0, None)
+    )
 
 
 def _wrap_log_predictor(
-    df: pd.DataFrame, model: object, raw_predictor: Callable[[object, pd.DataFrame], np.ndarray],
-    *, back_transform: str, smearing_factor: float | None,
+    df: pd.DataFrame,
+    model: object,
+    raw_predictor: Callable[[object, pd.DataFrame], np.ndarray],
+    *,
+    back_transform: str,
+    smearing_factor: float | None,
 ) -> tuple[pd.DataFrame, Callable[[object, pd.DataFrame], np.ndarray]]:
     from .prepare import compute_duan_smearing
 
     if back_transform not in ("arithmetic", "smearing", "geometric"):
-        raise ValueError(f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}.")
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
     phi = 1.0
     if back_transform == "smearing":
         if smearing_factor is not None:
             phi = float(smearing_factor)
             if not np.isfinite(phi) or phi <= 0.0:
-                raise ValueError(f"`smearing_factor` must be positive finite, got {smearing_factor!r}.")
+                raise ValueError(
+                    f"`smearing_factor` must be positive finite, got {smearing_factor!r}."
+                )
         else:
-            ref = df[df["set"] == "training"] if ("set" in df.columns and bool((df["set"] == "training").any())) else df
-            phi = compute_duan_smearing(ref["value"], np.asarray(raw_predictor(model, ref), dtype=float))
+            ref = (
+                df[df["set"] == "training"]
+                if ("set" in df.columns and bool((df["set"] == "training").any()))
+                else df
+            )
+            phi = compute_duan_smearing(
+                ref["value"], np.asarray(raw_predictor(model, ref), dtype=float)
+            )
     df_orig = df.copy()
-    df_orig["value"] = np.expm1(pd.to_numeric(df_orig["value"], errors="coerce").to_numpy(dtype=float))
-    return df_orig, lambda m, x: _invert_log_vals(np.asarray(raw_predictor(m, x), dtype=float), back_transform, phi)
+    df_orig["value"] = np.expm1(
+        pd.to_numeric(df_orig["value"], errors="coerce").to_numpy(dtype=float)
+    )
+    return df_orig, lambda m, x: _invert_log_vals(
+        np.asarray(raw_predictor(m, x), dtype=float), back_transform, phi
+    )
 
 
 def modStats(
@@ -250,7 +344,9 @@ def modStats(
         base_pred = predictor
 
     df_eval, predict_fn = (
-        _wrap_log_predictor(df, model, base_pred, back_transform=back_transform, smearing_factor=smearing_factor)
+        _wrap_log_predictor(
+            df, model, base_pred, back_transform=back_transform, smearing_factor=smearing_factor
+        )
         if log_transform
         else (df, base_pred)
     )
@@ -260,13 +356,15 @@ def modStats(
         df_eval = df_eval[df_eval["set"] == subset]
 
     def _one(df_in: pd.DataFrame, tag: str) -> pd.DataFrame:
-        st = _stats_from_arrays(predict_fn(model, df_in), df_in["value"].to_numpy(), stat_list, effective_n=effective_n)
+        st = _stats_from_arrays(
+            predict_fn(model, df_in), df_in["value"].to_numpy(), stat_list, effective_n=effective_n
+        )
         st["set"] = tag
         return st
 
     if by is not None:
         work, group_cols = df_eval.copy(), []
-        for k in ([by] if isinstance(by, str) else list(by)):
+        for k in [by] if isinstance(by, str) else list(by):
             if k in _TIME_GROUP_TOKENS:
                 work[k] = _expand_time_token(work, k, weekday_start=weekday_start).to_numpy()
             elif k not in work.columns:
@@ -274,12 +372,21 @@ def modStats(
             group_cols.append(k)
         pieces: list[pd.DataFrame] = []
         for keys_val, sub in work.groupby(group_cols, dropna=False, sort=True):
-            row = _stats_from_arrays(predict_fn(model, sub), sub["value"].to_numpy(), stat_list, effective_n=effective_n)
-            for col_name, val in zip(group_cols, keys_val if isinstance(keys_val, tuple) else (keys_val,), strict=False):
+            row = _stats_from_arrays(
+                predict_fn(model, sub), sub["value"].to_numpy(), stat_list, effective_n=effective_n
+            )
+            for col_name, val in zip(
+                group_cols, keys_val if isinstance(keys_val, tuple) else (keys_val,), strict=False
+            ):
                 row[col_name] = cast(Any, val)
             pieces.append(row)
         if include_all:
-            row = _stats_from_arrays(predict_fn(model, work), work["value"].to_numpy(), stat_list, effective_n=effective_n)
+            row = _stats_from_arrays(
+                predict_fn(model, work),
+                work["value"].to_numpy(),
+                stat_list,
+                effective_n=effective_n,
+            )
             for col_name in group_cols:
                 row[col_name] = "all"
             pieces.append(row)
@@ -292,7 +399,13 @@ def modStats(
         return _one(df_eval, subset)
     if "set" not in df_eval.columns:
         return _one(df_eval, "all")
-    return pd.concat([*(_one(df_eval[df_eval["set"] == s], s) for s in pd.unique(df_eval["set"])), _one(df_eval, "all")], ignore_index=True)
+    return pd.concat(
+        [
+            *(_one(df_eval[df_eval["set"] == s], s) for s in pd.unique(df_eval["set"])),
+            _one(df_eval, "all"),
+        ],
+        ignore_index=True,
+    )
 
 
 def exceedance_stats(y_pred: Any, y_true: Any, threshold: float) -> pd.DataFrame:
@@ -305,25 +418,52 @@ def exceedance_stats(y_pred: Any, y_true: Any, threshold: float) -> pd.DataFrame
     yp, yt = yp[mask], yt[mask]
     n = int(yp.size)
     if n == 0:
-        return pd.DataFrame([{
-            "threshold": thresh, "n": 0, "n_obs_exc": 0, "n_pred_exc": 0,
-            "hits": 0, "misses": 0, "false_alarms": 0, "correct_negatives": 0,
-            "POD": np.nan, "FAR": np.nan, "CSI": np.nan, "FBI": np.nan, "HSS": np.nan, "tail_RMSE": np.nan,
-        }])
+        return pd.DataFrame(
+            [
+                {
+                    "threshold": thresh,
+                    "n": 0,
+                    "n_obs_exc": 0,
+                    "n_pred_exc": 0,
+                    "hits": 0,
+                    "misses": 0,
+                    "false_alarms": 0,
+                    "correct_negatives": 0,
+                    "POD": np.nan,
+                    "FAR": np.nan,
+                    "CSI": np.nan,
+                    "FBI": np.nan,
+                    "HSS": np.nan,
+                    "tail_RMSE": np.nan,
+                }
+            ]
+        )
     obs_exc, pred_exc = yt >= thresh, yp >= thresh
     a, b = int(np.sum(pred_exc & obs_exc)), int(np.sum(pred_exc & ~obs_exc))
     c, d = int(np.sum(~pred_exc & obs_exc)), int(np.sum(~pred_exc & ~obs_exc))
     hss_denom = float((a + c) * (c + d) + (a + b) * (b + d))
-    return pd.DataFrame([{
-        "threshold": thresh, "n": n, "n_obs_exc": int(obs_exc.sum()), "n_pred_exc": int(pred_exc.sum()),
-        "hits": a, "misses": c, "false_alarms": b, "correct_negatives": d,
-        "POD": float(a / (a + c)) if (a + c) > 0 else np.nan,
-        "FAR": float(b / (a + b)) if (a + b) > 0 else np.nan,
-        "CSI": float(a / (a + b + c)) if (a + b + c) > 0 else np.nan,
-        "FBI": float((a + b) / (a + c)) if (a + c) > 0 else np.nan,
-        "HSS": float(2.0 * (a * d - b * c) / hss_denom) if hss_denom > 0.0 else np.nan,
-        "tail_RMSE": float(np.sqrt(np.mean((yp[obs_exc] - yt[obs_exc]) ** 2))) if np.any(obs_exc) else np.nan,
-    }])
+    return pd.DataFrame(
+        [
+            {
+                "threshold": thresh,
+                "n": n,
+                "n_obs_exc": int(obs_exc.sum()),
+                "n_pred_exc": int(pred_exc.sum()),
+                "hits": a,
+                "misses": c,
+                "false_alarms": b,
+                "correct_negatives": d,
+                "POD": float(a / (a + c)) if (a + c) > 0 else np.nan,
+                "FAR": float(b / (a + b)) if (a + b) > 0 else np.nan,
+                "CSI": float(a / (a + b + c)) if (a + b + c) > 0 else np.nan,
+                "FBI": float((a + b) / (a + c)) if (a + c) > 0 else np.nan,
+                "HSS": float(2.0 * (a * d - b * c) / hss_denom) if hss_denom > 0.0 else np.nan,
+                "tail_RMSE": float(np.sqrt(np.mean((yp[obs_exc] - yt[obs_exc]) ** 2)))
+                if np.any(obs_exc)
+                else np.nan,
+            }
+        ]
+    )
 
 
 def compare_models(
@@ -353,7 +493,11 @@ def compare_models(
     from ..model.predict import ml_predict
 
     valid_metrics = {"RMSE", "MGE", "MAE", "NSE", "R2", "KGE"}
-    metric_norm = "MGE" if metric.upper() == "MAE" else (metric if metric in valid_metrics else metric.upper())
+    metric_norm = (
+        "MGE"
+        if metric.upper() == "MAE"
+        else (metric if metric in valid_metrics else metric.upper())
+    )
     if metric_norm not in valid_metrics:
         raise ValueError(f"Unsupported `metric` {metric!r}; choose from {sorted(valid_metrics)}.")
     for name, val in (("block_size", block_size), ("n_bootstrap", n_bootstrap)):
@@ -362,14 +506,20 @@ def compare_models(
     if not (0.0 < float(confidence_level) < 1.0):
         raise ValueError("`confidence_level` must be strictly between 0 and 1.")
     if back_transform not in ("arithmetic", "smearing", "geometric"):
-        raise ValueError(f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}.")
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
     if y_scale not in ("original", "log1p"):
         raise ValueError(f"`y_scale` must be 'original' or 'log1p', got {y_scale!r}.")
     if target not in df.columns:
         raise ValueError(f"Target column '{target}' not found in DataFrame.")
 
     work = df
-    if "set" in work.columns and subset not in (None, "all") and not (sub_df := work.loc[work["set"] == subset]).empty:
+    if (
+        "set" in work.columns
+        and subset not in (None, "all")
+        and not (sub_df := work.loc[work["set"] == subset]).empty
+    ):
         work = sub_df
     work = work.copy()
     if "date" in work.columns and pd.api.types.is_datetime64_any_dtype(work["date"]):
@@ -400,15 +550,27 @@ def compare_models(
     boot_diffs = np.empty(int(n_bootstrap), dtype=float)
     for b_idx in range(int(n_bootstrap)):
         idx = (rng.integers(0, n, size=n_blocks)[:, None] + offsets[None, :]).ravel()[:n] % n
-        sa_b = float(cast(Any, _stats_from_arrays(pa_m[idx], yt[idx], [metric_norm])[metric_norm].iloc[0]))
-        sb_b = float(cast(Any, _stats_from_arrays(pb_m[idx], yt[idx], [metric_norm])[metric_norm].iloc[0]))
+        sa_b = float(
+            cast(Any, _stats_from_arrays(pa_m[idx], yt[idx], [metric_norm])[metric_norm].iloc[0])
+        )
+        sb_b = float(
+            cast(Any, _stats_from_arrays(pb_m[idx], yt[idx], [metric_norm])[metric_norm].iloc[0])
+        )
         boot_diffs[b_idx] = sb_b - sa_b
 
     alpha = (1.0 - float(confidence_level)) / 2.0
     fin_bd = boot_diffs[np.isfinite(boot_diffs)]
-    ci_low, ci_high = (float(np.quantile(fin_bd, alpha)), float(np.quantile(fin_bd, 1.0 - alpha))) if fin_bd.size > 0 else (np.nan, np.nan)
+    ci_low, ci_high = (
+        (float(np.quantile(fin_bd, alpha)), float(np.quantile(fin_bd, 1.0 - alpha)))
+        if fin_bd.size > 0
+        else (np.nan, np.nan)
+    )
 
-    d = (np.abs(pa_m - yt) - np.abs(pb_m - yt)) if metric_norm == "MGE" else ((pa_m - yt) ** 2 - (pb_m - yt) ** 2)
+    d = (
+        (np.abs(pa_m - yt) - np.abs(pb_m - yt))
+        if metric_norm == "MGE"
+        else ((pa_m - yt) ** 2 - (pb_m - yt) ** 2)
+    )
     d_mean = float(np.mean(d))
     dc = d - d_mean
     max_lag = min(max(0, b_len - 1), n - 1)
@@ -422,12 +584,30 @@ def compare_models(
         dm_stat = float(d_mean / np.sqrt(lrv / n))
         dm_pval = float(2.0 * _stats.t.sf(abs(dm_stat), df=n - 1))
 
-    summary_df = pd.DataFrame([{
-        "metric": metric, "n": n, "score_a": score_a, "score_b": score_b,
-        "diff_b_minus_a": diff_val, "ci_low": ci_low, "ci_high": ci_high,
-        "dm_stat": dm_stat, "dm_pvalue": dm_pval,
-    }])
+    summary_df = pd.DataFrame(
+        [
+            {
+                "metric": metric,
+                "n": n,
+                "score_a": score_a,
+                "score_b": score_b,
+                "diff_b_minus_a": diff_val,
+                "ci_low": ci_low,
+                "ci_high": ci_high,
+                "dm_stat": dm_stat,
+                "dm_pvalue": dm_pval,
+            }
+        ]
+    )
     return {
-        "metric": metric, "n": n, "score_a": score_a, "score_b": score_b, "diff": diff_val,
-        "ci_low": ci_low, "ci_high": ci_high, "dm_stat": dm_stat, "dm_pvalue": dm_pval, "summary": summary_df,
+        "metric": metric,
+        "n": n,
+        "score_a": score_a,
+        "score_b": score_b,
+        "diff": diff_val,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "dm_stat": dm_stat,
+        "dm_pvalue": dm_pval,
+        "summary": summary_df,
     }

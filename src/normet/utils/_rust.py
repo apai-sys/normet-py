@@ -50,7 +50,8 @@ def call_reducing(kernel: Any, *args: Any) -> Any:
     except TypeError as err:
         if kwargs and "reduce_chunk" in str(err):
             raise ImportError(
-                "the installed normet_rust predates numpy 2 support (no `reduce_chunk`); " + _BUILD_HINT
+                "the installed normet_rust predates numpy 2 support (no `reduce_chunk`); "
+                + _BUILD_HINT
             ) from err
         raise
 

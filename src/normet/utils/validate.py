@@ -10,7 +10,9 @@ from ..core.exceptions import DataError
 def require_column(df: pd.DataFrame, col: str, label: str = "column") -> None:
     """Raise ``DataError`` if ``col`` is not in ``df.columns``."""
     if col not in df.columns:
-        raise DataError(f"{label.capitalize()} '{col}' not found in DataFrame. Available columns: {list(df.columns)}")
+        raise DataError(
+            f"{label.capitalize()} '{col}' not found in DataFrame. Available columns: {list(df.columns)}"
+        )
 
 
 def require_not_empty(df: pd.DataFrame, label: str = "DataFrame") -> None:
@@ -23,10 +25,14 @@ def require_no_nan_in(df: pd.DataFrame, columns: list[str]) -> None:
     """Raise ``DataError`` if any of ``columns`` contain NaN."""
     missing = {c for c in columns if c in df.columns and df[c].isna().any()}
     if missing:
-        raise DataError(f"Column(s) {sorted(missing)} contain NaN values. Use impute_values() or dropna() before calling this function.")
+        raise DataError(
+            f"Column(s) {sorted(missing)} contain NaN values. Use impute_values() or dropna() before calling this function."
+        )
 
 
 def require_no_duplicates(df: pd.DataFrame, col: str) -> None:
     """Raise ``DataError`` if ``col`` contains duplicate values."""
     if col in df.columns and df[col].duplicated().any():
-        raise DataError(f"Column '{col}' contains duplicate values. Remove duplicates before calling this function.")
+        raise DataError(
+            f"Column '{col}' contains duplicate values. Remove duplicates before calling this function."
+        )

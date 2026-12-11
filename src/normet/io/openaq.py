@@ -17,8 +17,12 @@ __all__ = ["fetch_openaq_measurements", "openaq_locations", "openaq_sensors"]
 
 _BASE = "https://api.openaq.org/v3"
 _PARAMETER_IDS: dict[str, tuple[int, ...]] = {
-    "pm25": (2,), "pm10": (1,), "o3": (3, 10, 32),
-    "co": (4, 8, 102), "no2": (5, 7, 15), "so2": (6, 9, 101),
+    "pm25": (2,),
+    "pm10": (1,),
+    "o3": (3, 10, 32),
+    "co": (4, 8, 102),
+    "no2": (5, 7, 15),
+    "so2": (6, 9, 101),
 }
 
 
@@ -30,7 +34,9 @@ def _resolve_parameter_ids(parameter: str | int) -> tuple[int, ...]:
     try:
         return (int(parameter),)
     except (TypeError, ValueError) as e:
-        raise ValueError(f"Unknown OpenAQ parameter {parameter!r}; pass a known slug ({sorted(_PARAMETER_IDS)}) or a numeric parameters_id.") from e
+        raise ValueError(
+            f"Unknown OpenAQ parameter {parameter!r}; pass a known slug ({sorted(_PARAMETER_IDS)}) or a numeric parameters_id."
+        ) from e
 
 
 def _resolve_key(api_key: str | None) -> str:
@@ -42,7 +48,9 @@ def _resolve_key(api_key: str | None) -> str:
     )
 
 
-def _get(url: str, params: dict[str, Any], headers: dict[str, str], retries: int = 3) -> dict[str, Any]:
+def _get(
+    url: str, params: dict[str, Any], headers: dict[str, str], retries: int = 3
+) -> dict[str, Any]:
     return get_json(url, params=params, headers=headers, retries=retries, source="OpenAQ")
 
 
@@ -67,38 +75,51 @@ def openaq_locations(
         params["city"] = city
     if parameter or parameters:
         raw_p = ([parameter] if parameter else []) + list(parameters or [])
-        params["parameters_id"] = list(dict.fromkeys(i for p in raw_p for i in _resolve_parameter_ids(p)))
+        params["parameters_id"] = list(
+            dict.fromkeys(i for p in raw_p for i in _resolve_parameter_ids(p))
+        )
     if bbox:
         params["bbox"] = ",".join(f"{float(x):.4f}" for x in bbox)
 
     rows: list[dict[str, Any]] = []
     page = 1
     while True:
-        chunk = _get(f"{_BASE}/locations", dict(params, page=page) if page > 1 else params, headers).get("results") or []
+        chunk = (
+            _get(
+                f"{_BASE}/locations", dict(params, page=page) if page > 1 else params, headers
+            ).get("results")
+            or []
+        )
         for r in chunk:
             coords = r.get("coordinates") or {}
             sensors = r.get("sensors") or []
             loc_val = r.get("locality")
-            rows.append({
-                "id": r.get("id"),
-                "name": r.get("name"),
-                "city": loc_val.get("name") if isinstance(loc_val, dict) else loc_val,
-                "country": (r.get("country") or {}).get("code"),
-                "lat": coords.get("latitude"),
-                "lon": coords.get("longitude"),
-                "parameters": [p for s in sensors if (p := (s.get("parameter") or {}).get("name"))],
-                "sensors": [
-                    {
-                        "id": s.get("id"), "name": s.get("name"),
-                        "parameter_id": (pi := s.get("parameter") or {}).get("id"),
-                        "parameter_name": pi.get("name"), "parameter_units": pi.get("units"),
-                    }
-                    for s in sensors
-                ],
-                "provider": (r.get("provider") or {}).get("name"),
-                "owner": (r.get("owner") or {}).get("name"),
-                "last_updated": (r.get("datetimeLast") or {}).get("utc"),
-            })
+            rows.append(
+                {
+                    "id": r.get("id"),
+                    "name": r.get("name"),
+                    "city": loc_val.get("name") if isinstance(loc_val, dict) else loc_val,
+                    "country": (r.get("country") or {}).get("code"),
+                    "lat": coords.get("latitude"),
+                    "lon": coords.get("longitude"),
+                    "parameters": [
+                        p for s in sensors if (p := (s.get("parameter") or {}).get("name"))
+                    ],
+                    "sensors": [
+                        {
+                            "id": s.get("id"),
+                            "name": s.get("name"),
+                            "parameter_id": (pi := s.get("parameter") or {}).get("id"),
+                            "parameter_name": pi.get("name"),
+                            "parameter_units": pi.get("units"),
+                        }
+                        for s in sensors
+                    ],
+                    "provider": (r.get("provider") or {}).get("name"),
+                    "owner": (r.get("owner") or {}).get("name"),
+                    "last_updated": (r.get("datetimeLast") or {}).get("utc"),
+                }
+            )
         if len(chunk) < page_size or len(rows) >= want:
             break
         page += 1
@@ -140,26 +161,41 @@ def fetch_openaq_measurements(
         loc = int(raw_loc)
         sensor_id, lat, lon = _resolve_sensor(loc, parameter_ids, headers)
         if sensor_id is None:
-            log.debug("OpenAQ location %s has no sensor for parameter %s (ids %s); skipping.", loc, parameter, parameter_ids)
+            log.debug(
+                "OpenAQ location %s has no sensor for parameter %s (ids %s); skipping.",
+                loc,
+                parameter,
+                parameter_ids,
+            )
             continue
         page = 1
         while True:
-            params = {"datetime_from": df_from.isoformat(), "datetime_to": df_to.isoformat(), "limit": int(page_limit), "page": page}
-            chunk = _get(f"{_BASE}/sensors/{sensor_id}/measurements", params, headers).get("results") or []
+            params = {
+                "datetime_from": df_from.isoformat(),
+                "datetime_to": df_to.isoformat(),
+                "limit": int(page_limit),
+                "page": page,
+            }
+            chunk = (
+                _get(f"{_BASE}/sensors/{sensor_id}/measurements", params, headers).get("results")
+                or []
+            )
             if not chunk:
                 break
             for r in chunk:
                 coords = r.get("coordinates") or {}
                 p_obj = r.get("parameter") or {}
-                rows.append({
-                    "date": ((r.get("period") or {}).get("datetimeFrom") or {}).get("utc"),
-                    "site": loc,
-                    "parameter": p_obj.get("name") or parameter,
-                    "value": r.get("value"),
-                    "unit": p_obj.get("units"),
-                    "lat": coords["latitude"] if coords.get("latitude") is not None else lat,
-                    "lon": coords["longitude"] if coords.get("longitude") is not None else lon,
-                })
+                rows.append(
+                    {
+                        "date": ((r.get("period") or {}).get("datetimeFrom") or {}).get("utc"),
+                        "site": loc,
+                        "parameter": p_obj.get("name") or parameter,
+                        "value": r.get("value"),
+                        "unit": p_obj.get("units"),
+                        "lat": coords["latitude"] if coords.get("latitude") is not None else lat,
+                        "lon": coords["longitude"] if coords.get("longitude") is not None else lon,
+                    }
+                )
             if len(chunk) < page_limit:
                 break
             page += 1
@@ -170,17 +206,27 @@ def fetch_openaq_measurements(
     return out
 
 
-def openaq_sensors(*, location_id: int, limit: int = 100, api_key: str | None = None) -> pd.DataFrame:
+def openaq_sensors(
+    *, location_id: int, limit: int = 100, api_key: str | None = None
+) -> pd.DataFrame:
     """List active sensors at an OpenAQ monitoring location."""
-    data = _get(f"{_BASE}/locations/{int(location_id)}/sensors", {"limit": int(limit)}, {"X-API-Key": _resolve_key(api_key)})
-    return pd.DataFrame([
-        {
-            "id": r.get("id"), "name": r.get("name"),
-            "parameter_id": (param := r.get("parameter") or {}).get("id"),
-            "parameter_name": param.get("name"), "parameter_units": param.get("units"),
-            "parameter_display_name": param.get("displayName"),
-            "datetime_first": (r.get("datetimeFirst") or {}).get("utc"),
-            "datetime_last": (r.get("datetimeLast") or {}).get("utc"),
-        }
-        for r in (data.get("results") or [])
-    ])
+    data = _get(
+        f"{_BASE}/locations/{int(location_id)}/sensors",
+        {"limit": int(limit)},
+        {"X-API-Key": _resolve_key(api_key)},
+    )
+    return pd.DataFrame(
+        [
+            {
+                "id": r.get("id"),
+                "name": r.get("name"),
+                "parameter_id": (param := r.get("parameter") or {}).get("id"),
+                "parameter_name": param.get("name"),
+                "parameter_units": param.get("units"),
+                "parameter_display_name": param.get("displayName"),
+                "datetime_first": (r.get("datetimeFirst") or {}).get("utc"),
+                "datetime_last": (r.get("datetimeLast") or {}).get("utc"),
+            }
+            for r in (data.get("results") or [])
+        ]
+    )

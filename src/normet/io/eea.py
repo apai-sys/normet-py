@@ -30,19 +30,34 @@ _STATIONS_MAP = (
 _ARCGIS_PAGE = 2000
 _BLOB_LINE = re.compile(r'href="([^"]+\.parquet)"[^>]*>([^<]*)</a>[^()]*\((\d{4})\s*-\s*(\d{4})\)')
 _NOTATION_BY_ANCHOR = {
-    "pm2.5": "PM2.5", "pm10": "PM10", "no2": "NO2", "no": "NO",
-    "nox as no2": "NOXasNO2", "o3": "O3", "so2": "SO2", "co": "CO",
+    "pm2.5": "PM2.5",
+    "pm10": "PM10",
+    "no2": "NO2",
+    "no": "NO",
+    "nox as no2": "NOXasNO2",
+    "o3": "O3",
+    "so2": "SO2",
+    "co": "CO",
 }
 _TIDY_COLS = ["date", "site", "country", "pollutant", "value", "unit", "aggregation", "validity"]
 
 
 def _month_windows(year_from: int, year_to: int) -> list[tuple[str, str]]:
     starts = pd.date_range(f"{int(year_from):04d}-01-01", f"{int(year_to):04d}-12-01", freq="MS")
-    return [(s.strftime("%Y-%m-%dT00:00:00"), (s + pd.offsets.MonthEnd(1)).strftime("%Y-%m-%dT23:59:59")) for s in starts]
+    return [
+        (
+            s.strftime("%Y-%m-%dT00:00:00"),
+            (s + pd.offsets.MonthEnd(1)).strftime("%Y-%m-%dT23:59:59"),
+        )
+        for s in starts
+    ]
 
 
 def _resolve_pollutant_notation(
-    pollutant: str | int, *, codes: dict[str, int] = EEA_POLLUTANT_CODES, aliases: dict[str, str] | None = None
+    pollutant: str | int,
+    *,
+    codes: dict[str, int] = EEA_POLLUTANT_CODES,
+    aliases: dict[str, str] | None = None,
 ) -> str:
     if isinstance(pollutant, int) and not isinstance(pollutant, bool):
         notation = {code: name for name, code in codes.items()}.get(pollutant)
@@ -56,16 +71,20 @@ def _resolve_pollutant_notation(
 
 def _tidy(raw: pd.DataFrame, country: str) -> pd.DataFrame:
     values = pd.to_numeric(raw["Value"], errors="coerce").astype(float)
-    return pd.DataFrame({
-        "date": pd.to_datetime(raw["Start"], utc=True, errors="coerce"),
-        "site": raw["Samplingpoint"].astype(str),
-        "country": country.upper(),
-        "pollutant": pd.to_numeric(raw["Pollutant"]).astype(int).map(lambda c: _NOTATION_BY_CODE.get(c, str(c))),
-        "value": values.mask(values.isin((_MISSING_BULK, _MISSING_BLOB))),
-        "unit": raw["Unit"].astype(str),
-        "aggregation": raw["AggType"].astype(str),
-        "validity": pd.to_numeric(raw["Validity"], errors="coerce").astype("Int64"),
-    })
+    return pd.DataFrame(
+        {
+            "date": pd.to_datetime(raw["Start"], utc=True, errors="coerce"),
+            "site": raw["Samplingpoint"].astype(str),
+            "country": country.upper(),
+            "pollutant": pd.to_numeric(raw["Pollutant"])
+            .astype(int)
+            .map(lambda c: _NOTATION_BY_CODE.get(c, str(c))),
+            "value": values.mask(values.isin((_MISSING_BULK, _MISSING_BLOB))),
+            "unit": raw["Unit"].astype(str),
+            "aggregation": raw["AggType"].astype(str),
+            "validity": pd.to_numeric(raw["Validity"], errors="coerce").astype("Int64"),
+        }
+    )
 
 
 def fetch_eea_data(
@@ -81,14 +100,26 @@ def fetch_eea_data(
     """Fetch country-level hourly measurements from the EEA Parquet download service."""
     notation = _resolve_pollutant_notation(pollutant)
     windows = _month_windows(year_from, year_to)
-    log.info("Querying the EEA download service for %s %s %d-%d (%d monthly request(s))", country, notation, year_from, year_to, len(windows))
+    log.info(
+        "Querying the EEA download service for %s %s %d-%d (%d monthly request(s))",
+        country,
+        notation,
+        year_from,
+        year_to,
+        len(windows),
+    )
     require("pyarrow", hint="pip install 'normet[data]' -- the EEA service answers in Parquet")
 
     frames: list[pd.DataFrame] = []
     for t0, t1 in windows:
         body: dict[str, Any] = {
-            "countries": [country.upper()], "cities": [], "pollutants": [notation],
-            "dataset": _DATASET, "dateTimeStart": t0, "dateTimeEnd": t1, "compress": False,
+            "countries": [country.upper()],
+            "cities": [],
+            "pollutants": [notation],
+            "dataset": _DATASET,
+            "dateTimeStart": t0,
+            "dateTimeEnd": t1,
+            "compress": False,
         }
         if source and source.upper() != "ALL":
             body["source"] = source
@@ -117,10 +148,21 @@ def _list_features(country: str) -> list[dict[str, Any]]:
     offset = 0
     while True:
         params = {
-            "where": f"CountryCode='{country.upper()}'", "outFields": "*", "f": "geojson",
-            "outSR": "4326", "resultOffset": offset, "resultRecordCount": _ARCGIS_PAGE,
+            "where": f"CountryCode='{country.upper()}'",
+            "outFields": "*",
+            "f": "geojson",
+            "outSR": "4326",
+            "resultOffset": offset,
+            "resultRecordCount": _ARCGIS_PAGE,
         }
-        feats = _json.loads(request_with_retry(_STATIONS_MAP, params=params, timeout=120.0, source="EEA:stations").text).get("features") or []
+        feats = (
+            _json.loads(
+                request_with_retry(
+                    _STATIONS_MAP, params=params, timeout=120.0, source="EEA:stations"
+                ).text
+            ).get("features")
+            or []
+        )
         rows.extend(feats)
         offset += len(feats)
         if len(feats) < _ARCGIS_PAGE:
@@ -144,9 +186,14 @@ def _parse_feature(f: dict[str, Any], country: str) -> dict[str, Any] | None:
         if norm and norm not in pollutants:
             pollutants[norm], years[norm] = m.group(1), (int(m.group(3)), int(m.group(4)))
     return {
-        "site": a.get("AQStationName") or str(code), "code": str(code), "site_type": "",
-        "country": country.upper(), "lat": float(lat), "lon": float(lon),
-        "pollutants": pollutants, "years": years,
+        "site": a.get("AQStationName") or str(code),
+        "code": str(code),
+        "site_type": "",
+        "country": country.upper(),
+        "lat": float(lat),
+        "lon": float(lon),
+        "pollutants": pollutants,
+        "years": years,
     }
 
 
@@ -161,20 +208,39 @@ def list_eea_stations(*, country: str, pollutants: Iterable[str] | None = None) 
         have = [k for k in pol_list if k in p["pollutants"]]
         if pol_list and not have:
             continue
-        rows.append({
-            "site": p["site"], "code": p["code"], "site_type": p["site_type"], "country": p["country"],
-            "pollutants": ", ".join(have) if have else "see links",
-            "n": len(have) if have else len(p["pollutants"]), "from": "", "to": "",
-            "lat": p["lat"], "lon": p["lon"],
-            "links": _json.dumps({k: {"url": u, "from": p["years"][k][0], "to": p["years"][k][1]} for k, u in p["pollutants"].items()}),
-        })
+        rows.append(
+            {
+                "site": p["site"],
+                "code": p["code"],
+                "site_type": p["site_type"],
+                "country": p["country"],
+                "pollutants": ", ".join(have) if have else "see links",
+                "n": len(have) if have else len(p["pollutants"]),
+                "from": "",
+                "to": "",
+                "lat": p["lat"],
+                "lon": p["lon"],
+                "links": _json.dumps(
+                    {
+                        k: {"url": u, "from": p["years"][k][0], "to": p["years"][k][1]}
+                        for k, u in p["pollutants"].items()
+                    }
+                ),
+            }
+        )
     df = pd.DataFrame(rows)
-    return df.sort_values(["n", "site"], ascending=[False, True]).reset_index(drop=True) if not df.empty else df
+    return (
+        df.sort_values(["n", "site"], ascending=[False, True]).reset_index(drop=True)
+        if not df.empty
+        else df
+    )
 
 
 def fetch_eea_station(*, station: str, country: str, pollutant: str | int) -> pd.DataFrame:
     """Download one EEA station's full Parquet history for a single pollutant."""
-    notation = _resolve_pollutant_notation(pollutant, codes=_STATION_POLLUTANT_CODES, aliases=_NOTATION_BY_ANCHOR)
+    notation = _resolve_pollutant_notation(
+        pollutant, codes=_STATION_POLLUTANT_CODES, aliases=_NOTATION_BY_ANCHOR
+    )
     site_name, links, lat, lon = "", {}, None, None
     for f in _list_features(country):
         p = _parse_feature(f, country)
@@ -184,7 +250,9 @@ def fetch_eea_station(*, station: str, country: str, pollutant: str | int) -> pd
     if not links:
         raise RuntimeError(f"No EEA station {station!r} found for country {country!r}.")
     if (url := links.get(notation)) is None:
-        raise RuntimeError(f"EEA station {station} ({site_name}) reports no {notation} blob. Its pollutants: {', '.join(links) or 'none'}.")
+        raise RuntimeError(
+            f"EEA station {station} ({site_name}) reports no {notation} blob. Its pollutants: {', '.join(links) or 'none'}."
+        )
     resp = request_with_retry(url, timeout=300.0, source="EEA:blob")
     require("pyarrow", hint="pip install 'normet[data]' -- the EEA service answers in Parquet")
     raw = pd.read_parquet(io.BytesIO(resp.content))

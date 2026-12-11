@@ -110,9 +110,15 @@ _MCP_METHODS: tuple[tuple[str, str], ...] = (
         "Start physical multiplicative world-model job (with optional background floor C_bg).",
     ),
     ("start_icn_decompose", "Start zero-shot Chronos ICN meteorological decomposition."),
-    ("start_shapley_interactions", "Start exact Shapley main + pairwise interaction decomposition."),
+    (
+        "start_shapley_interactions",
+        "Start exact Shapley main + pairwise interaction decomposition.",
+    ),
     ("make_benchmark", "Generate a synthetic ground-truth de-weathering benchmark dataset."),
-    ("make_met_features", "Build physical meteorological features (stability, memory, ventilation)."),
+    (
+        "make_met_features",
+        "Build physical meteorological features (stability, memory, ventilation).",
+    ),
     ("invert_multisite", "Run multi-site spatial-temporal emission inversion."),
     ("start_cv", "Start blocked cross-validation job for model generalisation."),
     ("start_impute", "Start Chronos gap-imputation job."),

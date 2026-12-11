@@ -17,8 +17,14 @@ from ..utils.logging import get_logger
 log = get_logger(__name__)
 
 __all__ = [
-    "TrendTest", "TrendSlope", "TrendResult", "TrendBreaks",
-    "mann_kendall", "theil_sen", "trend", "detect_trend_breaks",
+    "TrendTest",
+    "TrendSlope",
+    "TrendResult",
+    "TrendBreaks",
+    "mann_kendall",
+    "theil_sen",
+    "trend",
+    "detect_trend_breaks",
 ]
 
 _THEIL_SEN_LARGE = 4_000
@@ -94,19 +100,39 @@ class TrendResult:
         """Tidy two-column summary (``metric``, ``value``)."""
         is_day = self.slope.time_unit == "day"
         rows: list[tuple[str, Any]] = [
-            ("n", self.n), ("n_missing_dropped", self.n_dropped),
-            ("MK_S", self.test.S), ("MK_z", round(self.test.z, 3)),
-            ("MK_p_two_sided", round(self.test.p, 5)), ("direction", self.test.direction),
+            ("n", self.n),
+            ("n_missing_dropped", self.n_dropped),
+            ("MK_S", self.test.S),
+            ("MK_z", round(self.test.z, 3)),
+            ("MK_p_two_sided", round(self.test.p, 5)),
+            ("direction", self.test.direction),
             ("slope_per_day" if is_day else "slope_per_step", self.slope.slope),
-            ("slope_95ci", f"[{self.slope.ci_low:.4g}, {self.slope.ci_high:.4g}]" + (" /day" if is_day else " /step")),
-            ("ar1_residual_acf", round(self.ar1_acf, 3)), ("ar1_p", round(self.ar1_p, 5)),
+            (
+                "slope_95ci",
+                f"[{self.slope.ci_low:.4g}, {self.slope.ci_high:.4g}]"
+                + (" /day" if is_day else " /step"),
+            ),
+            ("ar1_residual_acf", round(self.ar1_acf, 3)),
+            ("ar1_p", round(self.ar1_p, 5)),
         ]
         if self.ar_autocorrelated:
             rows += [
-                ("bootstrap_SE", None if self.boot_slope_se is None else round(self.boot_slope_se, 4)),
-                ("bootstrap_95ci", None if self.boot_ci_low is None else f"[{self.boot_ci_low:.4g}, {self.boot_ci_high:.4g}]"),
-                ("p_wald_block_bootstrap", None if self.p_wald_boot is None else round(self.p_wald_boot, 5)),
-                ("block_length", self.block_length), ("n_bootstrap", self.n_bootstrap),
+                (
+                    "bootstrap_SE",
+                    None if self.boot_slope_se is None else round(self.boot_slope_se, 4),
+                ),
+                (
+                    "bootstrap_95ci",
+                    None
+                    if self.boot_ci_low is None
+                    else f"[{self.boot_ci_low:.4g}, {self.boot_ci_high:.4g}]",
+                ),
+                (
+                    "p_wald_block_bootstrap",
+                    None if self.p_wald_boot is None else round(self.p_wald_boot, 5),
+                ),
+                ("block_length", self.block_length),
+                ("n_bootstrap", self.n_bootstrap),
             ]
         return pd.DataFrame(rows, columns=["metric", "value"])
 
@@ -123,7 +149,9 @@ class TrendResult:
             if self.boot_slope_se is not None and self.p_wald_boot is not None:
                 line += f" | AR(1) acf={self.ar1_acf:.2f} -> block bootstrap: SE={self.boot_slope_se:.4g}, p={self.p_wald_boot:.3g}"
             else:
-                line += f" | AR(1) acf={self.ar1_acf:.2f} -> block bootstrap unavailable (see notes)"
+                line += (
+                    f" | AR(1) acf={self.ar1_acf:.2f} -> block bootstrap unavailable (see notes)"
+                )
         return line
 
 
@@ -161,26 +189,36 @@ class TrendBreaks:
         rows = []
         for seg, start, end in zip(self.segments, self.starts, self.ends, strict=True):
             row: dict[str, Any] = {
-                "start": start, "end": end, "n": seg.n,
-                "slope": seg.slope, "ci_low": seg.ci_low, "ci_high": seg.ci_high,
+                "start": start,
+                "end": end,
+                "n": seg.n,
+                "slope": seg.slope,
+                "ci_low": seg.ci_low,
+                "ci_high": seg.ci_high,
             }
             if per_year and seg.slope_per_year is not None:
-                row.update({
-                    "slope_per_year": seg.slope_per_year,
-                    "ci_low_per_year": seg.ci_low_per_year,
-                    "ci_high_per_year": seg.ci_high_per_year,
-                })
+                row.update(
+                    {
+                        "slope_per_year": seg.slope_per_year,
+                        "ci_low_per_year": seg.ci_low_per_year,
+                        "ci_high_per_year": seg.ci_high_per_year,
+                    }
+                )
             rows.append(row)
         return pd.DataFrame(rows)
 
     def __str__(self) -> str:
         unit = "u/m3/day" if self.time_unit == "day" else "u/step"
-        line = f"{self.name}: n={self.n}" + (f" (dropped {self.n_dropped} missing)" if self.n_dropped else "")
+        line = f"{self.name}: n={self.n}" + (
+            f" (dropped {self.n_dropped} missing)" if self.n_dropped else ""
+        )
         if self.n_segments > 1:
             line += f" | {self.n_segments} segments | break at {_fmt_index(self.best_break)} | SSE -{self.improvement_pct:.1f}%"
             for i, seg in enumerate(self.segments, 1):
                 line += f" | seg{i} slope {seg.slope:.3g} {unit}"
-            line += f" | p={self.p_value:.3g}" + ("" if self.significant else " (no break; single regime reported)")
+            line += f" | p={self.p_value:.3g}" + (
+                "" if self.significant else " (no break; single regime reported)"
+            )
         else:
             seg = self.segments[0]
             line += f" | 1 segment | slope {seg.slope:.3g} {unit} | 95% CI [{seg.ci_low:.3g}, {seg.ci_high:.3g}]"
@@ -264,7 +302,10 @@ def _tie_correction(counts: pd.Series) -> int:
 
 
 def mann_kendall(
-    series: pd.Series | pd.DataFrame, *, value_col: str | None = None, seasonal_period: int | None = None
+    series: pd.Series | pd.DataFrame,
+    *,
+    value_col: str | None = None,
+    seasonal_period: int | None = None,
 ) -> TrendTest:
     """Classical or seasonal (Sen 1968) Mann-Kendall trend test with tie correction."""
     s, _ = _to_series(series, value_col)
@@ -291,15 +332,24 @@ def mann_kendall(
         n_periods_out: int | None = period
     else:
         S = _s_statistic(x.to_numpy())
-        var_S = (float(x.size * (x.size - 1) * (2 * x.size + 5)) - _tie_correction(x.value_counts())) / 18.0
+        var_S = (
+            float(x.size * (x.size - 1) * (2 * x.size + 5)) - _tie_correction(x.value_counts())
+        ) / 18.0
         n_periods_out = None
 
     if var_S <= 0:
-        return TrendTest(S=0, var_S=0.0, z=0.0, p=1.0, n=x.size, seasonal=False, n_periods=n_periods_out)
+        return TrendTest(
+            S=0, var_S=0.0, z=0.0, p=1.0, n=x.size, seasonal=False, n_periods=n_periods_out
+        )
     z = (S - 1) / np.sqrt(var_S) if S > 0 else ((S + 1) / np.sqrt(var_S) if S < 0 else 0.0)
     return TrendTest(
-        S=int(S), var_S=var_S, z=float(z), p=float(2.0 * (1.0 - NormalDist().cdf(abs(z)))),
-        n=x.size, seasonal=seasonal_period is not None, n_periods=n_periods_out,
+        S=int(S),
+        var_S=var_S,
+        z=float(z),
+        p=float(2.0 * (1.0 - NormalDist().cdf(abs(z)))),
+        n=x.size,
+        seasonal=seasonal_period is not None,
+        n_periods=n_periods_out,
     )
 
 
@@ -357,7 +407,10 @@ def _make_slope(
     slope: float, ci_low: float, ci_high: float, n: int, *, positional: bool, with_per_year: bool
 ) -> TrendSlope:
     return TrendSlope(
-        slope=slope, ci_low=ci_low, ci_high=ci_high, n=n,
+        slope=slope,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        n=n,
         time_unit="step" if positional else "day",
         slope_per_year=slope * 365.25 if with_per_year else None,
         ci_low_per_year=ci_low * 365.25 if with_per_year else None,
@@ -385,8 +438,12 @@ def theil_sen(
         res = stats.theilslopes(y, xtime)
         slope, ci_low, ci_high = float(res.slope), float(res.low_slope), float(res.high_slope)
     return _make_slope(
-        _canonical_zero(slope), _canonical_zero(ci_low), _canonical_zero(ci_high), x.size,
-        positional=positional, with_per_year=_has_time_spacing(s, is_dt=not positional),
+        _canonical_zero(slope),
+        _canonical_zero(ci_low),
+        _canonical_zero(ci_high),
+        x.size,
+        positional=positional,
+        with_per_year=_has_time_spacing(s, is_dt=not positional),
     )
 
 
@@ -421,7 +478,9 @@ def _block_indices(n: int, block_length: int, rng: np.random.Generator) -> np.nd
     n_starts = n - block_length + 1
     full, remain = divmod(n, block_length)
     idx = (
-        np.concatenate([positions[s : s + block_length] for s in rng.integers(0, n_starts, size=full)])
+        np.concatenate(
+            [positions[s : s + block_length] for s in rng.integers(0, n_starts, size=full)]
+        )
         if full
         else np.empty(0, dtype=int)
     )
@@ -471,15 +530,24 @@ def _block_bootstrap_slopes(
             assert fit is not None and resid is not None
             return np.asarray(
                 rs.block_bootstrap_ols_residual(
-                    np.ascontiguousarray(x, dtype=np.float64), np.ascontiguousarray(fit, dtype=np.float64),
-                    np.ascontiguousarray(resid, dtype=np.float64), starts_mat, int(block_length), rem_arr, int(remain),
+                    np.ascontiguousarray(x, dtype=np.float64),
+                    np.ascontiguousarray(fit, dtype=np.float64),
+                    np.ascontiguousarray(resid, dtype=np.float64),
+                    starts_mat,
+                    int(block_length),
+                    rem_arr,
+                    int(remain),
                 ),
                 dtype=np.float64,
             )
         return np.asarray(
             rs.block_bootstrap_ols_moving(
-                np.ascontiguousarray(x, dtype=np.float64), np.ascontiguousarray(y, dtype=np.float64),
-                starts_mat, int(block_length), rem_arr, int(remain),
+                np.ascontiguousarray(x, dtype=np.float64),
+                np.ascontiguousarray(y, dtype=np.float64),
+                starts_mat,
+                int(block_length),
+                rem_arr,
+                int(remain),
             ),
             dtype=np.float64,
         )
@@ -492,11 +560,17 @@ def _block_bootstrap_slopes(
             xb, yb = x, fit + resid[idx]
         else:
             xb, yb = x[idx], y[idx]
-        slopes[b] = float(require_scipy_stats().theilslopes(yb, xb)[0]) if estimator == "theil-sen" else _ols_slope(xb, yb)
+        slopes[b] = (
+            float(require_scipy_stats().theilslopes(yb, xb)[0])
+            if estimator == "theil-sen"
+            else _ols_slope(xb, yb)
+        )
     return slopes
 
 
-def _prefix_sums(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _prefix_sums(
+    x: np.ndarray, y: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     zero = np.zeros(1)
     return (
         np.concatenate([zero, np.cumsum(x)]),
@@ -512,7 +586,13 @@ def _segment_sse(pre: tuple[np.ndarray, ...], i: int, j: int) -> float:
     m = j - i
     if m < 2:
         return float("nan")
-    sx, sy, sxx, syy, sxy = Sx[j] - Sx[i], Sy[j] - Sy[i], Sxx[j] - Sxx[i], Syy[j] - Syy[i], Sxy[j] - Sxy[i]
+    sx, sy, sxx, syy, sxy = (
+        Sx[j] - Sx[i],
+        Sy[j] - Sy[i],
+        Sxx[j] - Sxx[i],
+        Syy[j] - Syy[i],
+        Sxy[j] - Sxy[i],
+    )
     sxx_c = sxx - sx * sx / m
     syy_c = syy - sy * sy / m
     if sxx_c <= 1e-12:
@@ -521,7 +601,9 @@ def _segment_sse(pre: tuple[np.ndarray, ...], i: int, j: int) -> float:
     return float(max(0.0, syy_c - sxy_c * sxy_c / sxx_c))
 
 
-def _sse_slices(pre: tuple[np.ndarray, ...], lo: int | np.ndarray, hi: int | np.ndarray) -> np.ndarray:
+def _sse_slices(
+    pre: tuple[np.ndarray, ...], lo: int | np.ndarray, hi: int | np.ndarray
+) -> np.ndarray:
     Sx, Sy, Sxx, Syy, Sxy = pre
     m = hi - lo
     sx, sy = Sx[hi] - Sx[lo], Sy[hi] - Sy[lo]
@@ -529,7 +611,9 @@ def _sse_slices(pre: tuple[np.ndarray, ...], lo: int | np.ndarray, hi: int | np.
     syy_c = (Syy[hi] - Syy[lo]) - sy * sy / m
     sxy_c = (Sxy[hi] - Sxy[lo]) - sx * sy / m
     with np.errstate(invalid="ignore", divide="ignore"):
-        sse = np.where(sxx_c > 1e-12, syy_c - sxy_c * sxy_c / np.where(sxx_c > 1e-12, sxx_c, 1.0), syy_c)
+        sse = np.where(
+            sxx_c > 1e-12, syy_c - sxy_c * sxy_c / np.where(sxx_c > 1e-12, sxx_c, 1.0), syy_c
+        )
     return np.clip(sse, 0.0, None)
 
 
@@ -538,10 +622,14 @@ def _segment_sse_range(pre: tuple[np.ndarray, ...], i: int, j: int, c: np.ndarra
 
 
 def _bic(sse: float, n: int, n_segments: int) -> float:
-    return float("-inf") if sse <= 0.0 else float(n * np.log(sse / n) + 3.0 * n_segments * np.log(n))
+    return (
+        float("-inf") if sse <= 0.0 else float(n * np.log(sse / n) + 3.0 * n_segments * np.log(n))
+    )
 
 
-def _scan_split(pre: tuple[np.ndarray, ...], i: int, j: int, min_segment: int) -> tuple[int | None, float, float]:
+def _scan_split(
+    pre: tuple[np.ndarray, ...], i: int, j: int, min_segment: int
+) -> tuple[int | None, float, float]:
     now = _segment_sse(pre, i, j)
     lo, hi = i + min_segment, j - min_segment
     if hi < lo:
@@ -584,8 +672,14 @@ def _greedy_segments(
 
 
 def _break_search_p(
-    x: np.ndarray, y: np.ndarray, max_segments: int, min_segment: int,
-    improvement_obs: float, block_length: int, n_bootstrap: int, seed: int,
+    x: np.ndarray,
+    y: np.ndarray,
+    max_segments: int,
+    min_segment: int,
+    improvement_obs: float,
+    block_length: int,
+    n_bootstrap: int,
+    seed: int,
 ) -> float:
     n, rng, ge = x.size, np.random.default_rng(seed), 0
     for _ in range(n_bootstrap):
@@ -598,14 +692,18 @@ def _break_search_p(
     return (1 + ge) / (1 + n_bootstrap)
 
 
-def _segment_theil_sen(xtime: np.ndarray, y: np.ndarray, i: int, j: int, *, positional: bool) -> TrendSlope:
+def _segment_theil_sen(
+    xtime: np.ndarray, y: np.ndarray, i: int, j: int, *, positional: bool
+) -> TrendSlope:
     stats = require_scipy_stats()
     if j - i > _THEIL_SEN_LARGE:
         slope, ci_low, ci_high = _theil_sen_large(xtime[i:j], y[i:j], stats)
     else:
         res = stats.theilslopes(y[i:j], xtime[i:j])
         slope, ci_low, ci_high = float(res.slope), float(res.low_slope), float(res.high_slope)
-    return _make_slope(slope, ci_low, ci_high, j - i, positional=positional, with_per_year=not positional)
+    return _make_slope(
+        slope, ci_low, ci_high, j - i, positional=positional, with_per_year=not positional
+    )
 
 
 def detect_trend_breaks(
@@ -636,21 +734,32 @@ def detect_trend_breaks(
     if min_seg < 2:
         raise DataError(f"min_segment must be at least 2, got {min_seg}.")
     if 2 * min_seg > n:
-        raise DataError(f"min_segment={min_seg} leaves no room for two segments ({2 * min_seg} > {n} observed values).")
+        raise DataError(
+            f"min_segment={min_seg} leaves no room for two segments ({2 * min_seg} > {n} observed values)."
+        )
 
     xtime, y = _time_grid(s, x, positional), x.to_numpy()
     sse_single = _segment_sse(_prefix_sums(xtime, y), 0, n)
     segs, sse_final, k, first_candidate = _greedy_segments(xtime, y, int(max_segments), min_seg)
     result = TrendBreaks(
         name=name or (str(s.name) if s.name is not None else "series"),
-        n=n, n_dropped=n_dropped, time_unit="day" if not positional else "step",
-        starts=[], ends=[], segments=[], n_segments=1,
+        n=n,
+        n_dropped=n_dropped,
+        time_unit="day" if not positional else "step",
+        starts=[],
+        ends=[],
+        segments=[],
+        n_segments=1,
         best_break=None if first_candidate is None else x.index[first_candidate[0]],
         best_split_pct=0.0 if first_candidate is None else float(first_candidate[1]),
-        sse_single=sse_single, sse_segmented=sse_final,
+        sse_single=sse_single,
+        sse_segmented=sse_final,
         improvement_pct=0.0 if sse_single <= 0 else 100.0 * (1.0 - sse_final / sse_single),
-        bic_single=_bic(sse_single, n, 1), bic_segmented=_bic(sse_final, n, k),
-        alpha=float(alpha), max_segments=int(max_segments), min_segment=min_seg,
+        bic_single=_bic(sse_single, n, 1),
+        bic_segmented=_bic(sse_final, n, k),
+        alpha=float(alpha),
+        max_segments=int(max_segments),
+        min_segment=min_seg,
     )
 
     if k == 1:
@@ -661,13 +770,39 @@ def detect_trend_breaks(
         result.segments, result.starts, result.ends = [theil_sen(s)], [x.index[0]], [x.index[-1]]
         return result
 
-    bl = max(1, min(
-        int(block_length) if block_length is not None else _default_block_length(n, med_days=_median_index_days(s, is_dt=not positional)),
-        n // 3,
-    ))
-    p = _break_search_p(xtime, y, int(max_segments), min_seg, sse_single - sse_final, bl, int(n_bootstrap), int(seed))
-    result.block_length, result.n_bootstrap, result.p_value, result.significant = bl, int(n_bootstrap), float(p), p < alpha
-    log.debug("detect_trend_breaks(%s): %d segments, SSE %.4g -> %.4g, bootstrap p=%.4g", result.name, k, sse_single, sse_final, p)
+    bl = max(
+        1,
+        min(
+            int(block_length)
+            if block_length is not None
+            else _default_block_length(n, med_days=_median_index_days(s, is_dt=not positional)),
+            n // 3,
+        ),
+    )
+    p = _break_search_p(
+        xtime,
+        y,
+        int(max_segments),
+        min_seg,
+        sse_single - sse_final,
+        bl,
+        int(n_bootstrap),
+        int(seed),
+    )
+    result.block_length, result.n_bootstrap, result.p_value, result.significant = (
+        bl,
+        int(n_bootstrap),
+        float(p),
+        p < alpha,
+    )
+    log.debug(
+        "detect_trend_breaks(%s): %d segments, SSE %.4g -> %.4g, bootstrap p=%.4g",
+        result.name,
+        k,
+        sse_single,
+        sse_final,
+        p,
+    )
 
     if not result.significant:
         result.notes.append(
@@ -718,41 +853,74 @@ def trend(
     autocorrelated = bool(np.isfinite(acf_p) and acf_p < test_alpha)
     result = TrendResult(
         name=name or (str(s.name) if s.name is not None else "series"),
-        n=x.size, n_dropped=int(s.size - x.size), test=test, slope=slope,
-        ar1_acf=acf1, ar1_p=acf_p, ar_autocorrelated=autocorrelated,
+        n=x.size,
+        n_dropped=int(s.size - x.size),
+        test=test,
+        slope=slope,
+        ar1_acf=acf1,
+        ar1_p=acf_p,
+        ar_autocorrelated=autocorrelated,
     )
 
     scheme = str(bootstrap_scheme).strip().lower()
     if scheme not in ("moving", "residual"):
-        raise DataError(f"bootstrap_scheme must be 'moving' or 'residual', got {bootstrap_scheme!r}.")
+        raise DataError(
+            f"bootstrap_scheme must be 'moving' or 'residual', got {bootstrap_scheme!r}."
+        )
     estimator = str(replicate_estimator).strip().lower().replace("_", "-")
     estimator = "theil-sen" if estimator == "theilsen" else estimator
     if estimator not in ("ols", "theil-sen"):
-        raise DataError(f"replicate_estimator must be 'ols' or 'theil-sen', got {replicate_estimator!r}.")
+        raise DataError(
+            f"replicate_estimator must be 'ols' or 'theil-sen', got {replicate_estimator!r}."
+        )
     if estimator == "theil-sen" and x.size > 5_000:
-        raise DataError(f"a Theil-Sen replicate on {x.size:,} points is O(n^2); aggregate or use replicate_estimator='ols'.")
+        raise DataError(
+            f"a Theil-Sen replicate on {x.size:,} points is O(n^2); aggregate or use replicate_estimator='ols'."
+        )
 
     if not autocorrelated and scheme == "moving":
-        result.notes.append("AR(1) residual autocorrelation not significant; the Theil-Sen interval is used as-is.")
+        result.notes.append(
+            "AR(1) residual autocorrelation not significant; the Theil-Sen interval is used as-is."
+        )
         return result
 
-    bl = max(1, min(
-        int(block_length) if block_length is not None else _default_block_length(x.size, med_days=_median_index_days(x, is_dt=not positional)),
-        x.size // 3,
-    ))
+    bl = max(
+        1,
+        min(
+            int(block_length)
+            if block_length is not None
+            else _default_block_length(
+                x.size, med_days=_median_index_days(x, is_dt=not positional)
+            ),
+            x.size // 3,
+        ),
+    )
     boots = _block_bootstrap_slopes(
-        xtime, y, block_length=bl, n_bootstrap=int(n_bootstrap), seed=int(seed), scheme=scheme, estimator=estimator
+        xtime,
+        y,
+        block_length=bl,
+        n_bootstrap=int(n_bootstrap),
+        seed=int(seed),
+        scheme=scheme,
+        estimator=estimator,
     )
     finite = np.isfinite(boots)
     if finite.sum() < 10:
-        result.notes.append(f"only {int(finite.sum())} of {n_bootstrap} bootstrap replicates were finite; no bootstrap interval reported.")
+        result.notes.append(
+            f"only {int(finite.sum())} of {n_bootstrap} bootstrap replicates were finite; no bootstrap interval reported."
+        )
         return result
 
     b = boots[finite]
     se = float(b.std(ddof=1))
     lo, hi = (float(q) for q in np.percentile(b, [2.5, 97.5]))
     result.block_length, result.n_bootstrap = bl, int(finite.sum())
-    log.debug("trend(%s): block bootstrap %d replicates, block length %d", result.name, int(finite.sum()), bl)
+    log.debug(
+        "trend(%s): block bootstrap %d replicates, block length %d",
+        result.name,
+        int(finite.sum()),
+        bl,
+    )
     if se > 0:
         result.boot_slope_se, result.boot_ci_low, result.boot_ci_high = se, lo, hi
         result.p_wald_boot = float(2 * (1 - NormalDist().cdf(abs(slope.slope / se))))
@@ -762,7 +930,8 @@ def trend(
         else f"AR(1) residual autocorrelation {acf1:.2f} (p={acf_p:.2g}) not significant; residual block bootstrap requested: "
     )
     result.notes.append(
-        prefix + f"{scheme} block bootstrap (length {bl}, {int(finite.sum())} replicates, {estimator} replicate slope) "
+        prefix
+        + f"{scheme} block bootstrap (length {bl}, {int(finite.sum())} replicates, {estimator} replicate slope) "
         "used for the slope interval. The Mann-Kendall p-value above is the classical one and is anti-conservative under this autocorrelation; read the bootstrap p_wald as the corrected test."
     )
     return result

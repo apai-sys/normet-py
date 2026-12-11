@@ -70,7 +70,9 @@ class AgenticLoopConfig:
     retry_wait: float = AUTO_RETRY_WAIT
     strip_next_from_messages: bool = False
     cancel_tool_text: str = "stopped by the analyst"
-    retry_note_template: str = "The call to the model failed ({exc_type}: {exc}); full automatic tries again."
+    retry_note_template: str = (
+        "The call to the model failed ({exc_type}: {exc}); full automatic tries again."
+    )
     empty_retry_note_template: str = ""
     nudge_note_template: str = "Full automatic: continuing — {left} left."
     format_nudge_left: Callable[[list[str]], str] | None = None
@@ -100,11 +102,17 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
     def _can_retry(wait_seconds: float) -> bool:
         if not cfg.auto or failures > AUTO_RETRIES or cfg.is_cancelled():
             return False
-        if wait_seconds > 0 and cfg.sleep_cancellable is not None and cfg.sleep_cancellable(wait_seconds):
+        if (
+            wait_seconds > 0
+            and cfg.sleep_cancellable is not None
+            and cfg.sleep_cancellable(wait_seconds)
+        ):
             return False
         return not cfg.is_cancelled()
 
-    def _res_entry(cid: Any, text: str, error: bool, images: list[Any] | None = None) -> dict[str, Any]:
+    def _res_entry(
+        cid: Any, text: str, error: bool, images: list[Any] | None = None
+    ) -> dict[str, Any]:
         entry: dict[str, Any] = {"id": cid, "text": text, "error": error}
         if images or not cfg.strip_next_from_messages:
             entry["images"] = list(images or ())
@@ -140,7 +148,14 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 sig = inspect.signature(cfg.model.chat).parameters
                 payload, sys_prompt = cfg.prepare_payload(cfg.messages), cfg.system_prompt()
                 if {"on_text", "on_reasoning", "should_stop"} <= set(sig):
-                    reply = cfg.model.chat(sys_prompt, payload, tools, on_text=_on_text, on_reasoning=_on_reasoning, should_stop=cfg.is_cancelled)
+                    reply = cfg.model.chat(
+                        sys_prompt,
+                        payload,
+                        tools,
+                        on_text=_on_text,
+                        on_reasoning=_on_reasoning,
+                        should_stop=cfg.is_cancelled,
+                    )
                 elif "on_text" in sig:
                     reply = cfg.model.chat(sys_prompt, payload, tools, on_text=_on_text)
                 else:
@@ -149,7 +164,14 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 failures += 1
                 if _can_retry(cfg.retry_wait):
                     if cb.on_note is not None:
-                        cb.on_note(cfg.retry_note_template.format(exc_type=type(exc).__name__, exc=exc, failures=failures, max_retries=AUTO_RETRIES))
+                        cb.on_note(
+                            cfg.retry_note_template.format(
+                                exc_type=type(exc).__name__,
+                                exc=exc,
+                                failures=failures,
+                                max_retries=AUTO_RETRIES,
+                            )
+                        )
                     continue
                 if cfg.reraise_on_exception:
                     raise
@@ -159,7 +181,11 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 return "error"
 
             if cfg.is_cancelled():
-                cfg.mend_messages(reply.text if (getattr(reply, "text", None) or "").strip() else "(stopped by the analyst)")
+                cfg.mend_messages(
+                    reply.text
+                    if (getattr(reply, "text", None) or "").strip()
+                    else "(stopped by the analyst)"
+                )
                 if cb.on_stopped is not None:
                     cb.on_stopped(reply)
                 return "stopped"
@@ -181,9 +207,23 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                 failures += 1
                 if _can_retry(0.0):
                     if cfg.empty_retry_note_template and cb.on_note is not None:
-                        cb.on_note(cfg.empty_retry_note_template.format(reason=why, failures=failures, max_retries=AUTO_RETRIES))
-                    cfg.messages.append({"role": "assistant", "text": "" if cfg.strip_next_from_messages else "(empty reply)", "calls": []})
-                    prompt = cfg.build_empty_retry_prompt(why) if cfg.build_empty_retry_prompt is not None else f"[Your reply was empty (finish reason: {why}). Full automatic: go on with the analysis, a step at a time.]"
+                        cb.on_note(
+                            cfg.empty_retry_note_template.format(
+                                reason=why, failures=failures, max_retries=AUTO_RETRIES
+                            )
+                        )
+                    cfg.messages.append(
+                        {
+                            "role": "assistant",
+                            "text": "" if cfg.strip_next_from_messages else "(empty reply)",
+                            "calls": [],
+                        }
+                    )
+                    prompt = (
+                        cfg.build_empty_retry_prompt(why)
+                        if cfg.build_empty_retry_prompt is not None
+                        else f"[Your reply was empty (finish reason: {why}). Full automatic: go on with the analysis, a step at a time.]"
+                    )
                     cfg.messages.append({"role": "user", "content": prompt})
                     if cfg.reset_round_on_retry:
                         rounds -= 1
@@ -195,11 +235,22 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                     if cb.on_reply is not None:
                         cb.on_reply(reply, "", reasoning_text, streamed_text, streamed_reasoning)
                     if cb.on_error is not None:
-                        tail = "; it reached its output limit while thinking. Ask again, perhaps for less at a time." if why in ("length", "max_tokens") else ". Ask again."
+                        tail = (
+                            "; it reached its output limit while thinking. Ask again, perhaps for less at a time."
+                            if why in ("length", "max_tokens")
+                            else ". Ask again."
+                        )
                         cb.on_error(f"The model's reply was empty (finish reason: {why}){tail}")
                 return "empty_error"
 
-            cfg.messages.append({"role": "assistant", "text": stored_text, "calls": calls, "reasoning": getattr(reply, "reasoning", None)})
+            cfg.messages.append(
+                {
+                    "role": "assistant",
+                    "text": stored_text,
+                    "calls": calls,
+                    "reasoning": getattr(reply, "reasoning", None),
+                }
+            )
             if cb.on_reply is not None:
                 cb.on_reply(reply, stored_text, reasoning_text, streamed_text, streamed_reasoning)
 
@@ -210,9 +261,22 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                     if stalls < AUTO_STALLS:
                         nudges += 1
                         nudged = left
-                        cfg.messages.append({"role": "user", "content": cfg.build_nudge(left) if cfg.build_nudge is not None else f"Continue: {', '.join(left)} left."})
+                        cfg.messages.append(
+                            {
+                                "role": "user",
+                                "content": cfg.build_nudge(left)
+                                if cfg.build_nudge is not None
+                                else f"Continue: {', '.join(left)} left.",
+                            }
+                        )
                         if cb.on_note is not None:
-                            cb.on_note(cfg.nudge_note_template.format(left=cfg.format_nudge_left(left) if cfg.format_nudge_left is not None else ", ".join(left)))
+                            cb.on_note(
+                                cfg.nudge_note_template.format(
+                                    left=cfg.format_nudge_left(left)
+                                    if cfg.format_nudge_left is not None
+                                    else ", ".join(left)
+                                )
+                            )
                         continue
                 if cb.on_done is not None:
                     cb.on_done(last_suggestion)
@@ -223,13 +287,35 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
             prepared: list[tuple[Any, Any, Any, str | None]] = []
             for c in calls:
                 t = by_name.get(c.name)
-                call_args = c.arguments if (cfg.mutate_call_arguments or not isinstance(c.arguments, dict)) else dict(c.arguments)
-                prob = cfg.check_arguments(t, call_args) if (t is not None and isinstance(call_args, dict) and "_unparsed" not in call_args) else None
+                call_args = (
+                    c.arguments
+                    if (cfg.mutate_call_arguments or not isinstance(c.arguments, dict))
+                    else dict(c.arguments)
+                )
+                prob = (
+                    cfg.check_arguments(t, call_args)
+                    if (
+                        t is not None
+                        and isinstance(call_args, dict)
+                        and "_unparsed" not in call_args
+                    )
+                    else None
+                )
                 prepared.append((c, t, call_args, prob))
 
             can_parallel = (
-                len(prepared) > 1 and bool(cfg.read_only_tools) and int(cfg.max_parallel_tools) > 1 and not cfg.is_cancelled()
-                and all(t is not None and c.name in cfg.read_only_tools and isinstance(a, dict) and "_unparsed" not in a and p is None for c, t, a, p in prepared)
+                len(prepared) > 1
+                and bool(cfg.read_only_tools)
+                and int(cfg.max_parallel_tools) > 1
+                and not cfg.is_cancelled()
+                and all(
+                    t is not None
+                    and c.name in cfg.read_only_tools
+                    and isinstance(a, dict)
+                    and "_unparsed" not in a
+                    and p is None
+                    for c, t, a, p in prepared
+                )
             )
             if can_parallel:
                 for c, _t, call_args, _p in prepared:
@@ -244,7 +330,9 @@ def run_agentic_turn(cfg: AgenticLoopConfig, cb: LoopCallbacks) -> str:
                     except Exception as exc:  # noqa: BLE001
                         return f"{type(exc).__name__}: {exc}", True
 
-                with ThreadPoolExecutor(max_workers=min(len(prepared), max(2, int(cfg.max_parallel_tools)))) as pool:
+                with ThreadPoolExecutor(
+                    max_workers=min(len(prepared), max(2, int(cfg.max_parallel_tools)))
+                ) as pool:
                     outcomes = list(pool.map(_run_ro, prepared))
                 for (c, _t, _a, _p), (text, error) in zip(prepared, outcomes, strict=True):
                     if cfg.is_cancelled():

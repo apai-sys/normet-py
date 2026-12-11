@@ -26,19 +26,44 @@ log = get_logger(__name__)
 __all__ = ["train_lgb", "save_lgb", "load_lgb", "LgbModel"]
 
 _DEFAULT_CONFIG: dict[str, Any] = {
-    "n_trials": 50, "cv_folds": 5, "cv_strategy": "random", "cv_embargo": 0,
-    "nrounds": 1000, "early_stopping_rounds": 20, "learning_rate_min": 0.01,
-    "learning_rate_max": 0.3, "objective": "regression", "metric": None,
-    "alpha": None, "tweedie_variance_power": None, "deterministic": False,
+    "n_trials": 50,
+    "cv_folds": 5,
+    "cv_strategy": "random",
+    "cv_embargo": 0,
+    "nrounds": 1000,
+    "early_stopping_rounds": 20,
+    "learning_rate_min": 0.01,
+    "learning_rate_max": 0.3,
+    "objective": "regression",
+    "metric": None,
+    "alpha": None,
+    "tweedie_variance_power": None,
+    "deterministic": False,
 }
-_KNOWN_CONFIG_KEYS: frozenset[str] = frozenset(set(_DEFAULT_CONFIG) | {"num_leaves_min", "num_leaves_max", "native_nan"})
+_KNOWN_CONFIG_KEYS: frozenset[str] = frozenset(
+    set(_DEFAULT_CONFIG) | {"num_leaves_min", "num_leaves_max", "native_nan"}
+)
 _OBJECTIVE_DEFAULT_METRIC: dict[str, str] = {
-    "regression": "rmse", "l2": "rmse", "l1": "l1", "mae": "l1",
-    "huber": "huber", "fair": "fair", "tweedie": "tweedie", "poisson": "poisson", "quantile": "quantile",
+    "regression": "rmse",
+    "l2": "rmse",
+    "l1": "l1",
+    "mae": "l1",
+    "huber": "huber",
+    "fair": "fair",
+    "tweedie": "tweedie",
+    "poisson": "poisson",
+    "quantile": "quantile",
 }
 _METRIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "rmse": ("rmse", "l2"), "l2": ("l2", "rmse"), "l1": ("l1", "mae"), "mae": ("l1", "mae"),
-    "huber": ("huber",), "fair": ("fair",), "tweedie": ("tweedie",), "poisson": ("poisson",), "quantile": ("quantile",),
+    "rmse": ("rmse", "l2"),
+    "l2": ("l2", "rmse"),
+    "l1": ("l1", "mae"),
+    "mae": ("l1", "mae"),
+    "huber": ("huber",),
+    "fair": ("fair",),
+    "tweedie": ("tweedie",),
+    "poisson": ("poisson",),
+    "quantile": ("quantile",),
 }
 
 
@@ -69,16 +94,28 @@ def _encode_frame_for_lgb(
         s, levels = X[col], category_levels.get(col)
         if levels is not None:
             level_map = {lvl: float(i) for i, lvl in enumerate(levels)}
-            arr = pd.Series(s, copy=False).astype(object).map(level_map).to_numpy(dtype=float, na_value=np.nan)
+            arr = (
+                pd.Series(s, copy=False)
+                .astype(object)
+                .map(level_map)
+                .to_numpy(dtype=float, na_value=np.nan)
+            )
             if levels and not np.isfinite(arr).all():
                 need = (~np.isfinite(arr)) & s.notna().to_numpy()
                 if np.any(need):
                     str_map = {str(lvl): float(i) for i, lvl in enumerate(levels)}
                     sub = s.iloc[need] if hasattr(s, "iloc") else s[need]
                     arr = arr.copy()
-                    arr[need] = pd.Series(sub, copy=False).astype(str).map(str_map).to_numpy(dtype=float, na_value=np.nan)
+                    arr[need] = (
+                        pd.Series(sub, copy=False)
+                        .astype(str)
+                        .map(str_map)
+                        .to_numpy(dtype=float, na_value=np.nan)
+                    )
         else:
-            arr = _sanitize_array(pd.to_numeric(s, errors="coerce").to_numpy(dtype=float), native_nan=True)
+            arr = _sanitize_array(
+                pd.to_numeric(s, errors="coerce").to_numpy(dtype=float), native_nan=True
+            )
         cols.append(arr)
     return np.column_stack(cols) if cols else np.empty((len(X), 0), dtype=float)
 
@@ -115,7 +152,14 @@ def _infer_min_data_in_leaf_range(n: int) -> tuple[int, int]:
 class LgbModel:
     """Wrapper around a ``lightgbm.Booster`` carrying normet metadata."""
 
-    __slots__ = ("_booster", "backend", "feature_names", "categorical_features", "category_levels", "native_nan")
+    __slots__ = (
+        "_booster",
+        "backend",
+        "feature_names",
+        "categorical_features",
+        "category_levels",
+        "native_nan",
+    )
 
     def __init__(
         self,
@@ -140,7 +184,11 @@ class LgbModel:
                 for k, v in src.items():
                     if k in type(self).__slots__:
                         object.__setattr__(self, k, v)
-        for attr, default in (("categorical_features", []), ("category_levels", {}), ("native_nan", False)):
+        for attr, default in (
+            ("categorical_features", []),
+            ("category_levels", {}),
+            ("native_nan", False),
+        ):
             if not hasattr(self, attr):
                 object.__setattr__(self, attr, default)
 
@@ -165,13 +213,17 @@ class LgbModel:
         kwargs = {} if num_threads is None else {"num_threads": max(1, int(num_threads))}
         return np.asarray(self._booster.predict(X_arr, **kwargs), dtype=float).reshape(-1)
 
-    def predict_contrib(self, X: np.ndarray | pd.DataFrame, num_threads: int | None = None) -> np.ndarray:
+    def predict_contrib(
+        self, X: np.ndarray | pd.DataFrame, num_threads: int | None = None
+    ) -> np.ndarray:
         """Return TreeSHAP feature contributions of shape ``(n_rows, n_features + 1)``."""
         X_arr = self._prepare_array(X)
         kwargs: dict[str, Any] = {"pred_contrib": True}
         if num_threads is not None:
             kwargs["num_threads"] = max(1, int(num_threads))
-        return np.asarray(self._booster.predict(X_arr, **kwargs), dtype=float).reshape(len(X_arr), len(self.feature_names) + 1)
+        return np.asarray(self._booster.predict(X_arr, **kwargs), dtype=float).reshape(
+            len(X_arr), len(self.feature_names) + 1
+        )
 
     def feature_name(self) -> list[str]:
         """Return predictor column names the model was trained on."""
@@ -212,26 +264,39 @@ def train_lgb(
     sample_weight: str | np.ndarray | pd.Series | None = None,
 ) -> LgbModel:
     """Train a LightGBM model with CV random hyperparameter search."""
-    covariates, df_sub, df_train, train_mask = prepare_training_frame(df, target, covariates, variables)
+    covariates, df_sub, df_train, train_mask = prepare_training_frame(
+        df, target, covariates, variables
+    )
     n, n_feat = len(df_train), len(covariates)
     cfg = dict(_DEFAULT_CONFIG)
     if model_config:
         unknown = set(model_config) - _KNOWN_CONFIG_KEYS
         if unknown:
-            log.warning("LightGBM backend ignoring unsupported model_config key(s): %s", ", ".join(sorted(unknown)))
+            log.warning(
+                "LightGBM backend ignoring unsupported model_config key(s): %s",
+                ", ".join(sorted(unknown)),
+            )
         cfg.update(model_config)
     native_nan = bool(cfg.get("native_nan", native_nan))
     cv_strategy = str(cfg.get("cv_strategy", "random")).lower()
     if cv_strategy not in ("random", "blocked"):
-        raise ValueError(f"Unknown LightGBM `cv_strategy` {cv_strategy!r}; expected 'random' or 'blocked'.")
+        raise ValueError(
+            f"Unknown LightGBM `cv_strategy` {cv_strategy!r}; expected 'random' or 'blocked'."
+        )
     cv_embargo = int(cfg.get("cv_embargo", 0))
     obj_req = str(cfg.get("objective", "regression")).lower()
     if obj_req not in _OBJECTIVE_DEFAULT_METRIC:
-        raise ValueError(f"Unsupported LightGBM `objective` {obj_req!r}; expected one of {sorted(_OBJECTIVE_DEFAULT_METRIC)}.")
+        raise ValueError(
+            f"Unsupported LightGBM `objective` {obj_req!r}; expected one of {sorted(_OBJECTIVE_DEFAULT_METRIC)}."
+        )
     lgb_objective = "l1" if obj_req == "mae" else obj_req
-    eval_metric = str(cfg["metric"]).lower() if cfg.get("metric") else _OBJECTIVE_DEFAULT_METRIC[obj_req]
+    eval_metric = (
+        str(cfg["metric"]).lower() if cfg.get("metric") else _OBJECTIVE_DEFAULT_METRIC[obj_req]
+    )
 
-    alpha_val = 0.5 if lgb_objective == "quantile" and cfg.get("alpha") is None else cfg.get("alpha")
+    alpha_val = (
+        0.5 if lgb_objective == "quantile" and cfg.get("alpha") is None else cfg.get("alpha")
+    )
     if alpha_val is not None:
         alpha_f = float(alpha_val)
         if lgb_objective == "quantile" and not (0.0 < alpha_f < 1.0):
@@ -269,7 +334,11 @@ def train_lgb(
     if np.any(np.isnan(y_vec)):
         raise ValueError("Target column contains NA values.")
 
-    ds_kwargs: dict[str, Any] = {"label": y_vec, "feature_name": list(covariates), "free_raw_data": False}
+    ds_kwargs: dict[str, Any] = {
+        "label": y_vec,
+        "feature_name": list(covariates),
+        "free_raw_data": False,
+    }
     if weights_vec is not None:
         ds_kwargs["weight"] = weights_vec
     if cat_cols:
@@ -286,7 +355,11 @@ def train_lgb(
             dates = df_sub.index.to_numpy()
         else:
             dates = pd.date_range("2000-01-01", periods=n, freq="h")
-        cv_folds_list = list(blocked_time_cv(pd.DataFrame({"date": dates}), n_splits=int(cfg["cv_folds"]), embargo=cv_embargo))
+        cv_folds_list = list(
+            blocked_time_cv(
+                pd.DataFrame({"date": dates}), n_splits=int(cfg["cv_folds"]), embargo=cv_embargo
+            )
+        )
     n_folds = int(cfg["cv_folds"])
     if cv_folds_list is None and n < n_folds:
         raise ValueError(
@@ -299,17 +372,29 @@ def train_lgb(
     emit = log.info if verbose else log.debug
     emit(
         "LightGBM random search: %d trials, %d-fold %s CV, objective=%s, %d predictors (%d cat), %d rows",
-        cfg["n_trials"], cfg["cv_folds"], cv_strategy, lgb_objective, n_feat, len(cat_cols), n,
+        cfg["n_trials"],
+        cfg["cv_folds"],
+        cv_strategy,
+        lgb_objective,
+        n_feat,
+        len(cat_cols),
+        n,
     )
     alias_targets = _METRIC_ALIASES.get(eval_metric, (eval_metric,))
     for i in range(1, cfg["n_trials"] + 1):
         progress.report(i - 1, cfg["n_trials"])
         trial_seed = int(seed) + i * 31
         params: dict[str, Any] = {
-            "objective": lgb_objective, "metric": eval_metric, "verbosity": -1,
-            "feature_pre_filter": False, "num_threads": auto_train_threads(n, n_feat, n_cores),
-            "device_type": "cpu", "seed": trial_seed, "bagging_seed": trial_seed + 1,
-            "feature_fraction_seed": trial_seed + 2, "data_random_seed": int(seed),
+            "objective": lgb_objective,
+            "metric": eval_metric,
+            "verbosity": -1,
+            "feature_pre_filter": False,
+            "num_threads": auto_train_threads(n, n_feat, n_cores),
+            "device_type": "cpu",
+            "seed": trial_seed,
+            "bagging_seed": trial_seed + 1,
+            "feature_fraction_seed": trial_seed + 2,
+            "data_random_seed": int(seed),
             "num_leaves": int(rng.integers(leaves_min, leaves_max + 1)),
             "learning_rate": float(rng.uniform(cfg["learning_rate_min"], cfg["learning_rate_max"])),
             "min_data_in_leaf": int(rng.integers(min_data_low, min_data_high + 1)),
@@ -328,12 +413,21 @@ def train_lgb(
             params["deterministic"] = True
             params["force_col_wise"] = True
         cv_kwargs: dict[str, Any] = {
-            "params": params, "train_set": dtrain, "num_boost_round": cfg["nrounds"],
-            "stratified": False, "seed": seed,
-            **({"folds": cv_folds_list} if cv_folds_list is not None else {"nfold": cfg["cv_folds"]}),
+            "params": params,
+            "train_set": dtrain,
+            "num_boost_round": cfg["nrounds"],
+            "stratified": False,
+            "seed": seed,
+            **(
+                {"folds": cv_folds_list}
+                if cv_folds_list is not None
+                else {"nfold": cfg["cv_folds"]}
+            ),
         }
         cv_results = lgb.cv(**cv_kwargs)
-        mean_key = next((k for k in cv_results if any(k.endswith(f"{tok}-mean") for tok in alias_targets)), None)
+        mean_key = next(
+            (k for k in cv_results if any(k.endswith(f"{tok}-mean") for tok in alias_targets)), None
+        )
         mean_key = mean_key or next((k for k in cv_results if k.endswith("-mean")), None)
         if mean_key is None:
             raise KeyError(f"Expected '*-mean' in CV results, got keys: {list(cv_results)}")
@@ -342,19 +436,41 @@ def train_lgb(
         score, best_iter = float(metric_vals[best_idx]), best_idx + 1
         if score < best_score:
             best_score, best_params, best_nrounds = score, params, best_iter
-            emit("  Trial %d/%d: best %s = %.4f (leaves=%d, lr=%.3f, rounds=%d)",
-                 i, cfg["n_trials"], eval_metric, score, params["num_leaves"], params["learning_rate"], best_nrounds)
+            emit(
+                "  Trial %d/%d: best %s = %.4f (leaves=%d, lr=%.3f, rounds=%d)",
+                i,
+                cfg["n_trials"],
+                eval_metric,
+                score,
+                params["num_leaves"],
+                params["learning_rate"],
+                best_nrounds,
+            )
         elif verbose and i % 10 == 0:
-            log.info("  Trial %d/%d: %s = %.4f (best = %.4f)", i, cfg["n_trials"], eval_metric, score, best_score)
+            log.info(
+                "  Trial %d/%d: %s = %.4f (best = %.4f)",
+                i,
+                cfg["n_trials"],
+                eval_metric,
+                score,
+                best_score,
+            )
 
     if best_params is None:
         raise RuntimeError("LightGBM random search produced no valid trial.")
     emit("Training final model (rounds=%d, leaves=%d)", best_nrounds, best_params["num_leaves"])
     booster = lgb.train(
         params={k: v for k, v in best_params.items() if k != "early_stopping_rounds"},
-        train_set=dtrain, num_boost_round=best_nrounds,
+        train_set=dtrain,
+        num_boost_round=best_nrounds,
     )
-    return LgbModel(booster, covariates, categorical_features=cat_cols, category_levels=cat_levels, native_nan=native_nan)
+    return LgbModel(
+        booster,
+        covariates,
+        categorical_features=cat_cols,
+        category_levels=cat_levels,
+        native_nan=native_nan,
+    )
 
 
 class _LgbBackend:
@@ -376,9 +492,16 @@ class _LgbBackend:
         sample_weight: str | np.ndarray | pd.Series | None = None,
     ) -> LgbModel:
         return train_lgb(
-            df, target=target, covariates=covariates, variables=variables,
-            model_config=model_config, seed=seed, verbose=verbose,
-            n_cores=n_cores, native_nan=native_nan, sample_weight=sample_weight,
+            df,
+            target=target,
+            covariates=covariates,
+            variables=variables,
+            model_config=model_config,
+            seed=seed,
+            verbose=verbose,
+            n_cores=n_cores,
+            native_nan=native_nan,
+            sample_weight=sample_weight,
         )
 
     def save(self, model: Any, path: str = ".", filename: str = "automl.joblib") -> str:

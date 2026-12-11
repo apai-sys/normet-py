@@ -48,9 +48,13 @@ def pivot_panel(
             raise ValueError(f"`date_col` '{date_col}' not found in df.")
         df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
         if df[date_col].isna().any():
-            raise ValueError(f"{int(df[date_col].isna().sum())} rows have invalid {date_col} values.")
+            raise ValueError(
+                f"{int(df[date_col].isna().sum())} rows have invalid {date_col} values."
+            )
 
-    panel = df.pivot_table(index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean").sort_index()
+    panel = df.pivot_table(
+        index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean"
+    ).sort_index()
     if treated_unit not in panel.columns:
         raise ValueError(f"Treated unit '{treated_unit}' not in panel.")
     if donors is None:
@@ -81,8 +85,13 @@ def _parse_and_pivot(
     if d[date_col].isna().any():
         raise ValueError(f"{int(d[date_col].isna().sum())} rows have invalid {date_col} values.")
     panel, resolved = pivot_panel(
-        d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_unit, donors=donors, parse_dates=False,
+        d,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        donors=donors,
+        parse_dates=False,
     )
     return d, panel, resolved, pd.to_datetime(cutoff_date)
 
@@ -167,7 +176,12 @@ def _resolve_std_backend(name: str) -> Callable[..., dict[str, Any]] | None:
     if name in {"abadie", "did", "mcnnm", "robust"}:
         from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
 
-        return {"abadie": scm_abadie, "did": did_baseline, "mcnnm": scm_mcnnm, "robust": scm_robust}[name]
+        return {
+            "abadie": scm_abadie,
+            "did": did_baseline,
+            "mcnnm": scm_mcnnm,
+            "robust": scm_robust,
+        }[name]
     return None
 
 
@@ -264,7 +278,12 @@ def solve_simplex_weights_fast(
         diff = float(np.linalg.norm(w_next - w, ord=np.inf))
         if diff <= tol * 0.1 or (diff <= tol and it % 5 == 0):
             if use_gram:
-                f_cur = float(yty - 2.0 * np.dot(w_next, xty) + np.dot(w_next, gram @ w_next) + lam2 * np.dot(w_next, w_next))
+                f_cur = float(
+                    yty
+                    - 2.0 * np.dot(w_next, xty)
+                    + np.dot(w_next, gram @ w_next)
+                    + lam2 * np.dot(w_next, w_next)
+                )
             else:
                 r_next = X_arr @ w_next - y_arr
                 f_cur = float(np.dot(r_next, r_next) + lam2 * np.dot(w_next, w_next))
@@ -320,7 +339,9 @@ def solve_simplex_weights(
         init_w = (
             w0
             if sum_to_one
-            else solve_simplex_weights(X_arr, y_arr, allow_negative=True, l2_penalty=lam2, l1_penalty=0.0, sum_to_one=False)
+            else solve_simplex_weights(
+                X_arr, y_arr, allow_negative=True, l2_penalty=lam2, l1_penalty=0.0, sum_to_one=False
+            )
         )
         u0 = np.r_[np.maximum(init_w, 0.0), np.maximum(-init_w, 0.0)]
 
@@ -342,7 +363,13 @@ def solve_simplex_weights(
             "method": "SLSQP" if sum_to_one else "L-BFGS-B",
         }
         if sum_to_one:
-            kw_en["constraints"] = [{"type": "eq", "fun": lambda u: float(np.sum(u[:J] - u[J:]) - 1.0), "jac": lambda _u: aeq}]
+            kw_en["constraints"] = [
+                {
+                    "type": "eq",
+                    "fun": lambda u: float(np.sum(u[:J] - u[J:]) - 1.0),
+                    "jac": lambda _u: aeq,
+                }
+            ]
         res = minimize(obj_en, u0, **kw_en)
         w = (res.x[:J] - res.x[J:]).astype(float) if res.success else init_w
         if sum_to_one:
@@ -363,10 +390,21 @@ def solve_simplex_weights(
     if sum_to_one:
         lo = [-np.inf] * J if allow_negative else [0.0] * J
         hi = [np.inf] * J if allow_negative else [1.0] * J
-        cons: list[Any] = [LinearConstraint(np.ones((1, J), dtype=float), np.array([1.0]), np.array([1.0]))]
-        res = minimize(obj, w0, jac=grad, method="trust-constr", bounds=Bounds(lo, hi), constraints=cons)
+        cons: list[Any] = [
+            LinearConstraint(np.ones((1, J), dtype=float), np.array([1.0]), np.array([1.0]))
+        ]
+        res = minimize(
+            obj, w0, jac=grad, method="trust-constr", bounds=Bounds(lo, hi), constraints=cons
+        )
     else:
-        res = minimize(obj, w0, jac=grad, method="L-BFGS-B", bounds=[(0.0, None)] * J, options={"ftol": 1e-12, "maxiter": 1000})
+        res = minimize(
+            obj,
+            w0,
+            jac=grad,
+            method="L-BFGS-B",
+            bounds=[(0.0, None)] * J,
+            options={"ftol": 1e-12, "maxiter": 1000},
+        )
 
     w = res.x if res.success else w0
     if not allow_negative:

@@ -20,8 +20,12 @@ log = get_logger(__name__)
 _SMALL_POOL_BLOCK_DAYS = 7
 
 __all__ = [
-    "effect_bands_space", "effect_bands_time", "uncertainty_bands",
-    "plot_effect_with_bands", "plot_event_study", "plot_uncertainty_bands",
+    "effect_bands_space",
+    "effect_bands_time",
+    "uncertainty_bands",
+    "plot_effect_with_bands",
+    "plot_event_study",
+    "plot_uncertainty_bands",
 ]
 
 
@@ -38,7 +42,14 @@ def _ensure_ax(ax: Any) -> Any:
     return ax
 
 
-def _finish_effect_ax(ax: Any, title: str, *, time_axis: bool = False, xlabel: str | None = None, margin_x: float = 0.0) -> Any:
+def _finish_effect_ax(
+    ax: Any,
+    title: str,
+    *,
+    time_axis: bool = False,
+    xlabel: str | None = None,
+    margin_x: float = 0.0,
+) -> Any:
     ax.set_title(title)
     if time_axis:
         S.format_time_axis(ax)
@@ -51,11 +62,15 @@ def _finish_effect_ax(ax: Any, title: str, *, time_axis: bool = False, xlabel: s
     return ax
 
 
-def effect_bands_space(placebo_space_out: dict, level: float = 0.95, method: str = "quantile") -> pd.DataFrame:
+def effect_bands_space(
+    placebo_space_out: dict, level: float = 0.95, method: str = "quantile"
+) -> pd.DataFrame:
     """Build pivotal-inversion per-time uncertainty bands from :func:`placebo_in_space` output."""
     df_true = placebo_space_out.get("treated")
     if df_true is None or "effect" not in df_true.columns:
-        raise ValueError("`placebo_space_out['treated']` must be a DataFrame with an 'effect' column.")
+        raise ValueError(
+            "`placebo_space_out['treated']` must be a DataFrame with an 'effect' column."
+        )
     effect = df_true["effect"]
     out = pd.DataFrame({"effect": effect}, index=df_true.index)
     if not (plc_dict := placebo_space_out.get("placebos", {}) or {}):
@@ -63,41 +78,78 @@ def effect_bands_space(placebo_space_out: dict, level: float = 0.95, method: str
         return out
 
     plc_mat = pd.concat(
-        [d[k] if k in d.columns else (d["effect"].rename(k) if "effect" in d.columns else d.iloc[:, 0].rename(k)) for k, d in plc_dict.items()],
+        [
+            d[k]
+            if k in d.columns
+            else (d["effect"].rename(k) if "effect" in d.columns else d.iloc[:, 0].rename(k))
+            for k, d in plc_dict.items()
+        ],
         axis=1,
     ).reindex(df_true.index)
     if method == "quantile":
         alpha = (1.0 - level) / 2.0
         q_low, q_high = plc_mat.quantile(alpha, axis=1), plc_mat.quantile(1.0 - alpha, axis=1)
-        out["lower"], out["upper"], out["plc_q_low"], out["plc_q_high"] = effect - q_high, effect - q_low, q_low, q_high
-        out["plc_p10"], out["plc_p90"] = plc_mat.quantile(0.10, axis=1), plc_mat.quantile(0.90, axis=1)
+        out["lower"], out["upper"], out["plc_q_low"], out["plc_q_high"] = (
+            effect - q_high,
+            effect - q_low,
+            q_low,
+            q_high,
+        )
+        out["plc_p10"], out["plc_p90"] = (
+            plc_mat.quantile(0.10, axis=1),
+            plc_mat.quantile(0.90, axis=1),
+        )
     elif method == "std":
         from scipy.stats import norm
 
-        z, mu, sd = float(norm.ppf(0.5 + level / 2.0)), plc_mat.mean(axis=1), plc_mat.std(axis=1, ddof=1)
-        out["lower"], out["upper"], out["plc_mean"], out["plc_std"], out["z"] = effect - mu - z * sd, effect - mu + z * sd, mu, sd, z
+        z, mu, sd = (
+            float(norm.ppf(0.5 + level / 2.0)),
+            plc_mat.mean(axis=1),
+            plc_mat.std(axis=1, ddof=1),
+        )
+        out["lower"], out["upper"], out["plc_mean"], out["plc_std"], out["z"] = (
+            effect - mu - z * sd,
+            effect - mu + z * sd,
+            mu,
+            sd,
+            z,
+        )
     else:
         raise ValueError("`method` must be 'quantile' or 'std'.")
     return out
 
 
 def effect_bands_time(
-    placebo_time_out: dict, *, level: float = 0.95, method: str = "quantile",
-    horizon: int | None = None, return_segments: bool = False,
+    placebo_time_out: dict,
+    *,
+    level: float = 0.95,
+    method: str = "quantile",
+    horizon: int | None = None,
+    return_segments: bool = False,
 ) -> dict:
     """Build event-time uncertainty bands from :func:`placebo_in_time` output."""
     plc_dict = placebo_time_out.get("placebos") or {}
     if not isinstance(plc_dict, dict) or not plc_dict:
-        raise ValueError("`placebo_time_out['placebos']` must be a non-empty dict of cutoff -> DataFrame.")
+        raise ValueError(
+            "`placebo_time_out['placebos']` must be a non-empty dict of cutoff -> DataFrame."
+        )
 
     pairs = [
         (str(cutoff), seg)
         for cutoff, df_eff in plc_dict.items()
-        if isinstance(df_eff, pd.DataFrame) and not df_eff.empty
-        and (seg := (df_eff["effect"] if "effect" in df_eff.columns else df_eff.iloc[:, 0]).to_numpy()).size >= 2
+        if isinstance(df_eff, pd.DataFrame)
+        and not df_eff.empty
+        and (
+            seg := (
+                df_eff["effect"] if "effect" in df_eff.columns else df_eff.iloc[:, 0]
+            ).to_numpy()
+        ).size
+        >= 2
     ]
     if not pairs:
-        raise ValueError("No valid placebo segments could be constructed from `placebo_in_time` output.")
+        raise ValueError(
+            "No valid placebo segments could be constructed from `placebo_in_time` output."
+        )
     labels, segments = [p[0] for p in pairs], [p[1] for p in pairs]
     K = int(min(s.size for s in segments)) if horizon is None else int(horizon)
     if K <= 0:
@@ -110,31 +162,57 @@ def effect_bands_time(
     out = pd.DataFrame(index=idx_k)
     if method == "quantile":
         alpha = (1.0 - float(level)) / 2.0
-        out["lower"], out["upper"] = np.nanquantile(M, alpha, axis=0), np.nanquantile(M, 1.0 - alpha, axis=0)
+        out["lower"], out["upper"] = (
+            np.nanquantile(M, alpha, axis=0),
+            np.nanquantile(M, 1.0 - alpha, axis=0),
+        )
         out["p10"], out["p90"] = np.nanpercentile(M, 10, axis=0), np.nanpercentile(M, 90, axis=0)
     elif method == "std":
         from scipy.stats import norm
 
-        z, mu, sd = float(norm.ppf(0.5 + float(level) / 2.0)), np.nanmean(M, axis=0), np.nanstd(M, axis=0, ddof=1)
+        z, mu, sd = (
+            float(norm.ppf(0.5 + float(level) / 2.0)),
+            np.nanmean(M, axis=0),
+            np.nanstd(M, axis=0, ddof=1),
+        )
         out["mean"], out["std"], out["lower"], out["upper"] = mu, sd, mu - z * sd, mu + z * sd
     else:
         raise ValueError("`method` must be 'quantile' or 'std'.")
-    return {"bands": out, "segments": pd.DataFrame(M.T, index=idx_k, columns=labels) if return_segments else None, "cutoffs": labels}
+    return {
+        "bands": out,
+        "segments": pd.DataFrame(M.T, index=idx_k, columns=labels) if return_segments else None,
+        "cutoffs": labels,
+    }
 
 
 def uncertainty_bands(
-    df: pd.DataFrame, date_col: str, unit_col: str, outcome_col: str, treated_unit: str,
-    cutoff_date: str, donors: list[str] | None = None, *, scm_backend: str = "scm",
-    method: str = "jackknife", B: int = 200, random_state: int = DEFAULT_SEED,
-    donor_frac: float = 0.8, bootstrap_mode: str = "subsample", time_block_days: int | None = None,
-    ci_level: float = 0.95, n_cores: int | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    date_col: str,
+    unit_col: str,
+    outcome_col: str,
+    treated_unit: str,
+    cutoff_date: str,
+    donors: list[str] | None = None,
+    *,
+    scm_backend: str = "scm",
+    method: str = "jackknife",
+    B: int = 200,
+    random_state: int = DEFAULT_SEED,
+    donor_frac: float = 0.8,
+    bootstrap_mode: str = "subsample",
+    time_block_days: int | None = None,
+    ci_level: float = 0.95,
+    n_cores: int | None = None,
+    **kwargs: Any,
 ) -> dict:
     """Construct pointwise bootstrap or leave-one-donor-out jackknife confidence bands via :func:`run_scm`."""
     from scipy.stats import norm
 
     bmode = (bootstrap_mode or "subsample").lower()
     if bmode not in {"subsample", "replace"}:
-        raise ValueError(f"`bootstrap_mode` must be 'subsample' or 'replace', got {bootstrap_mode!r}")
+        raise ValueError(
+            f"`bootstrap_mode` must be 'subsample' or 'replace', got {bootstrap_mode!r}"
+        )
 
     rng, df = np.random.default_rng(random_state), df.copy()
     if not pd.api.types.is_datetime64_dtype(df[date_col]):
@@ -143,11 +221,23 @@ def uncertainty_bands(
         raise ValueError("Non-parseable dates found; clean 'date_col' first.")
 
     cutoff_ts = pd.to_datetime(cutoff_date)
-    base_donors = [u for u in (donors if donors is not None else sorted(df[unit_col].unique())) if u != treated_unit]
+    base_donors = [
+        u
+        for u in (donors if donors is not None else sorted(df[unit_col].unique()))
+        if u != treated_unit
+    ]
     if len(base_donors) < 3:
         raise ValueError("Need at least 3 donors in the pool.")
 
-    common = {"date_col": date_col, "unit_col": unit_col, "outcome_col": outcome_col, "treated_unit": treated_unit, "cutoff_date": cutoff_date, "scm_backend": scm_backend, **kwargs}
+    common = {
+        "date_col": date_col,
+        "unit_col": unit_col,
+        "outcome_col": outcome_col,
+        "treated_unit": treated_unit,
+        "cutoff_date": cutoff_date,
+        "scm_backend": scm_backend,
+        **kwargs,
+    }
     df_true = run_scm(df=df, donors=base_donors, **common)
     effect_index = df_true.index
 
@@ -158,12 +248,28 @@ def uncertainty_bands(
         pre_norm = pd.to_datetime(df_pre_raw[date_col]).dt.normalize()
         pre_days = [pd.Timestamp(d) for d in np.sort(np.asarray(pre_norm.unique()))]
 
-        block_len = min(int(time_block_days), len(pre_days)) if (time_block_days is not None and int(time_block_days) > 0 and len(pre_days) >= int(time_block_days)) else 0
+        block_len = (
+            min(int(time_block_days), len(pre_days))
+            if (
+                time_block_days is not None
+                and int(time_block_days) > 0
+                and len(pre_days) >= int(time_block_days)
+            )
+            else 0
+        )
         if block_len == 0 and n_base <= 3 and len(pre_days) >= 2:
             block_len = min(_SMALL_POOL_BLOCK_DAYS, len(pre_days) - 1)
-            log.warning("uncertainty_bands: %d donors cannot vary across donor resamples; using moving-block time resampling (block=%d days).", n_base, block_len)
+            log.warning(
+                "uncertainty_bands: %d donors cannot vary across donor resamples; using moving-block time resampling (block=%d days).",
+                n_base,
+                block_len,
+            )
         do_time_block = block_len > 0
-        day_groups = {pd.Timestamp(day): grp.copy() for day, grp in df_pre_raw.groupby(pre_norm, sort=False)} if do_time_block else {}
+        day_groups = (
+            {pd.Timestamp(day): grp.copy() for day, grp in df_pre_raw.groupby(pre_norm, sort=False)}
+            if do_time_block
+            else {}
+        )
 
         k_req = max(3, int(round(n_base * float(donor_frac))))
         if do_time_block and float(donor_frac) >= 1.0:
@@ -171,7 +277,10 @@ def uncertainty_bands(
         elif bmode == "subsample":
             pure_time_mbb = False
             if n_base <= 3 and not do_time_block:
-                log.warning("uncertainty_bands: bootstrap_mode='subsample' with %d donors and one-day pre-period; falling back to 'replace'.", n_base)
+                log.warning(
+                    "uncertainty_bands: bootstrap_mode='subsample' with %d donors and one-day pre-period; falling back to 'replace'.",
+                    n_base,
+                )
                 bmode_eff, k, scale = "replace", n_base, 1.0
             else:
                 bmode_eff, k = "subsample", (min(k_req, n_base - 1) if n_base > 3 else n_base)
@@ -184,12 +293,24 @@ def uncertainty_bands(
             r = np.random.default_rng(seed)
             if do_time_block:
                 n_days = len(pre_days)
-                boot_days = list(pre_days) if n_days == block_len else [d for s in r.integers(0, n_days - block_len + 1, size=int(np.ceil(n_days / block_len))) for d in pre_days[s : s + block_len]][:n_days]
+                boot_days = (
+                    list(pre_days)
+                    if n_days == block_len
+                    else [
+                        d
+                        for s in r.integers(
+                            0, n_days - block_len + 1, size=int(np.ceil(n_days / block_len))
+                        )
+                        for d in pre_days[s : s + block_len]
+                    ][:n_days]
+                )
                 pre_parts = []
                 for pos, src_day in enumerate(boot_days):
                     if (blk := day_groups.get(src_day)) is not None and not blk.empty:
                         blk_s = blk.copy()
-                        blk_s[date_col] = blk_s[date_col] + (pd.Timestamp(pre_days[pos]) - pd.Timestamp(src_day))
+                        blk_s[date_col] = blk_s[date_col] + (
+                            pd.Timestamp(pre_days[pos]) - pd.Timestamp(src_day)
+                        )
                         pre_parts.append(blk_s[blk_s[date_col] < cutoff_ts])
                 df_b = pd.concat([*pre_parts, df_post_raw], ignore_index=True)
             else:
@@ -207,7 +328,11 @@ def uncertainty_bands(
                     drawn = r.choice(base_donors, size=k, replace=True)
                 if len(set(drawn)) < min_unique:
                     return None
-                parts_rep, unit_groups, boot_donors = [df_b.loc[df_b[unit_col] == treated_unit]], {u: g for u, g in df_b.groupby(unit_col, sort=False) if u != treated_unit}, []
+                parts_rep, unit_groups, boot_donors = (
+                    [df_b.loc[df_b[unit_col] == treated_unit]],
+                    {u: g for u, g in df_b.groupby(unit_col, sort=False) if u != treated_unit},
+                    [],
+                )
                 for idx_c, orig_u in enumerate(drawn):
                     if (g_u := unit_groups.get(orig_u)) is not None:
                         cloned_id = f"{orig_u}__b{idx_c}"
@@ -220,14 +345,26 @@ def uncertainty_bands(
                 df_b = pd.concat(parts_rep, ignore_index=True)
 
             try:
-                return run_scm(df=df_b, donors=boot_donors, **common)["effect"].reindex(effect_index).to_numpy()
+                return (
+                    run_scm(df=df_b, donors=boot_donors, **common)["effect"]
+                    .reindex(effect_index)
+                    .to_numpy()
+                )
             except Exception as e:
                 log.debug("bootstrap replicate failed: %s", e)
                 return None
 
-        eff_paths = [r for r in _parallel_map(_one_bootstrap, [int(s) for s in rng.integers(0, 2**32 - 1, size=int(B))], n_cores) if r is not None]
-        if (n_fail := int(B) - len(eff_paths)):
-            (log.warning if n_fail > int(B) // 2 else log.debug)("%d/%d bootstrap replicates failed and were skipped.", n_fail, int(B))
+        eff_paths = [
+            r
+            for r in _parallel_map(
+                _one_bootstrap, [int(s) for s in rng.integers(0, 2**32 - 1, size=int(B))], n_cores
+            )
+            if r is not None
+        ]
+        if n_fail := int(B) - len(eff_paths):
+            (log.warning if n_fail > int(B) // 2 else log.debug)(
+                "%d/%d bootstrap replicates failed and were skipped.", n_fail, int(B)
+            )
         if not eff_paths:
             return {"treated": df_true, "low": None, "high": None}
 
@@ -236,19 +373,30 @@ def uncertainty_bands(
         if scale != 1.0:
             center = df_true["effect"].to_numpy(dtype=float)
             q_low, q_high = center + scale * (q_low - center), center + scale * (q_high - center)
-        return {"treated": df_true, "low": pd.Series(q_low, index=effect_index, name="low"), "high": pd.Series(q_high, index=effect_index, name="high")}
+        return {
+            "treated": df_true,
+            "low": pd.Series(q_low, index=effect_index, name="low"),
+            "high": pd.Series(q_high, index=effect_index, name="high"),
+        }
 
     if method.lower() == "jackknife":
+
         def _one_jackknife(d: str) -> pd.Series | None:
             try:
-                return run_scm(df=df, donors=[u for u in base_donors if u != d], **common)["effect"].reindex(effect_index)
+                return run_scm(df=df, donors=[u for u in base_donors if u != d], **common)[
+                    "effect"
+                ].reindex(effect_index)
             except Exception as e:
                 log.debug("jackknife fit (dropping donor %s) failed: %s", d, e)
                 return None
 
-        jackknife_paths = [r for r in _parallel_map(_one_jackknife, base_donors, n_cores) if r is not None]
-        if (n_fail := len(base_donors) - len(jackknife_paths)):
-            (log.warning if n_fail > len(base_donors) // 2 else log.debug)("%d/%d jackknife fits failed and were skipped.", n_fail, len(base_donors))
+        jackknife_paths = [
+            r for r in _parallel_map(_one_jackknife, base_donors, n_cores) if r is not None
+        ]
+        if n_fail := len(base_donors) - len(jackknife_paths):
+            (log.warning if n_fail > len(base_donors) // 2 else log.debug)(
+                "%d/%d jackknife fits failed and were skipped.", n_fail, len(base_donors)
+            )
         if not jackknife_paths:
             return {"treated": df_true, "low": None, "high": None}
 
@@ -256,8 +404,10 @@ def uncertainty_bands(
         se = np.sqrt(((m - 1) / m) * ((jack_df.sub(jack_df.mean(axis=1), axis=0) ** 2).sum(axis=1)))
         z = norm.ppf(0.5 + ci_level / 2.0)
         return {
-            "treated": df_true, "low": pd.Series(df_true["effect"] - z * se, index=effect_index, name="low"),
-            "high": pd.Series(df_true["effect"] + z * se, index=effect_index, name="high"), "jackknife_effects": jack_df,
+            "treated": df_true,
+            "low": pd.Series(df_true["effect"] - z * se, index=effect_index, name="low"),
+            "high": pd.Series(df_true["effect"] + z * se, index=effect_index, name="high"),
+            "jackknife_effects": jack_df,
         }
 
     raise ValueError("`method` must be either 'bootstrap' or 'jackknife'.")
@@ -265,18 +415,32 @@ def uncertainty_bands(
 
 @styled
 def plot_effect_with_bands(
-    bands_df: pd.DataFrame, cutoff_date: object | None = None,
-    title: str = "Effect with Placebo Bands", ax: Any = None,
+    bands_df: pd.DataFrame,
+    cutoff_date: object | None = None,
+    title: str = "Effect with Placebo Bands",
+    ax: Any = None,
 ) -> Any:
     """Plot treated effect with placebo-based uncertainty bands (date or event-time index)."""
     ax = _ensure_ax(ax)
     if "effect" not in bands_df.columns:
         raise ValueError("bands_df must have an 'effect' column.")
-    lower_col = "lower" if "lower" in bands_df.columns else ("low" if "low" in bands_df.columns else None)
-    upper_col = "upper" if "upper" in bands_df.columns else ("high" if "high" in bands_df.columns else None)
+    lower_col = (
+        "lower" if "lower" in bands_df.columns else ("low" if "low" in bands_df.columns else None)
+    )
+    upper_col = (
+        "upper" if "upper" in bands_df.columns else ("high" if "high" in bands_df.columns else None)
+    )
     idx, is_dt = bands_df.index, pd.api.types.is_datetime64_any_dtype(bands_df.index)
     if lower_col and upper_col:
-        ax.fill_between(idx, bands_df[lower_col], bands_df[upper_col], color=S.NEUTRAL, alpha=0.3, lw=0, label="placebo band")
+        ax.fill_between(
+            idx,
+            bands_df[lower_col],
+            bands_df[upper_col],
+            color=S.NEUTRAL,
+            alpha=0.3,
+            lw=0,
+            label="placebo band",
+        )
     ax.plot(idx, bands_df["effect"], lw=1.2, color=S.MODELLED, label="treated effect")
     S.zero_line(ax)
     if cutoff_date is not None:
@@ -289,8 +453,10 @@ def plot_effect_with_bands(
 
 @styled
 def plot_uncertainty_bands(
-    out: dict, cutoff_date: object | None = None,
-    title: str = "SCM Effect with Uncertainty Bands", ax: Any = None,
+    out: dict,
+    cutoff_date: object | None = None,
+    title: str = "SCM Effect with Uncertainty Bands",
+    ax: Any = None,
 ) -> Any:
     """Plot synthetic-control treatment effects with bootstrap or jackknife uncertainty bands."""
     if out is None or "treated" not in out:
@@ -300,8 +466,20 @@ def plot_uncertainty_bands(
         raise ValueError("`out['treated']` must be a DataFrame with an 'effect' column.")
     ax, low, high = _ensure_ax(ax), out.get("low"), out.get("high")
     if low is not None and high is not None:
-        lbl = "jackknife band" if "jackknife_effects" in out else ("bootstrap band" if "bootstrap" in title.lower() else "uncertainty band")
-        ax.fill_between(df_true.index, low.reindex(df_true.index), high.reindex(df_true.index), color=S.MODELLED, alpha=0.18, lw=0, label=lbl)
+        lbl = (
+            "jackknife band"
+            if "jackknife_effects" in out
+            else ("bootstrap band" if "bootstrap" in title.lower() else "uncertainty band")
+        )
+        ax.fill_between(
+            df_true.index,
+            low.reindex(df_true.index),
+            high.reindex(df_true.index),
+            color=S.MODELLED,
+            alpha=0.18,
+            lw=0,
+            label=lbl,
+        )
     ax.plot(df_true.index, df_true["effect"], lw=1.2, color=S.MODELLED, label="treated effect")
     S.zero_line(ax)
     if cutoff_date is not None:
@@ -311,8 +489,12 @@ def plot_uncertainty_bands(
 
 @styled
 def plot_event_study(
-    eff_by_period: pd.DataFrame | dict, cutoff_date: object, *,
-    band: pd.DataFrame | None = None, title: str = "Event study", ax: Any = None,
+    eff_by_period: pd.DataFrame | dict,
+    cutoff_date: object,
+    *,
+    band: pd.DataFrame | None = None,
+    title: str = "Event study",
+    ax: Any = None,
 ) -> Any:
     """Plot treated effect against period-indexed event time with pre/post colouring and optional post band."""
     df = eff_by_period.get("treated") if isinstance(eff_by_period, dict) else eff_by_period
@@ -324,23 +506,67 @@ def plot_event_study(
     df = df.sort_index()
     post = np.asarray(df.index >= pd.to_datetime(cutoff_date), dtype=bool)  # type: ignore[call-overload]
     n_pre, n_post = int((~post).sum()), int(post.sum())
-    event_time, effect, ax = np.arange(-n_pre, n_post), df["effect"].to_numpy(dtype=float), _ensure_ax(ax)
+    event_time, effect, ax = (
+        np.arange(-n_pre, n_post),
+        df["effect"].to_numpy(dtype=float),
+        _ensure_ax(ax),
+    )
 
     if band is not None and n_post:
-        cols = next(((lo, hi) for lo, hi in (("ci_lo", "ci_hi"), ("lower", "upper"), ("low", "high"), ("p10", "p90")) if lo in band.columns and hi in band.columns), None)
+        cols = next(
+            (
+                (lo, hi)
+                for lo, hi in (
+                    ("ci_lo", "ci_hi"),
+                    ("lower", "upper"),
+                    ("low", "high"),
+                    ("p10", "p90"),
+                )
+                if lo in band.columns and hi in band.columns
+            ),
+            None,
+        )
         if cols is None:
-            raise ValueError("`band` must have ci_lo/ci_hi, lower/upper, low/high or p10/p90 columns.")
+            raise ValueError(
+                "`band` must have ci_lo/ci_hi, lower/upper, low/high or p10/p90 columns."
+            )
         lo_col, hi_col = cols
-        band = (band.reindex(df.index[post]) if isinstance(band.index, pd.DatetimeIndex) else band).reset_index(drop=True)
+        band = (
+            band.reindex(df.index[post]) if isinstance(band.index, pd.DatetimeIndex) else band
+        ).reset_index(drop=True)
         if len(band) == 0 or band[lo_col].isna().all():
             raise ValueError("`band` does not cover the post-period.")
         n_draw = min(n_post, len(band))
-        ax.fill_between(event_time[post][:n_draw], band[lo_col].to_numpy(dtype=float)[:n_draw], band[hi_col].to_numpy(dtype=float)[:n_draw], color=S.MODELLED, alpha=0.18, lw=0, label="placebo band")
+        ax.fill_between(
+            event_time[post][:n_draw],
+            band[lo_col].to_numpy(dtype=float)[:n_draw],
+            band[hi_col].to_numpy(dtype=float)[:n_draw],
+            color=S.MODELLED,
+            alpha=0.18,
+            lw=0,
+            label="placebo band",
+        )
 
     if n_pre:
-        ax.plot(event_time[:n_pre], effect[:n_pre], lw=1.0, color=S.NEUTRAL, marker="o", ms=3, label="pre-period")
+        ax.plot(
+            event_time[:n_pre],
+            effect[:n_pre],
+            lw=1.0,
+            color=S.NEUTRAL,
+            marker="o",
+            ms=3,
+            label="pre-period",
+        )
     if n_post:
-        ax.plot(event_time[post], effect[post], lw=1.0, color=S.MODELLED, marker="o", ms=3, label="post-period")
+        ax.plot(
+            event_time[post],
+            effect[post],
+            lw=1.0,
+            color=S.MODELLED,
+            marker="o",
+            ms=3,
+            label="post-period",
+        )
     S.zero_line(ax)
     S.cutoff_line(ax, 0)
     return _finish_effect_ax(ax, title, xlabel="Periods since cutoff", margin_x=0.02)

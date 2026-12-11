@@ -56,13 +56,19 @@ def multisite_apply(
 ) -> pd.DataFrame:
     """Run ``func(df=site_df, **kwargs)`` for each unique site and concatenate in long format."""
     _validate_site_args(df, site_col, on_error)
-    site_slices = [(s, sub.copy()) for s, sub in df.groupby(site_col, sort=False, dropna=False) if not sub.empty]
+    site_slices = [
+        (s, sub.copy())
+        for s, sub in df.groupby(site_col, sort=False, dropna=False)
+        if not sub.empty
+    ]
     if not site_slices:
         return pd.DataFrame()
     n_workers = _resolve_workers(n_cores)
     log.info("multisite_apply: %d sites × workers=%d", len(site_slices), n_workers)
 
-    def _run(site_value: Any, sub: pd.DataFrame) -> tuple[Any, pd.DataFrame | None, Exception | None]:
+    def _run(
+        site_value: Any, sub: pd.DataFrame
+    ) -> tuple[Any, pd.DataFrame | None, Exception | None]:
         try:
             call_kwargs = dict(kwargs)
             if inner_n_cores is not None:
@@ -141,7 +147,9 @@ def _do_all_multisite_chronos(
     cov_list = list(covariates or [])
     met = list(do_all_kwargs.get("variables_resample") or cov_list)
     if not met:
-        raise ValueError("the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)")
+        raise ValueError(
+            "the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)"
+        )
     kept = cov_list + [c for c in met if c not in cov_list]
     n_samples = resolve_n_samples(do_all_kwargs.get("n_samples"), CHRONOS_BACKEND)
     seed = int(do_all_kwargs.get("seed", 7_654_321))
@@ -156,7 +164,12 @@ def _do_all_multisite_chronos(
     if estimator.met_covariates is None:
         estimator.met_covariates = list(met)
     estimator._load_pipeline()
-    log.info("do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s", method, len(sites), estimator.device)
+    log.info(
+        "do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s",
+        method,
+        len(sites),
+        estimator.device,
+    )
 
     prepared: list[tuple[Any, pd.DataFrame]] = []
     for site_value in sites:
@@ -165,9 +178,12 @@ def _do_all_multisite_chronos(
             continue
         try:
             df_prep = prepare_data(
-                sub.drop(columns=[site_col]), target=target, covariates=kept,
+                sub.drop(columns=[site_col]),
+                target=target,
+                covariates=kept,
                 split_method=str(do_all_kwargs.get("split_method", "random")),
-                train_fraction=float(do_all_kwargs.get("train_fraction", 0.75)), seed=seed,
+                train_fraction=float(do_all_kwargs.get("train_fraction", 0.75)),
+                seed=seed,
             )
             if log_transform and method == "deweather":
                 df_prep = log1p_target(df_prep)
@@ -189,8 +205,10 @@ def _do_all_multisite_chronos(
             design = icn_design
         else:
             overrides: dict[str, Any] = {
-                "context_length": estimator.context_length, "n_resamples": n_samples,
-                "seed": seed, "log_transform": log_transform,
+                "context_length": estimator.context_length,
+                "n_resamples": n_samples,
+                "seed": seed,
+                "log_transform": log_transform,
             }
             if "prediction_length" in mc:
                 bh = int(mc["prediction_length"])
@@ -199,12 +217,21 @@ def _do_all_multisite_chronos(
                 overrides.update(icn_design)
             design = ICNDesign.v1(**overrides)
         resample_df = do_all_kwargs.get("resample_df")
-        pool_arg = ext_pool if (ext_pool is not None or resample_df is None) else MetPool.from_frame(to_indexed_frame(resample_df), met)
+        pool_arg = (
+            ext_pool
+            if (ext_pool is not None or resample_df is None)
+            else MetPool.from_frame(to_indexed_frame(resample_df), met)
+        )
         site_frames = {str(sv): add_calendar_covariates(idx) for sv, idx in prepared}
         orig_keys = {str(sv): sv for sv, _ in prepared}
         res_map = estimator.normalise_in_context_multisite(
-            site_frames, "value", design=design, met_features=met, pool=pool_arg,
-            quantiles=(0.1, 0.5, 0.9), cross_learning=cross_learning,
+            site_frames,
+            "value",
+            design=design,
+            met_features=met,
+            pool=pool_arg,
+            quantiles=(0.1, 0.5, 0.9),
+            cross_learning=cross_learning,
         )
         for key, res in res_map.items():
             sv = orig_keys[key]
@@ -213,7 +240,14 @@ def _do_all_multisite_chronos(
     else:
         for sv, indexed in prepared:
             try:
-                out = estimator.deweather(indexed, "value", met_features=met, n_samples=n_samples, random_state=seed, schema="normet")
+                out = estimator.deweather(
+                    indexed,
+                    "value",
+                    met_features=met,
+                    n_samples=n_samples,
+                    random_state=seed,
+                    schema="normet",
+                )
                 out.index.name = "date"
                 if log_transform:
                     out = expm1_columns(out)
@@ -246,28 +280,56 @@ def do_all_multisite(
     from .do_all import do_all
 
     _validate_site_args(df, site_col, on_error)
-    if reference_pool is not None and not isinstance(reference_pool, pd.DataFrame) and reference_pool != "pooled":
+    if (
+        reference_pool is not None
+        and not isinstance(reference_pool, pd.DataFrame)
+        and reference_pool != "pooled"
+    ):
         raise ValueError("`reference_pool` must be a DataFrame, 'pooled', or None.")
 
     call_kw = dict(do_all_kwargs)
-    if isinstance(reference_pool, str) and reference_pool == "pooled" and "resample_df" not in call_kw:
-        call_kw["resample_df"] = add_date_variables(process_date(df.drop(columns=[site_col]).copy()))
+    if (
+        isinstance(reference_pool, str)
+        and reference_pool == "pooled"
+        and "resample_df" not in call_kw
+    ):
+        call_kw["resample_df"] = add_date_variables(
+            process_date(df.drop(columns=[site_col]).copy())
+        )
     elif isinstance(reference_pool, pd.DataFrame) and "resample_df" not in call_kw:
         call_kw["resample_df"] = reference_pool
 
     if is_chronos_backend(backend):
         return _do_all_multisite_chronos(
-            df, site_col, target, covariates=covariates, return_models=return_models,
-            do_all_kwargs=call_kw, on_error=on_error,
+            df,
+            site_col,
+            target,
+            covariates=covariates,
+            return_models=return_models,
+            do_all_kwargs=call_kw,
+            on_error=on_error,
         )
 
-    site_slices = [(s, sub.drop(columns=[site_col])) for s, sub in df.groupby(site_col, sort=False, dropna=False) if not sub.empty]
+    site_slices = [
+        (s, sub.drop(columns=[site_col]))
+        for s, sub in df.groupby(site_col, sort=False, dropna=False)
+        if not sub.empty
+    ]
     n_workers, inner_cores = _resolve_workers(n_cores), _inner_site_cores(len(site_slices))
-    log.info("do_all_multisite: %d sites × workers=%d | backend=%s", len(site_slices), n_workers, backend)
+    log.info(
+        "do_all_multisite: %d sites × workers=%d | backend=%s", len(site_slices), n_workers, backend
+    )
 
     def _run(site_value: Any, sub_df: pd.DataFrame) -> tuple[Any, Any, Any, Exception | None]:
         try:
-            out, model, _ = do_all(df=sub_df, target=target, backend=backend, covariates=covariates, n_cores=inner_cores, **call_kw)
+            out, model, _ = do_all(
+                df=sub_df,
+                target=target,
+                backend=backend,
+                covariates=covariates,
+                n_cores=inner_cores,
+                **call_kw,
+            )
             return site_value, out, model, None
         except Exception as e:
             log.warning("Site %s failed in do_all: %s", site_value, e)
@@ -278,9 +340,9 @@ def do_all_multisite(
     else:
         from joblib import Parallel, delayed
 
-        raw = Parallel(n_jobs=n_workers, batch_size=dispatch_batch_size(len(site_slices), n_workers))(
-            delayed(_run)(s, sub) for s, sub in site_slices
-        )
+        raw = Parallel(
+            n_jobs=n_workers, batch_size=dispatch_batch_size(len(site_slices), n_workers)
+        )(delayed(_run)(s, sub) for s, sub in site_slices)
 
     pieces, models, failed, first_exc = [], {}, {}, None
     for site_value, out, model, exc in raw:
@@ -326,7 +388,11 @@ def _decompose_multisite_chronos(
         model_path = mc.pop("model_path", None)
         for non_ctor in ("method", "estimate", "icn_design", "pool", "cross_learning", "estimator"):
             mc.pop(non_ctor, None)
-        estimator = ChronosEstimator.load(model_path, device=mc.get("device")) if model_path is not None else ChronosEstimator(**mc)
+        estimator = (
+            ChronosEstimator.load(model_path, device=mc.get("device"))
+            if model_path is not None
+            else ChronosEstimator(**mc)
+        )
     else:
         estimator = model_arg
     if getattr(estimator, "_pipeline", None) is None:
@@ -339,8 +405,13 @@ def _decompose_multisite_chronos(
             continue
         try:
             res = decompose(
-                method=method, df=sub.drop(columns=[site_col]), target=target,
-                covariates=covariates, backend=CHRONOS_BACKEND, model=estimator, **kw,
+                method=method,
+                df=sub.drop(columns=[site_col]),
+                target=target,
+                covariates=covariates,
+                backend=CHRONOS_BACKEND,
+                model=estimator,
+                **kw,
             )
             if len(res):
                 pieces.append(_attach_site(res, site_col, sv))
@@ -364,7 +435,14 @@ def decompose_multisite(
 ) -> pd.DataFrame:
     """Run :func:`normet.decompose` independently per site and concatenate results."""
     if is_chronos_backend(backend):
-        return _decompose_multisite_chronos(df, site_col, target, method=method, covariates=covariates, decompose_kwargs=decompose_kwargs)
+        return _decompose_multisite_chronos(
+            df,
+            site_col,
+            target,
+            method=method,
+            covariates=covariates,
+            decompose_kwargs=decompose_kwargs,
+        )
 
     from ..analysis.decomposition import decompose
 
@@ -374,7 +452,14 @@ def decompose_multisite(
         for sv, sub in df.groupby(site_col, sort=False, dropna=False):
             if sub.empty:
                 continue
-            res = decompose(method=method, df=sub.drop(columns=[site_col]), target=target, covariates=covariates, backend=backend, **wm_kw)
+            res = decompose(
+                method=method,
+                df=sub.drop(columns=[site_col]),
+                target=target,
+                covariates=covariates,
+                backend=backend,
+                **wm_kw,
+            )
             if len(res):
                 wm_pieces.append(_attach_site(res, site_col, sv))
         if not wm_pieces:
@@ -387,8 +472,12 @@ def decompose_multisite(
         df,
         site_col=site_col,
         func=lambda df: decompose(
-            method=method, df=df.drop(columns=[site_col]) if site_col in df.columns else df,
-            target=target, covariates=covariates, backend=backend, **decompose_kwargs,
+            method=method,
+            df=df.drop(columns=[site_col]) if site_col in df.columns else df,
+            target=target,
+            covariates=covariates,
+            backend=backend,
+            **decompose_kwargs,
         ),
         n_cores=n_cores,
     )
@@ -405,7 +494,9 @@ def _wide_by_site(df: pd.DataFrame, site_col: str, target: str, date_col: str) -
     if not isinstance(work.index, pd.DatetimeIndex):
         work.index = pd.to_datetime(work.index)
     work.index.name = work.index.name or date_col
-    return work.pivot_table(index=work.index.name, columns=site_col, values=target, aggfunc="mean").sort_index()
+    return work.pivot_table(
+        index=work.index.name, columns=site_col, values=target, aggfunc="mean"
+    ).sort_index()
 
 
 def embed_multisite(

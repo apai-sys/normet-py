@@ -15,7 +15,9 @@ def require(module: str, hint: str | None = None) -> Any:
             return getattr(importlib.import_module(mod_name), attr_name)
         return importlib.import_module(module)
     except ImportError as e:
-        msg = f"Optional dependency '{module}' is required but not installed." + (f" Install it via: {hint}" if hint else "")
+        msg = f"Optional dependency '{module}' is required but not installed." + (
+            f" Install it via: {hint}" if hint else ""
+        )
         raise ImportError(msg) from e
     except AttributeError as e:
         raise ImportError(f"Module '{module}' does not provide the requested attribute.") from e

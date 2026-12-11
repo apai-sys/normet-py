@@ -51,7 +51,14 @@ def request_with_retry(
                 continue
             if resp.status_code in _RETRY_STATUS:
                 wait = backoff * (2**attempt)
-                log.warning("%s returned %d; retrying in %.1fs (attempt %d/%d).", source, resp.status_code, wait, attempt + 1, retries)
+                log.warning(
+                    "%s returned %d; retrying in %.1fs (attempt %d/%d).",
+                    source,
+                    resp.status_code,
+                    wait,
+                    attempt + 1,
+                    retries,
+                )
                 last_err = RuntimeError(f"server error {resp.status_code}")
                 time.sleep(wait)
                 continue

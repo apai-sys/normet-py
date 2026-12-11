@@ -27,27 +27,41 @@ _SECTOR_LABELS_8 = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 
 def haversine(
-    lat1: float | np.ndarray, lon1: float | np.ndarray, lat2: float | np.ndarray, lon2: float | np.ndarray
+    lat1: float | np.ndarray,
+    lon1: float | np.ndarray,
+    lat2: float | np.ndarray,
+    lon2: float | np.ndarray,
 ) -> np.ndarray:
     """Great-circle distance in km between ``(lat1, lon1)`` and ``(lat2, lon2)`` (degrees)."""
     r1, r2 = np.asarray(lat1, dtype=float), np.asarray(lat2, dtype=float)
     l1, l2 = np.asarray(lon1, dtype=float), np.asarray(lon2, dtype=float)
     phi1, phi2 = np.radians(r1), np.radians(r2)
-    a = np.sin(np.radians(r2 - r1) / 2.0) ** 2 + np.cos(phi1) * np.cos(phi2) * np.sin(np.radians(l2 - l1) / 2.0) ** 2
+    a = (
+        np.sin(np.radians(r2 - r1) / 2.0) ** 2
+        + np.cos(phi1) * np.cos(phi2) * np.sin(np.radians(l2 - l1) / 2.0) ** 2
+    )
     return 6371.0 * 2.0 * np.arctan2(np.sqrt(a), np.sqrt(1.0 - a))
 
 
 def bearing(
-    lat1: float | np.ndarray, lon1: float | np.ndarray, lat2: float | np.ndarray, lon2: float | np.ndarray
+    lat1: float | np.ndarray,
+    lon1: float | np.ndarray,
+    lat2: float | np.ndarray,
+    lon2: float | np.ndarray,
 ) -> np.ndarray:
     """Initial great-circle bearing in degrees ``[0, 360)`` from ``(lat1, lon1)`` to ``(lat2, lon2)``."""
     r1, r2 = np.radians(np.asarray(lat1, dtype=float)), np.radians(np.asarray(lat2, dtype=float))
     dlambda = np.radians(np.asarray(lon2, dtype=float)) - np.radians(np.asarray(lon1, dtype=float))
-    theta = np.arctan2(np.sin(dlambda) * np.cos(r2), np.cos(r1) * np.sin(r2) - np.sin(r1) * np.cos(r2) * np.cos(dlambda))
+    theta = np.arctan2(
+        np.sin(dlambda) * np.cos(r2),
+        np.cos(r1) * np.sin(r2) - np.sin(r1) * np.cos(r2) * np.cos(dlambda),
+    )
     return np.degrees((theta + 2.0 * np.pi) % (2.0 * np.pi))
 
 
-def _unit_coordinates(df: pd.DataFrame, *, unit_col: str, lat_col: str, lon_col: str) -> pd.DataFrame:
+def _unit_coordinates(
+    df: pd.DataFrame, *, unit_col: str, lat_col: str, lon_col: str
+) -> pd.DataFrame:
     """Return one median ``(lat, lon)`` coordinate row per unit."""
     if lat_col not in df.columns or lon_col not in df.columns:
         raise ValueError(f"`df` must contain the coordinate columns {lat_col!r} and {lon_col!r}.")
@@ -80,43 +94,67 @@ def donor_spatial_summary(
     coords = _unit_coordinates(df, unit_col=unit_col, lat_col=lat_col, lon_col=lon_col)
     if treated_unit not in coords.index:
         raise ValueError(f"`treated_unit` {treated_unit!r} has no coordinate in `df`.")
-    tlat, tlon = float(np.asarray(coords.loc[treated_unit, lat_col])), float(np.asarray(coords.loc[treated_unit, lon_col]))
+    tlat, tlon = (
+        float(np.asarray(coords.loc[treated_unit, lat_col])),
+        float(np.asarray(coords.loc[treated_unit, lon_col])),
+    )
 
     rows = []
     for d in donors:
         if d in coords.index:
-            dlat, dlon = float(np.asarray(coords.loc[d, lat_col])), float(np.asarray(coords.loc[d, lon_col]))
+            dlat, dlon = (
+                float(np.asarray(coords.loc[d, lat_col])),
+                float(np.asarray(coords.loc[d, lon_col])),
+            )
             brg = float(np.asarray(bearing(tlat, tlon, dlat, dlon)))
-            rows.append({"donor": d, "distance_km": float(np.asarray(haversine(tlat, tlon, dlat, dlon))), "bearing_deg": brg, "sector": _sector_label(brg, n_sectors)})
+            rows.append(
+                {
+                    "donor": d,
+                    "distance_km": float(np.asarray(haversine(tlat, tlon, dlat, dlon))),
+                    "bearing_deg": brg,
+                    "sector": _sector_label(brg, n_sectors),
+                }
+            )
         else:
             rows.append({"donor": d, "distance_km": np.nan, "bearing_deg": np.nan, "sector": "?"})
-    out = pd.DataFrame(rows, columns=["donor", "distance_km", "bearing_deg", "sector"]).set_index("donor")
+    out = pd.DataFrame(rows, columns=["donor", "distance_km", "bearing_deg", "sector"]).set_index(
+        "donor"
+    )
     if weights is not None:
         w = pd.Series(weights, dtype=float)
         out["weight"] = out.index.map(lambda d: float(w[d]) if d in w.index else np.nan)
     return out
 
 
-def spatial_summary(donor_df: pd.DataFrame, *, n_donors: int | None = None, n_sectors: int = 8) -> dict[str, Any]:
+def spatial_summary(
+    donor_df: pd.DataFrame, *, n_donors: int | None = None, n_sectors: int = 8
+) -> dict[str, Any]:
     """Pool-level centroid offset, bearing, and compass-sector coverage from :func:`donor_spatial_summary`."""
     placed = donor_df.dropna(subset=["distance_km"])
     n_placed = int(len(placed))
     n_missing = max(int((n_donors if n_donors is not None else n_placed) - n_placed), 0)
     if n_placed == 0:
         return {
-            "centroid_offset_km": np.nan, "centroid_bearing_deg": np.nan,
-            "sector_coverage": [], "sector_fraction": 0.0,
-            "n_donors_placed": 0, "n_donors_missing": n_missing,
+            "centroid_offset_km": np.nan,
+            "centroid_bearing_deg": np.nan,
+            "sector_coverage": [],
+            "sector_fraction": 0.0,
+            "n_donors_placed": 0,
+            "n_donors_missing": n_missing,
         }
 
     rad = np.deg2rad(placed["bearing_deg"].to_numpy(dtype=float))
     d = placed["distance_km"].to_numpy(dtype=float)
     east, north = float(np.mean(d * np.sin(rad))), float(np.mean(d * np.cos(rad)))
     counts = placed["sector"].value_counts()
-    sectors = sorted(counts.index, key=lambda s: float(placed.loc[placed["sector"] == s, "bearing_deg"].min()))
+    sectors = sorted(
+        counts.index, key=lambda s: float(placed.loc[placed["sector"] == s, "bearing_deg"].min())
+    )
     return {
         "centroid_offset_km": float(np.hypot(east, north)),
-        "centroid_bearing_deg": float(np.degrees((np.arctan2(east, north) + 2.0 * np.pi) % (2.0 * np.pi))),
+        "centroid_bearing_deg": float(
+            np.degrees((np.arctan2(east, north) + 2.0 * np.pi) % (2.0 * np.pi))
+        ),
         "sector_coverage": [(s, int(counts[s])) for s in sectors],
         "sector_fraction": len(sectors) / float(n_sectors) if n_sectors else np.nan,
         "n_donors_placed": n_placed,
@@ -149,11 +187,21 @@ def screen_donors(
         raise ValueError(f"min_distance_km must be >= 0, got {min_distance_km}")
     if max_distance_km is not None and float(max_distance_km) <= 0.0:
         raise ValueError(f"max_distance_km must be > 0, got {max_distance_km}")
-    if min_distance_km is not None and max_distance_km is not None and float(min_distance_km) > float(max_distance_km):
+    if (
+        min_distance_km is not None
+        and max_distance_km is not None
+        and float(min_distance_km) > float(max_distance_km)
+    ):
         raise ValueError("min_distance_km cannot exceed max_distance_km.")
 
     summary = donor_spatial_summary(
-        df, donors, treated_unit, unit_col=unit_col, lat_col=lat_col, lon_col=lon_col, n_sectors=n_sectors
+        df,
+        donors,
+        treated_unit,
+        unit_col=unit_col,
+        lat_col=lat_col,
+        lon_col=lon_col,
+        n_sectors=n_sectors,
     )
     excl_sec = set(exclude_sectors) if exclude_sectors else set()
     reasons: dict[str, list[str]] = {d: [] for d in donors}
@@ -171,16 +219,27 @@ def screen_donors(
 
         coords = _unit_coordinates(df, unit_col=unit_col, lat_col=lat_col, lon_col=lon_col)
         placed = [d for d in donors if d in coords.index]
-        donor_coords_df = pd.DataFrame({
-            "unit": placed,
-            "lat": [float(np.asarray(coords.loc[d, lat_col])) for d in placed],
-            "lon": [float(np.asarray(coords.loc[d, lon_col])) for d in placed],
-        })
+        donor_coords_df = pd.DataFrame(
+            {
+                "unit": placed,
+                "lat": [float(np.asarray(coords.loc[d, lat_col])) for d in placed],
+                "lon": [float(np.asarray(coords.loc[d, lon_col])) for d in placed],
+            }
+        )
         tr_df = screen_donor_transport(
-            endpoints, float(np.asarray(coords.loc[treated_unit, lat_col])), float(np.asarray(coords.loc[treated_unit, lon_col])),
-            donor_coords_df, mode=transport_mode, unit_col="unit", lat_col="lat", lon_col="lon",
-            site_col=site_col, radius_km=transport_radius_km, blh_coupled=blh_coupled,
-            max_exposure_frac=max_exposure_frac, **(transport_kwargs or {}),
+            endpoints,
+            float(np.asarray(coords.loc[treated_unit, lat_col])),
+            float(np.asarray(coords.loc[treated_unit, lon_col])),
+            donor_coords_df,
+            mode=transport_mode,
+            unit_col="unit",
+            lat_col="lat",
+            lon_col="lon",
+            site_col=site_col,
+            radius_km=transport_radius_km,
+            blh_coupled=blh_coupled,
+            max_exposure_frac=max_exposure_frac,
+            **(transport_kwargs or {}),
         )
         if not tr_df.empty:
             tr_idx = tr_df.set_index("unit").reindex(donors)
@@ -255,29 +314,70 @@ def donut_hole_sensitivity(
     rows, fits = [], {}
     for spec_name, min_r, use_tp in specs:
         scr = screen_donors(
-            df, base_donors, treated_unit, unit_col=unit_col, lat_col=lat_col, lon_col=lon_col,
-            min_distance_km=min_r, endpoints=endpoints if use_tp else None, transport_mode=transport_mode,
-            transport_radius_km=transport_radius_km, max_exposure_frac=max_exposure_frac,
-            blh_coupled=blh_coupled, site_col=site_col,
+            df,
+            base_donors,
+            treated_unit,
+            unit_col=unit_col,
+            lat_col=lat_col,
+            lon_col=lon_col,
+            min_distance_km=min_r,
+            endpoints=endpoints if use_tp else None,
+            transport_mode=transport_mode,
+            transport_radius_km=transport_radius_km,
+            max_exposure_frac=max_exposure_frac,
+            blh_coupled=blh_coupled,
+            site_col=site_col,
         )
         kept, n_dropped = scr["kept_donors"], len(scr["dropped_donors"])
         row: dict[str, Any] = {
-            "spec": spec_name, "radius_km": 0.0 if min_r is None else float(min_r),
-            "transport_screened": bool(use_tp), "n_donors": len(kept), "n_dropped": n_dropped,
+            "spec": spec_name,
+            "radius_km": 0.0 if min_r is None else float(min_r),
+            "transport_screened": bool(use_tp),
+            "n_donors": len(kept),
+            "n_dropped": n_dropped,
         }
         if len(kept) < int(min_donors):
-            log.warning("donut_hole_sensitivity[%s]: only %d donor(s) remain (< min_donors=%d); skipping.", spec_name, len(kept), int(min_donors))
-            row.update({k: float("nan") for k in ("att", "att_cum", "pre_rmse", "pre_r2", "pre_trend_p", "effective_n_donors")})
+            log.warning(
+                "donut_hole_sensitivity[%s]: only %d donor(s) remain (< min_donors=%d); skipping.",
+                spec_name,
+                len(kept),
+                int(min_donors),
+            )
+            row.update(
+                {
+                    k: float("nan")
+                    for k in (
+                        "att",
+                        "att_cum",
+                        "pre_rmse",
+                        "pre_r2",
+                        "pre_trend_p",
+                        "effective_n_donors",
+                    )
+                }
+            )
             rows.append(row)
             continue
 
-        common = {"df": df, "date_col": date_col, "unit_col": unit_col, "outcome_col": outcome_col, "treated_unit": treated_unit, "cutoff_date": cutoff_date, "donors": kept, **scm_kwargs}
+        common = {
+            "df": df,
+            "date_col": date_col,
+            "unit_col": unit_col,
+            "outcome_col": outcome_col,
+            "treated_unit": treated_unit,
+            "cutoff_date": cutoff_date,
+            "donors": kept,
+            **scm_kwargs,
+        }
         fit_res = fit_fn(**common) if fit_fn is not None else run_scm(scm_backend="mlscm", **common)
         diag = scm_diagnostics(fit_res, cutoff_date)
         fits[spec_name] = fit_res
         row.update(
-            att=float(diag["att"]), att_cum=float(diag["att_cum"]), pre_rmse=float(diag["pre_rmse"]),
-            pre_r2=float(diag["pre_r2"]), pre_trend_p=float(diag["pre_trend"]["p_slope"]),
+            att=float(diag["att"]),
+            att_cum=float(diag["att_cum"]),
+            pre_rmse=float(diag["pre_rmse"]),
+            pre_r2=float(diag["pre_r2"]),
+            pre_trend_p=float(diag["pre_trend"]["p_slope"]),
             effective_n_donors=float(diag["effective_n_donors"]),
         )
         rows.append(row)

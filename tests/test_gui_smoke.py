@@ -1683,7 +1683,9 @@ def test_empty_state_cards_and_assistant_never_clip(qapp):
                 if w <= 0 or h <= 0:
                     continue
                 need = lbl.heightForWidth(w) if lbl.wordWrap() else lbl.sizeHint().height()
-                assert need <= h + 2, f"{where}: {lbl.objectName()!r} clipped ({h} < {need}) for {lbl.text()!r}"
+                assert need <= h + 2, (
+                    f"{where}: {lbl.objectName()!r} clipped ({h} < {need}) for {lbl.text()!r}"
+                )
 
         for lang in ("en", "zh"):
             uilang.set_language(lang)
@@ -1714,7 +1716,8 @@ def test_empty_state_cards_and_assistant_never_clip(qapp):
         dock = docks[0]
         _assert_no_label_clip(dock, "assistant_dock")
         visible_cards = [
-            f for f in dock._welcome.findChildren(Qw.QFrame)
+            f
+            for f in dock._welcome.findChildren(Qw.QFrame)
             if f.objectName() == "welcome_card" and f.isVisible()
         ]
         assert len(visible_cards) == len(dock._welcome.cards)

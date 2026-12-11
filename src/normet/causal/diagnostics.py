@@ -19,7 +19,13 @@ __all__ = ["scm_diagnostics", "loo_weight_stability"]
 
 def _pre_period_fit(synthetic_df: pd.DataFrame, cutoff_ts: pd.Timestamp) -> dict[str, float]:
     """Pre-period observed-vs-synthetic fit metrics."""
-    empty = {"pre_n": 0, "pre_rmse": np.nan, "pre_mae": np.nan, "pre_mape": np.nan, "pre_r2": np.nan}
+    empty = {
+        "pre_n": 0,
+        "pre_rmse": np.nan,
+        "pre_mae": np.nan,
+        "pre_mape": np.nan,
+        "pre_r2": np.nan,
+    }
     pre = synthetic_df[synthetic_df.index < cutoff_ts]
     if pre.empty:
         return empty
@@ -61,7 +67,13 @@ def _post_period_effect(synthetic_df: pd.DataFrame, cutoff_ts: pd.Timestamp) -> 
 def _weight_concentration(weights: pd.Series | None, top_k: int = 5) -> dict[str, Any]:
     """Herfindahl index, effective N, and top-k donor share."""
     if weights is None or len(weights) == 0:
-        return {"hhi": np.nan, "effective_n_donors": np.nan, "top_donors": [], "top_donor_share": np.nan, "n_donors": 0}
+        return {
+            "hhi": np.nan,
+            "effective_n_donors": np.nan,
+            "top_donors": [],
+            "top_donor_share": np.nan,
+            "n_donors": 0,
+        }
     w = pd.Series(weights, dtype=float).fillna(0.0)
     s = w.sum()
     w_norm = w / s if abs(s) > 1e-12 else w
@@ -99,8 +111,11 @@ def scm_diagnostics(
         **_post_period_effect(synthetic_df, cutoff_ts),
         **_weight_concentration(weights, top_k=top_k),
         "pre_trend": {
-            "slope": pt.slope, "p_slope": pt.p_slope, "rmpe_drift": pt.rmpe_drift,
-            "n_periods": pt.n_periods, "verdict": pt.verdict,
+            "slope": pt.slope,
+            "p_slope": pt.p_slope,
+            "rmpe_drift": pt.rmpe_drift,
+            "n_periods": pt.n_periods,
+            "verdict": pt.verdict,
         },
     }
 
@@ -112,13 +127,26 @@ def scm_diagnostics(
     ):
         from .spatial import donor_spatial_summary, spatial_summary
 
-        donor_names = list(donors) if donors is not None else (list(weights.index) if weights is not None else None)
+        donor_names = (
+            list(donors)
+            if donors is not None
+            else (list(weights.index) if weights is not None else None)
+        )
         if donor_names:
             table = donor_spatial_summary(
-                panel, donor_names, treated_unit, unit_col=unit_col,
-                lat_col=lat_col, lon_col=lon_col, n_sectors=n_sectors, weights=weights,
+                panel,
+                donor_names,
+                treated_unit,
+                unit_col=unit_col,
+                lat_col=lat_col,
+                lon_col=lon_col,
+                n_sectors=n_sectors,
+                weights=weights,
             )
-            out["spatial"] = {"donors": table, **spatial_summary(table, n_donors=len(donor_names), n_sectors=n_sectors)}
+            out["spatial"] = {
+                "donors": table,
+                **spatial_summary(table, n_donors=len(donor_names), n_sectors=n_sectors),
+            }
     return out
 
 
@@ -136,7 +164,14 @@ def loo_weight_stability(
     """Leave-one-donor-out weight drift and ATT shift stability for classic SCM."""
     from .scm import scm
 
-    common = {"df": df, "date_col": date_col, "unit_col": unit_col, "outcome_col": outcome_col, "treated_unit": treated_unit, "cutoff_date": cutoff_date}
+    common = {
+        "df": df,
+        "date_col": date_col,
+        "unit_col": unit_col,
+        "outcome_col": outcome_col,
+        "treated_unit": treated_unit,
+        "cutoff_date": cutoff_date,
+    }
     base = scm(**common, donors=donors, **scm_kwargs)
     w_base = base["weights"]
     cutoff_ts = pd.to_datetime(cutoff_date)
@@ -152,7 +187,16 @@ def loo_weight_stability(
         except Exception as e:
             log.warning("LOO failed dropping donor %s: %s", d, e)
             continue
-        drift = (r["weights"].reindex(sub_donors).fillna(0.0) - w_base.reindex(sub_donors).fillna(0.0)).abs()
+        drift = (
+            r["weights"].reindex(sub_donors).fillna(0.0) - w_base.reindex(sub_donors).fillna(0.0)
+        ).abs()
         att = float(r["synthetic"].loc[r["synthetic"].index >= cutoff_ts, "effect"].mean())
-        rows.append({"dropped_donor": d, "mean_abs_drift": float(drift.mean()), "max_abs_drift": float(drift.max()), "effect_shift": float(att - att_base)})
+        rows.append(
+            {
+                "dropped_donor": d,
+                "mean_abs_drift": float(drift.mean()),
+                "max_abs_drift": float(drift.max()),
+                "effect_shift": float(att - att_base),
+            }
+        )
     return pd.DataFrame(rows)

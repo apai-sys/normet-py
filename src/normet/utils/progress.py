@@ -6,7 +6,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-_listener: ContextVar[Callable[[float], None] | None] = ContextVar("normet_progress_listener", default=None)
+_listener: ContextVar[Callable[[float], None] | None] = ContextVar(
+    "normet_progress_listener", default=None
+)
 _span: ContextVar[tuple[float, float]] = ContextVar("normet_progress_span", default=(0.0, 1.0))
 
 

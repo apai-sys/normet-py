@@ -25,7 +25,8 @@ def _clean_sample_weight(weights: np.ndarray, *, where: str) -> tuple[np.ndarray
     if n_bad:
         warnings.warn(
             f"{n_bad} non-finite `sample_weight` value(s) in the {where} were dropped (given weight 0).",
-            UserWarning, stacklevel=3,
+            UserWarning,
+            stacklevel=3,
         )
         weights = np.where(bad, 0.0, weights)
     if np.any(weights < 0.0):
@@ -99,37 +100,60 @@ def build_model(
     elif sample_weight is not None:
         raw_sw = np.asarray(sample_weight, dtype=float).reshape(-1)
         if len(raw_sw) != len(df_in):
-            raise ValueError(f"sample_weight length ({len(raw_sw)}) must match input df ({len(df_in)}).")
+            raise ValueError(
+                f"sample_weight length ({len(raw_sw)}) must match input df ({len(df_in)})."
+            )
         clean_sw, _ = _clean_sample_weight(raw_sw, where="array")
         df_in = df_in.copy()
         df_in[tmp_sw] = clean_sw
         prep_covs.append(tmp_sw)
 
     df_prep = prepare_data(
-        df=df_in, target=target, covariates=prep_covs, split_method=split_method,
-        train_fraction=train_fraction, seed=seed, impute=impute, max_gap=max_gap,
-        embargo=embargo, circular_cols=circular_cols, deduplicate=deduplicate,
-        strict_covariates=strict_covariates, local_time=local_time,
+        df=df_in,
+        target=target,
+        covariates=prep_covs,
+        split_method=split_method,
+        train_fraction=train_fraction,
+        seed=seed,
+        impute=impute,
+        max_gap=max_gap,
+        embargo=embargo,
+        circular_cols=circular_cols,
+        deduplicate=deduplicate,
+        strict_covariates=strict_covariates,
+        local_time=local_time,
     )
     if tmp_sw in df_prep.columns:
         sw_forward = df_prep.pop(tmp_sw).to_numpy(dtype=float)
 
     variables = [c for c in variables if c in df_prep.columns]
     if not variables:
-        raise ValueError("None of the requested features remain after prepare_data(). Check `covariates` and your input columns.")
+        raise ValueError(
+            "None of the requested features remain after prepare_data(). Check `covariates` and your input columns."
+        )
     if "value" in df_prep.columns:
         target_col = "value"
     elif target in df_prep.columns:
         target_col, df_prep = target, df_prep.copy()
         df_prep["value"] = df_prep[target]
     else:
-        raise ValueError(f"Target column not found after prepare_data(); tried 'value' and '{target}'. Columns: {list(df_prep.columns)}")
+        raise ValueError(
+            f"Target column not found after prepare_data(); tried 'value' and '{target}'. Columns: {list(df_prep.columns)}"
+        )
 
     if log_transform:
         df_prep = log1p_target(df_prep, target_col)
     model = train_model(
-        df=df_prep, target=target_col, backend=backend, covariates=variables, model_config=model_config,
-        seed=seed, verbose=verbose, n_cores=n_cores, cache=cache, sample_weight=sw_forward,
+        df=df_prep,
+        target=target_col,
+        backend=backend,
+        covariates=variables,
+        model_config=model_config,
+        seed=seed,
+        verbose=verbose,
+        n_cores=n_cores,
+        cache=cache,
+        sample_weight=sw_forward,
     )
     log.info("Model trained with backend=%s", backend)
     return df_prep, model
@@ -179,8 +203,12 @@ def train_model(
         raise ValueError(f"Columns not found in df: {sorted(missing)}")
 
     train_kw: dict[str, Any] = dict(
-        target=target, covariates=covariates, model_config=model_config,
-        seed=seed, verbose=verbose, n_cores=n_cores,
+        target=target,
+        covariates=covariates,
+        model_config=model_config,
+        seed=seed,
+        verbose=verbose,
+        n_cores=n_cores,
     )
     if sample_weight is not None:
         train_kw["sample_weight"] = sample_weight
@@ -200,13 +228,24 @@ def train_model(
         extra.append(sample_weight)
         sw_key: Any = sample_weight
     elif sample_weight is not None:
-        sw_key = dataframe_hash(pd.DataFrame({"sw": np.asarray(sample_weight, dtype=float).reshape(-1)}))
+        sw_key = dataframe_hash(
+            pd.DataFrame({"sw": np.asarray(sample_weight, dtype=float).reshape(-1)})
+        )
     else:
         sw_key = None
 
     key_cols = list(dict.fromkeys([*covariates, target, *extra]))
     cache_key = config_hash(
-        package_version(), dependency_versions(), backend, target, list(covariates),
-        model_config, seed, sw_key, dataframe_hash(df[key_cols]),
+        package_version(),
+        dependency_versions(),
+        backend,
+        target,
+        list(covariates),
+        model_config,
+        seed,
+        sw_key,
+        dataframe_hash(df[key_cols]),
     )
-    return make_memory(cache).cache(_train_backend, ignore=["be", "df"])(cache_key, be=be, df=df, **train_kw)
+    return make_memory(cache).cache(_train_backend, ignore=["be", "df"])(
+        cache_key, be=be, df=df, **train_kw
+    )

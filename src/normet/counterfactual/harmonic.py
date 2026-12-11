@@ -43,9 +43,12 @@ class HarmonicCounterfactualResult:
     def to_dataframe(self) -> pd.DataFrame:
         return pd.DataFrame(
             {
-                "observed": self.observed, "counterfactual_bau": self.counterfactual_bau,
-                "counterfactual_p10": self.counterfactual_p10, "counterfactual_p90": self.counterfactual_p90,
-                "impact": self.absolute_impact, "impact_pct": self.relative_impact_pct,
+                "observed": self.observed,
+                "counterfactual_bau": self.counterfactual_bau,
+                "counterfactual_p10": self.counterfactual_p10,
+                "counterfactual_p90": self.counterfactual_p90,
+                "impact": self.absolute_impact,
+                "impact_pct": self.relative_impact_pct,
             },
             index=self.observed.index,
         )
@@ -104,7 +107,9 @@ class HarmonicCounterfactual:
             block[col] = pd.to_numeric(block[col], errors="coerce")
         return block.interpolate().bfill().ffill().fillna(0.0)
 
-    def _prepare_covariate_block(self, times: pd.DatetimeIndex, covariates: pd.DataFrame) -> pd.DataFrame:
+    def _prepare_covariate_block(
+        self, times: pd.DatetimeIndex, covariates: pd.DataFrame
+    ) -> pd.DataFrame:
         missing = [c for c in self.covariate_names_ if c not in covariates.columns]
         if missing:
             raise ValueError(f"covariates missing required column(s): {missing}")
@@ -120,10 +125,18 @@ class HarmonicCounterfactual:
         return pd.DataFrame(cols, index=times)
 
     def _build_feature_matrix(
-        self, times: pd.DatetimeIndex, t0_timestamp: pd.Timestamp, covariates: pd.DataFrame | None = None
+        self,
+        times: pd.DatetimeIndex,
+        t0_timestamp: pd.Timestamp,
+        covariates: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        dow_hour = pd.Categorical([f"dow_{d}_h_{h:02d}" for d, h in zip(times.dayofweek, times.hour, strict=True)], categories=_DOW_HOUR_CATEGORIES)
-        parts: list[pd.DataFrame] = [pd.get_dummies(dow_hour, prefix="dh", drop_first=True, dtype=np.float64).set_axis(times)]
+        dow_hour = pd.Categorical(
+            [f"dow_{d}_h_{h:02d}" for d, h in zip(times.dayofweek, times.hour, strict=True)],
+            categories=_DOW_HOUR_CATEGORIES,
+        )
+        parts: list[pd.DataFrame] = [
+            pd.get_dummies(dow_hour, prefix="dh", drop_first=True, dtype=np.float64).set_axis(times)
+        ]
         extra: dict[str, Any] = {}
         if self.include_trend:
             extra["linear_trend"] = ((times - t0_timestamp).total_seconds() / 3600.0) / 8766.0
@@ -132,7 +145,9 @@ class HarmonicCounterfactual:
             ang = 2.0 * np.pi * k * doy / 365.25
             extra[f"fourier_sin_{k}"], extra[f"fourier_cos_{k}"] = np.sin(ang), np.cos(ang)
         if self.bank_holidays:
-            extra["is_bank_holiday"] = np.asarray([t.date() in self.bank_holidays for t in times], dtype=np.float64)
+            extra["is_bank_holiday"] = np.asarray(
+                [t.date() in self.bank_holidays for t in times], dtype=np.float64
+            )
         if extra:
             parts.append(pd.DataFrame(extra, index=times))
         if covariates is not None and self.covariate_names_:
@@ -161,8 +176,16 @@ class HarmonicCounterfactual:
         clean_s = series.interpolate().bfill().ffill()
         t0 = index[0]
         self._t0 = t0
-        split_ts = _on_index_clock(validation_split_date, index) if validation_split_date is not None else None
-        if split_ts is not None and (index < split_ts).sum() >= 3 and (index >= split_ts).sum() >= 1:
+        split_ts = (
+            _on_index_clock(validation_split_date, index)
+            if validation_split_date is not None
+            else None
+        )
+        if (
+            split_ts is not None
+            and (index < split_ts).sum() >= 3
+            and (index >= split_ts).sum() >= 1
+        ):
             stat_mask = np.asarray(index < split_ts, dtype=bool)
         else:
             stat_mask = np.ones(len(index), dtype=bool)
@@ -184,10 +207,18 @@ class HarmonicCounterfactual:
         X_cv, y_cv = X_init.loc[stat_mask].to_numpy(dtype=float), y_all[stat_mask]
 
         if isinstance(self.alpha_ridge, str) and self.alpha_ridge.lower() == "auto":
-            grid = np.asarray(self.alpha_grid, dtype=float) if self.alpha_grid is not None else np.geomspace(1e-2, 1e3, 15)
+            grid = (
+                np.asarray(self.alpha_grid, dtype=float)
+                if self.alpha_grid is not None
+                else np.geomspace(1e-2, 1e3, 15)
+            )
             n_cv = len(y_cv)
             n_folds = min(self.cv_folds, max(2, n_cv // 24)) if n_cv >= 8 else min(2, n_cv)
-            blocks = [b for b in np.array_split(np.arange(n_cv), max(n_folds, 2)) if len(b) > 0 and n_cv - len(b) >= 2]
+            blocks = [
+                b
+                for b in np.array_split(np.arange(n_cv), max(n_folds, 2))
+                if len(b) > 0 and n_cv - len(b) >= 2
+            ]
             if len(blocks) >= 2:
                 all_pos = np.arange(n_cv)
                 scores: dict[float, float] = {}
@@ -196,8 +227,12 @@ class HarmonicCounterfactual:
                     for val_idx in blocks:
                         tr_mask = np.ones(n_cv, dtype=bool)
                         tr_mask[val_idx] = False
-                        mdl_cv = Ridge(alpha=float(alpha_cand), fit_intercept=True).fit(X_cv[all_pos[tr_mask]], y_cv[all_pos[tr_mask]])
-                        mses.append(float(np.mean((y_cv[val_idx] - mdl_cv.predict(X_cv[val_idx])) ** 2)))
+                        mdl_cv = Ridge(alpha=float(alpha_cand), fit_intercept=True).fit(
+                            X_cv[all_pos[tr_mask]], y_cv[all_pos[tr_mask]]
+                        )
+                        mses.append(
+                            float(np.mean((y_cv[val_idx] - mdl_cv.predict(X_cv[val_idx])) ** 2))
+                        )
                     scores[float(alpha_cand)] = float(np.mean(mses))
                 self.cv_scores_, self.alpha_selected_ = scores, min(scores, key=scores.__getitem__)
             else:
@@ -211,7 +246,9 @@ class HarmonicCounterfactual:
             val_preds = np.maximum(0.0, mdl_v.predict(X_init.loc[val_mask].to_numpy(dtype=float)))
             val_obs = y_all[val_mask]
             val_obs_m = float(np.mean(val_obs))
-            self.validation_bias_pct_ = float(((float(np.mean(val_preds)) - val_obs_m) / max(val_obs_m, _PCT_DENOM_FLOOR)) * 100.0)
+            self.validation_bias_pct_ = float(
+                ((float(np.mean(val_preds)) - val_obs_m) / max(val_obs_m, _PCT_DENOM_FLOOR)) * 100.0
+            )
             self.validation_rmse_ = float(np.sqrt(np.mean((val_obs - val_preds) ** 2)))
         else:
             self.validation_bias_pct_ = self.validation_rmse_ = None
@@ -227,19 +264,40 @@ class HarmonicCounterfactual:
         self.model = Ridge(alpha=self.alpha_selected_, fit_intercept=True).fit(X_arr, y_all)
         residuals = y_all - self.model.predict(X_arr)
         self.res_std = float(np.std(residuals))
-        self._train_X, self._train_y, self._train_residuals = X_arr.copy(), y_all.copy(), residuals.copy()
-        log.info("HarmonicCounterfactual fitted on %d timestamps (alpha=%.4g, res_std=%.2f)", len(clean_s), self.alpha_selected_, self.res_std)
+        self._train_X, self._train_y, self._train_residuals = (
+            X_arr.copy(),
+            y_all.copy(),
+            residuals.copy(),
+        )
+        log.info(
+            "HarmonicCounterfactual fitted on %d timestamps (alpha=%.4g, res_std=%.2f)",
+            len(clean_s),
+            self.alpha_selected_,
+            self.res_std,
+        )
         return self
 
     def predict(
-        self, future_times: pd.DatetimeIndex, t0_timestamp: pd.Timestamp, *, covariates: pd.DataFrame | None = None
+        self,
+        future_times: pd.DatetimeIndex,
+        t0_timestamp: pd.Timestamp,
+        *,
+        covariates: pd.DataFrame | None = None,
     ) -> pd.Series:
         if self.model is None:
             raise RuntimeError("Model is not fitted. Call fit() first.")
         if self.covariate_names_ and covariates is None:
-            raise ValueError(f"Model was fitted with covariates {self.covariate_names_}; pass `covariates` to predict().")
-        X_aligned = self._build_feature_matrix(future_times, t0_timestamp=t0_timestamp, covariates=covariates).reindex(columns=self.feature_names, fill_value=0.0)
-        return pd.Series(np.maximum(0.0, self.model.predict(X_aligned.to_numpy(dtype=float))), index=future_times, name="counterfactual_bau")
+            raise ValueError(
+                f"Model was fitted with covariates {self.covariate_names_}; pass `covariates` to predict()."
+            )
+        X_aligned = self._build_feature_matrix(
+            future_times, t0_timestamp=t0_timestamp, covariates=covariates
+        ).reindex(columns=self.feature_names, fill_value=0.0)
+        return pd.Series(
+            np.maximum(0.0, self.model.predict(X_aligned.to_numpy(dtype=float))),
+            index=future_times,
+            name="counterfactual_bau",
+        )
 
     def evaluate_intervention(
         self,
@@ -259,7 +317,9 @@ class HarmonicCounterfactual:
     ) -> HarmonicCounterfactualResult:
         unc_mode = (uncertainty or "parametric").lower()
         if unc_mode not in {"parametric", "block_bootstrap"}:
-            raise ValueError(f"uncertainty must be 'parametric' or 'block_bootstrap', got {uncertainty!r}")
+            raise ValueError(
+                f"uncertainty must be 'parametric' or 'block_bootstrap', got {uncertainty!r}"
+            )
         index = full_series.index
         if not isinstance(index, pd.DatetimeIndex):
             raise ValueError("full_series must have a pd.DatetimeIndex.")
@@ -272,14 +332,23 @@ class HarmonicCounterfactual:
 
         train_mask = np.asarray(index <= train_ts, dtype=bool)
         if not np.any(train_mask):
-            raise ValueError(f"Empty baseline window: no observations fall on or before train_end_date={train_ts} (series starts at {index[0]}).")
+            raise ValueError(
+                f"Empty baseline window: no observations fall on or before train_end_date={train_ts} (series starts at {index[0]})."
+            )
         if interv_ts <= train_ts:
-            raise ValueError(f"intervention_start_date ({interv_ts}) must be strictly after train_end_date ({train_ts}).")
+            raise ValueError(
+                f"intervention_start_date ({interv_ts}) must be strictly after train_end_date ({train_ts})."
+            )
         interv_mask = np.asarray(index >= interv_ts, dtype=bool)
         if not np.any(interv_mask):
-            raise ValueError(f"Empty post-intervention window: no observations fall on or after intervention_start_date={interv_ts} (series ends at {index[-1]}).")
+            raise ValueError(
+                f"Empty post-intervention window: no observations fall on or after intervention_start_date={interv_ts} (series ends at {index[-1]})."
+            )
 
-        self.fit(full_series[train_mask], covariates=covariates.reindex(index[train_mask]) if covariates is not None else None)
+        self.fit(
+            full_series[train_mask],
+            covariates=covariates.reindex(index[train_mask]) if covariates is not None else None,
+        )
         t0 = index[0]
         bau_full = self.predict(index, t0_timestamp=t0, covariates=covariates)
         bau_values = bau_full.to_numpy(dtype=float)
@@ -289,9 +358,17 @@ class HarmonicCounterfactual:
             p10_full = pd.Series(np.maximum(0.0, bau_values - _Z90 * self.res_std), index=index)
             p90_full = pd.Series(bau_values + _Z90 * self.res_std, index=index)
         else:
-            assert self._train_X is not None and self._train_y is not None and self._train_residuals is not None
+            assert (
+                self._train_X is not None
+                and self._train_y is not None
+                and self._train_residuals is not None
+            )
             X_tr, y_tr, r_tr = self._train_X, self._train_y, self._train_residuals
-            X_eval = self._build_feature_matrix(index, t0_timestamp=t0, covariates=covariates).reindex(columns=self.feature_names, fill_value=0.0).to_numpy(dtype=float)
+            X_eval = (
+                self._build_feature_matrix(index, t0_timestamp=t0, covariates=covariates)
+                .reindex(columns=self.feature_names, fill_value=0.0)
+                .to_numpy(dtype=float)
+            )
             n_tr, n_p = X_tr.shape
             n_tot = len(index)
             B = min(max(1, int(block_hours)), max(1, n_tr // 3))
@@ -303,7 +380,9 @@ class HarmonicCounterfactual:
             r_centered = r_tr - float(np.mean(r_tr))
             max_start = max(1, n_tr - B + 1)
             for bi in range(n_rep):
-                idx_tr = np.concatenate([np.arange(s, s + B) for s in rng.integers(0, max_start, size=n_b_tr)])[:n_tr]
+                idx_tr = np.concatenate(
+                    [np.arange(s, s + B) for s in rng.integers(0, max_start, size=n_b_tr)]
+                )[:n_tr]
                 Xb, yb = X_tr[idx_tr], y_tr[idx_tr]
                 xb_mu, yb_mu = Xb.mean(axis=0), float(yb.mean())
                 Xbc = Xb - xb_mu
@@ -313,7 +392,9 @@ class HarmonicCounterfactual:
                 except np.linalg.LinAlgError:
                     coef_b, *_ = np.linalg.lstsq(lhs, rhs, rcond=None)
                 mu_b = (yb_mu - float(np.dot(xb_mu, coef_b))) + X_eval @ coef_b
-                idx_res = np.concatenate([np.arange(s, s + B) for s in rng.integers(0, max_start, size=n_b_tot)])[:n_tot]
+                idx_res = np.concatenate(
+                    [np.arange(s, s + B) for s in rng.integers(0, max_start, size=n_b_tot)]
+                )[:n_tot]
                 boot_draws[bi] = np.maximum(0.0, mu_b + r_centered[idx_res])
             p10_full = pd.Series(np.quantile(boot_draws, 0.10, axis=0), index=index)
             p90_full = pd.Series(np.quantile(boot_draws, 0.90, axis=0), index=index)
@@ -323,12 +404,21 @@ class HarmonicCounterfactual:
         fin_pre = np.isfinite(y_pre) & np.isfinite(bau_pre)
         r_pre = y_pre[fin_pre] - bau_pre[fin_pre]
         phi1 = 0.0
-        if len(r_pre) >= 12 and float(np.std(r_pre[:-1])) > 1e-12 and float(np.std(r_pre[1:])) > 1e-12:
+        if (
+            len(r_pre) >= 12
+            and float(np.std(r_pre[:-1])) > 1e-12
+            and float(np.std(r_pre[1:])) > 1e-12
+        ):
             phi1 = float(np.clip(np.corrcoef(r_pre[:-1], r_pre[1:])[0, 1], 0.0, 0.99))
 
         carryover_applied, carryover_r0 = False, 0.0
-        if residual_carryover and interv_mask.any() and phi1 >= float(carryover_min_phi) and len(r_pre) > 0:
-            carryover_r0 = float(np.mean(r_pre[-max(1, min(int(carryover_window), len(r_pre))):]))
+        if (
+            residual_carryover
+            and interv_mask.any()
+            and phi1 >= float(carryover_min_phi)
+            and len(r_pre) > 0
+        ):
+            carryover_r0 = float(np.mean(r_pre[-max(1, min(int(carryover_window), len(r_pre))) :]))
             cvec = carryover_r0 * (phi1 ** np.arange(1, int(interv_mask.sum()) + 1, dtype=float))
             for attr_s, target in ((bau_full, "bau"), (p10_full, "p10"), (p90_full, "p90")):
                 arr = attr_s.to_numpy(dtype=float).copy()
@@ -340,11 +430,17 @@ class HarmonicCounterfactual:
                 else:
                     p90_full = pd.Series(arr, index=index)
             if unc_mode == "block_bootstrap":
-                boot_draws[:, interv_mask] = np.maximum(0.0, boot_draws[:, interv_mask] + cvec[None, :])
+                boot_draws[:, interv_mask] = np.maximum(
+                    0.0, boot_draws[:, interv_mask] + cvec[None, :]
+                )
             carryover_applied = True
 
         if unc_mode == "block_bootstrap" and interv_mask.any():
-            boot_imp = np.nanmean(full_series.to_numpy(dtype=float)[interv_mask][None, :] - boot_draws[:, interv_mask], axis=1)
+            boot_imp = np.nanmean(
+                full_series.to_numpy(dtype=float)[interv_mask][None, :]
+                - boot_draws[:, interv_mask],
+                axis=1,
+            )
             boot_net_stats = {
                 "net_impact_se": round(float(np.std(boot_imp, ddof=1)), 3),
                 "net_impact_p10": round(float(np.quantile(boot_imp, 0.10)), 2),
@@ -358,8 +454,21 @@ class HarmonicCounterfactual:
             if num_cols:
                 from ..analysis.diagnostics import counterfactual_separability_audit
 
-                X_pre = cov_pre[num_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).to_numpy(dtype=float)
-                pa = counterfactual_separability_audit(y_pre[fin_pre], bau_pre[fin_pre], X_pre, nonlinear=False, met_names=num_cols, n_boot=0, seed=int(random_state))
+                X_pre = (
+                    cov_pre[num_cols]
+                    .apply(pd.to_numeric, errors="coerce")
+                    .fillna(0.0)
+                    .to_numpy(dtype=float)
+                )
+                pa = counterfactual_separability_audit(
+                    y_pre[fin_pre],
+                    bau_pre[fin_pre],
+                    X_pre,
+                    nonlinear=False,
+                    met_names=num_cols,
+                    n_boot=0,
+                    seed=int(random_state),
+                )
                 pre_audit_metrics = {
                     "pre_rc_score_linear": round(float(pa["rc_score_linear"]), 4),
                     "pre_rho_lb_raw": round(float(pa["interaction_rho_lb_raw"]), 4),
@@ -378,24 +487,50 @@ class HarmonicCounterfactual:
         mean_bau_i = float(bau_full[interv_mask].mean()) if interv_mask.any() else float("nan")
         net_imp = float(mean_obs_i - mean_bau_i)
         net_pct = float((net_imp / max(mean_bau_i, _PCT_DENOM_FLOOR)) * 100.0)
-        hac_se, _ = newey_west_se_mean(impact_abs.to_numpy(dtype=float)[interv_mask]) if int(interv_mask.sum()) >= 2 else (float("nan"), 0)
+        hac_se, _ = (
+            newey_west_se_mean(impact_abs.to_numpy(dtype=float)[interv_mask])
+            if int(interv_mask.sum()) >= 2
+            else (float("nan"), 0)
+        )
 
         summary: dict[str, Any] = {
-            "train_end": str(train_ts), "intervention_start": str(interv_ts),
-            "alpha_ridge": round(float(self.alpha_selected_), 6), "uncertainty_method": unc_mode,
+            "train_end": str(train_ts),
+            "intervention_start": str(interv_ts),
+            "alpha_ridge": round(float(self.alpha_selected_), 6),
+            "uncertainty_method": unc_mode,
             "validation_bias_pct": round(val_bias_pct, 2),
             "mean_observed_during_intervention": round(mean_obs_i, 2),
             "mean_counterfactual_bau": round(mean_bau_i, 2),
-            "net_impact_ugm3": round(net_imp, 2), "net_impact_pct": round(net_pct, 2),
+            "net_impact_ugm3": round(net_imp, 2),
+            "net_impact_pct": round(net_pct, 2),
             "net_impact_hac_se": round(float(hac_se), 3) if np.isfinite(hac_se) else float("nan"),
-            **boot_net_stats, **pre_audit_metrics,
+            **boot_net_stats,
+            **pre_audit_metrics,
         }
         if residual_carryover:
-            summary.update(residual_carryover_applied=bool(carryover_applied), pre_residual_phi1=round(float(phi1), 4), carryover_initial_residual=round(float(carryover_r0), 3))
+            summary.update(
+                residual_carryover_applied=bool(carryover_applied),
+                pre_residual_phi1=round(float(phi1), 4),
+                carryover_initial_residual=round(float(carryover_r0), 3),
+            )
 
-        coef_dict = {n: float(c) for n, c in zip(self.feature_names, self.model.coef_, strict=True) if abs(c) > 0.01} if self.model is not None else {}
+        coef_dict = (
+            {
+                n: float(c)
+                for n, c in zip(self.feature_names, self.model.coef_, strict=True)
+                if abs(c) > 0.01
+            }
+            if self.model is not None
+            else {}
+        )
         return HarmonicCounterfactualResult(
-            observed=full_series, counterfactual_bau=bau_full, counterfactual_p10=p10_full, counterfactual_p90=p90_full,
-            absolute_impact=impact_abs, relative_impact_pct=impact_pct, validation_bias_pct=val_bias_pct,
-            coefficients=coef_dict, summary_metrics=summary,
+            observed=full_series,
+            counterfactual_bau=bau_full,
+            counterfactual_p10=p10_full,
+            counterfactual_p90=p90_full,
+            absolute_impact=impact_abs,
+            relative_impact_pct=impact_pct,
+            validation_bias_pct=val_bias_pct,
+            coefficients=coef_dict,
+            summary_metrics=summary,
         )

@@ -13,20 +13,34 @@ from ._widgets import cfg, hbox, hint_label, make_btn, vbox
 
 PRESETS: dict[str, tuple[str, ...]] = {
     "Wind": ("ws", "wd", "u10", "v10", "u", "v", "wind", "ws_era5", "wd_era5", "wspd", "wdir"),
-    "Temperature and humidity": ("t2m", "temp", "d2m", "rh", "rh2m", "temp_era5", "temperature", "humidity", "q", "dewpoint"),
+    "Temperature and humidity": (
+        "t2m",
+        "temp",
+        "d2m",
+        "rh",
+        "rh2m",
+        "temp_era5",
+        "temperature",
+        "humidity",
+        "q",
+        "dewpoint",
+    ),
     "Boundary layer and pressure": ("blh", "pblh", "sp", "msl", "pressure", "atmos_pres", "slp"),
     "Sky and rain": ("tcc", "ssrd", "tp", "cloud", "radiation", "rain", "precip", "precipitation"),
 }
 ALONE = ""
+
 
 def _from_start(box: Qw.QComboBox) -> None:
     if (edit := box.lineEdit()) is not None and not edit.hasFocus():
         edit.setCursorPosition(0)
     box.setToolTip(box.currentText())
 
+
 def suggested_group(name: str) -> str:
     key = name.lower()
     return next((g for g, members in PRESETS.items() if key in members), ALONE)
+
 
 class GroupEditor(Qw.QWidget):
     """Variable-to-group table editor with ``text()``/``setText()`` compatibility."""
@@ -36,18 +50,35 @@ class GroupEditor(Qw.QWidget):
         self._variables: list[str] = []
         self._groups: dict[str, str] = {}
         self.table = t = cfg(
-            Qw.QTableWidget(0, 2), horizontal_header_labels=["Variable", "Group"],
-            selection_mode=Qw.QAbstractItemView.SelectionMode.NoSelection, edit_triggers=Qw.QAbstractItemView.EditTrigger.NoEditTriggers,
-            minimum_height=120, maximum_height=220,
+            Qw.QTableWidget(0, 2),
+            horizontal_header_labels=["Variable", "Group"],
+            selection_mode=Qw.QAbstractItemView.SelectionMode.NoSelection,
+            edit_triggers=Qw.QAbstractItemView.EditTrigger.NoEditTriggers,
+            minimum_height=120,
+            maximum_height=220,
             tool_tip="Each meteorological variable the model was trained on, and the group its contribution is counted in: pick one, type a name of your own, or leave it empty for a contribution of its own.",
         )
         t.verticalHeader().setVisible(False)
         for col in (0, 1):
-            t.horizontalHeader().setSectionResizeMode(col, Qw.QHeaderView.ResizeMode.ResizeToContents)
-        self.suggest_btn = make_btn("Suggest groups", self.suggest, tip="Put each recognised variable in its group: wind; temperature and humidity; boundary layer and pressure; sky and rain.")
-        self.clear_btn = make_btn("Each alone", self.clear, tip="No groups: each variable a contribution of its own.")
+            t.horizontalHeader().setSectionResizeMode(
+                col, Qw.QHeaderView.ResizeMode.ResizeToContents
+            )
+        self.suggest_btn = make_btn(
+            "Suggest groups",
+            self.suggest,
+            tip="Put each recognised variable in its group: wind; temperature and humidity; boundary layer and pressure; sky and rain.",
+        )
+        self.clear_btn = make_btn(
+            "Each alone", self.clear, tip="No groups: each variable a contribution of its own."
+        )
         self.summary = hint_label("Train a model to group its meteorological variables.")
-        vbox(t, hbox(self.suggest_btn, self.clear_btn, margins=(0, 0, 0, 0)), self.summary, margins=(0, 0, 0, 0), parent=self)
+        vbox(
+            t,
+            hbox(self.suggest_btn, self.clear_btn, margins=(0, 0, 0, 0)),
+            self.summary,
+            margins=(0, 0, 0, 0),
+            parent=self,
+        )
 
     def set_variables(self, names: list[str]) -> None:
         self._variables = list(names)
@@ -60,7 +91,9 @@ class GroupEditor(Qw.QWidget):
             box.addItems([ALONE, *PRESETS])
             box.setCurrentText(self._groups.get(name, ALONE))
             _from_start(box)
-            box.currentTextChanged.connect(lambda text, name=name, box=box: (self._chosen(name, text), _from_start(box)))
+            box.currentTextChanged.connect(
+                lambda text, name=name, box=box: (self._chosen(name, text), _from_start(box))
+            )
             self.table.setCellWidget(r, 1, box)
         self._paint()
         self.updateGeometry()
@@ -68,9 +101,22 @@ class GroupEditor(Qw.QWidget):
     def minimumSizeHint(self) -> Qc.QSize:  # noqa: N802
         hint, t = super().minimumSizeHint(), self.table
         names = max(t.sizeHintForColumn(0), t.horizontalHeader().sectionSizeHint(0))
-        probe = cfg(Qw.QComboBox(), editable=True, size_adjust_policy=Qw.QComboBox.SizeAdjustPolicy.AdjustToContents)
+        probe = cfg(
+            Qw.QComboBox(),
+            editable=True,
+            size_adjust_policy=Qw.QComboBox.SizeAdjustPolicy.AdjustToContents,
+        )
         probe.addItems([*PRESETS, *self._groups.values()])
-        return Qc.QSize(max(hint.width(), names + probe.sizeHint().width() + t.verticalScrollBar().sizeHint().width() + 2 * t.frameWidth()), hint.height())
+        return Qc.QSize(
+            max(
+                hint.width(),
+                names
+                + probe.sizeHint().width()
+                + t.verticalScrollBar().sizeHint().width()
+                + 2 * t.frameWidth(),
+            ),
+            hint.height(),
+        )
 
     def _chosen(self, name: str, group: str) -> None:
         if g := group.strip():
@@ -105,7 +151,11 @@ class GroupEditor(Qw.QWidget):
         groups = list(self._in_groups())
         for r, name in enumerate(self._variables):
             g = self._groups.get(name)
-            colour = Qg.QColor(S.PALETTE[groups.index(g) % len(S.PALETTE)]) if g else Qg.QColor(0, 0, 0, 0)
+            colour = (
+                Qg.QColor(S.PALETTE[groups.index(g) % len(S.PALETTE)])
+                if g
+                else Qg.QColor(0, 0, 0, 0)
+            )
             if g:
                 colour.setAlpha(60)
             if (item := self.table.item(r, 0)) is not None:
@@ -116,7 +166,11 @@ class GroupEditor(Qw.QWidget):
             self.summary.setText("No groups: each variable a contribution of its own.")
         else:
             alone = [v for v in self._variables if v not in self._groups]
-            self.summary.setText(f"{len(groups) + len(alone)} contributions: {len(groups)} group(s)" + (f" and {len(alone)} variable(s) alone" if alone else "") + ".")
+            self.summary.setText(
+                f"{len(groups) + len(alone)} contributions: {len(groups)} group(s)"
+                + (f" and {len(alone)} variable(s) alone" if alone else "")
+                + "."
+            )
 
     def text(self) -> str:
         return "; ".join(f"{g}: {', '.join(v)}" for g, v in self._in_groups().items())
