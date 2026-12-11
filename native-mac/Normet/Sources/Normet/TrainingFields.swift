@@ -102,6 +102,21 @@ struct SplitFields: View {
                 TextField(seed, value: $model.split.seed, format: .number.grouping(.never))
                     .textFieldStyle(.roundedBorder).labelsHidden().monospacedDigit().frame(width: 112)
             }
+            if !model.usesWorldModel {
+                let avail = max(1, ProcessInfo.processInfo.processorCount)
+                StepperRow(
+                    label: L.text("CPU cores", "CPU 核数"),
+                    value: $model.split.cores,
+                    range: 0...max(64, avail),
+                    unit: model.split.cores == 0
+                        ? L.text("auto (\(avail) detected)", "自动（本机 \(avail) 核）")
+                        : L.text("cores", "核"),
+                    help: L.text(
+                        "CPU threads used for model training and walk-forward CV. 0 = auto (LightGBM up to 8 cores; FLAML uses cpu_count − 1, up to 8).",
+                        "模型训练与前向交叉验证使用的 CPU 线程数。0 = 自动（LightGBM 最多 8 核；FLAML 为总核数 − 1，最多 8 核）。"
+                    )
+                )
+            }
         }
     }
 

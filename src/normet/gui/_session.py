@@ -30,7 +30,7 @@ _TASK_WORDS = {
 _CONFIG_FIELDS: tuple[tuple[str, str, str, Any], ...] = (
     ("split_method", "split_combo", "combo", "random"), ("train_fraction", "train_fraction_spin", "float", 0.75),
     ("lgb_rounds", "lgb_rounds", "int", 400), ("lgb_early", "lgb_early", "int", 30), ("lgb_cv_folds", "lgb_cv_folds", "int", 5),
-    ("seed", "seed_spin", "int", 7_654_321), ("ft_steps", "ft_steps", "int", 300),
+    ("seed", "seed_spin", "int", 7_654_321), ("train_cores", "train_cores", "int", 0), ("ft_steps", "ft_steps", "int", 300),
     ("norm_cores", "norm_cores", "int", 0), ("norm_quantiles", "norm_quantiles", "check", False),
     ("decom_method", "decom_method", "combo", "emission"), ("decom_samples", "decom_samples", "int", 300),
     ("decom_attribution", "decom_attribution", "combo", "auto"), ("decom_groups", "decom_groups", "text", ""),

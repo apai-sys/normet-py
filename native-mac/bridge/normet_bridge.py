@@ -107,11 +107,36 @@ def _normet_argv(args: list[str]) -> list[str]:
     return [_python(), "-S", "-m", "normet.cli", *[str(a) for a in args]]
 
 
-def _env() -> dict[str, str]:
+def _extract_cli_cores(command: list[str] | None) -> int | None:
+    if not command:
+        return None
+    for idx, arg in enumerate(command):
+        if arg in ("--n-cores", "--cores") and idx + 1 < len(command):
+            try:
+                val = int(command[idx + 1])
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+        elif arg.startswith(("--n-cores=", "--cores=")):
+            try:
+                val = int(arg.split("=", 1)[1])
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    return None
+
+
+def _env(command: list[str] | None = None) -> dict[str, str]:
     env = dict(os.environ)
     parts = [os.path.join(_REPO, "src"), sysconfig.get_path("purelib"), *([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])]
     env.update({"PYTHONPATH": os.pathsep.join(parts), "MPLBACKEND": "Agg", "PYTHONUNBUFFERED": "1"})
-    env.setdefault("OMP_NUM_THREADS", str(max(1, min(os.cpu_count() or 4, 8))))
+    explicit_cores = _extract_cli_cores(command)
+    if explicit_cores is not None:
+        env["OMP_NUM_THREADS"] = str(explicit_cores)
+    else:
+        env.setdefault("OMP_NUM_THREADS", str(max(1, min(os.cpu_count() or 4, 8))))
     return env
 
 
@@ -255,7 +280,7 @@ class Jobs:
         os.makedirs(folder, exist_ok=True)
         _write_json(os.path.join(folder, "job.json"), {"id": job_id, "label": label, "argv": command, "command": "normet " + " ".join(str(a) for a in command), "submitted": now})
         with open(os.path.join(folder, "stdout.txt"), "wb") as out, open(os.path.join(folder, "stderr.txt"), "wb") as err:
-            proc = subprocess.Popen(_normet_argv(command), cwd=folder, env=_env(), stdout=out, stderr=err, stdin=subprocess.DEVNULL)  # noqa: S603
+            proc = subprocess.Popen(_normet_argv(command), cwd=folder, env=_env(command), stdout=out, stderr=err, stdin=subprocess.DEVNULL)  # noqa: S603
         with self._lock:
             self._procs[job_id] = proc
         threading.Thread(target=lambda: self._record(job_id, proc.wait()), daemon=True).start()

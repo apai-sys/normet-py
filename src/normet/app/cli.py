@@ -158,6 +158,9 @@ def _single_config(cfg: dict[str, Any]) -> Any:
     for name, kind in (("seed", int), ("n_samples", int), ("train_fraction", float)):
         if name in given:
             given[name] = kind(given[name])
+    if "n_cores" in given:
+        nc = int(given["n_cores"])
+        given["n_cores"] = nc if nc > 0 else None
     return SingleConfig(**given)
 
 
@@ -630,7 +633,7 @@ def _build_cli() -> Any:
         return est
 
     # ---- do-all, train, normalise ----
-    @_cmd("do-all", "--target~ --covariates~ --resample-vars~", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex", OPT_OUT, "--run-path:out", OPT_CFG)
+    @_cmd("do-all", "--target~ --covariates~ --resample-vars~", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex", OPT_OUT, "--run-path:out", OPT_CFG)
     def do_all_cmd(input: Path, **opts: Any) -> None:
         from dataclasses import fields
 
@@ -645,6 +648,9 @@ def _build_cli() -> Any:
         df = _load_table(input)
         explicit = {"target", "backend", "covariates", "variables_resample", "split_method", "train_fraction", "n_samples", "seed", "verbose"}
         forwarded = {k: v for k, v in cfg.items() if k in {f.name for f in fields(SingleConfig)} - explicit and v is not None}
+        if "n_cores" in forwarded:
+            nc = int(forwarded["n_cores"])
+            forwarded["n_cores"] = nc if nc > 0 else None
         variables = _split_csv(cfg.get("resample_vars")) or _split_csv(cfg.get("variables_resample"))
         pool_record = None
         if cfg.get("resample_data"):
@@ -661,7 +667,7 @@ def _build_cli() -> Any:
             paths = save_run(make_run(result=out, model=model, df_prep=df_prep, df=df, kind="do_all", config=cfg, seed=cfg.get("seed"), extra=pool_record), cfg["run_path"])
             click.echo(f"[do-all] archived run → {paths['artifact']}")
 
-    @_cmd("train", "--target~ --covariates~", opt("--backend", type=train_backend_ch, default=None), "--split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --model-config --run-path:out --out@out_path:out", OPT_CFG)
+    @_cmd("train", "--target~ --covariates~", opt("--backend", type=train_backend_ch, default=None), "--split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --run-path:out --out@out_path:out", OPT_CFG)
     def train_cmd(input: Path, **opts: Any) -> None:
         from .. import make_run, save_run
         from ..pipeline.do_all import _fit_single, _stats_for_member, _train_world_model
@@ -750,11 +756,17 @@ def _build_cli() -> Any:
             click.echo(f"[normalise] archived run → {save_run(arc, cfg['run_path'])['artifact']}")
 
     # ---- decompose, deweather, finetune, icn-decompose, shapley-interactions ----
-    @_cmd("decompose", "--target~ --covariates~ --method:ch=emission|meteorology", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --seed:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --model-config --groups --attribution:ch=auto|sequential|shapley --n-permutations:int --interactions:flag --interactions-out:out", OPT_OUT_CFG)
+    @_cmd("decompose", "--target~ --covariates~ --method:ch=emission|meteorology", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --seed:int --n-cores:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --model-config --groups --attribution:ch=auto|sequential|shapley --n-permutations:int --interactions:flag --interactions-out:out", OPT_OUT_CFG)
     def decompose_cmd(input: Path, **opts: Any) -> None:
         from .. import decompose
 
-        training = {k: v for k in ("split_method", "train_fraction", "model_config") if (v := opts.pop(k)) is not None}
+        training = {k: v for k in ("split_method", "train_fraction", "model_config", "n_cores") if (v := opts.pop(k)) is not None}
+        if "n_cores" in training:
+            nc = int(training["n_cores"])
+            if nc > 0:
+                training["n_cores"] = nc
+            else:
+                training.pop("n_cores", None)
         if "model_config" in training:
             training["model_config"] = _parse_model_config(training["model_config"])
         cfg = _cfg_from_opts(opts)
@@ -1754,14 +1766,16 @@ def _build_cli() -> Any:
         click.echo(f"[prepare-panel] {units} units, {len(panel) // max(units, 1)} rows/unit, donor_ratio={float(panel.attrs.get('donor_ratio', float('nan'))):.2f} -> {cfg['out_path']}")
 
     # ---- cv, report, info ----
-    @_cmd("cv", "--target~ --covariates~ --n-splits:int --gap:int", opt("--backend", type=backend_ch, default=None), "--model-config --seed:int", OPT_OUT_CFG)
+    @_cmd("cv", "--target~ --covariates~ --n-splits:int --gap:int", opt("--backend", type=backend_ch, default=None), "--model-config --seed:int --n-cores:int", OPT_OUT_CFG)
     def cv_cmd(input: Path, **opts: Any) -> None:
         from .. import cv_score, prepare_data
 
         cfg = _cfg_from_opts(opts)
         feats = _split_csv(cfg.get("covariates")) or []
+        raw_cores = cfg.get("n_cores")
+        n_cores = int(raw_cores) if raw_cores is not None and int(raw_cores) > 0 else None
         df_prep = prepare_data(_load_table(input), target=_require_option(cfg, "target", "--target"), covariates=feats, split_method="ts", train_fraction=0.999)
-        _save_table(cv_score(df_prep, target="value", covariates=feats, backend=cfg.get("backend") or "flaml", n_splits=cfg.get("n_splits") or 5, gap=cfg.get("gap") or 0, model_config=_parse_model_config(cfg.get("model_config")), seed=_SEED if cfg.get("seed") is None else int(cfg["seed"]), verbose=True), Path(cfg["out_path"]))
+        _save_table(cv_score(df_prep, target="value", covariates=feats, backend=cfg.get("backend") or "flaml", n_splits=cfg.get("n_splits") or 5, gap=cfg.get("gap") or 0, model_config=_parse_model_config(cfg.get("model_config")), seed=_SEED if cfg.get("seed") is None else int(cfg["seed"]), n_cores=n_cores, verbose=True), Path(cfg["out_path"]))
         click.echo(f"[cv] wrote {cfg['out_path']}")
 
     @_cmd("report", OPT_OUT, "--title --extra-image@extra_images:multi_ex", opt("--lang", type=CH(["en", "zh"]), default="en", show_default=True), arg="run_path")

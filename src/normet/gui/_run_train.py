@@ -110,7 +110,7 @@ def cv_figure(folds: pd.DataFrame, holdout_r2: float | None) -> Any:
     ax.set_xticks(x)
     ax.set_xticklabels([_fold_day(v) for v in starts], fontsize=S.SMALL_SIZE, rotation=0 if len(folds) <= 6 else 30)
     ax.set_ylabel("R²")
-    ax.set_title(f"Walk-forward CV — {len(folds)} folds")
+    ax.set_title(f"Walk-forward CV — {len(folds)} folds", loc="center")
     S.grid(ax, axis="y")
     S.legend(ax, loc="upper right")
     return fig
@@ -130,7 +130,8 @@ class TrainRunMixin(Qw.QMainWindow):
             f"train ({backend})", build_model, self._train_done, self._show_error,
             self.df_raw, target, backend=backend, covariates=features + list(TIME_VARS),
             split_method=self.split_combo.currentText(), train_fraction=self.train_fraction_spin.value(),
-            model_config=self._model_config(backend), seed=self.seed_spin.value(), verbose=True,
+            model_config=self._model_config(backend), seed=self.seed_spin.value(),
+            n_cores=self._n_cores(self.train_cores), verbose=True,
         )
         if backend == "flaml":
             self.task_clock.expect(flaml_search_seconds(self.budget_spin.value(), len(self.df_raw)))
@@ -266,7 +267,7 @@ class TrainRunMixin(Qw.QMainWindow):
         from normet import cv_score
 
         backend = self.backend_combo.currentText()
-        self.runner.submit(f"walk-forward CV ({backend})", cv_score, self._cv_done, self._show_error, self.df_prep, "value", backend=backend, covariates=list(self.trained_features), n_splits=self.cv_folds_spin.value(), model_config=self._model_config(backend), seed=self.seed_spin.value(), verbose=True)
+        self.runner.submit(f"walk-forward CV ({backend})", cv_score, self._cv_done, self._show_error, self.df_prep, "value", backend=backend, covariates=list(self.trained_features), n_splits=self.cv_folds_spin.value(), model_config=self._model_config(backend), seed=self.seed_spin.value(), n_cores=self._n_cores(self.train_cores), verbose=True)
         if backend == "flaml":
             self.task_clock.expect(flaml_search_seconds(self.budget_spin.value() * self.cv_folds_spin.value(), len(self.df_prep)))
 

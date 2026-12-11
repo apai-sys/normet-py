@@ -42,6 +42,7 @@ class TrainPanelMixin(Qw.QMainWindow):
             cfg(item, check_state=Qc.Qt.CheckState.Checked if name == "lgbm" else Qc.Qt.CheckState.Unchecked, tool_tip=tip)
             self.estimator_list.addItem(item)
         self._estimator_label, self.seed_spin, self._seed_label = Qw.QLabel("Estimators"), make_spin(0, 2_147_483_647, 7_654_321), Qw.QLabel("Seed")
+        self.train_cores, self._train_cores_label = make_spin(0, 64, 0, special="auto", tip="CPU threads for model training & walk-forward CV.\nauto: LightGBM uses available cores (up to 8); FLAML uses cpu_count − 1 (up to 8)."), Qw.QLabel("CPU cores")
         self._chronos_hint = cfg(hint_label("Chronos is zero-shot — nothing is trained, so there is no budget, search space or train/test split. The first run downloads about 500 MB of weights. Meteorology enters through the model's covariate channel; the ticked features below are what it sees."), visible=False)
         self._device_label = cfg(Qw.QLabel("Device"), visible=False)
         self.device_combo = cfg(make_combo(("auto", "cpu", "cuda", "mps"), tip="Where Chronos runs.\nauto: CUDA, else Apple Silicon (mps), else CPU.\nEvery Monte-Carlo sample is a full forward pass, so this is the difference between minutes and hours."), visible=False)
@@ -56,7 +57,8 @@ class TrainPanelMixin(Qw.QMainWindow):
         for row in (
             (self._split_label, self.split_combo), (self._train_fraction_label, self.train_fraction_spin),
             (self._budget_label, self.budget_spin), (self._estimator_label, self.estimator_list),
-            (self._seed_label, self.seed_spin), self._chronos_hint, (self._device_label, self.device_combo),
+            (self._seed_label, self.seed_spin), (self._train_cores_label, self.train_cores),
+            self._chronos_hint, (self._device_label, self.device_combo),
             self.train_button, self.train_hint, (self._cv_folds_label, self.cv_folds_spin),
             (self._lgb_rounds_label, self.lgb_rounds), (self._lgb_early_label, self.lgb_early),
             (self._lgb_cv_label, self.lgb_cv_folds), self.cv_button,
@@ -82,7 +84,7 @@ class TrainPanelMixin(Qw.QMainWindow):
 
     def _train_backend_changed(self, backend: str) -> None:
         is_chronos = backend == _chronos.BACKEND
-        for w in (self._budget_label, self.budget_spin, self._estimator_label, self.estimator_list, self._split_label, self.split_combo, self._train_fraction_label, self.train_fraction_spin, self._seed_label, self.seed_spin, self._cv_folds_label, self.cv_folds_spin, self.cv_button):
+        for w in (self._budget_label, self.budget_spin, self._estimator_label, self.estimator_list, self._split_label, self.split_combo, self._train_fraction_label, self.train_fraction_spin, self._seed_label, self.seed_spin, self._train_cores_label, self.train_cores, self._cv_folds_label, self.cv_folds_spin, self.cv_button):
             w.setVisible(not is_chronos)
         for w in (self._chronos_hint, self._ft_box, self._device_label, self.device_combo):
             w.setVisible(is_chronos)

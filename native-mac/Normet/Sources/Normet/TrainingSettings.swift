@@ -56,17 +56,34 @@ struct FlamlSettings: Sendable, Equatable, Codable {
     }
 }
 
-/// Train/test split and random seed.
+/// Train/test split, random seed, and training CPU cores (0 = auto).
 struct SplitSettings: Sendable, Equatable, Codable {
     var method = "random"
     var trainFraction = 0.75
     var seed = 7_654_321
+    var cores = 0
+
+    init(method: String = "random", trainFraction: Double = 0.75, seed: Int = 7_654_321, cores: Int = 0) {
+        self.method = method
+        self.trainFraction = trainFraction
+        self.seed = seed
+        self.cores = cores
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.method = try c.decodeIfPresent(String.self, forKey: .method) ?? "random"
+        self.trainFraction = try c.decodeIfPresent(Double.self, forKey: .trainFraction) ?? 0.75
+        self.seed = try c.decodeIfPresent(Int.self, forKey: .seed) ?? 7_654_321
+        self.cores = try c.decodeIfPresent(Int.self, forKey: .cores) ?? 0
+    }
 
     var problem: (String, String)? {
         if !(trainFraction > 0 && trainFraction < 1) {
             return ("The training share must lie between 0 and 1", "训练占比必须在 0 与 1 之间")
         }
         if seed < 0 { return ("The seed cannot be negative", "随机种子不能为负") }
+        if cores < 0 || cores > 256 { return ("CPU cores must be between 0 (auto) and 256", "CPU 核数需在 0（自动）至 256 之间") }
         return nil
     }
 }

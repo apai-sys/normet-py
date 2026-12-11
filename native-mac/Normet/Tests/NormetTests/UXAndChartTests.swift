@@ -214,4 +214,36 @@ struct UXAndChartTests {
         #expect(params?["wd_col"] == .string("wd"))
         #expect(params?["ws_col"] == .string("ws"))
     }
+
+    @Test @MainActor func training_cpu_cores_options_and_legacy_decode() throws {
+        // Legacy sessions without `cores` decode cleanly to 0 (auto).
+        let legacy = try JSONDecoder().decode(SplitSettings.self, from: Data(#"{"method":"ts","trainFraction":0.8,"seed":42}"#.utf8))
+        #expect(legacy.cores == 0)
+        #expect(legacy.method == "ts")
+
+        let model = AppModel()
+        #expect(model.split.cores == 0)
+        #expect(model.trainingIsDefault)
+        #expect(!model.fitSettings.options.contains("--n-cores"))
+        #expect(!model.fitSettings.cvOptions.contains("--n-cores"))
+
+        model.split.cores = 4
+        #expect(!model.trainingIsDefault)
+        let opts = model.fitSettings.options
+        let idx = try #require(opts.firstIndex(of: "--n-cores"))
+        #expect(opts[idx + 1] == "4")
+        let cvOpts = model.fitSettings.cvOptions
+        let cvIdx = try #require(cvOpts.firstIndex(of: "--n-cores"))
+        #expect(cvOpts[cvIdx + 1] == "4")
+        #expect(model.fitSettings.summary(.english).contains("4 cores"))
+
+        // World model ignores --n-cores.
+        model.backend = FitSettings.worldModel
+        #expect(!model.fitSettings.options.contains("--n-cores"))
+
+        model.backend = "lightgbm"
+        model.restoreTrainingDefaults()
+        #expect(model.split.cores == 0)
+        #expect(model.trainingIsDefault)
+    }
 }

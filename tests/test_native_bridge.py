@@ -4005,3 +4005,26 @@ def test_print_presets_and_print_figure_rpc(bridge, tmp_path):
     assert len(res["findings"]) >= 4
     assert all(f["ok"] for f in res["findings"]), res["findings"]
     assert out_pdf.exists() and out_pdf.stat().st_size > 1000
+
+
+def test_train_n_cores_exposed_in_cli_and_bridge_env(bridge):
+    from click.testing import CliRunner
+
+    from normet.app.cli import _build_cli, _single_config
+
+    cli = _build_cli()
+    runner = CliRunner()
+    for sub in ("train", "do-all", "decompose", "cv"):
+        res = runner.invoke(cli, [sub, "--help"])
+        assert res.exit_code == 0, res.output
+        assert "--n-cores" in res.output, f"--n-cores missing from {sub} --help"
+
+    assert _single_config({"target": "NO2", "n_cores": 4}).n_cores == 4
+    assert _single_config({"target": "NO2", "n_cores": 0}).n_cores is None
+
+    env_explicit = bridge._env(["train", "x.csv", "--target", "NO2", "--n-cores", "3"])
+    assert env_explicit["OMP_NUM_THREADS"] == "3"
+    env_eq = bridge._env(["cv", "x.csv", "--n-cores=6"])
+    assert env_eq["OMP_NUM_THREADS"] == "6"
+    env_default = bridge._env(["train", "x.csv"])
+    assert int(env_default["OMP_NUM_THREADS"]) >= 1

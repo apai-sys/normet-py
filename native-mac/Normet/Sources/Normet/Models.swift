@@ -167,11 +167,13 @@ struct FitSettings: Sendable, Equatable {
     func summary(_ language: Language) -> String {
         if isWorldModel { return language.text("World model (fast track)", "世界模型（快轨）") }
         let name = backend == "flaml" ? "FLAML" : "LightGBM"
-        guard let trials = modelConfig[backend == "flaml" ? "max_iter" : "n_trials"]?.intValue else { return name }
-        return language.text("\(name) · \(trials) trials", "\(name) · 搜索 \(trials) 次")
+        let coresPart = split.cores > 0 ? language.text(" · \(split.cores) cores", " · \(split.cores) 核") : ""
+        guard let trials = modelConfig[backend == "flaml" ? "max_iter" : "n_trials"]?.intValue else { return name + coresPart }
+        return language.text("\(name) · \(trials) trials", "\(name) · 搜索 \(trials) 次") + coresPart
     }
-    var options: [String] { ["--backend", backend, "--split-method", split.method, "--train-fraction", String(split.trainFraction), "--seed", String(split.seed)] + modelConfigOptions }
-    var cvOptions: [String] { ["--backend", backend] + modelConfigOptions + ["--seed", String(split.seed)] }
+    private var coresOptions: [String] { (!isWorldModel && split.cores > 0) ? ["--n-cores", String(split.cores)] : [] }
+    var options: [String] { ["--backend", backend, "--split-method", split.method, "--train-fraction", String(split.trainFraction), "--seed", String(split.seed)] + coresOptions + modelConfigOptions }
+    var cvOptions: [String] { ["--backend", backend] + modelConfigOptions + ["--seed", String(split.seed)] + coresOptions }
     var modelConfigOptions: [String] {
         let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
         guard !modelConfig.isEmpty, let data = try? enc.encode(JSONValue.object(modelConfig)) else { return [] }
