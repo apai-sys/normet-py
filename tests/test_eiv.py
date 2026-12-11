@@ -341,6 +341,21 @@ class TestSimexDeweather:
             seed=77,
         )
         assert res_rat.extrapolant == "rational"
+        trajectory = np.polyfit(t_yr, res_rat.df["normalised"], 1)[0]
+        assert res_rat.trend_simex_per_year == pytest.approx(trajectory)
+        assert res_rat.trajectory_trend_per_year == pytest.approx(trajectory)
+        fallback = simex_deweather(
+            df,
+            covariates=["blh"],
+            noise_sd={"blh": sigma_eta},
+            lambdas=(0, 1, 2),
+            extrapolant="rational",
+            trend_estimator="ols",
+            deweather_fn=_ols_deweather,
+            seed=77,
+        )
+        assert fallback.extrapolant == "quadratic"
+        assert fallback.trend_simex_per_year == pytest.approx(fallback.trajectory_trend_per_year)
         assert (
             abs(res_rat.trend_simex_per_year - true_trend)
             < abs(res_rat.trend_naive_per_year - true_trend) * 0.30
@@ -576,3 +591,84 @@ class TestAutocorrelatedSimexAndLatentBLH:
         # Guardrail: passing blh-dependent columns in proxy_cols raises ConfigError.
         with pytest.raises(ConfigError):
             fuse_latent_blh(df_feat, blh_col="blh", proxy_cols=["ws", "ventilation_coef"])
+
+
+def test_diurnal_audit_uses_elapsed_days_across_gaps() -> None:
+    dates = pd.date_range("2020-01-01", periods=480, freq="h").append(
+        pd.date_range("2020-10-01", periods=480, freq="h")
+    )
+    night = dates.hour.isin([22, 23, 0, 1, 2, 3, 4, 5])
+    days = (dates.normalize() - dates[0]).days.to_numpy()
+    frame = pd.DataFrame({"date": dates, "normalised": 20 + night * days / 365.25})
+    audit = audit_diurnal_eiv(frame)
+    assert audit.trend_night_minus_day_per_year == pytest.approx(1)
+
+
+def test_calibration_counts_independent_launches_and_preserves_wind_units() -> None:
+    dates = pd.date_range("2022-01-01", periods=800, freq="h")
+    wind = np.random.default_rng(79).uniform(2, 7, len(dates))
+    frame = pd.DataFrame({"date": dates, "ws": wind})
+    ref = frame.iloc[10::40].rename(columns={"ws": "sonde"})
+    with pytest.raises(DataError, match="got 5"):
+        calibrate_met_errors(frame, "ws", reference_df=ref.iloc[:5])
+    result = calibrate_met_errors(frame, "ws", reference_df=ref)
+    assert result.n_validation == 20
+    assert result.df[result.output_col].median() < 8
+
+
+def test_calibration_includes_long_term_time_by_default() -> None:
+    rng = np.random.default_rng(181)
+    t = np.linspace(-np.sqrt(3), np.sqrt(3), 6000)
+    truth = t + rng.normal(size=t.size)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("1990-01-01", periods=t.size),
+            "w": truth + rng.normal(size=t.size),
+            "ref": truth,
+        }
+    )
+    result = calibrate_met_errors(frame, "w", reference_col="ref", log_positive=False)
+    design = np.column_stack((np.ones(len(t)), t, result.df[result.output_col]))
+    assert abs(np.linalg.lstsq(design, truth, rcond=None)[0][1]) < 0.02
+
+
+def test_simex_pair_means_and_wind_product_spread() -> None:
+    rng = np.random.default_rng(10)
+    wind = rng.uniform(2, 5, 100)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=100),
+            "ws": wind,
+            "rep": wind * np.exp(rng.normal(0, 0.1, 100)),
+            "value": 20.0,
+        }
+    )
+    res = simex_deweather(
+        frame,
+        covariates=["ws"],
+        reanalysis_cols={"ws": ["ws", "rep"]},
+        deweather_fn=lambda f: np.log(f["ws"]),
+        trend_estimator="ols",
+        n_sim=6,
+    )
+    assert res.noise_sd["ws"] > 0
+    assert res.trend_simex_se_per_year < 1e-12
+
+
+def test_calibration_does_not_extrapolate_time_beyond_the_validation_window() -> None:
+    rng = np.random.default_rng(404)
+    dates = pd.date_range("2020-01-01", periods=3 * 365 * 4, freq="6h")
+    truth = 800.0 * np.exp(rng.normal(0, 0.3, len(dates)))
+    frame = pd.DataFrame({"date": dates, "blh": truth * np.exp(rng.normal(0, 0.25, len(dates)))})
+    # Launches in the first 60 days only, with a spurious within-window drift.
+    window = frame["date"] < frame["date"].iloc[0] + pd.Timedelta(days=60)
+    ramp = np.linspace(0.0, 0.15, int(window.sum()))
+    ref = frame.loc[window, ["date"]].assign(sonde=truth[window.to_numpy()] * np.exp(ramp))
+    result = calibrate_met_errors(frame, "blh", reference_df=ref, model_type="ridge")
+    cal = result.df[result.output_col].to_numpy()
+    late = frame["date"] >= frame["date"].iloc[-1] - pd.Timedelta(days=365)
+    edge = (frame["date"] >= frame["date"].iloc[0] + pd.Timedelta(days=50)) & window
+    # Held at the window's edge, not extrapolated: the last year sits near the edge level.
+    ratio = np.median(cal[late] / truth[late]) / np.median(cal[edge] / truth[edge])
+    assert 0.9 < ratio < 1.1
+    assert any("outside the validation launches' time span" in w for w in result.warnings)

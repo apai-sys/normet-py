@@ -164,6 +164,13 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
     metrics = set(summ["metric"])
     assert "mediation_over_adjustment_risk" in metrics
     assert "eiv_severity" in metrics
+    # Each audit reports how it ended, so a failed audit is not mistaken for a clean one.
+    assert diag.audit_status == {
+        "mediation": "completed",
+        "separability": "completed",
+        "eiv": "completed",
+    }
+    assert {"mediation_status", "separability_status", "eiv_status"} <= metrics
 
     # Opting out cleanly disables Trap 1 and Trap 3 audits.
     diag_off = nm.diagnose_normalisation(
@@ -176,3 +183,24 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
     )
     assert diag_off.thermal_mediation is None
     assert diag_off.diurnal_eiv is None
+    assert diag_off.audit_status["mediation"] == "disabled"
+    assert diag_off.audit_status["eiv"] == "disabled"
+
+    # A failing audit is reported as failed rather than silently dropped.
+    import importlib
+
+    med_mod = importlib.import_module("normet.analysis.mediation")
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("synthetic audit failure")
+
+    original = med_mod.audit_thermal_mediation
+    med_mod.audit_thermal_mediation = broken
+    try:
+        diag_fail = nm.diagnose_normalisation(
+            df_norm, df, met_cols=["ws", "blh", "t2m"], nonlinear_wrf=False
+        )
+    finally:
+        med_mod.audit_thermal_mediation = original
+    assert diag_fail.thermal_mediation is None
+    assert diag_fail.audit_status["mediation"] == "failed: synthetic audit failure"
