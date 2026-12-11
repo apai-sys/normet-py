@@ -936,6 +936,31 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   the exact normalise, rolling, PDP and decomposition paths, were wrong by up
   to 169 and 2.9 on a test model. Both are now declined, so those models use
   the Python paths.
+- **The Rust extension loads on macOS 26+ from every build path.** A
+  maturin-built `normet_rust` (`pip install ./rust/normet-python`) failed to
+  load ("mis-aligned LINKEDIT string pool"), and only `tools/build_rust.py`'s
+  binary patch made a build usable. The cause was not Xcode's `ld`, which lays
+  out `__LINKEDIT` aligned, but Cargo's release default
+  `strip = "debuginfo"`: rustc then rewrites the library with
+  `rust-objcopy --strip-debug` (LLVM objcopy), which packs the string table
+  straight after an odd-length indirect symbol table at 4 mod 8, and dyld
+  refuses that. `[profile.release]` now sets `strip = false`, so cargo, maturin
+  and `build_rust.py` all ship the linker's layout, for about 80 KB of standard
+  library debug symbols. `fix_macos_linkedit.py` stays as a no-op safety net,
+  and CI checks that the wheel loads on its own.
+- **CRPS scores no longer depend on the Python version.** `crps_from_samples`
+  and `crps_from_quantiles` averaged their per-row scores with the built-in
+  `sum`, which Python 3.12 made Neumaier-compensated (gh-100425) where 3.10 and
+  3.11 add in order. The same forecasts therefore scored a last-bit different
+  mean depending on the interpreter. The Rust kernel added in order, so its
+  bit-parity tests held only on 3.10/3.11 and failed on 3.12+, Linux included.
+  Both backends now spell out the same compensated sum (CPython 3.12+'s
+  rule), so 3.12+ results are unchanged, 3.10/3.11 results move by at most a
+  few ulps, and Python and Rust agree bit for bit on every interpreter.
+- **The Rust angle-kernel test holds on Linux.** Its golden distances were
+  printed on macOS, whose libm `acos` differs from glibc's by an ulp on one of
+  them. The test now computes the expected bits on the platform under test,
+  operation for operation, and keeps the macOS values as a 4-ulp bound.
 - **`trend()` works with a source-tree build of the extension.** It picked the
   Rust Theil-Sen backend whenever `load_rust()` found `normet.normet_rust`, but
   the kernel call imported only a top-level `normet_rust` and raised

@@ -88,11 +88,11 @@ jobs:
       - name: Build the extension
         # Both supported layouts: the maturin wheel (top-level `normet_rust`) and
         # the in-package copy `tools/build_rust.py` installs for source checkouts.
-        # Order matters on macOS: with Xcode 26's linker the plain wheel fails to
-        # load (mis-aligned LINKEDIT string pool), and build_rust.py re-syncs the
-        # installed copy with its LINKEDIT-fixed, re-signed build.
+        # The wheel is checked to load on its own first: on macOS 26+ a stripped
+        # build used to be refused by dyld (see `strip = false` in rust/Cargo.toml).
         run: |
           pip install ./rust/normet-python
+          python -c "import normet_rust; print('wheel loads:', normet_rust.__file__)"
           python tools/build_rust.py
       - name: Check both import paths load
         # Fail here rather than let importorskip-guarded tests skip silently.

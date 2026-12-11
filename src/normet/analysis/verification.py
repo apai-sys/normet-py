@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -152,9 +152,33 @@ def _row_crps(vs: np.ndarray, tv: np.ndarray, y: float) -> float:
     return float((c * c * d + c * slope * d * d + (slope * slope * d * d * d) / 3.0).sum())
 
 
+def _neumaier_sum(values: Iterable[float]) -> float:
+    """Neumaier-compensated float sum in iteration order, as CPython 3.12+'s ``sum``.
+
+    Spelled out rather than calling ``sum``: Python 3.12 made the built-in
+    compensate (gh-100425) where 3.10/3.11 add sequentially, so the same rows
+    scored a last-bit different mean depending on the interpreter. The first
+    term enters as ``0 + x``, later terms carry Neumaier's correction, and the
+    correction is added at the end only when it is non-zero and finite, which
+    is CPython's rule; ``crps_rows`` in the Rust kernel follows the same steps.
+    """
+    it = iter(values)
+    first = next(it, None)
+    if first is None:
+        return 0.0
+    total, comp = 0.0 + float(first), 0.0
+    for x in it:
+        t = total + x
+        comp += (total - t) + x if abs(total) >= abs(x) else (x - t) + total
+        total = t
+    if comp != 0.0 and np.isfinite(comp):
+        total += comp
+    return total
+
+
 def _crps_rows(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
     tau = np.asarray(levels, dtype=float)
-    return sum(_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])) / q.shape[0]
+    return _neumaier_sum(_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])) / q.shape[0]
 
 
 def _crps_rows_rust(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
