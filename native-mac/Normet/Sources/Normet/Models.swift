@@ -147,7 +147,7 @@ extension TableSummary {
 
 struct JobStatus: Sendable, Identifiable, Equatable {
     var id, state, label, command: String; var elapsed: Double?; var folder: String; var files: [String]; var tail: String
-    var isFinished: Bool { state == "done" || state == "failed" }
+    var isFinished: Bool { state == "done" || state == "failed" || state == "cancelled" }
     var outputPath: String? { files.first { $0.hasSuffix(".csv") } }
 }
 extension JobStatus {

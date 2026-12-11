@@ -172,6 +172,7 @@ def _players_from_groups(groups: Mapping[str, Sequence[str]], features: list[str
     """Validate ``groups`` against the model's meteorological features."""
     if not isinstance(groups, Mapping) or not groups:
         raise ConfigError("`groups` must be a non-empty mapping of group name -> features.")
+    owner: dict[str, str]
     feature_set, owner, players = set(features), {}, []
     for name, members in groups.items():
         if not isinstance(name, str) or not name:
@@ -395,6 +396,7 @@ def _attribute_core(
 ) -> tuple[
     np.ndarray, dict[str, np.ndarray], dict[frozenset[int], np.ndarray], dict[str, np.ndarray]
 ]:
+    values: dict[frozenset[int], np.ndarray]
     k, values = len(players), {}
     if (
         method == "shapley"
@@ -1436,6 +1438,7 @@ def _build_fused_coalition_evaluator(
         b_size = len(batch_seeds)
         positions = list(range(sample_offset, sample_offset + b_size))
         sample_offset += b_size
+        cycle_cache: dict[tuple[Any, ...], Any]
         plans, cycle_cache = [], {}
         for _cols, values, stream in stream_specs:
             p_strata, idx = pool_strata_map.get(stream), np.empty((b_size, n_rows), dtype=np.int64)
@@ -1553,6 +1556,7 @@ def _run_met_attribution(
         and callable(getattr(model, "predict", None))
     )
     rust_ctx = _try_rust_prep(model, df_work, cfg) if base_fast_ok else None
+    value_of: Callable[[list[str]], np.ndarray]
     if rust_ctx is not None:
         from ..core.rust_accel import rust_exact_normalise
 

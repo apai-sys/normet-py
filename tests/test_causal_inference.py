@@ -922,6 +922,29 @@ def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     assert ax.get_ylabel() == "ATT bound"
 
 
+@pytest.mark.parametrize("effect", [0.0, 1.0])
+def test_smoothness_bounds_carry_the_pre_period_line_on_from_where_it_ends(effect):
+    """A gap that only follows its pre-period line is no effect at M = 0.
+
+    The line was extrapolated from zero at the cutoff, so a pre-trend centred
+    mid-period read as an effect of slope * (n_pre - 1) / 2 (~3 here) and the
+    robust interval excluded the true zero.
+    """
+    rng = np.random.default_rng(3)
+    n_pre, n_post, slope = 60, 12, 0.1
+    idx = pd.date_range("2020-01-01", periods=n_pre + n_post, freq="D")
+    t = np.arange(n_pre + n_post, dtype=float)
+    gap = slope * (t - (n_pre - 1) / 2.0) + rng.normal(0.0, 0.05, t.size)
+    gap[n_pre:] += effect
+    synth = pd.DataFrame({"observed": 10.0 + gap, "synthetic": 10.0}, index=idx)
+
+    row = honest_did_bounds(synth, str(idx[n_pre].date()), method="smoothness", m_grid=[0.0])
+    m0 = row.table.iloc[0]
+    assert m0["id_low"] == pytest.approx(effect, abs=0.1)
+    assert m0["ci_low"] <= effect <= m0["ci_high"]
+    assert row.pre_slope == pytest.approx(slope, rel=0.02)
+
+
 # ---------------------------------------------------------------------------
 # Layer 3: Domain & probabilistic enhancements
 # ---------------------------------------------------------------------------

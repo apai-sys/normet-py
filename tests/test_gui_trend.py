@@ -64,10 +64,13 @@ def test_auto_seasonal_reads_the_step():
     assert T.auto_seasonal(monthly, len(monthly)) == (12, "")
 
 
-def test_auto_seasonal_falls_back_when_the_record_is_not_whole():
+def test_auto_seasonal_runs_on_a_record_that_is_not_whole():
+    # The seasonal test sums each slot's variance, so a partial last day (or a
+    # gap) no longer sends the auto back to the classical test.
     hourly = pd.date_range("2024-01-01", periods=24 * 10 + 16, freq="h")
-    period, note = T.auto_seasonal(hourly, len(hourly))
-    assert period is None and "16 extra" in note and "classical" in note
+    assert T.auto_seasonal(hourly, len(hourly)) == (24, "")
+    f = pd.DataFrame({"date": hourly, "emi_total": np.arange(hourly.size, dtype=float)})
+    assert T.trend_call(f, "emi_total", seasonal_period=24, n_bootstrap=50).test.n_periods == 24
 
 
 def test_auto_seasonal_gives_nothing_it_cannot_name():

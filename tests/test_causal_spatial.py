@@ -11,7 +11,7 @@ construction, plus the honest treatment of a donor whose fix is missing.
 import numpy as np
 import pandas as pd
 
-from normet import bearing, donor_spatial_summary, haversine, spatial_summary
+from normet import bearing, donor_spatial_summary, haversine, screen_donors, spatial_summary
 from normet.causal import scm_diagnostics
 from normet.causal.scm import scm
 
@@ -25,10 +25,9 @@ TREATED = "T"
 
 
 def _triangle_panel() -> pd.DataFrame:
-    """T at the origin of the layout; N due north, S due south, and E placed so
-    its forward azimuth lies mid-sector (~108 degrees, in [90, 135)): a
-    same-latitude east leg's initial bearing is a fraction of a degree *north*
-    of 90, which would fall in the NE bin. GHOST is named but unfixed."""
+    """T at the origin of the layout; N due north, S due south, and E a little
+    south of east (forward azimuth ~108 degrees, inside E's 67.5-112.5 arc).
+    GHOST is named but unfixed."""
     fixes = {
         "T": (51.5, 0.0),
         "N": (52.0, 0.0),
@@ -217,6 +216,39 @@ def test_sector_labels_follow_the_bearing_not_the_alphabet():
     table = _triangle_table().loc[["E", "S"]]
     s = spatial_summary(table)
     assert [name for name, _ in s["sector_coverage"]] == ["E", "S"]
+
+
+def test_a_compass_point_names_the_arc_centred_on_it():
+    """N is 337.5-22.5 degrees, E 67.5-112.5: the wind rose's binning.
+
+    Binned from each point clockwise, a donor due east at 51.5 N (initial
+    bearing ~89.6) read "NE" and one at 350 degrees read "NW".
+    """
+    from normet.causal.spatial import _sector_label
+
+    assert _sector_label(float(bearing(51.5, 0.0, 51.5, 1.0)), 8) == "E"
+    assert _sector_label(350.0, 8) == "N"
+    assert _sector_label(10.0, 8) == "N"
+    assert _sector_label(30.0, 8) == "NE"
+    assert _sector_label(359.99, 8) == "N"
+    assert _sector_label(360.0, 8) == "N"
+    assert _sector_label(0.0, 4) == "0" and _sector_label(300.0, 4) == "3"
+
+
+def test_excluding_a_sector_drops_the_donors_around_that_point():
+    """Excluding "N" drops the donor just west of north, keeps the one at NE."""
+    fixes = {"T": (51.5, 0.0), "NNW": (52.0, -0.1), "NE": (51.9, 0.6)}
+    panel = pd.DataFrame(
+        [
+            {"date": d, "ID": u, "value": 1.0, "lat": la, "lon": lo}
+            for d in pd.date_range("2023-01-01", periods=3, freq="MS")
+            for u, (la, lo) in fixes.items()
+        ]
+    )
+    out = screen_donors(panel, ["NNW", "NE"], TREATED, unit_col="ID", exclude_sectors=["N"])
+    assert out["dropped_donors"] == ["NNW"]
+    assert out["reasons"] == {"NNW": ["excluded_sector"]}
+    assert out["kept_donors"] == ["NE"]
 
 
 # ---------------------------------------------------- scm_diagnostics wiring

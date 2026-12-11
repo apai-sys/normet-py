@@ -125,8 +125,16 @@ def _check_world_model_selection(
 
 
 def _back_transform_values(z: np.ndarray, *, smearing_factor: float = 1.0) -> np.ndarray:
+    """log1p-scale predictions back to concentrations, floored at zero.
+
+    A concentration cannot be negative, so neither can its conditional mean; a
+    tree ensemble fitted on ``log1p(y) >= 0`` can still predict a little below
+    zero near the floor. Each prediction is floored, as the Rust kernels do, so
+    the Python and Rust tracks return the same estimate.
+    """
     arr = np.asarray(z, dtype=float)
-    return np.expm1(arr) if smearing_factor == 1.0 else float(smearing_factor) * np.exp(arr) - 1.0
+    out = np.expm1(arr) if smearing_factor == 1.0 else float(smearing_factor) * np.exp(arr) - 1.0
+    return np.maximum(out, 0.0)
 
 
 def _resolve_paired_mode(paired: bool | str, *, log_transform: bool) -> str | None:
@@ -945,7 +953,11 @@ def generate_resampled(
 def _validate_normalise_config(_cfg: NormaliseConfig) -> None:
     if _cfg.resample_pools is not None and not isinstance(_cfg.resample_pools, Mapping):
         raise ConfigError("`resample_pools` must be a mapping of name -> DataFrame.")
-    for name, val in (("conditional_k", _cfg.conditional_k), ("block_hours", _cfg.block_hours)):
+    checks: tuple[tuple[str, object], ...] = (
+        ("conditional_k", _cfg.conditional_k),
+        ("block_hours", _cfg.block_hours),
+    )
+    for name, val in checks:
         if val is not None:
             if isinstance(val, bool) or not isinstance(val, numbers.Integral):
                 raise ConfigError(f"`{name}` must be a positive integer or None, got {val!r}.")
@@ -1167,6 +1179,7 @@ def normalise(
         ),
         *([("set", set_key)] if set_key is not None else []),
         *([("mc_se", True)] if _cfg.return_mc_se else []),
+        *([("discretisation_band", True)] if _cfg.return_discretisation_band else []),
         *([("paired", _cfg.paired, float(_cfg.paired_floor))] if _cfg.paired else []),
         *([("sampling", _cfg.sampling)] if _cfg.sampling != "iid" else []),
         *([("block_hours", int(_cfg.block_hours))] if _cfg.block_hours is not None else []),
@@ -1312,7 +1325,9 @@ def _reduce_date_means(
         df_out = pd.DataFrame(
             {
                 "observed": obs_vals[order],
-                "normalised": np.expm1(mean_z) if mean_z is not None else norm_raw_mean[order],
+                "normalised": np.maximum(np.expm1(mean_z), 0.0)
+                if mean_z is not None
+                else norm_raw_mean[order],
             },
             index=pd.Index(dates_arr[order], name="date"),
         )
@@ -1328,7 +1343,7 @@ def _reduce_date_means(
     df_out.index.name = "date"
     mean_z = df_out["normalised"].to_numpy(dtype=float).copy() if is_log_geom else None
     if mean_z is not None:
-        df_out["normalised"] = np.expm1(mean_z)
+        df_out["normalised"] = np.maximum(np.expm1(mean_z), 0.0)
     return df_out, False, None, mean_z
 
 
@@ -1522,6 +1537,12 @@ def _normalise_quantized_fast(
         w_score = np.asarray(
             ml_predict(model, pd.DataFrame(ref_cols), num_threads=n_cores_eff), dtype=np.float64
         )
+        # The within-stratum correction below is added to batch_y, so it is taken
+        # on batch_y's scale: concentrations when an arithmetic back-transform
+        # turns log-scale predictions into them. A log-scale correction added to a
+        # concentration left a +0.5% bias in the fast track's mean.
+        if is_log_arith:
+            w_score = _back_transform_values(w_score, smearing_factor=phi)
         order_pool = np.argsort(w_score, kind="mergesort")
         edges = _tail_refined_edges(k_req)
         idx_edges = np.round(edges * n_pool).astype(np.intp)
@@ -1552,7 +1573,8 @@ def _normalise_quantized_fast(
     k_batch = max(
         1, min((256 * 1024**2) // max(int(df[cov_list].memory_usage(deep=True).sum()), 1), k_eff)
     )
-    fixed_cols_data, pool_rep_data = {}, {}
+    fixed_cols_data: dict[str, tuple[Any, ...]] = {}
+    pool_rep_data: dict[str, tuple[Any, ...]] = {}
     for c in cov_list:
         s_src = resample_df[c].iloc[rep_idx_arr] if c in res_set else df[c]
         (pool_rep_data if c in res_set else fixed_cols_data)[c] = (
@@ -1659,9 +1681,10 @@ def _normalise_quantized_fast(
                     band[di] = _leave_one_stratum_out_se(
                         se_w[:, pos_s.to_numpy()], weights_arr
                     ).mean()
-            df_out["discretisation_band"] = (
-                np.expm1(df_out["normalised"].to_numpy(dtype=float)) * band if is_log_geom else band
-            )
+            # d expm1(z)/dz = exp(z): the same delta-method factor as the unique-date
+            # branch. "normalised" already holds expm1(mean_z), so expm1 of it applied
+            # the back-transform twice.
+            df_out["discretisation_band"] = np.exp(mean_z) * band if mean_z is not None else band
 
     df_out = _attach_paired_columns(
         df_out,

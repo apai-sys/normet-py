@@ -315,6 +315,12 @@ def set_legend_columns(leg: Any, ncols: int) -> None:
     leg.stale = True
 
 
+def _restore_text(t: Any, size: float, family: list[str], text: str) -> None:
+    t.set_fontsize(size)
+    t.set_fontfamily(family)
+    t.set_text(text)
+
+
 def _legend_fits(fig: Any, preset: Preset, undo: list[Callable[[], Any]]) -> None:
     from matplotlib.legend import Legend
 
@@ -586,13 +592,7 @@ def to_print(
         if id(t) in ticks:
             continue
         sz0, fam0, txt0 = t.get_fontsize(), list(t.get_fontfamily()), t.get_text()
-        undo.append(
-            lambda t=t, sz0=sz0, fam0=fam0, txt0=txt0: (
-                t.set_fontsize(sz0),
-                t.set_fontfamily(fam0),
-                t.set_text(txt0),
-            )
-        )
+        undo.append(functools.partial(_restore_text, t, sz0, fam0, txt0))
         text = formula(txt0) if formulas else txt0
         t.set_text(text)
         t.set_fontsize(

@@ -64,6 +64,7 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "fuse_latent_blh",
         "gridded_receptor_model",
         "hindsight_episode_counterfactual",
+        "infer_seasonal_period",
         "interval_coverage",
         "interval_score",
         "invert_multisite_footprints",
@@ -318,6 +319,7 @@ __all__ = ["__version__", *_EXPORTS]
 
 
 def __getattr__(name: str) -> _Any:
+    val: _Any
     if name == "__version__":
         from importlib.metadata import version
 

@@ -133,7 +133,11 @@ def _phrases(text: str, cat: Catalogue) -> str:
     if all(w is not None for w in words):
         return " × ".join(w for w in words if w is not None)
     for pattern, _, tr in cat[2]:
-        text = pattern.sub(lambda m, t=tr: t.format(**m.groupdict()), text)
+
+        def fill(m: re.Match[str], t: str = tr) -> str:
+            return t.format(**m.groupdict())
+
+        text = pattern.sub(fill, text)
     return text
 
 

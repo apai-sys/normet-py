@@ -595,6 +595,7 @@ def test_flaml_backend_cv_strategy_and_sample_weight(monkeypatch: pytest.MonkeyP
         def fit(self, **kwargs: Any) -> None:
             recorded_calls.append(kwargs)
             self._X_len = len(kwargs["X_train"])
+            self.model = self  # a trained AutoML exposes its estimator here
 
         def predict(self, X: pd.DataFrame) -> np.ndarray:
             return np.zeros(len(X), dtype=float)

@@ -181,9 +181,9 @@ def load_servers(settings: dict[str, Any] | None = None) -> None:
                 llm.register_provider(
                     str(name),
                     str(entry["address"]),
-                    key_variable(str(name)) if entry.get("key") else None,
+                    key_env=key_variable(str(name)) if entry.get("key") else None,
                 )
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError):
                 continue
 
 

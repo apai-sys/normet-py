@@ -338,6 +338,7 @@ def modStats(
     if weekday_start not in (0, 1):
         raise ValueError(f"`weekday_start` must be 0 or 1, got {weekday_start!r}.")
     stat_list = statistic or _DEFAULT_STATS
+    base_pred: Callable[..., np.ndarray]
     if predictor is None:
         from ..model.predict import ml_predict as base_pred
     else:
@@ -500,7 +501,11 @@ def compare_models(
     )
     if metric_norm not in valid_metrics:
         raise ValueError(f"Unsupported `metric` {metric!r}; choose from {sorted(valid_metrics)}.")
-    for name, val in (("block_size", block_size), ("n_bootstrap", n_bootstrap)):
+    checks: tuple[tuple[str, object], ...] = (
+        ("block_size", block_size),
+        ("n_bootstrap", n_bootstrap),
+    )
+    for name, val in checks:
         if isinstance(val, bool) or not isinstance(val, numbers.Integral) or int(val) < 1:
             raise ValueError(f"`{name}` must be >= 1, got {val!r}.")
     if not (0.0 < float(confidence_level) < 1.0):

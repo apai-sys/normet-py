@@ -268,7 +268,9 @@ def _causal_ema(
         )
         if not exact_order and const_ok and bool(np.isfinite(x_seg).all()):
             if lfilter_fn is None:
-                from scipy.signal import lfilter as lfilter_fn
+                import scipy.signal
+
+                lfilter_fn = scipy.signal.lfilter
             out[s0] = x_seg[0]
             out[s0 + 1 : s1] = lfilter_fn(
                 [1.0 - d_const], [1.0, -d_const], x_seg[1:], zi=[d_const * float(x_seg[0])]
@@ -376,7 +378,10 @@ def add_met_physics_features(
         )
 
     out = df.copy()
-    num = lambda c: pd.to_numeric(out[c], errors="coerce").to_numpy(dtype=float)  # noqa: E731
+
+    def num(c: str) -> np.ndarray:
+        return pd.to_numeric(out[c], errors="coerce").to_numpy(dtype=float)
+
     if ws_col and wd_col and ws_col in out.columns and wd_col in out.columns:
         out["u_wind"], out["v_wind"] = wind_to_uv(
             num(ws_col), num(wd_col), convention="meteorological"
@@ -476,6 +481,7 @@ def add_met_physics_features(
     if upper_temp_col and upper_temp_col in out.columns and t_c is not None:
         tu_c = _to_celsius(out[upper_temp_col], temp_unit)
         t_sfc_k, t_up_k = t_c + 273.15, tu_c + 273.15
+        dz_m: np.ndarray | float
         if upper_pressure_hpa is not None:
             p_sfc, p_up = float(surface_pressure_hpa), float(upper_pressure_hpa)
             theta_sfc, theta_up = (

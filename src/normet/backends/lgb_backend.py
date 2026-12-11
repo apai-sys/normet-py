@@ -349,6 +349,7 @@ def train_lgb(
     if cv_strategy == "blocked":
         from ..utils.cv import blocked_time_cv
 
+        dates: Any
         if "date" in df_sub.columns and pd.api.types.is_datetime64_any_dtype(df_sub["date"]):
             dates = df_sub["date"].to_numpy()
         elif isinstance(df_sub.index, pd.DatetimeIndex):

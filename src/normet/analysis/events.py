@@ -49,8 +49,8 @@ def _intervals_from_mask(
     starts, ends = np.flatnonzero(diff == 1), np.flatnonzero(diff == -1)
     rows = [
         {
-            "start": idx[s],
-            "end": idx[e - 1],
+            "start": idx[int(s)],
+            "end": idx[int(e) - 1],
             "n": int(e - s),
             "max_score": float(np.nanmax(scores[s:e])),
             "mean_score": float(np.nanmean(scores[s:e])),

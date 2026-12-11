@@ -25,6 +25,7 @@ __all__ = [
     "theil_sen",
     "trend",
     "detect_trend_breaks",
+    "infer_seasonal_period",
 ]
 
 _THEIL_SEN_LARGE = 4_000
@@ -74,6 +75,7 @@ class TrendSlope:
     slope_per_year: float | None = None
     ci_low_per_year: float | None = None
     ci_high_per_year: float | None = None
+    seasonal_period: int | None = None
 
 
 @dataclass
@@ -106,6 +108,11 @@ class TrendResult:
             ("MK_z", round(self.test.z, 3)),
             ("MK_p_two_sided", round(self.test.p, 5)),
             ("direction", self.test.direction),
+            *(
+                [("slope_estimator", f"seasonal Kendall ({self.slope.seasonal_period} slots)")]
+                if self.slope.seasonal_period is not None
+                else []
+            ),
             ("slope_per_day" if is_day else "slope_per_step", self.slope.slope),
             (
                 "slope_95ci",
@@ -301,34 +308,102 @@ def _tie_correction(counts: pd.Series) -> int:
     return 0 if t.size == 0 else int(np.sum(t * (t - 1) * (2 * t + 5)))
 
 
+def _grid_positions(s: pd.Series) -> np.ndarray:
+    """Each value's step on the record's time grid, gaps counted rather than closed up.
+
+    On a fixed-step grid (hourly, daily, an integer index) the step is the time
+    itself, so a missing value or a missing row leaves every later value in its
+    own slot. A calendar step (monthly: 28-31 days) is not a fixed length; there
+    the row position is used, which still counts a missing value as a step.
+    """
+    idx = s.index
+    if len(s) >= 2:
+        t = (
+            idx.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+            if isinstance(idx, pd.DatetimeIndex)
+            else (
+                np.asarray(idx, dtype=np.int64)
+                if pd.api.types.is_integer_dtype(idx.dtype)
+                else None
+            )
+        )
+        if t is not None:
+            d = np.diff(t)
+            step = int(d[d > 0].min()) if (d > 0).any() else 0
+            if step > 0 and not np.any((t - t[0]) % step):
+                return (t - t[0]) // step
+    return np.arange(len(s))
+
+
+def infer_seasonal_period(index: pd.Index, n_observed: int | None = None) -> int | None:
+    """The cycle a record's step implies: 24 h a day (or 48 half-hours), 7 days a week, 12 months a year.
+
+    ``None`` when the index is not dated, the step is a year or more, or there are
+    fewer than 15 observed values -- a record the seasonal test cannot use.
+    """
+    if (
+        not isinstance(index, pd.DatetimeIndex)
+        or len(index) < 2
+        or (n_observed if n_observed is not None else len(index)) < 15
+    ):
+        return None
+    med = pd.Series(index).diff().median()
+    if pd.isna(med) or med <= pd.Timedelta(0):
+        return None
+    sec = float(med.total_seconds())
+    if sec <= 86400 * 0.25:
+        return max(2, int(round(86400 / sec)))
+    if sec <= 86400 * 1.5:
+        return 7
+    return 12 if sec <= 45 * 86400 else None
+
+
+def _resolve_seasonal_period(s: pd.Series, seasonal_period: int | str | None) -> int | None:
+    if isinstance(seasonal_period, str):
+        if seasonal_period.strip().lower() != "auto":
+            raise ConfigError(
+                f"seasonal_period is an integer, 'auto' or None, got {seasonal_period!r}."
+            )
+        return infer_seasonal_period(s.index, int(np.isfinite(s.to_numpy()).sum()))
+    return None if seasonal_period is None else int(seasonal_period)
+
+
 def mann_kendall(
     series: pd.Series | pd.DataFrame,
     *,
     value_col: str | None = None,
-    seasonal_period: int | None = None,
+    seasonal_period: int | str | None = None,
 ) -> TrendTest:
-    """Classical or seasonal (Sen 1968) Mann-Kendall trend test with tie correction."""
+    """Classical or seasonal (Hirsch, Slack & Smith 1982) Mann-Kendall test with tie correction.
+
+    The seasonal test compares each value only with the values in its own slot of
+    the cycle (hour 14 with hour 14), slots read off the time grid so that a gap
+    does not shift what follows it. Its variance is the sum of each slot's, so the
+    slots need not hold equal counts.
+    """
     s, _ = _to_series(series, value_col)
     x = _finite_values(s)
     if x.size < 8:
         raise DataError(f"mann_kendall needs at least 8 observed values, got {x.size}.")
 
-    if seasonal_period is not None:
-        period = int(seasonal_period)
+    if (period_or_none := _resolve_seasonal_period(s, seasonal_period)) is not None:
+        period = period_or_none
         if period < 2:
             raise DataError(f"seasonal_period must be >= 2, got {period}.")
-        n_periods, remainder = divmod(x.size, period)
-        if remainder != 0:
-            raise DataError(
-                f"a seasonal test with period {period} needs a whole number of periods, "
-                f"but the record holds {x.size} values ({n_periods} full periods + {remainder})."
-            )
-        arr = x.to_numpy()
-        groups = [arr[m::period] for m in range(period)]
+        vals = s.to_numpy(dtype=float)
+        finite, slot = np.isfinite(vals), _grid_positions(s) % period
+        groups = [vals[finite & (slot == m)] for m in range(period)]
         S = sum(map(_s_statistic, groups))
-        tie_sum = sum(_tie_correction(pd.Series(gr).value_counts()) for gr in groups)
-        m = len(groups[0])
-        var_S = float(period * (m * (m - 1) * (2 * m + 5)) / 18 - tie_sum / 18)
+        var_S = (
+            float(
+                sum(
+                    g.size * (g.size - 1) * (2 * g.size + 5)
+                    - _tie_correction(pd.Series(g).value_counts())
+                    for g in groups
+                )
+            )
+            / 18.0
+        )
         n_periods_out: int | None = period
     else:
         S = _s_statistic(x.to_numpy())
@@ -348,7 +423,7 @@ def mann_kendall(
         z=float(z),
         p=float(2.0 * (1.0 - NormalDist().cdf(abs(z)))),
         n=x.size,
-        seasonal=seasonal_period is not None,
+        seasonal=n_periods_out is not None,
         n_periods=n_periods_out,
     )
 
@@ -387,6 +462,58 @@ def _theil_sen_large(x: np.ndarray, y: np.ndarray, stats: Any) -> tuple[float, f
     return slope, float(slopes[rl]), float(slopes[ru])
 
 
+_SEASONAL_SEN_MAX_PAIRS = 50_000_000
+
+
+def _seasonal_theil_sen(
+    xtime: np.ndarray, y: np.ndarray, slot: np.ndarray, period: int, stats: Any
+) -> tuple[float, float, float] | None:
+    """Seasonal Kendall slope (Hirsch, Slack & Smith 1982) and its Sen interval.
+
+    The median of the slopes between values in the same slot of the cycle only,
+    so the cycle never enters a slope: a record that starts or ends part-way
+    through a cycle does not tilt it. The interval ranks those slopes with the
+    seasonal Mann-Kendall variance (the sum of each slot's), as
+    :func:`_theil_sen_large` does with the classical one. ``None`` when the
+    slopes would not fit in memory (over ``_SEASONAL_SEN_MAX_PAIRS``).
+    """
+    sizes = np.bincount(slot, minlength=period).astype(np.float64)
+    if float(np.sum(sizes * (sizes - 1.0) / 2.0)) > _SEASONAL_SEN_MAX_PAIRS:
+        return None
+    parts: list[np.ndarray] = []
+    sigsq = 0.0
+    for m in range(period):
+        sel = slot == m
+        xg, yg = xtime[sel], y[sel]
+        n = xg.size
+        if n < 2:
+            continue
+        order = np.argsort(xg, kind="stable")
+        xg, yg = xg[order], yg[order]
+        earlier = np.searchsorted(xg, xg, side="left")
+        for j in range(1, n):
+            if k := int(earlier[j]):
+                parts.append((yg[j] - yg[:k]) / (xg[j] - xg[:k]))
+        _, nx = np.unique(xg, return_counts=True)
+        _, ny = np.unique(yg, return_counts=True)
+        sigsq += (
+            n * (n - 1) * (2 * n + 5)
+            - sum(int(c) * (int(c) - 1) * (2 * int(c) + 5) for c in nx)
+            - sum(int(c) * (int(c) - 1) * (2 * int(c) + 5) for c in ny)
+        ) / 18.0
+    if not parts:
+        return float("nan"), float("nan"), float("nan")
+    slopes = np.concatenate(parts)
+    m_all = slopes.size
+    z, sigma = float(stats.norm.ppf(0.025)), float(np.sqrt(max(sigsq, 0.0)))
+    ru = min(int(np.round((m_all - z * sigma) / 2.0)), m_all - 1)
+    rl = max(int(np.round((m_all + z * sigma) / 2.0)) - 1, 0)
+    mid_lo, mid_hi = (m_all - 1) // 2, m_all // 2
+    slopes.partition(sorted({mid_lo, mid_hi, rl, ru}))
+    slope = float(slopes[mid_hi]) if m_all % 2 else float(slopes[mid_lo] + slopes[mid_hi]) / 2.0
+    return slope, float(slopes[rl]), float(slopes[ru])
+
+
 def _canonical_zero(value: float) -> float:
     return value + 0.0
 
@@ -404,7 +531,14 @@ def _theil_sen_rust(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
 
 
 def _make_slope(
-    slope: float, ci_low: float, ci_high: float, n: int, *, positional: bool, with_per_year: bool
+    slope: float,
+    ci_low: float,
+    ci_high: float,
+    n: int,
+    *,
+    positional: bool,
+    with_per_year: bool,
+    seasonal_period: int | None = None,
 ) -> TrendSlope:
     return TrendSlope(
         slope=slope,
@@ -415,13 +549,25 @@ def _make_slope(
         slope_per_year=slope * 365.25 if with_per_year else None,
         ci_low_per_year=ci_low * 365.25 if with_per_year else None,
         ci_high_per_year=ci_high * 365.25 if with_per_year else None,
+        seasonal_period=seasonal_period,
     )
 
 
 def theil_sen(
-    series: pd.Series | pd.DataFrame, *, value_col: str | None = None, backend: str = "python"
+    series: pd.Series | pd.DataFrame,
+    *,
+    value_col: str | None = None,
+    backend: str = "python",
+    seasonal_period: int | str | None = None,
 ) -> TrendSlope:
-    """Robust Theil-Sen slope and Sen (1968) 95% interval (``backend='python'`` or ``'rust'``)."""
+    """Robust Theil-Sen slope and Sen (1968) 95% interval (``backend='python'`` or ``'rust'``).
+
+    With ``seasonal_period`` (an integer or ``'auto'``) it is the seasonal Kendall
+    slope that goes with the seasonal Mann-Kendall test: only values in the same
+    slot of the cycle are paired, so the cycle cannot bias the slope. Past
+    ``_SEASONAL_SEN_MAX_PAIRS`` within-slot pairs the classical slope is returned,
+    and ``seasonal_period`` on the result is ``None``.
+    """
     if backend not in ("python", "rust"):
         raise ConfigError(f"`backend` must be 'python' or 'rust', got {backend!r}.")
     stats = require_scipy_stats()
@@ -430,6 +576,21 @@ def theil_sen(
     if x.size < 4:
         raise DataError(f"theil_sen needs at least 4 observed values, got {x.size}.")
     xtime, y = _time_grid(s, x, positional), x.to_numpy()
+    if (period := _resolve_seasonal_period(s, seasonal_period)) is not None:
+        if period < 2:
+            raise DataError(f"seasonal_period must be >= 2, got {period}.")
+        slot = (_grid_positions(s) % period)[np.isfinite(s.to_numpy(dtype=float))]
+        if (seasonal := _seasonal_theil_sen(xtime, y, slot, period, stats)) is not None:
+            s_slope, s_low, s_high = seasonal
+            return _make_slope(
+                _canonical_zero(s_slope),
+                _canonical_zero(s_low),
+                _canonical_zero(s_high),
+                x.size,
+                positional=positional,
+                with_per_year=_has_time_spacing(s, is_dt=not positional),
+                seasonal_period=period,
+            )
     if backend == "rust":
         slope, ci_low, ci_high = _theil_sen_rust(xtime, y)
     elif x.size > _THEIL_SEN_LARGE:
@@ -445,6 +606,21 @@ def theil_sen(
         positional=positional,
         with_per_year=_has_time_spacing(s, is_dt=not positional),
     )
+
+
+def _remove_slot_means(
+    y: np.ndarray, xtime: np.ndarray, slot: np.ndarray, slope: float
+) -> np.ndarray:
+    """*y* less each slot's mean departure from the line of slope *slope*.
+
+    The cycle is estimated about the trend, not from raw slot means, so a slot
+    observed mostly late in the record does not take part of the trend with it.
+    The record's level and trend are kept.
+    """
+    resid = y - slope * xtime
+    counts = np.bincount(slot)
+    effect = np.bincount(slot, weights=resid) / np.maximum(counts, 1)
+    return y - effect[slot] + float(resid.mean())
 
 
 def _ar1_residuals_acf(y: np.ndarray, x: np.ndarray) -> tuple[float, float]:
@@ -830,7 +1006,7 @@ def trend(
     *,
     value_col: str | None = None,
     name: str | None = None,
-    seasonal_period: int | None = None,
+    seasonal_period: int | str | None = None,
     test_alpha: float = 0.05,
     block_length: int | None = None,
     n_bootstrap: int = 1000,
@@ -838,7 +1014,11 @@ def trend(
     bootstrap_scheme: str = "moving",
     replicate_estimator: str = "ols",
 ) -> TrendResult:
-    """Run Mann-Kendall, Theil-Sen, AR(1) residual check, and optional block-bootstrap SE/Wald p."""
+    """Run Mann-Kendall, Theil-Sen, AR(1) residual check, and optional block-bootstrap SE/Wald p.
+
+    ``seasonal_period='auto'`` takes the cycle the record's step implies
+    (:func:`infer_seasonal_period`) and runs the classical test where there is none.
+    """
     s, positional = _to_series(series, value_col)
     x = _finite_values(s)
     if x.size < 15:
@@ -847,8 +1027,21 @@ def trend(
     from ..core.rust_accel import load_rust
 
     test = mann_kendall(s, seasonal_period=seasonal_period)
-    slope = theil_sen(s, backend="rust" if load_rust() is not None else "python")
+    slope = theil_sen(
+        s,
+        backend="rust" if load_rust() is not None else "python",
+        seasonal_period=test.n_periods if test.seasonal else None,
+    )
     xtime, y = _time_grid(s, x, positional), x.to_numpy()
+    deseasonalised = False
+    if test.seasonal and test.n_periods is not None and np.isfinite(slope.slope):
+        # Under the seasonal model y = a + b t + s(slot) + e the AR(1) check and the
+        # bootstrap are about e. Left in, a smooth cycle reads as strong lag-1
+        # autocorrelation (it fired on every iid record) and inflates the replicate
+        # slopes' spread (4x on a monthly cycle), so the "corrected" p lost its power.
+        slot = (_grid_positions(s) % test.n_periods)[np.isfinite(s.to_numpy(dtype=float))]
+        y = _remove_slot_means(y, xtime, slot, slope.slope)
+        deseasonalised = True
     acf1, acf_p = _ar1_residuals_acf(y, xtime)
     autocorrelated = bool(np.isfinite(acf_p) and acf_p < test_alpha)
     result = TrendResult(
@@ -861,6 +1054,14 @@ def trend(
         ar1_p=acf_p,
         ar_autocorrelated=autocorrelated,
     )
+    if deseasonalised:
+        result.notes.append(
+            f"The {test.n_periods}-slot cycle (slot means about the seasonal slope) was removed before the AR(1) residual check and any block bootstrap."
+        )
+    if test.seasonal and slope.seasonal_period is None:
+        result.notes.append(
+            f"Too many within-season pairs for the seasonal Kendall slope; the slope is the classical Theil-Sen one (the cycle's {test.n_periods} slots pooled)."
+        )
 
     scheme = str(bootstrap_scheme).strip().lower()
     if scheme not in ("moving", "residual"):

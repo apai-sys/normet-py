@@ -347,7 +347,12 @@ def rolling(
                         col = np.full(len(df_work), np.nan, dtype=np.float64)
                         col[lo:hi] = mat[lo:hi, w_i]
                         win_data[name] = col
-                    result = pd.concat([result, pd.DataFrame(win_data, index=result.index)], axis=1)
+                    # Keyed by date, not by row: build_model drops rows with no target, so
+                    # df_work can be shorter than the observed frame `result` was built from.
+                    result = result.join(
+                        pd.DataFrame(win_data, index=pd.DatetimeIndex(df_work["date"])),
+                        how="left",
+                    )
                     return _finalize_rolling(result, small_pools, total, _cfg)
             small_pools = 0
 

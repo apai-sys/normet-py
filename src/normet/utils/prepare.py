@@ -66,9 +66,9 @@ def prepare_data(
         if deduplicate == "raise":
             raise ValueError(f"Found {n_dup} duplicate timestamp(s) in `date`.")
         if deduplicate in ("first", "last"):
-            df_out = df_out.drop_duplicates(subset=["date"], keep=deduplicate).reset_index(
-                drop=True
-            )
+            df_out = df_out.drop_duplicates(
+                subset=["date"], keep="first" if deduplicate == "first" else "last"
+            ).reset_index(drop=True)
         elif deduplicate == "mean":
             orig_cols = list(df_out.columns)
             num_cols = set(df_out.select_dtypes(include=[np.number]).columns) - {"date"}

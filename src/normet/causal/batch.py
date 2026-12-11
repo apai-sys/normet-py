@@ -140,13 +140,13 @@ def _donor_perm_tuples(
     if n_donors >= n_slots:
         if math.perm(n_donors, n_slots) <= cap:
             return list(itertools.permutations(donor_pool, n_slots))
-        rng, arr, seen, out, tries = (
+        rng, arr, tries = (
             np.random.default_rng(random_state),
             np.asarray(donor_pool, dtype=object),
-            set(),
-            [],
             0,
         )
+        seen: set[tuple[Any, ...]] = set()
+        out: list[tuple[Any, ...]] = []
         while len(out) < cap and tries < cap * 4:
             tries += 1
             if (

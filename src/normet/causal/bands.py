@@ -140,9 +140,9 @@ def effect_bands_time(
         if isinstance(df_eff, pd.DataFrame)
         and not df_eff.empty
         and (
-            seg := (
-                df_eff["effect"] if "effect" in df_eff.columns else df_eff.iloc[:, 0]
-            ).to_numpy()
+            seg := (df_eff["effect"] if "effect" in df_eff.columns else df_eff.iloc[:, 0]).to_numpy(
+                dtype=float
+            )
         ).size
         >= 2
     ]
@@ -504,7 +504,8 @@ def plot_event_study(
         raise ValueError("`eff_by_period` must be indexed by dates.")
 
     df = df.sort_index()
-    post = np.asarray(df.index >= pd.to_datetime(cutoff_date), dtype=bool)  # type: ignore[call-overload]
+    cut: Any = cutoff_date
+    post: np.ndarray = np.asarray(df.index >= pd.Timestamp(cut), dtype=np.bool_)
     n_pre, n_post = int((~post).sum()), int(post.sum())
     event_time, effect, ax = (
         np.arange(-n_pre, n_post),

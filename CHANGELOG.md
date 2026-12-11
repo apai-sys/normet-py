@@ -681,6 +681,30 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   that carries the most residual variance.
 
 ### Changed
+- **`trend(..., seasonal_period=...)` reports the seasonal Kendall slope.** The
+  seasonal test now comes with its own slope: the median of slopes between
+  values in the same slot of the cycle, with the interval ranked by the
+  seasonal variance (`theil_sen(..., seasonal_period=...)`; the result's
+  `seasonal_period` says which slope it is). On six monthly years that begin
+  and end mid-cycle the classical slope was biased by -45% with a 100%-covering
+  interval; the seasonal one is unbiased with 95.5% coverage. Past 50 million
+  within-slot pairs (multi-year hourly records, where the cycle's end effect is
+  negligible) the classical slope is kept and `trend` says so in its notes.
+- **With a seasonal test, `trend` checks and bootstraps the residuals with the
+  cycle removed.** The AR(1) check fitted a straight line, so the cycle itself
+  read as autocorrelation: it fired on every simulated monthly record with
+  independent noise (now 4% at the 5% level), and the bootstrap SE it then
+  reported was 4x the slope's true spread, so the "corrected" p found a clear
+  trend in only 25% of records (now 100%). The cycle is estimated as slot means
+  about the seasonal slope; with real AR(1) noise the check still fires and the
+  bootstrap SE is within 8% of the true spread.
+- **The tree passes `ruff format --check` and `mypy` again.** Formatting and
+  annotations only.
+- **A test checks that every call to normet's own functions binds to its
+  signature.** Both keyword-only mismatches fixed above (`run_scm`,
+  `register_provider`) failed only at run time, inside broad `except` blocks; the
+  AST check finds that class of bug before it ships.
+
 - **The zero-shot default is now `amazon/chronos-3-small`.** On the
   DeWeatherBench Tier-1 dev stage-1 set (48 series, frozen ICN-v1 design) it
   cut paired NRMSE by a median 2.58 points against Chronos-2 (46/48 series)
@@ -768,6 +792,81 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **The seasonal Mann-Kendall test no longer misreads a record with gaps.**
+  Slots were taken by row position after dropping missing values, so one
+  missing hour shifted every later value into the wrong slot of the cycle: a
+  trendless diurnal series with a few gaps read as "increasing" at p=3e-4
+  (now p=0.19). Slots are now read off the time grid, and the variance is
+  summed per slot (Hirsch, Slack & Smith 1982), so a record that is not a whole
+  number of cycles is tested rather than refused. `seasonal_period="auto"`
+  (new `infer_seasonal_period`) now works in the Qt and macOS trend pages,
+  where "Auto" used to run the classical test.
+- **The Andrews (1991) HAC bandwidth had the wrong AR(1) constant.**
+  `alpha(1)` lacked the `(1 + rho)^2` factor, so for persistent residuals the
+  mediation and EIV HAC intervals used up to (1 + rho)^(2/3) (about 1.6x) too
+  many lags, and too few for anti-persistent ones.
+- **The fast normalisation track corrects its strata on the concentration
+  scale.** With `log_transform` and an arithmetic or smearing back-transform
+  the control-variate correction was applied in log space and then
+  back-transformed. The discretisation band on repeated dates no longer applies
+  `expm1` twice, and a cached `normalise` keys on `return_discretisation_band`.
+- **`rolling` with a gappy target no longer fails.** With no model given and the
+  Rust kernel present, a target with missing values raised a length mismatch:
+  training drops those rows, and the windows were joined to the observed frame by
+  position instead of by date.
+- **The MCP `start_do_all` tool works.** Its hand-written wrapper passed
+  arguments the job runner does not take, so every call failed; all MCP tools
+  now take their `Tools` method's own signature.
+- **Saved custom LLM servers are registered again on launch** (Qt assistant and
+  the macOS app); a positional `key_env` raised a swallowed `TypeError`.
+- **The Qt SCM window's Chronos fit runs** (it called the keyword-only
+  `run_scm` positionally).
+- **A job's liveness no longer trusts a reused PID.** The runner holds an
+  advisory lock for its lifetime, and `cancel` signals a process group only
+  when the lock (or the recorded PID) shows the run is still alive.
+- **A FLAML search whose clock ends before its first trial still returns a
+  model.** FLAML then held no estimator and its `predict` answered `None`, which
+  surfaced far downstream as a reshape error (seen with `time_budget=5` on a
+  busy machine). The search's low-cost starting configuration is now fitted once,
+  untimed, and `ModelError` is raised only if even that trains nothing.
+- **Smoothness honest bounds extrapolate the pre-period gap from where it ends.**
+  `honest_did_bounds(method="smoothness")` carried the pre-period slope on from
+  zero at the cutoff, though the fitted line is centred mid-pre-period. A gap
+  that only followed its pre-trend therefore read as an effect of
+  slope x (n_pre - 1) / 2: with 60 pre-periods at slope 0.1 and no true
+  effect, M = 0 identified 2.93 and the robust interval excluded zero. Now it
+  identifies -0.03, and the interval covers the true zero.
+- **Donor compass sectors are centred on their points.** A sector ran clockwise
+  from its point (N = 0-45 degrees), so a donor due east read "NE", one at 350
+  degrees read "NW", and `exclude_sectors=["N"]` (`--exclude-sectors N`) dropped
+  donors towards the north-east while keeping those just west of north. N is now
+  337.5-22.5, as in the wind rose.
+- **Mediation and EIV trends are per year or NaN.** On a series without a time
+  axis the shared Theil-Sen helper returned the per-step slope, which the
+  `trend_*_per_year` outputs then reported as a rate per year.
+- **`HarmonicCounterfactual` fits on the observed hours only.** It interpolated
+  the target and fitted the interpolation as data: on a year with three week-long
+  gaps and 10% missing hours the diurnal profile came out 6% flatter and
+  `res_std` (and the parametric band) 25% wider than on the gap-free record; it
+  now matches it. A target with no observed value is refused, and the validation
+  window never reaches back into the training rows (a `val_start_date` at or
+  before `train_end_date` is warned about).
+- **The assistant reads a FLAML model's feature importance.** The reader tested
+  an array for truth inside a broad `except`, so for every FLAML model (the
+  default backend) the model reading left importance out and the importance
+  figure refused to draw.
+- **Fitting a torch world model no longer reseeds NumPy's global random state.**
+  Nothing in the fit drew from it, but the reseed made a caller's loop of
+  `x = np.random.normal(); fit(...)` draw the same `x` every time.
+- **The Python and Rust normalisation tracks return the same estimate near
+  zero.** The Rust kernel floors each back-transformed draw at zero (a
+  concentration cannot be negative); the Python track did not, so a log-target
+  model of a near-zero species gave a result that depended on whether the
+  extension was installed (up to 0.002 apart). Both floor now.
+- **Cancelling a job in the macOS app stops its worker processes and reads as
+  "cancelled".** The run now gets its own session and cancel signals the whole
+  group; before, joblib workers outlived it and the job showed as "failed".
+
 - **`aurn_live` station latitudes and longitudes are no longer swapped.**
   DEFRA's SOS API emits `[lat, lon, "NaN"]` despite calling its features
   GeoJSON (measured on `/stations` and `/timeseries` on 2026-12-10), and

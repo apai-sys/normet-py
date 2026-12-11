@@ -30,25 +30,10 @@ def trend_series(frame: pd.DataFrame, column: str) -> pd.Series:
 
 
 def auto_seasonal(index: pd.DatetimeIndex, n: int) -> tuple[int | None, str]:
-    """Detect repeating calendar period from *index* median step, returning (period, fallback_note)."""
-    if n < MIN_ROWS or pd.isna(med := pd.Series(index).diff().median()) or med <= pd.Timedelta(0):
-        return None, ""
-    sec = float(med.total_seconds())
-    if sec <= 86400 * 0.25:
-        period = max(2, int(round(86400 / sec)))
-        cycle = f"diurnal, {period} per day"
-    elif sec <= 86400 * 1.5:
-        period, cycle = 7, "weekly"
-    elif sec <= 45 * 86400:
-        period, cycle = 12, "annual"
-    else:
-        return None, ""
-    if n % period:
-        return (
-            None,
-            f"The record carries a {cycle} cycle of {period} steps but holds {n % period} extra ones, so the seasonal test cannot run; the classical test ran instead.",
-        )
-    return period, ""
+    """The cycle *index*'s step implies (:func:`normet.infer_seasonal_period`), and a note (none now)."""
+    from normet.analysis.trend import infer_seasonal_period
+
+    return infer_seasonal_period(index, n), ""
 
 
 def trend_call(

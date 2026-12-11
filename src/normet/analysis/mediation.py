@@ -63,18 +63,20 @@ def _temp_to_celsius(values: np.ndarray, temp_unit: str = "auto") -> tuple[np.nd
 
 
 def _safe_theil_sen_per_year(series: pd.Series) -> float:
+    """Theil-Sen slope per year, or NaN when the series has no time axis to give one.
+
+    The per-step slope is not a fallback: on an undated index it would be read,
+    and reported, as a rate per year.
+    """
     clean = pd.to_numeric(series, errors="coerce").dropna()
     if len(clean) < 10:
         return float("nan")
     try:
         res = theil_sen(clean)
-        return (
-            float(res.slope_per_year)
-            if (res.slope_per_year is not None and np.isfinite(res.slope_per_year))
-            else float(res.slope)
-        )
     except Exception:
         return float("nan")
+    per_year = res.slope_per_year
+    return float(per_year) if per_year is not None and np.isfinite(per_year) else float("nan")
 
 
 def _conditional_support_metrics(

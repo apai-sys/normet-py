@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numbers
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -219,7 +219,8 @@ def permutation_importance(
         raise ValueError(
             f"Unsupported `metric` {metric!r}; choose from ('RMSE', 'MGE', 'MAE', 'NSE', 'R2')."
         )
-    for name, val in (("n_repeats", n_repeats), ("block_size", block_size)):
+    checks: tuple[tuple[str, object], ...] = (("n_repeats", n_repeats), ("block_size", block_size))
+    for name, val in checks:
         if isinstance(val, bool) or not isinstance(val, numbers.Integral) or int(val) < 1:
             raise ValueError(f"`{name}` must be >= 1, got {val!r}.")
     if back_transform not in ("arithmetic", "smearing", "geometric"):
@@ -270,15 +271,15 @@ def permutation_importance(
     if is_world_model:
         from ..world_model._common import _ensure_datetime_frame
 
-        wm_model = model  # type: ignore[assignment]
+        wm = wm_model = cast(SeparableWorldModel, model)
         wm_frame = _ensure_datetime_frame(work)
-        wm_cal = wm_model._calendar_basis(pd.DatetimeIndex(wm_frame.index))
-        X_met0, X_met_raw0 = wm_model._build_met_features(wm_frame, fit_state=False)
-        wm_base_lat, wm_met_lat0 = wm_model._predict_latent_components(wm_cal, X_met0, X_met_raw0)
-        if target in wm_model._species:
-            wm_species_idx = list(wm_model._species).index(target)
+        wm_cal = wm._calendar_basis(pd.DatetimeIndex(wm_frame.index))
+        X_met0, X_met_raw0 = wm._build_met_features(wm_frame, fit_state=False)
+        wm_base_lat, wm_met_lat0 = wm._predict_latent_components(wm_cal, X_met0, X_met_raw0)
+        if target in wm._species:
+            wm_species_idx = list(wm._species).index(target)
         base_pred = np.asarray(
-            wm_model.decode(wm_base_lat + wm_met_lat0)[:, wm_species_idx], dtype=float
+            wm.decode(wm_base_lat + wm_met_lat0)[:, wm_species_idx], dtype=float
         ).reshape(-1)
     else:
         base_pred = _invert_log(

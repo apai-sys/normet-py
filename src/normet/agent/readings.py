@@ -188,7 +188,11 @@ def feature_importance(model: Any) -> tuple[list[str], list[float]] | None:
         automl = getattr(model, "model", model)
         est = getattr(automl, "model", automl)
         fi = getattr(est, "feature_importances_", None)
-        fn = getattr(automl, "feature_names_in_", None) or getattr(est, "feature_names_in_", None)
+        # feature_names_in_ is an array: `a or b` on it raises, which the except
+        # below used to turn into "no importance" for every FLAML model.
+        fn = getattr(automl, "feature_names_in_", None)
+        if fn is None:
+            fn = getattr(est, "feature_names_in_", None)
         if fi is not None and fn is not None and len(fn) == len(fi):
             return [str(n) for n in fn], [float(v) for v in fi]
     except Exception:

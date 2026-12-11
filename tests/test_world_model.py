@@ -302,6 +302,25 @@ def test_separable_world_model_torch_backend() -> None:
     assert len(roll.counterfactual) > 24
 
 
+def test_torch_fit_is_reproducible_and_leaves_numpy_global_rng_alone() -> None:
+    """Fitting seeds its own training; it must not reseed the caller's NumPy RNG.
+
+    A reseed made a loop of ``x = np.random.normal(); fit(...)`` draw the same x
+    every time, without a word.
+    """
+    pytest.importorskip("torch")
+    bm = make_synthetic_benchmark("F2_multiplicative", n_days=20, noise_sd=0.8, seed=3)
+    cfg = WorldModelConfig(backend="torch", device="cpu", torch_epochs=20, torch_hidden=8, seed=5)
+    np.random.seed(123)
+    expected = np.random.random_sample(3)
+    np.random.seed(123)
+    wm_a = SeparableWorldModel(cfg).fit(bm.df, bm.target, bm.met_covariates)
+    assert np.array_equal(np.random.random_sample(3), expected)
+    wm_b = SeparableWorldModel(cfg).fit(bm.df, bm.target, bm.met_covariates)
+    Y = bm.df[[bm.target]].to_numpy(dtype=float)
+    assert np.array_equal(wm_a.encode(Y), wm_b.encode(Y))
+
+
 def test_benchmark_world_models_and_interaction_sweep() -> None:
     """Benchmark harness evaluates baselines and SeparableWorldModel across F1-F6."""
     table = benchmark_world_models(

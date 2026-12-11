@@ -454,7 +454,9 @@ def rmspe_ratio_test(placebo_space_out: Mapping[str, Any], cutoff_date: str) -> 
             "p_value": float("nan"),
             "rank": 1 if ratios.empty and np.isfinite(treated_ratio) else float("nan"),
         }
-    p_value = float((np.sum(ratios.to_numpy() >= treated_ratio) + 1.0) / (ratios.size + 1.0))
+    p_value = float(
+        (np.sum(ratios.to_numpy(dtype=float) >= float(treated_ratio)) + 1.0) / (ratios.size + 1.0)
+    )
     all_sorted = np.sort(np.concatenate([ratios.values, [treated_ratio]]))[::-1]
     return {
         "treated_ratio": float(treated_ratio),

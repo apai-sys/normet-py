@@ -173,7 +173,15 @@ class HarmonicCounterfactual:
         if len(series) == 0:
             raise ValueError("Input series is empty; cannot fit HarmonicCounterfactual.")
 
-        clean_s = series.interpolate().bfill().ffill()
+        # Fit on what was observed. An interpolated target is not data: a gap of days
+        # filled with a straight line flattens the DoW x hour profile it is fitted to
+        # and inflates res_std (and with it the parametric band).
+        y_all = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+        observed = np.isfinite(y_all)
+        if not observed.any():
+            raise ValueError(
+                "Input series has no observed value; cannot fit HarmonicCounterfactual."
+            )
         t0 = index[0]
         self._t0 = t0
         split_ts = (
@@ -189,6 +197,7 @@ class HarmonicCounterfactual:
             stat_mask = np.asarray(index < split_ts, dtype=bool)
         else:
             stat_mask = np.ones(len(index), dtype=bool)
+        fit_rows = stat_mask & observed
 
         if covariates is not None:
             if not isinstance(covariates, pd.DataFrame):
@@ -203,8 +212,7 @@ class HarmonicCounterfactual:
 
         from sklearn.linear_model import Ridge
 
-        y_all = clean_s.to_numpy(dtype=float)
-        X_cv, y_cv = X_init.loc[stat_mask].to_numpy(dtype=float), y_all[stat_mask]
+        X_cv, y_cv = X_init.loc[fit_rows].to_numpy(dtype=float), y_all[fit_rows]
 
         if isinstance(self.alpha_ridge, str) and self.alpha_ridge.lower() == "auto":
             grid = (
@@ -240,8 +248,8 @@ class HarmonicCounterfactual:
         else:
             self.cv_scores_, self.alpha_selected_ = None, float(self.alpha_ridge)
 
-        if split_ts is not None and not np.all(stat_mask):
-            val_mask = ~stat_mask
+        val_mask = ~stat_mask & observed
+        if split_ts is not None and val_mask.any() and y_cv.size:
             mdl_v = Ridge(alpha=self.alpha_selected_, fit_intercept=True).fit(X_cv, y_cv)
             val_preds = np.maximum(0.0, mdl_v.predict(X_init.loc[val_mask].to_numpy(dtype=float)))
             val_obs = y_all[val_mask]
@@ -260,18 +268,18 @@ class HarmonicCounterfactual:
             X_full = X_init
 
         self.feature_names = list(X_full.columns)
-        X_arr = X_full.to_numpy(dtype=float)
-        self.model = Ridge(alpha=self.alpha_selected_, fit_intercept=True).fit(X_arr, y_all)
-        residuals = y_all - self.model.predict(X_arr)
+        X_arr, y_obs = X_full.to_numpy(dtype=float)[observed], y_all[observed]
+        self.model = Ridge(alpha=self.alpha_selected_, fit_intercept=True).fit(X_arr, y_obs)
+        residuals = y_obs - self.model.predict(X_arr)
         self.res_std = float(np.std(residuals))
         self._train_X, self._train_y, self._train_residuals = (
             X_arr.copy(),
-            y_all.copy(),
+            y_obs.copy(),
             residuals.copy(),
         )
         log.info(
-            "HarmonicCounterfactual fitted on %d timestamps (alpha=%.4g, res_std=%.2f)",
-            len(clean_s),
+            "HarmonicCounterfactual fitted on %d observed timestamps (alpha=%.4g, res_std=%.2f)",
+            int(observed.sum()),
             self.alpha_selected_,
             self.res_std,
         )
@@ -476,7 +484,16 @@ class HarmonicCounterfactual:
 
         impact_abs = full_series - bau_full
         impact_pct = (impact_abs / np.maximum(bau_full, _PCT_DENOM_FLOOR)) * 100.0
-        val_mask = (index >= val_ts) & (index < interv_ts)
+        # Validation is out of sample: rows after the last one the model was fitted on.
+        if val_ts <= train_ts:
+            if val_start_date:
+                log.warning(
+                    "val_start_date %s is not after train_end_date %s; validation uses only the rows after training.",
+                    val_ts,
+                    train_ts,
+                )
+            val_ts = train_ts
+        val_mask = (index > train_ts) & (index >= val_ts) & (index < interv_ts)
         if val_mask.sum() > 0:
             v_obs, v_bau = float(full_series[val_mask].mean()), float(bau_full[val_mask].mean())
             val_bias_pct = float(((v_bau - v_obs) / max(v_obs, _PCT_DENOM_FLOOR)) * 100.0)

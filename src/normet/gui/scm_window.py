@@ -939,7 +939,7 @@ class SCMWindow(Qw.QMainWindow):
                 from normet.causal import run_scm
 
                 return {
-                    "synthetic": run_scm(design["df"], **kw, scm_backend="chronos"),
+                    "synthetic": run_scm(df=design["df"], **kw, scm_backend="chronos"),
                     "weights": None,
                 }, None
             if backend == "deweathered":

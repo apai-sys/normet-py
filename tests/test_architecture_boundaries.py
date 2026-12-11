@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 import normet
 from normet.causal import _common as causal_common
@@ -76,6 +77,28 @@ def test_hac_primitives_centralised_in_core_and_reexported() -> None:
     assert se_an > se_nw
 
 
+@pytest.mark.parametrize("phi", [0.9, 0.5, -0.5])
+def test_andrews_bandwidth_is_the_ar1_plug_in(phi) -> None:
+    # Andrews (1991, eq. 6.4) for one AR(1) series: alpha(1) = 4 rho^2 /
+    # ((1 - rho)^2 (1 + rho)^2), S_T = 1.1447 (alpha(1) n)^(1/3). The (1 + rho)^2
+    # was once missing, which put the bandwidth 53% too wide at rho = 0.9 and a
+    # quarter of the plug-in at rho = -0.5.
+    rng = np.random.default_rng(3)
+    n = 4000
+    u = np.empty(n)
+    u[0] = rng.normal()
+    for t in range(1, n):
+        u[t] = phi * u[t - 1] + rng.normal()
+    u -= u.mean()
+    rho = float(np.dot(u[1:], u[:-1]) / np.dot(u[:-1], u[:-1]))
+    alpha1 = 4 * rho**2 / ((1 - rho) ** 2 * (1 + rho) ** 2)
+    expected = int(np.floor(1.1447 * (alpha1 * n) ** (1 / 3)))
+    nw = core_hac._default_hac_lags(n)
+    assert core_hac._andrews_bartlett_lags(u) == min(n - 2, max(nw, n // 4), max(nw, expected))
+    if phi == 0.9:
+        assert expected < 100  # ~1.1447 * (89.8 * 4000)^(1/3) = 81, not 124
+
+
 def test_stability_registry_and_api_groups_are_consistent() -> None:
     """Stable vs experimental classification is well-formed and matches top-level exports."""
     stable = list_apis_by_stability("stable")
@@ -90,3 +113,79 @@ def test_stability_registry_and_api_groups_are_consistent() -> None:
     for group_name, symbols in API_GROUPS.items():
         for sym in symbols:
             assert hasattr(normet, sym), f"Missing top-level export {sym!r} in group {group_name!r}"
+
+
+def _normet_imports(path: Path, tree: ast.AST) -> dict[str, tuple[str, str]]:
+    """``local name -> (module, attribute)`` for every ``from normet... import`` in *tree*."""
+    rel = path.relative_to(SRC_ROOT.parent).with_suffix("").parts
+    package = list(rel if path.name == "__init__.py" else rel[:-1])
+    if path.name == "__init__.py":
+        package = package[:-1]
+    out: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            base = package[: len(package) - (node.level - 1)] if node.level > 1 else package
+            module = ".".join(base + ([node.module] if node.module else []))
+        else:
+            module = node.module or ""
+        if module.startswith("normet"):
+            for alias in node.names:
+                out[alias.asname or alias.name] = (module, alias.name)
+    return out
+
+
+def test_every_call_to_a_normet_function_binds_to_its_signature() -> None:
+    """A call that cannot bind fails only when it runs, often inside a broad except.
+
+    Two such calls once shipped: ``run_scm(df, ...)`` against a keyword-only
+    signature (the Qt Chronos SCM fit always failed) and
+    ``register_provider(name, url, key)`` against a keyword-only ``key_env``
+    (saved LLM servers silently never registered). Every statically resolvable
+    call to normet's own functions (``f(...)`` and ``module.f(...)``) must bind.
+    """
+    import importlib
+    import inspect
+
+    problems: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imported = _normet_imports(path, tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            target: object = None
+            if isinstance(node.func, ast.Name) and node.func.id in imported:
+                module, attr = imported[node.func.id]
+                try:
+                    target = getattr(importlib.import_module(module), attr)
+                except Exception:
+                    continue
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in imported
+            ):
+                module, attr = imported[node.func.value.id]
+                try:
+                    target = getattr(
+                        importlib.import_module(f"{module}.{attr}"), node.func.attr, None
+                    )
+                except Exception:
+                    continue
+            if target is None or inspect.isclass(target) or not callable(target):
+                continue
+            if any(isinstance(a, ast.Starred) for a in node.args):
+                continue
+            try:
+                sig = inspect.signature(target)
+            except (TypeError, ValueError):
+                continue
+            named = {k.arg: None for k in node.keywords if k.arg is not None}
+            bind = sig.bind_partial if any(k.arg is None for k in node.keywords) else sig.bind
+            try:
+                bind(*[None] * len(node.args), **named)
+            except TypeError as exc:
+                problems.append(f"{path.relative_to(SRC_ROOT.parent)}:{node.lineno}: {exc}")
+    assert not problems, "\n".join(problems)

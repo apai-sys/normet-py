@@ -14,10 +14,25 @@ import time
 import uuid
 from typing import Any
 
+from .runner import LOCK_NAME
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
 CANCEL_GRACE = 10.0
 LAUNCH_GRACE = 15.0
 STATES = ("queued", "running", "done", "failed", "cancelled")
-_HIDDEN = {"job.json", "started.json", "exit.json", "cancel", "launched"}
+_HIDDEN = {
+    "job.json",
+    "started.json",
+    "exit.json",
+    "cancel",
+    "launched",
+    LOCK_NAME,
+    LOCK_NAME + ".part",
+}
 
 
 def default_home() -> str:
@@ -64,7 +79,37 @@ def _alive(pid: int | None) -> bool:
         return True
 
 
+def _runner_lock_held(folder: str) -> bool | None:
+    """Whether the job's runner still holds its lock: ``None`` where there is no lock to read.
+
+    The runner (:func:`normet.agent.runner.hold_lock`) holds it for as long as it
+    lives, so this -- unlike a pid, which the system hands to another process once
+    the run is gone -- cannot report a run killed without its exit record (SIGKILL,
+    the OOM killer, a reboot) as still running.
+    """
+    path = os.path.join(folder, LOCK_NAME)
+    if fcntl is None or not os.path.exists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return None
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
 def _folder_pid_alive(folder: str) -> bool:
+    if (held := _runner_lock_held(folder)) is not None:
+        return held
     return any(
         (meta := _read_json(os.path.join(folder, name))) and _alive(meta.get("pid"))
         for name in ("started.json", "launched")
@@ -149,8 +194,15 @@ class JobStore:
             pid = proc.pid if proc is not None else (started.get("pid") or launched.get("pid"))
 
             def running() -> bool:
-                return proc.poll() is None if proc is not None else _alive(pid)
+                return (
+                    proc.poll() is None
+                    if proc is not None
+                    else _folder_pid_alive(folder) and _alive(pid)
+                )
 
+            # Without the child in hand, a pid is only signalled while the run's lock
+            # says it lives: a recorded pid can since have been given to an unrelated
+            # process, whose whole process group the signal would otherwise reach.
             if pid and running():
                 self._signal(pid, proc, signal.SIGTERM)
                 deadline = time.time() + CANCEL_GRACE
@@ -324,10 +376,10 @@ class JobStore:
         launched_path = os.path.join(folder, "launched")
         _write_json(launched_path, {"launched": time.time()})
         kw: dict[str, Any] = (
-            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
             if os.name == "nt"
             else {"start_new_session": True}
-        )  # type: ignore[attr-defined]
+        )
         with (
             open(os.path.join(folder, "stdout.txt"), "wb") as out,
             open(os.path.join(folder, "stderr.txt"), "wb") as err,

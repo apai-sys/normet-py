@@ -52,7 +52,7 @@ def run_scm(
     except Exception as e:
         raise ValueError("`cutoff_date` must be parseable to a date.") from e
 
-    common = {
+    common: dict[str, Any] = {
         "df": df,
         "date_col": date_col,
         "unit_col": unit_col,

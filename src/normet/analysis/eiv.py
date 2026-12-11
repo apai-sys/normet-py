@@ -1261,7 +1261,7 @@ def audit_diurnal_eiv(
         else float("nan")
     )
 
-    stag_specs = [
+    stag_specs: list[tuple[Any, Any, str, float]] = [
         (ws_col, is_night, "mean", -1.0),
         ("diurnal_temp_range", slice(None), "max", 1.0),
         (

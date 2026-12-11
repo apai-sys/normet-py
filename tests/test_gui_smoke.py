@@ -853,6 +853,37 @@ def test_scm_window_example_design(qapp):
         win.close()
 
 
+def test_scm_window_chronos_fit_calls_run_scm_by_keyword(qapp, monkeypatch):
+    # run_scm takes keyword arguments only; the Chronos fit once passed the
+    # panel positionally and failed with a TypeError before Chronos was reached.
+    import normet.causal
+    from normet.gui.scm_window import SCMWindow
+
+    seen = {}
+
+    def fake_run_scm(*args, **kwargs):
+        assert not args
+        seen.update(kwargs)
+        return "synthetic"
+
+    monkeypatch.setattr(normet.causal, "run_scm", fake_run_scm)
+    win = SCMWindow()
+    try:
+        win.load_example()
+        monkeypatch.setattr(win.backend_combo, "currentText", lambda: "chronos")
+        captured = {}
+        monkeypatch.setattr(
+            win.runner, "submit", lambda label, fn, *a, **k: captured.update(fn=fn) or True
+        )
+        win._run_fit()
+        result, _ = captured["fn"]()
+        assert result["synthetic"] == "synthetic"
+        assert seen["scm_backend"] == "chronos" and seen["treated_unit"] == "2+26 cities"
+        assert seen["df"] is not None
+    finally:
+        win.close()
+
+
 def test_chronos_backend_hides_the_training_controls(qapp):
     """Chronos is zero-shot, so budget / search space / split must disappear.
 

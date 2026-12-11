@@ -164,7 +164,7 @@ def loo_weight_stability(
     """Leave-one-donor-out weight drift and ATT shift stability for classic SCM."""
     from .scm import scm
 
-    common = {
+    common: dict[str, Any] = {
         "df": df,
         "date_col": date_col,
         "unit_col": unit_col,

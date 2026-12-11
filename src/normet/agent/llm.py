@@ -428,7 +428,7 @@ def _cache_last(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = [dict(m) for m in messages]
     if not out or (raw := out[-1].get("content")) is None:
         return out
-    blocks = (
+    blocks: list[dict[str, Any]] = (
         [{"type": "text", "text": raw}]
         if isinstance(raw, str)
         else ([dict(b) for b in raw] if isinstance(raw, list) else [])
@@ -675,6 +675,7 @@ class Model:
         on_reasoning: Callable[[str], None] | None,
         should_stop: Callable[[], bool] | None,
     ) -> Reply:
+        blocks: dict[int, dict[str, Any]]
         text_parts, think_parts, blocks, usage, stop_reason = (
             [],
             [],
@@ -858,6 +859,7 @@ class Model:
                 stream=True,
                 **({"stream_options": {"include_usage": True}} if include_usage else {}),
             )
+            call_acc: dict[int, dict[str, Any]]
             text_parts, think_parts, call_acc, usage, finish_reason = (
                 [],
                 [],
@@ -995,6 +997,7 @@ class ContextPolicy:
             if m["role"] == "assistant"
             for c in m.get("calls") or []
         }
+        latest: dict[str, Any]
         reset_set, latest = set(self.reset_on_tools), {}
         for m in messages:
             if m["role"] == "tool":

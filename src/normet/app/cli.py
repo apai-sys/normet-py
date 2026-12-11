@@ -377,7 +377,7 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             else None
         )
         meta = _read_json_dict(Path(sp) if sp else None)
-        attr = {
+        attr: dict[str, Any] = {
             "group_weights": df,
             "time_weights": _load_table(Path(tp))
             if tp
@@ -557,13 +557,13 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
         ]
         if not species:
             raise click.UsageError("--kind world-rollout wants <species>_actual columns")
-        if miss := [
+        if absent := [
             f"{s}_{suf}"
             for s in species
             for suf in ("counterfactual", "difference")
             if f"{s}_{suf}" not in df.columns
         ]:
-            raise click.UsageError(f"--kind world-rollout is missing {', '.join(miss)}")
+            raise click.UsageError(f"--kind world-rollout is missing {', '.join(absent)}")
 
         def _sf(suf: str) -> pd.DataFrame:
             return pd.DataFrame(
@@ -682,15 +682,15 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             "high": pd.to_numeric(frame["high"], errors="coerce"),
             **({"jackknife_effects": pd.DataFrame()} if "jackknife" in inp.stem else {}),
         }
-        m = inp.stem.rsplit("_", 1)[-1]
+        band_kind = inp.stem.rsplit("_", 1)[-1]
         return getattr(
             d := plot_uncertainty_bands(
                 bands,
                 cutoff_date=cutoff,
                 title=title
                 or (
-                    f"SCM effect with {m} bands"
-                    if m in {"jackknife", "bootstrap"}
+                    f"SCM effect with {band_kind} bands"
+                    if band_kind in {"jackknife", "bootstrap"}
                     else "SCM effect with uncertainty bands"
                 ),
             ),
@@ -1089,6 +1089,7 @@ def _build_cli() -> Any:
         if len(single.target_cols) > 1:
             raise click.UsageError("train fits one target column at a time")
         df = _load_table(input)
+        model: object
         if single.backend == "world_model":
             df_prep, model, stats = _train_world_model(df, single)
         else:
@@ -1380,7 +1381,7 @@ def _build_cli() -> Any:
                     "--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them"
                 )
             icn_res = ICNDrawBank.load(bank_path).aggregate(
-                schema="normet", **({"surprise_tau": float(tau)} if tau is not None else {})
+                schema="normet", surprise_tau=float(tau) if tau is not None else None
             )
             if debias:
                 if not (met := _split_csv(cfg.get("met_vars"))):
@@ -1694,7 +1695,7 @@ def _build_cli() -> Any:
             }
         ]:
             raise click.BadParameter(f"unknown method(s): {', '.join(unk)}")
-        kw = {
+        kw: dict[str, Any] = {
             "methods": methods,
             "n_days": _cfg_int(cfg, "n_days", 45),
             "n_samples": _cfg_int(cfg, "n_samples", 80),
@@ -3378,7 +3379,7 @@ def _build_cli() -> Any:
             _require_option(cfg, "cutoff", "--cutoff"),
             _load_table(input),
             cfg.get("scm_backend") or "scm",
-            {},
+            dict[str, Any](),
         )
         if sb == "deweathered":
             kw.update(

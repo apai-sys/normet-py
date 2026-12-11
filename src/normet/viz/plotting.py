@@ -67,9 +67,8 @@ def _ensure_fig_ax(
         return ax.figure, ax
     import matplotlib.pyplot as plt
 
-    return plt.subplots(
-        figsize=figsize, layout="constrained", **({"subplot_kw": subplot_kw} if subplot_kw else {})
-    )
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained", subplot_kw=subplot_kw or None)
+    return fig, ax
 
 
 def _setup_compass(ax: Any) -> None:

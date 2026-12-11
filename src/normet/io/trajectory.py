@@ -433,9 +433,13 @@ def _endpoint_weights_flat(
     )
     scav = np.ones(n, dtype=float)
     if scavenging_coeff is not None and float(scavenging_coeff) > 0.0 and rainfall is not None:
-        rain_mm = (
-            np.maximum(0.0, np.nan_to_num(np.asarray(rainfall, dtype=float)[order], nan=0.0)) * dt
-        )
+        with np.errstate(
+            over="ignore"
+        ):  # +inf rain is clipped to float max; x dt may overflow back to inf -> full washout
+            rain_mm = (
+                np.maximum(0.0, np.nan_to_num(np.asarray(rainfall, dtype=float)[order], nan=0.0))
+                * dt
+            )
         coef = float(scavenging_coeff)
         for gi in range(starts.size):
             s, e = bounds_i[gi], bounds_i[gi + 1]

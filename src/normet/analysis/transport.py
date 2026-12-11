@@ -815,8 +815,8 @@ def _build_spatial_reg_factor(
         for j in range(i + 1, p):
             if coords[j] is not None:
                 W[i, j] = W[j, i] = float(
-                    np.exp(-float(_haversine_km(*coords[i], *coords[j])) / scale)
-                )  # type: ignore[misc]
+                    np.exp(-float(_haversine_km(*coords[i], *coords[j])) / scale)  # type: ignore[misc]
+                )
     if float(W.sum()) <= 0.0:
         return None
     eigvals, eigvecs = np.linalg.eigh(np.diag(W.sum(axis=1)) - W)
@@ -1276,7 +1276,7 @@ def screen_donor_transport(
 
     ep = _normalise_endpoints_frame(endpoints).reset_index(drop=True)
     rad, rows = float(radius_km), []
-    w_kw = {
+    w_kw: dict[str, Any] = {
         "blh_coupled": blh_coupled,
         "blh_factor": blh_factor,
         "min_blh_m": min_blh_m,

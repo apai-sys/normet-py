@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.exceptions import ModelError
 from ..utils._config import DEFAULT_SEED
 from ..utils._lazy import require
 from ..utils.logging import get_logger
@@ -163,10 +164,28 @@ def train_flaml(
             flaml_logger.setLevel(logging.INFO)
     try:
         automl.fit(X_train=X_tr, y_train=y_tr, seed=seed, **automl_kwargs)
+        if getattr(automl, "model", None) is None:
+            # A wall-clock budget that ends before the first trial does (a slow or busy
+            # machine) leaves FLAML with no model, and its predict() then returns a
+            # bare None. The budget caps the search; it is no reason to return nothing:
+            # fit the search's low-cost starting configuration once, untimed.
+            log.warning(
+                "FLAML trained no estimator within time_budget=%s s; fitting its starting configuration once, without a time limit.",
+                automl_kwargs.get("time_budget"),
+            )
+            automl = _import_flaml_automl()()
+            automl.fit(
+                X_train=X_tr,
+                y_train=y_tr,
+                seed=seed,
+                **{**automl_kwargs, "time_budget": -1, "max_iter": 1},
+            )
     finally:
         if progress_handler is not None:
             flaml_logger.removeHandler(progress_handler)
             flaml_logger.setLevel(prev_level)
+    if getattr(automl, "model", None) is None:
+        raise ModelError("FLAML trained no estimator, even its starting configuration.")
     emit("FLAML best_estimator=%s | best_config=%s", automl.best_estimator, automl.best_config)
     if default_cfg.get("save_model", False):
         save_flaml(

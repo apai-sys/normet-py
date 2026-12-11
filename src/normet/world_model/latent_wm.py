@@ -803,7 +803,6 @@ class SeparableWorldModel:
         import torch.nn as nn
 
         torch.manual_seed(self.config.seed)
-        np.random.seed(self.config.seed)
         dev_req = str(self.config.device).lower()
         dev = (
             (

@@ -22,7 +22,16 @@ def _default_hac_lags(n: int) -> int:
 
 
 def _andrews_bartlett_lags(u: np.ndarray) -> int:
-    """Andrews (1991) AR(1) plug-in optimal bandwidth for the Bartlett kernel."""
+    """Andrews (1991) AR(1) plug-in optimal bandwidth for the Bartlett kernel.
+
+    ``S_T = 1.1447 * (alpha(1) * n)^(1/3)`` with, for one AR(1) series (Andrews
+    1991, eq. 6.4; ``sandwich::bwAndrews``),
+    ``alpha(1) = 4 rho^2 / ((1 - rho)^2 (1 + rho)^2)``: the ``(1 - rho)^6 (1 + rho)^2``
+    denominator over the ``sigma^4 / (1 - rho)^4`` normaliser. Dropping the
+    ``(1 + rho)^2`` overstates the bandwidth by ``(1 + rho)^(2/3)`` for positive
+    ``rho`` (x1.53 at 0.9) and understates it for negative ``rho``. Floored at the
+    Newey-West rule and capped at ``min(n - 2, max(nw, n // 4))``.
+    """
     n = u.size
     if n <= 3:
         return 0
@@ -31,9 +40,8 @@ def _andrews_bartlett_lags(u: np.ndarray) -> int:
     if denom <= 0.0:
         return nw
     rho = float(np.clip(float(np.dot(u[1:], u[:-1])) / denom, -0.97, 0.97))
-    s_t = int(
-        np.floor(1.1447 * (((4.0 * rho * rho) / ((1.0 - rho) ** 2) * float(n)) ** (1.0 / 3.0)))
-    )
+    alpha1 = (4.0 * rho * rho) / ((1.0 - rho) ** 2 * (1.0 + rho) ** 2)
+    s_t = int(np.floor(1.1447 * (alpha1 * float(n)) ** (1.0 / 3.0)))
     return int(min(min(n - 2, max(nw, n // 4)), max(nw, s_t)))
 
 

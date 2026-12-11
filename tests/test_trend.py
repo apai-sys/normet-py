@@ -81,11 +81,148 @@ def test_mk_too_few_values_raises():
         mann_kendall(pd.Series([1.0, 2.0, 3.0, 4.0], index=_hourly_index(4)))
 
 
-def test_mk_seasonal_requires_whole_periods():
-    # 10 hourly values cannot divide into weekly periods whole.
-    s = pd.Series(np.arange(10, dtype=float), index=_hourly_index(10))
-    with pytest.raises(DataError, match="whole number of periods"):
-        mann_kendall(s, seasonal_period=7)
+def _seasonal_by_hand(values: np.ndarray, slots: np.ndarray, period: int) -> tuple[int, float]:
+    S, var = 0, 0.0
+    for m in range(period):
+        g = values[(slots % period == m) & np.isfinite(values)]
+        S += sum(int(np.sign(g[j] - g[i])) for i in range(g.size) for j in range(i + 1, g.size))
+        _, t = np.unique(g, return_counts=True)
+        var += (g.size * (g.size - 1) * (2 * g.size + 5) - np.sum(t * (t - 1) * (2 * t + 5))) / 18.0
+    return S, var
+
+
+def _within_slot_slopes(values: np.ndarray, period: int) -> np.ndarray:
+    out = []
+    for m in range(period):
+        t = np.arange(m, values.size, period, dtype=float)
+        v = values[m::period]
+        t, v = t[np.isfinite(v)], v[np.isfinite(v)]
+        i, j = np.triu_indices(v.size, 1)
+        out.append((v[j] - v[i]) / (t[j] - t[i]))
+    return np.concatenate(out)
+
+
+def test_seasonal_slope_is_the_median_of_within_slot_slopes():
+    # Hirsch, Slack & Smith (1982): pair only values in the same slot of the cycle.
+    rng = np.random.default_rng(5)
+    n = 131
+    y = 0.01 * np.arange(n) + 3.0 * np.sin(2 * np.pi * np.arange(n) / 12) + rng.normal(0, 1, n)
+    y[rng.choice(n, 13, replace=False)] = np.nan
+    res = theil_sen(pd.Series(y), seasonal_period=12)
+    slopes = _within_slot_slopes(y, 12)
+    assert res.seasonal_period == 12
+    assert res.slope == pytest.approx(float(np.median(slopes)), abs=1e-15)
+    assert np.sum(slopes < res.ci_low) < slopes.size / 2 < np.sum(slopes <= res.ci_high)
+
+
+def test_trend_pairs_the_seasonal_test_with_the_seasonal_slope():
+    # A record that starts and ends part-way through its cycle tilts the
+    # classical slope (the cycle's phase is correlated with time); the
+    # seasonal Kendall slope only compares like months, so it does not.
+    rng = np.random.default_rng(11)
+    true_per_month = 0.02
+    classical, seasonal = [], []
+    for _ in range(60):
+        n = 12 * 6 + 5
+        t = np.arange(n)
+        cycle = 24.0 * ((t % 12) < 3) + 4.0 * np.sin(2 * np.pi * t / 12)
+        s = pd.Series(
+            true_per_month * t + cycle + rng.normal(0, 1.0, n),
+            index=pd.date_range("2015-04-01", periods=n, freq="MS"),
+        )
+        res = trend(s, seasonal_period="auto", block_length=3, n_bootstrap=50)
+        assert res.slope.seasonal_period == 12 and res.test.n_periods == 12
+        seasonal.append(res.slope.slope_per_year / 12)
+        classical.append(theil_sen(s).slope_per_year / 12)
+    assert abs(np.mean(seasonal) - true_per_month) < 0.002
+    assert abs(np.mean(classical) - true_per_month) > 0.005
+    assert "slope_estimator" in set(res.summary()["metric"])
+
+
+def _monthly_cycle(noise: np.ndarray) -> pd.Series:
+    t = np.arange(noise.size)
+    y = 0.02 * t + 6.0 * np.sin(2 * np.pi * t / 12) + 3.0 * np.cos(4 * np.pi * t / 12) + noise
+    return pd.Series(y, index=pd.date_range("2010-01-01", periods=t.size, freq="MS"))
+
+
+def test_the_seasonal_cycle_is_not_read_as_autocorrelation():
+    # With the cycle left in the residuals, the AR(1) check fired on every
+    # record with independent noise and the bootstrap SE came out ~4x too wide.
+    flagged = [
+        trend(
+            _monthly_cycle(np.random.default_rng(seed).normal(0.0, 1.0, 120)),
+            seasonal_period=12,
+            n_bootstrap=50,
+        ).ar_autocorrelated
+        for seed in range(20)
+    ]
+    assert sum(flagged) <= 4
+    res = trend(_monthly_cycle(np.random.default_rng(0).normal(0.0, 1.0, 120)), seasonal_period=12)
+    assert any("12-slot cycle" in note for note in res.notes)
+
+
+def test_autocorrelated_noise_under_a_cycle_is_still_caught():
+    rng = np.random.default_rng(1)
+    e = rng.normal(0.0, 1.0, 120)
+    noise = np.empty_like(e)
+    noise[0] = e[0]
+    for i in range(1, e.size):
+        noise[i] = 0.7 * noise[i - 1] + e[i]
+    res = trend(_monthly_cycle(noise), seasonal_period=12, n_bootstrap=200)
+    assert res.ar_autocorrelated and res.boot_slope_se is not None
+
+
+def test_a_seasonal_slope_too_large_to_hold_falls_back_and_says_so(monkeypatch):
+    import sys
+
+    trend_mod = sys.modules[theil_sen.__module__]  # normet.analysis.trend, not the function
+    monkeypatch.setattr(trend_mod, "_SEASONAL_SEN_MAX_PAIRS", 10)
+    s = pd.Series(np.arange(48.0) + np.tile(np.arange(24.0), 2), index=_hourly_index(48))
+    assert theil_sen(s, seasonal_period=24).seasonal_period is None
+    res = trend(s, seasonal_period=24)
+    assert res.slope.seasonal_period is None
+    assert any("classical Theil-Sen" in note for note in res.notes)
+
+
+def test_mk_seasonal_takes_slots_of_unequal_size():
+    # The seasonal variance is the sum of each slot's (Hirsch, Slack & Smith
+    # 1982), which holds for slots of unequal size: 10 values in 7 slots.
+    s = pd.Series(np.array([3.0, 1, 4, 1, 5, 9, 2, 6, 5, 3]), index=_hourly_index(10))
+    res = mann_kendall(s, seasonal_period=7)
+    S, var = _seasonal_by_hand(s.to_numpy(), np.arange(10), 7)
+    assert (res.S, res.var_S, res.n_periods) == (S, pytest.approx(var), 7)
+
+
+@pytest.mark.parametrize("gap", ["nan", "missing_row"])
+def test_mk_seasonal_slots_do_not_shift_across_a_gap(gap):
+    # A diurnal sawtooth and no trend. Compacting the record before slotting (as
+    # the test once did) moved every value after a gap into a later hour's slot,
+    # so each slot held two levels of the cycle -- one before the gap, one after
+    # -- and this cycle with no trend in it tested as increasing at p = 3e-4.
+    rng = np.random.default_rng(0)
+    n = 24 * 60
+    t = np.arange(n)
+    y = (t % 24).astype(float) + rng.normal(0, 0.5, n)
+    s = pd.Series(y, index=_hourly_index(n))
+    lost = np.r_[48 + np.arange(6), n - 24 + np.arange(18)]  # 6 h lost early, 18 h late
+    s = s.drop(s.index[lost]) if gap == "missing_row" else s.where(~np.isin(t, lost))
+    res = mann_kendall(s, seasonal_period=24)
+    full = pd.Series(y, index=_hourly_index(n)).where(~np.isin(t, lost))
+    S, var = _seasonal_by_hand(full.to_numpy(), t, 24)
+    assert (res.S, res.var_S) == (S, pytest.approx(var))
+    assert res.p > 0.05
+
+
+def test_mk_seasonal_monthly_calendar_slots_by_row():
+    # Months are 28-31 days long, so there is no fixed step: the slot is the
+    # row, and a missing month (NaN) still counts as one.
+    rng = np.random.default_rng(2)
+    idx = pd.date_range("2000-01-01", periods=12 * 8, freq="MS")
+    y = 5.0 * np.cos(2 * np.pi * np.arange(idx.size) / 12) + rng.normal(0, 0.3, idx.size)
+    y[[3, 40, 77]] = np.nan
+    res = mann_kendall(pd.Series(y, index=idx), seasonal_period=12)
+    S, var = _seasonal_by_hand(y, np.arange(idx.size), 12)
+    assert (res.S, res.var_S) == (S, pytest.approx(var))
 
 
 def test_mk_seasonal_detects_trend_under_diurnality():

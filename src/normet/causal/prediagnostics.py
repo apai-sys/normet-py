@@ -233,8 +233,14 @@ def honest_did_bounds(
     else:
         t_c = np.arange(n_pre, dtype=float) - 0.5 * (n_pre - 1)
         s_tt = float(np.dot(t_c, t_c))
-        pre_slope = float(np.dot(t_c, e_pre - float(np.mean(e_pre))) / s_tt) if s_tt > 0 else 0.0
-        bias_center = 0.5 * float(n_post + 1) * pre_slope
+        pre_mean = float(np.mean(e_pre))
+        pre_slope = float(np.dot(t_c, e_pre - pre_mean) / s_tt) if s_tt > 0 else 0.0
+        # Under smoothness the bias is the pre-period gap's line carried on: at
+        # post step t it sits at pre_mean + pre_slope * ((n_pre - 1) / 2 + t),
+        # since the line is centred mid-pre-period, not at the cutoff. Its mean
+        # over t = 1..n_post is the centre; with M = 0 a gap that only follows
+        # its pre-period line identifies a zero effect.
+        bias_center = pre_mean + pre_slope * 0.5 * float(n_pre - 1 + n_post + 1)
         hw_per_m = float((n_post + 1) * (n_post + 2)) / 6.0
         diffs = np.diff(e_pre, n=2) if n_pre >= 4 else np.diff(e_pre)
         ref = float(np.std(diffs, ddof=1 if diffs.size >= 2 else 0))

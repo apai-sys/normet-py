@@ -210,51 +210,12 @@ def build_server(tools: Any = None, toolset: str = "all") -> Any:
             return
         mcp.tool(name=name, description=description)(_quiet(fn, ToolError))
 
-    def normet_start_do_all(
-        path: str | None = None,
-        example: str | None = None,
-        target: str = "value",
-        covariates: list[str] | None = None,
-        backend: str = "flaml",
-        normalise_method: str = "standard",
-        method: str | None = None,
-        n_strata: int | None = None,
-        n_samples: int = 300,
-        resample_vars: list[str] | None = None,
-        resample_data: str | None = None,
-        time_budget: float | None = None,
-        seed: int = 7_654_321,
-        train_fraction: float | None = None,
-        split_method: str | None = None,
-        log_transform: bool = False,
-        out_dir: str | None = None,
-    ) -> str:
-        return t.start_do_all(
-            path=path,
-            example=example,
-            target=target,
-            covariates=covariates,
-            backend=backend,
-            normalise_method=normalise_method,
-            method=method,
-            n_strata=n_strata,
-            n_samples=n_samples,
-            resample_vars=resample_vars,
-            resample_data=resample_data,
-            time_budget=time_budget,
-            seed=seed,
-            train_fraction=train_fraction,
-            split_method=split_method,
-            log_transform=log_transform,
-            out_dir=out_dir,
-        )
-
+    # Every tool takes its Tools method's own signature: a hand-written wrapper
+    # drifts from the method it forwards to (one did, and every call then failed
+    # with a TypeError on arguments Tools.start_do_all never had).
     for method_name, desc in _MCP_METHODS:
-        if method_name == "start_do_all":
-            _register("normet_start_do_all", normet_start_do_all, desc)
-        else:
-            fn = _bind_tool(Tools, t, method_name)
-            _register(f"normet_{method_name}", fn, desc or (fn.__doc__ or ""))
+        fn = _bind_tool(Tools, t, method_name)
+        _register(f"normet_{method_name}", fn, desc or (fn.__doc__ or ""))
 
     def normet_figure(source: str, kind: str, cutoff: str | None = None, dpi: int = 100) -> Any:
         caption, png = t.figure(source, kind, cutoff=cutoff, dpi=dpi)

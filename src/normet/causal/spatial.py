@@ -75,7 +75,15 @@ def _unit_coordinates(
 
 
 def _sector_label(bearing_deg: float, n_sectors: int) -> str:
-    idx = int(np.clip(int(bearing_deg // (360.0 / n_sectors)), 0, n_sectors - 1))
+    """Name the compass sector a bearing falls in; sector ``k`` is centred on ``k * 360/n``.
+
+    A compass point names the arc around it: "N" is 337.5-22.5 degrees, not
+    0-45, so a donor due east (a same-latitude leg starts a fraction of a degree
+    north of 90) reads "E", and ``exclude_sectors=["NE"]`` drops the arc around
+    north-east. The wind rose bins directions the same way.
+    """
+    width = 360.0 / n_sectors
+    idx = int(((float(bearing_deg) % 360.0) + width / 2.0) // width) % n_sectors
     return _SECTOR_LABELS_8[idx] if n_sectors == 8 else str(idx)
 
 

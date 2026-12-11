@@ -269,6 +269,9 @@ def _load_dated_series(path: str, column: str) -> Any:
 
 
 # --------------------------------------------------------------------------------- jobs
+CANCEL_MARKER = "cancelled.json"
+
+
 class Jobs:
     """Manages ``normet`` CLI subprocesses, each isolated in its own folder."""
 
@@ -283,7 +286,8 @@ class Jobs:
         os.makedirs(folder, exist_ok=True)
         _write_json(os.path.join(folder, "job.json"), {"id": job_id, "label": label, "argv": command, "command": "normet " + " ".join(str(a) for a in command), "submitted": now})
         with open(os.path.join(folder, "stdout.txt"), "wb") as out, open(os.path.join(folder, "stderr.txt"), "wb") as err:
-            proc = subprocess.Popen(_normet_argv(command), cwd=folder, env=_env(command), stdout=out, stderr=err, stdin=subprocess.DEVNULL)  # noqa: S603
+            # Its own session, so cancel reaches the run's worker processes (joblib/loky) too.
+            proc = subprocess.Popen(_normet_argv(command), cwd=folder, env=_env(command), stdout=out, stderr=err, stdin=subprocess.DEVNULL, start_new_session=os.name == "posix")  # noqa: S603
         with self._lock:
             self._procs[job_id] = proc
         threading.Thread(target=lambda: self._record(job_id, proc.wait()), daemon=True).start()
@@ -314,11 +318,13 @@ class Jobs:
         if "code" not in marker:
             return "unknown", None
         finished = marker.get("finished")
-        return ("done" if int(marker["code"]) == 0 else "failed"), (None if finished is None else float(finished) - submitted)
+        code = int(marker["code"])
+        state = "done" if code == 0 else ("cancelled" if os.path.isfile(os.path.join(self.home, job_id, CANCEL_MARKER)) else "failed")
+        return state, (None if finished is None else float(finished) - submitted)
 
     def status(self, job_id: str) -> dict[str, Any]:
         folder, meta, (state, elapsed), tail = os.path.join(self.home, job_id), self._meta(job_id), self._state(job_id), ""
-        skip = {"job.json", "exit.json", "stdout.txt", "stderr.txt"}
+        skip = {"job.json", "exit.json", "stdout.txt", "stderr.txt", CANCEL_MARKER}
         files = sorted(os.path.join(folder, n) for n in os.listdir(folder) if n not in skip) if os.path.isdir(folder) else []
         for name in ("stderr.txt", "stdout.txt"):
             if os.path.isfile(p := os.path.join(folder, name)):
@@ -331,10 +337,17 @@ class Jobs:
         return {"id": job_id, "state": state, "label": meta.get("label", ""), "command": meta.get("command", ""), "elapsed": None if elapsed is None else round(elapsed, 1), "folder": folder, "files": files, "tail": tail}
 
     def cancel(self, job_id: str) -> dict[str, Any]:
+        """Stop a running job and every process it started; it then reads as ``cancelled``, not ``failed``."""
         with self._lock:
             proc = self._procs.get(job_id)
         if proc is not None and proc.poll() is None:
-            proc.terminate()
+            _write_json(os.path.join(self.home, job_id, CANCEL_MARKER), {"cancelled": time.time()})
+            try:
+                if os.name != "posix":
+                    raise ProcessLookupError
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                proc.terminate()
         return self.status(job_id)
 
     def ids(self) -> list[str]:
@@ -1543,7 +1556,7 @@ def _trend(params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(series.index, pd.DatetimeIndex):
             raise ValueError("monthly aggregation needs a datetime index")
         series = series.resample("ME").mean().dropna()
-    kw = {**_pick_opts(params, (("seasonal_period", None, int), ("block_length", None, int), ("n_bootstrap", None, int), ("seed", None, int))), **({"replicate_estimator": str(params["estimator"])} if params.get("estimator") else {}), **({"bootstrap_scheme": str(params["bootstrap_scheme"])} if params.get("bootstrap_scheme") else {})}
+    kw = {**_pick_opts(params, (("seasonal_period", None, lambda v: "auto" if str(v).strip().lower() == "auto" else int(v)), ("block_length", None, int), ("n_bootstrap", None, int), ("seed", None, int))), **({"replicate_estimator": str(params["estimator"])} if params.get("estimator") else {}), **({"bootstrap_scheme": str(params["bootstrap_scheme"])} if params.get("bootstrap_scheme") else {})}
     res = nm.trend(series, name=column, **kw)
     slope, bl, bh = res.slope, res.boot_ci_low, res.boot_ci_high
     low, high, src = (bl * 365.25, bh * 365.25, "bootstrap") if slope.slope_per_year is not None and bl is not None and bh is not None else (slope.ci_low_per_year, slope.ci_high_per_year, "theil-sen")
