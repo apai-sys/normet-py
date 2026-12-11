@@ -518,6 +518,13 @@ def _canonical_zero(value: float) -> float:
     return value + 0.0
 
 
+def _auto_backend() -> str:
+    """``"rust"`` when the compiled extension loads, else ``"python"`` (same numbers either way)."""
+    from ..core.rust_accel import load_rust
+
+    return "rust" if load_rust() is not None else "python"
+
+
 def _theil_sen_rust(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
     from ..utils._rust import rust_core
 
@@ -872,7 +879,10 @@ def _segment_theil_sen(
     xtime: np.ndarray, y: np.ndarray, i: int, j: int, *, positional: bool
 ) -> TrendSlope:
     stats = require_scipy_stats()
-    if j - i > _THEIL_SEN_LARGE:
+    if _auto_backend() == "rust":
+        # Bit-identical to theilslopes below the switch and to _theil_sen_large above.
+        slope, ci_low, ci_high = _theil_sen_rust(xtime[i:j], y[i:j])
+    elif j - i > _THEIL_SEN_LARGE:
         slope, ci_low, ci_high = _theil_sen_large(xtime[i:j], y[i:j], stats)
     else:
         res = stats.theilslopes(y[i:j], xtime[i:j])
@@ -943,7 +953,11 @@ def detect_trend_breaks(
             f"No split passed the BIC gate; the record is one regime. The search's best candidate cut is recorded "
             f"(best_break={_fmt_index(result.best_break)}, best_split_pct={result.best_split_pct:.1f})."
         )
-        result.segments, result.starts, result.ends = [theil_sen(s)], [x.index[0]], [x.index[-1]]
+        result.segments, result.starts, result.ends = (
+            [theil_sen(s, backend=_auto_backend())],
+            [x.index[0]],
+            [x.index[-1]],
+        )
         return result
 
     bl = max(
@@ -986,7 +1000,11 @@ def detect_trend_breaks(
             f"but the same search on {int(n_bootstrap)} block-bootstrapped resamples reaches an improvement at least "
             f"that large with p={p:.3g} >= alpha={alpha}: one regime reported, no break claimed."
         )
-        result.segments, result.starts, result.ends = [theil_sen(s)], [x.index[0]], [x.index[-1]]
+        result.segments, result.starts, result.ends = (
+            [theil_sen(s, backend=_auto_backend())],
+            [x.index[0]],
+            [x.index[-1]],
+        )
         return result
 
     result.n_segments = k
@@ -1024,12 +1042,10 @@ def trend(
     if x.size < 15:
         raise DataError(f"trend() needs at least 15 observed values, got {x.size}.")
 
-    from ..core.rust_accel import load_rust
-
     test = mann_kendall(s, seasonal_period=seasonal_period)
     slope = theil_sen(
         s,
-        backend="rust" if load_rust() is not None else "python",
+        backend=_auto_backend(),
         seasonal_period=test.n_periods if test.seasonal else None,
     )
     xtime, y = _time_grid(s, x, positional), x.to_numpy()

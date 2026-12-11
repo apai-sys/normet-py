@@ -145,6 +145,30 @@ def _mcnnm_core(
 ) -> np.ndarray:
     """Soft-Impute MC-NNM with optional two-way fixed effects returning completed ``L + FE``."""
     T, N = Y_full.shape
+    if max_rank is None or not 0 < int(max_rank) < min(T, N):
+        from ..core.rust_accel import rust_mcnnm_core
+
+        fast = rust_mcnnm_core(
+            Y_full,
+            M_obs,
+            lam,
+            max_iter=max_iter,
+            tol=tol,
+            with_unit_fe=with_unit_fe,
+            with_time_fe=with_time_fe,
+        )
+        if fast is not None:
+            fitted, last_iter, converged, last_diff = fast
+            if converged:
+                log.debug("MC-NNM converged at iter %d (diff=%.2e)", last_iter, last_diff)
+            else:
+                log.warning(
+                    "MC-NNM did not converge in %d iterations (last diff=%.2e).",
+                    max_iter,
+                    last_diff,
+                )
+            return fitted
+
     unit_fe, time_fe, L = np.zeros(N), np.zeros(T), np.zeros((T, N))
 
     def _fe_mat() -> np.ndarray:

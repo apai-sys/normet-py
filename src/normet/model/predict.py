@@ -15,6 +15,10 @@ from ..utils.logging import get_logger
 
 log = get_logger(__name__)
 
+#: Rows from which :func:`ml_predict` tries the Rust tree kernel (bit-identical for
+#: LightGBM gbdt/dart); below it the one-off tree extraction would not pay off.
+_RUST_PREDICT_MIN_ROWS = 2_000
+
 
 def ml_predict(
     model: Any,
@@ -60,6 +64,17 @@ def ml_predict(
         if num_threads is not None and model_type == "lightgbm"
         else {}
     )
+
+    if n_rows >= _RUST_PREDICT_MIN_ROWS and isinstance(X, pd.DataFrame):
+        from ..core.rust_accel import rust_tree_predict
+
+        fast = rust_tree_predict(
+            model,
+            X,
+            lambda part: np.asarray(model.predict(part, **pkw), dtype=float).reshape(-1),
+        )
+        if fast is not None:
+            return fast
 
     try:
         default_cs = max(1_000, (256 * 1024**2) // (max(1, X.shape[1]) * 8))

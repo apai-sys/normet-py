@@ -71,8 +71,10 @@ def _safe_theil_sen_per_year(series: pd.Series) -> float:
     clean = pd.to_numeric(series, errors="coerce").dropna()
     if len(clean) < 10:
         return float("nan")
+    from .trend import _auto_backend
+
     try:
-        res = theil_sen(clean)
+        res = theil_sen(clean, backend=_auto_backend())
     except Exception:
         return float("nan")
     per_year = res.slope_per_year

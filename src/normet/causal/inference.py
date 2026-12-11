@@ -279,11 +279,32 @@ def conformal_inference(
         )
         return syn_null["effect"].reindex(dates_all).to_numpy(dtype=float)
 
+    from ..core.rust_accel import rust_perm_stats
+
+    iid_idx: np.ndarray | None = None
+
+    def _iid_idx() -> np.ndarray:
+        nonlocal iid_idx
+        if iid_idx is None:
+            iid_idx = np.stack([p_idx[post_pos] for p_idx in iid_perms or []])
+        return iid_idx
+
     def _eval_null(tau_0: float) -> tuple[float, np.ndarray]:
         u = _refit_null_residuals(tau_0)
         s_obs = _stat_value(u[post_pos], stat_mode, q_norm)
         if not np.isfinite(s_obs):
             return float("nan"), u
+        fast = rust_perm_stats(
+            u,
+            post_pos,
+            lp=stat_mode == "lp",
+            q=float(q_norm),
+            shifts=shifts if perm_mode == "circular" else None,
+            idx=None if perm_mode == "circular" else _iid_idx,
+        )
+        if fast is not None:
+            fin = fast[np.isfinite(fast)]
+            return (float(np.mean(fin >= (s_obs - 1e-12))) if fin.size else float("nan")), u
         n_items = int(shifts.size) if perm_mode == "circular" else len(iid_perms or [])
         stats_arr, chunk = (
             np.empty(n_items, dtype=float),

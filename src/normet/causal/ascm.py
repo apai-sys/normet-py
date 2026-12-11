@@ -22,6 +22,28 @@ log = get_logger(__name__)
 __all__ = ["scm_ascm"]
 
 
+def _ridge_deltas(Xc: np.ndarray, b: np.ndarray, lams: np.ndarray) -> np.ndarray | None:
+    """``(Xc Xc^T + lam I)^{-1} Xc b`` for every ``lam`` from one Gram eigendecomposition.
+
+    Equals the SVD form ``U diag(s / (s^2 + lam)) V^T b`` for ``lam > 0``. Uses
+    the Rust ``gram_eigh`` kernel and returns ``None`` (caller keeps the SVD)
+    without it, or when some ``lam`` is below ``1e-8 * s_max^2``, where the
+    Gram route's ``eps * s_max^2 / lam`` relative error would show.
+    """
+    from ..core.rust_accel import rust_gram_eigh
+
+    lams = np.asarray(lams, dtype=float)
+    if lams.size == 0 or not np.all(np.isfinite(lams)) or (spec := rust_gram_eigh(Xc)) is None:
+        return None
+    evals, evecs, rows_side = spec
+    if evals.size == 0 or float(lams.min()) <= 1e-8 * max(float(evals[-1]), 0.0):
+        return None
+    inv = 1.0 / (np.maximum(evals, 0.0)[None, :] + lams[:, None])
+    if rows_side:
+        return (inv * (evecs.T @ (Xc @ b))[None, :]) @ evecs.T
+    return (inv * (evecs.T @ b)[None, :]) @ (Xc @ evecs).T
+
+
 def _aug_weights_from_svd(
     X0: np.ndarray, x1: np.ndarray, w_scm: np.ndarray, lam: float
 ) -> np.ndarray:
@@ -30,6 +52,9 @@ def _aug_weights_from_svd(
         return w_scm.copy()
     x_mean = X0.mean(axis=0)
     Xc = X0 - x_mean
+    fast = _ridge_deltas(Xc, (x1 - x_mean) - Xc.T @ w_scm, np.array([float(lam)]))
+    if fast is not None:
+        return (w_scm + fast[0]).astype(float)
     U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
     if s.size == 0:
         return w_scm.copy()
@@ -125,8 +150,14 @@ def scm_ascm(
         lam_sel, cv_series = float(ridge_lambda), pd.Series(dtype=float, name="cv_mse")
     else:
         if lambda_grid is None:
-            s_vals = np.linalg.svd(X0_full - X0_full.mean(axis=0), compute_uv=False)
-            s2_max = float(s_vals[0] ** 2) if s_vals.size else 0.0
+            from ..core.rust_accel import rust_gram_eigh
+
+            Xc_full = X0_full - X0_full.mean(axis=0)
+            if (spec_full := rust_gram_eigh(Xc_full)) is not None:
+                s2_max = max(float(spec_full[0][-1]), 0.0) if spec_full[0].size else 0.0
+            else:
+                s_vals = np.linalg.svd(Xc_full, compute_uv=False)
+                s2_max = float(s_vals[0] ** 2) if s_vals.size else 0.0
             grid = (
                 np.r_[np.geomspace(1e-3 * s2_max, 1e3 * s2_max, 24), np.inf]
                 if s2_max > 0.0
@@ -161,15 +192,21 @@ def scm_ascm(
                 w_base_k = solve_simplex_weights_fast(sX_k, sy_k, l2_penalty=float(scm_l2_penalty))
                 X0_k_mean = X0_k.mean(axis=0)
                 Xc_k = X0_k - X0_k_mean
-                U_k, s_k, Vt_k = np.linalg.svd(Xc_k, full_matrices=False)
-                Vt_imb_k = (
-                    Vt_k @ ((x1_k - X0_k_mean) - Xc_k.T @ w_base_k)
-                    if s_k.size
-                    else np.empty(0, dtype=float)
-                )
+                imb_k = (x1_k - X0_k_mean) - Xc_k.T @ w_base_k
+                finite_lams = np.isfinite(grid)
+                deltas_k = _ridge_deltas(Xc_k, imb_k, grid[finite_lams])
+                if deltas_k is None:
+                    U_k, s_k, Vt_k = np.linalg.svd(Xc_k, full_matrices=False)
+                    Vt_imb_k = Vt_k @ imb_k if s_k.size else np.empty(0, dtype=float)
+                else:
+                    delta_rows = np.cumsum(finite_lams) - 1
                 Y0_val, y1_val = Y0_pre[val_idx], y1_pre[val_idx]
                 for li, lam_cand in enumerate(grid):
-                    if np.isinf(lam_cand) or s_k.size == 0:
+                    if np.isinf(lam_cand):
+                        w_cand = w_base_k
+                    elif deltas_k is not None:
+                        w_cand = w_base_k + deltas_k[delta_rows[li]]
+                    elif s_k.size == 0:
                         w_cand = w_base_k
                     else:
                         w_cand = w_base_k + U_k @ (

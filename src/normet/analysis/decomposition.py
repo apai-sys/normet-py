@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import numbers
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -385,6 +387,80 @@ def _compute_interaction_indices(
     return main_effects, pairwise
 
 
+def _exact_shapley_planned(k: int, n_permutations: int | None) -> bool:
+    """Whether Shapley attribution over ``k`` players visits all ``2**k`` coalitions."""
+    if n_permutations is None:
+        return True
+    return (n_permutations + n_permutations % 2) * max(k - 1, 1) + 2 >= 2**k
+
+
+def _planned_coalitions(k: int, method: str, n_permutations: int | None) -> list[frozenset[int]]:
+    """Coalitions (fixed players) :func:`_attribute_core` will evaluate, when known upfront.
+
+    Sequential attribution visits the nested prefixes, exact Shapley every subset;
+    sampled Shapley draws its orders at run time, so it returns ``[]``.
+    """
+    if method == "sequential":
+        return [frozenset(range(i)) for i in range(k + 1)]
+    if method == "shapley" and _exact_shapley_planned(k, n_permutations):
+        # Outer loop over the two leading (most important, most widely split) players,
+        # so batches that fix them still share most per-tree work in the kernel.
+        lead, rest = list(range(min(2, k))), list(range(min(2, k), k))
+        return [
+            frozenset(a for a, on in zip(lead, hi_bits, strict=True) if on)
+            | frozenset(r for j, r in enumerate(rest) if lo >> j & 1)
+            for hi_bits in itertools.product((False, True), repeat=len(lead))
+            for lo in range(2 ** len(rest))
+        ]
+    return []
+
+
+def _prefetch_coalitions(
+    ens: Any,
+    x_mat: np.ndarray,
+    w_mat: np.ndarray,
+    players: list[_Player],
+    method: str,
+    n_permutations: int | None,
+) -> dict[frozenset[str], np.ndarray]:
+    """Evaluate every coalition :func:`_attribute_core` will ask for in batched kernel calls.
+
+    Keys are the resampled feature sets. The multi-mask kernel shares each tree's
+    marginalisation across masks and returns the same bits as one call per mask.
+    Batches keep memory near 64 MB, and plans of 64+ coalitions run in four so
+    progress moves over the first 95% of the span (the attribution loop then
+    fills the last 5%). Returns ``{}`` when the
+    coalitions are not known in advance or the kernel is unavailable.
+    """
+    from ..core.rust_accel import rust_exact_normalise_multi
+
+    coalitions = _planned_coalitions(len(players), method, n_permutations)
+    if len(coalitions) < 2:
+        return {}
+    fnames = list(ens.feature_names)
+    resamples = [
+        frozenset(f for i, (_, feats) in enumerate(players) if i not in fixed for f in feats)
+        for fixed in coalitions
+    ]
+    masks = np.array([[1 if c in r else 0 for c in fnames] for r in resamples], dtype=np.uint8)
+    n_rows = max(len(x_mat), 1)
+    # A few batches give the progress bar steps on large plans; small plans run in one
+    # call so every mask shares the per-tree work.
+    n_batches = max(-(-len(coalitions) * n_rows // 8_000_000), 4 if len(coalitions) >= 64 else 1)
+    bounds = np.linspace(0, len(coalitions), n_batches + 1).astype(int)
+    out: dict[frozenset[str], np.ndarray] = {}
+    for b, (lo, hi) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+        if hi <= lo:
+            continue
+        raw = rust_exact_normalise_multi(ens, x_mat, w_mat, masks[lo:hi])
+        if raw is None:
+            return {}
+        for r, row in zip(resamples[lo:hi], raw.reshape(hi - lo, -1), strict=True):
+            out[r] = row
+        progress.report(b + 1, n_batches / 0.95)
+    return out
+
+
 def _attribute_core(
     players: list[_Player],
     value_of: Callable[[list[str]], np.ndarray],
@@ -401,8 +477,9 @@ def _attribute_core(
     if (
         method == "shapley"
         and n_permutations is not None
-        and (n_orders := n_permutations + n_permutations % 2) * max(k - 1, 1) + 2 >= 2**k
+        and _exact_shapley_planned(k, n_permutations)
     ):
+        n_orders = n_permutations + n_permutations % 2
         (log.info if verbose else log.debug)(
             "%d sampled orders >= 2**%d; computing exact Shapley.", n_orders, k
         )
@@ -1557,6 +1634,7 @@ def _run_met_attribution(
     )
     rust_ctx = _try_rust_prep(model, df_work, cfg) if base_fast_ok else None
     value_of: Callable[[list[str]], np.ndarray]
+    attribution_span: contextlib.AbstractContextManager[Any] = contextlib.nullcontext()
     if rust_ctx is not None:
         from ..core.rust_accel import rust_exact_normalise
 
@@ -1565,17 +1643,25 @@ def _run_met_attribution(
             df_work["date"].to_numpy()
         )
         fnames = ens.feature_names
+        prefetched = _prefetch_coalitions(ens, x_mat, w_mat, players, method, cfg.n_permutations)
+        if prefetched:
+            attribution_span = progress.part(19, 20)
 
         def value_of(resample: list[str]) -> np.ndarray:
             rset = set(resample)
+            raw_v = prefetched.pop(frozenset(rset), None)
             if (
-                raw_v := rust_exact_normalise(
-                    ens,
-                    x_mat,
-                    w_mat,
-                    np.array([1 if c in rset else 0 for c in fnames], dtype=np.uint8),
+                raw_v is None
+                and (
+                    raw_v := rust_exact_normalise(
+                        ens,
+                        x_mat,
+                        w_mat,
+                        np.array([1 if c in rset else 0 for c in fnames], dtype=np.uint8),
+                    )
                 )
-            ) is None:
+                is None
+            ):
                 raise RuntimeError("normet_rust unavailable")
             return _align_date_values(
                 raw_v,
@@ -1622,14 +1708,15 @@ def _run_met_attribution(
             point, draws = _output_scale(raw.mean(axis=1)), _output_scale(raw)
             return draws + (point - draws.mean(axis=1))[:, None]
 
-    raw_emi, raw_contribs, raw_values, perm_se = _attribute_core(
-        players,
-        value_of,
-        method=method,
-        n_permutations=cfg.n_permutations,
-        seed=cfg.seed,
-        verbose=cfg.verbose,
-    )
+    with attribution_span:
+        raw_emi, raw_contribs, raw_values, perm_se = _attribute_core(
+            players,
+            value_of,
+            method=method,
+            n_permutations=cfg.n_permutations,
+            seed=cfg.seed,
+            verbose=cfg.verbose,
+        )
     mean_values = {s: _mean_series(v) for s, v in raw_values.items()}
     mean_contribs = {name: _mean_series(arr) for name, arr in raw_contribs.items()}
     uncertainty_cols: dict[str, np.ndarray] | None = None

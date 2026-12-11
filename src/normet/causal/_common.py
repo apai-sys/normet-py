@@ -31,6 +31,60 @@ __all__ = [
 ]
 
 
+def _pivot_mean_fast(
+    df: pd.DataFrame, date_col: str, unit_col: str, outcome_col: str
+) -> pd.DataFrame | None:
+    """``pivot_table(index=date, columns=unit, values=outcome, aggfunc="mean").sort_index()``.
+
+    Same frame, bit for bit, without the groupby/unstack round trip, when every
+    (date, unit) cell holds at most one non-NaN value. Keys come from
+    ``pd.factorize(sort=True)``, the factorisation groupby itself uses; NaN
+    values and NaN keys drop out, so all-NaN dates and units vanish as with
+    ``dropna=True``; ``+ 0.0`` maps ``-0.0`` to ``0.0`` as the group mean's
+    zero-initialised sum does. Returns ``None`` (use ``pivot_table``) for
+    repeated cells, whose mean pandas sums with Kahan compensation, and for
+    categorical keys or non-numpy numeric values.
+    """
+    dates, units, vals = df[date_col], df[unit_col], df[outcome_col]
+    if isinstance(dates.dtype, pd.CategoricalDtype) or isinstance(units.dtype, pd.CategoricalDtype):
+        return None
+    if not isinstance(vals.dtype, np.dtype) or vals.dtype.kind not in "fiu":
+        return None
+    v = vals.to_numpy(dtype=float)
+    # Factorise whole columns (NaN keys -> -1) rather than masked copies: object
+    # string keys (pandas 2) cost one hashing pass instead of isna + copy + hash.
+    d_all, d_uniq_all = pd.factorize(dates, sort=True)
+    u_all, u_uniq_all = pd.factorize(units, sort=True)
+    keep = ~np.isnan(v) & (d_all >= 0) & (u_all >= 0)
+    if not keep.any():
+        return None
+    # Keep only keys with a non-NaN value; sorted order survives the subset.
+    used_d = np.zeros(len(d_uniq_all), dtype=bool)
+    used_d[d_all[keep]] = True
+    used_u = np.zeros(len(u_uniq_all), dtype=bool)
+    used_u[u_all[keep]] = True
+    d_codes = (np.cumsum(used_d) - 1)[d_all[keep]]
+    u_codes = (np.cumsum(used_u) - 1)[u_all[keep]]
+    d_uniq, u_uniq = d_uniq_all[used_d], u_uniq_all[used_u]
+    n_d, n_u = len(d_uniq), len(u_uniq)
+    flat = d_codes.astype(np.int64) * n_u + u_codes
+    if np.bincount(flat, minlength=n_d * n_u).max() > 1:
+        return None
+    grid = np.full(n_d * n_u, np.nan)
+    grid[flat] = v[keep] + 0.0
+
+    def _level(uniq: pd.Index, name: str) -> pd.Index:
+        # pivot_table's unstacked levels infer object keys (ints -> int64, ...).
+        idx = pd.Index(uniq, name=name)
+        return idx.infer_objects() if idx.dtype == object else idx
+
+    return pd.DataFrame(
+        grid.reshape(n_d, n_u),
+        index=_level(d_uniq, date_col),
+        columns=_level(u_uniq, unit_col),
+    )
+
+
 def pivot_panel(
     df: pd.DataFrame,
     *,
@@ -42,19 +96,21 @@ def pivot_panel(
     parse_dates: bool = True,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Reshape a long panel to wide (rows=date, cols=unit) and resolve valid donors."""
-    df = df.copy()
     if parse_dates:
         if date_col not in df.columns:
             raise ValueError(f"`date_col` '{date_col}' not found in df.")
+        df = df.copy()
         df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
         if df[date_col].isna().any():
             raise ValueError(
                 f"{int(df[date_col].isna().sum())} rows have invalid {date_col} values."
             )
 
-    panel = df.pivot_table(
-        index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean"
-    ).sort_index()
+    panel = _pivot_mean_fast(df, date_col, unit_col, outcome_col)
+    if panel is None:
+        panel = df.pivot_table(
+            index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean"
+        ).sort_index()
     if treated_unit not in panel.columns:
         raise ValueError(f"Treated unit '{treated_unit}' not in panel.")
     if donors is None:
@@ -81,7 +137,8 @@ def _parse_and_pivot(
     d = df.copy()
     if date_col not in d.columns:
         raise ValueError(f"`date_col` '{date_col}' not found in df.")
-    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
+    if not pd.api.types.is_datetime64_any_dtype(d[date_col]):
+        d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     if d[date_col].isna().any():
         raise ValueError(f"{int(d[date_col].isna().sum())} rows have invalid {date_col} values.")
     panel, resolved = pivot_panel(
@@ -260,6 +317,11 @@ def solve_simplex_weights_fast(
         raise ValueError("Design matrix X has zero columns.")
     if J == 1:
         return np.array([1.0], dtype=float)
+
+    from ..core.rust_accel import rust_simplex_weights
+
+    if (fast := rust_simplex_weights(X_arr, y_arr, lam2, max_iter, tol)) is not None:
+        return fast
 
     s_vals = np.linalg.svd(X_arr, compute_uv=False)
     lip = 2.0 * ((float(s_vals[0] ** 2) if s_vals.size else 0.0) + lam2)

@@ -561,6 +561,42 @@ def _solve_centered_ridge(
     return y_mean - float(f_mean @ beta), beta
 
 
+def _ridge_batch(
+    F: np.ndarray,
+    y: np.ndarray,
+    row_sets: list[np.ndarray],
+    alphas: Sequence[float],
+    non_negative: bool,
+    *,
+    center: bool,
+    spatial_reg: np.ndarray | None = None,
+) -> list[tuple[float, np.ndarray]]:
+    """Solve ``(b0, beta)`` on each row subset: one Rust batch, scipy/numpy per declined task."""
+    from ..core.rust_accel import rust_ridge_batch
+
+    has_reg = spatial_reg is not None and spatial_reg.size > 0
+    fast = rust_ridge_batch(
+        F,
+        y,
+        row_sets,
+        np.asarray(alphas, dtype=float),
+        non_negative=non_negative,
+        center=center,
+        spatial_gram=spatial_reg.T @ spatial_reg if has_reg else None,  # type: ignore[union-attr]
+    )
+    out: list[tuple[float, np.ndarray]] = []
+    for k, (idx, a) in enumerate(zip(row_sets, alphas, strict=True)):
+        if fast is not None and fast[2][k]:
+            out.append((float(fast[1][k]), fast[0][k]))
+        elif center:
+            out.append(_solve_centered_ridge(F[idx], y[idx], float(a), non_negative))
+        else:
+            out.append(
+                (0.0, _solve_joint_centered(F[idx], y[idx], float(a), non_negative, spatial_reg))
+            )
+    return out
+
+
 def _resolve_alpha_candidates(
     alpha: float | Sequence[float] | str, F_scale: np.ndarray
 ) -> np.ndarray:
@@ -595,9 +631,9 @@ def _select_alpha_blocked_cv(
     if n < 2 * n_folds:
         return float(alphas[len(alphas) // 2])
     splits = np.array_split(np.arange(n), n_folds)
-    best_alpha, best_mse = float(alphas[0]), np.inf
-    for a in alphas:
-        sq_errs = []
+    tasks: list[tuple[int, np.ndarray]] = []
+    row_sets: list[np.ndarray] = []
+    for ai in range(len(alphas)):
         for val_idx in splits:
             if val_idx.size == 0:
                 continue
@@ -605,20 +641,30 @@ def _select_alpha_blocked_cv(
             mask[val_idx] = False
             if mask.sum() <= p:
                 continue
-            if precentered:
-                b = _solve_joint_centered(F[mask], y[mask], float(a), non_negative, spatial_reg)
-                pred = F[val_idx] @ b
-            else:
-                b0, b = _solve_centered_ridge(F[mask], y[mask], float(a), non_negative)
-                pred = b0 + F[val_idx] @ b
-            sq_errs.append((y[val_idx] - pred) ** 2)
-        if sq_errs and (mse := float(np.mean(np.concatenate(sq_errs)))) < best_mse:
+            tasks.append((ai, val_idx))
+            row_sets.append(np.flatnonzero(mask))
+    fits = _ridge_batch(
+        F,
+        y,
+        row_sets,
+        [float(alphas[ai]) for ai, _ in tasks],
+        non_negative,
+        center=not precentered,
+        spatial_reg=spatial_reg if precentered else None,
+    )
+    sq_errs: list[list[np.ndarray]] = [[] for _ in alphas]
+    for (ai, val_idx), (b0, b) in zip(tasks, fits, strict=True):
+        pred = F[val_idx] @ b if precentered else b0 + F[val_idx] @ b
+        sq_errs[ai].append((y[val_idx] - pred) ** 2)
+    best_alpha, best_mse = float(alphas[0]), np.inf
+    for ai, a in enumerate(alphas):
+        if sq_errs[ai] and (mse := float(np.mean(np.concatenate(sq_errs[ai])))) < best_mse:
             best_mse, best_alpha = mse, float(a)
     return best_alpha
 
 
 def _bootstrap_beta_ci(
-    fit_fn: Callable[[np.ndarray], np.ndarray],
+    fit_batch: Callable[[list[np.ndarray]], np.ndarray],
     n: int,
     p: int,
     n_bootstrap: int,
@@ -630,12 +676,12 @@ def _bootstrap_beta_ci(
     L = min(n, max(1, int(block_length) if block_length is not None else round(n ** (1.0 / 3.0))))
     max_start, n_draws = max(1, n - L + 1), int(np.ceil(n / L))
     rng = np.random.default_rng(int(seed))
-    boot_betas = np.empty((int(n_bootstrap), p), dtype=float)
-    for b_i in range(int(n_bootstrap)):
-        idx = np.concatenate(
-            [np.arange(s, s + L) for s in rng.integers(0, max_start, size=n_draws)]
-        )[:n]
-        boot_betas[b_i] = fit_fn(idx)
+    offsets = np.arange(L)
+    idx_list = [
+        (rng.integers(0, max_start, size=n_draws)[:, None] + offsets).ravel()[:n]
+        for _ in range(int(n_bootstrap))
+    ]
+    boot_betas = np.asarray(fit_batch(idx_list), dtype=float).reshape(int(n_bootstrap), p)
     return np.percentile(boot_betas, 2.5, axis=0), np.percentile(boot_betas, 97.5, axis=0)
 
 
@@ -728,7 +774,14 @@ def invert_source_footprints(
     pred = beta0 + F @ beta
     r2, rmse = _r2_rmse(y, pred)
     ci_lo, ci_hi = _bootstrap_beta_ci(
-        lambda idx: _solve_centered_ridge(F[idx], y[idx], chosen_alpha, non_negative)[1],
+        lambda idx_list: np.vstack(
+            [
+                b
+                for _, b in _ridge_batch(
+                    F, y, idx_list, [chosen_alpha] * len(idx_list), non_negative, center=True
+                )
+            ]
+        ),
         n,
         p,
         n_bootstrap,
@@ -757,21 +810,26 @@ def invert_source_footprints(
         )
         t_idx, t_cur, t_last = joined.index, joined.index[0], joined.index[-1]
         win_rows: list[dict[str, Any]] = []
+        windows: list[tuple[pd.Timestamp, np.ndarray]] = []
         while t_cur + win_td <= t_last + pd.Timedelta(seconds=1):
             w_mask = (t_idx >= t_cur) & (t_idx < t_cur + win_td)
             if int(w_mask.sum()) >= int(min_window_obs) and np.max(np.std(F[w_mask], axis=0)) > 0.0:
-                b0_w, b_w = _solve_centered_ridge(F[w_mask], y[w_mask], chosen_alpha, non_negative)
-                r2_w, _ = _r2_rmse(y[w_mask], b0_w + F[w_mask] @ b_w)
-                win_rows.append(
-                    {
-                        "date": t_cur + win_td / 2,
-                        "n_obs": int(w_mask.sum()),
-                        "intercept": float(b0_w),
-                        "r2": r2_w,
-                        **{name: float(b_w[j]) for j, name in enumerate(display_names)},
-                    }
-                )
+                windows.append((t_cur, np.flatnonzero(w_mask)))
             t_cur += step_td
+        win_fits = _ridge_batch(
+            F, y, [w for _, w in windows], [chosen_alpha] * len(windows), non_negative, center=True
+        )
+        for (t_w, w_idx), (b0_w, b_w) in zip(windows, win_fits, strict=True):
+            r2_w, _ = _r2_rmse(y[w_idx], b0_w + F[w_idx] @ b_w)
+            win_rows.append(
+                {
+                    "date": t_w + win_td / 2,
+                    "n_obs": int(w_idx.size),
+                    "intercept": float(b0_w),
+                    "r2": r2_w,
+                    **{name: float(b_w[j]) for j, name in enumerate(display_names)},
+                }
+            )
         if win_rows:
             rolling_df = pd.DataFrame(win_rows).set_index("date").sort_index()
 
@@ -933,8 +991,19 @@ def invert_multisite_footprints(
 
     r2_all, rmse_all = _r2_rmse(y_all, pred_all)
     ci_lo, ci_hi = _bootstrap_beta_ci(
-        lambda idx: _solve_joint_centered(
-            Fc_ord[idx], yc_ord[idx], chosen_alpha, non_negative, spatial_reg
+        lambda idx_list: np.vstack(
+            [
+                b
+                for _, b in _ridge_batch(
+                    Fc_ord,
+                    yc_ord,
+                    idx_list,
+                    [chosen_alpha] * len(idx_list),
+                    non_negative,
+                    center=False,
+                    spatial_reg=spatial_reg,
+                )
+            ]
         ),
         n_tot,
         p,

@@ -9,7 +9,16 @@ Provides a single unified entry point for all Safe-Rust kernels built from
 - Fast parallel flat-tree batch & resampled prediction (``batch_tree_predict``,
   ``batch_tree_predict_resampled``);
 - Exact $O(n \\log n)$ Mann-Kendall $S$, prefix-sum parallel block bootstrap OLS,
-  exact Euclidean kNN, and 1D RTS Kalman smoothing.
+  exact Euclidean kNN, and 1D RTS Kalman smoothing;
+- Synthetic-control kernels whose dense products run on Apple Accelerate (the AMX
+  matrix coprocessor on Apple Silicon; ``matrixmultiply`` elsewhere): the MC-NNM
+  Soft-Impute loop (``mcnnm_core``), augmented-ridge LOO selection
+  (``ridge_loo_augment``) and FISTA simplex weights (``simplex_weights_fista``);
+- Batched (non-negative) ridge solves for the footprint inversions' CV,
+  bootstrap and rolling windows (``ridge_batch``), and conformal inference's
+  circular-shift / permutation statistics (``perm_stats``);
+- Shorter-side Gram eigendecompositions (``gram_eigh``) that replace ASCM's
+  per-fold SVDs.
 
 Every function degrades cleanly to ``None`` when the compiled extension is
 absent or when a model carries non-numeric/categorical splits, keeping the
@@ -18,6 +27,7 @@ pure-Python fallback 100% functional.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,6 +74,13 @@ class CompiledTreeEnsemble:
     feature_names: tuple[str, ...]
     native_nan: bool = False
     prepare_fn: Any = None
+    #: Plain sums of leaf values in tree order, as the source model predicts (LightGBM
+    #: gbdt/dart), so :func:`rust_tree_predict` may stand in for its ``predict``.
+    bitwise_predict: bool = False
+    #: The source model's own ``predict`` when the feature encoding is reproduced here
+    #: rather than owned by the model (FLAML / scikit-learn LightGBM wrappers):
+    #: :meth:`prepare_matrix` then checks a probe of rows against it on every call.
+    reference_predict: Any = None
 
     def prepare_matrix(self, frame: pd.DataFrame) -> np.ndarray | None:
         """Extract contiguous float64 matrix matching the model's exact feature order & encoding."""
@@ -73,10 +90,12 @@ class CompiledTreeEnsemble:
         if self.prepare_fn is not None:
             try:
                 arr = np.asarray(self.prepare_fn(frame), dtype=np.float64)
-                if arr.ndim == 2 and arr.shape[1] == len(cols):
-                    return np.ascontiguousarray(arr, dtype=np.float64)
+                if arr.ndim == 2 and arr.shape[1] == len(cols) and arr.shape[0] == len(frame):
+                    arr = np.ascontiguousarray(arr, dtype=np.float64)
+                    return arr if self._encoding_verified(frame, arr) else None
             except Exception:
                 return None
+            return None
         try:
             arr = frame[cols].to_numpy(dtype=np.float64, copy=True)
         except (TypeError, ValueError):
@@ -87,6 +106,76 @@ class CompiledTreeEnsemble:
             arr[~np.isfinite(arr)] = 0.0
         return np.ascontiguousarray(arr, dtype=np.float64)
 
+    def _encoding_verified(self, frame: pd.DataFrame, arr: np.ndarray) -> bool:
+        """Probe rows predict bit for bit as ``reference_predict`` does (``True`` if unset)."""
+        if self.reference_predict is None:
+            return True
+        rs = load_rust()
+        if rs is None or len(arr) == 0:
+            return rs is not None
+        with_missing = np.flatnonzero(~np.isfinite(arr).all(axis=1))[:64]
+        probe = np.unique(np.concatenate([np.arange(min(len(arr), 64)), with_missing]))
+        got = np.asarray(
+            rs.batch_tree_predict(
+                self.left,
+                self.right,
+                self.feature,
+                self.threshold,
+                self.default_left,
+                self.cat_mask,
+                self.value,
+                self.tree_roots,
+                self.tree_ends,
+                self.base_offset,
+                np.ascontiguousarray(arr[probe]),
+            ),
+            dtype=float,
+        )
+        try:
+            want = np.asarray(self.reference_predict(frame.iloc[probe]), dtype=float).reshape(-1)
+        except Exception:
+            return False
+        return bool(np.array_equal(got, want))
+
+
+def _first_not_none(*values: Any) -> Any:
+    """First argument that is not ``None`` (numpy arrays are never truth-tested)."""
+    return next((v for v in values if v is not None), None)
+
+
+def _lgb_pandas_encoder(
+    feature_names: list[str], pandas_categorical: list[list[Any]] | None, preprocess: Any = None
+) -> Any:
+    """Frame -> float64 matrix the way LightGBM's ``predict`` converts a DataFrame.
+
+    Categorical columns become codes over the training categories LightGBM stored
+    (``pandas_categorical``), unseen levels NaN; other columns are cast to float64.
+    ``preprocess`` (FLAML's own transform) runs first when given.
+    """
+
+    def prepare(frame: pd.DataFrame) -> np.ndarray:
+        X = preprocess(frame) if preprocess is not None else frame
+        X = X.reindex(columns=feature_names)
+        cat_cols = [c for c in feature_names if isinstance(X[c].dtype, pd.CategoricalDtype)]
+        levels = list(pandas_categorical or [])
+        if len(cat_cols) != len(levels):
+            raise ValueError("categorical columns do not match the booster's")
+        cats = dict(zip(cat_cols, levels, strict=True))
+        out = np.empty((len(X), len(feature_names)), dtype=np.float64)
+        for j, c in enumerate(feature_names):
+            col = X[c]
+            if c in cats:
+                if list(col.cat.categories) != list(cats[c]):
+                    col = col.cat.set_categories(cats[c])
+                codes = col.cat.codes.to_numpy().astype(np.float64)
+                codes[codes < 0] = np.nan
+                out[:, j] = codes
+            else:
+                out[:, j] = col.to_numpy(dtype=np.float64)
+        return out
+
+    return prepare
+
 
 def _extract_lgb_booster(
     booster: Any,
@@ -94,6 +183,7 @@ def _extract_lgb_booster(
     *,
     native_nan: bool,
     prepare_fn: Any = None,
+    reference_predict: Any = None,
 ) -> CompiledTreeEnsemble | None:
     """Compile a LightGBM Booster into flat SoA arrays (numeric & <=64-level categorical splits)."""
     dump = booster.dump_model()
@@ -108,6 +198,15 @@ def _extract_lgb_booster(
         return None
     tree_info = dump.get("tree_info") or []
     if not tree_info:
+        return None
+    # Random-forest boosting averages its trees and linear trees fit a model per
+    # leaf; the flat sum-of-leaf-values ensemble reproduces neither, so decline
+    # (callers then use LightGBM's own predict).
+    if dump.get("average_output") or int(dump.get("num_tree_per_iteration", 1) or 1) != 1:
+        return None
+    if any(
+        "leaf_coeff" in str(ti.get("tree_structure", "")) or ti.get("is_linear") for ti in tree_info
+    ):
         return None
 
     left: list[int] = []
@@ -194,6 +293,8 @@ def _extract_lgb_booster(
         base_offset=0.0,
         feature_names=tuple(str(c) for c in feature_names),
         native_nan=native_nan,
+        bitwise_predict=True,
+        reference_predict=reference_predict,
         prepare_fn=prepare_fn,
     )
 
@@ -283,19 +384,35 @@ def extract_tree_ensemble(model: Any) -> CompiledTreeEnsemble | None:
             # Unwrap FLAML AutoML -> inner estimator
             inner = getattr(model, "model", None)
             est = getattr(inner, "estimator", inner) if inner is not None else model
-            fnames = (
-                getattr(model, "feature_names_in_", None)
-                or getattr(est, "feature_names_in_", None)
-                or (est.feature_name() if hasattr(est, "feature_name") else None)
+            # Explicit None checks: ``feature_names_in_`` is a numpy array, and
+            # ``a or b`` on one raises, which used to make every FLAML model "unsupported".
+            fnames = _first_not_none(
+                getattr(model, "feature_names_in_", None),
+                getattr(est, "feature_names_in_", None),
+                est.feature_name() if hasattr(est, "feature_name") else None,
             )
             if fnames is not None:
                 fnames_list = [str(c) for c in fnames]
                 # LightGBM sklearn wrapper or raw Booster
-                booster = getattr(est, "booster_", None) or (
-                    est if type(est).__name__ == "Booster" else None
+                booster = _first_not_none(
+                    getattr(est, "booster_", None),
+                    est if type(est).__name__ == "Booster" else None,
                 )
                 if booster is not None and hasattr(booster, "dump_model"):
-                    compiled = _extract_lgb_booster(booster, fnames_list, native_nan=True)
+                    lgb_names = [str(c) for c in booster.feature_name()]
+                    if set(lgb_names) <= set(fnames_list):
+                        preprocess = (
+                            getattr(model, "_preprocess", None) if inner is not None else None
+                        )
+                        compiled = _extract_lgb_booster(
+                            booster,
+                            lgb_names,
+                            native_nan=True,
+                            prepare_fn=_lgb_pandas_encoder(
+                                lgb_names, booster.pandas_categorical, preprocess
+                            ),
+                            reference_predict=model.predict,
+                        )
                 elif type(est).__name__ in ("RandomForestRegressor", "ExtraTreesRegressor"):
                     n_est = len(getattr(est, "estimators_", []))
                     if n_est > 0:
@@ -468,3 +585,240 @@ def rust_batch_predict_resampled(
         float(smearing_factor),
     )
     return np.asarray(m, dtype=np.float64), np.asarray(s, dtype=np.float64)
+
+
+def _kernel(name: str) -> Any | None:
+    """Return ``normet_rust.<name>`` when the loaded extension provides it."""
+    rs = load_rust()
+    return getattr(rs, name, None) if rs is not None else None
+
+
+def blas_backend() -> str | None:
+    """Matrix-multiply backend of the compiled extension, or ``None`` without one."""
+    fn = _kernel("blas_backend")
+    return str(fn()) if fn is not None else None
+
+
+def rust_ridge_loo_augment(
+    Y: np.ndarray, U: np.ndarray, s: np.ndarray, g: np.ndarray, alphas: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Augmented-ridge LOO selection for every timestamp, or ``None`` to use numpy."""
+    fn = _kernel("ridge_loo_augment")
+    if fn is None:
+        return None
+    try:
+        a_sel, m_treated, m_donors = fn(
+            np.ascontiguousarray(Y, dtype=np.float64),
+            np.ascontiguousarray(U, dtype=np.float64),
+            np.ascontiguousarray(s, dtype=np.float64),
+            np.ascontiguousarray(g, dtype=np.float64),
+            np.ascontiguousarray(alphas, dtype=np.float64),
+        )
+    except ValueError:
+        return None
+    return np.asarray(a_sel), np.asarray(m_treated), np.asarray(m_donors)
+
+
+def rust_mcnnm_core(
+    Y_full: np.ndarray,
+    M_obs: np.ndarray,
+    lam: float,
+    *,
+    max_iter: int,
+    tol: float,
+    with_unit_fe: bool,
+    with_time_fe: bool,
+) -> tuple[np.ndarray, int, bool, float] | None:
+    """Dense MC-NNM Soft-Impute loop on the Gram/AMX path, or ``None`` to use numpy.
+
+    Returns ``(fitted, last_iter, converged, last_diff)``. The kernel declines
+    (and this returns ``None``) when an observed cell is non-finite or ``lam``
+    falls below ``1e-3 * sigma_max`` at some iteration, where forming the Gram
+    matrix would cost more accuracy than LAPACK's SVD.
+    """
+    fn = _kernel("mcnnm_core")
+    if fn is None:
+        return None
+    try:
+        fitted, last_iter, converged, last_diff = fn(
+            np.ascontiguousarray(Y_full, dtype=np.float64),
+            np.ascontiguousarray(M_obs, dtype=bool),
+            float(lam),
+            int(max_iter),
+            float(tol),
+            bool(with_unit_fe),
+            bool(with_time_fe),
+        )
+    except ValueError:
+        return None
+    return np.asarray(fitted), int(last_iter), bool(converged), float(last_diff)
+
+
+def rust_simplex_weights(
+    X: np.ndarray, y: np.ndarray, l2_penalty: float, max_iter: int, tol: float
+) -> np.ndarray | None:
+    """FISTA simplex least-squares weights, or ``None`` to use numpy."""
+    fn = _kernel("simplex_weights_fista")
+    if fn is None:
+        return None
+    try:
+        w = fn(
+            np.ascontiguousarray(X, dtype=np.float64),
+            np.ascontiguousarray(y, dtype=np.float64).ravel(),
+            float(l2_penalty),
+            int(max_iter),
+            float(tol),
+        )
+    except ValueError:
+        return None
+    return np.asarray(w, dtype=float)
+
+
+def rust_ridge_batch(
+    F: np.ndarray,
+    y: np.ndarray,
+    row_sets: list[np.ndarray],
+    alphas: np.ndarray,
+    *,
+    non_negative: bool,
+    center: bool,
+    spatial_gram: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Batched (non-negative) ridge solves on row subsets, or ``None`` to use scipy.
+
+    ``row_sets[k]`` holds the integer rows of task ``k`` (repeats allowed).
+    Returns ``(betas (K, p), intercepts (K,), ok (K,))``; tasks with
+    ``ok == False`` were declined (ill-conditioned or no convergence).
+    """
+    fn = _kernel("ridge_batch")
+    if fn is None or not row_sets:
+        return None
+    offsets = np.zeros(len(row_sets) + 1, dtype=np.int64)
+    np.cumsum([len(r) for r in row_sets], out=offsets[1:])
+    rows = np.concatenate([np.asarray(r, dtype=np.int64).ravel() for r in row_sets])
+    try:
+        betas, intercepts, ok = fn(
+            np.ascontiguousarray(F, dtype=np.float64),
+            np.ascontiguousarray(y, dtype=np.float64).ravel(),
+            rows,
+            offsets,
+            np.ascontiguousarray(alphas, dtype=np.float64).ravel(),
+            bool(non_negative),
+            bool(center),
+            None if spatial_gram is None else np.ascontiguousarray(spatial_gram, dtype=np.float64),
+        )
+    except ValueError:
+        return None
+    return np.asarray(betas), np.asarray(intercepts), np.asarray(ok, dtype=bool)
+
+
+def rust_perm_stats(
+    u: np.ndarray,
+    post_pos: np.ndarray,
+    *,
+    lp: bool,
+    q: float,
+    shifts: np.ndarray | None = None,
+    idx: np.ndarray | Callable[[], np.ndarray] | None = None,
+) -> np.ndarray | None:
+    """Conformal permutation statistics, or ``None`` to use numpy.
+
+    Pass ``shifts`` for circular shifts of the post window, or ``idx`` (an
+    ``(R, n_post)`` index matrix, or a callable building it, so callers only pay
+    for it when the kernel exists) for i.i.d. permutations.
+    """
+    fn = _kernel("perm_stats")
+    if fn is None or (shifts is None) == (idx is None):
+        return None
+    try:
+        if shifts is not None:
+            out = fn(
+                np.ascontiguousarray(u, dtype=np.float64),
+                np.ascontiguousarray(post_pos, dtype=np.int64),
+                bool(lp),
+                float(q),
+                shifts=np.ascontiguousarray(shifts, dtype=np.int64),
+            )
+        else:
+            mat = idx() if callable(idx) else idx
+            out = fn(
+                np.ascontiguousarray(u, dtype=np.float64),
+                np.ascontiguousarray(post_pos, dtype=np.int64),
+                bool(lp),
+                float(q),
+                idx=np.ascontiguousarray(mat, dtype=np.int64),
+            )
+    except ValueError:
+        return None
+    return np.asarray(out, dtype=float)
+
+
+def rust_gram_eigh(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool] | None:
+    """Eigendecomposition of the shorter-side Gram matrix of ``x``, or ``None``.
+
+    Returns ``(w, v, rows_side)``: ``x @ x.T`` when ``rows_side`` else
+    ``x.T @ x``, eigenvalues ascending, eigenvectors in the columns of ``v``.
+    """
+    fn = _kernel("gram_eigh")
+    if fn is None:
+        return None
+    try:
+        w, v, rows_side = fn(np.ascontiguousarray(x, dtype=np.float64))
+    except ValueError:
+        return None
+    return np.asarray(w), np.asarray(v), bool(rows_side)
+
+
+def rust_tree_predict(
+    model: Any,
+    frame: pd.DataFrame,
+    reference: Callable[[pd.DataFrame], np.ndarray],
+) -> np.ndarray | None:
+    """Predict with the Rust tree kernel where it gives the model's own bits, else ``None``.
+
+    Only ensembles flagged ``bitwise_predict`` qualify, and without a model-side
+    ``prepare_fn`` only frames with no categorical feature columns (their codes are
+    the model's business). Each call first predicts a probe of rows (the first 128
+    and up to 128 holding a missing value) both ways through ``reference`` (the
+    model's normal predict) and declines on any difference.
+    """
+    rs = load_rust()
+    ens = extract_tree_ensemble(model) if rs is not None else None
+    if ens is None or not ens.bitwise_predict:
+        return None
+    cols = list(ens.feature_names)
+    if ens.prepare_fn is None and any(
+        isinstance(frame[c].dtype, pd.CategoricalDtype) for c in cols if c in frame.columns
+    ):
+        return None
+    X = ens.prepare_matrix(frame)
+    if X is None or len(X) != len(frame):
+        return None
+
+    def _predict(rows: np.ndarray) -> np.ndarray:
+        return np.asarray(
+            rs.batch_tree_predict(
+                ens.left,
+                ens.right,
+                ens.feature,
+                ens.threshold,
+                ens.default_left,
+                ens.cat_mask,
+                ens.value,
+                ens.tree_roots,
+                ens.tree_ends,
+                ens.base_offset,
+                np.ascontiguousarray(rows, dtype=np.float64),
+            ),
+            dtype=float,
+        )
+
+    with_missing = np.flatnonzero(~np.isfinite(X).all(axis=1))[:128]
+    probe = np.unique(np.concatenate([np.arange(min(len(X), 128)), with_missing]))
+    try:
+        want = np.asarray(reference(frame.iloc[probe]), dtype=float).reshape(-1)
+    except Exception:
+        return None
+    if not np.array_equal(_predict(X[probe]), want):
+        return None
+    return _predict(X)

@@ -26,11 +26,18 @@ def _ridge_augment(
     Xd: np.ndarray, Xt: np.ndarray, Y: np.ndarray, alphas: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Batched augmented-ridge predictions across all timestamps from a single SVD with exact LOO alpha selection."""
-    B = Y.T  # (J, T)
-    Xmean, ymean = Xd.mean(axis=0), B.mean(axis=0)
-    Xc, Bc = Xd - Xmean, B - ymean
+    Xmean = Xd.mean(axis=0)
+    U, s, Vt = np.linalg.svd(Xd - Xmean, full_matrices=False)
+    g = (Xt.ravel() - Xmean) @ Vt.T
 
-    U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
+    from ..core.rust_accel import rust_ridge_loo_augment
+
+    if (fast := rust_ridge_loo_augment(Y, U, s, g, alphas)) is not None:
+        return fast
+
+    B = Y.T  # (J, T)
+    ymean = B.mean(axis=0)
+    Bc = B - ymean
     n, s2, UtB, U2 = U.shape[0], s**2, U.T @ Bc, U**2
     eps = np.finfo(float).eps
 
@@ -44,7 +51,6 @@ def _ridge_augment(
 
     D = s2[:, None] / (s2[:, None] + alpha_sel[None, :])
     m_donors = (U @ (D * UtB) + ymean).T
-    g = (Xt.ravel() - Xmean) @ Vt.T
     SR = s[:, None] / (s2[:, None] + alpha_sel[None, :])
     m_treated = ymean + np.einsum("k,kt,kt->t", g, SR, UtB)
     return alpha_sel, m_treated, m_donors
