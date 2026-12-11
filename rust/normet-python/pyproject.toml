@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "normet-rust"
 version = "0.1.0"
-description = "Optional Rust kernels for normet: Theil-Sen order statistics"
+description = "Optional Safe-Rust kernels for normet (Accelerate/AMX GEMM on macOS): trees, trends, SCM, transport, conformal"
 requires-python = ">=3.10"
 license = "MIT"
 classifiers = [

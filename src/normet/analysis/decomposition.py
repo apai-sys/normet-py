@@ -457,7 +457,7 @@ def _prefetch_coalitions(
             return {}
         for r, row in zip(resamples[lo:hi], raw.reshape(hi - lo, -1), strict=True):
             out[r] = row
-        progress.report(b + 1, n_batches / 0.95)
+        progress.report(95 * (b + 1), 100 * n_batches)  # first 95% of the span
     return out
 
 

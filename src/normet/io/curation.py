@@ -32,7 +32,7 @@ def _stamp(t: pd.Timestamp) -> str:
 
 
 def parse_exclusions(text: str | Sequence[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Parse ``start .. end`` or single-time lines into merged naive inclusive spans."""
+    """Parse ``start`` ``..`` ``end`` range lines or single-time lines into merged naive inclusive spans."""
     lines = text.splitlines() if isinstance(text, str) else list(text)
     out: list[tuple[pd.Timestamp, pd.Timestamp]] = []
     for raw in lines:

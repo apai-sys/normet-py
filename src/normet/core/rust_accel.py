@@ -792,12 +792,13 @@ def rust_tree_predict(
     ):
         return None
     X = ens.prepare_matrix(frame)
-    if X is None or len(X) != len(frame):
+    if X is None or len(X) != len(frame) or rs is None:
         return None
+    kernel = rs.batch_tree_predict
 
     def _predict(rows: np.ndarray) -> np.ndarray:
         return np.asarray(
-            rs.batch_tree_predict(
+            kernel(
                 ens.left,
                 ens.right,
                 ens.feature,
