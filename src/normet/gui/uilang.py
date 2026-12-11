@@ -209,7 +209,10 @@ def _write(obj, key: str, get: Callable, put: Callable) -> None:
 
 def _elided(w, text: str) -> str:
     width = w.property(_ELIDE) if isinstance(w, Qw.QWidget) else None
-    return w.fontMetrics().elidedText(text, Qc.Qt.TextElideMode.ElideRight, int(width)) if width else text
+    if not width:
+        return text
+    w.ensurePolished()
+    return w.fontMetrics().elidedText(text, Qc.Qt.TextElideMode.ElideRight, int(width))
 
 def set_elided(w, text: str, width: int) -> None:
     """Set translated text elided to *width* pixels while preserving English in w.text()."""

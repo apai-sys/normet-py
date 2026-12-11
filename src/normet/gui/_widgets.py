@@ -505,6 +505,56 @@ def _follow_language(tab: CanvasTab) -> None:
                 pass
     uilang.on_change(changed)
 
+class WrappedLabel(Qw.QLabel):
+    """Word-wrapped QLabel whose size hints always match its wrapped height."""
+
+    def __init__(self, text: str = "", *, target_width: int = 364, min_width: int = 240, parent: Qw.QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._target_w = target_width
+        self._min_w = min_width
+        self.setWordWrap(True)
+        self.setSizePolicy(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Minimum)
+
+    def _effective_width(self) -> int:
+        w = self.width()
+        return w if w >= 120 else self._target_w
+
+    def _wrapped_height(self, width: int) -> int:
+        self.ensurePolished()
+        w = max(120, width)
+        h = self.heightForWidth(w)
+        if h <= 0:
+            m = self.contentsMargins()
+            rect = self.fontMetrics().boundingRect(
+                Qc.QRect(0, 0, max(80, w - m.left() - m.right()), 10_000),
+                int(self.alignment()) | int(Qc.Qt.TextFlag.TextWordWrap),
+                self.text(),
+            )
+            h = rect.height() + m.top() + m.bottom()
+        return h + 6
+
+    def sizeHint(self) -> Qc.QSize:  # noqa: N802
+        w = self._effective_width()
+        return Qc.QSize(self._target_w, self._wrapped_height(w))
+
+    def minimumSizeHint(self) -> Qc.QSize:  # noqa: N802
+        w = self._effective_width()
+        return Qc.QSize(min(self._min_w, self._target_w), self._wrapped_height(w))
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self.updateGeometry()
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.updateGeometry()
+
+    def changeEvent(self, event: Any) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (Qc.QEvent.Type.FontChange, Qc.QEvent.Type.StyleChange, Qc.QEvent.Type.Polish):
+            self.updateGeometry()
+
+
 class CanvasTab(Qw.QWidget):
     """Result tab holding optional controls, verdict banner, notes, sortable table, and figure."""
 
@@ -534,12 +584,15 @@ class CanvasTab(Qw.QWidget):
             self.canvas.draw_idle()
 
     def _show_placeholder(self) -> None:
-        card = cfg(Qw.QFrame(), objectName="emptyStateCard", minimumWidth=340, maximumWidth=460)
+        card = cfg(Qw.QFrame(), objectName="emptyStateCard", minimumWidth=320, maximumWidth=460)
+        card.setSizePolicy(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Minimum)
         badge = cfg(Qw.QLabel("✦"), objectName="emptyStateBadge", alignment=Qc.Qt.AlignmentFlag.AlignCenter, fixedSize=(36, 36))
-        body = cfg(Qw.QLabel(self._placeholder), objectName="emptyStateBody", alignment=Qc.Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        body.setMinimumWidth(280)
-        vbox((badge, 0, Qc.Qt.AlignmentFlag.AlignHCenter), body, parent=card, margins=(28, 24, 28, 26), spacing=12)
+        body = cfg(WrappedLabel(self._placeholder, target_width=364, min_width=260), objectName="emptyStateBody", alignment=Qc.Qt.AlignmentFlag.AlignCenter)
+        lay = vbox((badge, 0, Qc.Qt.AlignmentFlag.AlignHCenter), body, parent=card, margins=(28, 24, 28, 26), spacing=14)
+        lay.setSizeConstraint(Qw.QLayout.SizeConstraint.SetMinimumSize)
         holder = vbox(None, (card, 0, Qc.Qt.AlignmentFlag.AlignHCenter), None, margins=(24, 24, 24, 24), wrap=True)
+        holder.layout().setStretch(0, 10)
+        holder.layout().setStretch(2, 13)
         self._layout.addWidget(holder, 1)
 
     def clear(self) -> None:

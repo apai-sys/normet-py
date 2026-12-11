@@ -1658,3 +1658,66 @@ def test_network_studio_fits_a_pooled_table(qapp, monkeypatch):
             studio.close()
     finally:
         win.close()
+
+
+def test_empty_state_cards_and_assistant_never_clip(qapp):
+    """Empty-state cards, welcome prompt cards, and SCM Studio stay unclipped when no data is loaded."""
+    from PySide6 import QtWidgets as Qw
+
+    from normet.gui import uilang
+    from normet.gui.main_window import MainWindow
+    from normet.gui.scm_window import SCMWindow
+
+    uilang.install(qapp)
+    win = MainWindow()
+    try:
+        win.resize(1380, 920)
+        win.show()
+        qapp.processEvents()
+
+        def _assert_no_label_clip(root: Qw.QWidget, where: str) -> None:
+            for lbl in root.findChildren(Qw.QLabel):
+                if not lbl.isVisible() or not lbl.text().strip():
+                    continue
+                w, h = lbl.width(), lbl.height()
+                if w <= 0 or h <= 0:
+                    continue
+                need = lbl.heightForWidth(w) if lbl.wordWrap() else lbl.sizeHint().height()
+                assert need <= h + 2, f"{where}: {lbl.objectName()!r} clipped ({h} < {need}) for {lbl.text()!r}"
+
+        for lang in ("en", "zh"):
+            uilang.set_language(lang)
+            qapp.processEvents()
+            for i in range(win.tabs.count()):
+                win.tabs.setCurrentIndex(i)
+                qapp.processEvents()
+                _assert_no_label_clip(win.tabs.currentWidget(), f"{lang}:tab:{i}")
+        uilang.set_language("en")
+        qapp.processEvents()
+
+        scm = SCMWindow(win)
+        try:
+            scm.resize(1100, 760)
+            scm.show()
+            qapp.processEvents()
+            for i in range(scm.tabs.count()):
+                scm.tabs.setCurrentIndex(i)
+                qapp.processEvents()
+                _assert_no_label_clip(scm.tabs.currentWidget(), f"scm:tab:{i}")
+        finally:
+            scm.close()
+
+        win.assistant_btn.click()
+        qapp.processEvents()
+        docks = [d for d in win.findChildren(Qw.QDockWidget) if d.isVisible()]
+        assert docks, "Assistant dock did not open"
+        dock = docks[0]
+        _assert_no_label_clip(dock, "assistant_dock")
+        visible_cards = [
+            f for f in dock._welcome.findChildren(Qw.QFrame)
+            if f.objectName() == "welcome_card" and f.isVisible()
+        ]
+        assert len(visible_cards) == len(dock._welcome.cards)
+    finally:
+        uilang.set_language("en")
+        win.close()

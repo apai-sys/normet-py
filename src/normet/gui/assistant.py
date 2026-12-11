@@ -28,7 +28,7 @@ from normet.agent.mcp_http import ToolServer
 from normet.core.i18n import written_language
 
 from . import _code, assistant_cli, uilang
-from ._widgets import cfg, hbox, make_btn, vbox
+from ._widgets import WrappedLabel, cfg, hbox, make_btn, vbox
 from .chatview import ChatView, Look, composer_sheet
 from .theme import theme_manager
 
@@ -1034,10 +1034,11 @@ class _PromptCard(Qw.QFrame):
     def __init__(self, question: str, look: Look, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
         self._look, self._hover = look, False
-        self.label, self._glyph = cfg(Qw.QLabel(question), wordWrap=True), Qw.QLabel("⤵")
+        self.label, self._glyph = WrappedLabel(question, target_width=230, min_width=120), Qw.QLabel("⤵")
         for w in (self.label, self._glyph):
             w.setAttribute(Qc.Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         cfg(self, objectName="welcome_card", cursor=Qc.Qt.CursorShape.PointingHandCursor, toolTip="Insert into message box")
+        self.setSizePolicy(Qw.QSizePolicy.Policy.Preferred, Qw.QSizePolicy.Policy.Minimum)
         hbox((self.label, 1), (self._glyph, 0, Qc.Qt.AlignmentFlag.AlignVCenter), parent=self, margins=(11, 9, 11, 9), spacing=8)
         self.style_look(look)
 
@@ -1071,7 +1072,8 @@ class _Welcome(Qw.QWidget):
         super().__init__(parent)
         self._look, self.cards = look, []
         self.tile = cfg(Qw.QLabel("✦"), alignment=Qc.Qt.AlignmentFlag.AlignCenter, fixedSize=(32, 32))
-        self.title, self.subtitle = Qw.QLabel("Ask about your analysis"), cfg(Qw.QLabel("Reads the active table, fits and results through normet's tools."), wordWrap=True)
+        self.title = Qw.QLabel("Ask about your analysis")
+        self.subtitle = WrappedLabel("Reads the active table, fits and results through normet's tools.", target_width=220, min_width=120)
         self.cards_lay = vbox(spacing=8)
         vbox(hbox((self.tile, 0, Qc.Qt.AlignmentFlag.AlignTop), (vbox(self.title, self.subtitle, spacing=2), 1), spacing=10), self.cards_lay, parent=self, margins=(0, 6, 0, 0), spacing=12)
         self.style_look(look)
@@ -1087,6 +1089,8 @@ class _Welcome(Qw.QWidget):
     def set_prompts(self, questions: list[str]) -> None:
         while self.cards_lay.count():
             if (w := self.cards_lay.takeAt(0).widget()) is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         self.cards = []
         for q in questions:
@@ -1471,6 +1475,8 @@ class AssistantDock(Qw.QDockWidget):
     def _hide_welcome(self) -> None:
         if self._welcome is not None:
             self.view._lay.removeWidget(self._welcome)
+            self._welcome.hide()
+            self._welcome.setParent(None)
             self._welcome.deleteLater()
             self._welcome = None
 

@@ -11,9 +11,9 @@ from PySide6 import QtGui as Qg
 from PySide6 import QtWidgets as Qw
 
 from . import uilang
-from ._widgets import FlowLayout, app_icon_path, cfg, hbox, vbox
+from ._widgets import FlowLayout, WrappedLabel, app_icon_path, cfg, hbox, vbox
 
-RECENT_SHOWN, CARD_WIDTH = 5, 276
+RECENT_SHOWN, CARD_WIDTH = 5, 288
 
 def _size(n: float) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
@@ -52,7 +52,7 @@ class Card(Qw.QFrame):
     def __init__(self, title: str, parent: Qw.QWidget | None = None) -> None:
         super().__init__(parent)
         cfg(self, object_name="welcomeCard", fixed_width=CARD_WIDTH)
-        self._lay = vbox(cfg(Qw.QLabel(title), object_name="welcomeCardTitle"), 6, None, margins=(16, 14, 16, 14), spacing=2, parent=self)
+        self._lay = vbox(cfg(Qw.QLabel(title), object_name="welcomeCardTitle"), 6, None, margins=(12, 14, 12, 14), spacing=2, parent=self)
         self.rows: list[tuple[Qw.QPushButton, Qw.QLabel]] = []
 
     def add(self, text: str, line: str, run: Callable[[], object], tip: str = "", enabled: bool = True) -> Qw.QPushButton:
@@ -60,14 +60,19 @@ class Card(Qw.QFrame):
             Qw.QPushButton(text), object_name="welcomeLink", flat=True, cursor=Qc.Qt.CursorShape.PointingHandCursor, tool_tip=tip or text, enabled=enabled,
             on={"clicked": lambda _=False: run()},
         )
-        inner = CARD_WIDTH - 32
-        uilang.set_elided(b, text, inner - 12)
-        sub = cfg(Qw.QLabel(), object_name="welcomeSub", tool_tip=line, word_wrap=True, text=line, fixed_width=inner)
-        sub.ensurePolished()
+        f = b.font()
+        f.setWeight(Qg.QFont.Weight.DemiBold)
+        b.setFont(f)
+        inner = CARD_WIDTH - 24
+        sub = cfg(
+            WrappedLabel(line, target_width=inner, min_width=inner),
+            object_name="welcomeSub", tool_tip=line, alignment=Qc.Qt.AlignmentFlag.AlignLeft | Qc.Qt.AlignmentFlag.AlignTop, fixed_width=inner,
+        )
         n = self._lay.count() - 1
         self._lay.insertWidget(n, b)
         self._lay.insertWidget(n + 1, sub)
         self._lay.insertSpacing(n + 2, 8)
+        uilang.set_elided(b, text, inner - 18)
         self.rows.append((b, sub))
         return b
 
@@ -94,9 +99,9 @@ class Welcome(Qw.QWidget):
             self.ask_btn = cfg(Qw.QPushButton("Ask the Assistant"), style_sheet="padding: 7px 14px; border-radius: 7px;", on={"clicked": lambda: actions["assistant"]()})
             btns.append(self.ask_btn)
         self._cards_host = _CardsHost()
-        self._row = FlowLayout(self._cards_host, spacing=14)
+        self._row = FlowLayout(self._cards_host, spacing=12)
         self._row.setContentsMargins(0, 0, 0, 0)
-        outer = vbox(None, *hero_items, title, 4, (said, 0, Qc.Qt.AlignmentFlag.AlignHCenter), 12, hbox(None, *btns, None, spacing=10), 24, (self._cards_host, 0, Qc.Qt.AlignmentFlag.AlignHCenter), margins=(20, 16, 20, 16), parent=self)
+        outer = vbox(None, *hero_items, title, 4, (said, 0, Qc.Qt.AlignmentFlag.AlignHCenter), 12, hbox(None, *btns, None, spacing=10), 24, (self._cards_host, 0, Qc.Qt.AlignmentFlag.AlignHCenter), margins=(16, 16, 16, 16), parent=self)
         outer.addStretch(2)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -129,5 +134,5 @@ class Welcome(Qw.QWidget):
         for c in self.cards.values():
             self._row.addWidget(c)
         self._row.invalidate()
-        self._cards_host.wanted = min(len(self.cards) * CARD_WIDTH + (len(self.cards) - 1) * 14, 3 * CARD_WIDTH + 28)
+        self._cards_host.wanted = min(len(self.cards) * CARD_WIDTH + (len(self.cards) - 1) * 12, 3 * CARD_WIDTH + 24)
         self._cards_host.updateGeometry()

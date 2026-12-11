@@ -180,7 +180,7 @@ class SCMWindow(Qw.QMainWindow):
 
         est_box = Qw.QGroupBox("Estimator")
         ef = make_form(est_box)
-        self.backend_combo = make_combo(tip="Which synthetic-control estimator to use.", on_change=self._backend_changed)
+        self.backend_combo = make_combo(tip="Which synthetic-control estimator to use.")
         for name, tip in BACKEND_TIPS.items():
             self.backend_combo.addItem(name)
             idx = self.backend_combo.count() - 1
@@ -226,6 +226,7 @@ class SCMWindow(Qw.QMainWindow):
             inf.addRow(*row)
 
         self._run_buttons = [self.fit_btn, self.placebo_space_btn, self.placebo_time_btn, self.pretrend_btn, self.conf_btn, self.loo_btn, self.unc_btn, self.all_btn, self.spatial_btn]
+        self.backend_combo.currentTextChanged.connect(self._backend_changed)
         self._backend_changed(self.backend_combo.currentText())
         self.panel = StepPanel([("Data", (data_box, col_box)), ("Design", (design_box,)), ("Estimator", (est_box,)), ("Inference", (inf_box,))])
         return self.panel
