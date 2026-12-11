@@ -154,12 +154,14 @@ class ShellMixin(Qw.QMainWindow):
             ("&Polar Plot…", self.open_polar_plot),
         ))
         _add_specs(mb.addMenu("&Window"), (("Minimize", self.showMinimized, "Ctrl+M"), ("Zoom", self.showMaximized)))
-        _add_specs(mb.addMenu("&Help"), (
+        hm = mb.addMenu("&Help")
+        _add_specs(hm, (
             ("&User Manual", self.open_manual, "F1"),
             ("&Keyboard Shortcuts…", self.show_shortcuts),
             ("Documentation", lambda: Qg.QDesktopServices.openUrl(Qc.QUrl(DOCS_URL))),
-            ("&About Normet", self._about),
         ))
+        about_act = hm.addAction("&About Normet", self._about)
+        about_act.setMenuRole(Qg.QAction.MenuRole.AboutRole)
 
     def notify(self, text: str, *, key: str | None = None, actions: tuple = (), kind: str = "info") -> None:
         self.notices.notify(key or text, text, actions, kind)

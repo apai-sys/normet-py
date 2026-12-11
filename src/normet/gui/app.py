@@ -90,6 +90,52 @@ def _warm_up() -> None:
 
     threading.Thread(target=load, name="normet-warm-up", daemon=True).start()
 
+def _set_macos_bundle_name(name: str = "Normet") -> None:
+    """Set macOS NSBundle/NSProcessInfo names before QApplication creates the menu bar.
+
+    Running from source via ``python -m normet.gui`` inherits Python's process name
+    (``python``) and ``argv[0]`` (``__main__.py``) unless updated before AppKit/QCocoa
+    initializes the native application menu.
+    """
+    if sys.platform != "darwin" or getattr(sys, "frozen", False):
+        return
+    try:
+        import ctypes
+        import ctypes.util
+
+        objc_lib = ctypes.util.find_library("objc")
+        if not objc_lib:
+            return
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Foundation.framework/Foundation")
+        objc = ctypes.cdll.LoadLibrary(objc_lib)
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+
+        msg0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_str = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(("objc_msgSend", objc))
+        msg_set = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_void1 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+
+        ns_string = objc.objc_getClass(b"NSString")
+        sel_utf8 = objc.sel_registerName(b"stringWithUTF8String:")
+        val = msg_str(ns_string, sel_utf8, name.encode("utf-8"))
+
+        bundle = msg0(objc.objc_getClass(b"NSBundle"), objc.sel_registerName(b"mainBundle"))
+        info = msg0(bundle, objc.sel_registerName(b"infoDictionary")) if bundle else None
+        if info:
+            sel_set = objc.sel_registerName(b"setObject:forKey:")
+            for key in (b"CFBundleName", b"CFBundleDisplayName"):
+                msg_set(info, sel_set, val, msg_str(ns_string, sel_utf8, key))
+
+        pi = msg0(objc.objc_getClass(b"NSProcessInfo"), objc.sel_registerName(b"processInfo"))
+        if pi:
+            msg_void1(pi, objc.sel_registerName(b"setProcessName:"), val)
+    except Exception:  # pragma: no cover - best-effort macOS dev-mode menu polish
+        pass
+
+
 def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     """Start the Qt GUI application."""
     if sys.platform == "darwin":
@@ -102,6 +148,7 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
         from PySide6.QtWidgets import QApplication
     except ImportError as exc:  # pragma: no cover
         raise SystemExit("PySide6 is required for the GUI. Install it with:\n    pip install 'normet[gui]'") from exc
+    _set_macos_bundle_name("Normet")
     _skip_qt_import_scan()
     _configure_frozen_runtime()
     import matplotlib
@@ -110,7 +157,11 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     from normet.viz.style import apply_style
 
     apply_style()
-    app = existing if isinstance(existing := QApplication.instance(), QApplication) else QApplication(argv)
+    QApplication.setApplicationName("Normet")
+    QApplication.setApplicationDisplayName("Normet")
+    QApplication.setOrganizationName("apai-sys")
+    qt_argv = ["Normet", *argv[1:]] if argv else ["Normet"]
+    app = existing if isinstance(existing := QApplication.instance(), QApplication) else QApplication(qt_argv)
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
 
