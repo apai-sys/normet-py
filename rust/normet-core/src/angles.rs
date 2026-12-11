@@ -16,7 +16,10 @@
 //! propagating; the mean of `arccos(cos) / pi` over the valid steps uses
 //! numpy's pairwise summation and divides once by the count; a pair with no
 //! valid step is exactly zero. `f64::acos` is the platform libm's, which is
-//! what `np.arccos` dispatches to for float64 on the platforms tested.
+//! what `np.arccos` uses for float64 on macOS, Linux aarch64 and x86-64
+//! without AVX-512, so the distances are bit-identical there. Where numpy
+//! links Intel SVML (x86-64 with AVX-512) its `arccos` can differ from libm by
+//! an ulp, and the two backends then agree to within a few ulps.
 
 use std::fmt;
 

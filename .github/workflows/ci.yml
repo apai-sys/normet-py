@@ -81,6 +81,11 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Install OpenMP runtime (macOS)
+        # LightGBM's macOS wheels link @rpath/libomp.dylib from Homebrew, which
+        # the runner image does not ship.
+        if: runner.os == 'macOS'
+        run: brew install libomp
       - name: Install package and test deps
         run: |
           python -m pip install -U pip
