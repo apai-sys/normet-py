@@ -137,6 +137,9 @@ def _env(command: list[str] | None = None) -> dict[str, str]:
         env["OMP_NUM_THREADS"] = str(explicit_cores)
     else:
         env.setdefault("OMP_NUM_THREADS", str(max(1, min(os.cpu_count() or 4, 8))))
+    if sys.platform == "darwin":
+        env.setdefault("OMP_WAIT_POLICY", "ACTIVE")
+        env.setdefault("KMP_BLOCKTIME", "200")
     return env
 
 

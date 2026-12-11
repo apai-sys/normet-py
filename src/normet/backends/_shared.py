@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import warnings
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,24 @@ import numpy.typing as npt
 import pandas as pd
 
 from ..utils._lazy import require
+
+
+def auto_train_threads(n_rows: int, n_cols: int, n_cores: int | None) -> int:
+    """Resolve effective tree-training thread count.
+
+    When ``n_cores`` is explicitly positive, honour it verbatim. Otherwise size threads
+    adaptively: on small-to-medium air-quality records (< 25k rows, e.g. 1-3 years hourly)
+    OpenMP barrier synchronisation per leaf split dominates histogram work (causing a
+    4-15x slowdown on macOS ARM64 libomp), so 1 thread is dramatically faster.
+    """
+    if n_cores is not None and int(n_cores) > 0:
+        return int(n_cores)
+    avail = max(1, (os.cpu_count() or 4) - 1)
+    if n_rows < 25_000 and n_rows * max(1, n_cols) < 500_000:
+        return 1
+    if n_rows < 100_000:
+        return max(1, min(4, avail))
+    return max(1, min(8, avail))
 
 
 def resolve_sample_weight(

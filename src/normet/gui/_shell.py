@@ -233,11 +233,18 @@ class ShellMixin(Qw.QMainWindow):
         self.log_view = cfg(Qw.QPlainTextEdit(), read_only=True, maximum_block_count=5_000)
         self._log_windows: list[Qw.QDialog] = [self._log_window("Log", self.log_view)]
         handler = QtLogHandler()
-        handler.message.connect(self.log_view.appendPlainText)
+        handler.message.connect(self._on_log_message)
         handler.setLevel(logging.INFO)
         logging.getLogger("normet").addHandler(handler)
         logging.getLogger("normet").setLevel(logging.INFO)
         self._log_handler = handler
+
+    def _on_log_message(self, text: str) -> None:
+        self.log_view.appendPlainText(text)
+        if "FLAML:" in text and getattr(self, "runner", None) is not None and self.runner.is_running:
+            msg = text.split("FLAML:", 1)[1].strip()
+            if msg:
+                self.statusBar().showMessage(f"FLAML · {msg}")
 
     def _build_command_log(self) -> None:
         self.command_view = cfg(Qw.QPlainTextEdit(), read_only=True, font=Qg.QFontDatabase.systemFont(Qg.QFontDatabase.SystemFont.FixedFont))

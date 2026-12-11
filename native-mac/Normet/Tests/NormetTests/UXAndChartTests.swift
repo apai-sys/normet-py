@@ -246,4 +246,13 @@ struct UXAndChartTests {
         #expect(model.split.cores == 0)
         #expect(model.trainingIsDefault)
     }
+
+    @Test func pdp_xaxis_formatting_handles_unix_dates_calendar_and_magnitudes() {
+        #expect(PDPChartFormat.xTick(1_585_699_200, variable: "date_unix", domain: 1_577_836_800...1_598_918_400) == "2020-04")
+        #expect(PDPChartFormat.xTick(1.0, variable: "weekday", domain: 1.0...7.0) == "Mon")
+        #expect(PDPChartFormat.xTick(7.0, variable: "weekday", domain: 1.0...7.0) == "Sun")
+        #expect(PDPChartFormat.xTick(180.0, variable: "wd", domain: 0.0...360.0) == "180°")
+        #expect(PDPChartFormat.xTick(101_000.0, variable: "atmos_pres", domain: 98_000.0...103_000.0) == "101k")
+        #expect(PDPChartFormat.xTick(2_000_000.0, variable: "ssrd", domain: 0.0...3_000_000.0) == "2M")
+    }
 }

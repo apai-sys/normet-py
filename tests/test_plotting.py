@@ -487,3 +487,58 @@ def test_resample_averages_the_numeric_series_beside_label_columns():
     ax_t = time_series_plot(df, "observed", resample="D")
     assert ax_t is not None and len(ax_t.lines) >= 1
     plt.close("all")
+
+
+def test_pdp_grid_formats_unix_dates_calendar_and_avoids_false_discrete():
+    import matplotlib.pyplot as plt
+
+    from normet.backends._shared import auto_train_threads
+    from normet.viz import figstyle as FS
+
+    assert auto_train_threads(5_793, 13, None) == 1
+    assert auto_train_threads(5_793, 13, 4) == 4
+    assert auto_train_threads(150_000, 15, None) >= 1
+
+    rows = []
+    for v in np.linspace(1_578_000_000.0, 1_598_000_000.0, 20):
+        rows.append({"variable": "date_unix", "value": v, "pdp_mean": 40.0, "pdp_std": 5.0})
+    for v in np.linspace(98_500.2, 103_100.8, 20):
+        rows.append({"variable": "atmos_pres", "value": v, "pdp_mean": 42.0, "pdp_std": 4.0})
+    for v in range(1, 8):
+        rows.append({"variable": "weekday", "value": float(v), "pdp_mean": 45.0, "pdp_std": 3.0})
+    for v in np.linspace(10.0, 350.0, 20):
+        rows.append({"variable": "wd", "value": v, "pdp_mean": 35.0, "pdp_std": 6.0})
+    for v in range(24):
+        rows.append({"variable": "hour", "value": float(v), "pdp_mean": 30.0, "pdp_std": 5.0})
+
+    fig = pdp_grid(pd.DataFrame(rows), cols=3, ylabel="Partial dependence of NO2")
+    fig.canvas.draw()
+
+    ax_unix, ax_pres, ax_wd_day, ax_wd, ax_hr = fig.axes[:5]
+    assert ax_unix.lines[0].get_drawstyle() == "default"
+    assert ax_pres.lines[0].get_drawstyle() == "default"
+    assert ax_wd_day.lines[0].get_drawstyle() == "steps-mid"
+
+    lo, hi = ax_unix.get_xlim()
+    unix_labels = [
+        t.get_text()
+        for t in ax_unix.get_xticklabels()
+        if t.get_text() and lo <= t.get_position()[0] <= hi
+    ]
+    assert len(unix_labels) >= 2 and all(lbl.startswith("2020-") for lbl in unix_labels), unix_labels
+
+    day_labels = [t.get_text() for t in ax_wd_day.get_xticklabels() if t.get_text()]
+    assert "Mon" in day_labels and "Sun" in day_labels, day_labels
+
+    wd_labels = [t.get_text() for t in ax_wd.get_xticklabels() if t.get_text()]
+    assert any("°" in lbl for lbl in wd_labels), wd_labels
+
+    hr_labels = [t.get_text() for t in ax_hr.get_xticklabels() if t.get_text()]
+    assert "0" in hr_labels and "12" in hr_labels, hr_labels
+
+    undo = FS.to_print(fig, FS.PRESETS["elsevier"], width=190.0)
+    findings = {f.about: f.ok for f in FS.preflight(fig, FS.PRESETS["elsevier"])}
+    assert findings.get("tick labels") is True, findings
+    assert findings.get("script", True) is True, findings
+    undo()
+    plt.close(fig)

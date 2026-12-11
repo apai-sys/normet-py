@@ -206,7 +206,84 @@ def _decile_rug(ax: Any, values: pd.Series) -> None:
     v = pd.to_numeric(values, errors="coerce").dropna()
     if not v.empty:
         deciles = np.unique(np.percentile(v, np.arange(10, 100, 10)))
-        ax.plot(deciles, np.zeros_like(deciles), "|", transform=ax.get_xaxis_transform(), color=S.INK, ms=6, mew=0.7, clip_on=False, zorder=3)
+        # TICKUP (marker=2) draws inward ticks strictly inside the bottom spine so they
+        # never masquerade as outward x-axis tick marks.
+        ax.plot(
+            deciles, np.zeros_like(deciles), marker=2, linestyle="none",
+            transform=ax.get_xaxis_transform(), color=S.NEUTRAL, alpha=0.65,
+            ms=4.5, mew=0.75, clip_on=True, zorder=3,
+        )
+
+
+def _format_pdp_xaxis(ax: Any, var: str, x: np.ndarray) -> None:
+    """Format a PDP panel's x-axis ticks cleanly without collisions or raw Unix seconds."""
+    from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, ScalarFormatter
+
+    fin = x[np.isfinite(x)]
+    if fin.size == 0:
+        return
+    lo, hi = float(np.min(fin)), float(np.max(fin))
+    span = hi - lo
+    key = str(var).strip().lower()
+
+    # 1. Unix-epoch timestamp column (e.g., date_unix): show readable dates instead of 1.58e9 collisions.
+    if (key == "date_unix" or "unix" in key) and lo >= 1e8 and hi <= 5e9:
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3))
+        fmt = "%Y-%m" if span > 45 * 86400 else "%m-%d"
+
+        def _fmt_unix(val: float, _pos: Any = None, _fmt: str = fmt) -> str:
+            try:
+                return pd.to_datetime(val, unit="s", utc=True).strftime(_fmt)
+            except Exception:
+                return f"{val:g}"
+
+        ax.xaxis.set_major_formatter(FuncFormatter(_fmt_unix))
+        return
+
+    # 2. Calendar weekday (0..6 or 1..7)
+    if key in {"weekday", "day_of_week", "dow"} and span <= 7.5 and lo >= -0.5 and hi <= 7.5:
+        names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        base = 1 if lo >= 0.5 else 0
+        ticks = [base + i for i in range(7) if lo - 0.1 <= base + i <= hi + 0.1]
+        if ticks:
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p=None, b=base: names[int(round(v)) - b] if 0 <= int(round(v)) - b < 7 else f"{v:g}"))
+            return
+
+    # 3. Hour of day (0..23)
+    if key == "hour" and lo >= -0.5 and hi <= 24.5:
+        ticks = [h for h in (0, 6, 12, 18, 23) if lo - 0.1 <= h <= hi + 0.1]
+        if len(ticks) >= 2:
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p=None: f"{int(round(v))}"))
+            return
+
+    # 4. Month of year (1..12)
+    if key == "month" and lo >= 0.5 and hi <= 12.5:
+        months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        ticks = [m for m in (1, 4, 7, 10) if lo - 0.1 <= m <= hi + 0.1]
+        if len(ticks) >= 2:
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p=None: months[int(round(v)) - 1] if 1 <= int(round(v)) <= 12 else f"{v:g}"))
+            return
+
+    # 5. Wind direction (0..360 deg)
+    if key in {"wd", "wind_direction", "winddir", "wdir"} and lo >= -5.0 and hi <= 365.0 and span > 90.0:
+        ticks = [d for d in (0, 90, 180, 270, 360) if lo - 10 <= d <= hi + 10]
+        if len(ticks) >= 3:
+            ax.xaxis.set_major_locator(FixedLocator(ticks))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p=None: f"{int(round(v))}°"))
+            return
+
+    # 6. General continuous or integer variables: 3-5 clean ticks to prevent multi-column crowding,
+    #    and use clean math-text scientific notation for very large/small magnitudes.
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3, steps=[1, 2, 2.5, 5, 10]))
+    peak = max(abs(lo), abs(hi))
+    if peak >= 1e4 or (0 < peak < 1e-2):
+        sf = ScalarFormatter(useMathText=True)
+        sf.set_useOffset(False)
+        sf.set_powerlimits((-2, 4))
+        ax.xaxis.set_major_formatter(sf)
 
 
 @styled
@@ -227,9 +304,19 @@ def pdp_grid(
     fig, axes = plt.subplots(rows, cols, figsize=(figsize_per[0] * cols, figsize_per[1] * rows), sharey=sharey, squeeze=False, layout="constrained")
     for k, var in enumerate(variables):
         ax = axes[k // cols, k % cols]
-        sub = pdp_df[pdp_df["variable"] == var].sort_values("value")
-        x = pd.to_numeric(sub["value"], errors="coerce").to_numpy(dtype=float)
-        discrete = len(x) <= 31 and bool(np.all(np.isfinite(x))) and bool(np.allclose(x, np.round(x)))
+        sub = pdp_df[pdp_df["variable"] == var].copy()
+        sub["_x_num"] = pd.to_numeric(sub["value"], errors="coerce")
+        sub = sub.sort_values("_x_num")
+        x = sub["_x_num"].to_numpy(dtype=float)
+        fin = x[np.isfinite(x)]
+        # Use rtol=0 so large floats (e.g. atmos_pres ~ 1e5, ssrd ~ 1e6, date_unix ~ 1.5e9)
+        # are never misclassified as discrete integers.
+        discrete = (
+            0 < len(fin) <= 31
+            and bool(np.all(np.isfinite(x)))
+            and bool(np.allclose(x, np.round(x), rtol=0.0, atol=1e-6))
+            and float(np.max(fin) - np.min(fin)) <= 31.0
+        )
         lo = hi = None
         if {"pdp_lower", "pdp_upper"} <= set(sub.columns) and bool((sub["pdp_lower"].notna() & sub["pdp_upper"].notna()).any()):
             lo, hi = pd.to_numeric(sub["pdp_lower"], errors="coerce"), pd.to_numeric(sub["pdp_upper"], errors="coerce")
@@ -240,15 +327,16 @@ def pdp_grid(
         ax.plot(x, sub["pdp_mean"], lw=1.4, color=S.COMPONENT, drawstyle="steps-mid" if discrete else "default", marker="o" if discrete else None, ms=2.2)
         if data is not None and var in data.columns:
             _decile_rug(ax, data[var])
-        ax.set_xlabel(str(var))
+        ax.set_xlabel(S.formula(str(var)))
         ax.margins(x=0.02 if discrete else 0)
+        _format_pdp_xaxis(ax, str(var), x)
         S.grid(ax)
     for k in range(n, rows * cols):
         axes[k // cols, k % cols].set_visible(False)
     if ylabel:
-        fig.supylabel(ylabel)
+        fig.supylabel(S.formula(ylabel))
     if title:
-        fig.suptitle(title)
+        fig.suptitle(S.formula(title))
     return fig
 
 

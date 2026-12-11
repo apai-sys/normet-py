@@ -92,6 +92,11 @@ def _warm_up() -> None:
 
 def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     """Start the Qt GUI application."""
+    if sys.platform == "darwin":
+        import os
+
+        os.environ.setdefault("OMP_WAIT_POLICY", "ACTIVE")
+        os.environ.setdefault("KMP_BLOCKTIME", "200")
     argv = list(sys.argv if argv is None else argv)
     try:
         from PySide6.QtWidgets import QApplication

@@ -1,5 +1,45 @@
 import Charts
+import Foundation
 import SwiftUI
+
+enum PDPChartFormat {
+    private static let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    static func xTick(_ value: Double, variable: String, domain: ClosedRange<Double>) -> String {
+        let key = variable.trimmingCharacters(in: .whitespaces).lowercased()
+        let span = domain.upperBound - domain.lowerBound
+        if (key == "date_unix" || key.contains("unix")), domain.lowerBound >= 1e8, domain.upperBound <= 5e9 {
+            let date = Date(timeIntervalSince1970: value)
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(secondsFromGMT: 0)!
+            let y = cal.component(.year, from: date)
+            let m = cal.component(.month, from: date)
+            let d = cal.component(.day, from: date)
+            return span > 45 * 86_400 ? String(format: "%04d-%02d", y, m) : String(format: "%02d-%02d", m, d)
+        }
+        if ["weekday", "day_of_week", "dow"].contains(key), span <= 7.5 {
+            let base = domain.lowerBound >= 0.5 ? 1 : 0
+            let idx = Int(value.rounded()) - base
+            if weekdays.indices.contains(idx) { return weekdays[idx] }
+        }
+        if key == "month", domain.lowerBound >= 0.5, domain.upperBound <= 12.5 {
+            let idx = Int(value.rounded()) - 1
+            if months.indices.contains(idx) { return months[idx] }
+        }
+        if key == "hour", domain.lowerBound >= -0.5, domain.upperBound <= 24.5 {
+            return "\(Int(value.rounded()))"
+        }
+        if ["wd", "wind_direction", "winddir", "wdir"].contains(key), span > 90 {
+            return "\(Int(value.rounded()))°"
+        }
+        let mag = abs(value)
+        if mag >= 1e6 { return String(format: "%.2gM", value / 1e6) }
+        if mag >= 1e4 { return String(format: "%.3gk", value / 1e3) }
+        if mag > 0 && mag < 1e-2 { return String(format: "%.1e", value) }
+        return value.formatted(.number.precision(.significantDigits(1...3)))
+    }
+}
 
 struct PDPGrid: View {
     let curves: [PDPCurve], language: Language
@@ -14,6 +54,7 @@ struct PDPChart: View {
     @State private var hovered: Int?
 
     var body: some View {
+        let xDom = curve.xDomain
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(ChemicalFormula.format(curve.variable)).font(.callout.weight(.semibold)); Spacer(minLength: 0)
@@ -31,8 +72,29 @@ struct PDPChart: View {
                     PointMark(x: .value("x", curve.x[i]), y: .value("mean", curve.mean[i])).foregroundStyle(Theme.series1).symbolSize(60)
                 }
             }
-            .chartXScale(domain: curve.xDomain).chartYScale(domain: domain)
-            .standardChartAxes(xCount: 4, yCount: 4)
+            .chartXScale(domain: xDom).chartYScale(domain: domain)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { mark in
+                    AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
+                    AxisValueLabel {
+                        if let v = mark.as(Double.self) {
+                            Text(PDPChartFormat.xTick(v, variable: curve.variable, domain: xDom))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Theme.mutedText)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6)).foregroundStyle(Theme.gridline)
+                    AxisTick(length: 4, stroke: StrokeStyle(lineWidth: 0.75)).foregroundStyle(Theme.plotBorder)
+                    AxisValueLabel().font(.caption2.monospacedDigit()).foregroundStyle(Theme.mutedText)
+                }
+            }
+            .publicationPlotFrame()
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
@@ -49,7 +111,10 @@ struct PDPChart: View {
     }
 
     private var readout: String {
-        if let i = hovered, curve.x.indices.contains(i) { return "\(fmt(curve.x[i])) → \(fmt(curve.mean[i])) ± \(fmt(curve.std[i]))" }
+        if let i = hovered, curve.x.indices.contains(i) {
+            let xText = PDPChartFormat.xTick(curve.x[i], variable: curve.variable, domain: curve.xDomain)
+            return "\(xText) → \(fmt(curve.mean[i])) ± \(fmt(curve.std[i]))"
+        }
         guard let low = curve.mean.min(), let high = curve.mean.max() else { return "" }
         return language.text("mean \(fmt(low)) – \(fmt(high))", "均值 \(fmt(low)) – \(fmt(high))")
     }

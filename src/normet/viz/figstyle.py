@@ -423,13 +423,20 @@ def to_print(
     def faced(families: list[str]) -> list[str]:
         return ([face] + [f for f in families if f != face]) if face else families
 
+    from matplotlib.ticker import ScalarFormatter
+
     role: dict[int, float] = {}
+    sci_offsets: set[int] = set()
     for ax in fig.axes:
         for t in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
             if t is not None:
                 role[id(t)] = preset.title
         role[id(ax.xaxis.label)] = role[id(ax.yaxis.label)] = preset.text
         role[id(ax.xaxis.offsetText)] = role[id(ax.yaxis.offsetText)] = preset.ticks
+        for axis in (ax.xaxis, ax.yaxis):
+            fmt_obj = axis.get_major_formatter()
+            if isinstance(fmt_obj, ScalarFormatter) and getattr(fmt_obj, "_useMathText", False):
+                sci_offsets.add(id(axis.offsetText))
     for leg in [ax.get_legend() for ax in fig.axes] + list(fig.legends):
         if leg is not None:
             for t in [*leg.get_texts(), leg.get_title()]:
@@ -446,7 +453,7 @@ def to_print(
         undo.append(lambda t=t, sz0=sz0, fam0=fam0, txt0=txt0: (t.set_fontsize(sz0), t.set_fontfamily(fam0), t.set_text(txt0)))
         text = formula(txt0) if formulas else txt0
         t.set_text(text)
-        t.set_fontsize(_bounded(role.get(id(t), sz0 * preset.text / base), preset, has_script(text)))
+        t.set_fontsize(_bounded(role.get(id(t), sz0 * preset.text / base), preset, has_script(text) or id(t) in sci_offsets))
         t.set_fontfamily(faced(fam0))
 
     for ax in fig.axes:

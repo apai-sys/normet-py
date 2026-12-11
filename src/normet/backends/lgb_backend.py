@@ -14,6 +14,7 @@ from ..utils._config import DEFAULT_SEED
 from ..utils._lazy import require
 from ..utils.logging import get_logger
 from ._shared import (
+    auto_train_threads,
     prepare_training_frame,
     resolve_model_file,
     resolve_sample_weight,
@@ -306,7 +307,7 @@ def train_lgb(
         trial_seed = int(seed) + i * 31
         params: dict[str, Any] = {
             "objective": lgb_objective, "metric": eval_metric, "verbosity": -1,
-            "feature_pre_filter": False, "num_threads": n_cores if n_cores is not None else 0,
+            "feature_pre_filter": False, "num_threads": auto_train_threads(n, n_feat, n_cores),
             "device_type": "cpu", "seed": trial_seed, "bagging_seed": trial_seed + 1,
             "feature_fraction_seed": trial_seed + 2, "data_random_seed": int(seed),
             "num_leaves": int(rng.integers(leaves_min, leaves_max + 1)),

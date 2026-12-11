@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +13,7 @@ from ..utils._config import DEFAULT_SEED
 from ..utils._lazy import require
 from ..utils.logging import get_logger
 from ._shared import (
+    auto_train_threads,
     prepare_training_frame,
     resolve_model_file,
     resolve_sample_weight,
@@ -80,7 +80,7 @@ def train_flaml(
         "path": ".",
         "filename": "automl.joblib",
         "verbose": 3 if verbose else 0,
-        "n_jobs": n_cores if n_cores is not None else max(1, min((os.cpu_count() or 4) - 1, 8)),
+        "n_jobs": auto_train_threads(len(df_train), len(covariates), n_cores),
     }
     if model_config:
         if "time_budget" in model_config and "max_iter" not in model_config:
