@@ -610,7 +610,7 @@ def screen_aq_data(
         else (out.index.to_numpy() if isinstance(out.index, pd.DatetimeIndex) else None)
     )
     if group_col is None:
-        group_positions = [np.arange(n, dtype=np.int64)]
+        group_positions: list[np.ndarray] = [np.arange(n, dtype=np.int64)]
     else:
         groups = out[group_col].astype(object)
         if (missing_g := groups.isna().to_numpy()).any():

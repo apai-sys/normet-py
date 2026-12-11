@@ -1601,7 +1601,7 @@ def fuse_latent_blh(
     X_proxy = np.column_stack(p_cols_list)
 
     valid_idx = np.flatnonzero(ok_y)
-    x_phys = np.full(len(work_feat), np.nan, dtype=np.float64)
+    x_phys: np.ndarray = np.full(len(work_feat), np.nan, dtype=np.float64)
     for tr_v, te_v in _blocked_folds(len(valid_idx), n_cv_splits, 10):
         if tr_v.size >= 10:
             x_phys[valid_idx[te_v]] = _fit_pred_tabular(

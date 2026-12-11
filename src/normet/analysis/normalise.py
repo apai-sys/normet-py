@@ -328,7 +328,7 @@ def _extract_strata(frame: pd.DataFrame, strat_cols: tuple[str, ...], *, label: 
     dates_s: pd.Series | None = None
     for col in strat_cols:
         if col in frame.columns:
-            vals = frame[col].astype(object).to_numpy()
+            vals: np.ndarray = frame[col].astype(object).to_numpy()
         elif col in ("month", "season", "hour", "weekday"):
             if dates_s is None:
                 if "date" in frame.columns:
@@ -701,9 +701,9 @@ def _build_knn_indices(
                 if full_tree is None:
                     full_tree = cKDTree(z_pool)
                 k_eff = min(width, n_pool)
-                mapped = np.asarray(full_tree.query(z_df[pos], k=k_eff)[1], dtype=np.int64).reshape(
-                    len(pos), k_eff
-                )
+                mapped: np.ndarray = np.asarray(
+                    full_tree.query(z_df[pos], k=k_eff)[1], dtype=np.int64
+                ).reshape(len(pos), k_eff)
             else:
                 k_eff = min(width, cand.size)
                 mapped = cand[
@@ -1662,7 +1662,7 @@ def _normalise_quantized_fast(
         )
         if z_buf is not None:
             q_arr = sorted({float(q) for q in (_cfg.return_quantiles or ())})
-            q_out = np.empty((len(q_arr), len(df_out)), dtype=np.float64)
+            q_out: np.ndarray = np.empty((len(q_arr), len(df_out)), dtype=np.float64)
             for di, (_dt, pos_s) in enumerate(date_groups):
                 pos = pos_s.to_numpy()
                 q_out[:, di] = _weighted_quantiles_interp(

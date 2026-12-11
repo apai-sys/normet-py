@@ -1960,7 +1960,7 @@ def cross_fit_decompose(
         work_fit, is_log_work = log1p_target(work_fit, "value"), True
 
     if block_freq is not None:
-        folds = [
+        folds: list[np.ndarray] = [
             grp.index.to_numpy(dtype=int)
             for _, grp in work_fit.groupby(pd.Grouper(key="date", freq=block_freq), sort=True)
             if not grp.empty

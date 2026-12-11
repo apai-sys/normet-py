@@ -201,6 +201,7 @@ class LatentJEPA:
         e1, e2 = np.empty(0, dtype=float), np.empty((0, 0), dtype=float)
         self._target_cols: list[str] = []
         self._met_cols: list[str] = []
+        self._prec: np.ndarray
         self._pca_mu, self._pca_sd, self._pca_proj, self._prec = (
             e1.copy(),
             e1.copy(),

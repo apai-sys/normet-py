@@ -70,6 +70,11 @@ def config_dir() -> str:
     )
 
 
+# A plain bool, not a bare `sys.platform` test: mypy narrows the latter to the platform
+# it runs on, so on Linux CI it reported the keychain call below as unreachable.
+_ON_MACOS: bool = sys.platform == "darwin"
+
+
 def settings_path() -> str:
     return os.path.join(config_dir(), SETTINGS_NAME)
 
@@ -83,7 +88,7 @@ def is_test_home() -> bool:
 def _run_security(
     args: list[str], *, skip_test_home: bool = True, text: bool = False
 ) -> subprocess.CompletedProcess[Any] | None:
-    if sys.platform != "darwin" or (skip_test_home and is_test_home()):
+    if not _ON_MACOS or (skip_test_home and is_test_home()):
         return None
     try:
         return subprocess.run(["security", *args], capture_output=True, text=text, timeout=10)

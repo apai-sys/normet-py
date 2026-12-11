@@ -256,6 +256,9 @@ class SeparableWorldModel:
             e1.copy(),
         )
         self._tree_met_mean, self._train_met_mean_latent = e1.copy(), e1.copy()
+        # Declared once: later fits store coefficient vectors of any shape here.
+        self._coef_cal: np.ndarray
+        self._coef_met: np.ndarray
         self._W, self._W_inv, self._coef_cal, self._coef_met, self._train_resid_centered = (
             e2.copy(),
             e2.copy(),

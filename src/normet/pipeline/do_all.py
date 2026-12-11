@@ -1028,7 +1028,7 @@ def do_all_unc(
             return None
 
     seeds_in_P = [_parse_seed(c) for c in pred_cols]
-    scores = np.zeros(len(seeds_in_P), dtype=float)
+    scores: np.ndarray = np.zeros(len(seeds_in_P), dtype=float)
     if weighted_method == "uniform":
         scores[:] = 1.0
     elif not perf_df.empty:
