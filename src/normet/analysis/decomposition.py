@@ -1157,9 +1157,12 @@ def _try_rust_prep(
         and cfg.cache is None
     ):
         return None
-    from ..core.rust_accel import extract_tree_ensemble
+    from ..core.rust_accel import extract_tree_ensemble, load_rust
 
-    if (ens := extract_tree_ensemble(model)) is None:
+    # Compiling the ensemble is pure Python, so check for the kernel itself, as
+    # rolling and pdp do: without the extension, take the Python paths instead
+    # of building a context whose calls can only fail.
+    if load_rust() is None or (ens := extract_tree_ensemble(model)) is None:
         return None
     x_mat = ens.prepare_matrix(df_work)
     pool_frame = df_work if cfg.resample_df is None else cfg.resample_df

@@ -4018,6 +4018,17 @@ def test_bridge_causal_physics_methods(
     assert "Diurnal BLH EIV audit" in r_diag["result"]["text"]
 
 
+def _font_installed(family: str) -> bool:
+    """Whether matplotlib can find ``family`` itself, without falling back."""
+    from matplotlib import font_manager
+
+    try:
+        font_manager.findfont(font_manager.FontProperties(family=family), fallback_to_default=False)
+    except ValueError:
+        return False
+    return True
+
+
 def test_print_presets_and_print_figure_rpc(bridge, tmp_path):
     r_presets = bridge.handle({"id": 201, "method": "print_presets", "params": {}})
     assert r_presets["ok"], r_presets
@@ -4061,7 +4072,17 @@ def test_print_presets_and_print_figure_rpc(bridge, tmp_path):
     assert res["width_mm"] == 90.0
     assert res["data_url"].startswith("data:image/png;base64,")
     assert len(res["findings"]) >= 4
-    assert all(f["ok"] for f in res["findings"]), res["findings"]
+    # The face check reports the font matplotlib actually drew. Elsevier wants
+    # Arial or Helvetica, which macOS ships and stock Linux images do not; where
+    # neither is installed the check must say so rather than pass.
+    face = [f for f in res["findings"] if f["about"] == "face"]
+    others = [f for f in res["findings"] if f["about"] != "face"]
+    assert all(f["ok"] for f in others), others
+    assert len(face) == 1, res["findings"]
+    if _font_installed("Arial") or _font_installed("Helvetica"):
+        assert face[0]["ok"], face
+    else:
+        assert not face[0]["ok"] and "asks for Arial or Helvetica" in face[0]["said"], face
     assert out_pdf.exists() and out_pdf.stat().st_size > 1000
 
 
