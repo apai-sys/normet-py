@@ -1006,15 +1006,29 @@ def detect_trend_breaks(
         )
         return result
 
-    bl = max(
-        1,
-        min(
-            int(block_length)
-            if block_length is not None
-            else _default_block_length(n, med_days=_median_index_days(s, is_dt=not positional)),
-            n // 3,
-        ),
-    )
+    # As in trend(): the block must outlast the residuals' dependence. With the
+    # n-rule alone, a no-break series with a 33-day correlation time was given a
+    # significant break 55% of the time at alpha 0.05, and 10% at 8.6 days.
+    #
+    # The length is estimated from the segmented fit's residuals, not one line's.
+    # A line fitted across a real break leaves a misfit that reads as
+    # persistence: on a 50 -> 120 -> 130 staircase with unit noise it stretched
+    # the block to n/3 and hid both breaks (p = 0.08). That is the
+    # non-monotonic power of null-based variance estimates in change-point tests.
+    # The segmented residuals keep power (a +2/yr slope change at 8.6 days was
+    # found 88% of the time, against 90% before). They cut the false-break rate
+    # to 7% at 8.6 days and 18% at 33 days; at that persistence the test is still
+    # liberal.
+    bl_rule = _default_block_length(n, med_days=_median_index_days(s, is_dt=not positional))
+    if block_length is None:
+        xt, yv = np.asarray(xtime, dtype=float), np.asarray(y, dtype=float)
+        resid = np.empty_like(yv)
+        for i, j in segs:
+            a_ols, b_ols = np.polyfit(xt[i:j], yv[i:j], 1)
+            resid[i:j] = yv[i:j] - (a_ols * xt[i:j] + b_ols)
+        pw_len = _politis_white_block_length(resid)
+        bl_auto = max(bl_rule, int(np.ceil(pw_len))) if np.isfinite(pw_len) else bl_rule
+    bl = max(1, min(int(block_length) if block_length is not None else bl_auto, n // 3))
     p = _break_search_p(
         xtime,
         y,

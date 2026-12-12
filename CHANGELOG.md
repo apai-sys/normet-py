@@ -904,8 +904,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
   The classical Theil-Sen interval, which assumes independent errors, covered
   73%, 33% and 14% on the same records. Read the bootstrap interval whenever
-  the AR(1) check fires, as the notes already say. `detect_trend_breaks` keeps
-  the n-rule.
+  the AR(1) check fires, as the notes already say.
+
+  `detect_trend_breaks` uses the same longer block, with the Politis-White
+  length estimated from the segmented fit's residuals. On three daily years
+  with no break, the n-rule had declared a significant break in 10% of
+  replicates at an 8.6-day correlation time and 55% at 33 days. The new block
+  cuts these to 7% and 18%, while a real +2/yr slope change is still found
+  88% of the time (90% before).
+
+  One line's residuals would have controlled the size better (3% at 33 days),
+  but they read a real break as persistence. On a 50 -> 120 -> 130 staircase
+  they stretched the block to n/3 and hid both breaks.
 
   Found by checking trend intervals on a world-model de-weathered series. The
   model's own error was negligible there (the de-weathered slope matched the

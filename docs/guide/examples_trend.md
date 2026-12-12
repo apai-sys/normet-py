@@ -189,8 +189,14 @@ The search is O(n) and the bootstrap O(n · n_bootstrap) with an O(n)
 search inside each replicate: MY1's 5,793-hour record runs in about a
 second at the default 500 replicates, and three years of hourly
 (26,280 points) takes about 20 seconds (measured). The block length uses
-the n-rule `nm.trend` starts from (longer of `3 n^(1/3)` and a calendar
-week for sub-daily records), without `nm.trend`'s Politis-White lengthening. The per-segment Theil-Sen is the same
+the same rule as `nm.trend`: the longer of `3 n^(1/3)` (a calendar week
+for sub-daily records) and the Politis-White length. Here that length is
+estimated from the segmented fit's residuals. A single line fitted across a
+real break would read the break as persistence and hide it. On three daily
+years with no break, the false-break rate at alpha 0.05 is 2%, 7% and 18% at
+residual correlation times of 1.4, 8.6 and 33 days (it was 2%, 10% and 55%),
+with detection power about unchanged. At the longest of those persistences
+the test remains liberal. The per-segment Theil-Sen is the same
 median-of-pairs as everywhere else, so a *very* long single segment costs
 as much as `nm.theil_sen` would on the whole record; for multi-year
 hourly records prefer `max_segments=2` and a smaller record window when
