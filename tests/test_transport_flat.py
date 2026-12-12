@@ -190,16 +190,20 @@ def _reference_footprint(
 ) -> pd.DataFrame:
     """The pre-flat per-trajectory footprint implementation."""
     ep = _normalise_endpoints_frame(endpoints)
-    reg_names = [str(k) for k in regions]
+    reg_names = [str(k) for k in regions] + ["other"]
     rows: list[dict[str, Any]] = []
     for (t_stamp, start_h, _tid), g in ep.groupby(_KEYS, sort=True):
         w = trajectory_endpoint_weights(g, **kw)
         lon = pd.to_numeric(g["lon"], errors="coerce").to_numpy(dtype=float)
         lat = pd.to_numeric(g["lat"], errors="coerce").to_numpy(dtype=float)
         rec: dict[str, Any] = {"date": t_stamp, "_h": start_h}
+        in_any = np.zeros(len(g), dtype=bool)
         for name, region in regions.items():
             inside = np.asarray(_region_mask(region, lon, lat), dtype=bool)
             rec[str(name)] = float(w[inside].sum())
+            in_any |= inside
+        # The remainder: located endpoints in no region.
+        rec["other"] = float(w[~in_any & np.isfinite(lon) & np.isfinite(lat)].sum())
         rows.append(rec)
     df = pd.DataFrame(rows)
     out = df.groupby("date", as_index=True)[reg_names].mean().sort_index()

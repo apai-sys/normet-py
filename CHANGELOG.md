@@ -802,6 +802,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`build_footprint_matrix` and physics trajectory features add the footprint
+  outside every region** (`other`, or `traj_footprint_other` and its horizon
+  bands). Emissions from the rest of the domain still reach the receptor. Their
+  footprint scales with 1/BLH like the regions' footprints, so leaving it out
+  biased every region's inverted flux and folded the rest of the domain into the
+  intercept. In a test it took the background from 5 to 23 and pushed region
+  betas up 10-18%, with bootstrap intervals that excluded the truth.
+  `invert_source_footprints` and `invert_multisite_footprints` take the column
+  like any other region. Pass `remainder=None` to keep the old columns, which is
+  right only when the regions cover every endpoint. Overlapping regions now warn
+  here as well.
 - **`trend(..., seasonal_period=...)` reports the seasonal Kendall slope.** The
   seasonal test now comes with its own slope: the median of slopes between
   values in the same slot of the cycle, with the interval ranked by the
@@ -913,6 +924,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`transport_adjusted_scm` estimates the spillover as the change in transport,
+  not its level.** Regressing post-cutoff donor outcomes on exposure returned
+  `kappa * E_post`: the transport of all of the treated site's air after the
+  cutoff, not the part the treatment changed. With physical exposure, which is
+  nonzero before the cutoff too, it reported a significant "spillover" when there
+  was none (gamma = +5.0 in every draw with no change at the treated site), and
+  missed a real one. `gamma` is now the change at the cutoff in the slope of donor
+  outcomes on exposure. It is estimated by two-way fixed effects over the whole
+  record (alternating projections for unbalanced panels), with a Newey-West SE
+  over per-time score sums. The result adds `pre_transport_coef` (the slope that
+  predates the treatment) and `spillover_bias_se`. With exposure zero before the
+  cutoff, the two slopes cannot be told apart, and a warning says what `gamma`
+  then is.
+- **Trajectory ages must be hours before arrival (`age_h <= 0`).** The weights
+  order endpoints receptor-first by `-age_h`. Positive "hours back" therefore
+  reversed rain scavenging (rain 2 h before arrival washed out the endpoint 1 h
+  back, and left the oldest endpoints untouched). Clustering and trajectory
+  features also took the oldest endpoint as the receptor. HYSPLIT's reader was
+  never affected. Such tables now raise a `ValueError` that says how to convert
+  them.
 - **FLAML-trained LightGBM models reach the Rust tree kernels.**
   `extract_tree_ensemble` chained `feature_names_in_ or ...`. On a numpy array
   that raises, the surrounding `except` swallowed it, and every model from the

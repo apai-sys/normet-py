@@ -36,6 +36,7 @@ __all__ = [
     "run_back_trajectories",
     "load_source_regions",
     "is_trajectory_qc_column",
+    "require_back_trajectory_ages",
     "TRAJ_QC_SUFFIXES",
     "ALL_DIAGNOSTICS",
 ]
@@ -215,6 +216,34 @@ def _region_mask(region: Any, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     return contains_xy(region, lon, lat)
 
 
+def require_back_trajectory_ages(age_h: Any) -> None:
+    """Reject endpoint ages that are not hours *before* arrival (``age_h <= 0``).
+
+    The weights integrate along the path from each endpoint to the receptor: rain
+    scavenges what an endpoint picked up only on the stretch between it and the
+    receptor, so the endpoints are ordered by age, receptor first. HYSPLIT back
+    trajectories carry ages 0, -1, -2, ...; a positive age is either "hours back"
+    written with the other sign or a forward trajectory, and both silently invert
+    that ordering (and the receptor taken as the first point). Neither is guessed.
+    """
+    a = np.asarray(age_h, dtype=float)
+    if a.size and np.any(a[np.isfinite(a)] > 1e-9):
+        raise ValueError(
+            f"Trajectory ages must be hours before arrival, <= 0 (HYSPLIT's convention); got ages up "
+            f"to {float(np.nanmax(a)):g}. If your table gives hours back as positive numbers, pass "
+            "age_h = -hours_back. Forward trajectories do not describe a receptor's footprint."
+        )
+
+
+def _remainder_name(source_regions: Mapping[str, Any], remainder: str | None) -> str | None:
+    if remainder is not None and str(remainder) in {str(k) for k in source_regions}:
+        raise ValueError(
+            f"remainder={remainder!r} is also the name of a source region; pick another name "
+            "for the footprint outside every region, or None to drop it."
+        )
+    return None if remainder is None else str(remainder)
+
+
 def _overlapping_regions(source_regions: Mapping[str, Any]) -> list[tuple[str, str]]:
     items = list(source_regions.items())
     pairs: list[tuple[str, str]] = []
@@ -365,6 +394,7 @@ def _endpoint_weights_flat(
     if n == 0:
         return np.empty(0, dtype=float)
     _validate_weight_params(blh_factor, min_blh_m, decay_hours, scavenging_coeff)
+    require_back_trajectory_ages(age_h)
     age, hgt, codes = (
         np.asarray(age_h, dtype=float),
         np.asarray(height, dtype=float),
@@ -499,7 +529,15 @@ def trajectory_endpoint_weights(
     scavenging_coeff: float | None = None,
     exclude_receptor: bool = True,
 ) -> np.ndarray:
-    """Compute physical surface-exposure weights (dt × BLH dilution × decay × causal rain scavenging)."""
+    """Compute physical surface-exposure weights (dt × BLH dilution × decay × causal rain scavenging).
+
+    An endpoint inside the mixed layer weighs ``dt * 1000 / blh`` (hours per km of
+    mixing depth), so a region's summed weight ``F`` turns its mean surface flux
+    ``E`` (ug m-2 h-1) into ``E * F / 1000`` ug m-3 at the receptor. Where ``blh``
+    is missing the dilution term is 1, i.e. a 1000 m mixed layer is assumed, for
+    endpoints at or below ``fallback_height_m``. Ages must be <= 0 (hours before
+    arrival).
+    """
     if traj is None or traj.empty:
         return np.empty(0, dtype=float)
     return _endpoint_weights_flat_frame(
@@ -529,10 +567,18 @@ def trajectory_features(
     decay_hours: float | None = None,
     scavenging_coeff: float | None = None,
     horizons_h: Sequence[tuple[float, float]] | None = None,
+    remainder: str | None = "other",
 ) -> dict[str, float]:
-    """Collapse one back-trajectory into a fixed-length feature dict."""
+    """Collapse one back-trajectory into a fixed-length feature dict.
+
+    With ``physics`` and ``source_regions``, ``{prefix}footprint_{remainder}`` holds
+    the footprint of the endpoints in no region, so the region footprints plus it
+    account for the whole trajectory (pass ``remainder=None`` to leave it out).
+    """
     if traj is None or traj.empty:
         return {}
+    rem_name = _remainder_name(source_regions, remainder) if source_regions else None
+    require_back_trajectory_ages(pd.to_numeric(traj["age_h"], errors="coerce"))
     for pair in horizons_h or ():
         if len(pair) != 2 or not (0.0 <= float(pair[0]) < float(pair[1])):
             raise ValueError(f"Each horizon window must satisfy 0 <= h0 < h1, got {pair!r}")
@@ -623,6 +669,15 @@ def trajectory_features(
             if physics:
                 assert phys_w is not None
                 f[f"{prefix}footprint_{name}"] = float(phys_w[inside].sum())
+        if physics and rem_name is not None:
+            assert phys_w is not None
+            # An endpoint with no position lies in no known region, not outside them all.
+            region_masks[rem_name] = (
+                ~np.logical_or.reduce(list(region_masks.values()))
+                & np.isfinite(lon_arr)
+                & np.isfinite(lat_arr)
+            )
+            f[f"{prefix}footprint_{rem_name}"] = float(phys_w[region_masks[rem_name]].sum())
 
     if "rainfall" in t:
         rain_raw = pd.to_numeric(t["rainfall"], errors="coerce").to_numpy(dtype=float)
@@ -806,6 +861,7 @@ def build_trajectory_features(
     decay_hours: float | None = None,
     scavenging_coeff: float | None = None,
     horizons_h: Sequence[tuple[float, float]] | None = None,
+    remainder: str | None = "other",
 ) -> pd.DataFrame:
     """Build a receptor-time feature table from HYSPLIT ``tdump`` files."""
     if source_regions and (overlaps := _overlapping_regions(source_regions)):
@@ -829,6 +885,7 @@ def build_trajectory_features(
             decay_hours=decay_hours,
             scavenging_coeff=scavenging_coeff,
             horizons_h=horizons_h,
+            remainder=remainder,
         )
         rows.append(
             {

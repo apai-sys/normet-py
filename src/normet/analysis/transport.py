@@ -16,8 +16,11 @@ from ..io.trajectory import (
     _endpoint_weights_flat_frame,
     _haversine_km,
     _naive_utc,
+    _overlapping_regions,
     _region_mask,
+    _remainder_name,
     is_trajectory_qc_column,
+    require_back_trajectory_ages,
 )
 from ..utils.logging import get_logger
 
@@ -188,6 +191,7 @@ def _normalise_endpoints_frame(endpoints: pd.DataFrame) -> pd.DataFrame:
     for req in ("age_h", "lat", "lon", "height"):
         if req not in work.columns:
             raise KeyError(f"`endpoints` missing required column {req!r}.")
+    require_back_trajectory_ages(pd.to_numeric(work["age_h"], errors="coerce"))
     work["start_height"] = (
         pd.to_numeric(work["start_height"], errors="coerce").fillna(0.0)
         if "start_height" in work.columns
@@ -447,12 +451,33 @@ def build_footprint_matrix(
     decay_hours: float | None = None,
     scavenging_coeff: float | None = None,
     exclude_receptor: bool = True,
+    remainder: str | None = "other",
 ) -> pd.DataFrame:
-    """Aggregate per-endpoint physical weights into a ``(time x region)`` footprint matrix."""
+    """Aggregate per-endpoint physical weights into a ``(time x region)`` footprint matrix.
+
+    Each column is ``F_r = sum of endpoint weights inside region r`` (hours per km of
+    mixing depth; see :func:`~normet.io.trajectory.trajectory_endpoint_weights`),
+    averaged over the trajectories that arrive at the same time. Inverted as
+    ``y = b0 + F beta``, ``beta_r * 1000`` is region r's mean surface flux in
+    ug m-2 h-1.
+
+    ``remainder`` names one more column: the footprint of located endpoints that lie
+    in no region. Emissions there still reach the receptor, and their footprint
+    moves with the regions' (all of them scale with 1/BLH), so leaving it out of an
+    inversion biases every region's beta and folds the rest of the domain into the
+    intercept. Pass ``None`` only when the regions cover every endpoint.
+    """
     if not source_regions:
         raise ValueError("`source_regions` must be a non-empty mapping.")
+    rem_name = _remainder_name(source_regions, remainder)
+    if overlaps := _overlapping_regions(source_regions):
+        log.warning(
+            "Source regions overlap (%s): an endpoint in both counts toward both footprints, "
+            "so their betas are no longer the regions' own fluxes.",
+            ", ".join(f"{a} & {b}" for a, b in overlaps),
+        )
     ep = _normalise_endpoints_frame(endpoints).reset_index(drop=True)
-    reg_names = [str(k) for k in source_regions]
+    reg_names = [str(k) for k in source_regions] + ([rem_name] if rem_name is not None else [])
     w_all = _endpoint_weights_flat_frame(
         ep,
         _trajectory_codes(ep),
@@ -466,18 +491,22 @@ def build_footprint_matrix(
     )
     lon_all = pd.to_numeric(ep["lon"], errors="coerce").to_numpy(dtype=float)
     lat_all = pd.to_numeric(ep["lat"], errors="coerce").to_numpy(dtype=float)
+    masks = {
+        str(name): np.asarray(_region_mask(region, lon_all, lat_all), dtype=bool)
+        for name, region in source_regions.items()
+    }
+    if rem_name is not None:
+        # An endpoint with no position lies in no known region, not outside them all.
+        masks[rem_name] = (
+            ~np.logical_or.reduce(list(masks.values()))
+            & np.isfinite(lon_all)
+            & np.isfinite(lat_all)
+        )
     rows = [
         {
             "date": t_stamp,
             "_h": start_h,
-            **{
-                str(name): float(
-                    w_all[pos][
-                        np.asarray(_region_mask(region, lon_all[pos], lat_all[pos]), dtype=bool)
-                    ].sum()
-                )
-                for name, region in source_regions.items()
-            },
+            **{name: float(w_all[pos][mask[pos]].sum()) for name, mask in masks.items()},
         }
         for (t_stamp, start_h, _), g in ep.groupby(["_t", "start_height", "traj_id"], sort=True)
         for pos in (g.index.to_numpy(),)

@@ -2425,14 +2425,17 @@ def test_the_footprint_matrix_lands_in_the_named_regions(bridge, tmp_path):
         {"tdumps": str(folder / "tdump_*"), "region_file": str(regions)}
     )
     assert reply["times"] == 1
-    assert reply["regions"] == ["south", "far"]
+    # `other` is the footprint over neither region, kept so an inversion of the
+    # matrix does not fold the rest of the domain into the regions and intercept.
+    assert reply["regions"] == ["south", "far", "other"]
     assert Path(reply["path"]).name == "footprint_matrix.csv"
-    assert {"date", "south", "far"} <= set(reply["table"]["columns"])
+    assert {"date", "south", "far", "other"} <= set(reply["table"]["columns"])
     row = reply["table"]["preview"][0]
     assert row["south"] > 0
     assert row["far"] == 0
+    assert row["other"] >= 0
     written = pd.read_csv(reply["path"])
-    assert list(written.columns) == ["date", "south", "far"]
+    assert list(written.columns) == ["date", "south", "far", "other"]
     assert len(written) == 1
 
     # First-order decay only removes weight along the path.
@@ -2476,13 +2479,13 @@ def test_the_footprint_matrix_reads_several_region_files(bridge, tmp_path):
             "fallback_height_m": None,
         }
     )
-    assert reply["regions"] == ["west", "belt_south", "belt_far"]
+    assert reply["regions"] == ["west", "belt_south", "belt_far", "other"]
     assert reply["times"] == 1
     row = reply["table"]["preview"][0]
     assert row["west"] > 0 and row["belt_south"] > 0
     assert row["belt_far"] == 0
     written = pd.read_csv(reply["path"])
-    assert list(written.columns) == ["date", "west", "belt_south", "belt_far"]
+    assert list(written.columns) == ["date", "west", "belt_south", "belt_far", "other"]
 
 
 def test_the_source_inversion_reads_the_matrix_onto_the_series(bridge, tmp_path):
