@@ -92,9 +92,12 @@ def test_the_audit_flags_an_unmodelled_seasonal_response(seasonal):
     win = (df.index[-24 * 7], df.index[-1])
     cert = off.counterfactual_rollout(df, start=win[0], end=win[1]).separability_certificate
     assert cert["reliable"] is False and cert["latent_rc_season"] > _SEASON_RC_MAX
-    assert auto.counterfactual_rollout(df, start=win[0], end=win[1]).separability_certificate[
-        "latent_rc_season"
-    ] < _SEASON_RC_MAX
+    assert (
+        auto.counterfactual_rollout(df, start=win[0], end=win[1]).separability_certificate[
+            "latent_rc_season"
+        ]
+        < _SEASON_RC_MAX
+    )
 
 
 def test_parts_at_the_rows_own_phase_are_the_fitted_met_effect(seasonal):
@@ -114,9 +117,11 @@ def test_exact_and_monte_carlo_agree_under_the_seasonal_response(seasonal):
     df, _, _, auto = seasonal
     sub = df.iloc[: 24 * 60]
     ex = auto.normalise(sub, method="exact", pool_df=df).df["normalised"].to_numpy()
-    mc = auto.normalise(sub, method="mc", n_samples=3000, seed=0, pool_df=df).df[
-        "normalised"
-    ].to_numpy()
+    mc = (
+        auto.normalise(sub, method="mc", n_samples=3000, seed=0, pool_df=df)
+        .df["normalised"]
+        .to_numpy()
+    )
     assert abs(ex.mean() / mc.mean() - 1.0) < 0.005
     assert np.median(np.abs(ex / mc - 1.0)) < 0.02
 
