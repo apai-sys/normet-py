@@ -46,10 +46,10 @@ What each field means:
 | Quantity | Source | Note |
 |---|---|---|
 | `test.p` | Mann-Kendall, classical | With tie correction (Hirsch et al. 1982) and continuity correction. *Not* autocorrelation-adjusted -- there is no equally standard corrected variant, and the result says so in `notes`. |
-| `slope.slope` | Theil-Sen | Median pair-wise slope; robust to the occasional spike a pollution event leaves in the record. Units per **day** when the input carries timestamps, per **step** otherwise. |
+| `slope.slope` | Theil-Sen (seasonal Kendall with `seasonal_period`) | Median pair-wise slope; robust to the occasional spike a pollution event leaves in the record. With a seasonal test only values in the same slot of the cycle are paired (`slope.seasonal_period` is set). Units per **day** when the input carries timestamps, per **step** otherwise. |
 | `slope.ci_low/ci_high` | Sen (1968) analytic 95% CI | From `scipy.stats.theilslopes`. Assumes independence -- see the bootstrap below. |
 | `slope.slope_per_year` | conversion | `slope * 365.25`, when timestamps are present. |
-| `ar1_acf`, `ar1_p` | OLS-residual ACF(1) | Triggers the correction when `p < test_alpha` (default 0.05). |
+| `ar1_acf`, `ar1_p` | OLS-residual ACF(1) | Triggers the correction when `p < test_alpha` (default 0.05). With a seasonal test the cycle (slot means about the seasonal slope) is removed first, so the cycle itself is not read as autocorrelation; the bootstrap then resamples the same deseasonalised record. |
 | `boot_slope_se` / `boot_ci_low` / `boot_ci_high` | moving-block bootstrap | 1,000 replicates by default; block length is the longer of `3 n^(1/3)` (Politis-Romano heuristic) and one calendar week for sub-daily records, so the weekly cycle stays inside a block. Deterministic under `seed`. |
 | `p_wald_boot` | Wald from the bootstrap SE | The autocorrelation-corrected trend test; the one to quote when `ar_autocorrelated` is true. |
 
@@ -65,19 +65,30 @@ Either can be called on its own.
 t = nm.mann_kendall(series, seasonal_period=24)
 t.S, t.z, t.p, t.direction    # "increasing" / "decreasing" / "none"
 
-s = nm.theil_sen(series)
+s = nm.theil_sen(series, seasonal_period=24)
 s.slope, s.ci_low, s.ci_high  # per day for a datetime-indexed series
 ```
 
-The seasonal Mann-Kendall test (Sen 1968) groups the record into
-calendar periods -- `seasonal_period=24` means *all hours recorded at
-03:00, tested against their own within-group order*, not "each week as a
-group". The cycle then contributes only through *which values each slot
-holds*, not through its rise-then-fall shape. The record must contain a
-whole number of periods after missing values are dropped; a trailing
-partial week is refused rather than tested on uneven groups. Grouping is
-by record position, so assume a gap-free record: missing hours shift what
-lands in each slot.
+The seasonal Mann-Kendall test (Hirsch, Slack & Smith 1982) groups the
+record into slots of its cycle -- `seasonal_period=24` means *all hours
+recorded at 03:00, tested against their own within-group order*, not "each
+week as a group". The cycle then contributes only through *which values each
+slot holds*, not through its rise-then-fall shape. The variance is the sum of
+each slot's, so the slots need not hold equal counts: a record that starts or
+ends part-way through a cycle is tested as it is. Slots are read off the time
+grid, not the row position, so a missing hour -- a NaN or a dropped row --
+leaves every later value in its own slot. (A monthly index, whose step is not
+a fixed length, is slotted by row.) `seasonal_period="auto"` takes the cycle
+the record's step implies (`nm.infer_seasonal_period`: 24 for hourly, 7 for
+daily, 12 for monthly).
+
+With `seasonal_period`, `theil_sen` returns the slope that goes with the
+seasonal test: the seasonal Kendall slope, the median of slopes between values
+in the same slot only (`s.seasonal_period` says so). The classical slope pairs
+values across the cycle, so on a record that begins and ends at different
+points of it the cycle's phase is correlated with time and tilts the slope;
+`nm.trend(..., seasonal_period=...)` therefore reports the seasonal slope with
+the seasonal test.
 
 ## Choosing `seasonal_period`
 

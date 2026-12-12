@@ -126,6 +126,31 @@ def test_model_reading_and_importance(synthetic_aq):
     assert readings.feature_importance(object()) is None
 
 
+def test_a_flaml_model_reports_its_feature_importance():
+    # FLAML's estimator keeps feature_names_in_ as an array; `array or ...`
+    # raised inside a broad except, so every FLAML model (the default backend)
+    # read as having no importance and the importance figure refused to draw.
+    pytest.importorskip("flaml")
+    import normet
+
+    rng = np.random.default_rng(0)
+    n = 400
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=n, freq="h"),
+            "ws": rng.gamma(2.0, 2.0, n),
+            "t": rng.normal(10.0, 3.0, n),
+        }
+    )
+    df["value"] = 20.0 - 2.0 * df["ws"] + 0.5 * df["t"] + rng.normal(0.0, 1.0, n)
+    _, model = normet.build_model(
+        df, target="value", backend="flaml", covariates=["ws", "t"], model_config={"max_iter": 2}
+    )
+    names, vals = readings.feature_importance(model)
+    assert set(names) >= {"ws", "t"} and len(vals) == len(names)
+    assert vals[names.index("ws")] > 0
+
+
 # -- the job store ------------------------------------------------------------------
 
 
@@ -162,6 +187,69 @@ def test_cancel_a_queued_job(tmp_path):
     job = store.submit("cv", ["cv", "x.csv", "--out", "cv.csv"])
     assert job["state"] == "queued"
     assert store.cancel(job["id"])["state"] == "cancelled"
+
+
+def _job_folder(home, job_id):
+    folder = home / "jobs" / job_id
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_text(json.dumps({"id": job_id, "kind": "cv", "argv": []}))
+    return folder
+
+
+def test_a_killed_run_whose_pid_was_reused_is_not_running(tmp_path, monkeypatch):
+    # A run killed without its exit record (SIGKILL, the OOM killer, a reboot)
+    # leaves started.json behind. Its pid, handed later to an unrelated process,
+    # kept the job "running" for ever -- the queue behind it never moved -- and
+    # cancel() sent SIGTERM/SIGKILL to that process's whole group. The runner's
+    # lock, which nothing alive holds any more, says the run is gone.
+    pytest.importorskip("fcntl")
+    from normet.agent import jobs as jobs_mod
+
+    store = JobStore(home=str(tmp_path))
+    folder = _job_folder(tmp_path, "20260101-000000.000001-dead")
+    (folder / "started.json").write_text(json.dumps({"pid": os.getpid(), "started": 1.0}))
+    (folder / jobs_mod.LOCK_NAME).write_text("")  # the dead runner's lock, released
+    signalled = []
+    monkeypatch.setattr(jobs_mod.os, "killpg", lambda *a: signalled.append(a))
+    assert store.state("20260101-000000.000001-dead") == "failed"
+    assert store.cancel("20260101-000000.000001-dead")["state"] == "cancelled"
+    assert signalled == []
+    assert all(
+        not f.endswith(jobs_mod.LOCK_NAME)
+        for f in store.status("20260101-000000.000001-dead")["files"]
+    )
+
+
+def test_a_run_holding_its_lock_is_running_until_it_is_killed(tmp_path):
+    pytest.importorskip("fcntl")
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    store = JobStore(home=str(tmp_path))
+    folder = _job_folder(tmp_path, "20260101-000000.000002-live")
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; from normet.agent.runner import hold_lock; "
+            "hold_lock(sys.argv[1]); print('held', flush=True); time.sleep(60)",
+            str(folder),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        (folder / "started.json").write_text(
+            json.dumps({"pid": holder.pid, "started": time.time()})
+        )
+        assert store.state("20260101-000000.000002-live") == "running"
+    finally:
+        holder.send_signal(signal.SIGKILL)  # no exit record, as the OOM killer leaves it
+        holder.wait(timeout=5)
+    assert store.state("20260101-000000.000002-live") == "failed"
 
 
 # -- the tools ----------------------------------------------------------------------
@@ -365,6 +453,36 @@ def test_mcp_server_lists_and_calls_tools(tools):
     assert "my1" in str(said)
     with pytest.raises(Exception, match="no example"):
         asyncio.run(server.call_tool("normet_inspect_data", {"example": "nope"}))
+
+
+def test_every_mcp_tool_takes_its_tools_methods_signature(tools, monkeypatch):
+    # A hand-written normet_start_do_all once forwarded path=, time_budget=,
+    # out_dir=... to a Tools.start_do_all that took none of them, so every call
+    # over MCP failed. Each tool's schema must be its Tools method's, and a call
+    # must reach the method with the arguments it was given.
+    pytest.importorskip("mcp")
+    import inspect
+
+    from normet.agent.tools import Tools
+    from normet.app.mcp_server import _MCP_METHODS, build_server
+
+    server = build_server(tools)
+    listed = {t.name: t for t in asyncio.run(server.list_tools())}
+    for method_name, _ in _MCP_METHODS:
+        spec = listed[f"normet_{method_name}"]
+        schema = getattr(spec, "input_schema", None) or spec.inputSchema
+        params = list(inspect.signature(getattr(Tools, method_name)).parameters)[1:]
+        assert set(schema.get("properties", {})) == set(params), method_name
+    seen = {}
+    monkeypatch.setattr(
+        tools, "_start", lambda kind, argv, label: seen.setdefault("argv", argv) and "started"
+    )
+    asyncio.run(
+        server.call_tool(
+            "normet_start_do_all", {"example": "my1", "target": "value", "covariates": ["ws", "wd"]}
+        )
+    )
+    assert seen["argv"][0] == "do-all" and seen["argv"][4:6] == ["--covariates", "ws,wd"]
 
 
 # -- the trend ------------------------------------------------------------------------

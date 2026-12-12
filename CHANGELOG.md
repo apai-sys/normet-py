@@ -680,7 +680,152 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   with the same model at fast, meso and slow timescales and names the scale
   that carries the most residual variance.
 
+### Performance
+- **Synthetic-control algebra on Apple Accelerate (AMX) from Safe Rust.** The
+  optional `normet_rust` extension gains a DGEMM/DGEMV layer
+  (`rust/normet-core/src/blas.rs`) that goes through
+  `ndarray::linalg::general_mat_mul`; on macOS, `ndarray/blas` plus
+  `accelerate-src` send it to Accelerate's `cblas_dgemm`, which runs on the
+  AMX matrix coprocessor on Apple Silicon (`matrixmultiply` elsewhere). The
+  crate stays `#![forbid(unsafe_code)]`: the only FFI call is inside ndarray.
+  A safe Householder + implicit-QL symmetric eigensolver (`symeig.rs`)
+  diagonalises the small Gram matrices. Three kernels (`scm.rs`) port numpy
+  routines step for step, and `normet.core.rust_accel.blas_backend()` reports
+  the backend:
+  - `mcnnm_core`: the whole Soft-Impute MC-NNM loop. Singular-value
+    soft-thresholding of the `T x N` panel goes through its `N x N` Gram
+    matrix (one row-blocked DGEMM, an eigendecomposition, two thin DGEMMs)
+    instead of a LAPACK SVD per iteration. The fixed-effect and target sweeps
+    are fused. Forming the Gram matrix costs accuracy of order
+    `eps * (sigma_max / lam)^2`, so the kernel declines when
+    `lam < 1e-3 * sigma_max` and the numpy loop runs instead (the default CV
+    grid starts at `1e-3 * sigma_max` of the observed panel).
+  - `ridge_loo_augment`: exact LOO alpha selection and augmented-ridge
+    predictions for every timestamp (`scm._ridge_augment`). The fits for all
+    100 alphas of a block of timestamps come from one stacked DGEMM, with the
+    LOO reduction fused into it.
+  - `simplex_weights_fista`: FISTA with adaptive restart on the simplex
+    (`solve_simplex_weights_fast`, used by `ascm`, `sdid` and SDID conformal
+    inference), with the Gram matrix and matrix-vector products on BLAS. The
+    projection finds the same threshold through Michelot's support search
+    instead of a full sort.
+  End to end on a 2-year hourly panel (T = 17,520, 31 units), timed in the
+  project environment (numpy 2.4 already on Accelerate, pandas 2.3, M1 Pro
+  under a load average of 10-40, minimum of warm repeats):
+  `run_scm(scm_backend="mcnnm")` with its default 3-fold x 8-lambda CV
+  42.7 s -> 4.6 s (9.3x), `sdid` 1.47 s -> 0.47 s (3.1x), `scm`
+  0.46 s -> 0.18 s (2.6x), `ascm` 0.39 s -> 0.19 s (2.0x), and
+  `placebo_in_space(scm_backend="scm")` 6.6 s -> 3.6 s (1.9x), where pandas
+  reshaping and the scipy simplex solve now dominate. Against a numpy built on
+  OpenBLAS the margins are larger (MC-NNM 25x, `scm` 10x), since there the
+  products themselves move from OpenBLAS to AMX. Results
+  match the numpy paths: MC-NNM fits to 1e-12, FISTA weights to 1e-16, and
+  ridge predictions to 1e-10, except at timestamps where two alphas' LOO
+  scores tie to about 5e-13 relative and summation order picks the other
+  one (1 of 17,520 in the benchmark). Every call site falls back to numpy
+  when the extension is absent or declines. Parity tests:
+  `tests/test_rust_amx_scm.py`.
+- **Footprint inversions solve their resampled ridge problems in one Rust
+  batch.** `invert_source_footprints` and `invert_multisite_footprints` used to
+  call `scipy.optimize.nnls` on the stacked `[Fc; sqrt(alpha) I; S]` system
+  once per CV fold and alpha (65 solves), once per bootstrap replicate (200)
+  and once per rolling window. `ridge_batch` (`rust/normet-core/src/ridge.rs`)
+  now forms each task's `p x p` normal equations with one DGEMM, solves the
+  non-negative problem by Lawson-Hanson on the Gram matrix (Cholesky for
+  `non_negative=False`), refines twice against the task's rows, and runs the
+  tasks in parallel. With `alpha > 0` the problem is strictly convex, so this
+  is the solution scipy finds. A task whose Gram matrix has a condition number
+  past `1e10`, or that does not converge, is flagged and solved by scipy
+  instead. The bootstrap draws the same block indices from the same RNG
+  stream, and the point estimate is still scipy's. On 8,760 hourly rows x 16
+  regions, in the same environment: non-negative inversion 1.30 s -> 0.06 s
+  (21x), and a 3-site spatially regularised inversion 1.04 s -> 0.10 s
+  (10x); 48 rolling windows drop from 0.68 s to 0.05 s. Betas are unchanged
+  and bootstrap CIs agree to 4e-13. Tests: `tests/test_rust_transport_ridge.py`.
+- **Conformal inference scores its permutations in Rust, and ASCM drops its
+  per-fold SVDs.** `conformal_inference` gathered a `(shifts x n_post)` block
+  for every null effect; with the default all-`T` circular shifts that was 19
+  million reads per `tau` on a year of hourly data. `perm_stats`
+  (`perm.rs`) reads each shift's window in place across the cores, with the
+  same finite-entry rule and the same `q = 1, 2` fast paths as
+  `_stat_values_2d`. `scm_ascm` now computes
+  `delta(lam) = (Xc Xc^T + lam I)^{-1} Xc b`, identical to its
+  `U diag(s / (s^2 + lam)) V^T b` for `lam > 0`, from one eigendecomposition of
+  the shorter-side Gram matrix (`gram_eigh`) for the whole lambda grid, in
+  place of an SVD of the pre-period design per CV fold. It keeps the SVD when
+  some `lam < 1e-8 * s_max^2`. A year of hourly data (21 units, all 8,760
+  shifts), same environment: `conformal_inference(scm_backend="sdid")`
+  5.7 s -> 0.96 s (5.9x) and `scm_backend="ascm"` 17.6 s -> 2.6 s (6.7x).
+  P-values match exactly, and ASCM fits agree to 5e-11.
+- **Every SCM backend pivots its panel without `pivot_table`.**
+  `pivot_panel` (behind `_parse_and_pivot`, so every backend, placebo,
+  conformal refit and staggered fit) reshaped the long panel through
+  `pivot_table(aggfunc="mean")`, a groupby and an unstack. `_pivot_mean_fast`
+  builds the same frame, bit for bit, from `pd.factorize(sort=True)` codes
+  (the factorisation groupby uses) and one scatter. It drops NaN values and
+  keys the way `dropna=True` does, infers object key levels as unstack does,
+  and maps `-0.0` to `0.0` as the group mean's zero-initialised sum does.
+  It falls back to `pivot_table` for repeated (date, unit) cells (pandas
+  averages those with Kahan summation), categorical keys and nullable
+  values. `_parse_and_pivot` also skips `to_datetime` on columns that are
+  already datetime, and `pivot_panel` no longer copies a frame it does not
+  modify. On 31 units x 17,520 hours: 69 ms -> 34 ms per pivot on pandas 2.3
+  (object string keys), 132 ms -> 49 ms on pandas 3.0. Bitwise tests against
+  `pivot_table` on both versions: `tests/test_fast_pivot.py`.
+- **Internal Theil-Sen slopes use the Rust kernel.** `theil_sen()` keeps its
+  explicit `backend="python"` default, but the slopes normet takes for itself
+  (`_safe_theil_sen_per_year` behind `simex_deweather` and the mediation and
+  thermal audits, and `detect_trend_breaks`'s segments) now run through the
+  `normet_rust` order-statistic kernel when it loads, as `trend()` already did.
+  The kernel returns the same bits as scipy below the large-n switch and as
+  `_theil_sen_large` above it. On an hourly year a slope takes 67 ms instead of
+  395 ms, so `simex_deweather` drops from 31.7 s to 10.4 s with identical
+  results.
+- **Coalition decompositions evaluate all their masks in one kernel call.**
+  `exact_tree_normalise_multi` (behind `decom_emi`) called the single-mask
+  kernel once per mask. It now marginalises each tree once per distinct
+  restriction of the masks to the features that tree splits on, evaluates each
+  collapsed tree once per row, and adds the value to every mask that shares it.
+  The additions keep the single-mask order, so the output is bit-identical.
+  `decom_met` and `shapley_interactions` prefetch the coalitions they will visit
+  (the nested prefixes for sequential attribution, all `2**k` subsets for exact
+  Shapley) through it, in four progress-reporting batches for large plans.
+  `shapley_interactions` on a year of hourly data with 8 meteorological
+  players drops from 62.9 s to 10.5 s (6x), with every output frame
+  bit-identical.
+- **`ml_predict` predicts LightGBM ensembles with the Rust tree kernel.** For
+  2,000+ rows, a model whose extracted ensemble sums leaf values as LightGBM
+  does (gbdt, dart) is evaluated by `batch_tree_predict`. Each call first checks
+  a probe of rows (the first 128 and up to 128 with missing values) against the
+  model's own `predict` and falls back on any difference. `permutation_importance`
+  9.3 s -> 4.0 s, `ale` 4.4 s -> 1.5 s, and a 52,560-row predict
+  0.96 s -> 0.55 s, all with identical output.
+
 ### Changed
+- **`trend(..., seasonal_period=...)` reports the seasonal Kendall slope.** The
+  seasonal test now comes with its own slope: the median of slopes between
+  values in the same slot of the cycle, with the interval ranked by the
+  seasonal variance (`theil_sen(..., seasonal_period=...)`; the result's
+  `seasonal_period` says which slope it is). On six monthly years that begin
+  and end mid-cycle the classical slope was biased by -45% with a 100%-covering
+  interval; the seasonal one is unbiased with 95.5% coverage. Past 50 million
+  within-slot pairs (multi-year hourly records, where the cycle's end effect is
+  negligible) the classical slope is kept and `trend` says so in its notes.
+- **With a seasonal test, `trend` checks and bootstraps the residuals with the
+  cycle removed.** The AR(1) check fitted a straight line, so the cycle itself
+  read as autocorrelation: it fired on every simulated monthly record with
+  independent noise (now 4% at the 5% level), and the bootstrap SE it then
+  reported was 4x the slope's true spread, so the "corrected" p found a clear
+  trend in only 25% of records (now 100%). The cycle is estimated as slot means
+  about the seasonal slope; with real AR(1) noise the check still fires and the
+  bootstrap SE is within 8% of the true spread.
+- **The tree passes `ruff format --check` and `mypy` again.** Formatting and
+  annotations only.
+- **A test checks that every call to normet's own functions binds to its
+  signature.** Both keyword-only mismatches fixed above (`run_scm`,
+  `register_provider`) failed only at run time, inside broad `except` blocks; the
+  AST check finds that class of bug before it ships.
+
 - **The zero-shot default is now `amazon/chronos-3-small`.** On the
   DeWeatherBench Tier-1 dev stage-1 set (48 series, frozen ICN-v1 design) it
   cut paired NRMSE by a median 2.58 points against Chronos-2 (46/48 series)
@@ -768,6 +913,133 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **FLAML-trained LightGBM models reach the Rust tree kernels.**
+  `extract_tree_ensemble` chained `feature_names_in_ or ...`. On a numpy array
+  that raises, the surrounding `except` swallowed it, and every model from the
+  default `flaml` backend was treated as unsupported. Without notice it fell
+  back to the Python paths. The lookup now tests for `None`, takes feature names
+  from the booster (FLAML reorders columns), and encodes frames as LightGBM's
+  own `predict` does: categorical columns become codes over the booster's
+  stored `pandas_categorical`, and unseen levels become NaN, after FLAML's
+  transform. Because that encoding is reproduced rather than owned by the
+  model, `prepare_matrix` checks a probe of rows against the model's `predict`
+  on every call, and declines (Python fallback) on any difference, as it does
+  for frames holding infinities. On a year of hourly data a FLAML model's
+  `normalise` takes 0.10 s instead of 15.4 s and `pdp` (8 variables) 0.23 s
+  instead of 11.9 s. `pdp` returns the same numbers, while `normalise` now
+  returns the exact expectation over the weather pool, as for
+  `backend="lightgbm"`, in place of the Monte Carlo estimate: up to 0.4%
+  apart on that record.
+- **The tree extractor no longer accepts LightGBM models it cannot reproduce.**
+  Random-forest boosting (`average_output`) and linear trees (`leaf_coeff`)
+  compiled as plain sums of leaf values. Their Rust predictions, and with them
+  the exact normalise, rolling, PDP and decomposition paths, were wrong by up
+  to 169 and 2.9 on a test model. Both are now declined, so those models use
+  the Python paths.
+- **The Rust extension loads on macOS 26+ from every build path.** A
+  maturin-built `normet_rust` (`pip install ./rust/normet-python`) failed to
+  load ("mis-aligned LINKEDIT string pool"), and only `tools/build_rust.py`'s
+  binary patch made a build usable. The cause was not Xcode's `ld`, which lays
+  out `__LINKEDIT` aligned, but Cargo's release default
+  `strip = "debuginfo"`: rustc then rewrites the library with
+  `rust-objcopy --strip-debug` (LLVM objcopy), which packs the string table
+  straight after an odd-length indirect symbol table at 4 mod 8, and dyld
+  refuses that. `[profile.release]` now sets `strip = false`, so cargo, maturin
+  and `build_rust.py` all ship the linker's layout, for about 80 KB of standard
+  library debug symbols. `fix_macos_linkedit.py` stays as a no-op safety net,
+  and CI checks that the wheel loads on its own.
+- **CRPS scores no longer depend on the Python version.** `crps_from_samples`
+  and `crps_from_quantiles` averaged their per-row scores with the built-in
+  `sum`, which Python 3.12 made Neumaier-compensated (gh-100425) where 3.10 and
+  3.11 add in order. The same forecasts therefore scored a last-bit different
+  mean depending on the interpreter. The Rust kernel added in order, so its
+  bit-parity tests held only on 3.10/3.11 and failed on 3.12+, Linux included.
+  Both backends now spell out the same compensated sum (CPython 3.12+'s
+  rule), so 3.12+ results are unchanged, 3.10/3.11 results move by at most a
+  few ulps, and Python and Rust agree bit for bit on every interpreter.
+- **The Rust angle-kernel test holds on Linux.** Its golden distances were
+  printed on macOS, whose libm `acos` differs from glibc's by an ulp on one of
+  them. The test now computes the expected bits on the platform under test,
+  operation for operation, and keeps the macOS values as a 4-ulp bound.
+- **`trend()` works with a source-tree build of the extension.** It picked the
+  Rust Theil-Sen backend whenever `load_rust()` found `normet.normet_rust`, but
+  the kernel call imported only a top-level `normet_rust` and raised
+  `ImportError` without one. `rust_core()` now resolves both locations.
+- **The seasonal Mann-Kendall test no longer misreads a record with gaps.**
+  Slots were taken by row position after dropping missing values, so one
+  missing hour shifted every later value into the wrong slot of the cycle: a
+  trendless diurnal series with a few gaps read as "increasing" at p=3e-4
+  (now p=0.19). Slots are now read off the time grid, and the variance is
+  summed per slot (Hirsch, Slack & Smith 1982), so a record that is not a whole
+  number of cycles is tested rather than refused. `seasonal_period="auto"`
+  (new `infer_seasonal_period`) now works in the Qt and macOS trend pages,
+  where "Auto" used to run the classical test.
+- **The Andrews (1991) HAC bandwidth had the wrong AR(1) constant.**
+  `alpha(1)` lacked the `(1 + rho)^2` factor, so for persistent residuals the
+  mediation and EIV HAC intervals used up to (1 + rho)^(2/3) (about 1.6x) too
+  many lags, and too few for anti-persistent ones.
+- **The fast normalisation track corrects its strata on the concentration
+  scale.** With `log_transform` and an arithmetic or smearing back-transform
+  the control-variate correction was applied in log space and then
+  back-transformed. The discretisation band on repeated dates no longer applies
+  `expm1` twice, and a cached `normalise` keys on `return_discretisation_band`.
+- **`rolling` with a gappy target no longer fails.** With no model given and the
+  Rust kernel present, a target with missing values raised a length mismatch:
+  training drops those rows, and the windows were joined to the observed frame by
+  position instead of by date.
+- **The MCP `start_do_all` tool works.** Its hand-written wrapper passed
+  arguments the job runner does not take, so every call failed; all MCP tools
+  now take their `Tools` method's own signature.
+- **Saved custom LLM servers are registered again on launch** (Qt assistant and
+  the macOS app); a positional `key_env` raised a swallowed `TypeError`.
+- **The Qt SCM window's Chronos fit runs** (it called the keyword-only
+  `run_scm` positionally).
+- **A job's liveness no longer trusts a reused PID.** The runner holds an
+  advisory lock for its lifetime, and `cancel` signals a process group only
+  when the lock (or the recorded PID) shows the run is still alive.
+- **A FLAML search whose clock ends before its first trial still returns a
+  model.** FLAML then held no estimator and its `predict` answered `None`, which
+  surfaced far downstream as a reshape error (seen with `time_budget=5` on a
+  busy machine). The search's low-cost starting configuration is now fitted once,
+  untimed, and `ModelError` is raised only if even that trains nothing.
+- **Smoothness honest bounds extrapolate the pre-period gap from where it ends.**
+  `honest_did_bounds(method="smoothness")` carried the pre-period slope on from
+  zero at the cutoff, though the fitted line is centred mid-pre-period. A gap
+  that only followed its pre-trend therefore read as an effect of
+  slope x (n_pre - 1) / 2: with 60 pre-periods at slope 0.1 and no true
+  effect, M = 0 identified 2.93 and the robust interval excluded zero. Now it
+  identifies -0.03, and the interval covers the true zero.
+- **Donor compass sectors are centred on their points.** A sector ran clockwise
+  from its point (N = 0-45 degrees), so a donor due east read "NE", one at 350
+  degrees read "NW", and `exclude_sectors=["N"]` (`--exclude-sectors N`) dropped
+  donors towards the north-east while keeping those just west of north. N is now
+  337.5-22.5, as in the wind rose.
+- **Mediation and EIV trends are per year or NaN.** On a series without a time
+  axis the shared Theil-Sen helper returned the per-step slope, which the
+  `trend_*_per_year` outputs then reported as a rate per year.
+- **`HarmonicCounterfactual` fits on the observed hours only.** It interpolated
+  the target and fitted the interpolation as data: on a year with three week-long
+  gaps and 10% missing hours the diurnal profile came out 6% flatter and
+  `res_std` (and the parametric band) 25% wider than on the gap-free record; it
+  now matches it. A target with no observed value is refused, and the validation
+  window never reaches back into the training rows (a `val_start_date` at or
+  before `train_end_date` is warned about).
+- **The assistant reads a FLAML model's feature importance.** The reader tested
+  an array for truth inside a broad `except`, so for every FLAML model (the
+  default backend) the model reading left importance out and the importance
+  figure refused to draw.
+- **Fitting a torch world model no longer reseeds NumPy's global random state.**
+  Nothing in the fit drew from it, but the reseed made a caller's loop of
+  `x = np.random.normal(); fit(...)` draw the same `x` every time.
+- **The Python and Rust normalisation tracks return the same estimate near
+  zero.** The Rust kernel floors each back-transformed draw at zero (a
+  concentration cannot be negative); the Python track did not, so a log-target
+  model of a near-zero species gave a result that depended on whether the
+  extension was installed (up to 0.002 apart). Both floor now.
+- **Cancelling a job in the macOS app stops its worker processes and reads as
+  "cancelled".** The run now gets its own session and cancel signals the whole
+  group; before, joblib workers outlived it and the job showed as "failed".
+
 - **`aurn_live` station latitudes and longitudes are no longer swapped.**
   DEFRA's SOS API emits `[lat, lon, "NaN"]` despite calling its features
   GeoJSON (measured on `/stations` and `/timeseries` on 2026-12-10), and

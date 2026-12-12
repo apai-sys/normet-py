@@ -51,14 +51,28 @@ API_PRESETS: dict[str, list[str]] = {
     "ollama": ["qwen3:8b", "llama3.2"],
 }
 PRESETS = (
-    "anthropic:claude-sonnet-5-5", "anthropic:claude-opus-5-5", "anthropic:claude-haiku-5-5",
-    "deepseek:deepseek-chat", "gemini:gemini-3.8-flash", "lmstudio:local-model", "ollama:qwen3:8b",
+    "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-opus-5-5",
+    "anthropic:claude-haiku-5-5",
+    "deepseek:deepseek-chat",
+    "gemini:gemini-3.8-flash",
+    "lmstudio:local-model",
+    "ollama:qwen3:8b",
 )
 
 
 def config_dir() -> str:
     env = os.environ.get("NORMET_HOME")
-    return os.path.abspath(os.path.expanduser(env)) if env else os.path.join(os.path.expanduser("~"), ".normet")
+    return (
+        os.path.abspath(os.path.expanduser(env))
+        if env
+        else os.path.join(os.path.expanduser("~"), ".normet")
+    )
+
+
+# A plain bool, not a bare `sys.platform` test: mypy narrows the latter to the platform
+# it runs on, so on Linux CI it reported the keychain call below as unreachable.
+_ON_MACOS: bool = sys.platform == "darwin"
 
 
 def settings_path() -> str:
@@ -66,11 +80,15 @@ def settings_path() -> str:
 
 
 def is_test_home() -> bool:
-    return os.environ.get("NORMET_NO_KEYCHAIN") == "1" or os.path.basename(os.path.expanduser("~")).startswith("normet-tests-home-")
+    return os.environ.get("NORMET_NO_KEYCHAIN") == "1" or os.path.basename(
+        os.path.expanduser("~")
+    ).startswith("normet-tests-home-")
 
 
-def _run_security(args: list[str], *, skip_test_home: bool = True, text: bool = False) -> subprocess.CompletedProcess[Any] | None:
-    if sys.platform != "darwin" or (skip_test_home and is_test_home()):
+def _run_security(
+    args: list[str], *, skip_test_home: bool = True, text: bool = False
+) -> subprocess.CompletedProcess[Any] | None:
+    if not _ON_MACOS or (skip_test_home and is_test_home()):
         return None
     try:
         return subprocess.run(["security", *args], capture_output=True, text=text, timeout=10)
@@ -79,17 +97,27 @@ def _run_security(args: list[str], *, skip_test_home: bool = True, text: bool = 
 
 
 def keychain_get(provider: str, *, skip_test_home: bool = True) -> str | None:
-    out = _run_security(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"], skip_test_home=skip_test_home, text=True)
+    out = _run_security(
+        ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
+        skip_test_home=skip_test_home,
+        text=True,
+    )
     return (out.stdout.strip() or None) if out is not None and out.returncode == 0 else None
 
 
 def keychain_store(provider: str, key: str, *, skip_test_home: bool = True) -> bool:
-    out = _run_security(["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w", key], skip_test_home=skip_test_home)
+    out = _run_security(
+        ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w", key],
+        skip_test_home=skip_test_home,
+    )
     return bool(out is not None and out.returncode == 0)
 
 
 def keychain_delete(provider: str, *, skip_test_home: bool = True) -> None:
-    _run_security(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider], skip_test_home=skip_test_home)
+    _run_security(
+        ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider],
+        skip_test_home=skip_test_home,
+    )
 
 
 def zshrc_key(env: str, path: str = os.path.join("~", ".zshrc")) -> str | None:
@@ -111,7 +139,9 @@ def key_variable(name: str) -> str:
 
 
 def ensure_ca_bundle() -> None:
-    if os.environ.get("SSL_CERT_FILE") or os.path.exists(ssl.get_default_verify_paths().cafile or ""):
+    if os.environ.get("SSL_CERT_FILE") or os.path.exists(
+        ssl.get_default_verify_paths().cafile or ""
+    ):
         return
     try:
         import certifi
@@ -148,11 +178,17 @@ def load_servers(settings: dict[str, Any] | None = None) -> None:
         from normet.agent import llm
     except Exception:  # noqa: BLE001
         return
-    for name, entry in ((load_settings() if settings is None else settings).get("servers") or {}).items():
+    for name, entry in (
+        (load_settings() if settings is None else settings).get("servers") or {}
+    ).items():
         if isinstance(entry, dict):
             try:
-                llm.register_provider(str(name), str(entry["address"]), key_variable(str(name)) if entry.get("key") else None)
-            except (ValueError, KeyError, TypeError, AttributeError):
+                llm.register_provider(
+                    str(name),
+                    str(entry["address"]),
+                    key_env=key_variable(str(name)) if entry.get("key") else None,
+                )
+            except (ValueError, KeyError):
                 continue
 
 
@@ -179,7 +215,13 @@ def find_key(
     env = spec[2] if spec else None
     if env is None:
         return (sess.get(provider) or keychain_getter(provider)) if custom else None
-    return sess.get(provider) or keychain_getter(provider) or zshrc_getter(env) or os.environ.get(env) or None
+    return (
+        sess.get(provider)
+        or keychain_getter(provider)
+        or zshrc_getter(env)
+        or os.environ.get(env)
+        or None
+    )
 
 
 def shipped_folder(folder: str) -> bool:
@@ -191,7 +233,9 @@ def shipped_folder(folder: str) -> bool:
         roots.append(os.path.dirname(os.path.abspath(normet.__file__)))
     except Exception:  # noqa: BLE001
         pass
-    return (".app" + os.sep + "Contents" + os.sep) in real or any(r and real.startswith(os.path.realpath(r) + os.sep) for r in roots)
+    return (".app" + os.sep + "Contents" + os.sep) in real or any(
+        r and real.startswith(os.path.realpath(r) + os.sep) for r in roots
+    )
 
 
 def documents_folder() -> str:
@@ -199,7 +243,10 @@ def documents_folder() -> str:
 
 
 def auto_save_folder(
-    data_path: str | None, *, settings: dict[str, Any] | None = None, require_existing_chosen: bool = False
+    data_path: str | None,
+    *,
+    settings: dict[str, Any] | None = None,
+    require_existing_chosen: bool = False,
 ) -> str:
     kept = str((load_settings() if settings is None else settings).get("save_folder") or "").strip()
     if kept:
@@ -209,7 +256,12 @@ def auto_save_folder(
             return kept
     if raw := str(data_path or "").strip():
         parent = os.path.dirname(os.path.abspath(os.path.expanduser(raw)))
-        if parent and os.path.isdir(parent) and os.access(parent, os.W_OK) and not shipped_folder(parent):
+        if (
+            parent
+            and os.path.isdir(parent)
+            and os.access(parent, os.W_OK)
+            and not shipped_folder(parent)
+        ):
             return os.path.join(parent, "normet-auto")
     return documents_folder()
 
@@ -255,9 +307,12 @@ def format_nudge(
     steps = [(wait_text if s == "wait" else chain_text[s]) for s in left]
     return (
         "[Full automatic: the analysis is not finished, and no one will answer -- go on. Still to do, in order: "
-        + "; ".join(steps) + ". " + state
+        + "; ".join(steps)
+        + ". "
+        + state
         + " Carry on with the first. Where a step cannot be done, say why in a line and go to the next; end once every step is done or cannot be. "
-        + reply_lang_text + "]"
+        + reply_lang_text
+        + "]"
     )
 
 
@@ -300,10 +355,19 @@ def validate_tool_arguments(
             said.append(f"{k!r} is not one of its arguments{close_matcher(k, list(props))}")
         else:
             close = difflib.get_close_matches(k, list(props), n=2)
-            said.append(f"{k!r} is not an argument" + (f" (did you mean {', '.join(close)}?)" if close else ""))
+            said.append(
+                f"{k!r} is not an argument"
+                + (f" (did you mean {', '.join(close)}?)" if close else "")
+            )
     if missing:
         if describe_missing:
-            said.append("it needs " + "; ".join(k + (f" ({d})" if (d := props.get(k, {}).get("description")) else "") for k in missing))
+            said.append(
+                "it needs "
+                + "; ".join(
+                    k + (f" ({d})" if (d := props.get(k, {}).get("description")) else "")
+                    for k in missing
+                )
+            )
         else:
             said.append("missing required: " + ", ".join(missing))
     takes = ", ".join(p + ("" if p in need else " (optional)") for p in props) or "nothing"
@@ -334,7 +398,9 @@ def opt_str_kwargs(pairs: Sequence[tuple[str, Any]]) -> dict[str, str]:
     return {k: str(v).strip() for k, v in pairs if str(v or "").strip()}
 
 
-def filter_kwargs(fn: Callable[..., Any], kw: Mapping[str, Any], skip: Sequence[str] = ()) -> dict[str, Any]:
+def filter_kwargs(
+    fn: Callable[..., Any], kw: Mapping[str, Any], skip: Sequence[str] = ()
+) -> dict[str, Any]:
     skip_set = set(skip)
     try:
         sig = inspect.signature(fn)
@@ -346,13 +412,48 @@ def filter_kwargs(fn: Callable[..., Any], kw: Mapping[str, Any], skip: Sequence[
 
 
 __all__ = [
-    "API_PRESETS", "AUTO_NUDGES", "AUTO_RETRIES", "AUTO_RETRY_WAIT", "AUTO_STALLS", "CHAIN",
-    "DEFAULT_MAX_ROUNDS", "DEFAULT_OUTPUT_LIMIT", "KEYCHAIN_SERVICE", "NEXT_RE", "PRESETS",
-    "PROVIDER_NAME_RE", "REPLY_IN", "SETTINGS_NAME", "TOOL_ENVELOPE", "TOOL_SYNONYMS", "UNPARSED",
-    "auto_save_folder", "config_dir", "cut_text", "documents_folder", "ensure_ca_bundle",
-    "filter_kwargs", "find_key", "format_nudge", "format_reply_language", "format_tool_args",
-    "is_test_home", "key_variable", "keychain_delete", "keychain_get", "keychain_store",
-    "load_servers", "load_settings", "opt_str_kwargs", "save_settings", "settings_path",
-    "shipped_folder", "split_next", "strip_tool_envelope_and_synonyms", "text_head",
-    "validate_tool_arguments", "visible_part", "zshrc_key",
+    "API_PRESETS",
+    "AUTO_NUDGES",
+    "AUTO_RETRIES",
+    "AUTO_RETRY_WAIT",
+    "AUTO_STALLS",
+    "CHAIN",
+    "DEFAULT_MAX_ROUNDS",
+    "DEFAULT_OUTPUT_LIMIT",
+    "KEYCHAIN_SERVICE",
+    "NEXT_RE",
+    "PRESETS",
+    "PROVIDER_NAME_RE",
+    "REPLY_IN",
+    "SETTINGS_NAME",
+    "TOOL_ENVELOPE",
+    "TOOL_SYNONYMS",
+    "UNPARSED",
+    "auto_save_folder",
+    "config_dir",
+    "cut_text",
+    "documents_folder",
+    "ensure_ca_bundle",
+    "filter_kwargs",
+    "find_key",
+    "format_nudge",
+    "format_reply_language",
+    "format_tool_args",
+    "is_test_home",
+    "key_variable",
+    "keychain_delete",
+    "keychain_get",
+    "keychain_store",
+    "load_servers",
+    "load_settings",
+    "opt_str_kwargs",
+    "save_settings",
+    "settings_path",
+    "shipped_folder",
+    "split_next",
+    "strip_tool_envelope_and_synonyms",
+    "text_head",
+    "validate_tool_arguments",
+    "visible_part",
+    "zshrc_key",
 ]

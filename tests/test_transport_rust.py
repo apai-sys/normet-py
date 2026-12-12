@@ -2,13 +2,19 @@
 
 ``normet_rust`` is built from ``rust/normet-python`` (see ``AGENTS.md``) and
 is opt-in: ``cluster_trajectories(..., metric="angle", backend="rust")``.
-The contract is bit-identity -- switching backends must not move a distance,
-a cluster label or a centroid -- so every test below compares exact floats.
+The contract is bit-identity wherever numpy's float64 ``arccos`` is the
+platform libm's, as the kernel's ``f64::acos`` is: switching backends must not
+move a distance, a cluster label or a centroid, so the tests compare exact
+floats. On x86-64 with AVX-512, numpy links Intel SVML for ``arccos`` instead,
+which can differ from libm by an ulp; there the distances must agree to within
+a few ulps (the probe below decides which contract applies on this machine).
 The module skips itself when the extension is not installed, so the suite
 still passes from a source checkout.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 import pandas as pd
@@ -60,13 +66,30 @@ def _corridor_endpoints(n_traj: int = 36):
     return pd.DataFrame(rows), pd.DataFrame(series_rows)
 
 
+def _numpy_arccos_is_libm() -> bool:
+    """Whether ``np.arccos`` gives libm's bits here (``math.acos`` is libm's acos)."""
+    rng = np.random.default_rng(0)
+    x = np.concatenate([rng.uniform(-1.0, 1.0, 20_000), np.linspace(-1.0, 1.0, 2_001)])
+    libm = np.array([math.acos(v) for v in x])
+    return bool(np.array_equal(np.arccos(x).view(np.uint64), libm.view(np.uint64)))
+
+
+ARCCOS_IS_LIBM = _numpy_arccos_is_libm()
+
+
 def _assert_matrices_equal(dx: np.ndarray, dy: np.ndarray) -> None:
     with np.errstate(invalid="ignore"):
         ref = _angle_distance_matrix(dx, dy)
         got = _angle_distance_matrix(dx, dy, backend="rust")
     assert got.shape == ref.shape
-    # Bit-for-bit, so NaN payloads and the sign of zero are compared too.
-    assert np.array_equal(got.view(np.uint64), ref.view(np.uint64))
+    if ARCCOS_IS_LIBM:
+        # Bit-for-bit, so NaN payloads and the sign of zero are compared too.
+        assert np.array_equal(got.view(np.uint64), ref.view(np.uint64))
+        return
+    # numpy's SVML arccos: same NaN pattern, finite distances within a few ulps.
+    assert np.array_equal(np.isnan(got), np.isnan(ref))
+    fin = ~np.isnan(ref)
+    np.testing.assert_array_max_ulp(got[fin], ref[fin], maxulp=8)
 
 
 def test_rust_available() -> None:

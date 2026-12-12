@@ -242,3 +242,42 @@ def test_rolling_no_features_model_without_features(rolling_df):
             window_days=10,
             rolling_every=5,
         )
+
+
+def test_rolling_keeps_every_observed_row_when_the_target_has_gaps():
+    """build_model drops rows with no target; the Rust exact path must key its windows by date."""
+    from normet.core.rust_accel import load_rust
+
+    if load_rust() is None:
+        pytest.skip("normet_rust not built")
+    rng = np.random.default_rng(3)
+    n = 24 * 21
+    ws = rng.gamma(2.0, 1.5, n)
+    t = 10.0 + 5.0 * np.sin(2 * np.pi * np.arange(n) / 24) + rng.normal(0.0, 1.0, n)
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2021-01-01", periods=n, freq="h"),
+            "value": 30.0 - 3.0 * ws + 0.5 * t + rng.normal(0.0, 2.0, n),
+            "ws": ws,
+            "t": t,
+        }
+    )
+    lost = rng.choice(n, 40, replace=False)
+    df.loc[lost, "value"] = np.nan
+
+    out = rolling(
+        df=df,
+        target="value",
+        covariates=["ws", "t"],
+        backend="lightgbm",
+        model_config={"n_trials": 1, "n_estimators": 40},
+        window_days=7,
+        rolling_every=7,
+        n_samples=20,
+        seed=1,
+    )
+
+    assert len(out) == n and int(out["observed"].isna().sum()) == lost.size
+    first = out[window_columns(out)[0]].iloc[: 24 * 7]
+    gap = out["observed"].iloc[: 24 * 7].isna()
+    assert first[gap].isna().all() and np.isfinite(first[~gap]).all()

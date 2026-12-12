@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import numbers
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -86,13 +88,48 @@ class ShapleyInteractionResult:
 
 
 _TIME_VARS = ("date_unix", "day_julian", "weekday", "hour")
-_MET_RESULT_COLUMNS = frozenset({"date", "observed", "predicted", "emi_total", "met_total", "met_explained", "met_base", "met_noise", "residual"})
+_MET_RESULT_COLUMNS = frozenset(
+    {
+        "date",
+        "observed",
+        "predicted",
+        "emi_total",
+        "met_total",
+        "met_explained",
+        "met_base",
+        "met_noise",
+        "residual",
+    }
+)
 _SHAPLEY_EXACT_MAX = 10
 _INTERACTION_SUMMARY_COLUMNS = ("term", "kind", "mean", "std", "mean_abs", "max_abs")
 MET_PHYSICAL_GROUPS: dict[str, tuple[str, ...]] = {
     "dynamics": ("ws", "wd", "u10", "v10", "blh", "pblh", "mixdepth", "wind_speed", "wind_dir"),
-    "thermodynamics": ("t2m", "temp", "air_temp", "d2m", "rh", "rh2m", "ssrd", "ssr", "srad", "solar", "tcc", "cloud"),
-    "synoptic_removal": ("sp", "msl", "pres", "pressure", "tp", "rain", "rainfall", "precip", "precipitation"),
+    "thermodynamics": (
+        "t2m",
+        "temp",
+        "air_temp",
+        "d2m",
+        "rh",
+        "rh2m",
+        "ssrd",
+        "ssr",
+        "srad",
+        "solar",
+        "tcc",
+        "cloud",
+    ),
+    "synoptic_removal": (
+        "sp",
+        "msl",
+        "pres",
+        "pressure",
+        "tp",
+        "rain",
+        "rainfall",
+        "precip",
+        "precipitation",
+    ),
 }
 _Player = tuple[str, list[str]]
 
@@ -109,47 +146,81 @@ def _date_result_frame(dates: np.ndarray, observed: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame({"date": dates, "observed": observed}).set_index("date").sort_index()
 
 
-def _log_decomposition_progress(verbose: bool, start: float, i: int, total: int, var_to_fix: str) -> None:
+def _log_decomposition_progress(
+    verbose: bool, start: float, i: int, total: int, var_to_fix: str
+) -> None:
     progress.report(i - 1, total)
     eta = ((time.time() - start) / max(i - 1, 1)) * (total - (i - 1)) if i > 1 else None
-    eta_str = "" if eta is None else (f" | ETA: {eta:.1f}s" if eta < 60 else f" | ETA: {eta / 60:.1f}m" if eta < 3600 else f" | ETA: {eta / 3600:.1f}h")
-    (log.info if verbose else log.debug)("%s: Decomposing %s%s", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"), var_to_fix, eta_str)
+    eta_str = (
+        ""
+        if eta is None
+        else (
+            f" | ETA: {eta:.1f}s"
+            if eta < 60
+            else f" | ETA: {eta / 60:.1f}m"
+            if eta < 3600
+            else f" | ETA: {eta / 3600:.1f}h"
+        )
+    )
+    (log.info if verbose else log.debug)(
+        "%s: Decomposing %s%s",
+        pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+        var_to_fix,
+        eta_str,
+    )
 
 
 def _players_from_groups(groups: Mapping[str, Sequence[str]], features: list[str]) -> list[_Player]:
     """Validate ``groups`` against the model's meteorological features."""
     if not isinstance(groups, Mapping) or not groups:
         raise ConfigError("`groups` must be a non-empty mapping of group name -> features.")
+    owner: dict[str, str]
     feature_set, owner, players = set(features), {}, []
     for name, members in groups.items():
         if not isinstance(name, str) or not name:
             raise ConfigError(f"group names must be non-empty strings, got {name!r}.")
         if name in _MET_RESULT_COLUMNS:
-            raise ConfigError(f"group name {name!r} clashes with a result column; rename the group.")
+            raise ConfigError(
+                f"group name {name!r} clashes with a result column; rename the group."
+            )
         if isinstance(members, str):
             feats = [members]
         elif isinstance(members, Iterable):
             feats = [str(f) for f in members]
         else:
-            raise ConfigError(f"group {name!r} must be a feature name or a list of feature names, got {type(members).__name__}.")
+            raise ConfigError(
+                f"group {name!r} must be a feature name or a list of feature names, got {type(members).__name__}."
+            )
         if not feats:
             raise ConfigError(f"group {name!r} is empty.")
         for f in feats:
             if f in _TIME_VARS:
-                raise ConfigError(f"group {name!r} lists the time variable {f!r}; decom_met holds time variables fixed.")
+                raise ConfigError(
+                    f"group {name!r} lists the time variable {f!r}; decom_met holds time variables fixed."
+                )
             if f not in feature_set:
-                raise ConfigError(f"group {name!r} lists {f!r}, which is not a meteorological (non-time) feature of the model. Features: {features}.")
+                raise ConfigError(
+                    f"group {name!r} lists {f!r}, which is not a meteorological (non-time) feature of the model. Features: {features}."
+                )
             if f in owner:
-                where = f"twice in group {name!r}" if owner[f] == name else f"in two groups ({owner[f]!r} and {name!r})"
+                where = (
+                    f"twice in group {name!r}"
+                    if owner[f] == name
+                    else f"in two groups ({owner[f]!r} and {name!r})"
+                )
                 raise ConfigError(f"feature {f!r} is listed {where}.")
             owner[f] = name
         players.append((name, feats))
     if unassigned := [f for f in features if f not in owner]:
-        raise ConfigError(f"every meteorological (non-time) model feature must be in exactly one group; not in any: {unassigned}.")
+        raise ConfigError(
+            f"every meteorological (non-time) model feature must be in exactly one group; not in any: {unassigned}."
+        )
     return players
 
 
-def suggest_met_groups(features: Sequence[str], *, custom_groups: Mapping[str, Sequence[str]] | None = None) -> dict[str, list[str]]:
+def suggest_met_groups(
+    features: Sequence[str], *, custom_groups: Mapping[str, Sequence[str]] | None = None
+) -> dict[str, list[str]]:
     """Group non-time meteorological and transport predictors into physical regimes."""
     seen, time_set, candidates = set(), set(_TIME_VARS), []
     for raw in features:
@@ -168,7 +239,10 @@ def suggest_met_groups(features: Sequence[str], *, custom_groups: Mapping[str, S
     for col in candidates:
         if col not in claimed:
             low = col.lower()
-            grp = next((g for g, s in group_sets.items() if low in s), "transport" if low.startswith("traj_") else "other")
+            grp = next(
+                (g for g, s in group_sets.items() if low in s),
+                "transport" if low.startswith("traj_") else "other",
+            )
             out.setdefault(grp, []).append(col)
             claimed.add(col)
     return out
@@ -188,9 +262,15 @@ def _validate_shared_options(cfg: DecomposeConfig) -> None:
 
 def _attribution_method(cfg: DecomposeConfig) -> str:
     _validate_shared_options(cfg)
-    method = cfg.attribution if cfg.attribution is not None else ("shapley" if cfg.groups is not None else "sequential")
+    method = (
+        cfg.attribution
+        if cfg.attribution is not None
+        else ("shapley" if cfg.groups is not None else "sequential")
+    )
     if method not in ("sequential", "shapley"):
-        raise ConfigError(f"`attribution` must be 'sequential' or 'shapley', got {cfg.attribution!r}.")
+        raise ConfigError(
+            f"`attribution` must be 'sequential' or 'shapley', got {cfg.attribution!r}."
+        )
     if cfg.n_permutations is not None:
         n: object = cfg.n_permutations
         if method != "shapley":
@@ -200,9 +280,13 @@ def _attribution_method(cfg: DecomposeConfig) -> str:
         if n < 1:
             raise ConfigError(f"`n_permutations` must be at least 1, got {n}.")
     if cfg.groups is not None and cfg.variable_order is not None:
-        raise ConfigError("`variable_order` orders single features; with `groups` the groups are the units.")
+        raise ConfigError(
+            "`variable_order` orders single features; with `groups` the groups are the units."
+        )
     if cfg.groups is None and cfg.variable_order is not None and method == "shapley":
-        raise ConfigError("`variable_order` has no effect with attribution='shapley', which averages over every order.")
+        raise ConfigError(
+            "`variable_order` has no effect with attribution='shapley', which averages over every order."
+        )
     return method
 
 
@@ -223,9 +307,18 @@ def _attribution_plan(
             raise ConfigError(f"`variable_order` lists {twice} more than once.")
         players = [(f, [f]) for f in requested]
     else:
-        players = [(f, [f]) for f in (default_order(features) if method == "sequential" else list(features))]
-    if method == "shapley" and cfg.n_permutations is None and (k := len(players)) > _SHAPLEY_EXACT_MAX:
-        raise ConfigError(f"exact Shapley values over {k} features need 2**{k} = {2**k:,} normalisations. Pass `groups` or `n_permutations`.")
+        players = [
+            (f, [f])
+            for f in (default_order(features) if method == "sequential" else list(features))
+        ]
+    if (
+        method == "shapley"
+        and cfg.n_permutations is None
+        and (k := len(players)) > _SHAPLEY_EXACT_MAX
+    ):
+        raise ConfigError(
+            f"exact Shapley values over {k} features need 2**{k} = {2**k:,} normalisations. Pass `groups` or `n_permutations`."
+        )
     return players, method
 
 
@@ -246,19 +339,32 @@ def _lmdi_weight(conc_end: np.ndarray, conc_start: np.ndarray) -> np.ndarray:
     return np.where(np.abs(dz) > 1e-8, (c1 - c0) / np.where(np.abs(dz) > 1e-8, dz, 1.0), limit)
 
 
-def _step_stratify_by(stratify_by: str | Sequence[str] | None, resample_vars: Sequence[str]) -> list[str] | None:
+def _step_stratify_by(
+    stratify_by: str | Sequence[str] | None, resample_vars: Sequence[str]
+) -> list[str] | None:
     if not (cols := _parse_stratify_by(stratify_by)):
         return None
     res_set = set(resample_vars)
-    return [c for c in cols if not ((c in ("month", "season") and "day_julian" in res_set) or (c in ("weekday", "hour") and c in res_set))] or None
+    return [
+        c
+        for c in cols
+        if not (
+            (c in ("month", "season") and "day_julian" in res_set)
+            or (c in ("weekday", "hour") and c in res_set)
+        )
+    ] or None
 
 
 def _compute_interaction_indices(
-    player_names: Sequence[str], values: Mapping[frozenset[int], np.ndarray], shapley_phi: Mapping[str, np.ndarray]
+    player_names: Sequence[str],
+    values: Mapping[frozenset[int], np.ndarray],
+    shapley_phi: Mapping[str, np.ndarray],
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """Compute exact 2nd-order Grabisch-Roubens Shapley interactions & main effects."""
     k, n_rows = len(player_names), len(next(iter(values.values())))
-    main_effects = {name: np.asarray(shapley_phi[name], dtype=float).copy() for name in player_names}
+    main_effects = {
+        name: np.asarray(shapley_phi[name], dtype=float).copy() for name in player_names
+    }
     pairwise: dict[str, np.ndarray] = {}
     if k < 2:
         return main_effects, pairwise
@@ -269,27 +375,135 @@ def _compute_interaction_indices(
             acc = np.zeros(n_rows, dtype=float)
             for mask in range(1 << len(others)):
                 s_set = frozenset(others[b] for b in range(len(others)) if mask >> b & 1)
-                acc += weights[len(s_set)] * (values[s_set | {i, j}] - values[s_set | {i}] - values[s_set | {j}] + values[s_set])
+                acc += weights[len(s_set)] * (
+                    values[s_set | {i, j}]
+                    - values[s_set | {i}]
+                    - values[s_set | {j}]
+                    + values[s_set]
+                )
             pairwise[f"{player_names[i]}:{player_names[j]}"] = acc
             main_effects[player_names[i]] = main_effects[player_names[i]] - 0.5 * acc
             main_effects[player_names[j]] = main_effects[player_names[j]] - 0.5 * acc
     return main_effects, pairwise
 
 
+def _exact_shapley_planned(k: int, n_permutations: int | None) -> bool:
+    """Whether Shapley attribution over ``k`` players visits all ``2**k`` coalitions."""
+    if n_permutations is None:
+        return True
+    return (n_permutations + n_permutations % 2) * max(k - 1, 1) + 2 >= 2**k
+
+
+def _planned_coalitions(k: int, method: str, n_permutations: int | None) -> list[frozenset[int]]:
+    """Coalitions (fixed players) :func:`_attribute_core` will evaluate, when known upfront.
+
+    Sequential attribution visits the nested prefixes, exact Shapley every subset;
+    sampled Shapley draws its orders at run time, so it returns ``[]``.
+    """
+    if method == "sequential":
+        return [frozenset(range(i)) for i in range(k + 1)]
+    if method == "shapley" and _exact_shapley_planned(k, n_permutations):
+        # Outer loop over the two leading (most important, most widely split) players,
+        # so batches that fix them still share most per-tree work in the kernel.
+        lead, rest = list(range(min(2, k))), list(range(min(2, k), k))
+        return [
+            frozenset(a for a, on in zip(lead, hi_bits, strict=True) if on)
+            | frozenset(r for j, r in enumerate(rest) if lo >> j & 1)
+            for hi_bits in itertools.product((False, True), repeat=len(lead))
+            for lo in range(2 ** len(rest))
+        ]
+    return []
+
+
+def _prefetch_coalitions(
+    ens: Any,
+    x_mat: np.ndarray,
+    w_mat: np.ndarray,
+    players: list[_Player],
+    method: str,
+    n_permutations: int | None,
+) -> dict[frozenset[str], np.ndarray]:
+    """Evaluate every coalition :func:`_attribute_core` will ask for in batched kernel calls.
+
+    Keys are the resampled feature sets. The multi-mask kernel shares each tree's
+    marginalisation across masks and returns the same bits as one call per mask.
+    Batches keep memory near 64 MB, and plans of 64+ coalitions run in four so
+    progress moves over the first 95% of the span (the attribution loop then
+    fills the last 5%). Returns ``{}`` when the
+    coalitions are not known in advance or the kernel is unavailable.
+    """
+    from ..core.rust_accel import rust_exact_normalise_multi
+
+    coalitions = _planned_coalitions(len(players), method, n_permutations)
+    if len(coalitions) < 2:
+        return {}
+    fnames = list(ens.feature_names)
+    resamples = [
+        frozenset(f for i, (_, feats) in enumerate(players) if i not in fixed for f in feats)
+        for fixed in coalitions
+    ]
+    masks = np.array([[1 if c in r else 0 for c in fnames] for r in resamples], dtype=np.uint8)
+    n_rows = max(len(x_mat), 1)
+    # A few batches give the progress bar steps on large plans; small plans run in one
+    # call so every mask shares the per-tree work.
+    n_batches = max(-(-len(coalitions) * n_rows // 8_000_000), 4 if len(coalitions) >= 64 else 1)
+    bounds = np.linspace(0, len(coalitions), n_batches + 1).astype(int)
+    out: dict[frozenset[str], np.ndarray] = {}
+    for b, (lo, hi) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+        if hi <= lo:
+            continue
+        raw = rust_exact_normalise_multi(ens, x_mat, w_mat, masks[lo:hi])
+        if raw is None:
+            return {}
+        for r, row in zip(resamples[lo:hi], raw.reshape(hi - lo, -1), strict=True):
+            out[r] = row
+        progress.report(95 * (b + 1), 100 * n_batches)  # first 95% of the span
+    return out
+
+
 def _attribute_core(
-    players: list[_Player], value_of: Callable[[list[str]], np.ndarray],
-    *, method: str, n_permutations: int | None, seed: int, verbose: bool,
-) -> tuple[np.ndarray, dict[str, np.ndarray], dict[frozenset[int], np.ndarray], dict[str, np.ndarray]]:
+    players: list[_Player],
+    value_of: Callable[[list[str]], np.ndarray],
+    *,
+    method: str,
+    n_permutations: int | None,
+    seed: int,
+    verbose: bool,
+) -> tuple[
+    np.ndarray, dict[str, np.ndarray], dict[frozenset[int], np.ndarray], dict[str, np.ndarray]
+]:
+    values: dict[frozenset[int], np.ndarray]
     k, values = len(players), {}
-    if method == "shapley" and n_permutations is not None and (n_orders := n_permutations + n_permutations % 2) * max(k - 1, 1) + 2 >= 2**k:
-        (log.info if verbose else log.debug)("%d sampled orders >= 2**%d; computing exact Shapley.", n_orders, k)
+    if (
+        method == "shapley"
+        and n_permutations is not None
+        and _exact_shapley_planned(k, n_permutations)
+    ):
+        n_orders = n_permutations + n_permutations % 2
+        (log.info if verbose else log.debug)(
+            "%d sampled orders >= 2**%d; computing exact Shapley.", n_orders, k
+        )
         n_permutations = None
-    planned = k + 1 if method == "sequential" else (2**k if n_permutations is None else (n_permutations + n_permutations % 2) * (k - 1) + 2)
+    planned = (
+        k + 1
+        if method == "sequential"
+        else (
+            2**k if n_permutations is None else (n_permutations + n_permutations % 2) * (k - 1) + 2
+        )
+    )
     start = time.time()
 
     def v(fixed: frozenset[int]) -> np.ndarray:
         if fixed not in values:
-            label = "emi_total" if not fixed else (players[max(fixed)][0] if method == "sequential" else "with fixed " + ", ".join(players[i][0] for i in sorted(fixed)))
+            label = (
+                "emi_total"
+                if not fixed
+                else (
+                    players[max(fixed)][0]
+                    if method == "sequential"
+                    else "with fixed " + ", ".join(players[i][0] for i in sorted(fixed))
+                )
+            )
             _log_decomposition_progress(verbose, start, len(values) + 1, planned, label)
             resample = [f for i, (_, feats) in enumerate(players) if i not in fixed for f in feats]
             with progress.part(len(values), planned):
@@ -308,7 +522,10 @@ def _attribute_core(
             totals[i], prev = v(cur) - v(prev), cur
     elif n_permutations is None:
         weight = [factorial(s) * factorial(k - s - 1) / factorial(k) for s in range(k)]
-        coalitions = sorted((frozenset(i for i in range(k) if mask >> i & 1) for mask in range(2**k)), key=lambda s: (len(s), sorted(s)))
+        coalitions = sorted(
+            (frozenset(i for i in range(k) if mask >> i & 1) for mask in range(2**k)),
+            key=lambda s: (len(s), sorted(s)),
+        )
         for s in coalitions:
             v(s)
         for s in coalitions:
@@ -334,21 +551,34 @@ def _attribute_core(
         totals = [t / (2 * n_pairs) for t in totals]
         if n_pairs >= 2:
             for idx_p, (name, _) in enumerate(players):
-                perm_se[name] = np.std(np.stack(pair_means[idx_p], axis=0), axis=0, ddof=1) / np.sqrt(float(n_pairs))
+                perm_se[name] = np.std(
+                    np.stack(pair_means[idx_p], axis=0), axis=0, ddof=1
+                ) / np.sqrt(float(n_pairs))
     return emi_total, {name: totals[i] for i, (name, _) in enumerate(players)}, values, perm_se
 
 
 def _attribute(
-    players: list[_Player], value_of: Callable[[list[str]], np.ndarray],
-    *, method: str, n_permutations: int | None, seed: int, verbose: bool,
+    players: list[_Player],
+    value_of: Callable[[list[str]], np.ndarray],
+    *,
+    method: str,
+    n_permutations: int | None,
+    seed: int,
+    verbose: bool,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    emi_total, contribs, _, _ = _attribute_core(players, value_of, method=method, n_permutations=n_permutations, seed=seed, verbose=verbose)
+    emi_total, contribs, _, _ = _attribute_core(
+        players, value_of, method=method, n_permutations=n_permutations, seed=seed, verbose=verbose
+    )
     return emi_total, contribs
 
 
 def _met_result(
-    result: pd.DataFrame, emi_total: np.ndarray, contributions: dict[str, np.ndarray],
-    *, include_diagnostics: bool = False, uncertainty: Mapping[str, np.ndarray] | None = None,
+    result: pd.DataFrame,
+    emi_total: np.ndarray,
+    contributions: dict[str, np.ndarray],
+    *,
+    include_diagnostics: bool = False,
+    uncertainty: Mapping[str, np.ndarray] | None = None,
     factors: Mapping[str, np.ndarray] | None = None,
 ) -> pd.DataFrame:
     result["emi_total"] = emi_total
@@ -369,8 +599,12 @@ def _met_result(
 
 
 def decompose(
-    df: pd.DataFrame, model: object | None = None, *, config: DecomposeConfig | None = None,
-    method: str | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    model: object | None = None,
+    *,
+    config: DecomposeConfig | None = None,
+    method: str | None = None,
+    **kwargs: Any,
 ) -> pd.DataFrame:
     """High-level wrapper for emission or meteorological time series decomposition."""
     if config is None:
@@ -392,18 +626,24 @@ def decompose(
 
     from ..world_model.latent_wm import SeparableWorldModel
 
-    if isinstance(model, SeparableWorldModel) or (model is None and str(_cfg.backend).strip().lower() == "world_model"):
+    if isinstance(model, SeparableWorldModel) or (
+        model is None and str(_cfg.backend).strip().lower() == "world_model"
+    ):
         return _decompose_world_model(df=df, model=model, cfg=_cfg)
     if is_chronos_backend(_cfg.backend):
         if _cfg.method == "emission":
-            raise ConfigError("method='emission' is not available on the chronos backend; use method='meteorology' or an AutoML backend.")
+            raise ConfigError(
+                "method='emission' is not available on the chronos backend; use method='meteorology' or an AutoML backend."
+            )
         if _cfg.method == "meteorology":
             return _decom_met_zero_shot(df=df, model=model, cfg=_cfg)
     if _cfg.method == "emission":
         return decom_emi(df=df, model=model, config=_cfg)
     if _cfg.method == "meteorology":
         return decom_met(df=df, model=model, config=_cfg)
-    raise ConfigError(f"Unsupported decomposition method: '{_cfg.method}'. Must be one of 'emission' or 'meteorology'.")
+    raise ConfigError(
+        f"Unsupported decomposition method: '{_cfg.method}'. Must be one of 'emission' or 'meteorology'."
+    )
 
 
 def long_term_series(frame: pd.DataFrame) -> pd.Series:
@@ -420,56 +660,90 @@ def long_term_series(frame: pd.DataFrame) -> pd.Series:
     return s
 
 
-def _decompose_world_model(df: pd.DataFrame, model: object | None, cfg: DecomposeConfig) -> pd.DataFrame:
+def _decompose_world_model(
+    df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
+) -> pd.DataFrame:
     from ..world_model._common import _ensure_datetime_frame
     from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
     from .normalise import _is_time_feature
 
     if cfg.method not in ("emission", "meteorology"):
-        raise ConfigError(f"Unsupported decomposition method: '{cfg.method}'. Must be one of 'emission' or 'meteorology'.")
+        raise ConfigError(
+            f"Unsupported decomposition method: '{cfg.method}'. Must be one of 'emission' or 'meteorology'."
+        )
     attr_opts = (cfg.groups, cfg.attribution, cfg.n_permutations)
     if cfg.method == "meteorology":
         _attribution_method(cfg)
     elif any(o is not None for o in attr_opts):
-        raise ConfigError("`groups`, `n_permutations` and `attribution` apply to the meteorological decomposition (decom_met).")
+        raise ConfigError(
+            "`groups`, `n_permutations` and `attribution` apply to the meteorological decomposition (decom_met)."
+        )
 
     df_s = _ensure_datetime_frame(df)
     if isinstance(model, SeparableWorldModel):
         wm = model
     else:
         target_col = cfg.target if cfg.target in df_s.columns else "value"
-        met_cols = [c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns]
-        wm = fit_world_model(df_s, target_cols=[target_col], met_cols=met_cols, config=WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed)))
+        met_cols = [
+            c for c in (cfg.covariates or []) if not _is_time_feature(c) and c in df_s.columns
+        ]
+        wm = fit_world_model(
+            df_s,
+            target_cols=[target_col],
+            met_cols=met_cols,
+            config=WorldModelConfig(**(cfg.model_config or {}), seed=int(cfg.seed)),
+        )
     if len(wm._species) != 1:
-        raise ConfigError(f"`decompose` needs a world model of one species; this one has {wm._species}.")
+        raise ConfigError(
+            f"`decompose` needs a world model of one species; this one has {wm._species}."
+        )
 
     paired = wm.normalise(df_s, paired=True, method="exact")
     result = pd.DataFrame({"observed": paired.df["observed"].to_numpy(float)}, index=df_s.index)
     emi_total = paired.df["normalised"].to_numpy(dtype=float)
     X_met, X_met_raw = wm._build_met_features(df_s, fit_state=False)
-    base, met = wm._predict_latent_components(wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw)
+    base, met = wm._predict_latent_components(
+        wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
+    )
 
     if cfg.method == "emission":
-        calendar_only = wm.normalise(df_s, paired=False, method="exact").df["normalised"].to_numpy(dtype=float)
+        calendar_only = (
+            wm.normalise(df_s, paired=False, method="exact").df["normalised"].to_numpy(dtype=float)
+        )
         terms = wm._calendar_terms(df_s)
         span_days = float((wm._cal_basis or {}).get("span_days", np.inf))
         if "day_julian" in terms and span_days < 360.0:
-            log.warning("The model was fitted on %.0f days: below a year its trend (date_unix) and annual cycle (day_julian) cannot be told apart, so read their sum.", span_days)
+            log.warning(
+                "The model was fitted on %.0f days: below a year its trend (date_unix) and annual cycle (day_julian) cannot be told apart, so read their sum.",
+                span_days,
+            )
         names = list(terms)
         free = sum((terms[n] for n in names), np.zeros_like(met))
         emi_base = float(np.nanmean(wm._quadrature_mean(base - free, met + free)))
         previous: float | np.ndarray = emi_base
         for i, name in enumerate(names):
             free = sum((terms[n] for n in names[i + 1 :]), np.zeros_like(met))
-            current = calendar_only if i == len(names) - 1 else wm._quadrature_mean(base - free, met + free)
+            current = (
+                calendar_only
+                if i == len(names) - 1
+                else wm._quadrature_mean(base - free, met + free)
+            )
             result[name], previous = current - previous, current
-        result["emi_total"], result["emi_noise"], result["emi_base"] = emi_total, emi_total - calendar_only, emi_base
+        result["emi_total"], result["emi_noise"], result["emi_base"] = (
+            emi_total,
+            emi_total - calendar_only,
+            emi_base,
+        )
     else:
         met_terms = wm._met_terms(df_s)
         if met_terms is None:
             if any(o is not None for o in (*attr_opts, cfg.variable_order)):
-                raise ConfigError("This world model's meteorological term is not a sum over single variables, so it cannot be attributed to them.")
-            log.warning("This world model's meteorological term is not a sum over single variables; only the weather's total is reported.")
+                raise ConfigError(
+                    "This world model's meteorological term is not a sum over single variables, so it cannot be attributed to them."
+                )
+            log.warning(
+                "This world model's meteorological term is not a sum over single variables; only the weather's total is reported."
+            )
             met_terms = {}
         contributions: dict[str, np.ndarray] = {}
         if met_terms:
@@ -487,7 +761,14 @@ def _decompose_world_model(df: pd.DataFrame, model: object | None, cfg: Decompos
                 pool = sum((met_terms[c] for c in resample), np.zeros_like(met))
                 return wm._quadrature_mean(anchor + (met - pool), pool)
 
-            emi_total, contributions = _attribute(players, value_of, method=how, n_permutations=cfg.n_permutations, seed=cfg.seed, verbose=cfg.verbose)
+            emi_total, contributions = _attribute(
+                players,
+                value_of,
+                method=how,
+                n_permutations=cfg.n_permutations,
+                seed=cfg.seed,
+                verbose=cfg.verbose,
+            )
         result = _met_result(result, emi_total, contributions)
 
     result.attrs["method"] = "world_model_exact"
@@ -495,7 +776,9 @@ def _decompose_world_model(df: pd.DataFrame, model: object | None, cfg: Decompos
     return result
 
 
-def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeConfig) -> pd.DataFrame:
+def _decom_met_zero_shot(
+    df: pd.DataFrame, model: object | None, cfg: DecomposeConfig
+) -> pd.DataFrame:
     from ..foundation import (
         ChronosEstimator,
         ICNDesign,
@@ -511,11 +794,17 @@ def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeC
     estimate = str(mc.pop("estimate", "level")).lower()
     model_path, icn_design = mc.pop("model_path", None), mc.pop("icn_design", None)
     if method_mode not in ("deweather", "icn"):
-        raise ConfigError(f"model_config['method'] must be 'deweather' or 'icn', got {method_mode!r}")
+        raise ConfigError(
+            f"model_config['method'] must be 'deweather' or 'icn', got {method_mode!r}"
+        )
     if estimate not in ("level", "paired"):
         raise ConfigError(f"model_config['estimate'] must be 'level' or 'paired', got {estimate!r}")
 
-    refuse_names = ("resample_pools", "conditional_on", "stratify_by", "conditional_k") if method_mode == "icn" else ("resample_df", "resample_pools", "conditional_on", "stratify_by", "conditional_k")
+    refuse_names = (
+        ("resample_pools", "conditional_on", "stratify_by", "conditional_k")
+        if method_mode == "icn"
+        else ("resample_df", "resample_pools", "conditional_on", "stratify_by", "conditional_k")
+    )
     refused = [n for n in refuse_names if getattr(cfg, n) is not None]
     if cfg.return_uncertainty:
         refused.append("return_uncertainty")
@@ -525,7 +814,7 @@ def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeC
         raise ConfigError(f"{', '.join(refused)} not available on the chronos backend.")
     _attribution_method(cfg)
 
-    work = (process_date(df.copy()) if "date" not in df.columns else df.copy())
+    work = process_date(df.copy()) if "date" not in df.columns else df.copy()
     work = work[work["date"].notna()].sort_values("date").reset_index(drop=True)
     if cfg.target not in work.columns:
         raise DataError(f"`df` does not contain the target column '{cfg.target}'.")
@@ -534,7 +823,9 @@ def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeC
         work = work.rename(columns={cfg.target: "value"})
     met = [c for c in (cfg.covariates or []) if c not in _TIME_VARS and c in work.columns]
     if not met:
-        raise ConfigError("the chronos backend needs meteorological covariates to decompose: pass covariates, excluding time variables")
+        raise ConfigError(
+            "the chronos backend needs meteorological covariates to decompose: pass covariates, excluding time variables"
+        )
 
     indexed = to_indexed_frame(work)
     est = model if isinstance(model, ChronosEstimator) else None
@@ -548,7 +839,9 @@ def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeC
             est._load_pipeline()
     est._check_index(indexed.index)
 
-    players, method = _attribution_plan(met, cfg, default_order=lambda feats: _rank_by_sensitivity(est, indexed, feats, cfg))
+    players, method = _attribution_plan(
+        met, cfg, default_order=lambda feats: _rank_by_sensitivity(est, indexed, feats, cfg)
+    )
     n_samples = resolve_n_samples(cfg.n_samples, CHRONOS_BACKEND)
     result = pd.DataFrame({"observed": observed}, index=pd.DatetimeIndex(work["date"], name="date"))
     ext_pool: MetPool | None = None
@@ -567,34 +860,105 @@ def _decom_met_zero_shot(df: pd.DataFrame, model: object | None, cfg: DecomposeC
             if isinstance(icn_design, ICNDesign):
                 design = icn_design
             else:
-                overrides: dict[str, Any] = {"context_length": est.context_length, "n_resamples": n_samples, "seed": cfg.seed}
+                overrides: dict[str, Any] = {
+                    "context_length": est.context_length,
+                    "n_resamples": n_samples,
+                    "seed": cfg.seed,
+                }
                 if "prediction_length" in mc:
                     bh = int(mc["prediction_length"])
                     overrides.update({"block_h": bh, "stride": max(1, bh // 2)})
                 if isinstance(icn_design, Mapping):
                     overrides.update(icn_design)
                 design = ICNDesign.v1(**overrides)
-            return est.normalise_in_context(indexed_icn, "value", design=design, met_features=resample, pool=ext_pool).to_normet_frame(estimate=estimate)["normalised"].reindex(result.index).to_numpy()
-        return est.deweather(indexed, "value", met_features=resample, n_samples=n_samples, quantiles=(0.5,), random_state=cfg.seed, schema="normet")["normalised"].reindex(result.index).to_numpy()
+            return (
+                est.normalise_in_context(
+                    indexed_icn, "value", design=design, met_features=resample, pool=ext_pool
+                )
+                .to_normet_frame(estimate=estimate)["normalised"]
+                .reindex(result.index)
+                .to_numpy()
+            )
+        return (
+            est.deweather(
+                indexed,
+                "value",
+                met_features=resample,
+                n_samples=n_samples,
+                quantiles=(0.5,),
+                random_state=cfg.seed,
+                schema="normet",
+            )["normalised"]
+            .reindex(result.index)
+            .to_numpy()
+        )
 
-    emi_total, contributions = _attribute(players, value_of, method=method, n_permutations=cfg.n_permutations, seed=cfg.seed, verbose=cfg.verbose)
-    return _met_result(result, emi_total, contributions, include_diagnostics=cfg.include_diagnostics)
+    emi_total, contributions = _attribute(
+        players,
+        value_of,
+        method=method,
+        n_permutations=cfg.n_permutations,
+        seed=cfg.seed,
+        verbose=cfg.verbose,
+    )
+    return _met_result(
+        result, emi_total, contributions, include_diagnostics=cfg.include_diagnostics
+    )
 
 
-def _rank_by_sensitivity(est: Any, indexed: pd.DataFrame, met: list[str], cfg: DecomposeConfig) -> list[str]:
+def _rank_by_sensitivity(
+    est: Any, indexed: pd.DataFrame, met: list[str], cfg: DecomposeConfig
+) -> list[str]:
     horizon, n_ctx = est.prediction_length, est.context_length
     if len(indexed) <= n_ctx + horizon:
-        log.warning("only %d rows: need more than %d to rank features by covariate sensitivity; given covariate order is kept.", len(indexed), n_ctx + horizon)
+        log.warning(
+            "only %d rows: need more than %d to rank features by covariate sensitivity; given covariate order is kept.",
+            len(indexed),
+            n_ctx + horizon,
+        )
         return met
     target = indexed["value"].to_numpy(dtype=float)
-    valid_anchors = [indexed.index[i] for i in range(n_ctx, len(indexed) - horizon + 1) if est._context_coverage(target[i - n_ctx : i]) >= est.min_context_coverage]
+    valid_anchors = [
+        indexed.index[i]
+        for i in range(n_ctx, len(indexed) - horizon + 1)
+        if est._context_coverage(target[i - n_ctx : i]) >= est.min_context_coverage
+    ]
     if not valid_anchors:
-        log.warning("no %d-h context has %.0f%% observed to rank features by sensitivity; given covariate order is kept.", n_ctx, 100 * est.min_context_coverage)
+        log.warning(
+            "no %d-h context has %.0f%% observed to rank features by sensitivity; given covariate order is kept.",
+            n_ctx,
+            100 * est.min_context_coverage,
+        )
         return met
     k_anc = max(1, int(cfg.n_sensitivity_anchors))
-    anchors = [valid_anchors[-1]] if k_anc == 1 or len(valid_anchors) == 1 else [valid_anchors[int(i)] for i in np.linspace(0, len(valid_anchors) - 1, min(k_anc, len(valid_anchors)), dtype=int)]
+    anchors = (
+        [valid_anchors[-1]]
+        if k_anc == 1 or len(valid_anchors) == 1
+        else [
+            valid_anchors[int(i)]
+            for i in np.linspace(
+                0, len(valid_anchors) - 1, min(k_anc, len(valid_anchors)), dtype=int
+            )
+        ]
+    )
     scores = {
-        feat: float(np.mean([float(est.covariate_sensitivity(indexed, "value", anchor=a, horizon=horizon, met_features=[feat], random_state=cfg.seed)["mean_abs_shift"]) for a in anchors]))
+        feat: float(
+            np.mean(
+                [
+                    float(
+                        est.covariate_sensitivity(
+                            indexed,
+                            "value",
+                            anchor=a,
+                            horizon=horizon,
+                            met_features=[feat],
+                            random_state=cfg.seed,
+                        )["mean_abs_shift"]
+                    )
+                    for a in anchors
+                ]
+            )
+        )
         for feat in met
     }
     return sorted(met, key=lambda f: scores[f], reverse=not cfg.importance_ascending)
@@ -611,7 +975,12 @@ def _ensure_time_vars(work: pd.DataFrame, candidates: Sequence[str], verbose: bo
 
 
 def _prepare_decomposition_frame(
-    df: pd.DataFrame | None, cfg: DecomposeConfig, *, model: object | None, drop_na_target: bool, sort_by_importance: bool
+    df: pd.DataFrame | None,
+    cfg: DecomposeConfig,
+    *,
+    model: object | None,
+    drop_na_target: bool,
+    sort_by_importance: bool,
 ) -> tuple[pd.DataFrame, object, list[str], np.ndarray, bool]:
     if df is None:
         raise DataError("`df` must be provided.")
@@ -629,7 +998,13 @@ def _prepare_decomposition_frame(
         raise DataError(f"`df` does not contain the target column '{cfg.target}'.")
     if cfg.target != "value":
         work = work.rename(columns={cfg.target: "value"})
-    work = work.loc[work["date"].notna() & work["value"].notna() if drop_na_target else work["date"].notna()].sort_values("date").reset_index(drop=True)
+    work = (
+        work.loc[
+            work["date"].notna() & work["value"].notna() if drop_na_target else work["date"].notna()
+        ]
+        .sort_values("date")
+        .reset_index(drop=True)
+    )
 
     is_log_space = bool(cfg.log_transform)
     observed_raw = work["value"].to_numpy(dtype=float)
@@ -645,15 +1020,30 @@ def _prepare_decomposition_frame(
                 raise DataError("Cannot apply scale='multiplicative' with negative target values.")
             work, is_log_space = log1p_target(work, "value"), True
         work, model = build_model(
-            df=work, target="value", backend=cfg.backend or "flaml", covariates=cfg.covariates,
-            split_method=cfg.split_method, train_fraction=cfg.train_fraction, model_config=cfg.model_config,
-            seed=cfg.seed, n_cores=cfg.n_cores, verbose=cfg.verbose, cache=cfg.cache,
+            df=work,
+            target="value",
+            backend=cfg.backend or "flaml",
+            covariates=cfg.covariates,
+            split_method=cfg.split_method,
+            train_fraction=cfg.train_fraction,
+            model_config=cfg.model_config,
+            seed=cfg.seed,
+            n_cores=cfg.n_cores,
+            verbose=cfg.verbose,
+            cache=cfg.cache,
         )
         obs_after = work["value"].to_numpy(dtype=float)
         observed_conc = np.expm1(obs_after) if is_log_space else obs_after.copy()
 
     try:
-        feats = [str(c) for c in (extract_features(model, importance_ascending=cfg.importance_ascending) if sort_by_importance else extract_features(model))]
+        feats = [
+            str(c)
+            for c in (
+                extract_features(model, importance_ascending=cfg.importance_ascending)
+                if sort_by_importance
+                else extract_features(model)
+            )
+        ]
     except Exception as exc:
         if not cfg.covariates:
             raise ModelError("Cannot infer model features; please provide `covariates`.") from exc
@@ -664,18 +1054,32 @@ def _prepare_decomposition_frame(
     return work, model, feats, observed_conc, is_log_space
 
 
-def _can_use_analytic_base(model: object, cfg: DecomposeConfig, model_feats: Sequence[str], resample_vars: Sequence[str]) -> bool:
-    if not callable(getattr(model, "predict", None)) or _step_stratify_by(cfg.stratify_by, resample_vars) is not None:
+def _can_use_analytic_base(
+    model: object, cfg: DecomposeConfig, model_feats: Sequence[str], resample_vars: Sequence[str]
+) -> bool:
+    if (
+        not callable(getattr(model, "predict", None))
+        or _step_stratify_by(cfg.stratify_by, resample_vars) is not None
+    ):
         return False
     if cfg.resample_pools:
         feat_set = set(model_feats)
-        if any(isinstance(p, pd.DataFrame) and (set(p.columns) & feat_set) for p in cfg.resample_pools.values()):
+        if any(
+            isinstance(p, pd.DataFrame) and (set(p.columns) & feat_set)
+            for p in cfg.resample_pools.values()
+        ):
             return False
     return True
 
 
 def _analytic_base_value(
-    df_work: pd.DataFrame, model: object, cfg: DecomposeConfig, *, is_log_space: bool, n_cores_eff: int, n_rows: int
+    df_work: pd.DataFrame,
+    model: object,
+    cfg: DecomposeConfig,
+    *,
+    is_log_space: bool,
+    n_cores_eff: int,
+    n_rows: int,
 ) -> np.ndarray:
     base_pool = df_work if cfg.resample_df is None else cfg.resample_df.copy()
     if cfg.conditional_on:
@@ -683,15 +1087,23 @@ def _analytic_base_value(
         if base_pool.empty:
             raise DataError("`conditional_on` filter left no rows in the resample pool.")
     mean_pred = float(np.nanmean(ml_predict(model, base_pool, num_threads=n_cores_eff)))
-    scalar = (mean_pred if is_log_space else float(np.log1p(max(mean_pred, 0.0)))) if cfg.scale == "multiplicative" else (float(np.expm1(mean_pred)) if cfg.log_transform else mean_pred)
+    scalar = (
+        (mean_pred if is_log_space else float(np.log1p(max(mean_pred, 0.0))))
+        if cfg.scale == "multiplicative"
+        else (float(np.expm1(mean_pred)) if cfg.log_transform else mean_pred)
+    )
     return np.full(n_rows, scalar, dtype=float)
 
 
-def _normet_draws_array(df_norm: pd.DataFrame, target_index: pd.Index, *, want_draws: bool) -> np.ndarray:
+def _normet_draws_array(
+    df_norm: pd.DataFrame, target_index: pd.Index, *, want_draws: bool
+) -> np.ndarray:
     aligned = df_norm.reindex(target_index)
     if not want_draws:
         if "normalised" not in aligned.columns:
-            raise ModelError("`normalise` must return a DataFrame with column 'normalised' when aggregate=True.")
+            raise ModelError(
+                "`normalise` must return a DataFrame with column 'normalised' when aggregate=True."
+            )
         return aligned["normalised"].to_numpy(dtype=float)
     if not (seed_cols := [c for c in aligned.columns if c != "observed"]):
         raise ModelError("`normalise` with aggregate=False returned no sample columns.")
@@ -699,8 +1111,16 @@ def _normet_draws_array(df_norm: pd.DataFrame, target_index: pd.Index, *, want_d
 
 
 def _align_date_values(
-    raw_v: np.ndarray, dates_idx: pd.Index, target_index: pd.Index, *, dates_unique: bool,
-    order_dates: np.ndarray | None, sorted_idx: pd.Index | None, norm_log_flag: bool, is_mult: bool, is_log_space: bool,
+    raw_v: np.ndarray,
+    dates_idx: pd.Index,
+    target_index: pd.Index,
+    *,
+    dates_unique: bool,
+    order_dates: np.ndarray | None,
+    sorted_idx: pd.Index | None,
+    norm_log_flag: bool,
+    is_mult: bool,
+    is_log_space: bool,
 ) -> np.ndarray:
     if dates_unique:
         assert order_dates is not None and sorted_idx is not None
@@ -714,7 +1134,9 @@ def _align_date_values(
     return np.log1p(np.maximum(vals, 0.0)) if (is_mult and not is_log_space) else vals
 
 
-def _prepare_date_aligner(dates_arr: np.ndarray) -> tuple[pd.Index, bool, np.ndarray | None, pd.Index | None]:
+def _prepare_date_aligner(
+    dates_arr: np.ndarray,
+) -> tuple[pd.Index, bool, np.ndarray | None, pd.Index | None]:
     dates_idx = pd.Index(dates_arr, name="date")
     dates_unique = bool(dates_idx.is_unique)
     order_dates = np.argsort(dates_arr, kind="mergesort") if dates_unique else None
@@ -722,12 +1144,25 @@ def _prepare_date_aligner(dates_arr: np.ndarray) -> tuple[pd.Index, bool, np.nda
     return dates_idx, dates_unique, order_dates, sorted_idx
 
 
-def _try_rust_prep(model: object, df_work: pd.DataFrame, cfg: DecomposeConfig) -> tuple[Any, np.ndarray, np.ndarray] | None:
-    if not (normalise is _DEFAULT_NORMALISE and cfg.normalise_method in ("auto", "fast") and cfg.resample_pools is None and cfg.conditional_on is None and cfg.stratify_by is None and cfg.conditional_k is None and cfg.cache is None):
+def _try_rust_prep(
+    model: object, df_work: pd.DataFrame, cfg: DecomposeConfig
+) -> tuple[Any, np.ndarray, np.ndarray] | None:
+    if not (
+        normalise is _DEFAULT_NORMALISE
+        and cfg.normalise_method in ("auto", "fast")
+        and cfg.resample_pools is None
+        and cfg.conditional_on is None
+        and cfg.stratify_by is None
+        and cfg.conditional_k is None
+        and cfg.cache is None
+    ):
         return None
-    from ..core.rust_accel import extract_tree_ensemble
+    from ..core.rust_accel import extract_tree_ensemble, load_rust
 
-    if (ens := extract_tree_ensemble(model)) is None:
+    # Compiling the ensemble is pure Python, so check for the kernel itself, as
+    # rolling and pdp do: without the extension, take the Python paths instead
+    # of building a context whose calls can only fail.
+    if load_rust() is None or (ens := extract_tree_ensemble(model)) is None:
         return None
     x_mat = ens.prepare_matrix(df_work)
     pool_frame = df_work if cfg.resample_df is None else cfg.resample_df
@@ -736,24 +1171,56 @@ def _try_rust_prep(model: object, df_work: pd.DataFrame, cfg: DecomposeConfig) -
 
 
 def _decom_normalise(
-    df_work: pd.DataFrame, model: object, covariates: list[str], variables_resample: list[str], cfg: DecomposeConfig,
-    *, n_cores_eff: int, aggregate: bool = True, stratify_by: str | Sequence[str] | None = None, log_transform: bool = False,
+    df_work: pd.DataFrame,
+    model: object,
+    covariates: list[str],
+    variables_resample: list[str],
+    cfg: DecomposeConfig,
+    *,
+    n_cores_eff: int,
+    aggregate: bool = True,
+    stratify_by: str | Sequence[str] | None = None,
+    log_transform: bool = False,
 ) -> pd.DataFrame:
     return normalise(
-        df=df_work, model=model, covariates=covariates, variables_resample=variables_resample,
-        n_samples=cfg.n_samples, replace=True, aggregate=aggregate, seed=cfg.seed, n_cores=n_cores_eff,
-        resample_df=cfg.resample_df, resample_pools=cfg.resample_pools, conditional_on=cfg.conditional_on,
-        stratify_by=stratify_by, conditional_k=cfg.conditional_k, log_transform=log_transform,
-        memory_save=cfg.memory_save, cache=cfg.cache, method=cfg.normalise_method, n_strata=cfg.normalise_n_strata,
+        df=df_work,
+        model=model,
+        covariates=covariates,
+        variables_resample=variables_resample,
+        n_samples=cfg.n_samples,
+        replace=True,
+        aggregate=aggregate,
+        seed=cfg.seed,
+        n_cores=n_cores_eff,
+        resample_df=cfg.resample_df,
+        resample_pools=cfg.resample_pools,
+        conditional_on=cfg.conditional_on,
+        stratify_by=stratify_by,
+        conditional_k=cfg.conditional_k,
+        log_transform=log_transform,
+        memory_save=cfg.memory_save,
+        cache=cfg.cache,
+        method=cfg.normalise_method,
+        n_strata=cfg.normalise_n_strata,
     )
 
 
 def _finalise_emission_scale(
-    result: pd.DataFrame, component_cols: Sequence[str], z_or_c_series: Mapping[str, np.ndarray],
-    *, base_key: str, total_key: str, scale: str, is_log_space: bool,
-    main_effects: Mapping[str, np.ndarray] | None = None, pairwise: Mapping[str, np.ndarray] | None = None,
+    result: pd.DataFrame,
+    component_cols: Sequence[str],
+    z_or_c_series: Mapping[str, np.ndarray],
+    *,
+    base_key: str,
+    total_key: str,
+    scale: str,
+    is_log_space: bool,
+    main_effects: Mapping[str, np.ndarray] | None = None,
+    pairwise: Mapping[str, np.ndarray] | None = None,
 ) -> pd.DataFrame:
-    raw_base, raw_total = np.asarray(z_or_c_series[base_key], dtype=float), np.asarray(z_or_c_series[total_key], dtype=float)
+    raw_base, raw_total = (
+        np.asarray(z_or_c_series[base_key], dtype=float),
+        np.asarray(z_or_c_series[total_key], dtype=float),
+    )
     if scale == "additive":
         base_mean = float(np.mean(raw_base))
         for col in component_cols:
@@ -762,7 +1229,11 @@ def _finalise_emission_scale(
             result[f"{k}_main"] = np.asarray(arr, dtype=float)
         for k, arr in (pairwise or {}).items():
             result[k] = np.asarray(arr, dtype=float)
-        result["emi_total"], result["emi_noise"], result["emi_base"] = raw_total, raw_base - base_mean, base_mean
+        result["emi_total"], result["emi_noise"], result["emi_base"] = (
+            raw_total,
+            raw_base - base_mean,
+            base_mean,
+        )
         return result
 
     z_base = raw_base if is_log_space else np.log1p(np.maximum(raw_base, 0.0))
@@ -770,9 +1241,17 @@ def _finalise_emission_scale(
     z_base_mean = float(np.mean(z_base))
     emi_total_c, emi_base_c = np.expm1(z_total), float(np.expm1(z_base_mean))
     w = _lmdi_weight(emi_total_c, np.full_like(emi_total_c, emi_base_c))
-    result["emi_total"], result["emi_base"], result["emi_noise"] = emi_total_c, emi_base_c, w * (z_base - z_base_mean)
+    result["emi_total"], result["emi_base"], result["emi_noise"] = (
+        emi_total_c,
+        emi_base_c,
+        w * (z_base - z_base_mean),
+    )
     for col in component_cols:
-        dz = np.asarray(z_or_c_series[col], dtype=float) if col in z_or_c_series else np.zeros_like(z_total)
+        dz = (
+            np.asarray(z_or_c_series[col], dtype=float)
+            if col in z_or_c_series
+            else np.zeros_like(z_total)
+        )
         result[col], result[f"{col}_factor"] = w * dz, np.exp(dz)
     for k, arr in (main_effects or {}).items():
         result[f"{k}_main"] = w * np.asarray(arr, dtype=float)
@@ -781,20 +1260,47 @@ def _finalise_emission_scale(
     return result
 
 
-def _prepare_emi_run(df: pd.DataFrame, model: object | None, config: DecomposeConfig | None, kwargs: dict[str, Any], fn_name: str) -> tuple[DecomposeConfig, pd.DataFrame, object, list[str], pd.DataFrame, bool]:
+def _prepare_emi_run(
+    df: pd.DataFrame,
+    model: object | None,
+    config: DecomposeConfig | None,
+    kwargs: dict[str, Any],
+    fn_name: str,
+) -> tuple[DecomposeConfig, pd.DataFrame, object, list[str], pd.DataFrame, bool]:
     _cfg = _resolve_config(config=config, **kwargs)
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     _validate_shared_options(_cfg)
     if _cfg.groups is not None or _cfg.n_permutations is not None or _cfg.attribution is not None:
-        raise ConfigError(f"`groups`, `n_permutations` and `attribution` apply to the meteorological decomposition (decom_met), not `{fn_name}`.")
-    df_work, model_out, model_feats, observed_conc, is_log_space = _prepare_decomposition_frame(df, _cfg, model=model, drop_na_target=True, sort_by_importance=False)
-    return _cfg, df_work, model_out, model_feats, _date_result_frame(df_work["date"].to_numpy(), observed_conc), is_log_space
+        raise ConfigError(
+            f"`groups`, `n_permutations` and `attribution` apply to the meteorological decomposition (decom_met), not `{fn_name}`."
+        )
+    df_work, model_out, model_feats, observed_conc, is_log_space = _prepare_decomposition_frame(
+        df, _cfg, model=model, drop_na_target=True, sort_by_importance=False
+    )
+    return (
+        _cfg,
+        df_work,
+        model_out,
+        model_feats,
+        _date_result_frame(df_work["date"].to_numpy(), observed_conc),
+        is_log_space,
+    )
 
 
-def decom_emi(df: pd.DataFrame, model: object | None = None, *, config: DecomposeConfig | None = None, **kwargs: Any) -> pd.DataFrame:
+def decom_emi(
+    df: pd.DataFrame,
+    model: object | None = None,
+    *,
+    config: DecomposeConfig | None = None,
+    **kwargs: Any,
+) -> pd.DataFrame:
     """Emission-based decomposition sequentially fixing ``base -> date_unix -> day_julian -> weekday -> hour``."""
-    _cfg, df_work, model, model_feats, result, is_log_space = _prepare_emi_run(df, model, config, kwargs, "decom_emi")
-    present_time_vars = ["base"] + [v for v in _TIME_VARS if v in model_feats and v in df_work.columns]
+    _cfg, df_work, model, model_feats, result, is_log_space = _prepare_emi_run(
+        df, model, config, kwargs, "decom_emi"
+    )
+    present_time_vars = ["base"] + [
+        v for v in _TIME_VARS if v in model_feats and v in df_work.columns
+    ]
     n_cores_eff, start = _effective_cores(_cfg.n_cores), time.time()
     resample_vars = [v for v in model_feats if v != "value"]
     is_mult = _cfg.scale == "multiplicative"
@@ -815,36 +1321,88 @@ def decom_emi(df: pd.DataFrame, model: object | None = None, *, config: Decompos
                 if fname in rset:
                     step_masks[idx_s, j_f] = 1
         if (raw_multi := rust_exact_normalise_multi(ens, x_mat, w_mat, step_masks)) is not None:
-            dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(df_work["date"].to_numpy())
+            dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(
+                df_work["date"].to_numpy()
+            )
             for idx_s, vfix in enumerate(present_time_vars):
-                fits[vfix] = _align_date_values(raw_multi[idx_s], dates_idx, result.index, dates_unique=dates_unique, order_dates=order_dates, sorted_idx=sorted_idx, norm_log_flag=norm_log_flag, is_mult=is_mult, is_log_space=is_log_space)
+                fits[vfix] = _align_date_values(
+                    raw_multi[idx_s],
+                    dates_idx,
+                    result.index,
+                    dates_unique=dates_unique,
+                    order_dates=order_dates,
+                    sorted_idx=sorted_idx,
+                    norm_log_flag=norm_log_flag,
+                    is_mult=is_mult,
+                    is_log_space=is_log_space,
+                )
 
     if not fits:
         for i, var_to_fix in enumerate(present_time_vars, start=1):
             if var_to_fix != "base":
                 resample_vars = [v for v in resample_vars if v != var_to_fix]
             _log_decomposition_progress(_cfg.verbose, start, i, len(present_time_vars), var_to_fix)
-            if var_to_fix == "base" and _cfg.exact_base and _can_use_analytic_base(model, _cfg, model_feats, resample_vars):
-                fits["base"] = _analytic_base_value(df_work, model, _cfg, is_log_space=is_log_space, n_cores_eff=n_cores_eff, n_rows=len(result))
+            if (
+                var_to_fix == "base"
+                and _cfg.exact_base
+                and _can_use_analytic_base(model, _cfg, model_feats, resample_vars)
+            ):
+                fits["base"] = _analytic_base_value(
+                    df_work,
+                    model,
+                    _cfg,
+                    is_log_space=is_log_space,
+                    n_cores_eff=n_cores_eff,
+                    n_rows=len(result),
+                )
                 continue
             with progress.part(i - 1, len(present_time_vars)):
-                df_norm = _decom_normalise(df_work, model, model_feats, resample_vars, _cfg, n_cores_eff=n_cores_eff, stratify_by=_step_stratify_by(_cfg.stratify_by, resample_vars), log_transform=norm_log_flag)
+                df_norm = _decom_normalise(
+                    df_work,
+                    model,
+                    model_feats,
+                    resample_vars,
+                    _cfg,
+                    n_cores_eff=n_cores_eff,
+                    stratify_by=_step_stratify_by(_cfg.stratify_by, resample_vars),
+                    log_transform=norm_log_flag,
+                )
             vals = _normet_draws_array(df_norm, result.index, want_draws=False)
-            fits[var_to_fix] = np.log1p(np.maximum(vals, 0.0)) if (is_mult and not is_log_space) else vals
+            fits[var_to_fix] = (
+                np.log1p(np.maximum(vals, 0.0)) if (is_mult and not is_log_space) else vals
+            )
 
-    series_map: dict[str, np.ndarray] = {"__base__": fits["base"], "__total__": fits[present_time_vars[-1]]}
+    series_map: dict[str, np.ndarray] = {
+        "__base__": fits["base"],
+        "__total__": fits[present_time_vars[-1]],
+    }
     lower_fit = fits["base"]
     for var_to_fix in present_time_vars[1:]:
         series_map[var_to_fix], lower_fit = fits[var_to_fix] - lower_fit, fits[var_to_fix]
-    return _finalise_emission_scale(result, present_time_vars[1:], series_map, base_key="__base__", total_key="__total__", scale=_cfg.scale, is_log_space=True if is_mult else is_log_space)
+    return _finalise_emission_scale(
+        result,
+        present_time_vars[1:],
+        series_map,
+        base_key="__base__",
+        total_key="__total__",
+        scale=_cfg.scale,
+        is_log_space=True if is_mult else is_log_space,
+    )
 
 
 def decom_emi_shapley(
-    df: pd.DataFrame, model: object | None = None, *, config: DecomposeConfig | None = None,
-    include_interactions: bool = True, exact_base: bool | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    model: object | None = None,
+    *,
+    config: DecomposeConfig | None = None,
+    include_interactions: bool = True,
+    exact_base: bool | None = None,
+    **kwargs: Any,
 ) -> pd.DataFrame:
     """Order-independent exact Shapley decomposition over present time-scale components."""
-    _cfg, df_work, model, model_feats, result, is_log_space = _prepare_emi_run(df, model, config, kwargs, "decom_emi_shapley")
+    _cfg, df_work, model, model_feats, result, is_log_space = _prepare_emi_run(
+        df, model, config, kwargs, "decom_emi_shapley"
+    )
     use_exact_base = bool(_cfg.exact_base) if exact_base is None else bool(exact_base)
     time_players = [t for t in _TIME_VARS if t in model_feats and t in df_work.columns]
     n_cores_eff, is_mult = _effective_cores(_cfg.n_cores), _cfg.scale == "multiplicative"
@@ -853,33 +1411,105 @@ def decom_emi_shapley(
     met_vars = [v for v in model_feats if v != "value" and v not in time_players]
 
     def value_of(resample_time: list[str]) -> np.ndarray:
-        full_res = [v for v in model_feats if v != "value" and (v in met_vars or v in resample_time)]
-        if set(resample_time) == set(time_players) and use_exact_base and _can_use_analytic_base(model, _cfg, model_feats, full_res):
-            return _analytic_base_value(df_work, model, _cfg, is_log_space=is_log_space, n_cores_eff=n_cores_eff, n_rows=len(result))
-        df_norm = _decom_normalise(df_work, model, model_feats, full_res, _cfg, n_cores_eff=n_cores_eff, stratify_by=_step_stratify_by(_cfg.stratify_by, full_res), log_transform=norm_log_flag)
+        full_res = [
+            v for v in model_feats if v != "value" and (v in met_vars or v in resample_time)
+        ]
+        if (
+            set(resample_time) == set(time_players)
+            and use_exact_base
+            and _can_use_analytic_base(model, _cfg, model_feats, full_res)
+        ):
+            return _analytic_base_value(
+                df_work,
+                model,
+                _cfg,
+                is_log_space=is_log_space,
+                n_cores_eff=n_cores_eff,
+                n_rows=len(result),
+            )
+        df_norm = _decom_normalise(
+            df_work,
+            model,
+            model_feats,
+            full_res,
+            _cfg,
+            n_cores_eff=n_cores_eff,
+            stratify_by=_step_stratify_by(_cfg.stratify_by, full_res),
+            log_transform=norm_log_flag,
+        )
         vals = _normet_draws_array(df_norm, result.index, want_draws=False)
         return np.log1p(np.maximum(vals, 0.0)) if is_mult and not is_log_space else vals
 
-    raw_base, phi, coal_vals, _ = _attribute_core(players, value_of, method="shapley", n_permutations=None, seed=_cfg.seed, verbose=_cfg.verbose)
-    main_eff, pair_eff = _compute_interaction_indices(time_players, coal_vals, phi) if include_interactions and len(time_players) >= 2 else (None, None)
-    series_map: dict[str, np.ndarray] = {"__base__": raw_base, "__total__": coal_vals[frozenset(range(len(players)))], **{n: phi[n] for n in time_players}}
-    return _finalise_emission_scale(result, time_players, series_map, base_key="__base__", total_key="__total__", scale=_cfg.scale, is_log_space=True if is_mult else is_log_space, main_effects=main_eff, pairwise=pair_eff)
+    raw_base, phi, coal_vals, _ = _attribute_core(
+        players,
+        value_of,
+        method="shapley",
+        n_permutations=None,
+        seed=_cfg.seed,
+        verbose=_cfg.verbose,
+    )
+    main_eff, pair_eff = (
+        _compute_interaction_indices(time_players, coal_vals, phi)
+        if include_interactions and len(time_players) >= 2
+        else (None, None)
+    )
+    series_map: dict[str, np.ndarray] = {
+        "__base__": raw_base,
+        "__total__": coal_vals[frozenset(range(len(players)))],
+        **{n: phi[n] for n in time_players},
+    }
+    return _finalise_emission_scale(
+        result,
+        time_players,
+        series_map,
+        base_key="__base__",
+        total_key="__total__",
+        scale=_cfg.scale,
+        is_log_space=True if is_mult else is_log_space,
+        main_effects=main_eff,
+        pairwise=pair_eff,
+    )
 
 
 def _build_fused_coalition_evaluator(
-    df_work: pd.DataFrame, model: object, feat_sorted: list[str], all_resample_vars: list[str],
-    cfg: DecomposeConfig, target_index: pd.Index, *, norm_log_flag: bool, is_mult: bool, is_log_space: bool, n_cores_eff: int,
+    df_work: pd.DataFrame,
+    model: object,
+    feat_sorted: list[str],
+    all_resample_vars: list[str],
+    cfg: DecomposeConfig,
+    target_index: pd.Index,
+    *,
+    norm_log_flag: bool,
+    is_mult: bool,
+    is_log_space: bool,
+    n_cores_eff: int,
 ) -> Callable[[list[str]], np.ndarray]:
     """Precompute Common-Random-Number pool draw plans once across all coalitions."""
     _, df_checked, _, _, _, df_strata, pool_strata_map, draws_all = _prepare_resample_context(
-        df_work, feat_sorted, all_resample_vars, resample_df=cfg.resample_df,
-        resample_pools=cfg.resample_pools, conditional_on=cfg.conditional_on, stratify_by=cfg.stratify_by,
+        df_work,
+        feat_sorted,
+        all_resample_vars,
+        resample_df=cfg.resample_df,
+        resample_pools=cfg.resample_pools,
+        conditional_on=cfg.conditional_on,
+        stratify_by=cfg.stratify_by,
     )
     n_samples, n_rows = int(cfg.n_samples or 300), len(df_checked)
     random_seeds = np.random.default_rng(cfg.seed).choice(1_000_000, size=n_samples, replace=False)
-    eff_batch_size = int(max(1, min((400 * 1024**2) // max(int(df_checked.memory_usage(deep=True).sum()), 1), n_samples)))
-    seeds_batched = [random_seeds[i : i + eff_batch_size] for i in range(0, n_samples, eff_batch_size)]
-    dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(df_checked["date"].to_numpy())
+    eff_batch_size = int(
+        max(
+            1,
+            min(
+                (400 * 1024**2) // max(int(df_checked.memory_usage(deep=True).sum()), 1), n_samples
+            ),
+        )
+    )
+    seeds_batched = [
+        random_seeds[i : i + eff_batch_size] for i in range(0, n_samples, eff_batch_size)
+    ]
+    dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(
+        df_checked["date"].to_numpy()
+    )
 
     stream_specs = [(list(cols), pool[cols].to_numpy(), stream) for stream, cols, pool in draws_all]
     batch_draw_idx: list[list[np.ndarray]] = []
@@ -888,11 +1518,23 @@ def _build_fused_coalition_evaluator(
         b_size = len(batch_seeds)
         positions = list(range(sample_offset, sample_offset + b_size))
         sample_offset += b_size
+        cycle_cache: dict[tuple[Any, ...], Any]
         plans, cycle_cache = [], {}
         for _cols, values, stream in stream_specs:
             p_strata, idx = pool_strata_map.get(stream), np.empty((b_size, n_rows), dtype=np.int64)
             for i, (s, pos) in enumerate(zip(batch_seeds, positions, strict=True)):
-                idx[i] = _draw_sample_indices(stream, int(s), base_seed=cfg.seed, sample_pos=int(pos), n_pool=len(values), n_rows=n_rows, replace=True, df_strata=df_strata, p_strata=p_strata, cycle_cache=cycle_cache)
+                idx[i] = _draw_sample_indices(
+                    stream,
+                    int(s),
+                    base_seed=cfg.seed,
+                    sample_pos=int(pos),
+                    n_pool=len(values),
+                    n_rows=n_rows,
+                    replace=True,
+                    df_strata=df_strata,
+                    p_strata=p_strata,
+                    cycle_cache=cycle_cache,
+                )
             plans.append(idx)
         batch_draw_idx.append(plans)
 
@@ -902,15 +1544,31 @@ def _build_fused_coalition_evaluator(
         nonlocal zero_pass_cache
         if not resample:
             if zero_pass_cache is None:
-                vals_zero = pd.Series(ml_predict(model, df_checked, num_threads=n_cores_eff), index=dates_idx).groupby(level=0).mean().reindex(target_index).to_numpy(dtype=float)
+                vals_zero = (
+                    pd.Series(
+                        ml_predict(model, df_checked, num_threads=n_cores_eff), index=dates_idx
+                    )
+                    .groupby(level=0)
+                    .mean()
+                    .reindex(target_index)
+                    .to_numpy(dtype=float)
+                )
                 if norm_log_flag:
                     vals_zero = np.expm1(vals_zero)
-                zero_pass_cache = np.log1p(np.maximum(vals_zero, 0.0)) if (is_mult and not is_log_space) else vals_zero
+                zero_pass_cache = (
+                    np.log1p(np.maximum(vals_zero, 0.0))
+                    if (is_mult and not is_log_space)
+                    else vals_zero
+                )
             return zero_pass_cache
         res_set, sum_norm, n_completed = set(resample), np.zeros(n_rows, dtype=np.float64), 0
         for b_idx, batch_seeds in enumerate(seeds_batched):
             b_size = len(batch_seeds)
-            parts: dict[str, np.ndarray] = {c: np.tile(df_checked[c].to_numpy(), b_size) for c in df_checked.columns if c not in res_set}
+            parts: dict[str, np.ndarray] = {
+                c: np.tile(df_checked[c].to_numpy(), b_size)
+                for c in df_checked.columns
+                if c not in res_set
+            }
             for s_idx, (cols, values, _stream) in enumerate(stream_specs):
                 if needed := [j for j, c in enumerate(cols) if c in res_set]:
                     picked = values[batch_draw_idx[b_idx][s_idx].ravel()]
@@ -919,44 +1577,133 @@ def _build_fused_coalition_evaluator(
             for c in df_checked.columns:
                 if c not in parts:
                     parts[c] = np.tile(df_checked[c].to_numpy(), b_size)
-            sum_norm += ml_predict(model, pd.DataFrame({c: parts[c] for c in df_checked.columns}), num_threads=n_cores_eff).reshape(b_size, n_rows).sum(axis=0)
+            sum_norm += (
+                ml_predict(
+                    model,
+                    pd.DataFrame({c: parts[c] for c in df_checked.columns}),
+                    num_threads=n_cores_eff,
+                )
+                .reshape(b_size, n_rows)
+                .sum(axis=0)
+            )
             n_completed += b_size
-        return _align_date_values(sum_norm / float(n_completed), dates_idx, target_index, dates_unique=dates_unique, order_dates=order_dates, sorted_idx=sorted_idx, norm_log_flag=norm_log_flag, is_mult=is_mult, is_log_space=is_log_space)
+        return _align_date_values(
+            sum_norm / float(n_completed),
+            dates_idx,
+            target_index,
+            dates_unique=dates_unique,
+            order_dates=order_dates,
+            sorted_idx=sorted_idx,
+            norm_log_flag=norm_log_flag,
+            is_mult=is_mult,
+            is_log_space=is_log_space,
+        )
 
     return _eval_coalition
 
 
 def _run_met_attribution(
-    df_work: pd.DataFrame, model: object, feat_sorted: list[str], players: list[_Player],
-    method: str, cfg: DecomposeConfig, observed_conc: np.ndarray, is_log_space: bool,
+    df_work: pd.DataFrame,
+    model: object,
+    feat_sorted: list[str],
+    players: list[_Player],
+    method: str,
+    cfg: DecomposeConfig,
+    observed_conc: np.ndarray,
+    is_log_space: bool,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray], dict[frozenset[int], np.ndarray]]:
     result = _date_result_frame(df_work["date"].to_numpy(), observed_conc)
-    n_cores_eff, want_draws, is_mult = _effective_cores(cfg.n_cores), bool(cfg.return_uncertainty), cfg.scale == "multiplicative"
+    n_cores_eff, want_draws, is_mult = (
+        _effective_cores(cfg.n_cores),
+        bool(cfg.return_uncertainty),
+        cfg.scale == "multiplicative",
+    )
     norm_log_flag = bool(is_log_space and not is_mult)
 
     def _output_scale(values: np.ndarray) -> np.ndarray:
-        return np.expm1(values) if norm_log_flag else (np.log1p(np.maximum(values, 0.0)) if is_mult and not is_log_space else values)
+        return (
+            np.expm1(values)
+            if norm_log_flag
+            else (np.log1p(np.maximum(values, 0.0)) if is_mult and not is_log_space else values)
+        )
 
-    base_fast_ok = cfg.cache is None and cfg.conditional_k is None and not want_draws and int(cfg.n_samples or 0) > 0 and normalise is _DEFAULT_NORMALISE and callable(getattr(model, "predict", None))
+    base_fast_ok = (
+        cfg.cache is None
+        and cfg.conditional_k is None
+        and not want_draws
+        and int(cfg.n_samples or 0) > 0
+        and normalise is _DEFAULT_NORMALISE
+        and callable(getattr(model, "predict", None))
+    )
     rust_ctx = _try_rust_prep(model, df_work, cfg) if base_fast_ok else None
+    value_of: Callable[[list[str]], np.ndarray]
+    attribution_span: contextlib.AbstractContextManager[Any] = contextlib.nullcontext()
     if rust_ctx is not None:
         from ..core.rust_accel import rust_exact_normalise
 
         ens, x_mat, w_mat = rust_ctx
-        dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(df_work["date"].to_numpy())
+        dates_idx, dates_unique, order_dates, sorted_idx = _prepare_date_aligner(
+            df_work["date"].to_numpy()
+        )
         fnames = ens.feature_names
+        prefetched = _prefetch_coalitions(ens, x_mat, w_mat, players, method, cfg.n_permutations)
+        if prefetched:
+            attribution_span = progress.part(19, 20)
 
         def value_of(resample: list[str]) -> np.ndarray:
             rset = set(resample)
-            if (raw_v := rust_exact_normalise(ens, x_mat, w_mat, np.array([1 if c in rset else 0 for c in fnames], dtype=np.uint8))) is None:
+            raw_v = prefetched.pop(frozenset(rset), None)
+            if (
+                raw_v is None
+                and (
+                    raw_v := rust_exact_normalise(
+                        ens,
+                        x_mat,
+                        w_mat,
+                        np.array([1 if c in rset else 0 for c in fnames], dtype=np.uint8),
+                    )
+                )
+                is None
+            ):
                 raise RuntimeError("normet_rust unavailable")
-            return _align_date_values(raw_v, dates_idx, result.index, dates_unique=dates_unique, order_dates=order_dates, sorted_idx=sorted_idx, norm_log_flag=norm_log_flag, is_mult=is_mult, is_log_space=is_log_space)
+            return _align_date_values(
+                raw_v,
+                dates_idx,
+                result.index,
+                dates_unique=dates_unique,
+                order_dates=order_dates,
+                sorted_idx=sorted_idx,
+                norm_log_flag=norm_log_flag,
+                is_mult=is_mult,
+                is_log_space=is_log_space,
+            )
     elif base_fast_ok and not cfg.memory_save:
-        value_of = _build_fused_coalition_evaluator(df_work, model, feat_sorted, [f for _, feats in players for f in feats], cfg, result.index, norm_log_flag=norm_log_flag, is_mult=is_mult, is_log_space=is_log_space, n_cores_eff=n_cores_eff)
+        value_of = _build_fused_coalition_evaluator(
+            df_work,
+            model,
+            feat_sorted,
+            [f for _, feats in players for f in feats],
+            cfg,
+            result.index,
+            norm_log_flag=norm_log_flag,
+            is_mult=is_mult,
+            is_log_space=is_log_space,
+            n_cores_eff=n_cores_eff,
+        )
     else:
 
         def value_of(resample: list[str]) -> np.ndarray:
-            df_norm = _decom_normalise(df_work, model, feat_sorted, resample, cfg, n_cores_eff=n_cores_eff, aggregate=not want_draws, stratify_by=cfg.stratify_by, log_transform=False if want_draws else norm_log_flag)
+            df_norm = _decom_normalise(
+                df_work,
+                model,
+                feat_sorted,
+                resample,
+                cfg,
+                n_cores_eff=n_cores_eff,
+                aggregate=not want_draws,
+                stratify_by=cfg.stratify_by,
+                log_transform=False if want_draws else norm_log_flag,
+            )
             arr = _normet_draws_array(df_norm, result.index, want_draws=want_draws)
             if not want_draws:
                 return np.log1p(np.maximum(arr, 0.0)) if is_mult and not is_log_space else arr
@@ -964,7 +1711,15 @@ def _run_met_attribution(
             point, draws = _output_scale(raw.mean(axis=1)), _output_scale(raw)
             return draws + (point - draws.mean(axis=1))[:, None]
 
-    raw_emi, raw_contribs, raw_values, perm_se = _attribute_core(players, value_of, method=method, n_permutations=cfg.n_permutations, seed=cfg.seed, verbose=cfg.verbose)
+    with attribution_span:
+        raw_emi, raw_contribs, raw_values, perm_se = _attribute_core(
+            players,
+            value_of,
+            method=method,
+            n_permutations=cfg.n_permutations,
+            seed=cfg.seed,
+            verbose=cfg.verbose,
+        )
     mean_values = {s: _mean_series(v) for s, v in raw_values.items()}
     mean_contribs = {name: _mean_series(arr) for name, arr in raw_contribs.items()}
     uncertainty_cols: dict[str, np.ndarray] | None = None
@@ -973,49 +1728,106 @@ def _run_met_attribution(
     if not is_mult:
         emi_out, contribs_out, out_values = mean_values[frozenset()], mean_contribs, mean_values
         if want_draws:
-            uncertainty_cols = {"emi_total_se": _mc_se(raw_emi), **{f"{name}_se": np.hypot(_mc_se(arr), perm_se[name]) for name, arr in raw_contribs.items()}}
+            uncertainty_cols = {
+                "emi_total_se": _mc_se(raw_emi),
+                **{
+                    f"{name}_se": np.hypot(_mc_se(arr), perm_se[name])
+                    for name, arr in raw_contribs.items()
+                },
+            }
     else:
-        emi_out, pred_c = np.expm1(mean_values[frozenset()]), np.expm1(mean_values[frozenset(range(len(players)))])
+        emi_out, pred_c = (
+            np.expm1(mean_values[frozenset()]),
+            np.expm1(mean_values[frozenset(range(len(players)))]),
+        )
         w = _lmdi_weight(pred_c, emi_out)
         contribs_out = {name: w * dz for name, dz in mean_contribs.items()}
         factor_cols = {f"{name}_factor": np.exp(dz) for name, dz in mean_contribs.items()}
         out_values = {s: w * z_s for s, z_s in mean_values.items()}
         if want_draws:
-            uncertainty_cols = {"emi_total_se": (1.0 + np.maximum(emi_out, 0.0)) * _mc_se(raw_emi), **{f"{name}_se": np.abs(w) * np.hypot(_mc_se(arr), perm_se[name]) for name, arr in raw_contribs.items()}}
+            uncertainty_cols = {
+                "emi_total_se": (1.0 + np.maximum(emi_out, 0.0)) * _mc_se(raw_emi),
+                **{
+                    f"{name}_se": np.abs(w) * np.hypot(_mc_se(arr), perm_se[name])
+                    for name, arr in raw_contribs.items()
+                },
+            }
 
-    return _met_result(result, emi_out, contribs_out, include_diagnostics=cfg.include_diagnostics, uncertainty=uncertainty_cols, factors=factor_cols), contribs_out, out_values
+    return (
+        _met_result(
+            result,
+            emi_out,
+            contribs_out,
+            include_diagnostics=cfg.include_diagnostics,
+            uncertainty=uncertainty_cols,
+            factors=factor_cols,
+        ),
+        contribs_out,
+        out_values,
+    )
 
 
-def _prepare_met_run(df: pd.DataFrame, model: object | None, _cfg: DecomposeConfig) -> tuple[pd.DataFrame, object, list[str], np.ndarray, bool, list[_Player], str]:
+def _prepare_met_run(
+    df: pd.DataFrame, model: object | None, _cfg: DecomposeConfig
+) -> tuple[pd.DataFrame, object, list[str], np.ndarray, bool, list[_Player], str]:
     _attribution_method(_cfg)
-    df_work, model_out, feat_sorted, observed_conc, is_log_space = _prepare_decomposition_frame(df, _cfg, model=model, drop_na_target=False, sort_by_importance=True)
-    players, method = _attribution_plan([f for f in feat_sorted if f not in _TIME_VARS], _cfg, default_order=list)
+    df_work, model_out, feat_sorted, observed_conc, is_log_space = _prepare_decomposition_frame(
+        df, _cfg, model=model, drop_na_target=False, sort_by_importance=True
+    )
+    players, method = _attribution_plan(
+        [f for f in feat_sorted if f not in _TIME_VARS], _cfg, default_order=list
+    )
     return df_work, model_out, feat_sorted, observed_conc, is_log_space, players, method
 
 
-def decom_met(df: pd.DataFrame, model: object | None = None, *, config: DecomposeConfig | None = None, **kwargs: Any) -> pd.DataFrame:
+def decom_met(
+    df: pd.DataFrame,
+    model: object | None = None,
+    *,
+    config: DecomposeConfig | None = None,
+    **kwargs: Any,
+) -> pd.DataFrame:
     """Meteorological decomposition by nested normalisation (sequential or Shapley)."""
     _cfg = _resolve_config(config=config, **kwargs)
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
-    df_work, model, feat_sorted, observed_conc, is_log_space, players, method = _prepare_met_run(df, model, _cfg)
-    return _run_met_attribution(df_work, model, feat_sorted, players, method, _cfg, observed_conc, is_log_space)[0]
+    df_work, model, feat_sorted, observed_conc, is_log_space, players, method = _prepare_met_run(
+        df, model, _cfg
+    )
+    return _run_met_attribution(
+        df_work, model, feat_sorted, players, method, _cfg, observed_conc, is_log_space
+    )[0]
 
 
-def shapley_interactions(df: pd.DataFrame, model: object | None = None, *, config: DecomposeConfig | None = None, **kwargs: Any) -> ShapleyInteractionResult:
+def shapley_interactions(
+    df: pd.DataFrame,
+    model: object | None = None,
+    *,
+    config: DecomposeConfig | None = None,
+    **kwargs: Any,
+) -> ShapleyInteractionResult:
     """Decompose meteorological attribution into pure main effects and pairwise Grabisch-Roubens interactions."""
     _cfg = _resolve_config(config=config, **kwargs)
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     if _cfg.attribution not in (None, "shapley"):
         raise ConfigError("`shapley_interactions` requires attribution='shapley'.")
     if _cfg.n_permutations is not None:
-        raise ConfigError("`shapley_interactions` requires exact Shapley over all 2**k coalitions (`n_permutations=None`).")
+        raise ConfigError(
+            "`shapley_interactions` requires exact Shapley over all 2**k coalitions (`n_permutations=None`)."
+        )
     _cfg.attribution, _cfg.include_diagnostics = "shapley", True
-    df_work, model, feat_sorted, observed_conc, is_log_space, players, method = _prepare_met_run(df, model, _cfg)
+    df_work, model, feat_sorted, observed_conc, is_log_space, players, method = _prepare_met_run(
+        df, model, _cfg
+    )
     player_names = [p[0] for p in players]
 
-    frame, contribs, coal_values = _run_met_attribution(df_work, model, feat_sorted, players, method, _cfg, observed_conc, is_log_space)
+    frame, contribs, coal_values = _run_met_attribution(
+        df_work, model, feat_sorted, players, method, _cfg, observed_conc, is_log_space
+    )
     main_dict, pair_dict = _compute_interaction_indices(player_names, coal_values, contribs)
-    main_df, pair_df = pd.DataFrame(main_dict, index=frame.index), pd.DataFrame(pair_dict, index=frame.index)
+    main_df, pair_df = (
+        pd.DataFrame(main_dict, index=frame.index),
+        pd.DataFrame(pair_dict, index=frame.index),
+    )
 
     k = len(player_names)
     mean_mat = pd.DataFrame(np.zeros((k, k), dtype=float), index=player_names, columns=player_names)
@@ -1026,7 +1838,16 @@ def shapley_interactions(df: pd.DataFrame, model: object | None = None, *, confi
         m_val, s_val = float(np.mean(arr)), float(np.std(arr))
         mean_mat.iloc[i, j] = mean_mat.iloc[j, i] = m_val
         std_mat.iloc[i, j] = std_mat.iloc[j, i] = s_val
-        summary_rows.append({"term": term, "kind": kind, "mean": m_val, "std": s_val, "mean_abs": float(np.mean(np.abs(arr))), "max_abs": float(np.max(np.abs(arr))) if arr.size else 0.0})
+        summary_rows.append(
+            {
+                "term": term,
+                "kind": kind,
+                "mean": m_val,
+                "std": s_val,
+                "mean_abs": float(np.mean(np.abs(arr))),
+                "max_abs": float(np.max(np.abs(arr))) if arr.size else 0.0,
+            }
+        )
 
     for i, name in enumerate(player_names):
         _record(name, "main", main_df[name].to_numpy(dtype=float), i, i)
@@ -1037,13 +1858,30 @@ def shapley_interactions(df: pd.DataFrame, model: object | None = None, *, confi
 
     summary_df = pd.DataFrame(summary_rows, columns=_INTERACTION_SUMMARY_COLUMNS)
     if not summary_df.empty:
-        summary_df = summary_df.sort_values(["std", "mean_abs"], ascending=[False, False]).reset_index(drop=True)
-    return ShapleyInteractionResult(decomposition=frame, main_effects=main_df, pairwise=pair_df, mean_matrix=mean_mat, std_matrix=std_mat, summary=summary_df)
+        summary_df = summary_df.sort_values(
+            ["std", "mean_abs"], ascending=[False, False]
+        ).reset_index(drop=True)
+    return ShapleyInteractionResult(
+        decomposition=frame,
+        main_effects=main_df,
+        pairwise=pair_df,
+        mean_matrix=mean_mat,
+        std_matrix=std_mat,
+        summary=summary_df,
+    )
 
 
 def _impute_from_train(train: pd.DataFrame, frames: Sequence[pd.DataFrame]) -> list[pd.DataFrame]:
-    medians = {str(c): float(train[c].median()) for c in train.select_dtypes(include=[np.number]).columns if train[c].isna().any()}
-    modes = {str(c): m.iloc[0] for c in train.select_dtypes(include=["object", "category"]).columns if train[c].isna().any() and not (m := train[c].mode(dropna=True)).empty}
+    medians = {
+        str(c): float(train[c].median())
+        for c in train.select_dtypes(include=[np.number]).columns
+        if train[c].isna().any()
+    }
+    modes = {
+        str(c): m.iloc[0]
+        for c in train.select_dtypes(include=["object", "category"]).columns
+        if train[c].isna().any() and not (m := train[c].mode(dropna=True)).empty
+    }
     filled: list[pd.DataFrame] = []
     for frame in frames:
         out = frame.copy()
@@ -1061,18 +1899,31 @@ def _impute_from_train(train: pd.DataFrame, frames: Sequence[pd.DataFrame]) -> l
 
 
 def cross_fit_decompose(
-    df: pd.DataFrame, *, target: str = "value", covariates: Sequence[str], backend: str = "lightgbm",
-    method: str = "meteorology", n_folds: int = 5, block_freq: str | None = None,
-    embargo_hours: float = 0.0, resample_pool: str = "full", config: DecomposeConfig | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    *,
+    target: str = "value",
+    covariates: Sequence[str],
+    backend: str = "lightgbm",
+    method: str = "meteorology",
+    n_folds: int = 5,
+    block_freq: str | None = None,
+    embargo_hours: float = 0.0,
+    resample_pool: str = "full",
+    config: DecomposeConfig | None = None,
+    **kwargs: Any,
 ) -> pd.DataFrame:
     """Out-of-fold temporally blocked decomposition to prevent emission absorption."""
-    _cfg = _resolve_config(config=config, target=target, covariates=list(covariates), backend=backend, **kwargs)
+    _cfg = _resolve_config(
+        config=config, target=target, covariates=list(covariates), backend=backend, **kwargs
+    )
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     _validate_shared_options(_cfg)
     if is_chronos_backend(_cfg.backend):
         raise ConfigError("`cross_fit_decompose` applies to trained AutoML backends, not chronos.")
     if method not in ("emission", "meteorology", "emission_shapley"):
-        raise ConfigError(f"Unsupported `method` {method!r}: expected 'meteorology', 'emission', or 'emission_shapley'.")
+        raise ConfigError(
+            f"Unsupported `method` {method!r}: expected 'meteorology', 'emission', or 'emission_shapley'."
+        )
     if resample_pool not in ("full", "train"):
         raise ConfigError(f"`resample_pool` must be 'full' or 'train', got {resample_pool!r}.")
     if float(embargo_hours) < 0.0:
@@ -1089,7 +1940,11 @@ def cross_fit_decompose(
         raise DataError(f"`df` must contain 'date' and target column {_cfg.target!r}.")
     if _cfg.target != "value":
         work = work.rename(columns={_cfg.target: "value"})
-    work = work.loc[work["date"].notna() & work["value"].notna()].sort_values("date").reset_index(drop=True)
+    work = (
+        work.loc[work["date"].notna() & work["value"].notna()]
+        .sort_values("date")
+        .reset_index(drop=True)
+    )
     if work.empty:
         raise DataError("No valid dated observations available for `cross_fit_decompose`.")
     use_covs = [str(c) for c in _cfg.covariates]
@@ -1105,33 +1960,74 @@ def cross_fit_decompose(
         work_fit, is_log_work = log1p_target(work_fit, "value"), True
 
     if block_freq is not None:
-        folds = [grp.index.to_numpy(dtype=int) for _, grp in work_fit.groupby(pd.Grouper(key="date", freq=block_freq), sort=True) if not grp.empty]
+        folds: list[np.ndarray] = [
+            grp.index.to_numpy(dtype=int)
+            for _, grp in work_fit.groupby(pd.Grouper(key="date", freq=block_freq), sort=True)
+            if not grp.empty
+        ]
     else:
         if int(n_folds) < 2 or int(n_folds) > len(work_fit):
-            raise ConfigError(f"`n_folds` must be between 2 and len(df) ({len(work_fit)}), got {n_folds}.")
-        folds = [np.asarray(idx, dtype=int) for idx in np.array_split(np.arange(len(work_fit)), int(n_folds))]
+            raise ConfigError(
+                f"`n_folds` must be between 2 and len(df) ({len(work_fit)}), got {n_folds}."
+            )
+        folds = [
+            np.asarray(idx, dtype=int)
+            for idx in np.array_split(np.arange(len(work_fit)), int(n_folds))
+        ]
     if len(folds) < 2:
         raise DataError("Temporal partitioning produced fewer than 2 non-empty folds.")
 
     dates, delta = pd.DatetimeIndex(work_fit["date"]), pd.Timedelta(hours=float(embargo_hours))
-    dispatch = {"meteorology": decom_met, "emission": decom_emi, "emission_shapley": decom_emi_shapley}[method]
+    dispatch = {
+        "meteorology": decom_met,
+        "emission": decom_emi,
+        "emission_shapley": decom_emi_shapley,
+    }[method]
     parts: list[pd.DataFrame] = []
     for f_idx, test_idx in enumerate(folds):
         if float(embargo_hours) > 0.0:
-            train_mask = np.asarray((dates < (dates[test_idx].min() - delta)) | (dates > (dates[test_idx].max() + delta)), dtype=bool)
+            train_mask = np.asarray(
+                (dates < (dates[test_idx].min() - delta))
+                | (dates > (dates[test_idx].max() + delta)),
+                dtype=bool,
+            )
         else:
             train_mask = np.ones(len(work_fit), dtype=bool)
             train_mask[test_idx] = False
         if not train_mask.any():
-            raise DataError(f"Fold {f_idx} has zero training rows after embargo ({embargo_hours} h).")
-        df_tr_raw, df_te_raw = work_fit.iloc[train_mask].reset_index(drop=True), work_fit.iloc[test_idx].reset_index(drop=True)
+            raise DataError(
+                f"Fold {f_idx} has zero training rows after embargo ({embargo_hours} h)."
+            )
+        df_tr_raw, df_te_raw = (
+            work_fit.iloc[train_mask].reset_index(drop=True),
+            work_fit.iloc[test_idx].reset_index(drop=True),
+        )
         if _cfg.resample_df is not None:
             df_train, df_test = _impute_from_train(df_tr_raw, [df_tr_raw, df_te_raw])
             fold_pool = _cfg.resample_df
         else:
-            df_train, df_test, fold_pool = _impute_from_train(df_tr_raw, [df_tr_raw, df_te_raw, work_fit if resample_pool == "full" else df_tr_raw])
-        fold_model = train_model(df=df_train, target="value", backend=_cfg.backend or "lightgbm", covariates=use_covs, model_config=_cfg.model_config, seed=_cfg.seed + f_idx, verbose=_cfg.verbose, n_cores=_cfg.n_cores, cache=_cfg.cache)
-        fold_cfg = _resolve_config(config=_cfg, target="value", covariates=use_covs, resample_df=fold_pool, log_transform=is_log_work)
+            df_train, df_test, fold_pool = _impute_from_train(
+                df_tr_raw,
+                [df_tr_raw, df_te_raw, work_fit if resample_pool == "full" else df_tr_raw],
+            )
+        fold_model = train_model(
+            df=df_train,
+            target="value",
+            backend=_cfg.backend or "lightgbm",
+            covariates=use_covs,
+            model_config=_cfg.model_config,
+            seed=_cfg.seed + f_idx,
+            verbose=_cfg.verbose,
+            n_cores=_cfg.n_cores,
+            cache=_cfg.cache,
+        )
+        fold_cfg = _resolve_config(
+            config=_cfg,
+            target="value",
+            covariates=use_covs,
+            resample_df=fold_pool,
+            log_transform=is_log_work,
+        )
         parts.append(dispatch(df_test, model=fold_model, config=fold_cfg))
 
     stitched = pd.concat(parts, axis=0).sort_index()
@@ -1139,18 +2035,31 @@ def cross_fit_decompose(
         stitched["met_total"] = stitched["observed"] - stitched["emi_total"]
         stitched["met_base"] = float(stitched["met_total"].mean())
         excluded = set(_MET_RESULT_COLUMNS) | set(_TIME_VARS)
-        c_cols = [c for c in stitched.columns if c not in excluded and not str(c).endswith(("_se", "_factor"))]
+        c_cols = [
+            c
+            for c in stitched.columns
+            if c not in excluded and not str(c).endswith(("_se", "_factor"))
+        ]
         c_sum = stitched[c_cols].sum(axis=1) if c_cols else 0.0
         stitched["met_noise"] = stitched["met_total"] - (stitched["met_base"] + c_sum)
         if _cfg.include_diagnostics:
-            stitched["predicted"], stitched["met_explained"], stitched["residual"] = stitched["emi_total"] + c_sum, c_sum, stitched["observed"] - (stitched["emi_total"] + c_sum)
+            stitched["predicted"], stitched["met_explained"], stitched["residual"] = (
+                stitched["emi_total"] + c_sum,
+                c_sum,
+                stitched["observed"] - (stitched["emi_total"] + c_sum),
+            )
     elif "emi_base" in stitched.columns and "emi_noise" in stitched.columns:
         g_base = float(stitched["emi_base"].mean())
-        stitched["emi_noise"], stitched["emi_base"] = stitched["emi_noise"] + (stitched["emi_base"] - g_base), g_base
+        stitched["emi_noise"], stitched["emi_base"] = (
+            stitched["emi_noise"] + (stitched["emi_base"] - g_base),
+            g_base,
+        )
     return stitched
 
 
-def _predict_tree_contrib(model: object, X: pd.DataFrame, feat_names: list[str], n_cores: int | None) -> np.ndarray:
+def _predict_tree_contrib(
+    model: object, X: pd.DataFrame, feat_names: list[str], n_cores: int | None
+) -> np.ndarray:
     pred_fn = getattr(model, "predict_contrib", None)
     if callable(pred_fn):
         try:
@@ -1158,27 +2067,50 @@ def _predict_tree_contrib(model: object, X: pd.DataFrame, feat_names: list[str],
         except TypeError:
             arr = np.asarray(pred_fn(X), dtype=float)
     else:
-        inner = getattr(getattr(model, "model", None), "estimator", None) or getattr(model, "model", None) or model
+        inner = (
+            getattr(getattr(model, "model", None), "estimator", None)
+            or getattr(model, "model", None)
+            or model
+        )
         booster = getattr(inner, "booster_", None) or getattr(inner, "_Booster", None)
         if booster is not None and callable(getattr(booster, "predict", None)):
-            arr = np.asarray(booster.predict(X.to_numpy(dtype=float), pred_contrib=True), dtype=float)
+            arr = np.asarray(
+                booster.predict(X.to_numpy(dtype=float), pred_contrib=True), dtype=float
+            )
         elif hasattr(inner, "get_booster"):
             import xgboost as xgb
 
-            arr = np.asarray(inner.get_booster().predict(xgb.DMatrix(X.to_numpy(dtype=float), feature_names=feat_names), pred_contribs=True), dtype=float)
-        elif inner.__class__.__name__.startswith("LGBM") and callable(inner_pred := getattr(inner, "predict", None)):
+            arr = np.asarray(
+                inner.get_booster().predict(
+                    xgb.DMatrix(X.to_numpy(dtype=float), feature_names=feat_names),
+                    pred_contribs=True,
+                ),
+                dtype=float,
+            )
+        elif inner.__class__.__name__.startswith("LGBM") and callable(
+            inner_pred := getattr(inner, "predict", None)
+        ):
             arr = np.asarray(inner_pred(X, pred_contrib=True), dtype=float)
         else:
-            raise ModelError(f"Model type {type(model).__name__!r} does not expose TreeSHAP pred_contrib.")
+            raise ModelError(
+                f"Model type {type(model).__name__!r} does not expose TreeSHAP pred_contrib."
+            )
     expected_shape = (len(X), len(feat_names) + 1)
     if arr.ndim != 2 or arr.shape != expected_shape:
-        raise ModelError(f"TreeSHAP contribution shape mismatch: expected {expected_shape}, got {arr.shape}.")
+        raise ModelError(
+            f"TreeSHAP contribution shape mismatch: expected {expected_shape}, got {arr.shape}."
+        )
     return arr
 
 
 def decom_met_treeshap(
-    df: pd.DataFrame, model: object, *, target: str = "value",
-    groups: Mapping[str, Sequence[str]] | None = None, include_diagnostics: bool = True, n_cores: int | None = None,
+    df: pd.DataFrame,
+    model: object,
+    *,
+    target: str = "value",
+    groups: Mapping[str, Sequence[str]] | None = None,
+    include_diagnostics: bool = True,
+    n_cores: int | None = None,
 ) -> pd.DataFrame:
     """Observational path-dependent TreeSHAP meteorological attribution for tree models."""
     if df is None:
@@ -1198,23 +2130,48 @@ def decom_met_treeshap(
 
     arr = _predict_tree_contrib(model, work[feat_names], feat_names, _effective_cores(n_cores))
     shap_by_feat = {f: arr[:, i] for i, f in enumerate(feat_names)}
-    emi_total = arr[:, -1].copy() + sum((shap_by_feat[t] for t in feat_names if t in _TIME_VARS), np.zeros(len(work)))
+    emi_total = arr[:, -1].copy() + sum(
+        (shap_by_feat[t] for t in feat_names if t in _TIME_VARS), np.zeros(len(work))
+    )
     met_feats = [f for f in feat_names if f not in _TIME_VARS]
-    contributions = {name: np.sum([shap_by_feat[f] for f in g_feats], axis=0) for name, g_feats in _players_from_groups(groups, met_feats)} if groups is not None else {f: shap_by_feat[f] for f in met_feats}
-    return _met_result(_date_result_frame(work["date"].to_numpy(), work[target].to_numpy(dtype=float)), emi_total, contributions, include_diagnostics=include_diagnostics)
+    contributions = (
+        {
+            name: np.sum([shap_by_feat[f] for f in g_feats], axis=0)
+            for name, g_feats in _players_from_groups(groups, met_feats)
+        }
+        if groups is not None
+        else {f: shap_by_feat[f] for f in met_feats}
+    )
+    return _met_result(
+        _date_result_frame(work["date"].to_numpy(), work[target].to_numpy(dtype=float)),
+        emi_total,
+        contributions,
+        include_diagnostics=include_diagnostics,
+    )
 
 
-def compare_attributions(interventional: pd.DataFrame, conditional: pd.DataFrame, *, cols: Sequence[str] | None = None) -> pd.DataFrame:
+def compare_attributions(
+    interventional: pd.DataFrame, conditional: pd.DataFrame, *, cols: Sequence[str] | None = None
+) -> pd.DataFrame:
     """Compare interventional vs. conditional/TreeSHAP attribution tables on shared timestamps."""
     a = interventional.set_index("date") if "date" in interventional.columns else interventional
     b = conditional.set_index("date") if "date" in conditional.columns else conditional
     if (shared_idx := a.index.intersection(b.index)).empty:
         raise DataError("`interventional` and `conditional` share no overlapping timestamps.")
     skip = set(_MET_RESULT_COLUMNS) | set(_TIME_VARS) | {"emi_base", "emi_noise"}
-    comp_cols = [str(c) for c in cols] if cols is not None else [
-        c for c in a.columns if c in b.columns and c not in skip and not str(c).endswith(("_se", "_factor", "_ci_low", "_ci_high"))
-        and pd.api.types.is_numeric_dtype(a[c]) and pd.api.types.is_numeric_dtype(b[c])
-    ]
+    comp_cols = (
+        [str(c) for c in cols]
+        if cols is not None
+        else [
+            c
+            for c in a.columns
+            if c in b.columns
+            and c not in skip
+            and not str(c).endswith(("_se", "_factor", "_ci_low", "_ci_high"))
+            and pd.api.types.is_numeric_dtype(a[c])
+            and pd.api.types.is_numeric_dtype(b[c])
+        ]
+    )
     if not comp_cols:
         raise DataError("No shared numeric contribution columns to compare.")
     rows: list[dict[str, Any]] = []
@@ -1224,15 +2181,28 @@ def compare_attributions(interventional: pd.DataFrame, conditional: pd.DataFrame
         fin = np.isfinite(va) & np.isfinite(vb)
         va_f, vb_f = va[fin], vb[fin]
         diff = va_f - vb_f
-        std_a, std_b = (float(np.std(va_f)) if va_f.size else float("nan")), (float(np.std(vb_f)) if vb_f.size else float("nan"))
+        std_a, std_b = (
+            (float(np.std(va_f)) if va_f.size else float("nan")),
+            (float(np.std(vb_f)) if vb_f.size else float("nan")),
+        )
         rmse = float(np.sqrt(np.mean(diff**2))) if diff.size else float("nan")
-        corr = float(np.corrcoef(va_f, vb_f)[0, 1]) if va_f.size >= 2 and std_a > 1e-12 and std_b > 1e-12 else float("nan")
+        corr = (
+            float(np.corrcoef(va_f, vb_f)[0, 1])
+            if va_f.size >= 2 and std_a > 1e-12 and std_b > 1e-12
+            else float("nan")
+        )
         valid_a = np.isfinite(std_a) and std_a > 1e-12
-        rows.append({
-            "component": col, "pearson_r": corr, "rmse": rmse,
-            "mae": float(np.mean(np.abs(diff))) if diff.size else float("nan"),
-            "mean_diff": float(np.mean(diff)) if diff.size else float("nan"),
-            "std_interventional": std_a, "std_conditional": std_b,
-            "std_ratio": std_b / std_a if valid_a else float("nan"), "ood_discrepancy": rmse / std_a if valid_a else float("nan"),
-        })
+        rows.append(
+            {
+                "component": col,
+                "pearson_r": corr,
+                "rmse": rmse,
+                "mae": float(np.mean(np.abs(diff))) if diff.size else float("nan"),
+                "mean_diff": float(np.mean(diff)) if diff.size else float("nan"),
+                "std_interventional": std_a,
+                "std_conditional": std_b,
+                "std_ratio": std_b / std_a if valid_a else float("nan"),
+                "ood_discrepancy": rmse / std_a if valid_a else float("nan"),
+            }
+        )
     return pd.DataFrame(rows).set_index("component")

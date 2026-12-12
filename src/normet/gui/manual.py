@@ -17,10 +17,16 @@ def manual_name(lang: str) -> str:
 
 def manual_path(lang: str) -> Path | None:
     book = manual_name(lang)
-    roots = ([Path(b)] if (b := getattr(sys, "_MEIPASS", None)) else []) + [Path(__file__).resolve().parents[3]]
+    roots = ([Path(b)] if (b := getattr(sys, "_MEIPASS", None)) else []) + [
+        Path(__file__).resolve().parents[3]
+    ]
     return next((p for r in roots if (p := r / "docs" / "manual" / book).is_file()), None)
 
 
 def manual_location(lang: str) -> QUrl:
     path = manual_path(lang)
-    return QUrl.fromLocalFile(os.fspath(path)) if path is not None else QUrl(ONLINE.format(book=manual_name(lang)))
+    return (
+        QUrl.fromLocalFile(os.fspath(path))
+        if path is not None
+        else QUrl(ONLINE.format(book=manual_name(lang)))
+    )

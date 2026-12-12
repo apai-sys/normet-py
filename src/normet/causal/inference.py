@@ -23,8 +23,13 @@ __all__ = ["conformal_effect_interval", "conformal_inference", "rmspe_ratio_test
 
 
 def conformal_effect_interval(
-    scm_result: Any, cutoff_date: str, *, n_perm: int = 1000,
-    ci_level: float = 0.95, circular: bool = True, random_state: int = 7_654_321,
+    scm_result: Any,
+    cutoff_date: str,
+    *,
+    n_perm: int = 1000,
+    ci_level: float = 0.95,
+    circular: bool = True,
+    random_state: int = 7_654_321,
 ) -> dict[str, float]:
     """Student-t interval and two-sided p-value for the post-period ATT using Newey–West HAC SE."""
     synth, _ = _extract_synthetic_df(scm_result, require_cols=("effect",))
@@ -51,14 +56,25 @@ def conformal_effect_interval(
         p_two_sided = min(max(float(_stats.t.sf(abs(att) / se, dof)) * 2.0, 0.0), 1.0)
     else:
         q, p_two_sided = 0.0, 1.0 / (n_positions + 1.0)
-    return {"att": att, "low": att - q, "high": att + q, "p_value": p_two_sided, "n_post": n_post, "n_perm": n_positions}
+    return {
+        "att": att,
+        "low": att - q,
+        "high": att + q,
+        "p_value": p_two_sided,
+        "n_post": n_post,
+        "n_perm": n_positions,
+    }
 
 
 def _stat_value(v: np.ndarray, statistic: str, q_norm: float) -> float:
     fin = v[np.isfinite(v)]
     if fin.size == 0:
         return float("nan")
-    return float(abs(np.mean(fin))) if statistic == "mean" else float((np.mean(np.abs(fin) ** float(q_norm))) ** (1.0 / float(q_norm)))
+    return (
+        float(abs(np.mean(fin)))
+        if statistic == "mean"
+        else float((np.mean(np.abs(fin) ** float(q_norm))) ** (1.0 / float(q_norm)))
+    )
 
 
 def _stat_values_2d(mat: np.ndarray, statistic: str, q_norm: float) -> np.ndarray:
@@ -67,28 +83,56 @@ def _stat_values_2d(mat: np.ndarray, statistic: str, q_norm: float) -> np.ndarra
         return np.empty(mat.shape[0], dtype=float)
     q = float(q_norm)
     if np.all(np.isfinite(mat)):
-        return np.abs(np.mean(mat, axis=1)) if statistic == "mean" else np.power(np.mean(np.abs(mat) ** q, axis=1), 1.0 / q)
+        return (
+            np.abs(np.mean(mat, axis=1))
+            if statistic == "mean"
+            else np.power(np.mean(np.abs(mat) ** q, axis=1), 1.0 / q)
+        )
     fin = np.isfinite(mat)
     counts = fin.sum(axis=1)
     res, valid = np.full(mat.shape[0], np.nan, dtype=float), counts > 0
     if not np.any(valid):
         return res
     safe = np.where(fin[valid], mat[valid], 0.0)
-    res[valid] = np.abs(safe.sum(axis=1) / counts[valid]) if statistic == "mean" else np.power(np.where(fin[valid], np.abs(safe) ** q, 0.0).sum(axis=1) / counts[valid], 1.0 / q)
+    res[valid] = (
+        np.abs(safe.sum(axis=1) / counts[valid])
+        if statistic == "mean"
+        else np.power(
+            np.where(fin[valid], np.abs(safe) ** q, 0.0).sum(axis=1) / counts[valid], 1.0 / q
+        )
+    )
     return res
 
 
 def conformal_inference(
-    df: pd.DataFrame, *, date_col: str, unit_col: str, outcome_col: str, treated_unit: str,
-    cutoff_date: str, donors: list[str] | None = None, scm_backend: str = "ascm",
-    null_effect: float = 0.0, ci_level: float = 0.95, statistic: str = "mean",
-    q_norm: float = 1.0, permutation: str = "circular", n_perm: int | None = None,
-    grid_points: int = 31, pointwise: bool = True, random_state: int = 7_654_321, **scm_kwargs: Any,
+    df: pd.DataFrame,
+    *,
+    date_col: str,
+    unit_col: str,
+    outcome_col: str,
+    treated_unit: str,
+    cutoff_date: str,
+    donors: list[str] | None = None,
+    scm_backend: str = "ascm",
+    null_effect: float = 0.0,
+    ci_level: float = 0.95,
+    statistic: str = "mean",
+    q_norm: float = 1.0,
+    permutation: str = "circular",
+    n_perm: int | None = None,
+    grid_points: int = 31,
+    pointwise: bool = True,
+    random_state: int = 7_654_321,
+    **scm_kwargs: Any,
 ) -> dict[str, Any]:
     """Chernozhukov, Wüthrich & Zhu (2021, JASA) refitting conformal inference with inverted ATT CI and pointwise band."""
     from .run_scm import run_scm
 
-    stat_mode, perm_mode, backend_eff = (statistic or "mean").lower(), (permutation or "circular").lower(), (scm_backend or "ascm").lower()
+    stat_mode, perm_mode, backend_eff = (
+        (statistic or "mean").lower(),
+        (permutation or "circular").lower(),
+        (scm_backend or "ascm").lower(),
+    )
     if stat_mode not in {"mean", "lp"}:
         raise ValueError(f"statistic must be 'mean' or 'lp', got {statistic!r}")
     if float(q_norm) <= 0.0:
@@ -109,10 +153,29 @@ def conformal_inference(
     if backend_eff == "sdid":
         from .sdid import sdid
 
-        sdid_out = sdid(d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, cutoff_date=cutoff_str, donors=donors, **base_kw)
+        sdid_out = sdid(
+            d,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_str,
+            donors=donors,
+            **base_kw,
+        )
         unrest_df, zeta_omega_sdid = sdid_out["synthetic"], float(sdid_out["zeta_omega"])
     else:
-        unrest_df = run_scm(df=d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, cutoff_date=cutoff_str, donors=donors, scm_backend=backend_eff, **base_kw)
+        unrest_df = run_scm(
+            df=d,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_str,
+            donors=donors,
+            scm_backend=backend_eff,
+            **base_kw,
+        )
 
     eff_unrest = unrest_df["effect"].sort_index()
     dates_all = eff_unrest.index
@@ -120,27 +183,56 @@ def conformal_inference(
     post_mask = ~pre_mask
     n_pre, n_post = int(pre_mask.sum()), int(post_mask.sum())
     if n_pre < 3 or n_post < 1:
-        raise ValueError(f"conformal_inference requires >=3 pre and >=1 post rows, got ({n_pre}, {n_post}).")
+        raise ValueError(
+            f"conformal_inference requires >=3 pre and >=1 post rows, got ({n_pre}, {n_post})."
+        )
 
-    eff_pre, eff_post = eff_unrest.to_numpy(dtype=float)[pre_mask], eff_unrest.to_numpy(dtype=float)[post_mask]
+    eff_pre, eff_post = (
+        eff_unrest.to_numpy(dtype=float)[pre_mask],
+        eff_unrest.to_numpy(dtype=float)[post_mask],
+    )
     att, pre_rmse = float(np.nanmean(eff_post)), float(np.sqrt(np.nanmean(eff_pre**2)))
     se_init = float(newey_west_se_mean(eff_post)[0])
     if not np.isfinite(se_init) or se_init <= 0.0:
         se_init = float(np.nanstd(eff_pre, ddof=1) / np.sqrt(max(n_post, 1)))
 
-    sym_cutoff_str = (pd.Timestamp(pd.to_datetime(d[date_col]).max()).normalize() + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+    sym_cutoff_str = (
+        pd.Timestamp(pd.to_datetime(d[date_col]).max()).normalize() + pd.Timedelta(days=2)
+    ).strftime("%Y-%m-%d")
     treated_mask = (d[unit_col] == treated_unit) & (d[date_col] >= cutoff_ts)
     y_treated_post = d.loc[treated_mask, outcome_col].to_numpy(dtype=float)
 
     if backend_eff == "sdid":
-        panel_all, donors_eff = pivot_panel(d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, donors=donors, parse_dates=False)
+        panel_all, donors_eff = pivot_panel(
+            d,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            donors=donors,
+            parse_dates=False,
+        )
         panel_all = panel_all.reindex(dates_all)
-        Y_co_all, y_tr_all_orig = panel_all[donors_eff].to_numpy(dtype=float), panel_all[treated_unit].to_numpy(dtype=float)
+        Y_co_all, y_tr_all_orig = (
+            panel_all[donors_eff].to_numpy(dtype=float),
+            panel_all[treated_unit].to_numpy(dtype=float),
+        )
         finite_all = np.all(np.isfinite(Y_co_all), axis=1) & np.isfinite(y_tr_all_orig)
         Y_co_c_all = Y_co_all[finite_all] - Y_co_all[finite_all].mean(axis=0, keepdims=True)
-        sdid_l2 = float(finite_all.sum()) * ((float(zeta_omega_sdid or 0.0) if base_kw.get("zeta_omega") is None else float(base_kw["zeta_omega"])) ** 2)
+        sdid_l2 = float(finite_all.sum()) * (
+            (
+                float(zeta_omega_sdid or 0.0)
+                if base_kw.get("zeta_omega") is None
+                else float(base_kw["zeta_omega"])
+            )
+            ** 2
+        )
 
-    T, post_pos, rng = len(dates_all), np.flatnonzero(post_mask), np.random.default_rng(random_state)
+    T, post_pos, rng = (
+        len(dates_all),
+        np.flatnonzero(post_mask),
+        np.random.default_rng(random_state),
+    )
     shifts: np.ndarray[Any, Any]
     if perm_mode == "circular":
         if n_perm is None or int(n_perm) >= T:
@@ -148,7 +240,12 @@ def conformal_inference(
         elif int(n_perm) <= 1:
             shifts = np.array([0], dtype=int)
         else:
-            shifts = np.concatenate([np.array([0], dtype=int), rng.choice(np.arange(1, T, dtype=int), size=int(n_perm) - 1, replace=False)])
+            shifts = np.concatenate(
+                [
+                    np.array([0], dtype=int),
+                    rng.choice(np.arange(1, T, dtype=int), size=int(n_perm) - 1, replace=False),
+                ]
+            )
         n_perm_eff, iid_perms = int(shifts.size), None
     else:
         n_perm_eff = max(2, int(n_perm) if n_perm is not None else 500)
@@ -159,30 +256,80 @@ def conformal_inference(
         if backend_eff == "sdid":
             y_null = y_tr_all_orig.copy()
             y_null[post_mask] -= float(tau_0)
-            omega = solve_simplex_weights_fast(Y_co_c_all, y_null[finite_all] - float(np.mean(y_null[finite_all])), l2_penalty=sdid_l2)
-            return y_null - (float(np.mean(y_null[finite_all] - Y_co_all[finite_all] @ omega)) + Y_co_all @ omega)
+            omega = solve_simplex_weights_fast(
+                Y_co_c_all,
+                y_null[finite_all] - float(np.mean(y_null[finite_all])),
+                l2_penalty=sdid_l2,
+            )
+            return y_null - (
+                float(np.mean(y_null[finite_all] - Y_co_all[finite_all] @ omega)) + Y_co_all @ omega
+            )
         d_null = d.copy()
         d_null.loc[treated_mask, outcome_col] = y_treated_post - float(tau_0)
-        syn_null = run_scm(df=d_null, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, cutoff_date=sym_cutoff_str, donors=donors, scm_backend=backend_eff, **base_kw)
+        syn_null = run_scm(
+            df=d_null,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=sym_cutoff_str,
+            donors=donors,
+            scm_backend=backend_eff,
+            **base_kw,
+        )
         return syn_null["effect"].reindex(dates_all).to_numpy(dtype=float)
+
+    from ..core.rust_accel import rust_perm_stats
+
+    iid_idx: np.ndarray | None = None
+
+    def _iid_idx() -> np.ndarray:
+        nonlocal iid_idx
+        if iid_idx is None:
+            iid_idx = np.stack([p_idx[post_pos] for p_idx in iid_perms or []])
+        return iid_idx
 
     def _eval_null(tau_0: float) -> tuple[float, np.ndarray]:
         u = _refit_null_residuals(tau_0)
         s_obs = _stat_value(u[post_pos], stat_mode, q_norm)
         if not np.isfinite(s_obs):
             return float("nan"), u
+        fast = rust_perm_stats(
+            u,
+            post_pos,
+            lp=stat_mode == "lp",
+            q=float(q_norm),
+            shifts=shifts if perm_mode == "circular" else None,
+            idx=None if perm_mode == "circular" else _iid_idx,
+        )
+        if fast is not None:
+            fin = fast[np.isfinite(fast)]
+            return (float(np.mean(fin >= (s_obs - 1e-12))) if fin.size else float("nan")), u
         n_items = int(shifts.size) if perm_mode == "circular" else len(iid_perms or [])
-        stats_arr, chunk = np.empty(n_items, dtype=float), max(1, min(n_items, 262_144 // max(int(post_pos.size), 1)))
+        stats_arr, chunk = (
+            np.empty(n_items, dtype=float),
+            max(1, min(n_items, 262_144 // max(int(post_pos.size), 1))),
+        )
         u2 = np.concatenate([u, u]) if perm_mode == "circular" else u
         for start in range(0, n_items, chunk):
             end = min(start + chunk, n_items)
-            block = u2[post_pos[None, :] + shifts[start:end, None]] if perm_mode == "circular" else np.asarray([u[p_idx][post_pos] for p_idx in (iid_perms or [])[start:end]], dtype=float)
+            block = (
+                u2[post_pos[None, :] + shifts[start:end, None]]
+                if perm_mode == "circular"
+                else np.asarray(
+                    [u[p_idx][post_pos] for p_idx in (iid_perms or [])[start:end]], dtype=float
+                )
+            )
             stats_arr[start:end] = _stat_values_2d(block, stat_mode, q_norm)
         fin = stats_arr[np.isfinite(stats_arr)]
         return (float(np.mean(fin >= (s_obs - 1e-12))) if fin.size else float("nan")), u
 
     p_null, _ = _eval_null(float(null_effect))
-    alpha, half_span, n_pts = 1.0 - float(ci_level), 4.0 * max(se_init, pre_rmse / np.sqrt(max(n_post, 1)), 0.1 * max(abs(att), 1.0), 1e-2), max(9, int(grid_points))
+    alpha, half_span, n_pts = (
+        1.0 - float(ci_level),
+        4.0 * max(se_init, pre_rmse / np.sqrt(max(n_post, 1)), 0.1 * max(abs(att), 1.0), 1e-2),
+        max(9, int(grid_points)),
+    )
     cache: dict[float, float] = {}
 
     def _p_cached(tau_val: float) -> float:
@@ -196,7 +343,10 @@ def conformal_inference(
     if n_perm_eff > int(np.ceil(1.0 / max(alpha, 1e-12))):
         n_ext = max(4, n_pts // 2)
         for _ in range(4):
-            exp_l, exp_r = np.isfinite(pvals[0]) and pvals[0] > alpha, np.isfinite(pvals[-1]) and pvals[-1] > alpha
+            exp_l, exp_r = (
+                np.isfinite(pvals[0]) and pvals[0] > alpha,
+                np.isfinite(pvals[-1]) and pvals[-1] > alpha,
+            )
             if not (exp_l or exp_r):
                 break
             half_span *= 2.0
@@ -215,13 +365,26 @@ def conformal_inference(
 
     accepted, ci_connected = np.flatnonzero(np.isfinite(pvals) & (pvals > alpha)), True
     if accepted.size == 0:
-        ci_low = ci_high = float(taus[int(np.nanargmax(pvals)) if np.any(np.isfinite(pvals)) else n_pts // 2])
+        ci_low = ci_high = float(
+            taus[int(np.nanargmax(pvals)) if np.any(np.isfinite(pvals)) else n_pts // 2]
+        )
     else:
         runs = np.split(accepted, np.flatnonzero(np.diff(accepted) > 1) + 1)
         if len(runs) > 1:
             ci_connected = False
-            containing = [r for r in runs if float(taus[int(r[0])]) <= att <= float(taus[int(r[-1])])]
-            chosen = max(containing, key=lambda r: int(r.size)) if containing else min(runs, key=lambda r: abs(0.5 * (float(taus[int(r[0])]) + float(taus[int(r[-1])])) - att))
+            containing = [
+                r for r in runs if float(taus[int(r[0])]) <= att <= float(taus[int(r[-1])])
+            ]
+            chosen = (
+                max(containing, key=lambda r: int(r.size))
+                if containing
+                else min(
+                    runs,
+                    key=lambda r: abs(
+                        0.5 * (float(taus[int(r[0])]) + float(taus[int(r[-1])])) - att
+                    ),
+                )
+            )
         else:
             chosen = runs[0]
         lo_i, hi_i = int(chosen[0]), int(chosen[-1])
@@ -247,17 +410,31 @@ def conformal_inference(
         fin_u = np.abs(u_att[np.isfinite(u_att)])
         pointwise_df = pd.DataFrame({"effect": eff_post}, index=dates_all[post_mask])
         if fin_u.size > 0:
-            q_pt = float(np.quantile(fin_u, min(1.0, float(np.ceil((1.0 - alpha) * (fin_u.size + 1))) / float(fin_u.size))))
+            q_pt = float(
+                np.quantile(
+                    fin_u,
+                    min(1.0, float(np.ceil((1.0 - alpha) * (fin_u.size + 1))) / float(fin_u.size)),
+                )
+            )
             pointwise_df["lower"], pointwise_df["upper"] = eff_post - q_pt, eff_post + q_pt
         else:
             pointwise_df["lower"] = pointwise_df["upper"] = np.nan
 
     return {
-        "att": att, "low": float(min(ci_low, ci_high)), "high": float(max(ci_low, ci_high)),
-        "p_value": float(p_null), "null_effect": float(null_effect), "ci_level": float(ci_level),
-        "n_pre": n_pre, "n_post": n_post, "n_perm": n_perm_eff, "permutation": perm_mode,
-        "refit": True, "ci_connected": ci_connected,
-        "grid": pd.DataFrame({"tau": taus, "p_value": pvals}), "pointwise": pointwise_df,
+        "att": att,
+        "low": float(min(ci_low, ci_high)),
+        "high": float(max(ci_low, ci_high)),
+        "p_value": float(p_null),
+        "null_effect": float(null_effect),
+        "ci_level": float(ci_level),
+        "n_pre": n_pre,
+        "n_post": n_post,
+        "n_perm": n_perm_eff,
+        "permutation": perm_mode,
+        "refit": True,
+        "ci_connected": ci_connected,
+        "grid": pd.DataFrame({"tau": taus, "p_value": pvals}),
+        "pointwise": pointwise_df,
     }
 
 
@@ -268,19 +445,43 @@ def rmspe_ratio_test(placebo_space_out: Mapping[str, Any], cutoff_date: str) -> 
     cutoff_ts = pd.to_datetime(cutoff_date)
 
     def _ratio(s: pd.Series) -> float:
-        pre, post = s[s.index.to_series() < cutoff_ts].dropna(), s[s.index.to_series() >= cutoff_ts].dropna()
+        pre, post = (
+            s[s.index.to_series() < cutoff_ts].dropna(),
+            s[s.index.to_series() >= cutoff_ts].dropna(),
+        )
         if pre.empty or post.empty:
             return np.nan
         pre_r = float(np.sqrt(np.mean(pre.to_numpy(dtype=float) ** 2)))
-        return float(np.sqrt(np.mean(post.to_numpy(dtype=float) ** 2))) / pre_r if pre_r > 0 else np.nan
+        return (
+            float(np.sqrt(np.mean(post.to_numpy(dtype=float) ** 2))) / pre_r
+            if pre_r > 0
+            else np.nan
+        )
 
     treated_ratio = _ratio(placebo_space_out["treated"]["effect"])
     ratios = pd.Series(
-        {u: _ratio(f["effect"] if "effect" in f.columns else (f[u] if u in f.columns else f.iloc[:, 0])) for u, f in (placebo_space_out.get("placebos") or {}).items()},
+        {
+            u: _ratio(
+                f["effect"] if "effect" in f.columns else (f[u] if u in f.columns else f.iloc[:, 0])
+            )
+            for u, f in (placebo_space_out.get("placebos") or {}).items()
+        },
         name="rmspe_ratio",
     ).dropna()
     if ratios.empty or not np.isfinite(treated_ratio):
-        return {"treated_ratio": treated_ratio, "placebo_ratios": ratios, "p_value": float("nan"), "rank": 1 if ratios.empty and np.isfinite(treated_ratio) else float("nan")}
-    p_value = float((np.sum(ratios.to_numpy() >= treated_ratio) + 1.0) / (ratios.size + 1.0))
+        return {
+            "treated_ratio": treated_ratio,
+            "placebo_ratios": ratios,
+            "p_value": float("nan"),
+            "rank": 1 if ratios.empty and np.isfinite(treated_ratio) else float("nan"),
+        }
+    p_value = float(
+        (np.sum(ratios.to_numpy(dtype=float) >= float(treated_ratio)) + 1.0) / (ratios.size + 1.0)
+    )
     all_sorted = np.sort(np.concatenate([ratios.values, [treated_ratio]]))[::-1]
-    return {"treated_ratio": float(treated_ratio), "placebo_ratios": ratios, "p_value": p_value, "rank": int(np.searchsorted(-all_sorted, -treated_ratio) + 1)}
+    return {
+        "treated_ratio": float(treated_ratio),
+        "placebo_ratios": ratios,
+        "p_value": p_value,
+        "rank": int(np.searchsorted(-all_sorted, -treated_ratio) + 1),
+    }

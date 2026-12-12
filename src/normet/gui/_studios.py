@@ -15,6 +15,7 @@ from . import commandlog
 
 log = logging.getLogger(__name__)
 
+
 class StudiosMixin(QMainWindow):
     def _open_studio(self, attr: str, cls: type, offer: Any = None) -> Any:
         if (win := getattr(self, attr)) is None:
@@ -83,7 +84,11 @@ class StudiosMixin(QMainWindow):
     def merge_trajectory_features(self, features: pd.DataFrame) -> int:
         """Join UTC trajectory features onto the loaded table and tick non-QC predictors."""
         if self.df_raw is None:
-            self.notify("Open a table in the main window first: the trajectory features are joined onto it.", key="need-data", actions=(("Open Data…", self._open_csv),))
+            self.notify(
+                "Open a table in the main window first: the trajectory features are joined onto it.",
+                key="need-data",
+                actions=(("Open Data…", self._open_csv),),
+            )
             return 0
         from normet.io.tables import utc_to_clock
         from normet.io.trajectory import is_trajectory_qc_column, join_trajectory_features
@@ -98,8 +103,15 @@ class StudiosMixin(QMainWindow):
         traj_cols = [c for c in features.columns if c != "site"]
         by_site = "site" in features.columns and "site" in self.df_raw.columns
         feat_sites = sorted(features["site"].astype(str).unique()) if by_site else []
-        in_scope = self.df_raw["site"].astype(str).isin(feat_sites) if by_site else pd.Series(True, index=self.df_raw.index)
-        n_scope, n_hit = int(in_scope.sum()), int((merged[traj_cols].notna().any(axis=1) & in_scope).sum())
+        in_scope = (
+            self.df_raw["site"].astype(str).isin(feat_sites)
+            if by_site
+            else pd.Series(True, index=self.df_raw.index)
+        )
+        n_scope, n_hit = (
+            int(in_scope.sum()),
+            int((merged[traj_cols].notna().any(axis=1) & in_scope).sum()),
+        )
         if not n_hit:
             if by_site and not n_scope:
                 ms = sorted(self.df_raw["site"].astype(str).unique())
@@ -117,5 +129,11 @@ class StudiosMixin(QMainWindow):
             item = self.feature_list.item(i)
             if item.text() in traj_cols and not is_trajectory_qc_column(item.text()):
                 item.setCheckState(Qt.CheckState.Checked)
-        log.info("Joined %d transport feature column(s) onto the dataset: %d of %d row(s) took a trajectory%s", len(traj_cols), n_hit, n_scope, f" (site(s) {', '.join(feat_sites)})" if by_site else "")
+        log.info(
+            "Joined %d transport feature column(s) onto the dataset: %d of %d row(s) took a trajectory%s",
+            len(traj_cols),
+            n_hit,
+            n_scope,
+            f" (site(s) {', '.join(feat_sites)})" if by_site else "",
+        )
         return n_hit

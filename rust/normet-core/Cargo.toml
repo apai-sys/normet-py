@@ -8,5 +8,15 @@ description = "Pure-Rust numerical kernels shared by the normet Python and R pac
 
 [dependencies]
 rayon = "1.12"
+# Safe zero-copy 2-D views over flat row-major buffers. `general_mat_mul` is the only
+# matrix-multiply entry point the kernels use; this crate itself stays `forbid(unsafe_code)`.
+ndarray = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# On macOS, `ndarray/blas` routes `general_mat_mul` to `cblas_dgemm` and `accelerate-src`
+# links Apple's system Accelerate framework, which runs DGEMM on the AMX matrix
+# coprocessor on Apple Silicon. Other targets keep the portable `matrixmultiply` path.
+ndarray = { version = "0.17", features = ["blas"] }
+accelerate-src = "0.3"
 
 [dev-dependencies]

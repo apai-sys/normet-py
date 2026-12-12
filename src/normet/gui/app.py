@@ -42,13 +42,16 @@ def _install_excepthook() -> None:
             box.setIcon(QMessageBox.Critical)
             box.setWindowTitle("Unexpected error")
             box.setText(f"{exc_type.__name__}: {exc}")
-            box.setInformativeText(tr("The app stayed open; your results are unaffected.") + " " + where)
+            box.setInformativeText(
+                tr("The app stayed open; your results are unaffected.") + " " + where
+            )
             box.setDetailedText(msg)
             box.exec()
         except Exception:
             pass
 
     sys.excepthook = hook
+
 
 def _skip_qt_import_scan() -> None:
     """Bypass PySide6's __feature__ source scan for non-Qt modules to speed up startup."""
@@ -61,12 +64,17 @@ def _skip_qt_import_scan() -> None:
 
     class _NotQtModules(dict):
         def __contains__(self, name: object) -> bool:
-            return True if isinstance(name, str) and not name.startswith(("PySide6", "shiboken6")) else dict.__contains__(self, name)
+            return (
+                True
+                if isinstance(name, str) and not name.startswith(("PySide6", "shiboken6"))
+                else dict.__contains__(self, name)
+            )
 
     try:
         feature.pyside_feature_dict = _NotQtModules(feature.pyside_feature_dict)  # type: ignore[attr-defined]
     except Exception:  # pragma: no cover
         return
+
 
 def _configure_frozen_runtime() -> None:
     """Use joblib's threading backend inside PyInstaller bundles."""
@@ -77,6 +85,7 @@ def _configure_frozen_runtime() -> None:
             joblib.parallel.DEFAULT_BACKEND = "threading"
         except Exception:  # pragma: no cover
             pass
+
 
 def _warm_up() -> None:
     import threading
@@ -89,6 +98,7 @@ def _warm_up() -> None:
                 pass
 
     threading.Thread(target=load, name="normet-warm-up", daemon=True).start()
+
 
 def _set_macos_bundle_name(name: str = "Normet") -> None:
     """Set macOS NSBundle/NSProcessInfo names before QApplication creates the menu bar.
@@ -113,10 +123,18 @@ def _set_macos_bundle_name(name: str = "Normet") -> None:
         objc.sel_registerName.argtypes = [ctypes.c_char_p]
         objc.sel_registerName.restype = ctypes.c_void_p
 
-        msg0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
-        msg_str = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(("objc_msgSend", objc))
-        msg_set = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
-        msg_void1 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
+        msg_str = ctypes.CFUNCTYPE(
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p
+        )(("objc_msgSend", objc))
+        msg_set = ctypes.CFUNCTYPE(
+            None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+        )(("objc_msgSend", objc))
+        msg_void1 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
 
         ns_string = objc.objc_getClass(b"NSString")
         sel_utf8 = objc.sel_registerName(b"stringWithUTF8String:")
@@ -147,7 +165,9 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     try:
         from PySide6.QtWidgets import QApplication
     except ImportError as exc:  # pragma: no cover
-        raise SystemExit("PySide6 is required for the GUI. Install it with:\n    pip install 'normet[gui]'") from exc
+        raise SystemExit(
+            "PySide6 is required for the GUI. Install it with:\n    pip install 'normet[gui]'"
+        ) from exc
     _set_macos_bundle_name("Normet")
     _skip_qt_import_scan()
     _configure_frozen_runtime()
@@ -161,7 +181,11 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     QApplication.setApplicationDisplayName("Normet")
     QApplication.setOrganizationName("apai-sys")
     qt_argv = ["Normet", *argv[1:]] if argv else ["Normet"]
-    app = existing if isinstance(existing := QApplication.instance(), QApplication) else QApplication(qt_argv)
+    app = (
+        existing
+        if isinstance(existing := QApplication.instance(), QApplication)
+        else QApplication(qt_argv)
+    )
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
 
@@ -169,7 +193,14 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
     from ._widgets import app_icon_path, cfg
     from .theme import apply_stored_appearance, theme_manager
 
-    cfg(app, style="Fusion", application_name="Normet", application_display_name="Normet", organization_name="apai-sys", window_icon=QIcon(app_icon_path()))
+    cfg(
+        app,
+        style="Fusion",
+        application_name="Normet",
+        application_display_name="Normet",
+        organization_name="apai-sys",
+        window_icon=QIcon(app_icon_path()),
+    )
     _install_excepthook()
     uilang.install(app)
     apply_stored_appearance()
@@ -187,6 +218,7 @@ def main(argv: list[str] | None = None, *, splash: object | None = None) -> int:
             window.load_csv(arg, remember=True)
             break
     return app.exec()
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

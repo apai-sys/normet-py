@@ -49,20 +49,26 @@ def _intervals_from_mask(
     starts, ends = np.flatnonzero(diff == 1), np.flatnonzero(diff == -1)
     rows = [
         {
-            "start": idx[s],
-            "end": idx[e - 1],
+            "start": idx[int(s)],
+            "end": idx[int(e) - 1],
             "n": int(e - s),
             "max_score": float(np.nanmax(scores[s:e])),
             "mean_score": float(np.nanmean(scores[s:e])),
         }
         for s, e in zip(starts, ends, strict=True)
     ]
-    return pd.DataFrame(rows, columns=cols).sort_values("max_score", ascending=False).reset_index(drop=True)
+    return (
+        pd.DataFrame(rows, columns=cols)
+        .sort_values("max_score", ascending=False)
+        .reset_index(drop=True)
+    )
 
 
 def _prepare_chronos_frame(series: pd.Series | pd.DataFrame, value_col: str | None) -> pd.DataFrame:
     if not isinstance(series, pd.DataFrame) or value_col is None:
-        raise ValueError("method='chronos' requires a DataFrame `series` and `value_col` target column.")
+        raise ValueError(
+            "method='chronos' requires a DataFrame `series` and `value_col` target column."
+        )
     work = series.copy()
     if not isinstance(work.index, pd.DatetimeIndex):
         if "date" in work.columns:
@@ -92,8 +98,13 @@ def anomaly_scores(
 
         est = estimator if estimator is not None else ChronosEstimator()
         scores_df = chronos_anomaly_scores(
-            est, work, value_col, covariates=covariates, past_only_covariates=past_only_covariates,
-            calibration=calibration, adaptive=adaptive,
+            est,
+            work,
+            value_col,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            calibration=calibration,
+            adaptive=adaptive,
         )
         return scores_df["surprise"].rename("score")
 
@@ -101,7 +112,11 @@ def anomaly_scores(
     if method == "iqr":
         med, q1, q3 = float(s.median()), float(s.quantile(0.25)), float(s.quantile(0.75))
         iqr = q3 - q1
-        return pd.Series(0.0, index=s.index, name="score") if iqr <= 0 else ((s - med).abs() / iqr).rename("score")
+        return (
+            pd.Series(0.0, index=s.index, name="score")
+            if iqr <= 0
+            else ((s - med).abs() / iqr).rename("score")
+        )
 
     if method == "isolation":
         sk = require("sklearn.ensemble", hint="pip install scikit-learn")
@@ -153,14 +168,25 @@ def detect_events(
 
         est = estimator if estimator is not None else ChronosEstimator()
         return detect_chronos_events(
-            est, work, value_col, alpha=alpha, min_length=min_length, direction=direction,
-            covariates=covariates, past_only_covariates=past_only_covariates,
-            calibration=calibration, adaptive=adaptive,
+            est,
+            work,
+            value_col,
+            alpha=alpha,
+            min_length=min_length,
+            direction=direction,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            calibration=calibration,
+            adaptive=adaptive,
         )
 
-    score = anomaly_scores(series, value_col=value_col, method=method, stl_period=stl_period, seed=seed)
+    score = anomaly_scores(
+        series, value_col=value_col, method=method, stl_period=stl_period, seed=seed
+    )
     arr = score.to_numpy(dtype=float)
-    events = _intervals_from_mask(pd.DatetimeIndex(score.index), (arr > float(k)) & np.isfinite(arr), arr)
+    events = _intervals_from_mask(
+        pd.DatetimeIndex(score.index), (arr > float(k)) & np.isfinite(arr), arr
+    )
     return events if events.empty else events[events["n"] >= int(min_length)].reset_index(drop=True)
 
 
@@ -231,7 +257,9 @@ def hindsight_episode_counterfactual(
     fin_full = np.isfinite(obs_full) & np.isfinite(base_full)
 
     if coordinate == "auto":
-        non_neg = bool(np.all(obs_full[fin_full] >= -1e-9)) and bool(np.all(base_full[fin_full] >= -1e-9))
+        non_neg = bool(np.all(obs_full[fin_full] >= -1e-9)) and bool(
+            np.all(base_full[fin_full] >= -1e-9)
+        )
         coord_eff = "log1p" if (non_neg and np.any(fin_full)) else "raw"
     else:
         coord_eff = coordinate
@@ -247,20 +275,26 @@ def hindsight_episode_counterfactual(
             r_alt = np.zeros(n_ep, dtype=float)
         elif alternative_residual in ("pre_mean", "pre_median"):
             agg = np.nanmean if alternative_residual == "pre_mean" else np.nanmedian
-            r_alt = np.full(n_ep, float(agg(r_coord[pre_mask])) if np.any(pre_mask) else 0.0, dtype=float)
+            r_alt = np.full(
+                n_ep, float(agg(r_coord[pre_mask])) if np.any(pre_mask) else 0.0, dtype=float
+            )
         else:
             raise ValueError(
                 "`alternative_residual` string must be 'zero', 'pre_mean', or 'pre_median', "
                 f"got {alternative_residual!r}."
             )
     elif isinstance(alternative_residual, pd.Series):
-        r_alt = pd.to_numeric(alternative_residual.reindex(idx[ep_mask]), errors="coerce").to_numpy(dtype=float)
+        r_alt = pd.to_numeric(alternative_residual.reindex(idx[ep_mask]), errors="coerce").to_numpy(
+            dtype=float
+        )
     elif np.ndim(alternative_residual) == 0:
         r_alt = np.full(n_ep, float(alternative_residual), dtype=float)
     else:
         arr_alt = np.asarray(alternative_residual, dtype=float).reshape(-1)
         if len(arr_alt) != n_ep:
-            raise ValueError(f"Length of `alternative_residual` ({len(arr_alt)}) does not match episode length ({n_ep}).")
+            raise ValueError(
+                f"Length of `alternative_residual` ({len(arr_alt)}) does not match episode length ({n_ep})."
+            )
         r_alt = arr_alt
 
     obs_ep, base_ep = obs_full[ep_mask], base_full[ep_mask]
@@ -271,7 +305,13 @@ def hindsight_episode_counterfactual(
     )
     diff_ep = obs_ep - cf_ep
     traj = pd.DataFrame(
-        {"actual": obs_ep, "counterfactual": cf_ep, "baseline": base_ep, "difference": diff_ep, "disturbance_raw": obs_ep - base_ep},
+        {
+            "actual": obs_ep,
+            "counterfactual": cf_ep,
+            "baseline": base_ep,
+            "difference": diff_ep,
+            "disturbance_raw": obs_ep - base_ep,
+        },
         index=idx[ep_mask],
     )
 
@@ -288,18 +328,36 @@ def hindsight_episode_counterfactual(
     )
     r_ep_fin = r_coord[ep_mask & fin_full]
     ep_ac1 = float("nan")
-    if len(r_ep_fin) >= 4 and float(np.std(r_ep_fin[:-1])) > 1e-12 and float(np.std(r_ep_fin[1:])) > 1e-12:
+    if (
+        len(r_ep_fin) >= 4
+        and float(np.std(r_ep_fin[:-1])) > 1e-12
+        and float(np.std(r_ep_fin[1:])) > 1e-12
+    ):
         ep_ac1 = float(np.corrcoef(r_ep_fin[:-1], r_ep_fin[1:])[0, 1])
 
     summary: dict[str, Any] = {
-        "coordinate": coord_eff, "baseline_col": base_col, "has_factual": has_factual,
-        "alternative_residual": alternative_residual if isinstance(alternative_residual, str) else "custom",
-        "n_steps": n_ep, "actual_mean": actual_mean, "counterfactual_mean": cf_mean,
-        "attribution_abs": attr_abs, "attribution_total": attr_tot, "attribution_pct": attr_pct,
+        "coordinate": coord_eff,
+        "baseline_col": base_col,
+        "has_factual": has_factual,
+        "alternative_residual": alternative_residual
+        if isinstance(alternative_residual, str)
+        else "custom",
+        "n_steps": n_ep,
+        "actual_mean": actual_mean,
+        "counterfactual_mean": cf_mean,
+        "attribution_abs": attr_abs,
+        "attribution_total": attr_tot,
+        "attribution_pct": attr_pct,
         "episode_residual_autocorr": ep_ac1,
     }
     return HindsightEpisodeResult(
-        episode_start=idx[ep_mask][0], episode_end=idx[ep_mask][-1], n_steps=n_ep,
-        actual_mean=actual_mean, counterfactual_mean=cf_mean, attribution_abs=attr_abs,
-        attribution_pct=attr_pct, trajectory=traj, summary_metrics=summary,
+        episode_start=idx[ep_mask][0],
+        episode_end=idx[ep_mask][-1],
+        n_steps=n_ep,
+        actual_mean=actual_mean,
+        counterfactual_mean=cf_mean,
+        attribution_abs=attr_abs,
+        attribution_pct=attr_pct,
+        trajectory=traj,
+        summary_metrics=summary,
     )

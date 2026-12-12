@@ -853,6 +853,37 @@ def test_scm_window_example_design(qapp):
         win.close()
 
 
+def test_scm_window_chronos_fit_calls_run_scm_by_keyword(qapp, monkeypatch):
+    # run_scm takes keyword arguments only; the Chronos fit once passed the
+    # panel positionally and failed with a TypeError before Chronos was reached.
+    import normet.causal
+    from normet.gui.scm_window import SCMWindow
+
+    seen = {}
+
+    def fake_run_scm(*args, **kwargs):
+        assert not args
+        seen.update(kwargs)
+        return "synthetic"
+
+    monkeypatch.setattr(normet.causal, "run_scm", fake_run_scm)
+    win = SCMWindow()
+    try:
+        win.load_example()
+        monkeypatch.setattr(win.backend_combo, "currentText", lambda: "chronos")
+        captured = {}
+        monkeypatch.setattr(
+            win.runner, "submit", lambda label, fn, *a, **k: captured.update(fn=fn) or True
+        )
+        win._run_fit()
+        result, _ = captured["fn"]()
+        assert result["synthetic"] == "synthetic"
+        assert seen["scm_backend"] == "chronos" and seen["treated_unit"] == "2+26 cities"
+        assert seen["df"] is not None
+    finally:
+        win.close()
+
+
 def test_chronos_backend_hides_the_training_controls(qapp):
     """Chronos is zero-shot, so budget / search space / split must disappear.
 
@@ -1683,7 +1714,9 @@ def test_empty_state_cards_and_assistant_never_clip(qapp):
                 if w <= 0 or h <= 0:
                     continue
                 need = lbl.heightForWidth(w) if lbl.wordWrap() else lbl.sizeHint().height()
-                assert need <= h + 2, f"{where}: {lbl.objectName()!r} clipped ({h} < {need}) for {lbl.text()!r}"
+                assert need <= h + 2, (
+                    f"{where}: {lbl.objectName()!r} clipped ({h} < {need}) for {lbl.text()!r}"
+                )
 
         for lang in ("en", "zh"):
             uilang.set_language(lang)
@@ -1714,7 +1747,8 @@ def test_empty_state_cards_and_assistant_never_clip(qapp):
         dock = docks[0]
         _assert_no_label_clip(dock, "assistant_dock")
         visible_cards = [
-            f for f in dock._welcome.findChildren(Qw.QFrame)
+            f
+            for f in dock._welcome.findChildren(Qw.QFrame)
             if f.objectName() == "welcome_card" and f.isVisible()
         ]
         assert len(visible_cards) == len(dock._welcome.cards)

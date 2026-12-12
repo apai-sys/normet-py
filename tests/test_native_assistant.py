@@ -171,6 +171,32 @@ def test_a_named_server_is_stored_and_its_key_status_is_a_boolean(assistant, hom
     assert "llamacpp" not in assistant.get_settings()["servers"]
 
 
+def test_a_saved_server_is_registered_again_on_the_next_launch(assistant, home):
+    # The next launch starts with no providers registered and reads them back
+    # from the saved settings. load_servers once passed key_env positionally to
+    # a keyword-only parameter, the TypeError was swallowed, and no saved server
+    # was ever registered again.
+    from normet.agent import llm
+
+    assistant.update_settings(
+        {
+            "server_name": "lab",
+            "server_address": "http://10.0.0.5:8080/v1",
+            "server_needs_key": True,
+        }
+    )
+    try:
+        llm.forget_provider("lab")
+        assert llm.provider_spec("lab") is None
+        assistant.load_servers()
+        fmt, url, key_env = llm.provider_spec("lab")
+        assert (fmt, url) == ("openai", "http://10.0.0.5:8080/v1")
+        assert key_env
+    finally:
+        assistant.update_settings({"drop_server": "lab"})
+        llm.forget_provider("lab")
+
+
 # -- the suggestion and the state line ----------------------------------------------------
 def test_the_next_message_is_split_off_and_the_partial_comment_hidden(assistant):
     text, said = assistant.split_next("Shall I train it?\n<!-- next: Yes, train it -->")

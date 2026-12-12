@@ -8,26 +8,54 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-READ_ONLY_TOOLS: frozenset[str] = frozenset({
-    "inspect_data", "full_diagnosis", "audit_mediation", "audit_eiv", "read_result", "read_run",
-    "trend", "trend_breaks", "list_examples", "jobs", "job_status", "api_help", "view_figure",
-    "model_fit", "normalised", "decomposition", "rolling_reading", "pdp_reading", "scm_reading",
-    "results", "polar_plot",
-})
+READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "inspect_data",
+        "full_diagnosis",
+        "audit_mediation",
+        "audit_eiv",
+        "read_result",
+        "read_run",
+        "trend",
+        "trend_breaks",
+        "list_examples",
+        "jobs",
+        "job_status",
+        "api_help",
+        "view_figure",
+        "model_fit",
+        "normalised",
+        "decomposition",
+        "rolling_reading",
+        "pdp_reading",
+        "scm_reading",
+        "results",
+        "polar_plot",
+    }
+)
 RUN_ONLY_TOOLS: frozenset[str] = frozenset({"normalise"})
 TABLE_ONLY_TOOLS: frozenset[str] = frozenset(
     {"inspect_data", "propose_setup", "train", "decompose", "audit_mediation", "audit_eiv"}
 )
 ANY_RESULT_TOOLS: frozenset[str] = frozenset({"read_result", "trend", "full_diagnosis"})
-MULTIMODAL_API_PROVIDERS: frozenset[str] = frozenset({"anthropic", "openai", "gemini", "google", "openrouter", "xai"})
+MULTIMODAL_API_PROVIDERS: frozenset[str] = frozenset(
+    {"anthropic", "openai", "gemini", "google", "openrouter", "xai"}
+)
 _STAGE_BRIEF_CACHE: dict[str, tuple[float, str, str]] = {}
 _STAGE_BRIEF_LOCK = threading.Lock()
 
 
 def _ctx_paths(ctx: Mapping[str, Any]) -> tuple[str, str, str, str]:
     tbl = ctx.get("table")
-    table_path = (str(tbl.get("path") or "").strip() if isinstance(tbl, Mapping) else "") or str(ctx.get("data") or "").strip()
-    return table_path, str(ctx.get("run") or "").strip(), str(ctx.get("results") or "").strip(), str(ctx.get("decomposition") or "").strip()
+    table_path = (str(tbl.get("path") or "").strip() if isinstance(tbl, Mapping) else "") or str(
+        ctx.get("data") or ""
+    ).strip()
+    return (
+        table_path,
+        str(ctx.get("run") or "").strip(),
+        str(ctx.get("results") or "").strip(),
+        str(ctx.get("decomposition") or "").strip(),
+    )
 
 
 def inspect_workspace_stage(ctx: Mapping[str, Any]) -> tuple[str, str]:
@@ -41,7 +69,9 @@ def inspect_workspace_stage(ctx: Mapping[str, Any]) -> tuple[str, str]:
         return "trained", f"trained run ({os.path.basename(run_path)})"
     if table_path:
         tgt = str(ctx.get("target") or "").strip()
-        return "table", f"table {os.path.basename(table_path)}" + (f" (target={tgt})" if tgt else "")
+        return "table", f"table {os.path.basename(table_path)}" + (
+            f" (target={tgt})" if tgt else ""
+        )
     return "none", ""
 
 
@@ -56,13 +86,17 @@ def active_store_jobs_brief(tools: Any) -> list[str]:
             st = str(job.get("state") or "")
             if st in ("queued", "running"):
                 prog = str(job.get("progress_line") or "").strip()
-                out.append(f"{job.get('kind') or 'job'} job {job.get('id') or job.get('job_id') or '?'} ({st}{': ' + prog if prog else ''})")
+                out.append(
+                    f"{job.get('kind') or 'job'} job {job.get('id') or job.get('job_id') or '?'} ({st}{': ' + prog if prog else ''})"
+                )
     except Exception:  # noqa: BLE001
         return []
     return out[:3]
 
 
-def filter_tools_by_stage(specs: list[Any], *, ctx: Mapping[str, Any], last_run: str = "") -> list[Any]:
+def filter_tools_by_stage(
+    specs: list[Any], *, ctx: Mapping[str, Any], last_run: str = ""
+) -> list[Any]:
     """Prune tool specs to only those valid for the active workspace stage."""
     table_path, run_path, res_path, dec_path = _ctx_paths(ctx)
     has_table, has_run = bool(table_path), bool(run_path or last_run)
@@ -98,7 +132,9 @@ def run_full_diagnosis(
     def _safe(label: str, fn: Callable[[], str], limit: int = 2200) -> tuple[str, str]:
         try:
             txt = str(fn() or "").strip()
-            return label, (txt[:limit].rstrip() + "\n… [truncated; call the specific tool for full detail]") if len(txt) > limit else txt
+            return label, (
+                txt[:limit].rstrip() + "\n… [truncated; call the specific tool for full detail]"
+            ) if len(txt) > limit else txt
         except Exception as exc:  # noqa: BLE001
             return label, f"(unavailable: {exc})"
 
@@ -106,31 +142,73 @@ def run_full_diagnosis(
     if active_run and os.path.isfile(active_run) and callable(getattr(tools, "read_run", None)):
         tasks.append(("1. Model Fit & Run Summary", lambda: tools.read_run(active_run), 2400))
     elif table_path and callable(getattr(tools, "inspect_data", None)):
-        tasks.append(("1. Dataset Summary", lambda: tools.inspect_data(table_path, target=target), 2400))
+        tasks.append(
+            ("1. Dataset Summary", lambda: tools.inspect_data(table_path, target=target), 2400)
+        )
     if res_path and os.path.isfile(res_path):
         if callable(getattr(tools, "read_result", None)):
-            tasks.append(("2. Normalised Series Summary", lambda: tools.read_result(res_path, "normalised"), 2000))
+            tasks.append(
+                (
+                    "2. Normalised Series Summary",
+                    lambda: tools.read_result(res_path, "normalised"),
+                    2000,
+                )
+            )
         if callable(getattr(tools, "trend", None)):
-            tasks.append(("3. Trend Analysis (Mann-Kendall & Theil-Sen)", lambda: tools.trend(res_path, column="normalised"), 1800))
+            tasks.append(
+                (
+                    "3. Trend Analysis (Mann-Kendall & Theil-Sen)",
+                    lambda: tools.trend(res_path, column="normalised"),
+                    1800,
+                )
+            )
     if table_path and target and os.path.isfile(table_path):
         if callable(getattr(tools, "audit_mediation", None)):
-            tasks.append(("4. Causal-Physics Thermal Mediation Audit (T -> E -> Y)", lambda: tools.audit_mediation(table_path, target=target), 1800))
+            tasks.append(
+                (
+                    "4. Causal-Physics Thermal Mediation Audit (T -> E -> Y)",
+                    lambda: tools.audit_mediation(table_path, target=target),
+                    1800,
+                )
+            )
         if callable(getattr(tools, "audit_eiv", None)):
-            tasks.append(("5. Causal-Physics Diurnal BLH EIV Audit", lambda: tools.audit_eiv(table_path, target=target), 1800))
+            tasks.append(
+                (
+                    "5. Causal-Physics Diurnal BLH EIV Audit",
+                    lambda: tools.audit_eiv(table_path, target=target),
+                    1800,
+                )
+            )
     if dec_path and os.path.isfile(dec_path) and callable(getattr(tools, "read_result", None)):
-        tasks.append(("6. Decomposition Summary", lambda: tools.read_result(dec_path, "decomposition"), 1800))
+        tasks.append(
+            ("6. Decomposition Summary", lambda: tools.read_result(dec_path, "decomposition"), 1800)
+        )
     if not tasks:
-        raise ValueError("nothing is open to diagnose: load a data table, trained run, or normalised series")
+        raise ValueError(
+            "nothing is open to diagnose: load a data table, trained run, or normalised series"
+        )
 
     with ThreadPoolExecutor(max_workers=min(len(tasks), 5)) as pool:
         futs = [pool.submit(_safe, lbl, fn, lim) for lbl, fn, lim in tasks]
         dossier = "\n\n".join(f"### {lbl}\n{body}" for lbl, body in (f.result() for f in futs))
 
     lower_d = dossier.lower()
-    has_flag = any(tok in lower_d for tok in ("warn", "weak", "leakage", "mediation", "attenuation", "estimand c", "simex", "fail"))
+    has_flag = any(
+        tok in lower_d
+        for tok in (
+            "warn",
+            "weak",
+            "leakage",
+            "mediation",
+            "attenuation",
+            "estimand c",
+            "simex",
+            "fail",
+        )
+    )
     if render_figure is not None and (bool(include_figures) or (is_multimodal_api and has_flag)):
         attached: list[str] = []
-        for fig_kind in (("model", "normalised") if active_run else ("normalised",)):
+        for fig_kind in ("model", "normalised") if active_run else ("normalised",):
             try:
                 attached.append(f"{fig_kind}: {render_figure(fig_kind, 105)}")
             except Exception:  # noqa: BLE001

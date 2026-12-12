@@ -26,11 +26,18 @@ def _ridge_augment(
     Xd: np.ndarray, Xt: np.ndarray, Y: np.ndarray, alphas: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Batched augmented-ridge predictions across all timestamps from a single SVD with exact LOO alpha selection."""
-    B = Y.T  # (J, T)
-    Xmean, ymean = Xd.mean(axis=0), B.mean(axis=0)
-    Xc, Bc = Xd - Xmean, B - ymean
+    Xmean = Xd.mean(axis=0)
+    U, s, Vt = np.linalg.svd(Xd - Xmean, full_matrices=False)
+    g = (Xt.ravel() - Xmean) @ Vt.T
 
-    U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
+    from ..core.rust_accel import rust_ridge_loo_augment
+
+    if (fast := rust_ridge_loo_augment(Y, U, s, g, alphas)) is not None:
+        return fast
+
+    B = Y.T  # (J, T)
+    ymean = B.mean(axis=0)
+    Bc = B - ymean
     n, s2, UtB, U2 = U.shape[0], s**2, U.T @ Bc, U**2
     eps = np.finfo(float).eps
 
@@ -44,7 +51,6 @@ def _ridge_augment(
 
     D = s2[:, None] / (s2[:, None] + alpha_sel[None, :])
     m_donors = (U @ (D * UtB) + ymean).T
-    g = (Xt.ravel() - Xmean) @ Vt.T
     SR = s[:, None] / (s2[:, None] + alpha_sel[None, :])
     m_treated = ymean + np.einsum("k,kt,kt->t", g, SR, UtB)
     return alpha_sel, m_treated, m_donors
@@ -71,7 +77,9 @@ def scm(
 
     dates_pre = panel[panel.index < cutoff_ts].index
     if dates_pre.size < 3:
-        log.warning("Very short pre-period (%d timestamps); results may be unstable.", dates_pre.size)
+        log.warning(
+            "Very short pre-period (%d timestamps); results may be unstable.", dates_pre.size
+        )
 
     Y_pre = panel.loc[dates_pre, donors + [treated_unit]].dropna(how="any")
     if Y_pre.empty or Y_pre.shape[0] < 3:
@@ -79,12 +87,22 @@ def scm(
 
     if pre_covariates:
         Y_pre, donors, cov_df = _filter_pre_covariates(
-            d, panel, dates_pre, date_col=date_col, unit_col=unit_col,
-            treated_unit=treated_unit, donors=donors, cutoff_ts=cutoff_ts,
-            pre_covariates=pre_covariates, min_rows=1, log=log,
+            d,
+            panel,
+            dates_pre,
+            date_col=date_col,
+            unit_col=unit_col,
+            treated_unit=treated_unit,
+            donors=donors,
+            cutoff_ts=cutoff_ts,
+            pre_covariates=pre_covariates,
+            min_rows=1,
+            log=log,
         )
         X_donors = np.hstack([Y_pre[donors].T.to_numpy(), cov_df.loc[donors].values])
-        X_treated = np.hstack([Y_pre[treated_unit].to_numpy().reshape(1, -1), cov_df.loc[[treated_unit]].values])
+        X_treated = np.hstack(
+            [Y_pre[treated_unit].to_numpy().reshape(1, -1), cov_df.loc[[treated_unit]].values]
+        )
     else:
         X_donors = Y_pre[donors].T.to_numpy()
         X_treated = Y_pre[treated_unit].to_numpy().reshape(1, -1)
@@ -128,8 +146,19 @@ def scm(
     if R_pre.shape[0] < 3:
         raise ValueError("Insufficient aligned pre-period residual rows to estimate weights.")
 
-    w = solve_simplex_weights(R_pre, r_treat.loc[pre_common.index].to_numpy(), allow_negative=allow_negative_weights)
+    w = solve_simplex_weights(
+        R_pre, r_treat.loc[pre_common.index].to_numpy(), allow_negative=allow_negative_weights
+    )
     weights = pd.Series(w, index=donors, name="weight")
     out = _build_synthetic_df(panel.index, panel[treated_unit], m_treated + (R_don @ weights))
-    log.info("SCM finished in %.2fs | pre T=%d | donors=%d", time.time() - t0, len(dates_pre), len(donors))
-    return {"synthetic": out, "weights": weights, "alpha": dict(zip(panel.index, alphas_arr, strict=False))}
+    log.info(
+        "SCM finished in %.2fs | pre T=%d | donors=%d",
+        time.time() - t0,
+        len(dates_pre),
+        len(donors),
+    )
+    return {
+        "synthetic": out,
+        "weights": weights,
+        "alpha": dict(zip(panel.index, alphas_arr, strict=False)),
+    }

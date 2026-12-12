@@ -46,8 +46,13 @@ from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_w
 log = get_logger(__name__)
 
 __all__ = [
-    "CHRONOS_BACKEND", "CHRONOS_BACKEND_ALIASES", "SingleConfig",
-    "UncConfig", "do_all", "do_all_unc", "is_chronos_backend",
+    "CHRONOS_BACKEND",
+    "CHRONOS_BACKEND_ALIASES",
+    "SingleConfig",
+    "UncConfig",
+    "do_all",
+    "do_all_unc",
+    "is_chronos_backend",
 ]
 
 
@@ -114,7 +119,18 @@ class UncConfig(SingleConfig):
 
 
 _ICN_DESIGN_KEYS = frozenset(
-    {"intervene", "pool", "gap_h", "block_h", "stride", "direction", "aggregate", "lead_tau", "min_context", "support_min_frac"}
+    {
+        "intervene",
+        "pool",
+        "gap_h",
+        "block_h",
+        "stride",
+        "direction",
+        "aggregate",
+        "lead_tau",
+        "min_context",
+        "support_min_frac",
+    }
 )
 
 
@@ -132,24 +148,40 @@ def _resolve_unc_config(config: UncConfig | None = None, **kwargs: Any) -> UncCo
 
 def _validate_engine_options(cfg: SingleConfig) -> None:
     if cfg.normalise_method not in ("standard", "dml"):
-        raise ConfigError(f"`normalise_method` must be 'standard' or 'dml', got {cfg.normalise_method!r}.")
+        raise ConfigError(
+            f"`normalise_method` must be 'standard' or 'dml', got {cfg.normalise_method!r}."
+        )
     if cfg.block_mode not in ("independent", "markov"):
-        raise ConfigError(f"`block_mode` must be 'independent' or 'markov', got {cfg.block_mode!r}.")
+        raise ConfigError(
+            f"`block_mode` must be 'independent' or 'markov', got {cfg.block_mode!r}."
+        )
     if cfg.block_mode == "markov" and (cfg.block_hours is None or int(cfg.block_hours) <= 1):
-        raise ConfigError("`block_mode='markov'` needs `block_hours` > 1; with None or 1 the draws are the same as independent resampling.")
+        raise ConfigError(
+            "`block_mode='markov'` needs `block_hours` > 1; with None or 1 the draws are the same as independent resampling."
+        )
 
 
 def _common_norm_kwargs(cfg: SingleConfig, *, include_outputs: bool = True) -> dict[str, Any]:
     kw: dict[str, Any] = {
-        "variables_resample": cfg.variables_resample, "n_samples": int(cast(int, cfg.n_samples)),
-        "log_transform": bool(cfg.log_transform), "back_transform": cfg.back_transform,
-        "paired_floor": float(cfg.paired_floor), "stratify_by": cfg.stratify_by,
-        "conditional_k": cfg.conditional_k, "conditional_on": cfg.conditional_on,
-        "resample_pools": cfg.resample_pools, "resample_df": cfg.resample_df,
-        "sampling": cfg.sampling, "block_hours": cfg.block_hours,
-        "control_variates": bool(cfg.control_variates), "block_mode": cfg.block_mode,
-        "method": cfg.method, "n_strata": int(cfg.n_strata),
-        "n_cores": cfg.n_cores, "memory_save": bool(cfg.memory_save), "cache": cfg.cache,
+        "variables_resample": cfg.variables_resample,
+        "n_samples": int(cast(int, cfg.n_samples)),
+        "log_transform": bool(cfg.log_transform),
+        "back_transform": cfg.back_transform,
+        "paired_floor": float(cfg.paired_floor),
+        "stratify_by": cfg.stratify_by,
+        "conditional_k": cfg.conditional_k,
+        "conditional_on": cfg.conditional_on,
+        "resample_pools": cfg.resample_pools,
+        "resample_df": cfg.resample_df,
+        "sampling": cfg.sampling,
+        "block_hours": cfg.block_hours,
+        "control_variates": bool(cfg.control_variates),
+        "block_mode": cfg.block_mode,
+        "method": cfg.method,
+        "n_strata": int(cfg.n_strata),
+        "n_cores": cfg.n_cores,
+        "memory_save": bool(cfg.memory_save),
+        "cache": cfg.cache,
     }
     if include_outputs:
         kw["return_quantiles"] = cfg.return_quantiles
@@ -157,18 +189,31 @@ def _common_norm_kwargs(cfg: SingleConfig, *, include_outputs: bool = True) -> d
     return kw
 
 
-def _cf_dml_kwargs(cfg: SingleConfig, *, seed: int, verbose: bool, include_outputs: bool = True) -> dict[str, Any]:
-    paired_opt: bool | str = ("log_ratio" if cfg.log_transform else "additive") if cfg.paired is False else cfg.paired
+def _cf_dml_kwargs(
+    cfg: SingleConfig, *, seed: int, verbose: bool, include_outputs: bool = True
+) -> dict[str, Any]:
+    paired_opt: bool | str = (
+        ("log_ratio" if cfg.log_transform else "additive") if cfg.paired is False else cfg.paired
+    )
     return {
         **_common_norm_kwargs(cfg, include_outputs=include_outputs),
-        "target": cfg.target_cols[0], "covariates": list(cfg.covariates or []),
-        "backend": cfg.backend, "model_config": cfg.model_config, "n_splits": int(cfg.cv_folds),
+        "target": cfg.target_cols[0],
+        "covariates": list(cfg.covariates or []),
+        "backend": cfg.backend,
+        "model_config": cfg.model_config,
+        "n_splits": int(cfg.cv_folds),
         "embargo": _CROSSFIT_DEFAULT_EMBARGO if cfg.embargo is None else int(cfg.embargo),
-        "paired": paired_opt, "seed": seed, "impute": cfg.impute, "max_gap": cfg.max_gap, "verbose": verbose,
+        "paired": paired_opt,
+        "seed": seed,
+        "impute": cfg.impute,
+        "max_gap": cfg.max_gap,
+        "verbose": verbose,
     }
 
 
-def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object, pd.DataFrame]:
+def _do_all_zero_shot(
+    df: pd.DataFrame, cfg: SingleConfig
+) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Chronos branch of :func:`do_all`: prepare -> load -> deweather / ICN."""
     from ..foundation import (
         ChronosEstimator,
@@ -180,7 +225,9 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
 
     raw_mcfg = dict(cfg.model_config or {})
     explicit_method = raw_mcfg.pop("method", None)
-    method = str(explicit_method if explicit_method is not None else (cfg.chronos_mode or "deweather")).lower()
+    method = str(
+        explicit_method if explicit_method is not None else (cfg.chronos_mode or "deweather")
+    ).lower()
     estimate = str(raw_mcfg.pop("estimate", "level")).lower()
     model_path = raw_mcfg.pop("model_path", None)
     estimator_arg = raw_mcfg.pop("estimator", None)
@@ -197,20 +244,30 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
     stack_dialect = explicit_method is None
     design_kw: dict[str, Any] = {}
     if method == "icn":
-        design_kw = {k: raw_mcfg.pop(k) for k in list(raw_mcfg) if k in _ICN_DESIGN_KEYS and k != "pool"}
+        design_kw = {
+            k: raw_mcfg.pop(k) for k in list(raw_mcfg) if k in _ICN_DESIGN_KEYS and k != "pool"
+        }
         if isinstance(ext_pool, str):
             design_kw["pool"], ext_pool = ext_pool, None
 
     covariates = list(cfg.covariates or [])
     met = list(cfg.variables_resample) if cfg.variables_resample else covariates
     if not met:
-        raise ValueError("the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)")
+        raise ValueError(
+            "the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)"
+        )
     kept = covariates + [c for c in met if c not in covariates]
 
     df_prep = prepare_data(
-        df, target=cfg.target_cols[0], covariates=kept, split_method=cfg.split_method,
-        train_fraction=cfg.train_fraction, seed=cfg.seed, impute=cfg.impute,
-        max_gap=cfg.max_gap, embargo=_prepare_embargo(cfg.embargo),
+        df,
+        target=cfg.target_cols[0],
+        covariates=kept,
+        split_method=cfg.split_method,
+        train_fraction=cfg.train_fraction,
+        seed=cfg.seed,
+        impute=cfg.impute,
+        max_gap=cfg.max_gap,
+        embargo=_prepare_embargo(cfg.embargo),
     )
     if cfg.log_transform and (method == "deweather" or stack_dialect):
         df_prep = log1p_target(df_prep)
@@ -230,7 +287,12 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
         estimator = ChronosEstimator(met_covariates=met, **raw_mcfg)
         if custom_pipeline is None:
             estimator._load_pipeline()
-    log.info("Chronos ready on %s | context=%d | horizon=%d", estimator.device, estimator.context_length, estimator.prediction_length)
+    log.info(
+        "Chronos ready on %s | context=%d | horizon=%d",
+        estimator.device,
+        estimator.context_length,
+        estimator.prediction_length,
+    )
     estimator._check_index(indexed.index)
 
     if method == "icn" and not stack_dialect:
@@ -239,8 +301,10 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
             design = icn_design
         else:
             overrides: dict[str, Any] = {
-                "context_length": estimator.context_length, "n_resamples": cast(int, cfg.n_samples),
-                "seed": cfg.seed, "log_transform": bool(cfg.log_transform),
+                "context_length": estimator.context_length,
+                "n_resamples": cast(int, cfg.n_samples),
+                "seed": cfg.seed,
+                "log_transform": bool(cfg.log_transform),
             }
             if "prediction_length" in raw_mcfg:
                 bh = int(raw_mcfg["prediction_length"])
@@ -249,13 +313,27 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
             if isinstance(icn_design, Mapping):
                 overrides.update(icn_design)
             design = ICNDesign.v1(**overrides)
-        pool_arg = ext_pool if (ext_pool is not None or cfg.resample_df is None) else MetPool.from_frame(to_indexed_frame(cfg.resample_df), met)
+        pool_arg = (
+            ext_pool
+            if (ext_pool is not None or cfg.resample_df is None)
+            else MetPool.from_frame(to_indexed_frame(cfg.resample_df), met)
+        )
         icn_res = estimator.normalise_in_context(
-            indexed_icn, "value", design=design, pipeline=custom_pipeline, met_features=met,
-            pool=pool_arg, quantiles=(0.1, 0.5, 0.9),
+            indexed_icn,
+            "value",
+            design=design,
+            pipeline=custom_pipeline,
+            met_features=met,
+            pool=pool_arg,
+            quantiles=(0.1, 0.5, 0.9),
         )
         out = icn_res.to_normet_frame(estimate=estimate)
-        log.info("do_all (ICN-v1, %s) finished: %d timestamps, %d uncovered hours", estimate, len(out), int(icn_res.diagnostics["uncovered_hours"]))
+        log.info(
+            "do_all (ICN-v1, %s) finished: %d timestamps, %d uncovered hours",
+            estimate,
+            len(out),
+            int(icn_res.diagnostics["uncovered_hours"]),
+        )
         return out, estimator, df_prep
 
     if method == "icn":
@@ -264,21 +342,40 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
         else:
             if isinstance(icn_design, Mapping):
                 design_kw.update(icn_design)
-            design = ICNDesign(n_resamples=cast(int, cfg.n_samples), seed=cfg.seed, context_length=estimator.context_length, **design_kw)
+            design = ICNDesign(
+                n_resamples=cast(int, cfg.n_samples),
+                seed=cfg.seed,
+                context_length=estimator.context_length,
+                **design_kw,
+            )
         icn_res = estimator.normalise_in_context(
-            indexed, "value", design=design, pipeline=custom_pipeline, met_features=met, schema="normet",
-            pool=ext_pool, quantiles=tuple(cfg.return_quantiles) if cfg.return_quantiles is not None else None,
+            indexed,
+            "value",
+            design=design,
+            pipeline=custom_pipeline,
+            met_features=met,
+            schema="normet",
+            pool=ext_pool,
+            quantiles=tuple(cfg.return_quantiles) if cfg.return_quantiles is not None else None,
         )
         obs = indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
         norm, pair = icn_res.level.to_numpy(dtype=float), icn_res.paired.to_numpy(dtype=float)
-        anchor_sp, mc_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float), icn_res.spread_by_source["mc"].to_numpy(dtype=float)
+        anchor_sp, mc_sp = (
+            icn_res.spread_by_source["anchor"].to_numpy(dtype=float),
+            icn_res.spread_by_source["mc"].to_numpy(dtype=float),
+        )
         if cfg.log_transform:
             obs, norm, pair = np.expm1(obs), np.expm1(norm), np.expm1(pair)
             anchor_sp, mc_sp = anchor_sp * (1.0 + norm), mc_sp * (1.0 + norm)
         out = pd.DataFrame(
             {
-                "observed": obs, "normalised": norm, "paired": pair, "weather_effect": obs - norm,
-                "anchor_spread": anchor_sp, "mc_spread": mc_sp, "hour_contrib": icn_res.hour_contrib.to_numpy(dtype=int),
+                "observed": obs,
+                "normalised": norm,
+                "paired": pair,
+                "weather_effect": obs - norm,
+                "anchor_spread": anchor_sp,
+                "mc_spread": mc_sp,
+                "hour_contrib": icn_res.hour_contrib.to_numpy(dtype=int),
             },
             index=pd.Index(icn_res.level.index, name="date"),
         )
@@ -286,26 +383,50 @@ def _do_all_zero_shot(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame
             for col in icn_res.quantiles.columns:
                 vals = icn_res.quantiles[col].reindex(icn_res.level.index).to_numpy(dtype=float)
                 out[col] = np.expm1(vals) if cfg.log_transform else vals
-        log.info("do_all (ICN, %s) finished: %d timestamps, %d uncovered hours", estimate, len(out), int(icn_res.diagnostics["uncovered_hours"]))
+        log.info(
+            "do_all (ICN, %s) finished: %d timestamps, %d uncovered hours",
+            estimate,
+            len(out),
+            int(icn_res.diagnostics["uncovered_hours"]),
+        )
         return out, estimator, df_prep
 
-    out = estimator.deweather(indexed, "value", met_features=met, n_samples=cast(int, cfg.n_samples), random_state=cfg.seed, schema="normet")
+    out = estimator.deweather(
+        indexed,
+        "value",
+        met_features=met,
+        n_samples=cast(int, cfg.n_samples),
+        random_state=cfg.seed,
+        schema="normet",
+    )
     out.index.name = "date"
     if cfg.log_transform:
         out = expm1_columns(out)
-    log.info("do_all finished: %d timestamps, first %d seeded with observed values", len(out), min(estimator.context_length, len(out)))
+    log.info(
+        "do_all finished: %d timestamps, first %d seeded with observed values",
+        len(out),
+        min(estimator.context_length, len(out)),
+    )
     return out, estimator, df_prep
 
 
 def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     res = dml_normalise(
-        df, cutoff_days=float(cfg.dml_cutoff_days), n_harmonics=cfg.dml_n_harmonics,
+        df,
+        cutoff_days=float(cfg.dml_cutoff_days),
+        n_harmonics=cfg.dml_n_harmonics,
         **_cf_dml_kwargs(cfg, seed=int(cfg.seed), verbose=bool(cfg.verbose)),
     )
     df_prep = prepare_data(
-        df, target=cfg.target_cols[0], covariates=list(cfg.covariates or []),
-        split_method=cfg.split_method, train_fraction=cfg.train_fraction, seed=cfg.seed,
-        embargo=_prepare_embargo(cfg.embargo), impute=cfg.impute, max_gap=cfg.max_gap,
+        df,
+        target=cfg.target_cols[0],
+        covariates=list(cfg.covariates or []),
+        split_method=cfg.split_method,
+        train_fraction=cfg.train_fraction,
+        seed=cfg.seed,
+        embargo=_prepare_embargo(cfg.embargo),
+        impute=cfg.impute,
+        max_gap=cfg.max_gap,
     )
     if cfg.log_transform:
         df_prep = log1p_target(df_prep)
@@ -313,26 +434,43 @@ def _do_all_dml(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
     return res.normalised, res, df_prep
 
 
-def _fit_world_model(df: pd.DataFrame, targets: list[str], met_cols: list[str], cfg: SingleConfig) -> SeparableWorldModel:
+def _fit_world_model(
+    df: pd.DataFrame, targets: list[str], met_cols: list[str], cfg: SingleConfig
+) -> SeparableWorldModel:
     settings = dict(cfg.model_config or {})
     unknown = sorted(set(settings) - {f.name for f in fields(WorldModelConfig)})
     if unknown:
-        raise ConfigError(f"`model_config` has no world-model setting named {unknown}; it takes {sorted(f.name for f in fields(WorldModelConfig))}.")
+        raise ConfigError(
+            f"`model_config` has no world-model setting named {unknown}; it takes {sorted(f.name for f in fields(WorldModelConfig))}."
+        )
     settings.setdefault("seed", int(cfg.seed))
     return fit_world_model(df, targets, met_cols, config=WorldModelConfig(**settings))
 
 
-def _normalise_world_model(df: pd.DataFrame, model: SeparableWorldModel, cfg: SingleConfig) -> pd.DataFrame:
+def _normalise_world_model(
+    df: pd.DataFrame, model: SeparableWorldModel, cfg: SingleConfig
+) -> pd.DataFrame:
     method = str(cfg.method).lower()
-    wm_method = "mc" if method == "mc" else ("exact" if method in ("exact", "fast", "quantized") else "auto")
+    wm_method = (
+        "mc"
+        if method == "mc"
+        else ("exact" if method in ("exact", "fast", "quantized") else "auto")
+    )
     result = model.normalise(
-        df, n_samples=int(cast(int, cfg.n_samples)), paired=bool(cfg.paired),
-        pool_df=cfg.resample_df, quantiles=cfg.return_quantiles, seed=int(cfg.seed), method=wm_method,
+        df,
+        n_samples=int(cast(int, cfg.n_samples)),
+        paired=bool(cfg.paired),
+        pool_df=cfg.resample_df,
+        quantiles=cfg.return_quantiles,
+        seed=int(cfg.seed),
+        method=wm_method,
     )
     return result.to_normet_frame(result.species[0] if len(result.species) == 1 else None)
 
 
-def _train_world_model(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, SeparableWorldModel, pd.DataFrame | None]:
+def _train_world_model(
+    df: pd.DataFrame, cfg: SingleConfig
+) -> tuple[pd.DataFrame, SeparableWorldModel, pd.DataFrame | None]:
     target = cfg.target_cols[0]
     work = _ensure_datetime_frame(df)
     if target not in work.columns:
@@ -343,8 +481,12 @@ def _train_world_model(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFram
     frame = work[[target, *met_cols]].rename(columns={target: "value"})
     frame.insert(0, "date", work.index)
     frame = split_into_sets(
-        frame.reset_index(drop=True), cfg.split_method, cfg.train_fraction, cfg.seed,
-        embargo=_prepare_embargo(cfg.embargo), _copy=False,
+        frame.reset_index(drop=True),
+        cfg.split_method,
+        cfg.train_fraction,
+        cfg.seed,
+        embargo=_prepare_embargo(cfg.embargo),
+        _copy=False,
     )
     model = _fit_world_model(frame, ["value"], met_cols, cfg)
     stats: pd.DataFrame | None = None
@@ -353,8 +495,12 @@ def _train_world_model(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFram
     except ValueError as exc:
         log.warning("No held-out statistics: %s", exc)
     else:
-        stats = modStats(frame, held_out, statistic=None, predictor=lambda _, rows: held_out._factual(rows)[:, 0])
-    log.info("World model fitted on %d rows with %d meteorological predictors", len(frame), len(met_cols))
+        stats = modStats(
+            frame, held_out, statistic=None, predictor=lambda _, rows: held_out._factual(rows)[:, 0]
+        )
+    log.info(
+        "World model fitted on %d rows with %d meteorological predictors", len(frame), len(met_cols)
+    )
     return frame, model, stats
 
 
@@ -367,15 +513,22 @@ def _stats_for_member(
         from ..model.predict import ml_predict
 
         df_orig = df_eval.copy()
-        df_orig["value"] = np.expm1(pd.to_numeric(df_orig["value"], errors="coerce").to_numpy(dtype=float))
+        df_orig["value"] = np.expm1(
+            pd.to_numeric(df_orig["value"], errors="coerce").to_numpy(dtype=float)
+        )
         phi_i = 1.0
         if back_transform == "smearing":
             sub = df_eval[df_eval["set"] == "training"] if "set" in df_eval.columns else df_eval
             sub = df_eval if sub.empty else sub
             phi_i = compute_duan_smearing(sub["value"], ml_predict(model, sub, num_threads=1))
         stats_i = modStats(
-            df=df_orig, model=model, subset=None, statistic=None,
-            predictor=lambda m, x: _back_transform_values(ml_predict(m, x, num_threads=1), smearing_factor=phi_i),
+            df=df_orig,
+            model=model,
+            subset=None,
+            statistic=None,
+            predictor=lambda m, x: _back_transform_values(
+                ml_predict(m, x, num_threads=1), smearing_factor=phi_i
+            ),
         )
     if isinstance(stats_i, pd.DataFrame) and not stats_i.empty:
         stats_i = stats_i.copy()
@@ -386,10 +539,20 @@ def _stats_for_member(
 
 def _fit_single(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, object]:
     df_prep, model = build_model(
-        df=df, target=cfg.target_cols[0], backend=cfg.backend, covariates=cfg.covariates,
-        split_method=cfg.split_method, train_fraction=cfg.train_fraction, model_config=cfg.model_config,
-        seed=cfg.seed, n_cores=cfg.n_cores, verbose=cfg.verbose, cache=cfg.cache,
-        impute=cfg.impute, max_gap=cfg.max_gap, embargo=_prepare_embargo(cfg.embargo),
+        df=df,
+        target=cfg.target_cols[0],
+        backend=cfg.backend,
+        covariates=cfg.covariates,
+        split_method=cfg.split_method,
+        train_fraction=cfg.train_fraction,
+        model_config=cfg.model_config,
+        seed=cfg.seed,
+        n_cores=cfg.n_cores,
+        verbose=cfg.verbose,
+        cache=cfg.cache,
+        impute=cfg.impute,
+        max_gap=cfg.max_gap,
+        embargo=_prepare_embargo(cfg.embargo),
         log_transform=bool(cfg.log_transform),
     )
     log.info(
@@ -404,31 +567,64 @@ def _fit_single(df: pd.DataFrame, cfg: SingleConfig) -> tuple[pd.DataFrame, obje
 
 def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -> pd.DataFrame:
     return normalise(
-        df=df_prep, model=model,
+        df=df_prep,
+        model=model,
         covariates=cfg.covariates or [c for c in df_prep.columns if c not in {"value"}],
-        aggregate=cfg.aggregate, seed=cfg.seed, verbose=cfg.verbose,
-        smearing_factor=cfg.smearing_factor, paired=cfg.paired,
+        aggregate=cfg.aggregate,
+        seed=cfg.seed,
+        verbose=cfg.verbose,
+        smearing_factor=cfg.smearing_factor,
+        paired=cfg.paired,
         **_common_norm_kwargs(cfg, include_outputs=True),
     )
 
 
 def do_all(
-    df: pd.DataFrame, target: str | list[str] | None = None, *, config: SingleConfig | None = None,
-    backend: str | None = None, covariates: list[str] | None = None, variables_resample: list[str] | None = None,
-    split_method: str | None = None, train_fraction: float | None = None, model_config: dict[str, Any] | None = None,
-    n_samples: int | None = None, seed: int | None = None, n_cores: int | None = None,
-    resample_df: pd.DataFrame | None = None, memory_save: bool | None = None, verbose: bool | None = None,
-    aggregate: bool | None = None, log_transform: bool | None = None, back_transform: str | None = None,
-    smearing_factor: float | None = None, paired: bool | str | None = None, paired_floor: float | None = None,
-    return_quantiles: Sequence[float] | None = None, return_mc_se: bool | None = None,
-    stratify_by: str | Sequence[str] | None = None, conditional_k: int | None = None,
-    conditional_on: Mapping[str, Any] | None = None, resample_pools: Mapping[str, pd.DataFrame] | None = None,
-    sampling: str | None = None, block_hours: int | None = None, cache: str | Path | None = None,
-    impute: str | None = None, max_gap: int | None = None, embargo: int | None = None,
-    cross_fit: bool | None = None, cv_folds: int | None = None, chronos_mode: str | None = None,
-    normalise_method: str | None = None, control_variates: bool | None = None, block_mode: str | None = None,
-    dml_cutoff_days: float | None = None, dml_n_harmonics: int | None = None, method: str | None = None,
-    n_strata: int | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    target: str | list[str] | None = None,
+    *,
+    config: SingleConfig | None = None,
+    backend: str | None = None,
+    covariates: list[str] | None = None,
+    variables_resample: list[str] | None = None,
+    split_method: str | None = None,
+    train_fraction: float | None = None,
+    model_config: dict[str, Any] | None = None,
+    n_samples: int | None = None,
+    seed: int | None = None,
+    n_cores: int | None = None,
+    resample_df: pd.DataFrame | None = None,
+    memory_save: bool | None = None,
+    verbose: bool | None = None,
+    aggregate: bool | None = None,
+    log_transform: bool | None = None,
+    back_transform: str | None = None,
+    smearing_factor: float | None = None,
+    paired: bool | str | None = None,
+    paired_floor: float | None = None,
+    return_quantiles: Sequence[float] | None = None,
+    return_mc_se: bool | None = None,
+    stratify_by: str | Sequence[str] | None = None,
+    conditional_k: int | None = None,
+    conditional_on: Mapping[str, Any] | None = None,
+    resample_pools: Mapping[str, pd.DataFrame] | None = None,
+    sampling: str | None = None,
+    block_hours: int | None = None,
+    cache: str | Path | None = None,
+    impute: str | None = None,
+    max_gap: int | None = None,
+    embargo: int | None = None,
+    cross_fit: bool | None = None,
+    cv_folds: int | None = None,
+    chronos_mode: str | None = None,
+    normalise_method: str | None = None,
+    control_variates: bool | None = None,
+    block_mode: str | None = None,
+    dml_cutoff_days: float | None = None,
+    dml_n_harmonics: int | None = None,
+    method: str | None = None,
+    n_strata: int | None = None,
+    **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Run the standard single-call pipeline: prepare -> train -> normalise."""
     if target is None and config is None:
@@ -446,30 +642,53 @@ def do_all(
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
     _validate_engine_options(_cfg)
     if _cfg.normalise_method == "dml" and _cfg.cross_fit:
-        raise ConfigError("`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False.")
+        raise ConfigError(
+            "`normalise_method='dml'` runs its own blocked out-of-fold pass; set cross_fit=False."
+        )
     if is_chronos_backend(_cfg.backend) and _cfg.normalise_method != "standard":
-        raise ConfigError("`normalise_method` selects an AutoML de-weathering engine; the Chronos backend has its own (chronos_mode/ICN).")
+        raise ConfigError(
+            "`normalise_method` selects an AutoML de-weathering engine; the Chronos backend has its own (chronos_mode/ICN)."
+        )
 
-    log.info("Starting do_all | backend=%s | target=%s | n_samples=%d", _cfg.backend, _cfg.target, _cfg.n_samples)
+    log.info(
+        "Starting do_all | backend=%s | target=%s | n_samples=%d",
+        _cfg.backend,
+        _cfg.target,
+        _cfg.n_samples,
+    )
     if is_chronos_backend(_cfg.backend):
         return _do_all_zero_shot(df, _cfg)
     if _cfg.covariates is None:
         raise ValueError("covariates must be provided")
     if str(_cfg.backend).lower() == "world_model":
         if _cfg.normalise_method == "dml":
-            raise ConfigError("`normalise_method='dml'` trains its own regression backend; backend='world_model' normalises with the world model itself.")
+            raise ConfigError(
+                "`normalise_method='dml'` trains its own regression backend; backend='world_model' normalises with the world model itself."
+            )
         met_cols = _world_model_met_cols(df, _cfg.covariates, _cfg.variables_resample)
         wm = _fit_world_model(df, list(_cfg.target_cols), met_cols, _cfg)
         out = _normalise_world_model(df, wm, _cfg)
-        log.info("do_all (world_model) finished: %d timestamps, %d species", len(out), len(_cfg.target_cols))
+        log.info(
+            "do_all (world_model) finished: %d timestamps, %d species",
+            len(out),
+            len(_cfg.target_cols),
+        )
         return out, wm, df
     if _cfg.normalise_method == "dml":
         return _do_all_dml(df, _cfg)
     if _cfg.cross_fit:
-        cf_res = crossfit_normalise(df, **_cf_dml_kwargs(_cfg, seed=int(_cfg.seed), verbose=bool(_cfg.verbose)))
+        cf_res = crossfit_normalise(
+            df, **_cf_dml_kwargs(_cfg, seed=int(_cfg.seed), verbose=bool(_cfg.verbose))
+        )
         df_prep_cf = prepare_data(
-            df, target=_cfg.target_cols[0], covariates=_cfg.covariates, split_method="ts",
-            train_fraction=1.0, seed=_cfg.seed, impute=_cfg.impute, max_gap=_cfg.max_gap,
+            df,
+            target=_cfg.target_cols[0],
+            covariates=_cfg.covariates,
+            split_method="ts",
+            train_fraction=1.0,
+            seed=_cfg.seed,
+            impute=_cfg.impute,
+            max_gap=_cfg.max_gap,
         )
         if _cfg.log_transform:
             df_prep_cf = log1p_target(df_prep_cf)
@@ -482,22 +701,53 @@ def do_all(
 
 
 def do_all_unc(
-    df: pd.DataFrame, target: str | None = None, *, config: UncConfig | None = None,
-    backend: str | None = None, covariates: list[str] | None = None, variables_resample: list[str] | None = None,
-    split_method: str | None = None, train_fraction: float | None = None, model_config: dict[str, Any] | None = None,
-    n_samples: int | None = None, n_models: int | None = None, confidence_level: float | None = None,
-    seed: int | None = None, n_cores: int | None = None, resample_df: pd.DataFrame | None = None,
-    memory_save: bool | None = None, verbose: bool | None = None, weighted_method: str | None = None,
-    log_transform: bool | None = None, back_transform: str | None = None, smearing_factor: float | None = None,
-    paired: bool | str | None = None, paired_floor: float | None = None, stratify_by: str | Sequence[str] | None = None,
-    conditional_k: int | None = None, conditional_on: Mapping[str, Any] | None = None,
-    resample_pools: Mapping[str, pd.DataFrame] | None = None, sampling: str | None = None,
-    block_hours: int | None = None, cache: str | Path | None = None, impute: str | None = None,
-    max_gap: int | None = None, embargo: int | None = None, cross_fit: bool | None = None,
-    cv_folds: int | None = None, normalise_method: str | None = None, control_variates: bool | None = None,
-    block_mode: str | None = None, dml_cutoff_days: float | None = None, dml_n_harmonics: int | None = None,
-    method: str | None = None, n_strata: int | None = None, unc_method: str | None = None,
-    ci_method: str | None = None, block_length: int | None = None, **kwargs: Any,
+    df: pd.DataFrame,
+    target: str | None = None,
+    *,
+    config: UncConfig | None = None,
+    backend: str | None = None,
+    covariates: list[str] | None = None,
+    variables_resample: list[str] | None = None,
+    split_method: str | None = None,
+    train_fraction: float | None = None,
+    model_config: dict[str, Any] | None = None,
+    n_samples: int | None = None,
+    n_models: int | None = None,
+    confidence_level: float | None = None,
+    seed: int | None = None,
+    n_cores: int | None = None,
+    resample_df: pd.DataFrame | None = None,
+    memory_save: bool | None = None,
+    verbose: bool | None = None,
+    weighted_method: str | None = None,
+    log_transform: bool | None = None,
+    back_transform: str | None = None,
+    smearing_factor: float | None = None,
+    paired: bool | str | None = None,
+    paired_floor: float | None = None,
+    stratify_by: str | Sequence[str] | None = None,
+    conditional_k: int | None = None,
+    conditional_on: Mapping[str, Any] | None = None,
+    resample_pools: Mapping[str, pd.DataFrame] | None = None,
+    sampling: str | None = None,
+    block_hours: int | None = None,
+    cache: str | Path | None = None,
+    impute: str | None = None,
+    max_gap: int | None = None,
+    embargo: int | None = None,
+    cross_fit: bool | None = None,
+    cv_folds: int | None = None,
+    normalise_method: str | None = None,
+    control_variates: bool | None = None,
+    block_mode: str | None = None,
+    dml_cutoff_days: float | None = None,
+    dml_n_harmonics: int | None = None,
+    method: str | None = None,
+    n_strata: int | None = None,
+    unc_method: str | None = None,
+    ci_method: str | None = None,
+    block_length: int | None = None,
+    **kwargs: Any,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run the ensemble uncertainty pipeline across ``n_models`` replicates."""
     if target is None and config is None:
@@ -511,18 +761,26 @@ def do_all_unc(
         raise ValueError("`weighted_method` must be 'r2', 'rmse', 'inv_mse', or 'uniform'.")
     unc_mode = str(_cfg.unc_method or "legacy").lower()
     if unc_mode not in {"legacy", "block_bootstrap", "crossfit_ensemble"}:
-        raise ValueError("`unc_method` must be 'legacy', 'block_bootstrap', or 'crossfit_ensemble'.")
+        raise ValueError(
+            "`unc_method` must be 'legacy', 'block_bootstrap', or 'crossfit_ensemble'."
+        )
     ci_mode = str(_cfg.ci_method or "quantile").lower()
     if ci_mode not in {"quantile", "student_t"}:
         raise ValueError("`ci_method` must be 'quantile' or 'student_t'.")
     _validate_engine_options(_cfg)
     if _cfg.normalise_method == "dml" and unc_mode != "legacy":
-        raise ConfigError("`normalise_method='dml'` is available through the 'legacy' ensemble (which repeats do_all) only.")
+        raise ConfigError(
+            "`normalise_method='dml'` is available through the 'legacy' ensemble (which repeats do_all) only."
+        )
     if not (0.0 < float(_cfg.confidence_level) < 1.0):
         raise ValueError("`confidence_level` must be strictly between 0 and 1.")
 
     _cfg.n_samples = resolve_n_samples(_cfg.n_samples, _cfg.backend)
-    seeds = np.random.default_rng(_cfg.seed).choice(1_000_001, size=_cfg.n_models, replace=False).tolist()
+    seeds = (
+        np.random.default_rng(_cfg.seed)
+        .choice(1_000_001, size=_cfg.n_models, replace=False)
+        .tolist()
+    )
     series_list: list[pd.DataFrame] = []
     stats_list: list[pd.DataFrame] = []
     observed_ref: pd.Series | None = None
@@ -547,39 +805,84 @@ def do_all_unc(
         if not _cfg.covariates:
             raise ValueError("covariates must be provided for `unc_method='block_bootstrap'`.")
         df_base = prepare_data(
-            df, target=_cfg.target_cols[0], covariates=_cfg.covariates, dropna=True,
-            split_method="ts", train_fraction=1.0, seed=_cfg.seed, impute="none",
+            df,
+            target=_cfg.target_cols[0],
+            covariates=_cfg.covariates,
+            dropna=True,
+            split_method="ts",
+            train_fraction=1.0,
+            seed=_cfg.seed,
+            impute="none",
         ).drop(columns=["set"])
         n = len(df_base)
-        b_len = max(1, min(int(_cfg.block_length) if _cfg.block_length is not None else max(24, min(168, max(1, n // 10))), n))
+        b_len = max(
+            1,
+            min(
+                int(_cfg.block_length)
+                if _cfg.block_length is not None
+                else max(24, min(168, max(1, n // 10))),
+                n,
+            ),
+        )
         cov_list = list(_cfg.covariates)
         norm_kw = _common_norm_kwargs(_cfg, include_outputs=False)
         for i, s in enumerate(seeds, start=1):
-            (log.info if _cfg.verbose else log.debug)("do_all_unc [block_bootstrap]: member %d/%d (seed=%d) %s", i, _cfg.n_models, s, _progress_str(i, _cfg.n_models, t0))
+            (log.info if _cfg.verbose else log.debug)(
+                "do_all_unc [block_bootstrap]: member %d/%d (seed=%d) %s",
+                i,
+                _cfg.n_models,
+                s,
+                _progress_str(i, _cfg.n_models, t0),
+            )
             starts = np.random.default_rng(int(s)).integers(0, n, size=int(np.ceil(n / b_len)))
             boot_idx = np.concatenate([(st + np.arange(b_len)) % n for st in starts])[:n]
             oob_mask = np.ones(n, dtype=bool)
             oob_mask[np.unique(boot_idx)] = False
-            combined = pd.concat([df_base.iloc[boot_idx].assign(set="training"), df_base.assign(set="testing")], ignore_index=True)
-            imputed = impute_values(combined, dropna=False, strategy="train_median" if _cfg.impute == "median" else _cfg.impute, max_gap=_cfg.max_gap)
+            combined = pd.concat(
+                [df_base.iloc[boot_idx].assign(set="training"), df_base.assign(set="testing")],
+                ignore_index=True,
+            )
+            imputed = impute_values(
+                combined,
+                dropna=False,
+                strategy="train_median" if _cfg.impute == "median" else _cfg.impute,
+                max_gap=_cfg.max_gap,
+            )
             df_boot_tr = imputed.iloc[:n].copy().reset_index(drop=True)
             df_eval_i = imputed.iloc[n:].copy().reset_index(drop=True)
             df_eval_i["set"] = np.where(oob_mask, "testing", "in_bag")
             if _cfg.log_transform:
                 df_boot_tr, df_eval_i = log1p_target(df_boot_tr), log1p_target(df_eval_i)
             model_i = train_model(
-                df=df_boot_tr, target="value", backend=_cfg.backend, covariates=cov_list,
-                model_config=_cfg.model_config, seed=int(s), verbose=_cfg.verbose and i == 1, n_cores=_cfg.n_cores, cache=_cfg.cache,
+                df=df_boot_tr,
+                target="value",
+                backend=_cfg.backend,
+                covariates=cov_list,
+                model_config=_cfg.model_config,
+                seed=int(s),
+                verbose=_cfg.verbose and i == 1,
+                n_cores=_cfg.n_cores,
+                cache=_cfg.cache,
             )
             out_i = normalise(
-                df=df_eval_i, model=model_i, covariates=cov_list, aggregate=True, seed=int(_cfg.seed),
-                verbose=False, smearing_factor=_cfg.smearing_factor, paired=_cfg.paired, **norm_kw,
+                df=df_eval_i,
+                model=model_i,
+                covariates=cov_list,
+                aggregate=True,
+                seed=int(_cfg.seed),
+                verbose=False,
+                smearing_factor=_cfg.smearing_factor,
+                paired=_cfg.paired,
+                **norm_kw,
             )
             _record(out_i, int(s))
             try:
                 st = _stats_for_member(
-                    df_eval_i if bool(oob_mask.any()) else df_eval_i.assign(set="testing"), model_i,
-                    log_transform=bool(_cfg.log_transform), back_transform=_cfg.back_transform, seed_val=int(s),
+                    df_eval_i if bool(oob_mask.any()) else df_eval_i.assign(set="testing"),
+                    model_i,
+                    log_transform=bool(_cfg.log_transform),
+                    back_transform=_cfg.back_transform,
+                    seed_val=int(s),
                 )
                 if st is not None:
                     stats_list.append(st)
@@ -590,29 +893,73 @@ def do_all_unc(
         if not _cfg.covariates:
             raise ValueError("covariates must be provided for `unc_method='crossfit_ensemble'`.")
         for i, s in enumerate(seeds, start=1):
-            (log.info if _cfg.verbose else log.debug)("do_all_unc [crossfit_ensemble]: member %d/%d (seed=%d) %s", i, _cfg.n_models, s, _progress_str(i, _cfg.n_models, t0))
-            cf_i = crossfit_normalise(df, **_cf_dml_kwargs(_cfg, seed=int(s), verbose=_cfg.verbose and i == 1, include_outputs=False))
+            (log.info if _cfg.verbose else log.debug)(
+                "do_all_unc [crossfit_ensemble]: member %d/%d (seed=%d) %s",
+                i,
+                _cfg.n_models,
+                s,
+                _progress_str(i, _cfg.n_models, t0),
+            )
+            cf_i = crossfit_normalise(
+                df,
+                **_cf_dml_kwargs(
+                    _cfg, seed=int(s), verbose=_cfg.verbose and i == 1, include_outputs=False
+                ),
+            )
             _record(cf_i.normalised, int(s))
             _append_cf_stats(cf_i, int(s))
     else:
         is_chronos = is_chronos_backend(_cfg.backend)
         shared_chronos: object | None = None
-        skip_single = {"return_quantiles", "return_mc_se", "verbose", "seed", "model_config", "aggregate"}
-        base_single_kw = {f.name: getattr(_cfg, f.name) for f in fields(SingleConfig) if f.name not in skip_single}
+        skip_single = {
+            "return_quantiles",
+            "return_mc_se",
+            "verbose",
+            "seed",
+            "model_config",
+            "aggregate",
+        }
+        base_single_kw = {
+            f.name: getattr(_cfg, f.name) for f in fields(SingleConfig) if f.name not in skip_single
+        }
         for i, s in enumerate(seeds, start=1):
-            (log.info if _cfg.verbose else log.debug)("do_all_unc: running model %d/%d (seed=%d) %s", i, _cfg.n_models, s, _progress_str(i, _cfg.n_models, t0))
-            mc_i = {**(_cfg.model_config or {}), "estimator": shared_chronos} if (is_chronos and shared_chronos is not None) else _cfg.model_config
-            out_i, model_i, df_prep_i = do_all(df=df, **base_single_kw, model_config=mc_i, seed=int(s), aggregate=True)
+            (log.info if _cfg.verbose else log.debug)(
+                "do_all_unc: running model %d/%d (seed=%d) %s",
+                i,
+                _cfg.n_models,
+                s,
+                _progress_str(i, _cfg.n_models, t0),
+            )
+            mc_i = (
+                {**(_cfg.model_config or {}), "estimator": shared_chronos}
+                if (is_chronos and shared_chronos is not None)
+                else _cfg.model_config
+            )
+            out_i, model_i, df_prep_i = do_all(
+                df=df, **base_single_kw, model_config=mc_i, seed=int(s), aggregate=True
+            )
             if is_chronos and shared_chronos is None:
                 shared_chronos = model_i
             _record(out_i, int(s))
             if is_chronos:
-                stats_list.append(pd.DataFrame([{"seed": int(s), "backend": CHRONOS_BACKEND, "n_samples": _cfg.n_samples}]))
+                stats_list.append(
+                    pd.DataFrame(
+                        [{"seed": int(s), "backend": CHRONOS_BACKEND, "n_samples": _cfg.n_samples}]
+                    )
+                )
                 continue
             try:
                 if isinstance(model_i, CrossFitNormaliseResult):
                     _append_cf_stats(model_i, int(s))
-                elif (st := _stats_for_member(df_prep_i, model_i, log_transform=bool(_cfg.log_transform), back_transform=_cfg.back_transform, seed_val=int(s))) is not None:
+                elif (
+                    st := _stats_for_member(
+                        df_prep_i,
+                        model_i,
+                        log_transform=bool(_cfg.log_transform),
+                        back_transform=_cfg.back_transform,
+                        seed_val=int(s),
+                    )
+                ) is not None:
                     stats_list.append(st)
             except Exception as e:
                 log.warning("Failed to compute metrics for seed %d: %s", s, e)
@@ -631,12 +978,19 @@ def do_all_unc(
     if ci_mode == "student_t":
         from scipy.stats import t as student_t
 
-        half = float(student_t.ppf(1.0 - alpha, df=max(len(pred_cols) - 1, 1))) * out["std"].to_numpy(dtype=float)
+        half = float(student_t.ppf(1.0 - alpha, df=max(len(pred_cols) - 1, 1))) * out[
+            "std"
+        ].to_numpy(dtype=float)
         mean_arr = out["mean"].to_numpy(dtype=float)
-        out["lower_bound"] = np.maximum(mean_arr - half, 0.0) if _cfg.log_transform else mean_arr - half
+        out["lower_bound"] = (
+            np.maximum(mean_arr - half, 0.0) if _cfg.log_transform else mean_arr - half
+        )
         out["upper_bound"] = mean_arr + half
     else:
-        out["lower_bound"], out["upper_bound"] = P.quantile(alpha, axis=1), P.quantile(1.0 - alpha, axis=1)
+        out["lower_bound"], out["upper_bound"] = (
+            P.quantile(alpha, axis=1),
+            P.quantile(1.0 - alpha, axis=1),
+        )
 
     def _pick_metric(df_in: pd.DataFrame, names: list[str]) -> float | None:
         frame = df_in
@@ -654,10 +1008,18 @@ def do_all_unc(
         return None
 
     perf_rows = [
-        {"seed": int(si["seed"].iloc[0]), "r2": _pick_metric(si, ["r2", "R2", "r_squared", "R2_score"]), "rmse": _pick_metric(si, ["rmse", "RMSE", "root_mean_squared_error"])}
+        {
+            "seed": int(si["seed"].iloc[0]),
+            "r2": _pick_metric(si, ["r2", "R2", "r_squared", "R2_score"]),
+            "rmse": _pick_metric(si, ["rmse", "RMSE", "root_mean_squared_error"]),
+        }
         for si in stats_list
     ]
-    perf_df = pd.DataFrame(perf_rows).set_index("seed") if perf_rows else pd.DataFrame(columns=["r2", "rmse"])
+    perf_df = (
+        pd.DataFrame(perf_rows).set_index("seed")
+        if perf_rows
+        else pd.DataFrame(columns=["r2", "rmse"])
+    )
 
     def _parse_seed(col: str) -> int | None:
         try:
@@ -666,7 +1028,7 @@ def do_all_unc(
             return None
 
     seeds_in_P = [_parse_seed(c) for c in pred_cols]
-    scores = np.zeros(len(seeds_in_P), dtype=float)
+    scores: np.ndarray = np.zeros(len(seeds_in_P), dtype=float)
     if weighted_method == "uniform":
         scores[:] = 1.0
     elif not perf_df.empty:
@@ -677,12 +1039,22 @@ def do_all_unc(
                 scores[i] = max(float(cast(Any, r2_v)), 0.0)
             elif weighted_method != "r2" and pd.notna(rm_v := perf_df.loc[s_val, "rmse"]):
                 rm = float(cast(Any, rm_v))
-                scores[i] = 1.0 / (rm * rm + 1e-9) if weighted_method == "inv_mse" else 1.0 / (rm + 1e-9)
+                scores[i] = (
+                    1.0 / (rm * rm + 1e-9) if weighted_method == "inv_mse" else 1.0 / (rm + 1e-9)
+                )
 
     scores = np.where(np.isfinite(scores) & (scores > 0), scores, 0.0)
-    w = scores / scores.sum() if scores.sum() > 0 else (np.full(len(pred_cols), 1.0 / len(pred_cols)) if pred_cols else np.array([]))
+    w = (
+        scores / scores.sum()
+        if scores.sum() > 0
+        else (np.full(len(pred_cols), 1.0 / len(pred_cols)) if pred_cols else np.array([]))
+    )
     out["weighted"] = (P.values * w[np.newaxis, :]).sum(axis=1) if pred_cols else np.nan
     mod_stats = pd.concat(stats_list, ignore_index=True) if stats_list else pd.DataFrame()
     if not mod_stats.empty and "seed" in mod_stats.columns:
-        mod_stats["weight"] = mod_stats["seed"].map({s: float(w[i]) for i, s in enumerate(seeds_in_P) if i < len(w)}).astype(float)
+        mod_stats["weight"] = (
+            mod_stats["seed"]
+            .map({s: float(w[i]) for i, s in enumerate(seeds_in_P) if i < len(w)})
+            .astype(float)
+        )
     return out, mod_stats

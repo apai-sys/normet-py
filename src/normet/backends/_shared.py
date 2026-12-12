@@ -45,10 +45,14 @@ def resolve_sample_weight(
     if isinstance(sample_weight, str):
         if sample_weight not in df_sub.columns:
             raise ValueError(f"sample_weight column {sample_weight!r} not found in DataFrame.")
-        arr: npt.NDArray[np.float64] = pd.to_numeric(df_sub[sample_weight], errors="coerce").to_numpy(dtype=float)
+        arr: npt.NDArray[np.float64] = pd.to_numeric(
+            df_sub[sample_weight], errors="coerce"
+        ).to_numpy(dtype=float)
     elif isinstance(sample_weight, pd.Series) and len(sample_weight) == len(df_full):
         if sample_weight.index.equals(df_full.index):
-            arr = pd.to_numeric(sample_weight.loc[df_sub.index], errors="coerce").to_numpy(dtype=float)
+            arr = pd.to_numeric(sample_weight.loc[df_sub.index], errors="coerce").to_numpy(
+                dtype=float
+            )
         else:
             raw_s = pd.to_numeric(sample_weight, errors="coerce").to_numpy(dtype=float)
             arr = raw_s[train_mask] if train_mask is not None else raw_s
@@ -67,7 +71,8 @@ def resolve_sample_weight(
         bad = ~np.isfinite(arr)
         warnings.warn(
             f"{int(np.sum(bad))} non-finite `sample_weight` value(s) were dropped (given weight 0).",
-            UserWarning, stacklevel=2,
+            UserWarning,
+            stacklevel=2,
         )
         arr = np.where(bad, 0.0, arr)
     if np.any(arr < 0.0):
@@ -83,7 +88,9 @@ def prepare_training_frame(
 ) -> tuple[list[str], pd.DataFrame, pd.DataFrame, np.ndarray]:
     """Validate covariates/target and extract the training subset and boolean mask."""
     if variables is not None:
-        warnings.warn("`variables` is deprecated, use `covariates` instead.", DeprecationWarning, stacklevel=3)
+        warnings.warn(
+            "`variables` is deprecated, use `covariates` instead.", DeprecationWarning, stacklevel=3
+        )
         if covariates is None:
             covariates = variables
     if not covariates:
@@ -136,7 +143,9 @@ def resolve_model_file(path: str | Path, filename: str | None, label: str) -> Pa
         if not target.exists():
             raise FileNotFoundError(f"Specified model file not found: {target}")
         return target
-    candidates = [f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in {".joblib", ".pkl"}]
+    candidates = [
+        f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in {".joblib", ".pkl"}
+    ]
     if not candidates:
         raise FileNotFoundError(f"No {label} model files (.joblib/.pkl) found under '{folder}'.")
     return max(candidates, key=lambda f: f.stat().st_mtime)

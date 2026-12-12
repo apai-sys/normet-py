@@ -13,8 +13,15 @@ from .logging import get_logger
 
 log = get_logger(__name__)
 __all__ = [
-    "prepare_data", "process_date", "check_data", "impute_values", "add_date_variables",
-    "split_into_sets", "log1p_target", "expm1_columns", "compute_duan_smearing",
+    "prepare_data",
+    "process_date",
+    "check_data",
+    "impute_values",
+    "add_date_variables",
+    "split_into_sets",
+    "log1p_target",
+    "expm1_columns",
+    "compute_duan_smearing",
 ]
 
 _SET_LABELS = np.array(["training", "testing", "embargo"], dtype=object)
@@ -40,9 +47,15 @@ def prepare_data(
 ) -> pd.DataFrame:
     """Clean, validate, add date features, split, and impute an air-quality DataFrame."""
     if deduplicate not in {None, "mean", "first", "last", "raise"}:
-        raise ValueError(f"Unknown `deduplicate` mode {deduplicate!r}; expected None or 'mean'/'first'/'last'/'raise'.")
-    log.debug("Preparing data with split_method=%s, train_fraction=%.3f", split_method, train_fraction)
-    df_out = df.pipe(process_date).pipe(check_data, covariates=covariates, target=target, strict_covariates=strict_covariates)
+        raise ValueError(
+            f"Unknown `deduplicate` mode {deduplicate!r}; expected None or 'mean'/'first'/'last'/'raise'."
+        )
+    log.debug(
+        "Preparing data with split_method=%s, train_fraction=%.3f", split_method, train_fraction
+    )
+    df_out = df.pipe(process_date).pipe(
+        check_data, covariates=covariates, target=target, strict_covariates=strict_covariates
+    )
     if dropna and "value" in df_out.columns and bool(df_out["value"].isna().any()):
         before = len(df_out)
         df_out = df_out.dropna(subset=["value"]).reset_index(drop=True)
@@ -53,18 +66,38 @@ def prepare_data(
         if deduplicate == "raise":
             raise ValueError(f"Found {n_dup} duplicate timestamp(s) in `date`.")
         if deduplicate in ("first", "last"):
-            df_out = df_out.drop_duplicates(subset=["date"], keep=deduplicate).reset_index(drop=True)
+            df_out = df_out.drop_duplicates(
+                subset=["date"], keep="first" if deduplicate == "first" else "last"
+            ).reset_index(drop=True)
         elif deduplicate == "mean":
             orig_cols = list(df_out.columns)
             num_cols = set(df_out.select_dtypes(include=[np.number]).columns) - {"date"}
             agg_spec = {c: ("mean" if c in num_cols else "first") for c in orig_cols if c != "date"}
             df_out = df_out.groupby("date", as_index=False, sort=True).agg(agg_spec)[orig_cols]
         else:
-            log.warning("Detected %d duplicate timestamp(s) in `date`; consider passing `deduplicate='mean'`.", n_dup)
+            log.warning(
+                "Detected %d duplicate timestamp(s) in `date`; consider passing `deduplicate='mean'`.",
+                n_dup,
+            )
     df_out = (
         add_date_variables(df_out, local_time=local_time, _copy=False)
-        .pipe(split_into_sets, split_method=split_method, train_fraction=train_fraction, seed=seed, embargo=embargo, _copy=False)
-        .pipe(impute_values, dropna=False, strategy=impute, max_gap=max_gap, circular_cols=circular_cols, within_split=split_method != "random", _copy=False)
+        .pipe(
+            split_into_sets,
+            split_method=split_method,
+            train_fraction=train_fraction,
+            seed=seed,
+            embargo=embargo,
+            _copy=False,
+        )
+        .pipe(
+            impute_values,
+            dropna=False,
+            strategy=impute,
+            max_gap=max_gap,
+            circular_cols=circular_cols,
+            within_split=split_method != "random",
+            _copy=False,
+        )
     )
     if not _has_clean_range_index(df_out):
         df_out = df_out.reset_index(drop=True)
@@ -75,7 +108,9 @@ def prepare_data(
 def _coerce_datetime(values: pd.Series) -> pd.Series | None:
     try:
         with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", ".*parsing datetimes with mixed time zones", FutureWarning)
+            warnings.filterwarnings(
+                "ignore", ".*parsing datetimes with mixed time zones", FutureWarning
+            )
             out = pd.to_datetime(values, errors="raise", utc=False)
     except (ValueError, TypeError, OverflowError):
         out = None
@@ -94,7 +129,10 @@ def process_date(df: pd.DataFrame) -> pd.DataFrame:
     time_cols = list(df.select_dtypes(include=["datetime64[ns]", "datetimetz"]).columns)
     if not time_cols:
         priority = {"date": 0, "datetime": 1, "timestamp": 2, "time": 3}
-        for c in sorted((c for c in df.columns if str(c).lower() in priority), key=lambda c: priority[str(c).lower()]):
+        for c in sorted(
+            (c for c in df.columns if str(c).lower() in priority),
+            key=lambda c: priority[str(c).lower()],
+        ):
             if (coerced := _coerce_datetime(df[c])) is not None:
                 df = df.copy()
                 df[c] = coerced
@@ -163,7 +201,10 @@ def _interp_segment_1d(vals: np.ndarray, *, max_gap: int | None, is_circular: bo
         sin_ok, cos_ok = ~np.isnan(sin_v), ~np.isnan(cos_v)
         if not (sin_ok.any() and cos_ok.any()):
             return out_vals
-        sin_r, cos_r = np.interp(idx, idx[sin_ok], sin_v[sin_ok]), np.interp(idx, idx[cos_ok], cos_v[cos_ok])
+        sin_r, cos_r = (
+            np.interp(idx, idx[sin_ok], sin_v[sin_ok]),
+            np.interp(idx, idx[cos_ok], cos_v[cos_ok]),
+        )
         ok = elig & np.isfinite(sin_r) & np.isfinite(cos_r) & (np.hypot(sin_r, cos_r) > 1e-12)
         out_vals[ok] = np.rad2deg(np.arctan2(sin_r[ok], cos_r[ok])) % 360.0
     else:
@@ -174,7 +215,12 @@ def _interp_segment_1d(vals: np.ndarray, *, max_gap: int | None, is_circular: bo
 
 
 def _has_clean_range_index(df: pd.DataFrame) -> bool:
-    return isinstance(df.index, pd.RangeIndex) and df.index.start == 0 and df.index.step == 1 and df.index.stop == len(df)
+    return (
+        isinstance(df.index, pd.RangeIndex)
+        and df.index.start == 0
+        and df.index.step == 1
+        and df.index.stop == len(df)
+    )
 
 
 def _contiguous_runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -182,7 +228,10 @@ def _contiguous_runs(mask: np.ndarray) -> list[tuple[int, int]]:
     if m.size == 0 or not bool(m.any()):
         return []
     edges = np.diff(np.concatenate(([0], m.view(np.int8), [0])))
-    return [(int(s), int(e)) for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)]
+    return [
+        (int(s), int(e))
+        for s, e in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)
+    ]
 
 
 def _sorted_group_positions(keys: np.ndarray) -> list[np.ndarray]:
@@ -193,8 +242,14 @@ def _sorted_group_positions(keys: np.ndarray) -> list[np.ndarray]:
     change = np.flatnonzero(key_arr[1:] != key_arr[:-1]) + 1
     starts, stops = np.r_[0, change], np.r_[change, n]
     if np.unique(key_arr[starts]).size == starts.size:
-        return [np.arange(int(starts[i]), int(stops[i]), dtype=np.intp) for i in np.argsort(key_arr[starts], kind="stable")]
-    return [grp.to_numpy() for _, grp in pd.Series(np.arange(n, dtype=np.intp)).groupby(key_arr, sort=True)]
+        return [
+            np.arange(int(starts[i]), int(stops[i]), dtype=np.intp)
+            for i in np.argsort(key_arr[starts], kind="stable")
+        ]
+    return [
+        grp.to_numpy()
+        for _, grp in pd.Series(np.arange(n, dtype=np.intp)).groupby(key_arr, sort=True)
+    ]
 
 
 def _fill_numeric_median(out: pd.DataFrame, col: str, ref_mask: np.ndarray) -> None:
@@ -225,7 +280,9 @@ def impute_values(
     """Impute or drop missing values using ``median``, ``train_median``, ``time_interp``, or ``none``."""
     valid = {"median", "train_median", "time_interp", "none"}
     if strategy not in valid:
-        raise ValueError(f"Unknown `impute` strategy {strategy!r}; expected one of {sorted(valid)}.")
+        raise ValueError(
+            f"Unknown `impute` strategy {strategy!r}; expected one of {sorted(valid)}."
+        )
     if max_gap is not None and int(max_gap) < 0:
         raise ValueError(f"`max_gap` must be non-negative or None, got {max_gap!r}.")
 
@@ -239,27 +296,45 @@ def impute_values(
         return out
 
     has_train = "set" in out.columns and bool((out["set"] == "training").any())
-    ref_mask = (out["set"] == "training").to_numpy() if (has_train and strategy in ("train_median", "time_interp")) else np.ones(len(out), dtype=bool)
-    exclude_interp, circular_set = {"value", "date_unix", "day_julian", "hour"}, set(circular_cols or ())
+    ref_mask = (
+        (out["set"] == "training").to_numpy()
+        if (has_train and strategy in ("train_median", "time_interp"))
+        else np.ones(len(out), dtype=bool)
+    )
+    exclude_interp, circular_set = (
+        {"value", "date_unix", "day_julian", "hour"},
+        set(circular_cols or ()),
+    )
 
     if strategy == "time_interp" and (max_gap is None or int(max_gap) > 0):
         already_sorted = "date" not in out.columns or bool(out["date"].is_monotonic_increasing)
         order_idx = out.index if already_sorted else out["date"].sort_values(kind="stable").index
         limit_val = int(max_gap) if max_gap is not None else None
         if "set" in out.columns and within_split:
-            codes = pd.factorize(out["set"].to_numpy() if already_sorted else out.loc[order_idx, "set"].to_numpy(), sort=False)[0]
+            codes = pd.factorize(
+                out["set"].to_numpy() if already_sorted else out.loc[order_idx, "set"].to_numpy(),
+                sort=False,
+            )[0]
             change = np.flatnonzero(codes[1:] != codes[:-1]) + 1 if codes.size else np.empty(0, int)
-            segments = list(zip(np.r_[0, change].tolist(), np.r_[change, codes.size].tolist(), strict=True))
+            segments = list(
+                zip(np.r_[0, change].tolist(), np.r_[change, codes.size].tolist(), strict=True)
+            )
         else:
             segments = [(0, len(order_idx))]
         for col in out.select_dtypes(include=[np.number]).columns:
             if not out[col].isna().any() or col in exclude_interp:
                 continue
-            vals = out[col].to_numpy(dtype=float, copy=True) if already_sorted else out.loc[order_idx, col].astype(float).to_numpy(copy=True)
+            vals = (
+                out[col].to_numpy(dtype=float, copy=True)
+                if already_sorted
+                else out.loc[order_idx, col].astype(float).to_numpy(copy=True)
+            )
             is_circ = col in circular_set
             for start, stop in segments:
                 if stop - start >= 3:
-                    vals[start:stop] = _interp_segment_1d(vals[start:stop], max_gap=limit_val, is_circular=is_circ)
+                    vals[start:stop] = _interp_segment_1d(
+                        vals[start:stop], max_gap=limit_val, is_circular=is_circ
+                    )
             if already_sorted:
                 out[col] = vals
             else:
@@ -285,7 +360,9 @@ def impute_values(
     return out
 
 
-def add_date_variables(df: pd.DataFrame, *, local_time: bool = False, _copy: bool = True) -> pd.DataFrame:
+def add_date_variables(
+    df: pd.DataFrame, *, local_time: bool = False, _copy: bool = True
+) -> pd.DataFrame:
     """Add ``date_unix``, ``day_julian``, ``weekday`` (1=Mon..7=Sun), and ``hour`` columns."""
     out = df.copy() if _copy else df
     dt_in = pd.DatetimeIndex(out["date"])
@@ -315,7 +392,13 @@ def _mark_random_window_training(
 
 
 def split_into_sets(
-    df: pd.DataFrame, split_method: str, train_fraction: float, seed: int, *, embargo: int = 0, _copy: bool = True
+    df: pd.DataFrame,
+    split_method: str,
+    train_fraction: float,
+    seed: int,
+    *,
+    embargo: int = 0,
+    _copy: bool = True,
 ) -> pd.DataFrame:
     """Assign each row to ``training``, ``testing``, or ``embargo`` using ``split_method``."""
     emb = int(embargo)
@@ -350,8 +433,12 @@ def split_into_sets(
         elif train_fraction > 0.0:
             code[:] = 0
             blocks = np.array_split(np.arange(n, dtype=np.int64), min(n, max(4, min(10, n // 24))))
-            n_test = max(1, min(len(blocks) - 1, int(round((1.0 - float(train_fraction)) * len(blocks)))))
-            for bid in np.random.default_rng(seed).choice(len(blocks), size=n_test, replace=False).tolist():
+            n_test = max(
+                1, min(len(blocks) - 1, int(round((1.0 - float(train_fraction)) * len(blocks))))
+            )
+            for bid in (
+                np.random.default_rng(seed).choice(len(blocks), size=n_test, replace=False).tolist()
+            ):
                 code[blocks[bid]] = 1
     else:
         raise ValueError(f"Unknown split_method '{split_method}'.")
@@ -379,7 +466,8 @@ def split_into_sets(
                     f"`embargo={emb}` with split_method='random' purges {n - n_train - n_test} of {n} "
                     f"rows and leaves {n_train} for training; a contiguous split ('ts', 'blocked', 'month_ts') "
                     "purges only the block boundaries.",
-                    UserWarning, stacklevel=2,
+                    UserWarning,
+                    stacklevel=2,
                 )
     out["set"] = _SET_LABELS[code]
     return out
@@ -411,10 +499,19 @@ def expm1_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def compute_duan_smearing(y_true_log: np.ndarray | pd.Series, y_pred_log: np.ndarray | pd.Series) -> float:
+def compute_duan_smearing(
+    y_true_log: np.ndarray | pd.Series, y_pred_log: np.ndarray | pd.Series
+) -> float:
     """Compute Duan's (1983) nonparametric log-scale smearing factor ``mean(exp(r))``."""
-    y_t, y_p = np.asarray(y_true_log, dtype=float).reshape(-1), np.asarray(y_pred_log, dtype=float).reshape(-1)
+    y_t, y_p = (
+        np.asarray(y_true_log, dtype=float).reshape(-1),
+        np.asarray(y_pred_log, dtype=float).reshape(-1),
+    )
     if y_t.shape != y_p.shape:
-        raise ValueError(f"`y_true_log` and `y_pred_log` must have matching length ({y_t.size} vs {y_p.size}).")
+        raise ValueError(
+            f"`y_true_log` and `y_pred_log` must have matching length ({y_t.size} vs {y_p.size})."
+        )
     mask = np.isfinite(y_t) & np.isfinite(y_p)
-    return float(np.mean(np.exp(np.clip(y_t[mask] - y_p[mask], -50.0, 50.0)))) if np.any(mask) else 1.0
+    return (
+        float(np.mean(np.exp(np.clip(y_t[mask] - y_p[mask], -50.0, 50.0)))) if np.any(mask) else 1.0
+    )

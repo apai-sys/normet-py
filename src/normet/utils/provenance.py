@@ -101,7 +101,9 @@ def save_run(run: NormetRun, path: str | Path, *, compress: int = 3) -> dict[str
     p.parent.mkdir(parents=True, exist_ok=True)
     art, meta = p.with_suffix(".joblib"), p.with_suffix(".meta.json")
     joblib.dump(run, str(art), compress=compress)
-    meta.write_text(json.dumps(_coerce_json_safe(run.metadata), indent=2, sort_keys=True), encoding="utf-8")
+    meta.write_text(
+        json.dumps(_coerce_json_safe(run.metadata), indent=2, sort_keys=True), encoding="utf-8"
+    )
     log.info("Saved NormetRun → %s (+ %s)", art, meta.name)
     return {"artifact": str(art), "metadata": str(meta)}
 

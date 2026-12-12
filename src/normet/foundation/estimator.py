@@ -24,7 +24,9 @@ CHRONOS_BACKEND_ALIASES = ("chronos-2", "chronos-3")
 CHRONOS_DEFAULT_SAMPLES = 8
 
 _CHRONOS3_RAW_PREDICT_KWARGS: dict[str, Any] = {
-    "clip_nonnegative": False, "snap_integers": False, "nan_context_fallback": None,
+    "clip_nonnegative": False,
+    "snap_integers": False,
+    "nan_context_fallback": None,
 }
 _CALENDAR_ENCODERS: dict[str, Any] = {
     "hour_sin": lambda i: np.sin(2 * np.pi * i.hour / 24.0),
@@ -103,7 +105,10 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
             raise
         log.warning(
             "Could not load %s on the auto-selected device %r; falling back to the CPU. "
-            "Pass device= explicitly to see the original error.", model_name, device, exc_info=True,
+            "Pass device= explicitly to see the original error.",
+            model_name,
+            device,
+            exc_info=True,
         )
         return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
     if device == "mps" and _pipeline_family(pipe) == "chronos-3":
@@ -113,7 +118,10 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
                 "forecast raises 'Cannot convert a MPS Tensor to float64 dtype'. Use "
                 "device='cpu' or 'cuda' for a Chronos-3 checkpoint."
             )
-        log.warning("Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. Pass device='cpu' to silence this.", model_name)
+        log.warning(
+            "Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. Pass device='cpu' to silence this.",
+            model_name,
+        )
         return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
     return pipe, device
 
@@ -174,7 +182,11 @@ def _qname(q: float) -> str:
 
 
 def to_normet_frame(
-    df: pd.DataFrame, *, point_col: str, observed_col: str = "observed", quantile_cols: Mapping[float, str] | None = None,
+    df: pd.DataFrame,
+    *,
+    point_col: str,
+    observed_col: str = "observed",
+    quantile_cols: Mapping[float, str] | None = None,
 ) -> pd.DataFrame:
     """Rename a foundation-model result onto the ``observed/normalised/qNNN`` schema."""
     missing = [c for c in (observed_col, point_col) if c not in df.columns]
@@ -209,31 +221,42 @@ class CounterfactualResult:
         """Convert counterfactual time series to a unified DataFrame."""
         return pd.DataFrame(
             {
-                "observed": self.observed, "counterfactual_p50": self.counterfactual_p50,
-                "counterfactual_p10": self.counterfactual_p10, "counterfactual_p90": self.counterfactual_p90,
-                "impact_p50": self.absolute_impact_p50, "impact_pct_p50": self.relative_impact_pct_p50,
+                "observed": self.observed,
+                "counterfactual_p50": self.counterfactual_p50,
+                "counterfactual_p10": self.counterfactual_p10,
+                "counterfactual_p90": self.counterfactual_p90,
+                "impact_p50": self.absolute_impact_p50,
+                "impact_pct_p50": self.relative_impact_pct_p50,
             },
             index=self.observed.index,
         )
 
     def to_normet_frame(self) -> pd.DataFrame:
         """Return the projection on :func:`normet.normalise`'s schema."""
-        return to_normet_frame(self.to_dataframe(), point_col="counterfactual_p50", quantile_cols={0.1: "counterfactual_p10", 0.9: "counterfactual_p90"})
+        return to_normet_frame(
+            self.to_dataframe(),
+            point_col="counterfactual_p50",
+            quantile_cols={0.1: "counterfactual_p10", 0.9: "counterfactual_p90"},
+        )
 
     def to_scm_frame(self) -> pd.DataFrame:
         """Return the projection on :func:`normet.run_scm`'s panel-effect schema."""
         idx = self.observed.index
         return pd.DataFrame(
             {
-                "observed": self.observed.to_numpy(), "synthetic": self.counterfactual_p50.reindex(idx).to_numpy(),
+                "observed": self.observed.to_numpy(),
+                "synthetic": self.counterfactual_p50.reindex(idx).to_numpy(),
                 "effect": self.absolute_impact_p50.reindex(idx).to_numpy(),
-                "lower": self.counterfactual_p10.reindex(idx).to_numpy(), "upper": self.counterfactual_p90.reindex(idx).to_numpy(),
+                "lower": self.counterfactual_p10.reindex(idx).to_numpy(),
+                "upper": self.counterfactual_p90.reindex(idx).to_numpy(),
             },
             index=pd.Index(idx, name="date"),
         )
 
 
-def _prepare_roll_cov(context: pd.DataFrame, cols: Sequence[str], past_only_cols: Sequence[str]) -> pd.DataFrame:
+def _prepare_roll_cov(
+    context: pd.DataFrame, cols: Sequence[str], past_only_cols: Sequence[str]
+) -> pd.DataFrame:
     cov_hist = context[[*cols, *past_only_cols]].copy()
     for c in past_only_cols:
         if not _is_categorical(cov_hist[c]):
@@ -241,7 +264,9 @@ def _prepare_roll_cov(context: pd.DataFrame, cols: Sequence[str], past_only_cols
     return cov_hist
 
 
-def _append_step_cov(cov_hist: pd.DataFrame, future: pd.DataFrame, cols: Sequence[str], past_only_cols: Sequence[str]) -> pd.DataFrame:
+def _append_step_cov(
+    cov_hist: pd.DataFrame, future: pd.DataFrame, cols: Sequence[str], past_only_cols: Sequence[str]
+) -> pd.DataFrame:
     if not past_only_cols:
         return pd.concat([cov_hist, future[list(cols)]])
     step_cov = future[list(cols)].copy()
@@ -258,9 +283,16 @@ class ChronosEstimator:
     """Covariate-conditioned Chronos estimator for de-weathering and counterfactuals."""
 
     def __init__(
-        self, model_name: str = DEFAULT_MODEL, prediction_length: int = 168, context_length: int = 2048,
-        met_covariates: Sequence[str] | None = None, use_calendar: bool = True, device: str | None = None,
-        batch_size: int = 32, min_context_coverage: float = 0.25, past_only_covariates: Sequence[str] | None = None,
+        self,
+        model_name: str = DEFAULT_MODEL,
+        prediction_length: int = 168,
+        context_length: int = 2048,
+        met_covariates: Sequence[str] | None = None,
+        use_calendar: bool = True,
+        device: str | None = None,
+        batch_size: int = 32,
+        min_context_coverage: float = 0.25,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> None:
         if "chronos-t5" in model_name or "chronos-bolt" in model_name:
             raise ValueError(
@@ -271,7 +303,9 @@ class ChronosEstimator:
         self.prediction_length = int(prediction_length)
         self.context_length = int(context_length)
         self.met_covariates = list(met_covariates) if met_covariates is not None else None
-        self.past_only_covariates = list(past_only_covariates) if past_only_covariates is not None else None
+        self.past_only_covariates = (
+            list(past_only_covariates) if past_only_covariates is not None else None
+        )
         self.use_calendar = bool(use_calendar)
         self.device = device
         self.batch_size = max(1, int(batch_size))
@@ -301,7 +335,9 @@ class ChronosEstimator:
     def _q_index(self, q: float) -> int:
         return int(np.argmin(np.abs(self.quantile_levels - q)))
 
-    def _resolve_covariates(self, df: pd.DataFrame, target: str | Sequence[str], *, exclude: Sequence[str] = ()) -> list[str]:
+    def _resolve_covariates(
+        self, df: pd.DataFrame, target: str | Sequence[str], *, exclude: Sequence[str] = ()
+    ) -> list[str]:
         targets = {target} if isinstance(target, str) else set(target)
         excluded = set(self.past_only_covariates or ()) | set(exclude)
         if self.met_covariates is not None:
@@ -311,14 +347,23 @@ class ChronosEstimator:
             cols = list(self.met_covariates)
         else:
             cols = [
-                c for c in df.columns
-                if c not in targets and c not in excluded and c not in _CALENDAR_ENCODERS
+                c
+                for c in df.columns
+                if c not in targets
+                and c not in excluded
+                and c not in _CALENDAR_ENCODERS
                 and (pd.api.types.is_numeric_dtype(df[c]) or _is_categorical(df[c]))
             ]
-        return cols + [c for c in _CALENDAR_ENCODERS if c in df.columns] if self.use_calendar else cols
+        return (
+            cols + [c for c in _CALENDAR_ENCODERS if c in df.columns] if self.use_calendar else cols
+        )
 
     def _resolve_past_only_covariates(
-        self, df: pd.DataFrame, target: str | Sequence[str], future_cols: Sequence[str], past_only: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str | Sequence[str],
+        future_cols: Sequence[str],
+        past_only: Sequence[str] | None = None,
     ) -> list[str]:
         raw = list(past_only) if past_only is not None else list(self.past_only_covariates or ())
         if not raw:
@@ -337,10 +382,17 @@ class ChronosEstimator:
         return cols
 
     def _resolve_cols(
-        self, df: pd.DataFrame, target: str | Sequence[str],
-        covariates: Sequence[str] | None = None, past_only_covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str | Sequence[str],
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> tuple[list[str], list[str]]:
-        cols = list(covariates) if covariates is not None else self._resolve_covariates(df, target, exclude=past_only_covariates or ())
+        cols = (
+            list(covariates)
+            if covariates is not None
+            else self._resolve_covariates(df, target, exclude=past_only_covariates or ())
+        )
         return cols, self._resolve_past_only_covariates(df, target, cols, past_only_covariates)
 
     @staticmethod
@@ -348,16 +400,36 @@ class ChronosEstimator:
         return np.nan_to_num(np.asarray(a, dtype=np.float32), nan=fill, posinf=fill, neginf=fill)
 
     def _make_input(
-        self, target_hist: np.ndarray, past: pd.DataFrame, future: pd.DataFrame,
-        cols: Sequence[str], past_only_cols: Sequence[str] = (),
+        self,
+        target_hist: np.ndarray,
+        past: pd.DataFrame,
+        future: pd.DataFrame,
+        cols: Sequence[str],
+        past_only_cols: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Build one ``predict`` input dict with cleaned numeric and raw object categorical covariates."""
         all_past = list(dict.fromkeys([*cols, *past_only_cols]))
         numeric = [c for c in all_past if not _is_categorical(past[c])]
-        fills = {c: float(np.nanmean(past[c])) if np.isfinite(past[c]).any() else 0.0 for c in numeric}
-        past_cov = {c: _as_category_values(past[c]) if _is_categorical(past[c]) else self._clean(past[c].to_numpy(), fills[c]) for c in all_past}
-        future_cov = {c: _as_category_values(future[c]) if _is_categorical(past[c]) else self._clean(future[c].to_numpy(), fills[c]) for c in cols}
-        return {"target": np.asarray(target_hist, dtype=np.float32), "past_covariates": past_cov, "future_covariates": future_cov}
+        fills = {
+            c: float(np.nanmean(past[c])) if np.isfinite(past[c]).any() else 0.0 for c in numeric
+        }
+        past_cov = {
+            c: _as_category_values(past[c])
+            if _is_categorical(past[c])
+            else self._clean(past[c].to_numpy(), fills[c])
+            for c in all_past
+        }
+        future_cov = {
+            c: _as_category_values(future[c])
+            if _is_categorical(past[c])
+            else self._clean(future[c].to_numpy(), fills[c])
+            for c in cols
+        }
+        return {
+            "target": np.asarray(target_hist, dtype=np.float32),
+            "past_covariates": past_cov,
+            "future_covariates": future_cov,
+        }
 
     @staticmethod
     def _check_index(index: pd.Index) -> None:
@@ -377,14 +449,19 @@ class ChronosEstimator:
                 calendar = None
             if calendar is not None:
                 return
-            gaps, worst = int((steps != steps.min()).sum()), pd.Timedelta(int(steps.max())).total_seconds() / 3600.0
+            gaps, worst = (
+                int((steps != steps.min()).sum()),
+                pd.Timedelta(int(steps.max())).total_seconds() / 3600.0,
+            )
             raise IrregularIndexError(
                 f"time index is not uniformly spaced ({gaps} irregular steps, largest {worst:.0f} h); "
                 "Chronos reads position as time, so gaps shift the series against its calendar covariates. "
                 "Pass the frame through normet.foundation.estimator.to_regular_index first."
             )
         if not bool(np.all(steps > 0)):
-            raise IrregularIndexError("time index has duplicate timestamps; Chronos reads position as time, so a repeated hour is read as the next hour.")
+            raise IrregularIndexError(
+                "time index has duplicate timestamps; Chronos reads position as time, so a repeated hour is read as the next hour."
+            )
 
     @staticmethod
     def _context_coverage(target_hist: np.ndarray) -> float:
@@ -398,8 +475,15 @@ class ChronosEstimator:
                 "projecting from it would return a forecast scaled to missing data"
             )
 
-    def _blocks_without_context(self, target: np.ndarray, spans: Sequence[tuple[int, int]], what: str) -> set[tuple[int, int]]:
-        skipped = {(s, e) for s, e in spans if self._context_coverage(target[max(0, s - self.context_length) : s]) < self.min_context_coverage}
+    def _blocks_without_context(
+        self, target: np.ndarray, spans: Sequence[tuple[int, int]], what: str
+    ) -> set[tuple[int, int]]:
+        skipped = {
+            (s, e)
+            for s, e in spans
+            if self._context_coverage(target[max(0, s - self.context_length) : s])
+            < self.min_context_coverage
+        }
         if skipped and len(skipped) == len(spans):
             raise InsufficientContextError(
                 f"no {what} block has {100 * self.min_context_coverage:.0f}% of its "
@@ -409,33 +493,57 @@ class ChronosEstimator:
             log.warning(
                 "%d of %d %s blocks (%d rows) have less than %.0f%% of their %d-h context "
                 "observed and are left NaN rather than projected from missing data.",
-                len(skipped), len(spans), what, sum(e - s for s, e in skipped), 100 * self.min_context_coverage, self.context_length,
+                len(skipped),
+                len(spans),
+                what,
+                sum(e - s for s, e in skipped),
+                100 * self.min_context_coverage,
+                self.context_length,
             )
         return skipped
 
     def _forecast_block(
-        self, target_hist: np.ndarray, past: pd.DataFrame, future: pd.DataFrame, cols: Sequence[str], past_only_cols: Sequence[str] = (),
+        self,
+        target_hist: np.ndarray,
+        past: pd.DataFrame,
+        future: pd.DataFrame,
+        cols: Sequence[str],
+        past_only_cols: Sequence[str] = (),
     ) -> np.ndarray:
         if past_only_cols:
-            return self._forecast_blocks([(target_hist, past, future)], cols, len(future), past_only_cols=past_only_cols)[0]
+            return self._forecast_blocks(
+                [(target_hist, past, future)], cols, len(future), past_only_cols=past_only_cols
+            )[0]
         return self._forecast_blocks([(target_hist, past, future)], cols, len(future))[0]
 
     def _forecast_blocks(
-        self, items: Sequence[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]], cols: Sequence[str],
-        horizon: int, past_only_cols: Sequence[str] = (), cross_learning: bool = False,
+        self,
+        items: Sequence[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]],
+        cols: Sequence[str],
+        horizon: int,
+        past_only_cols: Sequence[str] = (),
+        cross_learning: bool = False,
     ) -> np.ndarray:
         """Batched forward passes returning ``(len(items), n_quantiles, horizon)``."""
         inputs = []
         for hist, past, future in items:
             self._check_context(hist)
             inputs.append(self._make_input(hist, past, future, cols, past_only_cols=past_only_cols))
-        raw = self._predict_raw(inputs, horizon, cross_learning=True) if cross_learning else self._predict_raw(inputs, horizon)
+        raw = (
+            self._predict_raw(inputs, horizon, cross_learning=True)
+            if cross_learning
+            else self._predict_raw(inputs, horizon)
+        )
         if len(raw) != len(items):
             raise RuntimeError(f"pipeline returned {len(raw)} forecasts for {len(items)} inputs")
         return np.stack([block[0] for block in raw])
 
     def _predict_raw(
-        self, inputs: Sequence[dict[str, Any]], horizon: int, cross_learning: bool = False, **predict_kwargs: Any,
+        self,
+        inputs: Sequence[dict[str, Any]],
+        horizon: int,
+        cross_learning: bool = False,
+        **predict_kwargs: Any,
     ) -> list[np.ndarray]:
         """Single dispatch point for ``pipeline.predict`` returning ``(n_variates, n_quantiles, horizon)`` blocks."""
         pipe = self._load_pipeline()
@@ -446,7 +554,12 @@ class ChronosEstimator:
         for s in range(0, len(inputs), self.batch_size):
             chunk = list(inputs[s : s + self.batch_size])
             preds = (
-                pipe.predict(chunk, prediction_length=horizon, cross_learning=cross_learning, **predict_kwargs)
+                pipe.predict(
+                    chunk,
+                    prediction_length=horizon,
+                    cross_learning=cross_learning,
+                    **predict_kwargs,
+                )
                 if predict_kwargs
                 else pipe.predict(chunk, prediction_length=horizon, cross_learning=cross_learning)
             )
@@ -454,17 +567,30 @@ class ChronosEstimator:
         return out
 
     def _predict_single_mv(
-        self, stacked: np.ndarray, past: pd.DataFrame, future: pd.DataFrame,
-        cols: Sequence[str], past_only_cols: Sequence[str], horizon: int, n_targets: int, **predict_kwargs: Any,
+        self,
+        stacked: np.ndarray,
+        past: pd.DataFrame,
+        future: pd.DataFrame,
+        cols: Sequence[str],
+        past_only_cols: Sequence[str],
+        horizon: int,
+        n_targets: int,
+        **predict_kwargs: Any,
     ) -> np.ndarray:
         for row in stacked:
             self._check_context(row)
-        raw = self._predict_raw([self._make_input(stacked, past, future, cols, past_only_cols=past_only_cols)], horizon, **predict_kwargs)
+        raw = self._predict_raw(
+            [self._make_input(stacked, past, future, cols, past_only_cols=past_only_cols)],
+            horizon,
+            **predict_kwargs,
+        )
         if len(raw) != 1:
             raise RuntimeError(f"pipeline returned {len(raw)} forecasts for 1 input")
         block = np.asarray(raw[0], dtype=float)
         if block.shape[0] != n_targets:
-            raise RuntimeError(f"pipeline returned {block.shape[0]} variates for {n_targets} targets")
+            raise RuntimeError(
+                f"pipeline returned {block.shape[0]} variates for {n_targets} targets"
+            )
         return block
 
     def fit(self, X: pd.DataFrame | np.ndarray, y: pd.Series | np.ndarray) -> ChronosEstimator:
@@ -475,62 +601,102 @@ class ChronosEstimator:
             self.feature_cols = list(X.columns)
         return self
 
-    def _window(self, df: pd.DataFrame, anchor: pd.Timestamp, horizon: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-        past, future = df.loc[df.index < anchor].iloc[-self.context_length :], df.loc[df.index >= anchor].iloc[:horizon]
+    def _window(
+        self, df: pd.DataFrame, anchor: pd.Timestamp, horizon: int
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        past, future = (
+            df.loc[df.index < anchor].iloc[-self.context_length :],
+            df.loc[df.index >= anchor].iloc[:horizon],
+        )
         if past.empty or future.empty:
             raise ValueError("anchor leaves no context or no forecast window")
         return past, future
 
-    def _quantile_frame(self, block: np.ndarray, index: pd.Index, quantiles: Sequence[float]) -> pd.DataFrame:
+    def _quantile_frame(
+        self, block: np.ndarray, index: pd.Index, quantiles: Sequence[float]
+    ) -> pd.DataFrame:
         return pd.DataFrame({f"q{q}": block[self._q_index(q)] for q in quantiles}, index=index)
 
     @staticmethod
-    def _validate_mv_targets(df: pd.DataFrame, targets: Sequence[str], caller: str, single: str) -> list[str]:
+    def _validate_mv_targets(
+        df: pd.DataFrame, targets: Sequence[str], caller: str, single: str
+    ) -> list[str]:
         target_list = list(targets)
         if len(target_list) < 2:
-            raise ValueError(f"{caller} needs at least two targets; use {single} for a single series")
+            raise ValueError(
+                f"{caller} needs at least two targets; use {single} for a single series"
+            )
         missing = [t for t in target_list if t not in df.columns]
         if missing:
             raise KeyError(f"target columns absent from frame: {missing}")
         return target_list
 
     def predict_quantiles(
-        self, df: pd.DataFrame, target: str, anchor: pd.Timestamp | str, horizon: int | None = None,
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        anchor: pd.Timestamp | str,
+        horizon: int | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        covariates: Sequence[str] | None = None,
         past_only_covariates: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """Probabilistic forecast from ``anchor``, conditioned on observed covariates."""
         self._check_index(df.index)
         cols, past_only_cols = self._resolve_cols(df, target, covariates, past_only_covariates)
-        past, future = self._window(df, pd.Timestamp(anchor), int(horizon or self.prediction_length))
-        block = self._forecast_block(past[target].to_numpy(), past, future, cols, past_only_cols=past_only_cols)
+        past, future = self._window(
+            df, pd.Timestamp(anchor), int(horizon or self.prediction_length)
+        )
+        block = self._forecast_block(
+            past[target].to_numpy(), past, future, cols, past_only_cols=past_only_cols
+        )
         return self._quantile_frame(block, future.index, quantiles)
 
     def predict_quantiles_multivariate(
-        self, df: pd.DataFrame, targets: Sequence[str], anchor: pd.Timestamp | str, horizon: int | None = None,
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        targets: Sequence[str],
+        anchor: pd.Timestamp | str,
+        horizon: int | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        covariates: Sequence[str] | None = None,
         past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, pd.DataFrame]:
         """Forecast several target series sharing a frame in one joint multivariate task."""
-        target_list = self._validate_mv_targets(df, targets, "predict_quantiles_multivariate", "predict_quantiles")
+        target_list = self._validate_mv_targets(
+            df, targets, "predict_quantiles_multivariate", "predict_quantiles"
+        )
         self._check_index(df.index)
         h = int(horizon or self.prediction_length)
         cols, past_only_cols = self._resolve_cols(df, target_list, covariates, past_only_covariates)
         past, future = self._window(df, pd.Timestamp(anchor), h)
         stacked = np.stack([past[t].to_numpy(dtype=np.float32) for t in target_list])
-        block = self._predict_single_mv(stacked, past, future, cols, past_only_cols, h, len(target_list))
-        return {name: self._quantile_frame(block[i], future.index, quantiles) for i, name in enumerate(target_list)}
+        block = self._predict_single_mv(
+            stacked, past, future, cols, past_only_cols, h, len(target_list)
+        )
+        return {
+            name: self._quantile_frame(block[i], future.index, quantiles)
+            for i, name in enumerate(target_list)
+        }
 
     def predict_quantiles_multisite(
-        self, frames: Mapping[str, pd.DataFrame], target: str, anchor: pd.Timestamp | str, horizon: int | None = None,
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), covariates: Sequence[str] | None = None,
-        cross_learning: bool = True, past_only_covariates: Sequence[str] | None = None,
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        target: str,
+        anchor: pd.Timestamp | str,
+        horizon: int | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        covariates: Sequence[str] | None = None,
+        cross_learning: bool = True,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, pd.DataFrame]:
         """Forecast the same target at several sites in one batched call."""
         if not frames:
             raise ValueError("frames is empty; nothing to forecast")
         names, at, h = list(frames), pd.Timestamp(anchor), int(horizon or self.prediction_length)
-        cols, past_only_cols = self._resolve_cols(frames[names[0]], target, covariates, past_only_covariates)
+        cols, past_only_cols = self._resolve_cols(
+            frames[names[0]], target, covariates, past_only_covariates
+        )
         items, indices = [], []
         for name in names:
             df = frames[name]
@@ -548,7 +714,10 @@ class ChronosEstimator:
         raw = self._predict_raw(items, h, cross_learning=cross_learning)
         if len(raw) != len(names):
             raise RuntimeError(f"pipeline returned {len(raw)} forecasts for {len(names)} sites")
-        return {name: self._quantile_frame(raw[i][0], indices[i], quantiles) for i, name in enumerate(names)}
+        return {
+            name: self._quantile_frame(raw[i][0], indices[i], quantiles)
+            for i, name in enumerate(names)
+        }
 
     def _pipeline_for_finetune(self, model_name: str) -> Any:
         if self.model_name == model_name and self._pipeline is not None:
@@ -571,7 +740,9 @@ class ChronosEstimator:
             )
         return pipe
 
-    def _validate_finetune_frames(self, seq: Sequence[pd.DataFrame], target: str, all_covs: Sequence[str], label: str) -> None:
+    def _validate_finetune_frames(
+        self, seq: Sequence[pd.DataFrame], target: str, all_covs: Sequence[str], label: str
+    ) -> None:
         for f in seq:
             if target not in f.columns:
                 raise KeyError(f"target column absent from {label}: {target!r}")
@@ -581,30 +752,64 @@ class ChronosEstimator:
                 raise KeyError(f"covariate columns absent from {label}: {missing}")
 
     def finetune(
-        self, df: pd.DataFrame, target: str, *, mode: str = "lora", model_name: str | None = None,
-        prediction_length: int | None = None, covariates: Sequence[str] | None = None,
-        past_only_covariates: Sequence[str] | None = None, validation_df: pd.DataFrame | None = None,
-        learning_rate: float | None = None, num_steps: int = 1000, batch_size: int = 32,
-        output_dir: str | Path | None = None, lora_config: Mapping[str, Any] | None = None,
-        min_past: int | None = None, callbacks: Sequence[Any] | None = None, **trainer_kwargs: Any,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        mode: str = "lora",
+        model_name: str | None = None,
+        prediction_length: int | None = None,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        validation_df: pd.DataFrame | None = None,
+        learning_rate: float | None = None,
+        num_steps: int = 1000,
+        batch_size: int = 32,
+        output_dir: str | Path | None = None,
+        lora_config: Mapping[str, Any] | None = None,
+        min_past: int | None = None,
+        callbacks: Sequence[Any] | None = None,
+        **trainer_kwargs: Any,
     ) -> ChronosEstimator:
         """Adapt the checkpoint to one site's record and return a new estimator."""
         return self.finetune_multisite(
-            [df], target, mode=mode, model_name=model_name, prediction_length=prediction_length,
-            covariates=covariates, past_only_covariates=past_only_covariates,
+            [df],
+            target,
+            mode=mode,
+            model_name=model_name,
+            prediction_length=prediction_length,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
             validation_frames=[validation_df] if validation_df is not None else None,
-            learning_rate=learning_rate, num_steps=num_steps, batch_size=batch_size,
-            output_dir=output_dir, lora_config=lora_config, min_past=min_past, callbacks=callbacks, **trainer_kwargs,
+            learning_rate=learning_rate,
+            num_steps=num_steps,
+            batch_size=batch_size,
+            output_dir=output_dir,
+            lora_config=lora_config,
+            min_past=min_past,
+            callbacks=callbacks,
+            **trainer_kwargs,
         )
 
     def finetune_multisite(
-        self, frames: Mapping[str, pd.DataFrame] | Sequence[pd.DataFrame], target: str, *,
-        mode: str = "lora", model_name: str | None = None, prediction_length: int | None = None,
-        covariates: Sequence[str] | None = None, past_only_covariates: Sequence[str] | None = None,
+        self,
+        frames: Mapping[str, pd.DataFrame] | Sequence[pd.DataFrame],
+        target: str,
+        *,
+        mode: str = "lora",
+        model_name: str | None = None,
+        prediction_length: int | None = None,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
         validation_frames: Mapping[str, pd.DataFrame] | Sequence[pd.DataFrame] | None = None,
-        learning_rate: float | None = None, num_steps: int = 1000, batch_size: int = 32,
-        output_dir: str | Path | None = None, lora_config: Mapping[str, Any] | None = None,
-        min_past: int | None = None, callbacks: Sequence[Any] | None = None, **trainer_kwargs: Any,
+        learning_rate: float | None = None,
+        num_steps: int = 1000,
+        batch_size: int = 32,
+        output_dir: str | Path | None = None,
+        lora_config: Mapping[str, Any] | None = None,
+        min_past: int | None = None,
+        callbacks: Sequence[Any] | None = None,
+        **trainer_kwargs: Any,
     ) -> ChronosEstimator:
         """Adapt the checkpoint jointly across several site frames and return a new estimator."""
         target_model = model_name or FINETUNE_MODEL
@@ -627,35 +832,69 @@ class ChronosEstimator:
         cols, past_only_cols = self._resolve_cols(seq[0], target, covariates, past_only_covariates)
         all_covs = [*cols, *past_only_cols]
         self._validate_finetune_frames(seq, target, all_covs, "frame")
-        inputs = self._training_inputs_many(seq, target, cols, horizon, past_only_cols=past_only_cols)
+        inputs = self._training_inputs_many(
+            seq, target, cols, horizon, past_only_cols=past_only_cols
+        )
         validation: list[Any] | None = None
         if validation_frames is not None:
-            val_seq = list(validation_frames.values()) if isinstance(validation_frames, Mapping) else list(validation_frames)
+            val_seq = (
+                list(validation_frames.values())
+                if isinstance(validation_frames, Mapping)
+                else list(validation_frames)
+            )
             if not val_seq:
                 raise ValueError("validation_frames is empty")
             self._validate_finetune_frames(val_seq, target, all_covs, "validation frame")
-            validation = self._training_inputs_many(val_seq, target, cols, horizon, past_only_cols=past_only_cols)
+            validation = self._training_inputs_many(
+                val_seq, target, cols, horizon, past_only_cols=past_only_cols
+            )
 
         lr = (1e-5 if mode == "lora" else 1e-6) if learning_rate is None else learning_rate
-        log.info("Fine-tuning %s (%s) on %d series (%d rows) for horizon %d, %d steps at lr %g", target_model, mode, len(seq), sum(len(f) for f in seq), horizon, num_steps, lr)
+        log.info(
+            "Fine-tuning %s (%s) on %d series (%d rows) for horizon %d, %d steps at lr %g",
+            target_model,
+            mode,
+            len(seq),
+            sum(len(f) for f in seq),
+            horizon,
+            num_steps,
+            lr,
+        )
         fit_kwargs: dict[str, Any] = dict(trainer_kwargs)
         if min_past is not None:
             fit_kwargs["min_past"] = int(min_past)
         if callbacks is not None:
             fit_kwargs["callbacks"] = list(callbacks)
         tuned = self._pipeline_for_finetune(target_model).fit(
-            inputs, prediction_length=horizon, validation_inputs=validation, finetune_mode=mode,
+            inputs,
+            prediction_length=horizon,
+            validation_inputs=validation,
+            finetune_mode=mode,
             lora_config=dict(lora_config) if lora_config is not None else None,
-            context_length=self.context_length, learning_rate=lr, num_steps=num_steps,
-            batch_size=batch_size, output_dir=output_dir, **fit_kwargs,
+            context_length=self.context_length,
+            learning_rate=lr,
+            num_steps=num_steps,
+            batch_size=batch_size,
+            output_dir=output_dir,
+            **fit_kwargs,
         )
         out = ChronosEstimator(
-            model_name=target_model, prediction_length=self.prediction_length, context_length=self.context_length,
-            met_covariates=cols, use_calendar=self.use_calendar, device=self.device,
-            batch_size=self.batch_size, min_context_coverage=self.min_context_coverage,
+            model_name=target_model,
+            prediction_length=self.prediction_length,
+            context_length=self.context_length,
+            met_covariates=cols,
+            use_calendar=self.use_calendar,
+            device=self.device,
+            batch_size=self.batch_size,
+            min_context_coverage=self.min_context_coverage,
             past_only_covariates=past_only_cols or None,
         )
-        out._pipeline, out._quantiles, out.target_col, out.feature_cols = tuned, np.asarray(tuned.quantiles, dtype=float), target, list(cols)
+        out._pipeline, out._quantiles, out.target_col, out.feature_cols = (
+            tuned,
+            np.asarray(tuned.quantiles, dtype=float),
+            target,
+            list(cols),
+        )
         return out
 
     def save(self, path: str | Path) -> Path:
@@ -666,13 +905,21 @@ class ChronosEstimator:
         dest.mkdir(parents=True, exist_ok=True)
         self._pipeline.save_pretrained(dest)
         meta = {
-            "schema_version": 1, "model_name": self.model_name, "prediction_length": self.prediction_length,
-            "context_length": self.context_length, "met_covariates": self.met_covariates,
-            "past_only_covariates": self.past_only_covariates, "use_calendar": self.use_calendar,
-            "batch_size": self.batch_size, "min_context_coverage": self.min_context_coverage,
-            "target_col": self.target_col, "feature_cols": self.feature_cols,
+            "schema_version": 1,
+            "model_name": self.model_name,
+            "prediction_length": self.prediction_length,
+            "context_length": self.context_length,
+            "met_covariates": self.met_covariates,
+            "past_only_covariates": self.past_only_covariates,
+            "use_calendar": self.use_calendar,
+            "batch_size": self.batch_size,
+            "min_context_coverage": self.min_context_coverage,
+            "target_col": self.target_col,
+            "feature_cols": self.feature_cols,
         }
-        (dest / "normet_estimator.json").write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
+        (dest / "normet_estimator.json").write_text(
+            json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8"
+        )
         return dest
 
     @classmethod
@@ -682,26 +929,47 @@ class ChronosEstimator:
         if not src.exists():
             raise FileNotFoundError(f"Saved Chronos estimator directory not found: {src}")
         meta_path = src / "normet_estimator.json"
-        meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        meta: dict[str, Any] = (
+            json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        )
         pipeline, landed = _load_pipeline_on(str(src), resolve_device(device), device is None)
         est = cls(
-            model_name=str(meta.get("model_name", src)), prediction_length=int(meta.get("prediction_length", 168)),
-            context_length=int(meta.get("context_length", 2048)), met_covariates=meta.get("met_covariates"),
-            use_calendar=bool(meta.get("use_calendar", True)), device=landed,
-            batch_size=int(meta.get("batch_size", 32)), min_context_coverage=float(meta.get("min_context_coverage", 0.25)),
+            model_name=str(meta.get("model_name", src)),
+            prediction_length=int(meta.get("prediction_length", 168)),
+            context_length=int(meta.get("context_length", 2048)),
+            met_covariates=meta.get("met_covariates"),
+            use_calendar=bool(meta.get("use_calendar", True)),
+            device=landed,
+            batch_size=int(meta.get("batch_size", 32)),
+            min_context_coverage=float(meta.get("min_context_coverage", 0.25)),
             past_only_covariates=meta.get("past_only_covariates"),
         )
         est._pipeline, est._quantiles = pipeline, np.asarray(pipeline.quantiles, dtype=float)
-        est.target_col, est.feature_cols = meta.get("target_col"), list(meta.get("feature_cols") or [])
+        est.target_col, est.feature_cols = (
+            meta.get("target_col"),
+            list(meta.get("feature_cols") or []),
+        )
         return est
 
     def _training_inputs(
-        self, df: pd.DataFrame, target: str, cols: Sequence[str], horizon: int, past_only_cols: Sequence[str] = (),
+        self,
+        df: pd.DataFrame,
+        target: str,
+        cols: Sequence[str],
+        horizon: int,
+        past_only_cols: Sequence[str] = (),
     ) -> list[Any]:
-        return self._training_inputs_many([df], target, cols, horizon, past_only_cols=past_only_cols)
+        return self._training_inputs_many(
+            [df], target, cols, horizon, past_only_cols=past_only_cols
+        )
 
     def _training_inputs_many(
-        self, frames: Sequence[pd.DataFrame], target: str, cols: Sequence[str], horizon: int, past_only_cols: Sequence[str] = (),
+        self,
+        frames: Sequence[pd.DataFrame],
+        target: str,
+        cols: Sequence[str],
+        horizon: int,
+        past_only_cols: Sequence[str] = (),
     ) -> list[Any]:
         from chronos.chronos2 import preprocess
 
@@ -709,11 +977,20 @@ class ChronosEstimator:
         items = [
             {
                 "target": frame[target].to_numpy(np.float32),
-                "past_covariates": {c: _as_category_values(frame[c]) if _is_categorical(frame[c]) else frame[c].to_numpy(np.float32) for c in all_cols},
+                "past_covariates": {
+                    c: _as_category_values(frame[c])
+                    if _is_categorical(frame[c])
+                    else frame[c].to_numpy(np.float32)
+                    for c in all_cols
+                },
             }
             for frame in frames
         ]
-        return list(preprocess.from_list_of_dicts(items, prediction_length=horizon, known_covariates_names=list(cols)))
+        return list(
+            preprocess.from_list_of_dicts(
+                items, prediction_length=horizon, known_covariates_names=list(cols)
+            )
+        )
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         """Rolling covariate-conditioned median point prediction over a whole frame."""
@@ -730,19 +1007,39 @@ class ChronosEstimator:
         for s, e in skipped:
             out[s:e] = np.nan
         active = [sp for sp in spans if sp not in skipped]
-        for group in ([sp for sp in active if sp[1] - sp[0] == step], [sp for sp in active if sp[1] - sp[0] != step]):
+        for group in (
+            [sp for sp in active if sp[1] - sp[0] == step],
+            [sp for sp in active if sp[1] - sp[0] != step],
+        ):
             if not group:
                 continue
-            items = [(X.iloc[max(0, s - self.context_length) : s][target].to_numpy(), X.iloc[max(0, s - self.context_length) : s], X.iloc[s:e]) for s, e in group]
+            items = [
+                (
+                    X.iloc[max(0, s - self.context_length) : s][target].to_numpy(),
+                    X.iloc[max(0, s - self.context_length) : s],
+                    X.iloc[s:e],
+                )
+                for s, e in group
+            ]
             h_g = group[0][1] - group[0][0]
-            blocks = self._forecast_blocks(items, cols, h_g, past_only_cols=past_only_cols) if past_only_cols else self._forecast_blocks(items, cols, h_g)
+            blocks = (
+                self._forecast_blocks(items, cols, h_g, past_only_cols=past_only_cols)
+                if past_only_cols
+                else self._forecast_blocks(items, cols, h_g)
+            )
             for (s, e), block in zip(group, blocks, strict=True):
                 out[s:e] = block[i50]
         return out
 
     def deweather(
-        self, df: pd.DataFrame, target: str, met_features: Sequence[str] | None = None, n_samples: int = 20,
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), random_state: int | None = None, schema: str = "chronos",
+        self,
+        df: pd.DataFrame,
+        target: str,
+        met_features: Sequence[str] | None = None,
+        n_samples: int = 20,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        random_state: int | None = None,
+        schema: str = "chronos",
     ) -> pd.DataFrame:
         """Meteorological normalisation by marginalising over resampled weather."""
         if schema not in ("chronos", "normet"):
@@ -750,7 +1047,11 @@ class ChronosEstimator:
         self._check_index(df.index)
         rng = np.random.default_rng(random_state)
         cols = self._resolve_covariates(df, target)
-        met = list(met_features) if met_features is not None else [c for c in cols if c not in _CALENDAR_ENCODERS]
+        met = (
+            list(met_features)
+            if met_features is not None
+            else [c for c in cols if c not in _CALENDAR_ENCODERS]
+        )
         i_q = {q: self._q_index(q) for q in quantiles}
         acc = {q: np.zeros(len(df), dtype=np.float64) for q in quantiles}
         seeded = slice(0, min(self.context_length, len(df)))
@@ -784,72 +1085,129 @@ class ChronosEstimator:
                     total[q] += blocks[:, i_q[q], :].sum(axis=0)
             for q in quantiles:
                 acc[q][s:e] = total[q] / eff_samples
-        out = pd.DataFrame({"observed": df[target].to_numpy(), **{f"dew_p{int(q * 100)}": acc[q] for q in quantiles}}, index=df.index)
+        out = pd.DataFrame(
+            {
+                "observed": df[target].to_numpy(),
+                **{f"dew_p{int(q * 100)}": acc[q] for q in quantiles},
+            },
+            index=df.index,
+        )
         if schema == "chronos":
             return out
         median = min(quantiles, key=lambda q: abs(q - 0.5))
-        return to_normet_frame(out, point_col=f"dew_p{int(median * 100)}", quantile_cols={q: f"dew_p{int(q * 100)}" for q in quantiles})
+        return to_normet_frame(
+            out,
+            point_col=f"dew_p{int(median * 100)}",
+            quantile_cols={q: f"dew_p{int(q * 100)}" for q in quantiles},
+        )
 
     def covariate_sensitivity(
-        self, df: pd.DataFrame, target: str, anchor: pd.Timestamp | str, horizon: int | None = None,
-        met_features: Sequence[str] | None = None, random_state: int | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        anchor: pd.Timestamp | str,
+        horizon: int | None = None,
+        met_features: Sequence[str] | None = None,
+        random_state: int | None = None,
     ) -> dict[str, float]:
         """Diagnose whether the forecast responds to future meteorology perturbations."""
         rng = np.random.default_rng(random_state)
         cols = self._resolve_covariates(df, target)
-        met = list(met_features) if met_features is not None else [c for c in cols if c not in _CALENDAR_ENCODERS]
+        met = (
+            list(met_features)
+            if met_features is not None
+            else [c for c in cols if c not in _CALENDAR_ENCODERS]
+        )
         at, h = pd.Timestamp(anchor), int(horizon or self.prediction_length)
-        past, future = df.loc[df.index < at].iloc[-self.context_length :], df.loc[df.index >= at].iloc[:h]
+        past, future = (
+            df.loc[df.index < at].iloc[-self.context_length :],
+            df.loc[df.index >= at].iloc[:h],
+        )
         shuffled = future.copy()
         for c in met:
             shuffled[c] = rng.permutation(future[c].to_numpy())
         hist = past[target].to_numpy()
-        blocks = self._forecast_blocks([(hist, past, future), (hist, past, shuffled)], cols, len(future))
+        blocks = self._forecast_blocks(
+            [(hist, past, future), (hist, past, shuffled)], cols, len(future)
+        )
         base, alt = blocks[0][self._q_index(0.5)], blocks[1][self._q_index(0.5)]
         delta, denom = np.abs(base - alt), float(np.mean(np.abs(base))) or 1.0
-        return {"mean_abs_shift": float(delta.mean()), "max_abs_shift": float(delta.max()), "pct_of_prediction": float(100.0 * delta.mean() / denom)}
+        return {
+            "mean_abs_shift": float(delta.mean()),
+            "max_abs_shift": float(delta.max()),
+            "pct_of_prediction": float(100.0 * delta.mean() / denom),
+        }
 
     def _prepare_cf_split(
-        self, df: pd.DataFrame, target: str | Sequence[str], intervention_date: str | pd.Timestamp,
-        features: Sequence[str] | None, quantiles: Sequence[float], validation_hours: int,
-        max_horizon: int | None, past_only_covariates: Sequence[str] | None, rollout: str,
+        self,
+        df: pd.DataFrame,
+        target: str | Sequence[str],
+        intervention_date: str | pd.Timestamp,
+        features: Sequence[str] | None,
+        quantiles: Sequence[float],
+        validation_hours: int,
+        max_horizon: int | None,
+        past_only_covariates: Sequence[str] | None,
+        rollout: str,
     ) -> tuple[pd.Timestamp, tuple[float, ...], list[str], list[str], pd.DataFrame, pd.DataFrame]:
         if rollout not in ("median", "quantile"):
             raise ValueError(f"rollout must be 'median' or 'quantile', got {rollout!r}")
         self._check_index(df.index)
         interv, qs = pd.to_datetime(intervention_date), tuple(sorted(float(q) for q in quantiles))
         if len(qs) < 3 or 0.5 not in qs:
-            raise ValueError(f"`quantiles` must name at least three levels with the median 0.5 among them, e.g. (0.1, 0.5, 0.9); got {tuple(quantiles)!r}.")
+            raise ValueError(
+                f"`quantiles` must name at least three levels with the median 0.5 among them, e.g. (0.1, 0.5, 0.9); got {tuple(quantiles)!r}."
+            )
         cols, past_only_cols = self._resolve_cols(df, target, features, past_only_covariates)
         pre, post = df.loc[df.index < interv], df.loc[df.index >= interv]
         if post.empty:
             raise ValueError("no post-intervention data after intervention_date")
         if len(pre) < self.context_length + validation_hours:
-            raise ValueError(f"need at least {self.context_length + validation_hours} pre-intervention hours, got {len(pre)}")
+            raise ValueError(
+                f"need at least {self.context_length + validation_hours} pre-intervention hours, got {len(pre)}"
+            )
         if max_horizon is not None:
             post = post.iloc[: int(max_horizon)]
         return interv, qs, cols, past_only_cols, pre, post
 
     @staticmethod
     def _build_cf_result(
-        full_obs: pd.Series, post_obs: pd.Series, val_obs: np.ndarray, val_p50: np.ndarray,
-        proj: dict[float, np.ndarray], qs: tuple[float, ...], interv: pd.Timestamp,
-        validation_hours: int, calibration: QuantileCalibration | None = None, extra_summary: dict[str, Any] | None = None,
+        full_obs: pd.Series,
+        post_obs: pd.Series,
+        val_obs: np.ndarray,
+        val_p50: np.ndarray,
+        proj: dict[float, np.ndarray],
+        qs: tuple[float, ...],
+        interv: pd.Timestamp,
+        validation_hours: int,
+        calibration: QuantileCalibration | None = None,
+        extra_summary: dict[str, Any] | None = None,
     ) -> CounterfactualResult:
         ok = np.isfinite(val_obs)
-        bias_pct = float(100.0 * np.mean(val_p50[ok] - val_obs[ok]) / max(abs(np.mean(val_obs[ok])), 1e-6)) if ok.any() else float("nan")
+        bias_pct = (
+            float(100.0 * np.mean(val_p50[ok] - val_obs[ok]) / max(abs(np.mean(val_obs[ok])), 1e-6))
+            if ok.any()
+            else float("nan")
+        )
         p50 = pd.Series(proj[0.5], index=post_obs.index)
-        p10, p90 = pd.Series(proj[qs[0]], index=post_obs.index), pd.Series(proj[qs[-1]], index=post_obs.index)
+        p10, p90 = (
+            pd.Series(proj[qs[0]], index=post_obs.index),
+            pd.Series(proj[qs[-1]], index=post_obs.index),
+        )
         impact = post_obs - p50
         impact_pct = 100.0 * impact / p50.where(p50.abs() > 1e-6)
         mean_obs, mean_bau = float(np.nanmean(post_obs)), float(np.nanmean(p50))
         summary: dict[str, Any] = {
-            "intervention_date": str(interv), "post_intervention_hours": int(len(post_obs)),
-            "mean_observed": round(mean_obs, 3), "mean_counterfactual_bau": round(mean_bau, 3),
+            "intervention_date": str(interv),
+            "post_intervention_hours": int(len(post_obs)),
+            "mean_observed": round(mean_obs, 3),
+            "mean_counterfactual_bau": round(mean_bau, 3),
             "net_impact": round(mean_obs - mean_bau, 3),
             "net_impact_pct": round(100.0 * (mean_obs - mean_bau) / max(abs(mean_bau), 1e-6), 3),
             "pre_intervention_bias_pct": round(bias_pct, 3),
-            "fraction_outside_interval": round(float(np.nanmean((post_obs < p10) | (post_obs > p90))), 3),
+            "fraction_outside_interval": round(
+                float(np.nanmean((post_obs < p10) | (post_obs > p90))), 3
+            ),
             "validation_hours": int(validation_hours),
         }
         if extra_summary:
@@ -857,20 +1215,42 @@ class ChronosEstimator:
         if calibration is not None:
             summary.update({"calibrated": True, "calibration": str(calibration)})
         return CounterfactualResult(
-            observed=full_obs, counterfactual_p50=p50, counterfactual_p10=p10, counterfactual_p90=p90,
-            absolute_impact_p50=impact, relative_impact_pct_p50=impact_pct,
-            pre_intervention_bias_pct=bias_pct, summary=summary, calibration=calibration,
+            observed=full_obs,
+            counterfactual_p50=p50,
+            counterfactual_p10=p10,
+            counterfactual_p90=p90,
+            absolute_impact_p50=impact,
+            relative_impact_pct_p50=impact_pct,
+            pre_intervention_bias_pct=bias_pct,
+            summary=summary,
+            calibration=calibration,
         )
 
     def counterfactual(
-        self, df: pd.DataFrame, target: str, intervention_date: str | pd.Timestamp,
-        features: Sequence[str] | None = None, quantiles: Sequence[float] = (0.1, 0.5, 0.9),
-        validation_hours: int = 720, max_horizon: int | None = None, calibrated: bool = False,
-        *, past_only_covariates: Sequence[str] | None = None, rollout: str = "median",
+        self,
+        df: pd.DataFrame,
+        target: str,
+        intervention_date: str | pd.Timestamp,
+        features: Sequence[str] | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        validation_hours: int = 720,
+        max_horizon: int | None = None,
+        calibrated: bool = False,
+        *,
+        past_only_covariates: Sequence[str] | None = None,
+        rollout: str = "median",
     ) -> CounterfactualResult:
         """Business-as-usual counterfactual projection across an intervention."""
         interv, qs, cols, past_only_cols, pre, post = self._prepare_cf_split(
-            df, target, intervention_date, features, quantiles, validation_hours, max_horizon, past_only_covariates, rollout
+            df,
+            target,
+            intervention_date,
+            features,
+            quantiles,
+            validation_hours,
+            max_horizon,
+            past_only_covariates,
+            rollout,
         )
         calibration: QuantileCalibration | None = None
         if calibrated:
@@ -880,71 +1260,164 @@ class ChronosEstimator:
 
                 class _PastOnlyAdapter:
                     def __init__(self, po: list[str]) -> None:
-                        self._po, self.prediction_length, self.context_length = po, base_est.prediction_length, base_est.context_length
+                        self._po, self.prediction_length, self.context_length = (
+                            po,
+                            base_est.prediction_length,
+                            base_est.context_length,
+                        )
 
                     def predict_quantiles(
-                        self, frame: pd.DataFrame, tgt: str, anchor: pd.Timestamp | str, *,
-                        horizon: int | None = None, quantiles: Sequence[float] = (0.1, 0.5, 0.9), covariates: Sequence[str] | None = None,
+                        self,
+                        frame: pd.DataFrame,
+                        tgt: str,
+                        anchor: pd.Timestamp | str,
+                        *,
+                        horizon: int | None = None,
+                        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+                        covariates: Sequence[str] | None = None,
                     ) -> pd.DataFrame:
-                        return base_est.predict_quantiles(frame, tgt, anchor, horizon=horizon, quantiles=quantiles, covariates=covariates, past_only_covariates=self._po)
+                        return base_est.predict_quantiles(
+                            frame,
+                            tgt,
+                            anchor,
+                            horizon=horizon,
+                            quantiles=quantiles,
+                            covariates=covariates,
+                            past_only_covariates=self._po,
+                        )
 
                 cal_est = _PastOnlyAdapter(past_only_cols)
-            calibration = calibrate_quantiles(cal_est, pre, target, interv, quantiles=quantiles, covariates=cols).calibration
+            calibration = calibrate_quantiles(
+                cal_est, pre, target, interv, quantiles=quantiles, covariates=cols
+            ).calibration
 
         val, val_ctx = pre.iloc[-validation_hours:], pre.iloc[:-validation_hours]
         q50, i_q = {0.5: self._q_index(0.5)}, {q: self._q_index(q) for q in qs}
         if rollout == "quantile":
-            val_p50 = self._project_native(val_ctx, val, target, cols, past_only_cols, q50, calibration)[0.5]
+            val_p50 = self._project_native(
+                val_ctx, val, target, cols, past_only_cols, q50, calibration
+            )[0.5]
             proj = self._project_native(pre, post, target, cols, past_only_cols, i_q, calibration)
         else:
-            val_p50 = self._roll_forward(val_ctx, val, target, cols, q50, calibration, past_only_cols=past_only_cols)[0.5]
-            proj = self._roll_forward(pre, post, target, cols, i_q, calibration, past_only_cols=past_only_cols)
+            val_p50 = self._roll_forward(
+                val_ctx, val, target, cols, q50, calibration, past_only_cols=past_only_cols
+            )[0.5]
+            proj = self._roll_forward(
+                pre, post, target, cols, i_q, calibration, past_only_cols=past_only_cols
+            )
         res = self._build_cf_result(
-            df[target], post[target], val[target].to_numpy(dtype=float), val_p50, proj, qs, interv, validation_hours,
-            calibration=calibration, extra_summary={"rollout": rollout} if rollout != "median" else None,
+            df[target],
+            post[target],
+            val[target].to_numpy(dtype=float),
+            val_p50,
+            proj,
+            qs,
+            interv,
+            validation_hours,
+            calibration=calibration,
+            extra_summary={"rollout": rollout} if rollout != "median" else None,
         )
-        log.info("counterfactual %s: effect %.2f%% against a pre-intervention bias of %.2f%%", interv.date(), res.summary["net_impact_pct"], res.pre_intervention_bias_pct)
+        log.info(
+            "counterfactual %s: effect %.2f%% against a pre-intervention bias of %.2f%%",
+            interv.date(),
+            res.summary["net_impact_pct"],
+            res.pre_intervention_bias_pct,
+        )
         return res
 
     def counterfactual_multivariate(
-        self, df: pd.DataFrame, targets: Sequence[str], intervention_date: str | pd.Timestamp,
-        features: Sequence[str] | None = None, quantiles: Sequence[float] = (0.1, 0.5, 0.9),
-        validation_hours: int = 720, max_horizon: int | None = None, *,
-        past_only_covariates: Sequence[str] | None = None, rollout: str = "quantile",
+        self,
+        df: pd.DataFrame,
+        targets: Sequence[str],
+        intervention_date: str | pd.Timestamp,
+        features: Sequence[str] | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        validation_hours: int = 720,
+        max_horizon: int | None = None,
+        *,
+        past_only_covariates: Sequence[str] | None = None,
+        rollout: str = "quantile",
     ) -> dict[str, CounterfactualResult]:
         """Joint multivariate counterfactual BAU projection across correlated species."""
-        target_list = self._validate_mv_targets(df, targets, "counterfactual_multivariate", "counterfactual()")
+        target_list = self._validate_mv_targets(
+            df, targets, "counterfactual_multivariate", "counterfactual()"
+        )
         interv, qs, cols, past_only_cols, pre, post = self._prepare_cf_split(
-            df, target_list, intervention_date, features, quantiles, validation_hours, max_horizon, past_only_covariates, rollout
+            df,
+            target_list,
+            intervention_date,
+            features,
+            quantiles,
+            validation_hours,
+            max_horizon,
+            past_only_covariates,
+            rollout,
         )
         val, val_ctx = pre.iloc[-validation_hours:], pre.iloc[:-validation_hours]
         q50, i_q = {0.5: self._q_index(0.5)}, {q: self._q_index(q) for q in qs}
         if rollout == "quantile":
-            val_p50_list = self._project_native_multivariate(val_ctx, val, target_list, cols, past_only_cols, q50)
-            proj_list = self._project_native_multivariate(pre, post, target_list, cols, past_only_cols, i_q)
+            val_p50_list = self._project_native_multivariate(
+                val_ctx, val, target_list, cols, past_only_cols, q50
+            )
+            proj_list = self._project_native_multivariate(
+                pre, post, target_list, cols, past_only_cols, i_q
+            )
         else:
-            val_p50_list = self._roll_forward_multivariate(val_ctx, val, target_list, cols, q50, past_only_cols=past_only_cols)
-            proj_list = self._roll_forward_multivariate(pre, post, target_list, cols, i_q, past_only_cols=past_only_cols)
+            val_p50_list = self._roll_forward_multivariate(
+                val_ctx, val, target_list, cols, q50, past_only_cols=past_only_cols
+            )
+            proj_list = self._roll_forward_multivariate(
+                pre, post, target_list, cols, i_q, past_only_cols=past_only_cols
+            )
         extra = {"rollout": rollout, "multivariate_targets": list(target_list)}
         return {
-            tgt: self._build_cf_result(df[tgt], post[tgt], val[tgt].to_numpy(dtype=float), val_p50_list[i][0.5], proj_list[i], qs, interv, validation_hours, extra_summary=extra)
+            tgt: self._build_cf_result(
+                df[tgt],
+                post[tgt],
+                val[tgt].to_numpy(dtype=float),
+                val_p50_list[i][0.5],
+                proj_list[i],
+                qs,
+                interv,
+                validation_hours,
+                extra_summary=extra,
+            )
             for i, tgt in enumerate(target_list)
         }
 
     def _project_native_multivariate(
-        self, context: pd.DataFrame, horizon_frame: pd.DataFrame, targets: Sequence[str],
-        cols: Sequence[str], past_only_cols: Sequence[str], q_index: dict[float, int],
+        self,
+        context: pd.DataFrame,
+        horizon_frame: pd.DataFrame,
+        targets: Sequence[str],
+        cols: Sequence[str],
+        past_only_cols: Sequence[str],
+        q_index: dict[float, int],
     ) -> list[dict[float, np.ndarray]]:
         self._check_index(context.index)
         self._check_index(horizon_frame.index)
         past = context.iloc[-self.context_length :]
         stacked = np.stack([past[t].to_numpy(dtype=np.float32) for t in targets])
-        block = self._predict_single_mv(stacked, past, horizon_frame, cols, past_only_cols, len(horizon_frame), len(targets), limit_prediction_length=False)
+        block = self._predict_single_mv(
+            stacked,
+            past,
+            horizon_frame,
+            cols,
+            past_only_cols,
+            len(horizon_frame),
+            len(targets),
+            limit_prediction_length=False,
+        )
         return [{q: block[i, qi].copy() for q, qi in q_index.items()} for i in range(len(targets))]
 
     def _roll_forward_multivariate(
-        self, context: pd.DataFrame, horizon_frame: pd.DataFrame, targets: Sequence[str],
-        cols: Sequence[str], q_index: dict[float, int], past_only_cols: Sequence[str] = (),
+        self,
+        context: pd.DataFrame,
+        horizon_frame: pd.DataFrame,
+        targets: Sequence[str],
+        cols: Sequence[str],
+        q_index: dict[float, int],
+        past_only_cols: Sequence[str] = (),
     ) -> list[dict[float, np.ndarray]]:
         self._check_index(context.index)
         self._check_index(horizon_frame.index)
@@ -955,7 +1428,15 @@ class ChronosEstimator:
         for s in range(0, len(horizon_frame), step):
             e = min(s + step, len(horizon_frame))
             future = horizon_frame.iloc[s:e]
-            block = self._predict_single_mv(hist[:, -self.context_length :], cov_hist.iloc[-self.context_length :], future, cols, past_only_cols, len(future), len(targets))
+            block = self._predict_single_mv(
+                hist[:, -self.context_length :],
+                cov_hist.iloc[-self.context_length :],
+                future,
+                cols,
+                past_only_cols,
+                len(future),
+                len(targets),
+            )
             for i in range(len(targets)):
                 for q, qi in q_index.items():
                     out[i][q][s:e] = block[i, qi]
@@ -964,15 +1445,25 @@ class ChronosEstimator:
         return out
 
     def _project_native(
-        self, context: pd.DataFrame, horizon_frame: pd.DataFrame, target: str, cols: Sequence[str],
-        past_only_cols: Sequence[str], q_index: dict[float, int], calibration: QuantileCalibration | None = None,
+        self,
+        context: pd.DataFrame,
+        horizon_frame: pd.DataFrame,
+        target: str,
+        cols: Sequence[str],
+        past_only_cols: Sequence[str],
+        q_index: dict[float, int],
+        calibration: QuantileCalibration | None = None,
     ) -> dict[float, np.ndarray]:
         self._check_index(context.index)
         self._check_index(horizon_frame.index)
         past = context.iloc[-self.context_length :]
         hist = past[target].to_numpy(dtype=np.float32)
         self._check_context(hist)
-        raw = self._predict_raw([self._make_input(hist, past, horizon_frame, cols, past_only_cols=past_only_cols)], len(horizon_frame), limit_prediction_length=False)
+        raw = self._predict_raw(
+            [self._make_input(hist, past, horizon_frame, cols, past_only_cols=past_only_cols)],
+            len(horizon_frame),
+            limit_prediction_length=False,
+        )
         if len(raw) != 1:
             raise RuntimeError(f"pipeline returned {len(raw)} forecasts for 1 input")
         block = np.asarray(raw[0][0], dtype=float)
@@ -981,8 +1472,14 @@ class ChronosEstimator:
         return {q: block[qi].copy() for q, qi in q_index.items()}
 
     def _roll_forward(
-        self, context: pd.DataFrame, horizon_frame: pd.DataFrame, target: str, cols: Sequence[str],
-        q_index: dict[float, int], calibration: QuantileCalibration | None = None, past_only_cols: Sequence[str] = (),
+        self,
+        context: pd.DataFrame,
+        horizon_frame: pd.DataFrame,
+        target: str,
+        cols: Sequence[str],
+        q_index: dict[float, int],
+        calibration: QuantileCalibration | None = None,
+        past_only_cols: Sequence[str] = (),
     ) -> dict[float, np.ndarray]:
         self._check_index(context.index)
         self._check_index(horizon_frame.index)
@@ -992,7 +1489,13 @@ class ChronosEstimator:
         for s in range(0, len(horizon_frame), self.prediction_length):
             e = min(s + self.prediction_length, len(horizon_frame))
             future = horizon_frame.iloc[s:e]
-            block = self._forecast_block(hist[-self.context_length :], cov_hist.iloc[-self.context_length :], future, cols, past_only_cols=past_only_cols)
+            block = self._forecast_block(
+                hist[-self.context_length :],
+                cov_hist.iloc[-self.context_length :],
+                future,
+                cols,
+                past_only_cols=past_only_cols,
+            )
             if calibration is not None:
                 block = calibration.rescale_block(block, self._q_index)
             for q, qi in q_index.items():
@@ -1004,112 +1507,313 @@ class ChronosEstimator:
     # -- thin delegates to in_context and operators --------------------------
 
     def normalise_in_context(
-        self, df: pd.DataFrame, target: str, design: Any = None, pipeline: Any = None,
-        met_features: list[str] | None = None, schema: str = "chronos", pool: Any = None,
-        quantiles: Sequence[float] | None = None, past_only_covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        design: Any = None,
+        pipeline: Any = None,
+        met_features: list[str] | None = None,
+        schema: str = "chronos",
+        pool: Any = None,
+        quantiles: Sequence[float] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> Any:
         """In-context normalisation (ICN) via :func:`normet.foundation.in_context.normalise_in_context`."""
         from .in_context import normalise_in_context as _nic
 
-        return _nic(self, df, target, design=design, pipeline=pipeline, met_features=met_features, schema=schema, pool=pool, quantiles=quantiles, past_only_covariates=past_only_covariates)
+        return _nic(
+            self,
+            df,
+            target,
+            design=design,
+            pipeline=pipeline,
+            met_features=met_features,
+            schema=schema,
+            pool=pool,
+            quantiles=quantiles,
+            past_only_covariates=past_only_covariates,
+        )
 
     def normalise_in_context_multivariate(
-        self, df: pd.DataFrame, targets: Sequence[str], design: Any = None, pipeline: Any = None,
-        met_features: list[str] | None = None, schema: str = "chronos", pool: Any = None,
-        quantiles: Sequence[float] | None = None, past_only_covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        targets: Sequence[str],
+        design: Any = None,
+        pipeline: Any = None,
+        met_features: list[str] | None = None,
+        schema: str = "chronos",
+        pool: Any = None,
+        quantiles: Sequence[float] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Jointly normalise co-varying targets via Chronos multivariate inference."""
         from .in_context import normalise_in_context_multivariate as _nic_mv
 
-        return _nic_mv(self, df, targets, design=design, pipeline=pipeline, met_features=met_features, schema=schema, pool=pool, quantiles=quantiles, past_only_covariates=past_only_covariates)
+        return _nic_mv(
+            self,
+            df,
+            targets,
+            design=design,
+            pipeline=pipeline,
+            met_features=met_features,
+            schema=schema,
+            pool=pool,
+            quantiles=quantiles,
+            past_only_covariates=past_only_covariates,
+        )
 
     def normalise_in_context_multisite(
-        self, frames: Mapping[str, pd.DataFrame], target: str, design: Any = None, pipeline: Any = None,
-        met_features: list[str] | None = None, schema: str = "chronos", pool: Any = None,
-        quantiles: Sequence[float] | None = None, cross_learning: bool = True, past_only_covariates: Sequence[str] | None = None,
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        target: str,
+        design: Any = None,
+        pipeline: Any = None,
+        met_features: list[str] | None = None,
+        schema: str = "chronos",
+        pool: Any = None,
+        quantiles: Sequence[float] | None = None,
+        cross_learning: bool = True,
+        past_only_covariates: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Normalise a multi-site network jointly via Chronos cross-learning."""
         from .in_context import normalise_in_context_multisite as _nic_ms
 
-        return _nic_ms(self, frames, target, design=design, pipeline=pipeline, met_features=met_features, schema=schema, pool=pool, quantiles=quantiles, cross_learning=cross_learning, past_only_covariates=past_only_covariates)
+        return _nic_ms(
+            self,
+            frames,
+            target,
+            design=design,
+            pipeline=pipeline,
+            met_features=met_features,
+            schema=schema,
+            pool=pool,
+            quantiles=quantiles,
+            cross_learning=cross_learning,
+            past_only_covariates=past_only_covariates,
+        )
 
     def synthetic_control(
-        self, df: pd.DataFrame, *, date_col: str = "date", unit_col: str = "ID", outcome_col: str = "value",
-        treated_unit: str, cutoff_date: str | pd.Timestamp, donors: Sequence[str] | None = None,
-        met_df: pd.DataFrame | None = None, met_covariates: Sequence[str] | None = None,
-        past_only_covariates: Sequence[str] | None = None, quantiles: Sequence[float] = (0.1, 0.5, 0.9),
-        validation_steps: int | None = None, max_horizon: int | None = None, calibrated: bool = False,
-        rollout: str = "quantile", freq: str | None = None,
+        self,
+        df: pd.DataFrame,
+        *,
+        date_col: str = "date",
+        unit_col: str = "ID",
+        outcome_col: str = "value",
+        treated_unit: str,
+        cutoff_date: str | pd.Timestamp,
+        donors: Sequence[str] | None = None,
+        met_df: pd.DataFrame | None = None,
+        met_covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        validation_steps: int | None = None,
+        max_horizon: int | None = None,
+        calibrated: bool = False,
+        rollout: str = "quantile",
+        freq: str | None = None,
     ) -> CounterfactualResult:
         """Zero-shot covariate-conditioned synthetic control (:func:`chronos_scm`)."""
         from .operators import chronos_scm as _chronos_scm
 
-        return _chronos_scm(self, df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_unit, cutoff_date=cutoff_date, donors=donors, met_df=met_df, met_covariates=met_covariates, past_only_covariates=past_only_covariates, quantiles=quantiles, validation_steps=validation_steps, max_horizon=max_horizon, calibrated=calibrated, rollout=rollout, freq=freq)
+        return _chronos_scm(
+            self,
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_date,
+            donors=donors,
+            met_df=met_df,
+            met_covariates=met_covariates,
+            past_only_covariates=past_only_covariates,
+            quantiles=quantiles,
+            validation_steps=validation_steps,
+            max_horizon=max_horizon,
+            calibrated=calibrated,
+            rollout=rollout,
+            freq=freq,
+        )
 
     def anomaly_scores(
-        self, df: pd.DataFrame, target: str, *, covariates: Sequence[str] | None = None,
-        past_only_covariates: Sequence[str] | None = None, stride: int | None = None,
-        interval: tuple[float, float] = (0.1, 0.9), calibration: QuantileCalibration | Any | None = None,
-        adaptive: bool = False, aci_gamma: float = 0.05, aci_window: int = 336,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        stride: int | None = None,
+        interval: tuple[float, float] = (0.1, 0.9),
+        calibration: QuantileCalibration | Any | None = None,
+        adaptive: bool = False,
+        aci_gamma: float = 0.05,
+        aci_window: int = 336,
     ) -> pd.DataFrame:
         """Meteorology-conditioned probabilistic anomaly scores (:func:`chronos_anomaly_scores`)."""
         from .operators import chronos_anomaly_scores as _scores
 
-        return _scores(self, df, target, covariates=covariates, past_only_covariates=past_only_covariates, stride=stride, interval=interval, calibration=calibration, adaptive=adaptive, aci_gamma=aci_gamma, aci_window=aci_window)
+        return _scores(
+            self,
+            df,
+            target,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            stride=stride,
+            interval=interval,
+            calibration=calibration,
+            adaptive=adaptive,
+            aci_gamma=aci_gamma,
+            aci_window=aci_window,
+        )
 
     def detect_events(
-        self, df: pd.DataFrame, target: str, *, alpha: float = 0.05, min_length: int = 1, direction: str = "both",
-        covariates: Sequence[str] | None = None, past_only_covariates: Sequence[str] | None = None,
-        stride: int | None = None, interval: tuple[float, float] = (0.1, 0.9),
-        calibration: QuantileCalibration | Any | None = None, adaptive: bool = False,
-        aci_gamma: float = 0.05, aci_window: int = 336,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        alpha: float = 0.05,
+        min_length: int = 1,
+        direction: str = "both",
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        stride: int | None = None,
+        interval: tuple[float, float] = (0.1, 0.9),
+        calibration: QuantileCalibration | Any | None = None,
+        adaptive: bool = False,
+        aci_gamma: float = 0.05,
+        aci_window: int = 336,
     ) -> pd.DataFrame:
         """Weather-conditioned emission/anomaly event intervals (:func:`detect_chronos_events`)."""
         from .operators import detect_chronos_events as _detect
 
-        return _detect(self, df, target, alpha=alpha, min_length=min_length, direction=direction, covariates=covariates, past_only_covariates=past_only_covariates, stride=stride, interval=interval, calibration=calibration, adaptive=adaptive, aci_gamma=aci_gamma, aci_window=aci_window)
+        return _detect(
+            self,
+            df,
+            target,
+            alpha=alpha,
+            min_length=min_length,
+            direction=direction,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            stride=stride,
+            interval=interval,
+            calibration=calibration,
+            adaptive=adaptive,
+            aci_gamma=aci_gamma,
+            aci_window=aci_window,
+        )
 
     def attention_attribution(
-        self, df: pd.DataFrame, target: str, anchor: pd.Timestamp | str, *, horizon: int | None = None,
-        covariates: Sequence[str] | None = None, past_only_covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        anchor: pd.Timestamp | str,
+        *,
+        horizon: int | None = None,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
         layers: str | int | Sequence[int] = "all",
     ) -> dict[str, Any]:
         """White-box group and temporal attention weights (:func:`chronos_attention_attribution`)."""
         from .operators import chronos_attention_attribution as _attr
 
-        return _attr(self, df, target, anchor, horizon=horizon, covariates=covariates, past_only_covariates=past_only_covariates, layers=layers)
+        return _attr(
+            self,
+            df,
+            target,
+            anchor,
+            horizon=horizon,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            layers=layers,
+        )
 
     def pdp(
-        self, df: pd.DataFrame, target: str, *, var_list: Sequence[str] | None = None, grid_points: int = 25,
-        quantile_range: tuple[float, float] = (0.01, 0.99), n_anchors: int = 8, horizon: int | None = None,
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), past_only_covariates: Sequence[str] | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        var_list: Sequence[str] | None = None,
+        grid_points: int = 25,
+        quantile_range: tuple[float, float] = (0.01, 0.99),
+        n_anchors: int = 8,
+        horizon: int | None = None,
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        past_only_covariates: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """Future-only in-context Partial Dependence (:func:`chronos_pdp`)."""
         from .operators import chronos_pdp as _pdp
 
-        return _pdp(self, df, target, var_list=var_list, grid_points=grid_points, quantile_range=quantile_range, n_anchors=n_anchors, horizon=horizon, quantiles=quantiles, past_only_covariates=past_only_covariates)
+        return _pdp(
+            self,
+            df,
+            target,
+            var_list=var_list,
+            grid_points=grid_points,
+            quantile_range=quantile_range,
+            n_anchors=n_anchors,
+            horizon=horizon,
+            quantiles=quantiles,
+            past_only_covariates=past_only_covariates,
+        )
 
     def impute(
-        self, df: pd.DataFrame, target: str, *, covariates: Sequence[str] | None = None,
-        past_only_covariates: Sequence[str] | None = None, direction: str = "bidirectional",
-        quantiles: Sequence[float] = (0.1, 0.5, 0.9), max_gap: int | None = None,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        direction: str = "bidirectional",
+        quantiles: Sequence[float] = (0.1, 0.5, 0.9),
+        max_gap: int | None = None,
         calibration: QuantileCalibration | Any | None = None,
     ) -> pd.DataFrame:
         """Covariate-conditioned bidirectional gap imputation (:func:`chronos_impute`)."""
         from .operators import chronos_impute as _impute
 
-        return _impute(self, df, target, covariates=covariates, past_only_covariates=past_only_covariates, direction=direction, quantiles=quantiles, max_gap=max_gap, calibration=calibration)
+        return _impute(
+            self,
+            df,
+            target,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            direction=direction,
+            quantiles=quantiles,
+            max_gap=max_gap,
+            calibration=calibration,
+        )
 
     def backtest(
-        self, df: pd.DataFrame, target: str, *, covariates: Sequence[str] | None = None,
-        past_only_covariates: Sequence[str] | None = None, horizon: int | None = None,
-        stride: int | None = None, quantiles: Sequence[float] | None = None,
-        intervals: Sequence[float] = (0.5, 0.8, 0.9), calibrate: bool = False, calibration_frac: float = 0.5,
+        self,
+        df: pd.DataFrame,
+        target: str,
+        *,
+        covariates: Sequence[str] | None = None,
+        past_only_covariates: Sequence[str] | None = None,
+        horizon: int | None = None,
+        stride: int | None = None,
+        quantiles: Sequence[float] | None = None,
+        intervals: Sequence[float] = (0.5, 0.8, 0.9),
+        calibrate: bool = False,
+        calibration_frac: float = 0.5,
     ) -> dict[str, Any]:
         """Rolling probabilistic verification and calibration (:func:`chronos_backtest`)."""
         from .operators import chronos_backtest as _bt
 
-        return _bt(self, df, target, covariates=covariates, past_only_covariates=past_only_covariates, horizon=horizon, stride=stride, quantiles=quantiles, intervals=intervals, calibrate=calibrate, calibration_frac=calibration_frac)
+        return _bt(
+            self,
+            df,
+            target,
+            covariates=covariates,
+            past_only_covariates=past_only_covariates,
+            horizon=horizon,
+            stride=stride,
+            quantiles=quantiles,
+            intervals=intervals,
+            calibrate=calibrate,
+            calibration_frac=calibration_frac,
+        )
 
 
 Chronos2Estimator = ChronosEstimator

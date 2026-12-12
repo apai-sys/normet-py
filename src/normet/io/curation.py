@@ -15,7 +15,9 @@ def _date_only(text: str) -> bool:
     return bool(re.fullmatch(r"\s*\d{4}-\d{2}-\d{2}\s*", text))
 
 
-def _merged(spans: list[tuple[pd.Timestamp, pd.Timestamp]]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+def _merged(
+    spans: list[tuple[pd.Timestamp, pd.Timestamp]],
+) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     out: list[tuple[pd.Timestamp, pd.Timestamp]] = []
     for a, b in sorted(spans):
         if out and a <= out[-1][1]:
@@ -30,7 +32,7 @@ def _stamp(t: pd.Timestamp) -> str:
 
 
 def parse_exclusions(text: str | Sequence[str]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Parse ``start .. end`` or single-time lines into merged naive inclusive spans."""
+    """Parse ``start`` ``..`` ``end`` range lines or single-time lines into merged naive inclusive spans."""
     lines = text.splitlines() if isinstance(text, str) else list(text)
     out: list[tuple[pd.Timestamp, pd.Timestamp]] = []
     for raw in lines:
@@ -67,7 +69,9 @@ def exclusion_lines(spans: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> list[
     return out
 
 
-def excluded_mask(dates: pd.Series, spans: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> np.ndarray:
+def excluded_mask(
+    dates: pd.Series, spans: Sequence[tuple[pd.Timestamp, pd.Timestamp]]
+) -> np.ndarray:
     """Return boolean mask of rows in ``dates`` falling within any span (wall clock)."""
     d = pd.to_datetime(dates)
     if getattr(d.dt, "tz", None) is not None:

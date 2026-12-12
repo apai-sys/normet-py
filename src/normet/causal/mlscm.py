@@ -87,13 +87,26 @@ def mlscm(
     donors_safe = [col_map[u] for u in donor_units]
     pre_panel_safe = panel_safe[panel_safe.index < cutoff_ts]
 
-    log.info("ML-SCM training on pre-period: %d dates, donors=%d (backend=%s)", pre_panel_safe.shape[0], len(donors_safe), backend)
-    _, model = build_model(
-        df=pre_panel_safe, target=treated_safe, backend=backend, covariates=donors_safe,
-        split_method=split_method, train_fraction=train_fraction, model_config=model_config,
-        seed=seed, verbose=verbose,
+    log.info(
+        "ML-SCM training on pre-period: %d dates, donors=%d (backend=%s)",
+        pre_panel_safe.shape[0],
+        len(donors_safe),
+        backend,
     )
-    synth_all = pd.Series(ml_predict(model, panel_safe[donors_safe]), index=panel_safe.index, name="synthetic")
+    _, model = build_model(
+        df=pre_panel_safe,
+        target=treated_safe,
+        backend=backend,
+        covariates=donors_safe,
+        split_method=split_method,
+        train_fraction=train_fraction,
+        model_config=model_config,
+        seed=seed,
+        verbose=verbose,
+    )
+    synth_all = pd.Series(
+        ml_predict(model, panel_safe[donors_safe]), index=panel_safe.index, name="synthetic"
+    )
     out = _build_synthetic_df(panel.index, panel[treated_unit], synth_all)
     out.index.name = date_col
     log.info("ML-SCM completed: %d timestamps (%s..%s)", len(out), out.index.min(), out.index.max())

@@ -76,7 +76,11 @@ def prepare_panel(
     if d[date_col].dt.tz is not None:
         d[date_col] = d[date_col].dt.tz_convert("UTC").dt.tz_localize(None)
 
-    wide = d.pivot_table(index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean").resample(freq).mean()
+    wide = (
+        d.pivot_table(index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean")
+        .resample(freq)
+        .mean()
+    )
     full_range = pd.date_range(
         pd.to_datetime(date_from) if date_from else wide.index.min(),
         pd.to_datetime(date_to) if date_to else wide.index.max(),
@@ -103,12 +107,20 @@ def prepare_panel(
 
     n_dropped = int((~keep).sum())
     if n_dropped:
-        log.info("prepare_panel: dropping %d/%d units below min_coverage=%.0f%%.", n_dropped, len(keep), min_coverage * 100)
+        log.info(
+            "prepare_panel: dropping %d/%d units below min_coverage=%.0f%%.",
+            n_dropped,
+            len(keep),
+            min_coverage * 100,
+        )
     wide = wide.loc[:, keep[keep].index]
 
     if split_interpolation:
         wide = pd.concat(
-            [_interpolate_segment(wide.loc[pre_mask], max_gap_eff), _interpolate_segment(wide.loc[post_mask], max_gap_eff)],
+            [
+                _interpolate_segment(wide.loc[pre_mask], max_gap_eff),
+                _interpolate_segment(wide.loc[post_mask], max_gap_eff),
+            ],
             axis=0,
         ).reindex(wide.index)
     else:
@@ -121,19 +133,30 @@ def prepare_panel(
             "it has no usable data across the requested date range."
         )
     if len(still_missing):
-        log.warning("prepare_panel: dropping %d unit(s) still incomplete after interpolation: %s", len(still_missing), list(still_missing))
+        log.warning(
+            "prepare_panel: dropping %d unit(s) still incomplete after interpolation: %s",
+            len(still_missing),
+            list(still_missing),
+        )
         wide = wide.drop(columns=still_missing)
 
     n_pre = int(pre_mask.sum())
-    n_donors = wide.shape[1] - (1 if treated_unit is not None and treated_unit in wide.columns else 0)
+    n_donors = wide.shape[1] - (
+        1 if treated_unit is not None and treated_unit in wide.columns else 0
+    )
     donor_ratio = n_donors / n_pre if n_pre else float("inf")
     if donor_ratio > max_donor_ratio:
         log.warning(
             "prepare_panel: %d donors vs %d pre-period rows (ratio=%.2f > max_donor_ratio=%.2f).",
-            n_donors, n_pre, donor_ratio, max_donor_ratio,
+            n_donors,
+            n_pre,
+            donor_ratio,
+            max_donor_ratio,
         )
 
-    long_panel = wide.reset_index().melt(id_vars=date_col, var_name=unit_col, value_name=outcome_col)
+    long_panel = wide.reset_index().melt(
+        id_vars=date_col, var_name=unit_col, value_name=outcome_col
+    )
     long_panel.attrs.update(
         coverage=coverage,
         n_donors=n_donors,
@@ -144,6 +167,10 @@ def prepare_panel(
     )
     log.info(
         "prepare_panel: %d units (%d donors%s), %d rows/unit, donor_ratio=%.2f.",
-        wide.shape[1], n_donors, f" + treated '{treated_unit}'" if treated_unit else "", wide.shape[0], donor_ratio,
+        wide.shape[1],
+        n_donors,
+        f" + treated '{treated_unit}'" if treated_unit else "",
+        wide.shape[0],
+        donor_ratio,
     )
     return long_panel

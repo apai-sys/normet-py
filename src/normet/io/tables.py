@@ -17,16 +17,34 @@ from ..utils._time import to_datetime_coerced
 EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 TEXT_SUFFIXES = (".csv", ".txt", ".tsv", ".dat")
 BINARY_SUFFIXES = (".parquet", ".feather", ".json")
-TABLE_SUFFIXES = TEXT_SUFFIXES + tuple(s + ".gz" for s in TEXT_SUFFIXES) + EXCEL_SUFFIXES + BINARY_SUFFIXES
+TABLE_SUFFIXES = (
+    TEXT_SUFFIXES + tuple(s + ".gz" for s in TEXT_SUFFIXES) + EXCEL_SUFFIXES + BINARY_SUFFIXES
+)
 
 DATE_NAMES = (
-    "date", "datetime", "datetimeutc", "dateutc", "timestamp", "time", "times", "dt",
-    "dateandtime", "datetimelocal", "starttime", "start", "readingdatetime", "日期", "时间", "日期时间",
+    "date",
+    "datetime",
+    "datetimeutc",
+    "dateutc",
+    "timestamp",
+    "time",
+    "times",
+    "dt",
+    "dateandtime",
+    "datetimelocal",
+    "starttime",
+    "start",
+    "readingdatetime",
+    "日期",
+    "时间",
+    "日期时间",
 )
 TIME_NAMES = ("time", "hour", "hourofday", "timeofday", "时间", "小时")
 PART_NAMES = {
-    "year": ("year", "yr", "年"), "month": ("month", "mon", "月"),
-    "day": ("day", "dayofmonth", "date", "日"), "hour": ("hour", "hr", "时", "小时"),
+    "year": ("year", "yr", "年"),
+    "month": ("month", "mon", "月"),
+    "day": ("day", "dayofmonth", "date", "日"),
+    "hour": ("hour", "hr", "时", "小时"),
 }
 _NUMERIC_DMY = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})")
 _CLOCK_ONLY = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*$")
@@ -101,7 +119,9 @@ def read_table(path: Any, **kwargs: Any) -> pd.DataFrame:
             kwargs["sep"] = r"\s+" if suffix.startswith((".dat", ".txt")) else ","
     if "decimal" not in kwargs and kwargs.get("sep") != ",":
         body = sample.splitlines()[1:]
-        if sum(bool(re.search(r"\d,\d", ln)) for ln in body) > sum(bool(re.search(r"\d\.\d", ln)) for ln in body):
+        if sum(bool(re.search(r"\d,\d", ln)) for ln in body) > sum(
+            bool(re.search(r"\d\.\d", ln)) for ln in body
+        ):
             kwargs["decimal"] = ","
     if compressed:
         return _without_blank_rows(pd.read_csv(io.StringIO(text), **kwargs))
@@ -123,7 +143,9 @@ def _day_first(text: pd.Series) -> bool | None:
 def _from_cjk(text: pd.Series) -> pd.Series:
     def one(s: str) -> str:
         s = _CJK_DATE.sub(lambda m: f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d} ", s)
-        return _CJK_TIME.sub(lambda m: f"{int(m[1]):02d}:{int(m[2] or 0):02d}:{int(m[3] or 0):02d}", s).strip()
+        return _CJK_TIME.sub(
+            lambda m: f"{int(m[1]):02d}:{int(m[2] or 0):02d}:{int(m[3] or 0):02d}", s
+        ).strip()
 
     return text.map(one)
 
@@ -139,15 +161,21 @@ def parse_dates(values: Any, *, dayfirst: bool | None = None) -> tuple[pd.Series
             raise ValueError("the column has no numbers")
         lo, hi = float(np.nanmin(v)), float(np.nanmax(v))
         if lo >= 19000101 and hi <= 21001231:
-            return pd.to_datetime(v.astype("Int64").astype(str), format="%Y%m%d", errors="coerce"), "as YYYYMMDD"
+            return pd.to_datetime(
+                v.astype("Int64").astype(str), format="%Y%m%d", errors="coerce"
+            ), "as YYYYMMDD"
         if lo >= 1900010100 and hi <= 2100123123:
-            return pd.to_datetime(v.astype("Int64").astype(str), format="%Y%m%d%H", errors="coerce"), "as YYYYMMDDHH"
+            return pd.to_datetime(
+                v.astype("Int64").astype(str), format="%Y%m%d%H", errors="coerce"
+            ), "as YYYYMMDDHH"
         if lo >= 1e12 and hi < 1e13:
             return pd.to_datetime(v, unit="ms", errors="coerce"), "as Unix milliseconds"
         if lo >= 1e6 and hi < 1e10:
             return pd.to_datetime(v, unit="s", errors="coerce"), "as Unix seconds"
         if lo >= 2e4 and hi <= 8e4:
-            return pd.to_datetime(v, unit="D", origin="1899-12-30", errors="coerce"), "as Excel serial days"
+            return pd.to_datetime(
+                v, unit="D", origin="1899-12-30", errors="coerce"
+            ), "as Excel serial days"
         raise ValueError(
             f"the numbers {lo:g} to {hi:g} are not times normet can read "
             "(Unix seconds, Excel serial days, or 20200131-style dates)"
@@ -160,9 +188,15 @@ def parse_dates(values: Any, *, dayfirst: bool | None = None) -> tuple[pd.Series
             text, how = _from_cjk(text), "as written (年月日)"
         first = _day_first(text)
         if first is None:
-            first = bool(text.str.match(r"^\s*\d{1,2}\.\d{1,2}\.\d{2,4}").any()) if dayfirst is None else dayfirst
+            first = (
+                bool(text.str.match(r"^\s*\d{1,2}\.\d{1,2}\.\d{2,4}").any())
+                if dayfirst is None
+                else dayfirst
+            )
             if text.str.match(_NUMERIC_DMY).any():
-                how = ("day first (31/01)" if first else "month first (01/31)") + " · the column does not tell the order"
+                how = (
+                    "day first (31/01)" if first else "month first (01/31)"
+                ) + " · the column does not tell the order"
         else:
             how = "day first (31/01)" if first else "month first (01/31)"
     return to_datetime_coerced(text, dayfirst=first), how
@@ -186,16 +220,27 @@ def find_dates(df: pd.DataFrame, *, dayfirst: bool | None = None) -> tuple[pd.Da
     cols, out = list(df.columns), df.copy()
     parts = {k: _match(cols, v) for k, v in PART_NAMES.items()}
     day_part = parts["day"]
-    day_is_part = day_part is None or bool(pd.to_numeric(df[day_part], errors="coerce").notna().mean() >= 0.9)
+    day_is_part = day_part is None or bool(
+        pd.to_numeric(df[day_part], errors="coerce").notna().mean() >= 0.9
+    )
     if parts["year"] is not None and parts["month"] is not None and day_is_part:
-        part_dates = pd.to_datetime(pd.DataFrame({
-            "year": pd.to_numeric(df[parts["year"]], errors="coerce"),
-            "month": pd.to_numeric(df[parts["month"]], errors="coerce"),
-            "day": pd.to_numeric(df[parts["day"]], errors="coerce") if parts["day"] else 1,
-            "hour": pd.to_numeric(df[parts["hour"]], errors="coerce") if parts["hour"] else 0,
-        }), errors="coerce")
+        part_dates = pd.to_datetime(
+            pd.DataFrame(
+                {
+                    "year": pd.to_numeric(df[parts["year"]], errors="coerce"),
+                    "month": pd.to_numeric(df[parts["month"]], errors="coerce"),
+                    "day": pd.to_numeric(df[parts["day"]], errors="coerce") if parts["day"] else 1,
+                    "hour": pd.to_numeric(df[parts["hour"]], errors="coerce")
+                    if parts["hour"]
+                    else 0,
+                }
+            ),
+            errors="coerce",
+        )
         used = [c for c in parts.values() if c is not None]
-        out = out.drop(columns=used + (["date"] if "date" in out.columns and "date" not in used else []))
+        out = out.drop(
+            columns=used + (["date"] if "date" in out.columns and "date" not in used else [])
+        )
         out.insert(0, "date", part_dates)
         return out, "joined from " + ", ".join(map(str, used))
 
@@ -217,7 +262,9 @@ def find_dates(df: pd.DataFrame, *, dayfirst: bool | None = None) -> tuple[pd.Da
             break
     if found is None:
         for c in cols:
-            if c not in candidates and (df[c].dtype == object or pd.api.types.is_string_dtype(df[c])):
+            if c not in candidates and (
+                df[c].dtype == object or pd.api.types.is_string_dtype(df[c])
+            ):
                 try:
                     trial, trial_how = parse_dates(df[c].head(200), dayfirst=dayfirst)
                 except (ValueError, TypeError):
@@ -244,12 +291,19 @@ def find_dates(df: pd.DataFrame, *, dayfirst: bool | None = None) -> tuple[pd.Da
             if pd.api.types.is_numeric_dtype(df[clock]):
                 offset = pd.to_timedelta(pd.to_numeric(df[clock], errors="coerce"), unit="h")
             else:
-                clock_text = df[clock].astype("string").str.strip().str.replace(r"^(\d{1,2}:\d{2})$", r"\1:00", regex=True)
+                clock_text = (
+                    df[clock]
+                    .astype("string")
+                    .str.strip()
+                    .str.replace(r"^(\d{1,2}:\d{2})$", r"\1:00", regex=True)
+                )
                 offset = pd.to_timedelta(clock_text, errors="coerce")
             dates = dates + offset
             out = out.drop(columns=[clock])
             said += f" · hours from '{clock}'"
-    out = out.drop(columns=[found] + (["date"] if "date" in out.columns and found != "date" else []))
+    out = out.drop(
+        columns=[found] + (["date"] if "date" in out.columns and found != "date" else [])
+    )
     out.insert(0, "date", dates)
     return out, said
 
@@ -281,7 +335,9 @@ def _localized(s: pd.Series, zone: str) -> pd.Series:
 def clock_to_utc(dates: Any, zone: str | None) -> pd.Series:
     """Convert wall-clock times in ``zone`` to naive UTC."""
     s = on_clock(dates, zone)
-    return s if _utc_zone(zone) else _localized(s, str(zone)).dt.tz_convert("UTC").dt.tz_localize(None)
+    return (
+        s if _utc_zone(zone) else _localized(s, str(zone)).dt.tz_convert("UTC").dt.tz_localize(None)
+    )
 
 
 def utc_to_clock(dates: Any, zone: str | None) -> pd.Series:
@@ -292,7 +348,9 @@ def utc_to_clock(dates: Any, zone: str | None) -> pd.Series:
     return s.dt.tz_convert("UTC" if _utc_zone(zone) else zone).dt.tz_localize(None)
 
 
-def read_time_series(path: Any, zone: str | None = None, *, dayfirst: bool | None = None) -> pd.DataFrame:
+def read_time_series(
+    path: Any, zone: str | None = None, *, dayfirst: bool | None = None
+) -> pd.DataFrame:
     """Read a table file, parse its dates into ``date`` on ``zone``'s clock, and record provenance attrs."""
     df, how = find_dates(read_table(path), dayfirst=dayfirst)
     if getattr(df["date"].dt, "tz", None) is not None:

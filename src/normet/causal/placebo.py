@@ -44,7 +44,11 @@ def _resolve_chronos_scm_kwargs(
         if val is not None and k not in mc:
             mc[k] = val
     if est is None:
-        est = ChronosEstimator.load(model_path, device=mc.get("device")) if model_path is not None else ChronosEstimator(**mc)
+        est = (
+            ChronosEstimator.load(model_path, device=mc.get("device"))
+            if model_path is not None
+            else ChronosEstimator(**mc)
+        )
     if getattr(est, "_pipeline", None) is None:
         est._load_pipeline()
     kw["estimator"] = est
@@ -74,18 +78,30 @@ def placebo_in_space(
     post_agg = _coerce_post_agg(post_agg, log)
     log.info(
         "Placebo-in-space: scm_backend=%s | backend=%s | treated=%s | cutoff=%s",
-        scm_backend, kwargs.get("backend") if scm_backend == "mlscm" else None, treated_unit, cutoff_date,
+        scm_backend,
+        kwargs.get("backend") if scm_backend == "mlscm" else None,
+        treated_unit,
+        cutoff_date,
     )
 
     is_chronos, run_kw = _resolve_chronos_scm_kwargs(scm_backend, kwargs)
     df_true = run_scm(
-        df=df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_unit, cutoff_date=cutoff_str, donors=donors, scm_backend=scm_backend, **run_kw,
+        df=df,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        cutoff_date=cutoff_str,
+        donors=donors,
+        scm_backend=scm_backend,
+        **run_kw,
     )
 
     def _empty_result(dropped: list[str], ratios: dict[str, float]) -> dict[str, Any]:
         res: dict[str, Any] = {
-            "treated": df_true, "placebos": {}, "p_value": float("nan"),
+            "treated": df_true,
+            "placebos": {},
+            "p_value": float("nan"),
             "ref_band": pd.DataFrame(index=df_true.index, columns=_SPACE_BAND_COLS),
         }
         if max_pre_mspe_ratio is not None:
@@ -106,9 +122,15 @@ def placebo_in_space(
     def _one_donor_placebo(u: str) -> tuple[str, pd.DataFrame] | None:
         try:
             syn_u = run_scm(
-                df=df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-                treated_unit=u, cutoff_date=cutoff_str, donors=[d for d in donor_pool if d != u],
-                scm_backend=scm_backend, **run_kw,
+                df=df,
+                date_col=date_col,
+                unit_col=unit_col,
+                outcome_col=outcome_col,
+                treated_unit=u,
+                cutoff_date=cutoff_str,
+                donors=[d for d in donor_pool if d != u],
+                scm_backend=scm_backend,
+                **run_kw,
             )
             return u, syn_u[["effect"]].rename(columns={"effect": u})
         except Exception as e:
@@ -116,7 +138,9 @@ def placebo_in_space(
             return None
 
     results = _parallel_map(_one_donor_placebo, donor_pool, n_cores, serial=is_chronos)
-    placebo_effects: dict[str, pd.DataFrame] = {u: eff for r in results if r is not None for u, eff in [r]}
+    placebo_effects: dict[str, pd.DataFrame] = {
+        u: eff for r in results if r is not None for u, eff in [r]
+    }
 
     dropped_placebos: list[str] = []
     pre_mspe_ratios: dict[str, float] = {}
@@ -144,10 +168,18 @@ def placebo_in_space(
                 else:
                     dropped_placebos.append(u)
             if dropped_placebos:
-                log.info("placebo_in_space: dropped %d/%d donor(s) exceeding max_pre_mspe_ratio=%.3g: %s", len(dropped_placebos), len(placebo_effects), thr, dropped_placebos)
+                log.info(
+                    "placebo_in_space: dropped %d/%d donor(s) exceeding max_pre_mspe_ratio=%.3g: %s",
+                    len(dropped_placebos),
+                    len(placebo_effects),
+                    thr,
+                    dropped_placebos,
+                )
             placebo_effects = kept
         else:
-            log.warning("placebo_in_space: treated pre-period MSPE unavailable; skipping max_pre_mspe_ratio screen.")
+            log.warning(
+                "placebo_in_space: treated pre-period MSPE unavailable; skipping max_pre_mspe_ratio screen."
+            )
             pre_mspe_ratios = {u: float("nan") for u in placebo_effects}
 
     if not placebo_effects:
@@ -157,9 +189,12 @@ def placebo_in_space(
     placebo_mat = pd.concat(placebo_effects.values(), axis=1).reindex(df_true.index)
     ref_band = pd.DataFrame(
         {
-            "p10": placebo_mat.quantile(0.10, axis=1), "p90": placebo_mat.quantile(0.90, axis=1),
-            "p2_5": placebo_mat.quantile(0.025, axis=1), "p97_5": placebo_mat.quantile(0.975, axis=1),
-            "mean": placebo_mat.mean(axis=1), "std": placebo_mat.std(axis=1, ddof=1),
+            "p10": placebo_mat.quantile(0.10, axis=1),
+            "p90": placebo_mat.quantile(0.90, axis=1),
+            "p2_5": placebo_mat.quantile(0.025, axis=1),
+            "p97_5": placebo_mat.quantile(0.975, axis=1),
+            "mean": placebo_mat.mean(axis=1),
+            "std": placebo_mat.std(axis=1, ddof=1),
         },
         index=placebo_mat.index,
     )
@@ -170,11 +205,24 @@ def placebo_in_space(
     if not post_mask.any():
         p_value = float("nan")
     else:
-        obs_stat = float(df_true["effect"][post_mask].sum() if post_agg == "sum" else df_true["effect"][post_mask].mean())
-        plc_stats = placebo_mat[post_mask].sum(axis=0, skipna=True) if post_agg == "sum" else placebo_mat[post_mask].mean(axis=0, skipna=True)
+        obs_stat = float(
+            df_true["effect"][post_mask].sum()
+            if post_agg == "sum"
+            else df_true["effect"][post_mask].mean()
+        )
+        plc_stats = (
+            placebo_mat[post_mask].sum(axis=0, skipna=True)
+            if post_agg == "sum"
+            else placebo_mat[post_mask].mean(axis=0, skipna=True)
+        )
         p_value = _permutation_pvalue(obs_stat, plc_stats.to_numpy(dtype=float))
 
-    res_out: dict[str, Any] = {"treated": df_true, "placebos": placebo_effects, "p_value": p_value, "ref_band": ref_band}
+    res_out: dict[str, Any] = {
+        "treated": df_true,
+        "placebos": placebo_effects,
+        "p_value": p_value,
+        "ref_band": ref_band,
+    }
     if max_pre_mspe_ratio is not None:
         res_out["dropped_placebos"] = dropped_placebos
         res_out["pre_mspe_ratios"] = pd.Series(pre_mspe_ratios, name="pre_mspe_ratio")
@@ -218,9 +266,15 @@ def placebo_in_time(
 
     is_chronos, run_kw = _resolve_chronos_scm_kwargs(scm_backend, kwargs)
     df_true = run_scm(
-        df=d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_unit, cutoff_date=cutoff_dt.strftime("%Y-%m-%d"),
-        donors=donors, scm_backend=scm_backend, **run_kw,
+        df=d,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        cutoff_date=cutoff_dt.strftime("%Y-%m-%d"),
+        donors=donors,
+        scm_backend=scm_backend,
+        **run_kw,
     )
     dates_all = df_true.index.sort_values()
     post_len = len(dates_all[(dates_all >= cutoff_dt).tolist()])
@@ -239,8 +293,11 @@ def placebo_in_time(
         placebo_candidates = placebo_candidates[::placebo_every]
 
     empty_time = {
-        "treated": df_true, "placebos": {}, "p_value": float("nan"),
-        "ref_band_event_time": None, "placebo_stats": pd.Series(dtype=float),
+        "treated": df_true,
+        "placebos": {},
+        "p_value": float("nan"),
+        "ref_band_event_time": None,
+        "placebo_stats": pd.Series(dtype=float),
     }
     if not placebo_candidates:
         log.warning("No valid placebo cutoffs found before the true cutoff.")
@@ -252,9 +309,15 @@ def placebo_in_time(
     def _one_placebo(pc_date: pd.Timestamp) -> tuple[pd.Timestamp, pd.DataFrame, float] | None:
         try:
             syn_pc = run_scm(
-                df=d_pre, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-                treated_unit=treated_unit, cutoff_date=pc_date.strftime("%Y-%m-%d"),
-                donors=donors, scm_backend=scm_backend, **run_kw,
+                df=d_pre,
+                date_col=date_col,
+                unit_col=unit_col,
+                outcome_col=outcome_col,
+                treated_unit=treated_unit,
+                cutoff_date=pc_date.strftime("%Y-%m-%d"),
+                donors=donors,
+                scm_backend=scm_backend,
+                **run_kw,
             )
             idx = np.where(treated_dates_ts == pc_date)[0]
             if len(idx) == 0:
@@ -264,12 +327,23 @@ def placebo_in_time(
             if len(seg) != post_len:
                 return None
             stat = float(seg.mean() if post_agg == "mean" else seg.sum())
-            return pc_date, pd.DataFrame({"effect": seg.values}, index=pd.to_datetime(treated_dates[start : start + post_len])), stat
+            return (
+                pc_date,
+                pd.DataFrame(
+                    {"effect": seg.values},
+                    index=pd.to_datetime(treated_dates[start : start + post_len]),
+                ),
+                stat,
+            )
         except Exception as e:
             log.debug("Placebo run failed at %s: %s", pc_date, e)
             return None
 
-    jobs = [j for j in _parallel_map(_one_placebo, placebo_candidates, n_cores, serial=is_chronos) if j is not None]
+    jobs = [
+        j
+        for j in _parallel_map(_one_placebo, placebo_candidates, n_cores, serial=is_chronos)
+        if j is not None
+    ]
     if not jobs:
         log.warning("All placebo-in-time runs failed.")
         return empty_time
@@ -283,14 +357,26 @@ def placebo_in_time(
     M = np.vstack([seg["effect"].to_numpy(dtype=float) for seg in placebo_dict.values()])
     ref_band_event_time = pd.DataFrame(
         {
-            "p10": np.nanpercentile(M, 10, axis=0), "p90": np.nanpercentile(M, 90, axis=0),
-            "ci_lo": np.nanpercentile(M, 2.5, axis=0), "ci_hi": np.nanpercentile(M, 97.5, axis=0),
+            "p10": np.nanpercentile(M, 10, axis=0),
+            "p90": np.nanpercentile(M, 90, axis=0),
+            "ci_lo": np.nanpercentile(M, 2.5, axis=0),
+            "ci_hi": np.nanpercentile(M, 97.5, axis=0),
             "std": np.nanstd(M, axis=0, ddof=1),
         },
         index=pd.RangeIndex(start=0, stop=post_len, step=1, name="event_time"),
     )
-    log.info("Placebo-in-time: scm_backend=%s | treated=%s | donors=%d | cutoffs=%d | post_agg=%s", scm_backend, treated_unit, len(donors), len(placebo_candidates), post_agg)
+    log.info(
+        "Placebo-in-time: scm_backend=%s | treated=%s | donors=%d | cutoffs=%d | post_agg=%s",
+        scm_backend,
+        treated_unit,
+        len(donors),
+        len(placebo_candidates),
+        post_agg,
+    )
     return {
-        "treated": df_true, "placebos": placebo_dict, "p_value": p_value,
-        "ref_band_event_time": ref_band_event_time, "placebo_stats": placebo_stats,
+        "treated": df_true,
+        "placebos": placebo_dict,
+        "p_value": p_value,
+        "ref_band_event_time": ref_band_event_time,
+        "placebo_stats": placebo_stats,
     }

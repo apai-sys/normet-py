@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numbers
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -25,7 +25,9 @@ def _flaml_booster(model: Any) -> Any:
         return None
 
 
-def _sort_by_importance(names: Sequence[Any], importances: Sequence[Any], ascending: bool) -> list[str]:
+def _sort_by_importance(
+    names: Sequence[Any], importances: Sequence[Any], ascending: bool
+) -> list[str]:
     fn = [str(n) for n in names]
     clean: list[float] = []
     for raw in importances or ():
@@ -61,7 +63,11 @@ def model_feature_names(model: Any) -> list[str]:
         est = getattr(model, "model", None)
         for obj in (model, est, getattr(est, "estimator", None)):
             for attr in ("feature_names_in_", "feature_name_"):
-                if obj is not None and (vals := getattr(obj, attr, None)) is not None and (names := list(map(str, list(vals)))):
+                if (
+                    obj is not None
+                    and (vals := getattr(obj, attr, None)) is not None
+                    and (names := list(map(str, list(vals))))
+                ):
                     return names
         raise AttributeError("FLAML estimator does not expose feature names.")
 
@@ -73,13 +79,21 @@ def model_feature_names(model: Any) -> list[str]:
             raise AttributeError("LightGBM model does not expose feature names.") from e
         raise AttributeError("LightGBM model does not expose feature names.")
 
-    if model_type in {"sklearn", "rf"} or hasattr(model, "feature_names_in_") or hasattr(model, "feature_name_"):
+    if (
+        model_type in {"sklearn", "rf"}
+        or hasattr(model, "feature_names_in_")
+        or hasattr(model, "feature_name_")
+    ):
         for attr in ("feature_names_in_", "feature_name_"):
-            if (vals := getattr(model, attr, None)) is not None and (names := list(map(str, list(vals)))):
+            if (vals := getattr(model, attr, None)) is not None and (
+                names := list(map(str, list(vals)))
+            ):
                 return names
         raise AttributeError("Model does not expose feature names.")
 
-    raise TypeError(f"Unsupported model type '{model_type}'. Expected one of: 'flaml', 'lightgbm', 'sklearn'.")
+    raise TypeError(
+        f"Unsupported model type '{model_type}'. Expected one of: 'flaml', 'lightgbm', 'sklearn'."
+    )
 
 
 def extract_features(model: Any, importance_ascending: bool = False) -> list[str]:
@@ -133,7 +147,9 @@ def extract_features(model: Any, importance_ascending: bool = False) -> list[str
             fn = list(model.feature_names_in_)
         except Exception as e:
             log.debug("feature_names_in_ unavailable; falling back to feature_name_: %s", e)
-            fn = list(getattr(model, "feature_name_", [])) or list(getattr(model, "feature_names_in_", []))
+            fn = list(getattr(model, "feature_name_", [])) or list(
+                getattr(model, "feature_names_in_", [])
+            )
         try:
             imps = list(model.feature_importances_)
         except Exception as e:
@@ -143,7 +159,9 @@ def extract_features(model: Any, importance_ascending: bool = False) -> list[str
             raise AttributeError("Model does not expose feature names.")
         return _sort_by_importance(fn, imps, importance_ascending)
 
-    raise TypeError(f"Unsupported model type '{model_type}'. Expected one of: 'flaml', 'lightgbm', 'sklearn'.")
+    raise TypeError(
+        f"Unsupported model type '{model_type}'. Expected one of: 'flaml', 'lightgbm', 'sklearn'."
+    )
 
 
 def _eval_metric_score(y_pred: np.ndarray, y_true: np.ndarray, metric_key: str) -> float:
@@ -164,10 +182,16 @@ def _eval_metric_score(y_pred: np.ndarray, y_true: np.ndarray, metric_key: str) 
     return float(r * r)
 
 
-def _invert_log(yhat: np.ndarray, log_transform: bool, back_transform: str, sf: float) -> np.ndarray:
+def _invert_log(
+    yhat: np.ndarray, log_transform: bool, back_transform: str, sf: float
+) -> np.ndarray:
     if not log_transform:
         return yhat
-    return np.clip(sf * np.exp(yhat) - 1.0, 0.0, None) if back_transform == "smearing" else np.clip(np.expm1(yhat), 0.0, None)
+    return (
+        np.clip(sf * np.exp(yhat) - 1.0, 0.0, None)
+        if back_transform == "smearing"
+        else np.clip(np.expm1(yhat), 0.0, None)
+    )
 
 
 def permutation_importance(
@@ -192,24 +216,41 @@ def permutation_importance(
 
     metric_key = str(metric).strip().upper()
     if metric_key not in {"RMSE", "MGE", "MAE", "NSE", "R2"}:
-        raise ValueError(f"Unsupported `metric` {metric!r}; choose from ('RMSE', 'MGE', 'MAE', 'NSE', 'R2').")
-    for name, val in (("n_repeats", n_repeats), ("block_size", block_size)):
+        raise ValueError(
+            f"Unsupported `metric` {metric!r}; choose from ('RMSE', 'MGE', 'MAE', 'NSE', 'R2')."
+        )
+    checks: tuple[tuple[str, object], ...] = (("n_repeats", n_repeats), ("block_size", block_size))
+    for name, val in checks:
         if isinstance(val, bool) or not isinstance(val, numbers.Integral) or int(val) < 1:
             raise ValueError(f"`{name}` must be >= 1, got {val!r}.")
     if back_transform not in ("arithmetic", "smearing", "geometric"):
-        raise ValueError(f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}.")
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
     sf = float(smearing_factor)
     if not np.isfinite(sf) or sf <= 0.0:
-        raise ValueError(f"`smearing_factor` must be a positive finite float, got {smearing_factor!r}.")
+        raise ValueError(
+            f"`smearing_factor` must be a positive finite float, got {smearing_factor!r}."
+        )
     if target not in df.columns:
         raise ValueError(f"Target column '{target}' not found in DataFrame.")
 
-    eval_vars = [c for c in ([str(c) for c in covariates] if covariates is not None else model_feature_names(model)) if c in df.columns]
+    eval_vars = [
+        c
+        for c in (
+            [str(c) for c in covariates] if covariates is not None else model_feature_names(model)
+        )
+        if c in df.columns
+    ]
     if not eval_vars:
         raise ValueError("No evaluation covariates found in `df`.")
 
     work = df
-    if "set" in work.columns and subset not in (None, "all") and not (sub_df := work.loc[work["set"] == subset]).empty:
+    if (
+        "set" in work.columns
+        and subset not in (None, "all")
+        and not (sub_df := work.loc[work["set"] == subset]).empty
+    ):
         work = sub_df
     work = work.copy()
     if "date" not in work.columns and isinstance(work.index, pd.DatetimeIndex):
@@ -230,16 +271,23 @@ def permutation_importance(
     if is_world_model:
         from ..world_model._common import _ensure_datetime_frame
 
-        wm_model = model  # type: ignore[assignment]
+        wm = wm_model = cast(SeparableWorldModel, model)
         wm_frame = _ensure_datetime_frame(work)
-        wm_cal = wm_model._calendar_basis(pd.DatetimeIndex(wm_frame.index))
-        X_met0, X_met_raw0 = wm_model._build_met_features(wm_frame, fit_state=False)
-        wm_base_lat, wm_met_lat0 = wm_model._predict_latent_components(wm_cal, X_met0, X_met_raw0)
-        if target in wm_model._species:
-            wm_species_idx = list(wm_model._species).index(target)
-        base_pred = np.asarray(wm_model.decode(wm_base_lat + wm_met_lat0)[:, wm_species_idx], dtype=float).reshape(-1)
+        wm_cal = wm._calendar_basis(pd.DatetimeIndex(wm_frame.index))
+        X_met0, X_met_raw0 = wm._build_met_features(wm_frame, fit_state=False)
+        wm_base_lat, wm_met_lat0 = wm._predict_latent_components(wm_cal, X_met0, X_met_raw0)
+        if target in wm._species:
+            wm_species_idx = list(wm._species).index(target)
+        base_pred = np.asarray(
+            wm.decode(wm_base_lat + wm_met_lat0)[:, wm_species_idx], dtype=float
+        ).reshape(-1)
     else:
-        base_pred = _invert_log(np.asarray(ml_predict(model, work, num_threads=n_cores_eff), dtype=float), log_transform, back_transform, sf)
+        base_pred = _invert_log(
+            np.asarray(ml_predict(model, work, num_threads=n_cores_eff), dtype=float),
+            log_transform,
+            back_transform,
+            sf,
+        )
 
     base_score = _eval_metric_score(base_pred, y_true, metric_key)
     higher_is_better = metric_key in ("NSE", "R2")
@@ -259,7 +307,9 @@ def permutation_importance(
             perm_idx = np.empty(n_blk * n, dtype=np.intp)
             for j in range(n_blk):
                 perm_idx[j * n : (j + 1) * n] = (
-                    rng.permutation(n) if (b_len == 1 or len(blocks) <= 1) else np.concatenate([blocks[k] for k in rng.permutation(len(blocks))])
+                    rng.permutation(n)
+                    if (b_len == 1 or len(blocks) <= 1)
+                    else np.concatenate([blocks[k] for k in rng.permutation(len(blocks))])
                 )
             X_stack[col] = col_vals[perm_idx]
             y_stack: np.ndarray
@@ -267,18 +317,41 @@ def permutation_importance(
                 assert wm_model is not None and wm_cal is not None and wm_base_lat is not None
                 X_met_b, X_met_raw_b = wm_model._build_met_features(X_stack, fit_state=False)
                 cal_b = np.tile(wm_cal, (n_blk, 1)) if wm_cal.ndim == 2 else np.tile(wm_cal, n_blk)
-                base_b = np.tile(wm_base_lat, (n_blk, 1)) if wm_base_lat.ndim == 2 else np.tile(wm_base_lat, n_blk)
+                base_b = (
+                    np.tile(wm_base_lat, (n_blk, 1))
+                    if wm_base_lat.ndim == 2
+                    else np.tile(wm_base_lat, n_blk)
+                )
                 _, met_b = wm_model._predict_latent_components(cal_b, X_met_b, X_met_raw_b)
-                y_stack = np.asarray(wm_model.decode(base_b + met_b)[:, wm_species_idx], dtype=float).reshape(-1)
+                y_stack = np.asarray(
+                    wm_model.decode(base_b + met_b)[:, wm_species_idx], dtype=float
+                ).reshape(-1)
             else:
-                y_stack = _invert_log(np.asarray(ml_predict(model, X_stack, num_threads=n_cores_eff), dtype=float), log_transform, back_transform, sf)
+                y_stack = _invert_log(
+                    np.asarray(ml_predict(model, X_stack, num_threads=n_cores_eff), dtype=float),
+                    log_transform,
+                    back_transform,
+                    sf,
+                )
             for j in range(n_blk):
                 perm_score = _eval_metric_score(y_stack[j * n : (j + 1) * n], y_true, metric_key)
-                diffs.append(float((base_score - perm_score) if higher_is_better else (perm_score - base_score)))
+                diffs.append(
+                    float(
+                        (base_score - perm_score) if higher_is_better else (perm_score - base_score)
+                    )
+                )
         arr_d = np.asarray(diffs, dtype=float)
-        rows.append({
-            "variable": col, "importance_mean": float(np.nanmean(arr_d)),
-            "importance_std": float(np.nanstd(arr_d, ddof=1)) if repeats > 1 else 0.0,
-            "baseline_score": float(base_score), "metric": metric,
-        })
-    return pd.DataFrame(rows).sort_values("importance_mean", ascending=False, kind="mergesort").reset_index(drop=True)
+        rows.append(
+            {
+                "variable": col,
+                "importance_mean": float(np.nanmean(arr_d)),
+                "importance_std": float(np.nanstd(arr_d, ddof=1)) if repeats > 1 else 0.0,
+                "baseline_score": float(base_score),
+                "metric": metric,
+            }
+        )
+    return (
+        pd.DataFrame(rows)
+        .sort_values("importance_mean", ascending=False, kind="mergesort")
+        .reset_index(drop=True)
+    )

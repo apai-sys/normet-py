@@ -41,7 +41,9 @@ def run_scm(
     if treated_unit not in all_units:
         raise ValueError(f"Treated unit '{treated_unit}' not present in `{unit_col}`.")
 
-    donor_pool = [u for u in dict.fromkeys(donors if donors is not None else all_units) if u != treated_unit]
+    donor_pool = [
+        u for u in dict.fromkeys(donors if donors is not None else all_units) if u != treated_unit
+    ]
     if not donor_pool:
         raise ValueError("No donors available after excluding the treated unit.")
 
@@ -50,14 +52,25 @@ def run_scm(
     except Exception as e:
         raise ValueError("`cutoff_date` must be parseable to a date.") from e
 
-    common = {
-        "df": df, "date_col": date_col, "unit_col": unit_col, "outcome_col": outcome_col,
-        "treated_unit": treated_unit, "cutoff_date": cutoff_str, "donors": donor_pool,
+    common: dict[str, Any] = {
+        "df": df,
+        "date_col": date_col,
+        "unit_col": unit_col,
+        "outcome_col": outcome_col,
+        "treated_unit": treated_unit,
+        "cutoff_date": cutoff_str,
+        "donors": donor_pool,
     }
 
     std_fn = _resolve_std_backend(scm_backend)
     if std_fn is not None:
-        log.info("Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s", scm_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         return std_fn(**common, **kwargs)["synthetic"]
 
     if scm_backend == "mlscm":
@@ -65,7 +78,14 @@ def run_scm(
 
         kw = dict(kwargs)
         ml_backend = (kw.pop("backend", "flaml") or "flaml").lower()
-        log.info("Running synthetic control | scm_backend=%s (backend=%s) | treated=%s | donors=%d | cutoff=%s", scm_backend, ml_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s (backend=%s) | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            ml_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=ExperimentalWarning)
             return mlscm(**common, backend=ml_backend, **kw)
@@ -73,15 +93,29 @@ def run_scm(
     if scm_backend == "bayes":
         from ..causal.bayesian_scm import bayesian_scm
 
-        log.info("Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s", scm_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         return bayesian_scm(**common, **kwargs)["synthetic"]
 
     if scm_backend in {"deweathered", "transport"}:
         from .deweathered import deweathered_scm, transport_adjusted_scm
 
-        log.info("Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s", scm_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         if scm_backend == "transport" and "spillover_exposure" not in kwargs:
-            raise ValueError("scm_backend='transport' needs spillover_exposure (a wide exposure frame or the name of a column in df).")
+            raise ValueError(
+                "scm_backend='transport' needs spillover_exposure (a wide exposure frame or the name of a column in df)."
+            )
         fn = deweathered_scm if scm_backend == "deweathered" else transport_adjusted_scm
         return fn(**common, **kwargs).synthetic
 
@@ -91,17 +125,32 @@ def run_scm(
         kw = dict(kwargs)
         met_cols = kw.pop("met_cols", None)
         if met_cols is None:
-            raise ValueError("scm_backend='jepa' needs met_cols: the meteorological columns its donor ranking and deweathering read.")
+            raise ValueError(
+                "scm_backend='jepa' needs met_cols: the meteorological columns its donor ranking and deweathering read."
+            )
         met_names = [str(c) for c in met_cols]
         if not met_names:
             raise ValueError("scm_backend='jepa' needs at least one met column.")
         absent = [c for c in met_names if c not in df.columns]
         if absent:
             raise ValueError(f"met_cols not in df: {absent}")
-        log.info("Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s", scm_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         return jepa_scm(
-            df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-            met_cols=met_names, treated_unit=treated_unit, cutoff_date=cutoff_str, donors=donor_pool, **kw,
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            met_cols=met_names,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_str,
+            donors=donor_pool,
+            **kw,
         ).synthetic
 
     if scm_backend == "chronos":
@@ -116,14 +165,37 @@ def run_scm(
                 val = kw.pop(k, None)
                 if val is not None:
                     mc[k] = val
-            est = ChronosEstimator.load(model_path, device=mc.get("device")) if model_path is not None else ChronosEstimator(**mc)
+            est = (
+                ChronosEstimator.load(model_path, device=mc.get("device"))
+                if model_path is not None
+                else ChronosEstimator(**mc)
+            )
         else:
-            for k in ("model_config", "model_path", "device", "context_length", "prediction_length"):
+            for k in (
+                "model_config",
+                "model_path",
+                "device",
+                "context_length",
+                "prediction_length",
+            ):
                 kw.pop(k, None)
-        log.info("Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s", scm_backend, treated_unit, len(donor_pool), cutoff_str)
+        log.info(
+            "Running synthetic control | scm_backend=%s | treated=%s | donors=%d | cutoff=%s",
+            scm_backend,
+            treated_unit,
+            len(donor_pool),
+            cutoff_str,
+        )
         return chronos_scm(
-            est, df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-            treated_unit=treated_unit, cutoff_date=cutoff_date, donors=donor_pool, **kw,
+            est,
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=cutoff_date,
+            donors=donor_pool,
+            **kw,
         ).to_scm_frame()
 
     raise ValueError(f"Unsupported scm_backend: {scm_backend}")

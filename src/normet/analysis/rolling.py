@@ -73,7 +73,9 @@ def _resolve_rolling_config(config: RollingConfig | None = None, **kwargs: Any) 
     return resolve_config(RollingConfig, config, **kwargs)
 
 
-def _window_schedule(dates: pd.Series, window_days: int, rolling_every: int) -> tuple[pd.Series, pd.DatetimeIndex]:
+def _window_schedule(
+    dates: pd.Series, window_days: int, rolling_every: int
+) -> tuple[pd.Series, pd.DatetimeIndex]:
     d_floor = dates.dt.floor("D")
     min_day, max_day = d_floor.min(), d_floor.max()
     last_start = max_day - pd.Timedelta(days=window_days - 1)
@@ -88,7 +90,9 @@ def _finalize_rolling(
     if small_pools:
         log.warning(
             "%d/%d rolling window(s) had fewer than min_pool_rows=%d rows in their local resample pool.",
-            small_pools, total, int(cfg.min_pool_rows),
+            small_pools,
+            total,
+            int(cfg.min_pool_rows),
         )
     result = result.sort_index()
     if cfg.include_summary:
@@ -106,17 +110,38 @@ def _finalize_rolling(
 
 
 def rolling(
-    df: pd.DataFrame | None = None, model: object | None = None, *, config: RollingConfig | None = None,
-    target: str | None = None, backend: str | None = None, covariates: list[str] | None = None,
-    variables_resample: list[str] | None = None, split_method: str | None = None, train_fraction: float | None = None,
-    model_config: dict[str, Any] | None = None, n_samples: int | None = None, window_days: int | None = None,
-    rolling_every: int | None = None, seed: int | None = None, n_cores: int | None = None,
-    memory_save: bool | None = None, verbose: bool | None = None, log_transform: bool | None = None,
-    back_transform: str | None = None, smearing_factor: float | None = None, stratify_by: str | Sequence[str] | None = None,
-    conditional_k: int | None = None, conditional_on: Mapping[str, Any] | None = None,
-    resample_pools: Mapping[str, pd.DataFrame] | None = None, sampling: str | None = None,
-    block_hours: int | None = None, cache: str | Path | None = None, paired: bool | str | None = None,
-    include_summary: bool | None = None, refit_per_window: bool | None = None, min_pool_rows: int | None = None,
+    df: pd.DataFrame | None = None,
+    model: object | None = None,
+    *,
+    config: RollingConfig | None = None,
+    target: str | None = None,
+    backend: str | None = None,
+    covariates: list[str] | None = None,
+    variables_resample: list[str] | None = None,
+    split_method: str | None = None,
+    train_fraction: float | None = None,
+    model_config: dict[str, Any] | None = None,
+    n_samples: int | None = None,
+    window_days: int | None = None,
+    rolling_every: int | None = None,
+    seed: int | None = None,
+    n_cores: int | None = None,
+    memory_save: bool | None = None,
+    verbose: bool | None = None,
+    log_transform: bool | None = None,
+    back_transform: str | None = None,
+    smearing_factor: float | None = None,
+    stratify_by: str | Sequence[str] | None = None,
+    conditional_k: int | None = None,
+    conditional_on: Mapping[str, Any] | None = None,
+    resample_pools: Mapping[str, pd.DataFrame] | None = None,
+    sampling: str | None = None,
+    block_hours: int | None = None,
+    cache: str | Path | None = None,
+    paired: bool | str | None = None,
+    include_summary: bool | None = None,
+    refit_per_window: bool | None = None,
+    min_pool_rows: int | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Apply weather normalisation over sliding windows, returning one ``window_<i>`` column each."""
@@ -139,20 +164,32 @@ def rolling(
         df_work = df_work.rename(columns={_cfg.target: "value"})
 
     if _cfg.covariates is not None:
-        need = [v for v in ("date_unix", "day_julian", "weekday", "hour") if v in _cfg.covariates and v not in df_work.columns]
+        need = [
+            v
+            for v in ("date_unix", "day_julian", "weekday", "hour")
+            if v in _cfg.covariates and v not in df_work.columns
+        ]
         if need:
             try:
                 df_work = add_date_variables(df_work)
             except Exception:
-                (log.info if _cfg.verbose else log.debug)("Missing time features not generated: %s", need)
+                (log.info if _cfg.verbose else log.debug)(
+                    "Missing time features not generated: %s", need
+                )
 
     result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
 
     from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
 
-    if isinstance(model, SeparableWorldModel) or (model is None and str(_cfg.backend).strip().lower() == "world_model"):
+    if isinstance(model, SeparableWorldModel) or (
+        model is None and str(_cfg.backend).strip().lower() == "world_model"
+    ):
         if not pd.api.types.is_datetime64_any_dtype(df_work["date"]):
-            df_work = df_work.assign(date=pd.to_datetime(df_work["date"])).sort_values("date").reset_index(drop=True)
+            df_work = (
+                df_work.assign(date=pd.to_datetime(df_work["date"]))
+                .sort_values("date")
+                .reset_index(drop=True)
+            )
             result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
         wm_model: SeparableWorldModel
         df_wm_base = df_work.set_index("date")
@@ -161,7 +198,9 @@ def rolling(
                 raise ValueError("When `model` is None you must provide `covariates` for training.")
             met_cols_wm = [f for f in _cfg.covariates if not _is_time_feature(f)]
             wm_model = fit_world_model(
-                df_wm_base, target_cols=["value"], met_cols=met_cols_wm,
+                df_wm_base,
+                target_cols=["value"],
+                met_cols=met_cols_wm,
                 config=WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed)),
             )
         else:
@@ -173,7 +212,9 @@ def rolling(
             met_cols_wm = list(wm_model._met_cols)
         _check_world_model_selection(_cfg.variables_resample, met_cols_wm)
 
-        d_floor, start_days = _window_schedule(df_work["date"], _cfg.window_days, _cfg.rolling_every)
+        d_floor, start_days = _window_schedule(
+            df_work["date"], _cfg.window_days, _cfg.rolling_every
+        )
         total, small_pools = len(start_days), 0
         for i, start_day in enumerate(start_days, start=1):
             progress.report(i - 1, total)
@@ -187,17 +228,27 @@ def rolling(
                 dfa_idx = dfa.set_index("date")
                 win_wm = (
                     fit_world_model(
-                        dfa_idx, target_cols=["value"], met_cols=met_cols_wm,
-                        config=WorldModelConfig(**(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)),
+                        dfa_idx,
+                        target_cols=["value"],
+                        met_cols=met_cols_wm,
+                        config=WorldModelConfig(
+                            **(_cfg.model_config or {}), seed=int(_cfg.seed + i * 997)
+                        ),
                     )
                     if (_cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)))
                     else wm_model
                 )
-                result[name] = win_wm.normalise(dfa_idx, paired=bool(_cfg.paired), method="exact").df["normalised"]
+                result[name] = win_wm.normalise(
+                    dfa_idx, paired=bool(_cfg.paired), method="exact"
+                ).df["normalised"]
             except Exception as e:
                 log.warning(
-                    "%s: error in %s [%s..%s]: %s", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    name, start_day.strftime("%Y-%m-%d"), (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"), e,
+                    "%s: error in %s [%s..%s]: %s",
+                    pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    name,
+                    start_day.strftime("%Y-%m-%d"),
+                    (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                    e,
                 )
         return _finalize_rolling(result, small_pools, total, _cfg)
 
@@ -207,9 +258,16 @@ def rolling(
         if not _cfg.covariates:
             raise ValueError("When `model` is None you must provide `covariates` for training.")
         df_work, model = build_model(
-            df=df_work, target="value", backend=_cfg.backend, covariates=_cfg.covariates,
-            split_method=_cfg.split_method, train_fraction=_cfg.train_fraction,
-            model_config=_cfg.model_config, seed=_cfg.seed, verbose=_cfg.verbose, cache=_cfg.cache,
+            df=df_work,
+            target="value",
+            backend=_cfg.backend,
+            covariates=_cfg.covariates,
+            split_method=_cfg.split_method,
+            train_fraction=_cfg.train_fraction,
+            model_config=_cfg.model_config,
+            seed=_cfg.seed,
+            verbose=_cfg.verbose,
+            cache=_cfg.cache,
         )
 
     covariates_resolved = _cfg.covariates
@@ -217,7 +275,9 @@ def rolling(
         try:
             covariates_resolved = extract_features(model)
         except Exception as exc:
-            raise ValueError("`covariates` must be provided, or the model must expose features via extract_features().") from exc
+            raise ValueError(
+                "`covariates` must be provided, or the model must expose features via extract_features()."
+            ) from exc
     variables_resample_resolved = (
         _cfg.variables_resample
         if _cfg.variables_resample is not None
@@ -232,9 +292,15 @@ def rolling(
     from ..core.rust_accel import extract_tree_ensemble, load_rust, rust_exact_rolling
 
     if (
-        not _cfg.refit_per_window and not is_log_arith and not _cfg.stratify_by
-        and _cfg.conditional_k is None and _cfg.conditional_on is None and _cfg.resample_pools is None
-        and _cfg.block_hours is None and not _cfg.paired and not df_work["date"].duplicated().any()
+        not _cfg.refit_per_window
+        and not is_log_arith
+        and not _cfg.stratify_by
+        and _cfg.conditional_k is None
+        and _cfg.conditional_on is None
+        and _cfg.resample_pools is None
+        and _cfg.block_hours is None
+        and not _cfg.paired
+        and not df_work["date"].duplicated().any()
         and load_rust() is not None
     ):
         ens = extract_tree_ensemble(model)
@@ -245,7 +311,13 @@ def rolling(
             win_names: list[str] = []
             for i, start_day in enumerate(start_days, start=1):
                 lo = int(np.searchsorted(d_vals, np.datetime64(start_day), side="left"))
-                hi = int(np.searchsorted(d_vals, np.datetime64(start_day + pd.Timedelta(days=_cfg.window_days)), side="left"))
+                hi = int(
+                    np.searchsorted(
+                        d_vals,
+                        np.datetime64(start_day + pd.Timedelta(days=_cfg.window_days)),
+                        side="left",
+                    )
+                )
                 if hi - lo < 2:
                     continue
                 small_pools += int(hi - lo < int(_cfg.min_pool_rows))
@@ -254,20 +326,33 @@ def rolling(
                 win_names.append(window_column(i, total))
             if win_starts:
                 res_set = set(variables_resample_resolved)
-                is_res = np.array([1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8)
+                is_res = np.array(
+                    [1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8
+                )
                 mat = rust_exact_rolling(
-                    ens, x_mat, x_mat, is_res,
-                    np.asarray(win_starts, dtype=np.int64), np.asarray(win_ends, dtype=np.int64),
+                    ens,
+                    x_mat,
+                    x_mat,
+                    is_res,
+                    np.asarray(win_starts, dtype=np.int64),
+                    np.asarray(win_ends, dtype=np.int64),
                 )
                 if mat is not None:
                     if is_log_geom:
                         mat = np.expm1(mat)
                     win_data: dict[str, np.ndarray] = {}
-                    for w_i, (lo, hi, name) in enumerate(zip(win_starts, win_ends, win_names, strict=True)):
+                    for w_i, (lo, hi, name) in enumerate(
+                        zip(win_starts, win_ends, win_names, strict=True)
+                    ):
                         col = np.full(len(df_work), np.nan, dtype=np.float64)
                         col[lo:hi] = mat[lo:hi, w_i]
                         win_data[name] = col
-                    result = pd.concat([result, pd.DataFrame(win_data, index=result.index)], axis=1)
+                    # Keyed by date, not by row: build_model drops rows with no target, so
+                    # df_work can be shorter than the observed frame `result` was built from.
+                    result = result.join(
+                        pd.DataFrame(win_data, index=pd.DatetimeIndex(df_work["date"])),
+                        how="left",
+                    )
                     return _finalize_rolling(result, small_pools, total, _cfg)
             small_pools = 0
 
@@ -278,7 +363,9 @@ def rolling(
         name = window_column(i, total)
         if len(dfa) < 2:
             (log.info if _cfg.verbose else log.debug)(
-                "%s: %s skipped (not enough rows).", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"), name
+                "%s: %s skipped (not enough rows).",
+                pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                name,
             )
             continue
         small_pools += int(len(dfa) < int(_cfg.min_pool_rows))
@@ -286,31 +373,61 @@ def rolling(
             win_model = model
             if _cfg.refit_per_window and len(dfa) >= max(20, int(_cfg.min_pool_rows)):
                 _, win_model = build_model(
-                    df=dfa, target="value", backend=_cfg.backend, covariates=covariates_resolved,
-                    split_method=_cfg.split_method, train_fraction=_cfg.train_fraction,
-                    model_config=_cfg.model_config, seed=_cfg.seed + (i * 997), n_cores=n_cores_eff, verbose=False,
+                    df=dfa,
+                    target="value",
+                    backend=_cfg.backend,
+                    covariates=covariates_resolved,
+                    split_method=_cfg.split_method,
+                    train_fraction=_cfg.train_fraction,
+                    model_config=_cfg.model_config,
+                    seed=_cfg.seed + (i * 997),
+                    n_cores=n_cores_eff,
+                    verbose=False,
                 )
             with progress.part(i - 1, total):
                 df_norm = normalise(
-                    df=dfa, model=win_model, covariates=covariates_resolved,
-                    variables_resample=variables_resample_resolved, n_samples=_cfg.n_samples,
-                    aggregate=True, seed=_cfg.seed + (i * 997), n_cores=n_cores_eff, resample_df=dfa,
-                    memory_save=_cfg.memory_save, log_transform=_cfg.log_transform,
-                    back_transform=_cfg.back_transform, smearing_factor=_cfg.smearing_factor,
-                    stratify_by=_cfg.stratify_by, conditional_k=_cfg.conditional_k,
-                    conditional_on=_cfg.conditional_on, resample_pools=_cfg.resample_pools,
-                    sampling=_cfg.sampling, block_hours=_cfg.block_hours, cache=_cfg.cache, paired=_cfg.paired,
+                    df=dfa,
+                    model=win_model,
+                    covariates=covariates_resolved,
+                    variables_resample=variables_resample_resolved,
+                    n_samples=_cfg.n_samples,
+                    aggregate=True,
+                    seed=_cfg.seed + (i * 997),
+                    n_cores=n_cores_eff,
+                    resample_df=dfa,
+                    memory_save=_cfg.memory_save,
+                    log_transform=_cfg.log_transform,
+                    back_transform=_cfg.back_transform,
+                    smearing_factor=_cfg.smearing_factor,
+                    stratify_by=_cfg.stratify_by,
+                    conditional_k=_cfg.conditional_k,
+                    conditional_on=_cfg.conditional_on,
+                    resample_pools=_cfg.resample_pools,
+                    sampling=_cfg.sampling,
+                    block_hours=_cfg.block_hours,
+                    cache=_cfg.cache,
+                    paired=_cfg.paired,
                 )
-            result[name] = df_norm["paired" if (_cfg.paired and "paired" in df_norm.columns) else "normalised"]
+            result[name] = df_norm[
+                "paired" if (_cfg.paired and "paired" in df_norm.columns) else "normalised"
+            ]
         except Exception as e:
             log.warning(
-                "%s: error in %s [%s..%s]: %s", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                name, start_day.strftime("%Y-%m-%d"), (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"), e,
+                "%s: error in %s [%s..%s]: %s",
+                pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+                name,
+                start_day.strftime("%Y-%m-%d"),
+                (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                e,
             )
         if i == 1 or i % 10 == 0 or i == total:
             (log.info if _cfg.verbose else log.debug)(
-                "window %d/%d [%s..%s] %s", i, total, start_day.strftime("%Y-%m-%d"),
-                (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"), _progress_str(i, total, t0),
+                "window %d/%d [%s..%s] %s",
+                i,
+                total,
+                start_day.strftime("%Y-%m-%d"),
+                (end_excl - pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                _progress_str(i, total, t0),
             )
 
     return _finalize_rolling(result, small_pools, total, _cfg)

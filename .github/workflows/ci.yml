@@ -49,3 +49,73 @@ jobs:
           pip install -e ".[docs]"
           sphinx-build -W docs/ docs/_build/
 
+
+  # The `test` job above runs without the optional Rust extension, so it checks
+  # the numpy/scipy fallbacks (and its coverage gate is measured on them). This
+  # job builds `normet_rust` and runs the Rust unit tests plus every
+  # Python <-> Rust parity test, on Linux (matrixmultiply GEMM) and on Apple
+  # Silicon (Accelerate / AMX GEMM), which otherwise only skip in CI.
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Rust unit tests
+        working-directory: rust
+        run: cargo test -p normet-core --release
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy --release --all-targets -- -D warnings
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install OpenMP runtime (macOS)
+        # LightGBM's macOS wheels link @rpath/libomp.dylib from Homebrew, which
+        # the runner image does not ship.
+        if: runner.os == 'macOS'
+        run: brew install libomp
+      - name: Install package and test deps
+        run: |
+          python -m pip install -U pip
+          pip install -e ".[flaml,lgb,dev]"
+      - name: Build the extension
+        # Both supported layouts: the maturin wheel (top-level `normet_rust`) and
+        # the in-package copy `tools/build_rust.py` installs for source checkouts.
+        # The wheel is checked to load on its own first: on macOS 26+ a stripped
+        # build used to be refused by dyld (see `strip = false` in rust/Cargo.toml).
+        run: |
+          pip install ./rust/normet-python
+          python -c "import normet_rust; print('wheel loads:', normet_rust.__file__)"
+          python tools/build_rust.py
+      - name: Check both import paths load
+        # Fail here rather than let importorskip-guarded tests skip silently.
+        run: >-
+          python -c "import normet_rust, normet.normet_rust as p;
+          from normet.core.rust_accel import blas_backend;
+          print(normet_rust.__file__, p.__file__, 'BLAS backend:', blas_backend())"
+      - name: Python <-> Rust parity tests
+        env:
+          MPLBACKEND: Agg
+        run: >-
+          pytest -p no:cacheprovider
+          tests/test_rust_amx_scm.py
+          tests/test_rust_auto_backends.py
+          tests/test_rust_transport_ridge.py
+          tests/test_rust_tree_accel.py
+          tests/test_rust_reduce.py
+          tests/test_trend_rust.py
+          tests/test_transport_rust.py
+          tests/test_verification_rust.py
+          tests/test_fast_pivot.py

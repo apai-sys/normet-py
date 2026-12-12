@@ -50,7 +50,9 @@ def _save_table(df: pd.DataFrame, path: Path) -> None:
 def _write_json(path: Path, data: Any, *, newline: bool = False) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2, default=str) + ("\n" if newline else ""), encoding="utf-8")
+    p.write_text(
+        json.dumps(data, indent=2, default=str) + ("\n" if newline else ""), encoding="utf-8"
+    )
 
 
 def _read_json_dict(path: Path | None) -> dict[str, Any]:
@@ -63,7 +65,9 @@ def _read_json_dict(path: Path | None) -> dict[str, Any]:
 def _interaction_matrix_paths(summary_path: Path) -> tuple[Path, Path]:
     p = Path(summary_path)
     stem = p.with_suffix("") if p.suffix else p
-    return stem.with_name(f"{stem.name}_std_matrix.csv"), stem.with_name(f"{stem.name}_mean_matrix.csv")
+    return stem.with_name(f"{stem.name}_std_matrix.csv"), stem.with_name(
+        f"{stem.name}_mean_matrix.csv"
+    )
 
 
 def _date_indexed_frame(frame: pd.DataFrame) -> pd.DataFrame:
@@ -100,12 +104,17 @@ def _split_csv(s: Any) -> list[str] | None:
 def _load_yaml(path: Path | None) -> dict[str, Any]:
     if path is None:
         return {}
-    yaml, click = require("yaml", hint="pip install pyyaml"), require("click", hint="pip install click")
+    yaml, click = (
+        require("yaml", hint="pip install pyyaml"),
+        require("click", hint="pip install click"),
+    )
     with open(path) as f:
         try:
             data = yaml.safe_load(f)
         except yaml.YAMLError as exc:
-            raise click.BadParameter(f"invalid YAML in {path}: {exc}", param_hint="--config") from exc
+            raise click.BadParameter(
+                f"invalid YAML in {path}: {exc}", param_hint="--config"
+            ) from exc
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -146,12 +155,18 @@ def _single_config(cfg: dict[str, Any]) -> Any:
 
     from ..pipeline.do_all import SingleConfig
 
-    known = {f.name for f in fields(SingleConfig)} - {"target", "covariates", "variables_resample", "resample_df"}
+    known = {f.name for f in fields(SingleConfig)} - {
+        "target",
+        "covariates",
+        "variables_resample",
+        "resample_df",
+    }
     given = {k: v for k, v in cfg.items() if k in known and v is not None}
     given.update(
         target=cfg.get("target") or "value",
         covariates=_split_csv(cfg.get("covariates")),
-        variables_resample=_split_csv(cfg.get("resample_vars")) or _split_csv(cfg.get("variables_resample")),
+        variables_resample=_split_csv(cfg.get("resample_vars"))
+        or _split_csv(cfg.get("variables_resample")),
         verbose=True,
     )
     given.setdefault("backend", "flaml")
@@ -164,7 +179,9 @@ def _single_config(cfg: dict[str, Any]) -> Any:
     return SingleConfig(**given)
 
 
-def _load_pool(path: Path, variables: list[str], command: str, *, need_date: bool = False) -> tuple[pd.DataFrame, int]:
+def _load_pool(
+    path: Path, variables: list[str], command: str, *, need_date: bool = False
+) -> tuple[pd.DataFrame, int]:
     from ..io.tables import read_table
     from ..utils.prepare import add_date_variables
 
@@ -172,30 +189,45 @@ def _load_pool(path: Path, variables: list[str], command: str, *, need_date: boo
     pool = read_table(path)
     rows = len(pool)
     if need_date and "date" not in pool.columns:
-        raise click.UsageError(f"{path.name} needs a 'date' column: the DML and cross-fitted engines read it")
+        raise click.UsageError(
+            f"{path.name} needs a 'date' column: the DML and cross-fitted engines read it"
+        )
     derive = [v for v in variables if v in _CALENDAR and v not in pool.columns]
     if derive:
         if "date" not in pool.columns:
-            raise click.UsageError(f"{path.name} needs a 'date' column to derive {', '.join(derive)} from")
-        dated = pool.assign(date=pd.to_datetime(pool["date"], errors="coerce")).dropna(subset=["date"])
+            raise click.UsageError(
+                f"{path.name} needs a 'date' column to derive {', '.join(derive)} from"
+            )
+        dated = pool.assign(date=pd.to_datetime(pool["date"], errors="coerce")).dropna(
+            subset=["date"]
+        )
         cal = add_date_variables(dated)
         pool = dated.assign(**{v: cal[v] for v in derive})
     elif "date" in pool.columns:
         pool = pool.assign(date=pd.to_datetime(pool["date"], errors="coerce"))
     if missing := [v for v in variables if v not in pool.columns]:
-        raise click.UsageError(f"{path.name} has no column for the resampled variable(s): {', '.join(missing)}")
+        raise click.UsageError(
+            f"{path.name} has no column for the resampled variable(s): {', '.join(missing)}"
+        )
     complete = pool.dropna(subset=variables).reset_index(drop=True)
     if complete.empty:
         raise click.UsageError(f"{path.name} has no row with every resampled variable present")
     dropped = rows - len(complete)
-    click.echo(f"[{command}] weather drawn from {path.name}: {len(complete)} rows{f', {dropped} incomplete row(s) left out' if dropped else ''}")
+    click.echo(
+        f"[{command}] weather drawn from {path.name}: {len(complete)} rows{f', {dropped} incomplete row(s) left out' if dropped else ''}"
+    )
     return complete, dropped
 
 
 def _pool_record(path: Path, pool: pd.DataFrame, dropped: int) -> dict[str, Any]:
     from ..utils.cache import dataframe_hash
 
-    return {"resample_data": str(path), "resample_rows": len(pool), "resample_rows_dropped": dropped, "resample_hash": dataframe_hash(pool)}
+    return {
+        "resample_data": str(path),
+        "resample_rows": len(pool),
+        "resample_rows_dropped": dropped,
+        "resample_hash": dataframe_hash(pool),
+    }
 
 
 def _cfg_float(cfg: dict[str, Any], key: str, default: float) -> float:
@@ -220,7 +252,9 @@ def _finite_or_none(value: float) -> float | None:
 
 def _merge_cli_over_yaml(yaml_cfg: Any, cli_args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(yaml_cfg, dict):
-        raise require("click", hint="pip install click").UsageError("--config must hold a YAML mapping")
+        raise require("click", hint="pip install click").UsageError(
+            "--config must hold a YAML mapping"
+        )
     return {**yaml_cfg, **{k: v for k, v in cli_args.items() if v is not None}}
 
 
@@ -240,12 +274,16 @@ def _load_dated_series(df: pd.DataFrame, value_col: str, date_col: str, click: A
     if date_col in work.columns:
         work = work.set_index(pd.to_datetime(work[date_col])).drop(columns=[date_col])
     elif not isinstance(work.index, pd.DatetimeIndex):
-        raise click.UsageError(f"no {date_col!r} column and the index is not datetime; pass --date-col")
+        raise click.UsageError(
+            f"no {date_col!r} column and the index is not datetime; pass --date-col"
+        )
     if value_col == "long-term" and value_col not in work.columns:
         from .. import long_term_series
 
         if miss := [c for c in ("date_unix", "emi_base") if c not in work.columns]:
-            raise click.UsageError(f"--value-col long-term needs the emission decomposition's {' and '.join(miss)} column(s)")
+            raise click.UsageError(
+                f"--value-col long-term needs the emission decomposition's {' and '.join(miss)} column(s)"
+            )
         return long_term_series(work).sort_index()
     if value_col not in work.columns:
         raise click.UsageError(f"missing required column: {value_col!r}")
@@ -264,9 +302,15 @@ def _write_audit_output(res: Any, cfg: dict[str, Any], tag: str, click: Any) -> 
     click.echo(f"[{tag}] → {out_p}\n{res.summary()}")
 
 
-def _save_interaction_outputs(res: Any, out_path: Path, interactions_out: Any, tag: str, click: Any) -> None:
+def _save_interaction_outputs(
+    res: Any, out_path: Path, interactions_out: Any, tag: str, click: Any
+) -> None:
     _save_table(res.decomposition.reset_index(), out_path)
-    sp = Path(interactions_out) if interactions_out else out_path.with_name(f"{out_path.stem}_interactions.csv")
+    sp = (
+        Path(interactions_out)
+        if interactions_out
+        else out_path.with_name(f"{out_path.stem}_interactions.csv")
+    )
     _save_table(res.summary, sp)
     _write_interaction_matrices(res, sp)
     click.echo(f"[{tag}] wrote {out_path} and interactions {sp}")
@@ -301,65 +345,165 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
 
         dims = [str(c) for c in df.columns if str(c).startswith("dim_")]
         if "site" not in df.columns or not dims:
-            raise click.UsageError("--kind embedding wants the vectors CSV embed-sites writes (site and dim_* columns)")
+            raise click.UsageError(
+                "--kind embedding wants the vectors CSV embed-sites writes (site and dim_* columns)"
+            )
         meta = _read_json_dict(inp.with_name("embedding_summary.json"))
         sites = [str(s) for s in df["site"]]
-        vectors = {s: np.asarray(r, dtype=float) for s, r in zip(sites, df[dims].to_numpy(dtype=float), strict=True)}
+        vectors = {
+            s: np.asarray(r, dtype=float)
+            for s, r in zip(sites, df[dims].to_numpy(dtype=float), strict=True)
+        }
         gl = ["" if pd.isna(g) else str(g) for g in df["group"]] if "group" in df.columns else []
         lo, hi = (int(x) for x in (meta.get("k_range") or [2, 11]))
-        return plot_embedding_diagnostics(vectors, method=str(meta.get("projection") or "pca"), k_range=range(lo, hi + 1), metric=str(meta.get("metric") or "euclidean"), seed=int(meta.get("seed") or 0), groups=gl if any(gl) else None, title=title)
+        return plot_embedding_diagnostics(
+            vectors,
+            method=str(meta.get("projection") or "pca"),
+            k_range=range(lo, hi + 1),
+            metric=str(meta.get("metric") or "euclidean"),
+            seed=int(meta.get("seed") or 0),
+            groups=gl if any(gl) else None,
+            title=title,
+        )
     if kind == "attention":
-        tp = cfg.get("time_path") or (inp.with_name("attention_time.csv") if inp.with_name("attention_time.csv").exists() else None)
-        sp = cfg.get("summary_path") or (inp.with_name("attention_summary.json") if inp.with_name("attention_summary.json").exists() else None)
+        tp = cfg.get("time_path") or (
+            inp.with_name("attention_time.csv")
+            if inp.with_name("attention_time.csv").exists()
+            else None
+        )
+        sp = cfg.get("summary_path") or (
+            inp.with_name("attention_summary.json")
+            if inp.with_name("attention_summary.json").exists()
+            else None
+        )
         meta = _read_json_dict(Path(sp) if sp else None)
-        attr = {"group_weights": df, "time_weights": _load_table(Path(tp)) if tp else pd.DataFrame(columns=["patch_idx", "date", "attention", "share"]), **{k: float(meta[k]) for k in ("target_self_share", "covariate_share") if k in meta}}
+        attr: dict[str, Any] = {
+            "group_weights": df,
+            "time_weights": _load_table(Path(tp))
+            if tp
+            else pd.DataFrame(columns=["patch_idx", "date", "attention", "share"]),
+            **{k: float(meta[k]) for k in ("target_self_share", "covariate_share") if k in meta},
+        }
         return plotting.plot_attention_attribution(attr, title=title)
     if kind == "scm":
         cutoff = _need_cutoff()
         if {"synthetic_low", "synthetic_high"} <= set(df.columns):
-            return plotting.plot_bayesian_scm(df, cutoff_date=cutoff, ci_level=float(cfg.get("ci_level") or 0.95), title=title or "Bayesian SCM")
+            return plotting.plot_bayesian_scm(
+                df,
+                cutoff_date=cutoff,
+                ci_level=float(cfg.get("ci_level") or 0.95),
+                title=title or "Bayesian SCM",
+            )
         return plotting.scm_dashboard(df, cutoff_date=cutoff, title=title or "SCM dashboard")
     if kind == "honest-did":
         from types import SimpleNamespace
 
-        d = plotting.plot_honest_did(SimpleNamespace(table=df, method=str(cfg.get("did_method") or "relative_magnitude"), ci_level=float(cfg.get("ci_level") or 0.95), breakdown_m=float(cfg.get("breakdown_m") or float("nan"))), title=title)
+        d = plotting.plot_honest_did(
+            SimpleNamespace(
+                table=df,
+                method=str(cfg.get("did_method") or "relative_magnitude"),
+                ci_level=float(cfg.get("ci_level") or 0.95),
+                breakdown_m=float(cfg.get("breakdown_m") or float("nan")),
+            ),
+            title=title,
+        )
         return getattr(d, "figure", d)
     if kind == "receptor-grid":
         from ..analysis.transport import ReceptorGridResult
         from ..io.trajectory import load_source_regions
 
-        if miss := ({"lat", "lon", "value", "weighted", "weight", "exposure", "count"} - set(df.columns)):
-            raise click.UsageError(f"--kind receptor-grid wants the long table receptor_grid_*.csv writes; missing {', '.join(sorted(miss))}")
+        if miss := (
+            {"lat", "lon", "value", "weighted", "weight", "exposure", "count"} - set(df.columns)
+        ):
+            raise click.UsageError(
+                f"--kind receptor-grid wants the long table receptor_grid_*.csv writes; missing {', '.join(sorted(miss))}"
+            )
         meta = _read_json_dict(inp.with_suffix(".json"))
         method = str(cfg.get("grid_method") or meta.get("method") or "wcwt")
-        lat_c, lon_c = (v[np.isfinite(v)] for v in (np.unique(np.round(df[c].to_numpy(dtype=float), 10)) for c in ("lat", "lon")))
+        lat_c, lon_c = (
+            v[np.isfinite(v)]
+            for v in (np.unique(np.round(df[c].to_numpy(dtype=float), 10)) for c in ("lat", "lon"))
+        )
+
         def _sp(v: Any) -> float:
             d = np.diff(v)
             return float(d[d > 0].min()) if (d > 0).any() else 1.0
+
         res = float(cfg.get("grid_res") or meta.get("grid_res") or min(_sp(lat_c), _sp(lon_c)))
-        lat_e, lon_e = np.concatenate([lat_c - res / 2, [lat_c[-1] + res / 2]]), np.concatenate([lon_c - res / 2, [lon_c[-1] + res / 2]])
+        lat_e, lon_e = (
+            np.concatenate([lat_c - res / 2, [lat_c[-1] + res / 2]]),
+            np.concatenate([lon_c - res / 2, [lon_c[-1] + res / 2]]),
+        )
         mats = [np.zeros((len(lat_c), len(lon_c))) for _ in range(5)]
-        lat_at, lon_at = {round(float(v), 10): i for i, v in enumerate(lat_c)}, {round(float(v), 10): j for j, v in enumerate(lon_c)}
-        for row in df[["lat", "lon", "value", "weighted", "weight", "exposure", "count"]].to_numpy(dtype=float):
-            if (i := lat_at.get(round(row[0], 10))) is not None and (j := lon_at.get(round(row[1], 10))) is not None:
+        lat_at, lon_at = (
+            {round(float(v), 10): i for i, v in enumerate(lat_c)},
+            {round(float(v), 10): j for j, v in enumerate(lon_c)},
+        )
+        for row in df[["lat", "lon", "value", "weighted", "weight", "exposure", "count"]].to_numpy(
+            dtype=float
+        ):
+            if (i := lat_at.get(round(row[0], 10))) is not None and (
+                j := lon_at.get(round(row[1], 10))
+            ) is not None:
                 for m, val in zip(mats, row[2:], strict=True):
                     m[i, j] = val
-        rlat = cfg.get("receptor_lat") if cfg.get("receptor_lat") is not None else meta.get("receptor_lat")
-        rlon = cfg.get("receptor_lon") if cfg.get("receptor_lon") is not None else meta.get("receptor_lon")
+        rlat = (
+            cfg.get("receptor_lat")
+            if cfg.get("receptor_lat") is not None
+            else meta.get("receptor_lat")
+        )
+        rlon = (
+            cfg.get("receptor_lon")
+            if cfg.get("receptor_lon") is not None
+            else meta.get("receptor_lon")
+        )
         if rlat is None or rlon is None:
-            raise click.UsageError("--kind receptor-grid needs --receptor-lat/--receptor-lon, or the summary JSON beside the table")
+            raise click.UsageError(
+                "--kind receptor-grid needs --receptor-lat/--receptor-lon, or the summary JSON beside the table"
+            )
         nm = cfg.get("n_matched") if cfg.get("n_matched") is not None else meta.get("n_matched")
-        grid = ReceptorGridResult(method=method, lon_edges=lon_e, lat_edges=lat_e, lon_centers=lon_c, lat_centers=lat_c, field=mats[0], weighted=mats[1], weight_matrix=mats[2], exposure=mats[3], count=mats[4], receptor_lat=float(rlat), receptor_lon=float(rlon), threshold=None, n_matched_trajectories=int(nm or 0))
-        regions = {k: v for rp in (cfg.get("region_files") or ()) for k, v in load_source_regions(Path(rp)).items()}
-        return plotting.plot_receptor_grid(grid, regions=regions or None, title=title or (f"{method.upper()} transport source map" + (f" ({int(nm)} trajectories)" if nm is not None else "")))
+        grid = ReceptorGridResult(
+            method=method,
+            lon_edges=lon_e,
+            lat_edges=lat_e,
+            lon_centers=lon_c,
+            lat_centers=lat_c,
+            field=mats[0],
+            weighted=mats[1],
+            weight_matrix=mats[2],
+            exposure=mats[3],
+            count=mats[4],
+            receptor_lat=float(rlat),
+            receptor_lon=float(rlon),
+            threshold=None,
+            n_matched_trajectories=int(nm or 0),
+        )
+        regions = {
+            k: v
+            for rp in (cfg.get("region_files") or ())
+            for k, v in load_source_regions(Path(rp)).items()
+        }
+        return plotting.plot_receptor_grid(
+            grid,
+            regions=regions or None,
+            title=title
+            or (
+                f"{method.upper()} transport source map"
+                + (f" ({int(nm)} trajectories)" if nm is not None else "")
+            ),
+        )
     if kind == "footprints":
         from ..analysis.transport import FootprintInversionResult
 
         folder = inp.parent
-        inv_sum = _read_json_dict(Path(cfg.get("summary_path") or (folder / "source_inversion_summary.json")))
+        inv_sum = _read_json_dict(
+            Path(cfg.get("summary_path") or (folder / "source_inversion_summary.json"))
+        )
         cp = Path(cfg.get("contributions_path") or (folder / "source_inversion_contributions.csv"))
         if not cp.exists():
-            raise click.UsageError("--kind footprints needs the contributions table beside the region table, or --contributions")
+            raise click.UsageError(
+                "--kind footprints needs the contributions table beside the region table, or --contributions"
+            )
         contrib = _date_indexed_frame(_load_table(cp))
         rp = Path(cfg.get("rolling_path") or (folder / "source_inversion_rolling_beta.csv"))
         roll = _date_indexed_frame(_load_table(rp)) if rp.exists() else None
@@ -367,107 +511,248 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
         rmse = cfg.get("rmse") if cfg.get("rmse") is not None else inv_sum.get("rmse")
         n_obs = inv_sum.get("n_obs")
         if (r2 is None or rmse is None) and {"observed", "predicted"} <= set(contrib.columns):
-            obs, prd = (pd.to_numeric(contrib[c], errors="coerce").to_numpy(dtype=float) for c in ("observed", "predicted"))
+            obs, prd = (
+                pd.to_numeric(contrib[c], errors="coerce").to_numpy(dtype=float)
+                for c in ("observed", "predicted")
+            )
             if (fin := np.isfinite(obs) & np.isfinite(prd)).any():
                 resid = obs[fin] - prd[fin]
                 rmse = float(np.sqrt(np.mean(resid * resid))) if rmse is None else rmse
                 tot = float(np.sum((obs[fin] - obs[fin].mean()) ** 2))
-                r2 = (float(1.0 - np.sum(resid * resid) / tot) if tot > 0 else float("nan")) if r2 is None else r2
+                r2 = (
+                    (float(1.0 - np.sum(resid * resid) / tot) if tot > 0 else float("nan"))
+                    if r2 is None
+                    else r2
+                )
                 n_obs = int(fin.sum()) if n_obs is None else n_obs
-        return plotting.plot_footprint_inversion(FootprintInversionResult(intercept=float(inv_sum.get("intercept") or 0.0), regions=df, contributions=contrib, alpha=float(inv_sum.get("alpha") or 0.0), r2=float("nan") if r2 is None else float(r2), rmse=float("nan") if rmse is None else float(rmse), n_obs=int(n_obs or 0), rolling_beta=roll), title=title)
+        return plotting.plot_footprint_inversion(
+            FootprintInversionResult(
+                intercept=float(inv_sum.get("intercept") or 0.0),
+                regions=df,
+                contributions=contrib,
+                alpha=float(inv_sum.get("alpha") or 0.0),
+                r2=float("nan") if r2 is None else float(r2),
+                rmse=float("nan") if rmse is None else float(rmse),
+                n_obs=int(n_obs or 0),
+                rolling_beta=roll,
+            ),
+            title=title,
+        )
     if kind == "world-rollout":
         from ..world_model.latent_wm import TrajectoryRolloutResult
         from ..world_model.plotting import plot_rollout as plot_world_rollout
 
         if not isinstance(df.index, pd.DatetimeIndex):
-            raise click.UsageError("--kind world-rollout wants the wide table world-rollout writes (a date column and <species>_actual columns)")
-        sp = cfg.get("summary_path") or (inp.with_name("world_rollout_summary.json") if inp.with_name("world_rollout_summary.json").exists() else None)
+            raise click.UsageError(
+                "--kind world-rollout wants the wide table world-rollout writes (a date column and <species>_actual columns)"
+            )
+        sp = cfg.get("summary_path") or (
+            inp.with_name("world_rollout_summary.json")
+            if inp.with_name("world_rollout_summary.json").exists()
+            else None
+        )
         meta = _read_json_dict(Path(sp) if sp else None)
-        species = [str(s) for s in (meta.get("species") or [])] or [str(c)[:-7] for c in df.columns if str(c).endswith("_actual")]
+        species = [str(s) for s in (meta.get("species") or [])] or [
+            str(c)[:-7] for c in df.columns if str(c).endswith("_actual")
+        ]
         if not species:
             raise click.UsageError("--kind world-rollout wants <species>_actual columns")
-        if miss := [f"{s}_{suf}" for s in species for suf in ("counterfactual", "difference") if f"{s}_{suf}" not in df.columns]:
-            raise click.UsageError(f"--kind world-rollout is missing {', '.join(miss)}")
+        if absent := [
+            f"{s}_{suf}"
+            for s in species
+            for suf in ("counterfactual", "difference")
+            if f"{s}_{suf}" not in df.columns
+        ]:
+            raise click.UsageError(f"--kind world-rollout is missing {', '.join(absent)}")
+
         def _sf(suf: str) -> pd.DataFrame:
-            return pd.DataFrame({s: df[f"{s}_{suf}"].to_numpy(dtype=float) for s in species}, index=df.index)
+            return pd.DataFrame(
+                {s: df[f"{s}_{suf}"].to_numpy(dtype=float) for s in species}, index=df.index
+            )
+
         has_band = all(f"{s}_p10" in df.columns and f"{s}_p90" in df.columns for s in species)
-        return plot_world_rollout(TrajectoryRolloutResult(start=pd.Timestamp(meta.get("start") or df.index[0]), end=pd.Timestamp(meta.get("end") or df.index[-1]), species=species, actual=_sf("actual"), counterfactual=_sf("counterfactual"), difference=_sf("difference"), latent_disturbance=pd.DataFrame(index=df.index), separability_certificate=meta.get("separability_certificate") or {}, summary_metrics=meta.get("summary_metrics") or {}, counterfactual_p10=_sf("p10") if has_band else None, counterfactual_p90=_sf("p90") if has_band else None), species=cfg.get("species"))[0]
+        return plot_world_rollout(
+            TrajectoryRolloutResult(
+                start=pd.Timestamp(meta.get("start") or df.index[0]),
+                end=pd.Timestamp(meta.get("end") or df.index[-1]),
+                species=species,
+                actual=_sf("actual"),
+                counterfactual=_sf("counterfactual"),
+                difference=_sf("difference"),
+                latent_disturbance=pd.DataFrame(index=df.index),
+                separability_certificate=meta.get("separability_certificate") or {},
+                summary_metrics=meta.get("summary_metrics") or {},
+                counterfactual_p10=_sf("p10") if has_band else None,
+                counterfactual_p90=_sf("p90") if has_band else None,
+            ),
+            species=cfg.get("species"),
+        )[0]
     if kind == "separability-landscape":
         from ..world_model.latent_wm import SeparableWorldModel
         from ..world_model.plotting import plot_separability_landscape as plot_world_landscape
 
         if not cfg.get("model_path"):
-            raise click.UsageError("--kind separability-landscape needs --model (the world-model --model-out archive)")
-        gammas = [float(p) for p in str(cfg["gammas"]).split(",") if p.strip()] if cfg.get("gammas") else None
-        return plot_world_landscape(SeparableWorldModel.load(Path(cfg["model_path"])), df, species=cfg.get("species"), gammas=gammas)[0]
+            raise click.UsageError(
+                "--kind separability-landscape needs --model (the world-model --model-out archive)"
+            )
+        gammas = (
+            [float(p) for p in str(cfg["gammas"]).split(",") if p.strip()]
+            if cfg.get("gammas")
+            else None
+        )
+        return plot_world_landscape(
+            SeparableWorldModel.load(Path(cfg["model_path"])),
+            df,
+            species=cfg.get("species"),
+            gammas=gammas,
+        )[0]
     if kind == "shapley":
         from types import SimpleNamespace
 
         d_std, d_mean = _interaction_matrix_paths(inp)
-        std_p, mean_p = Path(cfg.get("std_matrix_path") or d_std), Path(cfg.get("mean_matrix_path") or d_mean)
+        std_p, mean_p = (
+            Path(cfg.get("std_matrix_path") or d_std),
+            Path(cfg.get("mean_matrix_path") or d_mean),
+        )
         if not std_p.exists() or not mean_p.exists():
-            raise click.UsageError(f"--kind shapley needs the matrices shapley-interactions writes beside the summary ({std_p.name}, {mean_p.name}), or --std-matrix/--mean-matrix")
+            raise click.UsageError(
+                f"--kind shapley needs the matrices shapley-interactions writes beside the summary ({std_p.name}, {mean_p.name}), or --std-matrix/--mean-matrix"
+            )
+
         def _mat(p: Path) -> pd.DataFrame:
             f = _load_table(p)
             f = f.set_index("feature") if "feature" in f.columns else f
             f.index, f.columns = [str(v) for v in f.index], [str(c) for c in f.columns]
             return f.apply(pd.to_numeric, errors="coerce")
-        return plotting.plot_shapley_interactions(SimpleNamespace(std_matrix=_mat(std_p), mean_matrix=_mat(mean_p)), stat=str(cfg.get("stat") or "std"), title=title)
+
+        return plotting.plot_shapley_interactions(
+            SimpleNamespace(std_matrix=_mat(std_p), mean_matrix=_mat(mean_p)),
+            stat=str(cfg.get("stat") or "std"),
+            title=title,
+        )
     if kind == "scm-event-study":
         from ..causal import plot_event_study
 
-        kw: dict[str, Any] = {"band": _date_indexed_frame(_load_table(Path(cfg["band_path"]))) if cfg.get("band_path") else None, **({"title": title} if title is not None else {})}
+        kw: dict[str, Any] = {
+            "band": _date_indexed_frame(_load_table(Path(cfg["band_path"])))
+            if cfg.get("band_path")
+            else None,
+            **({"title": title} if title is not None else {}),
+        }
         return getattr(d := plot_event_study(df, cutoff_date=_need_cutoff(), **kw), "figure", d)
     if kind == "scm-placebo":
         from ..causal import plot_effect_with_bands
 
         cutoff, bdf = _need_cutoff(), _date_indexed_frame(df)
         if "effect" not in bdf.columns:
-            raise click.UsageError("--kind scm-placebo wants the table the placebo run wrote (scm_placebo_space.csv or scm_placebo_time.csv)")
+            raise click.UsageError(
+                "--kind scm-placebo wants the table the placebo run wrote (scm_placebo_space.csv or scm_placebo_time.csv)"
+            )
         cols = {str(c) for c in bdf.columns}
         if not ({"lower", "upper"} <= cols or {"low", "high"} <= cols):
             for lo_c, hi_c in (("p2_5", "p97_5"), ("p10", "p90")):
                 if {lo_c, hi_c} <= cols:
                     bdf = bdf.rename(columns={lo_c: "lower", hi_c: "upper"})
                     break
-        return getattr(d := plot_effect_with_bands(bdf, cutoff_date=cutoff, title=title or ("Placebo-in-time effect bands" if "time" in inp.stem else "Placebo-in-space effect bands")), "figure", d)
+        return getattr(
+            d := plot_effect_with_bands(
+                bdf,
+                cutoff_date=cutoff,
+                title=title
+                or (
+                    "Placebo-in-time effect bands"
+                    if "time" in inp.stem
+                    else "Placebo-in-space effect bands"
+                ),
+            ),
+            "figure",
+            d,
+        )
     if kind == "scm-uncertainty":
         from ..causal import plot_uncertainty_bands
 
         cutoff, frame = _need_cutoff(), _date_indexed_frame(df)
         if miss := ({"effect", "low", "high"} - {str(c) for c in frame.columns}):
-            raise click.UsageError(f"--kind scm-uncertainty wants (date, effect, low, high); missing {', '.join(sorted(miss))}")
-        bands: dict[str, Any] = {"treated": frame[["effect"]], "low": pd.to_numeric(frame["low"], errors="coerce"), "high": pd.to_numeric(frame["high"], errors="coerce"), **({"jackknife_effects": pd.DataFrame()} if "jackknife" in inp.stem else {})}
-        m = inp.stem.rsplit("_", 1)[-1]
-        return getattr(d := plot_uncertainty_bands(bands, cutoff_date=cutoff, title=title or (f"SCM effect with {m} bands" if m in {"jackknife", "bootstrap"} else "SCM effect with uncertainty bands")), "figure", d)
+            raise click.UsageError(
+                f"--kind scm-uncertainty wants (date, effect, low, high); missing {', '.join(sorted(miss))}"
+            )
+        bands: dict[str, Any] = {
+            "treated": frame[["effect"]],
+            "low": pd.to_numeric(frame["low"], errors="coerce"),
+            "high": pd.to_numeric(frame["high"], errors="coerce"),
+            **({"jackknife_effects": pd.DataFrame()} if "jackknife" in inp.stem else {}),
+        }
+        band_kind = inp.stem.rsplit("_", 1)[-1]
+        return getattr(
+            d := plot_uncertainty_bands(
+                bands,
+                cutoff_date=cutoff,
+                title=title
+                or (
+                    f"SCM effect with {band_kind} bands"
+                    if band_kind in {"jackknife", "bootstrap"}
+                    else "SCM effect with uncertainty bands"
+                ),
+            ),
+            "figure",
+            d,
+        )
     if kind == "jepa-anomalies":
         from ..world_model.plotting import plot_jepa_anomalies
 
         sp, ep = cfg.get("score_path"), cfg.get("events_path")
         if not sp or not ep:
-            raise click.UsageError("--kind jepa-anomalies needs --score (the run's <stem>_scores.csv) and --events (its episodes table)")
+            raise click.UsageError(
+                "--kind jepa-anomalies needs --score (the run's <stem>_scores.csv) and --events (its episodes table)"
+            )
         sf = _load_table(Path(sp))
         dc = "date" if "date" in sf.columns else sf.columns[0]
-        scores = pd.Series(pd.to_numeric(sf["score"], errors="coerce").to_numpy(dtype=float), index=pd.DatetimeIndex(pd.to_datetime(sf[dc])))
+        scores = pd.Series(
+            pd.to_numeric(sf["score"], errors="coerce").to_numpy(dtype=float),
+            index=pd.DatetimeIndex(pd.to_datetime(sf[dc])),
+        )
         thresh = cfg.get("threshold")
         if thresh is None:
-            known = pd.to_numeric(sf["threshold"], errors="coerce").dropna() if "threshold" in sf.columns else pd.Series(dtype=float)
+            known = (
+                pd.to_numeric(sf["threshold"], errors="coerce").dropna()
+                if "threshold" in sf.columns
+                else pd.Series(dtype=float)
+            )
             thresh = float(known.iloc[0]) if len(known) else 3.0
         ef = _load_table(Path(ep)).copy()
         for c in ("start", "end"):
             if c in ef.columns:
                 ef[c] = pd.to_datetime(ef[c])
-        vc = str(cfg.get("value_col") or _read_json_dict(Path(f"{sp}.json")).get("column") or "value")
+        vc = str(
+            cfg.get("value_col") or _read_json_dict(Path(f"{sp}.json")).get("column") or "value"
+        )
         _need_cols([vc], "--value-col")
         return plot_jepa_anomalies(df, scores, value_col=vc, events=ef, threshold=float(thresh))[0]
     if kind in ("polar", "roses"):
-        vc, ws, wd = str(cfg.get("value_col") or "value"), str(cfg.get("ws_col") or "ws"), str(cfg.get("wd_col") or "wd")
+        vc, ws, wd = (
+            str(cfg.get("value_col") or "value"),
+            str(cfg.get("ws_col") or "ws"),
+            str(cfg.get("wd_col") or "wd"),
+        )
         _need_cols([vc, ws, wd], "--value-col/--ws-col/--wd-col")
         if kind == "polar":
-            return getattr(d := plotting.polar_plot(df, target=vc, ws_col=ws, wd_col=wd, statistic=str(cfg.get("statistic") or "mean"), title=title), "figure", d)
+            return getattr(
+                d := plotting.polar_plot(
+                    df,
+                    target=vc,
+                    ws_col=ws,
+                    wd_col=wd,
+                    statistic=str(cfg.get("statistic") or "mean"),
+                    title=title,
+                ),
+                "figure",
+                d,
+            )
         import matplotlib.pyplot as plt
 
-        fig, axes = plt.subplots(1, 2, figsize=(9.2, 3.8), layout="constrained", subplot_kw={"projection": "polar"})
+        fig, axes = plt.subplots(
+            1, 2, figsize=(9.2, 3.8), layout="constrained", subplot_kw={"projection": "polar"}
+        )
         plotting.wind_rose(df, ws_col=ws, wd_col=wd, ax=axes[0])
         plotting.pollution_rose(df, target=vc, wd_col=wd, ax=axes[1])
         if title:
@@ -480,7 +765,9 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
         _need_cols(pcols, "--value-col/--columns")
         cycles = _split_csv(cfg.get("cycles"))
         if cycles and (unk := [c for c in cycles if c not in {"hour", "weekday", "month"}]):
-            raise click.UsageError(f"unknown cycle(s): {', '.join(unk)}; choose hour, weekday or month")
+            raise click.UsageError(
+                f"unknown cycle(s): {', '.join(unk)}; choose hour, weekday or month"
+            )
         fig = plotting.cycle_profiles(df, pcols, cycles=cycles)
         if title:
             fig.suptitle(title)
@@ -492,7 +779,18 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
         for iv in (ci_lo, ci_hi):
             if iv and iv not in df.columns:
                 raise click.UsageError(f"the record has no {iv!r} column")
-        return getattr(d := plotting.time_series_plot(df, vc, ci_low=ci_lo or None, ci_high=ci_hi or None, resample=cfg.get("resample") or None, title=title), "figure", d)
+        return getattr(
+            d := plotting.time_series_plot(
+                df,
+                vc,
+                ci_low=ci_lo or None,
+                ci_high=ci_hi or None,
+                resample=cfg.get("resample") or None,
+                title=title,
+            ),
+            "figure",
+            d,
+        )
     if not cfg.get("summary_path"):
         raise click.UsageError("--kind clusters needs --summary")
     from ..analysis.transport import TrajectoryClusterResult
@@ -501,9 +799,21 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
     labels = pd.Series(dtype=int)
     if cfg.get("labels_path"):
         f = _load_table(Path(cfg["labels_path"]))
-        labels = f.set_index(pd.to_datetime(f["date"]))["traj_cluster" if "traj_cluster" in f.columns else f.columns[-1]].astype(int)
+        labels = f.set_index(pd.to_datetime(f["date"]))[
+            "traj_cluster" if "traj_cluster" in f.columns else f.columns[-1]
+        ].astype(int)
     tsv = _load_table(Path(cfg["tsv_path"])) if cfg.get("tsv_path") else pd.DataFrame()
-    return plotting.plot_trajectory_clusters(TrajectoryClusterResult(labels=labels, centroids=df, summary=summary, tsv=tsv, n_clusters=int(summary["cluster"].nunique())), show_tsv=bool(cfg.get("show_tsv")), title=title)
+    return plotting.plot_trajectory_clusters(
+        TrajectoryClusterResult(
+            labels=labels,
+            centroids=df,
+            summary=summary,
+            tsv=tsv,
+            n_clusters=int(summary["cluster"].nunique()),
+        ),
+        show_tsv=bool(cfg.get("show_tsv")),
+        title=title,
+    )
 
 
 def _build_cli() -> Any:
@@ -512,10 +822,18 @@ def _build_cli() -> Any:
     from ..backends import backend_registry
     from ..pipeline import CHRONOS_BACKEND, CHRONOS_BACKEND_ALIASES, is_chronos_backend
 
-    P_EX, P_OUT, P_DIR, CH, opt = click.Path(exists=True, path_type=Path), click.Path(path_type=Path), click.Path(path_type=Path, file_okay=False), click.Choice, click.option
+    P_EX, P_OUT, P_DIR, CH, opt = (
+        click.Path(exists=True, path_type=Path),
+        click.Path(path_type=Path),
+        click.Path(path_type=Path, file_okay=False),
+        click.Choice,
+        click.option,
+    )
     backend_ch = CH(backend_registry.available)
     train_backend_ch = CH([*backend_registry.available, "world_model"])
-    zs_backend_ch = CH([*backend_registry.available, "world_model", CHRONOS_BACKEND, *CHRONOS_BACKEND_ALIASES])
+    zs_backend_ch = CH(
+        [*backend_registry.available, "world_model", CHRONOS_BACKEND, *CHRONOS_BACKEND_ALIASES]
+    )
     TYPES = {"int": int, "float": float, "ex": P_EX, "out": P_OUT, "dir": P_DIR}
 
     def _parse_opt(tok: str) -> Any:
@@ -555,7 +873,11 @@ def _build_cli() -> Any:
             if not unset and not req:
                 kw["default"] = TYPES[kind](default) if default not in (_UNSET, None) else None
         elif not unset and not req:
-            kw["default"] = (default == "1") if (default in ("0", "1") and "/" in flags[0]) else (None if default is _UNSET else default)
+            kw["default"] = (
+                (default == "1")
+                if (default in ("0", "1") and "/" in flags[0])
+                else (None if default is _UNSET else default)
+            )
         return opt(*args, **kw)
 
     OPT_OUT = "--out@out_path!:out"
@@ -565,7 +887,9 @@ def _build_cli() -> Any:
     OPT_CHRONOS = "--device --context-length:int --prediction-length:int --model-path:ex"
     OPT_SCM_COLS = "--date-col --unit-col --outcome-col"
     SCM_ALL = "scm|mlscm|abadie|did|mcnnm|robust|ascm|sdid|deweathered|transport|jepa|bayes|chronos"
-    SCM_STAG = "scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust|deweathered|transport|jepa|bayes|chronos"
+    SCM_STAG = (
+        "scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust|deweathered|transport|jepa|bayes|chronos"
+    )
     CHEM_TAIL = "--method:ch=dml|crossfit|standard --backend --model-config --cutoff-days:float --n-splits:int --n-samples:int --log-transform:flag --unpaired:flag --seed:int"
 
     @click.group()
@@ -603,7 +927,9 @@ def _build_cli() -> Any:
         if date_col in work.columns:
             work = work.set_index(pd.to_datetime(work[date_col])).drop(columns=[date_col])
         elif not isinstance(work.index, pd.DatetimeIndex):
-            raise click.UsageError(f"no {date_col!r} column and the index is not datetime; pass --date-col")
+            raise click.UsageError(
+                f"no {date_col!r} column and the index is not datetime; pass --date-col"
+            )
         work = work.sort_index()
         sel = list(dict.fromkeys(cols))
         if miss := [c for c in sel if c not in work.columns]:
@@ -614,7 +940,9 @@ def _build_cli() -> Any:
             click.echo(f"[{tag}] re-inserted {len(work) - before} missing timestamps as NaN")
         return work
 
-    def _load_chronos(cfg: dict[str, Any], met: list[str], tag: str, *, default_model: str | None = None) -> Any:
+    def _load_chronos(
+        cfg: dict[str, Any], met: list[str], tag: str, *, default_model: str | None = None
+    ) -> Any:
         from ..foundation import DEFAULT_MODEL, ChronosEstimator
 
         if mp := cfg.get("model_path"):
@@ -626,14 +954,28 @@ def _build_cli() -> Any:
                 if cfg.get(k) is not None:
                     setattr(est, k, int(cfg[k]))
         else:
-            est = ChronosEstimator(model_name=cfg.get("model_name") or default_model or DEFAULT_MODEL, met_covariates=met, device=cfg.get("device"), context_length=cfg.get("context_length") or 2048, prediction_length=cfg.get("prediction_length") or 168)
+            est = ChronosEstimator(
+                model_name=cfg.get("model_name") or default_model or DEFAULT_MODEL,
+                met_covariates=met,
+                device=cfg.get("device"),
+                context_length=cfg.get("context_length") or 2048,
+                prediction_length=cfg.get("prediction_length") or 168,
+            )
             click.echo(f"[{tag}] loading {est.model_name} (first run downloads ~500 MB)…")
         est._load_pipeline()
         click.echo(f"[{tag}] ready on {est.device}")
         return est
 
     # ---- do-all, train, normalise ----
-    @_cmd("do-all", "--target~ --covariates~ --resample-vars~", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex", OPT_OUT, "--run-path:out", OPT_CFG)
+    @_cmd(
+        "do-all",
+        "--target~ --covariates~ --resample-vars~",
+        opt("--backend", type=zs_backend_ch, default=None),
+        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
+        OPT_OUT,
+        "--run-path:out",
+        OPT_CFG,
+    )
     def do_all_cmd(input: Path, **opts: Any) -> None:
         from dataclasses import fields
 
@@ -643,54 +985,135 @@ def _build_cli() -> Any:
         cfg = _cfg_from_opts(opts)
         target = _require_option(cfg, "target", "--target")
         cfg["model_config"] = _parse_model_config(cfg.get("model_config"))
-        if cfg.get("block_mode") == "markov" and not (cfg.get("block_hours") is not None and int(cfg["block_hours"]) > 1):
+        if cfg.get("block_mode") == "markov" and not (
+            cfg.get("block_hours") is not None and int(cfg["block_hours"]) > 1
+        ):
             raise click.UsageError("--block-mode markov needs --block-hours > 1")
         df = _load_table(input)
-        explicit = {"target", "backend", "covariates", "variables_resample", "split_method", "train_fraction", "n_samples", "seed", "verbose"}
-        forwarded = {k: v for k, v in cfg.items() if k in {f.name for f in fields(SingleConfig)} - explicit and v is not None}
+        explicit = {
+            "target",
+            "backend",
+            "covariates",
+            "variables_resample",
+            "split_method",
+            "train_fraction",
+            "n_samples",
+            "seed",
+            "verbose",
+        }
+        forwarded = {
+            k: v
+            for k, v in cfg.items()
+            if k in {f.name for f in fields(SingleConfig)} - explicit and v is not None
+        }
         if "n_cores" in forwarded:
             nc = int(forwarded["n_cores"])
             forwarded["n_cores"] = nc if nc > 0 else None
-        variables = _split_csv(cfg.get("resample_vars")) or _split_csv(cfg.get("variables_resample"))
+        variables = _split_csv(cfg.get("resample_vars")) or _split_csv(
+            cfg.get("variables_resample")
+        )
         pool_record = None
         if cfg.get("resample_data"):
             if is_chronos_backend(cfg.get("backend")):
-                raise click.UsageError("--resample-data needs a trained model; chronos draws from the record")
-            drawn = variables or [c for c in _split_csv(cfg.get("covariates")) or [] if c not in _CALENDAR]
+                raise click.UsageError(
+                    "--resample-data needs a trained model; chronos draws from the record"
+                )
+            drawn = variables or [
+                c for c in _split_csv(cfg.get("covariates")) or [] if c not in _CALENDAR
+            ]
             pp = Path(cfg["resample_data"])
-            pool, dropped = _load_pool(pp, drawn, "do-all", need_date=cfg.get("normalise_method") == "dml" or bool(cfg.get("cross_fit")))
+            pool, dropped = _load_pool(
+                pp,
+                drawn,
+                "do-all",
+                need_date=cfg.get("normalise_method") == "dml" or bool(cfg.get("cross_fit")),
+            )
             forwarded["resample_df"], pool_record = pool, _pool_record(pp, pool, dropped)
-        out, model, df_prep = do_all(df=df, target=target, covariates=_split_csv(cfg.get("covariates")), variables_resample=variables, backend=cfg.get("backend") or "flaml", n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None, split_method=cfg.get("split_method") or "random", train_fraction=_cfg_float(cfg, "train_fraction", 0.75), seed=_cfg_int(cfg, "seed", _SEED), verbose=True, **forwarded)
+        out, model, df_prep = do_all(
+            df=df,
+            target=target,
+            covariates=_split_csv(cfg.get("covariates")),
+            variables_resample=variables,
+            backend=cfg.get("backend") or "flaml",
+            n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
+            split_method=cfg.get("split_method") or "random",
+            train_fraction=_cfg_float(cfg, "train_fraction", 0.75),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            verbose=True,
+            **forwarded,
+        )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[do-all] wrote {cfg['out_path']}")
         if cfg.get("run_path"):
-            paths = save_run(make_run(result=out, model=model, df_prep=df_prep, df=df, kind="do_all", config=cfg, seed=cfg.get("seed"), extra=pool_record), cfg["run_path"])
+            paths = save_run(
+                make_run(
+                    result=out,
+                    model=model,
+                    df_prep=df_prep,
+                    df=df,
+                    kind="do_all",
+                    config=cfg,
+                    seed=cfg.get("seed"),
+                    extra=pool_record,
+                ),
+                cfg["run_path"],
+            )
             click.echo(f"[do-all] archived run → {paths['artifact']}")
 
-    @_cmd("train", "--target~ --covariates~", opt("--backend", type=train_backend_ch, default=None), "--split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --run-path:out --out@out_path:out", OPT_CFG)
+    @_cmd(
+        "train",
+        "--target~ --covariates~",
+        opt("--backend", type=train_backend_ch, default=None),
+        "--split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --run-path:out --out@out_path:out",
+        OPT_CFG,
+    )
     def train_cmd(input: Path, **opts: Any) -> None:
         from .. import make_run, save_run
         from ..pipeline.do_all import _fit_single, _stats_for_member, _train_world_model
 
         cfg = _cfg_from_opts(opts)
-        for k, fl in (("target", "--target"), ("covariates", "--covariates"), ("run_path", "--run-path")):
+        for k, fl in (
+            ("target", "--target"),
+            ("covariates", "--covariates"),
+            ("run_path", "--run-path"),
+        ):
             _require_option(cfg, k, fl)
         cfg["model_config"] = _parse_model_config(cfg.get("model_config"))
         if cfg.get("normalise_method") == "dml" or cfg.get("cross_fit"):
-            raise click.UsageError("train fits one model; DML and cross-fitting fit their own inside do-all")
+            raise click.UsageError(
+                "train fits one model; DML and cross-fitting fit their own inside do-all"
+            )
         single = _single_config(cfg)
         if single.backend not in (fits := list(train_backend_ch.choices)):
             raise click.UsageError(f"train fits one of {', '.join(fits)}, not {single.backend!r}")
         if len(single.target_cols) > 1:
             raise click.UsageError("train fits one target column at a time")
         df = _load_table(input)
+        model: object
         if single.backend == "world_model":
             df_prep, model, stats = _train_world_model(df, single)
         else:
             df_prep, model = _fit_single(df, single)
-            stats = _stats_for_member(df_prep, model, log_transform=bool(single.log_transform), back_transform=single.back_transform, seed_val=single.seed)
+            stats = _stats_for_member(
+                df_prep,
+                model,
+                log_transform=bool(single.log_transform),
+                back_transform=single.back_transform,
+                seed_val=single.seed,
+            )
             stats = stats.drop(columns="seed") if stats is not None else None
-        paths = save_run(make_run(result=stats, model=model, df_prep=df_prep, df=df, kind="train", config={**cfg, "backend": single.backend}, seed=single.seed), cfg["run_path"])
+        paths = save_run(
+            make_run(
+                result=stats,
+                model=model,
+                df_prep=df_prep,
+                df=df,
+                kind="train",
+                config={**cfg, "backend": single.backend},
+                seed=single.seed,
+            ),
+            cfg["run_path"],
+        )
         click.echo(f"[train] archived model → {paths['artifact']}")
         if cfg.get("out_path"):
             if stats is None:
@@ -698,7 +1121,14 @@ def _build_cli() -> Any:
             _save_table(stats, Path(cfg["out_path"]))
             click.echo(f"[train] wrote {cfg['out_path']}")
 
-    @_cmd("normalise", "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int", OPT_OUT, "--run-path:out", OPT_CFG, arg="run")
+    @_cmd(
+        "normalise",
+        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int",
+        OPT_OUT,
+        "--run-path:out",
+        OPT_CFG,
+        arg="run",
+    )
     def normalise_cmd(run: Path, **opts: Any) -> None:
         from .. import make_run, save_run
         from ..foundation.estimator import resolve_n_samples
@@ -710,18 +1140,34 @@ def _build_cli() -> Any:
         loaded = load_run(run)
         world = loaded.model if isinstance(loaded.model, SeparableWorldModel) else None
         if loaded.df_prep is None or not (world or hasattr(loaded.model, "predict")):
-            raise click.UsageError("this run archive holds no fitted model to normalise with (DML, cross-fitted and zero-shot runs keep none)")
-        base = {k: v for k, v in dict(loaded.metadata.get("config") or {}).items() if k not in ("out_path", "run_path", "config_path", "resample_data")}
+            raise click.UsageError(
+                "this run archive holds no fitted model to normalise with (DML, cross-fitted and zero-shot runs keep none)"
+            )
+        base = {
+            k: v
+            for k, v in dict(loaded.metadata.get("config") or {}).items()
+            if k not in ("out_path", "run_path", "config_path", "resample_data")
+        }
         base.update(_load_yaml(opts.pop("config_path", None)))
         cfg = _merge_cli_over_yaml(base, opts)
         single = _single_config(cfg)
-        features = list(world._met_cols) if world is not None else [str(f) for f in extract_features(loaded.model)]
-        drawn = single.variables_resample or (features if world is not None else [c for c in features if c not in _CALENDAR])
+        features = (
+            list(world._met_cols)
+            if world is not None
+            else [str(f) for f in extract_features(loaded.model)]
+        )
+        drawn = single.variables_resample or (
+            features if world is not None else [c for c in features if c not in _CALENDAR]
+        )
         single.covariates = single.covariates or features
         if unknown := [v for v in drawn if v not in features]:
-            raise click.UsageError(f"the model has no predictor named {', '.join(unknown)}; it was trained on {', '.join(features)}")
+            raise click.UsageError(
+                f"the model has no predictor named {', '.join(unknown)}; it was trained on {', '.join(features)}"
+            )
         if world is not None and (held := [v for v in features if v not in drawn]):
-            raise click.UsageError(f"a world model resamples all of its meteorological predictors together; {', '.join(held)} cannot be held at observed values")
+            raise click.UsageError(
+                f"a world model resamples all of its meteorological predictors together; {', '.join(held)} cannot be held at observed values"
+            )
         single.n_samples = resolve_n_samples(single.n_samples, single.backend)
         pool_record: dict[str, Any] = {}
         if cfg.get("resample_data"):
@@ -732,35 +1178,87 @@ def _build_cli() -> Any:
             from .. import normalise_auto
 
             akw: dict[str, Any] = {
-                "covariates": single.covariates, "variables_resample": drawn, "resample_df": single.resample_df,
-                "convergence_metric": cfg.get("convergence_metric") or "series", "convergence_tol": cfg.get("convergence_tol"),
-                "stability_streak": cfg.get("stability_streak"), "batch_size": int(cfg.get("batch_size") or 100),
-                "max_samples": int(cfg.get("max_samples") or 5000), "seed": single.seed, "return_history": bool(cfg.get("history_out")),
+                "covariates": single.covariates,
+                "variables_resample": drawn,
+                "resample_df": single.resample_df,
+                "convergence_metric": cfg.get("convergence_metric") or "series",
+                "convergence_tol": cfg.get("convergence_tol"),
+                "stability_streak": cfg.get("stability_streak"),
+                "batch_size": int(cfg.get("batch_size") or 100),
+                "max_samples": int(cfg.get("max_samples") or 5000),
+                "seed": single.seed,
+                "return_history": bool(cfg.get("history_out")),
                 "return_mc_se": bool(single.return_mc_se),
-                **{k: getattr(single, k) for k in ("n_cores", "memory_save", "log_transform", "back_transform", "smearing_factor", "paired", "paired_floor", "stratify_by", "conditional_k", "conditional_on", "resample_pools", "sampling", "block_hours", "control_variates", "block_mode", "cache")},
+                **{
+                    k: getattr(single, k)
+                    for k in (
+                        "n_cores",
+                        "memory_save",
+                        "log_transform",
+                        "back_transform",
+                        "smearing_factor",
+                        "paired",
+                        "paired_floor",
+                        "stratify_by",
+                        "conditional_k",
+                        "conditional_on",
+                        "resample_pools",
+                        "sampling",
+                        "block_hours",
+                        "control_variates",
+                        "block_mode",
+                        "cache",
+                    )
+                },
                 **({"method": single.method} if str(single.method) not in ("", "auto") else {}),
             }
             aout = normalise_auto(loaded.df_prep, loaded.model, **akw)
             out = aout["res"].set_index("date") if "date" in aout["res"].columns else aout["res"]
-            click.echo(f"[normalise] auto: converged={aout['converged']} at n={aout['best_n']} (metric={akw['convergence_metric']})")
+            click.echo(
+                f"[normalise] auto: converged={aout['converged']} at n={aout['best_n']} (metric={akw['convergence_metric']})"
+            )
             if cfg.get("history_out"):
                 _save_table(aout["history"], Path(cfg["history_out"]))
                 click.echo(f"[normalise] wrote convergence history → {cfg['history_out']}")
         else:
-            out = _normalise_world_model(loaded.df_prep, world, single) if world is not None else _normalise_single(loaded.df_prep, loaded.model, single)
+            out = (
+                _normalise_world_model(loaded.df_prep, world, single)
+                if world is not None
+                else _normalise_single(loaded.df_prep, loaded.model, single)
+            )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[normalise] wrote {cfg['out_path']}")
         if cfg.get("run_path"):
-            arc = make_run(result=out, model=loaded.model, df_prep=loaded.df_prep, kind="normalise", config=cfg, seed=single.seed, extra={"model_run": str(run), **pool_record})
-            arc.metadata.update({k: loaded.metadata[k] for k in ("data_hash", "data_shape") if k in loaded.metadata})
+            arc = make_run(
+                result=out,
+                model=loaded.model,
+                df_prep=loaded.df_prep,
+                kind="normalise",
+                config=cfg,
+                seed=single.seed,
+                extra={"model_run": str(run), **pool_record},
+            )
+            arc.metadata.update(
+                {k: loaded.metadata[k] for k in ("data_hash", "data_shape") if k in loaded.metadata}
+            )
             click.echo(f"[normalise] archived run → {save_run(arc, cfg['run_path'])['artifact']}")
 
     # ---- decompose, deweather, finetune, icn-decompose, shapley-interactions ----
-    @_cmd("decompose", "--target~ --covariates~ --method:ch=emission|meteorology", opt("--backend", type=zs_backend_ch, default=None), "--n-samples:int --seed:int --n-cores:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --model-config --groups --attribution:ch=auto|sequential|shapley --n-permutations:int --interactions:flag --interactions-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "decompose",
+        "--target~ --covariates~ --method:ch=emission|meteorology",
+        opt("--backend", type=zs_backend_ch, default=None),
+        "--n-samples:int --seed:int --n-cores:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --model-config --groups --attribution:ch=auto|sequential|shapley --n-permutations:int --interactions:flag --interactions-out:out",
+        OPT_OUT_CFG,
+    )
     def decompose_cmd(input: Path, **opts: Any) -> None:
         from .. import decompose
 
-        training = {k: v for k in ("split_method", "train_fraction", "model_config", "n_cores") if (v := opts.pop(k)) is not None}
+        training = {
+            k: v
+            for k in ("split_method", "train_fraction", "model_config", "n_cores")
+            if (v := opts.pop(k)) is not None
+        }
         if "n_cores" in training:
             nc = int(training["n_cores"])
             if nc > 0:
@@ -770,10 +1268,29 @@ def _build_cli() -> Any:
         if "model_config" in training:
             training["model_config"] = _parse_model_config(training["model_config"])
         cfg = _cfg_from_opts(opts)
-        target, method, groups = _require_option(cfg, "target", "--target"), cfg.get("method") or "emission", _parse_groups(cfg.get("groups"))
+        target, method, groups = (
+            _require_option(cfg, "target", "--target"),
+            cfg.get("method") or "emission",
+            _parse_groups(cfg.get("groups")),
+        )
         attr = None if cfg.get("attribution") in (None, "", "auto") else cfg.get("attribution")
-        extra = {k: v for k, v in (("groups", groups), ("attribution", attr), ("n_permutations", int(cfg["n_permutations"]) if cfg.get("n_permutations") is not None else None)) if v}
-        df, out_p, n_s = _load_table(input), Path(cfg["out_path"]), int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None
+        extra = {
+            k: v
+            for k, v in (
+                ("groups", groups),
+                ("attribution", attr),
+                (
+                    "n_permutations",
+                    int(cfg["n_permutations"]) if cfg.get("n_permutations") is not None else None,
+                ),
+            )
+            if v
+        }
+        df, out_p, n_s = (
+            _load_table(input),
+            Path(cfg["out_path"]),
+            int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
+        )
         if cfg.get("interactions"):
             from .. import shapley_interactions
 
@@ -781,27 +1298,75 @@ def _build_cli() -> Any:
                 raise click.UsageError("--interactions applies to --method meteorology")
             if is_chronos_backend(cfg.get("backend") or "flaml"):
                 raise click.UsageError("--interactions needs an AutoML backend, not chronos")
-            _save_interaction_outputs(shapley_interactions(df, target=target, covariates=_split_csv(cfg.get("covariates")), backend=cfg.get("backend") or "flaml", n_samples=n_s, seed=_cfg_int(cfg, "seed", _SEED), groups=groups, **training), out_p, cfg.get("interactions_out"), "decompose", click)
+            _save_interaction_outputs(
+                shapley_interactions(
+                    df,
+                    target=target,
+                    covariates=_split_csv(cfg.get("covariates")),
+                    backend=cfg.get("backend") or "flaml",
+                    n_samples=n_s,
+                    seed=_cfg_int(cfg, "seed", _SEED),
+                    groups=groups,
+                    **training,
+                ),
+                out_p,
+                cfg.get("interactions_out"),
+                "decompose",
+                click,
+            )
             return
-        _save_table(decompose(method=method, df=df, target=target, covariates=_split_csv(cfg.get("covariates")), backend=cfg.get("backend") or "flaml", n_samples=n_s, seed=_cfg_int(cfg, "seed", _SEED), verbose=True, **extra, **training).reset_index(), out_p)
+        _save_table(
+            decompose(
+                method=method,
+                df=df,
+                target=target,
+                covariates=_split_csv(cfg.get("covariates")),
+                backend=cfg.get("backend") or "flaml",
+                n_samples=n_s,
+                seed=_cfg_int(cfg, "seed", _SEED),
+                verbose=True,
+                **extra,
+                **training,
+            ).reset_index(),
+            out_p,
+        )
         click.echo(f"[decompose] wrote {cfg['out_path']}")
 
-    @_cmd("deweather", "--target~ --met-vars~ --date-col --n-samples:int --quantiles", OPT_CHRONOS, "--method:ch=deweather|icn --estimate:ch=level|paired --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "deweather",
+        "--target~ --met-vars~ --date-col --n-samples:int --quantiles",
+        OPT_CHRONOS,
+        "--method:ch=deweather|icn --estimate:ch=level|paired --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --seed:int",
+        OPT_OUT_CFG,
+    )
     def deweather_cmd(input: Path, **opts: Any) -> None:
         import numpy as np
 
         from ..foundation import ICNDesign, add_calendar_covariates
 
         cfg = _cfg_from_opts(opts)
-        df, method, estimate, log_tf = _load_table(input), cfg.get("method") or "deweather", cfg.get("estimate") or "level", bool(cfg.get("log_transform"))
+        df, method, estimate, log_tf = (
+            _load_table(input),
+            cfg.get("method") or "deweather",
+            cfg.get("estimate") or "level",
+            bool(cfg.get("log_transform")),
+        )
         if method not in ("deweather", "icn"):
             raise click.BadParameter(f"method must be 'deweather' or 'icn', got {method!r}")
         if estimate not in ("level", "paired"):
             raise click.BadParameter(f"estimate must be 'level' or 'paired', got {estimate!r}")
         if log_tf and method != "icn":
             raise click.BadParameter("--log-transform requires --method icn")
-        pairing, point_est, debias = cfg.get("pairing"), cfg.get("point_estimate"), None if cfg.get("debias") is None else bool(cfg["debias"])
-        tau, save_bank, bank_path = cfg.get("surprise_tau"), cfg.get("save_bank"), cfg.get("bank_path")
+        pairing, point_est, debias = (
+            cfg.get("pairing"),
+            cfg.get("point_estimate"),
+            None if cfg.get("debias") is None else bool(cfg["debias"]),
+        )
+        tau, save_bank, bank_path = (
+            cfg.get("surprise_tau"),
+            cfg.get("save_bank"),
+            cfg.get("bank_path"),
+        )
         if (pairing, point_est, debias) != (None, None, None) and method != "icn":
             raise click.BadParameter("--pairing/--point-estimate/--debias require --method icn")
         if (tau, save_bank, bank_path) != (None, None, None) and method != "icn":
@@ -812,69 +1377,140 @@ def _build_cli() -> Any:
             from ..foundation import ICNDrawBank
 
             if pairing is not None or point_est is not None:
-                raise click.BadParameter("--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them")
-            icn_res = ICNDrawBank.load(bank_path).aggregate(schema="normet", **({"surprise_tau": float(tau)} if tau is not None else {}))
+                raise click.BadParameter(
+                    "--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them"
+                )
+            icn_res = ICNDrawBank.load(bank_path).aggregate(
+                schema="normet", surprise_tau=float(tau) if tau is not None else None
+            )
             if debias:
                 if not (met := _split_csv(cfg.get("met_vars"))):
                     raise click.UsageError("--debias needs --met-vars")
                 from ..foundation import debias_icn_residuals
 
-                icn_res = debias_icn_residuals(icn_res, _prep_chronos(df, cfg.get("date_col") or "date", met, "deweather"), met_cols=met, seed=_cfg_int(cfg, "seed", _SEED))
-            _save_table(icn_res.to_normet_frame(estimate=estimate).reset_index(), Path(cfg["out_path"]))
-            click.echo(f"[deweather] re-aggregated bank {bank_path} ({estimate}); wrote {cfg['out_path']}")
+                icn_res = debias_icn_residuals(
+                    icn_res,
+                    _prep_chronos(df, cfg.get("date_col") or "date", met, "deweather"),
+                    met_cols=met,
+                    seed=_cfg_int(cfg, "seed", _SEED),
+                )
+            _save_table(
+                icn_res.to_normet_frame(estimate=estimate).reset_index(), Path(cfg["out_path"])
+            )
+            click.echo(
+                f"[deweather] re-aggregated bank {bank_path} ({estimate}); wrote {cfg['out_path']}"
+            )
             return
         target = _require_option(cfg, "target", "--target")
         if not (met := _split_csv(cfg.get("met_vars"))):
-            raise click.UsageError("--met-vars is required: Chronos conditions on meteorology through its covariate channel.")
+            raise click.UsageError(
+                "--met-vars is required: Chronos conditions on meteorology through its covariate channel."
+            )
         df = _prep_chronos(df, cfg.get("date_col") or "date", [target, *met], "deweather")
-        quantiles = tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or [])) if cfg.get("quantiles") else (0.1, 0.5, 0.9)
+        quantiles = (
+            tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or []))
+            if cfg.get("quantiles")
+            else (0.1, 0.5, 0.9)
+        )
         est, seed = _load_chronos(cfg, met, "deweather"), _cfg_int(cfg, "seed", _SEED)
         if len(df) > est.context_length + est.prediction_length:
-            sh = est.covariate_sensitivity(df, target, anchor=df.index[-est.prediction_length], horizon=est.prediction_length, met_features=met, random_state=seed)
-            click.echo(f"[deweather] covariate sensitivity: shuffling the meteorology moves the median by {sh['mean_abs_shift']:.3f} ({sh['pct_of_prediction']:.2f}% of the prediction)")
+            sh = est.covariate_sensitivity(
+                df,
+                target,
+                anchor=df.index[-est.prediction_length],
+                horizon=est.prediction_length,
+                met_features=met,
+                random_state=seed,
+            )
+            click.echo(
+                f"[deweather] covariate sensitivity: shuffling the meteorology moves the median by {sh['mean_abs_shift']:.3f} ({sh['pct_of_prediction']:.2f}% of the prediction)"
+            )
             if sh["pct_of_prediction"] < 1.0:
-                click.echo("[deweather] WARNING: no meaningful meteorological response — the model is autoregressing.", err=True)
+                click.echo(
+                    "[deweather] WARNING: no meaningful meteorological response — the model is autoregressing.",
+                    err=True,
+                )
         else:
-            click.echo(f"[deweather] WARNING: only {len(df)} rows; need more than {est.context_length + est.prediction_length} to run the sensitivity check", err=True)
+            click.echo(
+                f"[deweather] WARNING: only {len(df)} rows; need more than {est.context_length + est.prediction_length} to run the sensitivity check",
+                err=True,
+            )
         if method == "icn":
             df_icn = add_calendar_covariates(df)
             bh = int(cfg["prediction_length"]) if cfg.get("prediction_length") is not None else None
             dov = {
-                "context_length": est.context_length, "seed": seed,
-                **({"n_resamples": int(cfg["n_samples"])} if cfg.get("n_samples") is not None else {}),
+                "context_length": est.context_length,
+                "seed": seed,
+                **(
+                    {"n_resamples": int(cfg["n_samples"])}
+                    if cfg.get("n_samples") is not None
+                    else {}
+                ),
                 **({"block_h": bh, "stride": max(1, bh // 2)} if bh is not None else {}),
-                **({"log_transform": True} if log_tf else {}), **({"surprise_tau": float(tau)} if tau is not None else {}),
-                **({"paired_mode": pairing} if pairing is not None else {}), **({"point_estimate": point_est} if point_est is not None else {}),
+                **({"log_transform": True} if log_tf else {}),
+                **({"surprise_tau": float(tau)} if tau is not None else {}),
+                **({"paired_mode": pairing} if pairing is not None else {}),
+                **({"point_estimate": point_est} if point_est is not None else {}),
             }
             design = ICNDesign.v1(**dov)
             if save_bank:
                 from ..foundation import build_icn_draw_bank
 
-                bank = build_icn_draw_bank(est, df_icn, target, design=design, met_features=met, schema="normet", quantiles=quantiles)
+                bank = build_icn_draw_bank(
+                    est,
+                    df_icn,
+                    target,
+                    design=design,
+                    met_features=met,
+                    schema="normet",
+                    quantiles=quantiles,
+                )
                 bank.save(Path(save_bank))
                 click.echo(f"[deweather] saved ICN draw bank → {save_bank}")
                 icn_res = bank.aggregate(schema="normet")
             else:
-                icn_res = est.normalise_in_context(df_icn, target, design=design, met_features=met, quantiles=quantiles)
+                icn_res = est.normalise_in_context(
+                    df_icn, target, design=design, met_features=met, quantiles=quantiles
+                )
             if debias:
                 from ..foundation import debias_icn_residuals
 
                 icn_res = debias_icn_residuals(icn_res, df_icn, met_cols=met, seed=seed)
             out = icn_res.to_normet_frame(estimate=estimate)
-            click.echo(f"[deweather] ICN-v1 ({estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours")
+            click.echo(
+                f"[deweather] ICN-v1 ({estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
+            )
             if len(tail := out.dropna(subset=["normalised", "observed"])):
-                click.echo(f"[deweather] mean(normalised - observed) = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}")
+                click.echo(
+                    f"[deweather] mean(normalised - observed) = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+                )
         else:
-            out = est.deweather(df, target, met_features=met, n_samples=cfg.get("n_samples") or 8, quantiles=quantiles, random_state=seed, schema="normet")
+            out = est.deweather(
+                df,
+                target,
+                met_features=met,
+                n_samples=cfg.get("n_samples") or 8,
+                quantiles=quantiles,
+                random_state=seed,
+                schema="normet",
+            )
             out.index.name = "date"
             seeded = min(est.context_length, len(out))
-            click.echo(f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)")
+            click.echo(
+                f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
+            )
             if len(tail := out.iloc[seeded:]):
-                click.echo(f"[deweather] mean(normalised - observed) over the rest = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}")
+                click.echo(
+                    f"[deweather] mean(normalised - observed) over the rest = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+                )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[deweather] wrote {cfg['out_path']}")
 
-    @_cmd("finetune", "--target~ --met-vars~ --date-col --mode:ch=lora|full --steps@num_steps:int --batch-size:int --learning-rate:float --device --context-length:int --prediction-length:int --model-name --model-path:ex --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "finetune",
+        "--target~ --met-vars~ --date-col --mode:ch=lora|full --steps@num_steps:int --batch-size:int --learning-rate:float --device --context-length:int --prediction-length:int --model-name --model-path:ex --seed:int",
+        OPT_OUT_CFG,
+    )
     def finetune_cmd(input: Path, **opts: Any) -> None:
         import tempfile
 
@@ -883,14 +1519,40 @@ def _build_cli() -> Any:
         cfg = _cfg_from_opts(opts)
         target = _require_option(cfg, "target", "--target")
         if not (met := _split_csv(cfg.get("met_vars"))):
-            raise click.UsageError("--met-vars is required: the checkpoint adapts to the meteorology it will condition on.")
-        df = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "finetune")
-        est, mode, steps = _load_chronos(cfg, met, "finetune", default_model=FINETUNE_MODEL), cfg.get("mode") or "lora", int(cfg.get("num_steps") or 1000)
+            raise click.UsageError(
+                "--met-vars is required: the checkpoint adapts to the meteorology it will condition on."
+            )
+        df = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "finetune"
+        )
+        est, mode, steps = (
+            _load_chronos(cfg, met, "finetune", default_model=FINETUNE_MODEL),
+            cfg.get("mode") or "lora",
+            int(cfg.get("num_steps") or 1000),
+        )
         with tempfile.TemporaryDirectory(prefix="normet-finetune-") as scratch:
-            est.finetune(df, target, mode=mode, model_name=est.model_name, num_steps=steps, batch_size=int(cfg.get("batch_size") or 32), learning_rate=cfg.get("learning_rate"), output_dir=scratch, **({"seed": int(cfg["seed"])} if cfg.get("seed") is not None else {})).save(cfg["out_path"])
-        click.echo(f"[finetune] wrote {cfg['out_path']} ({mode}, {steps} steps); read it back with --model-path")
+            est.finetune(
+                df,
+                target,
+                mode=mode,
+                model_name=est.model_name,
+                num_steps=steps,
+                batch_size=int(cfg.get("batch_size") or 32),
+                learning_rate=cfg.get("learning_rate"),
+                output_dir=scratch,
+                **({"seed": int(cfg["seed"])} if cfg.get("seed") is not None else {}),
+            ).save(cfg["out_path"])
+        click.echo(
+            f"[finetune] wrote {cfg['out_path']} ({mode}, {steps} steps); read it back with --model-path"
+        )
 
-    @_cmd("icn-decompose", "--target~ --met-vars~ --date-col", OPT_CHRONOS, "--estimate:ch=level|paired --groups --attribution:ch=sequential|shapley --n-permutations:int --interactions:flag --include-diagnostics:flag --seed:int --interactions-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "icn-decompose",
+        "--target~ --met-vars~ --date-col",
+        OPT_CHRONOS,
+        "--estimate:ch=level|paired --groups --attribution:ch=sequential|shapley --n-permutations:int --interactions:flag --include-diagnostics:flag --seed:int --interactions-out:out",
+        OPT_OUT_CFG,
+    )
     def icn_decompose_cmd(input: Path, **opts: Any) -> None:
         from ..foundation import ICNDesign, add_calendar_covariates, icn_decompose
 
@@ -898,74 +1560,217 @@ def _build_cli() -> Any:
         target = _require_option(cfg, "target", "--target")
         if not (met := _split_csv(cfg.get("met_vars"))):
             raise click.UsageError("--met-vars is required.")
-        df = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "icn-decompose")
+        df = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "icn-decompose"
+        )
         est = _load_chronos(cfg, met, "icn-decompose")
         bh = int(cfg["prediction_length"]) if cfg.get("prediction_length") is not None else None
-        dkw = {"context_length": est.context_length, "seed": _cfg_int(cfg, "seed", 0), **({"block_h": bh, "stride": max(1, bh // 2)} if bh is not None else {})}
-        res = icn_decompose(est, add_calendar_covariates(df), target, design=ICNDesign.v1(**dkw), met_features=met, groups=_parse_groups(cfg.get("groups")), attribution=cfg.get("attribution"), n_permutations=cfg.get("n_permutations"), estimate=cfg.get("estimate") or "level", include_diagnostics=bool(cfg.get("include_diagnostics")), return_interactions=bool(cfg.get("interactions")))
+        dkw = {
+            "context_length": est.context_length,
+            "seed": _cfg_int(cfg, "seed", 0),
+            **({"block_h": bh, "stride": max(1, bh // 2)} if bh is not None else {}),
+        }
+        res = icn_decompose(
+            est,
+            add_calendar_covariates(df),
+            target,
+            design=ICNDesign.v1(**dkw),
+            met_features=met,
+            groups=_parse_groups(cfg.get("groups")),
+            attribution=cfg.get("attribution"),
+            n_permutations=cfg.get("n_permutations"),
+            estimate=cfg.get("estimate") or "level",
+            include_diagnostics=bool(cfg.get("include_diagnostics")),
+            return_interactions=bool(cfg.get("interactions")),
+        )
         out_p = Path(cfg["out_path"])
         if cfg.get("interactions"):
-            _save_interaction_outputs(res, out_p, cfg.get("interactions_out"), "icn-decompose", click)
+            _save_interaction_outputs(
+                res, out_p, cfg.get("interactions_out"), "icn-decompose", click
+            )
         else:
             _save_table(res.reset_index(), out_p)
             click.echo(f"[icn-decompose] wrote {out_p}")
 
-    @_cmd("shapley-interactions", "--target~ --covariates~ --backend --n-samples:int --groups --seed:int --decomposition-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "shapley-interactions",
+        "--target~ --covariates~ --backend --n-samples:int --groups --seed:int --decomposition-out:out",
+        OPT_OUT_CFG,
+    )
     def shapley_interactions_cmd(input: Path, **opts: Any) -> None:
         from .. import shapley_interactions
 
         cfg = _cfg_from_opts(opts)
-        res = shapley_interactions(_load_table(input), target=_require_option(cfg, "target", "--target"), covariates=_split_csv(cfg.get("covariates")), backend=cfg.get("backend") or "flaml", n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None, groups=_parse_groups(cfg.get("groups")), seed=_cfg_int(cfg, "seed", _SEED), verbose=True)
+        res = shapley_interactions(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            covariates=_split_csv(cfg.get("covariates")),
+            backend=cfg.get("backend") or "flaml",
+            n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
+            groups=_parse_groups(cfg.get("groups")),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            verbose=True,
+        )
         _save_table(res.summary, Path(cfg["out_path"]))
         if cfg.get("decomposition_out"):
             _save_table(res.decomposition.reset_index(), Path(cfg["decomposition_out"]))
         std_p, mean_p = _write_interaction_matrices(res, Path(cfg["out_path"]))
-        click.echo(f"[shapley-interactions] wrote {cfg['out_path']}\n[shapley-interactions] matrices -> {std_p}, {mean_p}")
+        click.echo(
+            f"[shapley-interactions] wrote {cfg['out_path']}\n[shapley-interactions] matrices -> {std_p}, {mean_p}"
+        )
 
     # ---- benchmark, world-benchmark, screen-aq, lag, figure ----
-    @_cmd("benchmark", "--family:ch=F1_additive|F2_multiplicative|F3_titration|F4_nonstationary|F5_transport|F6_interaction_dial --interaction-lambda:float --floor-clip-quantile:float --n-days:int --freq --start-date --event-start-day:int --event-duration-days:int --event-reduction-pct:float --trend-pct-per-year:float --noise-sd:float --seed:int --evaluate@evaluate_path:ex --col --shuffle-control:flag", OPT_OUT_DIR, OPT_CFG, arg=None)
+    @_cmd(
+        "benchmark",
+        "--family:ch=F1_additive|F2_multiplicative|F3_titration|F4_nonstationary|F5_transport|F6_interaction_dial --interaction-lambda:float --floor-clip-quantile:float --n-days:int --freq --start-date --event-start-day:int --event-duration-days:int --event-reduction-pct:float --trend-pct-per-year:float --noise-sd:float --seed:int --evaluate@evaluate_path:ex --col --shuffle-control:flag",
+        OPT_OUT_DIR,
+        OPT_CFG,
+        arg=None,
+    )
     def benchmark_cmd(**opts: Any) -> None:
         from ..eval.benchmarks import evaluate_benchmark, make_synthetic_benchmark
 
         cfg = _cfg_from_opts(opts)
-        bench = make_synthetic_benchmark(cfg.get("family") or "F1_additive", n_days=_cfg_int(cfg, "n_days", 180), freq=cfg.get("freq") or "h", start_date=cfg.get("start_date") or "2023-01-01", event_start_day=cfg.get("event_start_day"), event_duration_days=cfg.get("event_duration_days"), event_reduction_pct=_cfg_float(cfg, "event_reduction_pct", -30.0), trend_pct_per_year=_cfg_float(cfg, "trend_pct_per_year", -5.0), noise_sd=_cfg_float(cfg, "noise_sd", 1.5), interaction_lambda=_cfg_float(cfg, "interaction_lambda", 0.5), floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0), seed=_cfg_int(cfg, "seed", 42))
+        bench = make_synthetic_benchmark(
+            cfg.get("family") or "F1_additive",
+            n_days=_cfg_int(cfg, "n_days", 180),
+            freq=cfg.get("freq") or "h",
+            start_date=cfg.get("start_date") or "2023-01-01",
+            event_start_day=cfg.get("event_start_day"),
+            event_duration_days=cfg.get("event_duration_days"),
+            event_reduction_pct=_cfg_float(cfg, "event_reduction_pct", -30.0),
+            trend_pct_per_year=_cfg_float(cfg, "trend_pct_per_year", -5.0),
+            noise_sd=_cfg_float(cfg, "noise_sd", 1.5),
+            interaction_lambda=_cfg_float(cfg, "interaction_lambda", 0.5),
+            floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0),
+            seed=_cfg_int(cfg, "seed", 42),
+        )
         out_dir = Path(cfg["out_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
         for frame, fn in ((bench.df, "benchmark.csv"), (bench.truth, "truth.csv")):
             f = frame.reset_index()
-            _save_table(f if "date" in f.columns else f.rename(columns={f.columns[0]: "date"}), out_dir / fn)
+            _save_table(
+                f if "date" in f.columns else f.rename(columns={f.columns[0]: "date"}), out_dir / fn
+            )
         _write_json(out_dir / "metadata.json", bench.metadata)
         click.echo(f"[benchmark] wrote {out_dir / 'benchmark.csv'} (family {bench.family})")
         if cfg.get("evaluate_path"):
-            _write_json(out_dir / "scores.json", evaluate_benchmark(bench, _load_table(Path(cfg["evaluate_path"])), col=cfg.get("col") or "normalised", shuffle_control=bool(cfg.get("shuffle_control")), seed=_cfg_int(cfg, "seed", 42)))
+            _write_json(
+                out_dir / "scores.json",
+                evaluate_benchmark(
+                    bench,
+                    _load_table(Path(cfg["evaluate_path"])),
+                    col=cfg.get("col") or "normalised",
+                    shuffle_control=bool(cfg.get("shuffle_control")),
+                    seed=_cfg_int(cfg, "seed", 42),
+                ),
+            )
             click.echo(f"[benchmark] scores → {out_dir / 'scores.json'}")
 
-    @_cmd("world-benchmark", "--families --methods --n-days:int --n-samples:int --noise-sd:float --seed:int --normalise-method --sweep:flag=0 --lambdas --floor-clip-quantile:float", OPT_OUT, "--summary@summary_path:out", OPT_CFG, arg=None)
+    @_cmd(
+        "world-benchmark",
+        "--families --methods --n-days:int --n-samples:int --noise-sd:float --seed:int --normalise-method --sweep:flag=0 --lambdas --floor-clip-quantile:float",
+        OPT_OUT,
+        "--summary@summary_path:out",
+        OPT_CFG,
+        arg=None,
+    )
     def world_benchmark_cmd(**opts: Any) -> None:
         from ..utils._config import DEFAULT_SEED
         from ..world_model.benchmarks import benchmark_interaction_sweep, benchmark_world_models
 
         cfg = _cfg_from_opts(opts)
         methods = _split_csv(cfg.get("methods")) or ["raw_linear", "log1p_linear", "separable_wm"]
-        if unk := [m for m in methods if m not in {"raw_linear", "log1p_linear", "raw_gam", "log1p_gam", "separable_wm", "torch_wm"}]:
+        if unk := [
+            m
+            for m in methods
+            if m
+            not in {
+                "raw_linear",
+                "log1p_linear",
+                "raw_gam",
+                "log1p_gam",
+                "separable_wm",
+                "torch_wm",
+            }
+        ]:
             raise click.BadParameter(f"unknown method(s): {', '.join(unk)}")
-        kw = {"methods": methods, "n_days": _cfg_int(cfg, "n_days", 45), "n_samples": _cfg_int(cfg, "n_samples", 80), "seed": _cfg_int(cfg, "seed", DEFAULT_SEED), "normalise_method": cfg.get("normalise_method") or "auto"}
+        kw: dict[str, Any] = {
+            "methods": methods,
+            "n_days": _cfg_int(cfg, "n_days", 45),
+            "n_samples": _cfg_int(cfg, "n_samples", 80),
+            "seed": _cfg_int(cfg, "seed", DEFAULT_SEED),
+            "normalise_method": cfg.get("normalise_method") or "auto",
+        }
         sweep = bool(cfg.get("sweep"))
         if sweep:
-            frame, gcol = benchmark_interaction_sweep(lambdas=[float(v) for v in (_split_csv(cfg.get("lambdas")) or ["0", "0.25", "0.5", "0.75", "1"])], floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0), **kw), "interaction_lambda"
+            frame, gcol = (
+                benchmark_interaction_sweep(
+                    lambdas=[
+                        float(v)
+                        for v in (
+                            _split_csv(cfg.get("lambdas")) or ["0", "0.25", "0.5", "0.75", "1"]
+                        )
+                    ],
+                    floor_clip_quantile=_cfg_float(cfg, "floor_clip_quantile", 0.0),
+                    **kw,
+                ),
+                "interaction_lambda",
+            )
         else:
-            frame, gcol = benchmark_world_models(families=_split_csv(cfg.get("families")) or ["F1_additive", "F2_multiplicative", "F3_titration", "F4_nonstationary", "F5_transport", "F6_interaction_dial"], noise_sd=_cfg_float(cfg, "noise_sd", 1.2), **kw), "family"
+            frame, gcol = (
+                benchmark_world_models(
+                    families=_split_csv(cfg.get("families"))
+                    or [
+                        "F1_additive",
+                        "F2_multiplicative",
+                        "F3_titration",
+                        "F4_nonstationary",
+                        "F5_transport",
+                        "F6_interaction_dial",
+                    ],
+                    noise_sd=_cfg_float(cfg, "noise_sd", 1.2),
+                    **kw,
+                ),
+                "family",
+            )
         out_p = Path(cfg["out_path"])
         _save_table(frame, out_p)
-        best = [{"group": str(k), "family": str(r["family"]), "method": str(r["method"]), "nrmse_pct": _finite_or_none(float(r["nrmse_pct"])), "event_recovery_pct": _finite_or_none(float(r["event_recovery_pct"]))} for k, g in frame.groupby(gcol) for r in [g.loc[pd.to_numeric(g["nrmse_pct"], errors="coerce").idxmin()]]]
-        _write_json(Path(cfg["summary_path"]) if cfg.get("summary_path") else out_p.with_suffix(".json"), {"sweep": sweep, "rows": int(len(frame)), "families": [str(v) for v in frame["family"].unique()], "methods": methods, "n_days": kw["n_days"], "n_samples": kw["n_samples"], "seed": kw["seed"], "best": best})
+        best = [
+            {
+                "group": str(k),
+                "family": str(r["family"]),
+                "method": str(r["method"]),
+                "nrmse_pct": _finite_or_none(float(r["nrmse_pct"])),
+                "event_recovery_pct": _finite_or_none(float(r["event_recovery_pct"])),
+            }
+            for k, g in frame.groupby(gcol)
+            for r in [g.loc[pd.to_numeric(g["nrmse_pct"], errors="coerce").idxmin()]]
+        ]
+        _write_json(
+            Path(cfg["summary_path"]) if cfg.get("summary_path") else out_p.with_suffix(".json"),
+            {
+                "sweep": sweep,
+                "rows": int(len(frame)),
+                "families": [str(v) for v in frame["family"].unique()],
+                "methods": methods,
+                "n_days": kw["n_days"],
+                "n_samples": kw["n_samples"],
+                "seed": kw["seed"],
+                "best": best,
+            },
+        )
         click.echo(f"[world-benchmark] {len(frame)} rows -> {out_p}")
         for it in best:
             nr = "—" if it["nrmse_pct"] is None else f"{it['nrmse_pct']:.2f}"
             rc = "—" if it["event_recovery_pct"] is None else f"{it['event_recovery_pct']:.1f}"
             click.echo(f"  {it['group']}: {it['method']} (NRMSE {nr} %, event recovery {rc} %)")
 
-    @_cmd("screen-aq", "--target! --date-col --min-value:float --max-value:float --negative-action:ch=nan|clip|drop|keep --flatline-window:int --no-flatline:flag=0 --bounds --met-bounds:flag=0 --iqr-multiplier:float --group-col", OPT_OUT_DIR)
+    @_cmd(
+        "screen-aq",
+        "--target! --date-col --min-value:float --max-value:float --negative-action:ch=nan|clip|drop|keep --flatline-window:int --no-flatline:flag=0 --bounds --met-bounds:flag=0 --iqr-multiplier:float --group-col",
+        OPT_OUT_DIR,
+    )
     def screen_aq_cmd(**opts: Any) -> None:
         from ..utils.featureeng import DEFAULT_MET_BOUNDS, screen_aq_data
 
@@ -973,21 +1778,52 @@ def _build_cli() -> Any:
         df, dc = _load_table(Path(cfg["input"])), cfg.get("date_col") or "date"
         if dc in df.columns:
             df[dc] = pd.to_datetime(df[dc])
-        bounds: dict[str, tuple[float | None, float | None]] = dict(DEFAULT_MET_BOUNDS) if cfg.get("met_bounds") else {}
+        bounds: dict[str, tuple[float | None, float | None]] = (
+            dict(DEFAULT_MET_BOUNDS) if cfg.get("met_bounds") else {}
+        )
         if cfg.get("bounds"):
             if not isinstance(extra := json.loads(str(cfg["bounds"])), dict):
                 raise click.BadParameter("--bounds must be a JSON object")
             bounds.update({str(k): (v[0], v[1]) for k, v in extra.items()})
-        cleaned, flags = screen_aq_data(df, cfg["target"], date_col=dc, min_value=_cfg_float(cfg, "min_value", 0.0), max_value=None if cfg.get("max_value") is None else float(cfg["max_value"]), negative_action=cfg.get("negative_action") or "nan", flatline_window=None if cfg.get("no_flatline") else _cfg_int(cfg, "flatline_window", 6), bounds=bounds or None, iqr_multiplier=None if cfg.get("iqr_multiplier") is None else float(cfg["iqr_multiplier"]), group_col=cfg.get("group_col"), return_flags=True)
+        cleaned, flags = screen_aq_data(
+            df,
+            cfg["target"],
+            date_col=dc,
+            min_value=_cfg_float(cfg, "min_value", 0.0),
+            max_value=None if cfg.get("max_value") is None else float(cfg["max_value"]),
+            negative_action=cfg.get("negative_action") or "nan",
+            flatline_window=None if cfg.get("no_flatline") else _cfg_int(cfg, "flatline_window", 6),
+            bounds=bounds or None,
+            iqr_multiplier=None
+            if cfg.get("iqr_multiplier") is None
+            else float(cfg["iqr_multiplier"]),
+            group_col=cfg.get("group_col"),
+            return_flags=True,
+        )
         out_dir = Path(cfg["out_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
         _save_table(cleaned, out_dir / "cleaned.csv")
         _save_table(flags, out_dir / "flags.csv")
         counts = {str(c): int(flags[c].sum()) for c in flags.columns}
-        _write_json(out_dir / "summary.json", {"target": cfg["target"], "n_rows": int(len(df)), "n_clean": int(len(cleaned)), "counts": counts, "negative_action": cfg.get("negative_action") or "nan"})
-        click.echo(f"[screen-aq] {counts.get('flag_any', 0)} flagged rows of {len(cleaned)}; wrote {out_dir}")
+        _write_json(
+            out_dir / "summary.json",
+            {
+                "target": cfg["target"],
+                "n_rows": int(len(df)),
+                "n_clean": int(len(cleaned)),
+                "counts": counts,
+                "negative_action": cfg.get("negative_action") or "nan",
+            },
+        )
+        click.echo(
+            f"[screen-aq] {counts.get('flag_any', 0)} flagged rows of {len(cleaned)}; wrote {out_dir}"
+        )
 
-    @_cmd("lag", "--target! --driver --max-lag:int --date-col --prewhiten/--no-prewhiten=1 --max-ar:int --alpha:float --freq", OPT_OUT_DIR)
+    @_cmd(
+        "lag",
+        "--target! --driver --max-lag:int --date-col --prewhiten/--no-prewhiten=1 --max-ar:int --alpha:float --freq",
+        OPT_OUT_DIR,
+    )
     def lag_cmd(**opts: Any) -> None:
         from ..utils.featureeng import analyze_lag
 
@@ -995,18 +1831,55 @@ def _build_cli() -> Any:
         df, dc = _load_table(Path(cfg["input"])), cfg.get("date_col") or "date"
         if dc in df.columns:
             df[dc] = pd.to_datetime(df[dc])
-        res = analyze_lag(df, cfg["target"], cfg.get("driver") or None, max_lag=_cfg_int(cfg, "max_lag", 48), date_col=dc, prewhiten=bool(cfg.get("prewhiten", True)), max_ar=_cfg_int(cfg, "max_ar", 24), alpha=_cfg_float(cfg, "alpha", 0.05), freq=cfg.get("freq") or None)
+        res = analyze_lag(
+            df,
+            cfg["target"],
+            cfg.get("driver") or None,
+            max_lag=_cfg_int(cfg, "max_lag", 48),
+            date_col=dc,
+            prewhiten=bool(cfg.get("prewhiten", True)),
+            max_ar=_cfg_int(cfg, "max_ar", 24),
+            alpha=_cfg_float(cfg, "alpha", 0.05),
+            freq=cfg.get("freq") or None,
+        )
         out_dir = Path(cfg["out_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
-        for frame, fn in ((res.acf, "acf.csv"), (res.pacf, "pacf.csv"), *([(res.ccf, "ccf.csv")] if res.ccf is not None else [])):
+        for frame, fn in (
+            (res.acf, "acf.csv"),
+            (res.pacf, "pacf.csv"),
+            *([(res.ccf, "ccf.csv")] if res.ccf is not None else []),
+        ):
             _save_table(frame, out_dir / fn)
-        _write_json(out_dir / "summary.json", {k: getattr(res, k) for k in ("target", "driver", "n", "alpha", "band", "target_ar_lags", "driver_lags", "peak_lag", "prewhitened")})
-        click.echo(f"[lag] {res.target}: {len(res.target_ar_lags)} suggested AR lag(s){f', driver {res.driver} leads at lag {res.peak_lag}' if res.driver is not None else ''}; wrote {out_dir}")
+        _write_json(
+            out_dir / "summary.json",
+            {
+                k: getattr(res, k)
+                for k in (
+                    "target",
+                    "driver",
+                    "n",
+                    "alpha",
+                    "band",
+                    "target_ar_lags",
+                    "driver_lags",
+                    "peak_lag",
+                    "prewhitened",
+                )
+            },
+        )
+        click.echo(
+            f"[lag] {res.target}: {len(res.target_ar_lags)} suggested AR lag(s){f', driver {res.driver} leads at lag {res.peak_lag}' if res.driver is not None else ''}; wrote {out_dir}"
+        )
 
     @_cmd(
         "figure",
         "--kind:ch=normalise|decomposition|imputation|clusters|embedding|attention|pdp|chronos-pdp|scm|honest-did|receptor-grid|footprints|world-rollout|separability-landscape|shapley|scm-event-study|scm-placebo|scm-uncertainty|jepa-anomalies|polar|roses|cycles|series=normalise --summary@summary_path:ex --labels@labels_path:ex --time@time_path:ex --tsv@tsv_path:ex --show-tsv:flag=0 --cutoff --method@did_method:ch=relative_magnitude|level_magnitude|smoothness --ci-level:float --breakdown-m:float --grid-method:ch=wcwt|wpscf --grid-res:float --receptor-lat:float --receptor-lon:float --n-matched:int --region-file@region_files:multi_ex --contributions@contributions_path:ex --rolling@rolling_path:ex --r2:float --rmse:float --model@model_path:ex --species --gammas --stat:ch=std|mean --std-matrix@std_matrix_path:ex --mean-matrix@mean_matrix_path:ex --band@band_path:ex --score@score_path:ex --events@events_path:ex --value-col --wd-col --ws-col --statistic --columns --cycles --ci-low --ci-high --resample --threshold:float --panel-letters:ch=none|a|(a)|A|(A)=none --panel-start=a --panel-bold/--panel-plain=1 --panel-size:float=8.0 --preset:ch=elsevier|nature|copernicus|acs=elsevier --width-mm:float --height-mm:float --titles/--no-titles --formulas/--no-formulas=1",
-        opt("--legend-loc", "legend_loc", type=CH(["as-drawn", "best", "upper right", "upper left", "lower right", "lower left"]), default="as-drawn"),
+        opt(
+            "--legend-loc",
+            "legend_loc",
+            type=CH(["as-drawn", "best", "upper right", "upper left", "lower right", "lower left"]),
+            default="as-drawn",
+        ),
         "--legend-columns:int=0 --legend-size:float --legend-frame/--no-legend-frame --line-width:float --marker-size:float --tick-size:float --tick-rotation:float --colorbar-width-mm:float --colorbar-height-mm:float --colorbar-loc:ch=as-drawn|right|left|top|bottom=as-drawn --format@fmt:ch=pdf|png|svg|tiff=pdf --dpi:int --title",
         OPT_OUT,
     )
@@ -1031,16 +1904,41 @@ def _build_cli() -> Any:
             df = df.assign(date=pd.to_datetime(df["date"])).set_index("date")
         ps = str(cfg.get("panel_start") or "a")
         if len(ps) != 1 or not ps.isalpha():
-            raise click.UsageError("--panel-start takes one letter (a figure that is panels c and d starts at c)")
+            raise click.UsageError(
+                "--panel-start takes one letter (a figure that is panels c and d starts at c)"
+            )
         fig, preset = _render_figure(df, cfg, click), PRESETS[cfg["preset"]]
         cbloc = cfg.get("colorbar_loc")
         colorbar_side(fig, None if cbloc in (None, "as-drawn") else cbloc)
-        undo = to_print(fig, preset, width=cfg.get("width_mm"), height=cfg.get("height_mm"), formulas=bool(cfg.get("formulas", True)), title=bool(cfg.get("title")) if cfg.get("titles") is None else bool(cfg["titles"]))
+        undo = to_print(
+            fig,
+            preset,
+            width=cfg.get("width_mm"),
+            height=cfg.get("height_mm"),
+            formulas=bool(cfg.get("formulas", True)),
+            title=bool(cfg.get("title")) if cfg.get("titles") is None else bool(cfg["titles"]),
+        )
         try:
             if (style := str(cfg.get("panel_letters") or "none")) != "none":
-                label_panels(fig, style, bold=bool(cfg.get("panel_bold", True)), size=float(cfg.get("panel_size") or 8.0), start=ps)
+                label_panels(
+                    fig,
+                    style,
+                    bold=bool(cfg.get("panel_bold", True)),
+                    size=float(cfg.get("panel_size") or 8.0),
+                    start=ps,
+                )
             lloc = cfg.get("legend_loc")
-            restyle(fig, legend_loc=None if lloc in (None, "as-drawn") else lloc, legend_columns=int(cfg.get("legend_columns") or 0) or None, legend_size=cfg.get("legend_size"), legend_frame=cfg.get("legend_frame"), line_width=cfg.get("line_width"), marker_size=cfg.get("marker_size"), tick_size=cfg.get("tick_size"), tick_rotation=cfg.get("tick_rotation"))
+            restyle(
+                fig,
+                legend_loc=None if lloc in (None, "as-drawn") else lloc,
+                legend_columns=int(cfg.get("legend_columns") or 0) or None,
+                legend_size=cfg.get("legend_size"),
+                legend_frame=cfg.get("legend_frame"),
+                line_width=cfg.get("line_width"),
+                marker_size=cfg.get("marker_size"),
+                tick_size=cfg.get("tick_size"),
+                tick_rotation=cfg.get("tick_rotation"),
+            )
             colorbar_size(fig, cfg.get("colorbar_width_mm"), cfg.get("colorbar_height_mm"))
             findings, out_p = preflight(fig, preset), Path(cfg["out_path"])
             out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -1053,7 +1951,12 @@ def _build_cli() -> Any:
         click.echo(f"[figure] wrote {out_p} for {preset.name}")
 
     # ---- transport ----
-    @_cmd("invert-footprints", "--footprint@footprints:multi --series@series_path!:ex --date-col --unit-col --value-col --region-cols --spatial-alpha:float --spatial-scale-km:float --n-bootstrap:int --seed:int", OPT_OUT_DIR, arg=None)
+    @_cmd(
+        "invert-footprints",
+        "--footprint@footprints:multi --series@series_path!:ex --date-col --unit-col --value-col --region-cols --spatial-alpha:float --spatial-scale-km:float --n-bootstrap:int --seed:int",
+        OPT_OUT_DIR,
+        arg=None,
+    )
     def invert_footprints_cmd(**opts: Any) -> None:
         from .. import invert_multisite_footprints
 
@@ -1070,23 +1973,77 @@ def _build_cli() -> Any:
         if dc in series.columns:
             series[dc] = pd.to_datetime(series[dc])
         uc = cfg.get("unit_col")
-        s_by_site: dict[str, Any] = {str(s): g for s, g in series.groupby(uc)} if (uc and uc in series.columns) else {s: (series.set_index(dc) if dc in series.columns else series)[s] for s in fps if s in (series.set_index(dc) if dc in series.columns else series).columns}
+        s_by_site: dict[str, Any] = (
+            {str(s): g for s, g in series.groupby(uc)}
+            if (uc and uc in series.columns)
+            else {
+                s: (series.set_index(dc) if dc in series.columns else series)[s]
+                for s in fps
+                if s in (series.set_index(dc) if dc in series.columns else series).columns
+            }
+        )
         if not s_by_site:
-            raise click.UsageError("no site matched the series table: pass --unit-col or name columns after --footprint keys")
-        res = invert_multisite_footprints(fps, s_by_site, value_col=cfg.get("value_col"), date_col=dc, region_cols=_split_csv(cfg.get("region_cols")), spatial_alpha=_cfg_float(cfg, "spatial_alpha", 0.0), spatial_scale_km=_cfg_float(cfg, "spatial_scale_km", 100.0), n_bootstrap=_cfg_int(cfg, "n_bootstrap", 200), seed=_cfg_int(cfg, "seed", _SEED))
+            raise click.UsageError(
+                "no site matched the series table: pass --unit-col or name columns after --footprint keys"
+            )
+        res = invert_multisite_footprints(
+            fps,
+            s_by_site,
+            value_col=cfg.get("value_col"),
+            date_col=dc,
+            region_cols=_split_csv(cfg.get("region_cols")),
+            spatial_alpha=_cfg_float(cfg, "spatial_alpha", 0.0),
+            spatial_scale_km=_cfg_float(cfg, "spatial_scale_km", 100.0),
+            n_bootstrap=_cfg_int(cfg, "n_bootstrap", 200),
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         out_dir = Path(cfg["out_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
-        for fr, fn in ((res.regions, "regions.csv"), (res.site_metrics, "site_metrics.csv"), (res.contributions, "contributions.csv")):
+        for fr, fn in (
+            (res.regions, "regions.csv"),
+            (res.site_metrics, "site_metrics.csv"),
+            (res.contributions, "contributions.csv"),
+        ):
             _save_table(fr, out_dir / fn)
-        _write_json(out_dir / "summary.json", {k: getattr(res, k) for k in ("alpha", "spatial_alpha", "r2", "rmse", "n_obs", "intercepts")})
+        _write_json(
+            out_dir / "summary.json",
+            {
+                k: getattr(res, k)
+                for k in ("alpha", "spatial_alpha", "r2", "rmse", "n_obs", "intercepts")
+            },
+        )
         click.echo(f"[invert-footprints] wrote {out_dir}")
 
-    @_cmd("invert-source", "--series@series_path!:ex --date-col --value-col --region-cols --alpha --signed:flag=0 --n-bootstrap:int --block-length:int --seed:int --window-days:float --step-days:float --min-window-obs:int", OPT_OUT_DIR, OPT_CFG, arg="matrix")
+    @_cmd(
+        "invert-source",
+        "--series@series_path!:ex --date-col --value-col --region-cols --alpha --signed:flag=0 --n-bootstrap:int --block-length:int --seed:int --window-days:float --step-days:float --min-window-obs:int",
+        OPT_OUT_DIR,
+        OPT_CFG,
+        arg="matrix",
+    )
     def invert_source_cmd(**opts: Any) -> None:
         from ..analysis.transport import invert_source_footprints
 
         cfg = _cfg_from_opts(opts)
-        kw = {"value_col": cfg.get("value_col") or None, "date_col": cfg.get("date_col") or "date", "region_cols": _split_csv(cfg.get("region_cols")), "alpha": _source_alpha(cfg.get("alpha")), "non_negative": not bool(cfg.get("signed")), **{k: cfg[k] for k in ("n_bootstrap", "block_length", "seed", "window_days", "step_days", "min_window_obs") if cfg.get(k) is not None}}
+        kw = {
+            "value_col": cfg.get("value_col") or None,
+            "date_col": cfg.get("date_col") or "date",
+            "region_cols": _split_csv(cfg.get("region_cols")),
+            "alpha": _source_alpha(cfg.get("alpha")),
+            "non_negative": not bool(cfg.get("signed")),
+            **{
+                k: cfg[k]
+                for k in (
+                    "n_bootstrap",
+                    "block_length",
+                    "seed",
+                    "window_days",
+                    "step_days",
+                    "min_window_obs",
+                )
+                if cfg.get(k) is not None
+            },
+        }
         series = _load_table(Path(cfg["series_path"]))
         if kw["date_col"] in series.columns:
             series[kw["date_col"]] = pd.to_datetime(series[kw["date_col"]])
@@ -1099,16 +2056,43 @@ def _build_cli() -> Any:
         if res.rolling_beta is not None:
             _save_table(res.rolling_beta, out_dir / "rolling_beta.csv")
         top = regions.iloc[0] if len(regions) else None
-        _write_json(out_dir / "summary.json", {"intercept": _finite_or_none(res.intercept), "alpha": _finite_or_none(res.alpha), "r2": _finite_or_none(res.r2), "rmse": _finite_or_none(res.rmse), "n_obs": res.n_obs, "n_regions": int(len(res.regions)), "top_region": None if top is None else str(top["region"]), "top_share_of_transport": None if top is None else _finite_or_none(top["share_of_transport"]), "window_days": cfg.get("window_days"), "step_days": cfg.get("step_days")})
-        click.echo(f"[invert-source] {len(res.regions)} regions, R2={res.r2:.3f}, RMSE={res.rmse:.2f} (n={res.n_obs}) -> {out_dir}")
+        _write_json(
+            out_dir / "summary.json",
+            {
+                "intercept": _finite_or_none(res.intercept),
+                "alpha": _finite_or_none(res.alpha),
+                "r2": _finite_or_none(res.r2),
+                "rmse": _finite_or_none(res.rmse),
+                "n_obs": res.n_obs,
+                "n_regions": int(len(res.regions)),
+                "top_region": None if top is None else str(top["region"]),
+                "top_share_of_transport": None
+                if top is None
+                else _finite_or_none(top["share_of_transport"]),
+                "window_days": cfg.get("window_days"),
+                "step_days": cfg.get("step_days"),
+            },
+        )
+        click.echo(
+            f"[invert-source] {len(res.regions)} regions, R2={res.r2:.3f}, RMSE={res.rmse:.2f} (n={res.n_obs}) -> {out_dir}"
+        )
 
-    @_cmd("cluster-trajectories", "--tdumps! --min-hours:float --site --n-clusters:int --max-clusters:int --n-points:int --z-scale:float --metric:ch=euclidean|angle --backend:ch=python|rust --series@series_path:ex --value-col --date-col --tolerance", OPT_OUT_DIR, arg=None)
+    @_cmd(
+        "cluster-trajectories",
+        "--tdumps! --min-hours:float --site --n-clusters:int --max-clusters:int --n-points:int --z-scale:float --metric:ch=euclidean|angle --backend:ch=python|rust --series@series_path:ex --value-col --date-col --tolerance",
+        OPT_OUT_DIR,
+        arg=None,
+    )
     def cluster_trajectories_cmd(**opts: Any) -> None:
         from ..analysis.transport import cluster_trajectories
         from ..io.trajectory import read_trajectory_endpoints
 
         cfg = _merge_cli_over_yaml({}, opts)
-        ep = read_trajectory_endpoints(cfg["tdumps"], min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]), site=cfg.get("site"))
+        ep = read_trajectory_endpoints(
+            cfg["tdumps"],
+            min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]),
+            site=cfg.get("site"),
+        )
         if ep.empty:
             raise click.ClickException(f"no trajectories read from {cfg['tdumps']!r}")
         series, dc = None, cfg.get("date_col") or "date"
@@ -1116,34 +2100,96 @@ def _build_cli() -> Any:
             series = _load_table(Path(cfg["series_path"]))
             if dc in series.columns:
                 series[dc] = pd.to_datetime(series[dc])
-        res = cluster_trajectories(ep, n_clusters=None if cfg.get("n_clusters") is None else int(cfg["n_clusters"]), max_clusters=_cfg_int(cfg, "max_clusters", 8), n_points=None if cfg.get("n_points") is None else int(cfg["n_points"]), z_scale=_cfg_float(cfg, "z_scale", 0.0), metric=cfg.get("metric") or "euclidean", backend=cfg.get("backend") or "python", series=series, value_col=cfg.get("value_col"), date_col=dc, tolerance=None if cfg.get("tolerance") is None else pd.Timedelta(cfg["tolerance"]))
+        res = cluster_trajectories(
+            ep,
+            n_clusters=None if cfg.get("n_clusters") is None else int(cfg["n_clusters"]),
+            max_clusters=_cfg_int(cfg, "max_clusters", 8),
+            n_points=None if cfg.get("n_points") is None else int(cfg["n_points"]),
+            z_scale=_cfg_float(cfg, "z_scale", 0.0),
+            metric=cfg.get("metric") or "euclidean",
+            backend=cfg.get("backend") or "python",
+            series=series,
+            value_col=cfg.get("value_col"),
+            date_col=dc,
+            tolerance=None if cfg.get("tolerance") is None else pd.Timedelta(cfg["tolerance"]),
+        )
         out_dir = Path(cfg["out_dir"])
         out_dir.mkdir(parents=True, exist_ok=True)
-        for fr, fn in ((res.labels.rename_axis("date").reset_index(), "cluster_labels.csv"), (res.centroids, "cluster_centroids.csv"), (res.summary, "cluster_summary.csv"), (res.tsv, "cluster_tsv.csv")):
+        for fr, fn in (
+            (res.labels.rename_axis("date").reset_index(), "cluster_labels.csv"),
+            (res.centroids, "cluster_centroids.csv"),
+            (res.summary, "cluster_summary.csv"),
+            (res.tsv, "cluster_tsv.csv"),
+        ):
             _save_table(fr, out_dir / fn)
-        click.echo(f"[cluster-trajectories] {int(res.summary['n_trajectories'].sum())} trajectories in {res.n_clusters} cluster(s); wrote {out_dir}")
+        click.echo(
+            f"[cluster-trajectories] {int(res.summary['n_trajectories'].sum())} trajectories in {res.n_clusters} cluster(s); wrote {out_dir}"
+        )
 
-    @_cmd("footprint-matrix", "--tdumps! --region-file!:ex --min-hours:float --no-blh-coupled:flag=0 --blh-factor:float --decay-hours:float --scavenging-coeff:float", OPT_OUT_CFG, arg=None)
+    @_cmd(
+        "footprint-matrix",
+        "--tdumps! --region-file!:ex --min-hours:float --no-blh-coupled:flag=0 --blh-factor:float --decay-hours:float --scavenging-coeff:float",
+        OPT_OUT_CFG,
+        arg=None,
+    )
     def footprint_matrix_cmd(**opts: Any) -> None:
         from ..analysis.transport import build_footprint_matrix
         from ..io.trajectory import load_source_regions, read_trajectory_endpoints
 
         cfg = _cfg_from_opts(opts)
-        ep = read_trajectory_endpoints(cfg["tdumps"], min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]))
+        ep = read_trajectory_endpoints(
+            cfg["tdumps"],
+            min_hours=None if cfg.get("min_hours") is None else float(cfg["min_hours"]),
+        )
         if ep.empty:
             raise click.ClickException(f"no trajectories read from {cfg['tdumps']!r}")
-        mat = build_footprint_matrix(ep, load_source_regions(Path(cfg["region_file"])), blh_coupled=not bool(cfg.get("no_blh_coupled")), **{k: cfg[k] for k in ("blh_factor", "decay_hours", "scavenging_coeff") if cfg.get(k) is not None})
+        mat = build_footprint_matrix(
+            ep,
+            load_source_regions(Path(cfg["region_file"])),
+            blh_coupled=not bool(cfg.get("no_blh_coupled")),
+            **{
+                k: cfg[k]
+                for k in ("blh_factor", "decay_hours", "scavenging_coeff")
+                if cfg.get(k) is not None
+            },
+        )
         _save_table(mat.reset_index(), Path(cfg["out_path"]))
-        click.echo(f"[footprint-matrix] {len(mat)} times x {len(mat.columns)} regions -> {cfg['out_path']}")
+        click.echo(
+            f"[footprint-matrix] {len(mat)} times x {len(mat.columns)} regions -> {cfg['out_path']}"
+        )
 
     # ---- chemistry & causal-physics ----
-    @_cmd("normalise-ox", "--o3-col=O3 --no2-col=NO2 --no-col=NO --covariates~ --resample-vars~ --unit:ch=ug_m3|ppb", CHEM_TAIL, "--ox-out:out --nox-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "normalise-ox",
+        "--o3-col=O3 --no2-col=NO2 --no-col=NO --covariates~ --resample-vars~ --unit:ch=ug_m3|ppb",
+        CHEM_TAIL,
+        "--ox-out:out --nox-out:out",
+        OPT_OUT_CFG,
+    )
     def normalise_ox_cmd(input: Path, **opts: Any) -> None:
         from .. import normalise_ox_invariant
 
         cfg = _cfg_from_opts(opts)
         no_raw = cfg.get("no_col")
-        res = normalise_ox_invariant(_load_table(input), o3_col=cfg.get("o3_col") or "O3", no2_col=cfg.get("no2_col") or "NO2", no_col=None if str(no_raw or "").strip().lower() in ("", "none") else str(no_raw), covariates=_split_csv(cfg.get("covariates")) or [], variables_resample=_split_csv(cfg.get("resample_vars")), unit=cfg.get("unit") or "ug_m3", method=cfg.get("method") or "dml", backend=cfg.get("backend") or "lightgbm", model_config=_parse_model_config(cfg.get("model_config")), cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0), n_splits=_cfg_int(cfg, "n_splits", 5), n_samples=_cfg_int(cfg, "n_samples", 300), log_transform=bool(cfg.get("log_transform")), use_paired=not bool(cfg.get("unpaired")), seed=_cfg_int(cfg, "seed", _SEED), verbose=True)
+        res = normalise_ox_invariant(
+            _load_table(input),
+            o3_col=cfg.get("o3_col") or "O3",
+            no2_col=cfg.get("no2_col") or "NO2",
+            no_col=None if str(no_raw or "").strip().lower() in ("", "none") else str(no_raw),
+            covariates=_split_csv(cfg.get("covariates")) or [],
+            variables_resample=_split_csv(cfg.get("resample_vars")),
+            unit=cfg.get("unit") or "ug_m3",
+            method=cfg.get("method") or "dml",
+            backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
+            cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            n_samples=_cfg_int(cfg, "n_samples", 300),
+            log_transform=bool(cfg.get("log_transform")),
+            use_paired=not bool(cfg.get("unpaired")),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            verbose=True,
+        )
         sp = res.species.copy()
         for src_c, dst_c in (("O3_observed", "observed"), ("O3_normalised", "normalised")):
             if src_c in sp.columns and dst_c not in sp.columns:
@@ -1152,23 +2198,53 @@ def _build_cli() -> Any:
         for k, fr in (("ox_out", res.ox_result), ("nox_out", res.nox_result)):
             if cfg.get(k):
                 _save_table(fr.reset_index(), Path(cfg[k]))
-        click.echo(f"[normalise-ox] wrote {cfg['out_path']} (max conservation error {res.conservation_max_err:.3g} mol m^-3)")
+        click.echo(
+            f"[normalise-ox] wrote {cfg['out_path']} (max conservation error {res.conservation_max_err:.3g} mol m^-3)"
+        )
 
-    @_cmd("normalise-regime", "--target~ --precursors~ --covariates~ --resample-vars~", CHEM_TAIL, "--precursors-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "normalise-regime",
+        "--target~ --precursors~ --covariates~ --resample-vars~",
+        CHEM_TAIL,
+        "--precursors-out:out",
+        OPT_OUT_CFG,
+    )
     def normalise_regime_cmd(input: Path, **opts: Any) -> None:
         from .. import normalise_regime_conditioned
 
         cfg = _cfg_from_opts(opts)
         target = _require_option(cfg, "target", "--target")
         if not (precursors := _split_csv(cfg.get("precursors"))):
-            raise click.UsageError("--precursors is required (the primary tracers defining regime).")
-        res = normalise_regime_conditioned(_load_table(input), target, precursors, covariates=_split_csv(cfg.get("covariates")) or [], variables_resample=_split_csv(cfg.get("resample_vars")), method=cfg.get("method") or "dml", backend=cfg.get("backend") or "lightgbm", model_config=_parse_model_config(cfg.get("model_config")), cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0), n_splits=_cfg_int(cfg, "n_splits", 5), n_samples=_cfg_int(cfg, "n_samples", 300), log_transform=bool(cfg.get("log_transform")), use_paired=not bool(cfg.get("unpaired")), seed=_cfg_int(cfg, "seed", _SEED), verbose=True)
+            raise click.UsageError(
+                "--precursors is required (the primary tracers defining regime)."
+            )
+        res = normalise_regime_conditioned(
+            _load_table(input),
+            target,
+            precursors,
+            covariates=_split_csv(cfg.get("covariates")) or [],
+            variables_resample=_split_csv(cfg.get("resample_vars")),
+            method=cfg.get("method") or "dml",
+            backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
+            cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            n_samples=_cfg_int(cfg, "n_samples", 300),
+            log_transform=bool(cfg.get("log_transform")),
+            use_paired=not bool(cfg.get("unpaired")),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            verbose=True,
+        )
         _save_table(res.normalised.reset_index(), Path(cfg["out_path"]))
         if cfg.get("precursors_out"):
             _save_table(res.precursors.reset_index(), Path(cfg["precursors_out"]))
         click.echo(f"[normalise-regime] wrote {cfg['out_path']}")
 
-    @_cmd("normalise-path", "--target~ --dispersion-vars~ --thermal-vars~ --activity-vars --method:ch=standard|crossfit|dml --backend --model-config --conditional-k:int --stratify-by --n-samples:int --log-transform:flag --back-transform:ch=arithmetic|geometric|smearing --paired:flag --no-full-reference:flag --decouple-direct-thermal:flag --temp-col --heating-base@heating_base_c:float --include-warm-kink:flag --cooling-base@cooling_base_c:float --smooth-degree:ch=1|2 --cutoff-days:float --n-splits:int --seed:int --summary-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "normalise-path",
+        "--target~ --dispersion-vars~ --thermal-vars~ --activity-vars --method:ch=standard|crossfit|dml --backend --model-config --conditional-k:int --stratify-by --n-samples:int --log-transform:flag --back-transform:ch=arithmetic|geometric|smearing --paired:flag --no-full-reference:flag --decouple-direct-thermal:flag --temp-col --heating-base@heating_base_c:float --include-warm-kink:flag --cooling-base@cooling_base_c:float --smooth-degree:ch=1|2 --cutoff-days:float --n-splits:int --seed:int --summary-out:out",
+        OPT_OUT_CFG,
+    )
     def normalise_path_cmd(input: Path, **opts: Any) -> None:
         from .. import normalise_path_conditional
 
@@ -1179,59 +2255,169 @@ def _build_cli() -> Any:
             raise click.UsageError("--dispersion-vars is required.")
         if not therm:
             raise click.UsageError("--thermal-vars is required.")
-        res = normalise_path_conditional(_load_table(input), target=target, dispersion_vars=disp, thermal_vars=therm, activity_vars=_split_csv(cfg.get("activity_vars")), method=cfg.get("method") or "standard", backend=cfg.get("backend") or "lightgbm", model_config=_parse_model_config(cfg.get("model_config")), conditional_k=int(cfg["conditional_k"]) if cfg.get("conditional_k") is not None else None, stratify_by=_split_csv(cfg.get("stratify_by")), n_samples=_cfg_int(cfg, "n_samples", 200), log_transform=bool(cfg.get("log_transform")), back_transform=cfg.get("back_transform") or "arithmetic", paired=bool(cfg.get("paired")), compute_full_reference=not bool(cfg.get("no_full_reference")), decouple_direct_thermal=bool(cfg.get("decouple_direct_thermal")), temp_col=cfg.get("temp_col") or None, heating_base_c=float(cfg["heating_base_c"]) if cfg.get("heating_base_c") is not None else None, include_warm_kink=bool(cfg.get("include_warm_kink")), cooling_base_c=_cfg_float(cfg, "cooling_base_c", 24.0), smooth_degree=_cfg_int(cfg, "smooth_degree", 1), cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0), n_splits=_cfg_int(cfg, "n_splits", 5), seed=_cfg_int(cfg, "seed", _SEED))
+        res = normalise_path_conditional(
+            _load_table(input),
+            target=target,
+            dispersion_vars=disp,
+            thermal_vars=therm,
+            activity_vars=_split_csv(cfg.get("activity_vars")),
+            method=cfg.get("method") or "standard",
+            backend=cfg.get("backend") or "lightgbm",
+            model_config=_parse_model_config(cfg.get("model_config")),
+            conditional_k=int(cfg["conditional_k"])
+            if cfg.get("conditional_k") is not None
+            else None,
+            stratify_by=_split_csv(cfg.get("stratify_by")),
+            n_samples=_cfg_int(cfg, "n_samples", 200),
+            log_transform=bool(cfg.get("log_transform")),
+            back_transform=cfg.get("back_transform") or "arithmetic",
+            paired=bool(cfg.get("paired")),
+            compute_full_reference=not bool(cfg.get("no_full_reference")),
+            decouple_direct_thermal=bool(cfg.get("decouple_direct_thermal")),
+            temp_col=cfg.get("temp_col") or None,
+            heating_base_c=float(cfg["heating_base_c"])
+            if cfg.get("heating_base_c") is not None
+            else None,
+            include_warm_kink=bool(cfg.get("include_warm_kink")),
+            cooling_base_c=_cfg_float(cfg, "cooling_base_c", 24.0),
+            smooth_degree=_cfg_int(cfg, "smooth_degree", 1),
+            cutoff_days=_cfg_float(cfg, "cutoff_days", 30.0),
+            n_splits=_cfg_int(cfg, "n_splits", 5),
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         _save_table(res.df.reset_index(), Path(cfg["out_path"]))
         if cfg.get("summary_out"):
             Path(cfg["summary_out"]).write_text(res.summary() + "\n", encoding="utf-8")
         click.echo(f"[normalise-path] wrote {cfg['out_path']}\n{res.summary()}")
 
-    @_cmd("normalise-tracer", "--target~ --tracer@tracer_col~ --target-bg --tracer-bg --bg-quantile:float --bg-window-days:float --min-tracer-excess:float --reference-excess --chem-vars --dispersion-vars", OPT_OUT_CFG)
+    @_cmd(
+        "normalise-tracer",
+        "--target~ --tracer@tracer_col~ --target-bg --tracer-bg --bg-quantile:float --bg-window-days:float --min-tracer-excess:float --reference-excess --chem-vars --dispersion-vars",
+        OPT_OUT_CFG,
+    )
     def normalise_tracer_cmd(input: Path, **opts: Any) -> None:
         from .. import normalise_tracer_ratio
 
         cfg = _cfg_from_opts(opts)
+
         def _pbg(v: Any) -> float | str:
             s = str(v).strip() if v is not None else ""
-            return "quantile" if not s else (s if s in ("quantile", "rolling_quantile") else float(s))
-        rs = str(cfg.get("reference_excess")).strip() if cfg.get("reference_excess") is not None else ""
+            return (
+                "quantile" if not s else (s if s in ("quantile", "rolling_quantile") else float(s))
+            )
+
+        rs = (
+            str(cfg.get("reference_excess")).strip()
+            if cfg.get("reference_excess") is not None
+            else ""
+        )
         ref: float | str = rs if rs in ("median", "mean") else (float(rs) if rs else "median")
-        res = normalise_tracer_ratio(_load_table(input), target=_require_option(cfg, "target", "--target"), tracer_col=_require_option(cfg, "tracer_col", "--tracer"), target_bg=_pbg(cfg.get("target_bg")), tracer_bg=_pbg(cfg.get("tracer_bg")), bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05), bg_window_days=_cfg_float(cfg, "bg_window_days", 30.0), min_tracer_excess=float(cfg["min_tracer_excess"]) if cfg.get("min_tracer_excess") is not None else None, reference_tracer_excess=ref, chem_vars=_split_csv(cfg.get("chem_vars")), dispersion_vars=_split_csv(cfg.get("dispersion_vars")))
+        res = normalise_tracer_ratio(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            tracer_col=_require_option(cfg, "tracer_col", "--tracer"),
+            target_bg=_pbg(cfg.get("target_bg")),
+            tracer_bg=_pbg(cfg.get("tracer_bg")),
+            bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
+            bg_window_days=_cfg_float(cfg, "bg_window_days", 30.0),
+            min_tracer_excess=float(cfg["min_tracer_excess"])
+            if cfg.get("min_tracer_excess") is not None
+            else None,
+            reference_tracer_excess=ref,
+            chem_vars=_split_csv(cfg.get("chem_vars")),
+            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
+        )
         _save_table(res.df.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[normalise-tracer] wrote {cfg['out_path']}\n{res.summary()}")
 
-    @_cmd("audit-mediation", "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --switch-dates --rdd-window-days:float --json-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "audit-mediation",
+        "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --switch-dates --rdd-window-days:float --json-out:out",
+        OPT_OUT_CFG,
+    )
     def audit_mediation_cmd(input: Path, **opts: Any) -> None:
         from .. import audit_thermal_mediation
 
         cfg = _cfg_from_opts(opts)
-        res = audit_thermal_mediation(_load_table(input), target=_require_option(cfg, "target", "--target"), temp_col=cfg.get("temp_col") or "t2m", dispersion_vars=_split_csv(cfg.get("dispersion_vars")), heating_base_c=float(cfg["heating_base"]) if cfg.get("heating_base") is not None else None, include_warm_kink=bool(cfg.get("include_warm_kink")), cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0), smooth_degree=int(cfg["smooth_degree"]) if cfg.get("smooth_degree") is not None else 1, log_transform=bool(cfg.get("log_transform")), switch_dates=_split_csv(cfg.get("switch_dates")), rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0))
+        res = audit_thermal_mediation(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            temp_col=cfg.get("temp_col") or "t2m",
+            dispersion_vars=_split_csv(cfg.get("dispersion_vars")),
+            heating_base_c=float(cfg["heating_base"])
+            if cfg.get("heating_base") is not None
+            else None,
+            include_warm_kink=bool(cfg.get("include_warm_kink")),
+            cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0),
+            smooth_degree=int(cfg["smooth_degree"]) if cfg.get("smooth_degree") is not None else 1,
+            log_transform=bool(cfg.get("log_transform")),
+            switch_dates=_split_csv(cfg.get("switch_dates")),
+            rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0),
+        )
         _write_audit_output(res, cfg, "audit-mediation", click)
 
-    @_cmd("calibrate-met", "--met-col=blh --reference-col --reference-file:ex --conditioning-cols --model-type:ch=ridge|lightgbm=ridge --no-log-positive:flag=0 --replace:flag=0 --output-col --summary-out:out", OPT_OUT)
+    @_cmd(
+        "calibrate-met",
+        "--met-col=blh --reference-col --reference-file:ex --conditioning-cols --model-type:ch=ridge|lightgbm=ridge --no-log-positive:flag=0 --replace:flag=0 --output-col --summary-out:out",
+        OPT_OUT,
+    )
     def calibrate_met_cmd(input: Path, **opts: Any) -> None:
         from .. import calibrate_met_errors
 
-        res = calibrate_met_errors(_load_table(input), met_col=opts["met_col"], reference_col=opts["reference_col"], reference_df=_load_table(opts["reference_file"]) if opts["reference_file"] is not None else None, conditioning_cols=_split_csv(opts["conditioning_cols"]), log_positive=not opts["no_log_positive"], model_type=opts["model_type"], output_col=opts["output_col"], replace=opts["replace"])
+        res = calibrate_met_errors(
+            _load_table(input),
+            met_col=opts["met_col"],
+            reference_col=opts["reference_col"],
+            reference_df=_load_table(opts["reference_file"])
+            if opts["reference_file"] is not None
+            else None,
+            conditioning_cols=_split_csv(opts["conditioning_cols"]),
+            log_positive=not opts["no_log_positive"],
+            model_type=opts["model_type"],
+            output_col=opts["output_col"],
+            replace=opts["replace"],
+        )
         _save_table(res.df, opts["out_path"])
         if opts["summary_out"] is not None:
             _write_json(opts["summary_out"], res.to_dict(), newline=True)
         click.echo(f"[calibrate-met] wrote {opts['out_path']}\n{res.summary()}")
 
-    @_cmd("fuse-blh", "--blh-col=blh --proxy-cols --ws-col=ws --temp-col=t2m --model-type:ch=ridge|lightgbm=ridge --kalman-tau-hours:float=4.0 --day-noise-fraction:float=0.15 --night-noise-ratio:float --replace:flag=0 --output-col --summary-out:out", OPT_OUT)
+    @_cmd(
+        "fuse-blh",
+        "--blh-col=blh --proxy-cols --ws-col=ws --temp-col=t2m --model-type:ch=ridge|lightgbm=ridge --kalman-tau-hours:float=4.0 --day-noise-fraction:float=0.15 --night-noise-ratio:float --replace:flag=0 --output-col --summary-out:out",
+        OPT_OUT,
+    )
     def fuse_blh_cmd(input: Path, **opts: Any) -> None:
         from .. import fuse_latent_blh
 
-        res = fuse_latent_blh(_load_table(input), blh_col=opts["blh_col"], proxy_cols=_split_csv(opts["proxy_cols"]), ws_col=opts["ws_col"], temp_col=opts["temp_col"], model_type=opts["model_type"], kalman_tau_hours=opts["kalman_tau_hours"], day_noise_fraction=opts["day_noise_fraction"], night_noise_ratio=opts["night_noise_ratio"], output_col=opts["output_col"], replace=opts["replace"])
+        res = fuse_latent_blh(
+            _load_table(input),
+            blh_col=opts["blh_col"],
+            proxy_cols=_split_csv(opts["proxy_cols"]),
+            ws_col=opts["ws_col"],
+            temp_col=opts["temp_col"],
+            model_type=opts["model_type"],
+            kalman_tau_hours=opts["kalman_tau_hours"],
+            day_noise_fraction=opts["day_noise_fraction"],
+            night_noise_ratio=opts["night_noise_ratio"],
+            output_col=opts["output_col"],
+            replace=opts["replace"],
+        )
         _save_table(res.df, opts["out_path"])
         if opts["summary_out"] is not None:
             _write_json(opts["summary_out"], res.to_dict(), newline=True)
         click.echo(f"[fuse-blh] wrote {opts['out_path']}\n{res.summary()}")
 
-    @_cmd("simex-deweather", "--target~ --covariates~ --noise-sd --reanalysis-cols --noise-mode:ch=multiplicative|additive --diurnal-night-multiplier:float --error-autocorr:float --error-tau-hours:float --lambdas --n-sim:int --extrapolant:ch=quadratic|rational|linear --trend-estimator:ch=theil_sen|ols --method:ch=world_model|standard|dml --backend --n-samples:int --log-transform:flag --paired:flag --seed:int --curve-out:out --summary-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "simex-deweather",
+        "--target~ --covariates~ --noise-sd --reanalysis-cols --noise-mode:ch=multiplicative|additive --diurnal-night-multiplier:float --error-autocorr:float --error-tau-hours:float --lambdas --n-sim:int --extrapolant:ch=quadratic|rational|linear --trend-estimator:ch=theil_sen|ols --method:ch=world_model|standard|dml --backend --n-samples:int --log-transform:flag --paired:flag --seed:int --curve-out:out --summary-out:out",
+        OPT_OUT_CFG,
+    )
     def simex_deweather_cmd(input: Path, **opts: Any) -> None:
         from .. import simex_deweather
 
         cfg = _cfg_from_opts(opts)
+
         def _jobj(raw: Any, flag: str) -> dict[str, Any] | None:
             if raw is None or isinstance(raw, dict):
                 return raw
@@ -1240,8 +2426,35 @@ def _build_cli() -> Any:
             if not isinstance(parsed := json.loads(txt), dict):
                 raise click.UsageError(f"{flag} must be a JSON object.")
             return parsed
-        nmap, rmap, lraw = _jobj(cfg.get("noise_sd"), "--noise-sd"), _jobj(cfg.get("reanalysis_cols"), "--reanalysis-cols"), _split_csv(cfg.get("lambdas"))
-        res = simex_deweather(_load_table(input), target=_require_option(cfg, "target", "--target"), covariates=_split_csv(_require_option(cfg, "covariates", "--covariates")) or [], noise_sd={k: float(v) for k, v in nmap.items()} if nmap else None, reanalysis_cols=rmap, noise_mode=cfg.get("noise_mode") or "multiplicative", diurnal_night_multiplier=_cfg_float(cfg, "diurnal_night_multiplier", 1.0), error_autocorr=_cfg_float(cfg, "error_autocorr", 0.0), error_tau_hours=float(cfg["error_tau_hours"]) if cfg.get("error_tau_hours") is not None else None, lambdas=tuple(float(x) for x in lraw) if lraw else (0.0, 0.5, 1.0, 1.5, 2.0), n_sim=_cfg_int(cfg, "n_sim", 8), extrapolant=cfg.get("extrapolant") or "quadratic", trend_estimator=cfg.get("trend_estimator") or "theil_sen", method=cfg.get("method") or "world_model", backend=cfg.get("backend") or "lightgbm", n_samples=_cfg_int(cfg, "n_samples", 100), log_transform=bool(cfg.get("log_transform")), paired=bool(cfg.get("paired")), seed=_cfg_int(cfg, "seed", _SEED))
+
+        nmap, rmap, lraw = (
+            _jobj(cfg.get("noise_sd"), "--noise-sd"),
+            _jobj(cfg.get("reanalysis_cols"), "--reanalysis-cols"),
+            _split_csv(cfg.get("lambdas")),
+        )
+        res = simex_deweather(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            covariates=_split_csv(_require_option(cfg, "covariates", "--covariates")) or [],
+            noise_sd={k: float(v) for k, v in nmap.items()} if nmap else None,
+            reanalysis_cols=rmap,
+            noise_mode=cfg.get("noise_mode") or "multiplicative",
+            diurnal_night_multiplier=_cfg_float(cfg, "diurnal_night_multiplier", 1.0),
+            error_autocorr=_cfg_float(cfg, "error_autocorr", 0.0),
+            error_tau_hours=float(cfg["error_tau_hours"])
+            if cfg.get("error_tau_hours") is not None
+            else None,
+            lambdas=tuple(float(x) for x in lraw) if lraw else (0.0, 0.5, 1.0, 1.5, 2.0),
+            n_sim=_cfg_int(cfg, "n_sim", 8),
+            extrapolant=cfg.get("extrapolant") or "quadratic",
+            trend_estimator=cfg.get("trend_estimator") or "theil_sen",
+            method=cfg.get("method") or "world_model",
+            backend=cfg.get("backend") or "lightgbm",
+            n_samples=_cfg_int(cfg, "n_samples", 100),
+            log_transform=bool(cfg.get("log_transform")),
+            paired=bool(cfg.get("paired")),
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         _save_table(res.df.reset_index(), Path(cfg["out_path"]))
         if cfg.get("curve_out"):
             _save_table(res.curve, Path(cfg["curve_out"]))
@@ -1249,62 +2462,151 @@ def _build_cli() -> Any:
             _write_json(Path(cfg["summary_out"]), res.to_dict(), newline=True)
         click.echo(f"[simex-deweather] wrote {cfg['out_path']}\n{res.summary()}")
 
-    @_cmd("audit-eiv", "--met@met_path:ex --normalised-col --observed-col --stability-proxies --blh-col --ws-col --temp-col --day-hours --night-hours --json-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "audit-eiv",
+        "--met@met_path:ex --normalised-col --observed-col --stability-proxies --blh-col --ws-col --temp-col --day-hours --night-hours --json-out:out",
+        OPT_OUT_CFG,
+    )
     def audit_eiv_cmd(input: Path, **opts: Any) -> None:
         from .. import audit_diurnal_eiv
 
         cfg = _cfg_from_opts(opts)
         dh, nh = _split_csv(cfg.get("day_hours")), _split_csv(cfg.get("night_hours"))
-        res = audit_diurnal_eiv(_load_table(input), _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else None, normalised_col=cfg.get("normalised_col") or "normalised", observed_col=cfg.get("observed_col") or "observed", stability_proxy_cols=_split_csv(cfg.get("stability_proxies")), blh_col=cfg.get("blh_col") or "blh", ws_col=cfg.get("ws_col") or "ws", temp_col=cfg.get("temp_col") or "t2m", day_hours=tuple(int(h) for h in dh) if dh else (13, 14, 15, 16), night_hours=tuple(int(h) for h in nh) if nh else (22, 23, 0, 1, 2, 3, 4, 5))
+        res = audit_diurnal_eiv(
+            _load_table(input),
+            _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else None,
+            normalised_col=cfg.get("normalised_col") or "normalised",
+            observed_col=cfg.get("observed_col") or "observed",
+            stability_proxy_cols=_split_csv(cfg.get("stability_proxies")),
+            blh_col=cfg.get("blh_col") or "blh",
+            ws_col=cfg.get("ws_col") or "ws",
+            temp_col=cfg.get("temp_col") or "t2m",
+            day_hours=tuple(int(h) for h in dh) if dh else (13, 14, 15, 16),
+            night_hours=tuple(int(h) for h in nh) if nh else (22, 23, 0, 1, 2, 3, 4, 5),
+        )
         _write_audit_output(res, cfg, "audit-eiv", click)
 
     # ---- impute, backtest, calibration, events, met-features ----
-    @_cmd("impute", "--target~ --met-vars --date-col --direction:ch=bidirectional|forward|backward --max-gap:int --quantiles --calibrate:flag", OPT_CHRONOS, OPT_OUT_CFG)
+    @_cmd(
+        "impute",
+        "--target~ --met-vars --date-col --direction:ch=bidirectional|forward|backward --max-gap:int --quantiles --calibrate:flag",
+        OPT_CHRONOS,
+        OPT_OUT_CFG,
+    )
     def impute_cmd(input: Path, **opts: Any) -> None:
         from ..foundation import calibrate_quantiles
 
         cfg = _cfg_from_opts(opts)
-        target, met, direction = _require_option(cfg, "target", "--target"), _split_csv(cfg.get("met_vars")) or [], cfg.get("direction") or "bidirectional"
+        target, met, direction = (
+            _require_option(cfg, "target", "--target"),
+            _split_csv(cfg.get("met_vars")) or [],
+            cfg.get("direction") or "bidirectional",
+        )
         if direction not in ("bidirectional", "forward", "backward"):
-            raise click.BadParameter(f"direction must be 'bidirectional', 'forward', or 'backward', got {direction!r}")
-        df_reg = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "impute")
-        qs = tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or [])) if cfg.get("quantiles") else (0.1, 0.5, 0.9)
+            raise click.BadParameter(
+                f"direction must be 'bidirectional', 'forward', or 'backward', got {direction!r}"
+            )
+        df_reg = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "impute"
+        )
+        qs = (
+            tuple(float(x) for x in (_split_csv(cfg.get("quantiles")) or []))
+            if cfg.get("quantiles")
+            else (0.1, 0.5, 0.9)
+        )
         est = _load_chronos(cfg, met, "impute")
-        cal = calibrate_quantiles(est, df_reg, target, df_reg.index[-1], quantiles=qs, covariates=met or None) if cfg.get("calibrate") else None
-        out = est.impute(df_reg, target, covariates=met, direction=direction, quantiles=qs, max_gap=int(cfg["max_gap"]) if cfg.get("max_gap") is not None else None, calibration=cal)
+        cal = (
+            calibrate_quantiles(
+                est, df_reg, target, df_reg.index[-1], quantiles=qs, covariates=met or None
+            )
+            if cfg.get("calibrate")
+            else None
+        )
+        out = est.impute(
+            df_reg,
+            target,
+            covariates=met,
+            direction=direction,
+            quantiles=qs,
+            max_gap=int(cfg["max_gap"]) if cfg.get("max_gap") is not None else None,
+            calibration=cal,
+        )
         out.index.name = "date"
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[impute] filled {int(out['is_imputed'].sum()):,} rows → {cfg['out_path']}")
 
-    @_cmd("backtest", "--target~ --met-vars --date-col --horizon:int --stride:int --calibrate:flag --calibration-frac:float --predictions-out:out", OPT_CHRONOS, OPT_OUT_CFG)
+    @_cmd(
+        "backtest",
+        "--target~ --met-vars --date-col --horizon:int --stride:int --calibrate:flag --calibration-frac:float --predictions-out:out",
+        OPT_CHRONOS,
+        OPT_OUT_CFG,
+    )
     def backtest_cmd(input: Path, **opts: Any) -> None:
         cfg = _cfg_from_opts(opts)
-        target, met = _require_option(cfg, "target", "--target"), _split_csv(cfg.get("met_vars")) or []
-        df_reg = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "backtest")
-        res = _load_chronos(cfg, met, "backtest").backtest(df_reg, target, covariates=met, horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None, stride=int(cfg["stride"]) if cfg.get("stride") is not None else None, calibrate=bool(cfg.get("calibrate")), calibration_frac=_cfg_float(cfg, "calibration_frac", 0.5))
+        target, met = (
+            _require_option(cfg, "target", "--target"),
+            _split_csv(cfg.get("met_vars")) or [],
+        )
+        df_reg = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "backtest"
+        )
+        res = _load_chronos(cfg, met, "backtest").backtest(
+            df_reg,
+            target,
+            covariates=met,
+            horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
+            stride=int(cfg["stride"]) if cfg.get("stride") is not None else None,
+            calibrate=bool(cfg.get("calibrate")),
+            calibration_frac=_cfg_float(cfg, "calibration_frac", 0.5),
+        )
         _save_table(res["by_lead"], Path(cfg["out_path"]))
         if cfg.get("predictions_out"):
             _save_table(res["predictions"], Path(cfg["predictions_out"]))
         s = res["summary"]
-        msg = f"[backtest] CRPS={s['crps']:.3f} (skill {s['crps_skill']:.3f}), MAE={s['mae']:.3f}, PIT KS={s['pit_ks_stat']:.3f}" + (f", cov80={s['coverage_80']:.2%}" if "coverage_80" in s else "")
+        msg = (
+            f"[backtest] CRPS={s['crps']:.3f} (skill {s['crps_skill']:.3f}), MAE={s['mae']:.3f}, PIT KS={s['pit_ks_stat']:.3f}"
+            + (f", cov80={s['coverage_80']:.2%}" if "coverage_80" in s else "")
+        )
         if res.get("calibrated_summary") and "coverage_80" in res["calibrated_summary"]:
             msg += f" (calibrated cov80={res['calibrated_summary']['coverage_80']:.2%})"
         click.echo(f"{msg}\n[backtest] wrote {cfg['out_path']}")
 
-    @_cmd("calibration", "--observed@obs_col --predicted@pred_col --bins:int --strategy:ch=quantile|uniform", OPT_OUT_CFG)
+    @_cmd(
+        "calibration",
+        "--observed@obs_col --predicted@pred_col --bins:int --strategy:ch=quantile|uniform",
+        OPT_OUT_CFG,
+    )
     def calibration_cmd(input: Path, **opts: Any) -> None:
         from .. import calibration_curve
 
         cfg = _cfg_from_opts(opts)
-        df, oc, pc = _load_table(input), cfg.get("obs_col") or "observed", cfg.get("pred_col") or "q50"
+        df, oc, pc = (
+            _load_table(input),
+            cfg.get("obs_col") or "observed",
+            cfg.get("pred_col") or "q50",
+        )
         for name in (oc, pc):
             if name not in df.columns:
-                raise click.UsageError(f"the table has no {name!r} column (columns: {', '.join(map(str, df.columns))})")
-        fr = calibration_curve(df[pc], df[oc], n_bins=int(cfg["bins"]) if cfg.get("bins") is not None else 10, strategy=cfg.get("strategy") or "quantile")
+                raise click.UsageError(
+                    f"the table has no {name!r} column (columns: {', '.join(map(str, df.columns))})"
+                )
+        fr = calibration_curve(
+            df[pc],
+            df[oc],
+            n_bins=int(cfg["bins"]) if cfg.get("bins") is not None else 10,
+            strategy=cfg.get("strategy") or "quantile",
+        )
         _save_table(fr, Path(cfg["out_path"]))
-        click.echo(f"[calibration] {len(fr)} bins, max |bias|={float(fr['bias'].abs().max()):.3f}\n[calibration] wrote {cfg['out_path']}")
+        click.echo(
+            f"[calibration] {len(fr)} bins, max |bias|={float(fr['bias'].abs().max()):.3f}\n[calibration] wrote {cfg['out_path']}"
+        )
 
-    @_cmd("events", "--value-col,--target@value_col~ --date-col --method:ch=iqr|isolation|stl_residual|chronos|jepa --covariates --k:float --alpha:float --min-length:int --direction:ch=both|high|low --adaptive:flag --seed:int", OPT_CHRONOS, OPT_OUT_CFG)
+    @_cmd(
+        "events",
+        "--value-col,--target@value_col~ --date-col --method:ch=iqr|isolation|stl_residual|chronos|jepa --covariates --k:float --alpha:float --min-length:int --direction:ch=both|high|low --adaptive:flag --seed:int",
+        OPT_CHRONOS,
+        OPT_OUT_CFG,
+    )
     def events_cmd(input: Path, **opts: Any) -> None:
         from .. import detect_events
 
@@ -1314,48 +2616,102 @@ def _build_cli() -> Any:
             from .. import long_term_series
 
             if miss := [c for c in ("date_unix", "emi_base") if c not in df.columns]:
-                raise click.UsageError(f"--value-col long-term needs the emission decomposition's {' and '.join(miss)} column(s) in {input.name}")
+                raise click.UsageError(
+                    f"--value-col long-term needs the emission decomposition's {' and '.join(miss)} column(s) in {input.name}"
+                )
             df = df.assign(**{"long-term": long_term_series(df).to_numpy()})
-        dc, method, min_len, direction = cfg.get("date_col") or "date", cfg.get("method") or "iqr", _cfg_int(cfg, "min_length", 1), cfg.get("direction") or "both"
+        dc, method, min_len, direction = (
+            cfg.get("date_col") or "date",
+            cfg.get("method") or "iqr",
+            _cfg_int(cfg, "min_length", 1),
+            cfg.get("direction") or "both",
+        )
         if method == "chronos":
             covs = _split_csv(cfg.get("covariates")) or []
             df_reg = _prep_chronos(df, dc, [vc, *covs], "events")
-            out = detect_events(df_reg, value_col=vc, method="chronos", estimator=_load_chronos(cfg, covs, "events"), covariates=covs, alpha=_cfg_float(cfg, "alpha", 0.05), min_length=min_len, direction=direction, adaptive=bool(cfg.get("adaptive")))
+            out = detect_events(
+                df_reg,
+                value_col=vc,
+                method="chronos",
+                estimator=_load_chronos(cfg, covs, "events"),
+                covariates=covs,
+                alpha=_cfg_float(cfg, "alpha", 0.05),
+                min_length=min_len,
+                direction=direction,
+                adaptive=bool(cfg.get("adaptive")),
+            )
         else:
             for k, fl in (("model_path", "--model-path"), ("adaptive", "--adaptive")):
                 if cfg.get(k):
                     raise click.BadParameter(f"{fl} is only supported with --method chronos")
             work = df.copy()
             if dc in work.columns:
-                work[dc] = pd.to_datetime(work[dc], errors="coerce" if method == "jepa" else "raise")
-                work = (work.loc[work[dc].notna()].set_index(dc) if method == "jepa" else work.set_index(dc)).sort_index()
+                work[dc] = pd.to_datetime(
+                    work[dc], errors="coerce" if method == "jepa" else "raise"
+                )
+                work = (
+                    work.loc[work[dc].notna()].set_index(dc)
+                    if method == "jepa"
+                    else work.set_index(dc)
+                ).sort_index()
             elif isinstance(work.index, pd.DatetimeIndex):
                 work = work.sort_index()
             else:
-                raise click.UsageError(f"no {dc!r} column and the index is not datetime; pass --date-col")
+                raise click.UsageError(
+                    f"no {dc!r} column and the index is not datetime; pass --date-col"
+                )
             if method == "jepa":
                 if not (met_cols := _split_csv(cfg.get("covariates")) or []):
                     raise click.BadParameter("--covariates is required with --method jepa")
                 if absent := [c for c in [vc, *met_cols] if c not in df.columns]:
-                    raise click.BadParameter(f"missing column(s) in {input.name}: {', '.join(absent)}")
+                    raise click.BadParameter(
+                        f"missing column(s) in {input.name}: {', '.join(absent)}"
+                    )
                 work = work[[vc, *met_cols]].dropna()
                 if len(work) < 36:
-                    raise click.UsageError(f"the latent model needs at least six 6-row patches (36 rows); the record has {len(work):,} after dropna")
+                    raise click.UsageError(
+                        f"the latent model needs at least six 6-row patches (36 rows); the record has {len(work):,} after dropna"
+                    )
                 from ..world_model import LatentJEPA, detect_jepa_events
 
-                model, thresh = LatentJEPA(seed=_cfg_int(cfg, "seed", _SEED)), _cfg_float(cfg, "k", 3.0)
+                model, thresh = (
+                    LatentJEPA(seed=_cfg_int(cfg, "seed", _SEED)),
+                    _cfg_float(cfg, "k", 3.0),
+                )
                 model.fit(work, [vc], met_cols)
                 scores = model.anomaly_scores(work)
-                out = detect_jepa_events(work, [vc], met_cols, threshold=thresh, min_length=min_len, jepa=model)
-                _save_table(pd.DataFrame({"date": pd.to_datetime(scores.index), "score": scores.to_numpy(dtype=float), "threshold": float(thresh)}), Path(cfg["out_path"]).with_name(Path(cfg["out_path"]).stem + "_scores.csv"))
+                out = detect_jepa_events(
+                    work, [vc], met_cols, threshold=thresh, min_length=min_len, jepa=model
+                )
+                _save_table(
+                    pd.DataFrame(
+                        {
+                            "date": pd.to_datetime(scores.index),
+                            "score": scores.to_numpy(dtype=float),
+                            "threshold": float(thresh),
+                        }
+                    ),
+                    Path(cfg["out_path"]).with_name(Path(cfg["out_path"]).stem + "_scores.csv"),
+                )
             else:
                 if vc not in work.columns:
                     raise click.UsageError(f"missing required column: {vc!r}")
-                out = detect_events(work, value_col=vc, method=method, k=_cfg_float(cfg, "k", 3.0), min_length=min_len, seed=_cfg_int(cfg, "seed", _SEED))
+                out = detect_events(
+                    work,
+                    value_col=vc,
+                    method=method,
+                    k=_cfg_float(cfg, "k", 3.0),
+                    min_length=min_len,
+                    seed=_cfg_int(cfg, "seed", _SEED),
+                )
         _save_table(out, Path(cfg["out_path"]))
         click.echo(f"[events] detected {len(out):,} event(s) ({method}) → {cfg['out_path']}")
 
-    @_cmd("met-features", "--include-memory~:flag --include-stability~:flag --upper-temp@upper_temp_col --upper-height-m:float=100.0 --upper-pressure-hpa:float --surface-pressure-hpa:float=1013.25 --net-lw@net_lw_col --friction-velocity@friction_velocity_col --heating-base@heating_base_c:float=18.0 --cooling-base@cooling_base_c:float=24.0 --group-col --residence-tau-hours:float=12.0 --temp-unit:ch=auto|C|K=auto", OPT_OUT)
+    @_cmd(
+        "met-features",
+        "--include-memory~:flag --include-stability~:flag --upper-temp@upper_temp_col --upper-height-m:float=100.0 --upper-pressure-hpa:float --surface-pressure-hpa:float=1013.25 --net-lw@net_lw_col --friction-velocity@friction_velocity_col --heating-base@heating_base_c:float=18.0 --cooling-base@cooling_base_c:float=24.0 --group-col --residence-tau-hours:float=12.0 --temp-unit:ch=auto|C|K=auto",
+        OPT_OUT,
+    )
     def met_features_cmd(input: Path, out_path: Path, **opts: Any) -> None:
         from .. import add_met_physics_features
 
@@ -1363,19 +2719,31 @@ def _build_cli() -> Any:
         out = add_met_physics_features(df, **opts)
         added = [c for c in out.columns if c not in df.columns]
         _save_table(out, out_path)
-        click.echo(f"[met-features] added {len(added)} column(s){': ' + ', '.join(added) if added else ''} → {out_path}")
+        click.echo(
+            f"[met-features] added {len(added)} column(s){': ' + ', '.join(added) if added else ''} → {out_path}"
+        )
 
     # ---- world-model & world-rollout ----
-    @_cmd("world-model", "--target@targets~ --met@met_vars~ --met-head:ch=gam|linear|poly|tree --model-backend@wm_backend:ch=separable|torch --n-samples:int --method@wm_method:ch=auto|exact|mc --met-interactions:flag --background --bg-quantile:float --unpaired:flag --seed:int", OPT_OUT, "--summary@summary_path:out --model-out:out", OPT_CFG)
+    @_cmd(
+        "world-model",
+        "--target@targets~ --met@met_vars~ --met-head:ch=gam|linear|poly|tree --model-backend@wm_backend:ch=separable|torch --n-samples:int --method@wm_method:ch=auto|exact|mc --met-interactions:flag --background --bg-quantile:float --unpaired:flag --seed:int",
+        OPT_OUT,
+        "--summary@summary_path:out --model-out:out",
+        OPT_CFG,
+    )
     def world_model_cmd(input: Path, **opts: Any) -> None:
         from ..world_model import WorldModelConfig, fit_world_model
 
         cfg = _cfg_from_opts(opts)
-        targets, met_vars = _split_csv(_require_option(cfg, "targets", "--target")) or [], _split_csv(_require_option(cfg, "met_vars", "--met")) or []
+        targets, met_vars = (
+            _split_csv(_require_option(cfg, "targets", "--target")) or [],
+            _split_csv(_require_option(cfg, "met_vars", "--met")) or [],
+        )
         if not targets:
             raise click.UsageError("--target must name at least one column")
         if not met_vars:
             raise click.UsageError("--met must name at least one column")
+
         def _pbg(raw: Any) -> float | str | dict[str, Any] | None:
             if raw is None or isinstance(raw, dict):
                 return raw
@@ -1393,36 +2761,97 @@ def _build_cli() -> Any:
             try:
                 return float(txt)
             except ValueError as exc:
-                raise click.UsageError("--background must be 'auto', 'quantile', a number, or a JSON mapping.") from exc
+                raise click.UsageError(
+                    "--background must be 'auto', 'quantile', a number, or a JSON mapping."
+                ) from exc
+
         df, wm_method = _load_table(input), str(cfg.get("wm_method") or "auto")
-        config = WorldModelConfig(met_head=str(cfg.get("met_head") or "gam"), backend=str(cfg.get("wm_backend") or "separable"), met_interactions=bool(cfg.get("met_interactions")), background=_pbg(cfg.get("background")), bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05), seed=_cfg_int(cfg, "seed", _SEED))
+        config = WorldModelConfig(
+            met_head=str(cfg.get("met_head") or "gam"),
+            backend=str(cfg.get("wm_backend") or "separable"),
+            met_interactions=bool(cfg.get("met_interactions")),
+            background=_pbg(cfg.get("background")),
+            bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         model = fit_world_model(df, targets, met_vars, config=config)
-        res = model.normalise(df, n_samples=_cfg_int(cfg, "n_samples", 100), paired=not bool(cfg.get("unpaired")), seed=_cfg_int(cfg, "seed", _SEED), method=wm_method)
+        res = model.normalise(
+            df,
+            n_samples=_cfg_int(cfg, "n_samples", 100),
+            paired=not bool(cfg.get("unpaired")),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            method=wm_method,
+        )
         _save_table(res.df.rename_axis("date").reset_index(), Path(cfg["out_path"]))
         mp = str(model.save(Path(cfg["model_out"]))) if cfg.get("model_out") else None
         gain = {k: float(v) for k, v in res.separability_gain.items()}
-        summary: dict[str, Any] = {"species": list(res.species), "met_vars": met_vars, "rows": int(len(res.df)), "met_head": config.met_head, "backend": config.backend, "method": wm_method, "met_interactions": config.met_interactions, "background": config.background, "bg_quantile": float(config.bg_quantile), "n_samples": _cfg_int(cfg, "n_samples", 100), "paired": not bool(cfg.get("unpaired")), "separability_gain": gain, **({"model_path": mp} if mp is not None else {})}
-        if (bg_arr := getattr(model, "_bg_offset", None)) is not None and len(bg_arr) == len(res.species):
+        summary: dict[str, Any] = {
+            "species": list(res.species),
+            "met_vars": met_vars,
+            "rows": int(len(res.df)),
+            "met_head": config.met_head,
+            "backend": config.backend,
+            "method": wm_method,
+            "met_interactions": config.met_interactions,
+            "background": config.background,
+            "bg_quantile": float(config.bg_quantile),
+            "n_samples": _cfg_int(cfg, "n_samples", 100),
+            "paired": not bool(cfg.get("unpaired")),
+            "separability_gain": gain,
+            **({"model_path": mp} if mp is not None else {}),
+        }
+        if (bg_arr := getattr(model, "_bg_offset", None)) is not None and len(bg_arr) == len(
+            res.species
+        ):
             summary["bg_offset"] = {s: float(b) for s, b in zip(res.species, bg_arr, strict=True)}
         if cfg.get("summary_path"):
             _write_json(Path(cfg["summary_path"]), summary, newline=True)
-        click.echo(f"[world-model] {len(res.species)} species × {len(res.df):,} rows → {cfg['out_path']}; rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}" + (f"; model -> {mp}" if mp else ""))
+        click.echo(
+            f"[world-model] {len(res.species)} species × {len(res.df):,} rows → {cfg['out_path']}; rho_lb_reduction {gain.get('rho_lb_reduction', float('nan')):+.3f}"
+            + (f"; model -> {mp}" if mp else "")
+        )
 
-    @_cmd("world-rollout", "--model@model_path!:ex --start! --end! --scenario@scenario_path:ex", opt("--shift", "shifts", multiple=True, metavar="COL=+VAL|*VAL"), "--disturbance-scale:float", opt("--species-scale", "species_scales", multiple=True, metavar="SPECIES=FACTOR"), "--no-ar-carryover:flag=0 --n-boot:int --block-hours:int --seed:int", OPT_OUT, "--summary@summary_path:out", OPT_CFG)
+    @_cmd(
+        "world-rollout",
+        "--model@model_path!:ex --start! --end! --scenario@scenario_path:ex",
+        opt("--shift", "shifts", multiple=True, metavar="COL=+VAL|*VAL"),
+        "--disturbance-scale:float",
+        opt("--species-scale", "species_scales", multiple=True, metavar="SPECIES=FACTOR"),
+        "--no-ar-carryover:flag=0 --n-boot:int --block-hours:int --seed:int",
+        OPT_OUT,
+        "--summary@summary_path:out",
+        OPT_CFG,
+    )
     def world_rollout_cmd(input: Path, **opts: Any) -> None:
         from ..world_model.latent_wm import SeparableWorldModel
 
         cfg = _cfg_from_opts(opts)
+
         def _entries(k: str) -> list[str]:
             raw = cfg.get(k)
-            return [] if raw is None else [p.strip() for it in ([raw] if isinstance(raw, str) else raw) for p in str(it).split(",") if p.strip()]
+            return (
+                []
+                if raw is None
+                else [
+                    p.strip()
+                    for it in ([raw] if isinstance(raw, str) else raw)
+                    for p in str(it).split(",")
+                    if p.strip()
+                ]
+            )
+
         def _pshift(entry: str) -> tuple[str, float | tuple[str, float]]:
             if "=" not in entry:
                 raise click.UsageError(f"--shift expects COL=+VAL or COL=*VAL, got {entry!r}")
             col, rhs = (p.strip() for p in entry.split("=", 1))
             if not col or not rhs:
                 raise click.UsageError(f"--shift expects COL=+VAL or COL=*VAL, got {entry!r}")
-            return (col, (rhs[0], float(rhs[1:] if len(rhs) > 1 else "nan"))) if rhs[0] in ("*", "+") else (col, float(rhs))
+            return (
+                (col, (rhs[0], float(rhs[1:] if len(rhs) > 1 else "nan")))
+                if rhs[0] in ("*", "+")
+                else (col, float(rhs))
+            )
+
         shifts = dict(_pshift(e) for e in _entries("shifts"))
         sp_scale: dict[str, float] = {}
         for e in _entries("species_scales"):
@@ -1430,25 +2859,80 @@ def _build_cli() -> Any:
                 raise click.UsageError(f"--species-scale expects SPECIES=FACTOR, got {e!r}")
             s, fac = (p.strip() for p in e.split("=", 1))
             sp_scale[s] = float(fac)
-        df, model, scenario = _load_table(input), SeparableWorldModel.load(Path(cfg["model_path"])), None
+        df, model, scenario = (
+            _load_table(input),
+            SeparableWorldModel.load(Path(cfg["model_path"])),
+            None,
+        )
         if cfg.get("scenario_path"):
             scenario = _load_table(Path(cfg["scenario_path"]))
             if not isinstance(scenario.index, pd.DatetimeIndex):
-                scenario = scenario.set_index(pd.to_datetime(scenario["date" if "date" in scenario.columns else scenario.columns[0]]))
-        rollout = model.counterfactual_rollout(df, start=str(cfg["start"]), end=str(cfg["end"]), weather_scenario=scenario, met_shifts=shifts or None, disturbance_scale=_cfg_float(cfg, "disturbance_scale", 1.0), species_scale=sp_scale or None, ar_carryover=not bool(cfg.get("no_ar_carryover")), n_boot=_cfg_int(cfg, "n_boot", 0), block_hours=_cfg_int(cfg, "block_hours", 24), seed=None if cfg.get("seed") is None else int(cfg["seed"]))
+                scenario = scenario.set_index(
+                    pd.to_datetime(
+                        scenario["date" if "date" in scenario.columns else scenario.columns[0]]
+                    )
+                )
+        rollout = model.counterfactual_rollout(
+            df,
+            start=str(cfg["start"]),
+            end=str(cfg["end"]),
+            weather_scenario=scenario,
+            met_shifts=shifts or None,
+            disturbance_scale=_cfg_float(cfg, "disturbance_scale", 1.0),
+            species_scale=sp_scale or None,
+            ar_carryover=not bool(cfg.get("no_ar_carryover")),
+            n_boot=_cfg_int(cfg, "n_boot", 0),
+            block_hours=_cfg_int(cfg, "block_hours", 24),
+            seed=None if cfg.get("seed") is None else int(cfg["seed"]),
+        )
         wide = rollout.actual.rename(columns=lambda c: f"{c}_actual")
         for s in rollout.species:
-            wide[f"{s}_counterfactual"], wide[f"{s}_difference"] = rollout.counterfactual[s], rollout.difference[s]
+            wide[f"{s}_counterfactual"], wide[f"{s}_difference"] = (
+                rollout.counterfactual[s],
+                rollout.difference[s],
+            )
             if rollout.counterfactual_p10 is not None and rollout.counterfactual_p90 is not None:
-                wide[f"{s}_p10"], wide[f"{s}_p90"] = rollout.counterfactual_p10[s], rollout.counterfactual_p90[s]
+                wide[f"{s}_p10"], wide[f"{s}_p90"] = (
+                    rollout.counterfactual_p10[s],
+                    rollout.counterfactual_p90[s],
+                )
         _save_table(wide.rename_axis("date").reset_index(), Path(cfg["out_path"]))
         m = rollout.summary_metrics
         if cfg.get("summary_path"):
-            _write_json(Path(cfg["summary_path"]), {"species": list(rollout.species), "start": pd.Timestamp(rollout.start).isoformat(), "end": pd.Timestamp(rollout.end).isoformat(), "n_steps": int(m["n_steps"]), "disturbance_scale": _cfg_float(cfg, "disturbance_scale", 1.0), "met_shifts": {c: list(v) if isinstance(v, tuple) else v for c, v in shifts.items()}, "species_scale": sp_scale, "ar_carryover": not bool(cfg.get("no_ar_carryover")), "n_boot": _cfg_int(cfg, "n_boot", 0), "block_hours": _cfg_int(cfg, "block_hours", 24), "seed": None if cfg.get("seed") is None else int(cfg["seed"]), "summary_metrics": m, "separability_certificate": {k: (bool(v) if isinstance(v, bool) else float(v)) for k, v in rollout.separability_certificate.items()}}, newline=True)
-        click.echo(f"[world-rollout] {len(rollout.species)} species × {int(m['n_steps'])} steps → {cfg['out_path']}; {m['primary_species']} mean diff={m['mean_diff']:+.3f} ({m['pct_change']:+.1f} %)")
+            _write_json(
+                Path(cfg["summary_path"]),
+                {
+                    "species": list(rollout.species),
+                    "start": pd.Timestamp(rollout.start).isoformat(),
+                    "end": pd.Timestamp(rollout.end).isoformat(),
+                    "n_steps": int(m["n_steps"]),
+                    "disturbance_scale": _cfg_float(cfg, "disturbance_scale", 1.0),
+                    "met_shifts": {
+                        c: list(v) if isinstance(v, tuple) else v for c, v in shifts.items()
+                    },
+                    "species_scale": sp_scale,
+                    "ar_carryover": not bool(cfg.get("no_ar_carryover")),
+                    "n_boot": _cfg_int(cfg, "n_boot", 0),
+                    "block_hours": _cfg_int(cfg, "block_hours", 24),
+                    "seed": None if cfg.get("seed") is None else int(cfg["seed"]),
+                    "summary_metrics": m,
+                    "separability_certificate": {
+                        k: (bool(v) if isinstance(v, bool) else float(v))
+                        for k, v in rollout.separability_certificate.items()
+                    },
+                },
+                newline=True,
+            )
+        click.echo(
+            f"[world-rollout] {len(rollout.species)} species × {int(m['n_steps'])} steps → {cfg['out_path']}; {m['primary_species']} mean diff={m['mean_diff']:+.3f} ({m['pct_change']:+.1f} %)"
+        )
 
     # ---- trend, trend-breaks, diagnose, rolling, pdp ----
-    @_cmd("trend", "--value-col,--target@value_col~ --date-col --seasonal-period:int --block-length:int --n-bootstrap:int --estimator:ch=ols|theil-sen --bootstrap-scheme:ch=moving|residual --aggregate:ch=none|monthly --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "trend",
+        "--value-col,--target@value_col~ --date-col --seasonal-period:int --block-length:int --n-bootstrap:int --estimator:ch=ols|theil-sen --bootstrap-scheme:ch=moving|residual --aggregate:ch=none|monthly --seed:int",
+        OPT_OUT_CFG,
+    )
     def trend_cmd(input: Path, **opts: Any) -> None:
         from .. import trend
 
@@ -1457,41 +2941,97 @@ def _build_cli() -> Any:
         series = _load_dated_series(_load_table(input), vc, cfg.get("date_col") or "date", click)
         if (cfg.get("aggregate") or "none") == "monthly":
             series = series.resample("ME").mean().dropna()
-        res = trend(series, name=vc, n_bootstrap=_cfg_int(cfg, "n_bootstrap", 1000), seed=_cfg_int(cfg, "seed", _SEED), replicate_estimator=cfg.get("estimator") or "ols", bootstrap_scheme=cfg.get("bootstrap_scheme") or "moving", **{k: int(cfg[k]) for k in ("seasonal_period", "block_length") if cfg.get(k) is not None})
+        res = trend(
+            series,
+            name=vc,
+            n_bootstrap=_cfg_int(cfg, "n_bootstrap", 1000),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            replicate_estimator=cfg.get("estimator") or "ols",
+            bootstrap_scheme=cfg.get("bootstrap_scheme") or "moving",
+            **{
+                k: int(cfg[k])
+                for k in ("seasonal_period", "block_length")
+                if cfg.get(k) is not None
+            },
+        )
         _save_table(res.summary(), Path(cfg["out_path"]))
         click.echo(f"[trend] {res!s} → {cfg['out_path']}")
 
-    @_cmd("trend-breaks", "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "trend-breaks",
+        "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seed:int",
+        OPT_OUT_CFG,
+    )
     def trend_breaks_cmd(input: Path, **opts: Any) -> None:
         from .. import detect_trend_breaks
 
         cfg = _cfg_from_opts(opts)
         vc = _require_option(cfg, "value_col", "--value-col")
-        res = detect_trend_breaks(_load_dated_series(_load_table(input), vc, cfg.get("date_col") or "date", click), name=vc, max_segments=_cfg_int(cfg, "max_segments", 2), n_bootstrap=_cfg_int(cfg, "n_bootstrap", 500), seed=_cfg_int(cfg, "seed", _SEED), alpha=_cfg_float(cfg, "alpha", 0.05))
+        res = detect_trend_breaks(
+            _load_dated_series(_load_table(input), vc, cfg.get("date_col") or "date", click),
+            name=vc,
+            max_segments=_cfg_int(cfg, "max_segments", 2),
+            n_bootstrap=_cfg_int(cfg, "n_bootstrap", 500),
+            seed=_cfg_int(cfg, "seed", _SEED),
+            alpha=_cfg_float(cfg, "alpha", 0.05),
+        )
         _save_table(res.summary(), Path(cfg["out_path"]))
         click.echo(f"[trend-breaks] {res!s} → {cfg['out_path']}")
 
-    @_cmd("diagnose", "--met@met_path:ex --met-vars --normalised-col --observed-col --model@model_path:ex --no-nonlinear:flag --no-audit-mediation:flag --no-audit-eiv:flag --temp-col --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "diagnose",
+        "--met@met_path:ex --met-vars --normalised-col --observed-col --model@model_path:ex --no-nonlinear:flag --no-audit-mediation:flag --no-audit-eiv:flag --temp-col --seed:int",
+        OPT_OUT_CFG,
+    )
     def diagnose_cmd(input: Path, **opts: Any) -> None:
         from .. import diagnose_normalisation, load_run
         from ..agent.readings import separability_report
 
         cfg = _cfg_from_opts(opts)
         df_norm = _load_table(input)
-        diag = diagnose_normalisation(df_norm, _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else df_norm, met_cols=_split_csv(cfg.get("met_vars")) or None, normalised_col=cfg.get("normalised_col") or "normalised", observed_col=cfg.get("observed_col") or "observed", model=load_run(Path(cfg["model_path"])).model if cfg.get("model_path") else None, nonlinear_wrf=not bool(cfg.get("no_nonlinear")), audit_mediation=not bool(cfg.get("no_audit_mediation")), audit_eiv=not bool(cfg.get("no_audit_eiv")), temp_col=cfg.get("temp_col") or None, seed=_cfg_int(cfg, "seed", _SEED))
+        diag = diagnose_normalisation(
+            df_norm,
+            _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else df_norm,
+            met_cols=_split_csv(cfg.get("met_vars")) or None,
+            normalised_col=cfg.get("normalised_col") or "normalised",
+            observed_col=cfg.get("observed_col") or "observed",
+            model=load_run(Path(cfg["model_path"])).model if cfg.get("model_path") else None,
+            nonlinear_wrf=not bool(cfg.get("no_nonlinear")),
+            audit_mediation=not bool(cfg.get("no_audit_mediation")),
+            audit_eiv=not bool(cfg.get("no_audit_eiv")),
+            temp_col=cfg.get("temp_col") or None,
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         Path(cfg["out_path"]).write_text(separability_report(diag) + "\n", encoding="utf-8")
         click.echo(f"[diagnose] → {cfg['out_path']}")
 
-    @_cmd("rolling", "--target~ --covariates~ --resample-vars --window-days:int --step-days:int --n-samples:int --backend --coresh@n_cores:int --seed:int", OPT_OUT_CFG)
+    @_cmd(
+        "rolling",
+        "--target~ --covariates~ --resample-vars --window-days:int --step-days:int --n-samples:int --backend --coresh@n_cores:int --seed:int",
+        OPT_OUT_CFG,
+    )
     def rolling_cmd(input: Path, **opts: Any) -> None:
         from .. import rolling
 
         cfg = _cfg_from_opts(opts)
-        fr = rolling(_load_table(input), target=_require_option(cfg, "target", "--target"), covariates=_split_csv(_require_option(cfg, "covariates", "--covariates")) or [], backend=cfg.get("backend") or "lightgbm", variables_resample=_split_csv(cfg.get("resample_vars")), window_days=_cfg_int(cfg, "window_days", 14), rolling_every=_cfg_int(cfg, "step_days", 7), n_samples=_cfg_int(cfg, "n_samples", 300), n_cores=cfg.get("n_cores"), seed=_cfg_int(cfg, "seed", _SEED))
+        fr = rolling(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            covariates=_split_csv(_require_option(cfg, "covariates", "--covariates")) or [],
+            backend=cfg.get("backend") or "lightgbm",
+            variables_resample=_split_csv(cfg.get("resample_vars")),
+            window_days=_cfg_int(cfg, "window_days", 14),
+            rolling_every=_cfg_int(cfg, "step_days", 7),
+            n_samples=_cfg_int(cfg, "n_samples", 300),
+            n_cores=cfg.get("n_cores"),
+            seed=_cfg_int(cfg, "seed", _SEED),
+        )
         _save_table(fr.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[rolling] wrote {cfg['out_path']}")
 
-    @_cmd("pdp", "--vars@var_list --kind:ch=pdp|ale --grid-points:int --bins:int", OPT_OUT, arg="run")
+    @_cmd(
+        "pdp", "--vars@var_list --kind:ch=pdp|ale --grid-points:int --bins:int", OPT_OUT, arg="run"
+    )
     def pdp_cmd(run: Path, **opts: Any) -> None:
         from .. import ale, pdp
         from ..utils.provenance import load_run
@@ -1499,68 +3039,184 @@ def _build_cli() -> Any:
         kind, loaded = opts.get("kind") or "pdp", load_run(run)
         if loaded.model is None or loaded.df_prep is None:
             raise click.UsageError("this run archive holds no model and prepared table")
-        variables = [v for v in (_split_csv(opts.get("var_list")) or []) if v in loaded.df_prep.columns] or None
-        fr = ale(loaded.df_prep, loaded.model, var_list=variables, n_bins=int(opts["bins"]) if opts.get("bins") is not None else 20) if kind == "ale" else pdp(loaded.df_prep, loaded.model, var_list=variables, grid_points=opts.get("grid_points") or 50)
+        variables = [
+            v for v in (_split_csv(opts.get("var_list")) or []) if v in loaded.df_prep.columns
+        ] or None
+        fr = (
+            ale(
+                loaded.df_prep,
+                loaded.model,
+                var_list=variables,
+                n_bins=int(opts["bins"]) if opts.get("bins") is not None else 20,
+            )
+            if kind == "ale"
+            else pdp(
+                loaded.df_prep,
+                loaded.model,
+                var_list=variables,
+                grid_points=opts.get("grid_points") or 50,
+            )
+        )
         _save_table(fr, Path(opts["out_path"]))
         click.echo(f"[{kind}] wrote {opts['out_path']}")
 
     # ---- chronos-pdp, chronos-attention, embed-sites, uncertainty ----
-    @_cmd("chronos-pdp", "--target~ --met-vars --date-col --vars@var_list --grid-points:int --n-anchors:int --quantile-range --horizon:int --quantiles --past-only --device --model-path:ex --context-length:int --prediction-length:int", OPT_OUT_CFG)
+    @_cmd(
+        "chronos-pdp",
+        "--target~ --met-vars --date-col --vars@var_list --grid-points:int --n-anchors:int --quantile-range --horizon:int --quantiles --past-only --device --model-path:ex --context-length:int --prediction-length:int",
+        OPT_OUT_CFG,
+    )
     def chronos_pdp_cmd(input: Path, **opts: Any) -> None:
         from .. import chronos_pdp
 
         cfg = _cfg_from_opts(opts)
-        target, met = _require_option(cfg, "target", "--target"), _split_csv(cfg.get("met_vars")) or []
-        df_reg = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "chronos-pdp")
-        qr, qs = _split_csv(cfg.get("quantile_range")) or ["0.01", "0.99"], _split_csv(cfg.get("quantiles")) or ["0.1", "0.5", "0.9"]
+        target, met = (
+            _require_option(cfg, "target", "--target"),
+            _split_csv(cfg.get("met_vars")) or [],
+        )
+        df_reg = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "chronos-pdp"
+        )
+        qr, qs = (
+            _split_csv(cfg.get("quantile_range")) or ["0.01", "0.99"],
+            _split_csv(cfg.get("quantiles")) or ["0.1", "0.5", "0.9"],
+        )
         if len(qr) != 2:
             raise click.UsageError("--quantile-range needs two values LO,HI")
         if len(qs) != 3:
             raise click.UsageError("--quantiles needs three values LO,MID,HI")
-        fr = chronos_pdp(_load_chronos(cfg, met, "chronos-pdp"), df_reg, target, var_list=_split_csv(cfg.get("var_list")) or None, grid_points=_cfg_int(cfg, "grid_points", 25), quantile_range=(float(qr[0]), float(qr[1])), n_anchors=_cfg_int(cfg, "n_anchors", 8), horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None, quantiles=tuple(float(v) for v in qs), past_only_covariates=_split_csv(cfg.get("past_only")) or None)
+        fr = chronos_pdp(
+            _load_chronos(cfg, met, "chronos-pdp"),
+            df_reg,
+            target,
+            var_list=_split_csv(cfg.get("var_list")) or None,
+            grid_points=_cfg_int(cfg, "grid_points", 25),
+            quantile_range=(float(qr[0]), float(qr[1])),
+            n_anchors=_cfg_int(cfg, "n_anchors", 8),
+            horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
+            quantiles=tuple(float(v) for v in qs),
+            past_only_covariates=_split_csv(cfg.get("past_only")) or None,
+        )
         _save_table(fr, Path(cfg["out_path"]))
-        click.echo(f"[chronos-pdp] {fr['variable'].nunique() if not fr.empty else 0} variable(s), {len(fr)} grid points -> {cfg['out_path']}")
+        click.echo(
+            f"[chronos-pdp] {fr['variable'].nunique() if not fr.empty else 0} variable(s), {len(fr)} grid points -> {cfg['out_path']}"
+        )
 
-    @_cmd("chronos-attention", "--target~ --anchor --met-vars --date-col --horizon:int --past-only --layers --device --model-name --model-path:ex --context-length:int --prediction-length:int --out@out_path!:dir", OPT_CFG)
+    @_cmd(
+        "chronos-attention",
+        "--target~ --anchor --met-vars --date-col --horizon:int --past-only --layers --device --model-name --model-path:ex --context-length:int --prediction-length:int --out@out_path!:dir",
+        OPT_CFG,
+    )
     def chronos_attention_cmd(input: Path, **opts: Any) -> None:
         from .. import chronos_attention_attribution
         from ..foundation import FINETUNE_MODEL
 
         cfg = _cfg_from_opts(opts)
-        target, met = _require_option(cfg, "target", "--target"), _split_csv(cfg.get("met_vars")) or []
-        df_reg = _prep_chronos(_load_table(input), cfg.get("date_col") or "date", [target, *met], "chronos-attention")
-        est, horizon = _load_chronos(cfg, met, "chronos-attention", default_model=FINETUNE_MODEL), int(cfg["horizon"]) if cfg.get("horizon") is not None else None
-        anchor = cfg.get("anchor") or str(df_reg.index[-max(1, min(int(horizon or est.prediction_length), len(df_reg) - 1))])
+        target, met = (
+            _require_option(cfg, "target", "--target"),
+            _split_csv(cfg.get("met_vars")) or [],
+        )
+        df_reg = _prep_chronos(
+            _load_table(input), cfg.get("date_col") or "date", [target, *met], "chronos-attention"
+        )
+        est, horizon = (
+            _load_chronos(cfg, met, "chronos-attention", default_model=FINETUNE_MODEL),
+            int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
+        )
+        anchor = cfg.get("anchor") or str(
+            df_reg.index[-max(1, min(int(horizon or est.prediction_length), len(df_reg) - 1))]
+        )
         lraw = cfg.get("layers")
-        layers: Any = "all" if lraw is None or str(lraw).strip().lower() in {"", "all"} else ([int(p) for p in str(lraw).split(",") if p.strip()] if "," in str(lraw) else int(str(lraw).strip()))
-        res = chronos_attention_attribution(est, df_reg, target, anchor, horizon=horizon, covariates=met or None, past_only_covariates=_split_csv(cfg.get("past_only")) or None, layers=layers)
+        layers: Any = (
+            "all"
+            if lraw is None or str(lraw).strip().lower() in {"", "all"}
+            else (
+                [int(p) for p in str(lraw).split(",") if p.strip()]
+                if "," in str(lraw)
+                else int(str(lraw).strip())
+            )
+        )
+        res = chronos_attention_attribution(
+            est,
+            df_reg,
+            target,
+            anchor,
+            horizon=horizon,
+            covariates=met or None,
+            past_only_covariates=_split_csv(cfg.get("past_only")) or None,
+            layers=layers,
+        )
         out_dir = Path(cfg["out_path"])
         out_dir.mkdir(parents=True, exist_ok=True)
         res["group_weights"].to_csv(out_dir / "attention_groups.csv", index=False)
         res["time_weights"].to_csv(out_dir / "attention_time.csv", index=False)
-        ts, cs, nl, cp, op = float(res["target_self_share"]), float(res["covariate_share"]), int(res["n_layers"]), int(res["num_context_patches"]), int(res["num_output_patches"])
-        _write_json(out_dir / "attention_summary.json", {"target_self_share": ts, "covariate_share": cs, "n_layers": nl, "layers": list(res["layers"]), "num_context_patches": cp, "num_output_patches": op, "anchor": str(anchor), "horizon": horizon})
-        click.echo(f"[chronos-attention] self={100 * ts:.1f} % covariates={100 * cs:.1f} %, {nl} layers, patches {cp}/{op} -> {out_dir}")
+        ts, cs, nl, cp, op = (
+            float(res["target_self_share"]),
+            float(res["covariate_share"]),
+            int(res["n_layers"]),
+            int(res["num_context_patches"]),
+            int(res["num_output_patches"]),
+        )
+        _write_json(
+            out_dir / "attention_summary.json",
+            {
+                "target_self_share": ts,
+                "covariate_share": cs,
+                "n_layers": nl,
+                "layers": list(res["layers"]),
+                "num_context_patches": cp,
+                "num_output_patches": op,
+                "anchor": str(anchor),
+                "horizon": horizon,
+            },
+        )
+        click.echo(
+            f"[chronos-attention] self={100 * ts:.1f} % covariates={100 * cs:.1f} %, {nl} layers, patches {cp}/{op} -> {out_dir}"
+        )
 
-    @_cmd("embed-sites", "--site-col --value-col --date-col --context-length:int --batch-size:int --min-coverage:float --device --group-col --k-range --metric --projection --components:int --seed:int --figure@figure_path:out --out@out_path!:dir", OPT_CFG)
+    @_cmd(
+        "embed-sites",
+        "--site-col --value-col --date-col --context-length:int --batch-size:int --min-coverage:float --device --group-col --k-range --metric --projection --components:int --seed:int --figure@figure_path:out --out@out_path!:dir",
+        OPT_CFG,
+    )
     def embed_sites_cmd(input: Path, **opts: Any) -> None:
         import numpy as np
 
         from .. import embed_multisite, embedding_projection, silhouette_curve
 
         cfg = _cfg_from_opts(opts)
-        sc, vc, df = str(cfg.get("site_col") or "ID"), str(cfg.get("value_col") or "value"), _load_table(input)
+        sc, vc, df = (
+            str(cfg.get("site_col") or "ID"),
+            str(cfg.get("value_col") or "value"),
+            _load_table(input),
+        )
         for name in (sc, vc):
             if name not in df.columns:
                 raise click.UsageError(f"no column {name!r} in {input}")
         dc = str(cfg.get("date_col") or "date")
         if dc not in df.columns:
-            dc = next((str(c) for c in df.columns if str(c).lower() in {"date", "time", "datetime", "timestamp"}), "")
+            dc = next(
+                (
+                    str(c)
+                    for c in df.columns
+                    if str(c).lower() in {"date", "time", "datetime", "timestamp"}
+                ),
+                "",
+            )
         if not dc:
             raise click.UsageError(f"no timestamp column in {input}; pass --date-col")
         points = int(pd.to_datetime(df[dc], errors="coerce").dropna().nunique())
-        ctx_len = min(2048, points) if cfg.get("context_length") in (None, 0, "0", "") else int(cfg["context_length"])
-        bs, min_cov, gcol, group_of = _cfg_int(cfg, "batch_size", 32), 0.1 if cfg.get("min_coverage") is None else float(cfg["min_coverage"]), str(cfg.get("group_col") or "").strip(), {}
+        ctx_len = (
+            min(2048, points)
+            if cfg.get("context_length") in (None, 0, "0", "")
+            else int(cfg["context_length"])
+        )
+        bs, min_cov, gcol, group_of = (
+            _cfg_int(cfg, "batch_size", 32),
+            0.1 if cfg.get("min_coverage") is None else float(cfg["min_coverage"]),
+            str(cfg.get("group_col") or "").strip(),
+            {},
+        )
         if gcol:
             if gcol not in df.columns:
                 raise click.UsageError(f"no column {gcol!r} in the table")
@@ -1571,30 +3227,83 @@ def _build_cli() -> Any:
                 if len(vals) > 1:
                     raise click.UsageError(f"site {site!r} carries several {gcol!r} labels: {vals}")
                 group_of[str(site)] = vals[0]
-        vectors = embed_multisite(df, sc, vc, date_col=dc, context_length=ctx_len, batch_size=bs, device=cfg.get("device") or None, min_coverage=min_cov)
+        vectors = embed_multisite(
+            df,
+            sc,
+            vc,
+            date_col=dc,
+            context_length=ctx_len,
+            batch_size=bs,
+            device=cfg.get("device") or None,
+            min_coverage=min_cov,
+        )
         if len(vectors) < 2:
-            raise click.UsageError(f"embedding needs at least two sites; {input} has {len(vectors)}")
-        sites, groups, kr = [str(s) for s in vectors], [group_of[str(s)] for s in vectors] if group_of else None, cfg.get("k_range")
+            raise click.UsageError(
+                f"embedding needs at least two sites; {input} has {len(vectors)}"
+            )
+        sites, groups, kr = (
+            [str(s) for s in vectors],
+            [group_of[str(s)] for s in vectors] if group_of else None,
+            cfg.get("k_range"),
+        )
         if kr is None or (isinstance(kr, str) and not kr.strip()):
             lo, hi = 2, 11
         else:
-            parts = [str(p) for p in kr] if isinstance(kr, (list, tuple)) else (_split_csv(kr) or [])
+            parts = (
+                [str(p) for p in kr] if isinstance(kr, (list, tuple)) else (_split_csv(kr) or [])
+            )
             if len(parts) != 2:
                 raise click.UsageError("--k-range needs two values LO,HI (inclusive)")
             lo, hi = int(parts[0]), int(parts[1])
             if lo < 2 or hi < lo:
                 raise click.UsageError("--k-range needs 2 <= LO <= HI")
-        metric, method, comps, seed = str(cfg.get("metric") or "euclidean"), str(cfg.get("projection") or "pca"), _cfg_int(cfg, "components", 2), _cfg_int(cfg, "seed", 0)
-        curve, proj, mat, out_dir = silhouette_curve(vectors, k_range=range(lo, hi + 1), metric=metric, seed=seed), np.asarray(embedding_projection(vectors, method=method, n_components=comps, seed=seed), dtype=float), np.vstack([np.asarray(v, dtype=float) for v in vectors.values()]), Path(cfg["out_path"])
+        metric, method, comps, seed = (
+            str(cfg.get("metric") or "euclidean"),
+            str(cfg.get("projection") or "pca"),
+            _cfg_int(cfg, "components", 2),
+            _cfg_int(cfg, "seed", 0),
+        )
+        curve, proj, mat, out_dir = (
+            silhouette_curve(vectors, k_range=range(lo, hi + 1), metric=metric, seed=seed),
+            np.asarray(
+                embedding_projection(vectors, method=method, n_components=comps, seed=seed),
+                dtype=float,
+            ),
+            np.vstack([np.asarray(v, dtype=float) for v in vectors.values()]),
+            Path(cfg["out_path"]),
+        )
         out_dir.mkdir(parents=True, exist_ok=True)
-        for arr, pref, fn in ((mat, "dim", "embedding_vectors.csv"), (proj, "component", "embedding_projection.csv")):
-            f = pd.DataFrame(arr, columns=[f"{pref}_{i + (1 if pref == 'component' else 0)}" for i in range(arr.shape[1])])
+        for arr, pref, fn in (
+            (mat, "dim", "embedding_vectors.csv"),
+            (proj, "component", "embedding_projection.csv"),
+        ):
+            f = pd.DataFrame(
+                arr,
+                columns=[
+                    f"{pref}_{i + (1 if pref == 'component' else 0)}" for i in range(arr.shape[1])
+                ],
+            )
             f.insert(0, "site", sites)
             if groups is not None:
                 f.insert(1, "group", groups)
             f.to_csv(out_dir / fn, index=False)
         curve.to_csv(out_dir / "silhouette_curve.csv", index=False)
-        _write_json(out_dir / "embedding_summary.json", {"sites": len(sites), "dims": int(mat.shape[1]), "context_length": ctx_len, "batch_size": bs, "min_coverage": min_cov, "k_range": [lo, hi], "metric": metric, "projection": method, "components": comps, "seed": seed, "groups": sorted(set(groups)) if groups is not None else []})
+        _write_json(
+            out_dir / "embedding_summary.json",
+            {
+                "sites": len(sites),
+                "dims": int(mat.shape[1]),
+                "context_length": ctx_len,
+                "batch_size": bs,
+                "min_coverage": min_cov,
+                "k_range": [lo, hi],
+                "metric": metric,
+                "projection": method,
+                "components": comps,
+                "seed": seed,
+                "groups": sorted(set(groups)) if groups is not None else [],
+            },
+        )
         if cfg.get("figure_path"):
             import matplotlib
             import matplotlib.pyplot as plt
@@ -1602,13 +3311,27 @@ def _build_cli() -> Any:
             matplotlib.use("Agg", force=True)
             from .. import plot_embedding_diagnostics
 
-            drawn, fp = plot_embedding_diagnostics(vectors, method=method, k_range=range(lo, hi + 1), metric=metric, seed=seed, groups=groups), Path(cfg["figure_path"])
+            drawn, fp = (
+                plot_embedding_diagnostics(
+                    vectors,
+                    method=method,
+                    k_range=range(lo, hi + 1),
+                    metric=metric,
+                    seed=seed,
+                    groups=groups,
+                ),
+                Path(cfg["figure_path"]),
+            )
             fp.parent.mkdir(parents=True, exist_ok=True)
             drawn.savefig(fp, dpi=150, bbox_inches="tight")
             plt.close(drawn)
-        click.echo(f"[embed-sites] {len(sites)} sites x {mat.shape[1]} dims, context {ctx_len}, K {lo}-{hi} -> {out_dir}")
+        click.echo(
+            f"[embed-sites] {len(sites)} sites x {mat.shape[1]} dims, context {ctx_len}, K {lo}-{hi} -> {out_dir}"
+        )
 
-    @_cmd("uncertainty", "--covariates --n-models:int --n-samples:int --seed:int", OPT_OUT, arg="run")
+    @_cmd(
+        "uncertainty", "--covariates --n-models:int --n-samples:int --seed:int", OPT_OUT, arg="run"
+    )
     def uncertainty_cmd(run: Path, **opts: Any) -> None:
         from .. import decompose_uncertainty
         from ..utils.provenance import load_run
@@ -1618,26 +3341,61 @@ def _build_cli() -> Any:
         if loaded.df_prep is None:
             raise click.UsageError("this run archive holds no prepared table")
         if isinstance(loaded.model, SeparableWorldModel):
-            raise click.UsageError("uncertainty trains an ensemble of tree models, and this run holds a world model")
-        raw = opts.get("covariates") or dict(loaded.metadata.get("config") or {}).get("covariates") or []
+            raise click.UsageError(
+                "uncertainty trains an ensemble of tree models, and this run holds a world model"
+            )
+        raw = (
+            opts.get("covariates")
+            or dict(loaded.metadata.get("config") or {}).get("covariates")
+            or []
+        )
         if not (covs := [c.strip() for c in raw.split(",")] if isinstance(raw, str) else list(raw)):
             raise click.UsageError("the run records no covariates; pass --covariates")
-        res = decompose_uncertainty(loaded.df_prep, "value" if "value" in loaded.df_prep.columns else "observed", covariates=covs, n_models=opts.get("n_models") or 10, n_samples=opts.get("n_samples") or 300, seed=opts.get("seed") or _SEED)
+        res = decompose_uncertainty(
+            loaded.df_prep,
+            "value" if "value" in loaded.df_prep.columns else "observed",
+            covariates=covs,
+            n_models=opts.get("n_models") or 10,
+            n_samples=opts.get("n_samples") or 300,
+            seed=opts.get("seed") or _SEED,
+        )
         _save_table(res.summary(), Path(opts["out_path"]))
         click.echo(f"[uncertainty] wrote {opts['out_path']}")
 
     # ---- SCM family ----
-    @_cmd("scm", "--treated~ --donors~ --cutoff~", OPT_SCM_COLS, f"--backend@scm_backend:ch={SCM_ALL} --covariates~ --resample-vars~ --deweather-method:ch=dml|crossfit|standard --spillover-exposure --model-path:ex --ml-backend:ch=flaml|lightgbm --model-config --draws:int", OPT_OUT_CFG)
+    @_cmd(
+        "scm",
+        "--treated~ --donors~ --cutoff~",
+        OPT_SCM_COLS,
+        f"--backend@scm_backend:ch={SCM_ALL} --covariates~ --resample-vars~ --deweather-method:ch=dml|crossfit|standard --spillover-exposure --model-path:ex --ml-backend:ch=flaml|lightgbm --model-config --draws:int",
+        OPT_OUT_CFG,
+    )
     def scm_cmd(input: Path, **opts: Any) -> None:
         from .. import run_scm
 
         cfg = _cfg_from_opts(opts)
-        treated, cutoff, df, sb, kw = _require_option(cfg, "treated", "--treated"), _require_option(cfg, "cutoff", "--cutoff"), _load_table(input), cfg.get("scm_backend") or "scm", {}
+        treated, cutoff, df, sb, kw = (
+            _require_option(cfg, "treated", "--treated"),
+            _require_option(cfg, "cutoff", "--cutoff"),
+            _load_table(input),
+            cfg.get("scm_backend") or "scm",
+            dict[str, Any](),
+        )
         if sb == "deweathered":
-            kw.update(covariates=_split_csv(cfg.get("covariates")), variables_resample=_split_csv(cfg.get("resample_vars")), **({"deweather_method": cfg["deweather_method"]} if cfg.get("deweather_method") else {}))
+            kw.update(
+                covariates=_split_csv(cfg.get("covariates")),
+                variables_resample=_split_csv(cfg.get("resample_vars")),
+                **(
+                    {"deweather_method": cfg["deweather_method"]}
+                    if cfg.get("deweather_method")
+                    else {}
+                ),
+            )
         elif sb == "transport":
             if not cfg.get("spillover_exposure"):
-                raise click.BadParameter("--spillover-exposure is required with --backend transport")
+                raise click.BadParameter(
+                    "--spillover-exposure is required with --backend transport"
+                )
             kw["spillover_exposure"] = cfg["spillover_exposure"]
         elif sb == "jepa":
             if not (mc := _split_csv(cfg.get("covariates"))):
@@ -1660,19 +3418,47 @@ def _build_cli() -> Any:
             if (mc_cfg := _parse_model_config(cfg.get("model_config"))) is not None:
                 kw["model_config"] = mc_cfg
         elif cfg.get("ml_backend") or cfg.get("model_config") is not None:
-            raise click.BadParameter("--ml-backend/--model-config are only supported with --backend mlscm")
-        out = run_scm(df=df, date_col=cfg.get("date_col") or "date", unit_col=cfg.get("unit_col") or "ID", outcome_col=cfg.get("outcome_col") or "value", treated_unit=treated, cutoff_date=cutoff, donors=_split_csv(cfg.get("donors")), scm_backend=sb, **kw)
+            raise click.BadParameter(
+                "--ml-backend/--model-config are only supported with --backend mlscm"
+            )
+        out = run_scm(
+            df=df,
+            date_col=cfg.get("date_col") or "date",
+            unit_col=cfg.get("unit_col") or "ID",
+            outcome_col=cfg.get("outcome_col") or "value",
+            treated_unit=treated,
+            cutoff_date=cutoff,
+            donors=_split_csv(cfg.get("donors")),
+            scm_backend=sb,
+            **kw,
+        )
         diag = out.attrs.get("mcmc_diagnostics") if sb == "bayes" else None
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         if diag:
-            click.echo(f"[scm] bayes: max r_hat={float(diag.get('max_r_hat', float('nan'))):.3f}, divergences={int(diag.get('n_divergences', 0)):d}, converged={bool(diag.get('converged', False))}")
+            click.echo(
+                f"[scm] bayes: max r_hat={float(diag.get('max_r_hat', float('nan'))):.3f}, divergences={int(diag.get('n_divergences', 0)):d}, converged={bool(diag.get('converged', False))}"
+            )
         click.echo(f"[scm] wrote {cfg['out_path']}")
 
-    @_cmd("select-donors", "--treated~ --cutoff~ --method@donor_method:ch=embedding|jepa --met-vars --donors~", OPT_SCM_COLS, "--device", OPT_OUT_CFG)
+    @_cmd(
+        "select-donors",
+        "--treated~ --cutoff~ --method@donor_method:ch=embedding|jepa --met-vars --donors~",
+        OPT_SCM_COLS,
+        "--device",
+        OPT_OUT_CFG,
+    )
     def select_donors_cmd(input: Path, **opts: Any) -> None:
         cfg = _cfg_from_opts(opts)
-        treated, cutoff, df = _require_option(cfg, "treated", "--treated"), _require_option(cfg, "cutoff", "--cutoff"), _load_table(input)
-        dc, uc, oc = cfg.get("date_col") or "date", cfg.get("unit_col") or "ID", cfg.get("outcome_col") or "value"
+        treated, cutoff, df = (
+            _require_option(cfg, "treated", "--treated"),
+            _require_option(cfg, "cutoff", "--cutoff"),
+            _load_table(input),
+        )
+        dc, uc, oc = (
+            cfg.get("date_col") or "date",
+            cfg.get("unit_col") or "ID",
+            cfg.get("outcome_col") or "value",
+        )
         if (cfg.get("donor_method") or "embedding") == "jepa":
             from .. import jepa_select_donors
 
@@ -1680,7 +3466,16 @@ def _build_cli() -> Any:
                 raise click.BadParameter("--met-vars is required with --method jepa")
             if absent := [c for c in mc if c not in df.columns]:
                 raise click.BadParameter(f"--met-vars not in {input.name}: {', '.join(absent)}")
-            table = jepa_select_donors(df, date_col=dc, unit_col=uc, outcome_col=oc, met_cols=mc, treated_unit=treated, cutoff_date=cutoff, donors=_split_csv(cfg.get("donors")))
+            table = jepa_select_donors(
+                df,
+                date_col=dc,
+                unit_col=uc,
+                outcome_col=oc,
+                met_cols=mc,
+                treated_unit=treated,
+                cutoff_date=cutoff,
+                donors=_split_csv(cfg.get("donors")),
+            )
         else:
             from ..gui._chronos import donor_similarity
 
@@ -1688,17 +3483,45 @@ def _build_cli() -> Any:
         _save_table(table, Path(cfg["out_path"]))
         click.echo(f"[select-donors] {len(table)} units ranked -> {cfg['out_path']}")
 
-    @_cmd("scm-donut", "--treated~ --cutoff~ --donors~", OPT_SCM_COLS, "--backend@scm_backend:ch=scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust --radii --lat-col --lon-col --min-donors:int", OPT_OUT_CFG)
+    @_cmd(
+        "scm-donut",
+        "--treated~ --cutoff~ --donors~",
+        OPT_SCM_COLS,
+        "--backend@scm_backend:ch=scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust --radii --lat-col --lon-col --min-donors:int",
+        OPT_OUT_CFG,
+    )
     def scm_donut_cmd(input: Path, **opts: Any) -> None:
         from .. import donut_hole_sensitivity
 
         cfg = _cfg_from_opts(opts)
-        radii = [float(x) for x in str(cfg.get("radii") or "").split(",") if x.strip()] or [0.0, 25.0, 50.0, 100.0]
-        table = donut_hole_sensitivity(_load_table(input), date_col=cfg.get("date_col") or "date", unit_col=cfg.get("unit_col") or "ID", outcome_col=cfg.get("outcome_col") or "value", treated_unit=_require_option(cfg, "treated", "--treated"), cutoff_date=_require_option(cfg, "cutoff", "--cutoff"), donors=_split_csv(cfg.get("donors")), lat_col=cfg.get("lat_col") or "lat", lon_col=cfg.get("lon_col") or "lon", radii_km=radii, min_donors=int(cfg.get("min_donors") or 3), scm_backend=cfg.get("scm_backend") or "ascm")
+        radii = [float(x) for x in str(cfg.get("radii") or "").split(",") if x.strip()] or [
+            0.0,
+            25.0,
+            50.0,
+            100.0,
+        ]
+        table = donut_hole_sensitivity(
+            _load_table(input),
+            date_col=cfg.get("date_col") or "date",
+            unit_col=cfg.get("unit_col") or "ID",
+            outcome_col=cfg.get("outcome_col") or "value",
+            treated_unit=_require_option(cfg, "treated", "--treated"),
+            cutoff_date=_require_option(cfg, "cutoff", "--cutoff"),
+            donors=_split_csv(cfg.get("donors")),
+            lat_col=cfg.get("lat_col") or "lat",
+            lon_col=cfg.get("lon_col") or "lon",
+            radii_km=radii,
+            min_donors=int(cfg.get("min_donors") or 3),
+            scm_backend=cfg.get("scm_backend") or "ascm",
+        )
         _save_table(table, Path(cfg["out_path"]))
         click.echo(f"[scm-donut] {len(table)} specifications -> {cfg['out_path']}")
 
-    @_cmd("honest-did", "--cutoff! --date-col --method:ch=relative_magnitude|level_magnitude|smoothness --m-grid --ci-level:float --se:float --maxlags:int --horizon:int", OPT_OUT_CFG)
+    @_cmd(
+        "honest-did",
+        "--cutoff! --date-col --method:ch=relative_magnitude|level_magnitude|smoothness --m-grid --ci-level:float --se:float --maxlags:int --horizon:int",
+        OPT_OUT_CFG,
+    )
     def honest_did_cmd(input: Path, **opts: Any) -> None:
         from ..causal import honest_did_bounds
 
@@ -1708,15 +3531,37 @@ def _build_cli() -> Any:
             raise click.UsageError(f"the table has no {dc!r} column")
         df = df.assign(**{dc: pd.to_datetime(df[dc], errors="coerce")})
         df = df.loc[df[dc].notna()].set_index(dc).sort_index()
-        grid = [float(x) for x in str(cfg["m_grid"]).split(",") if x.strip()] if cfg.get("m_grid") is not None else None
-        res = honest_did_bounds({"synthetic": df}, str(cfg["cutoff"]), method=cfg.get("method") or "relative_magnitude", m_grid=grid, ci_level=float(cfg.get("ci_level") or 0.95), se=None if cfg.get("se") is None else float(cfg["se"]), maxlags=None if cfg.get("maxlags") is None else int(cfg["maxlags"]), horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]))
+        grid = (
+            [float(x) for x in str(cfg["m_grid"]).split(",") if x.strip()]
+            if cfg.get("m_grid") is not None
+            else None
+        )
+        res = honest_did_bounds(
+            {"synthetic": df},
+            str(cfg["cutoff"]),
+            method=cfg.get("method") or "relative_magnitude",
+            m_grid=grid,
+            ci_level=float(cfg.get("ci_level") or 0.95),
+            se=None if cfg.get("se") is None else float(cfg["se"]),
+            maxlags=None if cfg.get("maxlags") is None else int(cfg["maxlags"]),
+            horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]),
+        )
         _save_table(res.table, Path(cfg["out_path"]))
+
         def _mt(v: float) -> str:
             return "inf" if math.isinf(v) else f"{v:.3g}"
 
-        click.echo(f"[honest-did] {res.method}: ATT={res.att:+.3f}, breakdown M (CI)={_mt(res.breakdown_m)}, (identified set)={_mt(res.breakdown_m_id)} -> {cfg['out_path']}")
+        click.echo(
+            f"[honest-did] {res.method}: ATT={res.att:+.3f}, breakdown M (CI)={_mt(res.breakdown_m)}, (identified set)={_mt(res.breakdown_m_id)} -> {cfg['out_path']}"
+        )
 
-    @_cmd("scm-staggered", "--treated! --cutoffs! --donors~", OPT_SCM_COLS, f"--backend@scm_backend:ch={SCM_STAG} --post-agg:ch=mean|sum --include-not-yet-treated:flag=0 --horizon:int --max-permutations:int --seed:int --cores@n_cores:int --met-vars --ml-backend --events-out:out", OPT_OUT_CFG)
+    @_cmd(
+        "scm-staggered",
+        "--treated! --cutoffs! --donors~",
+        OPT_SCM_COLS,
+        f"--backend@scm_backend:ch={SCM_STAG} --post-agg:ch=mean|sum --include-not-yet-treated:flag=0 --horizon:int --max-permutations:int --seed:int --cores@n_cores:int --met-vars --ml-backend --events-out:out",
+        OPT_OUT_CFG,
+    )
     def scm_staggered_cmd(input: Path, **opts: Any) -> None:
         from ..causal import run_scm_staggered
 
@@ -1726,7 +3571,11 @@ def _build_cli() -> Any:
             raise click.UsageError("--treated names the staggered treated units")
         if not entries:
             raise click.UsageError("--cutoffs names each treated unit's cutoff")
-        cutoffs: list[str] | dict[str, str] = {e.split("=", 1)[0].strip(): e.split("=", 1)[1].strip() for e in entries} if all("=" in e for e in entries) else entries
+        cutoffs: list[str] | dict[str, str] = (
+            {e.split("=", 1)[0].strip(): e.split("=", 1)[1].strip() for e in entries}
+            if all("=" in e for e in entries)
+            else entries
+        )
         sb, kw = cfg.get("scm_backend") or "scm", {}
         if sb == "jepa":
             if not (mc := _split_csv(cfg.get("met_vars"))):
@@ -1734,39 +3583,121 @@ def _build_cli() -> Any:
             kw["met_cols"] = mc
         if sb == "mlscm" and cfg.get("ml_backend"):
             kw["backend"] = cfg["ml_backend"]
-        summary = run_scm_staggered(_load_table(input), treated_units=treated, cutoff_dates=cutoffs, date_col=cfg.get("date_col") or "date", unit_col=cfg.get("unit_col") or "ID", outcome_col=cfg.get("outcome_col") or "value", donors=_split_csv(cfg.get("donors")), scm_backend=sb, post_agg=cfg.get("post_agg") or "mean", include_not_yet_treated=bool(cfg.get("include_not_yet_treated")), horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]), max_permutations=int(cfg.get("max_permutations") or 2000), random_state=int(cfg["seed"]) if cfg.get("seed") is not None else _SEED, n_cores=None if cfg.get("n_cores") is None else int(cfg["n_cores"]), **kw)
+        summary = run_scm_staggered(
+            _load_table(input),
+            treated_units=treated,
+            cutoff_dates=cutoffs,
+            date_col=cfg.get("date_col") or "date",
+            unit_col=cfg.get("unit_col") or "ID",
+            outcome_col=cfg.get("outcome_col") or "value",
+            donors=_split_csv(cfg.get("donors")),
+            scm_backend=sb,
+            post_agg=cfg.get("post_agg") or "mean",
+            include_not_yet_treated=bool(cfg.get("include_not_yet_treated")),
+            horizon=None if cfg.get("horizon") is None else int(cfg["horizon"]),
+            max_permutations=int(cfg.get("max_permutations") or 2000),
+            random_state=int(cfg["seed"]) if cfg.get("seed") is not None else _SEED,
+            n_cores=None if cfg.get("n_cores") is None else int(cfg["n_cores"]),
+            **kw,
+        )
         _save_table(summary, Path(cfg["out_path"]))
-        if cfg.get("events_out") and isinstance(ev := summary.attrs.get("event_study"), pd.DataFrame):
-            _save_table(ev if "event_time" in ev.columns else ev.reset_index(), Path(cfg["events_out"]))
+        if cfg.get("events_out") and isinstance(
+            ev := summary.attrs.get("event_study"), pd.DataFrame
+        ):
+            _save_table(
+                ev if "event_time" in ev.columns else ev.reset_index(), Path(cfg["events_out"])
+            )
         pooled = summary.loc[summary["unit"] == "mean"]
-        click.echo(f"[scm-staggered] {len(treated)} units -> {cfg['out_path']}" if pooled.empty else f"[scm-staggered] {len(treated)} units, pooled effect={float(pooled['effect'].iloc[0]):+.3f}, p={float(pooled['p_value'].iloc[0]):.3f} -> {cfg['out_path']}")
+        click.echo(
+            f"[scm-staggered] {len(treated)} units -> {cfg['out_path']}"
+            if pooled.empty
+            else f"[scm-staggered] {len(treated)} units, pooled effect={float(pooled['effect'].iloc[0]):+.3f}, p={float(pooled['p_value'].iloc[0]):.3f} -> {cfg['out_path']}"
+        )
 
-    @_cmd("scm-screen", "--treated~ --donors~", OPT_SCM_COLS, "--lat-col --lon-col --min-distance-km:float --max-distance-km:float --exclude-sectors --n-sectors:int", OPT_OUT_CFG)
+    @_cmd(
+        "scm-screen",
+        "--treated~ --donors~",
+        OPT_SCM_COLS,
+        "--lat-col --lon-col --min-distance-km:float --max-distance-km:float --exclude-sectors --n-sectors:int",
+        OPT_OUT_CFG,
+    )
     def scm_screen_cmd(input: Path, **opts: Any) -> None:
         from .. import screen_donors
 
         cfg = _cfg_from_opts(opts)
-        treated, df, uc = _require_option(cfg, "treated", "--treated"), _load_table(input), cfg.get("unit_col") or "ID"
-        donors = _split_csv(cfg.get("donors")) or [str(u) for u in sorted(df[uc].astype(str).unique()) if str(u) != treated]
-        res = screen_donors(df, donors, treated, unit_col=uc, lat_col=cfg.get("lat_col") or "lat", lon_col=cfg.get("lon_col") or "lon", min_distance_km=cfg.get("min_distance_km"), max_distance_km=cfg.get("max_distance_km"), exclude_sectors=_split_csv(cfg.get("exclude_sectors")) or None, n_sectors=int(cfg.get("n_sectors") or 8))
+        treated, df, uc = (
+            _require_option(cfg, "treated", "--treated"),
+            _load_table(input),
+            cfg.get("unit_col") or "ID",
+        )
+        donors = _split_csv(cfg.get("donors")) or [
+            str(u) for u in sorted(df[uc].astype(str).unique()) if str(u) != treated
+        ]
+        res = screen_donors(
+            df,
+            donors,
+            treated,
+            unit_col=uc,
+            lat_col=cfg.get("lat_col") or "lat",
+            lon_col=cfg.get("lon_col") or "lon",
+            min_distance_km=cfg.get("min_distance_km"),
+            max_distance_km=cfg.get("max_distance_km"),
+            exclude_sectors=_split_csv(cfg.get("exclude_sectors")) or None,
+            n_sectors=int(cfg.get("n_sectors") or 8),
+        )
         _save_table(res["summary"].reset_index(), Path(cfg["out_path"]))
-        click.echo(f"[scm-screen] kept {len(res['kept_donors'])}/{len(donors)} donors -> {cfg['out_path']}")
+        click.echo(
+            f"[scm-screen] kept {len(res['kept_donors'])}/{len(donors)} donors -> {cfg['out_path']}"
+        )
         if res["dropped_donors"]:
-            click.echo("[scm-screen] dropped: " + ", ".join(f"{d} ({','.join(res['reasons'].get(d, []))})" for d in res["dropped_donors"]))
+            click.echo(
+                "[scm-screen] dropped: "
+                + ", ".join(
+                    f"{d} ({','.join(res['reasons'].get(d, []))})" for d in res["dropped_donors"]
+                )
+            )
 
-    @_cmd("prepare-panel", "--treated~ --cutoff~", OPT_SCM_COLS, "--min-coverage:float --date-from --date-to --freq --max-donor-ratio:float --max-gap:int --no-split-interpolation:flag=0", OPT_OUT_CFG)
+    @_cmd(
+        "prepare-panel",
+        "--treated~ --cutoff~",
+        OPT_SCM_COLS,
+        "--min-coverage:float --date-from --date-to --freq --max-donor-ratio:float --max-gap:int --no-split-interpolation:flag=0",
+        OPT_OUT_CFG,
+    )
     def prepare_panel_cmd(input: Path, **opts: Any) -> None:
         from .. import prepare_panel
 
         cfg = _cfg_from_opts(opts)
         uc = cfg.get("unit_col") or "ID"
-        panel = prepare_panel(_load_table(input), date_col=cfg.get("date_col") or "date", unit_col=uc, outcome_col=cfg.get("outcome_col") or "value", cutoff_date=_require_option(cfg, "cutoff", "--cutoff"), treated_unit=cfg.get("treated") or None, freq=cfg.get("freq") or "D", split_interpolation=not bool(cfg.get("no_split_interpolation")), **{k: cfg[k] for k in ("min_coverage", "date_from", "date_to", "max_donor_ratio", "max_gap") if cfg.get(k) is not None})
+        panel = prepare_panel(
+            _load_table(input),
+            date_col=cfg.get("date_col") or "date",
+            unit_col=uc,
+            outcome_col=cfg.get("outcome_col") or "value",
+            cutoff_date=_require_option(cfg, "cutoff", "--cutoff"),
+            treated_unit=cfg.get("treated") or None,
+            freq=cfg.get("freq") or "D",
+            split_interpolation=not bool(cfg.get("no_split_interpolation")),
+            **{
+                k: cfg[k]
+                for k in ("min_coverage", "date_from", "date_to", "max_donor_ratio", "max_gap")
+                if cfg.get(k) is not None
+            },
+        )
         _save_table(panel, Path(cfg["out_path"]))
         units = int(panel[uc].nunique())
-        click.echo(f"[prepare-panel] {units} units, {len(panel) // max(units, 1)} rows/unit, donor_ratio={float(panel.attrs.get('donor_ratio', float('nan'))):.2f} -> {cfg['out_path']}")
+        click.echo(
+            f"[prepare-panel] {units} units, {len(panel) // max(units, 1)} rows/unit, donor_ratio={float(panel.attrs.get('donor_ratio', float('nan'))):.2f} -> {cfg['out_path']}"
+        )
 
     # ---- cv, report, info ----
-    @_cmd("cv", "--target~ --covariates~ --n-splits:int --gap:int", opt("--backend", type=backend_ch, default=None), "--model-config --seed:int --n-cores:int", OPT_OUT_CFG)
+    @_cmd(
+        "cv",
+        "--target~ --covariates~ --n-splits:int --gap:int",
+        opt("--backend", type=backend_ch, default=None),
+        "--model-config --seed:int --n-cores:int",
+        OPT_OUT_CFG,
+    )
     def cv_cmd(input: Path, **opts: Any) -> None:
         from .. import cv_score, prepare_data
 
@@ -1774,12 +3705,40 @@ def _build_cli() -> Any:
         feats = _split_csv(cfg.get("covariates")) or []
         raw_cores = cfg.get("n_cores")
         n_cores = int(raw_cores) if raw_cores is not None and int(raw_cores) > 0 else None
-        df_prep = prepare_data(_load_table(input), target=_require_option(cfg, "target", "--target"), covariates=feats, split_method="ts", train_fraction=0.999)
-        _save_table(cv_score(df_prep, target="value", covariates=feats, backend=cfg.get("backend") or "flaml", n_splits=cfg.get("n_splits") or 5, gap=cfg.get("gap") or 0, model_config=_parse_model_config(cfg.get("model_config")), seed=_SEED if cfg.get("seed") is None else int(cfg["seed"]), n_cores=n_cores, verbose=True), Path(cfg["out_path"]))
+        df_prep = prepare_data(
+            _load_table(input),
+            target=_require_option(cfg, "target", "--target"),
+            covariates=feats,
+            split_method="ts",
+            train_fraction=0.999,
+        )
+        _save_table(
+            cv_score(
+                df_prep,
+                target="value",
+                covariates=feats,
+                backend=cfg.get("backend") or "flaml",
+                n_splits=cfg.get("n_splits") or 5,
+                gap=cfg.get("gap") or 0,
+                model_config=_parse_model_config(cfg.get("model_config")),
+                seed=_SEED if cfg.get("seed") is None else int(cfg["seed"]),
+                n_cores=n_cores,
+                verbose=True,
+            ),
+            Path(cfg["out_path"]),
+        )
         click.echo(f"[cv] wrote {cfg['out_path']}")
 
-    @_cmd("report", OPT_OUT, "--title --extra-image@extra_images:multi_ex", opt("--lang", type=CH(["en", "zh"]), default="en", show_default=True), arg="run_path")
-    def report_cmd(run_path: Path, out_path: Path, title: str | None, extra_images: tuple[Path, ...], lang: str) -> None:
+    @_cmd(
+        "report",
+        OPT_OUT,
+        "--title --extra-image@extra_images:multi_ex",
+        opt("--lang", type=CH(["en", "zh"]), default="en", show_default=True),
+        arg="run_path",
+    )
+    def report_cmd(
+        run_path: Path, out_path: Path, title: str | None, extra_images: tuple[Path, ...], lang: str
+    ) -> None:
         from .. import load_run
         from ..reporting.report import generate_html, report_to_markdown
 
@@ -1789,7 +3748,9 @@ def _build_cli() -> Any:
                 raise click.UsageError("--extra-image embeds in HTML; use an .html output")
             path = report_to_markdown(run, op, title=title)
         else:
-            path = generate_html(run, op, title=title, lang=lang, extra_images=[str(i) for i in extra_images] or None)
+            path = generate_html(
+                run, op, title=title, lang=lang, extra_images=[str(i) for i in extra_images] or None
+            )
         click.echo(f"[report] wrote {path}")
 
     @cli.command("info")
@@ -1802,7 +3763,40 @@ def _build_cli() -> Any:
             except Exception:
                 return "(not installed)"
 
-        click.echo(json.dumps({"normet": _v("normet"), "python": sys.version.split()[0], "deps": {p: _v(p) for p in ("numpy", "pandas", "scipy", "scikit-learn", "joblib", "matplotlib")}, "optional": {p: _v(p) for p in ("flaml", "lightgbm", "cdsapi", "dask", "click", "chronos-forecasting", "torch", "PySide6")}, "backends": backend_registry.available}, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "normet": _v("normet"),
+                    "python": sys.version.split()[0],
+                    "deps": {
+                        p: _v(p)
+                        for p in (
+                            "numpy",
+                            "pandas",
+                            "scipy",
+                            "scikit-learn",
+                            "joblib",
+                            "matplotlib",
+                        )
+                    },
+                    "optional": {
+                        p: _v(p)
+                        for p in (
+                            "flaml",
+                            "lightgbm",
+                            "cdsapi",
+                            "dask",
+                            "click",
+                            "chronos-forecasting",
+                            "torch",
+                            "PySide6",
+                        )
+                    },
+                    "backends": backend_registry.available,
+                },
+                indent=2,
+            )
+        )
 
     return cli
 

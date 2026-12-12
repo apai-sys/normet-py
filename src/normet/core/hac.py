@@ -4,16 +4,34 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["_andrews_bartlett_lags", "_default_hac_lags", "newey_west_se_mean", "newey_west_se_slope"]
+__all__ = [
+    "_andrews_bartlett_lags",
+    "_default_hac_lags",
+    "newey_west_se_mean",
+    "newey_west_se_slope",
+]
 
 
 def _default_hac_lags(n: int) -> int:
     """Newey-West (1994) plug-in lag truncation ``floor(4*(n/100)^(2/9))``."""
-    return 0 if n <= 2 else min(max(0, int(n) - 2), int(np.floor(4.0 * (float(n) / 100.0) ** (2.0 / 9.0))))
+    return (
+        0
+        if n <= 2
+        else min(max(0, int(n) - 2), int(np.floor(4.0 * (float(n) / 100.0) ** (2.0 / 9.0))))
+    )
 
 
 def _andrews_bartlett_lags(u: np.ndarray) -> int:
-    """Andrews (1991) AR(1) plug-in optimal bandwidth for the Bartlett kernel."""
+    """Andrews (1991) AR(1) plug-in optimal bandwidth for the Bartlett kernel.
+
+    ``S_T = 1.1447 * (alpha(1) * n)^(1/3)`` with, for one AR(1) series (Andrews
+    1991, eq. 6.4; ``sandwich::bwAndrews``),
+    ``alpha(1) = 4 rho^2 / ((1 - rho)^2 (1 + rho)^2)``: the ``(1 - rho)^6 (1 + rho)^2``
+    denominator over the ``sigma^4 / (1 - rho)^4`` normaliser. Dropping the
+    ``(1 + rho)^2`` overstates the bandwidth by ``(1 + rho)^(2/3)`` for positive
+    ``rho`` (x1.53 at 0.9) and understates it for negative ``rho``. Floored at the
+    Newey-West rule and capped at ``min(n - 2, max(nw, n // 4))``.
+    """
     n = u.size
     if n <= 3:
         return 0
@@ -22,7 +40,8 @@ def _andrews_bartlett_lags(u: np.ndarray) -> int:
     if denom <= 0.0:
         return nw
     rho = float(np.clip(float(np.dot(u[1:], u[:-1])) / denom, -0.97, 0.97))
-    s_t = int(np.floor(1.1447 * (((4.0 * rho * rho) / ((1.0 - rho) ** 2) * float(n)) ** (1.0 / 3.0))))
+    alpha1 = (4.0 * rho * rho) / ((1.0 - rho) ** 2 * (1.0 + rho) ** 2)
+    s_t = int(np.floor(1.1447 * (alpha1 * float(n)) ** (1.0 / 3.0)))
     return int(min(min(n - 2, max(nw, n // 4)), max(nw, s_t)))
 
 
@@ -35,14 +54,18 @@ def _bartlett_meat(u: np.ndarray, maxlags: int | None, bandwidth: str) -> tuple[
     elif bandwidth == "newey_west":
         lags = _default_hac_lags(n)
     else:
-        raise ValueError(f"Unknown HAC bandwidth {bandwidth!r}; expected 'newey_west' or 'andrews'.")
+        raise ValueError(
+            f"Unknown HAC bandwidth {bandwidth!r}; expected 'newey_west' or 'andrews'."
+        )
     meat = float(np.dot(u, u))
     for lag in range(1, lags + 1):
         meat += 2.0 * (1.0 - float(lag) / float(lags + 1)) * float(np.dot(u[lag:], u[:-lag]))
     return max(meat, 0.0), int(lags)
 
 
-def newey_west_se_mean(x: np.ndarray, *, maxlags: int | None = None, bandwidth: str = "newey_west") -> tuple[float, int]:
+def newey_west_se_mean(
+    x: np.ndarray, *, maxlags: int | None = None, bandwidth: str = "newey_west"
+) -> tuple[float, int]:
     """Zero-LAPACK Newey-West (1987) HAC standard error of the sample mean."""
     arr = np.asarray(x, dtype=float).ravel()
     arr = arr[np.isfinite(arr)]
@@ -53,7 +76,9 @@ def newey_west_se_mean(x: np.ndarray, *, maxlags: int | None = None, bandwidth: 
     return float(np.sqrt((float(n) / float(n - 1)) * meat / float(n * n))), lags
 
 
-def newey_west_se_slope(e: np.ndarray, *, maxlags: int | None = None, bandwidth: str = "newey_west") -> tuple[float, float, int]:
+def newey_west_se_slope(
+    e: np.ndarray, *, maxlags: int | None = None, bandwidth: str = "newey_west"
+) -> tuple[float, float, int]:
     """Zero-LAPACK OLS slope and Newey-West (1987) HAC standard error for ``e_t ~ 1 + t``."""
     arr = np.asarray(e, dtype=float).ravel()
     n = arr.size

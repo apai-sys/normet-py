@@ -31,6 +31,60 @@ __all__ = [
 ]
 
 
+def _pivot_mean_fast(
+    df: pd.DataFrame, date_col: str, unit_col: str, outcome_col: str
+) -> pd.DataFrame | None:
+    """``pivot_table(index=date, columns=unit, values=outcome, aggfunc="mean").sort_index()``.
+
+    Same frame, bit for bit, without the groupby/unstack round trip, when every
+    (date, unit) cell holds at most one non-NaN value. Keys come from
+    ``pd.factorize(sort=True)``, the factorisation groupby itself uses; NaN
+    values and NaN keys drop out, so all-NaN dates and units vanish as with
+    ``dropna=True``; ``+ 0.0`` maps ``-0.0`` to ``0.0`` as the group mean's
+    zero-initialised sum does. Returns ``None`` (use ``pivot_table``) for
+    repeated cells, whose mean pandas sums with Kahan compensation, and for
+    categorical keys or non-numpy numeric values.
+    """
+    dates, units, vals = df[date_col], df[unit_col], df[outcome_col]
+    if isinstance(dates.dtype, pd.CategoricalDtype) or isinstance(units.dtype, pd.CategoricalDtype):
+        return None
+    if not isinstance(vals.dtype, np.dtype) or vals.dtype.kind not in "fiu":
+        return None
+    v = vals.to_numpy(dtype=float)
+    # Factorise whole columns (NaN keys -> -1) rather than masked copies: object
+    # string keys (pandas 2) cost one hashing pass instead of isna + copy + hash.
+    d_all, d_uniq_all = pd.factorize(dates, sort=True)
+    u_all, u_uniq_all = pd.factorize(units, sort=True)
+    keep = ~np.isnan(v) & (d_all >= 0) & (u_all >= 0)
+    if not keep.any():
+        return None
+    # Keep only keys with a non-NaN value; sorted order survives the subset.
+    used_d = np.zeros(len(d_uniq_all), dtype=bool)
+    used_d[d_all[keep]] = True
+    used_u = np.zeros(len(u_uniq_all), dtype=bool)
+    used_u[u_all[keep]] = True
+    d_codes = (np.cumsum(used_d) - 1)[d_all[keep]]
+    u_codes = (np.cumsum(used_u) - 1)[u_all[keep]]
+    d_uniq, u_uniq = d_uniq_all[used_d], u_uniq_all[used_u]
+    n_d, n_u = len(d_uniq), len(u_uniq)
+    flat = d_codes.astype(np.int64) * n_u + u_codes
+    if np.bincount(flat, minlength=n_d * n_u).max() > 1:
+        return None
+    grid = np.full(n_d * n_u, np.nan)
+    grid[flat] = v[keep] + 0.0
+
+    def _level(uniq: pd.Index, name: str) -> pd.Index:
+        # pivot_table's unstacked levels infer object keys (ints -> int64, ...).
+        idx = pd.Index(uniq, name=name)
+        return idx.infer_objects() if idx.dtype == object else idx
+
+    return pd.DataFrame(
+        grid.reshape(n_d, n_u),
+        index=_level(d_uniq, date_col),
+        columns=_level(u_uniq, unit_col),
+    )
+
+
 def pivot_panel(
     df: pd.DataFrame,
     *,
@@ -42,15 +96,21 @@ def pivot_panel(
     parse_dates: bool = True,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Reshape a long panel to wide (rows=date, cols=unit) and resolve valid donors."""
-    df = df.copy()
     if parse_dates:
         if date_col not in df.columns:
             raise ValueError(f"`date_col` '{date_col}' not found in df.")
+        df = df.copy()
         df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
         if df[date_col].isna().any():
-            raise ValueError(f"{int(df[date_col].isna().sum())} rows have invalid {date_col} values.")
+            raise ValueError(
+                f"{int(df[date_col].isna().sum())} rows have invalid {date_col} values."
+            )
 
-    panel = df.pivot_table(index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean").sort_index()
+    panel = _pivot_mean_fast(df, date_col, unit_col, outcome_col)
+    if panel is None:
+        panel = df.pivot_table(
+            index=date_col, columns=unit_col, values=outcome_col, aggfunc="mean"
+        ).sort_index()
     if treated_unit not in panel.columns:
         raise ValueError(f"Treated unit '{treated_unit}' not in panel.")
     if donors is None:
@@ -77,12 +137,18 @@ def _parse_and_pivot(
     d = df.copy()
     if date_col not in d.columns:
         raise ValueError(f"`date_col` '{date_col}' not found in df.")
-    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
+    if not pd.api.types.is_datetime64_any_dtype(d[date_col]):
+        d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     if d[date_col].isna().any():
         raise ValueError(f"{int(d[date_col].isna().sum())} rows have invalid {date_col} values.")
     panel, resolved = pivot_panel(
-        d, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_unit, donors=donors, parse_dates=False,
+        d,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_unit,
+        donors=donors,
+        parse_dates=False,
     )
     return d, panel, resolved, pd.to_datetime(cutoff_date)
 
@@ -167,7 +233,12 @@ def _resolve_std_backend(name: str) -> Callable[..., dict[str, Any]] | None:
     if name in {"abadie", "did", "mcnnm", "robust"}:
         from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
 
-        return {"abadie": scm_abadie, "did": did_baseline, "mcnnm": scm_mcnnm, "robust": scm_robust}[name]
+        return {
+            "abadie": scm_abadie,
+            "did": did_baseline,
+            "mcnnm": scm_mcnnm,
+            "robust": scm_robust,
+        }[name]
     return None
 
 
@@ -247,6 +318,11 @@ def solve_simplex_weights_fast(
     if J == 1:
         return np.array([1.0], dtype=float)
 
+    from ..core.rust_accel import rust_simplex_weights
+
+    if (fast := rust_simplex_weights(X_arr, y_arr, lam2, max_iter, tol)) is not None:
+        return fast
+
     s_vals = np.linalg.svd(X_arr, compute_uv=False)
     lip = 2.0 * ((float(s_vals[0] ** 2) if s_vals.size else 0.0) + lam2)
     if lip <= 1e-12:
@@ -264,7 +340,12 @@ def solve_simplex_weights_fast(
         diff = float(np.linalg.norm(w_next - w, ord=np.inf))
         if diff <= tol * 0.1 or (diff <= tol and it % 5 == 0):
             if use_gram:
-                f_cur = float(yty - 2.0 * np.dot(w_next, xty) + np.dot(w_next, gram @ w_next) + lam2 * np.dot(w_next, w_next))
+                f_cur = float(
+                    yty
+                    - 2.0 * np.dot(w_next, xty)
+                    + np.dot(w_next, gram @ w_next)
+                    + lam2 * np.dot(w_next, w_next)
+                )
             else:
                 r_next = X_arr @ w_next - y_arr
                 f_cur = float(np.dot(r_next, r_next) + lam2 * np.dot(w_next, w_next))
@@ -320,7 +401,9 @@ def solve_simplex_weights(
         init_w = (
             w0
             if sum_to_one
-            else solve_simplex_weights(X_arr, y_arr, allow_negative=True, l2_penalty=lam2, l1_penalty=0.0, sum_to_one=False)
+            else solve_simplex_weights(
+                X_arr, y_arr, allow_negative=True, l2_penalty=lam2, l1_penalty=0.0, sum_to_one=False
+            )
         )
         u0 = np.r_[np.maximum(init_w, 0.0), np.maximum(-init_w, 0.0)]
 
@@ -342,7 +425,13 @@ def solve_simplex_weights(
             "method": "SLSQP" if sum_to_one else "L-BFGS-B",
         }
         if sum_to_one:
-            kw_en["constraints"] = [{"type": "eq", "fun": lambda u: float(np.sum(u[:J] - u[J:]) - 1.0), "jac": lambda _u: aeq}]
+            kw_en["constraints"] = [
+                {
+                    "type": "eq",
+                    "fun": lambda u: float(np.sum(u[:J] - u[J:]) - 1.0),
+                    "jac": lambda _u: aeq,
+                }
+            ]
         res = minimize(obj_en, u0, **kw_en)
         w = (res.x[:J] - res.x[J:]).astype(float) if res.success else init_w
         if sum_to_one:
@@ -363,10 +452,21 @@ def solve_simplex_weights(
     if sum_to_one:
         lo = [-np.inf] * J if allow_negative else [0.0] * J
         hi = [np.inf] * J if allow_negative else [1.0] * J
-        cons: list[Any] = [LinearConstraint(np.ones((1, J), dtype=float), np.array([1.0]), np.array([1.0]))]
-        res = minimize(obj, w0, jac=grad, method="trust-constr", bounds=Bounds(lo, hi), constraints=cons)
+        cons: list[Any] = [
+            LinearConstraint(np.ones((1, J), dtype=float), np.array([1.0]), np.array([1.0]))
+        ]
+        res = minimize(
+            obj, w0, jac=grad, method="trust-constr", bounds=Bounds(lo, hi), constraints=cons
+        )
     else:
-        res = minimize(obj, w0, jac=grad, method="L-BFGS-B", bounds=[(0.0, None)] * J, options={"ftol": 1e-12, "maxiter": 1000})
+        res = minimize(
+            obj,
+            w0,
+            jac=grad,
+            method="L-BFGS-B",
+            bounds=[(0.0, None)] * J,
+            options={"ftol": 1e-12, "maxiter": 1000},
+        )
 
     w = res.x if res.success else w0
     if not allow_negative:

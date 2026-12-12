@@ -37,12 +37,27 @@ from ._common import (
     _standardize_fit,
 )
 
-__all__ = ["WorldModelConfig", "WorldModelNormaliseResult", "TrajectoryRolloutResult", "SeparableWorldModel", "fit_world_model"]
+__all__ = [
+    "WorldModelConfig",
+    "WorldModelNormaliseResult",
+    "TrajectoryRolloutResult",
+    "SeparableWorldModel",
+    "fit_world_model",
+]
 
 _ARRAY_FIELDS: tuple[tuple[str, str], ...] = (
-    ("bg_offset", "_bg_offset"), ("gammas", "_gammas"), ("z_mu", "_z_mu"), ("z_sd", "_z_sd"),
-    ("W", "_W"), ("W_inv", "_W_inv"), ("coef_cal", "_coef_cal"), ("coef_met", "_coef_met"),
-    ("intercept", "_intercept"), ("x_mu", "_x_mu"), ("x_sd", "_x_sd"), ("phi", "_phi"),
+    ("bg_offset", "_bg_offset"),
+    ("gammas", "_gammas"),
+    ("z_mu", "_z_mu"),
+    ("z_sd", "_z_sd"),
+    ("W", "_W"),
+    ("W_inv", "_W_inv"),
+    ("coef_cal", "_coef_cal"),
+    ("coef_met", "_coef_met"),
+    ("intercept", "_intercept"),
+    ("x_mu", "_x_mu"),
+    ("x_sd", "_x_sd"),
+    ("phi", "_phi"),
     ("train_resid_centered", "_train_resid_centered"),
 )
 
@@ -88,7 +103,11 @@ class WorldModelNormaliseResult:
 
     def to_normet_frame(self, species: str | Sequence[str] | None = None) -> pd.DataFrame:
         """Return ``observed/normalised/factual`` frame (unprefixed for 1 species, prefixed for multi-species)."""
-        selected = list(self.species) if species is None else ([species] if isinstance(species, str) else [str(s) for s in species])
+        selected = (
+            list(self.species)
+            if species is None
+            else ([species] if isinstance(species, str) else [str(s) for s in species])
+        )
         missing = [s for s in selected if s not in self.species]
         if missing:
             raise KeyError(f"Species {missing} not found in {self.species}.")
@@ -96,15 +115,31 @@ class WorldModelNormaliseResult:
             return self._one_species_frame(selected[0])
         out = pd.DataFrame(index=self.df.index)
         for sp in selected:
-            for c in [*(f"{sp}_{p}" for p in ("observed", "normalised", "factual") if f"{sp}_{p}" in self.df.columns), *(c for c in self.df.columns if c.startswith(f"{sp}_q") and c[len(sp) + 2 :].isdigit())]:
+            for c in [
+                *(
+                    f"{sp}_{p}"
+                    for p in ("observed", "normalised", "factual")
+                    if f"{sp}_{p}" in self.df.columns
+                ),
+                *(
+                    c
+                    for c in self.df.columns
+                    if c.startswith(f"{sp}_q") and c[len(sp) + 2 :].isdigit()
+                ),
+            ]:
                 out[c] = self.df[c]
         return out
 
     def _one_species_frame(self, sp: str) -> pd.DataFrame:
         if len(self.species) == 1 and "normalised" in self.df.columns:
             cols = [c for c in ("observed", "normalised", "factual") if c in self.df.columns]
-            return self.df[[*cols, *(c for c in self.df.columns if c.startswith("q") and c[1:].isdigit())]].copy()
-        out = pd.DataFrame({p: self.df[f"{sp}_{p}"] for p in ("observed", "normalised", "factual")}, index=self.df.index)
+            return self.df[
+                [*cols, *(c for c in self.df.columns if c.startswith("q") and c[1:].isdigit())]
+            ].copy()
+        out = pd.DataFrame(
+            {p: self.df[f"{sp}_{p}"] for p in ("observed", "normalised", "factual")},
+            index=self.df.index,
+        )
         for c in self.df.columns:
             if c.startswith(f"{sp}_q"):
                 out[c[len(sp) + 1 :]] = self.df[c]
@@ -152,7 +187,11 @@ def _met_state_serde(state: dict[str, Any], *, encode: bool) -> dict[str, Any]:
         gs = state["gam_state"]
         a_mu, a_sd = np.asarray(gs["mu"], dtype=float), np.asarray(gs["sd"], dtype=float)
         ks = [np.asarray(k, dtype=float) for k in gs["knots"]]
-        out["gam_state"] = {"mu": a_mu.tolist(), "sd": a_sd.tolist(), "knots": [k.tolist() for k in ks]} if encode else {"mu": a_mu, "sd": a_sd, "knots": ks}
+        out["gam_state"] = (
+            {"mu": a_mu.tolist(), "sd": a_sd.tolist(), "knots": [k.tolist() for k in ks]}
+            if encode
+            else {"mu": a_mu, "sd": a_sd, "knots": ks}
+        )
     return out
 
 
@@ -162,8 +201,10 @@ def _calendar_basis_serde(state: dict[str, Any] | None, *, encode: bool) -> dict
     t0 = state.get("t0")
     return {
         "t0": None if t0 is None else (str(pd.Timestamp(t0)) if encode else pd.Timestamp(t0)),
-        "span_sec": float(state["span_sec"]), "span_days": float(state["span_days"]),
-        "n_harmonics": int(state["n_harmonics"]), "n_cols": int(state["n_cols"]),
+        "span_sec": float(state["span_sec"]),
+        "span_days": float(state["span_days"]),
+        "n_harmonics": int(state["n_harmonics"]),
+        "n_cols": int(state["n_cols"]),
     }
 
 
@@ -178,18 +219,53 @@ class SeparableWorldModel:
     """Bijective separable latent atmospheric world model."""
 
     def __init__(self, config: WorldModelConfig | None = None, **kwargs: Any) -> None:
-        self.config = WorldModelConfig(**kwargs) if config is None else (WorldModelConfig(**{**config.__dict__, **kwargs}) if kwargs else config)
-        for attr, allowed in (("backend", ("separable", "torch")), ("met_head", ("gam", "linear", "poly", "tree")), ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp"))):
+        self.config = (
+            WorldModelConfig(**kwargs)
+            if config is None
+            else (WorldModelConfig(**{**config.__dict__, **kwargs}) if kwargs else config)
+        )
+        for attr, allowed in (
+            ("backend", ("separable", "torch")),
+            ("met_head", ("gam", "linear", "poly", "tree")),
+            ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp")),
+        ):
             if getattr(self.config, attr) not in allowed:
-                raise ValueError(f"{attr} must be one of {allowed}, got {getattr(self.config, attr)!r}.")
+                raise ValueError(
+                    f"{attr} must be one of {allowed}, got {getattr(self.config, attr)!r}."
+                )
         e1, e2 = np.empty(0, dtype=float), np.empty((0, 0), dtype=float)
         self._species: list[str] = []
         self._met_cols: list[str] = []
-        self._coord_order, self._n_cal, self._torch_device, self._last_decode_clamp_fraction, self._is_fitted = "warp_then_mix", 0, "cpu", 0.0, False
-        self._bg_offset, self._gammas, self._z_mu, self._z_sd = e1.copy(), e1.copy(), e1.copy(), e1.copy()
-        self._intercept, self._x_mu, self._x_sd, self._phi = e1.copy(), e1.copy(), e1.copy(), e1.copy()
+        (
+            self._coord_order,
+            self._n_cal,
+            self._torch_device,
+            self._last_decode_clamp_fraction,
+            self._is_fitted,
+        ) = "warp_then_mix", 0, "cpu", 0.0, False
+        self._bg_offset, self._gammas, self._z_mu, self._z_sd = (
+            e1.copy(),
+            e1.copy(),
+            e1.copy(),
+            e1.copy(),
+        )
+        self._intercept, self._x_mu, self._x_sd, self._phi = (
+            e1.copy(),
+            e1.copy(),
+            e1.copy(),
+            e1.copy(),
+        )
         self._tree_met_mean, self._train_met_mean_latent = e1.copy(), e1.copy()
-        self._W, self._W_inv, self._coef_cal, self._coef_met, self._train_resid_centered = e2.copy(), e2.copy(), e2.copy(), e2.copy(), e2.copy()
+        # Declared once: later fits store coefficient vectors of any shape here.
+        self._coef_cal: np.ndarray
+        self._coef_met: np.ndarray
+        self._W, self._W_inv, self._coef_cal, self._coef_met, self._train_resid_centered = (
+            e2.copy(),
+            e2.copy(),
+            e2.copy(),
+            e2.copy(),
+            e2.copy(),
+        )
         self._met_design_state: dict[str, Any] = {}
         self._cal_stats: tuple[np.ndarray, np.ndarray] = (e1.copy(), e1.copy())
         self._cal_basis: dict[str, Any] | None = None
@@ -204,28 +280,49 @@ class SeparableWorldModel:
     def _sep_loss(self, rc: float, het: float, fvu: float, reg: float = 0.0) -> float:
         return self.config.lambda_rc * rc + self.config.lambda_het * het + 0.10 * fvu + reg
 
-    def _finite_subset(self, df_s: pd.DataFrame, species: Sequence[str], met_cols: Sequence[str]) -> tuple[pd.DataFrame, np.ndarray]:
+    def _finite_subset(
+        self, df_s: pd.DataFrame, species: Sequence[str], met_cols: Sequence[str]
+    ) -> tuple[pd.DataFrame, np.ndarray]:
         Y_raw = df_s[list(species)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
         valid: npt.NDArray[np.bool_] = np.all(np.isfinite(Y_raw), axis=1)
         if met_cols:
-            valid &= np.all(np.isfinite(df_s[list(met_cols)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)), axis=1)
+            valid &= np.all(
+                np.isfinite(
+                    df_s[list(met_cols)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+                ),
+                axis=1,
+            )
         return df_s.loc[valid], Y_raw[valid]
 
     def _calendar_basis(self, index: pd.DatetimeIndex) -> np.ndarray:
-        state = self._cal_basis if self._cal_basis is not None else self._legacy_calendar_basis(index)
+        state = (
+            self._cal_basis if self._cal_basis is not None else self._legacy_calendar_basis(index)
+        )
         return _build_calendar_basis(index, n_harmonics=self.config.n_harmonics, state=state)
 
     def _legacy_calendar_basis(self, index: pd.DatetimeIndex) -> dict[str, Any]:
         state = _calendar_basis_state(index, n_harmonics=self.config.n_harmonics)
         width, k = int(self._n_cal), max(1, int(self.config.n_harmonics))
-        buckets = {_calendar_basis_width(0.0, k): 0, _calendar_basis_width(90.0, k): 1, _calendar_basis_width(180.0, k): 2}
+        buckets = {
+            _calendar_basis_width(0.0, k): 0,
+            _calendar_basis_width(90.0, k): 1,
+            _calendar_basis_width(180.0, k): 2,
+        }
         if width <= 0 or width not in buckets:
             return state
         lvl, sd = buckets[width], float(state["span_days"])
-        return {**state, "span_days": min(sd, 89.0) if lvl == 0 else (min(max(sd, 90.0), 179.0) if lvl == 1 else max(sd, 180.0)), "n_cols": width}
+        return {
+            **state,
+            "span_days": min(sd, 89.0)
+            if lvl == 0
+            else (min(max(sd, 90.0), 179.0) if lvl == 1 else max(sd, 180.0)),
+            "n_cols": width,
+        }
 
     def _apply_power_encode(self, Y: np.ndarray) -> np.ndarray:
-        return np.column_stack([_shifted_power(Y[:, m], float(self._gammas[m])) for m in range(Y.shape[1])])
+        return np.column_stack(
+            [_shifted_power(Y[:, m], float(self._gammas[m])) for m in range(Y.shape[1])]
+        )
 
     def _apply_power_decode(self, Z: np.ndarray) -> np.ndarray:
         Y, clamped = np.empty_like(Z, dtype=float), 0
@@ -244,7 +341,9 @@ class SeparableWorldModel:
     def _add_bg(self, Y_exc: np.ndarray) -> np.ndarray:
         return Y_exc + self._bg_offset[None, :] if self._has_bg() else Y_exc
 
-    def _resolve_background_offset(self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray) -> np.ndarray:
+    def _resolve_background_offset(
+        self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
+    ) -> np.ndarray:
         """Resolve per-species regional background offset ``C_bg`` (0 when disabled)."""
         n, m_dim = Y.shape
         spec, bg = self.config.background, np.zeros(m_dim, dtype=float)
@@ -253,13 +352,24 @@ class SeparableWorldModel:
         q = float(self.config.bg_quantile)
         if not (0.0 <= q < 0.5):
             raise ValueError(f"`bg_quantile` must lie in [0, 0.5), got {q!r}.")
-        has_auto = spec == "auto" or (isinstance(spec, Mapping) and any(v == "auto" for v in spec.values()))
+        has_auto = spec == "auto" or (
+            isinstance(spec, Mapping) and any(v == "auto" for v in spec.values())
+        )
         proj: _FoldProjector | None = (
-            _build_fold_projector(X_cal, X_met, X_met_raw, _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6))
+            _build_fold_projector(
+                X_cal,
+                X_met,
+                X_met_raw,
+                _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6),
+            )
             if (has_auto and X_met.shape[1] > 0)
             else None
         )
-        g_cands = (float(self.config.fixed_gamma),) if self.config.fixed_gamma is not None else (0.0, 0.25, 0.5, 1.0)
+        g_cands = (
+            (float(self.config.fixed_gamma),)
+            if self.config.fixed_gamma is not None
+            else (0.0, 0.25, 0.5, 1.0)
+        )
         for j, sp in enumerate(self._species):
             sp_spec: Any = spec.get(sp, 0.0) if isinstance(spec, Mapping) else spec
             if sp_spec is None:
@@ -280,12 +390,18 @@ class SeparableWorldModel:
                 for b_try in np.linspace(0.0, hi_bg, 7, dtype=float):
                     y_exc = np.maximum(yj - float(b_try), 0.0)
                     for g_try in g_cands:
-                        loss = self._sep_loss(*_fast_oof_separability_proj(_standardize_fit(_shifted_power(y_exc, g_try)[:, None])[0], proj))
+                        loss = self._sep_loss(
+                            *_fast_oof_separability_proj(
+                                _standardize_fit(_shifted_power(y_exc, g_try)[:, None])[0], proj
+                            )
+                        )
                         if loss < best_l:
                             best_l, best_b = loss, float(b_try)
                 bg[j] = best_b
             else:
-                raise ValueError(f"`background` must be None, float, 'quantile', 'auto', or a species mapping; got {sp_spec!r}.")
+                raise ValueError(
+                    f"`background` must be None, float, 'quantile', 'auto', or a species mapping; got {sp_spec!r}."
+                )
         return bg
 
     def encode(self, Y: np.ndarray | pd.DataFrame) -> np.ndarray:
@@ -294,8 +410,12 @@ class SeparableWorldModel:
         Y_arr = np.asarray(Y, dtype=float)
         Y_exc = self._subtract_bg(Y_arr[:, None] if Y_arr.ndim == 1 else Y_arr)
         if self.config.backend != "torch" and self._coord_order == "mix_then_warp":
-            return (self._apply_power_encode(Y_exc @ self._W.T) - self._z_mu[None, :]) / self._z_sd[None, :]
-        return ((self._apply_power_encode(Y_exc) - self._z_mu[None, :]) / self._z_sd[None, :]) @ self._W.T
+            return (self._apply_power_encode(Y_exc @ self._W.T) - self._z_mu[None, :]) / self._z_sd[
+                None, :
+            ]
+        return (
+            (self._apply_power_encode(Y_exc) - self._z_mu[None, :]) / self._z_sd[None, :]
+        ) @ self._W.T
 
     def decode(self, S: np.ndarray) -> np.ndarray:
         """Map latent coordinates ``(N, M)`` inversely back to physical concentrations."""
@@ -303,11 +423,20 @@ class SeparableWorldModel:
         S_arr = np.asarray(S, dtype=float)
         S_arr = S_arr[:, None] if S_arr.ndim == 1 else S_arr
         if self.config.backend != "torch" and self._coord_order == "mix_then_warp":
-            return self._add_bg(self._apply_power_decode(S_arr * self._z_sd[None, :] + self._z_mu[None, :]) @ self._W_inv.T)
-        return self._add_bg(self._apply_power_decode((S_arr @ self._W_inv.T) * self._z_sd[None, :] + self._z_mu[None, :]))
+            return self._add_bg(
+                self._apply_power_decode(S_arr * self._z_sd[None, :] + self._z_mu[None, :])
+                @ self._W_inv.T
+            )
+        return self._add_bg(
+            self._apply_power_decode(
+                (S_arr @ self._W_inv.T) * self._z_sd[None, :] + self._z_mu[None, :]
+            )
+        )
 
     @staticmethod
-    def _augment_met_physics(df: pd.DataFrame, met_cols: Sequence[str]) -> tuple[pd.DataFrame, list[str]]:
+    def _augment_met_physics(
+        df: pd.DataFrame, met_cols: Sequence[str]
+    ) -> tuple[pd.DataFrame, list[str]]:
         cols, col_set, extra = list(met_cols), set(met_cols), {}
 
         def _num(c: str) -> np.ndarray:
@@ -329,31 +458,61 @@ class SeparableWorldModel:
             cols.append(k)
         return df_aug, cols
 
-    def _build_met_features(self, df: pd.DataFrame, *, fit_state: bool) -> tuple[np.ndarray, np.ndarray]:
-        df_use, cols_use = self._augment_met_physics(df, self._met_cols) if (self.config.met_interactions and self._met_cols) else (df, list(self._met_cols))
-        X_raw = df_use[cols_use].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float) if cols_use else np.empty((len(df_use), 0), dtype=float)
+    def _build_met_features(
+        self, df: pd.DataFrame, *, fit_state: bool
+    ) -> tuple[np.ndarray, np.ndarray]:
+        df_use, cols_use = (
+            self._augment_met_physics(df, self._met_cols)
+            if (self.config.met_interactions and self._met_cols)
+            else (df, list(self._met_cols))
+        )
+        X_raw = (
+            df_use[cols_use].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+            if cols_use
+            else np.empty((len(df_use), 0), dtype=float)
+        )
         if fit_state:
             X_des, self._met_design_state = _build_met_design(
-                df_use, cols_use, met_head="gam" if self.config.met_head == "tree" else self.config.met_head,
-                degree=self.config.met_degree, n_knots=self.config.n_knots,
+                df_use,
+                cols_use,
+                met_head="gam" if self.config.met_head == "tree" else self.config.met_head,
+                degree=self.config.met_degree,
+                n_knots=self.config.n_knots,
             )
             return X_des, X_raw
         return _build_met_design(df_use, cols_use, state=self._met_design_state)[0], X_raw
 
-    def _predict_latent_components(self, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def _predict_latent_components(
+        self, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
         if self.config.backend == "torch":
             return self._predict_latent_torch(X_cal, X_met)
         if self.config.met_head == "tree" and self._tree_model is not None:
-            base_cal = _standardize_apply(X_cal, *self._cal_stats) @ self._coef_cal + self._intercept[None, :]
+            base_cal = (
+                _standardize_apply(X_cal, *self._cal_stats) @ self._coef_cal
+                + self._intercept[None, :]
+            )
             if X_met_raw is not None and X_met_raw.shape[1] > 0:
-                preds = np.asarray(self._tree_model.predict(np.nan_to_num(X_met_raw, nan=0.0)), dtype=float)
-                return base_cal, (preds[:, None] if preds.ndim == 1 else preds) - self._tree_met_mean[None, :]
+                preds = np.asarray(
+                    self._tree_model.predict(np.nan_to_num(X_met_raw, nan=0.0)), dtype=float
+                )
+                return base_cal, (
+                    preds[:, None] if preds.ndim == 1 else preds
+                ) - self._tree_met_mean[None, :]
             return base_cal, np.zeros_like(base_cal)
-        X_std = _standardize_apply(np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal, self._x_mu, self._x_sd)
+        X_std = _standardize_apply(
+            np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal, self._x_mu, self._x_sd
+        )
         base_cal = X_std[:, : self._n_cal] @ self._coef_cal + self._intercept[None, :]
-        return base_cal, (X_std[:, self._n_cal :] @ self._coef_met if X_met.shape[1] > 0 else np.zeros_like(base_cal))
+        return base_cal, (
+            X_std[:, self._n_cal :] @ self._coef_met
+            if X_met.shape[1] > 0
+            else np.zeros_like(base_cal)
+        )
 
-    def fit(self, df: pd.DataFrame, target_cols: str | Sequence[str], met_cols: Sequence[str]) -> SeparableWorldModel:
+    def fit(
+        self, df: pd.DataFrame, target_cols: str | Sequence[str], met_cols: Sequence[str]
+    ) -> SeparableWorldModel:
         """Fit bijective separable coordinate map and additive action dynamics."""
         df_s = _ensure_datetime_frame(df)
         tcols = [target_cols] if isinstance(target_cols, str) else list(target_cols)
@@ -405,23 +564,43 @@ class SeparableWorldModel:
             xm = np.nan_to_num(X_met_raw, nan=0.0)
             sst_b = float(np.sum((base_tr - np.mean(base_tr, axis=0, keepdims=True)) ** 2))
             if sst_b > 1e-12:
-                base_met_r2 = float(max(0.0, 1.0 - float(np.sum((base_tr - _ridge_predict(xm, *_ridge_fit(xm, base_tr, alpha=1.0))) ** 2)) / sst_b))
+                base_met_r2 = float(
+                    max(
+                        0.0,
+                        1.0
+                        - float(
+                            np.sum(
+                                (base_tr - _ridge_predict(xm, *_ridge_fit(xm, base_tr, alpha=1.0)))
+                                ** 2
+                            )
+                        )
+                        / sst_b,
+                    )
+                )
 
         self.fit_metadata_ = {
-            "n_train": int(n), "backend": self.config.backend, "met_head": self.config.met_head,
-            "coordinate_order": self._coord_order, "gammas": [float(g) for g in self._gammas],
-            "bg_offset": [float(b) for b in self._bg_offset], "latent_phi1": [float(p) for p in phis],
+            "n_train": int(n),
+            "backend": self.config.backend,
+            "met_head": self.config.met_head,
+            "coordinate_order": self._coord_order,
+            "gammas": [float(g) for g in self._gammas],
+            "bg_offset": [float(b) for b in self._bg_offset],
+            "latent_phi1": [float(p) for p in phis],
             "base_met_collinearity_r2": base_met_r2,
         }
         return self
 
-    def _optimize_single_gammas(self, Y: np.ndarray, proj: _FoldProjector, *, has_met: bool) -> np.ndarray:
+    def _optimize_single_gammas(
+        self, Y: np.ndarray, proj: _FoldProjector, *, has_met: bool
+    ) -> np.ndarray:
         from scipy.optimize import minimize_scalar
 
         m_dim = Y.shape[1]
         if self.config.fixed_gamma is not None:
             fg = float(self.config.fixed_gamma)
-            return np.array([fg if float(np.min(Y[:, j])) >= -1e-9 else 1.0 for j in range(m_dim)], dtype=float)
+            return np.array(
+                [fg if float(np.min(Y[:, j])) >= -1e-9 else 1.0 for j in range(m_dim)], dtype=float
+            )
         gammas = np.ones(m_dim, dtype=float)
         if not has_met:
             return gammas
@@ -432,44 +611,79 @@ class SeparableWorldModel:
                 continue
 
             def _loss_g(g: float, col: np.ndarray = yj) -> float:
-                return self._sep_loss(*_fast_oof_separability_proj(_standardize_fit(_shifted_power(col, g)[:, None])[0], proj))
+                return self._sep_loss(
+                    *_fast_oof_separability_proj(
+                        _standardize_fit(_shifted_power(col, g)[:, None])[0], proj
+                    )
+                )
 
             scores = [_loss_g(g) for g in gamma_grid]
             best_idx = int(np.argmin(scores))
             best_g = gamma_grid[best_idx]
             lo_b, hi_b = max(0.0, best_g - 0.25), min(1.0, best_g + 0.25)
             if hi_b > lo_b + 1e-6:
-                opt = minimize_scalar(_loss_g, bounds=(lo_b, hi_b), method="bounded", options={"maxiter": 10})
+                opt = minimize_scalar(
+                    _loss_g, bounds=(lo_b, hi_b), method="bounded", options={"maxiter": 10}
+                )
                 if opt.success and float(opt.fun) < scores[best_idx] - 1e-4:
                     best_g = float(opt.x)
             gammas[j] = float(best_g)
         return gammas
 
-    def _fit_separable_numpy(self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray) -> None:
+    def _fit_separable_numpy(
+        self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
+    ) -> None:
         from scipy.optimize import minimize
 
         n, m_dim = Y.shape
-        proj = _build_fold_projector(X_cal, X_met, X_met_raw, _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6))
-        has_met, order_cfg, best_loss = bool(X_met.shape[1] > 0), self.config.coordinate_order, float("inf")
+        proj = _build_fold_projector(
+            X_cal, X_met, X_met_raw, _day_interleaved_folds(n, block_len=24, n_splits=3, embargo=6)
+        )
+        has_met, order_cfg, best_loss = (
+            bool(X_met.shape[1] > 0),
+            self.config.coordinate_order,
+            float("inf"),
+        )
         best_state: tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
         if order_cfg in ("auto", "warp_then_mix") or m_dim == 1 or not self.config.learn_mixing:
             gammas_w = self._optimize_single_gammas(Y, proj, has_met=has_met)
-            Zn_w, z_mu_w, z_sd_w = _standardize_fit(np.column_stack([_shifted_power(Y[:, j], float(gammas_w[j])) for j in range(m_dim)]))
+            Zn_w, z_mu_w, z_sd_w = _standardize_fit(
+                np.column_stack([_shifted_power(Y[:, j], float(gammas_w[j])) for j in range(m_dim)])
+            )
             if m_dim >= 2 and self.config.learn_mixing and has_met:
+
                 def _loss_wtm(theta: np.ndarray) -> float:
                     t_c = np.clip(theta, -3.0, 3.0)
-                    return self._sep_loss(*_fast_oof_separability_proj(Zn_w @ _lu_matrix(t_c, m_dim).T, proj), reg=self.config.lambda_reg * float(np.sum(t_c**2)))
+                    return self._sep_loss(
+                        *_fast_oof_separability_proj(Zn_w @ _lu_matrix(t_c, m_dim).T, proj),
+                        reg=self.config.lambda_reg * float(np.sum(t_c**2)),
+                    )
 
                 theta0 = np.zeros(m_dim * (m_dim - 1), dtype=float)
                 l0 = _loss_wtm(theta0)
-                res = minimize(_loss_wtm, theta0, method="Powell", options={"maxfev": 25 * m_dim, "ftol": 1e-4})
-                W_w, loss_wtm = _lu_matrix(np.clip(res.x, -3.0, 3.0) if float(res.fun) < l0 else theta0, m_dim), float(min(l0, res.fun))
+                res = minimize(
+                    _loss_wtm, theta0, method="Powell", options={"maxfev": 25 * m_dim, "ftol": 1e-4}
+                )
+                W_w, loss_wtm = (
+                    _lu_matrix(np.clip(res.x, -3.0, 3.0) if float(res.fun) < l0 else theta0, m_dim),
+                    float(min(l0, res.fun)),
+                )
             else:
-                W_w, loss_wtm = np.eye(m_dim, dtype=float), self._sep_loss(*_fast_oof_separability_proj(Zn_w, proj))
+                W_w, loss_wtm = (
+                    np.eye(m_dim, dtype=float),
+                    self._sep_loss(*_fast_oof_separability_proj(Zn_w, proj)),
+                )
             best_loss, best_state = loss_wtm, ("warp_then_mix", gammas_w, z_mu_w, z_sd_w, W_w)
 
-        if order_cfg in ("auto", "mix_then_warp") and m_dim >= 2 and self.config.learn_mixing and self.config.fixed_gamma is None and has_met and float(np.min(Y)) >= -1e-9:
+        if (
+            order_cfg in ("auto", "mix_then_warp")
+            and m_dim >= 2
+            and self.config.learn_mixing
+            and self.config.fixed_gamma is None
+            and has_met
+            and float(np.min(Y)) >= -1e-9
+        ):
             n_params = m_dim * (m_dim - 1)
 
             def _eval_mtw(theta: np.ndarray) -> tuple[float, np.ndarray]:
@@ -481,52 +695,92 @@ class SeparableWorldModel:
                     best_lj, best_col = float("inf"), C[:, j]
                     for gc in (1.0, 0.5, 0.0):
                         col_p = _shifted_power(C[:, j], gc)[:, None]
-                        lj = self._sep_loss(*_fast_oof_separability_proj(_standardize_fit(col_p)[0], proj))
+                        lj = self._sep_loss(
+                            *_fast_oof_separability_proj(_standardize_fit(col_p)[0], proj)
+                        )
                         if lj < best_lj:
                             best_lj, best_col = lj, col_p[:, 0]
                     Z_m[:, j] = best_col
-                return float(self._sep_loss(*_fast_oof_separability_proj(_standardize_fit(Z_m)[0], proj), reg=self.config.lambda_reg * float(np.sum(t_pos**2)))), W
+                return float(
+                    self._sep_loss(
+                        *_fast_oof_separability_proj(_standardize_fit(Z_m)[0], proj),
+                        reg=self.config.lambda_reg * float(np.sum(t_pos**2)),
+                    )
+                ), W
 
             loss_z, W_z = _eval_mtw(np.zeros(n_params, dtype=float))
-            res_m = minimize(lambda th: _eval_mtw(th)[0], np.full(n_params, 0.25), method="Powell", options={"maxfev": 20 * m_dim, "ftol": 1e-4})
+            res_m = minimize(
+                lambda th: _eval_mtw(th)[0],
+                np.full(n_params, 0.25),
+                method="Powell",
+                options={"maxfev": 20 * m_dim, "ftol": 1e-4},
+            )
             loss_opt, W_opt = _eval_mtw(res_m.x)
             loss_mtw, W_m = (loss_opt, W_opt) if loss_opt < loss_z else (loss_z, W_z)
             if order_cfg == "mix_then_warp" or loss_mtw < best_loss - 1e-4:
                 C_best = np.maximum(Y, 0.0) @ W_m.T
                 g_ref = self._optimize_single_gammas(C_best, proj, has_met=has_met)
-                _, z_mu_m, z_sd_m = _standardize_fit(np.column_stack([_shifted_power(C_best[:, j], float(g_ref[j])) for j in range(m_dim)]))
+                _, z_mu_m, z_sd_m = _standardize_fit(
+                    np.column_stack(
+                        [_shifted_power(C_best[:, j], float(g_ref[j])) for j in range(m_dim)]
+                    )
+                )
                 best_state, best_loss = ("mix_then_warp", g_ref, z_mu_m, z_sd_m, W_m), loss_mtw
 
         assert best_state is not None
         self._coord_order, self._gammas, self._z_mu, self._z_sd, W_f = best_state
         cond_w = float(np.linalg.cond(W_f)) if W_f.size > 0 else 1.0
         if not np.isfinite(cond_w) or cond_w > 1e6:
-            warnings.warn(f"World-model mixing matrix W is ill-conditioned (cond={cond_w:.3g}); falling back to identity.", RuntimeWarning, stacklevel=2)
+            warnings.warn(
+                f"World-model mixing matrix W is ill-conditioned (cond={cond_w:.3g}); falling back to identity.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             W_f, cond_w = np.eye(W_f.shape[0], dtype=float), 1.0
         self._W, self._w_cond, self._W_inv = W_f, cond_w, np.linalg.inv(W_f)
 
         S = (
             (self._apply_power_encode(Y @ self._W.T) - self._z_mu[None, :]) / self._z_sd[None, :]
             if self._coord_order == "mix_then_warp"
-            else ((self._apply_power_encode(Y) - self._z_mu[None, :]) / self._z_sd[None, :]) @ self._W.T
+            else ((self._apply_power_encode(Y) - self._z_mu[None, :]) / self._z_sd[None, :])
+            @ self._W.T
         )
         if self.config.met_head == "tree":
             self._fit_tree_action_head(S, X_cal, X_met_raw)
         else:
-            coef, y_mu, x_mu, x_sd, _ = _ridge_cv_fit(np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal, S, alphas=self.config.alphas)
-            self._coef_cal, self._coef_met, self._intercept, self._x_mu, self._x_sd = coef[: self._n_cal], coef[self._n_cal :], y_mu, x_mu, x_sd
+            coef, y_mu, x_mu, x_sd, _ = _ridge_cv_fit(
+                np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal,
+                S,
+                alphas=self.config.alphas,
+            )
+            self._coef_cal, self._coef_met, self._intercept, self._x_mu, self._x_sd = (
+                coef[: self._n_cal],
+                coef[self._n_cal :],
+                y_mu,
+                x_mu,
+                x_sd,
+            )
 
-    def _fit_tree_action_head(self, S: np.ndarray, X_cal: np.ndarray, X_met_raw: np.ndarray) -> None:
+    def _fit_tree_action_head(
+        self, S: np.ndarray, X_cal: np.ndarray, X_met_raw: np.ndarray
+    ) -> None:
         from sklearn.ensemble import ExtraTreesRegressor
 
         _, cal_mu, cal_sd = _standardize_fit(X_cal)
         self._cal_stats = (cal_mu, cal_sd)
         c_coef, c_int, _, _ = _ridge_fit(X_cal, S, alpha=1.0)
         if X_met_raw.shape[1] == 0:
-            self._coef_cal, self._intercept, self._tree_model, self._tree_met_mean = c_coef, c_int, None, np.zeros(S.shape[1], dtype=float)
+            self._coef_cal, self._intercept, self._tree_model, self._tree_met_mean = (
+                c_coef,
+                c_int,
+                None,
+                np.zeros(S.shape[1], dtype=float),
+            )
             return
         X_clean = np.nan_to_num(X_met_raw, nan=0.0)
-        et = ExtraTreesRegressor(n_estimators=60, min_samples_leaf=5, random_state=self.config.seed, n_jobs=1)
+        et = ExtraTreesRegressor(
+            n_estimators=60, min_samples_leaf=5, random_state=self.config.seed, n_jobs=1
+        )
 
         def _fit_et(resid: np.ndarray) -> np.ndarray:
             et.fit(X_clean, resid if S.shape[1] > 1 else resid[:, 0])
@@ -534,9 +788,16 @@ class SeparableWorldModel:
             return g[:, None] if g.ndim == 1 else g
 
         g0 = _fit_et(S - _ridge_predict(X_cal, c_coef, c_int, cal_mu, cal_sd))
-        c_coef, c_int, _, _ = _ridge_fit(X_cal, S - (g0 - np.mean(g0, axis=0, keepdims=True)), alpha=1.0)
+        c_coef, c_int, _, _ = _ridge_fit(
+            X_cal, S - (g0 - np.mean(g0, axis=0, keepdims=True)), alpha=1.0
+        )
         g1 = _fit_et(S - _ridge_predict(X_cal, c_coef, c_int, cal_mu, cal_sd))
-        self._coef_cal, self._intercept, self._tree_model, self._tree_met_mean = c_coef, c_int, et, np.mean(g1, axis=0)
+        self._coef_cal, self._intercept, self._tree_model, self._tree_met_mean = (
+            c_coef,
+            c_int,
+            et,
+            np.mean(g1, axis=0),
+        )
 
     def _fit_torch(self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray) -> None:
         from ..utils._omp import import_torch
@@ -545,35 +806,80 @@ class SeparableWorldModel:
         import torch.nn as nn
 
         torch.manual_seed(self.config.seed)
-        np.random.seed(self.config.seed)
         dev_req = str(self.config.device).lower()
-        dev = ("cuda" if torch.cuda.is_available() else ("mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu")) if dev_req == "auto" else dev_req
+        dev = (
+            (
+                "cuda"
+                if torch.cuda.is_available()
+                else (
+                    "mps"
+                    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+                    else "cpu"
+                )
+            )
+            if dev_req == "auto"
+            else dev_req
+        )
         self._torch_device = dev
 
         n, m_dim = Y.shape
         can_power = np.array([float(np.min(Y[:, j])) >= -1e-9 for j in range(m_dim)], dtype=bool)
-        init_g = np.clip(float(self.config.fixed_gamma), 1e-3, 1.0 - 1e-3) if self.config.fixed_gamma is not None else 0.5
-        _, self._z_mu, self._z_sd = _standardize_fit(np.column_stack([_shifted_power(Y[:, j], init_g if can_power[j] else 1.0) for j in range(m_dim)]))
+        init_g = (
+            np.clip(float(self.config.fixed_gamma), 1e-3, 1.0 - 1e-3)
+            if self.config.fixed_gamma is not None
+            else 0.5
+        )
+        _, self._z_mu, self._z_sd = _standardize_fit(
+            np.column_stack(
+                [_shifted_power(Y[:, j], init_g if can_power[j] else 1.0) for j in range(m_dim)]
+            )
+        )
         Zc_np, cal_mu, cal_sd = _standardize_fit(X_cal)
         self._cal_stats = (cal_mu, cal_sd)
 
         def _t(a: np.ndarray, dt: Any = torch.float32) -> Any:
             return torch.tensor(a, dtype=dt, device=dev)
 
-        t_Y, t_C, t_can_pow, t_z_mu, t_z_sd = _t(Y), _t(Zc_np), _t(can_power, torch.bool), _t(self._z_mu), _t(self._z_sd)
-        t_W = _t(X_met) if X_met.shape[1] > 0 else torch.empty((n, 0), dtype=torch.float32, device=dev)
+        t_Y, t_C, t_can_pow, t_z_mu, t_z_sd = (
+            _t(Y),
+            _t(Zc_np),
+            _t(can_power, torch.bool),
+            _t(self._z_mu),
+            _t(self._z_sd),
+        )
+        t_W = (
+            _t(X_met)
+            if X_met.shape[1] > 0
+            else torch.empty((n, 0), dtype=torch.float32, device=dev)
+        )
         hidden, n_cal, n_met = int(self.config.torch_hidden), Zc_np.shape[1], X_met.shape[1]
-        learn_mix, train_gamma = bool(m_dim >= 2 and self.config.learn_mixing and n_met > 0), self.config.fixed_gamma is None
+        learn_mix, train_gamma = (
+            bool(m_dim >= 2 and self.config.learn_mixing and n_met > 0),
+            self.config.fixed_gamma is None,
+        )
 
         class _SeparableNet(nn.Module):
             def __init__(self) -> None:
                 super().__init__()
-                self.theta_g = nn.Parameter(torch.full((m_dim,), float(np.log(init_g / (1.0 - init_g))), dtype=torch.float32), requires_grad=train_gamma)
+                self.theta_g = nn.Parameter(
+                    torch.full(
+                        (m_dim,), float(np.log(init_g / (1.0 - init_g))), dtype=torch.float32
+                    ),
+                    requires_grad=train_gamma,
+                )
                 n_tri = (m_dim * (m_dim - 1)) // 2
-                self.theta_l = nn.Parameter(torch.zeros(n_tri, dtype=torch.float32), requires_grad=learn_mix)
-                self.theta_u = nn.Parameter(torch.zeros(n_tri, dtype=torch.float32), requires_grad=learn_mix)
+                self.theta_l = nn.Parameter(
+                    torch.zeros(n_tri, dtype=torch.float32), requires_grad=learn_mix
+                )
+                self.theta_u = nn.Parameter(
+                    torch.zeros(n_tri, dtype=torch.float32), requires_grad=learn_mix
+                )
                 self.cal_head = nn.Linear(n_cal, m_dim)
-                self.met_net: nn.Module | None = nn.Sequential(nn.Linear(n_met, hidden), nn.SiLU(), nn.Linear(hidden, m_dim)) if n_met > 0 else None
+                self.met_net: nn.Module | None = (
+                    nn.Sequential(nn.Linear(n_met, hidden), nn.SiLU(), nn.Linear(hidden, m_dim))
+                    if n_met > 0
+                    else None
+                )
 
             def gammas_tensor(self) -> Any:
                 g = torch.sigmoid(self.theta_g)
@@ -594,8 +900,15 @@ class SeparableWorldModel:
             def encode_t(self, y_t: Any) -> Any:
                 g, x = self.gammas_tensor()[None, :], torch.clamp(y_t, min=0.0) + 1.0
                 log_x, small = torch.log(x), torch.abs(g) < 1e-4
-                pow_y = torch.where(small, log_x * (1.0 + 0.5 * g * log_x), (torch.pow(x, g) - 1.0) / torch.where(small, torch.ones_like(g), g))
-                return ((torch.where(t_can_pow[None, :], pow_y, y_t) - t_z_mu[None, :]) / t_z_sd[None, :]) @ self.mix_matrix().t()
+                pow_y = torch.where(
+                    small,
+                    log_x * (1.0 + 0.5 * g * log_x),
+                    (torch.pow(x, g) - 1.0) / torch.where(small, torch.ones_like(g), g),
+                )
+                return (
+                    (torch.where(t_can_pow[None, :], pow_y, y_t) - t_z_mu[None, :])
+                    / t_z_sd[None, :]
+                ) @ self.mix_matrix().t()
 
             def forward_actions(self, c_t: Any, w_t: Any) -> tuple[Any, Any]:
                 base = self.cal_head(c_t)
@@ -607,13 +920,21 @@ class SeparableWorldModel:
         net = _SeparableNet().to(dev)
         n_epochs = max(10, int(self.config.torch_epochs))
         opt = torch.optim.AdamW(net.parameters(), lr=float(self.config.torch_lr), weight_decay=1e-3)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=n_epochs, eta_min=max(float(self.config.torch_lr) * 0.05, 1e-4))
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=n_epochs, eta_min=max(float(self.config.torch_lr) * 0.05, 1e-4)
+        )
 
         def _corr2(A: Any, B: Any) -> Any:
             if B.shape[1] == 0:
                 return torch.tensor(0.0, device=dev)
             Ac, Bc = A - A.mean(dim=0, keepdim=True), B - B.mean(dim=0, keepdim=True)
-            return torch.mean(((Ac / torch.sqrt(torch.sum(Ac * Ac, dim=0, keepdim=True) + 1e-8)).t() @ (Bc / torch.sqrt(torch.sum(Bc * Bc, dim=0, keepdim=True) + 1e-8))) ** 2)
+            return torch.mean(
+                (
+                    (Ac / torch.sqrt(torch.sum(Ac * Ac, dim=0, keepdim=True) + 1e-8)).t()
+                    @ (Bc / torch.sqrt(torch.sum(Bc * Bc, dim=0, keepdim=True) + 1e-8))
+                )
+                ** 2
+            )
 
         net.train()
         for _ in range(n_epochs):
@@ -636,19 +957,34 @@ class SeparableWorldModel:
             self._gammas = net.gammas_tensor().detach().cpu().numpy().astype(float)
             self._W = net.mix_matrix().detach().cpu().numpy().astype(float)
             self._W_inv = np.linalg.inv(self._W)
-            self._train_met_mean_latent = net.met_net(t_W).detach().cpu().numpy().astype(float).mean(axis=0) if (net.met_net is not None and t_W.shape[1] > 0) else np.zeros(m_dim, dtype=float)
+            self._train_met_mean_latent = (
+                net.met_net(t_W).detach().cpu().numpy().astype(float).mean(axis=0)
+                if (net.met_net is not None and t_W.shape[1] > 0)
+                else np.zeros(m_dim, dtype=float)
+            )
         self._torch_net = net
 
-    def _predict_latent_torch(self, X_cal: np.ndarray, X_met: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _predict_latent_torch(
+        self, X_cal: np.ndarray, X_met: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         from ..utils._omp import import_torch
 
         torch = import_torch()
-        t_C = torch.tensor(_standardize_apply(X_cal, *self._cal_stats), dtype=torch.float32, device=self._torch_device)
+        t_C = torch.tensor(
+            _standardize_apply(X_cal, *self._cal_stats),
+            dtype=torch.float32,
+            device=self._torch_device,
+        )
         net = self._torch_net
         with torch.no_grad():
             base = net.cal_head(t_C).detach().cpu().numpy().astype(float)
             m_eff = (
-                net.met_net(torch.tensor(X_met, dtype=torch.float32, device=self._torch_device)).detach().cpu().numpy().astype(float) - self._train_met_mean_latent[None, :]
+                net.met_net(torch.tensor(X_met, dtype=torch.float32, device=self._torch_device))
+                .detach()
+                .cpu()
+                .numpy()
+                .astype(float)
+                - self._train_met_mean_latent[None, :]
                 if (net.met_net is not None and X_met.shape[1] > 0)
                 else np.zeros_like(base)
             )
@@ -657,17 +993,38 @@ class SeparableWorldModel:
     def _factual(self, df: pd.DataFrame) -> np.ndarray:
         self._require_fitted()
         df_s = _ensure_datetime_frame(df)
-        base, met = self._predict_latent_components(self._calendar_basis(pd.DatetimeIndex(df_s.index)), *self._build_met_features(df_s, fit_state=False))
+        base, met = self._predict_latent_components(
+            self._calendar_basis(pd.DatetimeIndex(df_s.index)),
+            *self._build_met_features(df_s, fit_state=False),
+        )
         out = np.array(self.decode(base + met), dtype=float)
         if self._met_cols:
-            out[~np.all(np.isfinite(df_s[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)), axis=1)] = np.nan
+            out[
+                ~np.all(
+                    np.isfinite(
+                        df_s[self._met_cols]
+                        .apply(pd.to_numeric, errors="coerce")
+                        .to_numpy(dtype=float)
+                    ),
+                    axis=1,
+                )
+            ] = np.nan
         return out
 
     def _calendar_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray]:
         index = pd.DatetimeIndex(df_s.index)
-        mu, sd = self._cal_stats if (self.config.met_head == "tree" and self._tree_model is not None) else (self._x_mu[: self._n_cal], self._x_sd[: self._n_cal])
+        mu, sd = (
+            self._cal_stats
+            if (self.config.met_head == "tree" and self._tree_model is not None)
+            else (self._x_mu[: self._n_cal], self._x_sd[: self._n_cal])
+        )
         Z = _standardize_apply(self._calendar_basis(index), mu, sd)
-        return {name: Z[:, cols] @ self._coef_cal[cols] for name, cols in _calendar_basis_groups(self._cal_basis or self._legacy_calendar_basis(index)).items()}
+        return {
+            name: Z[:, cols] @ self._coef_cal[cols]
+            for name, cols in _calendar_basis_groups(
+                self._cal_basis or self._legacy_calendar_basis(index)
+            ).items()
+        }
 
     def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
         cols = self._met_cols
@@ -675,14 +1032,34 @@ class SeparableWorldModel:
             return {}
         state = self._met_design_state
         head = str(state["met_head"])
-        if self.config.met_head == "tree" or (head == "poly" and len(cols) > 1) or (self.config.met_interactions and len(self._augment_met_physics(df_s, cols)[1]) > len(cols)):
+        if (
+            self.config.met_head == "tree"
+            or (head == "poly" and len(cols) > 1)
+            or (
+                self.config.met_interactions
+                and len(self._augment_met_physics(df_s, cols)[1]) > len(cols)
+            )
+        ):
             return None
-        Z = _standardize_apply(self._build_met_features(df_s, fit_state=False)[0], self._x_mu[self._n_cal :], self._x_sd[self._n_cal :])
-        widths = [1 + len(k) for k in state["gam_state"]["knots"]] if head == "gam" else [Z.shape[1] // len(cols)] * len(cols)
+        Z = _standardize_apply(
+            self._build_met_features(df_s, fit_state=False)[0],
+            self._x_mu[self._n_cal :],
+            self._x_sd[self._n_cal :],
+        )
+        widths = (
+            [1 + len(k) for k in state["gam_state"]["knots"]]
+            if head == "gam"
+            else [Z.shape[1] // len(cols)] * len(cols)
+        )
         edges = np.cumsum([0, *widths])
-        return {col: Z[:, edges[j] : edges[j + 1]] @ self._coef_met[edges[j] : edges[j + 1]] for j, col in enumerate(cols)}
+        return {
+            col: Z[:, edges[j] : edges[j + 1]] @ self._coef_met[edges[j] : edges[j + 1]]
+            for j, col in enumerate(cols)
+        }
 
-    def _quadrature_mean(self, anchor: np.ndarray, effect: np.ndarray, n_quad: int = 64) -> np.ndarray:
+    def _quadrature_mean(
+        self, anchor: np.ndarray, effect: np.ndarray, n_quad: int = 64
+    ) -> np.ndarray:
         quad_u = (np.arange(n_quad, dtype=float) + 0.5) / float(n_quad)
         out, valid = np.full(len(anchor), np.nan), np.isfinite(anchor[:, 0])
         if not np.any(valid):
@@ -691,10 +1068,24 @@ class SeparableWorldModel:
         if self._coord_order == "mix_then_warp":
             z_a = anchor * self._z_sd[None, :] + self._z_mu[None, :]
             delta = np.nanquantile((effect * self._z_sd[None, :])[:, 0], quad_u)
-            out[valid] = np.mean(self._apply_power_decode((z_a[valid, 0:1] + delta[None, :]).reshape(-1, 1)).reshape(-1, n_quad) * float(self._W_inv[0, 0]), axis=1) + bg0
+            out[valid] = (
+                np.mean(
+                    self._apply_power_decode(
+                        (z_a[valid, 0:1] + delta[None, :]).reshape(-1, 1)
+                    ).reshape(-1, n_quad)
+                    * float(self._W_inv[0, 0]),
+                    axis=1,
+                )
+                + bg0
+            )
         else:
-            zn_a, delta = anchor @ self._W_inv.T, np.nanquantile((effect @ self._W_inv.T)[:, 0], quad_u)
-            z = (zn_a[valid, 0:1] + delta[None, :]).reshape(-1, 1) * self._z_sd[None, :] + self._z_mu[None, :]
+            zn_a, delta = (
+                anchor @ self._W_inv.T,
+                np.nanquantile((effect @ self._W_inv.T)[:, 0], quad_u),
+            )
+            z = (zn_a[valid, 0:1] + delta[None, :]).reshape(-1, 1) * self._z_sd[
+                None, :
+            ] + self._z_mu[None, :]
             out[valid] = np.mean(self._apply_power_decode(z).reshape(-1, n_quad), axis=1) + bg0
         return out
 
@@ -704,37 +1095,73 @@ class SeparableWorldModel:
         df_v, Y = self._finite_subset(_ensure_datetime_frame(df), self._species, self._met_cols)
         X_met, X_met_raw = self._build_met_features(df_v, fit_state=False)
         S = self.encode(Y)
-        base_lat, met_lat = self._predict_latent_components(self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw)
+        base_lat, met_lat = self._predict_latent_components(
+            self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw
+        )
         S_fact, Y_fact = base_lat + met_lat, self.decode(base_lat + met_lat)
         folds = _day_interleaved_folds(len(df_v), block_len=24, n_splits=3, embargo=6)
         raw_sp, lat_dim = {}, {}
         for j, sp in enumerate(self._species):
-            raw_sp[sp] = counterfactual_separability_audit(Y[:, j], Y_fact[:, j], X_met_raw, folds=folds, nonlinear=nonlinear, met_names=self._met_cols, n_boot=0, seed=self.config.seed)
-            lat_dim[f"latent_{j}"] = counterfactual_separability_audit(S[:, j], S_fact[:, j], X_met_raw, folds=folds, nonlinear=nonlinear, met_names=self._met_cols, n_boot=0, seed=self.config.seed)
+            raw_sp[sp] = counterfactual_separability_audit(
+                Y[:, j],
+                Y_fact[:, j],
+                X_met_raw,
+                folds=folds,
+                nonlinear=nonlinear,
+                met_names=self._met_cols,
+                n_boot=0,
+                seed=self.config.seed,
+            )
+            lat_dim[f"latent_{j}"] = counterfactual_separability_audit(
+                S[:, j],
+                S_fact[:, j],
+                X_met_raw,
+                folds=folds,
+                nonlinear=nonlinear,
+                met_names=self._met_cols,
+                n_boot=0,
+                seed=self.config.seed,
+            )
 
         def _mk(d: Mapping[str, dict[str, Any]], k: str) -> float:
             return float(np.nanmean([v[k] for v in d.values()]))
 
-        raw_rho, lat_rho = _mk(raw_sp, "interaction_rho_lb_raw"), _mk(lat_dim, "interaction_rho_lb_raw")
+        raw_rho, lat_rho = (
+            _mk(raw_sp, "interaction_rho_lb_raw"),
+            _mk(lat_dim, "interaction_rho_lb_raw"),
+        )
         return {
-            "raw_audit": raw_sp, "latent_audit": lat_dim,
+            "raw_audit": raw_sp,
+            "latent_audit": lat_dim,
             "separability_gain": {
-                "mean_rho_lb_raw": raw_rho, "mean_rho_lb_latent": lat_rho,
-                "rho_lb_reduction": float(raw_rho - lat_rho) if np.isfinite(raw_rho) else float("nan"),
-                "mean_rc_raw": _mk(raw_sp, "rc_score_linear"), "mean_rc_latent": _mk(lat_dim, "rc_score_linear"),
-                "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"), "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
+                "mean_rho_lb_raw": raw_rho,
+                "mean_rho_lb_latent": lat_rho,
+                "rho_lb_reduction": float(raw_rho - lat_rho)
+                if np.isfinite(raw_rho)
+                else float("nan"),
+                "mean_rc_raw": _mk(raw_sp, "rc_score_linear"),
+                "mean_rc_latent": _mk(lat_dim, "rc_score_linear"),
+                "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"),
+                "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
             },
         }
 
     def operating_window(
-        self, df: pd.DataFrame, *, horizons: Sequence[int] = (1, 6, 12, 24, 48, 72), max_rc: float = 0.10, max_rho_lb: float = 0.15
+        self,
+        df: pd.DataFrame,
+        *,
+        horizons: Sequence[int] = (1, 6, 12, 24, 48, 72),
+        max_rc: float = 0.10,
+        max_rho_lb: float = 0.15,
     ) -> pd.DataFrame:
         """Audit predictive accuracy and factual separability across rollout lead horizons."""
         self._require_fitted()
         df_v, Yv = self._finite_subset(_ensure_datetime_frame(df), self._species, self._met_cols)
         n = len(df_v)
         X_met, X_met_raw = self._build_met_features(df_v, fit_state=False)
-        base_lat, met_lat = self._predict_latent_components(self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw)
+        base_lat, met_lat = self._predict_latent_components(
+            self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw
+        )
         S_fact = base_lat + met_lat
         R_lat = self.encode(Yv) - S_fact
         rows = []
@@ -742,34 +1169,93 @@ class SeparableWorldModel:
             h = int(h_raw)
             if h < 1 or h >= n - 15:
                 continue
-            yf, yo, Xm_h = self.decode(S_fact[h:] + (self._phi**h)[None, :] * R_lat[:-h])[:, 0], Yv[h:, 0], X_met_raw[h:]
+            yf, yo, Xm_h = (
+                self.decode(S_fact[h:] + (self._phi**h)[None, :] * R_lat[:-h])[:, 0],
+                Yv[h:, 0],
+                X_met_raw[h:],
+            )
             mse, var_y = float(np.mean((yo - yf) ** 2)), float(np.var(yo))
-            audit_h = counterfactual_separability_audit(yo, yf, Xm_h, folds=_day_interleaved_folds(len(yo), block_len=24, n_splits=3, embargo=6), nonlinear=False, met_names=self._met_cols, n_boot=0, seed=self.config.seed) if Xm_h.shape[1] > 0 else {}
-            rc, rho_raw = float(audit_h.get("rc_score_linear", 0.0)), float(audit_h.get("interaction_rho_lb_raw", 0.0))
-            rows.append({
-                "horizon": h, "n_obs": len(yo), "rmse": float(np.sqrt(mse)),
-                "r2": float(1.0 - mse / var_y) if var_y > 1e-12 else float("nan"),
-                "rc_score_linear": rc, "interaction_rho_lb_raw": rho_raw,
-                "interaction_rho_lb_log": float(audit_h.get("interaction_rho_lb_log", 0.0)),
-                "separable": bool(np.isfinite(rc) and rc <= max_rc and np.isfinite(rho_raw) and rho_raw <= max_rho_lb),
-            })
-        return pd.DataFrame(rows, columns=["horizon", "n_obs", "rmse", "r2", "rc_score_linear", "interaction_rho_lb_raw", "interaction_rho_lb_log", "separable"])
+            audit_h = (
+                counterfactual_separability_audit(
+                    yo,
+                    yf,
+                    Xm_h,
+                    folds=_day_interleaved_folds(len(yo), block_len=24, n_splits=3, embargo=6),
+                    nonlinear=False,
+                    met_names=self._met_cols,
+                    n_boot=0,
+                    seed=self.config.seed,
+                )
+                if Xm_h.shape[1] > 0
+                else {}
+            )
+            rc, rho_raw = (
+                float(audit_h.get("rc_score_linear", 0.0)),
+                float(audit_h.get("interaction_rho_lb_raw", 0.0)),
+            )
+            rows.append(
+                {
+                    "horizon": h,
+                    "n_obs": len(yo),
+                    "rmse": float(np.sqrt(mse)),
+                    "r2": float(1.0 - mse / var_y) if var_y > 1e-12 else float("nan"),
+                    "rc_score_linear": rc,
+                    "interaction_rho_lb_raw": rho_raw,
+                    "interaction_rho_lb_log": float(audit_h.get("interaction_rho_lb_log", 0.0)),
+                    "separable": bool(
+                        np.isfinite(rc)
+                        and rc <= max_rc
+                        and np.isfinite(rho_raw)
+                        and rho_raw <= max_rho_lb
+                    ),
+                }
+            )
+        return pd.DataFrame(
+            rows,
+            columns=[
+                "horizon",
+                "n_obs",
+                "rmse",
+                "r2",
+                "rc_score_linear",
+                "interaction_rho_lb_raw",
+                "interaction_rho_lb_log",
+                "separable",
+            ],
+        )
 
     def _format_norm_cols(
-        self, Y_arr: np.ndarray, mean_phys: np.ndarray, Y_fact: np.ndarray, q_arrays: dict[float, np.ndarray], quantiles: Sequence[float] | None
+        self,
+        Y_arr: np.ndarray,
+        mean_phys: np.ndarray,
+        Y_fact: np.ndarray,
+        q_arrays: dict[float, np.ndarray],
+        quantiles: Sequence[float] | None,
     ) -> dict[str, np.ndarray]:
         out: dict[str, np.ndarray] = {}
         for j, sp in enumerate(self._species):
             pref = "" if len(self._species) == 1 else f"{sp}_"
-            out[f"{pref}observed"], out[f"{pref}normalised"], out[f"{pref}factual"] = Y_arr[:, j], mean_phys[:, j], Y_fact[:, j]
+            out[f"{pref}observed"], out[f"{pref}normalised"], out[f"{pref}factual"] = (
+                Y_arr[:, j],
+                mean_phys[:, j],
+                Y_fact[:, j],
+            )
             for q in quantiles or ():
                 qf = float(q)
                 out[f"{pref}q{int(round(1000 * qf)):03d}"] = q_arrays[qf][:, j]
         return out
 
     def normalise(
-        self, df: pd.DataFrame, *, n_samples: int = 100, paired: bool = True, pool_df: pd.DataFrame | None = None,
-        quantiles: Sequence[float] | None = None, seed: int | None = None, method: str = "auto", n_quad: int = 64,
+        self,
+        df: pd.DataFrame,
+        *,
+        n_samples: int = 100,
+        paired: bool = True,
+        pool_df: pd.DataFrame | None = None,
+        quantiles: Sequence[float] | None = None,
+        seed: int | None = None,
+        method: str = "auto",
+        n_quad: int = 64,
     ) -> WorldModelNormaliseResult:
         """De-weather all modeled species via exact quantile quadrature or Monte Carlo resampling."""
         self._require_fitted()
@@ -778,61 +1264,136 @@ class SeparableWorldModel:
             raise ValueError(f"`method` must be 'auto', 'exact', or 'mc', got {method!r}.")
         df_s = _ensure_datetime_frame(df)
         n, m_dim = len(df_s), len(self._species)
-        pool_src = df_s if pool_df is None else (_ensure_datetime_frame(pool_df) if (isinstance(pool_df.index, pd.DatetimeIndex) or "date" in pool_df.columns) else pool_df)
+        pool_src = (
+            df_s
+            if pool_df is None
+            else (
+                _ensure_datetime_frame(pool_df)
+                if (isinstance(pool_df.index, pd.DatetimeIndex) or "date" in pool_df.columns)
+                else pool_df
+            )
+        )
 
         Y_arr = df_s[self._species].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
         fin_y = np.all(np.isfinite(Y_arr), axis=1)
-        base_lat, met_fact = self._predict_latent_components(self._calendar_basis(pd.DatetimeIndex(df_s.index)), *self._build_met_features(df_s, fit_state=False))
+        base_lat, met_fact = self._predict_latent_components(
+            self._calendar_basis(pd.DatetimeIndex(df_s.index)),
+            *self._build_met_features(df_s, fit_state=False),
+        )
         S_fact, Y_fact = base_lat + met_fact, self.decode(base_lat + met_fact)
         S_obs = np.full_like(S_fact, np.nan)
         if np.any(fin_y):
             S_obs[fin_y] = self.encode(Y_arr[fin_y])
-        _, met_pool = self._predict_latent_components(np.zeros((len(pool_src), self._n_cal), dtype=float), *self._build_met_features(pool_src, fit_state=False))
+        _, met_pool = self._predict_latent_components(
+            np.zeros((len(pool_src), self._n_cal), dtype=float),
+            *self._build_met_features(pool_src, fit_state=False),
+        )
         resid_lat = S_obs - S_fact
         anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
-        can_exact = self.config.backend != "torch" and (m_dim == 1 or self._coord_order != "mix_then_warp")
+        can_exact = self.config.backend != "torch" and (
+            m_dim == 1 or self._coord_order != "mix_then_warp"
+        )
         if method_norm == "auto":
             method_norm = "exact" if can_exact else "mc"
 
         q_arrays: dict[float, np.ndarray] = {}
         if method_norm == "exact":
             if self.config.backend == "torch":
-                raise ValueError("`method='exact'` is not supported for backend='torch'; use method='mc'.")
+                raise ValueError(
+                    "`method='exact'` is not supported for backend='torch'; use method='mc'."
+                )
             if m_dim > 1 and self._coord_order == "mix_then_warp":
-                raise ValueError("`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'.")
+                raise ValueError(
+                    "`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'."
+                )
             nq = ns_meta = max(4, int(n_quad))
-            valid_a, quad_u = np.all(np.isfinite(anchor_lat), axis=1), (np.arange(nq, dtype=float) + 0.5) / float(nq)
+            valid_a, quad_u = (
+                np.all(np.isfinite(anchor_lat), axis=1),
+                (np.arange(nq, dtype=float) + 0.5) / float(nq),
+            )
             mean_phys = np.full((n, m_dim), np.nan, dtype=float)
             for q in quantiles or ():
                 q_arrays[float(q)] = np.full((n, m_dim), np.nan, dtype=float)
-            bg_vec = self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
+            bg_vec = (
+                self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
+            )
             if np.any(valid_a):
                 if self._coord_order == "mix_then_warp":
                     w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
-                    z_a, z_p = anchor_lat * self._z_sd[None, :] + self._z_mu[None, :], (met_pool * self._z_sd[None, :])[:, 0]
-                    mean_phys[valid_a, 0] = np.mean(self._apply_power_decode((z_a[valid_a, 0:1] + np.nanquantile(z_p, quad_u)[None, :]).reshape(-1, 1)).reshape(-1, nq) * w_sign, axis=1) + bg0
+                    z_a, z_p = (
+                        anchor_lat * self._z_sd[None, :] + self._z_mu[None, :],
+                        (met_pool * self._z_sd[None, :])[:, 0],
+                    )
+                    mean_phys[valid_a, 0] = (
+                        np.mean(
+                            self._apply_power_decode(
+                                (z_a[valid_a, 0:1] + np.nanquantile(z_p, quad_u)[None, :]).reshape(
+                                    -1, 1
+                                )
+                            ).reshape(-1, nq)
+                            * w_sign,
+                            axis=1,
+                        )
+                        + bg0
+                    )
                     if quantiles:
                         z_sorted = np.sort(z_p[np.isfinite(z_p)])
                         for q in quantiles:
                             qf = float(q)
-                            lo_v, hi_v, alpha = _interp_sorted_q(z_sorted, qf if w_sign >= 0 else 1.0 - qf)
+                            lo_v, hi_v, alpha = _interp_sorted_q(
+                                z_sorted, qf if w_sign >= 0 else 1.0 - qf
+                            )
                             c_lo = self._apply_power_decode(z_a[valid_a, 0:1] + lo_v)[:, 0]
-                            c_hi = c_lo if hi_v == lo_v else self._apply_power_decode(z_a[valid_a, 0:1] + hi_v)[:, 0]
-                            q_arrays[qf][valid_a, 0] = ((1.0 - alpha) * c_lo + alpha * c_hi) * w_sign + bg0
+                            c_hi = (
+                                c_lo
+                                if hi_v == lo_v
+                                else self._apply_power_decode(z_a[valid_a, 0:1] + hi_v)[:, 0]
+                            )
+                            q_arrays[qf][valid_a, 0] = (
+                                (1.0 - alpha) * c_lo + alpha * c_hi
+                            ) * w_sign + bg0
                 else:
                     zn_a, zn_p = anchor_lat @ self._W_inv.T, met_pool @ self._W_inv.T
-                    zn_quad = np.column_stack([np.nanquantile(zn_p[:, j], quad_u) for j in range(m_dim)])
-                    z_grid = (zn_a[valid_a, None, :] + zn_quad[None, :, :]) * self._z_sd[None, None, :] + self._z_mu[None, None, :]
-                    mean_phys[valid_a] = np.mean(self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(-1, nq, m_dim), axis=1) + bg_vec[None, :]
+                    zn_quad = np.column_stack(
+                        [np.nanquantile(zn_p[:, j], quad_u) for j in range(m_dim)]
+                    )
+                    z_grid = (zn_a[valid_a, None, :] + zn_quad[None, :, :]) * self._z_sd[
+                        None, None, :
+                    ] + self._z_mu[None, None, :]
+                    mean_phys[valid_a] = (
+                        np.mean(
+                            self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
+                                -1, nq, m_dim
+                            ),
+                            axis=1,
+                        )
+                        + bg_vec[None, :]
+                    )
                     if quantiles:
-                        zn_sorted = [np.sort(zn_p[np.isfinite(zn_p[:, j]), j]) for j in range(m_dim)]
+                        zn_sorted = [
+                            np.sort(zn_p[np.isfinite(zn_p[:, j]), j]) for j in range(m_dim)
+                        ]
                         for q in quantiles:
                             qf = float(q)
-                            lo_d, hi_d, al = (np.array(x) for x in zip(*(_interp_sorted_q(zn_sorted[j], qf) for j in range(m_dim)), strict=True))
-                            y_lo = self._apply_power_decode((zn_a[valid_a] + lo_d[None, :]) * self._z_sd[None, :] + self._z_mu[None, :])
-                            y_hi = self._apply_power_decode((zn_a[valid_a] + hi_d[None, :]) * self._z_sd[None, :] + self._z_mu[None, :])
-                            q_arrays[qf][valid_a] = (1.0 - al[None, :]) * y_lo + al[None, :] * y_hi + bg_vec[None, :]
+                            lo_d, hi_d, al = (
+                                np.array(x)
+                                for x in zip(
+                                    *(_interp_sorted_q(zn_sorted[j], qf) for j in range(m_dim)),
+                                    strict=True,
+                                )
+                            )
+                            y_lo = self._apply_power_decode(
+                                (zn_a[valid_a] + lo_d[None, :]) * self._z_sd[None, :]
+                                + self._z_mu[None, :]
+                            )
+                            y_hi = self._apply_power_decode(
+                                (zn_a[valid_a] + hi_d[None, :]) * self._z_sd[None, :]
+                                + self._z_mu[None, :]
+                            )
+                            q_arrays[qf][valid_a] = (
+                                (1.0 - al[None, :]) * y_lo + al[None, :] * y_hi + bg_vec[None, :]
+                            )
         else:
             rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
             ns = ns_meta = max(2, int(n_samples))
@@ -849,21 +1410,42 @@ class SeparableWorldModel:
             mean_phys = np.nanmean(draws, axis=0)
             for q in quantiles or ():
                 qf = float(q)
-                q_arrays[qf] = np.column_stack([np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)])
+                q_arrays[qf] = np.column_stack(
+                    [np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)]
+                )
 
         audit_res = self.audit(df_s)
         return WorldModelNormaliseResult(
-            df=pd.DataFrame(self._format_norm_cols(Y_arr, mean_phys, Y_fact, q_arrays, quantiles), index=df_s.index),
-            species=list(self._species), latent_audit=audit_res["latent_audit"], raw_audit=audit_res["raw_audit"],
+            df=pd.DataFrame(
+                self._format_norm_cols(Y_arr, mean_phys, Y_fact, q_arrays, quantiles),
+                index=df_s.index,
+            ),
+            species=list(self._species),
+            latent_audit=audit_res["latent_audit"],
+            raw_audit=audit_res["raw_audit"],
             separability_gain=audit_res["separability_gain"],
-            metadata={**self.fit_metadata_, "n_samples": ns_meta, "paired": bool(paired), "method": method_norm},
+            metadata={
+                **self.fit_metadata_,
+                "n_samples": ns_meta,
+                "paired": bool(paired),
+                "method": method_norm,
+            },
         )
 
     def counterfactual_rollout(
-        self, df: pd.DataFrame, *, start: str | pd.Timestamp, end: str | pd.Timestamp,
-        weather_scenario: pd.DataFrame | None = None, met_shifts: Mapping[str, float | tuple[str, float]] | None = None,
-        disturbance_scale: float = 1.0, species_scale: Mapping[str, float] | None = None,
-        ar_carryover: bool = True, n_boot: int = 0, block_hours: int = 24, seed: int | None = None,
+        self,
+        df: pd.DataFrame,
+        *,
+        start: str | pd.Timestamp,
+        end: str | pd.Timestamp,
+        weather_scenario: pd.DataFrame | None = None,
+        met_shifts: Mapping[str, float | tuple[str, float]] | None = None,
+        disturbance_scale: float = 1.0,
+        species_scale: Mapping[str, float] | None = None,
+        ar_carryover: bool = True,
+        n_boot: int = 0,
+        block_hours: int = 24,
+        seed: int | None = None,
     ) -> TrajectoryRolloutResult:
         """Execute a trajectory-level What-If rollout over ``[start, end]``."""
         self._require_fitted()
@@ -883,7 +1465,10 @@ class SeparableWorldModel:
         df_met_cf = df_ep[self._met_cols].copy()
         if weather_scenario is not None:
             ep_dti = pd.DatetimeIndex(df_ep.index)
-            if isinstance(weather_scenario.index, pd.DatetimeIndex) and len(weather_scenario.index.intersection(ep_dti)) == n_ep:
+            if (
+                isinstance(weather_scenario.index, pd.DatetimeIndex)
+                and len(weather_scenario.index.intersection(ep_dti)) == n_ep
+            ):
                 src = weather_scenario.reindex(ep_dti)
             elif len(weather_scenario) >= n_ep:
                 src = weather_scenario.iloc[:n_ep]
@@ -904,19 +1489,29 @@ class SeparableWorldModel:
             else:
                 df_met_cf[col] = cur + float(spec)
 
-        base_ep, met_fact_ep = self._predict_latent_components(X_cal_ep, *self._build_met_features(df_ep, fit_state=False))
+        base_ep, met_fact_ep = self._predict_latent_components(
+            X_cal_ep, *self._build_met_features(df_ep, fit_state=False)
+        )
         S_fact_ep = base_ep + met_fact_ep
         R_ep = self.encode(Y_ep) - S_fact_ep
-        _, met_cf_ep = self._predict_latent_components(X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False))
+        _, met_cf_ep = self._predict_latent_components(
+            X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False)
+        )
         S_cf_ep = base_ep + met_cf_ep + float(disturbance_scale) * R_ep
 
         pre_mask = np.asarray(idx < ep_s, dtype=bool)
         if ar_carryover and abs(float(disturbance_scale)) < 1e-9 and np.any(pre_mask):
             df_pre, Y_pre = self._finite_subset(df_s.iloc[pre_mask].tail(24), self._species, ())
             if len(df_pre) > 0:
-                b_pre, m_pre = self._predict_latent_components(self._calendar_basis(pd.DatetimeIndex(df_pre.index)), *self._build_met_features(df_pre, fit_state=False))
+                b_pre, m_pre = self._predict_latent_components(
+                    self._calendar_basis(pd.DatetimeIndex(df_pre.index)),
+                    *self._build_met_features(df_pre, fit_state=False),
+                )
                 r_tail = self.encode(Y_pre) - (b_pre + m_pre)
-                r0, steps = np.mean(r_tail[-min(6, len(r_tail)) :], axis=0), np.arange(1, n_ep + 1, dtype=float)
+                r0, steps = (
+                    np.mean(r_tail[-min(6, len(r_tail)) :], axis=0),
+                    np.arange(1, n_ep + 1, dtype=float),
+                )
                 for j, phi_j in enumerate(self._phi):
                     if phi_j >= self.config.carryover_min_phi:
                         S_cf_ep[:, j] += r0[j] * (phi_j**steps)
@@ -927,7 +1522,9 @@ class SeparableWorldModel:
             for sp, fac in species_scale.items():
                 if sp not in self._species:
                     raise KeyError(f"Species {sp!r} not in modeled species {self._species}.")
-                Y_scaled[:, self._species.index(sp)] = np.maximum(0.0, Y_base[:, self._species.index(sp)] * float(fac))
+                Y_scaled[:, self._species.index(sp)] = np.maximum(
+                    0.0, Y_base[:, self._species.index(sp)] * float(fac)
+                )
             S_cf_ep = S_cf_ep + (self.encode(Y_scaled) - self.encode(Y_base))
 
         Y_cf_ep = self.decode(S_cf_ep)
@@ -937,49 +1534,93 @@ class SeparableWorldModel:
             n_tr, m_dim = self._train_resid_centered.shape
             b_len = max(1, min(int(block_hours), n_tr // 2))
             rng_b = np.random.default_rng(self.config.seed if seed is None else int(seed))
-            nb, n_blocks, offsets = max(10, int(n_boot)), int(np.ceil(n_ep / b_len)), np.arange(b_len)[None, :]
+            nb, n_blocks, offsets = (
+                max(10, int(n_boot)),
+                int(np.ceil(n_ep / b_len)),
+                np.arange(b_len)[None, :],
+            )
             boot = np.empty((nb, n_ep, m_dim), dtype=float)
             for bi in range(nb):
-                boot[bi] = self.decode(S_cf_ep + self._train_resid_centered[(rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets).ravel()[:n_ep]])
-            p10_df = pd.DataFrame(np.nanquantile(boot, 0.10, axis=0), index=df_ep.index, columns=self._species)
-            p90_df = pd.DataFrame(np.nanquantile(boot, 0.90, axis=0), index=df_ep.index, columns=self._species)
+                boot[bi] = self.decode(
+                    S_cf_ep
+                    + self._train_resid_centered[
+                        (
+                            rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets
+                        ).ravel()[:n_ep]
+                    ]
+                )
+            p10_df = pd.DataFrame(
+                np.nanquantile(boot, 0.10, axis=0), index=df_ep.index, columns=self._species
+            )
+            p90_df = pd.DataFrame(
+                np.nanquantile(boot, 0.90, axis=0), index=df_ep.index, columns=self._species
+            )
 
-        actual_df, cf_df = pd.DataFrame(Y_ep, index=df_ep.index, columns=self._species), pd.DataFrame(Y_cf_ep, index=df_ep.index, columns=self._species)
+        actual_df, cf_df = (
+            pd.DataFrame(Y_ep, index=df_ep.index, columns=self._species),
+            pd.DataFrame(Y_cf_ep, index=df_ep.index, columns=self._species),
+        )
         gain, primary = self.audit(df_s)["separability_gain"], self._species[0]
         m_act, m_cf = float(actual_df[primary].mean()), float(cf_df[primary].mean())
         return TrajectoryRolloutResult(
-            start=pd.Timestamp(df_ep.index[0]), end=pd.Timestamp(df_ep.index[-1]), species=list(self._species),
-            actual=actual_df, counterfactual=cf_df, difference=actual_df - cf_df,
-            latent_disturbance=pd.DataFrame(R_ep, index=df_ep.index, columns=[f"latent_{j}" for j in range(len(self._species))]),
+            start=pd.Timestamp(df_ep.index[0]),
+            end=pd.Timestamp(df_ep.index[-1]),
+            species=list(self._species),
+            actual=actual_df,
+            counterfactual=cf_df,
+            difference=actual_df - cf_df,
+            latent_disturbance=pd.DataFrame(
+                R_ep, index=df_ep.index, columns=[f"latent_{j}" for j in range(len(self._species))]
+            ),
             separability_certificate={
-                "latent_rc_score": gain["mean_rc_latent"], "latent_rho_lb": gain["mean_rho_lb_latent"],
-                "raw_rho_lb": gain["mean_rho_lb_raw"], "rho_lb_reduction": gain["rho_lb_reduction"],
-                "reliable": bool(np.isfinite(gain["mean_rc_latent"]) and gain["mean_rc_latent"] <= 0.12 and gain["mean_rho_lb_latent"] <= 0.20),
+                "latent_rc_score": gain["mean_rc_latent"],
+                "latent_rho_lb": gain["mean_rho_lb_latent"],
+                "raw_rho_lb": gain["mean_rho_lb_raw"],
+                "rho_lb_reduction": gain["rho_lb_reduction"],
+                "reliable": bool(
+                    np.isfinite(gain["mean_rc_latent"])
+                    and gain["mean_rc_latent"] <= 0.12
+                    and gain["mean_rho_lb_latent"] <= 0.20
+                ),
             },
             summary_metrics={
-                "primary_species": primary, "n_steps": int(n_ep), "mean_actual": m_act, "mean_counterfactual": m_cf,
-                "mean_diff": float(m_act - m_cf), "pct_change": float(100.0 * (m_cf - m_act) / max(abs(m_act), 1e-12)),
-                "peak_actual": float(actual_df[primary].max()), "peak_counterfactual": float(cf_df[primary].max()),
+                "primary_species": primary,
+                "n_steps": int(n_ep),
+                "mean_actual": m_act,
+                "mean_counterfactual": m_cf,
+                "mean_diff": float(m_act - m_cf),
+                "pct_change": float(100.0 * (m_cf - m_act) / max(abs(m_act), 1e-12)),
+                "peak_actual": float(actual_df[primary].max()),
+                "peak_counterfactual": float(cf_df[primary].max()),
                 "decode_clamp_fraction": clamp_frac,
             },
-            counterfactual_p10=p10_df, counterfactual_p90=p90_df,
+            counterfactual_p10=p10_df,
+            counterfactual_p90=p90_df,
         )
 
     def save(self, path: str | Path) -> Path:
         """Persist a fitted separable world model to a gzip-compressed JSON file."""
         self._require_fitted()
         if self.config.backend == "torch" or self.config.met_head == "tree":
-            raise NotImplementedError(f"JSON persistence supports pure-NumPy/GAM/linear/poly heads only (got backend={self.config.backend!r}, met_head={self.config.met_head!r}).")
+            raise NotImplementedError(
+                f"JSON persistence supports pure-NumPy/GAM/linear/poly heads only (got backend={self.config.backend!r}, met_head={self.config.met_head!r})."
+            )
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_d = {**self.config.__dict__, "alphas": list(self.config.alphas)}
         if isinstance(cfg_d.get("background"), Mapping):
             cfg_d["background"] = dict(cfg_d["background"])
         payload: dict[str, Any] = {
-            "version": 1, "config": cfg_d, "species": self._species, "met_cols": self._met_cols,
-            "coord_order": self._coord_order, "met_design_state": _met_state_serde(self._met_design_state, encode=True),
-            "n_cal": int(self._n_cal), "calendar_basis": _calendar_basis_serde(self._cal_basis, encode=True),
-            "fit_metadata": self.fit_metadata_, **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
+            "version": 1,
+            "config": cfg_d,
+            "species": self._species,
+            "met_cols": self._met_cols,
+            "coord_order": self._coord_order,
+            "met_design_state": _met_state_serde(self._met_design_state, encode=True),
+            "n_cal": int(self._n_cal),
+            "calendar_basis": _calendar_basis_serde(self._cal_basis, encode=True),
+            "fit_metadata": self.fit_metadata_,
+            **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
             json.dump(payload, fh, allow_nan=False)
@@ -992,20 +1633,42 @@ class SeparableWorldModel:
             payload = json.load(fh)
         if int(payload.get("version", -1)) != 1:
             raise ValueError(f"Unsupported world model archive version: {payload.get('version')!r}")
-        model = cls(WorldModelConfig(**{**payload["config"], "alphas": tuple(float(a) for a in payload["config"]["alphas"])}))
-        model._species, model._met_cols = [str(s) for s in payload["species"]], [str(c) for c in payload["met_cols"]]
+        model = cls(
+            WorldModelConfig(
+                **{
+                    **payload["config"],
+                    "alphas": tuple(float(a) for a in payload["config"]["alphas"]),
+                }
+            )
+        )
+        model._species, model._met_cols = (
+            [str(s) for s in payload["species"]],
+            [str(c) for c in payload["met_cols"]],
+        )
         model._coord_order, model._n_cal = str(payload["coord_order"]), int(payload["n_cal"])
         model._met_design_state = _met_state_serde(payload["met_design_state"], encode=False)
         model._cal_basis = _calendar_basis_serde(payload.get("calendar_basis"), encode=False)
         model.fit_metadata_ = dict(payload.get("fit_metadata", {}))
         for k, a in _ARRAY_FIELDS:
-            setattr(model, a, np.asarray(payload.get(k, [0.0] * len(model._species)) if k == "bg_offset" else payload[k], dtype=float))
+            setattr(
+                model,
+                a,
+                np.asarray(
+                    payload.get(k, [0.0] * len(model._species)) if k == "bg_offset" else payload[k],
+                    dtype=float,
+                ),
+            )
         model._is_fitted = True
         return model
 
 
 def fit_world_model(
-    df: pd.DataFrame, target_cols: str | Sequence[str], met_cols: Sequence[str], *, config: WorldModelConfig | None = None, **kwargs: Any
+    df: pd.DataFrame,
+    target_cols: str | Sequence[str],
+    met_cols: Sequence[str],
+    *,
+    config: WorldModelConfig | None = None,
+    **kwargs: Any,
 ) -> SeparableWorldModel:
     """Convenience constructor fitting :class:`SeparableWorldModel`."""
     return SeparableWorldModel(config=config, **kwargs).fit(df, target_cols, met_cols)

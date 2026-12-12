@@ -17,6 +17,8 @@
 //! normalisation, Shapley/sequential decomposition, and partial dependence with
 //! zero Monte Carlo variance and 50x–300x speedup over DataFrame resampling.
 
+use std::collections::HashMap;
+
 use rayon::prelude::*;
 
 /// Non-owning view of a flat, contiguous decision-tree ensemble.
@@ -436,6 +438,16 @@ pub fn exact_tree_normalise(
 
 /// Exact analytical interventional expectation for multiple resampled-feature masks
 /// (powers sequential and Shapley decomposition in one Rust call).
+///
+/// Bit-identical to calling [`exact_tree_normalise`] once per mask, with the
+/// work shared across masks: a tree reads only the flags of the features it
+/// splits on, so masks that agree on those features give it the same collapsed
+/// tree and constant. Each tree is marginalised once per distinct restriction
+/// (for 2^8 Shapley coalitions on a typical LightGBM model, about a third of
+/// the tree-mask pairs), every row evaluates each collapsed tree once, and the
+/// values are added to every mask that shares it. Per mask the additions keep
+/// the single-mask order (constants in tree order, then active trees in tree
+/// order), so the sums carry the same bits.
 pub fn exact_tree_normalise_multi(
     ens: &TreeEnsemble<'_>,
     x_fixed: &[f64],
@@ -450,12 +462,123 @@ pub fn exact_tree_normalise_multi(
     if masks.len() != n_masks * nf {
         return Err("masks shape mismatch".to_string());
     }
-    let mut out = vec![0.0f64; n_masks * n_rows];
-    for m in 0..n_masks {
-        let mask = &masks[m * nf..(m + 1) * nf];
-        let res = exact_tree_normalise(ens, x_fixed, n_rows, w_pool, n_pool, mask, None)?;
-        out[m * n_rows..(m + 1) * n_rows].copy_from_slice(&res);
+    if x_fixed.len() != n_rows * nf || w_pool.len() != n_pool * nf {
+        return Err("input matrix shape mismatch".to_string());
     }
+    if n_pool == 0 {
+        return Err("weather pool must be non-empty".to_string());
+    }
+    if n_masks == 0 {
+        return Ok(Vec::new());
+    }
+    let n_trees = ens.tree_roots.len();
+
+    /// Distinct restrictions of the masks to one tree's split features.
+    struct TreePlan {
+        /// Index of each mask's restriction.
+        key_of_mask: Vec<u32>,
+        /// A mask carrying each restriction (its full flags serve the tree).
+        rep_mask: Vec<usize>,
+        /// Masks sharing each restriction.
+        masks_of_key: Vec<Vec<u32>>,
+    }
+    let plans: Vec<TreePlan> = (0..n_trees)
+        .into_par_iter()
+        .map(|b| {
+            let (r, e) = (ens.tree_roots[b], ens.tree_ends[b]);
+            let mut feats: Vec<usize> = (r..e)
+                .filter(|&u| ens.left[u] >= 0)
+                .map(|u| ens.feature[u] as usize)
+                .collect();
+            feats.sort_unstable();
+            feats.dedup();
+            let mut ids: HashMap<Vec<u8>, u32> = HashMap::new();
+            let mut plan = TreePlan {
+                key_of_mask: Vec::with_capacity(n_masks),
+                rep_mask: Vec::new(),
+                masks_of_key: Vec::new(),
+            };
+            for m in 0..n_masks {
+                let mask = &masks[m * nf..(m + 1) * nf];
+                let key: Vec<u8> = feats.iter().map(|&f| u8::from(mask[f] != 0)).collect();
+                let next = ids.len() as u32;
+                let id = *ids.entry(key).or_insert(next);
+                if id == next {
+                    plan.rep_mask.push(m);
+                    plan.masks_of_key.push(Vec::new());
+                }
+                plan.key_of_mask.push(id);
+                plan.masks_of_key[id as usize].push(m as u32);
+            }
+            plan
+        })
+        .collect();
+
+    // Marginalise every (tree, restriction) pair once.
+    let mut key_offset = Vec::with_capacity(n_trees + 1);
+    key_offset.push(0usize);
+    for plan in &plans {
+        key_offset.push(key_offset.last().unwrap() + plan.rep_mask.len());
+    }
+    let tasks: Vec<(usize, usize)> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(b, plan)| plan.rep_mask.iter().map(move |&m| (b, m)))
+        .collect();
+    let collapsed: Vec<(f64, Option<CollapsedTree>)> = tasks
+        .par_iter()
+        .map(|&(b, m)| {
+            marginalise_one_tree(
+                ens,
+                ens.tree_roots[b],
+                ens.tree_ends[b],
+                w_pool,
+                n_pool,
+                None,
+                &masks[m * nf..(m + 1) * nf],
+            )
+        })
+        .collect();
+
+    // Per-mask constant, accumulated in tree order exactly as the single-mask path.
+    let mut const_bias = vec![ens.base_offset; n_masks];
+    for (b, plan) in plans.iter().enumerate() {
+        for (m, cb) in const_bias.iter_mut().enumerate() {
+            *cb += collapsed[key_offset[b] + plan.key_of_mask[m] as usize].0;
+        }
+    }
+
+    // Row-major (n_rows x n_masks) so each row block owns a contiguous slice.
+    const ROWS_PER_TASK: usize = 64;
+    let mut by_row = vec![0.0f64; n_rows * n_masks];
+    by_row
+        .par_chunks_mut(ROWS_PER_TASK * n_masks)
+        .enumerate()
+        .for_each(|(blk, out_blk)| {
+            let i0 = blk * ROWS_PER_TASK;
+            for (di, out_row) in out_blk.chunks_mut(n_masks).enumerate() {
+                let i = i0 + di;
+                let row = &x_fixed[i * nf..(i + 1) * nf];
+                out_row.copy_from_slice(&const_bias);
+                for (b, plan) in plans.iter().enumerate() {
+                    for (key, members) in plan.masks_of_key.iter().enumerate() {
+                        if let Some(t) = &collapsed[key_offset[b] + key].1 {
+                            let v = t.eval(row);
+                            for &m in members {
+                                out_row[m as usize] += v;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+    let mut out = vec![0.0f64; n_masks * n_rows];
+    out.par_chunks_mut(n_rows).enumerate().for_each(|(m, dst)| {
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = by_row[i * n_masks + m];
+        }
+    });
     Ok(out)
 }
 
@@ -1137,6 +1260,38 @@ mod tests {
             }
             assert!((exact[i] - brute).abs() < 1e-12, "row {i}: {} vs {}", exact[i], brute);
         }
+    }
+
+    #[test]
+    fn exact_multi_is_bit_identical_to_single_mask_calls() {
+        let (l, r, f, t, dl, v, roots, ends) = sample_ensemble();
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.25,
+            n_features: 2,
+        };
+        let x = vec![0.1, 9.9, 0.4, 0.0, 0.8, 1.0, f64::NAN, 5.0, 0.3, 2.2];
+        let w = vec![0.0, 1.0, 0.7, 2.5, 0.1, 4.0, 0.9, f64::NAN, 0.2, 1.7, 0.6, 3.1];
+        // All four masks over two features, with repeats.
+        let masks = vec![0u8, 0, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1];
+        let n_masks = masks.len() / 2;
+        let multi = exact_tree_normalise_multi(&ens, &x, 5, &w, 6, &masks, n_masks).unwrap();
+        for m in 0..n_masks {
+            let single =
+                exact_tree_normalise(&ens, &x, 5, &w, 6, &masks[2 * m..2 * m + 2], None).unwrap();
+            for i in 0..5 {
+                assert_eq!(multi[m * 5 + i].to_bits(), single[i].to_bits(), "mask {m} row {i}");
+            }
+        }
+        assert!(exact_tree_normalise_multi(&ens, &x, 5, &w, 6, &[], 0).unwrap().is_empty());
     }
 
     #[test]

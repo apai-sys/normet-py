@@ -35,20 +35,31 @@ def _align_by_date(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def support_audit(
-    df: pd.DataFrame, pool: pd.DataFrame, met_cols: Sequence[str], *, k: int = 10, quantile: float = 0.99
+    df: pd.DataFrame,
+    pool: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    k: int = 10,
+    quantile: float = 0.99,
 ) -> dict[str, Any]:
     """Audit marginal A2 range support and multivariate kNN extrapolation against *pool*."""
     use_cols = [
-        c for c in met_cols
-        if c in df.columns and c in pool.columns
-        and pd.api.types.is_numeric_dtype(df[c]) and pd.api.types.is_numeric_dtype(pool[c])
+        c
+        for c in met_cols
+        if c in df.columns
+        and c in pool.columns
+        and pd.api.types.is_numeric_dtype(df[c])
+        and pd.api.types.is_numeric_dtype(pool[c])
     ]
     n_target, n_pool = len(df), len(pool)
     if not use_cols or n_target == 0 or n_pool == 0:
         return {
-            "support_fraction": 1.0 if n_target else 0.0, "per_col": {},
-            "extrapolation_rate": 0.0, "knn_threshold": float("nan"),
-            "n_target": n_target, "n_pool": n_pool,
+            "support_fraction": 1.0 if n_target else 0.0,
+            "per_col": {},
+            "extrapolation_rate": 0.0,
+            "knn_threshold": float("nan"),
+            "n_target": n_target,
+            "n_pool": n_pool,
         }
 
     per_col: dict[str, float] = {}
@@ -61,7 +72,11 @@ def support_audit(
             per_col[c] = 0.0
             cell_total += len(t_vals)
             continue
-        ok = np.isfinite(t_vals) & (t_vals >= float(np.min(p_fin))) & (t_vals <= float(np.max(p_fin)))
+        ok = (
+            np.isfinite(t_vals)
+            & (t_vals >= float(np.min(p_fin)))
+            & (t_vals <= float(np.max(p_fin)))
+        )
         per_col[c] = float(ok.mean()) if len(ok) else 0.0
         inside_total += int(ok.sum())
         cell_total += len(ok)
@@ -78,9 +93,13 @@ def support_audit(
         z_tgt = np.where(np.isfinite(x_tgt), (x_tgt - mu) / sd, 0.0)
         k_eff = min(max(1, int(k)), n_pool - 1)
         tree = cKDTree(z_pool)
-        pool_k = np.asarray(tree.query(z_pool, k=k_eff + 1)[0], dtype=float).reshape(n_pool, k_eff + 1)[:, -1]
+        pool_k = np.asarray(tree.query(z_pool, k=k_eff + 1)[0], dtype=float).reshape(
+            n_pool, k_eff + 1
+        )[:, -1]
         knn_thresh = float(np.quantile(pool_k, float(quantile)))
-        tgt_k = np.asarray(tree.query(z_tgt, k=k_eff)[0], dtype=float).reshape(n_target, k_eff)[:, -1]
+        tgt_k = np.asarray(tree.query(z_tgt, k=k_eff)[0], dtype=float).reshape(n_target, k_eff)[
+            :, -1
+        ]
         extrap_rate = float(np.mean(tgt_k > knn_thresh))
 
     return {
@@ -100,7 +119,7 @@ def _oof_ridge_predict(
     oof_pred = np.full(n, np.nan, dtype=float)
     if n < 3 or X.shape[1] == 0:
         return oof_pred
-    for tr_idx, te_idx in (list(folds) if folds else [(np.arange(n), np.arange(n))]):
+    for tr_idx, te_idx in list(folds) if folds else [(np.arange(n), np.arange(n))]:
         x_tr, x_te = X[tr_idx], X[te_idx]
         mu = x_tr.mean(axis=0)
         sd = np.where((s := x_tr.std(axis=0)) > 1e-12, s, 1.0)
@@ -122,7 +141,9 @@ def _oof_r2_raw(y: np.ndarray, oof_pred: np.ndarray) -> float | None:
     return 0.0 if sst <= 1e-12 else float(1.0 - float(np.sum((ym - pm) ** 2)) / sst)
 
 
-def _oof_r2_linear(X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]) -> float:
+def _oof_r2_linear(
+    X: np.ndarray, y: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]
+) -> float:
     r2 = _oof_r2_raw(y, _oof_ridge_predict(X, y, folds))
     return float(max(0.0, r2)) if r2 is not None else 0.0
 
@@ -140,7 +161,9 @@ def _oof_extratrees_predict(
     for idx, (tr_idx, te_idx) in enumerate(folds):
         if len(tr_idx) < 5 or len(te_idx) == 0:
             continue
-        reg = ExtraTreesRegressor(n_estimators=40, max_depth=8, min_samples_leaf=3, random_state=int(seed) + idx, n_jobs=1)
+        reg = ExtraTreesRegressor(
+            n_estimators=40, max_depth=8, min_samples_leaf=3, random_state=int(seed) + idx, n_jobs=1
+        )
         reg.fit(X[tr_idx], y[tr_idx])
         oof_pred[te_idx] = reg.predict(X[te_idx])
     return oof_pred
@@ -169,7 +192,12 @@ def _rc_from_arrays(r: np.ndarray, c: np.ndarray) -> float:
 
 
 def _oof_residual_correction_details(
-    X: np.ndarray, r: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, nonlinear: bool, seed: int
+    X: np.ndarray,
+    r: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    nonlinear: bool,
+    seed: int,
 ) -> tuple[float, float | None, np.ndarray]:
     if float(np.mean(r**2)) <= 1e-12:
         return 0.0, (0.0 if nonlinear else None), np.zeros(len(r), dtype=float)
@@ -184,27 +212,46 @@ def _oof_residual_correction_details(
 
 
 def _oof_residual_correction_score(
-    X: np.ndarray, r: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, nonlinear: bool, seed: int
+    X: np.ndarray,
+    r: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    nonlinear: bool,
+    seed: int,
 ) -> tuple[float, float | None]:
     rc_lin, rc_nl, _ = _oof_residual_correction_details(X, r, folds, nonlinear=nonlinear, seed=seed)
     return rc_lin, rc_nl
 
 
 def _best_spread_pred(
-    X: np.ndarray, r2_target: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, nonlinear: bool, seed: int
+    X: np.ndarray,
+    r2_target: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    nonlinear: bool,
+    seed: int,
 ) -> tuple[np.ndarray, float]:
     best_v = _oof_ridge_predict(X, r2_target, folds)
     r2_lin = _oof_r2_raw(r2_target, best_v)
     best_r2 = float(r2_lin) if r2_lin is not None else float("-inf")
     if nonlinear and len(r2_target) >= 30 and folds:
         v_nl = _oof_extratrees_predict(X, r2_target, folds, seed=seed)
-        if v_nl is not None and (r2_nl := _oof_r2_raw(r2_target, v_nl)) is not None and float(r2_nl) > best_r2:
+        if (
+            v_nl is not None
+            and (r2_nl := _oof_r2_raw(r2_target, v_nl)) is not None
+            and float(r2_nl) > best_r2
+        ):
             best_r2, best_v = float(r2_nl), v_nl
     return best_v, best_r2
 
 
 def _interaction_rho_lower_bound(
-    X: np.ndarray, r: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, nonlinear: bool, seed: int
+    X: np.ndarray,
+    r: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    nonlinear: bool,
+    seed: int,
 ) -> tuple[float, float]:
     if len(r) < 3 or X.shape[1] == 0:
         return 0.0, 0.0
@@ -215,11 +262,18 @@ def _interaction_rho_lower_bound(
     if not np.any(mask):
         return 0.0, 0.0
     sigma_hat = np.sqrt(np.maximum(best_v[mask], 0.0))
-    return float(np.clip(2.0 * np.var(sigma_hat) / max(float(np.mean(r[mask] ** 2)), 1e-12), 0.0, 2.0)), float(best_r2)
+    return float(
+        np.clip(2.0 * np.var(sigma_hat) / max(float(np.mean(r[mask] ** 2)), 1e-12), 0.0, 2.0)
+    ), float(best_r2)
 
 
 def _interaction_w2_lower_bound(
-    X: np.ndarray, r: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, nonlinear: bool, seed: int
+    X: np.ndarray,
+    r: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    nonlinear: bool,
+    seed: int,
 ) -> float:
     n = len(r)
     if n < 20 or X.shape[1] == 0:
@@ -244,7 +298,11 @@ def _interaction_w2_lower_bound(
     sc, rv = score[ok], r[ok]
     rv_c = rv - float(np.mean(rv))
     denom = max(float(np.mean(rv_c**2)), 1e-12)
-    bins = [b for b in np.array_split(np.argsort(sc, kind="mergesort"), min(6, max(2, len(rv_c) // 25))) if len(b) >= 5]
+    bins = [
+        b
+        for b in np.array_split(np.argsort(sc, kind="mergesort"), min(6, max(2, len(rv_c) // 25)))
+        if len(b) >= 5
+    ]
     if len(bins) < 2:
         return 0.0
     q_grid = np.linspace(0.05, 0.95, 19)
@@ -252,7 +310,10 @@ def _interaction_w2_lower_bound(
     def _grouped_w2(vals: np.ndarray) -> float:
         q_bar = np.quantile(vals, q_grid)
         w_sum = sum(float(len(b)) for b in bins)
-        return sum(float(len(b)) * float(np.mean((np.quantile(vals[b], q_grid) - q_bar) ** 2)) for b in bins) / max(w_sum, 1.0)
+        return sum(
+            float(len(b)) * float(np.mean((np.quantile(vals[b], q_grid) - q_bar) ** 2))
+            for b in bins
+        ) / max(w_sum, 1.0)
 
     rng = np.random.default_rng(seed)
     w2_null = sum(_grouped_w2(rng.permutation(rv_c)) for _ in range(8)) / 8.0
@@ -282,22 +343,43 @@ def _lag_autocorr(arr: np.ndarray, lag: int) -> float:
     if len(arr) <= lag + 2:
         return float("nan")
     a, b = arr[:-lag], arr[lag:]
-    return float("nan") if (float(np.std(a)) <= 1e-12 or float(np.std(b)) <= 1e-12) else float(np.corrcoef(a, b)[0, 1])
+    return (
+        float("nan")
+        if (float(np.std(a)) <= 1e-12 or float(np.std(b)) <= 1e-12)
+        else float(np.corrcoef(a, b)[0, 1])
+    )
 
 
 def counterfactual_separability_audit(
-    y_obs: np.ndarray, y_fact: np.ndarray, X_met: np.ndarray, *, folds: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
-    nonlinear: bool = True, met_names: Sequence[str] | None = None, n_boot: int = 200,
-    block_length: int = 24, seed: int = DEFAULT_SEED,
+    y_obs: np.ndarray,
+    y_fact: np.ndarray,
+    X_met: np.ndarray,
+    *,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
+    nonlinear: bool = True,
+    met_names: Sequence[str] | None = None,
+    n_boot: int = 200,
+    block_length: int = 24,
+    seed: int = DEFAULT_SEED,
 ) -> dict[str, Any]:
     """Audit residual-reuse validity (RC score, interaction rho/W2 bounds, saturation, per-feature drivers)."""
-    y_o, y_f, X_arr = np.asarray(y_obs, dtype=float), np.asarray(y_fact, dtype=float), np.asarray(X_met, dtype=float)
+    y_o, y_f, X_arr = (
+        np.asarray(y_obs, dtype=float),
+        np.asarray(y_fact, dtype=float),
+        np.asarray(X_met, dtype=float),
+    )
     if X_arr.ndim == 1:
         X_arr = X_arr[:, None]
     if X_arr.shape[0] != len(y_o):
-        raise ValueError(f"Length mismatch between y_obs ({len(y_o)}) and X_met ({X_arr.shape[0]}).")
+        raise ValueError(
+            f"Length mismatch between y_obs ({len(y_o)}) and X_met ({X_arr.shape[0]})."
+        )
     n_features = X_arr.shape[1] if X_arr.ndim == 2 else 0
-    feat_names = [str(nm) for nm in met_names] if (met_names is not None and len(met_names) == n_features) else [f"x{j}" for j in range(n_features)]
+    feat_names = (
+        [str(nm) for nm in met_names]
+        if (met_names is not None and len(met_names) == n_features)
+        else [f"x{j}" for j in range(n_features)]
+    )
 
     ok = np.isfinite(y_o) & np.isfinite(y_f)
     if X_arr.shape[1] > 0:
@@ -306,15 +388,27 @@ def counterfactual_separability_audit(
     if n_ok < 10:
         nan = float("nan")
         return {
-            "n_obs": n_ok, "rc_score_linear": nan, "rc_score_nonlinear": nan if nonlinear else None,
-            "rc_score_linear_upper95": nan, "rc_score_last_block": nan,
-            "interaction_rho_lb_raw": nan, "interaction_rho_lb_log": nan,
-            "interaction_w2_lb_raw": nan, "interaction_w2_lb_log": nan,
-            "optimal_power_gamma": nan, "interaction_rho_lb_optimal_power": nan,
-            "spread_r2_raw": nan, "spread_r2_log": nan, "floor_saturation_rate": nan,
-            "ceiling_saturation_rate": nan, "residual_fresh_share": nan,
-            "rc_by_feature": {}, "rho_lb_by_feature": {},
-            "top_rc_feature": None, "top_interaction_feature": None, "recommended_coordinate": "insufficient_data",
+            "n_obs": n_ok,
+            "rc_score_linear": nan,
+            "rc_score_nonlinear": nan if nonlinear else None,
+            "rc_score_linear_upper95": nan,
+            "rc_score_last_block": nan,
+            "interaction_rho_lb_raw": nan,
+            "interaction_rho_lb_log": nan,
+            "interaction_w2_lb_raw": nan,
+            "interaction_w2_lb_log": nan,
+            "optimal_power_gamma": nan,
+            "interaction_rho_lb_optimal_power": nan,
+            "spread_r2_raw": nan,
+            "spread_r2_log": nan,
+            "floor_saturation_rate": nan,
+            "ceiling_saturation_rate": nan,
+            "residual_fresh_share": nan,
+            "rc_by_feature": {},
+            "rho_lb_by_feature": {},
+            "top_rc_feature": None,
+            "top_interaction_feature": None,
+            "recommended_coordinate": "insufficient_data",
         }
 
     yo, yf, Xm = y_o[ok], y_f[ok], X_arr[ok]
@@ -333,20 +427,38 @@ def counterfactual_separability_audit(
         use_folds = [(all_idx, all_idx)]
 
     r_raw = yo - yf
-    rc_lin, rc_nl, c_lin = _oof_residual_correction_details(Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed)
-    rc_upper95 = _block_bootstrap_rc_upper(r_raw, c_lin, block_length=block_length, n_boot=n_boot, seed=seed)
-    rc_last = _rc_from_arrays(r_raw[use_folds[-1][1]], c_lin[use_folds[-1][1]]) if (len(use_folds) >= 2 and len(use_folds[-1][1]) > 0) else rc_lin
+    rc_lin, rc_nl, c_lin = _oof_residual_correction_details(
+        Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed
+    )
+    rc_upper95 = _block_bootstrap_rc_upper(
+        r_raw, c_lin, block_length=block_length, n_boot=n_boot, seed=seed
+    )
+    rc_last = (
+        _rc_from_arrays(r_raw[use_folds[-1][1]], c_lin[use_folds[-1][1]])
+        if (len(use_folds) >= 2 and len(use_folds[-1][1]) > 0)
+        else rc_lin
+    )
 
-    rho_raw, spread_r2_raw = _interaction_rho_lower_bound(Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed)
+    rho_raw, spread_r2_raw = _interaction_rho_lower_bound(
+        Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed
+    )
     w2_raw = _interaction_w2_lower_bound(Xm, r_raw, use_folds, nonlinear=nonlinear, seed=seed)
 
     if bool(np.all(yo >= -1e-9)) and bool(np.all(yf >= -1e-9)):
         r_log = np.log1p(np.maximum(yo, 0.0)) - np.log1p(np.maximum(yf, 0.0))
-        rho_log, spread_r2_log = _interaction_rho_lower_bound(Xm, r_log, use_folds, nonlinear=nonlinear, seed=seed)
+        rho_log, spread_r2_log = _interaction_rho_lower_bound(
+            Xm, r_log, use_folds, nonlinear=nonlinear, seed=seed
+        )
         w2_log = _interaction_w2_lower_bound(Xm, r_log, use_folds, nonlinear=nonlinear, seed=seed)
         opt_gamma, rho_opt = 0.0, float("inf")
         for g in (0.0, 0.25, 0.5, 0.75, 1.0):
-            rho_g, _ = _interaction_rho_lower_bound(Xm, _power_transform(yo, g) - _power_transform(yf, g), use_folds, nonlinear=nonlinear, seed=seed)
+            rho_g, _ = _interaction_rho_lower_bound(
+                Xm,
+                _power_transform(yo, g) - _power_transform(yf, g),
+                use_folds,
+                nonlinear=nonlinear,
+                seed=seed,
+            )
             if rho_g < rho_opt - 1e-12:
                 opt_gamma, rho_opt = float(g), float(rho_g)
     else:
@@ -364,21 +476,41 @@ def counterfactual_separability_audit(
                 floor_rate = float(n_lo / n_ok)
     else:
         floor_rate = 0.0
-    ceiling_rate = 1.0 if rng_y <= 1e-12 else (0.0 if (n_hi := int(np.sum(yo >= hi - max(1e-7, 1e-5 * rng_y)))) <= 1 else float(n_hi / n_ok))
+    ceiling_rate = (
+        1.0
+        if rng_y <= 1e-12
+        else (
+            0.0
+            if (n_hi := int(np.sum(yo >= hi - max(1e-7, 1e-5 * rng_y)))) <= 1
+            else float(n_hi / n_ok)
+        )
+    )
 
     ac1 = _lag_autocorr(r_raw, 1)
-    fresh_share = float(np.clip(1.0 - max(0.0, ac1), 0.0, 1.0)) if np.isfinite(ac1) else float("nan")
+    fresh_share = (
+        float(np.clip(1.0 - max(0.0, ac1), 0.0, 1.0)) if np.isfinite(ac1) else float("nan")
+    )
 
     rc_by_feature = {
-        fname: float(_oof_residual_correction_score(Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed)[0])
+        fname: float(
+            _oof_residual_correction_score(
+                Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed
+            )[0]
+        )
         for j, fname in enumerate(feat_names)
     }
     rho_lb_by_feature = {
-        fname: float(_interaction_rho_lower_bound(Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed)[0])
+        fname: float(
+            _interaction_rho_lower_bound(Xm[:, [j]], r_raw, use_folds, nonlinear=False, seed=seed)[
+                0
+            ]
+        )
         for j, fname in enumerate(feat_names)
     }
     top_rc = max(rc_by_feature, key=rc_by_feature.__getitem__) if rc_by_feature else None
-    top_inter = max(rho_lb_by_feature, key=rho_lb_by_feature.__getitem__) if rho_lb_by_feature else None
+    top_inter = (
+        max(rho_lb_by_feature, key=rho_lb_by_feature.__getitem__) if rho_lb_by_feature else None
+    )
 
     if np.isfinite(rho_log):
         if rho_raw >= 0.15 and rho_log >= 0.15:
@@ -393,17 +525,27 @@ def counterfactual_separability_audit(
         rec_coord = "conserved_or_rank" if rho_raw >= 0.15 else "raw"
 
     return {
-        "n_obs": n_ok, "rc_score_linear": float(rc_lin),
+        "n_obs": n_ok,
+        "rc_score_linear": float(rc_lin),
         "rc_score_nonlinear": float(rc_nl) if rc_nl is not None else None,
-        "rc_score_linear_upper95": float(rc_upper95), "rc_score_last_block": float(rc_last),
-        "interaction_rho_lb_raw": float(rho_raw), "interaction_rho_lb_log": float(rho_log),
-        "interaction_w2_lb_raw": float(w2_raw), "interaction_w2_lb_log": float(w2_log),
-        "optimal_power_gamma": float(opt_gamma), "interaction_rho_lb_optimal_power": float(rho_opt),
-        "spread_r2_raw": float(spread_r2_raw), "spread_r2_log": float(spread_r2_log),
-        "floor_saturation_rate": float(floor_rate), "ceiling_saturation_rate": float(ceiling_rate),
+        "rc_score_linear_upper95": float(rc_upper95),
+        "rc_score_last_block": float(rc_last),
+        "interaction_rho_lb_raw": float(rho_raw),
+        "interaction_rho_lb_log": float(rho_log),
+        "interaction_w2_lb_raw": float(w2_raw),
+        "interaction_w2_lb_log": float(w2_log),
+        "optimal_power_gamma": float(opt_gamma),
+        "interaction_rho_lb_optimal_power": float(rho_opt),
+        "spread_r2_raw": float(spread_r2_raw),
+        "spread_r2_log": float(spread_r2_log),
+        "floor_saturation_rate": float(floor_rate),
+        "ceiling_saturation_rate": float(ceiling_rate),
         "residual_fresh_share": float(fresh_share),
-        "rc_by_feature": rc_by_feature, "rho_lb_by_feature": rho_lb_by_feature,
-        "top_rc_feature": top_rc, "top_interaction_feature": top_inter, "recommended_coordinate": rec_coord,
+        "rc_by_feature": rc_by_feature,
+        "rho_lb_by_feature": rho_lb_by_feature,
+        "top_rc_feature": top_rc,
+        "top_interaction_feature": top_inter,
+        "recommended_coordinate": rec_coord,
     }
 
 
@@ -449,12 +591,25 @@ class NormalisationDiagnostics:
             (
                 self.thermal_mediation,
                 "mediation_",
-                ("over_adjustment_risk", "heating_base_c", "heating_kink_slope", "heating_kink_p_value", "hdd_variance_share"),
+                (
+                    "over_adjustment_risk",
+                    "heating_base_c",
+                    "heating_kink_slope",
+                    "heating_kink_p_value",
+                    "hdd_variance_share",
+                ),
             ),
             (
                 self.diurnal_eiv,
                 "eiv_",
-                ("severity", "trend_night_minus_day_per_year", "trend_diff_p_value", "day_proxy_leakage_r2", "night_proxy_leakage_r2", "stagnation_divergence_spearman"),
+                (
+                    "severity",
+                    "trend_night_minus_day_per_year",
+                    "trend_diff_p_value",
+                    "day_proxy_leakage_r2",
+                    "night_proxy_leakage_r2",
+                    "stagnation_divergence_spearman",
+                ),
             ),
         ]
         for mapping, prefix, allow in blocks:
@@ -476,7 +631,9 @@ class NormalisationDiagnostics:
         ]
         parts = []
         if self.thermal_mediation:
-            parts.append(f"Trap1_mediation={self.thermal_mediation.get('over_adjustment_risk', 'n/a')}")
+            parts.append(
+                f"Trap1_mediation={self.thermal_mediation.get('over_adjustment_risk', 'n/a')}"
+            )
         if self.diurnal_eiv:
             parts.append(f"Trap3_eiv={self.diurnal_eiv.get('severity', 'n/a')}")
         if parts:
@@ -487,10 +644,19 @@ class NormalisationDiagnostics:
 
 
 def diagnose_normalisation(
-    df_norm: pd.DataFrame, df_met: pd.DataFrame, *, met_cols: Sequence[str] | None = None,
-    normalised_col: str = "normalised", observed_col: str = "observed", resample_df: pd.DataFrame | None = None,
-    model: object | None = None, nonlinear_wrf: bool = True, audit_mediation: bool = True,
-    audit_eiv: bool = True, temp_col: str | None = None, seed: int = DEFAULT_SEED,
+    df_norm: pd.DataFrame,
+    df_met: pd.DataFrame,
+    *,
+    met_cols: Sequence[str] | None = None,
+    normalised_col: str = "normalised",
+    observed_col: str = "observed",
+    resample_df: pd.DataFrame | None = None,
+    model: object | None = None,
+    nonlinear_wrf: bool = True,
+    audit_mediation: bool = True,
+    audit_eiv: bool = True,
+    temp_col: str | None = None,
+    seed: int = DEFAULT_SEED,
 ) -> NormalisationDiagnostics:
     """Run meteorological-removal, over-correction, support, separability, mediation, and EIV audits."""
     from scipy.stats import spearmanr
@@ -504,19 +670,41 @@ def diagnose_normalisation(
 
     if met_cols is None:
         excluded = {
-            "date", "value", "set", observed_col, normalised_col,
-            "normalised", "observed", "paired", "factual", "weather_effect", "mc_se", "fold",
+            "date",
+            "value",
+            "set",
+            observed_col,
+            normalised_col,
+            "normalised",
+            "observed",
+            "paired",
+            "factual",
+            "weather_effect",
+            "mc_se",
+            "fold",
         }
-        inferred = [c for c in met_idx.columns if c not in excluded and not _is_time_feature(c) and pd.api.types.is_numeric_dtype(met_idx[c])]
+        inferred = [
+            c
+            for c in met_idx.columns
+            if c not in excluded
+            and not _is_time_feature(c)
+            and pd.api.types.is_numeric_dtype(met_idx[c])
+        ]
     else:
-        inferred = [c for c in met_cols if c in met_idx.columns and pd.api.types.is_numeric_dtype(met_idx[c])]
+        inferred = [
+            c
+            for c in met_cols
+            if c in met_idx.columns and pd.api.types.is_numeric_dtype(met_idx[c])
+        ]
     if not inferred:
         raise ValueError("No numeric meteorological columns found for diagnostics.")
 
     if not norm_idx.index.is_unique:
         norm_idx = norm_idx.groupby(level=0).mean(numeric_only=True)
     if not met_idx.index.is_unique:
-        agg_met = met_idx[met_idx.select_dtypes(include=[np.number]).columns].groupby(level=0).mean()
+        agg_met = (
+            met_idx[met_idx.select_dtypes(include=[np.number]).columns].groupby(level=0).mean()
+        )
         if "set" in met_idx.columns:
             agg_met["set"] = met_idx["set"].groupby(level=0).first()
         met_idx = agg_met
@@ -532,17 +720,29 @@ def diagnose_normalisation(
     if int(valid.sum()) < 5:
         raise ValueError("Need at least 5 finite paired observations for diagnostics.")
 
-    norm_al, met_al, y_obs, y_norm = norm_al.iloc[valid], met_al.iloc[valid], y_obs[valid], y_norm[valid]
+    norm_al, met_al, y_obs, y_norm = (
+        norm_al.iloc[valid],
+        met_al.iloc[valid],
+        y_obs[valid],
+        y_norm[valid],
+    )
     X_df = met_al[inferred].apply(pd.to_numeric, errors="coerce")
     X_mat = X_df.fillna(X_df.mean(axis=0).fillna(0.0)).to_numpy(dtype=np.float64)
 
     n = len(y_obs)
     folds = (
-        list(blocked_time_cv(pd.DataFrame({"date": norm_al.index}), n_splits=min(3, n // 5), embargo=0))
+        list(
+            blocked_time_cv(
+                pd.DataFrame({"date": norm_al.index}), n_splits=min(3, n // 5), embargo=0
+            )
+        )
         if (n >= 15 and min(3, n // 5) >= 2)
         else []
     )
-    r2_obs_lin, r2_norm_lin = _oof_r2_linear(X_mat, y_obs, folds), _oof_r2_linear(X_mat, y_norm, folds)
+    r2_obs_lin, r2_norm_lin = (
+        _oof_r2_linear(X_mat, y_obs, folds),
+        _oof_r2_linear(X_mat, y_norm, folds),
+    )
     wrf_lin = float(1.0 - r2_norm_lin / r2_obs_lin) if r2_obs_lin > 1e-6 else float("nan")
 
     r2_obs_nl = r2_norm_nl = wrf_nl = None
@@ -561,20 +761,38 @@ def diagnose_normalisation(
             r_o = p_o = r_n = p_n = float("nan")
         else:
             res_o, res_n = spearmanr(xc[ok], y_obs[ok]), spearmanr(xc[ok], y_norm[ok])
-            r_o, p_o, r_n, p_n = float(res_o.statistic), float(res_o.pvalue), float(res_n.statistic), float(res_n.pvalue)
-        sign_flip = bool(np.isfinite(r_o) and np.isfinite(r_n) and abs(r_o) >= 0.1 and abs(r_n) >= 0.05 and np.sign(r_o) != np.sign(r_n))
+            r_o, p_o, r_n, p_n = (
+                float(res_o.statistic),
+                float(res_o.pvalue),
+                float(res_n.statistic),
+                float(res_n.pvalue),
+            )
+        sign_flip = bool(
+            np.isfinite(r_o)
+            and np.isfinite(r_n)
+            and abs(r_o) >= 0.1
+            and abs(r_n) >= 0.05
+            and np.sign(r_o) != np.sign(r_n)
+        )
         if sign_flip:
             over_flags.append(c)
         corr_rows.append(
             {
-                "variable": c, "spearman_observed": r_o, "p_observed": p_o,
-                "spearman_normalised": r_n, "p_normalised": p_n,
-                "abs_reduction": abs(r_o) - abs(r_n) if (np.isfinite(r_o) and np.isfinite(r_n)) else float("nan"),
+                "variable": c,
+                "spearman_observed": r_o,
+                "p_observed": p_o,
+                "spearman_normalised": r_n,
+                "p_normalised": p_n,
+                "abs_reduction": abs(r_o) - abs(r_n)
+                if (np.isfinite(r_o) and np.isfinite(r_n))
+                else float("nan"),
                 "sign_flip": sign_flip,
             }
         )
     corr_df = pd.DataFrame(corr_rows)
-    sup = support_audit(met_al, _align_by_date(resample_df) if resample_df is not None else met_al, inferred)
+    sup = support_audit(
+        met_al, _align_by_date(resample_df) if resample_df is not None else met_al, inferred
+    )
 
     mc_se_summary: dict[str, float] | None = None
     if "mc_se" in norm_al.columns:
@@ -582,8 +800,10 @@ def diagnose_normalisation(
         if np.any(ok_se := np.isfinite(se)):
             rse = se[ok_se] / np.maximum(np.abs(y_norm[ok_se]), 1e-12)
             mc_se_summary = {
-                "median_se": float(np.median(se[ok_se])), "p95_se": float(np.percentile(se[ok_se], 95.0)),
-                "median_rse": float(np.median(rse)), "p95_rse": float(np.percentile(rse, 95.0)),
+                "median_se": float(np.median(se[ok_se])),
+                "p95_se": float(np.percentile(se[ok_se], 95.0)),
+                "median_rse": float(np.median(rse)),
+                "p95_rse": float(np.percentile(rse, 95.0)),
             }
 
     y_fact: np.ndarray | None = None
@@ -609,41 +829,81 @@ def diagnose_normalisation(
         if n_cf >= 5:
             resid = y_obs[ok_f] - y_fact[ok_f]
             residual_diag = {
-                "rmse": float(np.sqrt(np.mean(resid**2))), "mae": float(np.mean(np.abs(resid))),
-                "lag1_acf": _lag_autocorr(resid, 1), "lag24_acf": _lag_autocorr(resid, 24),
+                "rmse": float(np.sqrt(np.mean(resid**2))),
+                "mae": float(np.mean(np.abs(resid))),
+                "lag1_acf": _lag_autocorr(resid, 1),
+                "lag24_acf": _lag_autocorr(resid, 24),
             }
             if "set" in met_al.columns:
                 set_arr = met_al.loc[met_al.index[ok_f], "set"].to_numpy()
                 tr_m, te_m = set_arr == "training", set_arr == "testing"
                 if np.any(tr_m) and np.any(te_m):
-                    tr_r, te_r = float(np.sqrt(np.mean(resid[tr_m] ** 2))), float(np.sqrt(np.mean(resid[te_m] ** 2)))
-                    residual_diag.update({"train_rmse": tr_r, "test_rmse": te_r, "overfit_ratio": te_r / max(tr_r, 1e-12)})
+                    tr_r, te_r = (
+                        float(np.sqrt(np.mean(resid[tr_m] ** 2))),
+                        float(np.sqrt(np.mean(resid[te_m] ** 2))),
+                    )
+                    residual_diag.update(
+                        {
+                            "train_rmse": tr_r,
+                            "test_rmse": te_r,
+                            "overfit_ratio": te_r / max(tr_r, 1e-12),
+                        }
+                    )
         if n_cf >= 10:
             sub_folds = (
-                folds if (bool(np.all(ok_f)) and folds)
-                else list(blocked_time_cv(pd.DataFrame({"date": norm_al.index[ok_f]}), n_splits=min(3, n_cf // 5), embargo=0))
+                folds
+                if (bool(np.all(ok_f)) and folds)
+                else list(
+                    blocked_time_cv(
+                        pd.DataFrame({"date": norm_al.index[ok_f]}),
+                        n_splits=min(3, n_cf // 5),
+                        embargo=0,
+                    )
+                )
                 if (n_cf >= 15 and min(3, n_cf // 5) >= 2)
                 else None
             )
             cf_diag = counterfactual_separability_audit(
-                y_obs[ok_f], y_fact[ok_f], X_mat[ok_f], folds=sub_folds,
-                nonlinear=nonlinear_wrf, met_names=inferred, seed=seed,
+                y_obs[ok_f],
+                y_fact[ok_f],
+                X_mat[ok_f],
+                folds=sub_folds,
+                nonlinear=nonlinear_wrf,
+                met_names=inferred,
+                seed=seed,
             )
 
     # Trap 1: zero-external-data RKD/HDD thermal mediation audit
     med_diag: dict[str, Any] | None = None
     resolved_temp = (
-        temp_col if (temp_col is not None and temp_col in met_al.columns)
-        else next((c for c in inferred if c.lower() in {"t2m", "temp", "temperature", "air_temp", "tas", "t_2m"}), None)
+        temp_col
+        if (temp_col is not None and temp_col in met_al.columns)
+        else next(
+            (
+                c
+                for c in inferred
+                if c.lower() in {"t2m", "temp", "temperature", "air_temp", "tas", "t_2m"}
+            ),
+            None,
+        )
     )
     if audit_mediation and resolved_temp is not None and n >= 40:
         try:
             from .mediation import audit_thermal_mediation
 
-            disp_for_med = [c for c in inferred if c != resolved_temp and c.lower() not in {"ssrd", "rh", "d2m", "dewpoint"}]
+            disp_for_med = [
+                c
+                for c in inferred
+                if c != resolved_temp and c.lower() not in {"ssrd", "rh", "d2m", "dewpoint"}
+            ]
             med_df = met_al[[resolved_temp, *disp_for_med]].reset_index(drop=True)
             med_df["__obs__"], med_df["date"] = y_obs, norm_al.index.to_numpy()
-            med_diag = audit_thermal_mediation(med_df, target="__obs__", temp_col=resolved_temp, dispersion_vars=disp_for_med or None).to_dict()
+            med_diag = audit_thermal_mediation(
+                med_df,
+                target="__obs__",
+                temp_col=resolved_temp,
+                dispersion_vars=disp_for_med or None,
+            ).to_dict()
         except Exception:
             med_diag = None
 
@@ -651,57 +911,127 @@ def diagnose_normalisation(
     eiv_diag: dict[str, Any] | None = None
     if audit_eiv and n >= 48:
         hrs = pd.DatetimeIndex(norm_al.index).hour.to_numpy()
-        if int(np.isin(hrs, [13, 14, 15, 16]).sum()) >= 15 and int(np.isin(hrs, [22, 23, 0, 1, 2, 3, 4, 5]).sum()) >= 15:
+        if (
+            int(np.isin(hrs, [13, 14, 15, 16]).sum()) >= 15
+            and int(np.isin(hrs, [22, 23, 0, 1, 2, 3, 4, 5]).sum()) >= 15
+        ):
             try:
                 from .eiv import audit_diurnal_eiv
 
                 blh_c = next((c for c in inferred if c.lower() in {"blh", "pblh"}), "blh")
                 ws_c = next((c for c in inferred if c.lower() in {"ws", "wind_speed"}), "ws")
                 eiv_diag = audit_diurnal_eiv(
-                    norm_al, met_al, normalised_col=normalised_col, observed_col=observed_col,
-                    blh_col=blh_c, ws_col=ws_c, temp_col=resolved_temp or "t2m",
+                    norm_al,
+                    met_al,
+                    normalised_col=normalised_col,
+                    observed_col=observed_col,
+                    blh_col=blh_c,
+                    ws_col=ws_c,
+                    temp_col=resolved_temp or "t2m",
                 ).to_dict()
             except Exception:
                 eiv_diag = None
 
     warn_list = [
-        msg for cond, msg in (
-            (np.isfinite(wrf_lin) and wrf_lin < 0.5, f"Low linear WRF ({wrf_lin:.2f} < 0.50): substantial meteorological signal remains."),
-            (wrf_nl is not None and np.isfinite(wrf_nl) and wrf_nl < 0.5, f"Low nonlinear WRF ({wrf_nl:.2f} < 0.50): nonlinear meteorological signal remains." if wrf_nl is not None else ""),
-            (bool(over_flags), f"Potential meteorological over-correction (sign flip) on: {', '.join(over_flags)}."),
-            (sup["support_fraction"] < 0.9, f"Low marginal support fraction ({sup['support_fraction']:.2f} < 0.90) vs pool."),
-            (sup["extrapolation_rate"] > 0.1, f"High multivariate kNN extrapolation rate ({sup['extrapolation_rate']:.2f} > 0.10) vs pool."),
-            (mc_se_summary is not None and mc_se_summary["p95_rse"] > 0.05, f"Monte Carlo P95 RSE is {mc_se_summary['p95_rse']:.3f} (> 0.05); increase n_samples or use sampling='balanced'." if mc_se_summary else ""),
-            (residual_diag is not None and residual_diag.get("overfit_ratio", 0.0) > 1.5, f"Train/test residual ratio {residual_diag.get('overfit_ratio', 0.0):.2f} > 1.50 suggests in-sample overfitting." if residual_diag else ""),
-        ) if cond
+        msg
+        for cond, msg in (
+            (
+                np.isfinite(wrf_lin) and wrf_lin < 0.5,
+                f"Low linear WRF ({wrf_lin:.2f} < 0.50): substantial meteorological signal remains.",
+            ),
+            (
+                wrf_nl is not None and np.isfinite(wrf_nl) and wrf_nl < 0.5,
+                f"Low nonlinear WRF ({wrf_nl:.2f} < 0.50): nonlinear meteorological signal remains."
+                if wrf_nl is not None
+                else "",
+            ),
+            (
+                bool(over_flags),
+                f"Potential meteorological over-correction (sign flip) on: {', '.join(over_flags)}.",
+            ),
+            (
+                sup["support_fraction"] < 0.9,
+                f"Low marginal support fraction ({sup['support_fraction']:.2f} < 0.90) vs pool.",
+            ),
+            (
+                sup["extrapolation_rate"] > 0.1,
+                f"High multivariate kNN extrapolation rate ({sup['extrapolation_rate']:.2f} > 0.10) vs pool.",
+            ),
+            (
+                mc_se_summary is not None and mc_se_summary["p95_rse"] > 0.05,
+                f"Monte Carlo P95 RSE is {mc_se_summary['p95_rse']:.3f} (> 0.05); increase n_samples or use sampling='balanced'."
+                if mc_se_summary
+                else "",
+            ),
+            (
+                residual_diag is not None and residual_diag.get("overfit_ratio", 0.0) > 1.5,
+                f"Train/test residual ratio {residual_diag.get('overfit_ratio', 0.0):.2f} > 1.50 suggests in-sample overfitting."
+                if residual_diag
+                else "",
+            ),
+        )
+        if cond
     ]
     if cf_diag is not None:
-        rc_lin_v, rc_nl_v = float(cf_diag.get("rc_score_linear", float("nan"))), cf_diag.get("rc_score_nonlinear")
-        if (np.isfinite(rc_lin_v) and rc_lin_v > 0.10) or (rc_nl_v is not None and np.isfinite(float(rc_nl_v)) and float(rc_nl_v) > 0.15):
-            warn_list.append(f"Factual residual retains meteorological predictability (RC-score={rc_lin_v:.2f}); action-contrast bias may affect counterfactuals (consider debias_icn_residuals or refit).")
-        rho_r, rho_l = float(cf_diag.get("interaction_rho_lb_raw", float("nan"))), float(cf_diag.get("interaction_rho_lb_log", float("nan")))
+        rc_lin_v, rc_nl_v = (
+            float(cf_diag.get("rc_score_linear", float("nan"))),
+            cf_diag.get("rc_score_nonlinear"),
+        )
+        if (np.isfinite(rc_lin_v) and rc_lin_v > 0.10) or (
+            rc_nl_v is not None and np.isfinite(float(rc_nl_v)) and float(rc_nl_v) > 0.15
+        ):
+            warn_list.append(
+                f"Factual residual retains meteorological predictability (RC-score={rc_lin_v:.2f}); action-contrast bias may affect counterfactuals (consider debias_icn_residuals or refit)."
+            )
+        rho_r, rho_l = (
+            float(cf_diag.get("interaction_rho_lb_raw", float("nan"))),
+            float(cf_diag.get("interaction_rho_lb_log", float("nan"))),
+        )
         if np.isfinite(rho_r) and rho_r > 0.15:
             warn_list.append(
                 f"Raw-coordinate residual spread varies strongly with meteorology (rho_lb_raw={rho_r:.2f} vs rho_lb_log={rho_l:.2f}); recommend log_transform=True / paired='log_ratio'."
                 if (np.isfinite(rho_l) and rho_l < 0.6 * rho_r)
                 else f"Non-separable meteorology-emission interaction detected in both raw and log coordinates (rho_lb_raw={rho_r:.2f}); recommend normalise_ox_invariant or paired_mode='rank'."
             )
-        if np.isfinite(fr := float(cf_diag.get("floor_saturation_rate", float("nan")))) and fr > 0.10:
-            warn_list.append(f"Lower-boundary saturation rate is {100 * fr:.1f}% (> 10%); disturbance separability weakens near the floor.")
-        if np.isfinite(cr := float(cf_diag.get("ceiling_saturation_rate", float("nan")))) and cr > 0.10:
-            warn_list.append(f"Upper-boundary saturation rate is {100 * cr:.1f}% (> 10%); ceiling clipping weakens disturbance separability.")
+        if (
+            np.isfinite(fr := float(cf_diag.get("floor_saturation_rate", float("nan"))))
+            and fr > 0.10
+        ):
+            warn_list.append(
+                f"Lower-boundary saturation rate is {100 * fr:.1f}% (> 10%); disturbance separability weakens near the floor."
+            )
+        if (
+            np.isfinite(cr := float(cf_diag.get("ceiling_saturation_rate", float("nan"))))
+            and cr > 0.10
+        ):
+            warn_list.append(
+                f"Upper-boundary saturation rate is {100 * cr:.1f}% (> 10%); ceiling clipping weakens disturbance separability."
+            )
     if med_diag is not None and med_diag.get("over_adjustment_risk") in ("high", "moderate"):
-        warn_list.append(f"Trap 1 thermal-mediation risk is {med_diag['over_adjustment_risk']} (heating kink p={float(med_diag['heating_kink_p_value']):.3g}, base={float(med_diag['heating_base_c']):.1f} C): full temperature resampling may over-adjust T -> E -> Y emissions; consider normalise_path_conditional().")
+        warn_list.append(
+            f"Trap 1 thermal-mediation risk is {med_diag['over_adjustment_risk']} (heating kink p={float(med_diag['heating_kink_p_value']):.3g}, base={float(med_diag['heating_base_c']):.1f} C): full temperature resampling may over-adjust T -> E -> Y emissions; consider normalise_path_conditional()."
+        )
     if eiv_diag is not None and eiv_diag.get("severity") in ("high", "moderate"):
-        warn_list.append(f"Trap 3 nocturnal BLH EIV leakage severity is {eiv_diag['severity']} (night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider add_met_physics_features(include_stability=True), fuse_latent_blh(), calibrate_met_errors(), or simex_deweather().")
+        warn_list.append(
+            f"Trap 3 nocturnal BLH EIV leakage severity is {eiv_diag['severity']} (night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider add_met_physics_features(include_stability=True), fuse_latent_blh(), calibrate_met_errors(), or simex_deweather()."
+        )
 
     return NormalisationDiagnostics(
-        wrf_linear=float(wrf_lin), wrf_nonlinear=wrf_nl,
-        r2_met_observed_linear=float(r2_obs_lin), r2_met_normalised_linear=float(r2_norm_lin),
-        r2_met_observed_nonlinear=r2_obs_nl, r2_met_normalised_nonlinear=r2_norm_nl,
-        variable_correlations=corr_df, overcorrection_flags=over_flags,
-        support_fraction=float(sup["support_fraction"]), support_per_col=dict(sup["per_col"]),
-        extrapolation_rate=float(sup["extrapolation_rate"]), mc_se_summary=mc_se_summary,
-        residual_diagnostics=residual_diag, counterfactual_diagnostics=cf_diag,
-        thermal_mediation=med_diag, diurnal_eiv=eiv_diag, warnings=warn_list,
+        wrf_linear=float(wrf_lin),
+        wrf_nonlinear=wrf_nl,
+        r2_met_observed_linear=float(r2_obs_lin),
+        r2_met_normalised_linear=float(r2_norm_lin),
+        r2_met_observed_nonlinear=r2_obs_nl,
+        r2_met_normalised_nonlinear=r2_norm_nl,
+        variable_correlations=corr_df,
+        overcorrection_flags=over_flags,
+        support_fraction=float(sup["support_fraction"]),
+        support_per_col=dict(sup["per_col"]),
+        extrapolation_rate=float(sup["extrapolation_rate"]),
+        mc_se_summary=mc_se_summary,
+        residual_diagnostics=residual_diag,
+        counterfactual_diagnostics=cf_diag,
+        thermal_mediation=med_diag,
+        diurnal_eiv=eiv_diag,
+        warnings=warn_list,
     )

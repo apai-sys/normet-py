@@ -11,23 +11,35 @@ from typing import Any, TypeVar
 T = TypeVar("T")
 DEFAULT_SEED = 7654321
 _SCHEDULER_VARS = (
-    "SLURM_CPUS_PER_TASK", "SLURM_CPUS_ON_NODE", "NSLOTS",
-    "PBS_NUM_PPN", "NCPUS", "LSB_DJOB_NUMPROC",
+    "SLURM_CPUS_PER_TASK",
+    "SLURM_CPUS_ON_NODE",
+    "NSLOTS",
+    "PBS_NUM_PPN",
+    "NCPUS",
+    "LSB_DJOB_NUMPROC",
 )
 
 
 def _cgroup_cores() -> int | None:
     """Cores implied by the cgroup CPU quota, or ``None`` if unquotaed."""
+
     def ratio(quota: float, period: float) -> int | None:
         return max(1, int(quota // period)) if quota > 0 and period > 0 else None
 
     try:
         parts = Path("/sys/fs/cgroup/cpu.max").read_text().split()
-        if len(parts) == 2 and parts[0] != "max" and (out := ratio(float(parts[0]), float(parts[1]))) is not None:
+        if (
+            len(parts) == 2
+            and parts[0] != "max"
+            and (out := ratio(float(parts[0]), float(parts[1]))) is not None
+        ):
             return out
     except (OSError, ValueError):
         pass
-    q_path, p_path = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+    q_path, p_path = (
+        Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+        Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
+    )
     if q_path.exists() and p_path.exists():
         try:
             return ratio(float(q_path.read_text().split()[0]), float(p_path.read_text().split()[0]))
@@ -77,7 +89,8 @@ def resolve_config(cls: type[T], config: T | None = None, **kwargs: Any) -> T:
     if unknown := set(kwargs) - known:
         warnings.warn(
             f"Unknown config field(s): {sorted(unknown)}. Known fields: {sorted(known)}",
-            UserWarning, stacklevel=3,
+            UserWarning,
+            stacklevel=3,
         )
     if config is None:
         return cls(**{k: v for k, v in kwargs.items() if k in known})
