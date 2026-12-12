@@ -7,6 +7,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Zero-shot `deweather` redraws the weather just before each block as well
+  (`burn_in`, default 24 h or `context_length / 4`).** A concentration that
+  responds to accumulated weather, such as a stagnation build-up, starts each
+  block from the state the real recent weather left, and the estimand needs
+  that recent weather counterfactual too. The context now ends `burn_in`
+  hours early. Those hours are forecast under the redrawn weather and then
+  dropped.
+
+  On a synthetic series that responds to a 12 h moving average of its driver
+  (`chronos-3-small`), the hourly RMSE after the head falls from 4.99 to 2.18,
+  and the 30-day error's spread from 1.17 to 0.50. With an instantaneous
+  response the longer horizon costs about 2% of hourly RMSE.
+
+  `burn_in=0` restores the former behaviour. The docstring also states that a
+  backcast head is poorer where the response has memory, because reversal
+  turns lags into leads: its RMSE was twice the forward part's there, though
+  still below copying the observations.
 - **The world model's met response can vary with the season
   (`WorldModelConfig(met_season="auto")`).** An additive latent model writes the
   weather's effect as `g(W)`, but the effect is often seasonal: a shallow winter

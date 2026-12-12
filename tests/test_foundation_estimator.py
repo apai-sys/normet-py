@@ -507,10 +507,17 @@ def _gappy_frame(gap: tuple[int, int] = (100, 250), n: int = 400) -> pd.DataFram
     return pd.DataFrame({"value": value, "ws": 1.0 + t / n}, index=idx)
 
 
-def _sparse_blocks(value: np.ndarray, cover: float = 0.25) -> list[tuple[int, int]]:
-    """Blocks whose context has less than ``cover`` of the target observed."""
+def _sparse_blocks(value: np.ndarray, cover: float = 0.25, burn: int = 0) -> list[tuple[int, int]]:
+    """Blocks whose context has less than ``cover`` of the target observed.
+
+    With a ``burn``-hour burn-in the context ends ``burn`` hours before the block.
+    """
     spans = [(s, min(s + GAP_STEP, len(value))) for s in range(GAP_L, len(value), GAP_STEP)]
-    return [(s, e) for s, e in spans if np.isfinite(value[max(0, s - GAP_L) : s]).mean() < cover]
+    return [
+        (s, e)
+        for s, e in spans
+        if np.isfinite(value[max(0, s - burn - GAP_L) : max(1, s - burn)]).mean() < cover
+    ]
 
 
 def _nan_rows(value: np.ndarray, blocks: list[tuple[int, int]]) -> np.ndarray:
@@ -527,7 +534,7 @@ def test_deweather_leaves_blocks_after_a_long_gap_nan(caplog):
     assert len(sparse) == 5  # the blocks the 150 h gap starves of context
 
     with caplog.at_level("WARNING"):
-        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
 
     expected = _nan_rows(df["value"].to_numpy(), sparse)
     np.testing.assert_array_equal(out["dew_p50"].isna().to_numpy(), expected)
@@ -545,7 +552,7 @@ def test_predict_leaves_blocks_after_a_long_gap_nan():
 def test_rolling_paths_refuse_when_no_block_has_context():
     df = _gappy_frame(gap=(10, 400))
     with pytest.raises(InsufficientContextError, match="nothing can be projected"):
-        _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
     with pytest.raises(InsufficientContextError, match="nothing can be projected"):
         _stub_estimator().predict(df)
 
@@ -553,7 +560,7 @@ def test_rolling_paths_refuse_when_no_block_has_context():
 def test_a_record_without_gaps_skips_nothing(caplog):
     df = _gappy_frame(gap=(0, 0))
     with caplog.at_level("WARNING"):
-        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
     assert out["dew_p50"].notna().all()
     assert not [r for r in caplog.records if "left NaN" in r.getMessage()]
 
@@ -693,6 +700,28 @@ def test_deweather_point_estimate_is_the_mean_and_bands_are_the_weather_mixture(
     np.testing.assert_allclose(mean["normalised"].iloc[GAP_L:], tail["dew_mean"])
 
 
+def test_deweather_burn_in_moves_the_context_end_back_and_drops_the_burn_in_hours():
+    """With a burn-in the block starts from a state the redrawn weather made, not the real one."""
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    out = est.deweather(
+        df, "value", met_features=["ws"], n_samples=2, random_state=0, head="nan", burn_in=6
+    )
+    assert stub.calls
+    for hist, past, future in stub.calls:
+        # the context stops 6 h before the block; those 6 h are forecast, with redrawn weather
+        assert len(future) > 6  # each block carries its 6 burn-in hours
+        assert past.index.max() < future.index.min()
+        np.testing.assert_array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
+    first = stub.calls[0]
+    assert (
+        first[2].index.min() == df.index[GAP_L - 6] and first[1].index.max() == df.index[GAP_L - 7]
+    )
+    assert out["dew_mean"].iloc[GAP_L:].notna().all() and len(out) == len(df)
+    with pytest.raises(ValueError, match="burn_in"):
+        est.deweather(df, "value", met_features=["ws"], n_samples=2, burn_in=GAP_L)
+
+
 def test_deweather_rejects_unknown_options():
     df = _met_frame()
     est, _ = _recording_estimator()
@@ -718,7 +747,10 @@ def test_zero_shot_decomposition_survives_a_long_gap():
         n_samples=2,
     )
 
-    expected = _nan_rows(df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy()))
+    # decompose runs deweather with its default burn-in: min(24, context_length // 4)
+    expected = _nan_rows(
+        df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy(), burn=GAP_L // 4)
+    )
     np.testing.assert_array_equal(res["emi_total"].isna().to_numpy(), expected)
     ok = ~expected & res["observed"].notna().to_numpy()
     np.testing.assert_allclose(
@@ -744,7 +776,10 @@ def test_zero_shot_ranking_survives_a_gap_at_the_end_of_the_record():
         n_samples=2,
     )
 
-    expected = _nan_rows(df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy()))
+    # decompose runs deweather with its default burn-in: min(24, context_length // 4)
+    expected = _nan_rows(
+        df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy(), burn=GAP_L // 4)
+    )
     np.testing.assert_array_equal(res["emi_total"].isna().to_numpy(), expected)
     ok = ~expected & res["observed"].notna().to_numpy()
     np.testing.assert_allclose(
@@ -787,7 +822,10 @@ def test_deweather_with_a_long_gap_on_the_real_model(met_frame, make_estimator):
     frame = met_frame.iloc[:900].copy()
     frame.loc[frame.index[400:700], "value"] = np.nan
 
-    out = est.deweather(frame, "value", met_features=["ws", "blh"], n_samples=2, random_state=0)
+    # burn_in=0: the starved blocks are the ones whose unshifted context is sparse
+    out = est.deweather(
+        frame, "value", met_features=["ws", "blh"], n_samples=2, random_state=0, burn_in=0
+    )
 
     value = frame["value"].to_numpy()
     spans = [(s, min(s + 48, len(value))) for s in range(256, len(value), 48)]

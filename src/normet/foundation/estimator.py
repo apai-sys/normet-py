@@ -1052,6 +1052,7 @@ class ChronosEstimator:
         intervene: str = "future_only",
         head: str = "backcast",
         point_estimate: str = "mean",
+        burn_in: int | None = None,
     ) -> pd.DataFrame:
         """Meteorological normalisation by marginalising over resampled weather.
 
@@ -1074,12 +1075,30 @@ class ChronosEstimator:
             history. On an additive synthetic series this left a correlation of
             0.58 with the driver, against 0.04 for ``"future_only"``. It was the
             behaviour before 2026-12, and is kept only for comparison.
+        burn_in
+            Hours before each block that are also given the redrawn weather, then
+            discarded; the context ends that many hours early. ``None`` (the
+            default) takes 24 h, or a quarter of ``context_length`` if that is
+            shorter. ``0`` turns the burn-in off.
+
+            A concentration that responds to accumulated weather, such as a
+            stagnation build-up, starts each block from the state the *real*
+            recent weather left. The estimand needs that recent weather redrawn
+            too. On a synthetic series that responds to a 12 h moving average
+            of the driver, the hourly RMSE fell from 4.99 to 2.18 with a 24 h
+            burn-in, and the 30-day error's spread fell from 1.17 to 0.50. With
+            an instantaneous response the cost is the longer horizon: about 2%
+            on the hourly RMSE.
         head
             The first ``context_length`` rows have no history to condition on.
 
             * ``"backcast"`` (the default) projects them backwards, on the
               time-reversed record, from the rows that follow. ICN's reverse pass
-              does the same.
+              does the same. Reversal turns a response's lags into leads, so
+              where the concentration builds up over hours the backcast rows are
+              poorer than the forward ones (RMSE about twice as large on the
+              synthetic series above), though still better than copying the
+              observations.
             * ``"observed"`` copies the observations, the former behaviour. Those
               rows are then not de-weathered at all.
             * ``"nan"`` leaves them missing.
@@ -1113,6 +1132,14 @@ class ChronosEstimator:
             raise ValueError(f"intervene must be 'future_only' or 'past_future', got {intervene!r}")
         if head not in ("backcast", "observed", "nan"):
             raise ValueError(f"head must be 'backcast', 'observed' or 'nan', got {head!r}")
+        if burn_in is None:
+            burn = min(24, self.context_length // 4)
+        elif isinstance(burn_in, bool) or not 0 <= int(burn_in) < self.context_length:
+            raise ValueError(
+                f"burn_in must be None or between 0 and context_length - 1, got {burn_in!r}"
+            )
+        else:
+            burn = int(burn_in)
         if point_estimate not in ("mean", "median"):
             raise ValueError(f"point_estimate must be 'mean' or 'median', got {point_estimate!r}")
         from ._quantile_math import mixture_quantiles, quantile_grid_mean
@@ -1141,10 +1168,18 @@ class ChronosEstimator:
             if head == "backcast"
             else []
         )
-        skip_f = self._blocks_without_context(obs, fwd, "de-weathering", raise_if_all=False)
-        skip_b = self._blocks_without_context(
-            obs[::-1], bwd, "backcast de-weathering", raise_if_all=False
-        )
+
+        def cut_of(s: int) -> int:
+            return max(1, s - burn)
+
+        def skipped_of(target: np.ndarray, spans: list[tuple[int, int]], what: str) -> set:
+            shifted = self._blocks_without_context(
+                target, [(cut_of(s), e) for s, e in spans], what, raise_if_all=False
+            )
+            return {(s, e) for s, e in spans if (cut_of(s), e) in shifted}
+
+        skip_f = skipped_of(obs, fwd, "de-weathering")
+        skip_b = skipped_of(obs[::-1], bwd, "backcast de-weathering")
         if (fwd or bwd) and len(skip_f) + len(skip_b) == len(fwd) + len(bwd):
             raise self._no_context_error("de-weathering")
         met_vals = df[met].to_numpy() if met else None
@@ -1156,7 +1191,8 @@ class ChronosEstimator:
             for s, e in spans:
                 if (s, e) in skipped:
                     continue
-                past, future = frame.iloc[max(0, s - ctx) : s], frame.iloc[s:e]
+                cut = cut_of(s)
+                past, future = frame.iloc[max(0, cut - ctx) : cut], frame.iloc[cut:e]
                 hist = past[target].to_numpy()
                 draws = []
                 for done in range(0, eff_samples, self.batch_size):
@@ -1176,8 +1212,9 @@ class ChronosEstimator:
                         else:
                             sf[met] = met_vals[rng.integers(0, n, size=len(future))]
                         items.append((hist, sp, sf))
-                    draws.append(self._forecast_blocks(items, cols, e - s))
-                blk = np.concatenate(draws, axis=0).astype(np.float64)  # (K, levels, h)
+                    draws.append(self._forecast_blocks(items, cols, e - cut))
+                # (K, levels, h); the burn-in hours are dropped
+                blk = np.concatenate(draws, axis=0).astype(np.float64)[..., s - cut :]
                 rows = (n - 1 - np.arange(s, e)) if flip else np.arange(s, e)
                 mean_out[rows] = quantile_grid_mean(blk, levels).mean(axis=0)
                 q_out[:, rows] = mixture_quantiles(blk, levels, q_arr)

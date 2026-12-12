@@ -38,6 +38,13 @@ properties decide most cases:
   extra blocks. `head="observed"` copies the observations instead, and then
   those rows are not a result: `attrs["seeded_rows"]` counts them, and the GUI
   shades them. Either way, give it years, not months.
+
+  A concentration that builds up over hours starts each block from the state
+  the real recent weather left. `deweather` therefore redraws the last
+  `burn_in` hours before each block too, and drops them: 24 h by default, or a
+  quarter of the context if that is shorter. Time reversal turns such a
+  response's lags into leads, so where the response has memory the backcast
+  head is poorer than the forward part.
 - **Every Monte-Carlo sample is a full forward pass.** The AutoML path happily
   runs 300; the pipelines use 8 by default (`resolve_n_samples`), and
   `ChronosEstimator.deweather` defaults to 20; 300 would be days of CPU. An

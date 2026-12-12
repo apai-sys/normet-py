@@ -628,7 +628,11 @@ decide whether it is the right tool:
         time-reversed record from the rows that follow (\code{head="backcast"}), at the
         cost of $\lceil \text{context}/\text{horizon}\rceil$ extra blocks;
         \code{head="observed"} copies the observations instead, and then those rows are
-        not a result. Under ICN the bidirectional passes cover the record, and hours no
+        not a result. Each block also starts from weather redrawn for the
+        \code{burn\_in} hours before it (24 by default), so a concentration that builds up
+        over hours does not carry the real recent weather into the block; reversal turns
+        such a build-up's lags into leads, and the backcast head is then poorer than the
+        forward part. Under ICN the bidirectional passes cover the record, and hours no
         anchor sees are left blank. Either way, give it years, not months.
         The normalised value is the mean over the weather draws, each draw's quantile
         grid integrated with exponential tails; the bands are quantiles of the mixture
