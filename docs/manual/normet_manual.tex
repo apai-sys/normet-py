@@ -1024,7 +1024,13 @@ or \code{"linear"}, \code{"poly"}, \code{"tree"}). With more than one species
 the fit also decides whether the mixing step commutes with the meteorological
 warp --- \code{warp\_then\_mix} against \code{mix\_then\_warp} --- and records
 the choice, which is a statement about whether the pollutants' responses are
-separable. \code{normalise} resamples weather in that latent space;
+separable. A meteorological response that changes with the season --- a winter
+boundary layer that traps more than a summer one --- is not a fixed $g(W)$. With
+\code{met\_season="auto"} and at least 180 days of record, the met design gains terms
+whose coefficients follow the annual phase, kept only when they lower the out-of-fold
+unexplained variance, and the weather pool is integrated at each hour's own phase. The
+audit's \code{mean\_rc\_season\_latent} reports a seasonal response still left in the
+residual, which the linear RC cannot see. \code{normalise} resamples weather in that latent space;
 \code{counterfactual\_rollout} shifts or scales named meteorological columns
 over a window and carries the model's measured persistence forward, with
 moving-block bootstrap bands when \code{n\_boot} is set. The bands replace the hour's

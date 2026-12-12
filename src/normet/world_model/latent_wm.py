@@ -5,7 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -71,6 +71,7 @@ class WorldModelConfig:
     n_knots: int = 6
     met_degree: int = 1
     met_interactions: bool = False
+    met_season: str = "auto"
     n_harmonics: int = 2
     coordinate_order: str = "auto"
     lambda_rc: float = 1.0
@@ -215,8 +216,61 @@ def _interp_sorted_q(sorted_vals: np.ndarray, q: float) -> tuple[float, float, f
     return float(sorted_vals[lo]), float(sorted_vals[hi]), float(pos - lo)
 
 
+# A seasonal response needs half a year to be told from the trend, and must cut the
+# out-of-fold unexplained variance by at least this much to be switched on by "auto".
+_SEASON_MIN_DAYS = 180.0
+_SEASON_FVU_GAIN = 0.005
+_SEASON_BINS = 73  # five-day phase bins for integrating a season-dependent response
+# Reliability certificate: residual variance a met x season product may still explain.
+_SEASON_RC_MAX = 0.02
+
+
+def _annual_phase(index: pd.DatetimeIndex) -> np.ndarray:
+    """Annual phase ``tau`` in radians, from day of year and hour."""
+    idx = pd.DatetimeIndex(index)
+    return 2.0 * np.pi * ((idx.dayofyear.to_numpy() - 1) + idx.hour.to_numpy() / 24.0) / 365.25
+
+
+def _season_design(B: np.ndarray, tau: np.ndarray) -> np.ndarray:
+    """``[B, B cos tau, B sin tau]``: a met response whose coefficients vary smoothly with season."""
+    c, s_ = np.cos(tau)[:, None], np.sin(tau)[:, None]
+    return np.hstack([B, B * c, B * s_])
+
+
+def _phase_bins(tau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Bin index per row and bin-centre phases for ``_SEASON_BINS`` equal phase bins."""
+    width = 2.0 * np.pi / _SEASON_BINS
+    idx = np.floor(np.mod(tau, 2.0 * np.pi) / width).astype(int) % _SEASON_BINS
+    return idx, (np.arange(_SEASON_BINS) + 0.5) * width
+
+
+def _season_rc(
+    r: np.ndarray, X: np.ndarray, tau: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]
+) -> float:
+    """Out-of-fold share of residual variance that met x season products explain beyond met alone."""
+    ok = np.isfinite(r) & np.all(np.isfinite(X), axis=1)
+    if X.shape[1] == 0 or int(ok.sum()) < 48:
+        return 0.0
+    designs = (X, _season_design(X, tau))
+    sse = []
+    for Xd in designs:
+        pred = np.full(len(r), np.nan)
+        for tr, te in folds:
+            tr_ok, te_ok = tr[ok[tr]], te[ok[te]]
+            if len(tr_ok) < 10 or len(te_ok) == 0:
+                continue
+            pred[te_ok] = _ridge_predict(
+                Xd[te_ok], *_ridge_fit(Xd[tr_ok], r[tr_ok, None], alpha=2.0)
+            )[:, 0]
+        m = ok & np.isfinite(pred)
+        sse.append(float(np.sum((r[m] - pred[m]) ** 2)))
+    m_all = ok
+    sst = float(np.sum((r[m_all] - np.mean(r[m_all])) ** 2))
+    return float(max(0.0, (sse[0] - sse[1]) / sst)) if sst > 1e-12 else 0.0
+
+
 class SeparableWorldModel:
-    """Bijective separable latent atmospheric world model."""
+    """Separable latent atmospheric world model (invertible above background; see :meth:`shortfall`)."""
 
     def __init__(self, config: WorldModelConfig | None = None, **kwargs: Any) -> None:
         self.config = (
@@ -228,6 +282,7 @@ class SeparableWorldModel:
             ("backend", ("separable", "torch")),
             ("met_head", ("gam", "linear", "poly", "tree")),
             ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp")),
+            ("met_season", ("auto", "on", "off")),
         ):
             if getattr(self.config, attr) not in allowed:
                 raise ValueError(
@@ -243,6 +298,8 @@ class SeparableWorldModel:
             self._last_decode_clamp_fraction,
             self._is_fitted,
         ) = "warp_then_mix", 0, "cpu", 0.0, False
+        self._season_on = False
+        self._season_info: dict[str, Any] = {"met_season": "off"}
         self._bg_offset, self._gammas, self._z_mu, self._z_sd = (
             e1.copy(),
             e1.copy(),
@@ -483,7 +540,32 @@ class SeparableWorldModel:
             cols.append(k)
         return df_aug, cols
 
+    def _frame_phase(self, df: pd.DataFrame, tau: np.ndarray | None = None) -> np.ndarray:
+        if tau is not None:
+            return np.asarray(tau, dtype=float)
+        if isinstance(df.index, pd.DatetimeIndex):
+            return _annual_phase(df.index)
+        if "date" in df.columns:
+            return _annual_phase(pd.DatetimeIndex(pd.to_datetime(df["date"])))
+        raise ValueError(
+            "This world model's meteorological response varies with the season, so its features need each "
+            "row's time: give the frame a DatetimeIndex or a 'date' column."
+        )
+
     def _build_met_features(
+        self,
+        df: pd.DataFrame,
+        *,
+        fit_state: bool,
+        tau: np.ndarray | None = None,
+        base_only: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        X_des, X_raw = self._build_base_met_features(df, fit_state=fit_state)
+        if self._season_on and not base_only and X_des.shape[1] > 0:
+            X_des = _season_design(X_des, self._frame_phase(df, tau))
+        return X_des, X_raw
+
+    def _build_base_met_features(
         self, df: pd.DataFrame, *, fit_state: bool
     ) -> tuple[np.ndarray, np.ndarray]:
         df_use, cols_use = (
@@ -506,6 +588,48 @@ class SeparableWorldModel:
             )
             return X_des, X_raw
         return _build_met_design(df_use, cols_use, state=self._met_design_state)[0], X_raw
+
+    def _met_effect_parts(
+        self, B: np.ndarray, cols: np.ndarray | slice | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(a, b, c)`` with ``g(W, tau) = a + cos(tau) b + sin(tau) c`` for base design rows ``B``.
+
+        ``cols`` restricts the sum to some base columns (one variable's block). A
+        missing entry contributes nothing, as in :meth:`_predict_latent_components`.
+        Without a seasonal response ``b`` and ``c`` are zero.
+        """
+        p = B.shape[1]
+        sel = np.arange(p) if cols is None else np.arange(p)[cols]
+        mu, sd, coef = self._x_mu[self._n_cal :], self._x_sd[self._n_cal :], self._coef_met
+        nan = ~np.isfinite(B[:, sel])
+        Bs = np.where(nan, mu[sel][None, :], B[:, sel])
+        a = ((Bs - mu[sel][None, :]) / sd[sel][None, :]) @ coef[sel]
+        if not self._season_on:
+            zero = np.zeros_like(a)
+            return a, zero, zero.copy()
+        out = [a]
+        for k in (1, 2):
+            ik = sel + k * p
+            obs = (~nan).astype(float)
+            out[0] = out[0] - (obs * (mu[ik] / sd[ik])[None, :]) @ coef[ik]
+            out.append((np.where(nan, 0.0, B[:, sel]) / sd[ik][None, :]) @ coef[ik])
+        return out[0], out[1], out[2]
+
+    @staticmethod
+    def _at_phase(
+        parts: tuple[np.ndarray, np.ndarray, np.ndarray], tau: float | np.ndarray
+    ) -> np.ndarray:
+        a, b, c = parts
+        t = np.asarray(tau, dtype=float)
+        if t.ndim == 1:
+            t = t[:, None]
+        return a + np.cos(t) * b + np.sin(t) * c
+
+    def _pool_parts(self, pool_df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Seasonal met-effect parts for a weather pool, rows with any missing met dropped."""
+        B = self._build_met_features(pool_df, fit_state=False, base_only=True)[0]
+        keep = np.all(np.isfinite(B), axis=1)
+        return self._met_effect_parts(B[keep])
 
     def _predict_latent_components(
         self, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray | None = None
@@ -552,6 +676,7 @@ class SeparableWorldModel:
         if n < 15:
             raise ValueError(f"Need at least 15 finite rows to fit SeparableWorldModel, got {n}.")
         self._species, self._met_cols = tcols, mcols
+        self._season_on, self._season_info = False, {"met_season": "off"}
 
         idx_tr = pd.DatetimeIndex(df_tr.index)
         self._cal_basis = _calendar_basis_state(idx_tr, n_harmonics=self.config.n_harmonics)
@@ -561,6 +686,13 @@ class SeparableWorldModel:
         self._bg_offset = self._resolve_background_offset(Y, X_cal, X_met, X_met_raw)
         Y_exc = self._subtract_bg(Y)
 
+        if self.config.met_season == "on" and (
+            self.config.backend == "torch" or self.config.met_head == "tree"
+        ):
+            raise ValueError(
+                "met_season='on' needs the separable backend with a gam, linear or poly head; "
+                f"got backend={self.config.backend!r}, met_head={self.config.met_head!r}."
+            )
         if self.config.backend == "torch":
             self._coord_order = "warp_then_mix"
             if X_met_raw.shape[1] > 0:
@@ -571,7 +703,10 @@ class SeparableWorldModel:
             self._met_design_state = {"met_head": "linear", "stats": stats}
             self._fit_torch(Y_exc, X_cal, X_met)
         else:
-            self._fit_separable_numpy(Y_exc, X_cal, X_met, X_met_raw)
+            tau_tr = _annual_phase(idx_tr)
+            self._fit_separable_numpy(Y_exc, X_cal, X_met, X_met_raw, tau=tau_tr)
+            if self._season_on:
+                X_met = _season_design(X_met, tau_tr)
 
         self._is_fitted = True
         base_tr, met_tr = self._predict_latent_components(X_cal, X_met, X_met_raw)
@@ -612,6 +747,7 @@ class SeparableWorldModel:
             "bg_offset": [float(b) for b in self._bg_offset],
             "latent_phi1": [float(p) for p in phis],
             "base_met_collinearity_r2": base_met_r2,
+            **self._season_info,
         }
         return self
 
@@ -656,7 +792,13 @@ class SeparableWorldModel:
         return gammas
 
     def _fit_separable_numpy(
-        self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
+        self,
+        Y: np.ndarray,
+        X_cal: np.ndarray,
+        X_met: np.ndarray,
+        X_met_raw: np.ndarray,
+        *,
+        tau: np.ndarray | None = None,
     ) -> None:
         from scipy.optimize import minimize
 
@@ -773,6 +915,7 @@ class SeparableWorldModel:
         if self.config.met_head == "tree":
             self._fit_tree_action_head(S, X_cal, X_met_raw)
         else:
+            X_met = self._choose_season_response(S, X_cal, X_met, X_met_raw, tau)
             coef, y_mu, x_mu, x_sd, _ = _ridge_cv_fit(
                 np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal,
                 S,
@@ -785,6 +928,56 @@ class SeparableWorldModel:
                 x_mu,
                 x_sd,
             )
+
+    def _choose_season_response(
+        self,
+        S: np.ndarray,
+        X_cal: np.ndarray,
+        X_met: np.ndarray,
+        X_met_raw: np.ndarray,
+        tau: np.ndarray | None,
+    ) -> np.ndarray:
+        """Return the met design, with season-varying coefficients when ``met_season`` calls for them.
+
+        A met response that differs between winter and summer cannot be written as
+        ``g(W)``. The additive model then splits the difference between the calendar
+        term and the residual, and leaves part of the weather in the normalised
+        series. ``"auto"`` adds ``B cos(tau)`` and ``B sin(tau)`` to the met design
+        ``B`` when the record spans at least half a year and the out-of-fold
+        unexplained variance falls by more than ``_SEASON_FVU_GAIN``.
+        """
+        mode = self.config.met_season
+        span = float((self._cal_basis or {}).get("span_days", 0.0))
+        if mode == "off" or X_met.shape[1] == 0 or tau is None:
+            return X_met
+        if span < _SEASON_MIN_DAYS:
+            if mode == "on":
+                raise ValueError(
+                    f"met_season='on' needs a record of at least {_SEASON_MIN_DAYS:.0f} days to tell a "
+                    f"seasonal response from the trend; this one spans {span:.0f}."
+                )
+            self._season_info = {
+                "met_season": "off",
+                "season_reason": "record shorter than 180 days",
+            }
+            return X_met
+        X_aug = _season_design(X_met, tau)
+        info: dict[str, Any] = {}
+        if mode == "auto":
+            folds = _day_interleaved_folds(len(S), block_len=24, n_splits=3, embargo=6)
+            fvu_off = _fast_oof_separability_proj(
+                S, _build_fold_projector(X_cal, X_met, X_met_raw, folds)
+            )[2]
+            fvu_on = _fast_oof_separability_proj(
+                S, _build_fold_projector(X_cal, X_aug, X_met_raw, folds)
+            )[2]
+            info = {"season_fvu_off": float(fvu_off), "season_fvu_on": float(fvu_on)}
+            if not (fvu_off - fvu_on > _SEASON_FVU_GAIN):
+                self._season_info = {"met_season": "off", **info}
+                return X_met
+        self._season_on = True
+        self._season_info = {"met_season": "on", **info}
+        return X_aug
 
     def _fit_tree_action_head(
         self, S: np.ndarray, X_cal: np.ndarray, X_met_raw: np.ndarray
@@ -1051,7 +1244,10 @@ class SeparableWorldModel:
             ).items()
         }
 
-    def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
+    def _met_term_parts(
+        self, df_s: pd.DataFrame
+    ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] | None:
+        """Per-variable ``(a, b, c)`` parts of the met effect, or None when it is not a per-variable sum."""
         cols = self._met_cols
         if not cols:
             return {}
@@ -1066,25 +1262,50 @@ class SeparableWorldModel:
             )
         ):
             return None
-        Z = _standardize_apply(
-            self._build_met_features(df_s, fit_state=False)[0],
-            self._x_mu[self._n_cal :],
-            self._x_sd[self._n_cal :],
-        )
+        B = self._build_met_features(df_s, fit_state=False, base_only=True)[0]
         widths = (
             [1 + len(k) for k in state["gam_state"]["knots"]]
             if head == "gam"
-            else [Z.shape[1] // len(cols)] * len(cols)
+            else [B.shape[1] // len(cols)] * len(cols)
         )
         edges = np.cumsum([0, *widths])
         return {
-            col: Z[:, edges[j] : edges[j + 1]] @ self._coef_met[edges[j] : edges[j + 1]]
+            col: self._met_effect_parts(B, slice(int(edges[j]), int(edges[j + 1])))
             for j, col in enumerate(cols)
         }
 
+    def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
+        parts = self._met_term_parts(df_s)
+        if parts is None:
+            return None
+        if not parts:
+            return {}
+        tau = self._frame_phase(df_s) if self._season_on else np.zeros(len(df_s))
+        return {col: self._at_phase(pc, tau) for col, pc in parts.items()}
+
     def _quadrature_mean(
-        self, anchor: np.ndarray, effect: np.ndarray, n_quad: int = 64
+        self,
+        anchor: np.ndarray,
+        effect: np.ndarray | Callable[[float], np.ndarray],
+        n_quad: int = 64,
+        *,
+        phase: np.ndarray | None = None,
     ) -> np.ndarray:
+        """Exact mean of the decoded state over a pool of weather effects.
+
+        ``effect`` is the pool, one row per draw. Under a seasonal response it is a
+        callable giving the pool at a phase, and ``phase`` holds each anchor row's
+        own phase: the rows are integrated in five-day phase bins.
+        """
+        if callable(effect):
+            if phase is None:
+                raise ValueError("a phase-dependent effect needs each anchor row's phase")
+            out = np.full(len(anchor), np.nan)
+            bin_idx, centres = _phase_bins(np.asarray(phase, dtype=float))
+            for b_i in np.unique(bin_idx):
+                sel = bin_idx == b_i
+                out[sel] = self._quadrature_mean(anchor[sel], effect(float(centres[b_i])), n_quad)
+            return out
         quad_u = (np.arange(n_quad, dtype=float) + 0.5) / float(n_quad)
         out, valid = np.full(len(anchor), np.nan), np.isfinite(anchor[:, 0])
         if not np.any(valid):
@@ -1151,6 +1372,22 @@ class SeparableWorldModel:
         def _mk(d: Mapping[str, dict[str, Any]], k: str) -> float:
             return float(np.nanmean([v[k] for v in d.values()]))
 
+        # A met response that changes with the season leaves residual structure that
+        # is a product of met and season. The linear RC cannot see it, since the
+        # product is uncorrelated with met itself. Below half a year the season is
+        # confounded with the trend, so no score is given.
+        span = float((self._cal_basis or {}).get("span_days", 0.0))
+        if span >= _SEASON_MIN_DAYS and X_met_raw.shape[1] > 0:
+            tau_v = _annual_phase(pd.DatetimeIndex(df_v.index))
+            R_lat = S - S_fact
+            rc_season = float(
+                np.mean(
+                    [_season_rc(R_lat[:, j], X_met_raw, tau_v, folds) for j in range(S.shape[1])]
+                )
+            )
+        else:
+            rc_season = float("nan")
+
         raw_rho, lat_rho = (
             _mk(raw_sp, "interaction_rho_lb_raw"),
             _mk(lat_dim, "interaction_rho_lb_raw"),
@@ -1168,6 +1405,7 @@ class SeparableWorldModel:
                 "mean_rc_latent": _mk(lat_dim, "rc_score_linear"),
                 "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"),
                 "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
+                "mean_rc_season_latent": rc_season,
             },
         }
 
@@ -1309,10 +1547,18 @@ class SeparableWorldModel:
         S_obs = np.full_like(S_fact, np.nan)
         if np.any(fin_y):
             S_obs[fin_y] = self.encode(Y_arr[fin_y])
-        _, met_pool = self._predict_latent_components(
-            np.zeros((len(pool_src), self._n_cal), dtype=float),
-            *self._build_met_features(pool_src, fit_state=False),
-        )
+        season = self._season_on
+        if season:
+            # g(W', tau) depends on the target hour's season: the pool's weather is
+            # evaluated at each row's own phase, not at the phase it was observed in.
+            pool_parts = self._pool_parts(pool_src)
+            tau_rows = self._frame_phase(df_s)
+            met_pool = pool_parts[0]
+        else:
+            _, met_pool = self._predict_latent_components(
+                np.zeros((len(pool_src), self._n_cal), dtype=float),
+                *self._build_met_features(pool_src, fit_state=False),
+            )
         resid_lat = S_obs - S_fact
         anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
@@ -1347,7 +1593,8 @@ class SeparableWorldModel:
             bg_vec = (
                 self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
             )
-            if np.any(valid_a):
+
+            def _exact(sel: np.ndarray, met_pool: np.ndarray) -> None:
                 if self._coord_order == "mix_then_warp":
                     w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
                     z_a, z_pool = (
@@ -1362,11 +1609,11 @@ class SeparableWorldModel:
                     )
                     warped_mean = np.mean(
                         self._apply_power_decode(
-                            (z_a[valid_a, None, :] + zq[None, :, :]).reshape(-1, m_dim)
+                            (z_a[sel, None, :] + zq[None, :, :]).reshape(-1, m_dim)
                         ).reshape(-1, nq, m_dim),
                         axis=1,
                     )
-                    mean_phys[valid_a] = warped_mean @ self._W_inv.T + bg_vec[None, :]
+                    mean_phys[sel] = warped_mean @ self._W_inv.T + bg_vec[None, :]
                     if quantiles:
                         z_sorted = np.sort(z_p[np.isfinite(z_p)])
                         for q in quantiles:
@@ -1374,13 +1621,13 @@ class SeparableWorldModel:
                             lo_v, hi_v, alpha = _interp_sorted_q(
                                 z_sorted, qf if w_sign >= 0 else 1.0 - qf
                             )
-                            c_lo = self._apply_power_decode(z_a[valid_a, 0:1] + lo_v)[:, 0]
+                            c_lo = self._apply_power_decode(z_a[sel, 0:1] + lo_v)[:, 0]
                             c_hi = (
                                 c_lo
                                 if hi_v == lo_v
-                                else self._apply_power_decode(z_a[valid_a, 0:1] + hi_v)[:, 0]
+                                else self._apply_power_decode(z_a[sel, 0:1] + hi_v)[:, 0]
                             )
-                            q_arrays[qf][valid_a, 0] = (
+                            q_arrays[qf][sel, 0] = (
                                 (1.0 - alpha) * c_lo + alpha * c_hi
                             ) * w_sign + bg0
                 else:
@@ -1388,10 +1635,10 @@ class SeparableWorldModel:
                     zn_quad = np.column_stack(
                         [np.nanquantile(zn_p[:, j], quad_u) for j in range(m_dim)]
                     )
-                    z_grid = (zn_a[valid_a, None, :] + zn_quad[None, :, :]) * self._z_sd[
+                    z_grid = (zn_a[sel, None, :] + zn_quad[None, :, :]) * self._z_sd[
                         None, None, :
                     ] + self._z_mu[None, None, :]
-                    mean_phys[valid_a] = (
+                    mean_phys[sel] = (
                         np.mean(
                             self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
                                 -1, nq, m_dim
@@ -1414,22 +1661,38 @@ class SeparableWorldModel:
                                 )
                             )
                             y_lo = self._apply_power_decode(
-                                (zn_a[valid_a] + lo_d[None, :]) * self._z_sd[None, :]
+                                (zn_a[sel] + lo_d[None, :]) * self._z_sd[None, :]
                                 + self._z_mu[None, :]
                             )
                             y_hi = self._apply_power_decode(
-                                (zn_a[valid_a] + hi_d[None, :]) * self._z_sd[None, :]
+                                (zn_a[sel] + hi_d[None, :]) * self._z_sd[None, :]
                                 + self._z_mu[None, :]
                             )
-                            q_arrays[qf][valid_a] = (
+                            q_arrays[qf][sel] = (
                                 (1.0 - al[None, :]) * y_lo + al[None, :] * y_hi + bg_vec[None, :]
                             )
+
+            if season:
+                bin_idx, centres = _phase_bins(tau_rows)
+                for b_i in np.unique(bin_idx[valid_a]):
+                    _exact(
+                        valid_a & (bin_idx == b_i),
+                        self._at_phase(pool_parts, float(centres[b_i])),
+                    )
+            elif np.any(valid_a):
+                _exact(valid_a, met_pool)
         else:
             rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
             ns = ns_meta = max(2, int(n_samples))
             draws = np.full((ns, n, m_dim), np.nan, dtype=float)
             for k in range(ns):
-                S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
+                if season:
+                    ids = rng.integers(0, len(pool_parts[0]), size=n)
+                    S_cf = base_lat + self._at_phase(
+                        (pool_parts[0][ids], pool_parts[1][ids], pool_parts[2][ids]), tau_rows
+                    )
+                else:
+                    S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
                 if paired:
                     S_k = S_cf + resid_lat
                     vk = np.all(np.isfinite(S_k), axis=1)
@@ -1471,6 +1734,7 @@ class SeparableWorldModel:
                 "paired": bool(paired),
                 "method": method_norm,
                 "below_background_fraction": below_bg,
+                "met_season": "on" if season else "off",
             },
         )
 
@@ -1653,10 +1917,12 @@ class SeparableWorldModel:
                 "latent_rho_lb": gain["mean_rho_lb_latent"],
                 "raw_rho_lb": gain["mean_rho_lb_raw"],
                 "rho_lb_reduction": gain["rho_lb_reduction"],
+                "latent_rc_season": gain["mean_rc_season_latent"],
                 "reliable": bool(
                     np.isfinite(gain["mean_rc_latent"])
                     and gain["mean_rc_latent"] <= 0.12
                     and gain["mean_rho_lb_latent"] <= 0.20
+                    and not (gain["mean_rc_season_latent"] > _SEASON_RC_MAX)
                 ),
             },
             summary_metrics={
@@ -1696,6 +1962,7 @@ class SeparableWorldModel:
             "n_cal": int(self._n_cal),
             "calendar_basis": _calendar_basis_serde(self._cal_basis, encode=True),
             "fit_metadata": self.fit_metadata_,
+            "season_met": bool(self._season_on),
             **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
@@ -1725,6 +1992,7 @@ class SeparableWorldModel:
         model._met_design_state = _met_state_serde(payload["met_design_state"], encode=False)
         model._cal_basis = _calendar_basis_serde(payload.get("calendar_basis"), encode=False)
         model.fit_metadata_ = dict(payload.get("fit_metadata", {}))
+        model._season_on = bool(payload.get("season_met", False))
         for k, a in _ARRAY_FIELDS:
             setattr(
                 model,

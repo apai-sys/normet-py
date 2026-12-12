@@ -206,7 +206,14 @@ def _wm_ale(
         pair_vals = X_pair[var].to_numpy(dtype=float, copy=True)
         pair_vals[:m_in], pair_vals[m_in:] = edges[bin_idx], edges[bin_idx + 1]
         X_pair[var] = pair_vals
-        Xm_pair, Xmr_pair = model._build_met_features(X_pair, fit_state=False)
+        ph_in = (
+            model._frame_phase(df_s.loc[in_range]) if getattr(model, "_season_on", False) else None
+        )
+        Xm_pair, Xmr_pair = model._build_met_features(
+            X_pair,
+            fit_state=False,
+            tau=None if ph_in is None else np.concatenate([ph_in, ph_in]),
+        )
         x_cal_in, base_in = X_cal_all[in_range], base_lat_all[in_range]
         _, met_pair = model._predict_latent_components(
             np.vstack([x_cal_in, x_cal_in]), Xm_pair, Xmr_pair

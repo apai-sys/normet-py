@@ -7,6 +7,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The world model's met response can vary with the season
+  (`WorldModelConfig(met_season="auto")`).** An additive latent model writes the
+  weather's effect as `g(W)`, but the effect is often seasonal: a shallow winter
+  boundary layer traps more than a summer one. A fixed `g(W)` cannot represent
+  that, so the fit split the difference between the calendar term and the
+  residual. On a two-year synthetic record whose boundary-layer exponent is 50%
+  larger in winter, the monthly normalised series was off by 34% of the
+  monthly weather effect, and only 80% of the emissions' own seasonality was
+  kept.
+
+  The met design now gains `B cos(tau)` and `B sin(tau)` terms, with `tau` the
+  annual phase. `"auto"` switches them on when the record spans at least 180
+  days and they cut the out-of-fold unexplained variance by more than 0.005;
+  `"on"` and `"off"` force the choice. On the same record the error falls to
+  13% and the kept seasonality rises to 99%. Where there is no interaction the
+  choice stays off, and the fit is unchanged.
+
+  `normalise`, both `decompose` methods, ALE and permutation importance
+  integrate the record's weather at each row's own phase. `fit_metadata_`
+  records `met_season` and the two variances it was chosen on.
+- **The separability audit sees a seasonal met response.**
+  `separability_gain["mean_rc_season_latent"]` is the out-of-fold share of
+  latent residual variance that met x season products explain beyond met
+  alone. The linear RC cannot see such a residual, because the product is
+  uncorrelated with met itself: on the record above it scored 0.000 while the
+  new score was 0.115. The rollout certificate now also requires this score to
+  be at most 0.02, and reports it as `latent_rc_season`.
 - **Zero-shot counterfactuals can roll out Monte-Carlo paths.**
   `ChronosEstimator.counterfactual(rollout="paths", n_paths=16)` extends each
   path by a draw from its own predictive law and reads every block's band from

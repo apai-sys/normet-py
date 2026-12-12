@@ -97,6 +97,16 @@ print(net.local_anomaly_scores().head())
   moving-block resamples of the training residuals (`block_hours`, default
   24 h), not added to them. Adding both would count the disturbance twice: a
   nominal 80% band in the no-change scenario covered 100% of the record.
+- A met response that changes with the season is modelled when the record
+  carries one. The boundary layer, for example, often traps more in winter.
+  With `met_season="auto"` (the default) and at least 180 days of record, the
+  met design gains terms whose coefficients vary with the annual phase, kept
+  only if they lower the out-of-fold unexplained variance.
+
+  `fit_metadata_["met_season"]` says whether they were kept.
+  `separability_gain["mean_rc_season_latent"]` is the audit's check for a
+  seasonal response that is still unmodelled; the linear RC cannot see one.
+  Above 0.02, the rollout certificate reports the split as unreliable.
 - `species_scale={"no2": 0.5}` halves a species' excess over its background
   in physical space, `bg + 0.5 * (y - bg)`, exactly for any fitted power. An
   hour below background is encoded at background. Its deficit,
