@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -64,6 +65,12 @@ class TransportSCMResult:
     spillover_bias: float
     weights: pd.Series
     scm_backend: str
+    # Slope of donor outcomes on exposure that held before the cutoff too: transport
+    # of the treated site's air that the treatment did not cause. NaN when the
+    # exposure is zero before the cutoff, so that it cannot be told apart.
+    pre_transport_coef: float = float("nan")
+    # Sampling SE of `spillover_bias` from gamma's (the SCM's own error is not in it).
+    spillover_bias_se: float = float("nan")
 
 
 def _block_correlated_normal(
@@ -458,6 +465,67 @@ def deweathered_scm(
     )
 
 
+def _two_way_demean(
+    A: np.ndarray, valid: np.ndarray, *, time_fe: bool, tol: float = 1e-12, max_iter: int = 1000
+) -> np.ndarray:
+    """Sweep out unit (column) and, with ``time_fe``, time (row) means over ``valid`` cells.
+
+    Alternating projections: exact after one pass on a balanced panel, and they
+    converge to the two-way fixed-effects residual on an unbalanced one.
+    """
+    X = np.where(valid, A, 0.0)
+    n_unit, n_time = np.maximum(valid.sum(axis=0), 1), np.maximum(valid.sum(axis=1), 1)
+    scale = max(float(np.max(np.abs(X))) if X.size else 0.0, 1.0)
+    for _ in range(max_iter):
+        X = np.where(valid, X - X.sum(axis=0) / n_unit, 0.0)
+        if not time_fe:
+            break
+        X = np.where(valid, X - (X.sum(axis=1) / n_time)[:, None], 0.0)
+        if float(np.max(np.abs(X.sum(axis=0) / n_unit))) <= tol * scale:
+            break
+    return X
+
+
+def _spillover_slope_change(
+    Y: np.ndarray, F: np.ndarray, post: np.ndarray
+) -> tuple[float, float, float, float, bool]:
+    """Change in the donor outcome-exposure slope at the cutoff, with its HAC SE.
+
+    Donor j at time t: ``Y = a_j + l_t + theta F + delta F*post + e``. ``theta`` is
+    the transport of the treated site's air that predates the treatment; ``delta``
+    is the change the treatment made to it, the spillover per unit exposure. Two-way
+    fixed effects, then Frisch-Waugh for ``delta``; its SE is Newey-West over the
+    per-time score sums, so it allows errors correlated across donors at a time and
+    over time. Returns ``(delta, se, p, theta, theta_identified)``.
+    """
+    from scipy.stats import norm
+
+    valid = np.isfinite(Y) & np.isfinite(F)
+    time_fe = Y.shape[1] >= 2
+    FP = F * post[:, None]
+    y2, x1, x2 = (_two_way_demean(A, valid, time_fe=time_fe) for A in (Y, F, FP))
+    nan = float("nan")
+    if float(np.sum(x2 * x2)) <= 1e-12:
+        return 0.0, nan, nan, nan, False
+    # theta and delta are separately identified only if exposure before the cutoff
+    # varies in a way the fixed effects do not absorb; with it zero there, F = F*post.
+    c = float(np.sum(x1 * x2)) / max(float(np.sum(x1 * x1)), 1e-300)
+    x_res = x2 - c * x1
+    identified = float(np.sum(x_res * x_res)) > 1e-8 * float(np.sum(x2 * x2))
+    if not identified:
+        x_res = x2
+    delta = float(np.sum(x_res * y2) / np.sum(x_res * x_res))
+    theta = float(np.sum(x1 * (y2 - delta * x2)) / np.sum(x1 * x1)) if identified else nan
+    resid = y2 - delta * x2 - (theta * x1 if identified else 0.0)
+    scores, hess = np.sum(x_res * resid, axis=1), np.sum(x_res * x_res, axis=1)
+    ok = hess > 1e-12
+    se = p = nan
+    if int(ok.sum()) >= 3:
+        se = float(newey_west_se_mean(scores[ok] / max(float(np.mean(hess[ok])), 1e-12))[0])
+        p = float(2.0 * (1.0 - norm.cdf(abs(delta) / max(se, 1e-12))))
+    return delta, se, p, theta, identified
+
+
 def transport_adjusted_scm(
     df: pd.DataFrame,
     *,
@@ -471,9 +539,22 @@ def transport_adjusted_scm(
     scm_backend: str = "ascm",
     scm_kwargs: Mapping[str, Any] | None = None,
 ) -> TransportSCMResult:
-    """Synthetic control corrected for dynamic downwind transport spillover on donor sites."""
-    from scipy.stats import norm
+    """Synthetic control corrected for dynamic downwind transport spillover on donor sites.
 
+    ``spillover_exposure`` is each donor's exposure to the treated site's air over
+    the whole record, e.g. the footprint of a region around the treated site in the
+    donor's back trajectories (:func:`~normet.analysis.transport.build_footprint_matrix`).
+    Donor outcomes follow ``a_j + l_t + theta F_jt + gamma F_jt 1[t >= cutoff]``:
+    ``theta`` is transport that predates the treatment, and ``gamma``, the change in
+    that slope at the cutoff, is the spillover per unit exposure. The synthetic
+    control is then corrected by ``gamma * sum_j w_j F_jt`` after the cutoff.
+
+    Regressing post-cutoff outcomes on exposure alone would instead estimate the
+    post-cutoff transport level, which is nonzero with no spillover at all whenever
+    the treated site's air reached donors before the treatment too. When exposure is
+    zero before the cutoff, ``theta`` cannot be estimated, and ``gamma`` is that level
+    (a warning says so).
+    """
     work, treated_key, cutoff_ts, cutoff_str = _prepare_work_panel(
         df, date_col, unit_col, treated_unit, cutoff_date
     )
@@ -541,43 +622,21 @@ def transport_adjusted_scm(
     if not np.any(pre_mask) or not np.any(post_mask):
         raise DataError("Panel must contain both pre- and post-cutoff timestamps.")
 
-    Y_donors, F_donors = (
+    gamma, gamma_se, gamma_p, theta, theta_identified = _spillover_slope_change(
         panel[resolved_donors].to_numpy(dtype=np.float64),
         exp_aligned[resolved_donors].to_numpy(dtype=np.float64),
+        post_mask,
     )
-    dY_post, F_post = (
-        Y_donors[post_mask] - np.nanmean(Y_donors[pre_mask], axis=0, keepdims=True),
-        F_donors[post_mask],
-    )
-    if len(resolved_donors) >= 2:
-        valid = np.isfinite(dY_post) & np.isfinite(F_post)
-        n_valid = np.maximum(valid.sum(axis=1, keepdims=True), 1)
-        dY_w = np.where(
-            valid,
-            dY_post - np.where(valid, dY_post, 0.0).sum(axis=1, keepdims=True) / n_valid,
-            np.nan,
+    if not theta_identified and gamma != 0.0:
+        warnings.warn(
+            "spillover_exposure does not vary before the cutoff beyond what unit and time effects "
+            "absorb (it is zero there, say), so transport that predates the treatment cannot be "
+            "separated from its change: gamma is the "
+            "post-cutoff transport level, and the spillover only if the treated site's air "
+            "did not reach the donors before the cutoff. Pass the exposure for the whole record.",
+            UserWarning,
+            stacklevel=2,
         )
-        F_w = np.where(
-            valid,
-            F_post - np.where(valid, F_post, 0.0).sum(axis=1, keepdims=True) / n_valid,
-            np.nan,
-        )
-    else:
-        dY_w, F_w = dY_post, F_post
-
-    fin = np.isfinite(dY_w) & np.isfinite(F_w)
-    f_flat, y_flat = F_w[fin], dY_w[fin]
-    gamma, gamma_se, gamma_p = 0.0, float("nan"), float("nan")
-    if (denom := float(np.dot(f_flat, f_flat))) > 1e-12:
-        gamma = float(np.dot(f_flat, y_flat) / denom)
-        t_scores = np.sum(np.where(fin, F_w * np.where(fin, dY_w - gamma * F_w, 0.0), 0.0), axis=1)
-        t_denom = np.sum(np.where(fin, F_w**2, 0.0), axis=1)
-        ok_t = t_denom > 1e-12
-        if int(ok_t.sum()) >= 3:
-            gamma_se = float(
-                newey_west_se_mean(t_scores[ok_t] / max(float(np.mean(t_denom[ok_t])), 1e-12))[0]
-            )
-            gamma_p = float(2.0 * (1.0 - norm.cdf(abs(gamma) / max(gamma_se, 1e-12))))
 
     idx_syn = pd.DatetimeIndex(syn_naive.index)
     spillover = (
@@ -610,6 +669,10 @@ def transport_adjusted_scm(
         float(np.nanmean(eff_naive[post_syn])),
         float(np.nanmean(eff_debiased[post_syn])),
     )
+    # spillover_bias = gamma * mean_post(F_t . w), so its SE scales gamma's.
+    bias_se = (
+        float(abs(np.nanmean(spillover[post_syn]) / gamma) * gamma_se) if gamma else float("nan")
+    )
     return TransportSCMResult(
         synthetic=out_df,
         gamma=gamma,
@@ -620,4 +683,6 @@ def transport_adjusted_scm(
         spillover_bias=att_debiased - att_naive,
         weights=weights_s,
         scm_backend=scm_backend,
+        pre_transport_coef=theta,
+        spillover_bias_se=bias_se,
     )

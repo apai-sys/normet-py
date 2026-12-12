@@ -138,7 +138,18 @@ def test_footprint_inversion_recovers_betas_cis_and_rolling_step():
     ep, _ = _make_corridor_endpoints(12)
     regions = {"N": (-2.0, 52.0, 2.0, 56.0), "E": (0.8, 50.5, 5.0, 52.5)}
     mat = build_footprint_matrix(ep, regions)
-    assert list(mat.columns) == ["N", "E"] and (mat.to_numpy() >= 0.0).all()
+    assert list(mat.columns) == ["N", "E", "other"] and (mat.to_numpy() >= 0.0).all()
+    # The regions and the remainder share out each trajectory's whole footprint.
+    from normet.io.trajectory import trajectory_endpoint_weights
+
+    total = ep.groupby("receptor_date").apply(
+        lambda g: float(trajectory_endpoint_weights(g).sum()), include_groups=False
+    )
+    np.testing.assert_allclose(mat.sum(axis=1).to_numpy(), total.to_numpy(), rtol=1e-12)
+    assert mat["other"].gt(0.0).any()  # the southern corridor lies in neither region
+    assert list(build_footprint_matrix(ep, regions, remainder=None).columns) == ["N", "E"]
+    with pytest.raises(ValueError, match="also the name of a source region"):
+        build_footprint_matrix(ep, regions, remainder="N")
 
 
 def test_cluster_trajectories_euclidean_angle_and_tsv():

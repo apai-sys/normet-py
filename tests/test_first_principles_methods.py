@@ -576,14 +576,17 @@ def test_deweathered_scm_and_transport_adjusted_scm() -> None:
     panel_clean["value"] = (
         panel_clean["value"] + 2.0 * (panel_clean["ws"] - 4.0) - 0.5 * (panel_clean["t2m"] - 10.0)
     )
-    tscm = nm.transport_adjusted_scm(
-        panel_clean,
-        treated_unit="T",
-        cutoff_date=cutoff,
-        donors=["D1", "D2", "D3"],
-        spillover_exposure="spillover",
-        scm_backend="ascm",
-    )
+    # Exposure is zero before the cutoff here, so pre-existing transport cannot be
+    # estimated, and the function says so.
+    with pytest.warns(UserWarning, match="does not vary before the cutoff"):
+        tscm = nm.transport_adjusted_scm(
+            panel_clean,
+            treated_unit="T",
+            cutoff_date=cutoff,
+            donors=["D1", "D2", "D3"],
+            spillover_exposure="spillover",
+            scm_backend="ascm",
+        )
     assert isinstance(tscm, nm.TransportSCMResult)
     assert tscm.gamma == pytest.approx(-5.0, abs=0.8)
     assert abs(tscm.att_debiased - (-12.0)) < abs(tscm.att_naive - (-12.0))
@@ -818,14 +821,17 @@ def test_transport_adjusted_scm_nan_weights_and_matched_donor_mask(
         return syn, nan_w, None
 
     monkeypatch.setattr(dw, "_fit_scm_with_weights", fake_fit)
-    res = nm.transport_adjusted_scm(
-        panel,
-        treated_unit="T",
-        cutoff_date=cutoff,
-        donors=["D1", "D2", "D3"],
-        spillover_exposure="expo",
-        scm_backend="ascm",
-    )
+    # Exposure is zero before the cutoff here, so pre-existing transport cannot be
+    # estimated, and the function says so.
+    with pytest.warns(UserWarning, match="does not vary before the cutoff"):
+        res = nm.transport_adjusted_scm(
+            panel,
+            treated_unit="T",
+            cutoff_date=cutoff,
+            donors=["D1", "D2", "D3"],
+            spillover_exposure="expo",
+            scm_backend="ascm",
+        )
     assert res.gamma == pytest.approx(-5.0, abs=0.3)
     assert np.isfinite(res.weights.to_numpy(dtype=float)).all()
     assert float(np.abs(res.synthetic["spillover_adjustment"]).max()) > 0.0
