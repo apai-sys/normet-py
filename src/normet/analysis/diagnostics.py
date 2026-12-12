@@ -571,6 +571,8 @@ class NormalisationDiagnostics:
     diurnal_eiv: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
+    audit_status: dict[str, str] = field(default_factory=dict)
+
     def summary(self) -> pd.DataFrame:
         """Return a tidy two-column (``metric``, ``value``) summary table."""
         rows: list[tuple[str, Any]] = [
@@ -584,6 +586,7 @@ class NormalisationDiagnostics:
             ("extrapolation_rate", self.extrapolation_rate),
             ("n_overcorrection_flags", len(self.overcorrection_flags)),
         ]
+        rows.extend((f"{name}_status", status) for name, status in self.audit_status.items())
         blocks: list[tuple[dict[str, Any] | None, str, tuple[str, ...] | None]] = [
             (self.mc_se_summary, "mc_", None),
             (self.residual_diagnostics, "residual_", None),
@@ -874,6 +877,11 @@ def diagnose_normalisation(
             )
 
     # Trap 1: zero-external-data RKD/HDD thermal mediation audit
+    audit_status = {
+        "mediation": "insufficient data" if audit_mediation else "disabled",
+        "separability": "completed" if cf_diag is not None else "insufficient data",
+        "eiv": "insufficient data" if audit_eiv else "disabled",
+    }
     med_diag: dict[str, Any] | None = None
     resolved_temp = (
         temp_col
@@ -904,8 +912,10 @@ def diagnose_normalisation(
                 temp_col=resolved_temp,
                 dispersion_vars=disp_for_med or None,
             ).to_dict()
-        except Exception:
-            med_diag = None
+        except Exception as exc:
+            audit_status["mediation"] = f"failed: {exc}"
+        else:
+            audit_status["mediation"] = "completed"
 
     # Trap 3: zero-external-data diurnal CBL vs SBL EIV leakage audit
     eiv_diag: dict[str, Any] | None = None
@@ -929,8 +939,10 @@ def diagnose_normalisation(
                     ws_col=ws_c,
                     temp_col=resolved_temp or "t2m",
                 ).to_dict()
-            except Exception:
-                eiv_diag = None
+            except Exception as exc:
+                audit_status["eiv"] = f"failed: {exc}"
+            else:
+                audit_status["eiv"] = "completed"
 
     warn_list = [
         msg
@@ -1013,7 +1025,7 @@ def diagnose_normalisation(
         )
     if eiv_diag is not None and eiv_diag.get("severity") in ("high", "moderate"):
         warn_list.append(
-            f"Trap 3 nocturnal BLH EIV leakage severity is {eiv_diag['severity']} (night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider add_met_physics_features(include_stability=True), fuse_latent_blh(), calibrate_met_errors(), or simex_deweather()."
+            f"Trap 3 night/day discrepancy severity is {eiv_diag['severity']} (night R²={100 * float(eiv_diag['night_proxy_leakage_r2']):.1f}% vs day R²={100 * float(eiv_diag['day_proxy_leakage_r2']):.1f}%): consider add_met_physics_features(include_stability=True), fuse_latent_blh(), calibrate_met_errors(), or simex_deweather()."
         )
 
     return NormalisationDiagnostics(
@@ -1033,5 +1045,6 @@ def diagnose_normalisation(
         counterfactual_diagnostics=cf_diag,
         thermal_mediation=med_diag,
         diurnal_eiv=eiv_diag,
+        audit_status=audit_status,
         warnings=warn_list,
     )

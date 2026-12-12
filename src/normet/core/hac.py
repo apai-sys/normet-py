@@ -77,15 +77,26 @@ def newey_west_se_mean(
 
 
 def newey_west_se_slope(
-    e: np.ndarray, *, maxlags: int | None = None, bandwidth: str = "newey_west"
+    e: np.ndarray,
+    *,
+    maxlags: int | None = None,
+    bandwidth: str = "newey_west",
+    days: np.ndarray | None = None,
 ) -> tuple[float, float, int]:
-    """Zero-LAPACK OLS slope and Newey-West (1987) HAC standard error for ``e_t ~ 1 + t``."""
+    """OLS slope and Bartlett HAC SE, optionally per elapsed calendar day.
+
+    With day offsets, kernel lags measure calendar days, including gaps.
+    """
     arr = np.asarray(e, dtype=float).ravel()
     n = arr.size
     if n < 3:
         return float("nan"), float("nan"), 0
-    t = np.arange(n, dtype=float)
-    t_mean = 0.5 * float(n - 1)
+    t = np.arange(n, dtype=float) if days is None else np.asarray(days, dtype=float)
+    if days is not None and (
+        t.shape != arr.shape or not np.all(np.diff(t) > 0) or not np.all(t == np.floor(t))
+    ):
+        raise ValueError("days must contain increasing integer day offsets, one per observation")
+    t_mean = float(np.mean(t))
     t_c = t - t_mean
     s_tt = float(np.dot(t_c, t_c))
     if s_tt <= 0.0:
@@ -93,5 +104,12 @@ def newey_west_se_slope(
     e_mean = float(np.mean(arr))
     slope = float(np.dot(t_c, arr - e_mean) / s_tt)
     resid = arr - ((e_mean - slope * t_mean) + slope * t)
-    meat, lags = _bartlett_meat(t_c * resid, maxlags, bandwidth)
+    scores = t_c * resid
+    if days is not None:
+        # Missing calendar days contribute no score and never become adjacent.
+        positions = (t - t[0]).astype(int)
+        calendar_scores = np.zeros(positions[-1] + 1)
+        calendar_scores[positions] = scores
+        scores = calendar_scores
+    meat, lags = _bartlett_meat(scores, maxlags, bandwidth)
     return slope, float(np.sqrt((float(n) / float(n - 2)) * meat / (s_tt * s_tt))), lags
