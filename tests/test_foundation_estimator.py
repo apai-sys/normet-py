@@ -407,8 +407,9 @@ def test_deweather_returns_expectation_over_resampled_weather(met_frame, make_es
     seeded = est.deweather(
         small, "value", met_features=["ws", "blh"], n_samples=2, random_state=0, head="observed"
     )
-    assert seeded.attrs["seeded_rows"] == 512
-    assert seeded["dew_p50"].iloc[:512].to_numpy() == pytest.approx(small["value"].to_numpy()[:512])
+    # only the first min_context rows (one week by default) are left to the head
+    assert seeded.attrs["seeded_rows"] == 168
+    assert seeded["dew_p50"].iloc[:168].to_numpy() == pytest.approx(small["value"].to_numpy()[:168])
 
 
 @needs_chronos
@@ -722,6 +723,30 @@ def test_deweather_burn_in_moves_the_context_end_back_and_drops_the_burn_in_hour
         est.deweather(df, "value", met_features=["ws"], n_samples=2, burn_in=GAP_L)
 
 
+def test_deweather_min_context_projects_the_early_rows_forwards():
+    """Only the first min_context rows are left to the head; later ones use the history they have."""
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    out = est.deweather(
+        df,
+        "value",
+        met_features=["ws"],
+        n_samples=2,
+        random_state=0,
+        burn_in=0,
+        min_context=12,
+        head="nan",
+    )
+    starts = sorted(c[2].index.min() for c in stub.calls)
+    assert starts[0] == df.index[12]  # the first forward block starts at min_context
+    first = min(stub.calls, key=lambda c: c[2].index.min())
+    assert len(first[1]) == 12  # from the 12 h of history it has, not GAP_L
+    assert out["dew_mean"].iloc[:12].isna().all() and out["dew_mean"].iloc[12:].notna().all()
+    for bad in (0, GAP_L + 1):
+        with pytest.raises(ValueError, match="min_context"):
+            est.deweather(df, "value", met_features=["ws"], n_samples=2, min_context=bad)
+
+
 def test_deweather_rejects_unknown_options():
     df = _met_frame()
     est, _ = _recording_estimator()
@@ -822,9 +847,16 @@ def test_deweather_with_a_long_gap_on_the_real_model(met_frame, make_estimator):
     frame = met_frame.iloc[:900].copy()
     frame.loc[frame.index[400:700], "value"] = np.nan
 
-    # burn_in=0: the starved blocks are the ones whose unshifted context is sparse
+    # burn_in=0 and min_context=context_length: the starved blocks are the ones whose
+    # unshifted full-length context is sparse
     out = est.deweather(
-        frame, "value", met_features=["ws", "blh"], n_samples=2, random_state=0, burn_in=0
+        frame,
+        "value",
+        met_features=["ws", "blh"],
+        n_samples=2,
+        random_state=0,
+        burn_in=0,
+        min_context=256,
     )
 
     value = frame["value"].to_numpy()

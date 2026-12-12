@@ -32,19 +32,22 @@ properties decide most cases:
   series with a known answer it left a correlation of 0.58 with the driver,
   against 0.04.
 
-  The first `context_length` rows have no history to condition on, so they
-  are backcast on the time-reversed record from the rows that follow
-  (`head="backcast"`). That costs `ceil(context_length / prediction_length)`
-  extra blocks. `head="observed"` copies the observations instead, and then
-  those rows are not a result: `attrs["seeded_rows"]` counts them, and the GUI
-  shades them. Either way, give it years, not months.
+  Rows after the first week (`min_context`, 168 rows by default) are projected
+  forwards from whatever history they have, in the causal direction. Only the
+  first week, which has too little history, is backcast on the time-reversed
+  record from the rows that follow (`head="backcast"`). `head="observed"`
+  copies the observations instead, and then those rows are not a result:
+  `attrs["seeded_rows"]` counts them, and the GUI shades them.
+  `min_context=context_length` restores the former head, a full context's
+  worth of backcast rows. Either way, give it years, not months.
 
   A concentration that builds up over hours starts each block from the state
   the real recent weather left. `deweather` therefore redraws the last
   `burn_in` hours before each block too, and drops them: 24 h by default, or a
   quarter of the context if that is shorter. Time reversal turns such a
-  response's lags into leads, so where the response has memory the backcast
-  head is poorer than the forward part.
+  response's lags into leads, which is why the backcast is kept to the first
+  week. On a series with a 12 h memory, rows 168-1024 scored an RMSE of 9.58
+  when backcast and 2.13 when projected forwards.
 - **Every Monte-Carlo sample is a full forward pass.** The AutoML path happily
   runs 300; the pipelines use 8 by default (`resolve_n_samples`), and
   `ChronosEstimator.deweather` defaults to 20; 300 would be days of CPU. An
@@ -239,8 +242,8 @@ normet deweather my_site.csv \
 ```
 
 The command rebuilds the time grid and reports the covariate sensitivity
-before it commits to anything. The leading `context_length` rows are backcast,
-so every row it writes is a projection.
+before it commits to anything. Every row it writes is a projection: the first
+week is backcast, and the rest is projected forwards.
 
 ## Station embeddings
 

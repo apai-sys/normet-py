@@ -223,10 +223,11 @@ Three things decide whether this is the right tool for a given record:
 
 - **The context carries the weather effect.** The model learns how the weather
   moves the target from the (target, meteorology) pairs in its context, so
-  `deweather` redraws only the forecast block's meteorology. The first
-  `context_length` rows, which have no history, are backcast on the
-  time-reversed record. `head="observed"` copies them from the observations
-  instead, and then they are not a result. Give it years, not months.
+  `deweather` redraws only the forecast block's meteorology. Rows after the
+  first week are projected forwards from whatever history they have. Only the
+  first week is backcast on the time-reversed record. `head="observed"` copies
+  it from the observations instead, and then those rows are not a result.
+  Give it years, not months.
 - **Every Monte-Carlo sample is a full forward pass**, so the sample count is far
   smaller than the AutoML path's 300: `ChronosEstimator.deweather` takes
   `n_samples=20`, and the zero-shot pipeline path (`do_all(backend="chronos")`,

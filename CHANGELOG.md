@@ -7,6 +7,19 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Zero-shot `deweather` projects the early rows forwards from the history
+  they have (`min_context`, default one week).** #33's backcast head covered
+  the first `context_length` rows, 2048 by default, by projecting them on the
+  time-reversed record. Reversal turns a response's lags into leads.
+
+  On a series that responds to a 12 h moving average of its driver, rows
+  168-1024 scored an RMSE of 9.58 when backcast. Projected forwards from their
+  short history they score 2.13, and the rest of the record improves too
+  (2.18 to 1.94). With an instantaneous response the forward head matched or
+  beat the backcast (5.98 against 6.24).
+
+  Only the first `min_context` rows are now left to `head`.
+  `min_context=context_length` restores the former head.
 - **The world model adds physical met x met interaction terms where the data
   carry them (`met_interactions="auto"`, the new default).** The met head is
   additive across variables, but a stagnation build-up needs both a low wind

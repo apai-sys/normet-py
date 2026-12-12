@@ -623,16 +623,16 @@ decide whether it is the right tool:
         context as observed (\code{intervene="future\_only"}). Redrawing the context's
         meteorology too, which survives as \code{"past\_future"}, hides the effect: on a
         synthetic record with a known answer it left a correlation of 0.58 with the
-        driver, against 0.04. The model needs \code{context\_length} rows of history
-        (2048 by default) before it can project, so the first rows are backcast on the
-        time-reversed record from the rows that follow (\code{head="backcast"}), at the
-        cost of $\lceil \text{context}/\text{horizon}\rceil$ extra blocks;
-        \code{head="observed"} copies the observations instead, and then those rows are
-        not a result. Each block also starts from weather redrawn for the
+        driver, against 0.04. Rows after the first week (\code{min\_context}, 168 by
+        default) are projected forwards from whatever history they have; only the first
+        week is backcast on the time-reversed record from the rows that follow
+        (\code{head="backcast"}), and \code{head="observed"} copies the observations
+        instead, when those rows are not a result. Each block also starts from weather redrawn for the
         \code{burn\_in} hours before it (24 by default), so a concentration that builds up
-        over hours does not carry the real recent weather into the block; reversal turns
-        such a build-up's lags into leads, and the backcast head is then poorer than the
-        forward part. Under ICN the bidirectional passes cover the record, and hours no
+        over hours does not carry the real recent weather into the block. Reversal turns
+        such a build-up's lags into leads, which is why the backcast is kept to the first
+        week: rows 168--1024 of a series with a 12\,h memory scored an RMSE of 9.58
+        backcast and 2.13 projected forwards. Under ICN the bidirectional passes cover the record, and hours no
         anchor sees are left blank. Either way, give it years, not months.
         The normalised value is the mean over the weather draws, each draw's quantile
         grid integrated with exponential tails; the bands are quantiles of the mixture
@@ -1626,8 +1626,8 @@ From February to April the normalised series falls by 32.2~\ugm{} (49\,\%), agai
 30.7~\ugm{} observed: almost none of the spring drop was the weather. In March the weather
 was cleaner than usual (observed 2.7 below normalised), in June and August dirtier.
 
-\note{On Chronos with the \code{deweather} method the first \code{context\_length} rows
-are backcast on the time-reversed record, so every row is a projection. Only a result
+\note{On Chronos with the \code{deweather} method every row is a projection: the first
+week is backcast on the time-reversed record and the rest projected forwards. Only a result
 made with \code{head="observed"} carries seeded rows; they are then shaded grey on the
 figure, the line under it says how many there are, and the mean is taken over the rest.
 With \code{icn} the bidirectional passes cover the record, and only hours no anchor sees

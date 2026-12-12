@@ -1053,6 +1053,7 @@ class ChronosEstimator:
         head: str = "backcast",
         point_estimate: str = "mean",
         burn_in: int | None = None,
+        min_context: int | None = None,
     ) -> pd.DataFrame:
         """Meteorological normalisation by marginalising over resampled weather.
 
@@ -1089,8 +1090,23 @@ class ChronosEstimator:
             burn-in, and the 30-day error's spread fell from 1.17 to 0.50. With
             an instantaneous response the cost is the longer horizon: about 2%
             on the hourly RMSE.
+        min_context
+            The shortest history a forward block may start from. ``None`` (the
+            default) means one week, 168 rows, or ``context_length`` if that is
+            shorter. Pass ``context_length`` for the former behaviour. Rows after
+            the first ``min_context`` are projected forwards from whatever
+            history they have, and only the rows before it are left to ``head``.
+
+            Forward projection keeps the response's causal direction, which a
+            backcast reverses. On a series that responds to a 12 h moving
+            average of its driver, rows 168-1024 had an RMSE of 9.58 when
+            backcast and 2.13 when projected forwards from their short history.
+            Rows after 1024 scored 1.94, against 2.18 before. With an
+            instantaneous response the forward head matched or beat the
+            backcast: 5.98 against 6.24.
         head
-            The first ``context_length`` rows have no history to condition on.
+            The first ``min_context`` rows (one week by default) have no
+            full history to condition on.
 
             * ``"backcast"`` (the default) projects them backwards, on the
               time-reversed record, from the rows that follow. ICN's reverse pass
@@ -1158,11 +1174,16 @@ class ChronosEstimator:
         obs = df[target].to_numpy()
         mean_out = np.full(n, np.nan)
         q_out = np.full((len(q_arr), n), np.nan)
-        head_n = min(ctx, n)
+        if min_context is not None and not 1 <= int(min_context) <= ctx:
+            raise ValueError(
+                f"min_context must be between 1 and context_length, got {min_context!r}"
+            )
+        start = min(168, ctx) if min_context is None else int(min_context)
+        head_n = min(start, n)
         if head == "observed":
             mean_out[:head_n], q_out[:, :head_n] = obs[:head_n], obs[:head_n]
 
-        fwd = [(s, min(s + step, n)) for s in range(ctx, n, step)]
+        fwd = [(s, min(s + step, n)) for s in range(start, n, step)]
         bwd = (
             [(s, min(s + step, n)) for s in range(n - head_n, n, step)]
             if head == "backcast"
