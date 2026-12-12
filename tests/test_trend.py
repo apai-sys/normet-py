@@ -753,3 +753,43 @@ def test_theil_sen_canonicalises_negative_zero_across_backends():
         assert rs.slope.hex() == py.slope.hex() == "0x0.0p+0"
         assert rs.ci_low.hex() == py.ci_low.hex() == "0x0.0p+0"
         assert rs.ci_high.hex() == py.ci_high.hex() == "0x0.0p+0"
+
+
+def _ar1_daily(phi: float, n: int = 1096, seed: int = 0) -> pd.Series:
+    rng = np.random.default_rng(seed)
+    e, u = rng.normal(0, 1, n), np.zeros(n)
+    for t in range(1, n):
+        u[t] = phi * u[t - 1] + e[t]
+    return pd.Series(-0.6 * np.arange(n) / 365.25 + u, index=pd.date_range("2021-01-01", periods=n))
+
+
+def _ar1_resid(phi: float, n: int, seed: int) -> np.ndarray:
+    """The detrended residuals trend() hands to the block-length rule."""
+    return _ar1_daily(phi, n, seed).to_numpy() + 0.6 * np.arange(n) / 365.25
+
+
+def test_politis_white_block_length_follows_the_dependence():
+    """b = (2 G^2 / D)^(1/3) n^(1/3); for an AR(1) that is (6 phi^2 / ((1-phi)(1+phi))^2)^(1/3) n^(1/3)."""
+    from normet.analysis.trend import _politis_white_block_length
+
+    n = 1096
+    for phi, lo, hi in ((0.5, 0.7, 1.3), (0.89, 0.5, 1.3)):
+        analytic = (6 * phi**2 / ((1 - phi) ** 2 * (1 + phi) ** 2)) ** (1 / 3) * n ** (1 / 3)
+        got = np.median([_politis_white_block_length(_ar1_resid(phi, n, s)) for s in range(9)])
+        assert lo * analytic < got < hi * analytic
+    assert _politis_white_block_length(np.random.default_rng(1).normal(size=n)) < 3
+    assert _politis_white_block_length(np.ones(5)) == 1.0
+
+
+def test_trend_lengthens_the_block_for_persistent_residuals():
+    """The n-rule keeps 31 days whatever the persistence; a 33-day correlation time needs more."""
+    from normet.analysis.trend import _default_block_length
+
+    rule = _default_block_length(1096, med_days=1.0)
+    weak = trend(_ar1_daily(0.5), n_bootstrap=50)
+    strong = trend(_ar1_daily(0.97), n_bootstrap=50)
+    assert weak.block_length == rule
+    assert strong.block_length > 1.5 * rule
+    assert any("Politis-White" in note for note in strong.notes)
+    fixed = trend(_ar1_daily(0.97), n_bootstrap=50, block_length=20)
+    assert fixed.block_length == 20

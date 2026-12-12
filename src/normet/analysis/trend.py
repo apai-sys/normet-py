@@ -643,6 +643,52 @@ def _ar1_residuals_acf(y: np.ndarray, x: np.ndarray) -> tuple[float, float]:
     return float(acf1), float(2.0 * (1.0 - NormalDist().cdf(abs(acf1 * np.sqrt(n)))))
 
 
+def _politis_white_block_length(resid: np.ndarray) -> float:
+    """Automatic block length for the moving/circular block bootstrap.
+
+    Politis & White (2004), with the correction of Patton, Politis & White (2009):
+    ``b = (2 G^2 / D)^(1/3) n^(1/3)``, where ``G = sum |k| R(k)`` and
+    ``D = (4/3) (sum R(k))^2``. Both sums use a flat-top lag window, truncated at
+    twice the first lag after which ``K_N`` sample autocorrelations stay inside
+    ``2 sqrt(log10(n) / n)``. The block grows with the dependence, which a rule
+    in ``n`` alone cannot do. The lag search runs to ``n / 5`` rather than to
+    ``sqrt(n) + K_N``, so a very persistent series is not truncated.
+    """
+    e = np.asarray(resid, dtype=float)
+    e = e[np.isfinite(e)]
+    n = e.size
+    if n < 20:
+        return 1.0
+    e = e - float(e.mean())
+    k_n = max(5, int(np.ceil(np.sqrt(np.log10(n)))))
+    # The published search stops at sqrt(n) + K_N lags. That truncates the window
+    # of a strongly persistent series: about 60 instead of 120 at phi = 0.97. So
+    # the search runs to n / 5.
+    m_max = min(n - 1, max(int(np.ceil(np.sqrt(n))) + k_n, n // 5))
+    spec = np.fft.rfft(e, 2 * n)
+    acov = np.fft.irfft(spec * np.conj(spec), 2 * n)[: m_max + 1] / n
+    if acov[0] <= 0.0:
+        return 1.0
+    rho = acov / acov[0]
+    crit = 2.0 * np.sqrt(np.log10(n) / n)
+    m_hat = m_max - k_n
+    for m in range(0, m_max - k_n + 1):
+        if np.all(np.abs(rho[m + 1 : m + k_n + 1]) < crit):
+            m_hat = m
+            break
+    big_m = int(min(max(1, 2 * m_hat), m_max))
+    lags = np.arange(-big_m, big_m + 1)
+    t = np.abs(lags) / big_m
+    lam = np.where(t <= 0.5, 1.0, np.where(t <= 1.0, 2.0 * (1.0 - t), 0.0))
+    r = acov[np.abs(lags)]
+    g_sum = float(np.sum(lam * np.abs(lags) * r))
+    g0 = float(np.sum(lam * r))
+    d_cb = (4.0 / 3.0) * g0**2
+    if d_cb <= 0.0:
+        return 1.0
+    return float((2.0 * g_sum**2 / d_cb) ** (1.0 / 3.0) * n ** (1.0 / 3.0))
+
+
 def _default_block_length(n: int, med_days: float | None = None) -> int:
     length = int(max(3, round(3 * n ** (1.0 / 3.0))))
     if med_days is not None and 0 < med_days < 1:
@@ -1101,16 +1147,20 @@ def trend(
         )
         return result
 
+    # The block has to outlast the residuals' dependence. The rule in n alone keeps
+    # 31 days on a three-year daily record whatever the persistence: at a 33-day
+    # correlation time its 95% interval covered 70%. The Politis-White length
+    # grows with the dependence, so the longer of the two is used.
+    bl_rule = _default_block_length(x.size, med_days=_median_index_days(x, is_dt=not positional))
+    pw_len = float("nan")
+    if block_length is None:
+        xt, yv = np.asarray(xtime, dtype=float), np.asarray(y, dtype=float)
+        a_ols, b_ols = np.polyfit(xt, yv, 1)
+        pw_len = _politis_white_block_length(yv - (a_ols * xt + b_ols))
+        bl_auto = max(bl_rule, int(np.ceil(pw_len))) if np.isfinite(pw_len) else bl_rule
     bl = max(
         1,
-        min(
-            int(block_length)
-            if block_length is not None
-            else _default_block_length(
-                x.size, med_days=_median_index_days(x, is_dt=not positional)
-            ),
-            x.size // 3,
-        ),
+        min(int(block_length) if block_length is not None else bl_auto, x.size // 3),
     )
     boots = _block_bootstrap_slopes(
         xtime,
@@ -1148,7 +1198,13 @@ def trend(
     )
     result.notes.append(
         prefix
-        + f"{scheme} block bootstrap (length {bl}, {int(finite.sum())} replicates, {estimator} replicate slope) "
+        + f"{scheme} block bootstrap (length {bl}"
+        + (
+            f": the longer of the n-rule {bl_rule} and the Politis-White {pw_len:.0f}"
+            if block_length is None and np.isfinite(pw_len)
+            else ""
+        )
+        + f", {int(finite.sum())} replicates, {estimator} replicate slope) "
         "used for the slope interval. The Mann-Kendall p-value above is the classical one and is anti-conservative under this autocorrelation; read the bootstrap p_wald as the corrected test."
     )
     return result

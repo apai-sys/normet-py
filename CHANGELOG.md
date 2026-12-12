@@ -890,6 +890,27 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`trend()`'s block bootstrap lengthens its block to fit the residuals'
+  persistence.** The default length was `3 n^(1/3)` (or a week for sub-daily
+  records), a rule in `n` alone: 31 days on three years of daily means,
+  whatever the dependence.
+
+  On such records with AR(1) residuals, the nominal 95% interval of the slope
+  covered 94%, 88% and 70% at daily phi = 0.5, 0.89 and 0.97 (correlation times
+  of 1.4, 8.6 and 33 days). The block is now the longer of that rule and the
+  Politis & White (2004) automatic length, estimated from the detrended
+  residuals with the lag search extended to `n / 5`. Coverage becomes 94%, 91%
+  and 84%. The notes record both lengths.
+
+  The classical Theil-Sen interval, which assumes independent errors, covered
+  73%, 33% and 14% on the same records. Read the bootstrap interval whenever
+  the AR(1) check fires, as the notes already say. `detect_trend_breaks` keeps
+  the n-rule.
+
+  Found by checking trend intervals on a world-model de-weathered series. The
+  model's own error was negligible there (the de-weathered slope matched the
+  true de-weathered series'), and all of the under-coverage came from the
+  trend interval.
 - **`jepa_scm` inference no longer understates its uncertainty.** The ATT is a
   post-cutoff mean of the gap minus a pre-cutoff mean, because the level shift
   is fitted before the cutoff. `att_hac_se` counted only the post-cutoff part,
