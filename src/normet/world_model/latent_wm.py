@@ -70,7 +70,7 @@ class WorldModelConfig:
     met_head: str = "gam"
     n_knots: int = 6
     met_degree: int = 1
-    met_interactions: bool = False
+    met_interactions: bool | str = "auto"
     met_season: str = "auto"
     n_harmonics: int = 2
     coordinate_order: str = "auto"
@@ -223,6 +223,10 @@ _SEASON_FVU_GAIN = 0.005
 _SEASON_BINS = 73  # five-day phase bins for integrating a season-dependent response
 # Reliability certificate: residual variance a met x season product may still explain.
 _SEASON_RC_MAX = 0.02
+# "auto" physical met x met interaction terms: same out-of-fold variance gate, and the
+# rollout certificate's ceiling on residual variance a nonlinear met model still explains.
+_INTER_FVU_GAIN = 0.005
+_NONLINEAR_RC_MAX = 0.05
 
 
 def _annual_phase(index: pd.DatetimeIndex) -> np.ndarray:
@@ -283,6 +287,7 @@ class SeparableWorldModel:
             ("met_head", ("gam", "linear", "poly", "tree")),
             ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp")),
             ("met_season", ("auto", "on", "off")),
+            ("met_interactions", (True, False, "auto")),
         ):
             if getattr(self.config, attr) not in allowed:
                 raise ValueError(
@@ -300,6 +305,8 @@ class SeparableWorldModel:
         ) = "warp_then_mix", 0, "cpu", 0.0, False
         self._season_on = False
         self._season_info: dict[str, Any] = {"met_season": "off"}
+        self._inter_on = self.config.met_interactions is True
+        self._inter_info: dict[str, Any] = {"met_interactions": "on" if self._inter_on else "off"}
         self._bg_offset, self._gammas, self._z_mu, self._z_sd = (
             e1.copy(),
             e1.copy(),
@@ -570,7 +577,7 @@ class SeparableWorldModel:
     ) -> tuple[np.ndarray, np.ndarray]:
         df_use, cols_use = (
             self._augment_met_physics(df, self._met_cols)
-            if (self.config.met_interactions and self._met_cols)
+            if (self._inter_on and self._met_cols)
             else (df, list(self._met_cols))
         )
         X_raw = (
@@ -681,6 +688,7 @@ class SeparableWorldModel:
         idx_tr = pd.DatetimeIndex(df_tr.index)
         self._cal_basis = _calendar_basis_state(idx_tr, n_harmonics=self.config.n_harmonics)
         X_cal = _build_calendar_basis(idx_tr, state=self._cal_basis)
+        self._choose_interactions(df_tr, Y, X_cal)
         X_met, X_met_raw = self._build_met_features(df_tr, fit_state=True)
         self._n_cal = X_cal.shape[1]
         self._bg_offset = self._resolve_background_offset(Y, X_cal, X_met, X_met_raw)
@@ -748,6 +756,7 @@ class SeparableWorldModel:
             "latent_phi1": [float(p) for p in phis],
             "base_met_collinearity_r2": base_met_r2,
             **self._season_info,
+            **self._inter_info,
         }
         return self
 
@@ -928,6 +937,48 @@ class SeparableWorldModel:
                 x_mu,
                 x_sd,
             )
+
+    def _choose_interactions(self, df_tr: pd.DataFrame, Y: np.ndarray, X_cal: np.ndarray) -> None:
+        """Decide ``met_interactions="auto"``: add the physical met x met terms only where they help.
+
+        The met head is additive across variables. A stagnation build-up that
+        needs both a low wind and a shallow boundary layer is not a sum of
+        single-variable effects. The linear RC cannot see what it leaves, and on
+        a synthetic record with such a build-up the hourly error reached 4.0
+        against a truth sd of 5.5. The physical products (ventilation ``ws *
+        blh``, the wind vector, ``temp * ssrd``) halve it. Here they are kept
+        when they cut the out-of-fold unexplained variance of the
+        ``log1p``-standardised target by more than ``_INTER_FVU_GAIN``, in the
+        same blocked folds as the coordinate search.
+        """
+        mode = self.config.met_interactions
+        self._inter_on = mode is True
+        self._inter_info = {"met_interactions": "on" if self._inter_on else "off"}
+        if mode != "auto" or not self._met_cols:
+            return
+        if self.config.backend == "torch" or self.config.met_head == "tree":
+            return
+        if len(self._augment_met_physics(df_tr, self._met_cols)[1]) <= len(self._met_cols):
+            self._inter_info = {
+                "met_interactions": "off",
+                "interaction_reason": "no physical products for these columns",
+            }
+            return
+        S0 = _standardize_fit(np.log1p(np.maximum(Y, 0.0)))[0]
+        folds = _day_interleaved_folds(len(S0), block_len=24, n_splits=3, embargo=6)
+        fvu = {}
+        for flag in (False, True):
+            self._inter_on = flag
+            X_m, X_r = self._build_met_features(df_tr, fit_state=True)
+            fvu[flag] = _fast_oof_separability_proj(
+                S0, _build_fold_projector(X_cal, X_m, X_r, folds)
+            )[2]
+        self._inter_on = bool(fvu[False] - fvu[True] > _INTER_FVU_GAIN)
+        self._inter_info = {
+            "met_interactions": "on" if self._inter_on else "off",
+            "interaction_fvu_off": float(fvu[False]),
+            "interaction_fvu_on": float(fvu[True]),
+        }
 
     def _choose_season_response(
         self,
@@ -1256,10 +1307,7 @@ class SeparableWorldModel:
         if (
             self.config.met_head == "tree"
             or (head == "poly" and len(cols) > 1)
-            or (
-                self.config.met_interactions
-                and len(self._augment_met_physics(df_s, cols)[1]) > len(cols)
-            )
+            or (self._inter_on and len(self._augment_met_physics(df_s, cols)[1]) > len(cols))
         ):
             return None
         B = self._build_met_features(df_s, fit_state=False, base_only=True)[0]
@@ -1406,6 +1454,18 @@ class SeparableWorldModel:
                 "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"),
                 "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
                 "mean_rc_season_latent": rc_season,
+                "mean_rc_nonlinear_latent": float(
+                    np.nanmean(
+                        [
+                            np.nan
+                            if v.get("rc_score_nonlinear") is None
+                            else v["rc_score_nonlinear"]
+                            for v in lat_dim.values()
+                        ]
+                    )
+                )
+                if nonlinear
+                else float("nan"),
             },
         }
 
@@ -1900,7 +1960,9 @@ class SeparableWorldModel:
             pd.DataFrame(Y_ep, index=df_ep.index, columns=self._species),
             pd.DataFrame(Y_cf_ep, index=df_ep.index, columns=self._species),
         )
-        gain, primary = self.audit(df_s)["separability_gain"], self._species[0]
+        # The certificate runs the nonlinear audit too: a met x met interaction
+        # the additive head missed is invisible to the linear RC.
+        gain, primary = self.audit(df_s, nonlinear=True)["separability_gain"], self._species[0]
         m_act, m_cf = float(actual_df[primary].mean()), float(cf_df[primary].mean())
         return TrajectoryRolloutResult(
             start=pd.Timestamp(df_ep.index[0]),
@@ -1918,11 +1980,13 @@ class SeparableWorldModel:
                 "raw_rho_lb": gain["mean_rho_lb_raw"],
                 "rho_lb_reduction": gain["rho_lb_reduction"],
                 "latent_rc_season": gain["mean_rc_season_latent"],
+                "latent_rc_nonlinear": gain["mean_rc_nonlinear_latent"],
                 "reliable": bool(
                     np.isfinite(gain["mean_rc_latent"])
                     and gain["mean_rc_latent"] <= 0.12
                     and gain["mean_rho_lb_latent"] <= 0.20
                     and not (gain["mean_rc_season_latent"] > _SEASON_RC_MAX)
+                    and not (gain["mean_rc_nonlinear_latent"] > _NONLINEAR_RC_MAX)
                 ),
             },
             summary_metrics={
@@ -1963,6 +2027,7 @@ class SeparableWorldModel:
             "calendar_basis": _calendar_basis_serde(self._cal_basis, encode=True),
             "fit_metadata": self.fit_metadata_,
             "season_met": bool(self._season_on),
+            "met_inter_on": bool(self._inter_on),
             **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
@@ -1993,6 +2058,7 @@ class SeparableWorldModel:
         model._cal_basis = _calendar_basis_serde(payload.get("calendar_basis"), encode=False)
         model.fit_metadata_ = dict(payload.get("fit_metadata", {}))
         model._season_on = bool(payload.get("season_met", False))
+        model._inter_on = bool(payload.get("met_inter_on", model.config.met_interactions is True))
         for k, a in _ARRAY_FIELDS:
             setattr(
                 model,

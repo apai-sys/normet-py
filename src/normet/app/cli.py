@@ -2770,7 +2770,7 @@ def _build_cli() -> Any:
         config = WorldModelConfig(
             met_head=str(cfg.get("met_head") or "gam"),
             backend=str(cfg.get("wm_backend") or "separable"),
-            met_interactions=bool(cfg.get("met_interactions")),
+            met_interactions=True if cfg.get("met_interactions") else "auto",
             background=_pbg(cfg.get("background")),
             bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
             seed=_cfg_int(cfg, "seed", _SEED),

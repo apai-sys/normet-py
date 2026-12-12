@@ -7,6 +7,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The world model adds physical met x met interaction terms where the data
+  carry them (`met_interactions="auto"`, the new default).** The met head is
+  additive across variables, but a stagnation build-up needs both a low wind
+  and a shallow boundary layer, so it is not a sum of single-variable effects.
+
+  On a synthetic record with such a build-up, the hourly error of the
+  normalised series reached 4.00 against a truth sd of 5.5. The linear RC
+  scored 0.000 and rho_lb 0.048, so the rollout certificate called the split
+  reliable.
+
+  `"auto"` adds the physical products (ventilation `ws * blh`, the wind vector,
+  `temp * ssrd`) when they cut the out-of-fold unexplained variance by more
+  than 0.005. That halves the error (2.00), and without an interaction the
+  choice stays off with results unchanged. `fit_metadata_` records the choice
+  and the two variances. The CLI's `--met-interactions` flag still forces the
+  terms on.
+
+  The rollout certificate now also runs the nonlinear (ExtraTrees) audit,
+  reports `latent_rc_nonlinear`, and requires it to be at most 0.05. The
+  unmodelled build-up scored 0.08 and 0.23 at the two strengths tested.
 - **The regional what-if can take a physically identified regional
   contribution.** A network factor model works on de-weathered anomalies, so
   the level of regional transport is not identified from it. A source-receptor

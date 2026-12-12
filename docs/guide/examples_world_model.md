@@ -107,6 +107,16 @@ print(net.local_anomaly_scores().head())
   `separability_gain["mean_rc_season_latent"]` is the audit's check for a
   seasonal response that is still unmodelled; the linear RC cannot see one.
   Above 0.02, the rollout certificate reports the split as unreliable.
+- A met response that needs two variables at once is not a sum of
+  single-variable effects. A stagnation build-up under both a low wind and a
+  shallow boundary layer is one example. `met_interactions="auto"` (the
+  default) adds the physical products (ventilation `ws * blh`, the wind
+  vector, `temp * ssrd`) when they lower the out-of-fold unexplained variance.
+  `fit_metadata_["met_interactions"]` says whether they were kept.
+
+  The rollout certificate runs the nonlinear audit as well. It treats a
+  `latent_rc_nonlinear` above 0.05 as unreliable, since the linear RC cannot
+  see such an interaction.
 - `species_scale={"no2": 0.5}` halves a species' excess over its background
   in physical space, `bg + 0.5 * (y - bg)`, exactly for any fitted power. An
   hour below background is encoded at background. Its deficit,
