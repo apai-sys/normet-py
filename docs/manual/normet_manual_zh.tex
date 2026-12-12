@@ -818,6 +818,9 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 序列减去自身均值之后，区域输送的\emph{水平}因此和局地源一起并入站点均值，无法区分。
 \code{regional\_what\_if} 默认只去掉区域输送的波动；要去掉水平，须用 \code{regional\_level}
 给出：一个数、一条背景站序列，或 \code{"network\_floor"}（城市增量法的网络下包络，是上界）。
+在物理上可识别的途径是源—受体反演：\code{regional\_contribution\_from\_inversion} 把
+\code{invert\_multisite\_footprints} 的“足迹乘排放”换算成各站的区域贡献（水平和波动一起），
+\code{regional\_what\_if(..., regional\_contribution=...)} 改为去掉这一部分。
 
 输出自带一份证书，而且它可能不合格：\code{normalise} 返回 \code{separability\_gain}，
 其中 \code{rho\_lb\_reduction} 把潜空间的交互下界与原始序列相比。拟合与审计（支持

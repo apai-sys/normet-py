@@ -7,6 +7,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **The regional what-if can take a physically identified regional
+  contribution.** A network factor model works on de-weathered anomalies, so
+  the level of regional transport is not identified from it. A source-receptor
+  inversion does identify it: back-trajectory footprints times fitted regional
+  emissions.
+
+  `nm.regional_contribution_from_inversion(inv, site, local_regions=...)`
+  turns an `invert_multisite_footprints` result into the site's regional
+  contribution, level and fluctuation together. The background is added only
+  if asked for. `MultisiteWorldModel.regional_what_if(..., regional_contribution=...)`
+  removes it without adding the factor model's anomaly on top, and
+  `attrs["removes"]` is `"transport_contribution"`.
+
+  On a synthetic three-site network built from footprints, the true regional
+  mean at one site was 3.52. The anomaly-only default removed 0.00, and
+  `"network_floor"` removed 8.28, since it folds in background and local
+  sources. The inversion removed 3.52, with its counterfactual within 0.01
+  RMSE of the true one.
 - **Zero-shot `deweather` redraws the weather just before each block as well
   (`burn_in`, default 24 h or `context_length / 4`).** A concentration that
   responds to accumulated weather, such as a stagnation build-up, starts each

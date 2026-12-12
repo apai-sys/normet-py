@@ -12,7 +12,16 @@ import pandas as pd
 from ._common import _align_timestamp, _extract_unit_frame
 from .latent_wm import SeparableWorldModel, WorldModelConfig
 
-__all__ = ["MultisiteDecompositionResult", "MultisiteWorldModel", "fit_multisite_world_model"]
+__all__ = [
+    "MultisiteDecompositionResult",
+    "MultisiteWorldModel",
+    "fit_multisite_world_model",
+    "regional_contribution_from_inversion",
+]
+
+_INVERSION_META_COLS = frozenset(
+    ("site", "date", "observed", "predicted", "background", "transport_total", "residual")
+)
 
 
 @dataclass
@@ -215,6 +224,7 @@ class MultisiteWorldModel:
         end: str | pd.Timestamp | None = None,
         regional_scale: float = 0.0,
         regional_level: float | str | pd.Series | None = None,
+        regional_contribution: pd.Series | None = None,
     ) -> pd.DataFrame:
         """Reconstruct a station's trajectory with regional transport scaled by ``regional_scale``.
 
@@ -236,8 +246,20 @@ class MultisiteWorldModel:
           sources of its own, the floor over-states the regional level by
           their size, so it is an upper bound.
 
-        ``attrs["removes"]`` records which of the two was removed:
-        ``"fluctuation"`` or ``"level_and_fluctuation"``.
+        * ``regional_contribution`` is a Series on the record's timestamps that
+          gives the site's whole regional contribution, level and fluctuation
+          together. It typically comes from a source-receptor inversion, via
+          :func:`regional_contribution_from_inversion`. That is the one
+          physically identified route: the network's anomalies carry no level,
+          while back-trajectory footprints times fitted regional emissions do.
+          The counterfactual is then
+          ``observed - (1 - regional_scale) * regional_contribution``, and the
+          factor model's anomaly is not added, which would count the
+          fluctuation twice. The argument cannot be combined with
+          ``regional_level``.
+
+        ``attrs["removes"]`` records what was removed: ``"fluctuation"``,
+        ``"level_and_fluctuation"`` or ``"transport_contribution"``.
         """
         dec = self._require_fitted()
         if site not in self._sites:
@@ -254,6 +276,33 @@ class MultisiteWorldModel:
             dec.observed.loc[mask, site].to_numpy(dtype=float),
             dec.regional_component.loc[mask, site].to_numpy(dtype=float),
         )
+        local = dec.local_component.loc[mask, site].to_numpy(dtype=float)
+        if regional_contribution is not None:
+            if regional_level is not None:
+                raise ValueError("give regional_level or regional_contribution, not both")
+            contrib = (
+                pd.to_numeric(pd.Series(regional_contribution), errors="coerce")
+                .groupby(level=0)
+                .mean()
+                .reindex(idx[mask])
+                .to_numpy(dtype=float)
+            )
+            if not np.isfinite(contrib).any():
+                raise ValueError("regional_contribution shares no timestamps with the window.")
+            cf = np.maximum(0.0, act - (1.0 - float(regional_scale)) * contrib)
+            out = pd.DataFrame(
+                {
+                    "actual": act,
+                    "counterfactual": cf,
+                    "difference": act - cf,
+                    "regional_component": reg,
+                    "regional_contribution": contrib,
+                    "local_component": local,
+                },
+                index=idx[mask],
+            )
+            out.attrs["removes"] = "transport_contribution"
+            return out
         if regional_level is None:
             level = np.zeros(len(act))
         elif isinstance(regional_level, str):
@@ -281,7 +330,7 @@ class MultisiteWorldModel:
                 "difference": act - cf,
                 "regional_component": reg,
                 "regional_level": level,
-                "local_component": dec.local_component.loc[mask, site].to_numpy(dtype=float),
+                "local_component": local,
             },
             index=idx[mask],
         )
@@ -304,3 +353,44 @@ def fit_multisite_world_model(
     return MultisiteWorldModel(n_regional_factors=n_regional_factors, config=config, **kwargs).fit(
         df, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, met_cols=met_cols
     )
+
+
+def regional_contribution_from_inversion(
+    inversion: Any,
+    site: str,
+    *,
+    local_regions: Sequence[str] = (),
+    regions: Sequence[str] | None = None,
+    include_background: bool = False,
+) -> pd.Series:
+    """A site's regional transport contribution from a multisite footprint inversion.
+
+    ``inversion`` is the result of
+    :func:`normet.analysis.transport.invert_multisite_footprints`. Each of its
+    contribution columns is ``F[t, s, r] * beta_r``: the site's footprint over
+    region ``r`` times the region's fitted emission intensity.
+
+    The regional contribution sums those columns over ``regions``, or over every
+    region but ``local_regions`` (the region the site itself sits in). The
+    per-site intercept is the unexplained baseline. It is added only with
+    ``include_background=True``. Pass the result to
+    :meth:`MultisiteWorldModel.regional_what_if` as ``regional_contribution``.
+    """
+    contrib = getattr(inversion, "contributions", None)
+    if not isinstance(contrib, pd.DataFrame) or "site" not in contrib.columns:
+        raise TypeError("expected a MultisiteInversionResult (with a `contributions` frame)")
+    sub = contrib.loc[contrib["site"].astype(str) == str(site)]
+    if sub.empty:
+        raise KeyError(f"site {site!r} is not in the inversion")
+    region_cols = [c for c in contrib.columns if c not in _INVERSION_META_COLS]
+    use = (
+        [str(r) for r in regions]
+        if regions is not None
+        else [c for c in region_cols if c not in {str(r) for r in local_regions}]
+    )
+    if missing := [c for c in use if c not in region_cols]:
+        raise KeyError(f"regions not in the inversion: {missing}; it has {region_cols}")
+    total = sub[use].sum(axis=1).to_numpy(dtype=float) if use else np.zeros(len(sub))
+    if include_background:
+        total = total + sub["background"].to_numpy(dtype=float)
+    return pd.Series(total, index=pd.DatetimeIndex(sub["date"]), name=f"regional_{site}")

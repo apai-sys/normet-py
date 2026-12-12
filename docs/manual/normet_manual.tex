@@ -1058,7 +1058,11 @@ mean. The level of regional transport is therefore folded into that mean with th
 sources and cannot be told apart from them. \code{regional\_what\_if} removes only the
 fluctuations unless the level is supplied with \code{regional\_level}: a number, a
 background station's series, or \code{"network\_floor"}, the urban-increment floor,
-which is an upper bound.
+which is an upper bound. The physically identified route is a source--receptor
+inversion: \code{regional\_contribution\_from\_inversion} turns
+\code{invert\_multisite\_footprints}' footprints-times-emissions into each site's
+regional contribution, level and fluctuation together, and
+\code{regional\_what\_if(..., regional\_contribution=...)} removes that instead.
 
 The output carries its own certificate, and it can fail: \code{normalise}
 returns \code{separability\_gain}, whose \code{rho\_lb\_reduction} compares the
