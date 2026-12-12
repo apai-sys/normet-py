@@ -951,12 +951,14 @@ def test_chronos_backend_swaps_the_monte_carlo_sample_count(qapp):
 
 
 def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
-    """The first context_length rows are observed values, not a result.
+    """Seeded rows are observed values, not a result, and the panel says so.
 
-    ``deweather`` seeds them because Chronos has no history to condition on
-    yet, so the two curves coincide there by construction. Left unsaid, a short
-    record produces a plot that is mostly a copy of the input and a mean effect
-    diluted toward zero by rows that could never have differed.
+    ``deweather(head="observed")`` copies the first context_length rows
+    because Chronos has no history to condition on there, so the two curves
+    coincide by construction. Left unsaid, a short record produces a plot that
+    is mostly a copy of the input and a mean effect diluted toward zero by rows
+    that could never have differed. The default ``head="backcast"`` projects
+    those rows instead and records no seeded rows; the panel then states none.
     """
     import types
 
@@ -973,6 +975,7 @@ def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
     result.index.name = "date"
     # Only the projected tail differs -- a clean +4.0 there, 0.0 over the seed.
     result.iloc[ctx:, result.columns.get_loc("normalised")] += 4.0
+    result.attrs["seeded_rows"] = ctx  # deweather(head="observed") records this
 
     win = MainWindow()
     try:
@@ -988,6 +991,12 @@ def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
         assert "67%" in text, text
         # Averaged over the whole frame this would be +2.67; over the tail it is +4.
         assert "+4.00" in text, text
+
+        backcast = result.copy()
+        backcast.attrs["seeded_rows"] = 0
+        win._normalise_done(backcast)
+        text = " ".join(" ".join(lbl.text() for lbl in win.tab_norm.findChildren(QLabel)).split())
+        assert "seeded" not in text.lower(), text
     finally:
         win.close()
 

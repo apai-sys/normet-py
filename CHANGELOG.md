@@ -7,6 +7,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Zero-shot counterfactuals can roll out Monte-Carlo paths.**
+  `ChronosEstimator.counterfactual(rollout="paths", n_paths=16)` extends each
+  path by a draw from its own predictive law and reads every block's band from
+  the mixture over paths. The default `rollout="median"` feeds back the median
+  path, so its later bands leave out the earlier blocks' uncertainty.
+- **`calibrate_quantiles(tails="separate")`** fits each band edge as a
+  one-sided conformal quantile (CQR-style), so a skewed record's two tails each
+  get their own coverage. A level the hold-out cannot certify, where
+  `ceil((n+1)*level) > n`, is now named in `calibration.warnings` instead of
+  being silently capped at the largest error.
+- **`MultisiteWorldModel.regional_what_if(regional_level=...)`.** The regional
+  component is a zero-mean anomaly, so the what-if removed only the
+  *fluctuations* of regional transport, and its difference averaged to zero
+  whatever the site's actual regional load. A level can now be supplied: a
+  number, a Series, or `"network_floor"`, the urban-increment floor across the
+  network. `attrs["removes"]` records which was removed.
+- **`SeparableWorldModel.shortfall(Y)`** returns the below-background deficit
+  that the latent coordinates cannot hold. Paired `normalise` and
+  `counterfactual_rollout` carry it additively, so an hour below background is
+  no longer raised to background: `decode(encode(y)) + shortfall(y) == y`.
+  `normalise(...).metadata["below_background_fraction"]` reports how many
+  hours this affects.
+- **Exact world-model mean under `mix_then_warp` for several species.**
+  Decoding is linear in the warped coordinates, so the mean needs only
+  marginals. `method="auto"` now integrates it exactly, and falls back to
+  Monte Carlo only when quantiles are requested.
 - **First-principles remedies for bidirectional temperature over-adjustment (Trap 1) and
   covariate measurement-error attenuation (Trap 3) across Python, CLI, MCP, Qt GUI and
   the macOS native app.**
@@ -802,6 +828,71 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **Zero-shot `deweather` keeps the context's real meteorology.** Each resample
+  used to redraw the *context's* meteorology as well as the block's. A
+  zero-shot Chronos learns the met effect from the `(y, met)` pairs in its
+  context, so the redraw hid that effect, and the model fell back to
+  extrapolating the observed history.
+
+  On an additive synthetic series (`chronos-3-small`), the output kept a
+  correlation of 0.58 with the driver and an RMSE of 10.4 against the known
+  de-weathered truth. Redrawing only the block's meteorology gives 0.04 and
+  4.4. That is now the default: `intervene="future_only"`. The old behaviour
+  is `intervene="past_future"`.
+
+  Two further defaults change:
+
+  - The first `context_length` rows are backcast on the time-reversed record
+    (`head="backcast"`) instead of being copied from the observations.
+    On the same series the backcast head scores 0.01 and 4.3. It costs
+    `ceil(context_length / prediction_length)` extra blocks. `head="observed"`
+    restores the copy, and `attrs["seeded_rows"]` says how many rows were
+    copied. The GUI, CLI and `do_all` read that count instead
+    of assuming the head is seeded.
+  - `normalised` is the mean over the weather draws (`point_estimate="mean"`),
+    integrated from each draw's quantile grid with exponential tails, so it
+    estimates the same `E_W'[E[Y|W']]` as the ML backends. The new `dew_mean`
+    column holds it. Before, `normalised` was the average of the draws'
+    medians, which for a lognormal level is 8-27% low.
+
+  `dew_pNN` are now quantiles of the weather mixture, rather than averages of
+  the draws' quantiles, which come out narrower.
+- **ICN's `paired_mode="auto"` no longer resolves to `ratio`.** It resolves to
+  `log_ratio` for a non-negative anchor and to `additive` otherwise. `ratio`
+  divides by the factual forecast and diverges as that forecast nears zero.
+  On the additive synthetic series the paired RMSE falls from 8.7 to 4.7,
+  against 4.7 for the level estimate in the same run.
+- **`point_estimate="quantile_mean"` (ICN) adds the tails beyond the quantile
+  grid.** The integral used to stop at the outer knots, which gives a
+  truncated mean: -10% for a lognormal with sigma 0.8 on the default 0.05-0.95
+  grid. The tails are now extended exponentially from the outer knot slopes.
+  The remaining error is -1.8% on that grid and under 0.6% on Chronos-2's
+  0.01-0.99 grid.
+- **World-model rollout bands replace the disturbance rather than add to it.**
+  `counterfactual_rollout(n_boot=...)` drew its block-bootstrap residuals on
+  top of a state that already held the realised disturbance
+  (`disturbance_scale=1`). A nominal 80% band in the no-change scenario
+  covered 100% of the record. The band is now the predictive band for a
+  fresh disturbance under the scenario's weather (83%). Under the AR(1)
+  carry-over, it is shrunk to the conditional scale `sqrt(1 - phi^(2k))`.
+- **World-model `species_scale` scales the excess over background in physical
+  space.** It used to be a latent shift taken at the fitted values, which is
+  exact only in log coordinates. Halving a multiplicative series came out 34%
+  off at `gamma=1`, with negative concentrations, and 14% off at `gamma=0.5`.
+  The new scaling is exact for every gamma.
+- **`jepa_scm` fits its weights to the de-weathered outcome.** It used to fit
+  them to standardised latent features, which carry no outcome units or
+  amplitudes. `weights="outcome"` (the default) fits a demeaned simplex
+  control to the pre-cutoff outcome, with the latent ranking used only to
+  choose donors. `weights="latent"` keeps the former fit.
+
+  Two more changes in the same function:
+
+  - Missing outcome hours stay missing. They were filled forward, which turned
+    a post-cutoff gap into a constant run counted in the ATT.
+  - A placebo-in-space p-value is added (`placebo_p_value`,
+    `diagnostics["placebo"]`). `donor_table["weight"]` now holds the weights
+    actually used, and `latent_weight` keeps the latent ones.
 - **`trend(..., seasonal_period=...)` reports the seasonal Kendall slope.** The
   seasonal test now comes with its own slope: the median of slopes between
   values in the same slot of the cycle, with the interval ranked by the

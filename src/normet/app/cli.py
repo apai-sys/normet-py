@@ -1495,13 +1495,14 @@ def _build_cli() -> Any:
                 schema="normet",
             )
             out.index.name = "date"
-            seeded = min(est.context_length, len(out))
-            click.echo(
-                f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
-            )
-            if len(tail := out.iloc[seeded:]):
+            seeded = int(out.attrs.get("seeded_rows", 0))
+            if seeded:
                 click.echo(
-                    f"[deweather] mean(normalised - observed) over the rest = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+                    f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
+                )
+            if len(tail := out.iloc[seeded:].dropna(subset=["normalised", "observed"])):
+                click.echo(
+                    f"[deweather] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
                 )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[deweather] wrote {cfg['out_path']}")

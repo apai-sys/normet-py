@@ -17,7 +17,14 @@ __all__ = ["MultisiteDecompositionResult", "MultisiteWorldModel", "fit_multisite
 
 @dataclass
 class MultisiteDecompositionResult:
-    """Outputs of hierarchical regional + local decomposition across a station network."""
+    """Outputs of hierarchical regional + local decomposition across a station network.
+
+    The factor model runs on each site's de-weathered series *minus its own
+    mean*. ``regional_component`` and ``local_component`` are therefore
+    zero-mean anomalies. The level of regional transport is folded into each
+    site's mean together with the level of its local sources, and the
+    anomalies alone cannot tell the two apart.
+    """
 
     observed: pd.DataFrame
     deweathered: pd.DataFrame
@@ -207,8 +214,31 @@ class MultisiteWorldModel:
         start: str | pd.Timestamp | None = None,
         end: str | pd.Timestamp | None = None,
         regional_scale: float = 0.0,
+        regional_level: float | str | pd.Series | None = None,
     ) -> pd.DataFrame:
-        """Reconstruct a station's trajectory under a scaled/ablated regional transport plume."""
+        """Reconstruct a station's trajectory with regional transport scaled by ``regional_scale``.
+
+        The regional component is a zero-mean anomaly (see
+        :class:`MultisiteDecompositionResult`). Its level is not identified
+        from the network, so the counterfactual has to be told what it is.
+
+        * ``regional_level=None`` scales only the *fluctuations* of regional
+          transport. ``difference`` then averages to about zero over a long
+          window, however much regional transport the site actually receives.
+        * A float, or a Series on the record's timestamps, gives the level of
+          regional transport at the site, for example from a regional
+          background station. The counterfactual removes
+          ``(1 - regional_scale) * (regional_level + regional_component)``.
+        * ``"network_floor"`` takes the level as the time-mean of the lowest
+          de-weathered site at each hour. This is the urban-increment
+          assumption (Lenschow et al., 2001): the least-polluted station sees
+          regional transport and nothing local. Where that station has local
+          sources of its own, the floor over-states the regional level by
+          their size, so it is an upper bound.
+
+        ``attrs["removes"]`` records which of the two was removed:
+        ``"fluctuation"`` or ``"level_and_fluctuation"``.
+        """
         dec = self._require_fitted()
         if site not in self._sites:
             raise KeyError(f"Site {site!r} not in fitted network {self._sites}.")
@@ -224,17 +254,39 @@ class MultisiteWorldModel:
             dec.observed.loc[mask, site].to_numpy(dtype=float),
             dec.regional_component.loc[mask, site].to_numpy(dtype=float),
         )
-        cf = np.maximum(0.0, act - (1.0 - float(regional_scale)) * reg)
-        return pd.DataFrame(
+        if regional_level is None:
+            level = np.zeros(len(act))
+        elif isinstance(regional_level, str):
+            if regional_level != "network_floor":
+                raise ValueError(
+                    f"regional_level must be None, a number, a Series or 'network_floor', got {regional_level!r}"
+                )
+            floor = dec.deweathered.min(axis=1, skipna=False)
+            level = np.full(len(act), float(np.nanmean(floor.to_numpy(dtype=float))))
+        elif isinstance(regional_level, pd.Series):
+            level = (
+                pd.to_numeric(regional_level, errors="coerce")
+                .reindex(idx[mask])
+                .to_numpy(dtype=float)
+            )
+            if not np.isfinite(level).any():
+                raise ValueError("regional_level Series shares no timestamps with the window.")
+        else:
+            level = np.full(len(act), float(regional_level))
+        cf = np.maximum(0.0, act - (1.0 - float(regional_scale)) * (level + reg))
+        out = pd.DataFrame(
             {
                 "actual": act,
                 "counterfactual": cf,
                 "difference": act - cf,
                 "regional_component": reg,
+                "regional_level": level,
                 "local_component": dec.local_component.loc[mask, site].to_numpy(dtype=float),
             },
             index=idx[mask],
         )
+        out.attrs["removes"] = "fluctuation" if regional_level is None else "level_and_fluctuation"
+        return out
 
 
 def fit_multisite_world_model(

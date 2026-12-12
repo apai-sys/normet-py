@@ -475,8 +475,19 @@ class ChronosEstimator:
                 "projecting from it would return a forecast scaled to missing data"
             )
 
+    def _no_context_error(self, what: str) -> InsufficientContextError:
+        return InsufficientContextError(
+            f"no {what} block has {100 * self.min_context_coverage:.0f}% of its "
+            f"{self.context_length}-h context observed; nothing can be projected"
+        )
+
     def _blocks_without_context(
-        self, target: np.ndarray, spans: Sequence[tuple[int, int]], what: str
+        self,
+        target: np.ndarray,
+        spans: Sequence[tuple[int, int]],
+        what: str,
+        *,
+        raise_if_all: bool = True,
     ) -> set[tuple[int, int]]:
         skipped = {
             (s, e)
@@ -484,11 +495,8 @@ class ChronosEstimator:
             if self._context_coverage(target[max(0, s - self.context_length) : s])
             < self.min_context_coverage
         }
-        if skipped and len(skipped) == len(spans):
-            raise InsufficientContextError(
-                f"no {what} block has {100 * self.min_context_coverage:.0f}% of its "
-                f"{self.context_length}-h context observed; nothing can be projected"
-            )
+        if raise_if_all and skipped and len(skipped) == len(spans):
+            raise self._no_context_error(what)
         if skipped:
             log.warning(
                 "%d of %d %s blocks (%d rows) have less than %.0f%% of their %d-h context "
@@ -1040,10 +1048,75 @@ class ChronosEstimator:
         quantiles: Sequence[float] = (0.1, 0.5, 0.9),
         random_state: int | None = None,
         schema: str = "chronos",
+        *,
+        intervene: str = "future_only",
+        head: str = "backcast",
+        point_estimate: str = "mean",
     ) -> pd.DataFrame:
-        """Meteorological normalisation by marginalising over resampled weather."""
+        """Meteorological normalisation by marginalising over resampled weather.
+
+        The estimand is ``DW_t = E_{W'}[ E[Y_t | C_t, W_t = W'] ]``, the
+        definition the ML backends use. The record is split into blocks of
+        ``prediction_length`` rows. Chronos is conditioned on each block's
+        observed context, which carries the target and its real meteorology. The
+        block's own meteorology is then redrawn ``n_samples`` times, hour by hour,
+        from the record.
+
+        Parameters
+        ----------
+        intervene
+            ``"future_only"`` (the default) redraws only the block's meteorology.
+            The context keeps its real ``(y, met)`` pairs, and those pairs are
+            where a zero-shot Chronos learns the met effect.
+
+            ``"past_future"`` also redraws the context's meteorology. That hides
+            the effect from the model, which then extrapolates the observed
+            history. On an additive synthetic series this left a correlation of
+            0.58 with the driver, against 0.04 for ``"future_only"``. It was the
+            behaviour before 2026-12, and is kept only for comparison.
+        head
+            The first ``context_length`` rows have no history to condition on.
+
+            * ``"backcast"`` (the default) projects them backwards, on the
+              time-reversed record, from the rows that follow. ICN's reverse pass
+              does the same.
+            * ``"observed"`` copies the observations, the former behaviour. Those
+              rows are then not de-weathered at all.
+            * ``"nan"`` leaves them missing.
+        point_estimate
+            ``"mean"`` (the default) sets ``normalised`` to ``dew_mean``, the
+            expectation over the weather draws. It integrates each draw's quantile
+            grid, with exponential tails beyond the outer knots.
+
+            ``"median"`` sets it to ``dew_p50``, the median of the mixture. For a
+            right-skewed pollutant that sits below the mean, so it does not match
+            the ML backends.
+
+        Returns
+        -------
+        A frame with these columns:
+
+        * ``observed``;
+        * ``dew_mean``;
+        * ``dew_pNN`` for each requested quantile. These are quantiles of the
+          weather mixture ``(1/K) sum_k F_k``, the predictive law of ``Y`` once
+          the weather is integrated out. They are not the average of each draw's
+          quantiles, which is narrower.
+
+        With ``schema="normet"``, the frame is renamed onto
+        ``observed/normalised/qNNN``. ``attrs["seeded_rows"]`` counts the leading
+        rows that hold copied observations rather than projections.
+        """
         if schema not in ("chronos", "normet"):
             raise ValueError(f"schema must be 'chronos' or 'normet', got {schema!r}")
+        if intervene not in ("future_only", "past_future"):
+            raise ValueError(f"intervene must be 'future_only' or 'past_future', got {intervene!r}")
+        if head not in ("backcast", "observed", "nan"):
+            raise ValueError(f"head must be 'backcast', 'observed' or 'nan', got {head!r}")
+        if point_estimate not in ("mean", "median"):
+            raise ValueError(f"point_estimate must be 'mean' or 'median', got {point_estimate!r}")
+        from ._quantile_math import mixture_quantiles, quantile_grid_mean
+
         self._check_index(df.index)
         rng = np.random.default_rng(random_state)
         cols = self._resolve_covariates(df, target)
@@ -1052,54 +1125,87 @@ class ChronosEstimator:
             if met_features is not None
             else [c for c in cols if c not in _CALENDAR_ENCODERS]
         )
-        i_q = {q: self._q_index(q) for q in quantiles}
-        acc = {q: np.zeros(len(df), dtype=np.float64) for q in quantiles}
-        seeded = slice(0, min(self.context_length, len(df)))
-        for q in quantiles:
-            acc[q][seeded] = df[target].to_numpy()[seeded]
-        step = self.prediction_length
-        spans = [(s, min(s + step, len(df))) for s in range(self.context_length, len(df), step)]
-        skipped = self._blocks_without_context(df[target].to_numpy(), spans, "de-weathering")
+        n, ctx, step = len(df), self.context_length, self.prediction_length
+        levels = np.asarray(self.quantile_levels, dtype=float)
+        q_arr = np.asarray([float(q) for q in quantiles], dtype=float)
+        obs = df[target].to_numpy()
+        mean_out = np.full(n, np.nan)
+        q_out = np.full((len(q_arr), n), np.nan)
+        head_n = min(ctx, n)
+        if head == "observed":
+            mean_out[:head_n], q_out[:, :head_n] = obs[:head_n], obs[:head_n]
+
+        fwd = [(s, min(s + step, n)) for s in range(ctx, n, step)]
+        bwd = (
+            [(s, min(s + step, n)) for s in range(n - head_n, n, step)]
+            if head == "backcast"
+            else []
+        )
+        skip_f = self._blocks_without_context(obs, fwd, "de-weathering", raise_if_all=False)
+        skip_b = self._blocks_without_context(
+            obs[::-1], bwd, "backcast de-weathering", raise_if_all=False
+        )
+        if (fwd or bwd) and len(skip_f) + len(skip_b) == len(fwd) + len(bwd):
+            raise self._no_context_error("de-weathering")
         met_vals = df[met].to_numpy() if met else None
-        for s, e in spans:
-            if (s, e) in skipped:
-                for q in quantiles:
-                    acc[q][s:e] = np.nan
-                continue
-            past, future = df.iloc[max(0, s - self.context_length) : s], df.iloc[s:e]
-            hist = past[target].to_numpy()
-            total = {q: np.zeros(e - s, dtype=np.float64) for q in quantiles}
-            eff_samples = 1 if not met else n_samples
-            for done in range(0, eff_samples, self.batch_size):
-                items = []
-                for _ in range(min(self.batch_size, eff_samples - done)):
-                    if met and met_vals is not None:
-                        idx = rng.integers(0, len(df), size=len(past) + len(future))
-                        sp, sf = past.copy(), future.copy()
-                        sp[met], sf[met] = met_vals[idx[: len(past)]], met_vals[idx[len(past) :]]
+        eff_samples = n_samples if met else 1
+
+        def project(
+            frame: pd.DataFrame, spans: list[tuple[int, int]], skipped: set, flip: bool
+        ) -> None:
+            for s, e in spans:
+                if (s, e) in skipped:
+                    continue
+                past, future = frame.iloc[max(0, s - ctx) : s], frame.iloc[s:e]
+                hist = past[target].to_numpy()
+                draws = []
+                for done in range(0, eff_samples, self.batch_size):
+                    items = []
+                    for _ in range(min(self.batch_size, eff_samples - done)):
+                        if met_vals is None:
+                            items.append((hist, past, future))
+                            continue
+                        sp, sf = past, future.copy()
+                        if intervene == "past_future":
+                            idx = rng.integers(0, n, size=len(past) + len(future))
+                            sp = past.copy()
+                            sp[met], sf[met] = (
+                                met_vals[idx[: len(past)]],
+                                met_vals[idx[len(past) :]],
+                            )
+                        else:
+                            sf[met] = met_vals[rng.integers(0, n, size=len(future))]
                         items.append((hist, sp, sf))
-                    else:
-                        items.append((hist, past, future))
-                blocks = self._forecast_blocks(items, cols, e - s)
-                for q in quantiles:
-                    total[q] += blocks[:, i_q[q], :].sum(axis=0)
-            for q in quantiles:
-                acc[q][s:e] = total[q] / eff_samples
+                    draws.append(self._forecast_blocks(items, cols, e - s))
+                blk = np.concatenate(draws, axis=0).astype(np.float64)  # (K, levels, h)
+                rows = (n - 1 - np.arange(s, e)) if flip else np.arange(s, e)
+                mean_out[rows] = quantile_grid_mean(blk, levels).mean(axis=0)
+                q_out[:, rows] = mixture_quantiles(blk, levels, q_arr)
+
+        project(df, fwd, skip_f, flip=False)
+        if bwd:
+            project(df.iloc[::-1], bwd, skip_b, flip=True)
+
         out = pd.DataFrame(
             {
-                "observed": df[target].to_numpy(),
-                **{f"dew_p{int(q * 100)}": acc[q] for q in quantiles},
+                "observed": obs,
+                "dew_mean": mean_out,
+                **{f"dew_p{int(q * 100)}": q_out[i] for i, q in enumerate(q_arr)},
             },
             index=df.index,
         )
+        seeded = head_n if head == "observed" else 0
         if schema == "chronos":
+            out.attrs["seeded_rows"] = seeded
             return out
         median = min(quantiles, key=lambda q: abs(q - 0.5))
-        return to_normet_frame(
+        res = to_normet_frame(
             out,
-            point_col=f"dew_p{int(median * 100)}",
+            point_col="dew_mean" if point_estimate == "mean" else f"dew_p{int(median * 100)}",
             quantile_cols={q: f"dew_p{int(q * 100)}" for q in quantiles},
         )
+        res.attrs["seeded_rows"] = seeded
+        return res
 
     def covariate_sensitivity(
         self,
@@ -1150,8 +1256,10 @@ class ChronosEstimator:
         past_only_covariates: Sequence[str] | None,
         rollout: str,
     ) -> tuple[pd.Timestamp, tuple[float, ...], list[str], list[str], pd.DataFrame, pd.DataFrame]:
-        if rollout not in ("median", "quantile"):
-            raise ValueError(f"rollout must be 'median' or 'quantile', got {rollout!r}")
+        if rollout not in ("median", "quantile", "paths"):
+            raise ValueError(f"rollout must be 'median', 'quantile' or 'paths', got {rollout!r}")
+        if rollout == "paths" and not isinstance(target, str):
+            raise ValueError("rollout='paths' is single-target; use 'quantile' or 'median' here.")
         self._check_index(df.index)
         interv, qs = pd.to_datetime(intervention_date), tuple(sorted(float(q) for q in quantiles))
         if len(qs) < 3 or 0.5 not in qs:
@@ -1239,8 +1347,28 @@ class ChronosEstimator:
         *,
         past_only_covariates: Sequence[str] | None = None,
         rollout: str = "median",
+        n_paths: int = 16,
+        random_state: int | None = 0,
     ) -> CounterfactualResult:
-        """Business-as-usual counterfactual projection across an intervention."""
+        """Business-as-usual counterfactual projection across an intervention.
+
+        ``rollout`` sets how blocks beyond the first ``prediction_length`` are
+        projected.
+
+        * ``"median"`` appends each block's median to the context. The point
+          path is the median path. Every later block's band, however, is
+          conditional on that path, so it leaves out the earlier blocks'
+          uncertainty and is too narrow over a long horizon.
+        * ``"paths"`` projects ``n_paths`` Monte-Carlo paths. Each path appends
+          a draw from its own predictive law: one quantile level per block,
+          held for the whole block, so the draw is comonotone within it. The
+          band at each block is the mixture of the paths' laws, so the
+          uncertainty propagates. This costs about ``n_paths`` times
+          ``"median"``. With ``calibrated=True`` the one-block calibration is
+          applied to each step before the draw, which is the horizon it was
+          fitted at.
+        * ``"quantile"`` asks the pipeline for the whole horizon in one call.
+        """
         interv, qs, cols, past_only_cols, pre, post = self._prepare_cf_split(
             df,
             target,
@@ -1298,6 +1426,14 @@ class ChronosEstimator:
                 val_ctx, val, target, cols, past_only_cols, q50, calibration
             )[0.5]
             proj = self._project_native(pre, post, target, cols, past_only_cols, i_q, calibration)
+        elif rollout == "paths":
+            rng = np.random.default_rng(random_state)
+            val_p50 = self._roll_paths(
+                val_ctx, val, target, cols, (0.5,), calibration, past_only_cols, n_paths, rng
+            )[0.5]
+            proj = self._roll_paths(
+                pre, post, target, cols, qs, calibration, past_only_cols, n_paths, rng
+            )
         else:
             val_p50 = self._roll_forward(
                 val_ctx, val, target, cols, q50, calibration, past_only_cols=past_only_cols
@@ -1315,7 +1451,14 @@ class ChronosEstimator:
             interv,
             validation_hours,
             calibration=calibration,
-            extra_summary={"rollout": rollout} if rollout != "median" else None,
+            extra_summary=(
+                None
+                if rollout == "median"
+                else {
+                    "rollout": rollout,
+                    **({"n_paths": int(n_paths)} if rollout == "paths" else {}),
+                }
+            ),
         )
         log.info(
             "counterfactual %s: effect %.2f%% against a pre-intervention bias of %.2f%%",
@@ -1501,6 +1644,57 @@ class ChronosEstimator:
             for q, qi in q_index.items():
                 out[q][s:e] = block[qi]
             hist = np.concatenate([hist, block[q_index[0.5]].astype(np.float32)])
+            cov_hist = _append_step_cov(cov_hist, future, cols, past_only_cols)
+        return out
+
+    def _roll_paths(
+        self,
+        context: pd.DataFrame,
+        horizon_frame: pd.DataFrame,
+        target: str,
+        cols: Sequence[str],
+        levels_out: Sequence[float],
+        calibration: QuantileCalibration | None,
+        past_only_cols: Sequence[str],
+        n_paths: int,
+        rng: np.random.Generator,
+    ) -> dict[float, np.ndarray]:
+        """Monte-Carlo sample-path rollout. The band at each block is the mixture over the paths."""
+        from ._quantile_math import eval_quantile_function, mixture_quantiles
+
+        if int(n_paths) < 2:
+            raise ValueError(f"n_paths must be at least 2, got {n_paths}")
+        self._check_index(context.index)
+        self._check_index(horizon_frame.index)
+        levels = np.asarray(self.quantile_levels, dtype=float)
+        q_out = np.asarray([float(q) for q in levels_out], dtype=float)
+        hist0 = context[target].to_numpy(dtype=np.float32)
+        hists = [hist0.copy() for _ in range(int(n_paths))]
+        cov_hist = _prepare_roll_cov(context, cols, past_only_cols)
+        out = {float(q): np.zeros(len(horizon_frame)) for q in q_out}
+        for s in range(0, len(horizon_frame), self.prediction_length):
+            e = min(s + self.prediction_length, len(horizon_frame))
+            future = horizon_frame.iloc[s:e]
+            past_cov = cov_hist.iloc[-self.context_length :]
+            items = [(h[-self.context_length :], past_cov, future) for h in hists]
+            parts = []
+            for b0 in range(0, len(items), self.batch_size):
+                chunk = items[b0 : b0 + self.batch_size]
+                parts.append(
+                    self._forecast_blocks(chunk, cols, e - s, past_only_cols=past_only_cols)
+                    if past_only_cols
+                    else self._forecast_blocks(chunk, cols, e - s)
+                )
+            blk = np.concatenate(parts, axis=0).astype(np.float64)
+            if calibration is not None:
+                blk = np.stack([calibration.rescale_block(b, self._q_index) for b in blk])
+            mix = mixture_quantiles(blk, levels, q_out)
+            for i, q in enumerate(q_out):
+                out[float(q)][s:e] = mix[i]
+            u = rng.uniform(0.0, 1.0, size=len(hists))
+            for k in range(len(hists)):
+                draw = eval_quantile_function(blk[k], levels, u[k : k + 1])[0]
+                hists[k] = np.concatenate([hists[k], draw.astype(np.float32)])
             cov_hist = _append_step_cov(cov_hist, future, cols, past_only_cols)
         return out
 

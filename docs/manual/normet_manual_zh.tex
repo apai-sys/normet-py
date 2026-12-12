@@ -503,10 +503,17 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
 站点，适合用它；或者把它当作一个从没见过目标自身记录的模型，给出第二个估计。四个特性决定
 它合不合用：
 \begin{itemize}\nosep
-  \item \textbf{前 \code{context\_length} 行不算结果。}模型要这么长的历史（默认 2048 行）
-        才能外推：\code{deweather} 下这些行用观测值填，两条曲线在那里按构造重合；ICN 下
-        什么都不填——双向两遍覆盖整条记录，没有锚点覆盖的小时留空。无论哪种，给它几年的
-        数据，别只给几个月——记录不长于上下文加预测长度时，什么结果都没有。
+  \item \textbf{气象效应来自上下文。}零样本模型靠上下文里（目标，气象）的对应关系学到天气
+        如何影响目标，所以 \code{deweather} 只重抽预报区块自己的气象，上下文保持观测原样
+        （\code{intervene="future\_only"}）。连上下文的气象一起重抽（保留为
+        \code{"past\_future"}）会让模型看不到这层效应：在一条已知答案的合成记录上，结果与
+        气象驱动的相关仍有 0.58，只重抽区块时为 0.04。模型要 \code{context\_length} 行历史
+        （默认 2048 行）才能外推，所以开头这些行在时间反转的记录上、由其后的行反向预测
+        （\code{head="backcast"}），代价是多算 $\lceil \text{上下文}/\text{预测长度}\rceil$
+        个区块；\code{head="observed"} 改为直接用观测值填，这时这些行不算结果。ICN 下双向
+        两遍覆盖整条记录，没有锚点覆盖的小时留空。无论哪种，给它几年的数据，别只给几个月。
+        归一化值是各次气象抽样的均值，每次抽样的分位网格带指数尾部积分；区间取各次抽样
+        混合分布的分位数。
   \item \textbf{每次蒙特卡洛抽样都是一次完整的前向计算}，所以默认只抽 8 次，不是 300 次。
         走 ICN 时，这个数是每个锚点的反事实气象轨迹条数（冻结的 v1 设计为 5 条），此外
         每个锚点还要用真实历史把区块预测一次。模型按优先级在 CUDA、Apple Silicon
@@ -527,12 +534,13 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
 \code{block\_h} 小时的预报视界。在每个锚点上，模型把区块预报两次：一次用真实历史，一次
 用同一段历史、但把区块的气象换成从记录里抽的一条轨迹。两者之差就是该区块上的天气效应，
 而\emph{水平}估计就是反事实天气下的预报。把预报误差这样消掉还给出第二个估计——
-\emph{成对}估计：观测距平按（反事实水平/事实水平）缩放，排放事件因此保持观测到的幅度，
-不随天气响应一起缩水。设计轴如下：
+\emph{成对}估计：观测值按该锚点“反事实减事实”的响应移动——默认在 $\log(1+x)$ 空间里，
+接近零时是加性的，量级大时近似比值——排放事件因此保持观测到的幅度，不随天气响应一起
+缩水。设计轴如下：
 \begin{description}\nosep
   \item[intervene] \code{future\_only}（默认；只改预报区块的气象）或
-        \code{past\_future}（历史与未来一起改，即 \code{deweather} 的边缘化；对依赖
-        自身历史的模型，这会压掉天气响应）。
+        \code{past\_future}（历史与未来一起改，即 2026 年 12 月之前 \code{deweather}
+        的边缘化；对靠上下文学天气响应的模型，这会压掉这层响应）。
   \item[pool] \code{record\_pointwise}（逐时独立抽）、\code{record\_trajectory}（默认；
         连续块，保住气象的联合结构）或 \code{climatology}（起点落在预报日序前后 15 天
         内的块，适合季节循环强、记录又短的站点）。
@@ -749,9 +757,12 @@ ExtraTrees，只有 RC 得分过门槛才启用——直接平移 \code{level}�
 \code{factual}，不必重跑基础模型。
 
 上下文路径把同一组选择暴露出来。\code{ICNDesign.paired\_mode} 可取 \code{auto}、
-\code{additive}、\code{ratio}、\code{log\_ratio} 或 \code{rank}；秩搬运让观测值沿每个锚点
-的事实/反事实分位扇形移动，既保住乘性冲击又不会被截断。点估计取扇形的 \code{median} 或
-\code{quantile\_mean}，后者在扇形偏斜时去掉中位数的下偏。\code{ICNResult.factual}（以及
+\code{additive}、\code{ratio}、\code{log\_ratio} 或 \code{rank}。\code{auto} 对非负锚点取
+\code{log\_ratio}，否则取 \code{additive}，不会取 \code{ratio}：比值要除以事实预报，而夜间
+NO、SO$_2$ 这类接近零的预报会让它发散。秩搬运让观测值沿每个锚点的事实/反事实分位扇形移动，
+既保住乘性冲击又不会被截断。点估计取扇形的 \code{median} 或 \code{quantile\_mean}，后者
+——在最外侧分位数之外按指数尾部补上积分，因为截断的积分本身就偏低——在扇形偏斜时去掉
+中位数的下偏。\code{ICNResult.factual}（以及
 \code{to\_normet\_frame(..., include\_factual=True)}）把事实基线与反事实基线并排返回。
 
 事后对照问的是另一半问题：这段事件若换到另一段时期的气象下会是什么样？
@@ -771,12 +782,15 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 对外是三块，共同的前提只有一条：拟合只看干预前的记录，干预后的气象差异因此不会被当成
 气象响应的一部分吸收掉。
 
-\paragraph{动作条件 JEPA。}\code{LatentJEPA} 把目标序列切成 patch，用多尺度谱/滞后编码器
-（或 Chronos 的 \code{embed\_patches}）编码，再学习用气象 patch 预测下一个 patch 的潜
-状态。气象解释不掉的部分留在新息里，\code{detect\_jepa\_events} 把新息的阈值变成事件段。
+\paragraph{动作条件 JEPA。}\code{LatentJEPA} 是一个线性潜状态空间模型，名字取自联合嵌入
+预测的思路，但其中没有端到端学习的部分。它把目标序列切成 patch，用固定的谱/滞后统计量
+（或 Chronos 的 \code{embed\_patches}）概括每个 patch，投影到主成分上，再用岭回归 VARX
+由上一个潜状态和气象 patch 预测下一个 patch 的潜状态。气象解释不掉的部分留在新息里，\code{detect\_jepa\_events} 把新息的阈值变成事件段。
 静稳窗口会被模型复现、得分低；普通气象下的排放突增得分高——两者是在潜空间里分开的，
 不是在浓度空间里。\code{jepa\_select\_donors} 用同一套潜表示在断点之前给合成控制的供体
-排序，\code{jepa\_scm} 只在断点前做供体加权和逐站 GAM 气象响应。
+排序。\code{jepa\_scm} 只在断点前拟合逐站 GAM 气象响应，再让供体权重（带截距）去拟合处理
+站点去气象后的断点前结果：潜表示负责挑供体，结果变量负责定权重。缺测保持缺测，
+\code{placebo\_p\_value} 给出处理站点的前后 RMSPE 比在各供体轮流当处理单元时的排位。
 
 \paragraph{可分离潜空间世界模型。}\code{SeparableWorldModel} 把潜状态拆成缓变的排放坐标和
 气象动作，经单调分位样条 GAM（\code{met\_head="gam"}，也可 \code{"linear"}、
@@ -784,13 +798,19 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 可交换——\code{warp\_then\_mix} 对 \code{mix\_then\_warp}——并记录这个选择，它说的正是
 各污染物的响应是否可分离。\code{normalise} 在这个潜空间里重采样气象；
 \code{counterfactual\_rollout} 在给定窗口内平移或缩放指定的气象列，按模型测到的持续性
-向前推，设了 \code{n\_boot} 时给出移动块自助法的区间。PyTorch 后端
+向前推，设了 \code{n\_boot} 时给出移动块自助法的区间。区间用重抽的训练残差\emph{替换}当期
+实际扰动，而不是叠加上去，所以它是情景气象下一份新扰动的预测区间。\code{species\_scale}
+在物理空间缩放物种高出背景的部分，对任意拟合的幂次都精确。低于背景的小时按背景值编码，
+其缺口（\code{shortfall}）以加性方式带回，因此无变化情景返回的就是记录本身。PyTorch 后端
 （\code{backend="torch"}）可微地训练同一结构；默认的可分离后端只需要 NumPy。
 
 \paragraph{站点网络。}\code{MultisiteWorldModel} 给每个站点各拟合一个可分离模型，再把去
 气象化后的面板分解成网络共享的秩 $k$ 区域分量和站点局地残差（\code{decompose}、
 \code{local\_anomaly\_scores}、\code{regional\_what\_if}）。秩是选择而不是估计：一个因子
-就是一条羽流，跨多个气团的网络需要更多。
+就是一条羽流，跨多个气团的网络需要更多。两个分量都是零均值距平：因子模型作用在各站去气象
+序列减去自身均值之后，区域输送的\emph{水平}因此和局地源一起并入站点均值，无法区分。
+\code{regional\_what\_if} 默认只去掉区域输送的波动；要去掉水平，须用 \code{regional\_level}
+给出：一个数、一条背景站序列，或 \code{"network\_floor"}（城市增量法的网络下包络，是上界）。
 
 输出自带一份证书，而且它可能不合格：\code{normalise} 返回 \code{separability\_gain}，
 其中 \code{rho\_lb\_reduction} 把潜空间的交互下界与原始序列相比。拟合与审计（支持
@@ -1226,9 +1246,10 @@ $+0.02$~\ugm{}，八个月下来天气的影响大致相互抵消。月均值把
 2 月到 4 月，归一化序列降了 32.2~\ugm{}（49\,\%），观测降了 30.7~\ugm{}：春季这场下降，
 几乎都不是天气造成的。3 月的天气比常年干净（观测比归一化低 2.7），6 月和 8 月则更脏。
 
-\note{用 Chronos 的 \code{deweather} 方法时，前 \code{context\_length} 行拿观测值填；
-图上用灰色阴影标出，图下方一行说明有多少行，均值只在其余行上算。走 \code{icn} 时什么都不
-填：双向两遍覆盖整条记录，只有没有锚点覆盖的小时留空。}
+\note{用 Chronos 的 \code{deweather} 方法时，前 \code{context\_length} 行在时间反转的记录
+上反向预测，每一行都是外推结果。只有用 \code{head="observed"} 得到的结果才带观测值填的行；
+这时图上用灰色阴影标出，图下方一行说明有多少行，均值只在其余行上算。走 \code{icn} 时双向
+两遍覆盖整条记录，只有没有锚点覆盖的小时留空。}
 
 \caution{归一化序列是模型在典型天气下的期望。没学到天气影响的模型——拟合差，或预测变量里
 根本没有气象——交回来的结果贴近观测序列，看着像一次没什么可去除的去气象化。先读\tab{模型}

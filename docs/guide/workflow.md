@@ -221,9 +221,12 @@ vectors = nm.embed_multisite(df, site_col="site", target="PM2.5")
 
 Three things decide whether this is the right tool for a given record:
 
-- **The first `context_length` rows are not a result.** The model has no history
-  to condition on until then, so `deweather` seeds them with the observed values
-  and the curves coincide there by construction. Give it years, not months.
+- **The context carries the weather effect.** The model learns how the weather
+  moves the target from the (target, meteorology) pairs in its context, so
+  `deweather` redraws only the forecast block's meteorology. The first
+  `context_length` rows, which have no history, are backcast on the
+  time-reversed record. `head="observed"` copies them from the observations
+  instead, and then they are not a result. Give it years, not months.
 - **Every Monte-Carlo sample is a full forward pass**, so the sample count is far
   smaller than the AutoML path's 300: `ChronosEstimator.deweather` takes
   `n_samples=20`, and the zero-shot pipeline path (`do_all(backend="chronos")`,

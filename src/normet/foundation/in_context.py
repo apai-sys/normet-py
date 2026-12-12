@@ -13,6 +13,7 @@ from typing import Any, NamedTuple, Protocol, TypeVar, runtime_checkable
 import numpy as np
 import pandas as pd
 
+from ._quantile_math import quantile_grid_mean
 from .estimator import _qname
 
 __all__ = [
@@ -932,18 +933,13 @@ def _resolve_dist_quantiles(pipeline: Any) -> tuple[float, ...]:
 
 
 def _trapezoidal_quantile_mean(q_vals: np.ndarray, q_levels: np.ndarray) -> np.ndarray:
-    """Approximate ``E[Y | X]`` from predictive quantiles via trapezoidal integration."""
-    arr, ql = np.asarray(q_vals, dtype=float), np.asarray(q_levels, dtype=float)
-    if arr.shape[-2] != len(ql):
-        raise ValueError(f"Quantile axis size {arr.shape[-2]} does not match q_levels ({len(ql)}).")
-    if len(ql) == 1:
-        return arr[..., 0, :]
-    if (span := float(ql[-1] - ql[0])) <= 0.0:
-        return np.mean(arr, axis=-2)
-    dq, mids = np.diff(ql), 0.5 * (arr[..., :-1, :] + arr[..., 1:, :])
-    bshape = [1] * mids.ndim
-    bshape[-2] = len(dq)
-    return np.sum(mids * dq.reshape(bshape), axis=-2) / span
+    """``E[Y | X]`` from predictive quantiles: trapezoid between knots, exponential tails beyond.
+
+    Integrating only over ``[q_0, q_K]`` would give the truncated mean. That drops
+    5% of the mass in each tail on the default 0.05-0.95 grid, about -10% for a
+    lognormal with sigma 0.8. See :mod:`normet.foundation._quantile_math`.
+    """
+    return quantile_grid_mean(q_vals, q_levels)
 
 
 def _enforce_monotone_quantiles(q_vals: np.ndarray, q_levels: np.ndarray) -> np.ndarray:
@@ -1441,12 +1437,23 @@ def _compute_anchor_paired(
     preds_dist_q_cf: np.ndarray | None = None,
     dist_q_arr: np.ndarray | None = None,
 ) -> tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Compute ``(paired_mode, fact_level, cf_levels, cf_level_mean, paired)`` for an anchor."""
-    pmode = (
-        ("log_ratio" if design.log_transform else "ratio")
-        if design.paired_mode == "auto"
-        else design.paired_mode
-    )
+    """Compute ``(paired_mode, fact_level, cf_levels, cf_level_mean, paired)`` for an anchor.
+
+    ``paired_mode="auto"`` resolves to ``log_ratio`` for a non-negative anchor
+    and to ``additive`` otherwise. It never resolves to ``ratio``.
+
+    ``ratio`` divides by the factual forecast, ``y * cf / fact``. That diverges as
+    the forecast nears zero: a night-time NO or SO2 hour, or noise around a low
+    baseline. ``log_ratio`` applies the same shift in ``log1p`` space, so it is
+    additive near zero and multiplicative at scale, with no division.
+    """
+    if design.paired_mode != "auto":
+        pmode = design.paired_mode
+    elif design.log_transform:
+        pmode = "log_ratio"
+    else:
+        fin_obs = obs_seg[np.isfinite(obs_seg)]
+        pmode = "log_ratio" if (fin_obs.size and float(np.min(fin_obs)) >= 0.0) else "additive"
     fact_level = np.maximum(np.expm1(pred_fact), 0.0) if design.log_transform else pred_fact
     cf_levels = np.maximum(np.expm1(pred_cf), 0.0) if design.log_transform else pred_cf
     cf_level_mean = cf_levels.mean(axis=0)

@@ -341,6 +341,31 @@ class SeparableWorldModel:
     def _add_bg(self, Y_exc: np.ndarray) -> np.ndarray:
         return Y_exc + self._bg_offset[None, :] if self._has_bg() else Y_exc
 
+    def shortfall(self, Y: np.ndarray | pd.DataFrame) -> np.ndarray:
+        """The part of ``Y`` the latent coordinates cannot hold: ``Y - decode(encode(Y))``.
+
+        The coordinates represent the excess over background, ``max(Y - bg, 0)``,
+        so an hour below background is encoded as if it sat exactly at
+        background. The same holds for a negative reading, since the power warp
+        is defined on ``[0, inf)``. :meth:`normalise` (paired) and
+        :meth:`counterfactual_rollout` carry this deficit additively as part of
+        the hour's own disturbance, which keeps ``decode(encode(y)) +
+        shortfall(y) == y``. Without it, every hour below background would come
+        back raised to background. The result is zero wherever ``Y`` is
+        representable, and NaN where ``Y`` is missing.
+        """
+        self._require_fitted()
+        Y_arr = np.asarray(Y, dtype=float)
+        Y_arr = Y_arr[:, None] if Y_arr.ndim == 1 else Y_arr
+        out = np.full_like(Y_arr, np.nan)
+        fin = np.all(np.isfinite(Y_arr), axis=1)
+        if np.any(fin):
+            clamp = self._last_decode_clamp_fraction
+            gap = Y_arr[fin] - self.decode(self.encode(Y_arr[fin]))
+            self._last_decode_clamp_fraction = clamp
+            out[fin] = np.where(np.abs(gap) > 1e-9 * (1.0 + np.abs(Y_arr[fin])), gap, 0.0)
+        return out
+
     def _resolve_background_offset(
         self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
     ) -> np.ndarray:
@@ -1291,9 +1316,11 @@ class SeparableWorldModel:
         resid_lat = S_obs - S_fact
         anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
-        can_exact = self.config.backend != "torch" and (
-            m_dim == 1 or self._coord_order != "mix_then_warp"
-        )
+        # Decoding is linear in the warped coordinates under mix_then_warp, so the
+        # mean only needs each coordinate's marginal and is exact. Quantiles of a
+        # mixed species need the joint law, and only Monte Carlo has that.
+        mixed_q = m_dim > 1 and self._coord_order == "mix_then_warp" and bool(quantiles)
+        can_exact = self.config.backend != "torch" and not mixed_q
         if method_norm == "auto":
             method_norm = "exact" if can_exact else "mc"
 
@@ -1303,9 +1330,11 @@ class SeparableWorldModel:
                 raise ValueError(
                     "`method='exact'` is not supported for backend='torch'; use method='mc'."
                 )
-            if m_dim > 1 and self._coord_order == "mix_then_warp":
+            if mixed_q:
                 raise ValueError(
-                    "`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'."
+                    "`method='exact'` gives quantiles only for one species or coord_order='warp_then_mix': "
+                    "under mix_then_warp a species' quantile needs the joint law of the mixed coordinates. "
+                    "Use method='mc', or drop `quantiles` (the mean is exact)."
                 )
             nq = ns_meta = max(4, int(n_quad))
             valid_a, quad_u = (
@@ -1321,22 +1350,23 @@ class SeparableWorldModel:
             if np.any(valid_a):
                 if self._coord_order == "mix_then_warp":
                     w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
-                    z_a, z_p = (
+                    z_a, z_pool = (
                         anchor_lat * self._z_sd[None, :] + self._z_mu[None, :],
-                        (met_pool * self._z_sd[None, :])[:, 0],
+                        met_pool * self._z_sd[None, :],
                     )
-                    mean_phys[valid_a, 0] = (
-                        np.mean(
-                            self._apply_power_decode(
-                                (z_a[valid_a, 0:1] + np.nanquantile(z_p, quad_u)[None, :]).reshape(
-                                    -1, 1
-                                )
-                            ).reshape(-1, nq)
-                            * w_sign,
-                            axis=1,
-                        )
-                        + bg0
+                    z_p = z_pool[:, 0]
+                    # E[Y_j] = sum_k Winv[j, k] * E[psi_k^-1(z_a,k + g_k(W'))] + bg_j:
+                    # one-dimensional quadrature per coordinate, then the linear unmixing.
+                    zq = np.column_stack(
+                        [np.nanquantile(z_pool[:, k], quad_u) for k in range(m_dim)]
                     )
+                    warped_mean = np.mean(
+                        self._apply_power_decode(
+                            (z_a[valid_a, None, :] + zq[None, :, :]).reshape(-1, m_dim)
+                        ).reshape(-1, nq, m_dim),
+                        axis=1,
+                    )
+                    mean_phys[valid_a] = warped_mean @ self._W_inv.T + bg_vec[None, :]
                     if quantiles:
                         z_sorted = np.sort(z_p[np.isfinite(z_p)])
                         for q in quantiles:
@@ -1414,6 +1444,17 @@ class SeparableWorldModel:
                     [np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)]
                 )
 
+        below_bg = 0.0
+        if paired:
+            short = self.shortfall(Y_arr)
+            carried = np.where(np.isfinite(short), short, 0.0)
+            mean_phys = mean_phys + carried
+            for qf in q_arrays:
+                q_arrays[qf] = q_arrays[qf] + carried
+            below_bg = (
+                float(np.mean(np.any(carried < 0.0, axis=1)[fin_y])) if np.any(fin_y) else 0.0
+            )
+
         audit_res = self.audit(df_s)
         return WorldModelNormaliseResult(
             df=pd.DataFrame(
@@ -1429,6 +1470,7 @@ class SeparableWorldModel:
                 "n_samples": ns_meta,
                 "paired": bool(paired),
                 "method": method_norm,
+                "below_background_fraction": below_bg,
             },
         )
 
@@ -1447,7 +1489,27 @@ class SeparableWorldModel:
         block_hours: int = 24,
         seed: int | None = None,
     ) -> TrajectoryRolloutResult:
-        """Execute a trajectory-level What-If rollout over ``[start, end]``."""
+        """Execute a trajectory-level What-If rollout over ``[start, end]``.
+
+        The counterfactual latent state is
+        ``base + g(W_cf) + disturbance_scale * R``, where ``R`` is the hour's
+        realised disturbance.
+
+        ``species_scale`` multiplies a species' *excess over background* in
+        physical space, ``bg + f * (Y - bg)``. That is exact for any power
+        ``gamma``. A latent shift computed at the fitted values is exact only in
+        log coordinates; at ``gamma = 1`` it was 34% off and could go negative.
+
+        The hour's below-background deficit (:meth:`shortfall`) is part of its
+        disturbance. It is carried at ``disturbance_scale`` and is not scaled.
+
+        With ``n_boot > 0``, ``counterfactual_p10/p90`` is the predictive band
+        for a *fresh* disturbance under the scenario's weather. The realised
+        disturbance ``disturbance_scale * R`` is replaced by block-bootstrap
+        training residuals, not added to them, because adding both would
+        double-count it. When the AR(1) carry-over is used, each residual is
+        shrunk to the conditional scale ``sqrt(1 - phi^(2k))``.
+        """
         self._require_fitted()
         df_s = _ensure_datetime_frame(df)
         idx = pd.DatetimeIndex(df_s.index)
@@ -1494,13 +1556,17 @@ class SeparableWorldModel:
         )
         S_fact_ep = base_ep + met_fact_ep
         R_ep = self.encode(Y_ep) - S_fact_ep
+        kappa = float(disturbance_scale)
+        short_ep = np.nan_to_num(self.shortfall(Y_ep), nan=0.0)
         _, met_cf_ep = self._predict_latent_components(
             X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False)
         )
-        S_cf_ep = base_ep + met_cf_ep + float(disturbance_scale) * R_ep
+        S_cf_ep = base_ep + met_cf_ep + kappa * R_ep
+        S_fresh_ep = base_ep + met_cf_ep  # the state a fresh disturbance is added to
+        boot_scale = np.ones((n_ep, len(self._species)), dtype=float)
 
         pre_mask = np.asarray(idx < ep_s, dtype=bool)
-        if ar_carryover and abs(float(disturbance_scale)) < 1e-9 and np.any(pre_mask):
+        if ar_carryover and abs(kappa) < 1e-9 and np.any(pre_mask):
             df_pre, Y_pre = self._finite_subset(df_s.iloc[pre_mask].tail(24), self._species, ())
             if len(df_pre) > 0:
                 b_pre, m_pre = self._predict_latent_components(
@@ -1514,21 +1580,33 @@ class SeparableWorldModel:
                 )
                 for j, phi_j in enumerate(self._phi):
                     if phi_j >= self.config.carryover_min_phi:
-                        S_cf_ep[:, j] += r0[j] * (phi_j**steps)
+                        carry = r0[j] * (phi_j**steps)
+                        S_cf_ep[:, j] += carry
+                        S_fresh_ep[:, j] += carry
+                        boot_scale[:, j] = np.sqrt(np.maximum(1.0 - phi_j ** (2.0 * steps), 0.0))
 
-        if species_scale:
-            Y_base = self.decode(S_fact_ep)
-            Y_scaled = Y_base.copy()
-            for sp, fac in species_scale.items():
-                if sp not in self._species:
-                    raise KeyError(f"Species {sp!r} not in modeled species {self._species}.")
-                Y_scaled[:, self._species.index(sp)] = np.maximum(
-                    0.0, Y_base[:, self._species.index(sp)] * float(fac)
-                )
-            S_cf_ep = S_cf_ep + (self.encode(Y_scaled) - self.encode(Y_base))
+        scale_idx: dict[int, float] = {}
+        for sp, fac in (species_scale or {}).items():
+            if sp not in self._species:
+                raise KeyError(f"Species {sp!r} not in modeled species {self._species}.")
+            scale_idx[self._species.index(sp)] = float(fac)
+        bg_vec = (
+            self._bg_offset
+            if self._bg_offset.size == len(self._species)
+            else np.zeros(len(self._species), dtype=float)
+        )
+
+        def _scale_species(Y_dec: np.ndarray) -> np.ndarray:
+            if not scale_idx:
+                return Y_dec
+            out = Y_dec.copy()
+            for j, fac in scale_idx.items():
+                out[..., j] = np.maximum(0.0, bg_vec[j] + fac * (Y_dec[..., j] - bg_vec[j]))
+            return out
 
         Y_cf_ep = self.decode(S_cf_ep)
         clamp_frac = float(self._last_decode_clamp_fraction)
+        Y_cf_ep = _scale_species(Y_cf_ep) + kappa * short_ep
         p10_df = p90_df = None
         if int(n_boot) > 0 and len(self._train_resid_centered) >= 4:
             n_tr, m_dim = self._train_resid_centered.shape
@@ -1541,14 +1619,12 @@ class SeparableWorldModel:
             )
             boot = np.empty((nb, n_ep, m_dim), dtype=float)
             for bi in range(nb):
-                boot[bi] = self.decode(
-                    S_cf_ep
-                    + self._train_resid_centered[
-                        (
-                            rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets
-                        ).ravel()[:n_ep]
+                r_star = self._train_resid_centered[
+                    (rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets).ravel()[
+                        :n_ep
                     ]
-                )
+                ]
+                boot[bi] = _scale_species(self.decode(S_fresh_ep + boot_scale * r_star))
             p10_df = pd.DataFrame(
                 np.nanquantile(boot, 0.10, axis=0), index=df_ep.index, columns=self._species
             )
