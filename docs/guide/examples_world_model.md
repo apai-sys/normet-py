@@ -120,6 +120,14 @@ print(net.local_anomaly_scores().head())
   `weights="latent"` keeps the older fit to the latent features.
 
   Missing hours stay missing instead of being filled forward.
+
+  For inference, `att_ci_low` / `att_ci_high` / `att_p_value` come from
+  refitting conformal inference (Chernozhukov, Wuethrich & Zhu 2021): the
+  whole pipeline is refitted under each null effect. Quote those rather than
+  `att_hac_se`. The HAC error treats the weights and the de-weathering as
+  known. On a null panel with persistent errors its 95% interval covered 80%,
+  against 87% for the conformal one. `inference="hac"` skips the refits.
+
   `placebo_p_value` ranks the treated site's post/pre RMSPE ratio among each
   donor run as if it had been treated. `pre_rmspe` is the pre-period fit; a
   large value means the donor pool does not track the treated site, and the

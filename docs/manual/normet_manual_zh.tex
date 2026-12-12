@@ -794,6 +794,10 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 排序。\code{jepa\_scm} 只在断点前拟合逐站 GAM 气象响应，再让供体权重（带截距）去拟合处理
 站点去气象后的断点前结果：潜表示负责挑供体，结果变量负责定权重。缺测保持缺测，
 \code{placebo\_p\_value} 给出处理站点的前后 RMSPE 比在各供体轮流当处理单元时的排位。
+应当引用的区间是重新拟合的共形区间（\code{att\_ci\_low}、\code{att\_ci\_high}、
+\code{att\_p\_value}；Chernozhukov、W\"uthrich 与 Zhu 2021），它在每个原假设效应下重估整条
+流程；\code{att\_hac\_se} 把权重和去气象回归当作已知，在误差持续性强的零效应面板上，其 95\,\%
+区间只覆盖了 80\,\%，共形区间为 87\,\%。
 
 \paragraph{可分离潜空间世界模型。}\code{SeparableWorldModel} 把潜状态拆成缓变的排放坐标和
 气象动作，经单调分位样条 GAM（\code{met\_head="gam"}，也可 \code{"linear"}、

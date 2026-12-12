@@ -963,7 +963,7 @@ class SCMWindow(Qw.QMainWindow):
 
                 if not covs:
                     raise ValueError("the jepa backend needs the covariates ticked")
-                r = jepa_scm(design["df"], **kw, met_cols=covs)
+                r = jepa_scm(design["df"], **kw, met_cols=covs, inference="hac")
                 return {
                     "synthetic": r.synthetic,
                     "weights": r.weights,

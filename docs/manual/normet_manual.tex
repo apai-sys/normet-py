@@ -1019,7 +1019,12 @@ donors before the cutoff. \code{jepa\_scm} fits a per-station GAM weather respon
 the pre-cutoff window only, then fits the donor weights, with an intercept, to the
 treated site's de-weathered pre-cutoff outcome: the latents choose the donors, the
 outcome weighs them. Missing hours stay missing, and \code{placebo\_p\_value} ranks the
-treated site's post/pre RMSPE ratio among the donors run as if treated.
+treated site's post/pre RMSPE ratio among the donors run as if treated. The interval to
+quote is the refitting conformal one (\code{att\_ci\_low}, \code{att\_ci\_high},
+\code{att\_p\_value}; Chernozhukov, W\"uthrich and Zhu 2021), which re-estimates the whole
+pipeline under each null effect. \code{att\_hac\_se} treats the weights and the
+de-weathering as known, and on a null panel with persistent errors its 95\,\% interval
+covered 80\,\%, against 87\,\% for the conformal one.
 
 \paragraph{Separable latent world model.} \code{SeparableWorldModel} splits the
 latent state into a slowly varying emission coordinate and a meteorological

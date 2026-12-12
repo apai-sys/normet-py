@@ -890,6 +890,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`jepa_scm` inference no longer understates its uncertainty.** The ATT is a
+  post-cutoff mean of the gap minus a pre-cutoff mean, because the level shift
+  is fitted before the cutoff. `att_hac_se` counted only the post-cutoff part,
+  with a Newey-West bandwidth too short for strong persistence.
+
+  On a null synthetic panel whose gap is AR(1) with phi = 0.9 (30 replicates),
+  its nominal 95% interval covered 50% of them. It now adds the pre-cutoff
+  term and uses the Andrews bandwidth, which covers 80%.
+
+  `inference="conformal"` (the default) also runs Chernozhukov, Wuethrich and
+  Zhu's refitting conformal inference and reports `att_ci_low`, `att_ci_high`
+  and `att_p_value`. It covered 87%, rejecting 13% at the nominal 5%, for about
+  `conformal_grid_points` extra fits. `run_scm(scm_backend="jepa")` and the GUI
+  keep the fast `inference="hac"`, since they do not show the interval.
+
+  `conformal_inference` keeps an intraday cutoff instead of moving it to
+  midnight in every refit.
 - **Zero-shot `deweather` keeps the context's real meteorology.** Each resample
   used to redraw the *context's* meteorology as well as the block's. A
   zero-shot Chronos learns the met effect from the `(y, met)` pairs in its

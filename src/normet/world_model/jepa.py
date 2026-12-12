@@ -84,6 +84,9 @@ class JEPASCMResult:
     pre_rmspe: float
     diagnostics: dict[str, Any] = field(default_factory=dict)
     placebo_p_value: float = float("nan")
+    att_ci_low: float = float("nan")
+    att_ci_high: float = float("nan")
+    att_p_value: float = float("nan")
 
 
 def _encode_spectral_lag_windows(
@@ -684,6 +687,9 @@ def jepa_scm(
     l2_penalty: float = 0.05,
     weights: str = "outcome",
     placebo: bool = True,
+    inference: str = "conformal",
+    ci_level: float = 0.95,
+    conformal_grid_points: int = 31,
 ) -> JEPASCMResult:
     """Synthetic control on de-weathered outcomes, with donors ranked by latent similarity.
 
@@ -709,8 +715,24 @@ def jepa_scm(
     Filling them forward would turn a post-cutoff gap into a constant run that
     counts toward the ATT.
 
-    ``att_hac_se`` is the HAC standard error of the mean post-cutoff gap. It
-    treats the weights, the level shift and the de-weathering as known. With
+    Inference. The ATT is ``mean_post(u) - mean_pre(u)``, where ``u`` is the
+    unshifted gap, since the level shift is itself a pre-cutoff mean.
+
+    * ``att_hac_se`` combines the HAC standard errors of both means, with
+      the Andrews bandwidth to follow strong serial dependence. It still
+      treats the weights and the de-weathering as known. Under the null, on
+      a synthetic panel whose gap is AR(1) with phi = 0.9, its nominal 95%
+      interval covered 80% of 30 replicates. The former post-only
+      Newey-West error covered 50%.
+    * ``inference="conformal"`` (the default) also runs the refitting
+      conformal inference of Chernozhukov, Wuethrich and Zhu (2021). It
+      refits the whole pipeline under each null effect on a grid, and
+      inverts circular-permutation tests into ``att_ci_low``,
+      ``att_ci_high`` and ``att_p_value``. On the same panel it covered
+      87%. It costs about ``conformal_grid_points`` extra fits.
+      ``inference="hac"`` skips it.
+
+    With
     ``placebo=True`` and ``weights="outcome"``, each selected donor is also run
     as if it had been treated, with the other selected donors as its pool.
     ``placebo_p_value`` is the rank of the treated unit's post/pre RMSPE ratio
@@ -720,6 +742,8 @@ def jepa_scm(
     """
     if weights not in ("outcome", "latent"):
         raise ValueError(f"weights must be 'outcome' or 'latent', got {weights!r}")
+    if inference not in ("conformal", "hac"):
+        raise ValueError(f"inference must be 'conformal' or 'hac', got {inference!r}")
     donor_tbl = jepa_select_donors(
         df,
         date_col=date_col,
@@ -839,7 +863,17 @@ def jepa_scm(
         post_eff = effect[ok_post]
         att = float(np.mean(post_eff))
         att_pct = float(100.0 * att / max(abs(float(np.mean(synth[ok_post]))), 1e-12))
-        hac_se = float(newey_west_se_mean(post_eff)[0]) if int(ok_post.sum()) >= 4 else float("nan")
+        pre_eff = effect[pre_mask & np.isfinite(effect)]
+        hac_se = (
+            float(
+                np.hypot(
+                    newey_west_se_mean(post_eff, bandwidth="andrews")[0],
+                    newey_west_se_mean(pre_eff, bandwidth="andrews")[0],
+                )
+            )
+            if int(ok_post.sum()) >= 4 and len(pre_eff) >= 4
+            else float("nan")
+        )
     else:
         att = att_pct = hac_se = float("nan")
 
@@ -868,6 +902,36 @@ def jepa_scm(
         if ratios.size:
             r_tr = fit["post_rmspe"] / max(fit["pre_rmspe"], 1e-12)
             placebo_p = float((1 + np.sum(ratios >= r_tr)) / (1 + ratios.size))
+
+    ci_low = ci_high = ci_p = float("nan")
+    if inference == "conformal" and np.any(ok_post):
+        from ..causal.inference import conformal_inference
+
+        conf = conformal_inference(
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=str(cutoff_ts),
+            donors=None if donors is None else [str(d) for d in donors],
+            scm_backend="jepa",
+            ci_level=float(ci_level),
+            grid_points=int(conformal_grid_points),
+            met_cols=list(met_cols),
+            patch_length=patch_length,
+            stride=stride,
+            latent_dim=latent_dim,
+            met_head=met_head,
+            n_knots=n_knots,
+            top_k=top_k,
+            min_similarity=min_similarity,
+            l2_penalty=l2_penalty,
+            weights=weights,
+            placebo=False,
+            inference="hac",
+        )
+        ci_low, ci_high, ci_p = float(conf["low"]), float(conf["high"]), float(conf["p_value"])
 
     final_w = dict(zip(sel_donors, (float(v) for v in w_vec), strict=True))
     donor_tbl["latent_weight"] = donor_tbl["weight"].astype(float)
@@ -899,6 +963,10 @@ def jepa_scm(
             "weights": weights,
             "pre_level_alignment": fit["shift"],
             "placebo": placebo_tbl,
+            "inference": inference,
         },
         placebo_p_value=placebo_p,
+        att_ci_low=ci_low,
+        att_ci_high=ci_high,
+        att_p_value=ci_p,
     )

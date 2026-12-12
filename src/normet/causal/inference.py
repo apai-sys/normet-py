@@ -147,7 +147,14 @@ def conformal_inference(
     if d[date_col].isna().any():
         raise ValueError(f"Invalid timestamps in `{date_col}`.")
     cutoff_ts = pd.to_datetime(cutoff_date)
-    cutoff_str, base_kw = cutoff_ts.strftime("%Y-%m-%d"), dict(scm_kwargs)
+    # a date-only string where the cutoff is midnight, else the full timestamp, so an
+    # intraday cutoff is not moved to the start of its day in every refit
+    cutoff_str = (
+        cutoff_ts.strftime("%Y-%m-%d")
+        if cutoff_ts == cutoff_ts.normalize()
+        else cutoff_ts.isoformat()
+    )
+    base_kw = dict(scm_kwargs)
 
     zeta_omega_sdid: float | None = None
     if backend_eff == "sdid":

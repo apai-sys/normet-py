@@ -343,3 +343,52 @@ def test_jepa_scm_leaves_missing_hours_out_and_reports_a_placebo_p_value():
     assert set(tbl["unit"]) == {"A", "B", "C"}
     # the treated unit's -10 dominates every placebo: the smallest p a 3-donor pool allows
     assert res.placebo_p_value == pytest.approx(0.25)
+
+
+def test_jepa_scm_reports_a_conformal_interval_and_a_wider_hac_error():
+    """The ATT is a post-minus-pre mean, so its HAC error includes the pre-cutoff shift.
+
+    The refitting conformal interval re-estimates everything under each null.
+    """
+    from normet.core.hac import newey_west_se_mean
+
+    panel, cutoff = _scm_panel(missing_post=False)
+    res = jepa_scm(panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, placebo=False)
+    assert res.att_ci_high < 0.0  # the -10 effect is excluded from zero
+    assert res.att_ci_low < res.att < res.att_ci_high
+    assert res.att_p_value < 0.05
+    assert res.diagnostics["inference"] == "conformal"
+    post = res.synthetic.loc[res.synthetic.index >= cutoff, "effect"].to_numpy()
+    assert res.att_hac_se >= newey_west_se_mean(post, bandwidth="andrews")[0]
+
+    fast = jepa_scm(
+        panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, placebo=False, inference="hac"
+    )
+    assert np.isnan(fast.att_ci_low) and np.isnan(fast.att_p_value)
+    assert fast.att == pytest.approx(res.att)
+    with pytest.raises(ValueError, match="inference"):
+        jepa_scm(
+            panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, inference="bootstrap"
+        )
+
+
+def test_conformal_inference_keeps_an_intraday_cutoff():
+    from normet.causal.inference import conformal_inference
+
+    panel, cutoff = _scm_panel(missing_post=False)
+    intraday = cutoff + pd.Timedelta(hours=13)
+    res = conformal_inference(
+        panel,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(intraday),
+        scm_backend="jepa",
+        met_cols=["ws"],
+        placebo=False,
+        inference="hac",
+        grid_points=5,
+    )
+    n_pre_expected = int((pd.DatetimeIndex(panel.loc[panel["ID"] == "T", "date"]) < intraday).sum())
+    assert res["n_pre"] == n_pre_expected
