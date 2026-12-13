@@ -79,6 +79,31 @@ trains on `log1p(value)` and back-transforms every result column through
 `expm1`, so the output is in the original units and non-negative by
 construction. See {ref}`log-scale-fits` in the normalisation guide.
 
+### Seasonal weather: which estimand, and how well each path recovers it
+
+Meteorology has an annual cycle of its own: winter is colder, with a
+shallower boundary layer. A tree given both `day_julian` and that
+meteorology has no basis for deciding which of them carries the seasonal
+part of the weather effect. The default resampling replaces the meteorology
+but keeps `day_julian`, so some of the seasonal weather stays in the
+normalised series, and some of the emissions' own seasonality is removed as
+if it were weather. The paths differ in what they estimate and in how
+cleanly they separate the two.
+
+| path | estimand | monthly error, share of the monthly weather effect |
+|---|---|---|
+| `normalise` (default) | weather from the whole record | 28-53%; keeps 69-94% of the emission seasonality |
+| `normalise(..., stratify_by="month")` | weather typical of the same month (seasonal weather kept by design) | 30-33% |
+| `dml_normalise` | weather from the whole record; time term partialled on the weather | 28-36% |
+| `backend="world_model"` | weather from the whole record; joint fit of calendar and weather | 11-15% |
+
+The figures come from two-year synthetic records with a known truth: emission
+seasonality in phase with the weather, in anti-phase, and absent. Pick the
+estimand first. If a seasonal or monthly reading is the point, prefer
+`dml_normalise` or the world model to the default path. The world model's
+lead here partly reflects the synthetic record matching its own
+specification.
+
 More on this step: {doc}`examples_normalisation`.
 
 ## Decomposition
