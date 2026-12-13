@@ -105,7 +105,7 @@ def _pivot_mean_fast(
     d_uniq, u_uniq = d_uniq_all[used_d], u_uniq_all[used_u]
     n_d, n_u = len(d_uniq), len(u_uniq)
     flat = d_codes.astype(np.int64) * n_u + u_codes
-    if np.bincount(flat, minlength=n_d * n_u).max() > 1:
+    if np.any(np.bincount(flat, minlength=n_d * n_u) > 1):
         return None
     grid = np.full(n_d * n_u, np.nan)
     grid[flat] = v[keep] + 0.0
