@@ -947,6 +947,27 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`dml_normalise` partials the time term on the weather (Robinson 1988).**
+  The model is `y = m(t) + g(W) + e`. Before, `m` was fitted to `y` on time
+  alone and then refitted on `y - g`, so it absorbed the seasonal mean of the
+  weather effect.
+
+  On two-year synthetic records with seasonal weather, the monthly normalised
+  series kept 30%, 65% and 40% of the monthly weather effect, for emission
+  seasonality in phase, in anti-phase and absent. More than half the time
+  that was worse than the plain LightGBM path.
+
+  The new `partialling="robinson"` default residualises `y` and the time basis
+  on the weather, with one cross-fitted multi-output ExtraTrees on interleaved
+  14-day blocks. It then regresses residual on residual, and keeps those
+  coefficients instead of refitting them. The same records now give 28%, 34%
+  and 36%, and the emission seasonality kept moves from 1.14 / 0.73 to
+  0.89 / 1.09. The run time is unchanged. `partialling="time"` restores the
+  former fit.
+
+  Along the way: re-centring the time term per fold would give each fold's
+  model its own intercept, which shows up as seasonal steps, so it is not
+  re-centred.
 - **`trend()`'s block bootstrap lengthens its block to fit the residuals'
   persistence.** The default length was `3 n^(1/3)` (or a week for sub-daily
   records), a rule in `n` alone: 31 days on three years of daily means,

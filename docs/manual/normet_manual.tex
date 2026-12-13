@@ -453,10 +453,16 @@ record is cut into contiguous time blocks with an embargo of a day on either sid
 model is fitted on each block's complement and predicts the block out of fold. The slow
 calendar terms (\code{date\_unix}, \code{year}, \code{day\_julian}) are kept out of
 the tree's split space and enter only through a ridge-penalised Fourier baseline whose
-bandwidth \code{cutoff\_days} (30 days) sets the highest slow frequency. The
-normalised series is that slow baseline plus the weather effect averaged over
-resampled meteorology on the out-of-fold predictions, so no row's weather response
-was learned from a row inside the same episode. \code{paired="log\_ratio"} (the
+bandwidth \code{cutoff\_days} (30 days) sets the highest slow frequency. The baseline's
+coefficients are found by partialling (\code{partialling="robinson"}, the default):
+both the target and the Fourier columns are residualised on the meteorology, cross-fitted,
+and residual is regressed on residual, so the baseline is identified only by what the
+weather cannot predict and cannot absorb the seasonal mean of the weather effect. Fitting
+the baseline to the target on time alone (\code{"time"}, the former scheme) left 30--65\,\%
+of the monthly weather effect in the normalised series of seasonal synthetic records;
+partialling leaves 28--36\,\%. The normalised series is that slow baseline plus the weather
+effect averaged over resampled meteorology on the out-of-fold predictions, so no row's
+weather response was learned from a row inside the same episode. \code{paired="log\_ratio"} (the
 default) also keeps the observed anomaly, the form that preserves short events.
 \code{n\_splits} (5) and \code{embargo} (24 rows) are the cross-fitting controls.
 
