@@ -888,6 +888,65 @@ def test_conformal_inference_sdid_treats_none_zeta_omega_as_auto(scm_panel):
     assert explicit["p_value"] == pytest.approx(absent["p_value"], rel=1e-12)
 
 
+def _exact_combination_panel() -> tuple[pd.DataFrame, str]:
+    # The treated path is an intercept plus a convex combination of two donors, with
+    # no noise of its own: sdid's model of the path holds exactly.
+    rng = np.random.default_rng(3)
+    T, J = 240, 8
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 60), np.cumsum(rng.normal(0, 0.3, T))])
+    Y = 20 + rng.normal(0, 3, J) + f @ rng.uniform(0.2, 2.0, (J, 2)).T
+    Y = Y + rng.normal(0, 0.3, (T, J))
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": 3.0 + 0.6 * Y[:, 0] + 0.4 * Y[:, 1]}
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    )
+    return df, str(dates[180].date())
+
+
+def test_conformal_inference_sdid_refit_reaches_the_donor_combination():
+    # sdid's ridge (T * zeta_omega^2) grows with T as the residual sum does, so a refit
+    # under it stops short of the combination and leaves factor path in the residuals:
+    # the old interval was 0.61 wide here. Unpenalised, the refit at the truth is exact
+    # and the interval is the truth.
+    df, cut = _exact_combination_panel()
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=cut,
+        scm_backend="sdid",
+        grid_points=21,
+        pointwise=False,
+    )
+    assert out["p_value"] > 0.05
+    assert out["low"] <= 0.0 <= out["high"]
+    assert out["high"] - out["low"] < 0.05
+
+
+def test_conformal_inference_interval_holds_an_unrejected_null():
+    # The accepted set can be narrower than the grid step. The tested null is then a
+    # grid point of its own, so the interval and the p-value never disagree about it.
+    df, cut = _exact_combination_panel()
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=cut,
+        scm_backend="sdid",
+        grid_points=9,
+        pointwise=False,
+    )
+    assert out["p_value"] > 0.05
+    assert out["low"] <= 0.0 <= out["high"]
+
+
 def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     res = scm_ascm(
         scm_panel,

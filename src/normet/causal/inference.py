@@ -59,7 +59,8 @@ def conformal_effect_interval(
     The rest of the gap is the weight-estimation error, which needs the panel.
     Two intervals can see it:
 
-    * the refitting :func:`conformal_inference` (0.96 / 0.93 / 0.89);
+    * the refitting :func:`conformal_inference` (0.97 / 0.96 / 0.95, on 300
+      panels per backend);
     * :func:`uncertainty_bands` (``att_low`` / ``att_high``), which adds the
       jackknife or bootstrap spread of the ATT (0.88 / 0.91 / 0.92-0.94).
 
@@ -166,7 +167,34 @@ def conformal_inference(
     random_state: int = 7_654_321,
     **scm_kwargs: Any,
 ) -> dict[str, Any]:
-    """Chernozhukov, Wüthrich & Zhu (2021, JASA) refitting conformal inference with inverted ATT CI and pointwise band."""
+    """Refitting conformal inference for the ATT (Chernozhukov, Wüthrich & Zhu 2021, JASA).
+
+    For each candidate effect ``tau_0`` the treated unit's post-period outcomes are
+    lowered by ``tau_0``. The backend's model of the path is then refitted on every
+    period, and the post-period statistic of its residuals is compared with the
+    same statistic over permuted periods (circular shifts by default). The
+    interval is the set of ``tau_0`` that this test does not reject at
+    ``1 - ci_level``, found on a grid and refined by bisection.
+
+    ``p_value`` tests ``null_effect``. Inside the grid that value is a grid point
+    of its own, so the interval holds it exactly when ``p_value`` does not
+    reject it.
+
+    The refit is the backend's model of the path: ``run_scm`` with every period
+    as pre-period for the ``run_scm`` backends. For ``sdid`` it is an intercept
+    plus simplex unit weights, without sdid's ridge ``T * zeta_omega**2``. The
+    ridge serves sdid's ATT estimate, which the time weights then debias. It
+    grows with ``T`` as the residual sum does, so a refit under it never reaches
+    the donor combination and leaves part of the factor path in the residuals
+    the test permutes. ``zeta_omega`` and ``zeta_lambda`` still shape the point
+    estimate ``att``.
+
+    Tested on null panels: AR(1) noise (phi = 0.7), persistent common factors,
+    20 donors, 300 panels per backend. There the nominal 95 % interval covered
+    0.97 / 0.96 / 0.95 for ``scm`` / ``ascm`` / ``sdid``. With the ridge
+    in the refit, ``sdid`` covered 0.91 (0.89 at phi = 0.3) and its interval was
+    7 % wider (41 % at phi = 0.3).
+    """
     from .run_scm import run_scm
 
     stat_mode, perm_mode, backend_eff = (
@@ -197,7 +225,6 @@ def conformal_inference(
     )
     base_kw = dict(scm_kwargs)
 
-    zeta_omega_sdid: float | None = None
     if backend_eff == "sdid":
         from .sdid import sdid
 
@@ -211,7 +238,7 @@ def conformal_inference(
             donors=donors,
             **base_kw,
         )
-        unrest_df, zeta_omega_sdid = sdid_out["synthetic"], float(sdid_out["zeta_omega"])
+        unrest_df = sdid_out["synthetic"]
     else:
         unrest_df = run_scm(
             df=d,
@@ -267,14 +294,6 @@ def conformal_inference(
         )
         finite_all = np.all(np.isfinite(Y_co_all), axis=1) & np.isfinite(y_tr_all_orig)
         Y_co_c_all = Y_co_all[finite_all] - Y_co_all[finite_all].mean(axis=0, keepdims=True)
-        sdid_l2 = float(finite_all.sum()) * (
-            (
-                float(zeta_omega_sdid or 0.0)
-                if base_kw.get("zeta_omega") is None
-                else float(base_kw["zeta_omega"])
-            )
-            ** 2
-        )
 
     T, post_pos, rng = (
         len(dates_all),
@@ -302,12 +321,17 @@ def conformal_inference(
 
     def _refit_null_residuals(tau_0: float) -> np.ndarray:
         if backend_eff == "sdid":
+            # sdid's model of the path: intercept plus simplex unit weights. Its ridge,
+            # T * zeta_omega^2, is left out here. The ridge serves the ATT estimate, which
+            # the time weights then debias; it grows with T as the residual sum does, so a
+            # refit under it never reaches the donor combination and leaves part of the
+            # factor path in the residuals the test permutes. On the null panels of the
+            # docstring that took the test's size from 0.05 to 0.09.
             y_null = y_tr_all_orig.copy()
             y_null[post_mask] -= float(tau_0)
             omega = solve_simplex_weights_fast(
                 Y_co_c_all,
                 y_null[finite_all] - float(np.mean(y_null[finite_all])),
-                l2_penalty=sdid_l2,
             )
             return y_null - (
                 float(np.mean(y_null[finite_all] - Y_co_all[finite_all] @ omega)) + Y_co_all @ omega
@@ -378,7 +402,7 @@ def conformal_inference(
         4.0 * max(se_init, pre_rmse / np.sqrt(max(n_post, 1)), 0.1 * max(abs(att), 1.0), 1e-2),
         max(9, int(grid_points)),
     )
-    cache: dict[float, float] = {}
+    cache: dict[float, float] = {round(float(null_effect), 12): p_null}
 
     def _p_cached(tau_val: float) -> float:
         key = round(float(tau_val), 12)
@@ -411,6 +435,13 @@ def conformal_inference(
                 parts_p.append(np.array([_p_cached(t) for t in rt], dtype=float))
             taus, pvals = np.concatenate(parts_t), np.concatenate(parts_p)
 
+    # The tested null is a grid point whenever it lies inside the grid, so the interval
+    # holds it exactly when ``p_value`` does not reject it. With a near exact fit the
+    # accepted set can be narrower than the grid step and fall between two points.
+    null_f = float(null_effect)
+    if taus[0] < null_f < taus[-1] and not np.any(np.isclose(taus, null_f, rtol=0.0, atol=1e-12)):
+        at = int(np.searchsorted(taus, null_f))
+        taus, pvals = np.insert(taus, at, null_f), np.insert(pvals, at, p_null)
     accepted, ci_connected = np.flatnonzero(np.isfinite(pvals) & (pvals > alpha)), True
     if accepted.size == 0:
         ci_low = ci_high = float(

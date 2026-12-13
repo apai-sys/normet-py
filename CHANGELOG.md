@@ -947,6 +947,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`conformal_inference` on `sdid` refits without sdid's ridge, and its
+  interval always holds an unrejected null.**
+  - **Refit.** The `sdid` refit was the intercept-plus-simplex fit under sdid's
+    ridge `T * zeta_omega**2`. That ridge grows with the record as the
+    residual sum does, so the refit never reached the donor combination. It
+    left part of the factor path in the residuals that the test permutes.
+    On null panels with AR(1) noise and persistent factors (300 per setting),
+    the nominal 95 % interval covered 0.89 / 0.91 / 0.93 at phi = 0.3 / 0.7 /
+    0.9. Refitted without the ridge it covers 0.93 / 0.95 / 0.96, and it is
+    29 % / 7 % narrower at phi = 0.3 / 0.7 (6 % wider at phi = 0.9).
+    `zeta_omega` and `zeta_lambda` still shape the point estimate. `scm` and
+    `ascm` cover 0.97 and 0.96 on the same panels.
+  - **Interval.** The tested `null_effect` is now a grid point whenever it
+    lies inside the grid, so the interval holds it exactly when `p_value`
+    does not reject it. Before, a near-exact fit could accept a set narrower
+    than the grid step, and the interval collapsed onto a grid point that
+    excluded the null even with `p_value` 0.51.
 - **SCM bands count the treated unit's own shock, and there is an ATT interval
   that covers.** The setting is null panels with AR(1) noise (phi = 0.7),
   persistent common factors and 20 donors, 100 per backend, at nominal 95 %.
@@ -973,7 +990,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
     error; its docstring says so and points to the two intervals that can.
     `n_perm`, `circular` and `random_state` no longer change the interval.
   - **GUI.** The *Conformal interval* button now runs the refitting
-    `conformal_inference` (0.89-0.96), as its label and tooltip always said.
+    `conformal_inference` (0.95-0.97), as its label and tooltip always said.
     The Bayesian backend is too slow to refit; for it the button shows the
     effect-path interval, labelled "HAC". The bands tab reports the ATT
     interval and its p-value.

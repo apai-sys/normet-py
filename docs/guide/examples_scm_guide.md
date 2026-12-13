@@ -141,12 +141,18 @@ Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 
 | interval | `scm` | `ascm` | `sdid` |
 |---|---|---|---|
-| `conformal_inference` | 0.96 | 0.93 | 0.89 |
+| `conformal_inference` (300 panels per backend) | 0.97 | 0.96 | 0.95 |
 | `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.88 / 0.88 | 0.91 / 0.91 | 0.94 / 0.92 |
 | `conformal_effect_interval` | 0.87 | 0.86 | 0.83 |
 | the same, before (Newey-West, post period only) | 0.68 | 0.62 | 0.59 |
 | `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
 | the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
+
+For `sdid`, `conformal_inference` refits an intercept plus simplex unit weights
+without sdid's ridge. The ridge serves the ATT estimate, and the time weights then
+debias that estimate. It grows with the record as the residual sum does, so a refit
+under it leaves part of the factor path in the residuals the test permutes. With the
+ridge in the refit, `sdid` covered 0.91, and its interval was 7 % wider.
 
 A band built from donor refits alone measures how much the effect depends on the donor
 pool, not how uncertain the effect is: the treated unit's own shock at each time is an

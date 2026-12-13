@@ -685,7 +685,9 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
         覆盖 0.83--0.87，原先只用干预后时段的 Newey--West 区间为 0.59--0.68。
         \code{conformal\_inference} 按 Chernozhukov、W\"uthrich 和 Zhu（2021）在每个被检验的
         零效应下重新拟合，反转出包含点估计的连通接受区间（附 \code{ci\_connected} 标记），
-        覆盖 0.89--0.96；图形界面的“保形区间”运行的就是它。
+        覆盖 0.95--0.97（每个后端 300 个面板）。\code{sdid} 的重拟合只用截距加单纯形单位权重，
+        不加 sdid 的 ridge：ridge 随记录长度增长，会把一部分因子路径留在被置换的残差里
+        （保留 ridge 时覆盖率为 0.91）。图形界面的“保形区间”运行的就是它。
         \code{rmspe\_ratio\_test} 给出 Abadie 的 RMSPE 比值检验，
         \code{transport\_adjusted\_scm} 会剔除缺失暴露时间戳而不补零填充。
 \end{description}
