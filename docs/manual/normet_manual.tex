@@ -1041,9 +1041,11 @@ unexplained variance, and the weather pool is integrated at each hour's own phas
 audit's \code{mean\_rc\_season\_latent} reports a seasonal response still left in the
 residual, which the linear RC cannot see. A response that needs two variables at once ---
 stagnation under both a low wind and a shallow boundary layer --- is not a sum over single
-variables either: \code{met\_interactions="auto"} adds the physical products (ventilation,
-the wind vector, temperature times radiation) when they lower the out-of-fold unexplained
-variance, and the rollout certificate also requires the nonlinear audit's
+variables either: \code{met\_interactions="auto"} chooses between none, the physical
+products (ventilation, the wind vector, temperature times radiation) and tensor-product
+splines (every product of one variable's basis with another's, clipped to the data's range
+and dropped where the data are thin), keeping one only if it lowers the out-of-fold
+unexplained variance, and the rollout certificate also requires the nonlinear audit's
 \code{latent\_rc\_nonlinear} to stay at or below 0.05. \code{normalise} resamples weather in that latent space;
 \code{counterfactual\_rollout} shifts or scales named meteorological columns
 over a window and carries the model's measured persistence forward, with

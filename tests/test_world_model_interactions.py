@@ -57,9 +57,11 @@ def test_auto_adds_the_interaction_only_where_the_data_carry_one():
     df, truth = _frame(3.0)
     off, auto = _fit(df, met_interactions=False), _fit(df)
     md = auto.fit_metadata_
-    assert md["met_interactions"] == "on"
-    assert md["interaction_fvu_off"] - md["interaction_fvu_on"] > 0.005
-    assert _rmse(auto, df, truth) < 0.7 * _rmse(off, df, truth)
+    # both candidates beat "off"; the tensor-product splines fit the threshold best
+    assert md["met_interactions"] == "tensor"
+    assert md["interaction_fvu_off"] - md["interaction_fvu_tensor"] > 0.005
+    assert md["interaction_fvu_tensor"] < md["interaction_fvu_physical"] < md["interaction_fvu_off"]
+    assert _rmse(auto, df, truth) < 0.4 * _rmse(off, df, truth)
 
 
 def test_the_certificate_flags_an_interaction_the_linear_rc_misses():
@@ -80,11 +82,12 @@ def test_the_certificate_flags_an_interaction_the_linear_rc_misses():
 def test_explicit_choices_are_kept_and_survive_save_and_load(tmp_path):
     df, _ = _frame(3.0)
     forced = _fit(df, met_interactions=True)
-    assert forced.fit_metadata_["met_interactions"] == "on"
+    assert forced.fit_metadata_["met_interactions"] == "physical"
     assert "interaction_fvu_off" not in forced.fit_metadata_
+    assert _fit(df, met_interactions="tensor").fit_metadata_["met_interactions"] == "tensor"
     auto = _fit(df)
     back = SeparableWorldModel.load(auto.save(tmp_path / "wm.json.gz"))
-    assert back._inter_on
+    assert back._tensor_on and not back._inter_on
     sub = df.iloc[: 24 * 10]
     np.testing.assert_allclose(
         back.normalise(sub, method="exact").df["normalised"],
@@ -94,11 +97,25 @@ def test_explicit_choices_are_kept_and_survive_save_and_load(tmp_path):
         SeparableWorldModel(met_interactions="maybe")
 
 
-def test_auto_stays_off_without_physical_products():
-    df, _ = _frame(3.0)
+def test_tensor_terms_need_no_particular_column_names():
+    """The physical products exist only for ws/blh-style names; the splines do not care."""
+    df, truth = _frame(3.0)
     renamed = df.rename(columns={"blh": "mix", "ws": "wind"})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         wm = SeparableWorldModel().fit(renamed, "pm", ["mix", "wind"])
+        off = SeparableWorldModel(met_interactions=False).fit(renamed, "pm", ["mix", "wind"])
+    md = wm.fit_metadata_
+    assert md["met_interactions"] == "tensor" and "interaction_fvu_physical" not in md
+    assert _rmse(wm, renamed, truth) < 0.4 * _rmse(off, renamed, truth)
+    # not a sum over single variables any more: no per-variable attribution
+    assert wm._met_terms(renamed.iloc[:48]) is None
+
+
+def test_auto_has_no_candidates_for_a_single_unnamed_variable():
+    df, _ = _frame(0.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        wm = SeparableWorldModel().fit(df.rename(columns={"blh": "mix"}), "pm", ["mix"])
     assert wm.fit_metadata_["met_interactions"] == "off"
-    assert "no physical products" in wm.fit_metadata_["interaction_reason"]
+    assert "no candidate" in wm.fit_metadata_["interaction_reason"]

@@ -110,9 +110,17 @@ print(net.local_anomaly_scores().head())
 - A met response that needs two variables at once is not a sum of
   single-variable effects. A stagnation build-up under both a low wind and a
   shallow boundary layer is one example. `met_interactions="auto"` (the
-  default) adds the physical products (ventilation `ws * blh`, the wind
-  vector, `temp * ssrd`) when they lower the out-of-fold unexplained variance.
-  `fit_metadata_["met_interactions"]` says whether they were kept.
+  default) chooses between no interaction terms, the physical products
+  (ventilation `ws * blh`, the wind vector, `temp * ssrd`; these need those
+  column names), and tensor-product splines: every product of one variable's
+  basis column with another's. Each candidate is scored on out-of-fold
+  unexplained variance, and one is kept only if it beats no terms.
+  `fit_metadata_["met_interactions"]` says which was kept.
+
+  The tensor terms represent a two-variable threshold best: 0.58 against 1.85
+  physical and 3.71 additive on a stagnation record. They are clipped to the
+  data's range and dropped where the data are thin. They need 2-6 met
+  variables and a gam or linear head.
 
   The rollout certificate runs the nonlinear audit as well. It treats a
   `latent_rc_nonlinear` above 0.05 as unreliable, since the linear RC cannot

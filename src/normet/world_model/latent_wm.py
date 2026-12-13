@@ -193,6 +193,13 @@ def _met_state_serde(state: dict[str, Any], *, encode: bool) -> dict[str, Any]:
             if encode
             else {"mu": a_mu, "sd": a_sd, "knots": ks}
         )
+    if "tensor_caps" in state:
+        lo, hi = state["tensor_caps"]
+        a_lo, a_hi = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+        out["tensor_caps"] = [a_lo.tolist(), a_hi.tolist()] if encode else (a_lo, a_hi)
+    if "tensor_keep" in state:
+        keep = np.asarray(state["tensor_keep"], dtype=bool)
+        out["tensor_keep"] = keep.tolist() if encode else keep
     return out
 
 
@@ -227,6 +234,47 @@ _SEASON_RC_MAX = 0.02
 # rollout certificate's ceiling on residual variance a nonlinear met model still explains.
 _INTER_FVU_GAIN = 0.005
 _NONLINEAR_RC_MAX = 0.05
+_TENSOR_MAX_VARS = 6  # 15 pairs of 7 x 7 spline products at most
+_TENSOR_MIN_SUPPORT = 0.05  # a product non-zero on fewer rows is not estimable
+
+
+def _tensor_products(
+    X: np.ndarray,
+    widths: Sequence[int],
+    caps: tuple[np.ndarray, np.ndarray],
+    keep: np.ndarray | None = None,
+) -> np.ndarray:
+    """Every product of one variable's basis column with another variable's.
+
+    These are tensor-product spline terms, ``g_jk(W_j, W_k)``. A pair of hinge
+    bases gives a piecewise-bilinear surface, which can represent a threshold
+    that needs both variables at once.
+
+    Products are restricted to the region the data support:
+
+    * Each factor is clipped to its training 1-99% range (``caps``) before the
+      multiplication. A hinge grows linearly beyond the data, so a product
+      would grow quadratically.
+    * ``keep`` drops products that are non-zero on fewer than
+      ``_TENSOR_MIN_SUPPORT`` of the training rows. Once standardised, such a
+      column is a handful of high-leverage points. On a 120-day record three
+      such columns made one held-out fold miss by 26 sd, and its MSE fell from
+      1.27 to 0.19 without them.
+
+    The main effects keep their full basis.
+    """
+    Xc = np.clip(X, caps[0][None, :], caps[1][None, :])
+    edges = np.cumsum([0, *widths])
+    blocks = [Xc[:, edges[j] : edges[j + 1]] for j in range(len(widths))]
+    prods = [
+        (bj[:, :, None] * bk[:, None, :]).reshape(len(X), -1)
+        for a, bj in enumerate(blocks)
+        for bk in blocks[a + 1 :]
+    ]
+    if not prods:
+        return X
+    P = np.hstack(prods)
+    return np.hstack([X, P if keep is None else P[:, keep]])
 
 
 def _annual_phase(index: pd.DatetimeIndex) -> np.ndarray:
@@ -287,7 +335,7 @@ class SeparableWorldModel:
             ("met_head", ("gam", "linear", "poly", "tree")),
             ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp")),
             ("met_season", ("auto", "on", "off")),
-            ("met_interactions", (True, False, "auto")),
+            ("met_interactions", (True, False, "auto", "tensor")),
         ):
             if getattr(self.config, attr) not in allowed:
                 raise ValueError(
@@ -306,7 +354,12 @@ class SeparableWorldModel:
         self._season_on = False
         self._season_info: dict[str, Any] = {"met_season": "off"}
         self._inter_on = self.config.met_interactions is True
-        self._inter_info: dict[str, Any] = {"met_interactions": "on" if self._inter_on else "off"}
+        self._tensor_on = self.config.met_interactions == "tensor"
+        self._inter_info: dict[str, Any] = {
+            "met_interactions": "physical"
+            if self._inter_on
+            else ("tensor" if self._tensor_on else "off")
+        }
         self._bg_offset, self._gammas, self._z_mu, self._z_sd = (
             e1.copy(),
             e1.copy(),
@@ -593,8 +646,34 @@ class SeparableWorldModel:
                 degree=self.config.met_degree,
                 n_knots=self.config.n_knots,
             )
-            return X_des, X_raw
-        return _build_met_design(df_use, cols_use, state=self._met_design_state)[0], X_raw
+        else:
+            X_des = _build_met_design(df_use, cols_use, state=self._met_design_state)[0]
+        if self._tensor_on and X_des.shape[1] > 0:
+            widths = self._met_block_widths(len(cols_use), X_des.shape[1])
+            if fit_state:
+                fin = np.where(np.isfinite(X_des), X_des, np.nan)
+                caps = (
+                    np.nan_to_num(np.nanpercentile(fin, 1, axis=0)),
+                    np.nan_to_num(np.nanpercentile(fin, 99, axis=0)),
+                )
+                full = _tensor_products(X_des, widths, caps)[:, X_des.shape[1] :]
+                support = np.mean(np.abs(np.nan_to_num(full)) > 1e-12, axis=0)
+                self._met_design_state["tensor_caps"] = caps
+                self._met_design_state["tensor_keep"] = support >= _TENSOR_MIN_SUPPORT
+            X_des = _tensor_products(
+                X_des,
+                widths,
+                self._met_design_state["tensor_caps"],
+                self._met_design_state["tensor_keep"],
+            )
+        return X_des, X_raw
+
+    def _met_block_widths(self, n_cols: int, width: int) -> list[int]:
+        """Columns per variable in the base met design (gam: 1 + knots; linear: 1)."""
+        st = self._met_design_state
+        if str(st.get("met_head")) == "gam":
+            return [1 + len(k) for k in st["gam_state"]["knots"]]
+        return [width // max(n_cols, 1)] * n_cols
 
     def _met_effect_parts(
         self, B: np.ndarray, cols: np.ndarray | slice | None = None
@@ -939,45 +1018,78 @@ class SeparableWorldModel:
             )
 
     def _choose_interactions(self, df_tr: pd.DataFrame, Y: np.ndarray, X_cal: np.ndarray) -> None:
-        """Decide ``met_interactions="auto"``: add the physical met x met terms only where they help.
+        """Decide ``met_interactions="auto"``: off, the physical products, or tensor-product splines.
 
         The met head is additive across variables. A stagnation build-up that
         needs both a low wind and a shallow boundary layer is not a sum of
-        single-variable effects. The linear RC cannot see what it leaves, and on
-        a synthetic record with such a build-up the hourly error reached 4.0
-        against a truth sd of 5.5. The physical products (ventilation ``ws *
-        blh``, the wind vector, ``temp * ssrd``) halve it. Here they are kept
-        when they cut the out-of-fold unexplained variance of the
-        ``log1p``-standardised target by more than ``_INTER_FVU_GAIN``, in the
-        same blocked folds as the coordinate search.
+        single-variable effects, and the linear RC cannot see what it leaves.
+
+        Two candidates for the missing terms:
+
+        * The physical products (ventilation ``ws * blh``, the wind vector,
+          ``temp * ssrd``). They exist only for those column names.
+        * Tensor-product splines: every product of one variable's basis
+          column with another's. They are piecewise bilinear, so they can
+          represent a two-variable threshold whatever the columns are called.
+
+        On synthetic records the hourly error fell as follows:
+
+        * stagnation: 3.71 additive, 1.98 physical, 0.62 tensor;
+        * a cold-and-humid build-up the physical products do not cover: 2.75
+          additive, 0.78 tensor.
+
+        Without an interaction the tensor terms overfit (0.41 to 0.52), so
+        each candidate must beat "off" on the out-of-fold unexplained variance
+        of the ``log1p``-standardised target, in the coordinate search's
+        blocked folds, by more than ``_INTER_FVU_GAIN``. The best one wins.
         """
         mode = self.config.met_interactions
-        self._inter_on = mode is True
-        self._inter_info = {"met_interactions": "on" if self._inter_on else "off"}
+        self._inter_on, self._tensor_on = mode is True, mode == "tensor"
+        self._inter_info = {
+            "met_interactions": "physical"
+            if self._inter_on
+            else ("tensor" if self._tensor_on else "off")
+        }
         if mode != "auto" or not self._met_cols:
             return
         if self.config.backend == "torch" or self.config.met_head == "tree":
             return
-        if len(self._augment_met_physics(df_tr, self._met_cols)[1]) <= len(self._met_cols):
+        candidates: dict[str, tuple[bool, bool]] = {"off": (False, False)}
+        if len(self._augment_met_physics(df_tr, self._met_cols)[1]) > len(self._met_cols):
+            candidates["physical"] = (True, False)
+        if (
+            self.config.met_head in ("gam", "linear")
+            and 2 <= len(self._met_cols) <= _TENSOR_MAX_VARS
+        ):
+            candidates["tensor"] = (False, True)
+        if len(candidates) == 1:
             self._inter_info = {
                 "met_interactions": "off",
-                "interaction_reason": "no physical products for these columns",
+                "interaction_reason": "no candidate interaction terms for these columns",
             }
             return
         S0 = _standardize_fit(np.log1p(np.maximum(Y, 0.0)))[0]
         folds = _day_interleaved_folds(len(S0), block_len=24, n_splits=3, embargo=6)
         fvu = {}
-        for flag in (False, True):
-            self._inter_on = flag
+        # Each candidate is scored at its own best ridge penalty, as the final fit
+        # will be. At a fixed alpha the 49 spline products of a 120-day record
+        # scored 0.49 against 0.20 for "off", though the fitted model was the most
+        # accurate of the three.
+        for name, (phys, tens) in candidates.items():
+            self._inter_on, self._tensor_on = phys, tens
             X_m, X_r = self._build_met_features(df_tr, fit_state=True)
-            fvu[flag] = _fast_oof_separability_proj(
-                S0, _build_fold_projector(X_cal, X_m, X_r, folds)
-            )[2]
-        self._inter_on = bool(fvu[False] - fvu[True] > _INTER_FVU_GAIN)
+            fvu[name] = min(
+                _fast_oof_separability_proj(
+                    S0, _build_fold_projector(X_cal, X_m, X_r, folds, alpha_mean=float(a))
+                )[2]
+                for a in self.config.alphas
+            )
+        best = min(fvu, key=lambda k: fvu[k])
+        choice = best if fvu["off"] - fvu[best] > _INTER_FVU_GAIN else "off"
+        self._inter_on, self._tensor_on = candidates[choice]
         self._inter_info = {
-            "met_interactions": "on" if self._inter_on else "off",
-            "interaction_fvu_off": float(fvu[False]),
-            "interaction_fvu_on": float(fvu[True]),
+            "met_interactions": choice,
+            **{f"interaction_fvu_{k}": float(v) for k, v in fvu.items()},
         }
 
     def _choose_season_response(
@@ -1308,6 +1420,7 @@ class SeparableWorldModel:
             self.config.met_head == "tree"
             or (head == "poly" and len(cols) > 1)
             or (self._inter_on and len(self._augment_met_physics(df_s, cols)[1]) > len(cols))
+            or self._tensor_on
         ):
             return None
         B = self._build_met_features(df_s, fit_state=False, base_only=True)[0]
@@ -2028,6 +2141,7 @@ class SeparableWorldModel:
             "fit_metadata": self.fit_metadata_,
             "season_met": bool(self._season_on),
             "met_inter_on": bool(self._inter_on),
+            "met_tensor_on": bool(self._tensor_on),
             **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
@@ -2059,6 +2173,9 @@ class SeparableWorldModel:
         model.fit_metadata_ = dict(payload.get("fit_metadata", {}))
         model._season_on = bool(payload.get("season_met", False))
         model._inter_on = bool(payload.get("met_inter_on", model.config.met_interactions is True))
+        model._tensor_on = bool(
+            payload.get("met_tensor_on", model.config.met_interactions == "tensor")
+        )
         for k, a in _ARRAY_FIELDS:
             setattr(
                 model,

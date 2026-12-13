@@ -7,6 +7,30 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Tensor-product spline interactions for the world model
+  (`met_interactions="tensor"`, and a candidate of `"auto"`).** The physical
+  products exist only for a few column names, and only approximate a
+  threshold that needs two variables at once. The new terms are every product
+  of one variable's spline-basis column with another's: piecewise-bilinear
+  surfaces that need no particular names.
+
+  On a stagnation build-up the hourly error was 3.71 additive, 1.85 with the
+  physical products and 0.58 with the tensor terms. On a cold-and-humid
+  build-up that no physical product covers, it was 2.75 additive and 0.78
+  tensor.
+
+  `"auto"` now scores off, physical and tensor at their own best ridge penalty
+  and keeps the best if it beats off by the usual margin. Without an
+  interaction it stays off: forced tensor terms would raise the error from
+  0.41 to 0.49. `fit_metadata_["met_interactions"]` is now `"off"`,
+  `"physical"` or `"tensor"`.
+
+  The products are restricted to the region the data support. Each factor is
+  clipped to its training 1-99% range before the multiplication, and products
+  that are non-zero on fewer than 5% of rows are dropped. Without the second
+  rule one held-out fold of a 120-day record missed by 26 sd. Tensor terms are
+  used for gam and linear heads with 2-6 met variables, and they rule out
+  per-variable met attribution.
 - **Zero-shot `deweather` projects the early rows forwards from the history
   they have (`min_context`, default one week).** #33's backcast head covered
   the first `context_length` rows, 2048 by default, by projecting them on the
