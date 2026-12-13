@@ -113,18 +113,44 @@ distance or bearing is fed back into the fit.
 
 ## Inference
 
-Two flavours of significance test:
+Three ways to get an interval for the post-period ATT, which differ in what they
+can see:
 
 ```python
-# Conformal-style finite-sample CI for the post-period ATT
-ci = nm.conformal_effect_interval(out, cutoff_date="2020-01-23",
-                                  n_perm=1000, ci_level=0.95)
+# Refitting conformal inference (Chernozhukov, Wuthrich & Zhu 2021): refits the
+# synthetic control under each null effect tested. Needs the panel.
+cw = nm.conformal_inference(panel, date_col="date", unit_col="code",
+                            outcome_col="NO2", treated_unit="London",
+                            cutoff_date="2020-01-23", scm_backend="ascm")
+
+# Donor refits plus the treated unit's own shock: pointwise bands and the ATT
+ub = nm.uncertainty_bands(panel, ..., method="jackknife")
+ub["att_low"], ub["att_high"], ub["att_p_value"]
+
+# From the effect path alone: noise and level calibration, but not the weights' error
+ci = nm.conformal_effect_interval(out, cutoff_date="2020-01-23", ci_level=0.95)
 
 # Abadie's RMSPE-ratio placebo test
 pl  = nm.placebo_in_space(panel, ..., scm_backend="scm")
 rmt = nm.rmspe_ratio_test(pl, cutoff_date="2020-01-23")
 # treated_ratio, placebo_ratios, p_value, rank
 ```
+
+Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
+(phi = 0.7), persistent common factors and 20 donors (100 panels per backend):
+
+| interval | `scm` | `ascm` | `sdid` |
+|---|---|---|---|
+| `conformal_inference` | 0.96 | 0.93 | 0.89 |
+| `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.88 / 0.88 | 0.91 / 0.91 | 0.94 / 0.92 |
+| `conformal_effect_interval` | 0.87 | 0.86 | 0.83 |
+| the same, before (Newey-West, post period only) | 0.68 | 0.62 | 0.59 |
+| `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
+| the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
+
+A band built from donor refits alone measures how much the effect depends on the donor
+pool, not how uncertain the effect is: the treated unit's own shock at each time is an
+error that no refit of the donors can see (Cattaneo, Feng & Titiunik 2021).
 
 ## Staggered adoption (several treated units)
 

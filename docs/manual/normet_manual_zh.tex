@@ -664,14 +664,28 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
   \item[时间安慰剂] 把干预日期挪到更早、什么都没发生的日期（每 \code{placebo\_every} 步
         一个，前面至少留 \code{min\_pre\_period} 步）。真实效应按同样的方式与这些伪干预
         日期的效应排序。每个伪干预后时段都必须在真实干预日期之前结束。
-  \item[刀切法区间] 依次去掉每个供体重新拟合，效应的离散度给出逐点区间。靠单个供体撑起来
-        的结果会在这里现形。
+  \item[刀切法区间] 依次去掉每个供体重新拟合，效应的离散度度量的是权重的误差。靠单个
+        供体撑起来的结果会在这里现形。
   \item[自助法区间] 在供体的随机子集上（默认 80\,\%）重复拟合 $B$ 次，可选对干预前时段
         做分块重采样。
-  \item[保形区间] \code{conformal\_effect\_interval} 用 Newey--West HAC 标准误构造
-        Student-$t$ 区间（强自相关逐时序列可选 \code{bandwidth="andrews"}）；
-        \code{conformal\_inference} 按 Chernozhukov、W\"uthrich 和 Zhu（2021）在全时段
-        对称重拟合并反转出包含点估计的连通接受区间（附 \code{ci\_connected} 标记）；
+  \item[区间该包含什么] 干预后的效应估计有两处误差（Cattaneo、Feng 和 Titiunik 2021）：
+        一是权重的误差，重拟合量得到；二是处理单元在该时刻自身的冲击，任何对供体的重拟合
+        都看不到。\code{uncertainty\_bands} 默认把第二项加进去（\code{out\_of\_sample=True}）：
+        其方差是干预前残差均方（按拟合耗去的自由度修正），加上在干预前标定水平的误差，与
+        重拟合的半宽按平方和合成。在 AR(1) 噪声（$\phi = 0.7$）、带持续性公共因子的零效应
+        面板上，95\,\% 刀切法区间对干预后各点的覆盖率不加这一项为 0.48--0.61，加上后为
+        0.95--0.97；自助法区间分别为 0.42--0.55 与 0.95--0.96（\code{scm}、\code{ascm}、
+        \code{sdid}）。同一次调用还返回 ATT 及 \code{att\_low}、\code{att\_high}、
+        \code{att\_p\_value}：重拟合给出的 ATT 离散度加上噪声方差，按 Welch--Satterthwaite
+        自由度取 Student $t$ 临界值（覆盖 0.88--0.94；对稀疏的单纯形权重，重拟合会低估
+        权重误差）。
+  \item[ATT 区间] \code{conformal\_effect\_interval} 只读效应路径，看不到权重的误差。它的
+        方差由干预后噪声与水平标定两部分组成，各用等权余弦长期方差估计（Lazarus、Lewis、
+        Stock 和 Watson 2018），按 Welch--Satterthwaite 自由度取 $t$ 临界值；在上述面板上
+        覆盖 0.83--0.87，原先只用干预后时段的 Newey--West 区间为 0.59--0.68。
+        \code{conformal\_inference} 按 Chernozhukov、W\"uthrich 和 Zhu（2021）在每个被检验的
+        零效应下重新拟合，反转出包含点估计的连通接受区间（附 \code{ci\_connected} 标记），
+        覆盖 0.89--0.96；图形界面的“保形区间”运行的就是它。
         \code{rmspe\_ratio\_test} 给出 Abadie 的 RMSPE 比值检验，
         \code{transport\_adjusted\_scm} 会剔除缺失暴露时间戳而不补零填充。
 \end{description}
@@ -1961,7 +1975,7 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 \code{run\_scm}, \code{scm\_all} & 一次合成控制；把每个单元都当作处理单元 \\
 \code{placebo\_in\_space}, \code{placebo\_in\_time} & 安慰剂检验 \\
 \code{uncertainty\_bands}, \code{effect\_bands\_space} & 刀切法/自助法区间和安慰剂区间 \\
-\code{scm\_diagnostics}, \code{conformal\_effect\_interval} & 拟合诊断；保形区间 \\
+\code{scm\_diagnostics}, \code{conformal\_effect\_interval} & 拟合诊断；由效应路径得出的 ATT 区间 \\
 \code{bayesian\_scm}      & 贝叶斯 SCM（\code{bayes} 扩展） \\
 \code{detect\_events}, \code{anomaly\_scores} & 归一化序列中的事件 \\
 \code{normalise\_plot}, \code{decomposition\_stack}, \code{scm\_dashboard} & 窗口中的图 \\

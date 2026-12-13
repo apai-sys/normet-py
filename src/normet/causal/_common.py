@@ -21,7 +21,44 @@ from ..core.hac import (
 )
 from ..utils._config import dispatch_batch_size, resolve_workers
 
+
+def _att_noise_variance(post: np.ndarray, pre: np.ndarray) -> tuple[float, float, float, int, int]:
+    """Noise variance of a post-period mean effect whose level is set on the pre period.
+
+    Returns ``(v_post, v_pre, lrv_pre, nu_post, nu_pre)``. ``v_post`` is the
+    equal-weighted cosine long-run variance of the post-period path over its
+    length, and ``v_pre`` the same for the pre period: the level calibration
+    error carried into every post-period effect. Either variance is NaN where
+    its stretch is too short. A too-short post period borrows the pre-period
+    long-run variance, which describes the same error process under the null.
+    """
+    from ..core.hac import ewc_lrv
+
+    post = np.asarray(post, dtype=float)
+    post = post[np.isfinite(post)]
+    pre = np.asarray(pre, dtype=float)
+    pre = pre[np.isfinite(pre)]
+    lrv1, nu1 = ewc_lrv(post)
+    lrv0, nu0 = ewc_lrv(pre)
+    if not np.isfinite(lrv1) and np.isfinite(lrv0):
+        lrv1, nu1 = lrv0, nu0
+    v1 = lrv1 / post.size if post.size and np.isfinite(lrv1) else float("nan")
+    v0 = lrv0 / pre.size if pre.size and np.isfinite(lrv0) else float("nan")
+    return float(v1), float(v0), float(lrv0), int(nu1), int(nu0)
+
+
+def _welch_dof(parts: Sequence[tuple[float, float]]) -> float:
+    """Welch-Satterthwaite degrees of freedom of a sum of variances ``(v, dof)``."""
+    parts = [(v, d) for v, d in parts if np.isfinite(v) and v > 0.0 and d > 0]
+    if not parts:
+        return float("inf")
+    total = sum(v for v, _ in parts)
+    return float(total * total / sum(v * v / d for v, d in parts))
+
+
 __all__ = [
+    "_att_noise_variance",
+    "_welch_dof",
     "newey_west_se_mean",
     "newey_west_se_slope",
     "pivot_panel",

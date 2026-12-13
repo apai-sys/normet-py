@@ -1168,11 +1168,17 @@ def test_harmonic_counterfactual_val_split_auto_cv_covariates_and_block_bootstra
 # Conformal effect interval: calibration and effect-size invariance
 # ---------------------------------------------------------------------------
 def _iid_effect_frame(reps_seed: int, n_pre: int, n_post: int) -> tuple[pd.DataFrame, str]:
-    """One i.i.d. N(0, 1) effect path with a true ATT of zero."""
+    """One effect path of i.i.d. N(0, 1) errors with a true ATT of zero.
+
+    Like every backend's output, the counterfactual's level is calibrated on the
+    pre period, so the effect is the error less its pre-period mean, and the
+    ATT's error variance is ``1/n_post + 1/n_pre``.
+    """
     rng = np.random.default_rng(reps_seed)
     n = n_pre + n_post
     idx = pd.date_range("2020-01-01", periods=n, freq="D")
     eff = rng.normal(0.0, 1.0, n)
+    eff -= eff[:n_pre].mean()
     frame = pd.DataFrame({"observed": np.zeros(n), "synthetic": -eff, "effect": eff}, index=idx)
     return frame, idx[n_pre].strftime("%Y-%m-%d")
 
@@ -1203,8 +1209,8 @@ def test_conformal_effect_interval_is_calibrated_on_iid_null_panels():
         # the p-value must be consistent with the interval: calling a true null
         # significant must happen about 5 % of the time, not 15 %
         assert abs(accepted / reps - coverage) <= 0.06, (n_pre, n_post, accepted / reps)
-        # and the width must sit near the exact 2 * 1.96 / sqrt(n_post)
-        exact = 2.0 * 1.96 / np.sqrt(n_post)
+        # and the width must sit near the exact 2 * 1.96 * sqrt(1/n_post + 1/n_pre)
+        exact = 2.0 * 1.96 * np.sqrt(1.0 / n_post + 1.0 / n_pre)
         assert 0.85 * exact <= float(np.mean(widths)) <= 1.35 * exact, (
             n_pre,
             n_post,

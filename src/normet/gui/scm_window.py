@@ -135,11 +135,12 @@ def pre_trend_banner(verdict: str) -> tuple[str, str]:
     return ("ok" if head == "ok" else "error" if head == "fail" else "warn"), verdict
 
 
-def conformal_banner(out: dict[str, float]) -> tuple[str, str]:
+def conformal_banner(out: dict[str, Any]) -> tuple[str, str]:
     p = out["p_value"]
+    kind = "conformal" if out.get("refit") else "HAC"
     return (
         ("ok" if p <= 0.05 else "warn"),
-        f"The average post-cutoff effect is {'significant' if p <= 0.05 else 'not significant'} (p = {p:.3f}): 95 % conformal interval {out['low']:+.2f} to {out['high']:+.2f} (ATT = {out['att']:+.2f}).",
+        f"The average post-cutoff effect is {'significant' if p <= 0.05 else 'not significant'} (p = {p:.3f}): 95 % {kind} interval {out['low']:+.2f} to {out['high']:+.2f} (ATT = {out['att']:+.2f}).",
     )
 
 
@@ -401,13 +402,16 @@ class SCMWindow(Qw.QMainWindow):
             tip="Was the fit parallel before the intervention? A slope test on the\npre-cutoff residuals, with the effect path on the event-time axis.",
         )
         self.conf_perm = make_spin(
-            100, 20_000, 1000, tip="Sub-samples for the conformal null distribution."
+            100,
+            20_000,
+            1000,
+            tip="Circular shifts for the conformal null (all of them on a shorter record).",
         )
         self.conf_btn = make_btn(
             "▶  Conformal interval",
             self._run_conformal,
             primary=True,
-            tip="A finite-sample 95 % interval for the average post-cutoff effect\n(sub-sampling null, Chernozhukov, Wüthrich & Zhu 2021).",
+            tip="A 95 % interval for the average post-cutoff effect that refits the\nsynthetic control under each null effect tested (Chernozhukov, Wüthrich & Zhu 2021).",
         )
         self.loo_btn = make_btn(
             "▶  Leave-one-donor-out",
@@ -1223,12 +1227,21 @@ class SCMWindow(Qw.QMainWindow):
     def _run_conformal(self) -> None:
         if (design := self._fit_or_none()) is None:
             return
-        n_perm, result = self.conf_perm.value(), self.result
+        n_perm, result, kwargs = self.conf_perm.value(), self.result, self._infer_kwargs()
 
         def job():
-            from normet.causal import conformal_effect_interval
+            # The refitting interval of Chernozhukov, Wuthrich & Zhu (2021) redoes the
+            # fit under each null effect tested. The Bayesian fit is too slow to refit,
+            # so it gets the HAC interval of its effect path, labelled as such.
+            if kwargs.get("scm_backend") == "bayesian":
+                from normet.causal import conformal_effect_interval
 
-            return conformal_effect_interval(result, design["cutoff_date"], n_perm=n_perm)
+                return conformal_effect_interval(result, design["cutoff_date"], n_perm=n_perm)
+            from normet.causal import conformal_inference
+
+            return conformal_inference(
+                design["df"], **_design_kw(design), n_perm=n_perm, pointwise=False, **kwargs
+            )
 
         self.runner.submit("conformal interval", job, self._conformal_done, self._show_error)
 
@@ -1236,19 +1249,20 @@ class SCMWindow(Qw.QMainWindow):
         import matplotlib.pyplot as plt
 
         att, low, high, p = out["att"], out["low"], out["high"], out["p_value"]
+        kind = "conformal" if out.get("refit") else "HAC (effect path only)"
         fig, ax = plt.subplots(figsize=(8, 2.2), layout="constrained")
         ax.plot([low, high], [0.5, 0.5], color=S.MODELLED, lw=4, solid_capstyle="round")
         ax.plot(att, 0.5, marker="o", ms=8, color=S.INK)
         S.zero_line(ax)
         ax.set_yticks([])
-        ax.set_title(f"Conformal interval for the average post-cutoff effect (p = {p:.3f})")
+        ax.set_title(f"95 % {kind} interval for the average post-cutoff effect (p = {p:.3f})")
         S.grid(ax)
         rows = [
             ["Mean effect (ATT)", f"{att:+.3f}"],
-            ["95 % conformal interval", f"{low:+.3f} to {high:+.3f}"],
+            [f"95 % {kind} interval", f"{low:+.3f} to {high:+.3f}"],
             ["p-value (H0: effect = 0)", f"{p:.3f}"],
             ["Post-cutoff points", out["n_post"]],
-            ["Sub-samples", out["n_perm"]],
+            ["Circular shifts" if out.get("refit") else "p-value floor (draws)", out["n_perm"]],
         ]
         data = pd.DataFrame(
             {
@@ -1467,10 +1481,17 @@ class SCMWindow(Qw.QMainWindow):
         tr, low, high = out["treated"], out["low"], out["high"]
         post = tr.index >= pd.Timestamp(design["cutoff_date"])
         sig = ((low[post] > 0) | (high[post] < 0)).mean() * 100
-        verdict = (
-            "ok" if sig >= 50 else "warn",
-            f"Mean post-cutoff effect {tr.loc[post, 'effect'].mean():+.2f}; bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
-        )
+        att_p = out.get("att_p_value", float("nan"))
+        if att_p == att_p:
+            verdict = (
+                "ok" if att_p <= 0.05 else "warn",
+                f"Mean post-cutoff effect {out['att']:+.2f}, 95 % interval {out['att_low']:+.2f} to {out['att_high']:+.2f} (p = {att_p:.3f}); the pointwise bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
+            )
+        else:
+            verdict = (
+                "ok" if sig >= 50 else "warn",
+                f"Mean post-cutoff effect {tr.loc[post, 'effect'].mean():+.2f}; bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
+            )
         self._finish_tab(
             self.tab_unc,
             fig,

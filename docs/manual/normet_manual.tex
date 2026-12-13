@@ -846,17 +846,38 @@ is made of.}
         happened. The true effect is ranked against the fake cutoffs' effects in the same
         way. Every fake post-period must end before the true cutoff.
   \item[Jackknife bands] The fit is repeated leaving out each donor in turn; the spread of
-        the effect gives a pointwise band. A result carried by one donor shows here.
+        the effect measures the error of the weights. A result carried by one donor shows
+        here.
   \item[Bootstrap bands] The fit is repeated $B$ times on random subsets of the donors
         (80\,\% by default), optionally with the pre-cutoff period resampled in blocks.
-  \item[Conformal interval] \code{conformal\_effect\_interval} gives a Student-$t$
-        interval with Newey--West HAC standard errors (supporting
-        \code{bandwidth="andrews"} for strongly autocorrelated hourly series), while
-        \code{conformal\_inference} runs Chernozhukov, W\"uthrich and Zhu (2021)
-        full-horizon refitting and returns a contiguous accepted interval
-        (\code{ci\_connected}); \code{rmspe\_ratio\_test} gives Abadie's post/pre
-        RMSPE-ratio test, and \code{transport\_adjusted\_scm} excludes missing donor
-        exposure timestamps rather than zero-filling gaps.
+  \item[What a band must contain] A post-cutoff effect estimate is off by two errors
+        (Cattaneo, Feng and Titiunik 2021): the weights' error, which the refits measure,
+        and the treated unit's own shock at that time, which no refit of the donors can
+        see. \code{uncertainty\_bands} adds the second error by default
+        (\code{out\_of\_sample=True}). Its variance is the pre-cutoff residual mean square,
+        corrected for the degrees of freedom of the fit, plus the error of the level
+        calibrated on the pre-cutoff period. It enters each half-width in quadrature. On
+        null panels with AR(1) noise ($\phi = 0.7$) and persistent common factors, the
+        95\,\% jackknife bands covered 0.48--0.61 of the post-cutoff points without it and
+        0.95--0.97 with it; the bootstrap bands 0.42--0.55 and 0.95--0.96 (\code{scm},
+        \code{ascm}, \code{sdid}). The same call returns the ATT with \code{att\_low},
+        \code{att\_high} and \code{att\_p\_value}: the refits' spread of the ATT plus its
+        noise variance, against Student $t$ with Welch--Satterthwaite degrees of freedom
+        (coverage 0.88--0.94; the refits undercount the weights' error of a sparse
+        simplex fit).
+  \item[ATT interval] \code{conformal\_effect\_interval} reads only the effect path, so it
+        cannot see the weights' error. Its variance has two parts: the post-cutoff noise
+        and the level calibration. Each is an equal-weighted cosine long-run variance
+        (Lazarus, Lewis, Stock and Watson 2018), referred to $t$ with
+        Welch--Satterthwaite degrees of freedom. It covered 0.83--0.87 on those panels,
+        against 0.59--0.68 for the former Newey--West interval on the post period alone.
+        \code{conformal\_inference} runs the refitting conformal inference of
+        Chernozhukov, W\"uthrich and Zhu (2021), which redoes the fit under each null
+        effect tested; it returns a contiguous accepted interval (\code{ci\_connected}) and
+        covered 0.89--0.96. The GUI's \emph{Conformal interval} runs it.
+        \code{rmspe\_ratio\_test} gives Abadie's post/pre RMSPE-ratio test, and
+        \code{transport\_adjusted\_scm} excludes missing donor exposure timestamps rather
+        than zero-filling gaps.
 \end{description}
 
 \subsection{Staggered adoption}\label{sec:scmstaggered}
@@ -2534,7 +2555,7 @@ Function & Does \\
 \code{run\_scm}, \code{scm\_all} & a synthetic control; every unit as if treated \\
 \code{placebo\_in\_space}, \code{placebo\_in\_time} & placebo tests \\
 \code{uncertainty\_bands}, \code{effect\_bands\_space} & jackknife/bootstrap and placebo bands \\
-\code{scm\_diagnostics}, \code{conformal\_effect\_interval} & fit diagnostics; conformal interval \\
+\code{scm\_diagnostics}, \code{conformal\_effect\_interval} & fit diagnostics; ATT interval from the effect path \\
 \code{bayesian\_scm}      & Bayesian SCM (\code{bayes} extra) \\
 \code{detect\_events}, \code{anomaly\_scores} & events in a normalised series \\
 \code{normalise\_plot}, \code{decomposition\_stack}, \code{scm\_dashboard} & the window's figures \\

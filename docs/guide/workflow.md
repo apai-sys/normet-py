@@ -195,7 +195,13 @@ boot_bands = nm.uncertainty_bands(
     method="bootstrap", B=200,
 )
 nm.plot_uncertainty_bands(boot_bands, cutoff_date=cutoff_date)
+boot_bands["att"], boot_bands["att_low"], boot_bands["att_high"]
 ```
+
+The bands count two errors: the weights' error, which the donor refits measure, and the
+treated unit's own shock at each time, estimated from the pre-cutoff residuals. With
+the first alone (`out_of_sample=False`), the 95 % bands covered about half the
+post-cutoff points of null panels. See the coverage table in {doc}`examples_scm_guide`.
 
 More on this step: {doc}`examples_scm_guide` (diagnostics, pre-trend tests, staggered
 adoption, inference) and {doc}`examples_scm` (Bayesian SCM).

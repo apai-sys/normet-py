@@ -7,6 +7,7 @@ import numpy as np
 __all__ = [
     "_andrews_bartlett_lags",
     "_default_hac_lags",
+    "ewc_lrv",
     "newey_west_se_mean",
     "newey_west_se_slope",
 ]
@@ -95,3 +96,31 @@ def newey_west_se_slope(
     resid = arr - ((e_mean - slope * t_mean) + slope * t)
     meat, lags = _bartlett_meat(t_c * resid, maxlags, bandwidth)
     return slope, float(np.sqrt((float(n) / float(n - 2)) * meat / (s_tt * s_tt))), lags
+
+
+def ewc_lrv(x: np.ndarray, *, nu: int | None = None) -> tuple[float, int]:
+    """Equal-weighted cosine long-run variance and its degrees of freedom.
+
+    ``LRV = (1/nu) sum_{j=1..nu} Lambda_j^2`` with
+    ``Lambda_j = sqrt(2/T) sum_t x_t cos(pi j (t + 1/2) / T)``: the projections
+    of the series on its ``nu`` lowest cosines, each an approximately independent
+    ``N(0, LRV)`` draw, so ``nu * LRV_hat / LRV ~ chi2_nu`` and the t statistic
+    of the mean is ``t_nu`` (Mueller 2004; Lazarus, Lewis, Stock & Watson 2018,
+    whose rule ``nu = floor(0.4 T^(2/3))`` is the default). A Bartlett estimate
+    with a plug-in bandwidth instead pairs a downward-biased variance with a
+    normal critical value, and on persistent series the two errors compound.
+    The cosines are orthogonal to the constant, so the mean needs no removal.
+    Computed by a type-II DCT in ``O(T log T)``.
+    """
+    from scipy.fft import dct
+
+    arr = np.asarray(x, dtype=float).ravel()
+    arr = arr[np.isfinite(arr)]
+    n = arr.size
+    if n < 4:
+        return float("nan"), 0
+    k = int(nu) if nu is not None else int(np.floor(0.4 * float(n) ** (2.0 / 3.0)))
+    k = max(1, min(k, n - 1))
+    # scipy's DCT-II is y_j = 2 sum_t x_t cos(pi j (2t + 1) / (2n))
+    proj = np.sqrt(2.0 / n) * 0.5 * dct(arr, type=2)[1 : k + 1]
+    return float(np.mean(proj * proj)), k

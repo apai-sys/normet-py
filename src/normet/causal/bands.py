@@ -13,7 +13,7 @@ from ..utils._time import to_datetime_coerced
 from ..utils.logging import get_logger
 from ..viz import style as S
 from ..viz.style import styled
-from ._common import _parallel_map
+from ._common import _att_noise_variance, _parallel_map, _welch_dof
 from .run_scm import run_scm
 
 log = get_logger(__name__)
@@ -185,6 +185,28 @@ def effect_bands_time(
     }
 
 
+def _out_of_sample_error(
+    effect: np.ndarray, pre_rows: np.ndarray, n_donors: int
+) -> tuple[float, float, float, int, int] | None:
+    """Per-period out-of-sample variance and the ATT's noise parts, from the pre-period fit.
+
+    The per-period variance is the pre-period residual mean square, scaled by
+    ``n_pre / (n_pre - k)`` with ``k = min(n_donors + 1, n_pre // 2)`` for the
+    degrees of freedom the fit spent, plus the level-calibration variance.
+    Returns ``None`` on a pre period too short to say anything.
+    """
+    pre = effect[pre_rows]
+    pre = pre[np.isfinite(pre)]
+    n0 = int(pre.size)
+    if n0 < 4:
+        return None
+    k = min(int(n_donors) + 1, n0 // 2)
+    v1, v0, lrv0, nu1, nu0 = _att_noise_variance(effect[~pre_rows], pre)
+    level = lrv0 / n0 if np.isfinite(lrv0) else 0.0
+    point = float(np.mean(pre * pre)) * n0 / max(n0 - k, 1) + level
+    return point, v1, v0, nu1, nu0
+
+
 def uncertainty_bands(
     df: pd.DataFrame,
     date_col: str,
@@ -203,9 +225,43 @@ def uncertainty_bands(
     time_block_days: int | None = None,
     ci_level: float = 0.95,
     n_cores: int | None = None,
+    out_of_sample: bool = True,
     **kwargs: Any,
 ) -> dict:
-    """Construct pointwise bootstrap or leave-one-donor-out jackknife confidence bands via :func:`run_scm`."""
+    """Pointwise bands and an ATT interval from donor resampling via :func:`run_scm`.
+
+    The effect estimate at a post-period time is off by two errors
+    (Cattaneo, Feng & Titiunik 2021):
+
+    * **In-sample:** the error of the donor weights, which the resampled
+      paths measure.
+    * **Out-of-sample:** the treated unit's own shock at that time, which no
+      refit of the donors can see.
+
+    With ``out_of_sample=True`` (the default) the second error enters too. Its
+    variance is the pre-period residual mean square, with a degrees-of-freedom
+    correction for the fit, plus the level-calibration variance (the
+    pre-period long-run variance over its length). The two errors are added in
+    quadrature to each pointwise half-width.
+
+    The test panels are null panels with AR(1) noise (phi = 0.7), persistent
+    common factors and 20 donors, 100 per backend. On them the 95 %
+    pointwise bands covered 0.95-0.97 of the post-cutoff points for
+    ``scm``, ``ascm`` and ``sdid``, by jackknife and by bootstrap. Without the
+    out-of-sample term they covered 0.42-0.61: a measure of the sensitivity
+    to the donor pool, not of the effect's uncertainty. ``out_of_sample=False`` gives that former
+    band.
+
+    The ATT (post-period mean effect) is returned with ``att_se``,
+    ``att_low``, ``att_high`` and ``att_p_value``. Its variance is the spread
+    of the resampled ATTs plus the noise variance of
+    :func:`conformal_effect_interval`, referred to Student t with
+    Welch-Satterthwaite degrees of freedom. It covered 0.88 / 0.91 / 0.92-0.94
+    for ``scm`` / ``ascm`` / ``sdid``. The refits undercount the weights' error
+    of a sparse simplex fit: dropping a donor whose weight is zero changes
+    nothing. :func:`conformal_inference` stays the reference for the ATT.
+    ``out_of_sample_sd`` is the per-period out-of-sample standard deviation.
+    """
     from scipy.stats import norm
 
     bmode = (bootstrap_mode or "subsample").lower()
@@ -240,6 +296,36 @@ def uncertainty_bands(
     }
     df_true = run_scm(df=df, donors=base_donors, **common)
     effect_index = df_true.index
+    eff_true = df_true["effect"].to_numpy(dtype=float)
+    pre_rows = np.asarray(pd.DatetimeIndex(effect_index) < cutoff_ts, dtype=bool)
+    oos = _out_of_sample_error(eff_true, pre_rows, len(base_donors)) if out_of_sample else None
+    oos_sd = float(np.sqrt(oos[0])) if oos is not None else 0.0
+
+    def _att_parts(paths_post_means: np.ndarray, in_scale: float, in_dof: int) -> dict:
+        att = float(np.nanmean(eff_true[~pre_rows])) if (~pre_rows).any() else float("nan")
+        means = paths_post_means[np.isfinite(paths_post_means)]
+        v_in = float(np.var(means, ddof=1)) * in_scale * in_scale if means.size > 1 else 0.0
+        parts = [(v_in, max(int(in_dof), 1))]
+        if oos is not None:
+            parts += [(oos[1], oos[3]), (oos[2], oos[4])]
+        var = sum(v for v, _ in parts if np.isfinite(v))
+        se = float(np.sqrt(var))
+        dof = _welch_dof(parts)
+        from scipy.stats import t as _t
+
+        if se > 0.0 and np.isfinite(se):
+            q = float(_t.ppf(0.5 + float(ci_level) / 2.0, dof)) * se
+            p = float(min(max(2.0 * _t.sf(abs(att) / se, dof), 0.0), 1.0))
+        else:
+            q, p = 0.0, float("nan")
+        return {
+            "att": att,
+            "att_se": se,
+            "att_low": att - q,
+            "att_high": att + q,
+            "att_p_value": p,
+            "out_of_sample_sd": oos_sd,
+        }
 
     if method.lower() == "bootstrap":
         n_base = len(base_donors)
@@ -370,13 +456,18 @@ def uncertainty_bands(
 
         M, alpha = np.vstack(eff_paths), (1.0 - float(ci_level)) / 2.0
         q_low, q_high = np.nanquantile(M, alpha, axis=0), np.nanquantile(M, 1.0 - alpha, axis=0)
+        center = eff_true
         if scale != 1.0:
-            center = df_true["effect"].to_numpy(dtype=float)
             q_low, q_high = center + scale * (q_low - center), center + scale * (q_high - center)
+        if oos is not None:
+            h = float(norm.ppf(0.5 + ci_level / 2.0)) * oos_sd
+            q_low = center - np.hypot(np.maximum(center - q_low, 0.0), h)
+            q_high = center + np.hypot(np.maximum(q_high - center, 0.0), h)
         return {
             "treated": df_true,
             "low": pd.Series(q_low, index=effect_index, name="low"),
             "high": pd.Series(q_high, index=effect_index, name="high"),
+            **_att_parts(np.nanmean(M[:, ~pre_rows], axis=1), scale, M.shape[0] - 1),
         }
 
     if method.lower() == "jackknife":
@@ -402,12 +493,16 @@ def uncertainty_bands(
 
         jack_df, m = pd.concat(jackknife_paths, axis=1), len(jackknife_paths)
         se = np.sqrt(((m - 1) / m) * ((jack_df.sub(jack_df.mean(axis=1), axis=0) ** 2).sum(axis=1)))
+        se = np.sqrt(se * se + oos_sd * oos_sd)
         z = norm.ppf(0.5 + ci_level / 2.0)
+        # the jackknife variance of a mean is (m - 1)^2 / m times the sample variance
+        jack_post = jack_df.to_numpy(dtype=float)[~pre_rows].mean(axis=0) if m else np.empty(0)
         return {
             "treated": df_true,
             "low": pd.Series(df_true["effect"] - z * se, index=effect_index, name="low"),
             "high": pd.Series(df_true["effect"] + z * se, index=effect_index, name="high"),
             "jackknife_effects": jack_df,
+            **_att_parts(jack_post, float(m - 1) / np.sqrt(m) if m > 1 else 0.0, m - 1),
         }
 
     raise ValueError("`method` must be either 'bootstrap' or 'jackknife'.")

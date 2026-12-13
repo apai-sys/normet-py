@@ -947,6 +947,36 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **SCM bands count the treated unit's own shock, and there is an ATT interval
+  that covers.** The setting is null panels with AR(1) noise (phi = 0.7),
+  persistent common factors and 20 donors, 100 per backend, at nominal 95 %.
+  - **Bands.** The jackknife and bootstrap bands of `uncertainty_bands`
+    covered only 0.48-0.61 and 0.42-0.55 of the post-cutoff points. A refit
+    of the donors measures the weights' error. It cannot see the treated
+    unit's shock at each time, which is the second error of a synthetic
+    control's effect (Cattaneo, Feng & Titiunik 2021).
+    `out_of_sample=True`, the new default, adds that shock's variance in
+    quadrature: the pre-cutoff residual mean square, corrected for the fit's
+    degrees of freedom, plus the level-calibration error. Coverage is now
+    0.95-0.97. `out_of_sample=False` gives the former bands.
+  - **ATT interval from the bands.** `uncertainty_bands` also returns
+    `att`, `att_se`, `att_low`, `att_high`, `att_p_value` and
+    `out_of_sample_sd`. The ATT interval covers 0.88-0.94; the refits
+    undercount the weights' error of a sparse simplex fit.
+  - **`conformal_effect_interval`.** Despite its name, this was a
+    Newey-West t interval on the post period alone, and covered 0.59-0.68. It
+    now adds the error of the level calibrated on the pre period, and
+    estimates both variances by the equal-weighted cosine estimator (new
+    `core.hac.ewc_lrv`, Lazarus, Lewis, Stock & Watson 2018). It refers them
+    to Student t with Welch-Satterthwaite degrees of freedom, and covers
+    0.83-0.87. It reads only the effect path, so it cannot see the weights'
+    error; its docstring says so and points to the two intervals that can.
+    `n_perm`, `circular` and `random_state` no longer change the interval.
+  - **GUI.** The *Conformal interval* button now runs the refitting
+    `conformal_inference` (0.89-0.96), as its label and tooltip always said.
+    The Bayesian backend is too slow to refit; for it the button shows the
+    effect-path interval, labelled "HAC". The bands tab reports the ATT
+    interval and its p-value.
 - **`dml_normalise` partials the time term on the weather (Robinson 1988).**
   The model is `y = m(t) + g(W) + e`. Before, `m` was fitted to `y` on time
   alone and then refitted on `y - g`, so it absorbed the seasonal mean of the
