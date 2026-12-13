@@ -947,6 +947,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`conformal_inference` on `mcnnm` refits MC-NNM's model as gsynth does, and
+  reports the hull of the accepted set.**
+  - **Refit.** Each refit called `scm_mcnnm`, which chose `lam` again by CV.
+    With the treated path observed, the CV `lam` sat below every singular
+    value of the noise. The treated column's residual was then `lam * (U V')`,
+    a shrinkage remnant, not the unit's noise. In-sample it was 0.55 of the
+    noise, and the test rejected a true null at a rate of 0.093. The refit is
+    now MC-NNM's model, two-way fixed effects plus a low-rank term, fitted as
+    in gsynth (Xu 2017). The donors' time effect and leading factors are
+    estimated from the donors alone, with the rank cut at the noise floor
+    (Gavish & Donoho 2014), and the treated path is regressed on them. On
+    null panels (300 per setting) it covers 0.95-0.96 at phi = 0.3 / 0.7 /
+    0.9, with intervals as wide as `scm`'s and `sdid`'s. A rank-k refit of the
+    whole panel was rejected: the treated column turns a factor towards any
+    shift imposed on it, and its intervals were 9-19 noise standard
+    deviations wide on persistent or short panels. Leaving out the donors'
+    time effect was rejected too, at 0.095 at phi = 0.3. New helpers
+    `causal.variants._lowrank_fe_fit` and `_donor_factor_basis`. Missing
+    donor cells are filled by hard impute at the noise-floor rank.
+  - **Interval.** The interval is the hull of the accepted set. Before, it was
+    the run of accepted grid points that held the point estimate, so a gap
+    could cut off a value the test accepted. Gaps come from p-values stepping
+    around alpha near the edges. `ci_connected` still flags them.
+  - **Other backends.** `robust` (0.037), `mlscm` (0.05, 60 panels) and
+    `abadie` (0.048, 400 panels) reject at about the nominal rate. `did` rejects at
+    0.11 on panels whose units load differently on common factors, because its
+    model assumes parallel trends. The docstring says so.
 - **`conformal_inference` on `sdid` refits without sdid's ridge, and its
   interval always holds an unrejected null.**
   - **Refit.** The `sdid` refit was the intercept-plus-simplex fit under sdid's

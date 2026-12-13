@@ -189,11 +189,40 @@ def conformal_inference(
     the test permutes. ``zeta_omega`` and ``zeta_lambda`` still shape the point
     estimate ``att``.
 
+    For ``mcnnm`` the refit is MC-NNM's model, two-way fixed effects plus a
+    low-rank term, fitted as in gsynth (Xu 2017). The donors' time effect and
+    leading factors are estimated from the donors alone, with the rank cut at the
+    noise floor of the singular values (Gavish & Donoho 2014). The treated path,
+    lowered by ``tau_0``, is then regressed on them over every period. MC-NNM's
+    own ``lam`` is chosen by CV to predict missing cells. With the treated path
+    observed, it sat below the noise's singular values, and the refit residual was
+    ``lam * (U V')`` of the treated column, not its noise.
+
+    A rank-``k`` refit of the whole panel is the wrong fix. It lets the treated
+    column turn a factor towards any shift imposed on it, so the test cannot
+    reject. Its intervals were 9-19 noise standard deviations wide on persistent
+    or short panels.
+
+    The test is as good as the backend's model. ``did`` assumes parallel trends.
+    On panels whose units load differently on common factors, its residuals
+    carry the factors, and the test rejects a true null about twice as often as
+    it should.
+
+    The interval is the hull of the accepted set. ``ci_connected`` is False when
+    the set has gaps, which come from p-values stepping around ``alpha`` near
+    its edges.
+
     Tested on null panels: AR(1) noise (phi = 0.7), persistent common factors,
-    20 donors, 300 panels per backend. There the nominal 95 % interval covered
-    0.97 / 0.96 / 0.95 for ``scm`` / ``ascm`` / ``sdid``. With the ridge
-    in the refit, ``sdid`` covered 0.91 (0.89 at phi = 0.3) and its interval was
-    7 % wider (41 % at phi = 0.3).
+    20 donors, 300 panels per backend. There the nominal 95 % interval covered:
+
+    * ``scm`` 0.97, ``ascm`` 0.96;
+    * ``sdid`` 0.95. With the ridge in the refit it covered 0.91 (0.89 at
+      phi = 0.3), and its interval was 7 % wider (41 % at phi = 0.3);
+    * ``mcnnm`` 0.96, against 0.91 with the CV-``lam`` refit. Its interval was
+      as wide as ``scm``'s.
+
+    At the truth, the test rejected at a rate of 0.037 for ``robust``, 0.05 for
+    ``mlscm`` (60 panels), 0.048 for ``abadie`` (400 panels) and 0.11 for ``did``.
     """
     from .run_scm import run_scm
 
@@ -294,6 +323,23 @@ def conformal_inference(
         )
         finite_all = np.all(np.isfinite(Y_co_all), axis=1) & np.isfinite(y_tr_all_orig)
         Y_co_c_all = Y_co_all[finite_all] - Y_co_all[finite_all].mean(axis=0, keepdims=True)
+    elif backend_eff == "mcnnm":
+        from .variants import _donor_factor_basis
+
+        panel_mc, donors_mc = pivot_panel(
+            d,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            donors=donors,
+            parse_dates=False,
+        )
+        panel_mc = panel_mc.reindex(dates_all)
+        D_mc = panel_mc[donors_mc].to_numpy(dtype=float)
+        y_mc = panel_mc[treated_unit].to_numpy(dtype=float)
+        X_mc, _ = _donor_factor_basis(D_mc, np.isfinite(D_mc))
+        obs_mc = np.isfinite(y_mc)
 
     T, post_pos, rng = (
         len(dates_all),
@@ -336,6 +382,18 @@ def conformal_inference(
             return y_null - (
                 float(np.mean(y_null[finite_all] - Y_co_all[finite_all] @ omega)) + Y_co_all @ omega
             )
+        if backend_eff == "mcnnm":
+            # MC-NNM's model, two-way fixed effects plus a low-rank term, fitted as in
+            # gsynth: the time effect and factors come from the donors, at the rank of
+            # the noise floor, and the treated path is regressed on them. MC-NNM's own
+            # lambda is chosen by CV to predict missing cells. With the treated path
+            # observed, the CV lambda sat below the noise's singular values, and the
+            # residual was lambda * (U V')_treated, not the treated unit's noise. On the
+            # null panels of the docstring that took the test's size from 0.05 to 0.09.
+            y_null = y_mc.copy()
+            y_null[post_mask] -= float(tau_0)
+            beta = np.linalg.lstsq(X_mc[obs_mc], y_null[obs_mc], rcond=None)[0]
+            return np.where(obs_mc, y_null - X_mc @ beta, np.nan)
         d_null = d.copy()
         d_null.loc[treated_mask, outcome_col] = y_treated_post - float(tau_0)
         syn_null = run_scm(
@@ -448,25 +506,11 @@ def conformal_inference(
             taus[int(np.nanargmax(pvals)) if np.any(np.isfinite(pvals)) else n_pts // 2]
         )
     else:
-        runs = np.split(accepted, np.flatnonzero(np.diff(accepted) > 1) + 1)
-        if len(runs) > 1:
-            ci_connected = False
-            containing = [
-                r for r in runs if float(taus[int(r[0])]) <= att <= float(taus[int(r[-1])])
-            ]
-            chosen = (
-                max(containing, key=lambda r: int(r.size))
-                if containing
-                else min(
-                    runs,
-                    key=lambda r: abs(
-                        0.5 * (float(taus[int(r[0])]) + float(taus[int(r[-1])])) - att
-                    ),
-                )
-            )
-        else:
-            chosen = runs[0]
-        lo_i, hi_i = int(chosen[0]), int(chosen[-1])
+        # The confidence set is every accepted tau_0. Gaps in it come from p-values
+        # that step around alpha near its edges, so the interval is its hull, which
+        # covers whenever the set does; ``ci_connected`` says whether there were gaps.
+        ci_connected = bool(np.all(np.diff(accepted) == 1))
+        lo_i, hi_i = int(accepted[0]), int(accepted[-1])
         ci_low, ci_high = float(taus[lo_i]), float(taus[hi_i])
 
         def _bisect(a: float, b: float, keep_right: bool) -> float:

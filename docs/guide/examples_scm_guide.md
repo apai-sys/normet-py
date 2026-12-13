@@ -154,6 +154,31 @@ debias that estimate. It grows with the record as the residual sum does, so a re
 under it leaves part of the factor path in the residuals the test permutes. With the
 ridge in the refit, `sdid` covered 0.91, and its interval was 7 % wider.
 
+For `mcnnm` the refit is MC-NNM's model, two-way fixed effects plus a low-rank term,
+fitted as in gsynth (Xu 2017):
+
+- The donors' time effect and leading factors are estimated from the donors alone.
+  The rank is cut at the noise floor of the singular values (Gavish & Donoho 2014).
+- The treated path is regressed on them.
+
+MC-NNM's own `lam` is chosen by CV to predict missing cells. With the treated path
+observed, it sits below the noise. The old refit's residual was then a shrinkage
+remnant, not the treated unit's noise, and the interval covered 0.91; it now covers
+0.96.
+
+On the same panels, the test at the true effect rejected at these rates (nominal
+0.05):
+
+| backend | rejection rate |
+|---|---|
+| `robust` | 0.037 |
+| `mlscm` (60 panels) | 0.05 |
+| `abadie` (400 panels) | 0.048 |
+| `did` | 0.11 |
+
+`did` assumes parallel trends, and these panels' units load differently on the
+common factors. The test can only be as good as the backend's model of the path.
+
 A band built from donor refits alone measures how much the effect depends on the donor
 pool, not how uncertain the effect is: the treated unit's own shock at each time is an
 error that no refit of the donors can see (Cattaneo, Feng & Titiunik 2021).

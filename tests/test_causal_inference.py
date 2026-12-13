@@ -947,6 +947,77 @@ def test_conformal_inference_interval_holds_an_unrejected_null():
     assert out["low"] <= 0.0 <= out["high"]
 
 
+def test_conformal_inference_mcnnm_band_is_the_treated_units_noise():
+    # MC-NNM's CV lambda is set to predict missing cells. With the treated path observed
+    # under each null it sat below the noise's singular values, and the refit residual
+    # was lambda * (U V')_treated: 0.82 of the noise quantile here. The refit is now
+    # the model at the noise-floor rank without shrinkage, so the pointwise band's
+    # half-width is the treated unit's own noise quantile.
+    rng = np.random.default_rng(5)
+    T, J = 300, 15
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 90), np.cos(2 * np.pi * t / 37)])
+    lam = rng.uniform(0.5, 2.0, (J + 1, 2))
+    level = rng.normal(0, 5, J + 1)
+    noise = rng.normal(0, 1.0, (T, J + 1))
+    Y = 30 + level + f @ lam.T + noise
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": Y[:, J]}
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    )
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(dates[225].date()),
+        scm_backend="mcnnm",
+        grid_points=9,
+    )
+    e = np.abs(noise[:, J])
+    q_noise = float(np.quantile(e, min(1.0, np.ceil(0.95 * (e.size + 1)) / e.size)))
+    band = out["pointwise"]
+    half = float(((band["upper"] - band["lower"]) / 2).iloc[0])
+    assert 0.9 < half / q_noise < 1.1
+    assert out["low"] <= 0.0 <= out["high"]
+
+
+def test_conformal_inference_mcnnm_refit_takes_missing_cells():
+    # Donor gaps are filled by hard impute at the noise-floor rank. Treated gaps
+    # stay out of the regression and out of the permuted residuals.
+    rng = np.random.default_rng(8)
+    T, J = 260, 10
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 70), np.cos(2 * np.pi * t / 29)])
+    Y = 25 + rng.normal(0, 4, J + 1) + f @ rng.uniform(0.5, 2.0, (J + 1, 2)).T
+    Y = Y + rng.normal(0, 1.0, (T, J + 1))
+    Y[rng.choice(T, 15, replace=False), 2] = np.nan
+    Y[rng.choice(T, 10, replace=False), J] = np.nan
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": Y[:, J]}
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    ).dropna(subset=["value"])
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(dates[200].date()),
+        scm_backend="mcnnm",
+        grid_points=9,
+        pointwise=False,
+    )
+    assert np.isfinite(out["low"]) and np.isfinite(out["high"])
+    assert out["low"] < out["high"]
+    assert 0.0 < out["p_value"] <= 1.0
+
+
 def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     res = scm_ascm(
         scm_panel,

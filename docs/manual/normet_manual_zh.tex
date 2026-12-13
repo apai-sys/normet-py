@@ -684,10 +684,15 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
         Stock 和 Watson 2018），按 Welch--Satterthwaite 自由度取 $t$ 临界值；在上述面板上
         覆盖 0.83--0.87，原先只用干预后时段的 Newey--West 区间为 0.59--0.68。
         \code{conformal\_inference} 按 Chernozhukov、W\"uthrich 和 Zhu（2021）在每个被检验的
-        零效应下重新拟合，反转出包含点估计的连通接受区间（附 \code{ci\_connected} 标记），
-        覆盖 0.95--0.97（每个后端 300 个面板）。\code{sdid} 的重拟合只用截距加单纯形单位权重，
-        不加 sdid 的 ridge：ridge 随记录长度增长，会把一部分因子路径留在被置换的残差里
-        （保留 ridge 时覆盖率为 0.91）。图形界面的“保形区间”运行的就是它。
+        零效应下重新拟合，返回接受集的凸包（集合中有缺口时 \code{ci\_connected} 为假）。
+        \code{scm}、\code{ascm}、\code{sdid}、\code{mcnnm} 的覆盖率为 0.95--0.97（每个后端 300 个面板）。
+        \code{sdid} 的重拟合只用截距加单纯形单位权重，不加 sdid 的 ridge：ridge 随记录长度增长，
+        会把一部分因子路径留在被置换的残差里（保留 ridge 时覆盖率为 0.91）。
+        \code{mcnnm} 的重拟合按 gsynth 的做法：只用供体在噪声底限对应的秩上估计时间效应和因子，
+        再把处理单位的路径对它们回归。处理单位的路径可见时，MC-NNM 用 CV 选出的 \code{lam}
+        低于噪声水平（沿用它时覆盖率为 0.91）。检验的可靠程度取决于后端的模型：
+        在因子载荷各不相同的面板上，\code{did} 对真零假设的拒绝率为 0.11。
+        图形界面的“保形区间”运行的就是它。
         \code{rmspe\_ratio\_test} 给出 Abadie 的 RMSPE 比值检验，
         \code{transport\_adjusted\_scm} 会剔除缺失暴露时间戳而不补零填充。
 \end{description}

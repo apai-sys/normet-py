@@ -114,6 +114,98 @@ def did_baseline(
     }
 
 
+def _gavish_donoho_rank(s: np.ndarray, shape: tuple[int, int]) -> int:
+    """Rank kept by the optimal hard threshold for unknown noise (Gavish & Donoho 2014)."""
+    if s.size == 0:
+        return 0
+    beta = min(shape) / max(shape)
+    omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
+    return int(np.sum(s > omega * float(np.median(s))))
+
+
+def _lowrank_fe_fit(
+    Y: np.ndarray,
+    M_obs: np.ndarray,
+    *,
+    rank: int | None = None,
+    max_iter: int = 200,
+    tol: float = 1e-7,
+) -> tuple[np.ndarray, int]:
+    """Two-way fixed effects plus an unshrunk rank-``rank`` term, fitted to the observed cells.
+
+    This is MC-NNM's model of the panel estimated without the nuclear-norm shrinkage.
+    With every cell observed it is one pass: the best rank-``rank`` approximation of
+    the doubly centred panel, which is the least-squares fit of the model. Missing
+    cells are filled from the current fit and the fit repeated (hard impute at a fixed
+    rank). ``rank=None`` chooses the rank at the noise floor of the singular values
+    (:func:`_gavish_donoho_rank`): on the panel itself when every cell is observed,
+    else on the panel the first fill converges to, since a fill by column means adds
+    structure of its own. Returns ``(fitted, rank)``.
+    """
+    Y = np.asarray(Y, dtype=float)
+    M = np.asarray(M_obs, dtype=bool) & np.isfinite(Y)
+    if not M.any():
+        raise ValueError("Observation mask is empty; nothing to fit.")
+    col = np.array(
+        [float(np.mean(Y[M[:, j], j])) if M[:, j].any() else np.nan for j in range(Y.shape[1])]
+    )
+    col = np.where(np.isfinite(col), col, float(np.mean(Y[M])))
+
+    def _centred(Z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        mu = float(Z.mean())
+        fe = (Z.mean(axis=0, keepdims=True) - mu) + (Z.mean(axis=1, keepdims=True) - mu) + mu
+        return Z - fe, fe
+
+    def _fit(k: int, Z: np.ndarray) -> np.ndarray:
+        fitted = Z
+        for _ in range(max(1, int(max_iter))):
+            R, fe = _centred(Z)
+            U, s, Vt = np.linalg.svd(R, full_matrices=False)
+            kk = int(min(max(int(k), 0), s.size))
+            new = fe + (U[:, :kk] * s[:kk]) @ Vt[:kk]
+            diff = float(np.linalg.norm(new - fitted) / max(1.0, float(np.linalg.norm(fitted))))
+            fitted = new
+            if M.all() or diff < tol:
+                break
+            Z = np.where(M, Y, fitted)
+        return fitted
+
+    def _floor_rank(Z: np.ndarray) -> int:
+        s = np.linalg.svd(_centred(Z)[0], compute_uv=False)
+        return max(1, _gavish_donoho_rank(s, Z.shape))
+
+    Z0 = np.where(M, Y, col[None, :])
+    if rank is not None:
+        return _fit(int(rank), Z0), int(rank)
+    k = _floor_rank(Z0)
+    fitted = _fit(k, Z0)
+    if not M.all():
+        k_conv = _floor_rank(np.where(M, Y, fitted))
+        if k_conv != k:
+            k, fitted = k_conv, _fit(k_conv, Z0)
+    return fitted, int(k)
+
+
+def _donor_factor_basis(D: np.ndarray, M_obs: np.ndarray) -> tuple[np.ndarray, int]:
+    """Regressors for a unit's path under MC-NNM's model, estimated from the donors alone.
+
+    The columns are an intercept, the donors' time effect, and the leading ``k`` time
+    factors of the doubly centred donor panel, with ``k`` at the noise floor
+    (:func:`_lowrank_fe_fit`, which also fills missing donor cells). The treated unit
+    enters none of them, so a regression of its path on them cannot absorb a shift
+    in that path. Returns ``(X, k)``.
+    """
+    D = np.asarray(D, dtype=float)
+    M = np.asarray(M_obs, dtype=bool) & np.isfinite(D)
+    fitted, k = _lowrank_fe_fit(D, M)
+    Z = np.where(M, D, fitted)
+    mu = float(Z.mean())
+    time_fe = Z.mean(axis=1) - mu
+    R = Z - Z.mean(axis=0, keepdims=True) - time_fe[:, None]
+    U = np.linalg.svd(R, full_matrices=False)[0]
+    return np.column_stack([np.ones(Z.shape[0]), time_fe, U[:, :k]]), int(k)
+
+
 def _soft_threshold_svd(
     M: np.ndarray, lam: float, max_rank: int | None = None, random_state: int | None = None
 ) -> np.ndarray:
