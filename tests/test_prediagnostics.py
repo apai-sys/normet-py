@@ -240,3 +240,28 @@ def test_run_scm_result_feeds_the_test(scm_panel):
     pt = pre_trend_test(res, CUTOFF)
     assert pt.n_periods == 120
     assert pt.verdict.startswith("ok")
+
+
+def test_an_sdid_fit_gets_a_note_not_a_parallel_trends_verdict(scm_panel):
+    # sdid sets its level from time weights near the cutoff and does not assume a flat
+    # pre-period gap, so a slope over the whole pre period does not test it.
+    from normet.causal import BACKENDS
+
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=CUTOFF,
+        donors=DONORS,
+    )
+    res = BACKENDS["sdid"](df=scm_panel, **kw)
+    noted = pre_trend_test(res, CUTOFF)
+    assert noted.verdict.startswith("note: sdid does not assume a flat pre-period gap")
+    assert "Placebo in time" in noted.verdict
+    # the numbers are those of the plain test; only the reading changes
+    plain = pre_trend_test(res["synthetic"], CUTOFF)
+    assert not plain.verdict.startswith("note")
+    assert noted.p_slope == plain.p_slope and noted.rmpe_drift == plain.rmpe_drift
+    assert pre_trend_test(res["synthetic"], CUTOFF, backend="sdid").verdict == noted.verdict
+    assert scm_diagnostics(res, cutoff_date=CUTOFF)["pre_trend"]["verdict"] == noted.verdict

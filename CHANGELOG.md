@@ -947,6 +947,26 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`pre_trend_test` gives an `sdid` fit a note, not a parallel-trends
+  verdict.** `sdid` does not assume a flat pre-period gap. Its unit weights
+  are shrunk towards uniform, and its level is set by time weights on the
+  periods whose donor outcomes match the post period's, so a gap that
+  wanders through the early pre period does not bias it.
+  - On AR(0.7) null panels 0.25 of `sdid` fits had a significant slope, and
+    they had no larger ATT error: mean squared 0.32 against 0.38 unflagged.
+    The slope carried forward explained none of it (R² 0.00).
+  - Testing only the stretch the time weights cover did no better: 0.41
+    against 0.36.
+  - `sdid`'s own placebo in time read the error's size. With the cutoff moved
+    `n_post` periods earlier, the fake-ATT RMSE was 0.67 against the ATT's
+    0.60. On the bundled NO2 panel's placebo sites it was 1.43-1.94 against
+    1.51-1.90, where the sites with the largest fake effects had 1.4-2.5
+    times the mean squared error of the rest.
+  - An `sdid` result (recognised by its `time_weights`, or `backend="sdid"`)
+    keeps the slope, p-value and drift, with a verdict reading "note: sdid
+    does not assume a flat pre-period gap ... judge sdid by Placebo in time".
+    `scm_diagnostics` now passes the whole result, so the note reaches the
+    SCM Studio. The native bridge forwards a `backend` field.
 - **`honest_did_bounds` takes the ATT's error from both periods, with t
   critical values.** Its standard error was Newey-West on the post-period
   mean alone, with normal critical values. That is the construction

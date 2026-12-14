@@ -124,11 +124,16 @@ def pre_trend_test(
     min_periods: int = _DEFAULT_MIN_PERIODS,
     se_type: str = "lowfreq",
     maxlags: int | None = None,
+    backend: str | None = None,
 ) -> PreTrend:
     """Test whether pre-period SCM residuals exhibit a linear trend or late RMSPE drift.
 
     Parameters
     ----------
+    backend : str, optional
+        The estimator behind the fit. ``"sdid"`` (also recognised from the
+        ``time_weights`` of an ``sdid`` result) gets a note instead of a
+        verdict, see below.
     se_type : {"lowfreq", "hac", "ols"}
         The slope's standard error. ``"lowfreq"`` (default) reads the residual's
         long-run variance off its low-frequency cosine projections and refers the
@@ -166,6 +171,19 @@ def pre_trend_test(
     last third whose standard deviation is 1.5 times larger, it caught 0.23 at
     phi = 0.7 on 27 points (fixed threshold 0.64, most of it false alarms) and
     0.93 on 365 points (0.91).
+
+    ``sdid`` does not assume a flat pre-period gap. Its unit weights are shrunk
+    towards uniform, and its level is set by time weights on the periods whose
+    donor outcomes match the post period's. A gap that wanders through the
+    early pre period does not bias it, so the slope is reported with a note
+    pointing to Placebo in time, not with ok or fail. On AR(0.7) null panels
+    0.25 of ``sdid`` fits had a significant slope, yet their ATT error was no
+    larger (mean squared 0.32 against 0.38 unflagged). Testing only the
+    stretch the time weights cover did no better (0.41 against 0.36). Its own
+    placebo in time read the error's size: fake-ATT RMSE 0.67 against 0.60,
+    and 1.43-1.94 against 1.51-1.90 on the bundled NO2 panel's placebo sites,
+    where the sites with the largest fake effects had 1.4-2.5 times the mean
+    squared error of the rest.
     """
     se_mode = (se_type or "lowfreq").lower()
     if se_mode not in {"lowfreq", "hac", "ols"}:
@@ -220,6 +238,16 @@ def pre_trend_test(
         verdict = f"caution: the pre-period fit deteriorates toward the cutoff (p={p:.3g}, drift={drift:.2f}, p_drift={p_drift:.3g})"
     else:
         verdict = f"ok: no significant pre-trend (p={p:.3g}, drift={drift:.2f})"
+
+    is_sdid = (backend or "").lower() == "sdid" or (
+        isinstance(scm_result, dict) and "time_weights" in scm_result
+    )
+    if is_sdid and not verdict.startswith("indeterminate"):
+        verdict = (
+            f"note: sdid does not assume a flat pre-period gap -- its time weights set the level "
+            f"from the periods nearest the cutoff -- so this slope (p={p:.3g}, drift={drift:.2f}) "
+            "does not test it; judge sdid by Placebo in time"
+        )
 
     log.info("pre-trend (%s) on %d pre-period points: %s", se_mode, n, verdict)
     return PreTrend(

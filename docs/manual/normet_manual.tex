@@ -2134,7 +2134,10 @@ errors twice their usual size, as the doubled noise implies, with biases of at m
         error allows for autocorrelated residuals: it is read off their projections on
         a few low-frequency cosines. On trend-free AR(1) gaps of 27 months with
         $\phi = 0.7$, the classical standard error called a trend in 41\,\% of them and
-        this one in 9\,\%.
+        this one in 9\,\%. An \code{sdid} fit gets a note instead of a verdict:
+        \code{sdid} sets its level from time weights near the cutoff and does not
+        assume a flat pre-period gap. On null panels a slope there did not predict its
+        error, and its own Placebo in time did.
   \item[Run conformal interval] A finite-sample 95\,\% interval for the average
         post-cutoff effect, built from a sub-sampling null distribution of the effect's
         block means (Chernozhukov, W\"uthrich \& Zhu 2021); the number of sub-samples is

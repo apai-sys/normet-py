@@ -1097,7 +1097,7 @@ def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
 
 def _scm_pre_trend(params: dict[str, Any]) -> dict[str, Any]:
     """Evaluate the pre-trend test on a fitted SCM effect table."""
-    out = _mod("normet.causal").pre_trend_test({"synthetic": _index_by_date(str(params["path"]), str(params.get("date_col") or "date"))}, str(params["cutoff"]), alpha=float(params.get("alpha") or 0.05))
+    out = _mod("normet.causal").pre_trend_test({"synthetic": _index_by_date(str(params["path"]), str(params.get("date_col") or "date"))}, str(params["cutoff"]), alpha=float(params.get("alpha") or 0.05), backend=params.get("backend"))
     return {"slope": _finite_json(out.slope), "p_value": _finite_json(out.p_slope), "drift": _finite_json(out.rmpe_drift), "n_pre": int(out.n_periods), "verdict": out.verdict, "se": _finite_json(out.se_slope), "se_type": out.se_type, "hac_lags": int(out.hac_lags)}
 
 

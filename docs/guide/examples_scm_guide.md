@@ -79,8 +79,13 @@ read off the residuals' projections on a few low-frequency cosines, and the t
 statistic is referred to `t_q` (Müller & Watson 2008; Lazarus, Lewis, Stock & Watson
 2018). On AR(1) gaps of 27 monthly points with phi = 0.7, the classical standard
 error (`se_type="ols"`) called a trend in 41 % of trend-free series, Newey-West
-(`se_type="hac"`) in 32 %, and the default in 8.6 %. The diagnostic is also part of
-the full report:
+(`se_type="hac"`) in 32 %, and the default in 8.6 %.
+
+An `sdid` result gets a `note:` instead of ok / caution / fail. `sdid` sets its level
+from time weights on the periods nearest the cutoff and does not assume a flat
+pre-period gap. On null panels a quarter of `sdid` fits had a significant slope with
+no larger error, while its own placebo in time (`placebo_in_time`, the Placebo Time
+tab) read the error's size. The diagnostic is also part of the full report:
 
 ```python
 nm.scm_diagnostics(out, cutoff_date="2020-01-23")["pre_trend"]
