@@ -525,7 +525,9 @@ def test_pdp_grid_formats_unix_dates_calendar_and_avoids_false_discrete():
         for t in ax_unix.get_xticklabels()
         if t.get_text() and lo <= t.get_position()[0] <= hi
     ]
-    assert len(unix_labels) >= 2 and all(lbl.startswith("2020-") for lbl in unix_labels), unix_labels
+    assert len(unix_labels) >= 2 and all(lbl.startswith("2020-") for lbl in unix_labels), (
+        unix_labels
+    )
 
     day_labels = [t.get_text() for t in ax_wd_day.get_xticklabels() if t.get_text()]
     assert "Mon" in day_labels and "Sun" in day_labels, day_labels

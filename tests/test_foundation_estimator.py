@@ -397,11 +397,19 @@ def test_deweather_returns_expectation_over_resampled_weather(met_frame, make_es
     est = make_estimator(context_length=512, prediction_length=96)
     small = met_frame.iloc[:800]
     out = est.deweather(small, "value", met_features=["ws", "blh"], n_samples=2, random_state=0)
-    assert list(out.columns) == ["observed", "dew_p10", "dew_p50", "dew_p90"]
+    assert list(out.columns) == ["observed", "dew_mean", "dew_p10", "dew_p50", "dew_p90"]
     assert len(out) == len(small)
-    assert np.isfinite(out["dew_p50"]).all()
-    # the seeded context region is passed through unchanged
-    assert out["dew_p50"].iloc[:512].to_numpy() == pytest.approx(small["value"].to_numpy()[:512])
+    # the head is backcast, not copied: every row is a projection
+    assert np.isfinite(out[["dew_mean", "dew_p10", "dew_p50", "dew_p90"]]).all().all()
+    assert out.attrs["seeded_rows"] == 0
+    assert not np.allclose(out["dew_p50"].iloc[:512], small["value"].iloc[:512])
+    assert (out["dew_p10"] <= out["dew_p90"] + 1e-6).all()
+    seeded = est.deweather(
+        small, "value", met_features=["ws", "blh"], n_samples=2, random_state=0, head="observed"
+    )
+    # only the first min_context rows (one week by default) are left to the head
+    assert seeded.attrs["seeded_rows"] == 168
+    assert seeded["dew_p50"].iloc[:168].to_numpy() == pytest.approx(small["value"].to_numpy()[:168])
 
 
 @needs_chronos
@@ -500,10 +508,17 @@ def _gappy_frame(gap: tuple[int, int] = (100, 250), n: int = 400) -> pd.DataFram
     return pd.DataFrame({"value": value, "ws": 1.0 + t / n}, index=idx)
 
 
-def _sparse_blocks(value: np.ndarray, cover: float = 0.25) -> list[tuple[int, int]]:
-    """Blocks whose context has less than ``cover`` of the target observed."""
+def _sparse_blocks(value: np.ndarray, cover: float = 0.25, burn: int = 0) -> list[tuple[int, int]]:
+    """Blocks whose context has less than ``cover`` of the target observed.
+
+    With a ``burn``-hour burn-in the context ends ``burn`` hours before the block.
+    """
     spans = [(s, min(s + GAP_STEP, len(value))) for s in range(GAP_L, len(value), GAP_STEP)]
-    return [(s, e) for s, e in spans if np.isfinite(value[max(0, s - GAP_L) : s]).mean() < cover]
+    return [
+        (s, e)
+        for s, e in spans
+        if np.isfinite(value[max(0, s - burn - GAP_L) : max(1, s - burn)]).mean() < cover
+    ]
 
 
 def _nan_rows(value: np.ndarray, blocks: list[tuple[int, int]]) -> np.ndarray:
@@ -520,7 +535,7 @@ def test_deweather_leaves_blocks_after_a_long_gap_nan(caplog):
     assert len(sparse) == 5  # the blocks the 150 h gap starves of context
 
     with caplog.at_level("WARNING"):
-        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
 
     expected = _nan_rows(df["value"].to_numpy(), sparse)
     np.testing.assert_array_equal(out["dew_p50"].isna().to_numpy(), expected)
@@ -538,7 +553,7 @@ def test_predict_leaves_blocks_after_a_long_gap_nan():
 def test_rolling_paths_refuse_when_no_block_has_context():
     df = _gappy_frame(gap=(10, 400))
     with pytest.raises(InsufficientContextError, match="nothing can be projected"):
-        _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
     with pytest.raises(InsufficientContextError, match="nothing can be projected"):
         _stub_estimator().predict(df)
 
@@ -546,9 +561,198 @@ def test_rolling_paths_refuse_when_no_block_has_context():
 def test_a_record_without_gaps_skips_nothing(caplog):
     df = _gappy_frame(gap=(0, 0))
     with caplog.at_level("WARNING"):
-        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0)
+        out = _stub_estimator().deweather(df, "value", n_samples=2, random_state=0, burn_in=0)
     assert out["dew_p50"].notna().all()
     assert not [r for r in caplog.records if "left NaN" in r.getMessage()]
+
+
+class _RecordingStub:
+    """A forward pass that keeps its inputs and answers from the future covariate.
+
+    Each draw's median is ``hist mean + 10 * mean(future ws)``. Its quantiles are
+    spread asymmetrically around that, at 0.1/0.5/0.9: -1 and +4. So the draws
+    differ only through the redrawn weather, and the right skew is known.
+    """
+
+    def __init__(self, est: Chronos2Estimator) -> None:
+        self.calls: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] = []
+        self.est = est
+
+    def __call__(self, items, cols, horizon):
+        out = []
+        for hist, past, future in items:
+            self.est._check_context(hist)
+            self.calls.append((hist, past, future))
+            centre = np.nanmean(hist) + 10.0 * future["ws"].to_numpy(dtype=float)
+            out.append(np.stack([centre - 1.0, centre, centre + 4.0]))
+        return np.stack(out)
+
+
+def _recording_estimator() -> tuple[Chronos2Estimator, _RecordingStub]:
+    est = _stub_estimator()
+    stub = _RecordingStub(est)
+    est._forecast_blocks = stub  # type: ignore[method-assign]
+    return est, stub
+
+
+def _met_frame(n: int = 200) -> pd.DataFrame:
+    rng = np.random.default_rng(3)
+    idx = pd.date_range("2024-01-01", periods=n, freq="h")
+    ws = rng.uniform(0.0, 1.0, n)
+    return pd.DataFrame({"value": 20.0 + 10.0 * ws, "ws": ws}, index=idx)
+
+
+def test_deweather_keeps_the_context_meteorology_paired_with_the_target():
+    """Zero-shot Chronos learns the met effect from the context's (y, met) pairs.
+
+    Redrawing the context's meteorology breaks those pairs and hides the effect.
+    On a synthetic series that left a correlation of 0.58 with the driver,
+    against 0.04 when only the block's own meteorology is redrawn.
+    """
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    est.deweather(df, "value", met_features=["ws"], n_samples=3, random_state=0, head="nan")
+    assert stub.calls
+    for _, past, future in stub.calls:
+        np.testing.assert_array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
+        assert not np.array_equal(future["ws"].to_numpy(), df.loc[future.index, "ws"].to_numpy())
+
+    est, stub = _recording_estimator()
+    est.deweather(
+        df,
+        "value",
+        met_features=["ws"],
+        n_samples=3,
+        random_state=0,
+        head="nan",
+        intervene="past_future",
+    )
+    assert any(
+        not np.array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
+        for _, past, _ in stub.calls
+    )
+
+
+def test_deweather_backcasts_the_head_instead_of_copying_it():
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    out = est.deweather(df, "value", met_features=["ws"], n_samples=2, random_state=0)
+    assert out.attrs["seeded_rows"] == 0
+    assert out["dew_mean"].notna().all()
+    # a head block is conditioned on the rows after it, read backwards
+    head_calls = [c for c in stub.calls if c[2].index.max() < df.index[GAP_L]]
+    assert head_calls
+    for hist, past, future in head_calls:
+        assert past.index.min() > future.index.max()
+        assert past.index.is_monotonic_decreasing
+        np.testing.assert_array_equal(hist, df.loc[past.index, "value"].to_numpy())
+    # projections, not copies: the head is pulled towards E[10 * ws'] like the rest
+    assert not np.allclose(out["dew_mean"].iloc[:GAP_L], df["value"].iloc[:GAP_L])
+
+    copied = est.deweather(
+        df, "value", met_features=["ws"], n_samples=2, random_state=0, head="observed"
+    )
+    assert copied.attrs["seeded_rows"] == GAP_L
+    np.testing.assert_array_equal(copied["dew_mean"].iloc[:GAP_L], df["value"].iloc[:GAP_L])
+    blank = est.deweather(df, "value", met_features=["ws"], n_samples=2, random_state=0, head="nan")
+    assert (
+        blank["dew_mean"].iloc[:GAP_L].isna().all() and blank["dew_mean"].iloc[GAP_L:].notna().all()
+    )
+    normet = est.deweather(
+        df, "value", met_features=["ws"], n_samples=2, schema="normet", head="observed"
+    )
+    assert normet.attrs["seeded_rows"] == GAP_L
+
+
+def test_deweather_point_estimate_is_the_mean_and_bands_are_the_weather_mixture():
+    """``normalised`` is E_W'[E[Y | W']]: the mean, not the median, of a skewed law.
+
+    The bands are quantiles of the mixture over the weather draws. Averaging
+    each draw's quantiles (Vincentization) gives a band narrower than the
+    weather spread itself.
+    """
+    df = _met_frame(400)
+    est, _ = _recording_estimator()
+    # No weather redrawn: one draw with quantiles (c-1, c, c+4) at 0.1/0.5/0.9.
+    # Trapezoid inside plus exponential tails gives E[Y] = c + 0.975, and p50 = c.
+    one = est.deweather(df, "value", met_features=[], n_samples=1, head="nan").iloc[GAP_L:]
+    np.testing.assert_allclose(one["dew_mean"] - one["dew_p50"], 0.975, atol=1e-9)
+
+    out = est.deweather(df, "value", met_features=["ws"], n_samples=40, random_state=0, head="nan")
+    tail = out.iloc[GAP_L:]
+    # with 10 * ws' uniform over [0, 10], the mixture p10..p90 spans most of it;
+    # averaging the draws' own p10 and p90 would give their spread, 5.
+    width = (tail["dew_p90"] - tail["dew_p10"]).to_numpy()
+    assert width.mean() > 5.0 + 3.0
+    median = est.deweather(
+        df,
+        "value",
+        met_features=["ws"],
+        n_samples=40,
+        random_state=0,
+        head="nan",
+        schema="normet",
+        point_estimate="median",
+    )
+    np.testing.assert_allclose(median["normalised"].iloc[GAP_L:], tail["dew_p50"])
+    mean = est.deweather(
+        df, "value", met_features=["ws"], n_samples=40, random_state=0, head="nan", schema="normet"
+    )
+    np.testing.assert_allclose(mean["normalised"].iloc[GAP_L:], tail["dew_mean"])
+
+
+def test_deweather_burn_in_moves_the_context_end_back_and_drops_the_burn_in_hours():
+    """With a burn-in the block starts from a state the redrawn weather made, not the real one."""
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    out = est.deweather(
+        df, "value", met_features=["ws"], n_samples=2, random_state=0, head="nan", burn_in=6
+    )
+    assert stub.calls
+    for hist, past, future in stub.calls:
+        # the context stops 6 h before the block; those 6 h are forecast, with redrawn weather
+        assert len(future) > 6  # each block carries its 6 burn-in hours
+        assert past.index.max() < future.index.min()
+        np.testing.assert_array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
+    first = stub.calls[0]
+    assert (
+        first[2].index.min() == df.index[GAP_L - 6] and first[1].index.max() == df.index[GAP_L - 7]
+    )
+    assert out["dew_mean"].iloc[GAP_L:].notna().all() and len(out) == len(df)
+    with pytest.raises(ValueError, match="burn_in"):
+        est.deweather(df, "value", met_features=["ws"], n_samples=2, burn_in=GAP_L)
+
+
+def test_deweather_min_context_projects_the_early_rows_forwards():
+    """Only the first min_context rows are left to the head; later ones use the history they have."""
+    df = _met_frame()
+    est, stub = _recording_estimator()
+    out = est.deweather(
+        df,
+        "value",
+        met_features=["ws"],
+        n_samples=2,
+        random_state=0,
+        burn_in=0,
+        min_context=12,
+        head="nan",
+    )
+    starts = sorted(c[2].index.min() for c in stub.calls)
+    assert starts[0] == df.index[12]  # the first forward block starts at min_context
+    first = min(stub.calls, key=lambda c: c[2].index.min())
+    assert len(first[1]) == 12  # from the 12 h of history it has, not GAP_L
+    assert out["dew_mean"].iloc[:12].isna().all() and out["dew_mean"].iloc[12:].notna().all()
+    for bad in (0, GAP_L + 1):
+        with pytest.raises(ValueError, match="min_context"):
+            est.deweather(df, "value", met_features=["ws"], n_samples=2, min_context=bad)
+
+
+def test_deweather_rejects_unknown_options():
+    df = _met_frame()
+    est, _ = _recording_estimator()
+    for kw in ({"intervene": "past"}, {"head": "copy"}, {"point_estimate": "mode"}):
+        with pytest.raises(ValueError):
+            est.deweather(df, "value", met_features=["ws"], n_samples=2, **kw)
 
 
 def test_zero_shot_decomposition_survives_a_long_gap():
@@ -568,7 +772,10 @@ def test_zero_shot_decomposition_survives_a_long_gap():
         n_samples=2,
     )
 
-    expected = _nan_rows(df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy()))
+    # decompose runs deweather with its default burn-in: min(24, context_length // 4)
+    expected = _nan_rows(
+        df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy(), burn=GAP_L // 4)
+    )
     np.testing.assert_array_equal(res["emi_total"].isna().to_numpy(), expected)
     ok = ~expected & res["observed"].notna().to_numpy()
     np.testing.assert_allclose(
@@ -594,7 +801,10 @@ def test_zero_shot_ranking_survives_a_gap_at_the_end_of_the_record():
         n_samples=2,
     )
 
-    expected = _nan_rows(df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy()))
+    # decompose runs deweather with its default burn-in: min(24, context_length // 4)
+    expected = _nan_rows(
+        df["value"].to_numpy(), _sparse_blocks(df["value"].to_numpy(), burn=GAP_L // 4)
+    )
     np.testing.assert_array_equal(res["emi_total"].isna().to_numpy(), expected)
     ok = ~expected & res["observed"].notna().to_numpy()
     np.testing.assert_allclose(
@@ -637,7 +847,17 @@ def test_deweather_with_a_long_gap_on_the_real_model(met_frame, make_estimator):
     frame = met_frame.iloc[:900].copy()
     frame.loc[frame.index[400:700], "value"] = np.nan
 
-    out = est.deweather(frame, "value", met_features=["ws", "blh"], n_samples=2, random_state=0)
+    # burn_in=0 and min_context=context_length: the starved blocks are the ones whose
+    # unshifted full-length context is sparse
+    out = est.deweather(
+        frame,
+        "value",
+        met_features=["ws", "blh"],
+        n_samples=2,
+        random_state=0,
+        burn_in=0,
+        min_context=256,
+    )
 
     value = frame["value"].to_numpy()
     spans = [(s, min(s + 48, len(value))) for s in range(256, len(value), 48)]
@@ -993,8 +1213,9 @@ def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipel
     assert out.index.name == "date"
     assert len(out) == n
     assert out["normalised"].notna().all()
-    # The leading context is seeded with observations, and the tail is not.
-    assert np.allclose(out["normalised"][:512], out["observed"][:512])
+    # The leading context is backcast rather than copied: no row is a seed.
+    assert out.attrs.get("seeded_rows", 0) == 0
+    assert not np.allclose(out["normalised"][:512], out["observed"][:512])
     assert not np.allclose(out["normalised"][512:], out["observed"][512:])
     assert "set" in df_prep.columns
 
@@ -1031,8 +1252,7 @@ def test_do_all_zero_shot_log_transform_back_transforms(chronos2_pipeline):
     # The result is in the original units: observed is exactly the input.
     assert np.allclose(out["observed"], pm)
     assert (out["normalised"] >= 0).all()
-    # The seeded context is an exact expm1(log1p(x)) round-trip.
-    assert np.allclose(out["normalised"][:512], out["observed"][:512])
+    assert out["normalised"].notna().all()  # the backcast head comes back through expm1 too
 
 
 @needs_chronos
@@ -1144,7 +1364,7 @@ def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(chronos2_p
 
     assert {"t2m", "blh"} <= set(df_prep.columns)
     assert {"observed", "normalised"} <= set(out.columns)
-    assert np.allclose(out["normalised"][:512], out["observed"][:512])
+    assert not np.allclose(out["normalised"][:512], out["observed"][:512])
     assert not np.allclose(out["normalised"][512:], out["observed"][512:])
 
 

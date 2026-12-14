@@ -400,3 +400,13 @@ class TestTracerRatioNormalisation:
             "normalise_tracer_ratio",
         ):
             assert hasattr(normet, name)
+
+
+def test_a_per_year_trend_needs_a_time_axis():
+    """On an undated index the per-step slope was returned and reported per year."""
+    from normet.analysis.mediation import _safe_theil_sen_per_year
+
+    y = np.arange(40, dtype=float)
+    dated = pd.Series(y, index=pd.date_range("2020-01-01", periods=40, freq="D"))
+    assert _safe_theil_sen_per_year(dated) == pytest.approx(365.25)
+    assert np.isnan(_safe_theil_sen_per_year(pd.Series(y)))

@@ -604,18 +604,24 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
     noise_df = pd.DataFrame(noise_rows, columns=["date", "ID", "value"])
     noise_donors = [f"D{j}" for j in range(40)]
 
-    legacy_r2 = scm_diagnostics(
-        scm(
-            noise_df,
-            date_col="date",
-            unit_col="ID",
-            outcome_col="value",
-            treated_unit="T",
+    def scm_r2(**kw):
+        return scm_diagnostics(
+            scm(
+                noise_df,
+                date_col="date",
+                unit_col="ID",
+                outcome_col="value",
+                treated_unit="T",
+                cutoff_date="2021-01-01",
+                donors=noise_donors,
+                **kw,
+            ),
             cutoff_date="2021-01-01",
-            donors=noise_donors,
-        ),
-        cutoff_date="2021-01-01",
-    )["pre_r2"]
+        )["pre_r2"]
+
+    # In sample, scm's ridge copies each pre-period period from its own feature column;
+    # its default held-out blocks predict each from the other blocks' columns.
+    legacy_r2, scm_r2_held_out = scm_r2(pre_fit="in_sample"), scm_r2()
     ascm_r2 = scm_diagnostics(
         scm_ascm(
             noise_df,
@@ -629,6 +635,7 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
         cutoff_date="2021-01-01",
     )["pre_r2"]
     assert legacy_r2 > 0.9
+    assert scm_r2_held_out < 0.7
     assert ascm_r2 < 0.7
 
     # Level-shifted treated unit outside convex hull (+50) -> demean=True recovers +10 shock
@@ -888,6 +895,150 @@ def test_conformal_inference_sdid_treats_none_zeta_omega_as_auto(scm_panel):
     assert explicit["p_value"] == pytest.approx(absent["p_value"], rel=1e-12)
 
 
+def _exact_combination_panel() -> tuple[pd.DataFrame, str]:
+    # The treated path is an intercept plus a convex combination of two donors, with
+    # no noise of its own: sdid's model of the path holds exactly.
+    rng = np.random.default_rng(3)
+    T, J = 240, 8
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 60), np.cumsum(rng.normal(0, 0.3, T))])
+    Y = 20 + rng.normal(0, 3, J) + f @ rng.uniform(0.2, 2.0, (J, 2)).T
+    Y = Y + rng.normal(0, 0.3, (T, J))
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": 3.0 + 0.6 * Y[:, 0] + 0.4 * Y[:, 1]}
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    )
+    return df, str(dates[180].date())
+
+
+def test_conformal_inference_sdid_refit_reaches_the_donor_combination():
+    # sdid's ridge (T * zeta_omega^2) grows with T as the residual sum does, so a refit
+    # under it stops short of the combination and leaves factor path in the residuals:
+    # the old interval was 0.61 wide here. Unpenalised, the refit at the truth is exact
+    # and the interval is the truth.
+    df, cut = _exact_combination_panel()
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=cut,
+        scm_backend="sdid",
+        grid_points=21,
+        pointwise=False,
+    )
+    assert out["p_value"] > 0.05
+    assert out["low"] <= 0.0 <= out["high"]
+    assert out["high"] - out["low"] < 0.05
+
+
+def test_conformal_inference_interval_holds_an_unrejected_null():
+    # The accepted set can be narrower than the grid step. The tested null is then a
+    # grid point of its own, so the interval and the p-value never disagree about it.
+    df, cut = _exact_combination_panel()
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=cut,
+        scm_backend="sdid",
+        grid_points=9,
+        pointwise=False,
+    )
+    assert out["p_value"] > 0.05
+    assert out["low"] <= 0.0 <= out["high"]
+
+
+def test_conformal_inference_mcnnm_band_is_the_treated_units_noise():
+    # MC-NNM's CV lambda is set to predict missing cells. With the treated path observed
+    # under each null it sat below the noise's singular values, and the refit residual
+    # was lambda * (U V')_treated: 0.82 of the noise quantile here. The refit is now
+    # the model at the noise-floor rank without shrinkage, so the pointwise band's
+    # half-width is the treated unit's own noise quantile.
+    rng = np.random.default_rng(5)
+    T, J = 300, 15
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 90), np.cos(2 * np.pi * t / 37)])
+    lam = rng.uniform(0.5, 2.0, (J + 1, 2))
+    level = rng.normal(0, 5, J + 1)
+    noise = rng.normal(0, 1.0, (T, J + 1))
+    Y = 30 + level + f @ lam.T + noise
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": Y[:, J]}
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    )
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(dates[225].date()),
+        scm_backend="mcnnm",
+        grid_points=9,
+    )
+    e = np.abs(noise[:, J])
+    q_noise = float(np.quantile(e, min(1.0, np.ceil(0.95 * (e.size + 1)) / e.size)))
+    band = out["pointwise"]
+    half = float(((band["upper"] - band["lower"]) / 2).iloc[0])
+    assert 0.9 < half / q_noise < 1.1
+    assert out["low"] <= 0.0 <= out["high"]
+
+
+def test_conformal_inference_mcnnm_refit_takes_missing_cells():
+    # Donor gaps are filled by hard impute at the noise-floor rank. Treated gaps
+    # stay out of the regression and out of the permuted residuals.
+    rng = np.random.default_rng(8)
+    T, J = 260, 10
+    t = np.arange(T)
+    f = np.column_stack([np.sin(2 * np.pi * t / 70), np.cos(2 * np.pi * t / 29)])
+    Y = 25 + rng.normal(0, 4, J + 1) + f @ rng.uniform(0.5, 2.0, (J + 1, 2)).T
+    Y = Y + rng.normal(0, 1.0, (T, J + 1))
+    Y[rng.choice(T, 15, replace=False), 2] = np.nan
+    Y[rng.choice(T, 10, replace=False), J] = np.nan
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": Y[:, J]}
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    ).dropna(subset=["value"])
+    out = conformal_inference(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(dates[200].date()),
+        scm_backend="mcnnm",
+        grid_points=9,
+        pointwise=False,
+    )
+    assert np.isfinite(out["low"]) and np.isfinite(out["high"])
+    assert out["low"] < out["high"]
+    assert 0.0 < out["p_value"] <= 1.0
+
+
+def test_conformal_effect_interval_reads_holdout_pre_effects():
+    # A synthetic frame with held-out pre-period effects (mcnnm, pre_holdout=True)
+    # takes its level-calibration error from them, not from the in-sample fit.
+    rng = np.random.default_rng(2)
+    dates = pd.date_range("2023-01-01", periods=300, freq="D")
+    eff = rng.normal(0, 1, 300)
+    eff[:200] *= 0.3  # the fit passes close to the pre-period cells
+    frame = pd.DataFrame({"observed": eff, "synthetic": 0.0, "effect": eff}, index=dates)
+    plain = conformal_effect_interval(frame, str(dates[200].date()))
+    frame["effect_holdout"] = np.where(np.arange(300) < 200, rng.normal(0, 1, 300), np.nan)
+    held = conformal_effect_interval(frame, str(dates[200].date()))
+    assert held["high"] - held["low"] > plain["high"] - plain["low"]
+
+
 def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     res = scm_ascm(
         scm_panel,
@@ -920,6 +1071,29 @@ def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     ax = plot_honest_did(hd_rm)
     plt.close(ax.figure)
     assert ax.get_ylabel() == "ATT bound"
+
+
+@pytest.mark.parametrize("effect", [0.0, 1.0])
+def test_smoothness_bounds_carry_the_pre_period_line_on_from_where_it_ends(effect):
+    """A gap that only follows its pre-period line is no effect at M = 0.
+
+    The line was extrapolated from zero at the cutoff, so a pre-trend centred
+    mid-period read as an effect of slope * (n_pre - 1) / 2 (~3 here) and the
+    robust interval excluded the true zero.
+    """
+    rng = np.random.default_rng(3)
+    n_pre, n_post, slope = 60, 12, 0.1
+    idx = pd.date_range("2020-01-01", periods=n_pre + n_post, freq="D")
+    t = np.arange(n_pre + n_post, dtype=float)
+    gap = slope * (t - (n_pre - 1) / 2.0) + rng.normal(0.0, 0.05, t.size)
+    gap[n_pre:] += effect
+    synth = pd.DataFrame({"observed": 10.0 + gap, "synthetic": 10.0}, index=idx)
+
+    row = honest_did_bounds(synth, str(idx[n_pre].date()), method="smoothness", m_grid=[0.0])
+    m0 = row.table.iloc[0]
+    assert m0["id_low"] == pytest.approx(effect, abs=0.1)
+    assert m0["ci_low"] <= effect <= m0["ci_high"]
+    assert row.pre_slope == pytest.approx(slope, rel=0.02)
 
 
 # ---------------------------------------------------------------------------
@@ -1145,11 +1319,17 @@ def test_harmonic_counterfactual_val_split_auto_cv_covariates_and_block_bootstra
 # Conformal effect interval: calibration and effect-size invariance
 # ---------------------------------------------------------------------------
 def _iid_effect_frame(reps_seed: int, n_pre: int, n_post: int) -> tuple[pd.DataFrame, str]:
-    """One i.i.d. N(0, 1) effect path with a true ATT of zero."""
+    """One effect path of i.i.d. N(0, 1) errors with a true ATT of zero.
+
+    Like every backend's output, the counterfactual's level is calibrated on the
+    pre period, so the effect is the error less its pre-period mean, and the
+    ATT's error variance is ``1/n_post + 1/n_pre``.
+    """
     rng = np.random.default_rng(reps_seed)
     n = n_pre + n_post
     idx = pd.date_range("2020-01-01", periods=n, freq="D")
     eff = rng.normal(0.0, 1.0, n)
+    eff -= eff[:n_pre].mean()
     frame = pd.DataFrame({"observed": np.zeros(n), "synthetic": -eff, "effect": eff}, index=idx)
     return frame, idx[n_pre].strftime("%Y-%m-%d")
 
@@ -1180,8 +1360,8 @@ def test_conformal_effect_interval_is_calibrated_on_iid_null_panels():
         # the p-value must be consistent with the interval: calling a true null
         # significant must happen about 5 % of the time, not 15 %
         assert abs(accepted / reps - coverage) <= 0.06, (n_pre, n_post, accepted / reps)
-        # and the width must sit near the exact 2 * 1.96 / sqrt(n_post)
-        exact = 2.0 * 1.96 / np.sqrt(n_post)
+        # and the width must sit near the exact 2 * 1.96 * sqrt(1/n_post + 1/n_pre)
+        exact = 2.0 * 1.96 * np.sqrt(1.0 / n_post + 1.0 / n_pre)
         assert 0.85 * exact <= float(np.mean(widths)) <= 1.35 * exact, (
             n_pre,
             n_post,
@@ -1448,3 +1628,136 @@ def test_run_scm_jepa_backend_deweathers_in_latent_space():
         run_scm(**common, scm_backend="jepa")
     with pytest.raises(ValueError, match="not in df"):
         run_scm(**common, scm_backend="jepa", met_cols=["temp", "humidity"])
+
+
+def _ar1(n: int, T: int, phi: float, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    e = rng.normal(size=(n, T))
+    x = np.empty((n, T))
+    x[:, 0] = e[:, 0] / np.sqrt(1.0 - phi * phi)
+    for t in range(1, T):
+        x[:, t] = phi * x[:, t - 1] + e[:, t]
+    return x
+
+
+@pytest.mark.parametrize(("statistic", "q"), [("mean", 1.0), ("lp", 2.0)])
+def test_circular_pvalues_match_the_library_pvalue(statistic, q):
+    from normet.causal.inference import _circular_pvalues, _stat_value, _stat_values_2d
+
+    rng = np.random.default_rng(0)
+    T, n_post = 300, 70
+    post_pos = np.arange(T - n_post, T)
+    for trial in range(10):
+        u = rng.normal(size=T).cumsum() * 0.1 + rng.normal(size=T)
+        u[rng.choice(T, 15, replace=False)] = np.nan
+        shifts = (
+            np.arange(T)
+            if trial % 2
+            else np.concatenate([[0], rng.choice(np.arange(1, T), 99, replace=False)])
+        )
+        u2 = np.concatenate([u, u])
+        S = _stat_values_2d(u2[post_pos[None, :] + shifts[:, None]], statistic, q)
+        s_obs = _stat_value(u[post_pos], statistic, q)
+        ref = float(np.mean(S[np.isfinite(S)] >= s_obs - 1e-12))
+        got = _circular_pvalues(u[None, :], post_pos, shifts, statistic, q)[0]
+        assert got == pytest.approx(ref, abs=1e-12)
+
+
+def test_ar_sieve_recovers_the_process_and_stays_stationary():
+    from normet.causal.inference import _ar_sieve
+
+    fit = _ar_sieve(_ar1(1, 4000, 0.8, 1)[0])
+    assert fit is not None and abs(fit[0][0] - 0.8) < 0.05
+    assert _ar_sieve(np.random.default_rng(2).normal(size=20)) is None  # too short
+    walk = np.random.default_rng(3).normal(size=500).cumsum()
+    b, _ = _ar_sieve(walk)
+    assert b.size == 1 and b[0] <= 0.99  # a unit root falls back to a stationary AR(1)
+
+
+def test_calibrated_level_falls_on_persistent_noise_only():
+    # The circular test rejects AR(1) noise with phi = 0.95 on 200 periods (50 after
+    # the cutoff) at about 0.08 for a nominal 0.05: the calibrated level falls below
+    # 0.05 there, and stays near it on white noise.
+    from normet.causal.inference import _calibrated_pvalue_map
+
+    T, n_post = 200, 50
+    post_pos, shifts = np.arange(T - n_post, T), np.arange(T)
+
+    def level(u: np.ndarray, seed: int) -> float:
+        out = _calibrated_pvalue_map(
+            u, post_pos, shifts, "mean", 1.0, 2000, np.random.default_rng(seed)
+        )
+        assert out is not None
+        p_sims = out[0]
+        return float(p_sims[int(np.floor(0.05 * p_sims.size)) - 1])
+
+    persistent = [level(u, i) for i, u in enumerate(_ar1(6, T, 0.95, 4))]
+    white = [level(u, i) for i, u in enumerate(np.random.default_rng(5).normal(size=(6, T)))]
+    assert np.median(persistent) < 0.04
+    assert 0.035 < np.median(white) < 0.065
+
+
+def test_conformal_inference_reports_the_calibrated_and_raw_pvalues(scm_panel):
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-05-01",
+        scm_backend="ascm",
+        grid_points=9,
+        pointwise=False,
+    )
+    cal = conformal_inference(scm_panel, **kw)
+    raw = conformal_inference(scm_panel, **kw, calibrate=False)
+    assert raw["calibration"] is None
+    assert raw["p_value"] == raw["p_value_raw"]
+    assert cal["p_value_raw"] == pytest.approx(raw["p_value_raw"])
+    assert cal["calibration"] is not None and len(cal["calibration"]["ar_coef"]) >= 1
+    assert {"tau", "p_value", "p_value_raw"} <= set(cal["grid"].columns)
+    assert cal["low"] <= cal["att"] <= cal["high"]
+
+
+def test_scm_ascm_default_is_invariant_to_the_treated_units_level(scm_panel):
+    # De-meaned by default: a constant added to the treated unit is carried by the
+    # intercept and leaves the effect as it was; the raw fit's simplex weights
+    # cannot reach a level above every donor's.
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-05-01",
+        donors=DONORS,
+    )
+    shifted = scm_panel.assign(
+        value=scm_panel["value"].where(scm_panel["ID"] != "T", scm_panel["value"] + 50.0)
+    )
+    base = scm_ascm(scm_panel, **kw)["synthetic"]["effect"]
+    moved = scm_ascm(shifted, **kw)["synthetic"]["effect"]
+    np.testing.assert_allclose(moved, base, atol=1e-6)
+    raw = scm_ascm(shifted, **kw, demean=False)["synthetic"]["effect"]
+    assert float(np.abs(raw - base).max()) > 1.0
+
+
+def test_honest_did_at_m_zero_is_the_atts_confidence_interval():
+    # With no allowance for a trend violation the bound is the ATT's plain interval,
+    # and it carries conformal_effect_interval's error: the post-period noise and
+    # the pre-period level, each from its cosine long-run variance, Welch dof.
+    rng = np.random.default_rng(4)
+    n = 300
+    e = np.empty(n)
+    e[0] = rng.normal()
+    for t in range(1, n):
+        e[t] = 0.7 * e[t - 1] + rng.normal()
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    frame = pd.DataFrame({"observed": e, "synthetic": 0.0, "effect": e}, index=dates)
+    cutoff = str(dates[220].date())
+    cei = conformal_effect_interval(frame, cutoff)
+    hd = honest_did_bounds(frame, cutoff, method="relative_magnitude", m_grid=[0.0])
+    row = hd.table.iloc[0]
+    assert row["ci_low"] == pytest.approx(cei["low"])
+    assert row["ci_high"] == pytest.approx(cei["high"])
+    # the former Newey-West error of the post mean alone, kept behind maxlags, is narrower
+    old = honest_did_bounds(frame, cutoff, m_grid=[0.0], maxlags=4).table.iloc[0]
+    assert old["ci_high"] - old["ci_low"] < row["ci_high"] - row["ci_low"]

@@ -15,7 +15,9 @@ _MARK = re.compile(r"\{([ns])(\d+)\}")
 _SPACE = re.compile(r"\s+")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MONTH_ALT = "|".join(_MONTHS)
-_DATE = re.compile(rf"(?:(\d{{4}})-)?({_MONTH_ALT})(?:-(\d{{1,2}}))?( \d{{1,2}}:\d{{2}}(?::\d{{2}}))?")
+_DATE = re.compile(
+    rf"(?:(\d{{4}})-)?({_MONTH_ALT})(?:-(\d{{1,2}}))?( \d{{1,2}}:\d{{2}}(?::\d{{2}}))?"
+)
 _DAY_FIRST = re.compile(rf"(?:(\d{{1,2}}:\d{{2}}) )?(?:(\d{{1,2}}) )?({_MONTH_ALT})(?: (\d{{4}}))?")
 _WORDLIKE = r"(?:\w|\{[ns]\d+\})"
 _COUNTED = re.compile(r"( )([a-z]{3,})(?![\w{])")
@@ -26,16 +28,27 @@ TAG_SPLIT = re.compile(r"(<!--.*?-->|<[^>]*>)", re.S)
 NOT_PROSE = ("script", "style", "pre", "code")
 _FONTS = {
     "zh": (
-        "Hiragino Sans GB", "PingFang SC", "STHeiti", "Heiti SC",
-        "Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Noto Sans SC",
-        "Source Han Sans SC", "WenQuanYi Zen Hei", "Arial Unicode MS",
+        "Hiragino Sans GB",
+        "PingFang SC",
+        "STHeiti",
+        "Heiti SC",
+        "Microsoft YaHei",
+        "SimHei",
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "WenQuanYi Zen Hei",
+        "Arial Unicode MS",
     )
 }
 
 _Pat = re.Pattern[str]
 Catalogue = tuple[
-    dict[str, str], Sequence[tuple[_Pat, str]], Sequence[tuple[_Pat, _Pat, str]],
-    tuple[str, ...] | None, dict[str, str],
+    dict[str, str],
+    Sequence[tuple[_Pat, str]],
+    Sequence[tuple[_Pat, _Pat, str]],
+    tuple[str, ...] | None,
+    dict[str, str],
 ]
 
 
@@ -100,7 +113,11 @@ def build_catalogue(
             exact[en] = tr
     patterns.sort(key=lambda p: -p[0])
     phrases = [
-        (_compile(_SPACE.sub(" ", en), whole=False, sentences=sentences), _compile(_SPACE.sub(" ", en), sentences=sentences), tr)
+        (
+            _compile(_SPACE.sub(" ", en), whole=False, sentences=sentences),
+            _compile(_SPACE.sub(" ", en), sentences=sentences),
+            tr,
+        )
         for en, tr in (inner or {}).items()
     ]
     return exact, [(p, tr) for _, p, tr in patterns], phrases, date_parts, dict(slots or {})
@@ -116,11 +133,17 @@ def _phrases(text: str, cat: Catalogue) -> str:
     if all(w is not None for w in words):
         return " × ".join(w for w in words if w is not None)
     for pattern, _, tr in cat[2]:
-        text = pattern.sub(lambda m, t=tr: t.format(**m.groupdict()), text)
+
+        def fill(m: re.Match[str], t: str = tr) -> str:
+            return t.format(**m.groupdict())
+
+        text = pattern.sub(fill, text)
     return text
 
 
-def _fmt_date(year: str | None, month: str, day: str | None, time: str, date: tuple[str, ...]) -> str:
+def _fmt_date(
+    year: str | None, month: str, day: str | None, time: str, date: tuple[str, ...]
+) -> str:
     return (
         (date[0].format(int(year)) if year else "")
         + date[1].format(_MONTHS.index(month) + 1)
@@ -140,7 +163,9 @@ def translate(text: str, lang: str, catalogue: Catalogue | None = None) -> str |
         return exact[key]
     for pattern, tr in patterns:
         if m := pattern.fullmatch(key):
-            return tr.format(**{k: (_phrases(v, cat) if k[0] == "s" else v) for k, v in m.groupdict().items()})
+            return tr.format(
+                **{k: (_phrases(v, cat) if k[0] == "s" else v) for k, v in m.groupdict().items()}
+            )
     for _, whole, tr in inner:
         if m := whole.fullmatch(key):
             return tr.format(**m.groupdict())
@@ -160,7 +185,9 @@ def _catalogue(lang: str) -> Catalogue:
     from ..gui import ui_zh
     from ..reporting.report import _REPORT_ZH
 
-    return build_catalogue({**ui_zh.TEXTS, **_REPORT_ZH}, {**ui_zh.INNER}, ui_zh.DATE_PARTS, sentences=False)
+    return build_catalogue(
+        {**ui_zh.TEXTS, **_REPORT_ZH}, {**ui_zh.INNER}, ui_zh.DATE_PARTS, sentences=False
+    )
 
 
 @cache
@@ -227,7 +254,11 @@ def localize_html(page: str, lang: str, catalogue: Catalogue | None = None) -> s
                     if re.search(r"\blang=", piece)
                     else f'{piece[:5]} lang="{code}"{piece[5:]}'
                 )
-        elif skip <= 0 and piece.strip() and (tr := translate(_html.unescape(piece), lang, catalogue)) is not None:
+        elif (
+            skip <= 0
+            and piece.strip()
+            and (tr := translate(_html.unescape(piece), lang, catalogue)) is not None
+        ):
             lead = piece[: len(piece) - len(piece.lstrip())]
             trail = piece[len(piece.rstrip()) :]
             pieces[i] = lead + _html.escape(tr, quote=False) + trail
@@ -314,7 +345,10 @@ def localize_figure(fig: Any, lang: str) -> None:
             fallback(t)
     for ax in fig.axes:
         for axis in (ax.xaxis, ax.yaxis):
-            for get, put in ((axis.get_major_formatter, axis.set_major_formatter), (axis.get_minor_formatter, axis.set_minor_formatter)):
+            for get, put in (
+                (axis.get_major_formatter, axis.set_major_formatter),
+                (axis.get_minor_formatter, axis.set_minor_formatter),
+            ):
                 if not isinstance(get(), translating):
                     put(translating(get(), lang))
             labels = axis.get_ticklabels(which="both")

@@ -73,17 +73,32 @@ def ox_conservation_error(
     o3_mass = species["O3_normalised"].to_numpy(dtype=float)
     no2_mass = species["NO2_normalised"].to_numpy(dtype=float)
     o3_moles, no2_moles = o3_mass / mw["O3"], no2_mass / mw["NO2"]
-    no_moles = species["NO_normalised"].to_numpy(dtype=float) / mw["NO"] if "NO_normalised" in species.columns else None
+    no_moles = (
+        species["NO_normalised"].to_numpy(dtype=float) / mw["NO"]
+        if "NO_normalised" in species.columns
+        else None
+    )
 
     residuals: list[np.ndarray] = []
     if "Ox_normalised" in species.columns:
-        residuals.append((species["Ox_normalised"].to_numpy(dtype=float) - (o3_mass + no2_mass)) / mw["O3"])
+        residuals.append(
+            (species["Ox_normalised"].to_numpy(dtype=float) - (o3_mass + no2_mass)) / mw["O3"]
+        )
     if "NOx_normalised" in species.columns and no_moles is not None:
-        residuals.append((species["NOx_normalised"].to_numpy(dtype=float) - (no2_mass + species["NO_normalised"].to_numpy(dtype=float))) / mw["NO2"])
+        residuals.append(
+            (
+                species["NOx_normalised"].to_numpy(dtype=float)
+                - (no2_mass + species["NO_normalised"].to_numpy(dtype=float))
+            )
+            / mw["NO2"]
+        )
     if ox_mol is not None:
         residuals.append(o3_moles + no2_moles - np.asarray(ox_mol, dtype=float))
     if nox_mol is not None:
-        residuals.append((no2_moles if no_moles is None else no2_moles + no_moles) - np.asarray(nox_mol, dtype=float))
+        residuals.append(
+            (no2_moles if no_moles is None else no2_moles + no_moles)
+            - np.asarray(nox_mol, dtype=float)
+        )
 
     worst = np.nan
     for residual in residuals:
@@ -106,26 +121,57 @@ class RegimeConditionedResult:
 
 
 def _deweather_series(
-    df: pd.DataFrame, target_col: str, *, covariates: list[str], variables_resample: list[str] | None, method: str,
-    backend: str, model_config: dict[str, Any] | None, cutoff_days: float, n_splits: int, embargo: int, n_samples: int,
-    log_transform: bool, use_paired: bool, seed: int, n_cores: int | None, verbose: bool,
-    icn_estimator: Any = None, icn_design: Any = None, icn_pipeline: Any = None,
+    df: pd.DataFrame,
+    target_col: str,
+    *,
+    covariates: list[str],
+    variables_resample: list[str] | None,
+    method: str,
+    backend: str,
+    model_config: dict[str, Any] | None,
+    cutoff_days: float,
+    n_splits: int,
+    embargo: int,
+    n_samples: int,
+    log_transform: bool,
+    use_paired: bool,
+    seed: int,
+    n_cores: int | None,
+    verbose: bool,
+    icn_estimator: Any = None,
+    icn_design: Any = None,
+    icn_pipeline: Any = None,
 ) -> tuple[pd.DataFrame, pd.Series]:
     """Deweather one scalar column and return ``(result_df, aligned_estimate_series)``."""
     if method == "icn":
         from ..foundation import ChronosEstimator, ICNDesign, normalise_in_context, to_indexed_frame
 
-        keep_cols = list(dict.fromkeys([c for c in ("date", target_col, *covariates) if c in df.columns]))
+        keep_cols = list(
+            dict.fromkeys([c for c in ("date", target_col, *covariates) if c in df.columns])
+        )
         indexed = to_indexed_frame(df[keep_cols])
-        est = icn_estimator if icn_estimator is not None else ChronosEstimator(met_covariates=covariates)
+        est = (
+            icn_estimator
+            if icn_estimator is not None
+            else ChronosEstimator(met_covariates=covariates)
+        )
         if icn_design is not None:
             design = icn_design
         else:
-            min_ctx = min(336, max(48, len(indexed) // 4)) if len(indexed) <= int(getattr(est, "context_length", 2048)) + 336 else None
+            min_ctx = (
+                min(336, max(48, len(indexed) // 4))
+                if len(indexed) <= int(getattr(est, "context_length", 2048)) + 336
+                else None
+            )
             design = ICNDesign.v1(log_transform=bool(log_transform), seed=seed, min_context=min_ctx)
         icn_res = normalise_in_context(
-            est, indexed, target_col, design=design, pipeline=icn_pipeline,
-            met_features=list(variables_resample) if variables_resample is not None else None, schema="normet",
+            est,
+            indexed,
+            target_col,
+            design=design,
+            pipeline=icn_pipeline,
+            met_features=list(variables_resample) if variables_resample is not None else None,
+            schema="normet",
         )
         res = icn_res.to_normet_frame("level", include_factual=True)
         res["paired"] = icn_res.paired.reindex(res.index).to_numpy(dtype=float)
@@ -139,39 +185,87 @@ def _deweather_series(
         res = wm.normalise(df, paired=bool(use_paired), method="auto").to_normet_frame(target_col)
     elif method in ("dml", "crossfit"):
         common: dict[str, Any] = {
-            "target": target_col, "covariates": covariates, "variables_resample": variables_resample,
-            "backend": backend, "model_config": model_config, "n_splits": n_splits, "embargo": embargo,
-            "paired": "log_ratio" if log_transform else "additive", "n_samples": n_samples,
-            "log_transform": log_transform, "sampling": "balanced", "seed": seed, "n_cores": n_cores, "verbose": verbose,
+            "target": target_col,
+            "covariates": covariates,
+            "variables_resample": variables_resample,
+            "backend": backend,
+            "model_config": model_config,
+            "n_splits": n_splits,
+            "embargo": embargo,
+            "paired": "log_ratio" if log_transform else "additive",
+            "n_samples": n_samples,
+            "log_transform": log_transform,
+            "sampling": "balanced",
+            "seed": seed,
+            "n_cores": n_cores,
+            "verbose": verbose,
         }
-        res = (dml_normalise(df, cutoff_days=cutoff_days, **common) if method == "dml" else crossfit_normalise(df, **common)).normalised
+        res = (
+            dml_normalise(df, cutoff_days=cutoff_days, **common)
+            if method == "dml"
+            else crossfit_normalise(df, **common)
+        ).normalised
     else:
         df_prep, mdl = build_model(
-            df, target=target_col, backend=backend, covariates=covariates, model_config=model_config,
-            seed=seed, n_cores=n_cores, verbose=verbose, log_transform=bool(log_transform),
+            df,
+            target=target_col,
+            backend=backend,
+            covariates=covariates,
+            model_config=model_config,
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
+            log_transform=bool(log_transform),
         )
         res = normalise(
-            df_prep, mdl, covariates=covariates, variables_resample=variables_resample, n_samples=n_samples,
-            paired="log_ratio" if log_transform else True, sampling="balanced", seed=seed, n_cores=n_cores,
-            verbose=verbose, log_transform=bool(log_transform),
+            df_prep,
+            mdl,
+            covariates=covariates,
+            variables_resample=variables_resample,
+            n_samples=n_samples,
+            paired="log_ratio" if log_transform else True,
+            sampling="balanced",
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
+            log_transform=bool(log_transform),
         )
     col = "paired" if (use_paired and "paired" in res.columns) else "normalised"
     return res, res[col].astype(float)
 
 
 def normalise_ox_invariant(
-    df: pd.DataFrame, o3_col: str = "O3", no2_col: str = "NO2", *, no_col: str | None = "NO",
-    covariates: Sequence[str], variables_resample: Sequence[str] | None = None, unit: str = "ug_m3",
-    method: str = "dml", backend: str = "lightgbm", model_config: dict[str, Any] | None = None,
-    cutoff_days: float = 30.0, n_splits: int = 5, embargo: int = _CROSSFIT_DEFAULT_EMBARGO, n_samples: int = 300,
-    log_transform: bool = False, use_paired: bool = True, seed: int = DEFAULT_SEED, n_cores: int | None = None,
-    verbose: bool = False, icn_estimator: Any = None, icn_design: Any = None, icn_pipeline: Any = None,
+    df: pd.DataFrame,
+    o3_col: str = "O3",
+    no2_col: str = "NO2",
+    *,
+    no_col: str | None = "NO",
+    covariates: Sequence[str],
+    variables_resample: Sequence[str] | None = None,
+    unit: str = "ug_m3",
+    method: str = "dml",
+    backend: str = "lightgbm",
+    model_config: dict[str, Any] | None = None,
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    embargo: int = _CROSSFIT_DEFAULT_EMBARGO,
+    n_samples: int = 300,
+    log_transform: bool = False,
+    use_paired: bool = True,
+    seed: int = DEFAULT_SEED,
+    n_cores: int | None = None,
+    verbose: bool = False,
+    icn_estimator: Any = None,
+    icn_design: Any = None,
+    icn_pipeline: Any = None,
 ) -> ConservedOxResult:
     """Conserved O_x-NO_x photochemical coordinate deweathering with exact molar closure."""
     if unit not in ("ug_m3", "ppb"):
         raise ConfigError(f"`unit` must be 'ug_m3' or 'ppb', got {unit!r}.")
     if method not in ("dml", "crossfit", "standard", "icn"):
-        raise ConfigError(f"`method` must be 'dml', 'crossfit', 'standard', or 'icn', got {method!r}.")
+        raise ConfigError(
+            f"`method` must be 'dml', 'crossfit', 'standard', or 'icn', got {method!r}."
+        )
     if not covariates:
         raise ConfigError("`covariates` must be non-empty.")
 
@@ -191,7 +285,11 @@ def normalise_ox_invariant(
         if variables_resample is not None
         else [c for c in cov_list if not _is_time_feature(c)]
     )
-    mw_o3, mw_no2, mw_no = (_MOLAR_MASS["O3"], _MOLAR_MASS["NO2"], _MOLAR_MASS["NO"]) if unit == "ug_m3" else (1.0, 1.0, 1.0)
+    mw_o3, mw_no2, mw_no = (
+        (_MOLAR_MASS["O3"], _MOLAR_MASS["NO2"], _MOLAR_MASS["NO"])
+        if unit == "ug_m3"
+        else (1.0, 1.0, 1.0)
+    )
     o3_obs = np.maximum(pd.to_numeric(work[o3_col], errors="coerce").to_numpy(dtype=float), 0.0)
     no2_obs = np.maximum(pd.to_numeric(work[no2_col], errors="coerce").to_numpy(dtype=float), 0.0)
     o3_mol, no2_mol = o3_obs / mw_o3, no2_obs / mw_no2
@@ -206,11 +304,22 @@ def normalise_ox_invariant(
 
     work_chem = work.assign(_Ox_mol=ox_mol, _NOx_mol=nox_mol)
     dw_kw: dict[str, Any] = {
-        "covariates": cov_list, "variables_resample": res_list, "method": method, "backend": backend,
-        "model_config": model_config, "cutoff_days": cutoff_days, "n_splits": n_splits, "embargo": embargo,
-        "n_samples": n_samples, "log_transform": log_transform, "use_paired": use_paired,
-        "n_cores": n_cores, "verbose": verbose, "icn_estimator": icn_estimator,
-        "icn_design": icn_design, "icn_pipeline": icn_pipeline,
+        "covariates": cov_list,
+        "variables_resample": res_list,
+        "method": method,
+        "backend": backend,
+        "model_config": model_config,
+        "cutoff_days": cutoff_days,
+        "n_splits": n_splits,
+        "embargo": embargo,
+        "n_samples": n_samples,
+        "log_transform": log_transform,
+        "use_paired": use_paired,
+        "n_cores": n_cores,
+        "verbose": verbose,
+        "icn_estimator": icn_estimator,
+        "icn_design": icn_design,
+        "icn_pipeline": icn_pipeline,
     }
     ox_df, ox_dew_s = _deweather_series(work_chem, "_Ox_mol", seed=seed, **dw_kw)
     nox_df, nox_dew_s = _deweather_series(work_chem, "_NOx_mol", seed=seed + 101, **dw_kw)
@@ -220,28 +329,55 @@ def normalise_ox_invariant(
         fin_mask = ox_dew_s.reindex(common_idx).notna() & nox_dew_s.reindex(common_idx).notna()
         common_idx = common_idx[fin_mask.to_numpy(dtype=bool)]
         if len(common_idx) == 0:
-            raise DataError("ICN produced no finite Ox/NOx estimates; supply a longer series or set min_context.")
+            raise DataError(
+                "ICN produced no finite Ox/NOx estimates; supply a longer series or set min_context."
+            )
     ox_dew = np.maximum(ox_dew_s.reindex(common_idx).to_numpy(dtype=float), 0.0)
     nox_dew = np.maximum(nox_dew_s.reindex(common_idx).to_numpy(dtype=float), 0.0)
 
     work_part = work_chem.assign(_f_no2=np.clip(no2_mol / np.maximum(ox_mol, 1e-6), 0.0, 1.0))
-    part_covs = list(dict.fromkeys([*[c for c in cov_list if c not in ("date_unix", "year")], "_Ox_mol", "_NOx_mol"]))
+    part_covs = list(
+        dict.fromkeys(
+            [*[c for c in cov_list if c not in ("date_unix", "year")], "_Ox_mol", "_NOx_mol"]
+        )
+    )
     df_part = prepare_data(
-        work_part, target="_f_no2", covariates=part_covs, dropna=True,
-        split_method="ts", train_fraction=1.0, seed=seed, impute="train_median",
+        work_part,
+        target="_f_no2",
+        covariates=part_covs,
+        dropna=True,
+        split_method="ts",
+        train_fraction=1.0,
+        seed=seed,
+        impute="train_median",
     )
     part_model = train_model(
-        df=df_part, target="value", backend=backend, covariates=part_covs,
-        model_config=model_config, seed=seed + 202, n_cores=n_cores, verbose=False,
+        df=df_part,
+        target="value",
+        backend=backend,
+        covariates=part_covs,
+        model_config=model_config,
+        seed=seed + 202,
+        n_cores=n_cores,
+        verbose=False,
     )
 
-    df_part_dew = df_part.set_index("date").reindex(common_idx).assign(_Ox_mol=ox_dew, _NOx_mol=nox_dew)
+    df_part_dew = (
+        df_part.set_index("date").reindex(common_idx).assign(_Ox_mol=ox_dew, _NOx_mol=nox_dew)
+    )
     part_res_vars = [c for c in res_list if c in part_covs and c not in ("_Ox_mol", "_NOx_mol")]
 
     def _eval_frac(frame: pd.DataFrame) -> np.ndarray:
         out = normalise(
-            frame, part_model, covariates=part_covs, variables_resample=part_res_vars,
-            n_samples=n_samples, sampling="balanced", seed=seed + 303, n_cores=n_cores, verbose=False,
+            frame,
+            part_model,
+            covariates=part_covs,
+            variables_resample=part_res_vars,
+            n_samples=n_samples,
+            sampling="balanced",
+            seed=seed + 303,
+            n_cores=n_cores,
+            verbose=False,
         )
         return np.clip(out["normalised"].reindex(common_idx).to_numpy(dtype=float), 0.0, 1.0)
 
@@ -252,10 +388,19 @@ def normalise_ox_invariant(
     o3_mass_dew = np.maximum(0.0, ox_dew - no2_mol_dew) * mw_o3
     no2_mass_dew = no2_mol_dew * mw_no2
     no_mass_dew = np.maximum(0.0, nox_dew - no2_mol_dew) * mw_no
-    titration_series = pd.Series((f_clim - f_dew) * ox_dew * mw_o3, index=common_idx, name="O3_titration_effect")
+    titration_series = pd.Series(
+        (f_clim - f_dew) * ox_dew * mw_o3, index=common_idx, name="O3_titration_effect"
+    )
 
     obs_frame = (
-        pd.DataFrame({"date": work["date"].to_numpy(), "O3_observed": o3_obs, "NO2_observed": no2_obs, "NO_observed": no_obs})
+        pd.DataFrame(
+            {
+                "date": work["date"].to_numpy(),
+                "O3_observed": o3_obs,
+                "NO2_observed": no2_obs,
+                "NO_observed": no_obs,
+            }
+        )
         .groupby("date", as_index=True)
         .mean()
         .reindex(common_idx)
@@ -265,9 +410,12 @@ def normalise_ox_invariant(
     no_obs_g = obs_frame["NO_observed"].to_numpy(dtype=float)
 
     species_dict: dict[str, Any] = {
-        "O3_observed": o3_obs_g, "O3_normalised": o3_mass_dew,
-        "NO2_observed": no2_obs_g, "NO2_normalised": no2_mass_dew,
-        "Ox_observed": o3_obs_g + no2_obs_g, "Ox_normalised": o3_mass_dew + no2_mass_dew,
+        "O3_observed": o3_obs_g,
+        "O3_normalised": o3_mass_dew,
+        "NO2_observed": no2_obs_g,
+        "NO2_normalised": no2_mass_dew,
+        "Ox_observed": o3_obs_g + no2_obs_g,
+        "Ox_normalised": o3_mass_dew + no2_mass_dew,
         "NOx_observed": no2_obs_g + no_obs_g if has_no else no2_obs_g,
         "NOx_normalised": no2_mass_dew + no_mass_dew if has_no else no2_mass_dew,
         "O3_titration_effect": titration_series.to_numpy(dtype=float),
@@ -279,20 +427,41 @@ def normalise_ox_invariant(
     species_df = pd.DataFrame(species_dict, index=pd.Index(common_idx, name="date"))
     micro_to_mol = 1e-6 if unit == "ug_m3" else 1.0
     cons_err = ox_conservation_error(
-        species_df, unit=unit, ox_mol=ox_dew * micro_to_mol, nox_mol=nox_dew * micro_to_mol if has_no else None
+        species_df,
+        unit=unit,
+        ox_mol=ox_dew * micro_to_mol,
+        nox_mol=nox_dew * micro_to_mol if has_no else None,
     )
     return ConservedOxResult(
-        species=species_df, ox_result=ox_df, nox_result=nox_df,
-        titration_reallocation=titration_series, unit=unit, method=method, conservation_max_err=cons_err,
+        species=species_df,
+        ox_result=ox_df,
+        nox_result=nox_df,
+        titration_reallocation=titration_series,
+        unit=unit,
+        method=method,
+        conservation_max_err=cons_err,
     )
 
 
 def normalise_regime_conditioned(
-    df: pd.DataFrame, target: str, precursors: Sequence[str], *, covariates: Sequence[str],
-    variables_resample: Sequence[str] | None = None, method: str = "dml", backend: str = "lightgbm",
-    model_config: dict[str, Any] | None = None, cutoff_days: float = 30.0, n_splits: int = 5,
-    embargo: int = _CROSSFIT_DEFAULT_EMBARGO, n_samples: int = 300, log_transform: bool = False,
-    use_paired: bool = True, seed: int = DEFAULT_SEED, n_cores: int | None = None, verbose: bool = False,
+    df: pd.DataFrame,
+    target: str,
+    precursors: Sequence[str],
+    *,
+    covariates: Sequence[str],
+    variables_resample: Sequence[str] | None = None,
+    method: str = "dml",
+    backend: str = "lightgbm",
+    model_config: dict[str, Any] | None = None,
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    embargo: int = _CROSSFIT_DEFAULT_EMBARGO,
+    n_samples: int = 300,
+    log_transform: bool = False,
+    use_paired: bool = True,
+    seed: int = DEFAULT_SEED,
+    n_cores: int | None = None,
+    verbose: bool = False,
 ) -> RegimeConditionedResult:
     """Deweather a secondary pollutant conditioned on deweathered primary precursors."""
     if method not in ("dml", "crossfit", "standard"):
@@ -321,12 +490,23 @@ def normalise_regime_conditioned(
     )
 
     dw_kw: dict[str, Any] = {
-        "variables_resample": met_res, "method": method, "backend": backend, "model_config": model_config,
-        "cutoff_days": cutoff_days, "n_splits": n_splits, "embargo": embargo, "n_samples": n_samples,
-        "log_transform": log_transform, "use_paired": use_paired, "n_cores": n_cores, "verbose": verbose,
+        "variables_resample": met_res,
+        "method": method,
+        "backend": backend,
+        "model_config": model_config,
+        "cutoff_days": cutoff_days,
+        "n_splits": n_splits,
+        "embargo": embargo,
+        "n_samples": n_samples,
+        "log_transform": log_transform,
+        "use_paired": use_paired,
+        "n_cores": n_cores,
+        "verbose": verbose,
     }
     prec_series = {
-        p_col: _deweather_series(work, p_col, covariates=prec_covs, seed=seed + 17 * (idx_p + 1), **dw_kw)[1]
+        p_col: _deweather_series(
+            work, p_col, covariates=prec_covs, seed=seed + 17 * (idx_p + 1), **dw_kw
+        )[1]
         for idx_p, p_col in enumerate(prec_list)
     }
     prec_df = pd.DataFrame(prec_series)
@@ -340,17 +520,27 @@ def normalise_regime_conditioned(
         work_sec[p_col] = np.where(np.isfinite(mapped), mapped, orig_p)
 
     cond_df, cond_s = _deweather_series(
-        work_sec, target, covariates=list(dict.fromkeys([*cov_list, *prec_list])), seed=seed + 500, **dw_kw
+        work_sec,
+        target,
+        covariates=list(dict.fromkeys([*cov_list, *prec_list])),
+        seed=seed + 500,
+        **dw_kw,
     )
     _, uncond_s = _deweather_series(work, target, covariates=prec_covs, seed=seed + 600, **dw_kw)
 
     common = cond_df.index.intersection(uncond_s.index)
-    regime_eff = (cond_s.reindex(common) - uncond_s.reindex(common)).rename("precursor_regime_effect")
+    regime_eff = (cond_s.reindex(common) - uncond_s.reindex(common)).rename(
+        "precursor_regime_effect"
+    )
     out_df = cond_df.loc[common].copy()
     out_df["normalised_unconditioned"] = uncond_s.reindex(common).to_numpy(dtype=float)
     out_df["precursor_regime_effect"] = regime_eff.to_numpy(dtype=float)
 
     return RegimeConditionedResult(
-        normalised=out_df, precursors=prec_df.reindex(common), precursor_regime_effect=regime_eff,
-        method=method, target=target, precursor_names=prec_list,
+        normalised=out_df,
+        precursors=prec_df.reindex(common),
+        precursor_regime_effect=regime_eff,
+        method=method,
+        target=target,
+        precursor_names=prec_list,
     )

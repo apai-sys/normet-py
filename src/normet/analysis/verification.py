@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -13,9 +13,16 @@ from ..core.exceptions import ConfigError, DataError
 from ..utils._config import DEFAULT_SEED
 
 __all__ = [
-    "pinball_loss", "crps_from_quantiles", "crps_from_samples", "crps_observed",
-    "fair_crps_from_samples", "crps_skill_score", "interval_score",
-    "interval_coverage", "pit_diagnostics", "calibration_curve",
+    "pinball_loss",
+    "crps_from_quantiles",
+    "crps_from_samples",
+    "crps_observed",
+    "fair_crps_from_samples",
+    "crps_skill_score",
+    "interval_score",
+    "interval_coverage",
+    "pit_diagnostics",
+    "calibration_curve",
 ]
 
 
@@ -31,11 +38,19 @@ def _as_quantile_level(q: Any, what: str = "quantile level") -> float:
 
 def _column_level(name: Any) -> float:
     s = str(name)
-    return float(int(s[1:])) / 1000.0 if (s.startswith("q") and s[1:].isdigit()) else _as_quantile_level(name, f"the quantile label {name!r}")
+    return (
+        float(int(s[1:])) / 1000.0
+        if (s.startswith("q") and s[1:].isdigit())
+        else _as_quantile_level(name, f"the quantile label {name!r}")
+    )
 
 
 def _to_float_arr(x: Any) -> np.ndarray:
-    return x.to_numpy(dtype=float) if isinstance(x, (pd.DataFrame, pd.Series)) else np.asarray(x, dtype=float)
+    return (
+        x.to_numpy(dtype=float)
+        if isinstance(x, (pd.DataFrame, pd.Series))
+        else np.asarray(x, dtype=float)
+    )
 
 
 def _obs_array(obs: Any) -> np.ndarray:
@@ -45,7 +60,9 @@ def _obs_array(obs: Any) -> np.ndarray:
     return o
 
 
-def _aligned_1d(preds: Any, obs: Any, *, pred_err: str, flatten: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def _aligned_1d(
+    preds: Any, obs: Any, *, pred_err: str, flatten: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
     p = _to_float_arr(preds)
     if flatten:
         p = p.reshape(-1)
@@ -66,9 +83,15 @@ def _levels_and_values(
     p: np.ndarray
     if isinstance(preds, pd.DataFrame):
         if quantiles is None:
-            names = sorted(c for c in preds.columns if isinstance(c, str) and c.startswith("q") and c[1:].isdigit())
+            names = sorted(
+                c
+                for c in preds.columns
+                if isinstance(c, str) and c.startswith("q") and c[1:].isdigit()
+            )
             if len(names) < 2:
-                raise DataError("A quantile frame needs its levels labelled qNNN (e.g. q025, q500, q975): pass quantiles= to name them.")
+                raise DataError(
+                    "A quantile frame needs its levels labelled qNNN (e.g. q025, q500, q975): pass quantiles= to name them."
+                )
         else:
             names = [str(c) for c in quantiles]
             missing = [c for c in names if c not in preds.columns]
@@ -129,9 +152,33 @@ def _row_crps(vs: np.ndarray, tv: np.ndarray, y: float) -> float:
     return float((c * c * d + c * slope * d * d + (slope * slope * d * d * d) / 3.0).sum())
 
 
+def _neumaier_sum(values: Iterable[float]) -> float:
+    """Neumaier-compensated float sum in iteration order, as CPython 3.12+'s ``sum``.
+
+    Spelled out rather than calling ``sum``: Python 3.12 made the built-in
+    compensate (gh-100425) where 3.10/3.11 add sequentially, so the same rows
+    scored a last-bit different mean depending on the interpreter. The first
+    term enters as ``0 + x``, later terms carry Neumaier's correction, and the
+    correction is added at the end only when it is non-zero and finite, which
+    is CPython's rule; ``crps_rows`` in the Rust kernel follows the same steps.
+    """
+    it = iter(values)
+    first = next(it, None)
+    if first is None:
+        return 0.0
+    total, comp = 0.0 + float(first), 0.0
+    for x in it:
+        t = total + x
+        comp += (total - t) + x if abs(total) >= abs(x) else (x - t) + total
+        total = t
+    if comp != 0.0 and np.isfinite(comp):
+        total += comp
+    return total
+
+
 def _crps_rows(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
     tau = np.asarray(levels, dtype=float)
-    return sum(_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])) / q.shape[0]
+    return _neumaier_sum(_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])) / q.shape[0]
 
 
 def _crps_rows_rust(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
@@ -158,7 +205,11 @@ def _sample_matrix_and_obs(
     *,
     min_samples_msg: str = "Ensemble diagnostics require at least 2 samples per row.",
 ) -> tuple[np.ndarray, np.ndarray]:
-    s = samples.to_numpy(dtype=float) if isinstance(samples, pd.DataFrame) else np.asarray(samples, dtype=float)
+    s = (
+        samples.to_numpy(dtype=float)
+        if isinstance(samples, pd.DataFrame)
+        else np.asarray(samples, dtype=float)
+    )
     if s.ndim == 1:
         s = s[:, None]
     if s.ndim != 2:
@@ -177,7 +228,9 @@ def _sample_matrix_and_obs(
 def pinball_loss(preds: Any, obs: Any, q: float) -> float:
     """Mean quantile (pinball) loss of ``preds`` against ``obs`` at level ``q``."""
     level = _as_quantile_level(q)
-    p, o = _aligned_1d(preds, obs, pred_err="A single quantile's forecast must be one value per row.")
+    p, o = _aligned_1d(
+        preds, obs, pred_err="A single quantile's forecast must be one value per row."
+    )
     r = o - p
     return float(np.mean(np.maximum(level * r, (level - 1.0) * r)))
 
@@ -207,7 +260,9 @@ def crps_from_samples(
     """CRPS of ensemble samples against ``obs`` using rank levels ``1/(K+1)..K/(K+1)``."""
     _check_backend(backend)
     s_clean, o_clean = _sample_matrix_and_obs(
-        samples, obs, min_samples_msg="One sample is a point prediction: score it with crps_observed."
+        samples,
+        obs,
+        min_samples_msg="One sample is a point prediction: score it with crps_observed.",
     )
     k = s_clean.shape[1]
     levels = [i / (k + 1) for i in range(1, k + 1)]
@@ -246,7 +301,9 @@ def interval_score(lower: Any, upper: Any, obs: Any, alpha: float = 0.1) -> floa
     level = _as_quantile_level(alpha, "alpha")
     lo, hi, o = _to_float_arr(lower).reshape(-1), _to_float_arr(upper).reshape(-1), _obs_array(obs)
     if not (len(lo) == len(hi) == len(o)):
-        raise DataError(f"Length mismatch among lower ({len(lo)}), upper ({len(hi)}), and obs ({len(o)}).")
+        raise DataError(
+            f"Length mismatch among lower ({len(lo)}), upper ({len(hi)}), and obs ({len(o)})."
+        )
     mask = np.isfinite(lo) & np.isfinite(hi) & np.isfinite(o)
     if not mask.any():
         raise DataError("Nothing to score: no finite interval-observation row.")
@@ -269,7 +326,9 @@ def interval_coverage(
     """Evaluate prediction interval empirical coverage, sharpness, and Winkler score."""
     o = _obs_array(obs)
 
-    def _eval_one(name: str, lo_arr: np.ndarray, hi_arr: np.ndarray, a_val: float | None) -> dict[str, Any]:
+    def _eval_one(
+        name: str, lo_arr: np.ndarray, hi_arr: np.ndarray, a_val: float | None
+    ) -> dict[str, Any]:
         mask = np.isfinite(lo_arr) & np.isfinite(hi_arr) & np.isfinite(o)
         if not mask.any():
             raise DataError(f"Interval {name!r} has no finite rows to evaluate.")
@@ -285,12 +344,17 @@ def interval_coverage(
             "coverage_error": emp - nom if a_val is not None else float("nan"),
             "mean_width": float(np.mean(widths)),
             "median_width": float(np.median(widths)),
-            "interval_score": interval_score(lm, hm, om, alpha=float(a_val)) if a_val is not None else float("nan"),
+            "interval_score": interval_score(lm, hm, om, alpha=float(a_val))
+            if a_val is not None
+            else float("nan"),
             "n": int(mask.sum()),
         }
 
     if lower is not None and upper is not None:
-        lo_a, hi_a = np.asarray(lower, dtype=float).reshape(-1), np.asarray(upper, dtype=float).reshape(-1)
+        lo_a, hi_a = (
+            np.asarray(lower, dtype=float).reshape(-1),
+            np.asarray(upper, dtype=float).reshape(-1),
+        )
         if len(lo_a) != len(o) or len(hi_a) != len(o):
             raise DataError("`lower`, `upper`, and `obs` must have the same length.")
         if alpha is not None:
@@ -302,10 +366,16 @@ def interval_coverage(
     if len(preds) != len(o):
         raise DataError(f"`preds` has {len(preds)} rows and `obs` has {len(o)}.")
     if pairs is not None:
-        spec_pairs = [(str(lo_c), str(hi_c), _as_quantile_level(a_c, "alpha")) for lo_c, hi_c, a_c in pairs]
+        spec_pairs = [
+            (str(lo_c), str(hi_c), _as_quantile_level(a_c, "alpha")) for lo_c, hi_c, a_c in pairs
+        ]
     else:
         q_cols = sorted(
-            ((_column_level(c), str(c)) for c in preds.columns if isinstance(c, str) and c.startswith("q") and c[1:].isdigit()),
+            (
+                (_column_level(c), str(c))
+                for c in preds.columns
+                if isinstance(c, str) and c.startswith("q") and c[1:].isdigit()
+            ),
             key=lambda item: item[0],
         )
         by_level = {round(lvl, 6): col for lvl, col in q_cols}
@@ -350,7 +420,12 @@ def pit_diagnostics(
     n, k = s_clean.shape
     c_lt = np.sum(s_clean < o_clean[:, None], axis=1).astype(float)
     c_eq = np.sum(s_clean == o_clean[:, None], axis=1).astype(float)
-    pit_vals = np.clip((c_lt + np.random.default_rng(seed).uniform(0.0, 1.0, size=n) * (c_eq + 1.0)) / float(k + 1), 0.0, 1.0)
+    pit_vals = np.clip(
+        (c_lt + np.random.default_rng(seed).uniform(0.0, 1.0, size=n) * (c_eq + 1.0))
+        / float(k + 1),
+        0.0,
+        1.0,
+    )
     counts, edges = np.histogram(pit_vals, bins=int(n_bins), range=(0.0, 1.0))
     mean_p, std_p = float(np.mean(pit_vals)), float(np.std(pit_vals, ddof=1)) if n > 1 else 0.0
     ks_res = _stats.kstest(pit_vals, "uniform")
@@ -367,8 +442,14 @@ def pit_diagnostics(
     else:
         diag = "under_dispersed" if std_p > u_std else "over_dispersed"
     return {
-        "pit": pit_vals, "counts": counts, "edges": edges, "mean": mean_p, "std": std_p,
-        "ks_stat": ks_stat, "ks_pvalue": ks_pval, "diagnosis": diag,
+        "pit": pit_vals,
+        "counts": counts,
+        "edges": edges,
+        "mean": mean_p,
+        "std": std_p,
+        "ks_stat": ks_stat,
+        "ks_pvalue": ks_pval,
+        "diagnosis": diag,
     }
 
 
@@ -390,12 +471,19 @@ def calibration_curve(
 
     def _row(b: int, pb: np.ndarray, ob: np.ndarray) -> dict[str, Any]:
         return {
-            "bin": b, "n": int(len(pb)), "pred_mean": float(np.mean(pb)), "obs_mean": float(np.mean(ob)),
-            "bias": float(np.mean(pb - ob)), "rmse": float(np.sqrt(np.mean((pb - ob) ** 2))),
-            "obs_p10": float(np.percentile(ob, 10.0)), "obs_p90": float(np.percentile(ob, 90.0)),
+            "bin": b,
+            "n": int(len(pb)),
+            "pred_mean": float(np.mean(pb)),
+            "obs_mean": float(np.mean(ob)),
+            "bias": float(np.mean(pb - ob)),
+            "rmse": float(np.sqrt(np.mean((pb - ob) ** 2))),
+            "obs_p10": float(np.percentile(ob, 10.0)),
+            "obs_p90": float(np.percentile(ob, 90.0)),
         }
 
     if len(edges) < 2:
         return pd.DataFrame([_row(0, pm, om)])
     bin_idx = np.clip(np.searchsorted(edges, pm, side="left") - 1, 0, len(edges) - 2)
-    return pd.DataFrame([_row(k, pm[sel], om[sel]) for k in range(len(edges) - 1) if np.any(sel := bin_idx == k)])
+    return pd.DataFrame(
+        [_row(k, pm[sel], om[sel]) for k in range(len(edges) - 1) if np.any(sel := bin_idx == k)]
+    )

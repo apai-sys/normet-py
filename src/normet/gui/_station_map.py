@@ -23,6 +23,7 @@ from .theme import apply_figure_theme, theme_manager
 
 PICK_PX, PAD_FRAC, PAD_MIN, ZOOM_STEP, MIN_SPAN, TILE_DELAY_MS = 10.0, 0.04, 0.15, 1.5, 0.004, 350
 
+
 class StationMap(Qw.QWidget):
     """Interactive map of searched stations; mirrors selection with the station table."""
 
@@ -35,18 +36,82 @@ class StationMap(Qw.QWidget):
         adaptive_layout(self.figure)
         self.ax = self.figure.add_subplot(111)
         self._frame: pd.DataFrame | None = None
-        self._keys, self._xy, self._labels, self._selected = np.zeros(0, dtype=np.int64), np.zeros((0, 2), dtype=float), [], []
-        self._bbox_ll = self._fit_limits = self._extent = self._press = self._pan_from = self._hovered = self._band = None
+        self._keys, self._xy, self._labels, self._selected = (
+            np.zeros(0, dtype=np.int64),
+            np.zeros((0, 2), dtype=float),
+            [],
+            [],
+        )
+        self._bbox_ll = self._fit_limits = self._extent = self._press = self._pan_from = (
+            self._hovered
+        ) = self._band = None
         self._bm_token, self._pan_mode = 0, False
 
-        self._bg = self.ax.imshow(np.zeros((1, 1, 3), dtype=np.uint8), extent=(0.0, 1.0, 0.0, 1.0), interpolation="bilinear", zorder=0)
+        self._bg = self.ax.imshow(
+            np.zeros((1, 1, 3), dtype=np.uint8),
+            extent=(0.0, 1.0, 0.0, 1.0),
+            interpolation="bilinear",
+            zorder=0,
+        )
         self._bg.set_visible(False)
-        self._credit = self.ax.text(0.995, 0.004, "", transform=self.ax.transAxes, ha="right", va="bottom", fontsize=6, color="#333333", zorder=6, visible=False)
+        self._credit = self.ax.text(
+            0.995,
+            0.004,
+            "",
+            transform=self.ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=6,
+            color="#333333",
+            zorder=6,
+            visible=False,
+        )
         self._credit.set_url("https://www.openstreetmap.org/copyright")
-        self._points = self.ax.scatter(np.zeros(0), np.zeros(0), s=20, c=S.NEUTRAL, alpha=0.9, edgecolors="#ffffff", linewidths=0.6, zorder=2)
-        self._mark = self.ax.scatter(np.zeros(0), np.zeros(0), s=120, facecolors="none", edgecolors=S.MODELLED, linewidths=1.6, zorder=3)
-        self._tip = self.ax.annotate("", xy=(0.0, 0.0), xytext=(9, 10), textcoords="offset points", fontsize=8, color=S.INK, zorder=5, visible=False, bbox={"boxstyle": "round,pad=0.25", "facecolor": "#ffffff", "edgecolor": "#cccccc", "linewidth": 0.6})
-        self._empty = self.ax.text(0.5, 0.5, "Find stations to plot them here.", transform=self.ax.transAxes, ha="center", va="center", fontsize=9, color="#333333")
+        self._points = self.ax.scatter(
+            np.zeros(0),
+            np.zeros(0),
+            s=20,
+            c=S.NEUTRAL,
+            alpha=0.9,
+            edgecolors="#ffffff",
+            linewidths=0.6,
+            zorder=2,
+        )
+        self._mark = self.ax.scatter(
+            np.zeros(0),
+            np.zeros(0),
+            s=120,
+            facecolors="none",
+            edgecolors=S.MODELLED,
+            linewidths=1.6,
+            zorder=3,
+        )
+        self._tip = self.ax.annotate(
+            "",
+            xy=(0.0, 0.0),
+            xytext=(9, 10),
+            textcoords="offset points",
+            fontsize=8,
+            color=S.INK,
+            zorder=5,
+            visible=False,
+            bbox={
+                "boxstyle": "round,pad=0.25",
+                "facecolor": "#ffffff",
+                "edgecolor": "#cccccc",
+                "linewidth": 0.6,
+            },
+        )
+        self._empty = self.ax.text(
+            0.5,
+            0.5,
+            "Find stations to plot them here.",
+            transform=self.ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=9,
+            color="#333333",
+        )
         self.ax.grid(True, color="#e5e5ea", linewidth=0.6, zorder=0)
         self.ax.margins(PAD_FRAC)
         self.ax.set_xlabel("Longitude", fontsize=8)
@@ -56,14 +121,19 @@ class StationMap(Qw.QWidget):
         self._show_empty(True)
 
         self.canvas = cfg(
-            _canvas_class()(self.figure), cursor=Qc.Qt.CursorShape.CrossCursor, focus_policy=Qc.Qt.FocusPolicy.ClickFocus,
+            _canvas_class()(self.figure),
+            cursor=Qc.Qt.CursorShape.CrossCursor,
+            focus_policy=Qc.Qt.FocusPolicy.ClickFocus,
             tool_tip="Click a station to select it · drag a box to select several ·\n⌘/Ctrl-click to add or remove one · double-click to zoom to it ·\nwheel to zoom · middle-drag (or ✋) to pan · right-click for more.",
         )
         vbox(self._controls(), (self.canvas, 1), margins=(0, 0, 0, 0), spacing=2, parent=self)
         for ev, fn in (
-            ("button_press_event", self._pressed), ("button_release_event", self._released),
-            ("motion_notify_event", self._moved), ("scroll_event", self._scrolled),
-            ("key_press_event", self._key), ("figure_leave_event", lambda _e: self._tip_off()),
+            ("button_press_event", self._pressed),
+            ("button_release_event", self._released),
+            ("motion_notify_event", self._moved),
+            ("scroll_event", self._scrolled),
+            ("key_press_event", self._key),
+            ("figure_leave_event", lambda _e: self._tip_off()),
         ):
             self.canvas.mpl_connect(ev, fn)
 
@@ -87,20 +157,56 @@ class StationMap(Qw.QWidget):
             tool_tip="The map under the stations: OpenStreetMap's standard detail, Esri's\nmuted light canvas, or satellite imagery. All three need no key; the\nattribution under the map is theirs.",
         )
         self.base_combo.addItems(list(_basemap.PROVIDERS))
-        cfg(self.base_combo, current_text=_basemap.DEFAULT_DARK if theme_manager().dark else _basemap.DEFAULT_LIGHT, on={"currentTextChanged": lambda _t: self._schedule_tiles(False)})
-        btns = [cfg(Qw.QToolButton(), text=t, tool_tip=tip, on={"clicked": slot}) for t, tip, slot in (
-            ("−", "Zoom out (−), about the middle of the map", lambda: self._zoom(1 / ZOOM_STEP)),
-            ("+", "Zoom in (+)", lambda: self._zoom(ZOOM_STEP)),
-            ("Fit map", "Fit the stations back in view (0)", self._fit_view),
-        )]
-        self.pan_btn = cfg(Qw.QToolButton(), text="✋", checkable=True, tool_tip="Pan the map: drags move it instead of selecting.\nA middle-button drag pans without it.", on={"toggled": self._set_pan})
-        self.clear_btn = cfg(Qw.QToolButton(), text="Deselect", tool_tip="Empty the selection (Esc).", enabled=False, on={"clicked": lambda: self.selectionChanged.emit([])})
+        cfg(
+            self.base_combo,
+            current_text=_basemap.DEFAULT_DARK if theme_manager().dark else _basemap.DEFAULT_LIGHT,
+            on={"currentTextChanged": lambda _t: self._schedule_tiles(False)},
+        )
+        btns = [
+            cfg(Qw.QToolButton(), text=t, tool_tip=tip, on={"clicked": slot})
+            for t, tip, slot in (
+                (
+                    "−",
+                    "Zoom out (−), about the middle of the map",
+                    lambda: self._zoom(1 / ZOOM_STEP),
+                ),
+                ("+", "Zoom in (+)", lambda: self._zoom(ZOOM_STEP)),
+                ("Fit map", "Fit the stations back in view (0)", self._fit_view),
+            )
+        ]
+        self.pan_btn = cfg(
+            Qw.QToolButton(),
+            text="✋",
+            checkable=True,
+            tool_tip="Pan the map: drags move it instead of selecting.\nA middle-button drag pans without it.",
+            on={"toggled": self._set_pan},
+        )
+        self.clear_btn = cfg(
+            Qw.QToolButton(),
+            text="Deselect",
+            tool_tip="Empty the selection (Esc).",
+            enabled=False,
+            on={"clicked": lambda: self.selectionChanged.emit([])},
+        )
         self.info = cfg(Qw.QLabel(""), style_sheet="color: palette(placeholder-text);")
-        return hbox(Qw.QLabel("Basemap"), self.base_combo, *btns, self.pan_btn, self.clear_btn, None, self.info, margins=(0, 0, 0, 0), spacing=4, wrap=True)
+        return hbox(
+            Qw.QLabel("Basemap"),
+            self.base_combo,
+            *btns,
+            self.pan_btn,
+            self.clear_btn,
+            None,
+            self.info,
+            margins=(0, 0, 0, 0),
+            spacing=4,
+            wrap=True,
+        )
 
     def _set_pan(self, on: bool) -> None:
         self._pan_mode = on
-        self.canvas.setCursor(Qc.Qt.CursorShape.OpenHandCursor if on else Qc.Qt.CursorShape.CrossCursor)
+        self.canvas.setCursor(
+            Qc.Qt.CursorShape.OpenHandCursor if on else Qc.Qt.CursorShape.CrossCursor
+        )
 
     def _clear_points(self) -> None:
         self._points.set_offsets(np.zeros((0, 2)))
@@ -114,22 +220,43 @@ class StationMap(Qw.QWidget):
         self._mark.set_offsets(np.zeros((0, 2)))
         self._tip_off()
         if df is None or df.empty:
-            self._keys, self._xy, self._labels, self._bbox_ll, self._fit_limits = np.zeros(0, dtype=np.int64), np.zeros((0, 2), dtype=float), [], None, None
+            self._keys, self._xy, self._labels, self._bbox_ll, self._fit_limits = (
+                np.zeros(0, dtype=np.int64),
+                np.zeros((0, 2), dtype=float),
+                [],
+                None,
+                None,
+            )
             self._clear_points()
             return
         coords = df[["lon", "lat"]].apply(pd.to_numeric, errors="coerce")
         ok = coords.notna().all(axis=1).to_numpy()
         self._ll = ll = coords.to_numpy(dtype=float)[ok]
-        self._xy = np.column_stack([ll[:, 0], _basemap.mercator(ll[:, 1])]) if len(ll) else np.zeros((0, 2))
+        self._xy = (
+            np.column_stack([ll[:, 0], _basemap.mercator(ll[:, 1])])
+            if len(ll)
+            else np.zeros((0, 2))
+        )
         self._keys = df.index.to_numpy()[ok].astype(np.int64)
-        self._labels = [f"{s} ({c})" if c else str(s) for s, c in zip(df.loc[ok, "site"], df.loc[ok, "code"], strict=True)]
+        self._labels = [
+            f"{s} ({c})" if c else str(s)
+            for s, c in zip(df.loc[ok, "site"], df.loc[ok, "code"], strict=True)
+        ]
         if not len(self._xy):
             self._clear_points()
             return
         self._points.set_offsets(self._xy)
         lo, la = ll[:, 0], ll[:, 1]
-        px, py = max(PAD_FRAC * float(np.ptp(lo)), PAD_MIN), max(PAD_FRAC * float(np.ptp(la)), PAD_MIN)
-        self._bbox_ll = (float(lo.min()) - px, float(lo.max()) + px, float(la.min()) - py, float(la.max()) + py)
+        px, py = (
+            max(PAD_FRAC * float(np.ptp(lo)), PAD_MIN),
+            max(PAD_FRAC * float(np.ptp(la)), PAD_MIN),
+        )
+        self._bbox_ll = (
+            float(lo.min()) - px,
+            float(lo.max()) + px,
+            float(la.min()) - py,
+            float(la.max()) + py,
+        )
         self._fit()
         self._update_info()
         self._show_empty(False)
@@ -141,7 +268,11 @@ class StationMap(Qw.QWidget):
     def highlight(self, keys: list[int] | None) -> None:
         """Highlight station markers matching *keys*."""
         self._selected = [int(k) for k in (keys or [])]
-        hit = np.isin(self._keys, self._selected) if self._selected and len(self._xy) else np.zeros(0, dtype=bool)
+        hit = (
+            np.isin(self._keys, self._selected)
+            if self._selected and len(self._xy)
+            else np.zeros(0, dtype=bool)
+        )
         self._mark.set_offsets(self._xy[hit] if hit.any() else np.zeros((0, 2)))
         self._update_info()
         self.canvas.draw_idle()
@@ -193,8 +324,15 @@ class StationMap(Qw.QWidget):
 
     def _visible_bbox(self) -> tuple[float, float, float, float]:
         box = self.ax.get_window_extent()
-        (x0, y0), (x1, y1) = self.ax.transData.inverted().transform([(box.x0, box.y0), (box.x1, box.y1)])
-        return float(min(x0, x1)), float(max(x0, x1)), float(_basemap.inverse_mercator(min(y0, y1))), float(_basemap.inverse_mercator(max(y0, y1)))
+        (x0, y0), (x1, y1) = self.ax.transData.inverted().transform(
+            [(box.x0, box.y0), (box.x1, box.y1)]
+        )
+        return (
+            float(min(x0, x1)),
+            float(max(x0, x1)),
+            float(_basemap.inverse_mercator(min(y0, y1))),
+            float(_basemap.inverse_mercator(max(y0, y1))),
+        )
 
     def _schedule_tiles(self, fit: bool) -> None:
         self._bm_token += 1
@@ -206,9 +344,13 @@ class StationMap(Qw.QWidget):
         if not len(self._xy):
             return
         box, provider = self.ax.get_window_extent(), self.base_combo.currentText()
-        if (bbox := self._bbox_ll if fit or self._bbox_ll is None else self._visible_bbox()) is None:
+        if (
+            bbox := self._bbox_ll if fit or self._bbox_ll is None else self._visible_bbox()
+        ) is None:
             return
-        mosaic = _basemap.tile_mosaic(*bbox, width_px=max(box.width, 200), height_px=max(box.height, 120), provider=provider)
+        mosaic = _basemap.tile_mosaic(
+            *bbox, width_px=max(box.width, 200), height_px=max(box.height, 120), provider=provider
+        )
         if token != self._bm_token:
             return
         if mosaic is None:
@@ -232,13 +374,21 @@ class StationMap(Qw.QWidget):
         w, h, box = x1 - x0, y1 - y0, self.ax.get_window_extent()
         panel = box.width / box.height if box.height > 0 else 1.0
         sx, sy = (w, w / panel) if w / h < panel else (h * panel, h)
-        cx, cy = float(np.clip(float(np.mean(self._xy[:, 0])), x0 + sx / 2, x1 - sx / 2)), float(np.clip(float(np.mean(self._xy[:, 1])), y0 + sy / 2, y1 - sy / 2))
+        cx, cy = (
+            float(np.clip(float(np.mean(self._xy[:, 0])), x0 + sx / 2, x1 - sx / 2)),
+            float(np.clip(float(np.mean(self._xy[:, 1])), y0 + sy / 2, y1 - sy / 2)),
+        )
         self.ax.set_xlim(cx - sx / 2, cx + sx / 2)
         self.ax.set_ylim(cy - sy / 2, cy + sy / 2)
 
     def _update_info(self) -> None:
         total = len(self._keys) if hasattr(self, "_keys") else 0
-        self.info.setText(f"{total} stations" + (f" · {len(self._selected)} selected" if self._selected else " · none selected") if total else "")
+        self.info.setText(
+            f"{total} stations"
+            + (f" · {len(self._selected)} selected" if self._selected else " · none selected")
+            if total
+            else ""
+        )
         self.clear_btn.setEnabled(bool(self._selected))
 
     def _show_empty(self, empty: bool) -> None:
@@ -263,7 +413,12 @@ class StationMap(Qw.QWidget):
         return i if d[i] <= PICK_PX else None
 
     def _in_box(self, x0: float, x1: float, y0: float, y1: float) -> list[int]:
-        inside = (self._xy[:, 0] >= min(x0, x1)) & (self._xy[:, 0] <= max(x0, x1)) & (self._xy[:, 1] >= min(y0, y1)) & (self._xy[:, 1] <= max(y0, y1))
+        inside = (
+            (self._xy[:, 0] >= min(x0, x1))
+            & (self._xy[:, 0] <= max(x0, x1))
+            & (self._xy[:, 1] >= min(y0, y1))
+            & (self._xy[:, 1] <= max(y0, y1))
+        )
         return [int(k) for k in self._keys[inside]]
 
     def _pressed(self, event: Any) -> None:
@@ -287,14 +442,30 @@ class StationMap(Qw.QWidget):
             self._pan_from = (event.x, event.y)
             self.canvas.setCursor(Qc.Qt.CursorShape.ClosedHandCursor)
             return
-        self._band = self.ax.add_artist(Rectangle((event.xdata, event.ydata), 0, 0, facecolor=S.MODELLED, alpha=0.12, edgecolor=S.MODELLED, lw=1.0, ls="--", zorder=4))
+        self._band = self.ax.add_artist(
+            Rectangle(
+                (event.xdata, event.ydata),
+                0,
+                0,
+                facecolor=S.MODELLED,
+                alpha=0.12,
+                edgecolor=S.MODELLED,
+                lw=1.0,
+                ls="--",
+                zorder=4,
+            )
+        )
         self._band.set_visible(False)
 
     def _moved(self, event: Any) -> None:
         if self._pan_from is not None and event.x is not None:
             self._pan(event)
             return
-        if self._press is not None and self._band is not None and (abs(event.x - self._press[0]) > 3 or abs(event.y - self._press[1]) > 3):
+        if (
+            self._press is not None
+            and self._band is not None
+            and (abs(event.x - self._press[0]) > 3 or abs(event.y - self._press[1]) > 3)
+        ):
             x0, y0 = self.ax.transData.inverted().transform(self._press)
             self._band.set_xy((x0, y0))
             self._band.set_width(event.xdata - x0)
@@ -325,7 +496,10 @@ class StationMap(Qw.QWidget):
         x0, x1 = self.ax.get_xlim()
         y0, y1 = self.ax.get_ylim()
         box = self.ax.get_window_extent()
-        dx, dy = (event.x - self._pan_from[0]) * (x1 - x0) / max(box.width, 1), (event.y - self._pan_from[1]) * (y1 - y0) / max(box.height, 1)
+        dx, dy = (
+            (event.x - self._pan_from[0]) * (x1 - x0) / max(box.width, 1),
+            (event.y - self._pan_from[1]) * (y1 - y0) / max(box.height, 1),
+        )
         self._pan_from = (event.x, event.y)
         self.ax.set_xlim(x0 - dx, x1 - dx)
         self.ax.set_ylim(y0 - dy, y1 - dy)
@@ -335,7 +509,11 @@ class StationMap(Qw.QWidget):
         press, self._press = self._press, None
         if self._pan_from is not None:
             self._pan_from = None
-            self.canvas.setCursor(Qc.Qt.CursorShape.OpenHandCursor if self._pan_mode else Qc.Qt.CursorShape.CrossCursor)
+            self.canvas.setCursor(
+                Qc.Qt.CursorShape.OpenHandCursor
+                if self._pan_mode
+                else Qc.Qt.CursorShape.CrossCursor
+            )
             self._view_changed()
             return
         if press is None or getattr(event, "button", None) != 1 or (band := self._band) is None:
@@ -346,14 +524,22 @@ class StationMap(Qw.QWidget):
         if abs(event.x - press[0]) > 3 or abs(event.y - press[1]) > 3:
             x0, y0 = self.ax.transData.inverted().transform(press)
             picked = self._in_box(x0, event.xdata, y0, event.ydata)
-            self.selectionChanged.emit(sorted(set(self._selected) | set(picked)) if additive else picked)
+            self.selectionChanged.emit(
+                sorted(set(self._selected) | set(picked)) if additive else picked
+            )
             return
         if (i := self._nearest(event)) is None:
             if not additive:
                 self.selectionChanged.emit([])
             return
         key = int(self._keys[i])
-        self.selectionChanged.emit(sorted(([k for k in self._selected if k != key] + ([] if key in self._selected else [key])) if additive else [key]))
+        self.selectionChanged.emit(
+            sorted(
+                ([k for k in self._selected if k != key] + ([] if key in self._selected else [key]))
+                if additive
+                else [key]
+            )
+        )
 
     def _key(self, event: Any) -> None:
         key = str(getattr(event, "key", "") or "").lower()
@@ -397,7 +583,10 @@ class StationMap(Qw.QWidget):
             key = int(self._keys[i])
             for lbl, fn in (
                 ("Select only this station", lambda: self.selectionChanged.emit([key])),
-                ("Add it to the selection", lambda: self.selectionChanged.emit(sorted(set(self._selected) | {key}))),
+                (
+                    "Add it to the selection",
+                    lambda: self.selectionChanged.emit(sorted(set(self._selected) | {key})),
+                ),
                 ("Zoom to this station", lambda: self.zoom_to(key)),
                 ("Copy name and coordinates", lambda: self._copy(i)),
             ):
@@ -410,7 +599,10 @@ class StationMap(Qw.QWidget):
         menu.exec(Qg.QCursor.pos())
 
     def _additive(self) -> bool:
-        return bool(Qw.QApplication.keyboardModifiers() & (Qc.Qt.KeyboardModifier.ControlModifier | Qc.Qt.KeyboardModifier.MetaModifier))
+        return bool(
+            Qw.QApplication.keyboardModifiers()
+            & (Qc.Qt.KeyboardModifier.ControlModifier | Qc.Qt.KeyboardModifier.MetaModifier)
+        )
 
     def _tip_off(self) -> None:
         if self._hovered is not None or self._tip.get_visible():

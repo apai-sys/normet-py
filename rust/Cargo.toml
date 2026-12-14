@@ -5,3 +5,12 @@ members = ["normet-core", "normet-python"]
 [profile.release]
 lto = true
 codegen-units = 1
+# No post-link strip. Cargo's release default (`strip = "debuginfo"`, Rust >= 1.77)
+# has rustc rewrite the linked library with `rust-objcopy --strip-debug` (LLVM
+# objcopy). On Mach-O that rewrite drops the 8-byte alignment of the LINKEDIT
+# string table whenever the indirect symbol table before it has an odd number of
+# 4-byte entries, and dyld (macOS 26+) refuses to load the result ("mis-aligned
+# LINKEDIT string pool"). `ld` itself lays the table out aligned. Keeping the
+# linker's output costs the standard library's debug symbols (~80 KB) and holds
+# for every build path: cargo, tools/build_rust.py and maturin wheels.
+strip = false

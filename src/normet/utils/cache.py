@@ -17,8 +17,13 @@ from .logging import get_logger
 log = get_logger(__name__)
 
 __all__ = [
-    "make_memory", "dataframe_hash", "config_hash", "model_hash",
-    "package_version", "dependency_versions", "callable_hash",
+    "make_memory",
+    "dataframe_hash",
+    "config_hash",
+    "model_hash",
+    "package_version",
+    "dependency_versions",
+    "callable_hash",
 ]
 _RESULT_PACKAGES = ("lightgbm", "flaml", "xgboost", "scikit-learn", "numpy", "pandas", "scipy")
 
@@ -74,7 +79,9 @@ def callable_hash(fn: Any) -> str:
     return digest.hexdigest()
 
 
-def make_memory(location: str | Path = ".normet_cache", *, verbose: int = 0, bytes_limit: int | None = None) -> Any:
+def make_memory(
+    location: str | Path = ".normet_cache", *, verbose: int = 0, bytes_limit: int | None = None
+) -> Any:
     """Create a :class:`joblib.Memory` cache bound to *location* with optional size pruning."""
     joblib = require("joblib", hint="pip install joblib")
     p = Path(location)
@@ -86,7 +93,9 @@ def make_memory(location: str | Path = ".normet_cache", *, verbose: int = 0, byt
     return mem
 
 
-def dataframe_hash(df: pd.DataFrame, *, cols: Sequence[str] | None = None, include_index: bool = True) -> str:
+def dataframe_hash(
+    df: pd.DataFrame, *, cols: Sequence[str] | None = None, include_index: bool = True
+) -> str:
     """Compute a stable SHA-1 content, schema, and dtype hash of ``df``."""
     sub = df[list(cols)] if cols else df
     row_hash = pd.util.hash_pandas_object(sub, index=include_index, encoding="utf8")

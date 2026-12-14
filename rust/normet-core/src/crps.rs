@@ -271,12 +271,51 @@ pub fn crps_rows_chunked(
     }
 
     let mut scratch = CrpsScratch::default();
-    let mut total = 0.0;
+    let mut total = NeumaierSum::default();
     for (i, &y) in obs.iter().enumerate() {
         let start = i * n_levels;
-        total += scratch.row_chunked(&values[start..start + n_levels], levels, y, reduce_chunk);
+        total.add(scratch.row_chunked(&values[start..start + n_levels], levels, y, reduce_chunk));
     }
-    Ok(total / n_rows as f64)
+    Ok(total.value() / n_rows as f64)
+}
+
+/// Neumaier-compensated sum in iteration order: the steps of the host's
+/// `_neumaier_sum`, which are CPython >= 3.12's built-in `sum` over floats.
+///
+/// The first term enters as `0.0 + x`; each later term adds Neumaier's
+/// correction to `comp`; the correction joins the total only when it is
+/// non-zero and finite. Rust does not contract `a * b + c` or reassociate, so
+/// every rounding matches the Python loop.
+#[derive(Default)]
+struct NeumaierSum {
+    total: f64,
+    comp: f64,
+    started: bool,
+}
+
+impl NeumaierSum {
+    fn add(&mut self, x: f64) {
+        if !self.started {
+            self.total = 0.0 + x;
+            self.started = true;
+            return;
+        }
+        let t = self.total + x;
+        self.comp += if self.total.abs() >= x.abs() {
+            (self.total - t) + x
+        } else {
+            (x - t) + self.total
+        };
+        self.total = t;
+    }
+
+    fn value(&self) -> f64 {
+        if self.comp != 0.0 && self.comp.is_finite() {
+            self.total + self.comp
+        } else {
+            self.total
+        }
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +370,22 @@ mod tests {
             crps_rows(&values, 3, 3, &levels, &obs).expect("finite"),
             0.870_000_000_000_000_1
         );
+    }
+
+    #[test]
+    fn neumaier_sum_follows_cpython_312_sum() {
+        // Values from Python 3.13: sum([1e16, 1.0, -1e16]) == 1.0 (sequential: 0.0),
+        // sum([0.1] * 10) == 1.0 (sequential: 0.9999999999999999).
+        let total = |xs: &[f64]| {
+            let mut s = NeumaierSum::default();
+            xs.iter().for_each(|&x| s.add(x));
+            s.value()
+        };
+        assert_eq!(total(&[1e16, 1.0, -1e16]), 1.0);
+        assert_eq!(total(&[0.1; 10]), 1.0);
+        assert_eq!(total(&[]), 0.0);
+        assert_eq!(total(&[-0.0]).to_bits(), 0.0f64.to_bits()); // 0 + -0.0 is +0.0
+        assert!(total(&[f64::INFINITY, 1.0]).is_infinite());
     }
 
     #[test]

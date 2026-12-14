@@ -23,7 +23,12 @@ from ..utils._config import DEFAULT_SEED
 from ._common import _resolve_std_backend, newey_west_se_mean, pivot_panel
 from .run_scm import run_scm
 
-__all__ = ["DeweatheredSCMResult", "TransportSCMResult", "deweathered_scm", "transport_adjusted_scm"]
+__all__ = [
+    "DeweatheredSCMResult",
+    "TransportSCMResult",
+    "deweathered_scm",
+    "transport_adjusted_scm",
+]
 
 
 @dataclass
@@ -61,7 +66,9 @@ class TransportSCMResult:
     scm_backend: str
 
 
-def _block_correlated_normal(rng: np.random.Generator, n_rows: int, n_cols: int, block_length: int) -> np.ndarray:
+def _block_correlated_normal(
+    rng: np.random.Generator, n_rows: int, n_cols: int, block_length: int
+) -> np.ndarray:
     """Zero-mean, unit-variance block-correlated Gaussian noise ``(n_rows, n_cols)``."""
     if block_length <= 1 or n_rows <= 1:
         return rng.standard_normal((n_rows, n_cols))
@@ -69,24 +76,52 @@ def _block_correlated_normal(rng: np.random.Generator, n_rows: int, n_cols: int,
     out = np.empty((n_rows, n_cols), dtype=np.float64)
     for pos in range(0, n_rows, L):
         end = min(n_rows, pos + L)
-        out[pos:end] = np.sqrt(0.8) * rng.standard_normal((1, n_cols)) + np.sqrt(0.2) * rng.standard_normal((end - pos, n_cols))
+        out[pos:end] = np.sqrt(0.8) * rng.standard_normal((1, n_cols)) + np.sqrt(
+            0.2
+        ) * rng.standard_normal((end - pos, n_cols))
     return out
 
 
 def _fit_scm_with_weights(
-    df_panel: pd.DataFrame, *, date_col: str, unit_col: str, outcome_col: str,
-    treated_unit: str, cutoff_str: str, donors: list[str], scm_backend: str, scm_kwargs: dict[str, Any],
+    df_panel: pd.DataFrame,
+    *,
+    date_col: str,
+    unit_col: str,
+    outcome_col: str,
+    treated_unit: str,
+    cutoff_str: str,
+    donors: list[str],
+    scm_backend: str,
+    scm_kwargs: dict[str, Any],
 ) -> tuple[pd.DataFrame, pd.Series | None, float | None]:
     """Run SCM backend, returning ``(synthetic_df, weights_or_None, ridge_lambda_or_None)``."""
     backend_l = (scm_backend or "ascm").lower()
-    common = {"date_col": date_col, "unit_col": unit_col, "outcome_col": outcome_col, "treated_unit": treated_unit, "cutoff_date": cutoff_str, "donors": donors, **scm_kwargs}
+    common = {
+        "date_col": date_col,
+        "unit_col": unit_col,
+        "outcome_col": outcome_col,
+        "treated_unit": treated_unit,
+        "cutoff_date": cutoff_str,
+        "donors": donors,
+        **scm_kwargs,
+    }
     if (fn := _resolve_std_backend(backend_l)) is not None:
         res = fn(df_panel, **common)
-        return res["synthetic"], res.get("weights"), (res.get("ridge_lambda") if backend_l == "ascm" else None)
+        return (
+            res["synthetic"],
+            res.get("weights"),
+            (res.get("ridge_lambda") if backend_l == "ascm" else None),
+        )
     return run_scm(df=df_panel, scm_backend=backend_l, **common), None, None
 
 
-def _prepare_work_panel(df: pd.DataFrame, date_col: str, unit_col: str, treated_unit: str, cutoff_date: str | pd.Timestamp) -> tuple[pd.DataFrame, str, pd.Timestamp, str]:
+def _prepare_work_panel(
+    df: pd.DataFrame,
+    date_col: str,
+    unit_col: str,
+    treated_unit: str,
+    cutoff_date: str | pd.Timestamp,
+) -> tuple[pd.DataFrame, str, pd.Timestamp, str]:
     work = df.copy()
     work[date_col] = pd.to_datetime(work[date_col], errors="coerce")
     work = work[work[date_col].notna()].copy()
@@ -96,15 +131,33 @@ def _prepare_work_panel(df: pd.DataFrame, date_col: str, unit_col: str, treated_
 
 
 def deweathered_scm(
-    df: pd.DataFrame, *, date_col: str = "date", unit_col: str = "ID", outcome_col: str = "value",
-    treated_unit: str, cutoff_date: str | pd.Timestamp, donors: Sequence[str] | None = None,
-    covariates: Sequence[str] | None = None, variables_resample: Sequence[str] | None = None,
-    deweather_method: str = "dml", ml_backend: str = "lightgbm", model_config: dict[str, Any] | None = None,
-    scm_backend: str = "ascm", scm_kwargs: Mapping[str, Any] | None = None, cutoff_days: float = 30.0,
-    n_splits: int = 5, embargo: int = _CROSSFIT_DEFAULT_EMBARGO, n_samples: int = 100,
-    log_transform: bool = False, use_paired: bool = True, n_scm_draws: int = 100,
-    block_length: int | None = None, confidence_level: float = 0.95, seed: int = DEFAULT_SEED,
-    n_cores: int | None = None, verbose: bool = False,
+    df: pd.DataFrame,
+    *,
+    date_col: str = "date",
+    unit_col: str = "ID",
+    outcome_col: str = "value",
+    treated_unit: str,
+    cutoff_date: str | pd.Timestamp,
+    donors: Sequence[str] | None = None,
+    covariates: Sequence[str] | None = None,
+    variables_resample: Sequence[str] | None = None,
+    deweather_method: str = "dml",
+    ml_backend: str = "lightgbm",
+    model_config: dict[str, Any] | None = None,
+    scm_backend: str = "ascm",
+    scm_kwargs: Mapping[str, Any] | None = None,
+    cutoff_days: float = 30.0,
+    n_splits: int = 5,
+    embargo: int = _CROSSFIT_DEFAULT_EMBARGO,
+    n_samples: int = 100,
+    log_transform: bool = False,
+    use_paired: bool = True,
+    n_scm_draws: int = 100,
+    block_length: int | None = None,
+    confidence_level: float = 0.95,
+    seed: int = DEFAULT_SEED,
+    n_cores: int | None = None,
+    verbose: bool = False,
 ) -> DeweatheredSCMResult:
     """Two-stage meteorological normalisation + SCM with Law-of-Total-Variance uncertainty propagation."""
     from scipy.stats import norm
@@ -112,28 +165,50 @@ def deweathered_scm(
     if not treated_unit:
         raise ConfigError("`treated_unit` must be a non-empty string.")
     if deweather_method not in ("dml", "crossfit", "standard", "world_model"):
-        raise ConfigError(f"`deweather_method` must be 'dml', 'crossfit', 'standard', or 'world_model', got {deweather_method!r}.")
+        raise ConfigError(
+            f"`deweather_method` must be 'dml', 'crossfit', 'standard', or 'world_model', got {deweather_method!r}."
+        )
     if not (0.0 < float(confidence_level) < 1.0):
         raise ConfigError(f"`confidence_level` must lie in (0, 1), got {confidence_level!r}.")
     for req in (date_col, unit_col, outcome_col):
         if req not in df.columns:
             raise DataError(f"Required column {req!r} not found in `df`.")
 
-    work, treated_key, cutoff_ts, cutoff_str = _prepare_work_panel(df, date_col, unit_col, treated_unit, cutoff_date)
+    work, treated_key, cutoff_ts, cutoff_str = _prepare_work_panel(
+        df, date_col, unit_col, treated_unit, cutoff_date
+    )
     all_units = list(dict.fromkeys(work[unit_col].tolist()))
     if treated_key not in all_units:
         raise DataError(f"Treated unit {treated_unit!r} not found in `{unit_col}`.")
-    donor_pool = [u for u in all_units if u != treated_key] if donors is None else [str(u) for u in dict.fromkeys(donors) if str(u) != treated_key and str(u) in all_units]
+    donor_pool = (
+        [u for u in all_units if u != treated_key]
+        if donors is None
+        else [
+            str(u) for u in dict.fromkeys(donors) if str(u) != treated_key and str(u) in all_units
+        ]
+    )
     if not donor_pool:
         raise DataError("No valid donor units available after excluding treated unit.")
 
     if covariates is None:
         excluded = {date_col, unit_col, outcome_col, "set"}
-        met_inferred = [str(c) for c in work.columns if str(c) not in excluded and not _is_time_feature(str(c)) and pd.api.types.is_numeric_dtype(work[c])]
-        cov_list = [*met_inferred, "day_julian", "weekday", "hour"] + (["date_unix"] if deweather_method != "dml" else [])
+        met_inferred = [
+            str(c)
+            for c in work.columns
+            if str(c) not in excluded
+            and not _is_time_feature(str(c))
+            and pd.api.types.is_numeric_dtype(work[c])
+        ]
+        cov_list = [*met_inferred, "day_julian", "weekday", "hour"] + (
+            ["date_unix"] if deweather_method != "dml" else []
+        )
     else:
         cov_list = [str(c) for c in covariates]
-    res_list = [str(c) for c in variables_resample] if variables_resample is not None else [c for c in cov_list if not _is_time_feature(c)]
+    res_list = (
+        [str(c) for c in variables_resample]
+        if variables_resample is not None
+        else [c for c in cov_list if not _is_time_feature(c)]
+    )
 
     dew_frames, diag_rows, se_by_unit, raw_by_unit = [], [], {}, {}
     for u_idx, unit in enumerate([treated_key, *donor_pool]):
@@ -150,52 +225,124 @@ def deweathered_scm(
                 _world_model_met_cols(df_u, cov_list, variables_resample)
             wm_kwargs = {**dict(model_config or {})}
             wm_kwargs.setdefault("seed", u_seed)
-            res_u = fit_world_model(df_u, [outcome_col], res_list, config=WorldModelConfig(**wm_kwargs)).normalise(df_u, paired=bool(use_paired), method="auto").to_normet_frame(outcome_col)
+            res_u = (
+                fit_world_model(df_u, [outcome_col], res_list, config=WorldModelConfig(**wm_kwargs))
+                .normalise(df_u, paired=bool(use_paired), method="auto")
+                .to_normet_frame(outcome_col)
+            )
         elif deweather_method in ("dml", "crossfit"):
             shared_kw: dict[str, Any] = {
-                "target": outcome_col, "covariates": cov_list, "variables_resample": res_list,
-                "backend": ml_backend, "model_config": model_config, "n_splits": n_splits, "embargo": embargo,
-                "paired": "log_ratio" if log_transform else "additive", "n_samples": n_samples,
-                "log_transform": log_transform, "return_mc_se": True, "sampling": "balanced",
-                "seed": u_seed, "n_cores": n_cores, "verbose": verbose,
+                "target": outcome_col,
+                "covariates": cov_list,
+                "variables_resample": res_list,
+                "backend": ml_backend,
+                "model_config": model_config,
+                "n_splits": n_splits,
+                "embargo": embargo,
+                "paired": "log_ratio" if log_transform else "additive",
+                "n_samples": n_samples,
+                "log_transform": log_transform,
+                "return_mc_se": True,
+                "sampling": "balanced",
+                "seed": u_seed,
+                "n_cores": n_cores,
+                "verbose": verbose,
             }
-            res_u = (dml_normalise(df_u, cutoff_days=cutoff_days, **shared_kw) if deweather_method == "dml" else crossfit_normalise(df_u, **shared_kw)).normalised
+            res_u = (
+                dml_normalise(df_u, cutoff_days=cutoff_days, **shared_kw)
+                if deweather_method == "dml"
+                else crossfit_normalise(df_u, **shared_kw)
+            ).normalised
         else:
             df_prep, mdl = build_model(
-                df_u, target=outcome_col, backend=ml_backend, covariates=cov_list, model_config=model_config,
-                seed=u_seed, n_cores=n_cores, verbose=verbose, log_transform=bool(log_transform),
+                df_u,
+                target=outcome_col,
+                backend=ml_backend,
+                covariates=cov_list,
+                model_config=model_config,
+                seed=u_seed,
+                n_cores=n_cores,
+                verbose=verbose,
+                log_transform=bool(log_transform),
             )
             res_u = normalise(
-                df_prep, mdl, covariates=cov_list, variables_resample=res_list, n_samples=n_samples,
-                paired="log_ratio" if log_transform else True, return_mc_se=True, sampling="balanced",
-                seed=u_seed, n_cores=n_cores, verbose=verbose, log_transform=bool(log_transform),
+                df_prep,
+                mdl,
+                covariates=cov_list,
+                variables_resample=res_list,
+                n_samples=n_samples,
+                paired="log_ratio" if log_transform else True,
+                return_mc_se=True,
+                sampling="balanced",
+                seed=u_seed,
+                n_cores=n_cores,
+                verbose=verbose,
+                log_transform=bool(log_transform),
             )
 
-        est_vals = pd.to_numeric(res_u["paired" if (use_paired and "paired" in res_u.columns) else "normalised"], errors="coerce")
+        est_vals = pd.to_numeric(
+            res_u["paired" if (use_paired and "paired" in res_u.columns) else "normalised"],
+            errors="coerce",
+        )
         obs_vals = pd.to_numeric(res_u["observed"], errors="coerce")
-        mc_se_s = pd.to_numeric(res_u["mc_se"], errors="coerce").fillna(0.0) if "mc_se" in res_u.columns else pd.Series(0.0, index=res_u.index)
+        mc_se_s = (
+            pd.to_numeric(res_u["mc_se"], errors="coerce").fillna(0.0)
+            if "mc_se" in res_u.columns
+            else pd.Series(0.0, index=res_u.index)
+        )
         se_by_unit[unit], raw_by_unit[unit] = mc_se_s, obs_vals
-        dew_frames.append(pd.DataFrame({date_col: res_u.index, unit_col: unit, outcome_col: est_vals.to_numpy(dtype=float)}))
-        diag_rows.append({
-            "unit": unit, "role": "treated" if unit == treated_key else "donor", "n_obs": int(est_vals.notna().sum()),
-            "mean_observed": float(np.nanmean(obs_vals)), "mean_deweathered": float(np.nanmean(est_vals)),
-            "median_mc_se": float(np.nanmedian(mc_se_s)),
-            "uncertainty_basis": "exact_zero_mc" if deweather_method == "world_model" else "mc_weather_resampling",
-        })
+        dew_frames.append(
+            pd.DataFrame(
+                {date_col: res_u.index, unit_col: unit, outcome_col: est_vals.to_numpy(dtype=float)}
+            )
+        )
+        diag_rows.append(
+            {
+                "unit": unit,
+                "role": "treated" if unit == treated_key else "donor",
+                "n_obs": int(est_vals.notna().sum()),
+                "mean_observed": float(np.nanmean(obs_vals)),
+                "mean_deweathered": float(np.nanmean(est_vals)),
+                "median_mc_se": float(np.nanmedian(mc_se_s)),
+                "uncertainty_basis": "exact_zero_mc"
+                if deweather_method == "world_model"
+                else "mc_weather_resampling",
+            }
+        )
 
     df_dew, scm_kw = pd.concat(dew_frames, ignore_index=True), dict(scm_kwargs or {})
     syn_df, weights_s, ridge_lam = _fit_scm_with_weights(
-        df_dew, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_key, cutoff_str=cutoff_str, donors=donor_pool, scm_backend=scm_backend, scm_kwargs=scm_kw,
+        df_dew,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_key,
+        cutoff_str=cutoff_str,
+        donors=donor_pool,
+        scm_backend=scm_backend,
+        scm_kwargs=scm_kw,
     )
     idx_all = pd.DatetimeIndex(syn_df.index)
     n_t, pre_mask, post_mask = len(idx_all), idx_all < cutoff_ts, idx_all >= cutoff_ts
-    panel_wide, resolved_donors = pivot_panel(df_dew, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col, treated_unit=treated_key, donors=donor_pool)
+    panel_wide, resolved_donors = pivot_panel(
+        df_dew,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_key,
+        donors=donor_pool,
+    )
     unit_list_p = [treated_key, *resolved_donors]
-    se_mat = np.column_stack([se_by_unit[u].reindex(idx_all).fillna(0.0).to_numpy(dtype=np.float64) for u in unit_list_p])
+    se_mat = np.column_stack(
+        [se_by_unit[u].reindex(idx_all).fillna(0.0).to_numpy(dtype=np.float64) for u in unit_list_p]
+    )
 
     n_draws = max(10, int(n_scm_draws))
-    blk_len = max(1, int(block_length)) if block_length is not None else max(1, round(float(max(int(pre_mask.sum()), 1)) ** (1.0 / 3.0)))
+    blk_len = (
+        max(1, int(block_length))
+        if block_length is not None
+        else max(1, round(float(max(int(pre_mask.sum()), 1)) ** (1.0 / 3.0)))
+    )
     rng = np.random.default_rng(int(seed) + 999)
     eff_met_draws = np.empty((n_draws, n_t), dtype=np.float64)
     kw_prop, backend_l = dict(scm_kw), (scm_backend or "ascm").lower()
@@ -207,38 +354,86 @@ def deweathered_scm(
     if use_linear:
         assert weights_s is not None
         w_arr = weights_s.reindex(resolved_donors).fillna(0.0).to_numpy(dtype=np.float64)
-        obs_base, syn_base = syn_df["observed"].to_numpy(dtype=np.float64), syn_df["synthetic"].to_numpy(dtype=np.float64)
+        obs_base, syn_base = (
+            syn_df["observed"].to_numpy(dtype=np.float64),
+            syn_df["synthetic"].to_numpy(dtype=np.float64),
+        )
 
     for m in range(n_draws):
         noise = _block_correlated_normal(rng, n_t, len(unit_list_p), blk_len) * se_mat
         if use_linear:
             eff_met_draws[m] = (obs_base + noise[:, 0]) - (syn_base + noise[:, 1:] @ w_arr)
         else:
-            df_pert = pd.DataFrame({date_col: np.tile(idx_all.to_numpy(), len(unit_list_p)), unit_col: np.repeat(unit_list_p, n_t), outcome_col: (base_mat + noise).T.ravel()})
+            df_pert = pd.DataFrame(
+                {
+                    date_col: np.tile(idx_all.to_numpy(), len(unit_list_p)),
+                    unit_col: np.repeat(unit_list_p, n_t),
+                    outcome_col: (base_mat + noise).T.ravel(),
+                }
+            )
             syn_m, _, _ = _fit_scm_with_weights(
-                df_pert, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-                treated_unit=treated_key, cutoff_str=cutoff_str, donors=resolved_donors, scm_backend=scm_backend, scm_kwargs=kw_prop,
+                df_pert,
+                date_col=date_col,
+                unit_col=unit_col,
+                outcome_col=outcome_col,
+                treated_unit=treated_key,
+                cutoff_str=cutoff_str,
+                donors=resolved_donors,
+                scm_backend=scm_backend,
+                scm_kwargs=kw_prop,
             )
             eff_met_draws[m] = syn_m["effect"].reindex(idx_all).to_numpy(dtype=np.float64)
 
     se_met = np.nanstd(eff_met_draws, axis=0, ddof=1)
-    att_se_met = float(np.nanstd(np.nanmean(eff_met_draws[:, post_mask], axis=1) if np.any(post_mask) else np.zeros(n_draws), ddof=1)) if n_draws >= 2 else 0.0
+    att_se_met = (
+        float(
+            np.nanstd(
+                np.nanmean(eff_met_draws[:, post_mask], axis=1)
+                if np.any(post_mask)
+                else np.zeros(n_draws),
+                ddof=1,
+            )
+        )
+        if n_draws >= 2
+        else 0.0
+    )
 
     eff_arr = syn_df["effect"].to_numpy(dtype=np.float64)
     pre_resid = eff_arr[pre_mask][np.isfinite(eff_arr[pre_mask])]
     if pre_resid.size >= 3:
         l_scm = min(blk_len, len(pre_resid))
         max_st, n_blk = max(1, len(pre_resid) - l_scm + 1), int(np.ceil(max(n_t, 1) / l_scm))
-        boot_pre = np.array([pre_resid[np.concatenate([np.arange(s, s + l_scm) for s in rng.integers(0, max_st, size=n_blk)])[:n_t]] for _ in range(n_draws)], dtype=np.float64)
+        boot_pre = np.array(
+            [
+                pre_resid[
+                    np.concatenate(
+                        [np.arange(s, s + l_scm) for s in rng.integers(0, max_st, size=n_blk)]
+                    )[:n_t]
+                ]
+                for _ in range(n_draws)
+            ],
+            dtype=np.float64,
+        )
         se_scm = np.nanstd(boot_pre, axis=0, ddof=1)
-        att_se_scm = float(np.nanstd(np.nanmean(boot_pre[:, post_mask], axis=1), ddof=1)) if int(post_mask.sum()) > 0 else 0.0
+        att_se_scm = (
+            float(np.nanstd(np.nanmean(boot_pre[:, post_mask], axis=1), ddof=1))
+            if int(post_mask.sum()) > 0
+            else 0.0
+        )
     else:
         se_scm, att_se_scm = np.zeros(n_t, dtype=np.float64), 0.0
 
     se_total = np.hypot(se_met, se_scm)
     att = float(np.nanmean(eff_arr[post_mask])) if np.any(post_mask) else float("nan")
-    att_se_total, z_crit = float(np.hypot(att_se_met, att_se_scm)), float(norm.ppf(0.5 + 0.5 * float(confidence_level)))
-    att_p = float(2.0 * (1.0 - norm.cdf(abs(att) / att_se_total))) if (np.isfinite(att) and att_se_total > 1e-12) else float("nan")
+    att_se_total, z_crit = (
+        float(np.hypot(att_se_met, att_se_scm)),
+        float(norm.ppf(0.5 + 0.5 * float(confidence_level))),
+    )
+    att_p = (
+        float(2.0 * (1.0 - norm.cdf(abs(att) / att_se_total)))
+        if (np.isfinite(att) and att_se_total > 1e-12)
+        else float("nan")
+    )
     met_share = float((att_se_met**2) / (att_se_total**2)) if att_se_total**2 > 1e-15 else 0.0
 
     out_syn = syn_df.copy()
@@ -246,32 +441,58 @@ def deweathered_scm(
     out_syn["se_met"], out_syn["se_scm"], out_syn["se_total"] = se_met, se_scm, se_total
     out_syn["ci_low"], out_syn["ci_high"] = eff_arr - z_crit * se_total, eff_arr + z_crit * se_total
     return DeweatheredSCMResult(
-        synthetic=out_syn, deweathered_panel=df_dew, att=att, att_se_total=att_se_total, att_se_met=att_se_met, att_se_scm=att_se_scm,
+        synthetic=out_syn,
+        deweathered_panel=df_dew,
+        att=att,
+        att_se_total=att_se_total,
+        att_se_met=att_se_met,
+        att_se_scm=att_se_scm,
         att_ci_low=att - z_crit * att_se_total if np.isfinite(att) else float("nan"),
         att_ci_high=att + z_crit * att_se_total if np.isfinite(att) else float("nan"),
-        att_p_value=att_p, met_variance_share=met_share, confidence_level=float(confidence_level),
-        scm_backend=scm_backend, deweather_method=deweather_method, unit_diagnostics=pd.DataFrame(diag_rows),
+        att_p_value=att_p,
+        met_variance_share=met_share,
+        confidence_level=float(confidence_level),
+        scm_backend=scm_backend,
+        deweather_method=deweather_method,
+        unit_diagnostics=pd.DataFrame(diag_rows),
     )
 
 
 def transport_adjusted_scm(
-    df: pd.DataFrame, *, date_col: str = "date", unit_col: str = "ID", outcome_col: str = "value",
-    treated_unit: str, cutoff_date: str | pd.Timestamp, donors: Sequence[str] | None = None,
-    spillover_exposure: pd.DataFrame | str, scm_backend: str = "ascm", scm_kwargs: Mapping[str, Any] | None = None,
+    df: pd.DataFrame,
+    *,
+    date_col: str = "date",
+    unit_col: str = "ID",
+    outcome_col: str = "value",
+    treated_unit: str,
+    cutoff_date: str | pd.Timestamp,
+    donors: Sequence[str] | None = None,
+    spillover_exposure: pd.DataFrame | str,
+    scm_backend: str = "ascm",
+    scm_kwargs: Mapping[str, Any] | None = None,
 ) -> TransportSCMResult:
     """Synthetic control corrected for dynamic downwind transport spillover on donor sites."""
     from scipy.stats import norm
 
-    work, treated_key, cutoff_ts, cutoff_str = _prepare_work_panel(df, date_col, unit_col, treated_unit, cutoff_date)
+    work, treated_key, cutoff_ts, cutoff_str = _prepare_work_panel(
+        df, date_col, unit_col, treated_unit, cutoff_date
+    )
     panel, resolved_donors = pivot_panel(
-        work, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_key, donors=list(donors) if donors is not None else None, parse_dates=False,
+        work,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_key,
+        donors=list(donors) if donors is not None else None,
+        parse_dates=False,
     )
 
     if isinstance(spillover_exposure, str):
         if spillover_exposure not in work.columns:
             raise DataError(f"spillover_exposure column {spillover_exposure!r} not found in `df`.")
-        exp_wide = work.pivot_table(index=date_col, columns=unit_col, values=spillover_exposure, aggfunc="mean").sort_index()
+        exp_wide = work.pivot_table(
+            index=date_col, columns=unit_col, values=spillover_exposure, aggfunc="mean"
+        ).sort_index()
     elif isinstance(spillover_exposure, pd.DataFrame):
         exp_wide = spillover_exposure.copy()
         if not isinstance(exp_wide.index, pd.DatetimeIndex):
@@ -285,15 +506,32 @@ def transport_adjusted_scm(
         raise ConfigError("`spillover_exposure` must be a DataFrame or column name string.")
 
     exp_aligned = pd.DataFrame(
-        {d_u: pd.to_numeric(exp_wide[d_u], errors="coerce").reindex(panel.index).to_numpy(dtype=float) if d_u in exp_wide.columns else 0.0 for d_u in resolved_donors},
+        {
+            d_u: pd.to_numeric(exp_wide[d_u], errors="coerce")
+            .reindex(panel.index)
+            .to_numpy(dtype=float)
+            if d_u in exp_wide.columns
+            else 0.0
+            for d_u in resolved_donors
+        },
         index=panel.index,
     )
     syn_naive, weights_s, _ = _fit_scm_with_weights(
-        work, date_col=date_col, unit_col=unit_col, outcome_col=outcome_col,
-        treated_unit=treated_key, cutoff_str=cutoff_str, donors=resolved_donors,
-        scm_backend=scm_backend, scm_kwargs=dict(scm_kwargs or {}),
+        work,
+        date_col=date_col,
+        unit_col=unit_col,
+        outcome_col=outcome_col,
+        treated_unit=treated_key,
+        cutoff_str=cutoff_str,
+        donors=resolved_donors,
+        scm_backend=scm_backend,
+        scm_kwargs=dict(scm_kwargs or {}),
     )
-    w_vec = weights_s.reindex(resolved_donors).to_numpy(dtype=np.float64) if weights_s is not None else np.empty(0)
+    w_vec = (
+        weights_s.reindex(resolved_donors).to_numpy(dtype=np.float64)
+        if weights_s is not None
+        else np.empty(0)
+    )
     if w_vec.size == 0 or not np.all(np.isfinite(w_vec)) or float(w_vec.sum()) <= 0.0:
         w_vec = np.full(len(resolved_donors), 1.0 / len(resolved_donors), dtype=np.float64)
         weights_s = pd.Series(w_vec, index=resolved_donors, name="weight")
@@ -303,13 +541,27 @@ def transport_adjusted_scm(
     if not np.any(pre_mask) or not np.any(post_mask):
         raise DataError("Panel must contain both pre- and post-cutoff timestamps.")
 
-    Y_donors, F_donors = panel[resolved_donors].to_numpy(dtype=np.float64), exp_aligned[resolved_donors].to_numpy(dtype=np.float64)
-    dY_post, F_post = Y_donors[post_mask] - np.nanmean(Y_donors[pre_mask], axis=0, keepdims=True), F_donors[post_mask]
+    Y_donors, F_donors = (
+        panel[resolved_donors].to_numpy(dtype=np.float64),
+        exp_aligned[resolved_donors].to_numpy(dtype=np.float64),
+    )
+    dY_post, F_post = (
+        Y_donors[post_mask] - np.nanmean(Y_donors[pre_mask], axis=0, keepdims=True),
+        F_donors[post_mask],
+    )
     if len(resolved_donors) >= 2:
         valid = np.isfinite(dY_post) & np.isfinite(F_post)
         n_valid = np.maximum(valid.sum(axis=1, keepdims=True), 1)
-        dY_w = np.where(valid, dY_post - np.where(valid, dY_post, 0.0).sum(axis=1, keepdims=True) / n_valid, np.nan)
-        F_w = np.where(valid, F_post - np.where(valid, F_post, 0.0).sum(axis=1, keepdims=True) / n_valid, np.nan)
+        dY_w = np.where(
+            valid,
+            dY_post - np.where(valid, dY_post, 0.0).sum(axis=1, keepdims=True) / n_valid,
+            np.nan,
+        )
+        F_w = np.where(
+            valid,
+            F_post - np.where(valid, F_post, 0.0).sum(axis=1, keepdims=True) / n_valid,
+            np.nan,
+        )
     else:
         dY_w, F_w = dY_post, F_post
 
@@ -322,23 +574,50 @@ def transport_adjusted_scm(
         t_denom = np.sum(np.where(fin, F_w**2, 0.0), axis=1)
         ok_t = t_denom > 1e-12
         if int(ok_t.sum()) >= 3:
-            gamma_se = float(newey_west_se_mean(t_scores[ok_t] / max(float(np.mean(t_denom[ok_t])), 1e-12))[0])
+            gamma_se = float(
+                newey_west_se_mean(t_scores[ok_t] / max(float(np.mean(t_denom[ok_t])), 1e-12))[0]
+            )
             gamma_p = float(2.0 * (1.0 - norm.cdf(abs(gamma) / max(gamma_se, 1e-12))))
 
     idx_syn = pd.DatetimeIndex(syn_naive.index)
-    spillover = (exp_aligned[resolved_donors].reindex(idx_syn).fillna(0.0).to_numpy(dtype=np.float64) @ w_vec) * gamma * (idx_syn >= cutoff_ts).astype(np.float64)
-    obs_arr, syn_naive_arr, eff_naive = (syn_naive[c].to_numpy(dtype=np.float64) for c in ("observed", "synthetic", "effect"))
+    spillover = (
+        (
+            exp_aligned[resolved_donors].reindex(idx_syn).fillna(0.0).to_numpy(dtype=np.float64)
+            @ w_vec
+        )
+        * gamma
+        * (idx_syn >= cutoff_ts).astype(np.float64)
+    )
+    obs_arr, syn_naive_arr, eff_naive = (
+        syn_naive[c].to_numpy(dtype=np.float64) for c in ("observed", "synthetic", "effect")
+    )
     syn_debiased = syn_naive_arr - spillover
     eff_debiased = obs_arr - syn_debiased
     out_df = pd.DataFrame(
-        {"observed": obs_arr, "synthetic_naive": syn_naive_arr, "synthetic": syn_debiased, "effect_naive": eff_naive, "effect": eff_debiased, "spillover_adjustment": spillover},
+        {
+            "observed": obs_arr,
+            "synthetic_naive": syn_naive_arr,
+            "synthetic": syn_debiased,
+            "effect_naive": eff_naive,
+            "effect": eff_debiased,
+            "spillover_adjustment": spillover,
+        },
         index=idx_syn,
     )
     out_df.index.name = "date"
     post_syn = idx_syn >= cutoff_ts
-    att_naive, att_debiased = float(np.nanmean(eff_naive[post_syn])), float(np.nanmean(eff_debiased[post_syn]))
+    att_naive, att_debiased = (
+        float(np.nanmean(eff_naive[post_syn])),
+        float(np.nanmean(eff_debiased[post_syn])),
+    )
     return TransportSCMResult(
-        synthetic=out_df, gamma=gamma, gamma_se=gamma_se, gamma_p_value=gamma_p,
-        att_naive=att_naive, att_debiased=att_debiased, spillover_bias=att_debiased - att_naive,
-        weights=weights_s, scm_backend=scm_backend,
+        synthetic=out_df,
+        gamma=gamma,
+        gamma_se=gamma_se,
+        gamma_p_value=gamma_p,
+        att_naive=att_naive,
+        att_debiased=att_debiased,
+        spillover_bias=att_debiased - att_naive,
+        weights=weights_s,
+        scm_backend=scm_backend,
     )

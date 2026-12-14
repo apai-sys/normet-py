@@ -15,22 +15,43 @@
 //! scorer's per-row loop dominates a normalise run's scoring pass.
 //! The third is the Sirois-Bottenheim pair loop behind
 //! `cluster_trajectories(metric="angle")`.
+//!
+//! The synthetic-control kernels ([`scm`]) reduce tall-skinny panel algebra to
+//! dense products through [`blas::dgemm`], which runs on Apple Accelerate (the
+//! AMX matrix coprocessor on Apple Silicon) on macOS and on `matrixmultiply`
+//! elsewhere; [`symeig`] diagonalises the small Gram matrices in safe Rust.
+//! [`ridge`] batches the (non-negative) ridge solves behind the footprint
+//! inversions' cross-validation, bootstrap and rolling windows, and [`perm`]
+//! scores conformal inference's circular-shift and permutation statistics.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_arguments)]
 
 pub mod angles;
+pub mod blas;
 pub mod crps;
 pub mod fast_ops;
+pub mod perm;
+pub mod ridge;
+pub mod scm;
+pub mod symeig;
 pub mod tree_marginal;
 pub mod trend;
 
 pub use angles::{angle_distance_matrix, angle_distance_matrix_chunked, AngleError};
+pub use blas::{blas_backend, dgemm};
 pub use crps::{crps_rows, crps_rows_chunked, CrpsError, CrpsScratch, NUMPY1_REDUCE_CHUNK};
 pub use fast_ops::{
     block_bootstrap_ols_moving, block_bootstrap_ols_residual, knn_l2_indices, mann_kendall_s,
     rts_kalman_1d,
 };
+pub use perm::{circular_perm_stats, gathered_perm_stats};
+pub use ridge::{ridge_batch, RidgeBatch};
+pub use scm::{
+    mcnnm_core, ridge_loo_augment, simplex_weights_fista, soft_threshold_gram, McnnmResult,
+    RidgeAugment, SvtInfo,
+};
+pub use symeig::{gram_eigh, sym_eigh};
 pub use tree_marginal::{
     batch_tree_predict, batch_tree_predict_resampled, exact_tree_normalise,
     exact_tree_normalise_multi, exact_tree_pdp_one, exact_tree_rolling, TreeEnsemble,

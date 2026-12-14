@@ -52,7 +52,9 @@ def _sdid_core(
     with np.errstate(invalid="ignore"):
         y_co_post_mean = np.nanmean(Y_co_post, axis=0)
     if not np.all(np.isfinite(y_co_post_mean)):
-        y_co_post_mean = np.where(np.isfinite(y_co_post_mean), y_co_post_mean, Y_co_pre.mean(axis=0))
+        y_co_post_mean = np.where(
+            np.isfinite(y_co_post_mean), y_co_post_mean, Y_co_pre.mean(axis=0)
+        )
 
     X_t = Y_co_pre.T
     lam = solve_simplex_weights_fast(
@@ -104,15 +106,23 @@ def sdid(
     if post_df.empty:
         raise ValueError("No post-treatment observations for SDID.")
 
-    Y_co_pre, y_tr_pre = pre_df[donors].to_numpy(dtype=float), pre_df[treated_unit].to_numpy(dtype=float)
-    Y_co_post, y_tr_post = post_df[donors].to_numpy(dtype=float), post_df[treated_unit].to_numpy(dtype=float)
+    Y_co_pre, y_tr_pre = (
+        pre_df[donors].to_numpy(dtype=float),
+        pre_df[treated_unit].to_numpy(dtype=float),
+    )
+    Y_co_post, y_tr_post = (
+        post_df[donors].to_numpy(dtype=float),
+        post_df[treated_unit].to_numpy(dtype=float),
+    )
 
     omega, lam, mu, att, z_omega, z_lam = _sdid_core(
         Y_co_pre, y_tr_pre, Y_co_post, y_tr_post, zeta_omega=zeta_omega, zeta_lambda=zeta_lambda
     )
 
     out = _build_synthetic_df(
-        panel.index, panel[treated_unit].to_numpy(dtype=float), mu + panel[donors].to_numpy(dtype=float) @ omega
+        panel.index,
+        panel[treated_unit].to_numpy(dtype=float),
+        mu + panel[donors].to_numpy(dtype=float) @ omega,
     )
     post_eff = out.loc[post_mask, "effect"].to_numpy(dtype=float)
     fin = post_eff[np.isfinite(post_eff)]
@@ -139,8 +149,12 @@ def sdid(
             for j in range(J):
                 keep = [k for k in range(J) if k != j]
                 _, _, _, att_j, _, _ = _sdid_core(
-                    Y_co_pre[:, keep], Y_co_pre[:, j], Y_co_post[:, keep], Y_co_post[:, j],
-                    zeta_omega=zeta_omega, zeta_lambda=zeta_lambda,
+                    Y_co_pre[:, keep],
+                    Y_co_pre[:, j],
+                    Y_co_post[:, keep],
+                    Y_co_post[:, j],
+                    zeta_omega=zeta_omega,
+                    zeta_lambda=zeta_lambda,
                 )
                 if np.isfinite(att_j):
                     plc_atts.append(att_j)
@@ -148,5 +162,11 @@ def sdid(
             result["att_se"] = float(np.std(arr_p, ddof=1)) if arr_p.size >= 2 else float("nan")
             result["p_value"] = _permutation_pvalue(att, arr_p)
 
-    log.info("SDID finished | T_pre=%d | T_post=%d | donors=%d | ATT=%.4f", Y_co_pre.shape[0], Y_co_post.shape[0], len(donors), att if np.isfinite(att) else float("nan"))
+    log.info(
+        "SDID finished | T_pre=%d | T_post=%d | donors=%d | ATT=%.4f",
+        Y_co_pre.shape[0],
+        Y_co_post.shape[0],
+        len(donors),
+        att if np.isfinite(att) else float("nan"),
+    )
     return result

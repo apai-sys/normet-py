@@ -128,3 +128,52 @@ def test_rust_mann_kendall_and_bootstrap_parity() -> None:
     )
     assert b_moving.shape == (40,) and np.isfinite(b_moving).all()
     assert b_resid.shape == (40,) and np.isfinite(b_resid).all()
+
+
+@pytest.mark.skipif(load_rust() is None, reason="normet_rust extension not built")
+@pytest.mark.parametrize("back_transform", ["arithmetic", "smearing", "geometric"])
+def test_rust_and_python_mc_agree_where_the_model_dips_below_zero(back_transform, monkeypatch):
+    """A log1p model of a near-zero species predicts a little below zero.
+
+    The Rust kernel floors each back-transformed draw at zero (a concentration
+    cannot be negative); the Python track must return the same estimate, not
+    one that depends on whether the extension is installed.
+    """
+    from normet.core import rust_accel
+
+    rng = np.random.default_rng(0)
+    n = 24 * 90
+    ws = rng.gamma(2.0, 2.0, n)
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=n, freq="h"),
+            "value": np.maximum(0.0, 3.0 - 0.6 * ws + rng.normal(0.0, 1.0, n)),
+            "ws": ws,
+            "blh": rng.uniform(100.0, 2000.0, n),
+        }
+    )
+    cfg = {"n_trials": 1, "n_estimators": 300, "learning_rate": 0.3, "num_leaves": 63}
+    df_prep, model = normet.build_model(
+        df,
+        target="value",
+        backend="lightgbm",
+        covariates=["ws", "blh"],
+        model_config={**cfg, "min_child_samples": 2},
+        log_transform=True,
+        seed=1,
+    )
+    assert (np.asarray(normet.ml_predict(model, df_prep)) < 0.0).any()
+    kw = {
+        "covariates": ["ws", "blh"],
+        "variables_resample": ["ws", "blh"],
+        "n_samples": 50,
+        "seed": 3,
+        "log_transform": True,
+        "back_transform": back_transform,
+        "method": "mc",
+        "n_cores": 1,
+    }
+    with_rust = normet.normalise(df_prep, model, **kw)["normalised"].to_numpy()
+    monkeypatch.setattr(rust_accel, "rust_batch_predict_resampled", lambda *a, **k: None)
+    python_only = normet.normalise(df_prep, model, **kw)["normalised"].to_numpy()
+    np.testing.assert_allclose(python_only, with_rust, rtol=0.0, atol=1e-12)

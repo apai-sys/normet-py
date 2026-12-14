@@ -13,6 +13,8 @@ import traceback
 from types import FrameType
 from typing import Any
 
+LOCK_NAME = "running.lock"
+
 
 class Cancelled(BaseException):
     """Asked to stop (SIGTERM). A BaseException, so no ``except Exception`` in the
@@ -26,9 +28,37 @@ def _write(path: str, value: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def hold_lock(folder: str) -> int | None:
+    """Hold ``FOLDER/running.lock`` exclusively for the rest of this process's life.
+
+    The kernel lets go of the lock however the process ends -- an exit, SIGKILL,
+    the OOM killer, a crash -- so the lock, unlike a pid, cannot outlive the run
+    or be taken over by an unrelated process that is given the same pid later.
+    It is locked under a temporary name and then renamed, so it is never seen
+    unlocked while the run lives. ``None`` where there is no ``flock``.
+    """
+    try:
+        import fcntl
+    except ImportError:  # pragma: no cover - Windows
+        return None
+    tmp = os.path.join(folder, LOCK_NAME + ".part")
+    try:
+        fd = os.open(tmp, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.replace(tmp, os.path.join(folder, LOCK_NAME))
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def main(folder: str) -> int:
     with open(os.path.join(folder, "job.json"), encoding="utf-8") as fh:
         job = json.load(fh)
+    hold_lock(folder)  # its descriptor stays open, and the lock held, until exit
     _write(os.path.join(folder, "started.json"), {"pid": os.getpid(), "started": time.time()})
 
     def stop(signum: int, frame: FrameType | None) -> None:

@@ -37,7 +37,9 @@ def _json_safe(obj: Any) -> Any:
 
 
 def _model_candidates(folder: Path) -> list[Path]:
-    return sorted(f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in {".joblib", ".pkl"})
+    return sorted(
+        f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in {".joblib", ".pkl"}
+    )
 
 
 def _resolve_model_file(path: str | Path, filename: str | None) -> Path | None:
@@ -62,10 +64,14 @@ def _discover_model_file(folder: Path, filename: str | None) -> Path | None:
         return cands[0]
     if not cands:
         return None
-    raise ValueError(f"Several model files found in '{folder}': {', '.join(f.name for f in cands)}. Pass `filename=` to choose which one to load.")
+    raise ValueError(
+        f"Several model files found in '{folder}': {', '.join(f.name for f in cands)}. Pass `filename=` to choose which one to load."
+    )
 
 
-def load_model_metadata(path: str | Path = ".", filename: str = "automl.joblib") -> dict[str, Any] | None:
+def load_model_metadata(
+    path: str | Path = ".", filename: str = "automl.joblib"
+) -> dict[str, Any] | None:
     """Load the JSON metadata sidecar written beside a saved model, if present."""
     p = Path(path)
     if p.is_file() and str(p).endswith(".meta.json"):
@@ -104,7 +110,9 @@ def load_model(
         filename_arg = filename
     model = be.load(path=str(path), filename=filename_arg)
     if return_metadata:
-        return model, load_model_metadata(path=str(resolved) if resolved is not None else path, filename=filename)
+        return model, load_model_metadata(
+            path=str(resolved) if resolved is not None else path, filename=filename
+        )
     return model
 
 
@@ -130,11 +138,16 @@ def save_model(
             feats = None
         meta_file = _metadata_path(Path(saved_path))
         meta_file.write_text(
-            json.dumps({
-                "normet_version": package_version(), "backend": name,
-                "saved_at": datetime.now(timezone.utc).isoformat(),
-                "features": feats, "metadata": _json_safe(dict(metadata)),
-            }, indent=2),
+            json.dumps(
+                {
+                    "normet_version": package_version(),
+                    "backend": name,
+                    "saved_at": datetime.now(timezone.utc).isoformat(),
+                    "features": feats,
+                    "metadata": _json_safe(dict(metadata)),
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
         log.info("Saved model metadata sidecar to %s", meta_file)

@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 log = logging.getLogger(__name__)
 WORKER_STACK_BYTES = 8 * 1024 * 1024
 
+
 class QtLogHandler(logging.Handler, QObject):
     """Logging handler forwarding formatted records to a Qt signal."""
 
@@ -27,6 +28,7 @@ class QtLogHandler(logging.Handler, QObject):
             self.message.emit(self.format(record))
         except RuntimeError:
             pass
+
 
 class FunctionWorker(QObject):
     """Execute ``fn(*args, **kwargs)`` on a worker QThread."""
@@ -51,6 +53,7 @@ class FunctionWorker(QObject):
         finally:
             self.done.emit()
 
+
 class TaskRunner(QObject):
     """Single-active-task QThread manager with detach-on-cancel ("abandon") semantics."""
 
@@ -61,14 +64,24 @@ class TaskRunner(QObject):
         self._active: tuple[QThread, FunctionWorker] | None = None
         self._zombies: list[tuple[QThread, FunctionWorker]] = []
         self.task_name = ""
-        self.record: Callable[[Callable[..., Any], tuple[Any, ...], dict[str, Any]], Any] | None = None
+        self.record: Callable[[Callable[..., Any], tuple[Any, ...], dict[str, Any]], Any] | None = (
+            None
+        )
         self._commit: Callable[[], None] | None = None
 
     @property
     def busy(self) -> bool:
         return self._active is not None
 
-    def submit(self, name: str, fn: Callable[..., Any], on_result: Callable[[Any], None], on_error: Callable[[str], None], *args: Any, **kwargs: Any) -> bool:
+    def submit(
+        self,
+        name: str,
+        fn: Callable[..., Any],
+        on_result: Callable[[Any], None],
+        on_error: Callable[[str], None],
+        *args: Any,
+        **kwargs: Any,
+    ) -> bool:
         if self.busy:
             return False
         self._commit = self.record(fn, args, kwargs) if self.record is not None else None
@@ -76,9 +89,14 @@ class TaskRunner(QObject):
         thread.setStackSize(WORKER_STACK_BYTES)
         worker.moveToThread(thread)
         for sig, slot in (
-            (thread.started, worker.run), (worker.finished, self._committed), (worker.finished, on_result),
-            (worker.failed, self._failed), (worker.failed, on_error), (worker.progress, self.progress),
-            (worker.done, thread.quit), (thread.finished, self._on_thread_finished),
+            (thread.started, worker.run),
+            (worker.finished, self._committed),
+            (worker.finished, on_result),
+            (worker.failed, self._failed),
+            (worker.failed, on_error),
+            (worker.progress, self.progress),
+            (worker.done, thread.quit),
+            (thread.finished, self._on_thread_finished),
         ):
             sig.connect(slot)
         self._active, self.task_name = (thread, worker), name
@@ -106,7 +124,9 @@ class TaskRunner(QObject):
                 pass
         self._zombies.append(self._active)
         self._active = None
-        log.info("Abandoned task %r — it will finish in the background and be discarded.", self.task_name)
+        log.info(
+            "Abandoned task %r — it will finish in the background and be discarded.", self.task_name
+        )
         self.finished.emit()
 
     def _on_thread_finished(self) -> None:

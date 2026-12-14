@@ -318,9 +318,12 @@ def test_start_do_all_tool_exposes_method_and_strata() -> None:
 
     tool_sig = inspect.signature(Tools.start_do_all)
     assert {"normalise_method", "method", "n_strata"} <= set(tool_sig.parameters)
-    src = inspect.getsource(m)
-    assert "method: str | None = None" in src
-    assert "n_strata: int | None = None" in src
+    # The MCP tool is bound to the Tools method's own signature, so it offers
+    # both, with the method's defaults.
+    mcp_sig = inspect.signature(m._bind_tool(Tools, object(), "start_do_all"))
+    assert {"normalise_method", "method", "n_strata"} <= set(mcp_sig.parameters)
+    for name in ("method", "n_strata"):
+        assert mcp_sig.parameters[name].default is tool_sig.parameters[name].default
 
 
 def test_build_server_core_toolset_registers_only_core(monkeypatch):

@@ -10,14 +10,22 @@ import numpy as np
 import pandas as pd
 
 __all__ = [
-    "SyntheticBenchmark", "make_synthetic_benchmark",
-    "benchmark_interaction_diagnostics", "evaluate_benchmark",
+    "SyntheticBenchmark",
+    "make_synthetic_benchmark",
+    "benchmark_interaction_diagnostics",
+    "evaluate_benchmark",
 ]
 
-_VALID_FAMILIES = frozenset({
-    "F1_additive", "F2_multiplicative", "F3_titration",
-    "F4_nonstationary", "F5_transport", "F6_interaction_dial",
-})
+_VALID_FAMILIES = frozenset(
+    {
+        "F1_additive",
+        "F2_multiplicative",
+        "F3_titration",
+        "F4_nonstationary",
+        "F5_transport",
+        "F6_interaction_dial",
+    }
+)
 _MW_O3, _MW_NO2, _MW_NO = 48.0000, 46.0055, 30.0061
 
 
@@ -36,7 +44,9 @@ class SyntheticBenchmark:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def _generate_synoptic_meteorology(dates: pd.DatetimeIndex, rng: np.random.Generator) -> dict[str, np.ndarray]:
+def _generate_synoptic_meteorology(
+    dates: pd.DatetimeIndex, rng: np.random.Generator
+) -> dict[str, np.ndarray]:
     """Generate physically plausible hourly meteorology with diurnal, synoptic, and seasonal cycles."""
     n = len(dates)
     hr = dates.hour.to_numpy(dtype=np.float64)
@@ -60,30 +70,55 @@ def _generate_synoptic_meteorology(dates: pd.DatetimeIndex, rng: np.random.Gener
     t2m = 12.0 + 7.5 * np.sin(2.0 * np.pi * (doy - 105.0) / 365.25) + 4.0 * diurnal_s + syn_temp
     rh = np.clip(72.0 - 14.0 * diurnal_s - 0.8 * syn_temp + rng.normal(0.0, 4.0, n), 18.0, 98.0)
     blh = np.clip(
-        450.0 + 480.0 * np.maximum(0.0, np.sin(np.pi * np.clip((hr - 6.0) / 13.0, 0.0, 1.0)))
-        + 90.0 * (ws - 4.2) + rng.normal(0.0, 45.0, n),
-        80.0, 2400.0,
+        450.0
+        + 480.0 * np.maximum(0.0, np.sin(np.pi * np.clip((hr - 6.0) / 13.0, 0.0, 1.0)))
+        + 90.0 * (ws - 4.2)
+        + rng.normal(0.0, 45.0, n),
+        80.0,
+        2400.0,
     )
     ssrd = np.clip(
-        650.0 * np.maximum(0.0, np.sin(np.pi * np.clip((hr - 6.0) / 12.0, 0.0, 1.0))) ** 1.3
+        650.0
+        * np.maximum(0.0, np.sin(np.pi * np.clip((hr - 6.0) / 12.0, 0.0, 1.0))) ** 1.3
         * (0.7 + 0.3 * np.sin(2.0 * np.pi * (doy - 80.0) / 365.25))
         * np.clip(1.0 - 0.004 * np.maximum(rh - 55.0, 0.0), 0.25, 1.0),
-        0.0, 950.0,
+        0.0,
+        950.0,
     )
     sp = 1013.25 + syn_pres
     rain_latent = -1.2 + 0.025 * (rh - 70.0) - 0.05 * syn_pres + rng.normal(0.0, 0.6, n)
     tp = np.where(rain_latent > 0.0, 0.4 * rain_latent**2, 0.0)
-    return {"ws": ws, "wd": wd_raw, "t2m": t2m, "rh": rh, "blh": blh, "ssrd": ssrd, "sp": sp, "tp": tp}
+    return {
+        "ws": ws,
+        "wd": wd_raw,
+        "t2m": t2m,
+        "rh": rh,
+        "blh": blh,
+        "ssrd": ssrd,
+        "sp": sp,
+        "tp": tp,
+    }
 
 
-def _compute_weather_channels(met: Mapping[str, np.ndarray] | pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def _compute_weather_channels(
+    met: Mapping[str, np.ndarray] | pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
     """Compute zero-mean additive weather anomaly and unit-mean dilution factor."""
     ws = np.asarray(met["ws"], dtype=np.float64)
     blh = np.asarray(met["blh"], dtype=np.float64)
     t2m = np.asarray(met["t2m"], dtype=np.float64)
     tp = np.asarray(met["tp"], dtype=np.float64)
-    w_raw = 18.0 * np.exp(-ws / 3.2) + 12.0 * (350.0 / np.maximum(blh, 80.0)) + 0.35 * (t2m - 12.0) - 4.5 * np.log1p(tp)
-    dil_raw = (3.8 / np.maximum(ws, 0.6)) ** 0.45 * (550.0 / np.maximum(blh, 80.0)) ** 0.35 * np.exp(-0.08 * tp)
+    w_raw = (
+        18.0 * np.exp(-ws / 3.2)
+        + 12.0 * (350.0 / np.maximum(blh, 80.0))
+        + 0.35 * (t2m - 12.0)
+        - 4.5 * np.log1p(tp)
+    )
+    dil_raw = (
+        (3.8 / np.maximum(ws, 0.6)) ** 0.45
+        * (550.0 / np.maximum(blh, 80.0)) ** 0.35
+        * np.exp(-0.08 * tp)
+    )
     return w_raw - float(np.mean(w_raw)), dil_raw / float(np.mean(dil_raw))
 
 
@@ -141,7 +176,11 @@ def make_synthetic_benchmark(
     doy = dates.dayofyear.to_numpy(dtype=np.float64)
 
     ev_start_d = int(event_start_day) if event_start_day is not None else max(1, int(n_days) // 2)
-    ev_dur_d = int(event_duration_days) if event_duration_days is not None else min(14, max(2, int(n_days) // 6))
+    ev_dur_d = (
+        int(event_duration_days)
+        if event_duration_days is not None
+        else min(14, max(2, int(n_days) // 6))
+    )
     ev_start = t0 + pd.Timedelta(days=ev_start_d)
     ev_end = ev_start + pd.Timedelta(days=ev_dur_d)
     ev_mask = (dates >= ev_start) & (dates < ev_end)
@@ -154,7 +193,11 @@ def make_synthetic_benchmark(
     slope_1 = float(trend_pct_per_year) / 100.0
     if family == "F4_nonstationary":
         mid_yr = 0.5 * float(n_days) / 365.25
-        trend_factor = np.where(t_yr <= mid_yr, 1.0 + slope_1 * t_yr, 1.0 + slope_1 * mid_yr - 2.0 * slope_1 * (t_yr - mid_yr))
+        trend_factor = np.where(
+            t_yr <= mid_yr,
+            1.0 + slope_1 * t_yr,
+            1.0 + slope_1 * mid_yr - 2.0 * slope_1 * (t_yr - mid_yr),
+        )
         seas_amp = (1.0 + 0.35 * t_yr) * seasonal
     else:
         trend_factor, seas_amp = 1.0 + slope_1 * t_yr, seasonal
@@ -163,13 +206,16 @@ def make_synthetic_benchmark(
     emission_true = baseline_true * ev_mult
     weather_add, phi_dil = _compute_weather_channels(met)
 
-    df_out = pd.DataFrame({
-        "date": dates, **met,
-        "date_unix": dates.astype("int64") // 10**9,
-        "day_julian": dates.dayofyear,
-        "weekday": dates.dayofweek + 1,
-        "hour": dates.hour,
-    })
+    df_out = pd.DataFrame(
+        {
+            "date": dates,
+            **met,
+            "date_unix": dates.astype("int64") // 10**9,
+            "day_julian": dates.dayofyear,
+            "weekday": dates.dayofweek + 1,
+            "hour": dates.hour,
+        }
+    )
     met_covs = ["ws", "wd", "t2m", "rh", "blh", "ssrd", "sp", "tp"]
     eps = rng.normal(0.0, float(noise_sd), n)
     floor_value, target_col = 0.5, "value"
@@ -177,21 +223,37 @@ def make_synthetic_benchmark(
 
     if family == "F3_titration":
         ox_emi_mol = np.maximum(
-            18.0, (46.0 + 10.0 * np.sin(2.0 * np.pi * (doy - 100.0) / 365.25) + 0.4 * diurnal) * (1.0 + 0.25 * slope_1 * t_yr)
+            18.0,
+            (46.0 + 10.0 * np.sin(2.0 * np.pi * (doy - 100.0) / 365.25) + 0.4 * diurnal)
+            * (1.0 + 0.25 * slope_1 * t_yr),
         )
         nox_emi_mol = np.maximum(4.0, (38.0 + 0.6 * diurnal + weekly) * trend_factor * ev_mult)
         noise_nox_mol = rng.normal(0.0, float(noise_sd) / _MW_NO2, n)
         ox_mol_obs = np.maximum(2.0, ox_emi_mol * (0.75 + 0.25 * phi_dil) + eps / _MW_O3)
         nox_mol_obs = np.maximum(1.0, nox_emi_mol * phi_dil + noise_nox_mol)
-        no2_mol_obs = np.clip(_f_no2(nox_mol_obs, met["ssrd"], met["t2m"]) * ox_mol_obs, 0.0, np.minimum(ox_mol_obs, nox_mol_obs))
-        o3_mol_obs, no_mol_obs = np.maximum(0.0, ox_mol_obs - no2_mol_obs), np.maximum(0.0, nox_mol_obs - no2_mol_obs)
+        no2_mol_obs = np.clip(
+            _f_no2(nox_mol_obs, met["ssrd"], met["t2m"]) * ox_mol_obs,
+            0.0,
+            np.minimum(ox_mol_obs, nox_mol_obs),
+        )
+        o3_mol_obs, no_mol_obs = (
+            np.maximum(0.0, ox_mol_obs - no2_mol_obs),
+            np.maximum(0.0, nox_mol_obs - no2_mol_obs),
+        )
 
         pool_pos = np.random.default_rng(int(seed) + 991).integers(0, n, size=512)
         o3_t, no2_t, no_t = _titration_species(
-            ox_emi_mol[:, None], nox_emi_mol[:, None],
-            phi_dil[None, pool_pos], met["ssrd"][None, pool_pos], met["t2m"][None, pool_pos],
+            ox_emi_mol[:, None],
+            nox_emi_mol[:, None],
+            phi_dil[None, pool_pos],
+            met["ssrd"][None, pool_pos],
+            met["t2m"][None, pool_pos],
         )
-        o3_mol_true, no2_mol_true, no_mol_true = o3_t.mean(axis=1), no2_t.mean(axis=1), no_t.mean(axis=1)
+        o3_mol_true, no2_mol_true, no_mol_true = (
+            o3_t.mean(axis=1),
+            no2_t.mean(axis=1),
+            no_t.mean(axis=1),
+        )
         df_out["O3"] = o3_mol_obs * _MW_O3
         df_out["NO2"] = no2_mol_obs * _MW_NO2
         df_out["NO"] = no_mol_obs * _MW_NO
@@ -199,17 +261,20 @@ def make_synthetic_benchmark(
         df_out["NOx"] = nox_mol_obs * _MW_NO2
         df_out["value"] = df_out["O3"]
         target_col = "O3"
-        truth = pd.DataFrame({
-            "observed": df_out["O3"].to_numpy(dtype=float),
-            "emission_true": o3_mol_true * _MW_O3,
-            "O3_true_deweathered": o3_mol_true * _MW_O3,
-            "NO2_true_deweathered": no2_mol_true * _MW_NO2,
-            "NO_true_deweathered": no_mol_true * _MW_NO,
-            "Ox_true_deweathered": ox_emi_mol * _MW_O3,
-            "NOx_true_deweathered": nox_emi_mol * _MW_NO2,
-            "weather_true": (o3_mol_obs - o3_mol_true) * _MW_O3,
-            "event_mask": ev_mask,
-        }, index=dates)
+        truth = pd.DataFrame(
+            {
+                "observed": df_out["O3"].to_numpy(dtype=float),
+                "emission_true": o3_mol_true * _MW_O3,
+                "O3_true_deweathered": o3_mol_true * _MW_O3,
+                "NO2_true_deweathered": no2_mol_true * _MW_NO2,
+                "NO_true_deweathered": no_mol_true * _MW_NO,
+                "Ox_true_deweathered": ox_emi_mol * _MW_O3,
+                "NOx_true_deweathered": nox_emi_mol * _MW_NO2,
+                "weather_true": (o3_mol_obs - o3_mol_true) * _MW_O3,
+                "event_mask": ev_mask,
+            },
+            index=dates,
+        )
     else:
         if family in ("F1_additive", "F4_nonstationary"):
             weather_true = weather_add
@@ -228,7 +293,9 @@ def make_synthetic_benchmark(
             extra_truth["transport_true"] = transport_contrib
         else:  # F6_interaction_dial
             lam = float(interaction_lambda)
-            y_unclipped = (1.0 - lam) * (emission_true + weather_add) + lam * (emission_true * phi_dil) + eps
+            y_unclipped = (
+                (1.0 - lam) * (emission_true + weather_add) + lam * (emission_true * phi_dil) + eps
+            )
             floor_value = (
                 max(0.5, float(np.quantile(y_unclipped, float(floor_clip_quantile))))
                 if float(floor_clip_quantile) > 0.0
@@ -237,26 +304,43 @@ def make_synthetic_benchmark(
             obs = np.maximum(floor_value, y_unclipped)
             weather_true = (1.0 - lam) * weather_add + lam * emission_true * (phi_dil - 1.0)
         df_out["value"] = obs
-        truth = pd.DataFrame({
-            "observed": obs, "emission_true": emission_true, "baseline_true": baseline_true,
-            "weather_true": weather_true, **extra_truth, "event_mask": ev_mask,
-        }, index=dates)
+        truth = pd.DataFrame(
+            {
+                "observed": obs,
+                "emission_true": emission_true,
+                "baseline_true": baseline_true,
+                "weather_true": weather_true,
+                **extra_truth,
+                "event_mask": ev_mask,
+            },
+            index=dates,
+        )
 
     meta: dict[str, Any] = {
-        "n_days": n_days, "freq": freq, "event_reduction_pct": event_reduction_pct,
-        "trend_pct_per_year": trend_pct_per_year, "seed": seed,
+        "n_days": n_days,
+        "freq": freq,
+        "event_reduction_pct": event_reduction_pct,
+        "trend_pct_per_year": trend_pct_per_year,
+        "seed": seed,
     }
     if family == "F6_interaction_dial":
-        meta.update({
-            "interaction_lambda": float(interaction_lambda),
-            "floor_clip_quantile": float(floor_clip_quantile),
-            "floor_value": float(floor_value),
-        })
+        meta.update(
+            {
+                "interaction_lambda": float(interaction_lambda),
+                "floor_clip_quantile": float(floor_clip_quantile),
+                "floor_value": float(floor_value),
+            }
+        )
     return SyntheticBenchmark(
-        family=family, df=df_out, truth=truth,
+        family=family,
+        df=df_out,
+        truth=truth,
         covariates=[*met_covs, "date_unix", "day_julian", "weekday", "hour"],
-        met_covariates=met_covs, target=target_col,
-        event_start=ev_start, event_end=ev_end, metadata=meta,
+        met_covariates=met_covs,
+        target=target_col,
+        event_start=ev_start,
+        event_end=ev_end,
+        metadata=meta,
     )
 
 
@@ -305,18 +389,50 @@ def benchmark_interaction_diagnostics(
     emi = pd.to_numeric(truth["emission_true"], errors="coerce").to_numpy(dtype=float)
 
     if fam == "F3_titration":
-        ox_emi = pd.to_numeric(truth["Ox_true_deweathered"], errors="coerce").to_numpy(dtype=float) / _MW_O3
-        nox_emi = pd.to_numeric(truth["NOx_true_deweathered"], errors="coerce").to_numpy(dtype=float) / _MW_NO2
-        ev_mult = np.where(truth["event_mask"].to_numpy(dtype=bool), 1.0 + float(benchmark.metadata.get("event_reduction_pct", -30.0)) / 100.0, 1.0)
+        ox_emi = (
+            pd.to_numeric(truth["Ox_true_deweathered"], errors="coerce").to_numpy(dtype=float)
+            / _MW_O3
+        )
+        nox_emi = (
+            pd.to_numeric(truth["NOx_true_deweathered"], errors="coerce").to_numpy(dtype=float)
+            / _MW_NO2
+        )
+        ev_mult = np.where(
+            truth["event_mask"].to_numpy(dtype=bool),
+            1.0 + float(benchmark.metadata.get("event_reduction_pct", -30.0)) / 100.0,
+            1.0,
+        )
         nox_base = np.where(np.abs(ev_mult) > 1e-6, nox_emi / ev_mult, nox_emi)
         ssrd_a, t2m_a = df["ssrd"].to_numpy(dtype=float), df["t2m"].to_numpy(dtype=float)
-        Z = _titration_species(ox_emi[:, None], nox_emi[:, None], phi_dil[None, pool_idx], ssrd_a[None, pool_idx], t2m_a[None, pool_idx])[0] * _MW_O3
-        mu_base_draws = _titration_species(ox_emi[:, None], nox_base[:, None], phi_dil[None, pool_idx], ssrd_a[None, pool_idx], t2m_a[None, pool_idx])[0] * _MW_O3
+        Z = (
+            _titration_species(
+                ox_emi[:, None],
+                nox_emi[:, None],
+                phi_dil[None, pool_idx],
+                ssrd_a[None, pool_idx],
+                t2m_a[None, pool_idx],
+            )[0]
+            * _MW_O3
+        )
+        mu_base_draws = (
+            _titration_species(
+                ox_emi[:, None],
+                nox_base[:, None],
+                phi_dil[None, pool_idx],
+                ssrd_a[None, pool_idx],
+                t2m_a[None, pool_idx],
+            )[0]
+            * _MW_O3
+        )
         mu_base_fact = _titration_species(ox_emi, nox_base, phi_dil, ssrd_a, t2m_a)[0] * _MW_O3
     elif fam in _VALID_FAMILIES:
         base = pd.to_numeric(truth["baseline_true"], errors="coerce").to_numpy(dtype=float)
         if fam in ("F1_additive", "F4_nonstationary", "F5_transport"):
-            w_eff = weather_add + (pd.to_numeric(truth["transport_true"], errors="coerce").to_numpy(dtype=float) if fam == "F5_transport" else 0.0)
+            w_eff = weather_add + (
+                pd.to_numeric(truth["transport_true"], errors="coerce").to_numpy(dtype=float)
+                if fam == "F5_transport"
+                else 0.0
+            )
             Z = np.maximum(0.5, emi[:, None] + w_eff[None, pool_idx])
             mu_base_draws = np.maximum(0.5, base[:, None] + w_eff[None, pool_idx])
             mu_base_fact = np.maximum(0.5, base + w_eff)
@@ -327,9 +443,19 @@ def benchmark_interaction_diagnostics(
         else:  # F6_interaction_dial
             lam = float(benchmark.metadata.get("interaction_lambda", 0.5))
             fv = float(benchmark.metadata.get("floor_value", 0.5))
-            Z = np.maximum(fv, (1.0 - lam) * (emi[:, None] + weather_add[None, pool_idx]) + lam * (emi[:, None] * phi_dil[None, pool_idx]))
-            mu_base_draws = np.maximum(fv, (1.0 - lam) * (base[:, None] + weather_add[None, pool_idx]) + lam * (base[:, None] * phi_dil[None, pool_idx]))
-            mu_base_fact = np.maximum(fv, (1.0 - lam) * (base + weather_add) + lam * (base * phi_dil))
+            Z = np.maximum(
+                fv,
+                (1.0 - lam) * (emi[:, None] + weather_add[None, pool_idx])
+                + lam * (emi[:, None] * phi_dil[None, pool_idx]),
+            )
+            mu_base_draws = np.maximum(
+                fv,
+                (1.0 - lam) * (base[:, None] + weather_add[None, pool_idx])
+                + lam * (base[:, None] * phi_dil[None, pool_idx]),
+            )
+            mu_base_fact = np.maximum(
+                fv, (1.0 - lam) * (base + weather_add) + lam * (base * phi_dil)
+            )
     else:
         raise ValueError(f"Unsupported benchmark family: {fam!r}")
 
@@ -354,7 +480,9 @@ def benchmark_interaction_diagnostics(
         "oracle_no_outcome_r2": float(_r2_score(emi, mu_base_cf)),
         "factual_copy_r2": float(_r2_score(emi, obs)),
         "ideal_residual_r2_raw": float(_r2_score(emi, mu_base_cf + (obs - mu_base_fact))),
-        "ideal_residual_r2_log": float(_r2_score(emi, np.maximum(np.expm1(z_cf + (z_obs - z_fact)), 0.0))),
+        "ideal_residual_r2_log": float(
+            _r2_score(emi, np.maximum(np.expm1(z_cf + (z_obs - z_fact)), 0.0))
+        ),
         "floor_saturation_rate": float(floor_rate),
     }
 
@@ -385,8 +513,12 @@ def evaluate_benchmark(
         raise ValueError("`result` and `benchmark.truth` share no overlapping timestamps.")
 
     est = res_s.reindex(common).to_numpy(dtype=float)
-    truth = pd.to_numeric(benchmark.truth.loc[common, target_truth_col], errors="coerce").to_numpy(dtype=float)
-    obs = pd.to_numeric(benchmark.truth.loc[common, "observed"], errors="coerce").to_numpy(dtype=float)
+    truth = pd.to_numeric(benchmark.truth.loc[common, target_truth_col], errors="coerce").to_numpy(
+        dtype=float
+    )
+    obs = pd.to_numeric(benchmark.truth.loc[common, "observed"], errors="coerce").to_numpy(
+        dtype=float
+    )
     ev_m = benchmark.truth.loc[common, "event_mask"].to_numpy(dtype=bool)
 
     fin = np.isfinite(est) & np.isfinite(truth) & np.isfinite(obs)
@@ -407,13 +539,17 @@ def evaluate_benchmark(
     if np.any(ev_f) and np.any(~ev_f):
         true_jump = float(np.mean(truth_f[ev_f]) - np.mean(truth_f[~ev_f]))
         if abs(true_jump) > 1e-6:
-            event_recovery_pct = 100.0 * (float(np.mean(est_f[ev_f]) - np.mean(est_f[~ev_f])) / true_jump)
+            event_recovery_pct = 100.0 * (
+                float(np.mean(est_f[ev_f]) - np.mean(est_f[~ev_f])) / true_jump
+            )
             absorption_pct = 100.0 - event_recovery_pct
 
     met_df = benchmark.df.set_index("date").reindex(common).iloc[fin][benchmark.met_covariates]
     X_w = met_df.apply(pd.to_numeric, errors="coerce").fillna(0.0).to_numpy(dtype=float)
     if "weather_true" in benchmark.truth.columns:
-        w_true = pd.to_numeric(benchmark.truth.loc[common, "weather_true"], errors="coerce").to_numpy(dtype=float)[fin]
+        w_true = pd.to_numeric(
+            benchmark.truth.loc[common, "weather_true"], errors="coerce"
+        ).to_numpy(dtype=float)[fin]
         X_w = np.column_stack([X_w, np.nan_to_num(w_true, nan=0.0)])
     err_obs, err_est = obs_f - truth_f, est_f - truth_f
     v_obs = _linear_r2(X_w, err_obs) * float(np.var(err_obs))
@@ -421,10 +557,14 @@ def evaluate_benchmark(
     wrf_linear = float(max(0.0, 1.0 - v_est / v_obs)) if v_obs > 1e-9 else float("nan")
 
     out: dict[str, float] = {
-        "nrmse_pct": float(nrmse_pct), "bias_pct": float(bias_pct),
-        "event_recovery_pct": float(event_recovery_pct), "absorption_pct": float(absorption_pct),
-        "wrf_linear": float(wrf_linear), "pearson_r": float(pearson_r),
-        "cf_r2": float(_r2_score(truth_f, est_f)), "factual_copy_r2": float(_r2_score(truth_f, obs_f)),
+        "nrmse_pct": float(nrmse_pct),
+        "bias_pct": float(bias_pct),
+        "event_recovery_pct": float(event_recovery_pct),
+        "absorption_pct": float(absorption_pct),
+        "wrf_linear": float(wrf_linear),
+        "pearson_r": float(pearson_r),
+        "cf_r2": float(_r2_score(truth_f, est_f)),
+        "factual_copy_r2": float(_r2_score(truth_f, obs_f)),
     }
     if shuffle_control:
         perm = np.random.default_rng(int(seed)).permutation(len(est_f))

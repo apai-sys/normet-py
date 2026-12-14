@@ -303,6 +303,82 @@ def test_discretisation_band_shrinks_when_strata_double() -> None:
     assert 0.0 < band_160 < band_40, f"band 40 -> {band_40:.4g}, 160 -> {band_160:.4g}"
 
 
+def test_discretisation_band_on_repeated_dates_matches_unique_dates_on_the_log_scale() -> None:
+    """Geometric back-transform: the band takes the delta-method factor exp(mean_z).
+
+    With repeated dates (two sites sharing timestamps) the band was multiplied by
+    expm1 of the already back-transformed series -- expm1 applied twice, ~1e7
+    too wide at a log-scale mean of 3. Two copies of the same rows must give the
+    band the unique-date path gives them.
+    """
+    df, _ = _panel(n=600, seed=5, pool="gamma")
+    kw: dict[str, Any] = {
+        "covariates": ["ws"],
+        "variables_resample": ["ws"],
+        "resample_df": df,
+        "seed": 1,
+        "n_cores": 1,
+        "method": "fast",
+        "n_strata": 40,
+        "log_transform": True,
+        "back_transform": "geometric",
+        "return_discretisation_band": True,
+    }
+    unique = normalise(df, _AnalyticModel(["ws"]), **kw)
+    twice = normalise(pd.concat([df, df], ignore_index=True), _AnalyticModel(["ws"]), **kw)
+    np.testing.assert_allclose(
+        twice["discretisation_band"].to_numpy(dtype=float),
+        unique["discretisation_band"].to_numpy(dtype=float),
+        rtol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("back_transform", ["arithmetic", "smearing"])
+def test_fast_track_corrects_strata_on_the_back_transformed_scale(back_transform: str) -> None:
+    """The within-stratum correction is added to concentrations, so it is one.
+
+    With only the resampled variable in the model, every row's response is the
+    stratifying score itself, and the corrected stratified mean is the pool mean
+    exactly. The correction was once taken on the log scale and added to the
+    back-transformed predictions, which left this case off by ~0.3 %.
+    """
+    df, _ = _panel(n=2000, seed=2, pool="gamma")
+    out = normalise(
+        df,
+        _AnalyticModel(["ws"]),
+        covariates=["ws"],
+        variables_resample=["ws"],
+        resample_df=df,
+        seed=1,
+        n_cores=1,
+        method="fast",
+        n_strata=40,
+        log_transform=True,
+        back_transform=back_transform,
+        **({"smearing_factor": 1.05} if back_transform == "smearing" else {}),
+    )
+    phi = 1.05 if back_transform == "smearing" else 1.0
+    truth = float(np.mean(phi * np.exp(_AnalyticModel.f(df["ws"].to_numpy())) - 1.0))
+    np.testing.assert_allclose(out["normalised"].to_numpy(dtype=float), truth, rtol=1e-12)
+
+
+def test_cached_normalise_keys_the_discretisation_band(tmp_path) -> None:
+    """A cached run without the band must not answer a request for it."""
+    df, _ = _panel(n=400, seed=5, pool="gamma")
+    kw: dict[str, Any] = {
+        "covariates": ["ws"],
+        "variables_resample": ["ws"],
+        "seed": 1,
+        "n_cores": 1,
+        "method": "fast",
+        "n_strata": 40,
+        "cache": str(tmp_path),
+    }
+    assert "discretisation_band" not in normalise(df, _AnalyticModel(["ws"]), **kw).columns
+    banded = normalise(df, _AnalyticModel(["ws"]), return_discretisation_band=True, **kw)
+    assert "discretisation_band" in banded.columns
+
+
 def test_discretisation_band_is_zero_on_a_pool_smaller_than_the_strata_count() -> None:
     """Every pool row is evaluated exactly there, so there is nothing to band."""
     df, _ = _panel(n=120, seed=5, pool="gamma")

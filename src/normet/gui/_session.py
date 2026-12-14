@@ -19,29 +19,64 @@ from ._widgets import cfg, show_text_dialog, vbox
 
 log = logging.getLogger(__name__)
 _STEP_WORDS: dict[int, tuple[str, str]] = {
-    1800: ("half-hourly", "半小时"), 3600: ("hourly", "逐时"), 10800: ("3-hourly", "每 3 小时"),
-    21600: ("6-hourly", "每 6 小时"), 43200: ("12-hourly", "每 12 小时"), 86400: ("daily", "逐日"), 604800: ("weekly", "逐周"),
+    1800: ("half-hourly", "半小时"),
+    3600: ("hourly", "逐时"),
+    10800: ("3-hourly", "每 3 小时"),
+    21600: ("6-hourly", "每 6 小时"),
+    43200: ("12-hourly", "每 12 小时"),
+    86400: ("daily", "逐日"),
+    604800: ("weekly", "逐周"),
 }
 _TASK_WORDS = {
-    "load": "Load", "train": "Train", "normalise": "Normalise", "decompose": "Decompose",
-    "rolling": "Rolling", "multiscale": "Multi-scale", "pdp": "PDP", "trend": "Trend", "events": "Events", "uncertainty": "Uncertainty",
+    "load": "Load",
+    "train": "Train",
+    "normalise": "Normalise",
+    "decompose": "Decompose",
+    "rolling": "Rolling",
+    "multiscale": "Multi-scale",
+    "pdp": "PDP",
+    "trend": "Trend",
+    "events": "Events",
+    "uncertainty": "Uncertainty",
 }
 # Declarative config fields: (json_key, widget_attr, kind, default); tre_segments precedes trend_series.
 _CONFIG_FIELDS: tuple[tuple[str, str, str, Any], ...] = (
-    ("split_method", "split_combo", "combo", "random"), ("train_fraction", "train_fraction_spin", "float", 0.75),
-    ("lgb_rounds", "lgb_rounds", "int", 400), ("lgb_early", "lgb_early", "int", 30), ("lgb_cv_folds", "lgb_cv_folds", "int", 5),
-    ("seed", "seed_spin", "int", 7_654_321), ("train_cores", "train_cores", "int", 0), ("ft_steps", "ft_steps", "int", 300),
-    ("norm_cores", "norm_cores", "int", 0), ("norm_quantiles", "norm_quantiles", "check", False),
-    ("decom_method", "decom_method", "combo", "emission"), ("decom_samples", "decom_samples", "int", 300),
-    ("decom_attribution", "decom_attribution", "combo", "auto"), ("decom_groups", "decom_groups", "text", ""),
-    ("roll_window", "roll_window", "int", 14), ("roll_step", "roll_step", "int", 7), ("roll_samples", "roll_samples", "int", 100),
-    ("ms_fast", "ms_fast", "int", 14), ("ms_meso", "ms_meso", "int", 90), ("ms_slow", "ms_slow", "int", 365), ("ms_samples", "ms_samples", "int", 100),
-    ("tre_segments", "tre_segments", "int", 1), ("trend_series", "trend_series", "combo", "emission part (emi_total)"),
-    ("tre_seasonal", "tre_seasonal", "combo", "auto"), ("tre_n_bootstrap", "tre_n_bootstrap", "int", 1000),
-    ("tre_aggregate", "tre_aggregate", "combo", "none"), ("tre_bootstrap", "tre_bootstrap", "combo", "moving"),
-    ("tre_estimator", "tre_estimator", "combo", "ols"), ("tre_block", "tre_block", "int", 0), ("trend_after", "trend_after", "check", True),
-    ("pdp_grid", "pdp_grid", "int", 50), ("unc_samples", "unc_samples", "int", 300), ("unc_models", "unc_models", "int", 4), ("unc_backend", "unc_backend", "combo", "lightgbm"),
+    ("split_method", "split_combo", "combo", "random"),
+    ("train_fraction", "train_fraction_spin", "float", 0.75),
+    ("lgb_rounds", "lgb_rounds", "int", 400),
+    ("lgb_early", "lgb_early", "int", 30),
+    ("lgb_cv_folds", "lgb_cv_folds", "int", 5),
+    ("seed", "seed_spin", "int", 7_654_321),
+    ("train_cores", "train_cores", "int", 0),
+    ("ft_steps", "ft_steps", "int", 300),
+    ("norm_cores", "norm_cores", "int", 0),
+    ("norm_quantiles", "norm_quantiles", "check", False),
+    ("decom_method", "decom_method", "combo", "emission"),
+    ("decom_samples", "decom_samples", "int", 300),
+    ("decom_attribution", "decom_attribution", "combo", "auto"),
+    ("decom_groups", "decom_groups", "text", ""),
+    ("roll_window", "roll_window", "int", 14),
+    ("roll_step", "roll_step", "int", 7),
+    ("roll_samples", "roll_samples", "int", 100),
+    ("ms_fast", "ms_fast", "int", 14),
+    ("ms_meso", "ms_meso", "int", 90),
+    ("ms_slow", "ms_slow", "int", 365),
+    ("ms_samples", "ms_samples", "int", 100),
+    ("tre_segments", "tre_segments", "int", 1),
+    ("trend_series", "trend_series", "combo", "emission part (emi_total)"),
+    ("tre_seasonal", "tre_seasonal", "combo", "auto"),
+    ("tre_n_bootstrap", "tre_n_bootstrap", "int", 1000),
+    ("tre_aggregate", "tre_aggregate", "combo", "none"),
+    ("tre_bootstrap", "tre_bootstrap", "combo", "moving"),
+    ("tre_estimator", "tre_estimator", "combo", "ols"),
+    ("tre_block", "tre_block", "int", 0),
+    ("trend_after", "trend_after", "check", True),
+    ("pdp_grid", "pdp_grid", "int", 50),
+    ("unc_samples", "unc_samples", "int", 300),
+    ("unc_models", "unc_models", "int", 4),
+    ("unc_backend", "unc_backend", "combo", "lightgbm"),
 )
+
 
 def _plain(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -49,6 +84,7 @@ def _plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return {str(k): _plain(v) for k, v in value.items()} if isinstance(value, dict) else None
+
 
 def _step_words(step: float) -> tuple[str, str]:
     if (exact := _STEP_WORDS.get(round(step))) is not None:
@@ -59,24 +95,58 @@ def _step_words(step: float) -> tuple[str, str]:
         return ("annual", "逐年")
     if step < 3600:
         mins = round(step / 60)
-        return (f"{mins}-minute", f"每 {mins} 分钟") if mins >= 1 and abs(step - mins * 60) < 1 else (f"{step:g}-second", f"每 {step:g} 秒")
-    return (f"{step / 3600:g}-hourly", f"每 {step / 3600:g} 小时") if step < 86400 else (f"{step / 86400:g}-day", f"每 {step / 86400:g} 天")
+        return (
+            (f"{mins}-minute", f"每 {mins} 分钟")
+            if mins >= 1 and abs(step - mins * 60) < 1
+            else (f"{step:g}-second", f"每 {step:g} 秒")
+        )
+    return (
+        (f"{step / 3600:g}-hourly", f"每 {step / 3600:g} 小时")
+        if step < 86400
+        else (f"{step / 86400:g}-day", f"每 {step / 86400:g} 天")
+    )
+
 
 def _set_checked(lst: Qw.QListWidget, wanted: set[str]) -> None:
     for i in range(lst.count()):
         it = lst.item(i)
-        it.setCheckState(Qc.Qt.CheckState.Checked if it.text() in wanted else Qc.Qt.CheckState.Unchecked)
+        it.setCheckState(
+            Qc.Qt.CheckState.Checked if it.text() in wanted else Qc.Qt.CheckState.Unchecked
+        )
+
 
 class SessionMixin(Qw.QMainWindow):
-    _TAB_KEYS = {0: "data", 1: "train", 2: "normalise", 3: "decompose", 4: "multiscale", 5: "trend", 6: "events", 7: "uncertainty", 8: "rolling", 9: "pdp"}
+    _TAB_KEYS = {
+        0: "data",
+        1: "train",
+        2: "normalise",
+        3: "decompose",
+        4: "multiscale",
+        5: "trend",
+        6: "events",
+        7: "uncertainty",
+        8: "rolling",
+        9: "pdp",
+    }
 
     def _record_task(self, fn: Any, args: Any, kwargs: Any) -> Any:
         normalised = self.results.get("normalise")
-        names = [(self.df_raw, "df_kept" if self.exclusions else "df"), (self.df_loaded, "df"), (self.df_prep, "df_prep"), (self.model, "model"), (self.results.get("decompose"), "decomposition")]
+        names = [
+            (self.df_raw, "df_kept" if self.exclusions else "df"),
+            (self.df_loaded, "df"),
+            (self.df_prep, "df_prep"),
+            (self.model, "model"),
+            (self.results.get("decompose"), "decomposition"),
+        ]
         if normalised is not None and "normalised" in normalised:
-            names.extend([(normalised, "normalised"), (normalised["normalised"], "normalised['normalised']")])
+            names.extend(
+                [(normalised, "normalised"), (normalised["normalised"], "normalised['normalised']")]
+            )
         entry = commandlog.task(fn, args, kwargs, [(o, n) for o, n in names if o is not None])
-        call, step = {**{k: _plain(v) for k, v in kwargs.items()}, "args": [_plain(a) for a in args]}, getattr(fn, "__name__", "")
+        call, step = (
+            {**{k: _plain(v) for k, v in kwargs.items()}, "args": [_plain(a) for a in args]},
+            getattr(fn, "__name__", ""),
+        )
 
         def commit() -> None:
             if step in ("build_model", "load_estimator"):
@@ -96,11 +166,28 @@ class SessionMixin(Qw.QMainWindow):
         if self.df_raw is not None and "date" in self.df_raw.columns:
             dates = pd.to_datetime(self.df_raw["date"]).dropna().sort_values()
             if len(dates):
-                info.update(rows=len(self.df_raw), start=f"{dates.iloc[0]:%Y-%m-%d}", end=f"{dates.iloc[-1]:%Y-%m-%d}", target=self.target_combo.currentText())
-            if len(dates) >= 2 and np.isfinite(step := float(np.median(np.diff(dates.to_numpy()).astype("timedelta64[s]").astype(float)))) and step > 0:
+                info.update(
+                    rows=len(self.df_raw),
+                    start=f"{dates.iloc[0]:%Y-%m-%d}",
+                    end=f"{dates.iloc[-1]:%Y-%m-%d}",
+                    target=self.target_combo.currentText(),
+                )
+            if (
+                len(dates) >= 2
+                and np.isfinite(
+                    step := float(
+                        np.median(np.diff(dates.to_numpy()).astype("timedelta64[s]").astype(float))
+                    )
+                )
+                and step > 0
+            ):
                 info["step"], info["step_zh"] = _step_words(step)
         stats = self.results.get("train")
-        if stats is not None and "set" in stats.columns and len(row := stats[stats["set"] == "testing"]):
+        if (
+            stats is not None
+            and "set" in stats.columns
+            and len(row := stats[stats["set"] == "testing"])
+        ):
             r = row.iloc[0]
             info["test"] = {"r2": float(r["R2"]), "rmse": float(r["RMSE"]), "n": int(r["n"])}
         if self.chronos_check is not None:
@@ -112,19 +199,27 @@ class SessionMixin(Qw.QMainWindow):
         from .methods import methods_paragraph
 
         if (text := methods_paragraph(self.methods_info(), uilang.language())) is None:
-            self.notify("Train a model first: the Methods paragraph says what the session ran.", key="need-model", actions=(("Train model", self._run_train),))
+            self.notify(
+                "Train a model first: the Methods paragraph says what the session ran.",
+                key="need-model",
+                actions=(("Train model", self._run_train),),
+            )
             return
         self._methods_dialog = show_text_dialog(
-            self, "Methods paragraph",
+            self,
+            "Methods paragraph",
             "What this session ran, in its own numbers, for a paper's Methods: check it against what you did, and cite normet as its release says.",
-            text, size=(680, 520),
+            text,
+            size=(680, 520),
         )
 
     def save_script(self) -> None:
         if not len(self.command_log):
             self.notify("Nothing to save yet: open a table and run a step first.", key="nothing")
             return
-        if path := Qw.QFileDialog.getSaveFileName(self, "Save session as script", "normet_session.py", "Python (*.py)")[0]:
+        if path := Qw.QFileDialog.getSaveFileName(
+            self, "Save session as script", "normet_session.py", "Python (*.py)"
+        )[0]:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(self.command_log.script())
             log.info("Session script written to %s", path)
@@ -132,13 +227,29 @@ class SessionMixin(Qw.QMainWindow):
     def get_config(self) -> dict[str, Any]:
         backend = self.backend_combo.currentText()
         out: dict[str, Any] = {
-            "target": self.target_combo.currentText(), "features": _checked_items(self.feature_list), "backend": backend,
-            "max_iter": self.budget_spin.value() if backend == "flaml" else self._budget_values.get("flaml", 30),
-            "lgb_trials": self.budget_spin.value() if backend == "lightgbm" else self._budget_values.get("lightgbm", 6),
-            "flaml_estimators": self._selected_estimators(), "ft_mode": self.ft_mode.currentText(), "ft_model": self.ft_model.text(),
-            "norm_vars": self._selected_norm_vars(), "norm_samples": self.norm_samples.value(), "exclude": list(self.exclusions),
+            "target": self.target_combo.currentText(),
+            "features": _checked_items(self.feature_list),
+            "backend": backend,
+            "max_iter": self.budget_spin.value()
+            if backend == "flaml"
+            else self._budget_values.get("flaml", 30),
+            "lgb_trials": self.budget_spin.value()
+            if backend == "lightgbm"
+            else self._budget_values.get("lightgbm", 6),
+            "flaml_estimators": self._selected_estimators(),
+            "ft_mode": self.ft_mode.currentText(),
+            "ft_model": self.ft_model.text(),
+            "norm_vars": self._selected_norm_vars(),
+            "norm_samples": self.norm_samples.value(),
+            "exclude": list(self.exclusions),
         }
-        getters = {"combo": lambda w: w.currentText(), "text": lambda w: w.text(), "check": lambda w: w.isChecked(), "int": lambda w: w.value(), "float": lambda w: w.value()}
+        getters = {
+            "combo": lambda w: w.currentText(),
+            "text": lambda w: w.text(),
+            "check": lambda w: w.isChecked(),
+            "int": lambda w: w.value(),
+            "float": lambda w: w.value(),
+        }
         for key, attr, kind, _ in _CONFIG_FIELDS:
             out[key] = getters[kind](getattr(self, attr))
         return out
@@ -158,21 +269,33 @@ class SessionMixin(Qw.QMainWindow):
         self.ft_model.setText(c.get("ft_model", _chronos.finetune_checkpoint()))
         if nvars := set(c.get("norm_vars") or []):
             _set_checked(self.norm_vars, nvars)
-        self.norm_samples.setValue(c.get("norm_samples", _chronos.DEFAULT_SAMPLES if self._is_chronos() else 300))
+        self.norm_samples.setValue(
+            c.get("norm_samples", _chronos.DEFAULT_SAMPLES if self._is_chronos() else 300)
+        )
         if "exclude" in c:
             self._set_exclusions(list(c.get("exclude") or []))
-        setters = {"combo": lambda w, v: w.setCurrentText(v), "text": lambda w, v: w.setText(v), "check": lambda w, v: w.setChecked(v), "int": lambda w, v: w.setValue(int(v)), "float": lambda w, v: w.setValue(v)}
+        setters = {
+            "combo": lambda w, v: w.setCurrentText(v),
+            "text": lambda w, v: w.setText(v),
+            "check": lambda w, v: w.setChecked(v),
+            "int": lambda w, v: w.setValue(int(v)),
+            "float": lambda w, v: w.setValue(v),
+        }
         for key, attr, kind, default in _CONFIG_FIELDS:
             setters[kind](getattr(self, attr), c.get(key, default))
 
     def save_config(self) -> None:
-        if path := Qw.QFileDialog.getSaveFileName(self, "Save config", "normet_config.json", "JSON (*.json)")[0]:
+        if path := Qw.QFileDialog.getSaveFileName(
+            self, "Save config", "normet_config.json", "JSON (*.json)"
+        )[0]:
             with open(path, "w") as f:
                 json.dump(self.get_config(), f, indent=2)
             self.statusBar().showMessage(f"Saved {os.path.basename(path)}")
 
     def load_config(self) -> None:
-        if not (path := Qw.QFileDialog.getOpenFileName(self, "Load config", "", "JSON (*.json)")[0]):
+        if not (
+            path := Qw.QFileDialog.getOpenFileName(self, "Load config", "", "JSON (*.json)")[0]
+        ):
             return
         try:
             with open(path) as f:
@@ -183,10 +306,16 @@ class SessionMixin(Qw.QMainWindow):
 
     def _log_history(self, task: str, detail: str) -> None:
         if not getattr(self, "_restoring", False):
-            _settings.append_history({
-                "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "task": task, "target": self.target_combo.currentText(),
-                "backend": self.backend_combo.currentText(), "rows": 0 if self.df_raw is None else len(self.df_raw), "detail": detail,
-            })
+            _settings.append_history(
+                {
+                    "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "task": task,
+                    "target": self.target_combo.currentText(),
+                    "backend": self.backend_combo.currentText(),
+                    "rows": 0 if self.df_raw is None else len(self.df_raw),
+                    "detail": detail,
+                }
+            )
 
     def show_history(self) -> None:
         recs = _settings.read_history()
@@ -198,20 +327,40 @@ class SessionMixin(Qw.QMainWindow):
             from .uilang import tr
 
             cols = ["time", "task", "target", "backend", "rows", "detail"]
-            tbl = cfg(Qw.QTableWidget(len(recs), len(cols)), horizontal_header_labels=["Time", "Task", "Target", "Backend", "Rows", "Detail"], edit_triggers=Qw.QTableWidget.EditTrigger.NoEditTriggers)
+            tbl = cfg(
+                Qw.QTableWidget(len(recs), len(cols)),
+                horizontal_header_labels=["Time", "Task", "Target", "Backend", "Rows", "Detail"],
+                edit_triggers=Qw.QTableWidget.EditTrigger.NoEditTriggers,
+            )
             for i, rec in enumerate(reversed(recs)):
                 for j, col in enumerate(cols):
                     val = str(rec.get(col, ""))
-                    tbl.setItem(i, j, Qw.QTableWidgetItem(tr(_TASK_WORDS.get(val, val)) if col == "task" else val))
+                    tbl.setItem(
+                        i,
+                        j,
+                        Qw.QTableWidgetItem(
+                            tr(_TASK_WORDS.get(val, val)) if col == "task" else val
+                        ),
+                    )
             tbl.resizeColumnsToContents()
             body = tbl
-        vbox(body, cfg(Qw.QPushButton("Clear history"), on={"clicked": lambda: self._clear_history(dlg)}), margins=(12, 12, 12, 12), parent=dlg)
+        vbox(
+            body,
+            cfg(Qw.QPushButton("Clear history"), on={"clicked": lambda: self._clear_history(dlg)}),
+            margins=(12, 12, 12, 12),
+            parent=dlg,
+        )
         dlg.exec()
 
     def _clear_history(self, dlg: Qw.QDialog) -> None:
         from .uilang import tr
 
-        if Qw.QMessageBox.question(self, tr("Clear history"), tr("Forget every run in the history?")) == Qw.QMessageBox.Yes:
+        if (
+            Qw.QMessageBox.question(
+                self, tr("Clear history"), tr("Forget every run in the history?")
+            )
+            == Qw.QMessageBox.Yes
+        ):
             _settings.clear_history()
             dlg.accept()
 
@@ -224,7 +373,9 @@ class SessionMixin(Qw.QMainWindow):
         if result is None:
             self.notify("Nothing to export: run the current tab's analysis first.", key="nothing")
             return
-        if path := Qw.QFileDialog.getSaveFileName(self, "Export result", f"normet_{key}.csv", "CSV files (*.csv)")[0]:
+        if path := Qw.QFileDialog.getSaveFileName(
+            self, "Export result", f"normet_{key}.csv", "CSV files (*.csv)"
+        )[0]:
             result.to_csv(path)
             self.statusBar().showMessage(f"Saved {os.path.basename(path)}")
             log.info("Exported %s result to %s", key, path)
@@ -232,9 +383,16 @@ class SessionMixin(Qw.QMainWindow):
     def _export_html(self, lang: str | None = None) -> None:
         key, result = self._current_result()
         if result is None or key == "data":
-            self.notify("Nothing to report: switch to a result tab (Normalise, Decompose, …) that has been run.", key="nothing")
+            self.notify(
+                "Nothing to report: switch to a result tab (Normalise, Decompose, …) that has been run.",
+                key="nothing",
+            )
             return
-        if not (path := Qw.QFileDialog.getSaveFileName(self, "Save HTML report", f"normet_{key}_report.html", "HTML (*.html)")[0]):
+        if not (
+            path := Qw.QFileDialog.getSaveFileName(
+                self, "Save HTML report", f"normet_{key}_report.html", "HTML (*.html)"
+            )[0]
+        ):
             return
         self.statusBar().showMessage("Building report…")
         Qw.QApplication.processEvents(Qc.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
@@ -244,7 +402,14 @@ class SessionMixin(Qw.QMainWindow):
 
             from ._shell import report_language, set_report_language
 
-            run = make_run(result, kind=key, config=self.get_config(), df=self.df_raw, model=self.model, seed=self.seed_spin.value())
+            run = make_run(
+                result,
+                kind=key,
+                config=self.get_config(),
+                df=self.df_raw,
+                model=self.model,
+                seed=self.seed_spin.value(),
+            )
             lang = report_language() if lang is None else (set_report_language(lang), lang)[1]
             generate_html_report(run, path, lang=lang)
         except Exception as exc:

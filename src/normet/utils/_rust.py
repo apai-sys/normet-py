@@ -15,7 +15,17 @@ _PROBE_SUMS = {9989.011415038265: NUMPY1_REDUCE_CHUNK, 9989.011415038263: 0}
 
 
 def rust_core() -> Any:
-    """Return the ``normet_rust`` extension module or raise ``ImportError``."""
+    """Return the ``normet_rust`` extension module or raise ``ImportError``.
+
+    Resolves the copy ``tools/build_rust.py`` installs inside the package
+    (``normet.normet_rust``) as well as an installed top-level ``normet_rust``,
+    as :func:`normet.core.rust_accel.load_rust` does, so a source-tree build
+    serves the explicit ``backend="rust"`` paths too.
+    """
+    from ..core.rust_accel import load_rust
+
+    if (mod := load_rust()) is not None:
+        return mod
     return require("normet_rust", hint=_BUILD_HINT)
 
 
@@ -50,7 +60,8 @@ def call_reducing(kernel: Any, *args: Any) -> Any:
     except TypeError as err:
         if kwargs and "reduce_chunk" in str(err):
             raise ImportError(
-                "the installed normet_rust predates numpy 2 support (no `reduce_chunk`); " + _BUILD_HINT
+                "the installed normet_rust predates numpy 2 support (no `reduce_chunk`); "
+                + _BUILD_HINT
             ) from err
         raise
 

@@ -19,10 +19,12 @@ CONVENTIONS = (
     "shell: no files are written unless the code writes them."
 )
 
+
 def api_names() -> list[str]:
     import normet
 
     return [n for n in getattr(normet, "__all__", []) if callable(getattr(normet, n, None))]
+
 
 def api_help(name: str = "") -> str:
     """List normet public API calls or show a single call's signature and docstring."""
@@ -30,7 +32,15 @@ def api_help(name: str = "") -> str:
 
     names = api_names()
     if not name.strip():
-        return "\n".join(["normet's API (api_help(name) shows a call in full):", *(f"- {n}: {(doc.splitlines()[0] if (doc := inspect.getdoc(getattr(normet, n))) else '')}" for n in names)])
+        return "\n".join(
+            [
+                "normet's API (api_help(name) shows a call in full):",
+                *(
+                    f"- {n}: {(doc.splitlines()[0] if (doc := inspect.getdoc(getattr(normet, n))) else '')}"
+                    for n in names
+                ),
+            ]
+        )
     name = name.strip().removeprefix("normet.")
     if (fn := getattr(normet, name, None)) is None:
         close = [n for n in names if name.lower() in n.lower()]
@@ -42,11 +52,16 @@ def api_help(name: str = "") -> str:
         sig = "(...)"
     return _cut(f"normet.{name}{sig}\n\n{inspect.getdoc(fn) or '(no docstring)'}")
 
+
 def _cut(text: str, most: int = MAX_OUTPUT) -> str:
-    return text if len(text) <= most else text[:most] + f"\n… ({len(text) - most:,} more characters)"
+    return (
+        text if len(text) <= most else text[:most] + f"\n… ({len(text) - most:,} more characters)"
+    )
+
 
 def _table_text(name: str, table: pd.DataFrame) -> str:
     return f"{name}: {len(table):,} rows × {table.shape[1]} columns\n{table.head(HEAD_ROWS).to_string(max_cols=12, max_colwidth=24)}"
+
 
 def run_code(code: str, df: pd.DataFrame | None, df_prep: Any = None, model: Any = None) -> str:
     """Execute *code* against window tables/model and return captured stdout, tables, and errors."""
@@ -54,7 +69,15 @@ def run_code(code: str, df: pd.DataFrame | None, df_prep: Any = None, model: Any
 
     import normet
 
-    ns: dict[str, Any] = {"__name__": "__normet_assistant__", "normet": normet, "pd": pd, "np": np, "df": None if df is None else df.copy(), "df_prep": df_prep, "model": model}
+    ns: dict[str, Any] = {
+        "__name__": "__normet_assistant__",
+        "normet": normet,
+        "pd": pd,
+        "np": np,
+        "df": None if df is None else df.copy(),
+        "df_prep": df_prep,
+        "model": model,
+    }
     given, table, out, failed = set(ns), ns["df"], io.StringIO(), ""
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         try:
@@ -64,7 +87,13 @@ def run_code(code: str, df: pd.DataFrame | None, df_prep: Any = None, model: Any
     parts = []
     if printed := out.getvalue().strip():
         parts.append("Output:\n" + printed)
-    if tables := [_table_text(k, v) for k, v in ns.items() if isinstance(v, pd.DataFrame) and (k not in given or (k == "df" and v is not table)) and not k.startswith("_")]:
+    if tables := [
+        _table_text(k, v)
+        for k, v in ns.items()
+        if isinstance(v, pd.DataFrame)
+        and (k not in given or (k == "df" and v is not table))
+        and not k.startswith("_")
+    ]:
         parts.append("Tables made:\n" + "\n\n".join(tables))
     if failed:
         parts.append("Error:\n" + failed.strip())

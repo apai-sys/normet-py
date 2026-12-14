@@ -138,7 +138,11 @@ class UncDecomposition:
     def summary(self, *, scale: str = "draw") -> pd.DataFrame:
         """Per-source median variance and median share of total."""
         vw, vm, vi, vt = self._scaled(scale)
-        labels = ("weather_mc", "model", "interaction_mc") if scale == "estimator" else ("weather", "model", "interaction")
+        labels = (
+            ("weather_mc", "model", "interaction_mc")
+            if scale == "estimator"
+            else ("weather", "model", "interaction")
+        )
         rows = [
             (lbl, float(np.nanmedian(v)), float(np.nanmedian(self._pct(v, vt))))
             for lbl, v in zip(labels, (vw, vm, vi), strict=True)
@@ -160,8 +164,19 @@ class UncDecomposition:
 
         if ax is None:
             _, ax = plt.subplots(figsize=(8, 3), layout="constrained")
-        labels = ["weather_mc", "model", "interaction_mc"] if scale == "estimator" else ["weather", "model", "interaction"]
-        ax.stackplot(self.index, np.vstack([vw, vm, vi]), labels=labels, colors=[S.PALETTE[0], S.PALETTE[1], S.PALETTE[3]], alpha=0.85, lw=0)
+        labels = (
+            ["weather_mc", "model", "interaction_mc"]
+            if scale == "estimator"
+            else ["weather", "model", "interaction"]
+        )
+        ax.stackplot(
+            self.index,
+            np.vstack([vw, vm, vi]),
+            labels=labels,
+            colors=[S.PALETTE[0], S.PALETTE[1], S.PALETTE[3]],
+            alpha=0.85,
+            lw=0,
+        )
         S.line(ax, self.index, vt, color=S.INK, emphasis=False, lw=0.8, label="total")
         ax.set_title(title or "Uncertainty: where the spread comes from")
         ax.set_ylabel(ylabel)
@@ -173,7 +188,9 @@ class UncDecomposition:
         return ax
 
     def __str__(self) -> str:
-        med_w, med_m, med_i = (float(np.nanmedian(p)) for p in (self.pct_weather, self.pct_model, self.pct_interaction))
+        med_w, med_m, med_i = (
+            float(np.nanmedian(p)) for p in (self.pct_weather, self.pct_model, self.pct_interaction)
+        )
         return (
             f"{self.target}: {len(self.index)} dates, {self.n_models} models x "
             f"{self.n_weather_draws} met draws | median spread share: "
@@ -182,11 +199,23 @@ class UncDecomposition:
 
 
 def _met_matrix(
-    df: pd.DataFrame, model: object, covariates: list[str], variables_resample: list[str] | None,
-    resample_df: pd.DataFrame | None, n_samples: int, seed: int, *, n_cores: int | None = None,
-    log_transform: bool = False, back_transform: str = "geometric", stratify_by: str | Sequence[str] | None = None,
-    conditional_k: int | None = None, conditional_on: Mapping[str, Any] | None = None,
-    resample_pools: Mapping[str, pd.DataFrame] | None = None, sampling: str = "iid", block_hours: int | None = None,
+    df: pd.DataFrame,
+    model: object,
+    covariates: list[str],
+    variables_resample: list[str] | None,
+    resample_df: pd.DataFrame | None,
+    n_samples: int,
+    seed: int,
+    *,
+    n_cores: int | None = None,
+    log_transform: bool = False,
+    back_transform: str = "geometric",
+    stratify_by: str | Sequence[str] | None = None,
+    conditional_k: int | None = None,
+    conditional_on: Mapping[str, Any] | None = None,
+    resample_pools: Mapping[str, pd.DataFrame] | None = None,
+    sampling: str = "iid",
+    block_hours: int | None = None,
 ) -> np.ndarray:
     """Common-random-number ``(n_samples, n_dates)`` matrix of per-draw predictions."""
     from ..world_model.latent_wm import SeparableWorldModel
@@ -194,15 +223,30 @@ def _met_matrix(
     if isinstance(model, SeparableWorldModel):
         nq = max(4, int(n_samples))
         quad_u = [(i + 0.5) / float(nq) for i in range(nq)]
-        wm_res = model.normalise(df, paired=False, pool_df=resample_df, quantiles=quad_u, method="exact")
+        wm_res = model.normalise(
+            df, paired=False, pool_df=resample_df, quantiles=quad_u, method="exact"
+        )
         return wm_res.df[[f"q{int(round(1000 * q)):03d}" for q in quad_u]].to_numpy(dtype=float).T
 
     res = normalise(
-        df, model, covariates=covariates, variables_resample=variables_resample,
-        resample_df=resample_df, n_samples=n_samples, aggregate=False, seed=seed,
-        n_cores=n_cores, verbose=False, log_transform=log_transform, back_transform=back_transform,
-        stratify_by=stratify_by, conditional_k=conditional_k, conditional_on=conditional_on,
-        resample_pools=resample_pools, sampling=sampling, block_hours=block_hours,
+        df,
+        model,
+        covariates=covariates,
+        variables_resample=variables_resample,
+        resample_df=resample_df,
+        n_samples=n_samples,
+        aggregate=False,
+        seed=seed,
+        n_cores=n_cores,
+        verbose=False,
+        log_transform=log_transform,
+        back_transform=back_transform,
+        stratify_by=stratify_by,
+        conditional_k=conditional_k,
+        conditional_on=conditional_on,
+        resample_pools=resample_pools,
+        sampling=sampling,
+        block_hours=block_hours,
     )
     return res[[c for c in res.columns if c != "observed"]].to_numpy(dtype=float).T
 
@@ -213,32 +257,61 @@ def _decompose(z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     var_model = np.mean((per_model - grand[None, :]) ** 2, axis=0)
     var_weather = np.mean((per_draw - grand[None, :]) ** 2, axis=0)
     inter = z - (per_model[:, None, :] + per_draw[None, :, :] - grand[None, None, :])
-    return var_weather, var_model, np.mean(inter**2, axis=(0, 1)), np.mean((z - grand[None, None, :]) ** 2, axis=(0, 1))
+    return (
+        var_weather,
+        var_model,
+        np.mean(inter**2, axis=(0, 1)),
+        np.mean((z - grand[None, None, :]) ** 2, axis=(0, 1)),
+    )
 
 
 def decompose_uncertainty(
-    df: pd.DataFrame, target: str, *, backend: str = "lightgbm", covariates: list[str] | None = None,
-    variables_resample: list[str] | None = None, split_method: str = "ts", train_fraction: float = 0.75,
-    model_config: dict[str, Any] | None = None, n_samples: int = 300, n_models: int = 10,
-    seed: int = DEFAULT_SEED, n_cores: int | None = None, resample_df: pd.DataFrame | None = None,
-    verbose: bool = False, log_transform: bool = False, back_transform: str = "geometric",
-    stratify_by: str | Sequence[str] | None = None, conditional_k: int | None = None,
-    conditional_on: Mapping[str, Any] | None = None, resample_pools: Mapping[str, pd.DataFrame] | None = None,
-    sampling: str = "iid", block_hours: int | None = None, impute: str = "train_median",
-    embargo: int = 0, estimate: str = "level", paired_mode: bool | str = "auto",
+    df: pd.DataFrame,
+    target: str,
+    *,
+    backend: str = "lightgbm",
+    covariates: list[str] | None = None,
+    variables_resample: list[str] | None = None,
+    split_method: str = "ts",
+    train_fraction: float = 0.75,
+    model_config: dict[str, Any] | None = None,
+    n_samples: int = 300,
+    n_models: int = 10,
+    seed: int = DEFAULT_SEED,
+    n_cores: int | None = None,
+    resample_df: pd.DataFrame | None = None,
+    verbose: bool = False,
+    log_transform: bool = False,
+    back_transform: str = "geometric",
+    stratify_by: str | Sequence[str] | None = None,
+    conditional_k: int | None = None,
+    conditional_on: Mapping[str, Any] | None = None,
+    resample_pools: Mapping[str, pd.DataFrame] | None = None,
+    sampling: str = "iid",
+    block_hours: int | None = None,
+    impute: str = "train_median",
+    embargo: int = 0,
+    estimate: str = "level",
+    paired_mode: bool | str = "auto",
 ) -> UncDecomposition:
     """Attribute de-weathered total variance orthogonally to weather draws, model form, and interaction."""
     if n_samples < 2:
-        raise ConfigError("`n_samples` must be at least 2: the weather factor needs a draw to vary.")
+        raise ConfigError(
+            "`n_samples` must be at least 2: the weather factor needs a draw to vary."
+        )
     if n_models < 2:
-        raise ConfigError("`n_models` must be at least 2: with one model there is no model-form variance to attribute.")
+        raise ConfigError(
+            "`n_models` must be at least 2: with one model there is no model-form variance to attribute."
+        )
     if not covariates:
         raise ConfigError("`covariates` must be provided and non-empty.")
     if estimate not in ("level", "paired"):
         raise ConfigError(f"`estimate` must be 'level' or 'paired', got {estimate!r}.")
 
     pmode_eff = (
-        _resolve_paired_mode(True if paired_mode == "auto" else paired_mode, log_transform=log_transform)
+        _resolve_paired_mode(
+            True if paired_mode == "auto" else paired_mode, log_transform=log_transform
+        )
         if estimate == "paired"
         else None
     )
@@ -247,16 +320,29 @@ def decompose_uncertainty(
         model_config = {"n_trials": 6} if backend == "lightgbm" else {"time_budget": 20}
 
     df_prep = prepare_data(
-        df=df, target=target, covariates=covariates, split_method=split_method,
-        train_fraction=train_fraction, seed=seed, impute=impute, embargo=embargo,
+        df=df,
+        target=target,
+        covariates=covariates,
+        split_method=split_method,
+        train_fraction=train_fraction,
+        seed=seed,
+        impute=impute,
+        embargo=embargo,
     )
     obs_orig = df_prep["value"].to_numpy(dtype=float)
     if log_transform:
         df_prep = log1p_target(df_prep)
-    member_seeds = [int(s) for s in np.random.default_rng([seed, 1]).choice(1_000_000, size=n_models, replace=False)]
+    member_seeds = [
+        int(s)
+        for s in np.random.default_rng([seed, 1]).choice(1_000_000, size=n_models, replace=False)
+    ]
     log.info(
         "decompose_uncertainty: %d members x %d met draws on %d timestamps (seed=%d, estimate=%s)",
-        n_models, n_samples, len(df_prep), seed, estimate,
+        n_models,
+        n_samples,
+        len(df_prep),
+        seed,
+        estimate,
     )
 
     tr_mask = (
@@ -267,28 +353,52 @@ def decompose_uncertainty(
     Z = np.empty((n_models, n_samples, len(df_prep)), dtype=float)
     for i, ms in enumerate(member_seeds):
         model_i = train_model(
-            df=df_prep, target="value", backend=backend, covariates=covariates,
-            model_config=model_config, seed=ms, n_cores=n_cores, verbose=verbose and i == 0,
+            df=df_prep,
+            target="value",
+            backend=backend,
+            covariates=covariates,
+            model_config=model_config,
+            seed=ms,
+            n_cores=n_cores,
+            verbose=verbose and i == 0,
         )
         norm_mat = _met_matrix(
-            df_prep, model_i, covariates, variables_resample, resample_df, n_samples, seed,
-            n_cores=n_cores, log_transform=log_transform, back_transform=back_transform,
-            stratify_by=stratify_by, conditional_k=conditional_k, conditional_on=conditional_on,
-            resample_pools=resample_pools, sampling=sampling, block_hours=block_hours,
+            df_prep,
+            model_i,
+            covariates,
+            variables_resample,
+            resample_df,
+            n_samples,
+            seed,
+            n_cores=n_cores,
+            log_transform=log_transform,
+            back_transform=back_transform,
+            stratify_by=stratify_by,
+            conditional_k=conditional_k,
+            conditional_on=conditional_on,
+            resample_pools=resample_pools,
+            sampling=sampling,
+            block_hours=block_hours,
         )
         if estimate == "paired":
             assert pmode_eff is not None
             pred_raw_i = np.asarray(ml_predict(model_i, df_prep, num_threads=n_cores), dtype=float)
             if log_transform:
                 smear = (
-                    compute_duan_smearing(df_prep["value"].to_numpy(dtype=float)[tr_mask], pred_raw_i[tr_mask])
+                    compute_duan_smearing(
+                        df_prep["value"].to_numpy(dtype=float)[tr_mask], pred_raw_i[tr_mask]
+                    )
                     if back_transform == "smearing"
                     else 1.0
                 )
-                fact_orig_i = np.maximum(_back_transform_values(pred_raw_i, smearing_factor=smear), 0.0)
+                fact_orig_i = np.maximum(
+                    _back_transform_values(pred_raw_i, smearing_factor=smear), 0.0
+                )
             else:
                 fact_orig_i = pred_raw_i
-            Z[i] = _compute_paired_series(obs_orig[None, :], fact_orig_i[None, :], norm_mat, mode=pmode_eff, floor=1e-6)
+            Z[i] = _compute_paired_series(
+                obs_orig[None, :], fact_orig_i[None, :], norm_mat, mode=pmode_eff, floor=1e-6
+            )
         else:
             Z[i] = norm_mat
         (log.info if verbose else log.debug)("member %d/%d done", i + 1, n_models)
@@ -305,7 +415,15 @@ def decompose_uncertainty(
             f"Paired action-contrast decomposition (paired_mode={pmode_eff!r}): decomposes per-timestamp weather adjustments anchored at each observation, cancelling shared offset bias across weather draws."
         )
     return UncDecomposition(
-        var_weather=var_weather, var_model=var_model, var_interaction=var_interaction,
-        var_total=var_total, index=pd.DatetimeIndex(df_prep["date"]), target=target,
-        n_models=n_models, n_weather_draws=n_samples, seed=seed, notes=notes, estimate=estimate,
+        var_weather=var_weather,
+        var_model=var_model,
+        var_interaction=var_interaction,
+        var_total=var_total,
+        index=pd.DatetimeIndex(df_prep["date"]),
+        target=target,
+        n_models=n_models,
+        n_weather_draws=n_samples,
+        seed=seed,
+        notes=notes,
+        estimate=estimate,
     )

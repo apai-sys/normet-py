@@ -4,8 +4,10 @@
 
 Modeled on ``cume/tools/build_rust.py``:
 - Compiles ``normet-python`` with ``--release --lib --crate-type cdylib`` and fat LTO.
-- On macOS, applies ``rust/fix_macos_linkedit.py`` (Xcode 26 ``ld`` Mach-O alignment
-  workaround) and ad-hoc ``codesign --force --sign -``.
+- On macOS, runs ``rust/fix_macos_linkedit.py`` as a safety net (a no-op since
+  ``strip = false`` in the workspace's release profile keeps ``ld``'s aligned
+  ``__LINKEDIT``; LLVM objcopy's debuginfo strip was what misaligned it) and
+  ad-hoc ``codesign --force --sign -``.
 - Atomically stages and replaces ``src/normet/_normet_rs.abi3.so`` (and, if an
   existing ``normet_rust`` package is installed in the current environment, updates
   its ``normet_rust.abi3.so`` in lockstep so both import paths stay identical).

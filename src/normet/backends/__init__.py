@@ -54,7 +54,9 @@ class BackendRegistry:
         """Look up a backend by case-insensitive name."""
         key = name.lower()
         if key not in self._backends:
-            raise ValueError(f"Unknown backend '{name}'. Available: {', '.join(sorted(self._backends))}")
+            raise ValueError(
+                f"Unknown backend '{name}'. Available: {', '.join(sorted(self._backends))}"
+            )
         return self._backends[key]
 
     def has(self, name: str) -> bool:
@@ -78,7 +80,14 @@ backend_registry.register(_flaml_backend)
 backend_registry.register(_lgb_backend)
 
 __all__ = [
-    "Backend", "BackendRegistry", "backend_registry",
-    "train_flaml", "save_flaml", "load_flaml",
-    "train_lgb", "save_lgb", "load_lgb", "LgbModel",
+    "Backend",
+    "BackendRegistry",
+    "backend_registry",
+    "train_flaml",
+    "save_flaml",
+    "load_flaml",
+    "train_lgb",
+    "save_lgb",
+    "load_lgb",
+    "LgbModel",
 ]

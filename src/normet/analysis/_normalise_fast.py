@@ -50,7 +50,9 @@ def _weighted_quantiles_interp(
             fin = np.isfinite(vals[:, j])
             w_f = w[fin]
             if fin.any() and (w_sum := float(w_f.sum())) > 0.0:
-                out_nan[:, j] = _weighted_quantiles_interp(vals[fin, j : j + 1], w_f / w_sum, qs)[:, 0]
+                out_nan[:, j] = _weighted_quantiles_interp(vals[fin, j : j + 1], w_f / w_sum, qs)[
+                    :, 0
+                ]
         return out_nan
 
     order = np.argsort(vals, axis=0, kind="mergesort")
@@ -66,7 +68,9 @@ def _weighted_quantiles_interp(
         c_lo, c_hi = cdf_mid[lo, cols], cdf_mid[hi, cols]
         v_lo, v_hi = s_vals[lo, cols], s_vals[hi, cols]
         denom = c_hi - c_lo
-        t = np.where(denom > 0.0, np.clip((q - c_lo) / np.where(denom > 0.0, denom, 1.0), 0.0, 1.0), 0.0)
+        t = np.where(
+            denom > 0.0, np.clip((q - c_lo) / np.where(denom > 0.0, denom, 1.0), 0.0, 1.0), 0.0
+        )
         out[qi] = v_lo + t * (v_hi - v_lo)
     return out
 

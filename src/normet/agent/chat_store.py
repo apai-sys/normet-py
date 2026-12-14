@@ -70,7 +70,9 @@ def _summary(record: dict[str, Any]) -> dict[str, Any]:
         "model": str(record.get("model") or ""),
         "dataset": str(record.get("dataset") or ""),
         "results": str(record.get("results") or ""),
-        "message_count": sum(1 for m in msgs if isinstance(m, dict) and m.get("role") in ("user", "assistant")),
+        "message_count": sum(
+            1 for m in msgs if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        ),
         "usage_in": int(record.get("usage_in") or 0),
         "usage_out": int(record.get("usage_out") or 0),
     }
@@ -105,10 +107,17 @@ def save_session(
             except (OSError, ValueError):
                 pass
         record = {
-            "id": sid, "title": str(title or "").strip() or _derive_title(msgs),
-            "created_at": created, "updated_at": now, "provider": str(provider or ""),
-            "model": str(model or ""), "dataset": str(dataset or ""), "results": str(results or ""),
-            "usage_in": int(usage_in or 0), "usage_out": int(usage_out or 0), "messages": msgs,
+            "id": sid,
+            "title": str(title or "").strip() or _derive_title(msgs),
+            "created_at": created,
+            "updated_at": now,
+            "provider": str(provider or ""),
+            "model": str(model or ""),
+            "dataset": str(dataset or ""),
+            "results": str(results or ""),
+            "usage_in": int(usage_in or 0),
+            "usage_out": int(usage_out or 0),
+            "messages": msgs,
         }
         tmp = path + ".part"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -120,7 +129,11 @@ def save_session(
 
 def _prune_locked(folder: str) -> None:
     try:
-        files = [os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".json") and not f.endswith(".part") and not f.startswith("._")]
+        files = [
+            os.path.join(folder, f)
+            for f in os.listdir(folder)
+            if f.endswith(".json") and not f.endswith(".part") and not f.startswith("._")
+        ]
     except OSError:
         return
     if len(files) > MAX_SESSIONS:
@@ -172,7 +185,9 @@ def rehydrate_figures(record: dict[str, Any]) -> dict[str, Any]:
             if os.path.isfile(fpath):
                 try:
                     with open(fpath, "rb") as fh:
-                        f["data_url"] = "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
+                        f["data_url"] = "data:image/png;base64," + base64.b64encode(
+                            fh.read()
+                        ).decode("ascii")
                 except OSError:
                     pass
     return record
@@ -193,7 +208,9 @@ def export_markdown(record: dict[str, Any]) -> str:
     lines = [f"# {title}", ""]
     meta: list[str] = []
     if updated:
-        meta.append(f"- **Date**: {time.strftime('%Y-%m-%d %H:%M', time.localtime(float(updated)))}")
+        meta.append(
+            f"- **Date**: {time.strftime('%Y-%m-%d %H:%M', time.localtime(float(updated)))}"
+        )
     prov, model = str(record.get("provider") or ""), str(record.get("model") or "")
     if prov or model:
         meta.append(f"- **Model**: `{f'{prov}:{model}' if prov and model else (prov or model)}`")
@@ -219,10 +236,15 @@ def export_markdown(record: dict[str, Any]) -> str:
             continue
         lines.extend(["## Assistant", ""])
         if reasoning := str(m.get("reasoning") or "").strip():
-            lines.extend(["<details><summary>Reasoning</summary>", "", reasoning, "", "</details>", ""])
+            lines.extend(
+                ["<details><summary>Reasoning</summary>", "", reasoning, "", "</details>", ""]
+            )
         for s in m.get("steps") or []:
             if isinstance(s, dict):
-                lines.append(f"- Tool: `{s.get('call') or s.get('name') or ''}`" + (" *(error)*" if s.get("error") else ""))
+                lines.append(
+                    f"- Tool: `{s.get('call') or s.get('name') or ''}`"
+                    + (" *(error)*" if s.get("error") else "")
+                )
         if m.get("steps"):
             lines.append("")
         if text:
@@ -256,7 +278,11 @@ def export_bundle(record: dict[str, Any], out_path: str) -> dict[str, Any]:
                         raw = fh.read()
                 except OSError:
                     raw = None
-            if raw is None and (url := str(f.get("data_url") or "")).startswith("data:") and ";base64," in url:
+            if (
+                raw is None
+                and (url := str(f.get("data_url") or "")).startswith("data:")
+                and ";base64," in url
+            ):
                 try:
                     raw = base64.b64decode(url.partition(";base64,")[2])
                 except ValueError:
@@ -272,10 +298,14 @@ def export_bundle(record: dict[str, Any], out_path: str) -> dict[str, Any]:
     meta = {
         "id": str(record.get("id") or ""),
         "title": str(record.get("title") or _derive_title(record.get("messages") or [])),
-        "provider": str(record.get("provider") or ""), "model": str(record.get("model") or ""),
-        "dataset": str(record.get("dataset") or ""), "results": str(record.get("results") or ""),
-        "usage_in": int(record.get("usage_in") or 0), "usage_out": int(record.get("usage_out") or 0),
-        "figure_count": len(bundled), "exported_at": time.time(),
+        "provider": str(record.get("provider") or ""),
+        "model": str(record.get("model") or ""),
+        "dataset": str(record.get("dataset") or ""),
+        "results": str(record.get("results") or ""),
+        "usage_in": int(record.get("usage_in") or 0),
+        "usage_out": int(record.get("usage_out") or 0),
+        "figure_count": len(bundled),
+        "exported_at": time.time(),
     }
     tmp = dest + ".part"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:

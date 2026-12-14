@@ -32,5 +32,15 @@ class DataFrameModel(QAbstractTableModel):
         v = self._df.iat[index.row(), index.column()]
         return "" if pd.isna(v) else (f"{v:.4g}" if isinstance(v, float) else str(v))
 
-    def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole) -> Any:  # noqa: N802
-        return None if role != Qt.ItemDataRole.DisplayRole else str(self._df.columns[section] if orientation == Qt.Orientation.Horizontal else self._df.index[section])
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
+    ) -> Any:  # noqa: N802
+        return (
+            None
+            if role != Qt.ItemDataRole.DisplayRole
+            else str(
+                self._df.columns[section]
+                if orientation == Qt.Orientation.Horizontal
+                else self._df.index[section]
+            )
+        )

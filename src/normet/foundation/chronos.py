@@ -31,20 +31,29 @@ def _to_numpy_f32(tensor_or_array: Any) -> np.ndarray:
     if hasattr(tensor_or_array, "detach"):
         from ..utils._omp import import_torch
 
-        return np.asarray(tensor_or_array.detach().cpu().to(import_torch().float32).numpy(), dtype=np.float32)
+        return np.asarray(
+            tensor_or_array.detach().cpu().to(import_torch().float32).numpy(), dtype=np.float32
+        )
     return np.asarray(tensor_or_array, dtype=np.float32)
 
 
 class ChronosEmbedder:
     """Zero-shot environmental context embeddings from Chronos-2 / Chronos-3."""
 
-    def __init__(self, model_name: str = DEFAULT_MODEL, device: str | None = None, min_coverage: float = 0.1) -> None:
+    def __init__(
+        self, model_name: str = DEFAULT_MODEL, device: str | None = None, min_coverage: float = 0.1
+    ) -> None:
         if "chronos-t5" in model_name or "chronos-bolt" in model_name:
             raise ValueError(
                 f"{model_name!r} is a Chronos-1/Bolt checkpoint. Its embed() returns a single stacked tensor "
                 f"rather than Chronos-2's per-series patch embeddings, and vectors from the two encoders are not comparable. Use {DEFAULT_MODEL!r}."
             )
-        self.model_name, self.device, self.min_coverage, self._pipeline = model_name, device, float(min_coverage), None
+        self.model_name, self.device, self.min_coverage, self._pipeline = (
+            model_name,
+            device,
+            float(min_coverage),
+            None,
+        )
 
     def _load_model(self) -> Any:
         if self._pipeline is None:
@@ -58,7 +67,11 @@ class ChronosEmbedder:
         arr = np.asarray(series, dtype=np.float32).ravel()
         if arr.size == 0:
             raise ValueError("Input series is empty.")
-        return arr[-context_length:] if arr.size >= context_length else np.concatenate([np.full(context_length - arr.size, np.nan, dtype=np.float32), arr])
+        return (
+            arr[-context_length:]
+            if arr.size >= context_length
+            else np.concatenate([np.full(context_length - arr.size, np.nan, dtype=np.float32), arr])
+        )
 
     def _check_coverage(self, window: np.ndarray, label: str) -> None:
         coverage = float(np.isfinite(window).mean())
@@ -68,7 +81,9 @@ class ChronosEmbedder:
                 "Chronos masks missing values, so this would return an embedding of an empty series."
             )
 
-    def _prep_window(self, series: pd.Series | np.ndarray, context_length: int, label: str) -> np.ndarray:
+    def _prep_window(
+        self, series: pd.Series | np.ndarray, context_length: int, label: str
+    ) -> np.ndarray:
         w = self._window(series, context_length)
         self._check_coverage(w, label)
         return w
@@ -93,17 +108,32 @@ class ChronosEmbedder:
         mode = ChronosEmbedder._validate_pooling(pooling)
         arr = _to_numpy_f32(embedding)
         if mode == "mean":
-            return np.asarray(arr.mean(axis=(0, 1) if arr.ndim == 3 else 0) if arr.ndim in (2, 3) else arr, dtype=np.float32)
+            return np.asarray(
+                arr.mean(axis=(0, 1) if arr.ndim == 3 else 0) if arr.ndim in (2, 3) else arr,
+                dtype=np.float32,
+            )
         if not use_reg_token:
             raise ValueError("pooling='reg' requires a checkpoint with use_reg_token=True")
         if arr.ndim not in (2, 3):
-            raise ValueError(f"pooling='reg' requires a 2D or 3D embedding tensor, got shape {arr.shape}")
+            raise ValueError(
+                f"pooling='reg' requires a 2D or 3D embedding tensor, got shape {arr.shape}"
+            )
         n_tok = arr.shape[1] if arr.ndim == 3 else arr.shape[0]
         if n_tok < 2:
-            raise ValueError(f"pooling='reg' requires >= 2 patch tokens ([REG] + output), got {n_tok}")
-        return np.asarray(arr[:, -2, :].mean(axis=0) if arr.ndim == 3 else arr[-2, :], dtype=np.float32)
+            raise ValueError(
+                f"pooling='reg' requires >= 2 patch tokens ([REG] + output), got {n_tok}"
+            )
+        return np.asarray(
+            arr[:, -2, :].mean(axis=0) if arr.ndim == 3 else arr[-2, :], dtype=np.float32
+        )
 
-    def embed_patches(self, series: pd.Series | np.ndarray, context_length: int = 2048, *, include_special_tokens: bool = False) -> np.ndarray:
+    def embed_patches(
+        self,
+        series: pd.Series | np.ndarray,
+        context_length: int = 2048,
+        *,
+        include_special_tokens: bool = False,
+    ) -> np.ndarray:
         """Extract unpooled patch embeddings ``(n_patches, d_model)`` for ``series``."""
         pipeline = self._load_model()
         window = self._prep_window(series, context_length, "series")
@@ -117,7 +147,9 @@ class ChronosEmbedder:
             arr = arr[:-n_special]
         return np.asarray(arr, dtype=np.float32)
 
-    def patch_regime_shifts(self, series: pd.Series | np.ndarray, context_length: int = 2048, window: int = 2) -> pd.DataFrame:
+    def patch_regime_shifts(
+        self, series: pd.Series | np.ndarray, context_length: int = 2048, window: int = 2
+    ) -> pd.DataFrame:
         """Detect structural regime transitions in latent Chronos patch trajectories."""
         win = int(window)
         if win < 1:
@@ -146,9 +178,15 @@ class ChronosEmbedder:
         scale = max(1.4826 * float(np.median(np.abs(d_arr - med))), float(np.std(d_arr)), 1e-12)
         for row, z in zip(rows, (d_arr - med) / scale, strict=True):
             row["z_score"] = float(z)
-        return pd.DataFrame(rows, columns=(["date"] if has_dates else []) + ["patch_idx", "position", "cosine_distance", "z_score"])
+        return pd.DataFrame(
+            rows,
+            columns=(["date"] if has_dates else [])
+            + ["patch_idx", "position", "cosine_distance", "z_score"],
+        )
 
-    def embed_series(self, series: pd.Series | np.ndarray, context_length: int = 2048, *, pooling: str = "mean") -> np.ndarray:
+    def embed_series(
+        self, series: pd.Series | np.ndarray, context_length: int = 2048, *, pooling: str = "mean"
+    ) -> np.ndarray:
         """Extract a single context embedding vector for one time series."""
         self._validate_pooling(pooling)
         pipeline = self._load_model()
@@ -159,7 +197,12 @@ class ChronosEmbedder:
         return self._pool(embeddings[0], pooling=pooling, use_reg_token=use_reg)
 
     def embed_multivariate(
-        self, df: pd.DataFrame, cols: Sequence[str] | None = None, *, context_length: int = 2048, pooling: str = "mean"
+        self,
+        df: pd.DataFrame,
+        cols: Sequence[str] | None = None,
+        *,
+        context_length: int = 2048,
+        pooling: str = "mean",
     ) -> np.ndarray:
         """Extract a joint multi-variate Chronos embedding from aligned columns."""
         self._validate_pooling(pooling)
@@ -174,13 +217,20 @@ class ChronosEmbedder:
             raise ValueError("embed_multivariate requires at least one numeric column")
         pipeline = self._load_model()
         _, use_reg = self._special_token_info(pipeline)
-        stacked = np.stack([self._prep_window(df[c], context_length, f"column {c!r}") for c in selected], axis=0).astype(np.float32, copy=False)
+        stacked = np.stack(
+            [self._prep_window(df[c], context_length, f"column {c!r}") for c in selected], axis=0
+        ).astype(np.float32, copy=False)
         with _no_grad_ctx():
             embeddings, _ = pipeline.embed([stacked])
         return self._pool(embeddings[0], pooling=pooling, use_reg_token=use_reg)
 
     def embed_stations(
-        self, station_data: dict[str, pd.Series | np.ndarray] | pd.DataFrame, context_length: int = 2048, batch_size: int = 32, *, pooling: str = "mean"
+        self,
+        station_data: dict[str, pd.Series | np.ndarray] | pd.DataFrame,
+        context_length: int = 2048,
+        batch_size: int = 32,
+        *,
+        pooling: str = "mean",
     ) -> dict[str, np.ndarray]:
         """Extract context embeddings for many stations in one batched pass."""
         self._validate_pooling(pooling)
@@ -198,19 +248,36 @@ class ChronosEmbedder:
         log.info("Embedding %d stations (batch_size=%d)", len(stations), batch_size)
         with _no_grad_ctx():
             embeddings, _ = pipeline.embed(windows, batch_size=batch_size)
-        return {st: self._pool(emb, pooling=pooling, use_reg_token=use_reg) for st, emb in zip(stations, embeddings, strict=True)}
+        return {
+            st: self._pool(emb, pooling=pooling, use_reg_token=use_reg)
+            for st, emb in zip(stations, embeddings, strict=True)
+        }
 
     @staticmethod
     def compute_continuous_gradients(
-        series: pd.Series | np.ndarray, window_length: int = 15, polyorder: int = 3, smooth_method: str = "savgol"
+        series: pd.Series | np.ndarray,
+        window_length: int = 15,
+        polyorder: int = 3,
+        smooth_method: str = "savgol",
     ) -> np.ndarray:
         """Compute continuous, noise-robust time derivatives (dC/dt) for PDE loss constraints."""
-        s_clean = pd.Series(np.asarray(series, dtype=np.float64)).interpolate().bfill().ffill().to_numpy()
+        s_clean = (
+            pd.Series(np.asarray(series, dtype=np.float64)).interpolate().bfill().ffill().to_numpy()
+        )
         if smooth_method == "savgol":
             from scipy.signal import savgol_filter
 
             w = window_length if window_length % 2 == 1 else window_length + 1
-            return np.gradient(s_clean) if len(s_clean) <= w else np.asarray(savgol_filter(s_clean, window_length=w, polyorder=polyorder, deriv=1, delta=1.0), dtype=np.float32)
+            return (
+                np.gradient(s_clean)
+                if len(s_clean) <= w
+                else np.asarray(
+                    savgol_filter(
+                        s_clean, window_length=w, polyorder=polyorder, deriv=1, delta=1.0
+                    ),
+                    dtype=np.float32,
+                )
+            )
         if smooth_method == "gaussian":
             from scipy.ndimage import gaussian_filter1d
 

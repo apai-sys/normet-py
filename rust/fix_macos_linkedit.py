@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Realign a macOS Mach-O ``__LINKEDIT`` built by Xcode 26's ``ld`` (ld-27106).
+"""Realign a macOS Mach-O ``__LINKEDIT`` whose string table lost its 8-byte alignment.
 
-The linker can leave ``LC_SYMTAB.stroff`` at 4 mod 8 when the indirect
-symbol table before it has an odd number of 4-byte entries; dyld then
-refuses to load the extension with "mis-aligned LINKEDIT string pool".
+dyld (macOS 26+) refuses to load an image whose ``LC_SYMTAB.stroff`` is not a
+multiple of 8 ("mis-aligned LINKEDIT string pool"). ``ld`` lays the table out
+aligned; it is a post-link rewrite that breaks it: ``rust-objcopy --strip-debug``
+(LLVM objcopy), which rustc runs for Cargo's release default
+``strip = "debuginfo"``, packs the string table straight after an indirect
+symbol table with an odd number of 4-byte entries, leaving ``stroff`` at 4
+mod 8. The workspace now sets ``strip = false`` in ``[profile.release]``
+(``rust/Cargo.toml``), so cargo, ``tools/build_rust.py`` and maturin all ship
+the linker's aligned layout and this script is a no-op safety net for
+binaries stripped elsewhere.
+
 Inserting four bytes before the string table fixes the pool but shifts the
 code signature to 4 mod 16, so every linkedit blob after the string table
 is realigned to its original alignment and the signature is regenerated.
@@ -14,9 +22,8 @@ Usage::
     codesign --force --sign - path/to/normet_rust.abi3.so
 
 The script exits without writing when nothing needs moving, so it is safe to
-run on binaries from a healthy toolchain. This is a build workaround for the
-local Apple toolchain, not part of the Python package: the extension is
-opt-in and the default Python kernels are unaffected.
+run on any binary. It is build tooling, not part of the Python package: the
+extension is opt-in and the default Python kernels are unaffected.
 """
 
 from __future__ import annotations

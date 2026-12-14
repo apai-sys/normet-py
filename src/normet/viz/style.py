@@ -8,8 +8,18 @@ from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
 PALETTE: list[str] = [
-    "#0072B2", "#D55E00", "#009E73", "#E69F00", "#56B4E9", "#CC79A7",
-    "#F0E442", "#332288", "#882255", "#44AA99", "#999933", "#AA4499",
+    "#0072B2",
+    "#D55E00",
+    "#009E73",
+    "#E69F00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#332288",
+    "#882255",
+    "#44AA99",
+    "#999933",
+    "#AA4499",
 ]
 # Nature / ACP / ES&T colorblind-safe Okabe-Ito publication semantic slots (1:1 parity with cume)
 OBSERVED, MODELLED, COMPONENT = "#0072B2", "#D55E00", "#0072B2"
@@ -17,35 +27,83 @@ SECONDARY, TERTIARY, NEUTRAL = "#009E73", "#E69F00", "#7F8793"
 INK, REFERENCE = "#1A1A1A", "#8A929C"
 
 LIGHT = {
-    "figure.facecolor": "#FFFFFF", "axes.facecolor": "#FFFFFF", "savefig.facecolor": "#FFFFFF",
-    "text.color": INK, "axes.labelcolor": INK, "axes.titlecolor": INK,
-    "xtick.color": "#333333", "ytick.color": "#333333", "axes.edgecolor": "#262626",
-    "grid.color": "#E5E5EA", "figure.edgecolor": "#FFFFFF",
+    "figure.facecolor": "#FFFFFF",
+    "axes.facecolor": "#FFFFFF",
+    "savefig.facecolor": "#FFFFFF",
+    "text.color": INK,
+    "axes.labelcolor": INK,
+    "axes.titlecolor": INK,
+    "xtick.color": "#333333",
+    "ytick.color": "#333333",
+    "axes.edgecolor": "#262626",
+    "grid.color": "#E5E5EA",
+    "figure.edgecolor": "#FFFFFF",
 }
 RC: dict[str, Any] = {
     "font.family": "sans-serif",
     "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica", "Liberation Sans", "sans-serif"],
-    "mathtext.fontset": "dejavusans", "axes.unicode_minus": False,
-    "pdf.fonttype": 42, "ps.fonttype": 42, "axes.prop_cycle": None,
-    "axes.linewidth": 0.6, "axes.titlesize": 8.5, "axes.titlelocation": "left",
-    "axes.titlepad": 4.0, "axes.labelsize": 8.0, "axes.labelpad": 3.0,
-    "axes.spines.top": True, "axes.spines.right": True, "axes.grid": False,
-    "axes.axisbelow": True, "axes.formatter.useoffset": False, "axes.formatter.limits": (-4, 5),
-    "lines.linewidth": 1.0, "lines.markersize": 4.0, "patch.linewidth": 0.6,
-    "xtick.labelsize": 7.0, "ytick.labelsize": 7.0, "xtick.direction": "out", "ytick.direction": "out",
-    "xtick.major.size": 3.5, "ytick.major.size": 3.5, "xtick.minor.size": 1.8, "ytick.minor.size": 1.8,
-    "xtick.major.width": 0.6, "ytick.major.width": 0.6, "xtick.minor.width": 0.5, "ytick.minor.width": 0.5,
-    "xtick.major.pad": 2.5, "ytick.major.pad": 2.5, "grid.linewidth": 0.5, "grid.alpha": 0.8,
-    "legend.fontsize": 7.0, "legend.title_fontsize": 7.0, "legend.frameon": False,
-    "legend.handlelength": 1.6, "legend.handletextpad": 0.5, "legend.columnspacing": 1.2,
-    "legend.borderaxespad": 0.3, "figure.titlesize": 9.0, "figure.labelsize": 8.0,
-    "figure.titleweight": "normal", "savefig.dpi": 300, "savefig.bbox": "tight",
-    "savefig.pad_inches": 0.05, **LIGHT,
+    "mathtext.fontset": "dejavusans",
+    "axes.unicode_minus": False,
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "axes.prop_cycle": None,
+    "axes.linewidth": 0.6,
+    "axes.titlesize": 8.5,
+    "axes.titlelocation": "left",
+    "axes.titlepad": 4.0,
+    "axes.labelsize": 8.0,
+    "axes.labelpad": 3.0,
+    "axes.spines.top": True,
+    "axes.spines.right": True,
+    "axes.grid": False,
+    "axes.axisbelow": True,
+    "axes.formatter.useoffset": False,
+    "axes.formatter.limits": (-4, 5),
+    "lines.linewidth": 1.0,
+    "lines.markersize": 4.0,
+    "patch.linewidth": 0.6,
+    "xtick.labelsize": 7.0,
+    "ytick.labelsize": 7.0,
+    "xtick.direction": "out",
+    "ytick.direction": "out",
+    "xtick.major.size": 3.5,
+    "ytick.major.size": 3.5,
+    "xtick.minor.size": 1.8,
+    "ytick.minor.size": 1.8,
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "xtick.minor.width": 0.5,
+    "ytick.minor.width": 0.5,
+    "xtick.major.pad": 2.5,
+    "ytick.major.pad": 2.5,
+    "grid.linewidth": 0.5,
+    "grid.alpha": 0.8,
+    "legend.fontsize": 7.0,
+    "legend.title_fontsize": 7.0,
+    "legend.frameon": False,
+    "legend.handlelength": 1.6,
+    "legend.handletextpad": 0.5,
+    "legend.columnspacing": 1.2,
+    "legend.borderaxespad": 0.3,
+    "figure.titlesize": 9.0,
+    "figure.labelsize": 8.0,
+    "figure.titleweight": "normal",
+    "savefig.dpi": 300,
+    "savefig.bbox": "tight",
+    "savefig.pad_inches": 0.05,
+    **LIGHT,
 }
 TEXT_SIZE, SMALL_SIZE, GAP_SPACINGS = RC["axes.labelsize"], 6.0, 5.0
 _CJK_FALLBACKS = [
-    "sans-serif", "PingFang SC", "Hiragino Sans GB", "STHeiti", "Microsoft YaHei",
-    "SimHei", "Noto Sans CJK SC", "WenQuanYi Zen Hei", "Arial Unicode MS",
+    "sans-serif",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "STHeiti",
+    "Microsoft YaHei",
+    "SimHei",
+    "Noto Sans CJK SC",
+    "WenQuanYi Zen Hei",
+    "Arial Unicode MS",
 ]
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -82,15 +140,20 @@ def _hold_ticks(fig: Any) -> None:
         for axis in ("x", "y"):
             for which in ("major", "minor"):
                 ax.tick_params(
-                    axis=axis, which=which, direction=RC[f"{axis}tick.direction"],
-                    length=RC[f"{axis}tick.{which}.size"], width=RC[f"{axis}tick.{which}.width"],
-                    labelsize=RC[f"{axis}tick.labelsize"], color=RC[f"{axis}tick.color"],
+                    axis=axis,
+                    which=which,
+                    direction=RC[f"{axis}tick.direction"],
+                    length=RC[f"{axis}tick.{which}.size"],
+                    width=RC[f"{axis}tick.{which}.width"],
+                    labelsize=RC[f"{axis}tick.labelsize"],
+                    color=RC[f"{axis}tick.color"],
                     labelcolor=RC[f"{axis}tick.color"],
                 )
 
 
 def styled(fn: F) -> F:
     """Decorator that draws a plotting function inside normet's journal style."""
+
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         import matplotlib as mpl
@@ -159,7 +222,9 @@ def formula(text: Any) -> str:
 def _plain_math(body: str) -> str:
     body = re.sub(r"\\mathregular\{(.*)\}", r"\1", body)
     body = _SCRIPT.sub(
-        lambda m: (m.group(2) if m.group(2) is not None else m.group(3)).translate(_SUB if m.group(1) == "_" else _SUP),
+        lambda m: (m.group(2) if m.group(2) is not None else m.group(3)).translate(
+            _SUB if m.group(1) == "_" else _SUP
+        ),
         body,
     )
     return body.replace("{", "").replace("}", "")
@@ -239,7 +304,11 @@ def break_at_gaps(x: Any, *ys: Any) -> tuple[Any, tuple[Any, ...]]:
     try:
         if isinstance(x, pd.DatetimeIndex) or np.issubdtype(np.asarray(x).dtype, np.datetime64):
             idx = pd.DatetimeIndex(x)
-            tz, t, is_time = idx.tz, idx.as_unit("ns").to_numpy(dtype="datetime64[ns]").view(np.int64), True
+            tz, t, is_time = (
+                idx.tz,
+                idx.as_unit("ns").to_numpy(dtype="datetime64[ns]").view(np.int64),
+                True,
+            )
         else:
             t, is_time = np.asarray(x).astype(float), False
     except (TypeError, ValueError):

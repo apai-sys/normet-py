@@ -22,9 +22,16 @@ def _ensure_datetime_frame(df: pd.DataFrame) -> pd.DataFrame:
     return out.sort_index() if not out.index.is_monotonic_increasing else out
 
 
-def _extract_unit_frame(work: pd.DataFrame, unit_col: str, unit_id: str, date_col: str) -> pd.DataFrame:
+def _extract_unit_frame(
+    work: pd.DataFrame, unit_col: str, unit_id: str, date_col: str
+) -> pd.DataFrame:
     """Slice one station's de-duplicated time-indexed frame from a long panel."""
-    return work.loc[work[unit_col] == unit_id].sort_values(date_col).drop_duplicates(subset=[date_col]).set_index(date_col)
+    return (
+        work.loc[work[unit_col] == unit_id]
+        .sort_values(date_col)
+        .drop_duplicates(subset=[date_col])
+        .set_index(date_col)
+    )
 
 
 def _calendar_basis_width(span_days: float, n_harmonics: int) -> int:
@@ -45,18 +52,39 @@ def _calendar_basis_state(index: pd.DatetimeIndex, *, n_harmonics: int = 2) -> d
     """Pin calendar basis epoch, span, and column count for reuse across evaluation windows."""
     h, n = max(1, int(n_harmonics)), len(index)
     if n == 0:
-        return {"t0": None, "span_sec": 3600.0, "span_days": 3600.0 / 86400.0, "n_harmonics": h, "n_cols": 0}
-    span_sec = max(float((index - index[0]).total_seconds().to_numpy(dtype=np.float64)[-1]) if n > 1 else 1.0, 3600.0)
+        return {
+            "t0": None,
+            "span_sec": 3600.0,
+            "span_days": 3600.0 / 86400.0,
+            "n_harmonics": h,
+            "n_cols": 0,
+        }
+    span_sec = max(
+        float((index - index[0]).total_seconds().to_numpy(dtype=np.float64)[-1]) if n > 1 else 1.0,
+        3600.0,
+    )
     span_days = span_sec / 86400.0
-    return {"t0": pd.Timestamp(index[0]), "span_sec": span_sec, "span_days": span_days, "n_harmonics": h, "n_cols": _calendar_basis_width(span_days, h)}
+    return {
+        "t0": pd.Timestamp(index[0]),
+        "span_sec": span_sec,
+        "span_days": span_days,
+        "n_harmonics": h,
+        "n_cols": _calendar_basis_width(span_days, h),
+    }
 
 
-def _build_calendar_basis(index: pd.DatetimeIndex, *, n_harmonics: int = 2, state: dict[str, Any] | None = None) -> np.ndarray:
+def _build_calendar_basis(
+    index: pd.DatetimeIndex, *, n_harmonics: int = 2, state: dict[str, Any] | None = None
+) -> np.ndarray:
     """Smooth trend + diurnal/weekly (and annual when span >= 180d) harmonic basis."""
     if len(index) == 0:
         return np.empty((0, 0), dtype=float)
     st = _calendar_basis_state(index, n_harmonics=n_harmonics) if state is None else state
-    k_max, span_sec, span_days = max(1, int(st["n_harmonics"])), float(st["span_sec"]), float(st["span_days"])
+    k_max, span_sec, span_days = (
+        max(1, int(st["n_harmonics"])),
+        float(st["span_sec"]),
+        float(st["span_days"]),
+    )
     ref_raw = st.get("t0")
     ref = index[0] if ref_raw is None else _align_timestamp(pd.Timestamp(ref_raw), index)
     t_norm = (index - ref).total_seconds().to_numpy(dtype=np.float64) / span_sec - 0.5
@@ -87,7 +115,16 @@ def _calendar_basis_groups(state: dict[str, Any]) -> dict[str, list[int]]:
         if span_days >= 180.0:
             annual += [j, j + 1]
             j += 2
-    return {k: v for k, v in {"date_unix": trend, "day_julian": annual, "weekday": [j, j + 1], "hour": daily}.items() if v}
+    return {
+        k: v
+        for k, v in {
+            "date_unix": trend,
+            "day_julian": annual,
+            "weekday": [j, j + 1],
+            "hour": daily,
+        }.items()
+        if v
+    }
 
 
 def _standardize_fit(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -104,10 +141,16 @@ def _standardize_fit(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 
 def _standardize_apply(X: np.ndarray, mu: np.ndarray, sd: np.ndarray) -> np.ndarray:
     arr = np.asarray(X, dtype=float)
-    return arr if arr.shape[1] == 0 else (np.where(np.isfinite(arr), arr, mu[None, :]) - mu[None, :]) / sd[None, :]
+    return (
+        arr
+        if arr.shape[1] == 0
+        else (np.where(np.isfinite(arr), arr, mu[None, :]) - mu[None, :]) / sd[None, :]
+    )
 
 
-def _ridge_fit(X: np.ndarray, Y: np.ndarray, *, alpha: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _ridge_fit(
+    X: np.ndarray, Y: np.ndarray, *, alpha: float = 1.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Multi-output ridge regression with feature standardization and unpenalized intercept."""
     Y_arr = np.asarray(Y, dtype=float)
     squeeze = Y_arr.ndim == 1
@@ -127,7 +170,9 @@ def _ridge_fit(X: np.ndarray, Y: np.ndarray, *, alpha: float = 1.0) -> tuple[np.
     return (coef[:, 0] if squeeze else coef), y_mu, mu, sd
 
 
-def _ridge_predict(X: np.ndarray, coef: np.ndarray, intercept: np.ndarray, mu: np.ndarray, sd: np.ndarray) -> np.ndarray:
+def _ridge_predict(
+    X: np.ndarray, coef: np.ndarray, intercept: np.ndarray, mu: np.ndarray, sd: np.ndarray
+) -> np.ndarray:
     if X.shape[1] == 0:
         if intercept.ndim == 0 or len(intercept) == 1:
             return np.full(len(X), float(np.ravel(intercept)[0]), dtype=float)
@@ -155,19 +200,29 @@ def _ridge_cv_fit(
     for a in alphas:
         alpha = max(float(a), 1e-8)
         d = s2 / (s2 + alpha)
-        mse = float(np.mean(((Yc - U @ (d[:, None] * UtY)) / np.maximum(1.0 - 1.0 / n - (U2 @ d), eps)[:, None]) ** 2))
+        mse = float(
+            np.mean(
+                ((Yc - U @ (d[:, None] * UtY)) / np.maximum(1.0 - 1.0 / n - (U2 @ d), eps)[:, None])
+                ** 2
+            )
+        )
         if np.isfinite(mse) and mse < best_mse:
             best_mse, best_alpha = mse, alpha
     scale = np.where(s2 + best_alpha > 1e-12, s / (s2 + best_alpha), 0.0)
     return (Vt.T * scale[None, :]) @ UtY, y_mu, mu, sd, best_alpha
 
 
-def _blocked_folds(n: int, n_splits: int = 3, *, embargo: int = 0) -> list[tuple[np.ndarray, np.ndarray]]:
+def _blocked_folds(
+    n: int, n_splits: int = 3, *, embargo: int = 0
+) -> list[tuple[np.ndarray, np.ndarray]]:
     all_idx = np.arange(n)
     if n < 9:
         return [(all_idx, all_idx)]
     k = max(2, min(int(n_splits), n // 5))
-    edges, emb = np.linspace(0, n, k + 1, dtype=int), min(max(0, int(embargo)), max(0, n // (2 * k) - 1))
+    edges, emb = (
+        np.linspace(0, n, k + 1, dtype=int),
+        min(max(0, int(embargo)), max(0, n // (2 * k) - 1)),
+    )
     folds: list[tuple[np.ndarray, np.ndarray]] = []
     for s_i, e_i in zip(edges[:-1], edges[1:], strict=True):
         te = np.arange(s_i, e_i)
@@ -179,7 +234,9 @@ def _blocked_folds(n: int, n_splits: int = 3, *, embargo: int = 0) -> list[tuple
     return folds or [(all_idx, all_idx)]
 
 
-def _day_interleaved_folds(n: int, *, block_len: int = 24, n_splits: int = 3, embargo: int = 0) -> list[tuple[np.ndarray, np.ndarray]]:
+def _day_interleaved_folds(
+    n: int, *, block_len: int = 24, n_splits: int = 3, embargo: int = 0
+) -> list[tuple[np.ndarray, np.ndarray]]:
     """24h-block interleaved folds with optional boundary embargo against AR leakage."""
     b, k = max(1, int(block_len)), max(2, int(n_splits))
     if n < b * k * 2:
@@ -206,21 +263,38 @@ def _day_interleaved_folds(n: int, *, block_len: int = 24, n_splits: int = 3, em
 
 
 def _met_feature_matrix(
-    df: pd.DataFrame, met_cols: Sequence[str], *, degree: int = 1, fit_stats: tuple[np.ndarray, np.ndarray] | None = None
+    df: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    degree: int = 1,
+    fit_stats: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]:
     """Build linear or degree-2 standardized meteorological design matrix."""
     cols = list(met_cols)
     if not cols:
-        return np.empty((len(df), 0), dtype=float), (np.empty(0, dtype=float), np.empty(0, dtype=float))
+        return np.empty((len(df), 0), dtype=float), (
+            np.empty(0, dtype=float),
+            np.empty(0, dtype=float),
+        )
     X_raw = df[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
-    Z, mu, sd = _standardize_fit(X_raw) if fit_stats is None else (_standardize_apply(X_raw, *fit_stats), *fit_stats)
+    Z, mu, sd = (
+        _standardize_fit(X_raw)
+        if fit_stats is None
+        else (_standardize_apply(X_raw, *fit_stats), *fit_stats)
+    )
     if int(degree) <= 1 or Z.shape[1] == 0:
         return Z, (mu, sd)
     k_inter = min(Z.shape[1], 8)
     Z_sub = Z[:, :k_inter]
     Z_tan = np.tanh(0.5 * Z_sub)
     inter = [Z_tan[:, i] * Z_tan[:, j] for i in range(k_inter) for j in range(i + 1, k_inter)]
-    return np.hstack([Z, np.log1p(np.exp(-np.clip(Z_sub, -6.0, 6.0))), *([np.column_stack(inter)] if inter else [])]), (mu, sd)
+    return np.hstack(
+        [
+            Z,
+            np.log1p(np.exp(-np.clip(Z_sub, -6.0, 6.0))),
+            *([np.column_stack(inter)] if inter else []),
+        ]
+    ), (mu, sd)
 
 
 def _dedup_knots(q: np.ndarray, *, min_gap: float = 1e-5) -> np.ndarray:
@@ -238,7 +312,11 @@ def _gam_basis_fit(X: np.ndarray, *, n_knots: int = 6) -> tuple[np.ndarray, dict
     if Z.shape[1] == 0:
         return np.empty((Z.shape[0], 0), dtype=float), {"mu": mu, "sd": sd, "knots": []}
     q_probs = np.linspace(0.10, 0.90, max(2, int(n_knots)))
-    state: dict[str, Any] = {"mu": mu, "sd": sd, "knots": [_dedup_knots(np.quantile(Z[:, j], q_probs)) for j in range(Z.shape[1])]}
+    state: dict[str, Any] = {
+        "mu": mu,
+        "sd": sd,
+        "knots": [_dedup_knots(np.quantile(Z[:, j], q_probs)) for j in range(Z.shape[1])],
+    }
     return _gam_basis_apply(X, state), state
 
 
@@ -246,23 +324,47 @@ def _gam_basis_apply(X: np.ndarray, state: dict[str, Any]) -> np.ndarray:
     Z = _standardize_apply(X, state["mu"], state["sd"])
     if Z.shape[1] == 0:
         return np.empty((Z.shape[0], 0), dtype=float)
-    return np.column_stack([term for j, ks in enumerate(state["knots"]) for term in (Z[:, j], *(np.maximum(Z[:, j] - float(qk), 0.0) for qk in ks))])
+    return np.column_stack(
+        [
+            term
+            for j, ks in enumerate(state["knots"])
+            for term in (Z[:, j], *(np.maximum(Z[:, j] - float(qk), 0.0) for qk in ks))
+        ]
+    )
 
 
 def _build_met_design(
-    df: pd.DataFrame, met_cols: Sequence[str], *, met_head: str = "gam", degree: int = 1, n_knots: int = 6, state: dict[str, Any] | None = None
+    df: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    met_head: str = "gam",
+    degree: int = 1,
+    n_knots: int = 6,
+    state: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Build meteorological action design matrix for ``gam``, ``linear``, ``poly``, or ``tree`` heads."""
     cols = list(met_cols)
     head_eff = str(state["met_head"] if state is not None else met_head).lower().strip()
     if head_eff not in ("gam", "linear", "poly", "tree"):
-        raise ValueError(f"`met_head` must be 'gam', 'linear', 'poly', or 'tree', got {head_eff!r}.")
+        raise ValueError(
+            f"`met_head` must be 'gam', 'linear', 'poly', or 'tree', got {head_eff!r}."
+        )
     if not cols:
         e0 = np.empty(0, dtype=float)
-        return np.empty((len(df), 0), dtype=float), {"met_head": head_eff, "stats": (e0, e0), "gam_state": {"mu": e0, "sd": e0, "knots": []}}
+        return np.empty((len(df), 0), dtype=float), {
+            "met_head": head_eff,
+            "stats": (e0, e0),
+            "gam_state": {"mu": e0, "sd": e0, "knots": []},
+        }
     if head_eff in ("linear", "tree", "poly"):
-        deg_eff = (int(state["degree"]) if state is not None else max(2, int(degree))) if head_eff == "poly" else 1
-        X_mat, stats = _met_feature_matrix(df, cols, degree=deg_eff, fit_stats=state["stats"] if state is not None else None)
+        deg_eff = (
+            (int(state["degree"]) if state is not None else max(2, int(degree)))
+            if head_eff == "poly"
+            else 1
+        )
+        X_mat, stats = _met_feature_matrix(
+            df, cols, degree=deg_eff, fit_stats=state["stats"] if state is not None else None
+        )
         out_state: dict[str, Any] = {"met_head": head_eff, "stats": stats}
         if head_eff == "poly":
             out_state["degree"] = deg_eff
@@ -290,10 +392,14 @@ def _inv_shifted_power_checked(s: np.ndarray, gamma: float) -> tuple[np.ndarray,
         return arr.copy(), 0
     if abs(g) <= 1e-6:
         ex = np.expm1(np.clip(arr, -30.0, 30.0))
-        return np.maximum(ex, 0.0), int(np.sum(np.isfinite(arr) & ((arr < -30.0) | (arr > 30.0) | (ex < 0.0))))
+        return np.maximum(ex, 0.0), int(
+            np.sum(np.isfinite(arr) & ((arr < -30.0) | (arr > 30.0) | (ex < 0.0)))
+        )
     raw_inner = 1.0 + g * arr
     raw_y = np.power(np.maximum(raw_inner, 1e-12), 1.0 / g) - 1.0
-    return np.maximum(raw_y, 0.0), int(np.sum(np.isfinite(arr) & ((raw_inner <= 1e-12) | (raw_y < 0.0))))
+    return np.maximum(raw_y, 0.0), int(
+        np.sum(np.isfinite(arr) & ((raw_inner <= 1e-12) | (raw_y < 0.0)))
+    )
 
 
 def _inv_shifted_power(s: np.ndarray, gamma: float) -> np.ndarray:
@@ -301,7 +407,12 @@ def _inv_shifted_power(s: np.ndarray, gamma: float) -> np.ndarray:
 
 
 def _fast_oof_separability(
-    S: np.ndarray, X_met: np.ndarray, X_cal: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]], *, alpha: float = 2.0
+    S: np.ndarray,
+    X_met: np.ndarray,
+    X_cal: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    alpha: float = 2.0,
 ) -> tuple[float, float, np.ndarray, float]:
     """Fast OOF multi-output RC-score, heteroscedastic rho_lb, residuals, and FVU."""
     n, m_dim = S.shape
@@ -331,7 +442,11 @@ def _fast_oof_separability(
         rc_vals.append(float(max(0.0, (e0 - float(np.mean((rj - C_pred[:, j]) ** 2))) / e0)))
         sst = float(np.var(r2j))
         r2_var = (1.0 - float(np.mean((r2j - vj) ** 2)) / sst) if sst > 1e-12 else 0.0
-        rho_vals.append(float(np.clip(2.0 * np.var(np.sqrt(np.maximum(vj, 0.0))) / e0, 0.0, 2.0)) if r2_var > 0.0 else 0.0)
+        rho_vals.append(
+            float(np.clip(2.0 * np.var(np.sqrt(np.maximum(vj, 0.0))) / e0, 0.0, 2.0))
+            if r2_var > 0.0
+            else 0.0
+        )
     return float(np.mean(rc_vals)), float(np.mean(rho_vals)), R, fvu
 
 
@@ -348,7 +463,9 @@ class _FoldProjector:
     n_cal: int
 
 
-def _fold_ridge_op(X_tr: np.ndarray, X_te: np.ndarray, alpha: float) -> tuple[np.ndarray, np.ndarray]:
+def _fold_ridge_op(
+    X_tr: np.ndarray, X_te: np.ndarray, alpha: float
+) -> tuple[np.ndarray, np.ndarray]:
     if X_tr.shape[1] == 0:
         return np.empty((0, len(X_tr)), dtype=float), np.empty((len(X_te), 0), dtype=float)
     Z_tr, mu, sd = _standardize_fit(X_tr)
@@ -362,8 +479,13 @@ def _fold_ridge_op(X_tr: np.ndarray, X_te: np.ndarray, alpha: float) -> tuple[np
 
 
 def _build_fold_projector(
-    X_cal: np.ndarray, X_met_design: np.ndarray, X_met_audit: np.ndarray,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]], *, alpha_mean: float = 1.0, alpha_audit: float = 2.0,
+    X_cal: np.ndarray,
+    X_met_design: np.ndarray,
+    X_met_audit: np.ndarray,
+    folds: Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    alpha_mean: float = 1.0,
+    alpha_audit: float = 2.0,
 ) -> _FoldProjector:
     """Precompute standardization and linear ridge operators across CV folds."""
     X_full = np.hstack([X_cal, X_met_design]) if X_met_design.shape[1] > 0 else X_cal
@@ -390,14 +512,21 @@ def _fast_oof_separability_proj(S: np.ndarray, proj: _FoldProjector) -> tuple[fl
         y_tr, mu_y = S[tr], np.mean(S[tr], axis=0)
         if proj.full_tr[k].shape[0] > 0:
             coef = proj.full_tr[k] @ (y_tr - mu_y[None, :])
-            S_hat[te], m_hat[te] = mu_y[None, :] + proj.full_te[k] @ coef, proj.met_action_te[k] @ coef[proj.n_cal :]
+            S_hat[te], m_hat[te] = (
+                mu_y[None, :] + proj.full_te[k] @ coef,
+                proj.met_action_te[k] @ coef[proj.n_cal :],
+            )
         else:
             S_hat[te], m_hat[te] = mu_y[None, :], 0.0
     R = S - S_hat
     R2, C_pred = R * R, np.empty_like(R)
     for k, (tr, te) in enumerate(proj.folds):
         r_tr, mu_r = R[tr], np.mean(R[tr], axis=0)
-        C_pred[te] = mu_r[None, :] + proj.met_te[k] @ (proj.met_tr[k] @ (r_tr - mu_r[None, :])) if proj.met_tr[k].shape[0] > 0 else mu_r[None, :]
+        C_pred[te] = (
+            mu_r[None, :] + proj.met_te[k] @ (proj.met_tr[k] @ (r_tr - mu_r[None, :]))
+            if proj.met_tr[k].shape[0] > 0
+            else mu_r[None, :]
+        )
     R_orth = R - C_pred
     fvu = float(np.mean(np.mean(R2, axis=0) / np.maximum(np.var(S, axis=0), 1e-12)))
     rc_vals, het_vals = [], []
@@ -409,6 +538,10 @@ def _fast_oof_separability_proj(S: np.ndarray, proj: _FoldProjector) -> tuple[fl
             continue
         rc_vals.append(float(max(0.0, (e0 - float(np.mean(R_orth[:, j] ** 2))) / e0)))
         ra, mh = np.abs(R_orth[:, j]), m_hat[:, j]
-        c = float(np.corrcoef(ra, mh)[0, 1]) if (float(np.std(ra)) > 1e-12 and float(np.std(mh)) > 1e-12) else 0.0
+        c = (
+            float(np.corrcoef(ra, mh)[0, 1])
+            if (float(np.std(ra)) > 1e-12 and float(np.std(mh)) > 1e-12)
+            else 0.0
+        )
         het_vals.append(max(0.0, c * c - 0.015))
     return float(np.mean(rc_vals)), float(np.mean(het_vals)), fvu

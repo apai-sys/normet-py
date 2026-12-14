@@ -1182,7 +1182,8 @@ private extension Dictionary where Key == String, Value == JSONValue {
         guard let series else { return nil }
         var p: [String: JSONValue] = ["path": .string(series.path), "column": .string(seriesColumn), "n_bootstrap": .int(trendBootstrap),
                                       "aggregate": .string(trendAggregate), "bootstrap_scheme": .string(trendScheme), "estimator": .string(trendEstimator)]
-        if let period = Int(trendSeasonal) { p["seasonal_period"] = .int(period) }
+        // "auto": the library reads the cycle off the record's step, as the Qt app does.
+        if let period = Int(trendSeasonal) { p["seasonal_period"] = .int(period) } else if trendSeasonal == "auto" { p["seasonal_period"] = .string("auto") }
         p.put("block_length", trendBlock); p.put("seed", trendSeed); return p
     }
     func trendBreakParams(_ path: String) -> [String: JSONValue] {

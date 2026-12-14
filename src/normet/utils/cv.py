@@ -43,9 +43,16 @@ def blocked_time_cv(
     sort_pos = np.argsort(work[date_col].to_numpy(), kind="stable")
     for blk in np.array_split(np.arange(n, dtype=np.int64), k_splits):
         s, e = int(blk[0]), int(blk[-1]) + 1
-        tr_pos = np.concatenate([np.arange(0, max(0, s - emb), dtype=np.int64), np.arange(min(n, e + emb), n, dtype=np.int64)])
+        tr_pos = np.concatenate(
+            [
+                np.arange(0, max(0, s - emb), dtype=np.int64),
+                np.arange(min(n, e + emb), n, dtype=np.int64),
+            ]
+        )
         if tr_pos.size == 0:
-            raise ValueError(f"With n={n}, n_splits={k_splits}, embargo={emb}, no room left for training.")
+            raise ValueError(
+                f"With n={n}, n_splits={k_splits}, embargo={emb}, no room left for training."
+            )
         yield sort_pos[tr_pos], sort_pos[blk]
 
 
@@ -78,9 +85,17 @@ def time_series_cv(
     for test_end in [n - i * test_size for i in range(n_splits)][::-1]:
         test_start = test_end - test_size
         train_end = test_start - gap
-        train_start = train_end - max_train_size if (max_train_size is not None and train_end > max_train_size) else 0
+        train_start = (
+            train_end - max_train_size
+            if (max_train_size is not None and train_end > max_train_size)
+            else 0
+        )
         if train_end - train_start < 1:
-            log.warning("Empty train fold (train_end=%d, train_start=%d) — skipping.", train_end, train_start)
+            log.warning(
+                "Empty train fold (train_end=%d, train_start=%d) — skipping.",
+                train_end,
+                train_start,
+            )
             continue
         yield sort_pos[train_start:train_end], sort_pos[test_start:test_end]
 
@@ -123,7 +138,9 @@ def cv_score(
     if strat_norm not in ("walk_forward", "blocked"):
         raise ValueError(f"`strategy` must be 'walk_forward' or 'blocked', got {strategy!r}.")
     if back_transform not in ("arithmetic", "smearing", "geometric"):
-        raise ValueError(f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}.")
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
     stats_keys = statistic or _DEFAULT_STATS
 
     from ..model.predict import ml_predict
@@ -133,14 +150,30 @@ def cv_score(
     if date_col in work.columns and pd.api.types.is_datetime64_any_dtype(work[date_col]):
         work = work.sort_values(date_col).reset_index(drop=True)
     elif isinstance(work.index, pd.DatetimeIndex):
-        work = work.reset_index().rename(columns={work.index.name or "index": date_col}).sort_values(date_col).reset_index(drop=True)
+        work = (
+            work.reset_index()
+            .rename(columns={work.index.name or "index": date_col})
+            .sort_values(date_col)
+            .reset_index(drop=True)
+        )
     else:
-        raise ValueError(f"`{date_col}` must be present and datetime-like (or use a DatetimeIndex).")
+        raise ValueError(
+            f"`{date_col}` must be present and datetime-like (or use a DatetimeIndex)."
+        )
 
     splitter = (
-        blocked_time_cv(work, n_splits=n_splits, embargo=embargo if embargo > 0 else gap, date_col=date_col)
+        blocked_time_cv(
+            work, n_splits=n_splits, embargo=embargo if embargo > 0 else gap, date_col=date_col
+        )
         if strat_norm == "blocked"
-        else time_series_cv(work, n_splits=n_splits, gap=gap, test_size=test_size, max_train_size=max_train_size, date_col=date_col)
+        else time_series_cv(
+            work,
+            n_splits=n_splits,
+            gap=gap,
+            test_size=test_size,
+            max_train_size=max_train_size,
+            date_col=date_col,
+        )
     )
 
     folds: list[pd.DataFrame] = []
@@ -153,8 +186,11 @@ def cv_score(
             fold_work["set"] = labels
             target_before = fold_work[target].copy()
             fold_work = impute_values(
-                fold_work, dropna=False, strategy="train_median" if impute == "median" else impute,
-                max_gap=max_gap, circular_cols=circular_cols,
+                fold_work,
+                dropna=False,
+                strategy="train_median" if impute == "median" else impute,
+                max_gap=max_gap,
+                circular_cols=circular_cols,
             )
             fold_work[target] = target_before
             df_tr, df_te = fold_work.iloc[tr_idx].copy(), fold_work.iloc[te_idx].copy()
@@ -169,13 +205,21 @@ def cv_score(
             df_tr = log1p_target(df_tr, target)
 
         model = train_model(
-            df=df_tr, target=target, backend=backend, covariates=list(covariates),
-            model_config=model_config, seed=seed, n_cores=n_cores, verbose=verbose,
+            df=df_tr,
+            target=target,
+            backend=backend,
+            covariates=list(covariates),
+            model_config=model_config,
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
         )
         raw_pred = np.asarray(ml_predict(model, df_te), dtype=float)
         if log_transform:
             if back_transform == "smearing":
-                phi = compute_duan_smearing(df_tr[target], np.asarray(ml_predict(model, df_tr), dtype=float))
+                phi = compute_duan_smearing(
+                    df_tr[target], np.asarray(ml_predict(model, df_tr), dtype=float)
+                )
                 y_pred = np.clip(phi * np.exp(raw_pred) - 1.0, 0.0, None)
             else:
                 y_pred = np.clip(np.expm1(raw_pred), 0.0, None)
@@ -199,17 +243,30 @@ def cv_score(
         all_obs, all_pred = np.concatenate(oof_obs), np.concatenate(oof_pred)
         pooled = _stats_from_arrays(all_pred, all_obs, stats_keys)
         pooled["fold"] = "pooled"
-        pooled["train_start"], pooled["train_end"] = pd.concat([r["train_start"] for r in folds]).min(), pd.concat([r["train_end"] for r in folds]).max()
-        pooled["test_start"], pooled["test_end"] = pd.concat([r["test_start"] for r in folds]).min(), pd.concat([r["test_end"] for r in folds]).max()
-        pooled["n_train"], pooled["n_test"] = int(sum(int(r["n_train"].iloc[0]) for r in folds)), int(len(all_obs))
+        pooled["train_start"], pooled["train_end"] = (
+            pd.concat([r["train_start"] for r in folds]).min(),
+            pd.concat([r["train_end"] for r in folds]).max(),
+        )
+        pooled["test_start"], pooled["test_end"] = (
+            pd.concat([r["test_start"] for r in folds]).min(),
+            pd.concat([r["test_end"] for r in folds]).max(),
+        )
+        pooled["n_train"], pooled["n_test"] = (
+            int(sum(int(r["n_train"].iloc[0]) for r in folds)),
+            int(len(all_obs)),
+        )
         folds.append(pooled)
 
     out = pd.concat(folds, ignore_index=True)
     meta_cols = ["fold", "train_start", "train_end", "test_start", "test_end", "n_train", "n_test"]
     out_df = out[meta_cols + [c for c in out.columns if c not in meta_cols]]
     if return_oof:
-        return out_df, pd.DataFrame({
-            date_col: np.concatenate(oof_dates), "observed": np.concatenate(oof_obs),
-            "predicted": np.concatenate(oof_pred), "fold": np.concatenate(oof_fold),
-        })
+        return out_df, pd.DataFrame(
+            {
+                date_col: np.concatenate(oof_dates),
+                "observed": np.concatenate(oof_obs),
+                "predicted": np.concatenate(oof_pred),
+                "fold": np.concatenate(oof_fold),
+            }
+        )
     return out_df

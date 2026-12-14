@@ -63,25 +63,38 @@ class AssistantPolicyGate:
     def check_remote_provider(self, provider: str, dataset_key: str) -> PolicyDecision:
         prov = str(provider).strip().lower()
         if prov in LOCAL_LLM_PROVIDERS:
-            return PolicyDecision(True, "llm_send", f"Local provider {prov!r} requires no remote dataset consent.")
+            return PolicyDecision(
+                True, "llm_send", f"Local provider {prov!r} requires no remote dataset consent."
+            )
         if str(dataset_key) in self.consented_datasets:
-            return PolicyDecision(True, "llm_send", f"Remote provider {prov!r} approved for dataset {dataset_key!r}.")
+            return PolicyDecision(
+                True, "llm_send", f"Remote provider {prov!r} approved for dataset {dataset_key!r}."
+            )
         return PolicyDecision(
-            False, "llm_send",
+            False,
+            "llm_send",
             f"Remote provider {prov!r} requires explicit per-dataset analyst consent before transmitting summaries of {dataset_key!r}.",
             requires_remote_consent=True,
         )
 
     def check_scientific_action(
-        self, action: str, *, target_id: str = "default", confirmed: bool = False, raise_on_deny: bool = False
+        self,
+        action: str,
+        *,
+        target_id: str = "default",
+        confirmed: bool = False,
+        raise_on_deny: bool = False,
     ) -> PolicyDecision:
         act = str(action).strip()
         if act not in ANALYST_GATED_ACTIONS:
             return PolicyDecision(True, act, "Action is not confirmation-gated.")
         if confirmed or (act, str(target_id)) in self.confirmed_actions:
-            return PolicyDecision(True, act, f"Analyst confirmation verified for {act!r} ({target_id!r}).")
+            return PolicyDecision(
+                True, act, f"Analyst confirmation verified for {act!r} ({target_id!r})."
+            )
         dec = PolicyDecision(
-            False, act,
+            False,
+            act,
             f"Scientific guardrail: {act!r} ({target_id!r}) requires explicit analyst confirmation after presenting quantitative evidence.",
             requires_confirmation=True,
         )
@@ -97,7 +110,10 @@ def expand_kernel_slash_command(text: str, extra_commands: Mapping[str, str] | N
         return raw
     parts = raw.split(None, 1)
     cmd, rest = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
-    merged = {**KERNEL_SLASH_COMMANDS, **({str(k).lower(): str(v) for k, v in extra_commands.items()} if extra_commands else {})}
+    merged = {
+        **KERNEL_SLASH_COMMANDS,
+        **({str(k).lower(): str(v) for k, v in extra_commands.items()} if extra_commands else {}),
+    }
     if (expansion := merged.get(cmd)) is None:
         return raw
     return f"{expansion} {rest}".strip() if rest else expansion
@@ -116,11 +132,19 @@ _CLAIM_METRIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("NMB", rf"(?<![A-Za-z0-9_])NMB{_EQ}{_NUM}\s*%?"),
         ("slope", rf"(?<![A-Za-z0-9_])(?:Theil[- ]Sen\s+)?slope{_EQ}{_NUM}"),
         ("p_value", rf"(?<![A-Za-z0-9_])p(?:[-_\s]?value)?\s*(?:=|≈|:|为)\s*{_NUM}"),
-        ("hdd_share", rf"(?<![A-Za-z0-9_])(?:hdd_variance_share|HDD\s+(?:variance\s+)?share){_EQ}{_NUM}\s*%?"),
-        ("night_leakage", rf"(?<![A-Za-z0-9_])(?:night_proxy_leakage_r2|nocturnal\s+leakage\s+R2?){_EQ}{_NUM}"),
+        (
+            "hdd_share",
+            rf"(?<![A-Za-z0-9_])(?:hdd_variance_share|HDD\s+(?:variance\s+)?share){_EQ}{_NUM}\s*%?",
+        ),
+        (
+            "night_leakage",
+            rf"(?<![A-Za-z0-9_])(?:night_proxy_leakage_r2|nocturnal\s+leakage\s+R2?){_EQ}{_NUM}",
+        ),
     )
 )
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])([+-]?[0-9][0-9,]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?![A-Za-z0-9_])")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([+-]?[0-9][0-9,]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?![A-Za-z0-9_])"
+)
 
 
 def _parse_float_token(raw: str) -> float | None:
@@ -135,12 +159,20 @@ def verify_reply_numeric_claims(
     reply_text: str, tool_outputs: Sequence[str], *, rel_tol: float = 0.025, abs_tol: float = 0.05
 ) -> dict[str, Any]:
     """Cross-check quantitative normet metrics cited in an assistant reply against tool outputs."""
-    empty: dict[str, Any] = {"status": "unverified", "checked": 0, "matched": 0, "flagged": [], "summary": ""}
+    empty: dict[str, Any] = {
+        "status": "unverified",
+        "checked": 0,
+        "matched": 0,
+        "flagged": [],
+        "summary": "",
+    }
     text = str(reply_text or "").strip()
     if not text or not tool_outputs:
         return empty
     corpus = "\n".join(str(t or "") for t in tool_outputs if t)
-    grounded = [v for tok in _NUMBER_TOKEN_RE.findall(corpus) if (v := _parse_float_token(tok)) is not None]
+    grounded = [
+        v for tok in _NUMBER_TOKEN_RE.findall(corpus) if (v := _parse_float_token(tok)) is not None
+    ]
     if not grounded:
         return empty
     expanded = list(grounded)
@@ -167,13 +199,31 @@ def verify_reply_numeric_claims(
             if any(abs(val - g) <= tol for g in expanded):
                 matched += 1
             else:
-                flagged.append({"metric": metric, "claimed": raw_num, "reason": f"{metric}={raw_num} was not matched in this turn's tool outputs"})
+                flagged.append(
+                    {
+                        "metric": metric,
+                        "claimed": raw_num,
+                        "reason": f"{metric}={raw_num} was not matched in this turn's tool outputs",
+                    }
+                )
     if checked == 0:
         return empty
     if not flagged:
-        return {"status": "verified", "checked": checked, "matched": matched, "flagged": [], "summary": f"{matched}/{checked} quantitative metrics grounded in tool outputs"}
+        return {
+            "status": "verified",
+            "checked": checked,
+            "matched": matched,
+            "flagged": [],
+            "summary": f"{matched}/{checked} quantitative metrics grounded in tool outputs",
+        }
     preview = ", ".join(f"{f['metric']}={f['claimed']}" for f in flagged[:3])
-    return {"status": "warning", "checked": checked, "matched": matched, "flagged": flagged[:8], "summary": f"{matched}/{checked} metrics grounded; {len(flagged)} unverified ({preview})"}
+    return {
+        "status": "warning",
+        "checked": checked,
+        "matched": matched,
+        "flagged": flagged[:8],
+        "summary": f"{matched}/{checked} metrics grounded; {len(flagged)} unverified ({preview})",
+    }
 
 
 def auto_save_folder_for_path(data_path: str | None) -> str:

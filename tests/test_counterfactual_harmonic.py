@@ -244,3 +244,37 @@ def test_evaluate_intervention_rejects_empty_or_overlapping_windows(baseline):
             train_end_date="2019-06-01",
             intervention_start_date="2019-07-01",
         )
+
+
+def test_gaps_in_the_target_are_left_out_of_the_fit_not_interpolated():
+    """A week-long gap filled with a straight line is not data.
+
+    Fitted on the interpolated record the diurnal profile came out ~6% flatter
+    and res_std 25% wider (so the parametric band too); fitted on the observed
+    hours the model matches the gap-free one.
+    """
+    rng = np.random.default_rng(0)
+    idx = pd.date_range("2022-01-01", periods=24 * 365, freq="h")
+    profile = 15.0 * np.sin(2 * np.pi * (idx.hour.to_numpy() - 8) / 24)
+    full = pd.Series(40.0 + profile + rng.normal(0.0, 4.0, idx.size), index=idx)
+    gappy = full.copy()
+    for start in (24 * 60, 24 * 150, 24 * 250):
+        gappy.iloc[start : start + 24 * 7] = np.nan
+    gappy[rng.random(idx.size) < 0.10] = np.nan
+
+    week = pd.date_range("2023-01-02", periods=24 * 7, freq="h")
+
+    def half_range(model: HarmonicCounterfactual) -> float:
+        p = model.predict(week, t0_timestamp=idx[0]).to_numpy().reshape(7, 24).mean(axis=0)
+        return float(p.max() - p.min()) / 2.0
+
+    m_full = HarmonicCounterfactual(n_harmonics=2).fit(full)
+    m_gap = HarmonicCounterfactual(n_harmonics=2).fit(gappy)
+    assert half_range(m_gap) == pytest.approx(half_range(m_full), rel=0.02)
+    assert m_gap.res_std == pytest.approx(m_full.res_std, rel=0.03)
+
+
+def test_a_target_with_no_observed_value_is_refused():
+    idx = pd.date_range("2022-01-01", periods=48, freq="h")
+    with pytest.raises(ValueError, match="no observed value"):
+        HarmonicCounterfactual().fit(pd.Series(np.nan, index=idx))

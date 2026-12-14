@@ -19,21 +19,32 @@ from ._errors import read_error
 log = logging.getLogger(__name__)
 VERSION, SUFFIX, _STEPS = 1, ".normet", ("normalise", "decompose", "rolling", "pdp")
 
+
 def _window_names(res: pd.DataFrame) -> pd.DataFrame:
     from normet.analysis.rolling import window_column
 
-    if not (old := {int(c[8:]): c for c in res.columns if isinstance(c, str) and re.fullmatch(r"rolling_\d+", c)}):
+    if not (
+        old := {
+            int(c[8:]): c
+            for c in res.columns
+            if isinstance(c, str) and re.fullmatch(r"rolling_\d+", c)
+        }
+    ):
         return res
     total = max(old) + 1
     return res.rename(columns={c: window_column(i + 1, total) for i, c in old.items()})
 
+
 def last_session_path() -> str:
     return os.path.join(_settings.config_dir(), "last_session" + SUFFIX)
+
 
 def _write_session(bundle: Any, path: str) -> None:
     import joblib
 
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=os.path.basename(path) + ".", suffix=".part")
+    fd, tmp = tempfile.mkstemp(
+        dir=os.path.dirname(path) or ".", prefix=os.path.basename(path) + ".", suffix=".part"
+    )
     os.close(fd)
     try:
         joblib.dump(bundle, tmp, compress=3)
@@ -44,30 +55,46 @@ def _write_session(bundle: Any, path: str) -> None:
         except OSError:
             pass
 
+
 class SavedResultsMixin(QMainWindow):
     """Save/restore whole analysis sessions and replay saved session scripts."""
 
     def session_bundle(self) -> dict[str, Any]:
         chronos = self._is_chronos()
         return {
-            "version": VERSION, "saved": datetime.datetime.now().isoformat(timespec="seconds"),
+            "version": VERSION,
+            "saved": datetime.datetime.now().isoformat(timespec="seconds"),
             "label": self.file_label.text().split("\n")[0] if self.df_raw is not None else "",
             "df_raw": self.df_loaded if self.df_loaded is not None else self.df_raw,
-            "config": self.get_config(), "df_prep": self.df_prep, "model": None if chronos else self.model,
-            "chronos": chronos and self.model is not None, "trained_features": list(self.trained_features),
+            "config": self.get_config(),
+            "df_prep": self.df_prep,
+            "model": None if chronos else self.model,
+            "chronos": chronos and self.model is not None,
+            "trained_features": list(self.trained_features),
             "results": {k: v for k, v in self.results.items() if k in _STEPS},
             "multiscale": getattr(self, "_multiscale_raw", None),
-            "trend": (self._trend_raw, self._trend_name, self._trend_note, self._trend_table) if getattr(self, "_trend_raw", None) is not None else None,
+            "trend": (self._trend_raw, self._trend_name, self._trend_note, self._trend_table)
+            if getattr(self, "_trend_raw", None) is not None
+            else None,
             "uncertainty": getattr(self, "_unc_raw", None),
-            "decompositions": {m: view[1] for m, view in self._decom_views.items() if self._decom_model is self.model},
-            "commands": list(self.command_log.entries), "ran": dict(self._ran),
+            "decompositions": {
+                m: view[1]
+                for m, view in self._decom_views.items()
+                if self._decom_model is self.model
+            },
+            "commands": list(self.command_log.entries),
+            "ran": dict(self._ran),
         }
 
     def save_results(self) -> None:
         if self.df_raw is None:
             self.notify("Nothing to save yet: open a table and run a step first.", key="nothing")
             return
-        if not (path := QFileDialog.getSaveFileName(self, "Save results", "normet_session" + SUFFIX, f"normet session (*{SUFFIX})")[0]):
+        if not (
+            path := QFileDialog.getSaveFileName(
+                self, "Save results", "normet_session" + SUFFIX, f"normet session (*{SUFFIX})"
+            )[0]
+        ):
             return
         path = path if path.endswith(SUFFIX) else path + SUFFIX
         try:
@@ -94,7 +121,12 @@ class SavedResultsMixin(QMainWindow):
         threading.Thread(target=write, name="normet-autosave", daemon=True).start()
 
     def load_results(self, path: str | None = None) -> None:
-        if not (path := path or QFileDialog.getOpenFileName(self, "Load results", "", f"normet session (*{SUFFIX});;All files (*)")[0]):
+        if not (
+            path := path
+            or QFileDialog.getOpenFileName(
+                self, "Load results", "", f"normet session (*{SUFFIX});;All files (*)"
+            )[0]
+        ):
             return
         try:
             import joblib
@@ -111,14 +143,22 @@ class SavedResultsMixin(QMainWindow):
 
     def reopen_last_session(self) -> None:
         if not os.path.exists(path := last_session_path()):
-            self.notify("No session has been kept yet: one is after each step that finishes.", key="no-session")
+            self.notify(
+                "No session has been kept yet: one is after each step that finishes.",
+                key="no-session",
+            )
             return
         self.load_results(path)
 
     def load_session_script(self, path: str | None = None, *, ask: bool = True) -> None:
         from . import _script
 
-        if not (path := path or QFileDialog.getOpenFileName(self, "Load session script", "", "Python (*.py);;All files (*)")[0]):
+        if not (
+            path := path
+            or QFileDialog.getOpenFileName(
+                self, "Load session script", "", "Python (*.py);;All files (*)"
+            )[0]
+        ):
             return
         try:
             with open(path, encoding="utf-8") as fh:
@@ -128,12 +168,31 @@ class SavedResultsMixin(QMainWindow):
             QMessageBox.critical(self, "Not a session script", read_error(path, exc))
             return
         if "build_model" not in calls and "load_estimator" not in calls:
-            QMessageBox.critical(self, "Not a session script", "It trains no model: a session script is one the command log wrote (File -> Save Session as Script).")
+            QMessageBox.critical(
+                self,
+                "Not a session script",
+                "It trains no model: a session script is one the command log wrote (File -> Save Session as Script).",
+            )
             return
-        if ask and QMessageBox.question(self, "Run this script?", f"{os.path.basename(path)} is Python and runs as it is written, as running it yourself would. Run only a script you or the window wrote.") != QMessageBox.StandardButton.Yes:
+        if (
+            ask
+            and QMessageBox.question(
+                self,
+                "Run this script?",
+                f"{os.path.basename(path)} is Python and runs as it is written, as running it yourself would. Run only a script you or the window wrote.",
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
             return
         self._pending_script = (calls, os.path.basename(path))
-        self.runner.submit("session script", _script.run_script, self._script_result, self._show_error, text, os.path.dirname(os.path.abspath(path)))
+        self.runner.submit(
+            "session script",
+            _script.run_script,
+            self._script_result,
+            self._show_error,
+            text,
+            os.path.dirname(os.path.abspath(path)),
+        )
 
     def _script_result(self, made: dict[str, Any]) -> None:
         self._script_done(made, *self._pending_script)
@@ -145,12 +204,26 @@ class SavedResultsMixin(QMainWindow):
             self.notify(f"{name} ran but made no table called df.", kind="warn")
             return
         config, ms = _script.config_from_calls(calls), made.get("multiscale")
-        self.restore_session({
-            "saved": name, "label": name, "df_raw": df, "config": config, "df_prep": made.get("df_prep"),
-            "model": made.get("model"), "chronos": False, "trained_features": list(config.get("features") or []),
-            "results": {step: made[v] for v, step in _script.RESULTS.items() if isinstance(made.get(v), pd.DataFrame)},
-            "multiscale": ms if isinstance(ms, dict) else None, "commands": [], "ran": calls,
-        })
+        self.restore_session(
+            {
+                "saved": name,
+                "label": name,
+                "df_raw": df,
+                "config": config,
+                "df_prep": made.get("df_prep"),
+                "model": made.get("model"),
+                "chronos": False,
+                "trained_features": list(config.get("features") or []),
+                "results": {
+                    step: made[v]
+                    for v, step in _script.RESULTS.items()
+                    if isinstance(made.get(v), pd.DataFrame)
+                },
+                "multiscale": ms if isinstance(ms, dict) else None,
+                "commands": [],
+                "ran": calls,
+            }
+        )
 
     def restore_session(self, bundle: dict[str, Any]) -> None:
         if (df := bundle["df_raw"]) is None:
@@ -185,13 +258,23 @@ class SavedResultsMixin(QMainWindow):
                 if (kept := bundle.get("trend")) is not None:
                     seq = isinstance(kept, (tuple, list))
                     res = kept[0] if seq else kept
-                    self._trend_name, self._trend_note = ((kept[1] if seq and len(kept) > 1 else "") or ""), ((kept[2] if seq and len(kept) > 2 else "") or "")
+                    self._trend_name, self._trend_note = (
+                        ((kept[1] if seq and len(kept) > 1 else "") or ""),
+                        ((kept[2] if seq and len(kept) > 2 else "") or ""),
+                    )
                     if isinstance(kept, tuple) and len(kept) > 3 and isinstance(kept[3], tuple):
                         self._trend_table = kept[3]
-                    (self._trend_breaks_done if type(res).__name__ == "TrendBreaks" else self._trend_done)(res)
+                    (
+                        self._trend_breaks_done
+                        if type(res).__name__ == "TrendBreaks"
+                        else self._trend_done
+                    )(res)
                 if bundle.get("uncertainty") is not None:
                     self._unc_done(bundle["uncertainty"])
-            self.command_log.entries, self._ran = list(bundle.get("commands") or []), dict(bundle.get("ran") or {})
+            self.command_log.entries, self._ran = (
+                list(bundle.get("commands") or []),
+                dict(bundle.get("ran") or {}),
+            )
             self._refresh_command_log()
         finally:
             self._restoring = False
@@ -199,9 +282,17 @@ class SavedResultsMixin(QMainWindow):
         when = bundle.get("saved", "")
         if bundle.get("chronos"):
             self.backend_combo.setCurrentText(_chronos.BACKEND)
-            self.notify(f"Session of {when} restored without its Chronos model, which is not saved: Load Chronos again to go on.", key="restored", kind="warn", actions=(("Load Chronos", self._run_train),))
+            self.notify(
+                f"Session of {when} restored without its Chronos model, which is not saved: Load Chronos again to go on.",
+                key="restored",
+                kind="warn",
+                actions=(("Load Chronos", self._run_train),),
+            )
         else:
             steps = [s for s in ("train", *_STEPS, "multiscale") if s in self.results]
-            self.notify(f"Session of {when} restored: {', '.join(steps) if steps else 'the table and its settings'}.", key="restored")
+            self.notify(
+                f"Session of {when} restored: {', '.join(steps) if steps else 'the table and its settings'}.",
+                key="restored",
+            )
         if isinstance(df, pd.DataFrame):
             log.info("Session restored: %d rows, %d results", len(df), len(self.results))

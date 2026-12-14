@@ -6,7 +6,9 @@
 //! wrapper does the conversion and keeps the scipy quantile constant in the
 //! host, where the package's other constants live.
 
-use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{
+    PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -26,8 +28,45 @@ use normet_core::{
     mann_kendall_s as core_mann_kendall_s, rts_kalman_1d as core_rts_kalman_1d, TheilSenConfig,
     TreeEnsemble, NUMPY1_REDUCE_CHUNK,
 };
+use normet_core::{
+    blas_backend as core_blas_backend, circular_perm_stats as core_circular_perm_stats,
+    gathered_perm_stats as core_gathered_perm_stats, gram_eigh as core_gram_eigh,
+    mcnnm_core as core_mcnnm_core,
+    ridge_batch as core_ridge_batch,
+    ridge_loo_augment as core_ridge_loo_augment,
+    simplex_weights_fista as core_simplex_weights_fista,
+    soft_threshold_gram as core_soft_threshold_gram,
+};
 
 type PyArray1Pair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+type GramEighOut<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f64>>, bool);
+type RidgeBatchOut<'py> = (
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<bool>>,
+);
+type RidgeAugmentOut<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray2<f64>>,
+);
+
+fn contiguous<'a, T: numpy::Element, D: numpy::ndarray::Dimension>(
+    arr: &'a numpy::PyReadonlyArray<'_, T, D>,
+    name: &str,
+) -> PyResult<&'a [T]> {
+    arr.as_slice()
+        .map_err(|e| PyValueError::new_err(format!("{name} must be a C-contiguous array: {e}")))
+}
+
+fn into_2d<'py>(
+    py: Python<'py>,
+    v: Vec<f64>,
+    rows: usize,
+    cols: usize,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    PyArray1::from_vec(py, v).reshape([rows, cols])
+}
 
 /// Theil-Sen slope and Sen (1968) interval from `(x, y, z_alpha)`.
 ///
@@ -712,6 +751,249 @@ fn rts_kalman_1d<'py>(
     Ok((PyArray1::from_vec(py, m), PyArray1::from_vec(py, p)))
 }
 
+/// Matrix-multiply backend compiled into the extension
+/// (`"apple-accelerate-amx"`, `"apple-accelerate"` or `"matrixmultiply"`).
+#[pyfunction]
+fn blas_backend() -> &'static str {
+    core_blas_backend()
+}
+
+/// Singular-value soft-thresholding through the Gram matrix of the shorter side.
+///
+/// Returns `(out, sigma_max, rank)`.
+#[pyfunction]
+#[pyo3(signature = (m, lam))]
+fn soft_threshold_gram<'py>(
+    py: Python<'py>,
+    m: PyReadonlyArray2<'py, f64>,
+    lam: f64,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64, usize)> {
+    let (rows, cols) = (m.shape()[0], m.shape()[1]);
+    let ms = contiguous(&m, "m")?;
+    let (out, info) = py
+        .detach(|| {
+            let mut out = vec![0.0f64; rows * cols];
+            core_soft_threshold_gram(ms, rows, cols, lam, &mut out).map(|info| (out, info))
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((into_2d(py, out, rows, cols)?, info.sigma_max, info.rank))
+}
+
+/// Dense Soft-Impute MC-NNM loop (`normet.causal.variants._mcnnm_core`).
+///
+/// Returns `(fitted, last_iter, converged, last_diff)`; raises `ValueError`
+/// when the Gram path cannot honour the request (the caller then falls back).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (y, mask, lam, max_iter, tol, with_unit_fe, with_time_fe, min_lam_ratio=1e-3))]
+fn mcnnm_core<'py>(
+    py: Python<'py>,
+    y: PyReadonlyArray2<'py, f64>,
+    mask: PyReadonlyArray2<'py, bool>,
+    lam: f64,
+    max_iter: usize,
+    tol: f64,
+    with_unit_fe: bool,
+    with_time_fe: bool,
+    min_lam_ratio: f64,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, usize, bool, f64)> {
+    let (t_len, n) = (y.shape()[0], y.shape()[1]);
+    if mask.shape() != y.shape() {
+        return Err(PyValueError::new_err("mask must have the same shape as y"));
+    }
+    let ys = contiguous(&y, "y")?;
+    let ms = contiguous(&mask, "mask")?;
+    let res = py
+        .detach(|| {
+            core_mcnnm_core(
+                ys,
+                ms,
+                t_len,
+                n,
+                lam,
+                max_iter,
+                tol,
+                with_unit_fe,
+                with_time_fe,
+                min_lam_ratio,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        into_2d(py, res.fitted, t_len, n)?,
+        res.last_iter,
+        res.converged,
+        res.last_diff,
+    ))
+}
+
+/// Augmented-ridge LOO alpha selection for every timestamp (`scm._ridge_augment`).
+///
+/// `y` is the `T x J` donor panel, `u`/`s` the SVD factors of the centred
+/// design, `g` the treated unit's coordinates. Returns
+/// `(alpha_sel, m_treated, m_donors)`.
+#[pyfunction]
+#[pyo3(signature = (y, u, s, g, alphas))]
+fn ridge_loo_augment<'py>(
+    py: Python<'py>,
+    y: PyReadonlyArray2<'py, f64>,
+    u: PyReadonlyArray2<'py, f64>,
+    s: PyReadonlyArray1<'py, f64>,
+    g: PyReadonlyArray1<'py, f64>,
+    alphas: PyReadonlyArray1<'py, f64>,
+) -> PyResult<RidgeAugmentOut<'py>> {
+    let (t_len, j_n) = (y.shape()[0], y.shape()[1]);
+    if u.shape()[0] != j_n {
+        return Err(PyValueError::new_err("u must have one row per donor"));
+    }
+    let rank = u.shape()[1];
+    let ys = contiguous(&y, "y")?;
+    let us = contiguous(&u, "u")?;
+    let ss = contiguous(&s, "s")?;
+    let gs = contiguous(&g, "g")?;
+    let al = contiguous(&alphas, "alphas")?;
+    let res = py
+        .detach(|| core_ridge_loo_augment(ys, t_len, j_n, us, rank, ss, gs, al))
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        PyArray1::from_vec(py, res.alpha_sel),
+        PyArray1::from_vec(py, res.m_treated),
+        into_2d(py, res.m_donors, t_len, j_n)?,
+    ))
+}
+
+/// FISTA simplex least squares (`_common.solve_simplex_weights_fast`).
+#[pyfunction]
+#[pyo3(signature = (x, y, l2_penalty=0.0, max_iter=2000, tol=1e-9))]
+fn simplex_weights_fista<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    l2_penalty: f64,
+    max_iter: usize,
+    tol: f64,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (n, j_n) = (x.shape()[0], x.shape()[1]);
+    let xs = contiguous(&x, "x")?;
+    let ys = contiguous(&y, "y")?;
+    let w = py
+        .detach(|| core_simplex_weights_fista(xs, n, j_n, ys, l2_penalty, max_iter, tol))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyArray1::from_vec(py, w))
+}
+
+/// Batched (non-negative) ridge solves on row subsets (`transport` inversions).
+///
+/// Task `k` uses rows `rows[offsets[k]:offsets[k + 1]]` of `(f, y)` with
+/// penalty `alphas[k]`. Returns `(betas (K, p), intercepts (K,), ok (K,))`;
+/// a task with `ok == False` was declined and must be solved another way.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (f, y, rows, offsets, alphas, non_negative, center, spatial_gram=None))]
+fn ridge_batch<'py>(
+    py: Python<'py>,
+    f: PyReadonlyArray2<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    rows: PyReadonlyArray1<'py, i64>,
+    offsets: PyReadonlyArray1<'py, i64>,
+    alphas: PyReadonlyArray1<'py, f64>,
+    non_negative: bool,
+    center: bool,
+    spatial_gram: Option<PyReadonlyArray2<'py, f64>>,
+) -> PyResult<RidgeBatchOut<'py>> {
+    let (n, p) = (f.shape()[0], f.shape()[1]);
+    let fs = contiguous(&f, "f")?;
+    let ys = contiguous(&y, "y")?;
+    let to_usize = |v: &[i64], name: &str| -> PyResult<Vec<usize>> {
+        v.iter()
+            .map(|&x| {
+                usize::try_from(x)
+                    .map_err(|_| PyValueError::new_err(format!("{name} must be non-negative")))
+            })
+            .collect()
+    };
+    let rs = to_usize(contiguous(&rows, "rows")?, "rows")?;
+    let os = to_usize(contiguous(&offsets, "offsets")?, "offsets")?;
+    let al = contiguous(&alphas, "alphas")?;
+    let sg = match &spatial_gram {
+        Some(a) => Some(contiguous(a, "spatial_gram")?),
+        None => None,
+    };
+    let k = al.len();
+    let res = py
+        .detach(|| core_ridge_batch(fs, n, p, ys, &rs, &os, al, non_negative, center, sg))
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        into_2d(py, res.betas, k, p)?,
+        PyArray1::from_vec(py, res.intercepts),
+        PyArray1::from_vec(py, res.ok),
+    ))
+}
+
+/// Conformal permutation statistics of the null residuals `u`.
+///
+/// With `shifts`, row `k` is `u[(post_pos + shifts[k]) % len(u)]`; with
+/// `idx` (a `(R, n_post)` index matrix), row `r` is `u[idx[r]]`. Each row
+/// scores `|mean|` (`lp=False`) or `mean(|v|^q)^(1/q)` over its finite entries.
+#[pyfunction]
+#[pyo3(signature = (u, post_pos, lp, q, shifts=None, idx=None))]
+fn perm_stats<'py>(
+    py: Python<'py>,
+    u: PyReadonlyArray1<'py, f64>,
+    post_pos: PyReadonlyArray1<'py, i64>,
+    lp: bool,
+    q: f64,
+    shifts: Option<PyReadonlyArray1<'py, i64>>,
+    idx: Option<PyReadonlyArray2<'py, i64>>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let to_usize = |v: &[i64], name: &str| -> PyResult<Vec<usize>> {
+        v.iter()
+            .map(|&x| {
+                usize::try_from(x)
+                    .map_err(|_| PyValueError::new_err(format!("{name} must be non-negative")))
+            })
+            .collect()
+    };
+    let us = contiguous(&u, "u")?;
+    let pp = to_usize(contiguous(&post_pos, "post_pos")?, "post_pos")?;
+    let out = match (shifts, idx) {
+        (Some(sh), None) => {
+            let ss = to_usize(contiguous(&sh, "shifts")?, "shifts")?;
+            py.detach(|| core_circular_perm_stats(us, &pp, &ss, lp, q))
+        }
+        (None, Some(ix)) => {
+            let n_cols = ix.shape()[1];
+            if n_cols != pp.len() {
+                return Err(PyValueError::new_err("idx must have one column per post position"));
+            }
+            let is = to_usize(contiguous(&ix, "idx")?, "idx")?;
+            py.detach(|| core_gathered_perm_stats(us, &is, n_cols, lp, q))
+        }
+        _ => return Err(PyValueError::new_err("pass exactly one of shifts or idx")),
+    }
+    .map_err(PyValueError::new_err)?;
+    Ok(PyArray1::from_vec(py, out))
+}
+
+/// Eigendecomposition of the Gram matrix of the shorter side of `x`.
+///
+/// Returns `(w, v, rows_side)`: `X X^T` when `rows_side` (rows <= cols),
+/// else `X^T X`; eigenvalues ascending, eigenvectors in the columns of `v`.
+#[pyfunction]
+#[pyo3(signature = (x,))]
+fn gram_eigh<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f64>,
+) -> PyResult<GramEighOut<'py>> {
+    let (rows, cols) = (x.shape()[0], x.shape()[1]);
+    let xs = contiguous(&x, "x")?;
+    let (w, v, rows_side) = py
+        .detach(|| core_gram_eigh(xs, rows, cols))
+        .map_err(PyValueError::new_err)?;
+    let p = rows.min(cols);
+    Ok((PyArray1::from_vec(py, w), into_2d(py, v, p, p)?, rows_side))
+}
+
 #[pymodule]
 fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(theil_sen_interval, m)?)?;
@@ -729,6 +1011,14 @@ fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(block_bootstrap_ols_residual, m)?)?;
     m.add_function(wrap_pyfunction!(knn_l2_indices, m)?)?;
     m.add_function(wrap_pyfunction!(rts_kalman_1d, m)?)?;
+    m.add_function(wrap_pyfunction!(blas_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(soft_threshold_gram, m)?)?;
+    m.add_function(wrap_pyfunction!(mcnnm_core, m)?)?;
+    m.add_function(wrap_pyfunction!(ridge_loo_augment, m)?)?;
+    m.add_function(wrap_pyfunction!(simplex_weights_fista, m)?)?;
+    m.add_function(wrap_pyfunction!(ridge_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(perm_stats, m)?)?;
+    m.add_function(wrap_pyfunction!(gram_eigh, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
