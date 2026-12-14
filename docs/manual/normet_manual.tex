@@ -774,7 +774,10 @@ input: the weather is then not part of what the donors must reproduce.
         penalties scale with the data and stop short of least squares.
   \item[\code{ascm}] Ridge ASCM (Ben-Michael, Feller and Rothstein, 2021): the ridge
         outcome model and the simplex weights are fitted with time-blocked
-        cross-validation, so the adjustment is not fitted on the rows it corrects.
+        cross-validation, so the adjustment is not fitted on the rows it corrects. Each
+        unit's path is taken about its own pre-cutoff mean, and the treated unit's level
+        is carried as an intercept (\code{demean=True}, the default), so a level above
+        every donor's is within reach.
   \item[\code{sdid}] Synthetic difference-in-differences (Arkhangelsky et al., 2021):
         unit weights and time weights are estimated jointly, which removes the
         parallel-trends assumption in favour of a weighted two-way fit.
@@ -2082,7 +2085,7 @@ Backend & pre-cutoff $R^2$ & shuffled $R^2$ & pre-cutoff RMSE & ATT (\ugm{}) \\
 \midrule
 \code{scm}, former fit & 0.999  & 1.000   & 0.16  & $-18.14$ \\
 \code{scm}    & $-0.01$ & $-0.49$ & 6.67  & $-12.37$ \\
-\code{ascm}   & $-0.58$ & $-0.75$ & 8.35  & $-12.46$ \\
+\code{ascm}   & 0.13    & 0.09    & 6.20  & $-21.25$ \\
 \code{sdid}   & $-0.02$ & 0.01    & 6.70  & $-18.30$ \\
 \code{abadie} & $-2.94$ & $-3.33$ & 13.20 & $-6.83$ \\
 \code{robust} & 0.37   & 0.16    & 5.27  & $-9.48$ \\
@@ -2094,12 +2097,15 @@ The shuffled column is the baseline the \tab{Fit} tab computes: only for the for
 \code{scm} fit does a series unrelated to the donors fit as well as MY1. Classic SCM
 cannot fit MY1 at all: its weights are non-negative and sum to one, so the synthetic unit
 cannot exceed the highest donor, and MY1 is above every donor. The ridge of \code{scm}
-and \code{ascm} has to extrapolate from the donors to MY1, and does it poorly. Robust SCM
-and \code{sdid}, which adds a level of its own, fit it only loosely. The estimates agree
-on the sign and differ threefold in size.
+has to extrapolate from the donors to MY1. \code{ascm} and \code{sdid} carry MY1's level
+as an intercept, and robust SCM regresses on the donors without constraint; all of them
+fit MY1 only loosely. The estimates agree on the sign and differ threefold in size.
 That is a finding about the design, not a fault of the software: a treated unit outside
 its donors' range is the case synthetic control handles worst, and an analysis of it
-should report the spread, not one number.
+should report the spread, not one number. On the same panel, placebo sites scaled by two
+to sit above their donors as MY1 does gave \code{scm}, \code{ascm} and \code{sdid} ATT
+errors twice their usual size, as the doubled noise implies, with biases of at most
+1.1~\ugm{} (\code{did}: about $-3$).
 
 \section{Inference}
 \begin{description}

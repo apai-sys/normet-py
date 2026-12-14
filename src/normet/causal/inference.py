@@ -398,6 +398,11 @@ def conformal_inference(
     * ``mcnnm`` 0.96, against 0.91 with the CV-``lam`` refit. Its interval was
       as wide as ``scm``'s.
 
+    The ``ascm`` figures are for its raw fit (``demean=False``). With
+    ``demean=True``, now its default, the test rejected the truth at 0.050 and
+    covered 0.950 on 60 null factor panels with unit levels (raw: 0.033 and
+    0.967) at the same width.
+
     At the truth, the test rejected at a rate of 0.037 for ``robust``, 0.05 for
     ``mlscm`` (60 panels), 0.048 for ``abadie`` (400 panels) and 0.11 for ``did``.
     """

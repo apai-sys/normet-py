@@ -1716,3 +1716,25 @@ def test_conformal_inference_reports_the_calibrated_and_raw_pvalues(scm_panel):
     assert cal["calibration"] is not None and len(cal["calibration"]["ar_coef"]) >= 1
     assert {"tau", "p_value", "p_value_raw"} <= set(cal["grid"].columns)
     assert cal["low"] <= cal["att"] <= cal["high"]
+
+
+def test_scm_ascm_default_is_invariant_to_the_treated_units_level(scm_panel):
+    # De-meaned by default: a constant added to the treated unit is carried by the
+    # intercept and leaves the effect as it was; the raw fit's simplex weights
+    # cannot reach a level above every donor's.
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-05-01",
+        donors=DONORS,
+    )
+    shifted = scm_panel.assign(
+        value=scm_panel["value"].where(scm_panel["ID"] != "T", scm_panel["value"] + 50.0)
+    )
+    base = scm_ascm(scm_panel, **kw)["synthetic"]["effect"]
+    moved = scm_ascm(shifted, **kw)["synthetic"]["effect"]
+    np.testing.assert_allclose(moved, base, atol=1e-6)
+    raw = scm_ascm(shifted, **kw, demean=False)["synthetic"]["effect"]
+    assert float(np.abs(raw - base).max()) > 1.0

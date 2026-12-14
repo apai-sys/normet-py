@@ -947,6 +947,36 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`ascm` de-means by default (`demean=True`).** Each unit's pre-period path
+  is taken about its own mean, and the treated unit's level is carried as an
+  intercept, the de-meaned ASCM of Ben-Michael, Feller and Rothstein (2021).
+  Simplex weights alone cannot reach a treated unit whose level lies outside
+  the donors', and the raw fit's estimate moved when a constant was added to
+  the treated unit; the de-meaned one does not. `demean=False` keeps the raw
+  fit.
+  - Placebo backtest on the bundled monthly NO2 panel (each non-London site
+    treated in turn, 2019-04 cutoff, true effect zero). ATT RMSE:
+    - as observed: 1.84 -> 1.67 deweathered, 1.82 -> 1.85 observed, and
+      1.77 -> 1.54 with 39 pre-period months;
+    - with 20 ug/m3 added to the treated unit: 2.79 -> 1.67, 2.99 -> 1.85
+      and 2.60 -> 1.54, all beyond noise;
+    - scaled by 1.5 or 2, as MY1 is to a typical traffic site: lower on 5 of
+      6 designs, beyond noise with 39 pre-period months (3.05 -> 2.53 and
+      4.04 -> 3.49).
+  - It was never worse beyond noise. On synthetic factor panels the error
+    fell where the treated unit's level or loadings lay outside the donors'
+    range (0.84 -> 0.47, 2.34 -> 1.55) and held inside it (0.48 -> 0.47).
+  - `conformal_inference`, whose default backend is `ascm`, rejected the
+    truth at 0.050 and covered 0.950 on 60 null factor panels (raw 0.033 and
+    0.967), at the same width. With the treated unit's level above every
+    donor's, the raw interval had been 2.6 times as wide.
+  - In the ULEZ design, `ascm`'s ATT for MY1 moves from -12.46 to
+    -21.25 ug/m3, and its pre-period R² from -0.58 to 0.13.
+  - The same option was tried on the `scm` backend and left out. Its
+    cross-sectional ridge already learns how a unit's level carries forward;
+    NO2 falls in proportion to its level, and forcing that coefficient to 1
+    raised the ordinary placebo error on all three designs (beyond noise with
+    39 pre-period months).
 - **The `scm` backend predicts its pre period from held-out blocks
   (`pre_fit="held_out"`, the new default), with a ridge grid scaled to the
   data.** At each period a ridge regression across the donors predicts the
