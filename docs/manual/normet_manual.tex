@@ -906,7 +906,14 @@ is made of.}
         MC-NNM's CV \code{lam} sits below the noise once the treated path is observed
         (coverage 0.91 with it). The test is only as good as the backend's model:
         \code{did} rejected a true null at a rate of 0.11 on panels with heterogeneous
-        factor loadings. The GUI's \emph{Conformal interval} runs it.
+        factor loadings. The circular permutation is exact for circularly stationary
+        residuals and oversized on persistent ones over short records (0.073 for AR(1)
+        noise with $\phi = 0.95$ on 365 periods). With \code{calibrate=True} (the default)
+        each p-value is read against series simulated from an AR model of the
+        residuals at the point estimate; \code{p\_value\_raw} keeps the raw value. At
+        $\phi = 0.95$ on 365 periods coverage rose from 0.920 / 0.933 to 0.943 / 0.950
+        (\code{ascm} / \code{sdid}), and on the standard panels it moved by 0.003.
+        The GUI's \emph{Conformal interval} runs it.
         \code{rmspe\_ratio\_test} gives Abadie's post/pre RMSPE-ratio test, and
         \code{transport\_adjusted\_scm} excludes missing donor exposure timestamps rather
         than zero-filling gaps.

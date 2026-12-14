@@ -226,6 +226,25 @@ On the same panels, the test at the true effect rejected at these rates (nominal
 `did` assumes parallel trends, and these panels' units load differently on the
 common factors. The test can only be as good as the backend's model of the path.
 
+The circular test behind `conformal_inference` is exact for circularly stationary
+residuals. Persistent residuals on a short record make it reject a true null too
+often. For AR(1) noise on 365 periods, 91 of them after the cutoff, it rejected at
+0.073 for phi = 0.95 and 0.097 for phi = 0.98, against 0.052 for phi = 0.7. With
+`calibrate=True` (the default), each p-value is read against series simulated from an
+AR model of the residuals refitted at the point estimate (a calibrated bootstrap,
+Beran 1988). `p_value_raw` keeps the uncalibrated value, and `calibration["level"]` is
+the raw p-value at which the test now rejects.
+
+| null panels, 300 per setting | `ascm` calibrated / raw | `sdid` calibrated / raw |
+|---|---|---|
+| phi = 0.95, 365 periods | 0.943 / 0.920 | 0.950 / 0.933 |
+| phi = 0.9, 365 periods | 0.943 / 0.940 | 0.947 / 0.943 |
+| phi = 0.7, 730 periods | 0.963 / 0.960 | 0.953 / 0.950 |
+
+The calibrated intervals were 1.5-5 % wider. Calibration sees the residuals'
+persistence but not what a refit absorbs: with 40 donors on 200 periods the test was
+already conservative (0.96-0.97), and calibration widened the interval by 6 %.
+
 A band built from donor refits alone measures how much the effect depends on the donor
 pool, not how uncertain the effect is: the treated unit's own shock at each time is an
 error that no refit of the donors can see (Cattaneo, Feng & Titiunik 2021).

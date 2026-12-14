@@ -1621,3 +1621,91 @@ def test_run_scm_jepa_backend_deweathers_in_latent_space():
         run_scm(**common, scm_backend="jepa")
     with pytest.raises(ValueError, match="not in df"):
         run_scm(**common, scm_backend="jepa", met_cols=["temp", "humidity"])
+
+
+def _ar1(n: int, T: int, phi: float, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    e = rng.normal(size=(n, T))
+    x = np.empty((n, T))
+    x[:, 0] = e[:, 0] / np.sqrt(1.0 - phi * phi)
+    for t in range(1, T):
+        x[:, t] = phi * x[:, t - 1] + e[:, t]
+    return x
+
+
+@pytest.mark.parametrize(("statistic", "q"), [("mean", 1.0), ("lp", 2.0)])
+def test_circular_pvalues_match_the_library_pvalue(statistic, q):
+    from normet.causal.inference import _circular_pvalues, _stat_value, _stat_values_2d
+
+    rng = np.random.default_rng(0)
+    T, n_post = 300, 70
+    post_pos = np.arange(T - n_post, T)
+    for trial in range(10):
+        u = rng.normal(size=T).cumsum() * 0.1 + rng.normal(size=T)
+        u[rng.choice(T, 15, replace=False)] = np.nan
+        shifts = (
+            np.arange(T)
+            if trial % 2
+            else np.concatenate([[0], rng.choice(np.arange(1, T), 99, replace=False)])
+        )
+        u2 = np.concatenate([u, u])
+        S = _stat_values_2d(u2[post_pos[None, :] + shifts[:, None]], statistic, q)
+        s_obs = _stat_value(u[post_pos], statistic, q)
+        ref = float(np.mean(S[np.isfinite(S)] >= s_obs - 1e-12))
+        got = _circular_pvalues(u[None, :], post_pos, shifts, statistic, q)[0]
+        assert got == pytest.approx(ref, abs=1e-12)
+
+
+def test_ar_sieve_recovers_the_process_and_stays_stationary():
+    from normet.causal.inference import _ar_sieve
+
+    fit = _ar_sieve(_ar1(1, 4000, 0.8, 1)[0])
+    assert fit is not None and abs(fit[0][0] - 0.8) < 0.05
+    assert _ar_sieve(np.random.default_rng(2).normal(size=20)) is None  # too short
+    walk = np.random.default_rng(3).normal(size=500).cumsum()
+    b, _ = _ar_sieve(walk)
+    assert b.size == 1 and b[0] <= 0.99  # a unit root falls back to a stationary AR(1)
+
+
+def test_calibrated_level_falls_on_persistent_noise_only():
+    # The circular test rejects AR(1) noise with phi = 0.95 on 200 periods (50 after
+    # the cutoff) at about 0.08 for a nominal 0.05: the calibrated level falls below
+    # 0.05 there, and stays near it on white noise.
+    from normet.causal.inference import _calibrated_pvalue_map
+
+    T, n_post = 200, 50
+    post_pos, shifts = np.arange(T - n_post, T), np.arange(T)
+
+    def level(u: np.ndarray, seed: int) -> float:
+        out = _calibrated_pvalue_map(
+            u, post_pos, shifts, "mean", 1.0, 2000, np.random.default_rng(seed)
+        )
+        assert out is not None
+        p_sims = out[0]
+        return float(p_sims[int(np.floor(0.05 * p_sims.size)) - 1])
+
+    persistent = [level(u, i) for i, u in enumerate(_ar1(6, T, 0.95, 4))]
+    white = [level(u, i) for i, u in enumerate(np.random.default_rng(5).normal(size=(6, T)))]
+    assert np.median(persistent) < 0.04
+    assert 0.035 < np.median(white) < 0.065
+
+
+def test_conformal_inference_reports_the_calibrated_and_raw_pvalues(scm_panel):
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date="2023-05-01",
+        scm_backend="ascm",
+        grid_points=9,
+        pointwise=False,
+    )
+    cal = conformal_inference(scm_panel, **kw)
+    raw = conformal_inference(scm_panel, **kw, calibrate=False)
+    assert raw["calibration"] is None
+    assert raw["p_value"] == raw["p_value_raw"]
+    assert cal["p_value_raw"] == pytest.approx(raw["p_value_raw"])
+    assert cal["calibration"] is not None and len(cal["calibration"]["ar_coef"]) >= 1
+    assert {"tau", "p_value", "p_value_raw"} <= set(cal["grid"].columns)
+    assert cal["low"] <= cal["att"] <= cal["high"]

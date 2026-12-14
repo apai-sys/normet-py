@@ -160,6 +160,142 @@ def _stat_values_2d(mat: np.ndarray, statistic: str, q_norm: float) -> np.ndarra
     return res
 
 
+def _circular_pvalues(
+    U: np.ndarray,
+    post_pos: np.ndarray,
+    shifts: np.ndarray,
+    statistic: str,
+    q_norm: float,
+    chunk: int = 64,
+) -> np.ndarray:
+    """Circular-shift p-values of the post-block statistic, one per row of ``U``.
+
+    Matches :func:`conformal_inference`'s own p-value: the statistic over the
+    post block moved by each shift (shift 0 is the observed block), NaN cells
+    left out of a window, windows with no finite cell left out. The post block
+    is contiguous, so window sums come from cumulative sums.
+    """
+    n, _ = U.shape
+    q = float(q_norm)
+    start, width = int(post_pos[0]), int(post_pos.size)
+    lo = start + np.asarray(shifts, dtype=int)
+    out = np.empty(n, dtype=float)
+    for a in range(0, n, chunk):
+        V = U[a : a + chunk]
+        fin = np.isfinite(V)
+        vals = np.where(fin, V if statistic == "mean" else np.abs(V) ** q, 0.0)
+        zero = np.zeros((V.shape[0], 1))
+        C = np.concatenate([zero, np.cumsum(np.concatenate([vals, vals], axis=1), axis=1)], axis=1)
+        K = np.concatenate([zero, np.cumsum(np.concatenate([fin, fin], axis=1), axis=1)], axis=1)
+        sums, counts = C[:, lo + width] - C[:, lo], K[:, lo + width] - K[:, lo]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = sums / counts
+            S = np.abs(m) if statistic == "mean" else np.power(m, 1.0 / q)
+        S[counts == 0] = np.nan
+        obs = S[:, :1]
+        ok = np.isfinite(S)
+        out[a : a + chunk] = np.where(
+            np.isfinite(obs[:, 0]),
+            (ok & (obs - 1e-12 <= S)).sum(axis=1) / np.maximum(ok.sum(axis=1), 1),
+            np.nan,
+        )
+    return out
+
+
+def _ar_sieve(u: np.ndarray, p_max: int = 10) -> tuple[np.ndarray, np.ndarray] | None:
+    """AR(p) coefficients and innovations of ``u`` by least squares, ``p`` by BIC.
+
+    Uses the rows whose lags are all finite. A fit whose roots reach the unit
+    circle falls back to AR(1) with its coefficient below 0.99. Returns ``None``
+    where too few rows remain.
+    """
+    x = np.asarray(u, dtype=float)
+    x = x - np.nanmean(x)
+    T = x.size
+    best: tuple[float, np.ndarray, np.ndarray] | None = None
+    for p in range(1, max(1, min(int(p_max), T // 20)) + 1):
+        Y = x[p:]
+        X = np.column_stack([x[p - k : T - k] for k in range(1, p + 1)])
+        ok = np.isfinite(Y) & np.all(np.isfinite(X), axis=1)
+        if ok.sum() < 30 + p:
+            break
+        b, *_ = np.linalg.lstsq(X[ok], Y[ok], rcond=None)
+        r = Y[ok] - X[ok] @ b
+        bic = ok.sum() * np.log(max(float(np.mean(r * r)), 1e-300)) + p * np.log(ok.sum())
+        if best is None or bic < best[0]:
+            best = (bic, b, r)
+    if best is None:
+        return None
+    _, b, r = best
+    companion = np.zeros((b.size, b.size))
+    companion[0] = b
+    companion[1:, :-1] = np.eye(b.size - 1)
+    if b.size and np.max(np.abs(np.linalg.eigvals(companion))) >= 0.995:
+        ok = np.isfinite(x[1:]) & np.isfinite(x[:-1])
+        phi = float(np.sum(x[1:][ok] * x[:-1][ok]) / np.sum(x[:-1][ok] ** 2))
+        b = np.array([float(np.clip(phi, -0.99, 0.99))])
+        r = x[1:][ok] - b[0] * x[:-1][ok]
+    return b, r - r.mean()
+
+
+def _calibrated_pvalue_map(
+    u: np.ndarray,
+    post_pos: np.ndarray,
+    shifts: np.ndarray,
+    statistic: str,
+    q_norm: float,
+    n_sims: int,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """Null distribution of the circular p-value under an AR sieve of the residuals.
+
+    The circular test is exact for circularly stationary residuals and
+    oversized for persistent ones, more so on short records. Series simulated
+    from an AR(p) fitted to ``u`` (innovations resampled, ``u``'s gaps kept)
+    give the p-values the test returns under that dependence. A p-value is then
+    calibrated to the share of simulated p-values at or below it.
+    """
+    from scipy.signal import lfilter
+
+    fit = _ar_sieve(u)
+    if fit is None:
+        return None
+    b, innov = fit
+    if not np.all(np.isfinite(innov)) or float(np.std(innov)) <= 1e-12 * max(
+        float(np.nanstd(u)), 1e-300
+    ):
+        return None  # an exact fit leaves no noise to simulate
+    T = u.size
+    rho = float(np.max(np.abs(np.roots(np.concatenate([[1.0], -b]))))) if b.size else 0.0
+    burn = int(min(5000, max(200, np.ceil(np.log(1e-6) / np.log(max(rho, 1e-3))))))
+    E = rng.choice(innov, size=(int(n_sims), T + burn), replace=True)
+    sims = lfilter([1.0], np.concatenate([[1.0], -b]), E, axis=1)[:, burn:]
+    sims[:, ~np.isfinite(u)] = np.nan
+    if shifts.size >= T:
+        p_sims = _circular_pvalues(sims, post_pos, shifts, statistic, q_norm)
+    else:
+        # A random subset of the shifts is valid because it is random: for a fixed
+        # subset the observed block is not exchangeable with the shifted ones (near
+        # shifts overlap it). So each batch of simulated series draws its own subset.
+        others = np.arange(1, T, dtype=int)
+        p_sims = np.concatenate(
+            [
+                _circular_pvalues(
+                    sims[a : a + 8],
+                    post_pos,
+                    np.concatenate([[0], rng.choice(others, size=shifts.size - 1, replace=False)]),
+                    statistic,
+                    q_norm,
+                )
+                for a in range(0, sims.shape[0], 8)
+            ]
+        )
+    p_sims = np.sort(p_sims[np.isfinite(p_sims)])
+    if p_sims.size < 100:
+        return None
+    return p_sims, {"ar_coef": b.tolist(), "n_sims": int(p_sims.size)}
+
+
 def conformal_inference(
     df: pd.DataFrame,
     *,
@@ -179,6 +315,8 @@ def conformal_inference(
     grid_points: int = 31,
     pointwise: bool = True,
     random_state: int = 7_654_321,
+    calibrate: bool = True,
+    n_calib: int = 1000,
     **scm_kwargs: Any,
 ) -> dict[str, Any]:
     """Refitting conformal inference for the ATT (Chernozhukov, Wüthrich & Zhu 2021, JASA).
@@ -226,8 +364,33 @@ def conformal_inference(
     the set has gaps, which come from p-values stepping around ``alpha`` near
     its edges.
 
+    The circular test is exact for circularly stationary residuals. On
+    persistent ones it rejects a true null too often, more so on short records:
+    for AR(1) noise on 365 periods (91 after the cutoff) at about 0.073 for
+    phi = 0.95 and 0.097 for phi = 0.98, against 0.052 for phi = 0.7. With
+    ``calibrate=True`` (the default) each p-value is calibrated to the
+    residuals' own dependence (a calibrated bootstrap, Beran 1988). An AR(p)
+    sieve (``p`` by BIC) is fitted to the residuals refitted at the point
+    estimate, ``n_calib`` series are simulated from it with the residuals' gaps,
+    and a p-value becomes the share of their circular p-values at or below it.
+    ``p_value_raw`` and the grid's ``p_value_raw`` keep the uncalibrated values.
+    ``calibration`` holds the AR coefficients and ``level``, the raw p-value at
+    which the calibrated test rejects. The calibration applies to circular
+    permutations only. With ``n_perm`` below the number of periods, each batch
+    of simulated series draws its own random subset of shifts, as the test's
+    validity rests on the subset being random.
+
+    On 300 null panels per setting, calibration took the coverage of ``ascm``
+    and ``sdid`` from 0.920 and 0.933 to 0.943 and 0.950 at phi = 0.95 on 365
+    periods, with intervals 3-4 % wider. At phi = 0.7 on 730 periods it moved
+    coverage by 0.003 and width by 1.5 %. It cannot see what a refit absorbs:
+    with 40 donors on 200 periods the test was already conservative (0.96-0.97),
+    and calibration widened the interval by 6 %.
+
     Tested on null panels: AR(1) noise (phi = 0.7), persistent common factors,
-    20 donors, 300 panels per backend. There the nominal 95 % interval covered:
+    20 donors, 300 panels per backend. There the nominal 95 % interval covered,
+    before calibration (calibrated: ``scm`` 0.97, ``ascm`` 0.96, ``sdid`` 0.95,
+    ``mcnnm`` 0.95):
 
     * ``scm`` 0.97, ``ascm`` 0.96;
     * ``sdid`` 0.95. With the ridge in the refit it covered 0.91 (0.89 at
@@ -468,19 +631,42 @@ def conformal_inference(
         fin = stats_arr[np.isfinite(stats_arr)]
         return (float(np.mean(fin >= (s_obs - 1e-12))) if fin.size else float("nan")), u
 
-    p_null, _ = _eval_null(float(null_effect))
+    p_null_raw, _ = _eval_null(float(null_effect))
+    u_att: np.ndarray | None = None
+    calib_p: np.ndarray | None = None
+    calib_info: dict[str, Any] | None = None
+    if calibrate and perm_mode == "circular":
+        # The circular test is exact for circularly stationary residuals and oversized
+        # for persistent ones on short records. The residuals refitted at the point
+        # estimate are the best view of the null's noise: an AR sieve fitted to them
+        # gives the p-values the test returns under that dependence, and each p-value
+        # is read against them (a calibrated, double bootstrap; Beran 1988).
+        _, u_att = _eval_null(att)
+        cal = _calibrated_pvalue_map(u_att, post_pos, shifts, stat_mode, q_norm, int(n_calib), rng)
+        if cal is not None:
+            calib_p, calib_info = cal
+
+    def _cal(p_raw: float) -> float:
+        if calib_p is None or not np.isfinite(p_raw):
+            return float(p_raw)
+        return float(np.searchsorted(calib_p, p_raw + 1e-12, side="right") / calib_p.size)
+
+    p_null = _cal(p_null_raw)
     alpha, half_span, n_pts = (
         1.0 - float(ci_level),
         4.0 * max(se_init, pre_rmse / np.sqrt(max(n_post, 1)), 0.1 * max(abs(att), 1.0), 1e-2),
         max(9, int(grid_points)),
     )
-    cache: dict[float, float] = {round(float(null_effect), 12): p_null}
+    cache: dict[float, float] = {round(float(null_effect), 12): p_null_raw}
 
-    def _p_cached(tau_val: float) -> float:
+    def _p_raw(tau_val: float) -> float:
         key = round(float(tau_val), 12)
         if key not in cache:
             cache[key] = _eval_null(float(tau_val))[0]
         return cache[key]
+
+    def _p_cached(tau_val: float) -> float:
+        return _cal(_p_raw(tau_val))
 
     taus = np.linspace(att - half_span, att + half_span, n_pts)
     pvals = np.array([_p_cached(t) for t in taus], dtype=float)
@@ -543,7 +729,8 @@ def conformal_inference(
 
     pointwise_df: pd.DataFrame | None = None
     if pointwise:
-        _, u_att = _eval_null(att)
+        if u_att is None:
+            _, u_att = _eval_null(att)
         fin_u = np.abs(u_att[np.isfinite(u_att)])
         pointwise_df = pd.DataFrame({"effect": eff_post}, index=dates_all[post_mask])
         if fin_u.size > 0:
@@ -557,11 +744,16 @@ def conformal_inference(
         else:
             pointwise_df["lower"] = pointwise_df["upper"] = np.nan
 
+    if calib_info is not None and calib_p is not None:
+        k = int(np.floor(alpha * calib_p.size))
+        calib_info["level"] = float(calib_p[k - 1]) if k >= 1 else 0.0
     return {
         "att": att,
         "low": float(min(ci_low, ci_high)),
         "high": float(max(ci_low, ci_high)),
         "p_value": float(p_null),
+        "p_value_raw": float(p_null_raw),
+        "calibration": calib_info,
         "null_effect": float(null_effect),
         "ci_level": float(ci_level),
         "n_pre": n_pre,
@@ -570,7 +762,13 @@ def conformal_inference(
         "permutation": perm_mode,
         "refit": True,
         "ci_connected": ci_connected,
-        "grid": pd.DataFrame({"tau": taus, "p_value": pvals}),
+        "grid": pd.DataFrame(
+            {
+                "tau": taus,
+                "p_value": pvals,
+                "p_value_raw": [cache.get(round(float(t), 12), np.nan) for t in taus],
+            }
+        ),
         "pointwise": pointwise_df,
     }
 

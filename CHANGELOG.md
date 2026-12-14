@@ -947,6 +947,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`conformal_inference` calibrates its p-values to the residuals' persistence.**
+  The circular permutation test is exact for circularly stationary residuals.
+  On persistent ones over a short record it rejects a true null too often: for
+  AR(1) noise on 365 periods with 91 after the cutoff, 0.073 at phi = 0.95 and
+  0.097 at phi = 0.98, against 0.052 at phi = 0.7 (10,000 series each).
+  - With `calibrate=True` (the default), an AR(p) sieve (p by BIC) is fitted
+    to the residuals refitted at the point estimate. `n_calib` series (1000)
+    are simulated from it with the residuals' gaps, and each p-value becomes
+    the share of their circular p-values at or below it: a calibrated
+    bootstrap (Beran 1988). The interval and `p_value` use it. It costs no
+    refit. The circular test is valid as the record grows, so the calibration
+    fades out there.
+  - The result adds `p_value_raw`, `calibration` (the AR coefficients and
+    `level`, the raw p-value at which the test now rejects) and a
+    `p_value_raw` column in `grid`. Circular permutations only. With `n_perm`
+    below the number of periods, each batch of simulated series draws its own
+    random subset of shifts, as the test's validity rests on the subset being
+    random.
+  - Coverage on null panels (300 per setting), raw -> calibrated: at
+    phi = 0.95 on 365 periods `ascm` 0.920 -> 0.943 and `sdid` 0.933 -> 0.950,
+    with intervals 3-4 % wider; at phi = 0.7 on 730 periods `ascm` 0.960 ->
+    0.963, `sdid` 0.950 -> 0.953, `scm` 0.970 and `mcnnm` 0.953 (0.973 and
+    0.957 raw), with widths about 1.5 % larger.
+  - Prewhitening the residuals was tried and dropped. Its AR estimate is
+    biased low on short records, so it corrected only part of the size
+    (0.121 -> 0.077 at phi = 0.98 on 200 periods) and cost 20-30 % of power
+    everywhere.
 - **`uncertainty_bands` takes the ATT's level term from held-out pre-period
   effects on every standard backend.** The ATT interval adds the refits'
   spread to two noise parts, the post-period noise and the level calibration.
