@@ -141,7 +141,10 @@ def scm(
     m_donors = pd.DataFrame(m_donors_arr, index=panel.index, columns=donors, dtype=float)
     R_don, r_treat = panel[donors] - m_donors, panel[treated_unit] - m_treated
 
-    pre_common = R_don.loc[dates_pre].dropna(how="any")
+    # the weights fit the pre-period rows where every donor and the treated unit are
+    # observed; a gap in the treated unit's record leaves its synthetic defined there
+    pre_don = R_don.loc[dates_pre]
+    pre_common = pre_don[pre_don.notna().all(axis=1) & r_treat.loc[dates_pre].notna()]
     R_pre = pre_common.to_numpy()
     if R_pre.shape[0] < 3:
         raise ValueError("Insufficient aligned pre-period residual rows to estimate weights.")

@@ -1313,6 +1313,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`scm`, the default backend, takes a gap in the treated unit's pre-period
+  record.** Its weights were fitted on the pre-period rows where every donor
+  was observed, with no check on the treated unit. A gap there, as rows absent
+  or values NaN, put NaN into the fit's target, and the simplex solver raised
+  `ValueError: array must not contain infs or NaNs`. The other backends
+  already took such a gap. The fit now also leaves out the rows where the
+  treated unit is missing, and its synthetic stays defined there.
 - **FLAML-trained LightGBM models reach the Rust tree kernels.**
   `extract_tree_ensemble` chained `feature_names_in_ or ...`. On a numpy array
   that raises, the surrounding `except` swallowed it, and every model from the
