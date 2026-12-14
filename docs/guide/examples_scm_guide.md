@@ -184,6 +184,20 @@ Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 The `uncertainty_bands` ATT rows rest on 200 panels per backend by jackknife and 100
 by bootstrap; `conformal_effect_interval` on `ub["treated"]` on 200.
 
+On real data: the bundled NO2 panel, each non-London site in turn a placebo unit
+(cutoff 2019-04, 27 pre-cutoff and 11 post-cutoff months, true effect zero). Coverage
+and median width of the 95 % ATT interval:
+
+| interval | `scm`, deweathered (102) | `scm`, observed (78) | `ascm`, deweathered | `ascm`, observed |
+|---|---|---|---|---|
+| `uncertainty_bands`, jackknife | 0.971 / 7.1 | 0.987 / 7.7 | 0.980 / 7.0 | 0.974 / 8.8 |
+| `conformal_inference` | 0.931 / 5.9 | 0.923 / 8.3 | 0.980 / 10.8 | 0.949 / 12.5 |
+| `conformal_effect_interval` | 0.853 / 10.1 | 0.923 / 13.1 | 0.853 / 12.9 | 0.885 / 16.6 |
+
+With 11 post-cutoff months the effect-path interval's post-period variance rests on
+one cosine, so it is both wide and short of its level. On a design this short,
+report a refitting interval.
+
 The ATT's level-calibration term comes from held-out pre-period effects. Each block
 of the treated unit's pre period, about as long as the post period, is dropped and
 the backend refitted without it; the refit predicts the block as it predicts the post

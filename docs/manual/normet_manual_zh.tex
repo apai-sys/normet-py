@@ -724,7 +724,11 @@ Grabisch--Roubens 交互项，显示两个变量（比如温度与边界层高�
         用点估计处残差拟合的 AR 模型模拟序列，以此校准每个 p 值；\code{p\_value\_raw} 保留
         未校准的值。在 $\phi = 0.95$、365 期的面板上，覆盖率从 0.920、0.933 升到 0.943、0.950
         （\code{ascm}、\code{sdid}）；在标准面板上只变动 0.003。
-        图形界面的“保形区间”运行的就是它。
+        图形界面的“保形区间”运行的就是它。在内置 NO2 面板上，把每个非伦敦站点当作安慰剂
+        单元（干预前 27 个月、干预后 11 个月，真实效应为零），\code{scm} 和 \code{ascm}
+        的刀切法 ATT 区间覆盖率为 0.97--0.99，\code{conformal\_inference} 为 0.92--0.98；
+        \code{conformal\_effect\_interval} 只有 0.85--0.92，而且更宽：干预后只有 11 个月时，
+        它的干预后方差只靠一个余弦。这么短的设计，应报告重拟合类的区间。
         \code{rmspe\_ratio\_test} 给出 Abadie 的 RMSPE 比值检验，
         \code{transport\_adjusted\_scm} 会剔除缺失暴露时间戳而不补零填充。
 \end{description}

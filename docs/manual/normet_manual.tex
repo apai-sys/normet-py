@@ -931,7 +931,13 @@ is made of.}
         residuals at the point estimate; \code{p\_value\_raw} keeps the raw value. At
         $\phi = 0.95$ on 365 periods coverage rose from 0.920 / 0.933 to 0.943 / 0.950
         (\code{ascm} / \code{sdid}), and on the standard panels it moved by 0.003.
-        The GUI's \emph{Conformal interval} runs it.
+        The GUI's \emph{Conformal interval} runs it. On the bundled NO2 panel, with each
+        non-London site a placebo unit (27 pre-cutoff and 11 post-cutoff months, true
+        effect zero), the jackknife ATT interval covered 0.97--0.99 for \code{scm} and
+        \code{ascm} and \code{conformal\_inference} 0.92--0.98. \code{conformal\_effect\_interval}
+        covered 0.85--0.92 and was wider: with 11 post-cutoff months its post-period
+        variance rests on one cosine. On a design that short, report a refitting
+        interval.
         \code{rmspe\_ratio\_test} gives Abadie's post/pre RMSPE-ratio test, and
         \code{transport\_adjusted\_scm} excludes missing donor exposure timestamps rather
         than zero-filling gaps.
