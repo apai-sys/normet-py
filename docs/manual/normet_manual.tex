@@ -783,8 +783,13 @@ input: the weather is then not part of what the donors must reproduce.
         low-rank fit of the panel.
   \item[\code{robust}] Robust SCM (Amjad, Shah and Shen, 2018): the donor matrix is
         de-noised by singular-value thresholding before the weights are fitted.
-  \item[\code{mlscm}] ML-augmented SCM (\emph{experimental}): an AutoML model maps donor
-        outcomes to the treated outcome in the pre-period. It lacks the causal
+  \item[\code{mlscm}] ML-augmented SCM (\emph{experimental}): an intercept plus simplex donor
+        weights, and an AutoML model of what they leave, from the donors' outcomes in
+        the pre-period (\code{base="simplex"}). A tree learner cannot extrapolate where
+        the donors leave their pre-cutoff range, so the base carries the path there: on
+        linear null panels the ATT's RMSE was 0.31, against 0.63 for the learner alone
+        (\code{base=None}), which did better (0.37 against 0.55) only where the treated
+        unit was a strongly nonlinear function of the donors. It lacks the causal
         guarantees of the others and warns so.
   \item[\code{bayesian}] Bayesian simplex SCM (PyMC): a Dirichlet prior on the weights,
         giving posterior credible bands directly.
@@ -873,16 +878,18 @@ is made of.}
         0.94 / 0.93 / 0.97 by bootstrap. The pointwise bands of these backends keep the
         in-sample term, whose refit spread follows the error over time. \code{mcnnm} and \code{mlscm} fit the treated unit's observed
         pre-cutoff outcomes, \code{mcnnm} through its low-rank term and \code{mlscm}
-        through a learner trained on them, so their in-sample residuals understate
-        their error (RMSE 0.71 and 0.40, against 1.12 and 1.27 after the cutoff). Their
+        through a learner trained on what its linear base leaves, so their in-sample
+        residuals understate their error (RMSE 0.71 and 0.63, against 1.12 and 1.16
+        after the cutoff). Their
         out-of-sample term is taken from pre-cutoff effects predicted with their own
         block hidden (\code{pre\_holdout=True}). Those errors are out of sample, as the
         post period's are, and hold the fit's own error as well as the treated unit's
         shock. So the pointwise half-width is that term alone; the refits' spread would
         count the fit's error twice. The pointwise bands then cover 0.97 on
-        \code{mcnnm} and 0.95 on \code{mlscm}, by either method, against 0.82 and 0.92
-        by jackknife before. \code{conformal\_effect\_interval} uses the held-out
-        effects too: on \code{mlscm} its ATT interval covered 0.90, against 0.76.
+        \code{mcnnm} and 0.944 on \code{mlscm}, by either method, against 0.82 and
+        0.926 by jackknife with the in-sample term. \code{conformal\_effect\_interval}
+        uses the held-out effects too: on \code{mlscm} its ATT interval covered 0.88,
+        against 0.80.
         \code{mcnnm}'s ATT error
         is mostly the loadings' error carried over the post period. Bootstrap subsets of
         the donors move the loadings enough to see it (ATT coverage 0.97), but leaving out

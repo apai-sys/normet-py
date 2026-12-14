@@ -311,8 +311,9 @@ def uncertainty_bands(
 
     ``mcnnm`` and ``mlscm`` fit the treated unit's observed pre-period outcomes:
     MC-NNM through its low-rank term, ``mlscm`` through a learner trained on
-    them. Their in-sample residuals had an RMSE of 0.71 and 0.40 against 1.12
-    and 1.27 after the cutoff, and no degrees-of-freedom count repairs that.
+    what its linear base leaves. Their in-sample residuals had an RMSE of 0.71
+    and 0.63 against 1.12 and 1.16 after the cutoff, and no degrees-of-freedom
+    count repairs that.
     For these two the out-of-sample term is therefore taken from held-out
     pre-period effects (``pre_holdout=True``). Each block of the pre period,
     as long as the post period, is predicted with that block hidden. Those
@@ -320,8 +321,9 @@ def uncertainty_bands(
     own error at a new time as well as the treated unit's shock. The pointwise
     half-width is then the out-of-sample term alone: adding the refits' spread
     would count the fit's error twice. The pointwise bands covered 0.97 on
-    ``mcnnm`` (120 panels) and 0.95 on ``mlscm`` (60 panels), by either method.
-    Before, they covered 0.82 and 0.92 by jackknife.
+    ``mcnnm`` (120 panels) and 0.944 on ``mlscm`` (60 panels), by either
+    method. With the refits' spread and the in-sample term they covered 0.82
+    and 0.926 by jackknife.
 
     The ATT (post-period mean effect) is returned with ``att_se``,
     ``att_low``, ``att_high`` and ``att_p_value``. Its variance is the spread
@@ -360,8 +362,8 @@ def uncertainty_bands(
     covered 0.97 (60 panels). Leaving out one donor at a time barely moves
     them, so the jackknife ATT interval covered 0.78 (0.68 before the held-out
     term). ``mlscm``'s learner moves a lot when a donor is dropped: its
-    jackknife ATT interval covered 0.98 (0.95 with the in-sample term), its
-    bootstrap one 0.92 (60 panels, ``B = 40``).
+    jackknife ATT interval covered 0.967, its bootstrap one 0.933 (60 panels,
+    ``B = 40``).
     :func:`conformal_inference` stays the reference for the ATT on every
     backend but ``did`` (0.95-0.97).
     ``treated`` carries the held-out effects as ``effect_holdout``; passed to

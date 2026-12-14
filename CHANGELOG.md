@@ -947,6 +947,28 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`mlscm` fits a linear donor base and trains its learner on what the base
+  leaves (`base="simplex"`, the new default).** A tree learner cannot
+  extrapolate: where the donors leave the range they held before the cutoff,
+  its prediction stays flat. The base, an intercept plus simplex donor weights
+  as in synthetic control, carries the donors' common path there, and the
+  learner adds the departures from it. `base=None` trains the learner on the
+  treated unit's outcome itself, as before.
+  - ATT RMSE on null panels (60 each): on linear panels `scm` 0.30, learner
+    alone 0.63, with the base 0.31; where the treated unit is a strongly
+    nonlinear function of a donor combination, `scm` 1.08, learner alone 0.37,
+    with the base 0.55. Neither wins everywhere, and held-out pre-period error
+    (by blocks or forward chaining) picked the base on 78-82 % of the
+    nonlinear panels too, so it cannot choose. The base is the default because
+    its worst case is smaller. On 100 linear panels it took the ATT's RMSE
+    from 0.57 to 0.30.
+  - The held-out effects of `pre_holdout=True` refit base and learner without
+    each block. Their RMSE was 1.17, against 1.16 after the cutoff and 0.63
+    in sample. `conformal_effect_interval` with them covered 0.88 (0.80 with
+    the in-sample effects); the bands covered 0.944 pointwise and 0.967 for
+    the ATT by jackknife (60 panels), 0.933 for the ATT by bootstrap
+    (B = 40). `conformal_inference`'s
+    test rejected a true null at 0.05 with either base (120 panels).
 - **`conformal_inference` calibrates its p-values to the residuals' persistence.**
   The circular permutation test is exact for circularly stationary residuals.
   On persistent ones over a short record it rejects a true null too often: for

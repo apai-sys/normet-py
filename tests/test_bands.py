@@ -357,6 +357,7 @@ def test_mlscm_pre_holdout_measures_the_post_period_error():
             cutoff_date=cut,
             model_config={"max_iter": 4},
             pre_holdout=True,
+            base=None,  # the learner alone, which fits the pre period closely
         )
     pre = syn.index < pd.Timestamp(cut)
     rms = lambda v: float(np.sqrt(np.mean(np.square(v))))  # noqa: E731
@@ -385,6 +386,7 @@ def test_mlscm_bands_take_the_out_of_sample_term_from_the_holdout():
         outcome_col="value",
         treated_unit="T",
         model_config={"max_iter": 4},
+        base=None,  # the learner alone, which fits the pre period closely
     )
     out = uncertainty_bands(
         df, cutoff_date=cut, scm_backend="mlscm", method="jackknife", n_cores=1, **kw

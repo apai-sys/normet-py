@@ -5,11 +5,20 @@
 | Backend  | Estimator                                  | When to use                                         |
 |----------|--------------------------------------------|-----------------------------------------------------|
 | `scm`    | Ridge-augmented SCM (default)              | Most cases; robust to noisy donors                  |
-| `mlscm`  | ML-SCM via FLAML                           | Many donors, non-linear donor-outcome relationships |
+| `mlscm`  | Simplex donor base plus a FLAML learner    | Many donors, non-linear donor-outcome relationships |
 | `abadie` | Classic Abadie simplex SCM                 | Sparse donor pool; transparent weights              |
 | `did`    | Difference-in-differences baseline         | Sanity check against parallel-trends assumption     |
 | `mcnnm`  | Matrix Completion (Athey et al. 2021)      | Highly unbalanced panels; missing observations      |
 | `robust` | Robust SCM — HSVT de-noising (Amjad 2018)  | Noisy/low-rank donor matrices; measurement error    |
+
+`mlscm` fits an intercept plus simplex donor weights first, as synthetic control
+does, and trains its learner on what they leave (`base="simplex"`, the default). A
+tree learner cannot extrapolate: where the donors leave their pre-cutoff range, its
+prediction stays flat, and the base carries the path there. The ATT's RMSE on null
+panels (60 each) was 0.31 with the base against 0.63 for the learner alone on linear
+panels, and 0.55 against 0.37 where the treated unit is a strongly nonlinear function
+of a donor combination. Held-out pre-period error could not tell the two apart, so the
+default is the one with the smaller worst case; `base=None` trains the learner alone.
 
 ```python
 out = nm.run_scm(
@@ -172,7 +181,7 @@ in-sample residuals understate their error:
 | backend | pre-period RMSE (in sample) | post-period RMSE |
 |---|---|---|
 | `mcnnm` (low-rank term) | 0.71 | 1.12 |
-| `mlscm` (learner trained on them) | 0.40 | 1.27 |
+| `mlscm` (learner on what its linear base leaves) | 0.63 | 1.16 |
 
 For these two, `uncertainty_bands` takes the out-of-sample term from pre-period
 effects predicted with their own block hidden (`pre_holdout=True`). Those errors are
@@ -182,18 +191,18 @@ alone; adding the refits' spread would count the fit's error twice.
 
 | pointwise bands | `mcnnm` | `mlscm` |
 |---|---|---|
-| held-out term alone (either method) | 0.97 | 0.95 |
-| before: refit spread plus the in-sample term (jackknife) | 0.82 | 0.92 |
+| held-out term alone (either method) | 0.97 | 0.944 |
+| refit spread plus the in-sample term (jackknife) | 0.82 | 0.926 |
 
 `conformal_effect_interval` uses the held-out effects when the result has them. On
-`mlscm` its ATT interval covered 0.90, against 0.76 with the in-sample effects.
+`mlscm` its ATT interval covered 0.88, against 0.80 with the in-sample effects.
 
 `mcnnm`'s ATT error is mostly the loadings' error carried over the post period.
 Bootstrap subsets of the donors move the loadings enough to see it, and the ATT
 interval covers 0.97. Leaving out one donor at a time does not, and the jackknife
 ATT interval covers 0.78. For `mcnnm`'s ATT, use the bootstrap or
 `conformal_inference` (0.96). `mlscm`'s learner moves a lot when one donor is
-dropped: its jackknife ATT interval covers 0.98, its bootstrap one 0.92.
+dropped: its jackknife ATT interval covers 0.967, its bootstrap one 0.933.
 
 For `sdid`, `conformal_inference` refits an intercept plus simplex unit weights
 without sdid's ridge. The ridge serves the ATT estimate, and the time weights then
@@ -219,7 +228,7 @@ On the same panels, the test at the true effect rejected at these rates (nominal
 | backend | rejection rate |
 |---|---|
 | `robust` | 0.037 |
-| `mlscm` (60 panels) | 0.05 |
+| `mlscm` (120 panels) | 0.05 |
 | `abadie` (400 panels) | 0.048 |
 | `did` | 0.11 |
 
