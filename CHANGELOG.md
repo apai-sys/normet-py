@@ -947,6 +947,28 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`mcnnm` bands take the out-of-sample error from held-out pre-period
+  effects.** MC-NNM fits the treated unit's observed pre-period cells through
+  its low-rank term. On null panels the in-sample pre-period RMSE was 0.71,
+  against 1.12 after the cutoff; the other backends sit at a ratio of
+  0.99-1.15. So the bands' out-of-sample term, the pre-period residual mean
+  square with an `n / (n - k)` correction, was about 2.4 times too small in
+  variance, and the jackknife bands covered 0.82 of the post-cutoff points.
+  - `scm_mcnnm(pre_holdout=True)` adds an `effect_holdout` column. It holds the
+    treated unit's pre-period effects, each predicted at the fitted `lam` with
+    its block hidden; a block is as long as the post period.
+  - `uncertainty_bands` asks for it on `mcnnm` and takes the out-of-sample term
+    from it, with no degrees-of-freedom correction. Pointwise coverage is now
+    0.97 by jackknife and 0.97 by bootstrap (60 panels).
+  - `conformal_effect_interval` uses `effect_holdout` for its pre-period part
+    when the frame has one.
+  - On `mcnnm` the ATT error is mostly a persistent prediction error: the
+    loadings' error times the factors over the post period. It was 0.22 in
+    variance, against 0.07 for the noise terms. Bootstrap subsets of the donors
+    move the loadings enough to see it, and the ATT interval covers 0.97. The
+    jackknife barely moves them, and its interval rose only from 0.68 to 0.78.
+    The docstring sends `mcnnm`'s ATT to the bootstrap or to
+    `conformal_inference` (0.96).
 - **`conformal_inference` on `mcnnm` refits MC-NNM's model as gsynth does, and
   reports the hull of the accepted set.**
   - **Refit.** Each refit called `scm_mcnnm`, which chose `lam` again by CV.

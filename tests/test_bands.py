@@ -273,3 +273,85 @@ def test_bootstrap_bands_add_the_out_of_sample_half_width(scm_panel):
     np.testing.assert_allclose(
         eff - new["low"], np.hypot(np.maximum(eff - old["low"], 0.0), h), rtol=1e-9
     )
+
+
+def _mcnnm_overfit_panel() -> tuple[pd.DataFrame, str]:
+    # A factor panel on which MC-NNM's CV lambda lets the low-rank term pass close
+    # to the treated unit's observed pre-period cells.
+    rng = np.random.default_rng(6)
+    T, J = 320, 12
+    t = np.arange(T)
+
+    def ar(p: float) -> np.ndarray:
+        x, e = np.zeros(T), rng.normal(0, 1, T)
+        for k in range(1, T):
+            x[k] = p * x[k - 1] + e[k]
+        return x * np.sqrt(1 - p * p)
+
+    f = np.column_stack([2 * np.sin(2 * np.pi * t / 120), 2 * ar(0.95)])
+    Y = 20 + rng.normal(0, 3, J + 1) + f @ rng.uniform(0.5, 1.5, (J + 1, 2)).T
+    Y = Y + np.column_stack([ar(0.5) for _ in range(J + 1)])
+    dates = pd.date_range("2023-01-01", periods=T, freq="D")
+    paths = {f"D{j}": Y[:, j] for j in range(J)} | {"T": Y[:, J]}
+    df = pd.concat(
+        [pd.DataFrame({"date": dates, "ID": k, "value": v}) for k, v in paths.items()],
+        ignore_index=True,
+    )
+    return df, str(dates[240].date())
+
+
+def test_mcnnm_pre_holdout_measures_the_post_period_error():
+    from normet.causal.variants import scm_mcnnm
+
+    df, cut = _mcnnm_overfit_panel()
+    syn = scm_mcnnm(
+        df,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=cut,
+        pre_holdout=True,
+    )["synthetic"]
+    pre = syn.index < pd.Timestamp(cut)
+    rms = lambda v: float(np.sqrt(np.mean(np.square(v))))  # noqa: E731
+    in_sample, held, post = (
+        rms(syn.loc[pre, "effect"]),
+        rms(syn.loc[pre, "effect_holdout"]),
+        rms(syn.loc[~pre, "effect"]),
+    )
+    assert syn.loc[~pre, "effect_holdout"].isna().all()
+    assert held > 1.5 * in_sample  # the fit passes close to the observed pre cells
+    assert abs(held / post - 1.0) < 0.25  # the held-out error is the post-period one
+
+
+def test_mcnnm_bands_take_the_out_of_sample_term_from_the_holdout():
+    from normet.causal.bands import _out_of_sample_error
+
+    df, cut = _mcnnm_overfit_panel()
+    kw = dict(date_col="date", unit_col="ID", outcome_col="value", treated_unit="T")
+    out = uncertainty_bands(df, cutoff_date=cut, scm_backend="mcnnm", method="jackknife", **kw)
+    from normet.causal import run_scm
+
+    base = run_scm(df=df, cutoff_date=cut, donors=None, scm_backend="mcnnm", **kw)
+    eff = base["effect"].to_numpy(dtype=float)
+    pre_rows = np.asarray(base.index < pd.Timestamp(cut))
+    in_sample = _out_of_sample_error(eff, pre_rows, 12)
+    assert in_sample is not None
+    assert out["out_of_sample_sd"] > 1.5 * np.sqrt(in_sample[0])
+
+
+def test_out_of_sample_error_uses_holdout_without_a_dof_correction():
+    from normet.causal.bands import _out_of_sample_error
+
+    rng = np.random.default_rng(0)
+    eff = rng.normal(0, 1, 300)
+    pre_rows = np.arange(300) < 200
+    held = np.where(pre_rows, 2.0 * eff, np.nan)
+    with_h = _out_of_sample_error(eff, pre_rows, 20, held)
+    without = _out_of_sample_error(eff, pre_rows, 20)
+    assert with_h is not None and without is not None
+    # point variance = mean(held^2) * 1 + level term, against mean(eff^2) * n/(n-21) + level
+    level = with_h[0] - float(np.mean(held[pre_rows] ** 2))
+    assert level >= 0.0
+    assert with_h[0] > 3.0 * without[0]

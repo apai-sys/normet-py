@@ -186,21 +186,29 @@ def effect_bands_time(
 
 
 def _out_of_sample_error(
-    effect: np.ndarray, pre_rows: np.ndarray, n_donors: int
+    effect: np.ndarray,
+    pre_rows: np.ndarray,
+    n_donors: int,
+    holdout: np.ndarray | None = None,
 ) -> tuple[float, float, float, int, int] | None:
     """Per-period out-of-sample variance and the ATT's noise parts, from the pre-period fit.
 
     The per-period variance is the pre-period residual mean square, scaled by
     ``n_pre / (n_pre - k)`` with ``k = min(n_donors + 1, n_pre // 2)`` for the
     degrees of freedom the fit spent, plus the level-calibration variance.
+    ``holdout``, where the backend gives one, holds pre-period effects predicted
+    with their own block hidden. Those are out of sample already, so they replace
+    the in-sample residuals with ``k = 0``.
     Returns ``None`` on a pre period too short to say anything.
     """
-    pre = effect[pre_rows]
+    held = holdout[pre_rows] if holdout is not None else np.empty(0)
+    held = held[np.isfinite(held)]
+    pre = effect[pre_rows] if held.size < 4 else held
     pre = pre[np.isfinite(pre)]
     n0 = int(pre.size)
     if n0 < 4:
         return None
-    k = min(int(n_donors) + 1, n0 // 2)
+    k = 0 if held.size >= 4 else min(int(n_donors) + 1, n0 // 2)
     v1, v0, lrv0, nu1, nu0 = _att_noise_variance(effect[~pre_rows], pre)
     level = lrv0 / n0 if np.isfinite(lrv0) else 0.0
     point = float(np.mean(pre * pre)) * n0 / max(n0 - k, 1) + level
@@ -252,6 +260,15 @@ def uncertainty_bands(
     to the donor pool, not of the effect's uncertainty. ``out_of_sample=False`` gives that former
     band.
 
+    ``mcnnm`` fits the treated unit's observed pre-period cells through its
+    low-rank term. There the in-sample residuals had an RMSE of 0.71 against
+    1.12 after the cutoff, and no degrees-of-freedom count repairs that. For
+    ``mcnnm`` the out-of-sample term is therefore taken from held-out
+    pre-period effects (``scm_mcnnm(pre_holdout=True)``). Each block of the pre
+    period, as long as the post period, is predicted with that block hidden, at
+    the fitted ``lam``. The pointwise bands then covered 0.97 by jackknife
+    (0.97 by bootstrap, 60 panels), against 0.82 by jackknife before.
+
     The ATT (post-period mean effect) is returned with ``att_se``,
     ``att_low``, ``att_high`` and ``att_p_value``. Its variance is the spread
     of the resampled ATTs plus the noise variance of
@@ -259,7 +276,13 @@ def uncertainty_bands(
     Welch-Satterthwaite degrees of freedom. It covered 0.88 / 0.91 / 0.92-0.94
     for ``scm`` / ``ascm`` / ``sdid``. The refits undercount the weights' error
     of a sparse simplex fit: dropping a donor whose weight is zero changes
-    nothing. :func:`conformal_inference` stays the reference for the ATT.
+    nothing. ``mcnnm``'s ATT error is mostly a persistent prediction error, the
+    loadings' error times the factors over the post period. Bootstrap subsets
+    of 80 % of the donors move the loadings enough to see it: the ATT interval
+    covered 0.97 (60 panels). Leaving out one donor at a time barely moves
+    them, so the jackknife ATT interval covered 0.78 (0.68 before the held-out
+    term). :func:`conformal_inference` stays the reference for the ATT on every
+    backend (0.96 on ``mcnnm``).
     ``out_of_sample_sd`` is the per-period out-of-sample standard deviation.
     """
     from scipy.stats import norm
@@ -294,11 +317,25 @@ def uncertainty_bands(
         "scm_backend": scm_backend,
         **kwargs,
     }
-    df_true = run_scm(df=df, donors=base_donors, **common)
+    base_kw = dict(common)
+    if out_of_sample and str(scm_backend).lower() == "mcnnm":
+        # MC-NNM fits the treated unit's pre-period cells through its low-rank term;
+        # only effects predicted with their block hidden measure its post-period error.
+        base_kw.setdefault("pre_holdout", True)
+    df_true = run_scm(df=df, donors=base_donors, **base_kw)
     effect_index = df_true.index
     eff_true = df_true["effect"].to_numpy(dtype=float)
     pre_rows = np.asarray(pd.DatetimeIndex(effect_index) < cutoff_ts, dtype=bool)
-    oos = _out_of_sample_error(eff_true, pre_rows, len(base_donors)) if out_of_sample else None
+    holdout = (
+        df_true["effect_holdout"].to_numpy(dtype=float)
+        if "effect_holdout" in df_true.columns
+        else None
+    )
+    oos = (
+        _out_of_sample_error(eff_true, pre_rows, len(base_donors), holdout)
+        if out_of_sample
+        else None
+    )
     oos_sd = float(np.sqrt(oos[0])) if oos is not None else 0.0
 
     def _att_parts(paths_post_means: np.ndarray, in_scale: float, in_dof: int) -> dict:

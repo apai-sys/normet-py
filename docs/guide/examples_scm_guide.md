@@ -148,6 +148,19 @@ Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 | `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
 | the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
 
+`mcnnm` fits the treated unit's observed pre-period cells through its low-rank term,
+so its in-sample residuals understate its error: RMSE 0.71, against 1.12 after the
+cutoff. `uncertainty_bands` therefore takes `mcnnm`'s out-of-sample term from
+pre-period effects predicted with their own block hidden
+(`scm_mcnnm(pre_holdout=True)`). Its pointwise bands then cover 0.97 by jackknife and
+0.97 by bootstrap, against 0.82 by jackknife before.
+
+`mcnnm`'s ATT error is mostly the loadings' error carried over the post period.
+Bootstrap subsets of the donors move the loadings enough to see it, and the ATT
+interval covers 0.97. Leaving out one donor at a time does not, and the jackknife
+ATT interval covers 0.78. For `mcnnm`'s ATT, use the bootstrap or
+`conformal_inference` (0.96).
+
 For `sdid`, `conformal_inference` refits an intercept plus simplex unit weights
 without sdid's ridge. The ridge serves the ATT estimate, and the time weights then
 debias that estimate. It grows with the record as the residual sum does, so a refit

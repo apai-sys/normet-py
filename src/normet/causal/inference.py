@@ -79,6 +79,14 @@ def conformal_effect_interval(
         raise ValueError("Need pre-period observations to build a null distribution.")
 
     post_vals, pre_vals = all_vals[post_mask], all_vals[~post_mask]
+    if "effect_holdout" in synth.columns:
+        # Pre-period effects predicted with their own block hidden (``mcnnm`` with
+        # ``pre_holdout=True``) measure the error the post period has; the in-sample
+        # ones of a fit that passes through the treated unit's pre cells do not.
+        held = synth["effect_holdout"].reindex(eff.index).to_numpy(dtype=float)[~post_mask]
+        held = held[np.isfinite(held)]
+        if held.size >= 4:
+            pre_vals = held
     att, n_positions = float(post_vals.mean()), max(1, min(int(n_perm), len(all_vals)))
     v1, v0, _lrv0, nu1, nu0 = _att_noise_variance(post_vals, pre_vals)
     if np.isfinite(v1):

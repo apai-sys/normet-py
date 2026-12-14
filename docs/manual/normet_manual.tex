@@ -864,7 +864,16 @@ is made of.}
         \code{att\_high} and \code{att\_p\_value}: the refits' spread of the ATT plus its
         noise variance, against Student $t$ with Welch--Satterthwaite degrees of freedom
         (coverage 0.88--0.94; the refits undercount the weights' error of a sparse
-        simplex fit).
+        simplex fit). \code{mcnnm} fits the treated unit's observed pre-cutoff cells
+        through its low-rank term, so its in-sample residuals understate its error
+        (RMSE 0.71 against 1.12 after the cutoff). Its out-of-sample term is taken from
+        pre-cutoff effects predicted with their own block hidden
+        (\code{scm\_mcnnm(pre\_holdout=True)}). The pointwise bands then cover 0.97 by
+        jackknife and 0.97 by bootstrap, against 0.82 by jackknife before. Its ATT error
+        is mostly the loadings' error carried over the post period. Bootstrap subsets of
+        the donors move the loadings enough to see it (ATT coverage 0.97), but leaving out
+        one donor at a time does not (0.78). For its ATT use the bootstrap or
+        \code{conformal\_inference}.
   \item[ATT interval] \code{conformal\_effect\_interval} reads only the effect path, so it
         cannot see the weights' error. Its variance has two parts: the post-cutoff noise
         and the level calibration. Each is an equal-weighted cosine long-run variance

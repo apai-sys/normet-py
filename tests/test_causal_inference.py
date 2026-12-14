@@ -1018,6 +1018,20 @@ def test_conformal_inference_mcnnm_refit_takes_missing_cells():
     assert 0.0 < out["p_value"] <= 1.0
 
 
+def test_conformal_effect_interval_reads_holdout_pre_effects():
+    # A synthetic frame with held-out pre-period effects (mcnnm, pre_holdout=True)
+    # takes its level-calibration error from them, not from the in-sample fit.
+    rng = np.random.default_rng(2)
+    dates = pd.date_range("2023-01-01", periods=300, freq="D")
+    eff = rng.normal(0, 1, 300)
+    eff[:200] *= 0.3  # the fit passes close to the pre-period cells
+    frame = pd.DataFrame({"observed": eff, "synthetic": 0.0, "effect": eff}, index=dates)
+    plain = conformal_effect_interval(frame, str(dates[200].date()))
+    frame["effect_holdout"] = np.where(np.arange(300) < 200, rng.normal(0, 1, 300), np.nan)
+    held = conformal_effect_interval(frame, str(dates[200].date()))
+    assert held["high"] - held["low"] > plain["high"] - plain["low"]
+
+
 def test_honest_did_bounds_all_methods_and_plot(scm_panel):
     res = scm_ascm(
         scm_panel,
