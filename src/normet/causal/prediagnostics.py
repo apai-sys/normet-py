@@ -145,6 +145,7 @@ def pre_trend_test(
     but part of OLS's apparent power is its false alarms.
 
     On fitted synthetic controls the false alarms fell the same way:
+
     - AR(0.7) null panels: ``scm`` 0.27 -> 0.00, ``ascm`` 0.08 -> 0.00, ``sdid``
       0.63 -> 0.28;
     - the bundled NO2 panel, each site a placebo unit: ``scm`` 0.06-0.12 ->
