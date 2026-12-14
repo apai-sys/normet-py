@@ -947,6 +947,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`honest_did_bounds` takes the ATT's error from both periods, with t
+  critical values.** Its standard error was Newey-West on the post-period
+  mean alone, with normal critical values. That is the construction
+  `conformal_effect_interval` dropped for covering 0.59-0.68: it misses the
+  pre-period level error that every post-period effect inherits, and its
+  bandwidth under-reads persistent noise. The default now uses
+  `conformal_effect_interval`'s error:
+  - the post-period noise and the pre-period level error, each from its
+    equal-weighted cosine long-run variance;
+  - held-out pre-period effects where the result has them;
+  - Welch-Satterthwaite degrees of freedom, with the Imbens-Manski critical
+    values taken from `t_dof`.
+  - Under `smoothness`, which carries the pre-period line forward, the error
+    also adds that slope's low-frequency error times the distance carried.
+  - At `M = 0` the bound is now exactly `conformal_effect_interval`'s
+    interval. Coverage of the truth on null panels, old -> new:
+    - AR(0.7) factor panels (100), relative magnitude: `scm` 0.58 -> 0.83,
+      `ascm` 0.65 -> 0.80, `sdid` 0.40 -> 0.73;
+    - the same panels, smoothness: `scm` 0.53 -> 0.88, `ascm` 0.58 -> 0.88,
+      `sdid` 0.36 -> 0.73;
+    - the bundled NO2 panel, each site a placebo unit under `scm`: 0.39 ->
+      0.85 deweathered and 0.62 -> 0.92 observed.
+  - The rest of the shortfall from 0.95 is the donor weights' own error,
+    which only a refit of the panel sees (`conformal_inference`,
+    `uncertainty_bands`).
+  - A given `se` keeps normal critical values. `maxlags` (CLI `--maxlags`)
+    asks for the former Newey-West error with that many lags.
 - **`pre_trend_test` allows for autocorrelated residuals
   (`se_type="lowfreq"`, the new default).** The gap between a unit and its
   synthetic persists from one period to the next, and the classical slope

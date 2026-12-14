@@ -1738,3 +1738,26 @@ def test_scm_ascm_default_is_invariant_to_the_treated_units_level(scm_panel):
     np.testing.assert_allclose(moved, base, atol=1e-6)
     raw = scm_ascm(shifted, **kw, demean=False)["synthetic"]["effect"]
     assert float(np.abs(raw - base).max()) > 1.0
+
+
+def test_honest_did_at_m_zero_is_the_atts_confidence_interval():
+    # With no allowance for a trend violation the bound is the ATT's plain interval,
+    # and it carries conformal_effect_interval's error: the post-period noise and
+    # the pre-period level, each from its cosine long-run variance, Welch dof.
+    rng = np.random.default_rng(4)
+    n = 300
+    e = np.empty(n)
+    e[0] = rng.normal()
+    for t in range(1, n):
+        e[t] = 0.7 * e[t - 1] + rng.normal()
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    frame = pd.DataFrame({"observed": e, "synthetic": 0.0, "effect": e}, index=dates)
+    cutoff = str(dates[220].date())
+    cei = conformal_effect_interval(frame, cutoff)
+    hd = honest_did_bounds(frame, cutoff, method="relative_magnitude", m_grid=[0.0])
+    row = hd.table.iloc[0]
+    assert row["ci_low"] == pytest.approx(cei["low"])
+    assert row["ci_high"] == pytest.approx(cei["high"])
+    # the former Newey-West error of the post mean alone, kept behind maxlags, is narrower
+    old = honest_did_bounds(frame, cutoff, m_grid=[0.0], maxlags=4).table.iloc[0]
+    assert old["ci_high"] - old["ci_low"] < row["ci_high"] - row["ci_low"]

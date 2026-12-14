@@ -11,7 +11,13 @@ import pandas as pd
 
 from ..core.hac import low_frequency_slope
 from ..utils.logging import get_logger
-from ._common import _extract_synthetic_df, newey_west_se_mean, newey_west_se_slope
+from ._common import (
+    _att_noise_variance,
+    _extract_synthetic_df,
+    _welch_dof,
+    newey_west_se_mean,
+    newey_west_se_slope,
+)
 
 log = get_logger(__name__)
 
@@ -230,12 +236,13 @@ def pre_trend_test(
     )
 
 
-def _imbens_manski_cv(half_width: float, se: float, alpha: float) -> float:
-    """Critical value solving ``Phi(c + 2*hw/se) - Phi(-c) == 1 - alpha``."""
+def _imbens_manski_cv(half_width: float, se: float, alpha: float, dof: float = np.inf) -> float:
+    """Critical value solving ``F(c + 2*hw/se) - F(-c) == 1 - alpha``, ``F`` the t_dof cdf."""
     from scipy.optimize import brentq
-    from scipy.stats import norm
+    from scipy.stats import norm, t
 
-    z_one, z_two = float(norm.ppf(1.0 - alpha)), float(norm.ppf(1.0 - 0.5 * alpha))
+    dist = norm if not np.isfinite(dof) else t(float(dof))
+    z_one, z_two = float(dist.ppf(1.0 - alpha)), float(dist.ppf(1.0 - 0.5 * alpha))
     if not np.isfinite(se) or se <= 0.0 or half_width <= 0.0:
         return z_two
     delta = 2.0 * float(half_width) / float(se)
@@ -243,7 +250,7 @@ def _imbens_manski_cv(half_width: float, se: float, alpha: float) -> float:
         return z_one
 
     def _fn(c: float) -> float:
-        return float(norm.cdf(c + delta) - norm.cdf(-c) - (1.0 - alpha))
+        return float(dist.cdf(c + delta) - dist.cdf(-c) - (1.0 - alpha))
 
     if _fn(z_one) >= 0.0:
         return z_one
@@ -263,7 +270,27 @@ def honest_did_bounds(
     maxlags: int | None = None,
     horizon: int | None = None,
 ) -> HonestDiDResult:
-    """Compute Rambachan & Roth (2023) sensitivity bounds with Imbens–Manski robust CIs."""
+    """Compute Rambachan & Roth (2023) sensitivity bounds with Imbens–Manski robust CIs.
+
+    The ATT's standard error is ``conformal_effect_interval``'s when ``se`` is not
+    given. It adds the post-period noise of the mean effect and the pre-period
+    level error that every post-period effect inherits, each from its
+    equal-weighted cosine long-run variance, with Welch-Satterthwaite degrees of
+    freedom and t critical values. It uses held-out pre-period effects
+    (``effect_holdout``) where the result has them. Under ``smoothness`` the
+    centre also carries the pre-period slope forward, and its standard error
+    adds that slope's low-frequency error times the distance carried. A given
+    ``se`` is used with normal critical values, as before; ``maxlags`` asks for
+    the former Newey-West standard error of the post-period mean with that many
+    lags, used the same way.
+
+    The former default was a Newey-West standard error of the post-period mean
+    alone, with normal critical values. On null panels with AR(0.7) noise it
+    left out the level error. The ``M = 0`` intervals, plain confidence
+    intervals, then covered the truth less often than their nominal 95 %:
+    0.68 / 0.62 / 0.59 for ``scm`` / ``ascm`` / ``sdid`` in the same construction
+    ``conformal_effect_interval`` replaced.
+    """
     method_eff = (method or "relative_magnitude").lower()
     if method_eff not in {"relative_magnitude", "level_magnitude", "smoothness"}:
         raise ValueError(
@@ -291,17 +318,26 @@ def honest_did_bounds(
         raise ValueError("No finite post-period observations.")
 
     att = float(np.mean(e_post))
+    e_level = e_pre
+    if "effect_holdout" in synth.columns:
+        held = synth.loc[synth.index < cutoff_ts, "effect_holdout"].to_numpy(dtype=float)
+        held = held[np.isfinite(held)]
+        if held.size >= 4:
+            e_level = held
+    var_parts: list[tuple[float, float]] = []
+    if se is None and maxlags is not None and n_post >= 3:
+        # an explicit lag count asks for the former Newey-West error of the post mean
+        se = newey_west_se_mean(e_post, maxlags=maxlags)[0]
     if se is None:
-        if n_post >= 3:
-            se_eff, _ = newey_west_se_mean(e_post, maxlags=maxlags)
-        elif n_post == 2:
-            se_eff = float(np.std(e_post, ddof=1) / np.sqrt(2.0))
+        v1, v0, _lrv0, nu1, nu0 = _att_noise_variance(e_post, e_level)
+        if np.isfinite(v1):
+            var_parts = [(v1, float(nu1)), (v0 if np.isfinite(v0) else 0.0, float(nu0))]
+        elif n_post >= 2:
+            var_parts = [(float(np.var(e_post, ddof=1)) / n_post, float(n_post - 1))]
         else:
-            se_eff = float(np.std(e_pre, ddof=1))
+            var_parts = [(float(np.var(e_pre, ddof=1)), float(n_pre - 1))]
     else:
-        se_eff = float(se)
-    if not np.isfinite(se_eff) or se_eff < 0.0:
-        se_eff = 0.0
+        se_given = float(se)
 
     pre_slope = bias_center = 0.0
     if method_eff == "relative_magnitude":
@@ -320,7 +356,12 @@ def honest_did_bounds(
         # since the line is centred mid-pre-period, not at the cutoff. Its mean
         # over t = 1..n_post is the centre; with M = 0 a gap that only follows
         # its pre-period line identifies a zero effect.
-        bias_center = pre_mean + pre_slope * 0.5 * float(n_pre - 1 + n_post + 1)
+        reach = 0.5 * float(n_pre - 1 + n_post + 1)
+        bias_center = pre_mean + pre_slope * reach
+        if se is None:
+            _, se_slope, q = low_frequency_slope(e_pre)
+            if np.isfinite(se_slope) and q > 0:
+                var_parts.append(((reach * se_slope) ** 2, float(q)))
         hw_per_m = float((n_post + 1) * (n_post + 2)) / 6.0
         diffs = np.diff(e_pre, n=2) if n_pre >= 4 else np.diff(e_pre)
         ref = float(np.std(diffs, ddof=1 if diffs.size >= 2 else 0))
@@ -329,6 +370,14 @@ def honest_did_bounds(
             if (ref > 0.0 and np.isfinite(ref))
             else [0.0, 0.01, 0.05, 0.1, 0.25, 0.5]
         )
+
+    if se is None:
+        se_eff = float(np.sqrt(sum(v for v, _ in var_parts)))
+        dof = _welch_dof(var_parts)
+    else:
+        se_eff, dof = se_given, float("inf")
+    if not np.isfinite(se_eff) or se_eff < 0.0:
+        se_eff = 0.0
 
     grid_arr = np.asarray(default_grid if m_grid is None else list(m_grid), dtype=float)
     if np.any(grid_arr < 0.0) or not np.all(np.isfinite(grid_arr)):
@@ -339,7 +388,7 @@ def honest_did_bounds(
     for m_val in grid_arr:
         hw = float(m_val) * hw_per_m
         id_lo, id_hi = center - hw, center + hw
-        c_im = _imbens_manski_cv(hw, se_eff, alpha)
+        c_im = _imbens_manski_cv(hw, se_eff, alpha, dof)
         ci_lo, ci_hi = id_lo - c_im * se_eff, id_hi + c_im * se_eff
         rows.append(
             {
@@ -358,7 +407,7 @@ def honest_did_bounds(
         if abs(center) == 0.0
         else (float("inf") if hw_per_m <= 0.0 else float(abs(center) / hw_per_m))
     )
-    if abs(center) <= _imbens_manski_cv(0.0, se_eff, alpha) * se_eff:
+    if abs(center) <= _imbens_manski_cv(0.0, se_eff, alpha, dof) * se_eff:
         breakdown_ci = 0.0
     elif hw_per_m <= 0.0:
         breakdown_ci = float("inf")
@@ -367,7 +416,7 @@ def honest_did_bounds(
 
         def _margin(m_val: float) -> float:
             hw = float(m_val) * hw_per_m
-            return hw + _imbens_manski_cv(hw, se_eff, alpha) * se_eff - abs(center)
+            return hw + _imbens_manski_cv(hw, se_eff, alpha, dof) * se_eff - abs(center)
 
         breakdown_ci = float(brentq(_margin, 0.0, abs(center) / hw_per_m + 1.0))
 
