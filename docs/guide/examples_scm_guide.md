@@ -148,18 +148,34 @@ Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 | `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
 | the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
 
-`mcnnm` fits the treated unit's observed pre-period cells through its low-rank term,
-so its in-sample residuals understate its error: RMSE 0.71, against 1.12 after the
-cutoff. `uncertainty_bands` therefore takes `mcnnm`'s out-of-sample term from
-pre-period effects predicted with their own block hidden
-(`scm_mcnnm(pre_holdout=True)`). Its pointwise bands then cover 0.97 by jackknife and
-0.97 by bootstrap, against 0.82 by jackknife before.
+`mcnnm` and `mlscm` fit the treated unit's observed pre-period outcomes, so their
+in-sample residuals understate their error:
+
+| backend | pre-period RMSE (in sample) | post-period RMSE |
+|---|---|---|
+| `mcnnm` (low-rank term) | 0.71 | 1.12 |
+| `mlscm` (learner trained on them) | 0.40 | 1.27 |
+
+For these two, `uncertainty_bands` takes the out-of-sample term from pre-period
+effects predicted with their own block hidden (`pre_holdout=True`). Those errors are
+out of sample as the post period's are: they hold the fit's own error at a new time
+as well as the treated unit's shock. The pointwise half-width is therefore that term
+alone; adding the refits' spread would count the fit's error twice.
+
+| pointwise bands | `mcnnm` | `mlscm` |
+|---|---|---|
+| held-out term alone (either method) | 0.97 | 0.95 |
+| before: refit spread plus the in-sample term (jackknife) | 0.82 | 0.92 |
+
+`conformal_effect_interval` uses the held-out effects when the result has them. On
+`mlscm` its ATT interval covered 0.90, against 0.76 with the in-sample effects.
 
 `mcnnm`'s ATT error is mostly the loadings' error carried over the post period.
 Bootstrap subsets of the donors move the loadings enough to see it, and the ATT
 interval covers 0.97. Leaving out one donor at a time does not, and the jackknife
 ATT interval covers 0.78. For `mcnnm`'s ATT, use the bootstrap or
-`conformal_inference` (0.96).
+`conformal_inference` (0.96). `mlscm`'s learner moves a lot when one donor is
+dropped: its jackknife ATT interval covers 0.98, its bootstrap one 0.92.
 
 For `sdid`, `conformal_inference` refits an intercept plus simplex unit weights
 without sdid's ridge. The ridge serves the ATT estimate, and the time weights then

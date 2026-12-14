@@ -50,6 +50,11 @@ def conformal_effect_interval(
     whose ``t_nu`` reference distribution keeps the size on persistent
     residuals. They are combined with Welch-Satterthwaite degrees of freedom.
 
+    ``mcnnm`` and ``mlscm`` fit the treated unit's pre-period outcomes, so their
+    in-sample pre-period effects understate the error. Where the result has an
+    ``effect_holdout`` column (``pre_holdout=True``), the pre-period part is
+    taken from those held-out effects instead.
+
     The test panels are null panels with AR(1) noise (phi = 0.7) and
     persistent common factors, 100 per backend. On them the nominal 95 %
     interval covered 0.87 / 0.86 / 0.83 for ``scm`` / ``ascm`` / ``sdid``. The
@@ -80,9 +85,10 @@ def conformal_effect_interval(
 
     post_vals, pre_vals = all_vals[post_mask], all_vals[~post_mask]
     if "effect_holdout" in synth.columns:
-        # Pre-period effects predicted with their own block hidden (``mcnnm`` with
-        # ``pre_holdout=True``) measure the error the post period has; the in-sample
-        # ones of a fit that passes through the treated unit's pre cells do not.
+        # Pre-period effects predicted with their own block hidden (``mcnnm`` or
+        # ``mlscm`` with ``pre_holdout=True``) measure the error the post period has;
+        # the in-sample ones of a fit that passes through the treated unit's pre cells
+        # do not.
         held = synth["effect_holdout"].reindex(eff.index).to_numpy(dtype=float)[~post_mask]
         held = held[np.isfinite(held)]
         if held.size >= 4:

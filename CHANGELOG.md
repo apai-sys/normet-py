@@ -947,6 +947,31 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`mlscm` takes its out-of-sample error from held-out pre-period effects, and
+  held-out bands add no refit spread.** `mlscm` trains its learner on the
+  treated unit's pre-period outcomes and fits them closely. On null panels the
+  in-sample pre-period RMSE was 0.40 (0.04-0.65), against 1.27 after the
+  cutoff, so its in-sample residuals understated the error variance about
+  tenfold.
+  - `mlscm(pre_holdout=True)` adds an `effect_holdout` column, as
+    `scm_mcnnm(pre_holdout=True)` does. Each pre-period block, as long as the
+    post period, is predicted by a model trained without it. Its RMSE was 1.51,
+    a slight overstatement.
+  - `uncertainty_bands` asks for it on `mlscm` as on `mcnnm`, for the base fit
+    only. A `pre_holdout` passed in no longer reaches the refits, which do not
+    use it.
+  - Held-out errors are out of sample, as the post period's are, so they hold
+    the fit's own error at a new time as well as the treated unit's shock. The
+    pointwise half-width is now that term alone. Adding the refits' spread
+    counted the fit's error twice: on `mlscm` the bands covered 0.98 and were
+    30 % wider than needed. Pointwise coverage is now 0.95 on `mlscm` (0.92
+    before, by jackknife; 60 panels) and 0.97 on `mcnnm` (120 panels), by
+    either method. The ATT keeps the refits' spread, which the held-out term
+    does not replace. On `mlscm` it covered 0.98 by jackknife and 0.92 by
+    bootstrap.
+  - `conformal_effect_interval` on `mlscm` results with `effect_holdout`
+    covered 0.90, against 0.76 (100 panels).
+  - `mlscm` has a docstring with the Notes its warning points to.
 - **`mcnnm` bands take the out-of-sample error from held-out pre-period
   effects.** MC-NNM fits the treated unit's observed pre-period cells through
   its low-rank term. On null panels the in-sample pre-period RMSE was 0.71,

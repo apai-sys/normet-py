@@ -275,9 +275,9 @@ def test_bootstrap_bands_add_the_out_of_sample_half_width(scm_panel):
     )
 
 
-def _mcnnm_overfit_panel() -> tuple[pd.DataFrame, str]:
-    # A factor panel on which MC-NNM's CV lambda lets the low-rank term pass close
-    # to the treated unit's observed pre-period cells.
+def _overfit_panel() -> tuple[pd.DataFrame, str]:
+    # A factor panel on which MC-NNM's CV lambda lets the low-rank term, and mlscm's
+    # learner, pass close to the treated unit's observed pre-period cells.
     rng = np.random.default_rng(6)
     T, J = 320, 12
     t = np.arange(T)
@@ -303,7 +303,7 @@ def _mcnnm_overfit_panel() -> tuple[pd.DataFrame, str]:
 def test_mcnnm_pre_holdout_measures_the_post_period_error():
     from normet.causal.variants import scm_mcnnm
 
-    df, cut = _mcnnm_overfit_panel()
+    df, cut = _overfit_panel()
     syn = scm_mcnnm(
         df,
         date_col="date",
@@ -328,7 +328,7 @@ def test_mcnnm_pre_holdout_measures_the_post_period_error():
 def test_mcnnm_bands_take_the_out_of_sample_term_from_the_holdout():
     from normet.causal.bands import _out_of_sample_error
 
-    df, cut = _mcnnm_overfit_panel()
+    df, cut = _overfit_panel()
     kw = dict(date_col="date", unit_col="ID", outcome_col="value", treated_unit="T")
     out = uncertainty_bands(df, cutoff_date=cut, scm_backend="mcnnm", method="jackknife", **kw)
     from normet.causal import run_scm
@@ -339,6 +339,102 @@ def test_mcnnm_bands_take_the_out_of_sample_term_from_the_holdout():
     in_sample = _out_of_sample_error(eff, pre_rows, 12)
     assert in_sample is not None
     assert out["out_of_sample_sd"] > 1.5 * np.sqrt(in_sample[0])
+
+
+def test_mlscm_pre_holdout_measures_the_post_period_error():
+    pytest.importorskip("flaml.automl")
+    from normet.causal.mlscm import mlscm
+
+    df, cut = _overfit_panel()
+    with pytest.warns(Warning):
+        syn = mlscm(
+            df,
+            date_col="date",
+            unit_col="ID",
+            outcome_col="value",
+            treated_unit="T",
+            donors=[f"D{j}" for j in range(12)],
+            cutoff_date=cut,
+            model_config={"max_iter": 4},
+            pre_holdout=True,
+        )
+    pre = syn.index < pd.Timestamp(cut)
+    rms = lambda v: float(np.sqrt(np.mean(np.square(v))))  # noqa: E731
+    in_sample, held, post = (
+        rms(syn.loc[pre, "effect"]),
+        rms(syn.loc[pre, "effect_holdout"]),
+        rms(syn.loc[~pre, "effect"]),
+    )
+    assert syn.loc[~pre, "effect_holdout"].isna().all()
+    assert syn.loc[pre, "effect_holdout"].notna().all()
+    assert held > 1.5 * in_sample  # the learner fits the pre-period outcomes it trains on
+    # out of sample, as the post period is; a third of the training data is left out
+    # per block, so it errs on the high side
+    assert 0.8 < held / post < 1.5
+
+
+def test_mlscm_bands_take_the_out_of_sample_term_from_the_holdout():
+    pytest.importorskip("flaml.automl")
+    from normet.causal import run_scm
+    from normet.causal.bands import _out_of_sample_error
+
+    df, cut = _overfit_panel()
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        model_config={"max_iter": 4},
+    )
+    out = uncertainty_bands(
+        df, cutoff_date=cut, scm_backend="mlscm", method="jackknife", n_cores=1, **kw
+    )
+    base = run_scm(df=df, cutoff_date=cut, donors=None, scm_backend="mlscm", **kw)
+    eff = base["effect"].to_numpy(dtype=float)
+    in_sample = _out_of_sample_error(eff, np.asarray(base.index < pd.Timestamp(cut)), 12)
+    assert in_sample is not None
+    assert out["out_of_sample_sd"] > 1.5 * np.sqrt(in_sample[0])
+
+
+def test_bands_compute_the_holdout_for_the_base_fit_only(monkeypatch):
+    import normet.causal.bands as bands_mod
+
+    df, cut = _overfit_panel()
+    seen: list[object] = []
+    real = bands_mod.run_scm
+
+    def spy(**kw):
+        seen.append(kw.get("pre_holdout"))
+        return real(**kw)
+
+    monkeypatch.setattr(bands_mod, "run_scm", spy)
+    kw = dict(date_col="date", unit_col="ID", outcome_col="value", treated_unit="T")
+    uncertainty_bands(
+        df,
+        cutoff_date=cut,
+        scm_backend="mcnnm",
+        method="jackknife",
+        n_cores=1,
+        pre_holdout=True,
+        **kw,
+    )
+    # the base fit, then one refit per donor, none of which needs held-out effects
+    assert seen[0] is True
+    assert len(seen) == 13 and not any(seen[1:])
+
+
+@pytest.mark.parametrize("method", ["jackknife", "bootstrap"])
+def test_pointwise_bands_from_held_out_effects_add_no_refit_spread(method):
+    # Held-out effects already hold the fit's own error at a new time; the refits'
+    # spread is part of it and is not added again.
+    df, cut = _overfit_panel()
+    kw = dict(date_col="date", unit_col="ID", outcome_col="value", treated_unit="T")
+    extra = {"B": 20} if method == "bootstrap" else {}
+    out = uncertainty_bands(
+        df, cutoff_date=cut, scm_backend="mcnnm", method=method, n_cores=1, **extra, **kw
+    )
+    half = ((out["high"] - out["low"]) / 2.0).to_numpy(dtype=float)
+    np.testing.assert_allclose(half, norm.ppf(0.975) * out["out_of_sample_sd"], rtol=1e-9)
 
 
 def test_out_of_sample_error_uses_holdout_without_a_dof_correction():
