@@ -1130,8 +1130,14 @@ def test_shuffled_pre_r2_flags_a_design_with_more_donors_than_pre_cutoff_dates(q
             "cutoff_date": "2021-01-01",
         }
 
-    assert shuffled_pre_r2(BACKENDS["scm"], design(40)) >= NO_CHECK_R2
-    assert shuffled_pre_r2(BACKENDS["scm"], design(4)) < NO_CHECK_R2
+    def scm_in_sample(**kw):
+        return BACKENDS["scm"](**kw, pre_fit="in_sample")
+
+    # Classic SCM's weights alone fit a shuffled series here (R² 0.60); scm fitted in
+    # sample copies it (1.00). scm's default held-out fit reaches 0.49, just under the bar.
+    for fit in (BACKENDS["abadie"], scm_in_sample):
+        assert shuffled_pre_r2(fit, design(40)) >= NO_CHECK_R2
+        assert shuffled_pre_r2(fit, design(4)) < NO_CHECK_R2
 
 
 def test_each_example_opens_set_up_as_its_source_sets_it(qapp):

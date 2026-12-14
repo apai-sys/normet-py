@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from normet.causal.scm import scm
 
@@ -113,3 +114,69 @@ def test_run_scm_dispatch(scm_panel):
         scm_backend="scm",
     )
     assert {"observed", "synthetic", "effect"} <= set(out.columns)
+
+
+def _noise_panel(n_donors: int = 40, n_pre: int = 24, n_post: int = 8, seed: int = 0):
+    """More donors than pre-period rows, and a treated unit unrelated to any of them."""
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2020-01-31", periods=n_pre + n_post, freq="ME")
+    common = np.cumsum(rng.normal(0, 1, dates.size))
+    units = {
+        f"D{j}": 20 + common + np.cumsum(rng.normal(0, 1, dates.size)) for j in range(n_donors)
+    }
+    units["T"] = 20 + rng.normal(0, 3, dates.size)
+    df = pd.DataFrame(
+        [(d, u, v[i]) for u, v in units.items() for i, d in enumerate(dates)],
+        columns=["date", "ID", "value"],
+    )
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=str(dates[n_pre].date()),
+        donors=[f"D{j}" for j in range(n_donors)],
+    )
+    return df, kw
+
+
+def test_scm_held_out_pre_fit_does_not_copy_the_treated_unit():
+    # In sample, a pre-period period's own target is one of its features; with more
+    # donors than pre-period rows the ridge copied it, and noise unrelated to the
+    # donors fitted the pre-period almost exactly.
+    df, kw = _noise_panel()
+    cutoff = pd.Timestamp(kw["cutoff_date"])
+
+    def pre_rmse(**extra):
+        syn = scm(df=df, **kw, **extra)["synthetic"]
+        return float(np.sqrt((syn.loc[syn.index < cutoff, "effect"] ** 2).mean()))
+
+    sd = df.loc[df["ID"] == "T", "value"].std()
+    assert pre_rmse(pre_fit="in_sample") < 0.1 * sd
+    assert pre_rmse() > 0.7 * sd
+
+
+def test_scm_default_grid_makes_the_fit_scale_equivariant():
+    # The default ridge grid scales with the donor features, so rescaling the outcome
+    # rescales the synthetic; a grid fixed in outcome units would not.
+    df, kw = _noise_panel(n_donors=12, n_pre=30)
+    base = scm(df=df, **kw)
+    scaled = scm(df=df.assign(value=df["value"] * 1000.0), **kw)
+    # to the simplex solver's tolerance; the former fixed grid moved it by up to 7 here
+    np.testing.assert_allclose(
+        scaled["synthetic"]["synthetic"] / 1000.0, base["synthetic"]["synthetic"], atol=1e-3
+    )
+    np.testing.assert_allclose(scaled["weights"], base["weights"], atol=1e-3)
+
+
+def test_scm_rejects_an_unknown_pre_fit(scm_panel):
+    with pytest.raises(ValueError, match="pre_fit"):
+        scm(
+            df=scm_panel,
+            date_col="date",
+            unit_col="ID",
+            outcome_col="value",
+            treated_unit="T",
+            cutoff_date="2023-05-01",
+            pre_fit="loo",
+        )

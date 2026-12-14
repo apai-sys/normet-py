@@ -13,6 +13,7 @@ from ..utils.logging import get_logger
 from ._common import (
     _build_synthetic_df,
     _filter_pre_covariates,
+    _holdout_blocks,
     _parse_and_pivot,
     solve_simplex_weights,
 )
@@ -20,6 +21,18 @@ from ._common import (
 log = get_logger(__name__)
 
 __all__ = ["scm"]
+
+
+def _alpha_grid(X: np.ndarray) -> np.ndarray:
+    """Ridge penalties scaled to the features: ``s_max**2 * geomspace(1e-6, 1e2, 41)``.
+
+    ``s_max`` is the largest singular value of the centred donor features. The grid
+    runs from near least squares to a ridge that predicts the donors' mean, where
+    the simplex weights alone carry the fit.
+    """
+    s = np.linalg.svd(X - X.mean(axis=0), compute_uv=False)
+    s2 = float(s[0] ** 2) if s.size and s[0] > 0.0 else 1.0
+    return s2 * np.geomspace(1e-6, 1e2, 41)
 
 
 def _ridge_augment(
@@ -67,8 +80,76 @@ def scm(
     pre_covariates: list[str] | None = None,
     alphas: list[float] | None = None,
     allow_negative_weights: bool = False,
+    pre_fit: str = "held_out",
 ) -> dict[str, Any]:
-    """Ridge-augmented Synthetic Control Method (SCM) returning ``synthetic``, ``weights``, and ``alpha``."""
+    """Ridge-augmented synthetic control: an outcome model plus simplex weights on its residuals.
+
+    At every period a ridge regression across the donors predicts their outcome
+    from their pre-period path (and ``pre_covariates``); applied to the treated
+    unit's path, it gives the outcome model's prediction. Simplex weights are
+    then fitted to the treated unit's pre-period residual from the donors'
+    residuals, and the synthetic is the treated unit's prediction plus the
+    weighted donor residuals.
+
+    Parameters
+    ----------
+    alphas : list of float, optional
+        Ridge penalties the leave-one-donor-out error chooses from at each period.
+        By default the grid scales with the data: ``s_max**2 * geomspace(1e-6,
+        1e2, 41)``, with ``s_max`` the largest singular value of the centred donor
+        features. A fixed grid in outcome units spans a different range of
+        shrinkage for every pollutant and unit.
+    pre_fit : {"held_out", "in_sample"}
+        How the pre period is predicted. ``"held_out"`` (default) splits the
+        complete pre-period rows into contiguous blocks about a quarter of the
+        post period long and predicts each block from the other blocks' columns,
+        as the post period is predicted from columns it is not among.
+        ``"in_sample"`` predicts every period from all pre-period columns.
+
+    Returns
+    -------
+    dict
+        ``synthetic`` (``observed``, ``synthetic``, ``effect``), ``weights`` and
+        the chosen ``alpha`` per period.
+
+    Notes
+    -----
+    Under ``pre_fit="in_sample"`` a pre-period period's target is one of the
+    regression's own features. With more donors than pre-period rows the ridge
+    copies that column: on the bundled monthly NO2 panel (about 100 donors, 27
+    pre-period months) the pre-period RMSE was 0.002-0.006 ug/m3 against 1.9-3.0
+    after the cutoff, and the penalty sat at the bottom of the old fixed grid (0.1
+    to 10) before the cutoff and mostly at its top after it. The residuals the weights
+    were fitted to were noise, and every check that reads the pre-period fit
+    (``pre_trend_test``, RMSPE ratios, the in-sample term of
+    ``uncertainty_bands``) passed whatever the fit.
+
+    Held-out blocks and the scaled grid were checked on that panel, each
+    non-London site in turn a placebo unit with a 2019-04 cutoff (true effect
+    zero; 78 to 102 sites per design). The ATT RMSE went 1.94 -> 1.80 on
+    deweathered NO2 (27 pre-period months), 2.31 -> 1.69 on observed NO2 and
+    1.61 -> 1.70 with 39 pre-period months; the pre-period RMSE went from 0.002-0.006
+    to 0.6-1.5. Most of the ATT's change comes from the grid; the blocks make the
+    pre-period fit a check.
+
+    The block length trades two errors. A held-out error carries more of the slow
+    part of the error than an in-sample residual, and each block's own ridge fit
+    adds a level of its own; with blocks as long as the post period, two blocks
+    split the pre period in halves, and ``pre_trend_test`` read the step as a
+    trend on 16 % of clean toy panels (3 % in sample) and 47 % of AR(0.7) daily
+    panels (23 %). With a quarter of the post period it was 8 % and 27 % (HAC
+    standard errors: 5 %, as in sample), and 3-6 % on the placebo sites above.
+    Shorter blocks leave the neighbours of a block to carry its slow error: with
+    AR(0.95) noise the pre-period RMSE was 0.93 against 1.23 after the cutoff
+    (1.05 with blocks as long as the post period, 0.81 in sample). The ATT was the
+    same under every block length on the synthetic panels.
+
+    ``conformal_inference`` refits this backend with ``pre_fit="in_sample"``: its
+    test needs a fit that treats every period alike, and contiguous blocks
+    depend on the order of time.
+    """
+    if pre_fit not in {"held_out", "in_sample"}:
+        raise ValueError(f"pre_fit must be 'held_out' or 'in_sample', got {pre_fit!r}")
     t0 = time.time()
     d, panel, donors, cutoff_ts = _parse_and_pivot(
         df, date_col, unit_col, outcome_col, treated_unit, cutoff_date, donors
@@ -109,10 +190,11 @@ def scm(
 
     from sklearn.linear_model import RidgeCV
 
-    alphas = [i / 10 for i in range(1, 101)] if alphas is None else alphas
     n_donors = len(donors)
 
-    def fit_ridge(y_donors: np.ndarray) -> tuple[float, float, np.ndarray]:
+    def fit_ridge(
+        Xd: np.ndarray, Xt: np.ndarray, y_donors: np.ndarray, grid: np.ndarray
+    ) -> tuple[float, float, np.ndarray]:
         mask = np.isfinite(y_donors)
         n_fin = int(mask.sum())
         if n_fin == 0:
@@ -122,20 +204,44 @@ def scm(
             pred_d = np.full(n_donors, np.nan, dtype=float)
             pred_d[mask] = y_hat
             return np.nan, y_hat, pred_d
-        mdl = RidgeCV(alphas=alphas, fit_intercept=True).fit(X_donors[mask], y_donors[mask])
-        return mdl.alpha_, float(mdl.predict(X_treated)[0]), mdl.predict(X_donors)
+        mdl = RidgeCV(alphas=grid, fit_intercept=True).fit(Xd[mask], y_donors[mask])
+        return mdl.alpha_, float(mdl.predict(Xt)[0]), mdl.predict(Xd)
+
+    Y = panel[donors].to_numpy()
+
+    def augment(cols: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The ridge's penalty and predictions at ``rows`` from feature columns ``cols``."""
+        Xd, Xt = X_donors[:, cols], X_treated[:, cols]
+        grid = _alpha_grid(Xd) if alphas is None else np.asarray(alphas, dtype=float)
+        Y_rows = Y[rows]
+        if np.isfinite(Y_rows).all() and n_donors >= 3:
+            a, mt, md = _ridge_augment(Xd, Xt, Y_rows, grid)
+            return (np.array(a, dtype=float), np.array(mt, dtype=float), np.array(md, dtype=float))
+        fitted = [fit_ridge(Xd, Xt, y, grid) for y in Y_rows]
+        return (
+            np.array([f[0] for f in fitted], dtype=float),
+            np.array([f[1] for f in fitted], dtype=float),
+            np.vstack([f[2] for f in fitted]).astype(float),
+        )
 
     log.info("Fitting ridge augmentation across %d timestamps …", len(panel.index))
-    Y = panel[donors].to_numpy()
-    if np.isfinite(Y).all() and n_donors >= 3:
-        alphas_arr, m_treated_arr, m_donors_arr = _ridge_augment(
-            X_donors, X_treated, Y, np.asarray(alphas, dtype=float)
-        )
-    else:
-        fitted = [fit_ridge(Y[i]) for i in range(len(panel.index))]
-        alphas_arr = np.array([f[0] for f in fitted], dtype=float)
-        m_treated_arr = np.array([f[1] for f in fitted], dtype=float)
-        m_donors_arr = np.vstack([f[2] for f in fitted])
+    all_cols = np.arange(X_donors.shape[1])
+    alphas_arr, m_treated_arr, m_donors_arr = augment(all_cols, np.arange(len(panel.index)))
+    n_cols_pre = int(Y_pre.shape[0])
+    if pre_fit == "held_out" and n_cols_pre >= 4:
+        # A pre-period period is otherwise one of its own features, and with more
+        # donors than pre-period rows the ridge copies it. Each block is predicted
+        # from the other blocks' columns, as the post period is from columns it is
+        # not among. Blocks as long as the post period would give each half of the
+        # pre period a level of its own, which ``pre_trend_test`` reads as a trend.
+        n_post = int((panel.index >= cutoff_ts).sum())
+        pos = panel.index.get_indexer(Y_pre.index)
+        block_len = max(round(n_post / 4), 1) if n_post else max(n_cols_pre // 16, 1)
+        for blk in _holdout_blocks(np.arange(n_cols_pre), block_len):
+            rows = pos[blk]
+            alphas_arr[rows], m_treated_arr[rows], m_donors_arr[rows] = augment(
+                np.setdiff1d(all_cols, blk), rows
+            )
 
     m_treated = pd.Series(m_treated_arr, index=panel.index, dtype=float)
     m_donors = pd.DataFrame(m_donors_arr, index=panel.index, columns=donors, dtype=float)

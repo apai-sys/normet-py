@@ -947,6 +947,48 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **The `scm` backend predicts its pre period from held-out blocks
+  (`pre_fit="held_out"`, the new default), with a ridge grid scaled to the
+  data.** At each period a ridge regression across the donors predicts the
+  outcome from their pre-period path. A pre-period period's own value was one
+  of those features, and with more donors than pre-period rows the ridge
+  copied it. On the bundled monthly NO2 panel (about 100 donors, 27
+  pre-period months) the pre-period RMSE was 0.002-0.006 ug/m3 against 1.9-3.0
+  after the cutoff. Every check that reads the pre-period fit passed
+  whatever the fit: noise unrelated to the donors fitted the ULEZ design with
+  R² 1.00 from 53 donors. Those checks are `pre_r2`, the shuffled-series
+  check, RMSPE ratios and `pre_trend_test`.
+  - Each block of the pre period, about a quarter of the post period long, is
+    now predicted from the other blocks' columns, as the post period is
+    predicted from columns it is not among. `pre_fit="in_sample"` keeps the
+    former fit. `conformal_inference` refits `scm` in sample: its test needs a
+    fit that treats every period alike.
+  - The default `alphas` is `s_max**2 * geomspace(1e-6, 1e2, 41)`, where
+    `s_max` is the largest singular value of the centred donor features. The
+    former grid of 0.1 to 10 was in outcome units: it sat at its floor before
+    the cutoff and mostly at its ceiling after it. The new grid makes the fit
+    scale-equivariant.
+  - Placebo backtest on that panel, each non-London site in turn treated with
+    a 2019-04 cutoff (true effect zero; 78-102 sites per design). ATT RMSE:
+    1.94 -> 1.80 on deweathered NO2, 2.31 -> 1.69 on observed NO2 (the only
+    change beyond noise) and 1.61 -> 1.70 with 39 pre-period months. The
+    pre-period RMSE went to 0.6-1.5. Most of the ATT's change comes from the
+    grid; the blocks make the pre-period fit a check.
+  - Noise in MY1's place on the ULEZ design fits with a median R² of -0.17
+    from 5 donors, -1.42 from 20 and -0.83 from 53 (10 draws each). In sample
+    it was 0.08, 0.77 and 1.00.
+  - Blocks as long as the post period were tried first. Two blocks split the
+    pre period in halves, each with its own ridge fit and its own level, and
+    `pre_trend_test` read the step as a trend. It did so on 16 % of clean toy
+    panels (3 % in sample) and 47 % of AR(0.7) daily panels (23 %). With a
+    quarter of the post period the rates were 8 % and 27 %, and 5 % with HAC
+    errors, as in sample. Shorter blocks let a block's neighbours carry its
+    slow error: with AR(0.95) noise the pre-period RMSE was 0.93 against 1.23
+    after the cutoff (1.05 with the longer blocks, 0.81 in sample). The ATT
+    did not change with the block length.
+  - MY1 in the ULEZ design lies above every donor, and the honest fit shows
+    it. Pre-period R² was 0.999 and is now -0.88. The ATT was -18.14 ug/m3,
+    the paper's figure, and is now -12.29. Notebook 03 prints both.
 - **`mlscm` fits a linear donor base and trains its learner on what the base
   leaves (`base="simplex"`, the new default).** A tree learner cannot
   extrapolate: where the donors leave the range they held before the cutoff,

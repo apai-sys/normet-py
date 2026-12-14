@@ -20,6 +20,15 @@ panels, and 0.55 against 0.37 where the treated unit is a strongly nonlinear fun
 of a donor combination. Held-out pre-period error could not tell the two apart, so the
 default is the one with the smaller worst case; `base=None` trains the learner alone.
 
+`scm` predicts each block of the pre period from the other blocks' dates, as it
+predicts the post period from dates it is not among (`pre_fit="held_out"`, the default;
+each block is about a quarter of the post period long). Fitted in sample
+(`pre_fit="in_sample"`), a pre-cutoff date's own value is one of its ridge features.
+With more donors than pre-cutoff dates the ridge then copies it, and the pre-period fit
+checks nothing. On the bundled monthly NO2 panel the pre-period RMSE was 0.002-0.006
+µg/m³ in sample, against 1.9-3.0 after the cutoff. The ridge penalties scale with the
+data.
+
 ```python
 out = nm.run_scm(
     df=panel,

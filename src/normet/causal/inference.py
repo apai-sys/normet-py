@@ -430,6 +430,9 @@ def conformal_inference(
         else cutoff_ts.isoformat()
     )
     base_kw = dict(scm_kwargs)
+    # The test needs a refit that treats every period alike. scm's held-out
+    # pre-period blocks depend on the order of time, so its refit is in sample.
+    null_kw = {"pre_fit": "in_sample", **base_kw} if backend_eff == "scm" else base_kw
 
     if backend_eff == "sdid":
         from .sdid import sdid
@@ -582,7 +585,7 @@ def conformal_inference(
             cutoff_date=sym_cutoff_str,
             donors=donors,
             scm_backend=backend_eff,
-            **base_kw,
+            **null_kw,
         )
         return syn_null["effect"].reindex(dates_all).to_numpy(dtype=float)
 

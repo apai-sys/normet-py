@@ -604,18 +604,24 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
     noise_df = pd.DataFrame(noise_rows, columns=["date", "ID", "value"])
     noise_donors = [f"D{j}" for j in range(40)]
 
-    legacy_r2 = scm_diagnostics(
-        scm(
-            noise_df,
-            date_col="date",
-            unit_col="ID",
-            outcome_col="value",
-            treated_unit="T",
+    def scm_r2(**kw):
+        return scm_diagnostics(
+            scm(
+                noise_df,
+                date_col="date",
+                unit_col="ID",
+                outcome_col="value",
+                treated_unit="T",
+                cutoff_date="2021-01-01",
+                donors=noise_donors,
+                **kw,
+            ),
             cutoff_date="2021-01-01",
-            donors=noise_donors,
-        ),
-        cutoff_date="2021-01-01",
-    )["pre_r2"]
+        )["pre_r2"]
+
+    # In sample, scm's ridge copies each pre-period period from its own feature column;
+    # its default held-out blocks predict each from the other blocks' columns.
+    legacy_r2, scm_r2_held_out = scm_r2(pre_fit="in_sample"), scm_r2()
     ascm_r2 = scm_diagnostics(
         scm_ascm(
             noise_df,
@@ -629,6 +635,7 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
         cutoff_date="2021-01-01",
     )["pre_r2"]
     assert legacy_r2 > 0.9
+    assert scm_r2_held_out < 0.7
     assert ascm_r2 < 0.7
 
     # Level-shifted treated unit outside convex hull (+50) -> demean=True recovers +10 shock
