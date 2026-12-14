@@ -20,7 +20,12 @@ from .latent_wm import (
     WorldModelNormaliseResult,
     fit_world_model,
 )
-from .multisite import MultisiteDecompositionResult, MultisiteWorldModel, fit_multisite_world_model
+from .multisite import (
+    MultisiteDecompositionResult,
+    MultisiteWorldModel,
+    fit_multisite_world_model,
+    regional_contribution_from_inversion,
+)
 from .plotting import plot_jepa_anomalies, plot_rollout, plot_separability_landscape
 
 __all__ = [
@@ -40,6 +45,7 @@ __all__ = [
     "MultisiteDecompositionResult",
     "MultisiteWorldModel",
     "fit_multisite_world_model",
+    "regional_contribution_from_inversion",
     "plot_separability_landscape",
     "plot_rollout",
     "plot_jepa_anomalies",

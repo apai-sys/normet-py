@@ -7,6 +7,151 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **Tensor-product spline interactions for the world model
+  (`met_interactions="tensor"`, and a candidate of `"auto"`).** The physical
+  products exist only for a few column names, and only approximate a
+  threshold that needs two variables at once. The new terms are every product
+  of one variable's spline-basis column with another's: piecewise-bilinear
+  surfaces that need no particular names.
+
+  On a stagnation build-up the hourly error was 3.71 additive, 1.85 with the
+  physical products and 0.58 with the tensor terms. On a cold-and-humid
+  build-up that no physical product covers, it was 2.75 additive and 0.78
+  tensor.
+
+  `"auto"` now scores off, physical and tensor at their own best ridge penalty
+  and keeps the best if it beats off by the usual margin. Without an
+  interaction it stays off: forced tensor terms would raise the error from
+  0.41 to 0.49. `fit_metadata_["met_interactions"]` is now `"off"`,
+  `"physical"` or `"tensor"`.
+
+  The products are restricted to the region the data support. Each factor is
+  clipped to its training 1-99% range before the multiplication, and products
+  that are non-zero on fewer than 5% of rows are dropped. Without the second
+  rule one held-out fold of a 120-day record missed by 26 sd. Tensor terms are
+  used for gam and linear heads with 2-6 met variables, and they rule out
+  per-variable met attribution.
+- **Zero-shot `deweather` projects the early rows forwards from the history
+  they have (`min_context`, default one week).** #33's backcast head covered
+  the first `context_length` rows, 2048 by default, by projecting them on the
+  time-reversed record. Reversal turns a response's lags into leads.
+
+  On a series that responds to a 12 h moving average of its driver, rows
+  168-1024 scored an RMSE of 9.58 when backcast. Projected forwards from their
+  short history they score 2.13, and the rest of the record improves too
+  (2.18 to 1.94). With an instantaneous response the forward head matched or
+  beat the backcast (5.98 against 6.24).
+
+  Only the first `min_context` rows are now left to `head`.
+  `min_context=context_length` restores the former head.
+- **The world model adds physical met x met interaction terms where the data
+  carry them (`met_interactions="auto"`, the new default).** The met head is
+  additive across variables, but a stagnation build-up needs both a low wind
+  and a shallow boundary layer, so it is not a sum of single-variable effects.
+
+  On a synthetic record with such a build-up, the hourly error of the
+  normalised series reached 4.00 against a truth sd of 5.5. The linear RC
+  scored 0.000 and rho_lb 0.048, so the rollout certificate called the split
+  reliable.
+
+  `"auto"` adds the physical products (ventilation `ws * blh`, the wind vector,
+  `temp * ssrd`) when they cut the out-of-fold unexplained variance by more
+  than 0.005. That halves the error (2.00), and without an interaction the
+  choice stays off with results unchanged. `fit_metadata_` records the choice
+  and the two variances. The CLI's `--met-interactions` flag still forces the
+  terms on.
+
+  The rollout certificate now also runs the nonlinear (ExtraTrees) audit,
+  reports `latent_rc_nonlinear`, and requires it to be at most 0.05. The
+  unmodelled build-up scored 0.08 and 0.23 at the two strengths tested.
+- **The regional what-if can take a physically identified regional
+  contribution.** A network factor model works on de-weathered anomalies, so
+  the level of regional transport is not identified from it. A source-receptor
+  inversion does identify it: back-trajectory footprints times fitted regional
+  emissions.
+
+  `nm.regional_contribution_from_inversion(inv, site, local_regions=...)`
+  turns an `invert_multisite_footprints` result into the site's regional
+  contribution, level and fluctuation together. The background is added only
+  if asked for. `MultisiteWorldModel.regional_what_if(..., regional_contribution=...)`
+  removes it without adding the factor model's anomaly on top, and
+  `attrs["removes"]` is `"transport_contribution"`.
+
+  On a synthetic three-site network built from footprints, the true regional
+  mean at one site was 3.52. The anomaly-only default removed 0.00, and
+  `"network_floor"` removed 8.28, since it folds in background and local
+  sources. The inversion removed 3.52, with its counterfactual within 0.01
+  RMSE of the true one.
+- **Zero-shot `deweather` redraws the weather just before each block as well
+  (`burn_in`, default 24 h or `context_length / 4`).** A concentration that
+  responds to accumulated weather, such as a stagnation build-up, starts each
+  block from the state the real recent weather left, and the estimand needs
+  that recent weather counterfactual too. The context now ends `burn_in`
+  hours early. Those hours are forecast under the redrawn weather and then
+  dropped.
+
+  On a synthetic series that responds to a 12 h moving average of its driver
+  (`chronos-3-small`), the hourly RMSE after the head falls from 4.99 to 2.18,
+  and the 30-day error's spread from 1.17 to 0.50. With an instantaneous
+  response the longer horizon costs about 2% of hourly RMSE.
+
+  `burn_in=0` restores the former behaviour. The docstring also states that a
+  backcast head is poorer where the response has memory, because reversal
+  turns lags into leads: its RMSE was twice the forward part's there, though
+  still below copying the observations.
+- **The world model's met response can vary with the season
+  (`WorldModelConfig(met_season="auto")`).** An additive latent model writes the
+  weather's effect as `g(W)`, but the effect is often seasonal: a shallow winter
+  boundary layer traps more than a summer one. A fixed `g(W)` cannot represent
+  that, so the fit split the difference between the calendar term and the
+  residual. On a two-year synthetic record whose boundary-layer exponent is 50%
+  larger in winter, the monthly normalised series was off by 34% of the
+  monthly weather effect, and only 80% of the emissions' own seasonality was
+  kept.
+
+  The met design now gains `B cos(tau)` and `B sin(tau)` terms, with `tau` the
+  annual phase. `"auto"` switches them on when the record spans at least 180
+  days and they cut the out-of-fold unexplained variance by more than 0.005;
+  `"on"` and `"off"` force the choice. On the same record the error falls to
+  13% and the kept seasonality rises to 99%. Where there is no interaction the
+  choice stays off, and the fit is unchanged.
+
+  `normalise`, both `decompose` methods, ALE and permutation importance
+  integrate the record's weather at each row's own phase. `fit_metadata_`
+  records `met_season` and the two variances it was chosen on.
+- **The separability audit sees a seasonal met response.**
+  `separability_gain["mean_rc_season_latent"]` is the out-of-fold share of
+  latent residual variance that met x season products explain beyond met
+  alone. The linear RC cannot see such a residual, because the product is
+  uncorrelated with met itself: on the record above it scored 0.000 while the
+  new score was 0.115. The rollout certificate now also requires this score to
+  be at most 0.02, and reports it as `latent_rc_season`.
+- **Zero-shot counterfactuals can roll out Monte-Carlo paths.**
+  `ChronosEstimator.counterfactual(rollout="paths", n_paths=16)` extends each
+  path by a draw from its own predictive law and reads every block's band from
+  the mixture over paths. The default `rollout="median"` feeds back the median
+  path, so its later bands leave out the earlier blocks' uncertainty.
+- **`calibrate_quantiles(tails="separate")`** fits each band edge as a
+  one-sided conformal quantile (CQR-style), so a skewed record's two tails each
+  get their own coverage. A level the hold-out cannot certify, where
+  `ceil((n+1)*level) > n`, is now named in `calibration.warnings` instead of
+  being silently capped at the largest error.
+- **`MultisiteWorldModel.regional_what_if(regional_level=...)`.** The regional
+  component is a zero-mean anomaly, so the what-if removed only the
+  *fluctuations* of regional transport, and its difference averaged to zero
+  whatever the site's actual regional load. A level can now be supplied: a
+  number, a Series, or `"network_floor"`, the urban-increment floor across the
+  network. `attrs["removes"]` records which was removed.
+- **`SeparableWorldModel.shortfall(Y)`** returns the below-background deficit
+  that the latent coordinates cannot hold. Paired `normalise` and
+  `counterfactual_rollout` carry it additively, so an hour below background is
+  no longer raised to background: `decode(encode(y)) + shortfall(y) == y`.
+  `normalise(...).metadata["below_background_fraction"]` reports how many
+  hours this affects.
+- **Exact world-model mean under `mix_then_warp` for several species.**
+  Decoding is linear in the warped coordinates, so the mean needs only
+  marginals. `method="auto"` now integrates it exactly, and falls back to
+  Monte Carlo only when quantiles are requested.
 - **First-principles remedies for bidirectional temperature over-adjustment (Trap 1) and
   covariate measurement-error attenuation (Trap 3) across Python, CLI, MCP, Qt GUI and
   the macOS native app.**
@@ -802,6 +947,508 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`pre_trend_test` gives an `sdid` fit a note, not a parallel-trends
+  verdict.** `sdid` does not assume a flat pre-period gap. Its unit weights
+  are shrunk towards uniform, and its level is set by time weights on the
+  periods whose donor outcomes match the post period's, so a gap that
+  wanders through the early pre period does not bias it.
+  - On AR(0.7) null panels 0.25 of `sdid` fits had a significant slope, and
+    they had no larger ATT error: mean squared 0.32 against 0.38 unflagged.
+    The slope carried forward explained none of it (R² 0.00).
+  - Testing only the stretch the time weights cover did no better: 0.41
+    against 0.36.
+  - `sdid`'s own placebo in time read the error's size. With the cutoff moved
+    `n_post` periods earlier, the fake-ATT RMSE was 0.67 against the ATT's
+    0.60. On the bundled NO2 panel's placebo sites it was 1.43-1.94 against
+    1.51-1.90, where the sites with the largest fake effects had 1.4-2.5
+    times the mean squared error of the rest.
+  - An `sdid` result (recognised by its `time_weights`, or `backend="sdid"`)
+    keeps the slope, p-value and drift, with a verdict reading "note: sdid
+    does not assume a flat pre-period gap ... judge sdid by Placebo in time".
+    `scm_diagnostics` now passes the whole result, so the note reaches the
+    SCM Studio. The native bridge forwards a `backend` field.
+- **`honest_did_bounds` takes the ATT's error from both periods, with t
+  critical values.** Its standard error was Newey-West on the post-period
+  mean alone, with normal critical values. That is the construction
+  `conformal_effect_interval` dropped for covering 0.59-0.68: it misses the
+  pre-period level error that every post-period effect inherits, and its
+  bandwidth under-reads persistent noise. The default now uses
+  `conformal_effect_interval`'s error:
+  - the post-period noise and the pre-period level error, each from its
+    equal-weighted cosine long-run variance;
+  - held-out pre-period effects where the result has them;
+  - Welch-Satterthwaite degrees of freedom, with the Imbens-Manski critical
+    values taken from `t_dof`.
+  - Under `smoothness`, which carries the pre-period line forward, the error
+    also adds that slope's low-frequency error times the distance carried.
+  - At `M = 0` the bound is now exactly `conformal_effect_interval`'s
+    interval. Coverage of the truth on null panels, old -> new:
+    - AR(0.7) factor panels (100), relative magnitude: `scm` 0.58 -> 0.83,
+      `ascm` 0.65 -> 0.80, `sdid` 0.40 -> 0.73;
+    - the same panels, smoothness: `scm` 0.53 -> 0.88, `ascm` 0.58 -> 0.88,
+      `sdid` 0.36 -> 0.73;
+    - the bundled NO2 panel, each site a placebo unit under `scm`: 0.39 ->
+      0.85 deweathered and 0.62 -> 0.92 observed.
+  - The rest of the shortfall from 0.95 is the donor weights' own error,
+    which only a refit of the panel sees (`conformal_inference`,
+    `uncertainty_bands`).
+  - A given `se` keeps normal critical values. `maxlags` (CLI `--maxlags`)
+    asks for the former Newey-West error with that many lags.
+- **`pre_trend_test` allows for autocorrelated residuals
+  (`se_type="lowfreq"`, the new default).** The gap between a unit and its
+  synthetic persists from one period to the next, and the classical slope
+  standard error treats it as independent. On trend-free AR(1) gaps of 27
+  points, a 5 % test called a trend 0.25 of the time at phi = 0.5, 0.41 at
+  0.7 and 0.63 at 0.9; Newey-West (`se_type="hac"`) 0.21, 0.32 and 0.52. The
+  SCM Studio shows that verdict in red ("significant pre-trend").
+  - The slope's standard error is now read off the residuals' projections on
+    `q = floor(0.4 n^(2/3))` cosines orthogonalised against the constant and
+    the trend, and the t statistic is referred to `t_q` (Mueller & Watson
+    2008; Lazarus, Lewis, Stock & Watson 2018). Its size on 27 points was
+    0.072, 0.086 and 0.19 at phi = 0.5, 0.7 and 0.9; on 365 points 0.055,
+    0.064 and 0.117. `normet.core.hac.low_frequency_slope` computes it, and
+    `PreTrend.dof` records `q`.
+  - Its power against a drift of one residual standard deviation across 27
+    points was 0.15 at phi = 0.7. Part of OLS's 0.53 there is its false
+    alarms; 27 persistent points cannot tell a gentle trend from persistence.
+  - On fitted synthetic controls the false alarms fell from 0.27 to 0.00 for
+    `scm`, 0.08 to 0.00 for `ascm` and 0.63 to 0.28 for `sdid` on AR(0.7)
+    null panels. On the bundled NO2 panel, with each site a placebo unit,
+    `sdid` went from 0.17-0.27 to 0.03-0.08 and `scm` from 0.06-0.12 to
+    0.04-0.08.
+  - An equal-weighted cosine estimate of the slope score's long-run variance
+    was tried first. It rejected 0.11 of white-noise series of 27 points.
+  - The drift ratio is tested the same way. That is the RMS gap of the pre
+    period's last third over its first two thirds. The verdict's "fit
+    deteriorates toward the cutoff" caution needed a ratio above 1.25, which
+    flagged 0.22 of trend-free white-noise gaps of 27 points and 0.27 at
+    phi = 0.7. The ratio is now compared with its distribution in 500 AR(1)
+    series as persistent as the gap. The lag-1 autocorrelation is
+    Kendall-corrected and the seed fixed. The caution needs `p_drift < alpha`,
+    and `PreTrend.p_drift` carries it. It flagged 0.03-0.05 at every length
+    and persistence tried. Against a last third 1.5 times as variable, it
+    caught 0.23 of 27-point gaps at phi = 0.7 and 0.93 of 365-point ones. The
+    fixed ratio caught 0.64 and 0.91, much of it false alarms.
+  - MY1's pre-trend line in the ULEZ design goes from "caution: the
+    pre-period fit deteriorates toward the cutoff (p=0.524, drift=1.40)" to
+    "ok: no significant pre-trend (p=0.758, drift=1.40)".
+- **`ascm` de-means by default (`demean=True`).** Each unit's pre-period path
+  is taken about its own mean, and the treated unit's level is carried as an
+  intercept, the de-meaned ASCM of Ben-Michael, Feller and Rothstein (2021).
+  Simplex weights alone cannot reach a treated unit whose level lies outside
+  the donors', and the raw fit's estimate moved when a constant was added to
+  the treated unit; the de-meaned one does not. `demean=False` keeps the raw
+  fit.
+  - Placebo backtest on the bundled monthly NO2 panel (each non-London site
+    treated in turn, 2019-04 cutoff, true effect zero). ATT RMSE:
+    - as observed: 1.84 -> 1.67 deweathered, 1.82 -> 1.85 observed, and
+      1.77 -> 1.54 with 39 pre-period months;
+    - with 20 ug/m3 added to the treated unit: 2.79 -> 1.67, 2.99 -> 1.85
+      and 2.60 -> 1.54, all beyond noise;
+    - scaled by 1.5 or 2, as MY1 is to a typical traffic site: lower on 5 of
+      6 designs, beyond noise with 39 pre-period months (3.05 -> 2.53 and
+      4.04 -> 3.49).
+  - It was never worse beyond noise. On synthetic factor panels the error
+    fell where the treated unit's level or loadings lay outside the donors'
+    range (0.84 -> 0.47, 2.34 -> 1.55) and held inside it (0.48 -> 0.47).
+  - `conformal_inference`, whose default backend is `ascm`, rejected the
+    truth at 0.050 and covered 0.950 on 60 null factor panels (raw 0.033 and
+    0.967), at the same width. With the treated unit's level above every
+    donor's, the raw interval had been 2.6 times as wide.
+  - In the ULEZ design, `ascm`'s ATT for MY1 moves from -12.46 to
+    -21.25 ug/m3, and its pre-period R² from -0.58 to 0.13.
+  - The same option was tried on the `scm` backend and left out. Its
+    cross-sectional ridge already learns how a unit's level carries forward;
+    NO2 falls in proportion to its level, and forcing that coefficient to 1
+    raised the ordinary placebo error on all three designs (beyond noise with
+    39 pre-period months).
+- **The `scm` backend predicts its pre period from held-out blocks
+  (`pre_fit="held_out"`, the new default), with a ridge grid scaled to the
+  data.** At each period a ridge regression across the donors predicts the
+  outcome from their pre-period path. A pre-period period's own value was one
+  of those features, and with more donors than pre-period rows the ridge
+  copied it. On the bundled monthly NO2 panel (about 100 donors, 27
+  pre-period months) the pre-period RMSE was 0.002-0.006 ug/m3 against 1.9-3.0
+  after the cutoff. Every check that reads the pre-period fit passed
+  whatever the fit: noise unrelated to the donors fitted the ULEZ design with
+  R² 1.00 from 53 donors. Those checks are `pre_r2`, the shuffled-series
+  check, RMSPE ratios and `pre_trend_test`.
+  - Each block of the pre period, about a quarter of the post period long, is
+    now predicted from the other blocks' columns, as the post period is
+    predicted from columns it is not among. `pre_fit="in_sample"` predicts every
+    period from all pre-period columns; with `alphas` from 0.1 to 10 it is the
+    former fit. `conformal_inference` refits `scm` in sample: its test needs a
+    fit that treats every period alike.
+  - The default `alphas` is `s_max**2 * geomspace(1e-3, 1e2, 26)`, where
+    `s_max` is the largest singular value of the centred donor features. The
+    former grid of 0.1 to 10 was in outcome units: it sat at its floor before
+    the cutoff and mostly at its ceiling after it. The new grid makes the fit
+    scale-equivariant.
+  - The grid's floor is `ascm`'s. The penalty is chosen at each period by the
+    donors' leave-one-out error, which measures interpolation, and the
+    treated unit is then often predicted by extrapolation. On a floor of
+    `1e-6 * s_max**2` (near least squares), 13 % of the rows predicted out
+    of sample took the floor on the deweathered design. MY1, which is above
+    every donor, overshot by 35 ug/m3 in one held-out block. The raised floor
+    took that to 13. It lowered the placebo ATT RMSE on all three designs
+    below, and changed nothing on synthetic factor panels. Three other rules
+    did no better: one penalty for the whole fit, a one-SE rule, and a
+    penalty chosen by the treated unit's held-out error.
+  - Placebo backtest on that panel, each non-London site in turn treated with
+    a 2019-04 cutoff (true effect zero; 78-102 sites per design). ATT RMSE:
+    1.94 -> 1.75 on deweathered NO2, 2.31 -> 1.66 on observed NO2 (the only
+    change beyond noise) and 1.61 -> 1.58 with 39 pre-period months. The
+    pre-period RMSE went to 0.6-1.5 (0.4-0.7 in sample on the new grid). Most
+    of the ATT's change comes from the grid; the blocks make the pre-period
+    fit a check.
+  - Noise in MY1's place on the ULEZ design fits with a median R² of -0.22
+    from 5 donors, -0.10 from 20 and -0.07 from 53 (10 draws each). The
+    former fit gave 0.08, 0.77 and 1.00.
+  - Blocks as long as the post period were tried first. Two blocks split the
+    pre period in halves, each with its own ridge fit and its own level, and
+    `pre_trend_test` read the step as a trend. It did so on 16 % of clean toy
+    panels (3 % in sample) and 48 % of AR(0.7) daily panels (25 %). With a
+    quarter of the post period the rates were 8 % and 27 %, and 7 % with HAC
+    errors (5 % in sample). Shorter blocks let a block's neighbours carry its
+    slow error: with AR(0.95) noise the pre-period RMSE was 0.93 against 1.23
+    after the cutoff (1.05 with the longer blocks, 0.81 in sample). The ATT
+    did not change with the block length.
+  - MY1 in the ULEZ design lies above every donor, and the honest fit shows
+    it. Pre-period R² was 0.999 and is now -0.01. The ATT was -18.14 ug/m3,
+    the paper's figure, and is now -12.37. Notebook 03 prints both.
+- **`mlscm` fits a linear donor base and trains its learner on what the base
+  leaves (`base="simplex"`, the new default).** A tree learner cannot
+  extrapolate: where the donors leave the range they held before the cutoff,
+  its prediction stays flat. The base, an intercept plus simplex donor weights
+  as in synthetic control, carries the donors' common path there, and the
+  learner adds the departures from it. `base=None` trains the learner on the
+  treated unit's outcome itself, as before.
+  - ATT RMSE on null panels (60 each): on linear panels `scm` 0.30, learner
+    alone 0.63, with the base 0.31; where the treated unit is a strongly
+    nonlinear function of a donor combination, `scm` 1.08, learner alone 0.37,
+    with the base 0.55. Neither wins everywhere, and held-out pre-period error
+    (by blocks or forward chaining) picked the base on 78-82 % of the
+    nonlinear panels too, so it cannot choose. The base is the default because
+    its worst case is smaller. On 100 linear panels it took the ATT's RMSE
+    from 0.57 to 0.30.
+  - The held-out effects of `pre_holdout=True` refit base and learner without
+    each block. Their RMSE was 1.17, against 1.16 after the cutoff and 0.63
+    in sample. `conformal_effect_interval` with them covered 0.88 (0.80 with
+    the in-sample effects); the bands covered 0.944 pointwise and 0.967 for
+    the ATT by jackknife (60 panels), 0.933 for the ATT by bootstrap
+    (B = 40). `conformal_inference`'s
+    test rejected a true null at 0.05 with either base (120 panels).
+- **`conformal_inference` calibrates its p-values to the residuals' persistence.**
+  The circular permutation test is exact for circularly stationary residuals.
+  On persistent ones over a short record it rejects a true null too often: for
+  AR(1) noise on 365 periods with 91 after the cutoff, 0.073 at phi = 0.95 and
+  0.097 at phi = 0.98, against 0.052 at phi = 0.7 (10,000 series each).
+  - With `calibrate=True` (the default), an AR(p) sieve (p by BIC) is fitted
+    to the residuals refitted at the point estimate. `n_calib` series (1000)
+    are simulated from it with the residuals' gaps, and each p-value becomes
+    the share of their circular p-values at or below it: a calibrated
+    bootstrap (Beran 1988). The interval and `p_value` use it. It costs no
+    refit. The circular test is valid as the record grows, so the calibration
+    fades out there.
+  - The result adds `p_value_raw`, `calibration` (the AR coefficients and
+    `level`, the raw p-value at which the test now rejects) and a
+    `p_value_raw` column in `grid`. Circular permutations only. With `n_perm`
+    below the number of periods, each batch of simulated series draws its own
+    random subset of shifts, as the test's validity rests on the subset being
+    random.
+  - Coverage on null panels (300 per setting), raw -> calibrated: at
+    phi = 0.95 on 365 periods `ascm` 0.920 -> 0.943 and `sdid` 0.933 -> 0.950,
+    with intervals 3-4 % wider; at phi = 0.7 on 730 periods `ascm` 0.960 ->
+    0.963, `sdid` 0.950 -> 0.953, `scm` 0.970 and `mcnnm` 0.953 (0.973 and
+    0.957 raw), with widths about 1.5 % larger.
+  - Prewhitening the residuals was tried and dropped. Its AR estimate is
+    biased low on short records, so it corrected only part of the size
+    (0.121 -> 0.077 at phi = 0.98 on 200 periods) and cost 20-30 % of power
+    everywhere.
+- **`uncertainty_bands` takes the ATT's level term from held-out pre-period
+  effects on every standard backend.** The ATT interval adds the refits'
+  spread to two noise parts, the post-period noise and the level calibration.
+  The level part came from the in-sample pre-period residuals. An in-sample
+  fit absorbs the persistent part of the error, the weights' error times the
+  donors' drift, and the jackknife misses it where the weights are sparse:
+  dropping a donor whose weight is zero changes nothing.
+  - On `scm`, `ascm`, `sdid`, `abadie`, `did` and `robust`, each block of the
+    treated unit's pre-period record, about as long as the post period, is
+    dropped and the backend refitted without it. The refit predicts the block
+    as it predicts the post period, and those effects set the level term. The
+    cost is one refit per block, about `n_pre / n_post` blocks.
+    `pre_holdout=False` skips them; it no longer reaches the backend except on
+    `mcnnm` and `mlscm`, which hold out natively.
+  - Jackknife ATT coverage on null panels (200 per backend, 60 for `abadie`),
+    before -> after: `scm` 0.925 -> 0.945, `ascm` 0.94 -> 0.965, `sdid`
+    0.95 -> 0.96, `robust` 0.92 -> 0.94, `abadie` 0.933 -> 0.967, `did`
+    0.77 -> 0.84 (its parallel trends do not hold there). By bootstrap
+    (B = 60, 100 panels): 0.94 / 0.93 / 0.97 on `scm` / `ascm` / `sdid`.
+  - The pointwise bands of these backends are unchanged. Their refits'
+    spread follows the error over time, which a flat held-out term would
+    lose: on `abadie`, held-out effects alone covered 0.935 pointwise,
+    against 0.961.
+  - `treated` carries the held-out effects as `effect_holdout`. Passed to
+    `conformal_effect_interval`, they raised its coverage from 0.86 / 0.855 /
+    0.80 to 0.895 / 0.87 / 0.82 on `scm` / `ascm` / `sdid`.
+  - Held-out blocks are now near-equal, at least two, with no short tail
+    (548 pre-period rows over a 182-row post period: 183 / 183 / 182, not
+    182 / 182 / 182 / 2). `mcnnm` and `mlscm` use the same split.
+- **`mlscm` takes its out-of-sample error from held-out pre-period effects, and
+  held-out bands add no refit spread.** `mlscm` trains its learner on the
+  treated unit's pre-period outcomes and fits them closely. On null panels the
+  in-sample pre-period RMSE was 0.40 (0.04-0.65), against 1.27 after the
+  cutoff, so its in-sample residuals understated the error variance about
+  tenfold.
+  - `mlscm(pre_holdout=True)` adds an `effect_holdout` column, as
+    `scm_mcnnm(pre_holdout=True)` does. Each pre-period block, as long as the
+    post period, is predicted by a model trained without it. Its RMSE was 1.51,
+    a slight overstatement.
+  - `uncertainty_bands` asks for it on `mlscm` as on `mcnnm`, for the base fit
+    only. A `pre_holdout` passed in no longer reaches the refits, which do not
+    use it.
+  - Held-out errors are out of sample, as the post period's are, so they hold
+    the fit's own error at a new time as well as the treated unit's shock. The
+    pointwise half-width is now that term alone. Adding the refits' spread
+    counted the fit's error twice: on `mlscm` the bands covered 0.98 and were
+    30 % wider than needed. Pointwise coverage is now 0.95 on `mlscm` (0.92
+    before, by jackknife; 60 panels) and 0.97 on `mcnnm` (120 panels), by
+    either method. The ATT keeps the refits' spread, which the held-out term
+    does not replace. On `mlscm` it covered 0.98 by jackknife and 0.92 by
+    bootstrap.
+  - `conformal_effect_interval` on `mlscm` results with `effect_holdout`
+    covered 0.90, against 0.76 (100 panels).
+  - `mlscm` has a docstring with the Notes its warning points to.
+- **`mcnnm` bands take the out-of-sample error from held-out pre-period
+  effects.** MC-NNM fits the treated unit's observed pre-period cells through
+  its low-rank term. On null panels the in-sample pre-period RMSE was 0.71,
+  against 1.12 after the cutoff; the other backends sit at a ratio of
+  0.99-1.15. So the bands' out-of-sample term, the pre-period residual mean
+  square with an `n / (n - k)` correction, was about 2.4 times too small in
+  variance, and the jackknife bands covered 0.82 of the post-cutoff points.
+  - `scm_mcnnm(pre_holdout=True)` adds an `effect_holdout` column. It holds the
+    treated unit's pre-period effects, each predicted at the fitted `lam` with
+    its block hidden; a block is as long as the post period.
+  - `uncertainty_bands` asks for it on `mcnnm` and takes the out-of-sample term
+    from it, with no degrees-of-freedom correction. Pointwise coverage is now
+    0.97 by jackknife and 0.97 by bootstrap (60 panels).
+  - `conformal_effect_interval` uses `effect_holdout` for its pre-period part
+    when the frame has one.
+  - On `mcnnm` the ATT error is mostly a persistent prediction error: the
+    loadings' error times the factors over the post period. It was 0.22 in
+    variance, against 0.07 for the noise terms. Bootstrap subsets of the donors
+    move the loadings enough to see it, and the ATT interval covers 0.97. The
+    jackknife barely moves them, and its interval rose only from 0.68 to 0.78.
+    The docstring sends `mcnnm`'s ATT to the bootstrap or to
+    `conformal_inference` (0.96).
+- **`conformal_inference` on `mcnnm` refits MC-NNM's model as gsynth does, and
+  reports the hull of the accepted set.**
+  - **Refit.** Each refit called `scm_mcnnm`, which chose `lam` again by CV.
+    With the treated path observed, the CV `lam` sat below every singular
+    value of the noise. The treated column's residual was then `lam * (U V')`,
+    a shrinkage remnant, not the unit's noise. In-sample it was 0.55 of the
+    noise, and the test rejected a true null at a rate of 0.093. The refit is
+    now MC-NNM's model, two-way fixed effects plus a low-rank term, fitted as
+    in gsynth (Xu 2017). The donors' time effect and leading factors are
+    estimated from the donors alone, with the rank cut at the noise floor
+    (Gavish & Donoho 2014), and the treated path is regressed on them. On
+    null panels (300 per setting) it covers 0.95-0.96 at phi = 0.3 / 0.7 /
+    0.9, with intervals as wide as `scm`'s and `sdid`'s. A rank-k refit of the
+    whole panel was rejected: the treated column turns a factor towards any
+    shift imposed on it, and its intervals were 9-19 noise standard
+    deviations wide on persistent or short panels. Leaving out the donors'
+    time effect was rejected too, at 0.095 at phi = 0.3. New helpers
+    `causal.variants._lowrank_fe_fit` and `_donor_factor_basis`. Missing
+    donor cells are filled by hard impute at the noise-floor rank.
+  - **Interval.** The interval is the hull of the accepted set. Before, it was
+    the run of accepted grid points that held the point estimate, so a gap
+    could cut off a value the test accepted. Gaps come from p-values stepping
+    around alpha near the edges. `ci_connected` still flags them.
+  - **Other backends.** `robust` (0.037), `mlscm` (0.05, 60 panels) and
+    `abadie` (0.048, 400 panels) reject at about the nominal rate. `did` rejects at
+    0.11 on panels whose units load differently on common factors, because its
+    model assumes parallel trends. The docstring says so.
+- **`conformal_inference` on `sdid` refits without sdid's ridge, and its
+  interval always holds an unrejected null.**
+  - **Refit.** The `sdid` refit was the intercept-plus-simplex fit under sdid's
+    ridge `T * zeta_omega**2`. That ridge grows with the record as the
+    residual sum does, so the refit never reached the donor combination. It
+    left part of the factor path in the residuals that the test permutes.
+    On null panels with AR(1) noise and persistent factors (300 per setting),
+    the nominal 95 % interval covered 0.89 / 0.91 / 0.93 at phi = 0.3 / 0.7 /
+    0.9. Refitted without the ridge it covers 0.93 / 0.95 / 0.96, and it is
+    29 % / 7 % narrower at phi = 0.3 / 0.7 (6 % wider at phi = 0.9).
+    `zeta_omega` and `zeta_lambda` still shape the point estimate. `scm` and
+    `ascm` cover 0.97 and 0.96 on the same panels.
+  - **Interval.** The tested `null_effect` is now a grid point whenever it
+    lies inside the grid, so the interval holds it exactly when `p_value`
+    does not reject it. Before, a near-exact fit could accept a set narrower
+    than the grid step, and the interval collapsed onto a grid point that
+    excluded the null even with `p_value` 0.51.
+- **SCM bands count the treated unit's own shock, and there is an ATT interval
+  that covers.** The setting is null panels with AR(1) noise (phi = 0.7),
+  persistent common factors and 20 donors, 100 per backend, at nominal 95 %.
+  - **Bands.** The jackknife and bootstrap bands of `uncertainty_bands`
+    covered only 0.48-0.61 and 0.42-0.55 of the post-cutoff points. A refit
+    of the donors measures the weights' error. It cannot see the treated
+    unit's shock at each time, which is the second error of a synthetic
+    control's effect (Cattaneo, Feng & Titiunik 2021).
+    `out_of_sample=True`, the new default, adds that shock's variance in
+    quadrature: the pre-cutoff residual mean square, corrected for the fit's
+    degrees of freedom, plus the level-calibration error. Coverage is now
+    0.95-0.97. `out_of_sample=False` gives the former bands.
+  - **ATT interval from the bands.** `uncertainty_bands` also returns
+    `att`, `att_se`, `att_low`, `att_high`, `att_p_value` and
+    `out_of_sample_sd`. The ATT interval covers 0.88-0.94; the refits
+    undercount the weights' error of a sparse simplex fit.
+  - **`conformal_effect_interval`.** Despite its name, this was a
+    Newey-West t interval on the post period alone, and covered 0.59-0.68. It
+    now adds the error of the level calibrated on the pre period, and
+    estimates both variances by the equal-weighted cosine estimator (new
+    `core.hac.ewc_lrv`, Lazarus, Lewis, Stock & Watson 2018). It refers them
+    to Student t with Welch-Satterthwaite degrees of freedom, and covers
+    0.83-0.87. It reads only the effect path, so it cannot see the weights'
+    error; its docstring says so and points to the two intervals that can.
+    `n_perm`, `circular` and `random_state` no longer change the interval.
+  - **GUI.** The *Conformal interval* button now runs the refitting
+    `conformal_inference` (0.95-0.97), as its label and tooltip always said.
+    The Bayesian backend is too slow to refit; for it the button shows the
+    effect-path interval, labelled "HAC". The bands tab reports the ATT
+    interval and its p-value.
+- **`dml_normalise` partials the time term on the weather (Robinson 1988).**
+  The model is `y = m(t) + g(W) + e`. Before, `m` was fitted to `y` on time
+  alone and then refitted on `y - g`, so it absorbed the seasonal mean of the
+  weather effect.
+
+  On two-year synthetic records with seasonal weather, the monthly normalised
+  series kept 30%, 65% and 40% of the monthly weather effect, for emission
+  seasonality in phase, in anti-phase and absent. More than half the time
+  that was worse than the plain LightGBM path.
+
+  The new `partialling="robinson"` default residualises `y` and the time basis
+  on the weather, with one cross-fitted multi-output ExtraTrees on interleaved
+  14-day blocks. It then regresses residual on residual, and keeps those
+  coefficients instead of refitting them. The same records now give 28%, 34%
+  and 36%, and the emission seasonality kept moves from 1.14 / 0.73 to
+  0.89 / 1.09. The run time is unchanged. `partialling="time"` restores the
+  former fit.
+
+  Along the way: re-centring the time term per fold would give each fold's
+  model its own intercept, which shows up as seasonal steps, so it is not
+  re-centred.
+- **`trend()`'s block bootstrap lengthens its block to fit the residuals'
+  persistence.** The default length was `3 n^(1/3)` (or a week for sub-daily
+  records), a rule in `n` alone: 31 days on three years of daily means,
+  whatever the dependence.
+
+  On such records with AR(1) residuals, the nominal 95% interval of the slope
+  covered 94%, 88% and 70% at daily phi = 0.5, 0.89 and 0.97 (correlation times
+  of 1.4, 8.6 and 33 days). The block is now the longer of that rule and the
+  Politis & White (2004) automatic length, estimated from the detrended
+  residuals with the lag search extended to `n / 5`. Coverage becomes 94%, 91%
+  and 84%. The notes record both lengths.
+
+  The classical Theil-Sen interval, which assumes independent errors, covered
+  73%, 33% and 14% on the same records. Read the bootstrap interval whenever
+  the AR(1) check fires, as the notes already say.
+
+  `detect_trend_breaks` uses the same longer block, with the Politis-White
+  length estimated from the segmented fit's residuals. On three daily years
+  with no break, the n-rule had declared a significant break in 10% of
+  replicates at an 8.6-day correlation time and 55% at 33 days. The new block
+  cuts these to 7% and 18%, while a real +2/yr slope change is still found
+  88% of the time (90% before).
+
+  One line's residuals would have controlled the size better (3% at 33 days),
+  but they read a real break as persistence. On a 50 -> 120 -> 130 staircase
+  they stretched the block to n/3 and hid both breaks.
+
+  Found by checking trend intervals on a world-model de-weathered series. The
+  model's own error was negligible there (the de-weathered slope matched the
+  true de-weathered series'), and all of the under-coverage came from the
+  trend interval.
+- **`jepa_scm` inference no longer understates its uncertainty.** The ATT is a
+  post-cutoff mean of the gap minus a pre-cutoff mean, because the level shift
+  is fitted before the cutoff. `att_hac_se` counted only the post-cutoff part,
+  with a Newey-West bandwidth too short for strong persistence.
+
+  On a null synthetic panel whose gap is AR(1) with phi = 0.9 (30 replicates),
+  its nominal 95% interval covered 50% of them. It now adds the pre-cutoff
+  term and uses the Andrews bandwidth, which covers 80%.
+
+  `inference="conformal"` (the default) also runs Chernozhukov, Wuethrich and
+  Zhu's refitting conformal inference and reports `att_ci_low`, `att_ci_high`
+  and `att_p_value`. It covered 87%, rejecting 13% at the nominal 5%, for about
+  `conformal_grid_points` extra fits. `run_scm(scm_backend="jepa")` and the GUI
+  keep the fast `inference="hac"`, since they do not show the interval.
+
+  `conformal_inference` keeps an intraday cutoff instead of moving it to
+  midnight in every refit.
+- **Zero-shot `deweather` keeps the context's real meteorology.** Each resample
+  used to redraw the *context's* meteorology as well as the block's. A
+  zero-shot Chronos learns the met effect from the `(y, met)` pairs in its
+  context, so the redraw hid that effect, and the model fell back to
+  extrapolating the observed history.
+
+  On an additive synthetic series (`chronos-3-small`), the output kept a
+  correlation of 0.58 with the driver and an RMSE of 10.4 against the known
+  de-weathered truth. Redrawing only the block's meteorology gives 0.04 and
+  4.4. That is now the default: `intervene="future_only"`. The old behaviour
+  is `intervene="past_future"`.
+
+  Two further defaults change:
+
+  - The first `context_length` rows are backcast on the time-reversed record
+    (`head="backcast"`) instead of being copied from the observations.
+    On the same series the backcast head scores 0.01 and 4.3. It costs
+    `ceil(context_length / prediction_length)` extra blocks. `head="observed"`
+    restores the copy, and `attrs["seeded_rows"]` says how many rows were
+    copied. The GUI, CLI and `do_all` read that count instead
+    of assuming the head is seeded.
+  - `normalised` is the mean over the weather draws (`point_estimate="mean"`),
+    integrated from each draw's quantile grid with exponential tails, so it
+    estimates the same `E_W'[E[Y|W']]` as the ML backends. The new `dew_mean`
+    column holds it. Before, `normalised` was the average of the draws'
+    medians, which for a lognormal level is 8-27% low.
+
+  `dew_pNN` are now quantiles of the weather mixture, rather than averages of
+  the draws' quantiles, which come out narrower.
+- **ICN's `paired_mode="auto"` no longer resolves to `ratio`.** It resolves to
+  `log_ratio` for a non-negative anchor and to `additive` otherwise. `ratio`
+  divides by the factual forecast and diverges as that forecast nears zero.
+  On the additive synthetic series the paired RMSE falls from 8.7 to 4.7,
+  against 4.7 for the level estimate in the same run.
+- **`point_estimate="quantile_mean"` (ICN) adds the tails beyond the quantile
+  grid.** The integral used to stop at the outer knots, which gives a
+  truncated mean: -10% for a lognormal with sigma 0.8 on the default 0.05-0.95
+  grid. The tails are now extended exponentially from the outer knot slopes.
+  The remaining error is -1.8% on that grid and under 0.6% on Chronos-2's
+  0.01-0.99 grid.
+- **World-model rollout bands replace the disturbance rather than add to it.**
+  `counterfactual_rollout(n_boot=...)` drew its block-bootstrap residuals on
+  top of a state that already held the realised disturbance
+  (`disturbance_scale=1`). A nominal 80% band in the no-change scenario
+  covered 100% of the record. The band is now the predictive band for a
+  fresh disturbance under the scenario's weather (83%). Under the AR(1)
+  carry-over, it is shrunk to the conditional scale `sqrt(1 - phi^(2k))`.
+- **World-model `species_scale` scales the excess over background in physical
+  space.** It used to be a latent shift taken at the fitted values, which is
+  exact only in log coordinates. Halving a multiplicative series came out 34%
+  off at `gamma=1`, with negative concentrations, and 14% off at `gamma=0.5`.
+  The new scaling is exact for every gamma.
+- **`jepa_scm` fits its weights to the de-weathered outcome.** It used to fit
+  them to standardised latent features, which carry no outcome units or
+  amplitudes. `weights="outcome"` (the default) fits a demeaned simplex
+  control to the pre-cutoff outcome, with the latent ranking used only to
+  choose donors. `weights="latent"` keeps the former fit.
+
+  Two more changes in the same function:
+
+  - Missing outcome hours stay missing. They were filled forward, which turned
+    a post-cutoff gap into a constant run counted in the ATT.
+  - A placebo-in-space p-value is added (`placebo_p_value`,
+    `diagnostics["placebo"]`). `donor_table["weight"]` now holds the weights
+    actually used, and `latent_weight` keeps the latent ones.
 - **`trend(..., seasonal_period=...)` reports the seasonal Kendall slope.** The
   seasonal test now comes with its own slope: the median of slopes between
   values in the same slot of the cycle, with the interval ranked by the
@@ -913,6 +1560,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`scm`, the default backend, takes a gap in the treated unit's pre-period
+  record.** Its weights were fitted on the pre-period rows where every donor
+  was observed, with no check on the treated unit. A gap there, as rows absent
+  or values NaN, put NaN into the fit's target, and the simplex solver raised
+  `ValueError: array must not contain infs or NaNs`. The other backends
+  already took such a gap. The fit now also leaves out the rows where the
+  treated unit is missing, and its synthetic stays defined there.
 - **FLAML-trained LightGBM models reach the Rust tree kernels.**
   `extract_tree_ensemble` chained `feature_names_in_ or ...`. On a numpy array
   that raises, the surrounding `except` swallowed it, and every model from the

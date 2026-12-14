@@ -72,14 +72,44 @@ def scm_ascm(
     donors: list[str] | None = None,
     *,
     pre_covariates: list[str] | None = None,
-    demean: bool = False,
+    demean: bool = True,
     ridge_lambda: float | None = None,
     lambda_grid: Sequence[float] | None = None,
     cv_folds: int = 5,
     one_se: bool = True,
     scm_l2_penalty: float = 0.0,
 ) -> dict[str, Any]:
-    """Ben-Michael, Feller & Rothstein (2021) Ridge Augmented SCM with time-blocked CV."""
+    """Ben-Michael, Feller & Rothstein (2021) Ridge Augmented SCM with time-blocked CV.
+
+    Parameters
+    ----------
+    demean : bool
+        Fit the weights and the ridge correction to each unit's pre-period path
+        about its own mean, and carry the treated unit's level as an intercept
+        (default; Ben-Michael et al.'s de-meaned ASCM). Simplex weights alone cannot
+        reach a treated unit whose level lies outside the donors'; with the
+        intercept the estimate does not change when a constant is added to the
+        treated unit. ``False`` fits the raw paths.
+
+    Notes
+    -----
+    ``demean=True`` became the default after a placebo backtest on the bundled
+    monthly NO2 panel. Each non-London site was treated in turn with a 2019-04
+    cutoff (true effect zero; 78-102 sites per design). The ATT RMSE went
+    1.84 -> 1.67 on deweathered NO2, 1.82 -> 1.85 on observed NO2 and
+    1.77 -> 1.54 with 39 pre-period months, none beyond noise.
+
+    Placebo units moved outside the donors' range:
+
+    - With 20 ug/m3 added it went 2.79 -> 1.67, 2.99 -> 1.85 and 2.60 -> 1.54.
+    - Scaled by 1.5 or 2 (as MY1 is to a typical traffic site) it fell on 5 of 6
+      designs, with 39 pre-period months beyond noise (3.05 -> 2.53, 4.04 -> 3.49).
+
+    It was never worse beyond noise. On 60 null factor panels the
+    ``conformal_inference`` test rejected the truth at 0.050, and its interval
+    covered 0.950 at the width of the raw fit (3.30). With the treated unit's
+    level above every donor's, the raw fit's interval was 2.6 times as wide.
+    """
     if float(scm_l2_penalty) < 0.0:
         raise ValueError(f"scm_l2_penalty must be non-negative, got {scm_l2_penalty}")
     if ridge_lambda is not None and float(ridge_lambda) < 0.0:

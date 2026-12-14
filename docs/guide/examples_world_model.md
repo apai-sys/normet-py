@@ -4,10 +4,10 @@
 
 | Entry point | What it adds |
 |---|---|
-| `nm.LatentJEPA` / `nm.fit_latent_jepa` | An action-conditioned latent dynamics model: patches of a target series are encoded, the meteorological patch predicts the next latent, and the innovation (the part the weather does not explain) is the anomaly score. `nm.detect_jepa_events` turns a score threshold into episodes. |
+| `nm.LatentJEPA` / `nm.fit_latent_jepa` | A linear latent state-space model, named after the joint-embedding predictive idea but with no learned encoder. Each patch is summarised by fixed spectral and lag statistics. The summaries are projected onto principal components. A ridge VARX predicts the next latent from the last one and the meteorology. The innovation, the part the weather does not explain, is the anomaly score. `nm.detect_jepa_events` turns a score threshold into episodes. |
 | `nm.SeparableWorldModel` / `nm.fit_world_model` | A de-weathering model whose latent state is split into a slowly varying emission coordinate and a meteorological action, with a monotone quantile-spline GAM mapping meteorology into that coordinate. `normalise` resamples weather in that space; `counterfactual_rollout` runs a trajectory-level what-if. |
 | `nm.MultisiteWorldModel` / `nm.fit_multisite_world_model` | Fits one `SeparableWorldModel` per station, then splits the de-weathered panel into a shared regional component and station-local residuals (`decompose`, `local_anomaly_scores`, `regional_what_if`). |
-| `nm.jepa_scm` | Synthetic control on JEPA latents: donors are ranked in weather-invariant latent space strictly before the cutoff, so a post-cutoff weather difference cannot pick the donor set. |
+| `nm.jepa_scm` | Synthetic control on de-weathered outcomes. Donors are ranked in weather-invariant latent space strictly before the cutoff, so a post-cutoff weather difference cannot pick the donor set. The weights are then fitted to the treated site's de-weathered pre-cutoff outcome. |
 
 All three take a DatetimeIndex-ed frame and named meteorology columns; none of
 them trains on the post-intervention period.
@@ -88,20 +88,104 @@ print(net.local_anomaly_scores().head())
   that record — check it before quoting a trend, exactly as
   `nm.counterfactual_separability_audit` is used for the LightGBM/ICN paths.
 - `counterfactual_rollout(...).summary_metrics` reports `mean_actual`,
-  `mean_counterfactual`, `pct_change` and the peaks over the window; the
-  `p10`/`p90` frames are populated only when `n_boot > 0`. The bands resample
-  moving blocks (`block_hours`, default 24 h), so they widen with the
-  persistence the model measured.
+  `mean_counterfactual`, `pct_change` and the peaks over the window. The
+  `p10`/`p90` frames are populated only when `n_boot > 0`.
+
+  The bands are the predictive band for a *fresh* disturbance under the
+  scenario's weather. The hour's realised disturbance, which the point
+  counterfactual keeps when `disturbance_scale=1`, is replaced by
+  moving-block resamples of the training residuals (`block_hours`, default
+  24 h), not added to them. Adding both would count the disturbance twice: a
+  nominal 80% band in the no-change scenario covered 100% of the record.
+- A met response that changes with the season is modelled when the record
+  carries one. The boundary layer, for example, often traps more in winter.
+  With `met_season="auto"` (the default) and at least 180 days of record, the
+  met design gains terms whose coefficients vary with the annual phase, kept
+  only if they lower the out-of-fold unexplained variance.
+
+  `fit_metadata_["met_season"]` says whether they were kept.
+  `separability_gain["mean_rc_season_latent"]` is the audit's check for a
+  seasonal response that is still unmodelled; the linear RC cannot see one.
+  Above 0.02, the rollout certificate reports the split as unreliable.
+- A met response that needs two variables at once is not a sum of
+  single-variable effects. A stagnation build-up under both a low wind and a
+  shallow boundary layer is one example. `met_interactions="auto"` (the
+  default) chooses between no interaction terms, the physical products
+  (ventilation `ws * blh`, the wind vector, `temp * ssrd`; these need those
+  column names), and tensor-product splines: every product of one variable's
+  basis column with another's. Each candidate is scored on out-of-fold
+  unexplained variance, and one is kept only if it beats no terms.
+  `fit_metadata_["met_interactions"]` says which was kept.
+
+  The tensor terms represent a two-variable threshold best: 0.58 against 1.85
+  physical and 3.71 additive on a stagnation record. They are clipped to the
+  data's range and dropped where the data are thin. They need 2-6 met
+  variables and a gam or linear head.
+
+  The rollout certificate runs the nonlinear audit as well. It treats a
+  `latent_rc_nonlinear` above 0.05 as unreliable, since the linear RC cannot
+  see such an interaction.
+- `species_scale={"no2": 0.5}` halves a species' excess over its background
+  in physical space, `bg + 0.5 * (y - bg)`, exactly for any fitted power. An
+  hour below background is encoded at background. Its deficit,
+  `wm.shortfall(y)`, is carried back additively, so the no-change scenario
+  returns the record itself. `normalise(...).metadata["below_background_fraction"]`
+  says how many hours that concerns.
 - `jepa_scm` fits each station's meteorological response **before the
-  cutoff only**, then builds the counterfactual from the latent-selected
-  donors. `pre_rmspe` is the pre-period fit; a large value means the donor
-  pool does not track the treated site and the ATT should not be read.
+  cutoff only**. The latent ranking chooses the donors (`top_k`,
+  `min_similarity`), and the weights are then fitted, with an intercept, to
+  the treated site's de-weathered pre-cutoff outcome.
+  `weights="latent"` keeps the older fit to the latent features.
+
+  Missing hours stay missing instead of being filled forward.
+
+  For inference, `att_ci_low` / `att_ci_high` / `att_p_value` come from
+  refitting conformal inference (Chernozhukov, Wuethrich & Zhu 2021): the
+  whole pipeline is refitted under each null effect. Quote those rather than
+  `att_hac_se`. The HAC error treats the weights and the de-weathering as
+  known. On a null panel with persistent errors its 95% interval covered 80%,
+  against 87% for the conformal one. `inference="hac"` skips the refits.
+
+  `placebo_p_value` ranks the treated site's post/pre RMSPE ratio among each
+  donor run as if it had been treated. `pre_rmspe` is the pre-period fit; a
+  large value means the donor pool does not track the treated site, and the
+  ATT should not be read.
 - `MultisiteWorldModel.decompose()` returns frames in the wide
   station-by-time layout, plus `regional_factors` (the shared plume series),
   `site_loadings`, and `variance_explained` (the singular value of each
   regional factor). With `n_regional_factors=1` the cut between "regional"
   and "local" is a single rank-1 plume; raise it when the network spans more
   than one airshed.
+- The regional and local components are zero-mean anomalies: the factor
+  model runs on each site's de-weathered series minus its own mean. The
+  *level* of regional transport is folded into that mean with the level of
+  the local sources, and the network cannot tell them apart.
+
+  `regional_what_if(site)` therefore removes only the fluctuations of
+  regional transport, and its `difference` averages to about zero over a long
+  window. To remove the level as well, supply it with `regional_level=`:
+
+  - a number, or a Series from a regional background station;
+  - `"network_floor"`, the urban-increment floor across the network, which
+    is an upper bound wherever the cleanest site has local sources of its own.
+
+  `attrs["removes"]` records which was done.
+
+  The one physically identified route is a source-receptor inversion.
+  Back-trajectory footprints times the fitted regional emissions give each
+  site's regional contribution, level and fluctuation together:
+
+  ```python
+  inv = nm.invert_multisite_footprints(footprints_by_site, series_by_site)
+  contrib = nm.regional_contribution_from_inversion(inv, "A", local_regions=["city_A"])
+  what_if = net.regional_what_if("A", regional_contribution=contrib)
+  ```
+
+  The counterfactual then removes `(1 - regional_scale) * contrib`, and the
+  factor model's anomaly is not added on top. On a synthetic network built
+  from footprints, the default removed 0 of a true regional mean of 3.5, and
+  `"network_floor"` removed 8.3. The inversion removed 3.5, and its
+  counterfactual came within 0.01 RMSE of the true one.
 
 The patch encoder is a choice: `"spectral_lag"` (the default, pure NumPy) or
 any object exposing `embed_patches(Y, context_length=...)` — for example a

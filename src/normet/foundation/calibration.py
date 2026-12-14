@@ -59,11 +59,28 @@ def _required_levels(bands: Sequence[float]) -> set[float]:
 
 
 def _conformal_threshold(errors: np.ndarray, nominal: float) -> float:
-    """Split-conformal half-width multiple at ``ceil((n + 1) * nominal)``."""
+    """Split-conformal half-width multiple at ``ceil((n + 1) * nominal)``.
+
+    If that order exceeds ``n``, the guarantee needs an infinite threshold. The
+    largest error is returned instead, and :func:`_uncertifiable` flags it.
+    """
     if errors.size == 0:
         return 1.0
     order = min(max(int(np.ceil((errors.size + 1) * nominal)), 1), errors.size)
     return float(np.sort(np.abs(errors))[order - 1])
+
+
+def _one_sided_threshold(errors: np.ndarray, level: float) -> float:
+    """Smallest ``t`` with ``P(e <= t) >= level`` in the split-conformal sense, signed ``e``."""
+    if errors.size == 0:
+        return 1.0
+    order = min(max(int(np.ceil((errors.size + 1) * level)), 1), errors.size)
+    return float(np.sort(errors)[order - 1])
+
+
+def _uncertifiable(n: int, level: float) -> bool:
+    """True when ``n`` exchangeable errors cannot certify ``level``: ``ceil((n+1) * level) > n``."""
+    return int(np.ceil((n + 1) * level - 1e-12)) > n
 
 
 def _pava(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -96,41 +113,64 @@ class QuantileCalibration:
     method: str
     n_points: int
     n_blocks: int
+    threshold_lower: list[float] | None = None
+
+    def _lower(self, bi: int) -> float:
+        return float(
+            self.threshold[bi] if self.threshold_lower is None else self.threshold_lower[bi]
+        )
 
     def __str__(self) -> str:  # pragma: no cover
         bad = "none" if not self.warnings else ", ".join(self.warnings)
         return f"quantile calibration ({self.method}): {self.n_points} held-out errors in {self.n_blocks} blocks over {len(self.levels)} band levels; levels off target: {bad}"
 
     def rescale_block(self, block: np.ndarray, q_index: Callable[[float], int]) -> np.ndarray:
-        """Rescale a raw ``(n_native_quantiles, horizon)`` block symmetrically around the median."""
+        """Rescale a raw ``(n_native_quantiles, horizon)`` block around the median.
+
+        The scaling is symmetric unless the calibration was fitted with
+        ``tails="separate"``.
+        """
         med = block[int(q_index(0.5))]
         span = (block[int(q_index(float(_SPAN[1])))] - block[int(q_index(float(_SPAN[0])))]) / 2.0
         if not (span > 0).any():
             return block
         out = block.copy()
         for bi, b in enumerate(self.levels):
-            t = self.threshold[bi]
             out[int(q_index(b))], out[int(q_index(_round_q(1.0 - b)))] = (
-                med + span * t,
-                med - span * t,
+                med + span * self.threshold[bi],
+                med - span * self._lower(bi),
             )
         return out
 
 
 def _fit_pass(
-    errors: list[np.ndarray], bands: list[float], scored: set[int], method: str
-) -> list[float]:
+    errors: list[np.ndarray],
+    bands: list[float],
+    scored: set[int],
+    method: str,
+    tails: str = "symmetric",
+) -> tuple[list[float], list[float]]:
+    """Fit ``(upper, lower)`` threshold multiples on the blocks not in ``scored``.
+
+    With ``tails="symmetric"`` both sides take one central threshold.
+    """
     fit = [j for j in range(len(errors)) if j not in scored] or list(range(len(errors)))
     pools = [np.concatenate([errors[j][:, li] for j in fit]) for li in range(len(bands))]
-    raw = [_conformal_threshold(pools[li], 2.0 * (q - 0.5)) for li, q in enumerate(bands)]
+    if tails == "symmetric":
+        raw_hi = [_conformal_threshold(pools[li], 2.0 * (q - 0.5)) for li, q in enumerate(bands)]
+        raw_lo = raw_hi
+    else:
+        raw_hi = [_one_sided_threshold(pools[li], q) for li, q in enumerate(bands)]
+        raw_lo = [_one_sided_threshold(-pools[li], q) for li, q in enumerate(bands)]
     if method == "constant" or all(p.size < _MIN_MULTIPLES_PER_LEVEL for p in pools):
-        return list(raw)
-    return [
-        float(t)
-        for t in _pava(
-            np.asarray(raw, dtype=float), np.array([p.size + 1 for p in pools], dtype=float)
-        )
-    ]
+        return list(raw_hi), list(raw_lo)
+    wts = np.array([p.size + 1 for p in pools], dtype=float)
+
+    def smooth(raw: list[float]) -> list[float]:
+        return [float(t) for t in _pava(np.asarray(raw, dtype=float), wts)]
+
+    hi = smooth(raw_hi)
+    return hi, (hi if tails == "symmetric" else smooth(raw_lo))
 
 
 def calibrate_quantiles(
@@ -144,8 +184,28 @@ def calibrate_quantiles(
     method: str = "isotonic",
     tolerance: float = DEFAULT_TOLERANCE,
     covariates: list[str] | None = None,
+    tails: str = "symmetric",
 ) -> CalibratedEstimator:
-    """Calibrate an estimator's quantile bands on pre-anchor hold-out blocks."""
+    """Calibrate an estimator's quantile bands on pre-anchor hold-out blocks.
+
+    Errors are scored as ``e = (y - q50) / s``, with ``s`` half the 5-95 span.
+
+    * ``tails="symmetric"`` (the default) fits one central threshold per band
+      from ``|e|``. That gives the band its nominal central coverage, but in a
+      skewed record the two tails need not each miss ``(1 - coverage) / 2``.
+    * ``tails="separate"`` fits each edge as a one-sided conformal quantile of
+      the signed ``e``, in the CQR manner (Romano et al. 2019). Each tail then
+      gets its own coverage, at the cost of fewer tail points per edge.
+
+    The finite-sample guarantee counts held-out *points*, but the points within
+    one block are serially correlated. The effective sample is nearer the
+    number of blocks, so read the cross-validated coverage table rather than
+    the nominal level. Where ``ceil((n + 1) * level) > n``, no finite threshold
+    certifies the level. The largest error is then used, and the level is
+    listed in ``calibration.warnings``.
+    """
+    if tails not in ("symmetric", "separate"):
+        raise ConfigError(f"`tails` is 'symmetric' or 'separate', got {tails!r}.")
     q_list = list(quantiles)
     if len(q_list) < 3 or 0.5 not in q_list:
         raise ConfigError(
@@ -278,11 +338,11 @@ def calibrate_quantiles(
     k, cv_hits = max(1, len(errors) // 7), [0] * len(bands)
     for s in range(0, len(errors), k):
         scored = set(range(s, min(s + k, len(errors))))
-        th = _fit_pass(errors, bands, scored, method)
+        th_hi, th_lo = _fit_pass(errors, bands, scored, method, tails)
         for j in sorted(scored):
-            m = np.abs(errors[j][:, 0]) if errors[j].shape[1] else np.array([])
+            e_j = errors[j][:, 0] if errors[j].shape[1] else np.array([])
             for li in range(len(bands)):
-                cv_hits[li] += int(np.sum(m <= th[li]))
+                cv_hits[li] += int(np.sum((e_j <= th_hi[li]) & (e_j >= -th_lo[li])))
 
     coverage = pd.DataFrame(
         [
@@ -297,13 +357,18 @@ def calibrate_quantiles(
         ],
         columns=list(COVERAGE_COLUMNS),
     )
-    thresholds = _fit_pass(errors, bands, set(), method)
+    thresholds, thresholds_lo = _fit_pass(errors, bands, set(), method, tails)
     names = [
         f"{_col(q)} ({cv:.0%} against the nominal {nom:.0%})"
         for q, nom, cv in zip(
             bands, coverage["nominal_coverage"], coverage["empirical_calibrated"], strict=False
         )
         if (abs(cv - nom) if np.isfinite(cv) else float("inf")) > tolerance
+    ]
+    names += [
+        f"{_col(q)} ({n_points} errors cannot certify {level:.0%}; capped at the largest error)"
+        for q in bands
+        if _uncertifiable(n_points, level := (2.0 * (q - 0.5) if tails == "symmetric" else q))
     ]
     calibration = QuantileCalibration(
         tuple(bands),
@@ -314,6 +379,7 @@ def calibrate_quantiles(
         method,
         n_points,
         len(errors),
+        threshold_lower=None if tails == "symmetric" else list(thresholds_lo),
     )
     est = CalibratedEstimator(estimator, calibration=calibration, quantiles=tuple(q_list))
     if calibration.warnings:
@@ -358,11 +424,11 @@ class CalibratedEstimator:
         if not (half > 0).any():
             return frame
         out = frame.copy()
+        cal = self.__dict__["calibration"]
         for bi, b in enumerate(self._bands):
-            t = self.threshold[bi]
             out[_col(b)], out[_col(1.0 - b)] = (
-                frame[_col(0.5)] + half * t,
-                frame[_col(0.5)] - half * t,
+                frame[_col(0.5)] + half * self.threshold[bi],
+                frame[_col(0.5)] - half * cal._lower(bi),
             )
         return out
 

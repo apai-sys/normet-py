@@ -315,7 +315,15 @@ def permutation_importance(
             y_stack: np.ndarray
             if is_world_model:
                 assert wm_model is not None and wm_cal is not None and wm_base_lat is not None
-                X_met_b, X_met_raw_b = wm_model._build_met_features(X_stack, fit_state=False)
+                X_met_b, X_met_raw_b = wm_model._build_met_features(
+                    X_stack,
+                    fit_state=False,
+                    tau=(
+                        np.tile(wm_model._frame_phase(wm_frame), n_blk)
+                        if getattr(wm_model, "_season_on", False)
+                        else None
+                    ),
+                )
                 cal_b = np.tile(wm_cal, (n_blk, 1)) if wm_cal.ndim == 2 else np.tile(wm_cal, n_blk)
                 base_b = (
                     np.tile(wm_base_lat, (n_blk, 1))

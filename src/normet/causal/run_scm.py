@@ -123,6 +123,7 @@ def run_scm(
         from ..world_model.jepa import jepa_scm
 
         kw = dict(kwargs)
+        kw.setdefault("inference", "hac")  # only the synthetic frame is returned
         met_cols = kw.pop("met_cols", None)
         if met_cols is None:
             raise ValueError(

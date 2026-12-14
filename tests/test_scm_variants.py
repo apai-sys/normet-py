@@ -232,3 +232,25 @@ def test_mcnnm_default_lambda_is_reproducible_without_a_random_state():
     first = scm_mcnnm(df, "date", "code", "poll", "T", cutoff.strftime("%Y-%m-%d"), donors)
     second = scm_mcnnm(df, "date", "code", "poll", "T", cutoff.strftime("%Y-%m-%d"), donors)
     assert first["rank_lambda"] == second["rank_lambda"]
+
+
+def test_lowrank_fe_fit_finds_the_rank_and_fills_missing_cells():
+    from normet.causal.variants import _lowrank_fe_fit
+
+    rng = np.random.default_rng(11)
+    T, N = 240, 12
+    t = np.arange(T)
+    F = np.column_stack([np.sin(2 * np.pi * t / 50), np.cos(2 * np.pi * t / 23)])
+    signal = 5 + rng.normal(0, 3, N)[None, :] + 0.5 * t[:, None] / T + F @ rng.normal(0, 2, (2, N))
+    Y = signal + rng.normal(0, 0.2, (T, N))
+
+    fitted, rank = _lowrank_fe_fit(Y, np.ones_like(Y, dtype=bool))
+    assert rank == 2
+    assert np.sqrt(np.mean((fitted - signal) ** 2)) < 0.13  # noise sd 0.2
+
+    M = np.ones_like(Y, dtype=bool)
+    M[180:, -1] = False
+    filled, rank_m = _lowrank_fe_fit(Y, M)
+    assert rank_m == 2  # the column-mean fill alone suggests 3
+    # a fill by the column's observed mean misses by 1.1
+    assert np.sqrt(np.mean((filled[180:, -1] - signal[180:, -1]) ** 2)) < 0.2

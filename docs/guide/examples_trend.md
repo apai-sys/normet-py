@@ -50,7 +50,7 @@ What each field means:
 | `slope.ci_low/ci_high` | Sen (1968) analytic 95% CI | From `scipy.stats.theilslopes`. Assumes independence -- see the bootstrap below. |
 | `slope.slope_per_year` | conversion | `slope * 365.25`, when timestamps are present. |
 | `ar1_acf`, `ar1_p` | OLS-residual ACF(1) | Triggers the correction when `p < test_alpha` (default 0.05). With a seasonal test the cycle (slot means about the seasonal slope) is removed first, so the cycle itself is not read as autocorrelation; the bootstrap then resamples the same deseasonalised record. |
-| `boot_slope_se` / `boot_ci_low` / `boot_ci_high` | moving-block bootstrap | 1,000 replicates by default; block length is the longer of `3 n^(1/3)` (Politis-Romano heuristic) and one calendar week for sub-daily records, so the weekly cycle stays inside a block. Deterministic under `seed`. |
+| `boot_slope_se` / `boot_ci_low` / `boot_ci_high` | moving-block bootstrap | 1,000 replicates by default. The block length is the longest of three: `3 n^(1/3)` (Politis-Romano heuristic); one calendar week for sub-daily records, so the weekly cycle stays inside a block; and the Politis-White (2004) automatic length estimated from the detrended residuals, which grows with their persistence. On three daily years whose residuals have a 33-day correlation time, the n-rule alone covered 70% at a nominal 95%, against 84% with the Politis-White length. With so few effective observations no interval reaches nominal coverage. Deterministic under `seed`. |
 | `p_wald_boot` | Wald from the bootstrap SE | The autocorrelation-corrected trend test; the one to quote when `ar_autocorrelated` is true. |
 
 The rule of thumb the results implement: **when `ar_autocorrelated` is
@@ -189,8 +189,14 @@ The search is O(n) and the bootstrap O(n · n_bootstrap) with an O(n)
 search inside each replicate: MY1's 5,793-hour record runs in about a
 second at the default 500 replicates, and three years of hourly
 (26,280 points) takes about 20 seconds (measured). The block length uses
-the same heuristic as `nm.trend` (longer of `3 n^(1/3)` and a calendar
-week for sub-daily records). The per-segment Theil-Sen is the same
+the same rule as `nm.trend`: the longer of `3 n^(1/3)` (a calendar week
+for sub-daily records) and the Politis-White length. Here that length is
+estimated from the segmented fit's residuals. A single line fitted across a
+real break would read the break as persistence and hide it. On three daily
+years with no break, the false-break rate at alpha 0.05 is 2%, 7% and 18% at
+residual correlation times of 1.4, 8.6 and 33 days (it was 2%, 10% and 55%),
+with detection power about unchanged. At the longest of those persistences
+the test remains liberal. The per-segment Theil-Sen is the same
 median-of-pairs as everywhere else, so a *very* long single segment costs
 as much as `nm.theil_sen` would on the whole record; for multi-year
 hourly records prefer `max_segments=2` and a smaller record window when

@@ -1495,13 +1495,14 @@ def _build_cli() -> Any:
                 schema="normet",
             )
             out.index.name = "date"
-            seeded = min(est.context_length, len(out))
-            click.echo(
-                f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
-            )
-            if len(tail := out.iloc[seeded:]):
+            seeded = int(out.attrs.get("seeded_rows", 0))
+            if seeded:
                 click.echo(
-                    f"[deweather] mean(normalised - observed) over the rest = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
+                    f"[deweather] first {seeded:,} of {len(out):,} rows are seeded with the observed values ({100.0 * seeded / len(out):.0f}%)"
+                )
+            if len(tail := out.iloc[seeded:].dropna(subset=["normalised", "observed"])):
+                click.echo(
+                    f"[deweather] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
                 )
         _save_table(out.reset_index(), Path(cfg["out_path"]))
         click.echo(f"[deweather] wrote {cfg['out_path']}")
@@ -2769,7 +2770,7 @@ def _build_cli() -> Any:
         config = WorldModelConfig(
             met_head=str(cfg.get("met_head") or "gam"),
             backend=str(cfg.get("wm_backend") or "separable"),
-            met_interactions=bool(cfg.get("met_interactions")),
+            met_interactions=True if cfg.get("met_interactions") else "auto",
             background=_pbg(cfg.get("background")),
             bg_quantile=_cfg_float(cfg, "bg_quantile", 0.05),
             seed=_cfg_int(cfg, "seed", _SEED),

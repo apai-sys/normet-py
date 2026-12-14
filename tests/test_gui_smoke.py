@@ -951,12 +951,14 @@ def test_chronos_backend_swaps_the_monte_carlo_sample_count(qapp):
 
 
 def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
-    """The first context_length rows are observed values, not a result.
+    """Seeded rows are observed values, not a result, and the panel says so.
 
-    ``deweather`` seeds them because Chronos has no history to condition on
-    yet, so the two curves coincide there by construction. Left unsaid, a short
-    record produces a plot that is mostly a copy of the input and a mean effect
-    diluted toward zero by rows that could never have differed.
+    ``deweather(head="observed")`` copies the first context_length rows
+    because Chronos has no history to condition on there, so the two curves
+    coincide by construction. Left unsaid, a short record produces a plot that
+    is mostly a copy of the input and a mean effect diluted toward zero by rows
+    that could never have differed. The default ``head="backcast"`` projects
+    those rows instead and records no seeded rows; the panel then states none.
     """
     import types
 
@@ -973,6 +975,7 @@ def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
     result.index.name = "date"
     # Only the projected tail differs -- a clean +4.0 there, 0.0 over the seed.
     result.iloc[ctx:, result.columns.get_loc("normalised")] += 4.0
+    result.attrs["seeded_rows"] = ctx  # deweather(head="observed") records this
 
     win = MainWindow()
     try:
@@ -988,6 +991,12 @@ def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
         assert "67%" in text, text
         # Averaged over the whole frame this would be +2.67; over the tail it is +4.
         assert "+4.00" in text, text
+
+        backcast = result.copy()
+        backcast.attrs["seeded_rows"] = 0
+        win._normalise_done(backcast)
+        text = " ".join(" ".join(lbl.text() for lbl in win.tab_norm.findChildren(QLabel)).split())
+        assert "seeded" not in text.lower(), text
     finally:
         win.close()
 
@@ -1121,8 +1130,14 @@ def test_shuffled_pre_r2_flags_a_design_with_more_donors_than_pre_cutoff_dates(q
             "cutoff_date": "2021-01-01",
         }
 
-    assert shuffled_pre_r2(BACKENDS["scm"], design(40)) >= NO_CHECK_R2
-    assert shuffled_pre_r2(BACKENDS["scm"], design(4)) < NO_CHECK_R2
+    def scm_in_sample(**kw):
+        return BACKENDS["scm"](**kw, pre_fit="in_sample")
+
+    # Classic SCM's weights alone fit a shuffled series here (R² 0.60); scm fitted in
+    # sample copies it (1.00). scm's default held-out fit reaches 0.49, just under the bar.
+    for fit in (BACKENDS["abadie"], scm_in_sample):
+        assert shuffled_pre_r2(fit, design(40)) >= NO_CHECK_R2
+        assert shuffled_pre_r2(fit, design(4)) < NO_CHECK_R2
 
 
 def test_each_example_opens_set_up_as_its_source_sets_it(qapp):

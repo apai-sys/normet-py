@@ -105,7 +105,7 @@ def scm_diagnostics(
     cutoff_ts = pd.to_datetime(cutoff_date)
     synthetic_df, weights = _extract_synthetic_df(scm_result, require_cols=("effect",))
 
-    pt = pre_trend_test(synthetic_df, cutoff_date)
+    pt = pre_trend_test(scm_result, cutoff_date)
     out: dict[str, Any] = {
         **_pre_period_fit(synthetic_df, cutoff_ts),
         **_post_period_effect(synthetic_df, cutoff_ts),

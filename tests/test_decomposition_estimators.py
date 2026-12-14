@@ -337,7 +337,7 @@ def test_chronos_deweather_single_pass_when_met_empty():
     idx = pd.date_range("2024-01-01", periods=8, freq="h")
     df = pd.DataFrame({"value": np.arange(8, dtype=float), "ws": np.ones(8)}, index=idx)
     out = est.deweather(df, "value", met_features=[], n_samples=12, schema="normet")
-    assert len(calls) == 2  # 2 horizons after 4-h context
+    assert len(calls) == 4  # 2 horizons after the 4-h context, 2 backcasting the head
     assert all(c == 1 for c in calls)
     assert out["normalised"].notna().all()
 

@@ -352,14 +352,19 @@ def test_benchmark_world_models_and_interaction_sweep() -> None:
 
 
 def test_gam_head_accuracy_gains_and_tree_head() -> None:
-    """GAM quantile spline head captures nonlinear meteorology sharply beyond linear head."""
+    """GAM quantile spline head captures nonlinear meteorology sharply beyond linear head.
+
+    The physical interaction terms are off for both: the comparison is of the heads
+    alone, and met_interactions="auto" lets the linear head borrow flexibility
+    from the ventilation product on this record.
+    """
     bm_f1 = make_synthetic_benchmark("F1_additive", n_days=55, noise_sd=0.8, seed=11)
-    wm_lin = SeparableWorldModel(WorldModelConfig(met_head="linear", seed=11)).fit(
-        bm_f1.df, bm_f1.target, bm_f1.met_covariates
-    )
-    wm_gam = SeparableWorldModel(WorldModelConfig(met_head="gam", n_knots=6, seed=11)).fit(
-        bm_f1.df, bm_f1.target, bm_f1.met_covariates
-    )
+    wm_lin = SeparableWorldModel(
+        WorldModelConfig(met_head="linear", seed=11, met_interactions=False)
+    ).fit(bm_f1.df, bm_f1.target, bm_f1.met_covariates)
+    wm_gam = SeparableWorldModel(
+        WorldModelConfig(met_head="gam", n_knots=6, seed=11, met_interactions=False)
+    ).fit(bm_f1.df, bm_f1.target, bm_f1.met_covariates)
     s_lin = evaluate_benchmark(
         bm_f1, wm_lin.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame()
     )
