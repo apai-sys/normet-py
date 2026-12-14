@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.hac import low_frequency_slope
 from ..utils.logging import get_logger
 from ._common import _extract_synthetic_df, newey_west_se_mean, newey_west_se_slope
 
@@ -31,6 +32,8 @@ class PreTrend:
     se_slope: float = float("nan")
     se_type: str = "hac"
     hac_lags: int = 0
+    dof: float = float("nan")
+    p_drift: float = float("nan")
 
     def __str__(self) -> str:  # pragma: no cover
         return self.verdict
@@ -53,7 +56,7 @@ class HonestDiDResult:
     n_post: int
 
 
-def _insufficient(n: int, min_periods: int, se_type: str = "ols") -> PreTrend:
+def _insufficient(n: int, min_periods: int, se_type: str = "lowfreq") -> PreTrend:
     return PreTrend(
         slope=float("nan"),
         p_slope=float("nan"),
@@ -64,6 +67,36 @@ def _insufficient(n: int, min_periods: int, se_type: str = "ols") -> PreTrend:
         se_type=se_type,
         hac_lags=0,
     )
+
+
+_DRIFT_DRAWS = 500
+_DRIFT_SEED = 7_654_321
+
+
+def _drift_p_value(e: np.ndarray, drift: float) -> float:
+    """Share of AR(1) series like the gap whose drift ratio reaches ``drift``.
+
+    The gap's lag-1 autocorrelation, Kendall-corrected for its downward bias on a
+    short record (``phi + (1 + 3 phi) / n``) and held in ``[0, 0.97]``, drives
+    ``_DRIFT_DRAWS`` simulated series of the gap's length. A fixed seed keeps the
+    verdict reproducible.
+    """
+    n = e.size
+    if n < 6 or not np.isfinite(drift):
+        return float("nan")
+    u = e - float(np.mean(e))
+    den = float(np.dot(u[:-1], u[:-1]))
+    phi = float(np.dot(u[1:], u[:-1])) / den if den > 0.0 else 0.0
+    phi = float(np.clip(phi + (1.0 + 3.0 * phi) / n, 0.0, 0.97))
+    z = np.random.default_rng(_DRIFT_SEED).standard_normal((_DRIFT_DRAWS, n))
+    sim = np.empty_like(z)
+    sim[:, 0] = z[:, 0] / np.sqrt(1.0 - phi * phi)
+    for t in range(1, n):
+        sim[:, t] = phi * sim[:, t - 1] + z[:, t]
+    third = n // 3
+    early = np.sqrt(np.mean(sim[:, : n - third] ** 2, axis=1))
+    late = np.sqrt(np.mean(sim[:, n - third :] ** 2, axis=1))
+    return float(np.mean(late / early >= drift))
 
 
 def _rmpe_drift(e: np.ndarray) -> float:
@@ -83,13 +116,54 @@ def pre_trend_test(
     *,
     alpha: float = 0.05,
     min_periods: int = _DEFAULT_MIN_PERIODS,
-    se_type: str = "ols",
+    se_type: str = "lowfreq",
     maxlags: int | None = None,
 ) -> PreTrend:
-    """Test whether pre-period SCM residuals exhibit a linear trend or late RMSPE drift."""
-    se_mode = (se_type or "ols").lower()
-    if se_mode not in {"hac", "ols"}:
-        raise ValueError(f"se_type must be 'hac' or 'ols', got {se_type!r}")
+    """Test whether pre-period SCM residuals exhibit a linear trend or late RMSPE drift.
+
+    Parameters
+    ----------
+    se_type : {"lowfreq", "hac", "ols"}
+        The slope's standard error. ``"lowfreq"`` (default) reads the residual's
+        long-run variance off its low-frequency cosine projections and refers the
+        t statistic to ``t_q`` (:func:`normet.core.hac.low_frequency_slope`).
+        ``"hac"`` is Newey-West with a plug-in bandwidth (``maxlags`` overrides
+        it) and ``"ols"`` the classical standard error; both refer to
+        ``t_{n-2}``.
+
+    Notes
+    -----
+    The gap between a unit and its synthetic is autocorrelated: the weather,
+    the season and the synthetic's own error persist from one period to the
+    next. The classical standard error treats the residuals as independent. On
+    AR(1) residuals of 27 points (a monthly pre-period of the bundled ULEZ
+    design) a 5 % test then rejected 0.25 of the time at phi = 0.5, 0.41 at
+    0.7 and 0.63 at 0.9, and Newey-West 0.21, 0.32 and 0.52. The low-frequency
+    test rejected 0.072, 0.086 and 0.19; on 365 points, 0.055, 0.064 and
+    0.117 (OLS 0.25-0.65). Its power to see a drift of one residual standard
+    deviation across the pre-period is lower, 0.15 at phi = 0.7 on 27 points,
+    but part of OLS's apparent power is its false alarms.
+
+    On fitted synthetic controls the false alarms fell the same way:
+    - AR(0.7) null panels: ``scm`` 0.27 -> 0.00, ``ascm`` 0.08 -> 0.00, ``sdid``
+      0.63 -> 0.28;
+    - the bundled NO2 panel, each site a placebo unit: ``scm`` 0.06-0.12 ->
+      0.04-0.08, ``sdid`` 0.17-0.27 -> 0.03-0.08.
+
+    The drift ratio ``rmpe_drift`` (the RMS gap of the pre period's last third
+    over that of its first two thirds) is tested the same way. It is compared
+    with its distribution in AR(1) series as persistent as the gap
+    (``p_drift``), and the verdict says the fit deteriorates toward the cutoff
+    at ``p_drift < alpha``. The former fixed threshold of 1.25 flagged 0.22 of
+    trend-free white-noise gaps of 27 points and 0.27 at phi = 0.7 (0.002 and
+    0.05 on 365 points); the test flagged 0.03-0.05 everywhere. Against a
+    last third whose standard deviation is 1.5 times larger, it caught 0.23 at
+    phi = 0.7 on 27 points (fixed threshold 0.64, most of it false alarms) and
+    0.93 on 365 points (0.91).
+    """
+    se_mode = (se_type or "lowfreq").lower()
+    if se_mode not in {"lowfreq", "hac", "ols"}:
+        raise ValueError(f"se_type must be 'lowfreq', 'hac' or 'ols', got {se_type!r}")
 
     synth, _ = _extract_synthetic_df(scm_result, require_cols=("observed", "synthetic"))
     pre = synth[synth.index < pd.to_datetime(cutoff_date)]
@@ -103,7 +177,10 @@ def pre_trend_test(
         return _insufficient(n, min_periods, se_mode)
 
     dof = n - 2
-    if se_mode == "hac":
+    lags_used = 0
+    if se_mode == "lowfreq":
+        slope, se_slope, dof = low_frequency_slope(e)
+    elif se_mode == "hac":
         slope, se_slope, lags_used = newey_west_se_slope(e, maxlags=maxlags)
     else:
         lags_used = 0
@@ -126,14 +203,15 @@ def pre_trend_test(
         p = float("nan")
 
     drift = _rmpe_drift(e)
+    p_drift = _drift_p_value(e, drift)
     if not (np.isfinite(p) and np.isfinite(drift)):
         verdict = f"indeterminate: the test could not be computed (p={p:.3g}, drift={drift:.3g})"
     elif p < 0.01:
         verdict = f"fail: significant pre-trend (p={p:.3g}, drift={drift:.2f}) -- the pre-period was not parallel"
     elif p < alpha:
         verdict = f"caution: borderline pre-trend (p={p:.3g}, drift={drift:.2f})"
-    elif drift > 1.25:
-        verdict = f"caution: the pre-period fit deteriorates toward the cutoff (p={p:.3g}, drift={drift:.2f})"
+    elif np.isfinite(p_drift) and p_drift < alpha:
+        verdict = f"caution: the pre-period fit deteriorates toward the cutoff (p={p:.3g}, drift={drift:.2f}, p_drift={p_drift:.3g})"
     else:
         verdict = f"ok: no significant pre-trend (p={p:.3g}, drift={drift:.2f})"
 
@@ -147,6 +225,8 @@ def pre_trend_test(
         se_slope=se_slope,
         se_type=se_mode,
         hac_lags=int(lags_used),
+        dof=float(dof),
+        p_drift=p_drift,
     )
 
 

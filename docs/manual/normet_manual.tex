@@ -2068,8 +2068,9 @@ adds a line saying its weights balance the ridge residuals only.
 \screenshot{ui_scm_fit.png}{The augmented SCM (\code{scm}) fit for MY1: ATT $=
 -12.37$~\ugm{} over the 11 post-cutoff months. Its pre-cutoff $R^2$ is $-0.01$, and
 $-0.49$ with MY1's pre-cutoff values shuffled: MY1 is above every donor, and the
-synthetic does not track it. The verdict is red, and the pre-trend line warns that the
-fit deteriorates toward the cutoff.}{fig:scmfit}
+synthetic does not track it. The verdict is red. The pre-trend line finds neither a
+trend nor a fit that worsens toward the cutoff: the synthetic misses MY1 throughout the
+pre-period, not increasingly.}{fig:scmfit}
 
 With 53 donors for 27 pre-cutoff months, the former fit of augmented SCM (in sample,
 penalties of 0.1 to 10) fits anything on this design. It gives $R^2 = 0.999$, and 0.9998
@@ -2123,7 +2124,11 @@ errors twice their usual size, as the doubled noise implies, with biases of at m
         slope test on the pre-cutoff residuals --- its slope, p-value and an RMPE drift
         ratio, the fit's own parallel-trends check, which the \tab{Fit} tab reports too
         --- and the effect path on the event-time axis: the pre-period points should
-        scatter about zero and the post-period should leave them.
+        scatter about zero and the post-period should leave them. The slope's standard
+        error allows for autocorrelated residuals: it is read off their projections on
+        a few low-frequency cosines. On trend-free AR(1) gaps of 27 months with
+        $\phi = 0.7$, the classical standard error called a trend in 41\,\% of them and
+        this one in 9\,\%.
   \item[Run conformal interval] A finite-sample 95\,\% interval for the average
         post-cutoff effect, built from a sub-sampling null distribution of the effect's
         block means (Chernozhukov, W\"uthrich \& Zhu 2021); the number of sub-samples is

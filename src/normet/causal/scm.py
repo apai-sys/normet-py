@@ -154,8 +154,8 @@ def scm(
     The block length trades two errors. A held-out error carries more of the slow
     part of the error than an in-sample residual, and each block's own ridge fit
     adds a level of its own; with blocks as long as the post period, two blocks
-    split the pre period in halves, and ``pre_trend_test`` read the step as a
-    trend on 16 % of clean toy panels (3 % in sample) and 48 % of AR(0.7) daily
+    split the pre period in halves, and ``pre_trend_test`` (its OLS standard
+    error, then the default) read the step as a trend on 16 % of clean toy panels (3 % in sample) and 48 % of AR(0.7) daily
     panels (25 %). With a quarter of the post period it was 8 % and 27 % (HAC
     standard errors: 7 %, 5 % in sample), and 3-6 % on the placebo sites above.
     Shorter blocks leave the neighbours of a block to carry its slow error: with

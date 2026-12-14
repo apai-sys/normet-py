@@ -947,6 +947,44 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`pre_trend_test` allows for autocorrelated residuals
+  (`se_type="lowfreq"`, the new default).** The gap between a unit and its
+  synthetic persists from one period to the next, and the classical slope
+  standard error treats it as independent. On trend-free AR(1) gaps of 27
+  points, a 5 % test called a trend 0.25 of the time at phi = 0.5, 0.41 at
+  0.7 and 0.63 at 0.9; Newey-West (`se_type="hac"`) 0.21, 0.32 and 0.52. The
+  SCM Studio shows that verdict in red ("significant pre-trend").
+  - The slope's standard error is now read off the residuals' projections on
+    `q = floor(0.4 n^(2/3))` cosines orthogonalised against the constant and
+    the trend, and the t statistic is referred to `t_q` (Mueller & Watson
+    2008; Lazarus, Lewis, Stock & Watson 2018). Its size on 27 points was
+    0.072, 0.086 and 0.19 at phi = 0.5, 0.7 and 0.9; on 365 points 0.055,
+    0.064 and 0.117. `normet.core.hac.low_frequency_slope` computes it, and
+    `PreTrend.dof` records `q`.
+  - Its power against a drift of one residual standard deviation across 27
+    points was 0.15 at phi = 0.7. Part of OLS's 0.53 there is its false
+    alarms; 27 persistent points cannot tell a gentle trend from persistence.
+  - On fitted synthetic controls the false alarms fell from 0.27 to 0.00 for
+    `scm`, 0.08 to 0.00 for `ascm` and 0.63 to 0.28 for `sdid` on AR(0.7)
+    null panels. On the bundled NO2 panel, with each site a placebo unit,
+    `sdid` went from 0.17-0.27 to 0.03-0.08 and `scm` from 0.06-0.12 to
+    0.04-0.08.
+  - An equal-weighted cosine estimate of the slope score's long-run variance
+    was tried first. It rejected 0.11 of white-noise series of 27 points.
+  - The drift ratio is tested the same way. That is the RMS gap of the pre
+    period's last third over its first two thirds. The verdict's "fit
+    deteriorates toward the cutoff" caution needed a ratio above 1.25, which
+    flagged 0.22 of trend-free white-noise gaps of 27 points and 0.27 at
+    phi = 0.7. The ratio is now compared with its distribution in 500 AR(1)
+    series as persistent as the gap. The lag-1 autocorrelation is
+    Kendall-corrected and the seed fixed. The caution needs `p_drift < alpha`,
+    and `PreTrend.p_drift` carries it. It flagged 0.03-0.05 at every length
+    and persistence tried. Against a last third 1.5 times as variable, it
+    caught 0.23 of 27-point gaps at phi = 0.7 and 0.93 of 365-point ones. The
+    fixed ratio caught 0.64 and 0.91, much of it false alarms.
+  - MY1's pre-trend line in the ULEZ design goes from "caution: the
+    pre-period fit deteriorates toward the cutoff (p=0.524, drift=1.40)" to
+    "ok: no significant pre-trend (p=0.758, drift=1.40)".
 - **`ascm` de-means by default (`demean=True`).** Each unit's pre-period path
   is taken about its own mean, and the treated unit's level is carried as an
   intercept, the de-meaned ASCM of Ben-Michael, Feller and Rothstein (2021).

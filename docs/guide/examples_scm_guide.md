@@ -66,11 +66,21 @@ print(pre)            # verdict: ok / caution / fail / insufficient
 # fit quality deteriorates towards the cutoff
 ```
 
-`ok` means the pre-period residuals show no slope at the 5% level and the
-RMS-prediction-error of the last third of the pre-period is within 1.25× of the
-first two thirds. `fail` is a significant slope at the 1% level — a trending
-pre-period is not parallel whatever the drift says. `caution` is either. The
-diagnostic is also part of the full report:
+`ok` means the pre-period residuals show no slope at the 5% level and their
+RMS error in the last third of the pre-period is not significantly larger than in the
+first two thirds (`p_drift`, the ratio's place among AR(1) series as persistent as the
+gap). `fail` is a significant slope at the 1% level — a trending pre-period is not
+parallel whatever the drift says. `caution` is either. A fixed ratio of 1.25, the
+former rule, flagged 22-27 % of trend-free gaps of 27 months.
+
+The slope's standard error allows for autocorrelated residuals, which the gap
+between a unit and its synthetic always is (`se_type="lowfreq"`, the default). It is
+read off the residuals' projections on a few low-frequency cosines, and the t
+statistic is referred to `t_q` (Müller & Watson 2008; Lazarus, Lewis, Stock & Watson
+2018). On AR(1) gaps of 27 monthly points with phi = 0.7, the classical standard
+error (`se_type="ols"`) called a trend in 41 % of trend-free series, Newey-West
+(`se_type="hac"`) in 32 %, and the default in 8.6 %. The diagnostic is also part of
+the full report:
 
 ```python
 nm.scm_diagnostics(out, cutoff_date="2020-01-23")["pre_trend"]
