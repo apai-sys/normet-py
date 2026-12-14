@@ -960,35 +960,47 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   check, RMSPE ratios and `pre_trend_test`.
   - Each block of the pre period, about a quarter of the post period long, is
     now predicted from the other blocks' columns, as the post period is
-    predicted from columns it is not among. `pre_fit="in_sample"` keeps the
+    predicted from columns it is not among. `pre_fit="in_sample"` predicts every
+    period from all pre-period columns; with `alphas` from 0.1 to 10 it is the
     former fit. `conformal_inference` refits `scm` in sample: its test needs a
     fit that treats every period alike.
-  - The default `alphas` is `s_max**2 * geomspace(1e-6, 1e2, 41)`, where
+  - The default `alphas` is `s_max**2 * geomspace(1e-3, 1e2, 26)`, where
     `s_max` is the largest singular value of the centred donor features. The
     former grid of 0.1 to 10 was in outcome units: it sat at its floor before
     the cutoff and mostly at its ceiling after it. The new grid makes the fit
     scale-equivariant.
+  - The grid's floor is `ascm`'s. The penalty is chosen at each period by the
+    donors' leave-one-out error, which measures interpolation, and the
+    treated unit is then often predicted by extrapolation. On a floor of
+    `1e-6 * s_max**2` (near least squares), 13 % of the rows predicted out
+    of sample took the floor on the deweathered design. MY1, which is above
+    every donor, overshot by 35 ug/m3 in one held-out block. The raised floor
+    took that to 13. It lowered the placebo ATT RMSE on all three designs
+    below, and changed nothing on synthetic factor panels. Three other rules
+    did no better: one penalty for the whole fit, a one-SE rule, and a
+    penalty chosen by the treated unit's held-out error.
   - Placebo backtest on that panel, each non-London site in turn treated with
     a 2019-04 cutoff (true effect zero; 78-102 sites per design). ATT RMSE:
-    1.94 -> 1.80 on deweathered NO2, 2.31 -> 1.69 on observed NO2 (the only
-    change beyond noise) and 1.61 -> 1.70 with 39 pre-period months. The
-    pre-period RMSE went to 0.6-1.5. Most of the ATT's change comes from the
-    grid; the blocks make the pre-period fit a check.
-  - Noise in MY1's place on the ULEZ design fits with a median R² of -0.17
-    from 5 donors, -1.42 from 20 and -0.83 from 53 (10 draws each). In sample
-    it was 0.08, 0.77 and 1.00.
+    1.94 -> 1.75 on deweathered NO2, 2.31 -> 1.66 on observed NO2 (the only
+    change beyond noise) and 1.61 -> 1.58 with 39 pre-period months. The
+    pre-period RMSE went to 0.6-1.5 (0.4-0.7 in sample on the new grid). Most
+    of the ATT's change comes from the grid; the blocks make the pre-period
+    fit a check.
+  - Noise in MY1's place on the ULEZ design fits with a median R² of -0.22
+    from 5 donors, -0.10 from 20 and -0.07 from 53 (10 draws each). The
+    former fit gave 0.08, 0.77 and 1.00.
   - Blocks as long as the post period were tried first. Two blocks split the
     pre period in halves, each with its own ridge fit and its own level, and
     `pre_trend_test` read the step as a trend. It did so on 16 % of clean toy
-    panels (3 % in sample) and 47 % of AR(0.7) daily panels (23 %). With a
-    quarter of the post period the rates were 8 % and 27 %, and 5 % with HAC
-    errors, as in sample. Shorter blocks let a block's neighbours carry its
+    panels (3 % in sample) and 48 % of AR(0.7) daily panels (25 %). With a
+    quarter of the post period the rates were 8 % and 27 %, and 7 % with HAC
+    errors (5 % in sample). Shorter blocks let a block's neighbours carry its
     slow error: with AR(0.95) noise the pre-period RMSE was 0.93 against 1.23
     after the cutoff (1.05 with the longer blocks, 0.81 in sample). The ATT
     did not change with the block length.
   - MY1 in the ULEZ design lies above every donor, and the honest fit shows
-    it. Pre-period R² was 0.999 and is now -0.88. The ATT was -18.14 ug/m3,
-    the paper's figure, and is now -12.29. Notebook 03 prints both.
+    it. Pre-period R² was 0.999 and is now -0.01. The ATT was -18.14 ug/m3,
+    the paper's figure, and is now -12.37. Notebook 03 prints both.
 - **`mlscm` fits a linear donor base and trains its learner on what the base
   leaves (`base="simplex"`, the new default).** A tree learner cannot
   extrapolate: where the donors leave the range they held before the cutoff,

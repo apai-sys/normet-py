@@ -151,8 +151,10 @@ def test_scm_held_out_pre_fit_does_not_copy_the_treated_unit():
         syn = scm(df=df, **kw, **extra)["synthetic"]
         return float(np.sqrt((syn.loc[syn.index < cutoff, "effect"] ** 2).mean()))
 
+    # the former fixed grid (0.1 to 10) let the in-sample ridge run near least squares
+    former = [i / 10 for i in range(1, 101)]
     sd = df.loc[df["ID"] == "T", "value"].std()
-    assert pre_rmse(pre_fit="in_sample") < 0.1 * sd
+    assert pre_rmse(pre_fit="in_sample", alphas=former) < 0.1 * sd
     assert pre_rmse() > 0.7 * sd
 
 

@@ -24,15 +24,17 @@ __all__ = ["scm"]
 
 
 def _alpha_grid(X: np.ndarray) -> np.ndarray:
-    """Ridge penalties scaled to the features: ``s_max**2 * geomspace(1e-6, 1e2, 41)``.
+    """Ridge penalties scaled to the features: ``s_max**2 * geomspace(1e-3, 1e2, 26)``.
 
     ``s_max`` is the largest singular value of the centred donor features. The grid
-    runs from near least squares to a ridge that predicts the donors' mean, where
-    the simplex weights alone carry the fit.
+    runs up to a ridge that predicts the donors' mean, where the simplex weights
+    alone carry the fit. Its floor is ``ascm``'s: the penalty is chosen by the
+    donors' leave-one-out error, an interpolation, and the treated unit is often
+    predicted by extrapolation. Near least squares that extrapolation is noisy.
     """
     s = np.linalg.svd(X - X.mean(axis=0), compute_uv=False)
     s2 = float(s[0] ** 2) if s.size and s[0] > 0.0 else 1.0
-    return s2 * np.geomspace(1e-6, 1e2, 41)
+    return s2 * np.geomspace(1e-3, 1e2, 26)
 
 
 def _ridge_augment(
@@ -95,8 +97,8 @@ def scm(
     ----------
     alphas : list of float, optional
         Ridge penalties the leave-one-donor-out error chooses from at each period.
-        By default the grid scales with the data: ``s_max**2 * geomspace(1e-6,
-        1e2, 41)``, with ``s_max`` the largest singular value of the centred donor
+        By default the grid scales with the data: ``s_max**2 * geomspace(1e-3,
+        1e2, 26)``, with ``s_max`` the largest singular value of the centred donor
         features. A fixed grid in outcome units spans a different range of
         shrinkage for every pollutant and unit.
     pre_fit : {"held_out", "in_sample"}
@@ -115,8 +117,8 @@ def scm(
     Notes
     -----
     Under ``pre_fit="in_sample"`` a pre-period period's target is one of the
-    regression's own features. With more donors than pre-period rows the ridge
-    copies that column: on the bundled monthly NO2 panel (about 100 donors, 27
+    regression's own features. With more donors than pre-period rows and a penalty
+    near least squares the ridge copies that column: on the bundled monthly NO2 panel (about 100 donors, 27
     pre-period months) the pre-period RMSE was 0.002-0.006 ug/m3 against 1.9-3.0
     after the cutoff, and the penalty sat at the bottom of the old fixed grid (0.1
     to 10) before the cutoff and mostly at its top after it. The residuals the weights
@@ -126,19 +128,36 @@ def scm(
 
     Held-out blocks and the scaled grid were checked on that panel, each
     non-London site in turn a placebo unit with a 2019-04 cutoff (true effect
-    zero; 78 to 102 sites per design). The ATT RMSE went 1.94 -> 1.80 on
-    deweathered NO2 (27 pre-period months), 2.31 -> 1.69 on observed NO2 and
-    1.61 -> 1.70 with 39 pre-period months; the pre-period RMSE went from 0.002-0.006
+    zero; 78 to 102 sites per design). The ATT RMSE went 1.94 -> 1.75 on
+    deweathered NO2 (27 pre-period months), 2.31 -> 1.66 on observed NO2 and
+    1.61 -> 1.58 with 39 pre-period months; the pre-period RMSE went from 0.002-0.006
     to 0.6-1.5. Most of the ATT's change comes from the grid; the blocks make the
-    pre-period fit a check.
+    pre-period fit a check. In sample on the new grid the pre-period RMSE was still
+    0.4-0.7, against 0.6-1.5 held out.
+
+    The grid's floor, ``1e-3 * s_max**2`` as in ``ascm``, matters where the treated
+    unit lies outside the donors' range. The penalty is chosen at each period by
+    the donors' leave-one-out error, which measures interpolation, while the
+    treated unit is then predicted by extrapolation. On a floor of
+    ``1e-6 * s_max**2`` (near least squares), 13 % of the rows predicted out of sample
+    of the deweathered design took the floor. MY1 in the ULEZ design is above every
+    donor; one of its held-out blocks took the floor there and its synthetic
+    overshot by 35 ug/m3. The raised floor took that to 13. Across the placebo
+    sites it lowered the ATT RMSE on all three designs (1.80 -> 1.75, 1.69 -> 1.66,
+    1.70 -> 1.58; only the observed-NO2 change is beyond noise), and on
+    synthetic factor panels it changed nothing. A single penalty for the whole fit,
+    a one-SE rule and a penalty chosen by the treated unit's held-out error did
+    no better. On panels where the treated unit's factor loadings exceed every
+    donor's, the ATT RMSE was 3.2 against 0.4 inside the range under every rule
+    (``robust``: 0.7).
 
     The block length trades two errors. A held-out error carries more of the slow
     part of the error than an in-sample residual, and each block's own ridge fit
     adds a level of its own; with blocks as long as the post period, two blocks
     split the pre period in halves, and ``pre_trend_test`` read the step as a
-    trend on 16 % of clean toy panels (3 % in sample) and 47 % of AR(0.7) daily
-    panels (23 %). With a quarter of the post period it was 8 % and 27 % (HAC
-    standard errors: 5 %, as in sample), and 3-6 % on the placebo sites above.
+    trend on 16 % of clean toy panels (3 % in sample) and 48 % of AR(0.7) daily
+    panels (25 %). With a quarter of the post period it was 8 % and 27 % (HAC
+    standard errors: 7 %, 5 % in sample), and 3-6 % on the placebo sites above.
     Shorter blocks leave the neighbours of a block to carry its slow error: with
     AR(0.95) noise the pre-period RMSE was 0.93 against 1.23 after the cutoff
     (1.05 with blocks as long as the post period, 0.81 in sample). The ATT was the

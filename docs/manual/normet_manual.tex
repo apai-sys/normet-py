@@ -770,8 +770,8 @@ input: the weather is then not part of what the donors must reproduce.
         post-cutoff period long) is predicted from the other blocks' dates, as the
         post-cutoff dates are predicted from dates they are not among. Otherwise a date's
         own value is one of its features, and the ridge copies it
-        (\code{pre\_fit="in\_sample"} keeps that fit). The ridge penalties scale with the
-        data.
+        (\code{pre\_fit="in\_sample"} predicts every date from all of them). The ridge
+        penalties scale with the data and stop short of least squares.
   \item[\code{ascm}] Ridge ASCM (Ben-Michael, Feller and Rothstein, 2021): the ridge
         outcome model and the simplex weights are fitted with time-blocked
         cross-validation, so the adjustment is not fitted on the rows it corrects.
@@ -827,14 +827,15 @@ donors with their share.
 
 \caution{A good pre-cutoff fit is evidence only if the estimator could not have fitted
 any series as well. Every estimator that weights donors to match the pre-period overfits
-when the donors are many for the pre-cutoff dates. Augmented SCM (\code{scm}) fitted in
-sample (\code{pre\_fit="in\_sample"}) is the extreme case. Its ridge features are the
-units' pre-cutoff outcomes, so at a pre-cutoff date the treated unit's own value at that
-date is one of the features it is predicted from. With as many donors as dates, it
-reproduces almost any pre-period. On the ULEZ panel of Chapter~\ref{ch:scm} (27
-pre-cutoff months), a treated series replaced by random noise is fitted in sample with a
-median $R^2$ of 0.08 from 5 donors, 0.77 from 20 and 1.00 from 53 (10 draws each). The
-default held-out fit gives $-0.17$, $-1.42$ and $-0.83$. Classic SCM, with 40
+when the donors are many for the pre-cutoff dates. The former fit of augmented SCM
+(\code{scm} in sample, with ridge penalties of 0.1 to 10) was the extreme case. Its
+ridge features are the units' pre-cutoff outcomes, so at a pre-cutoff date the treated
+unit's own value at that date is one of the features it is predicted from. With as many
+donors as dates and a penalty near least squares, it reproduces almost any pre-period.
+On the ULEZ panel of Chapter~\ref{ch:scm} (27 pre-cutoff months), a treated series
+replaced by random noise was fitted with a median $R^2$ of 0.08 from 5 donors, 0.77 from
+20 and 1.00 from 53 (10 draws each). The default held-out fit gives $-0.22$, $-0.10$
+and $-0.07$. Classic SCM, with 40
 random-walk donors over 12 months, fits a shuffled series with 0.60. So the SCM Studio
 refits each design with the treated unit's pre-cutoff values shuffled in time, and reads
 the pre-cutoff $R^2$ only when that shuffled series cannot also reach 0.5
@@ -2062,16 +2063,16 @@ the staged backends' Fit tab shows their own uncertainty columns). An \code{scm}
 adds a line saying its weights balance the ridge residuals only.
 
 \screenshot{ui_scm_fit.png}{The augmented SCM (\code{scm}) fit for MY1: ATT $=
--12.29$~\ugm{} over the 11 post-cutoff months. Its pre-cutoff $R^2$ is $-0.88$, and
-$-0.84$ with MY1's pre-cutoff values shuffled: MY1 is above every donor, and the
+-12.37$~\ugm{} over the 11 post-cutoff months. Its pre-cutoff $R^2$ is $-0.01$, and
+$-0.49$ with MY1's pre-cutoff values shuffled: MY1 is above every donor, and the
 synthetic does not track it. The verdict is red, and the pre-trend line warns that the
 fit deteriorates toward the cutoff.}{fig:scmfit}
 
-With 53 donors for 27 pre-cutoff months, augmented SCM fitted in sample
-(\code{pre\_fit="in\_sample"}) fits anything on this design. It gives $R^2 = 0.999$, and
-0.9998 for the shuffled series, with an ATT of $-18.14$~\ugm{}, the figure of the paper's
-case study. The held-out fit shows what that hid. Its top donors are WSMR (86\,\%) and
-SOTR (14\,\%), but those weights only balance the ridge model's residuals.
+With 53 donors for 27 pre-cutoff months, the former fit of augmented SCM (in sample,
+penalties of 0.1 to 10) fits anything on this design. It gives $R^2 = 0.999$, and 0.9998
+for the shuffled series, with an ATT of $-18.14$~\ugm{}, the figure of the paper's case
+study. The held-out fit shows what that hid. Nearly all its weight is on WSMR, but the
+weights only balance the ridge model's residuals.
 
 The estimators do not agree on this design. Run on the same panel, cutoff and donors:
 \begin{center}\small
@@ -2079,8 +2080,8 @@ The estimators do not agree on this design. Run on the same panel, cutoff and do
 \toprule
 Backend & pre-cutoff $R^2$ & shuffled $R^2$ & pre-cutoff RMSE & ATT (\ugm{}) \\
 \midrule
-\code{scm}, in sample & 0.999  & 1.000   & 0.16  & $-18.14$ \\
-\code{scm}    & $-0.88$ & $-0.84$ & 9.11  & $-12.29$ \\
+\code{scm}, former fit & 0.999  & 1.000   & 0.16  & $-18.14$ \\
+\code{scm}    & $-0.01$ & $-0.49$ & 6.67  & $-12.37$ \\
 \code{ascm}   & $-0.58$ & $-0.75$ & 8.35  & $-12.46$ \\
 \code{sdid}   & $-0.02$ & 0.01    & 6.70  & $-18.30$ \\
 \code{abadie} & $-2.94$ & $-3.33$ & 13.20 & $-6.83$ \\
@@ -2089,8 +2090,8 @@ Backend & pre-cutoff $R^2$ & shuffled $R^2$ & pre-cutoff RMSE & ATT (\ugm{}) \\
 \bottomrule
 \end{tabular}
 \end{center}
-The shuffled column is the baseline the \tab{Fit} tab computes: only for \code{scm}
-fitted in sample does a series unrelated to the donors fit as well as MY1. Classic SCM
+The shuffled column is the baseline the \tab{Fit} tab computes: only for the former
+\code{scm} fit does a series unrelated to the donors fit as well as MY1. Classic SCM
 cannot fit MY1 at all: its weights are non-negative and sum to one, so the synthetic unit
 cannot exceed the highest donor, and MY1 is above every donor. The ridge of \code{scm}
 and \code{ascm} has to extrapolate from the donors to MY1, and does it poorly. Robust SCM
@@ -2135,17 +2136,16 @@ should report the spread, not one number.
 \screenshot{ui_scm_placebo.png}{Placebo in space for the ULEZ: no donor's post-cutoff
 placebo effect comes near MY1's, so $p = 1/54 = 0.019$, the smallest 53 placebos allow.
 Every placebo is fitted by the same estimator, so the effect comparison is fair even
-where the pre-period fit is poor. But MY1's pre-cutoff effect is also far outside the
-placebos'. In August 2018 it reaches $-35$: there the ridge of a held-out block chose its
-smallest penalty and extrapolated from the donors to MY1. The screenshot's second line
-reports Abadie's RMSPE-ratio test, which reads exactly this: the treated post/pre RMSPE
-ratio is 1.39, rank 49 of 54 ($p = 0.907$), so MY1's post-cutoff gap is no larger than
-its pre-cutoff one. The verdict reads the placebo-effect comparison, not this
+where the pre-period fit is poor. But MY1's pre-cutoff effect also swings from $-13$ to
+$+10$, far outside the placebos'. The screenshot's second line reports Abadie's
+RMSPE-ratio test, which reads exactly this: the treated post/pre RMSPE ratio is 1.92,
+rank 39 of 54 ($p = 0.722$), so MY1's post-cutoff gap is not large for its pre-cutoff
+one. The verdict reads the placebo-effect comparison, not this
 line.}{fig:scmplacebo}
 
 \screenshot{ui_scm_bands.png}{Jackknife bands: the effect is recomputed 53 times, leaving
-out one donor each time. The mean post-cutoff effect is $-12.29$~\ugm{}, with a 95\,\%
-interval of $-28.82$ to $+4.25$ ($p = 0.125$). The interval's level term comes from
+out one donor each time. The mean post-cutoff effect is $-12.37$~\ugm{}, with a 95\,\%
+interval of $-26.58$ to $+1.84$ ($p = 0.080$). The interval's level term comes from
 held-out pre-cutoff effects, and MY1's are large. The pointwise band excludes zero on
 none of the post-cutoff dates (the verdict says ``days''; the panel is
 monthly).}{fig:scmbands}
