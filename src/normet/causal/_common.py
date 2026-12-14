@@ -56,8 +56,22 @@ def _welch_dof(parts: Sequence[tuple[float, float]]) -> float:
     return float(total * total / sum(v * v / d for v, d in parts))
 
 
+def _holdout_blocks(rows: np.ndarray, block_len: int) -> list[np.ndarray]:
+    """Split pre-period ``rows`` into contiguous held-out blocks about ``block_len`` long.
+
+    The count is ``rows.size / block_len`` rounded, at least two, so no block is a
+    short tail that costs a refit for a few rows; the blocks are near-equal.
+    """
+    rows = np.asarray(rows)
+    if rows.size < 2:
+        return [rows] if rows.size else []
+    n_blocks = max(2, int(round(rows.size / max(int(block_len), 1))))
+    return [b for b in np.array_split(rows, min(n_blocks, rows.size)) if b.size]
+
+
 __all__ = [
     "_att_noise_variance",
+    "_holdout_blocks",
     "_welch_dof",
     "newey_west_se_mean",
     "newey_west_se_slope",

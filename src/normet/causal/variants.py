@@ -11,7 +11,13 @@ import pandas as pd
 
 from ..utils._config import DEFAULT_SEED
 from ..utils.logging import get_logger
-from ._common import _build_synthetic_df, _parse_and_pivot, pivot_panel, solve_simplex_weights
+from ._common import (
+    _build_synthetic_df,
+    _holdout_blocks,
+    _parse_and_pivot,
+    pivot_panel,
+    solve_simplex_weights,
+)
 
 log = get_logger(__name__)
 
@@ -418,9 +424,7 @@ def _mcnnm_pre_holdout(
     pre_rows = np.flatnonzero(pre_mask & M_obs[:, treated_idx])
     if pre_rows.size < 4:
         return out
-    B = int(max(1, min(int(block_len), pre_rows.size // 2)))
-    for start in range(0, pre_rows.size, B):
-        rows = pre_rows[start : start + B]
+    for rows in _holdout_blocks(pre_rows, block_len):
         M_train = M_obs.copy()
         M_train[rows, treated_idx] = False
         Y_hat = _mcnnm_core(Y_full, M_train, float(lam), **core_kw)

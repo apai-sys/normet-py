@@ -142,11 +142,29 @@ Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 | interval | `scm` | `ascm` | `sdid` |
 |---|---|---|---|
 | `conformal_inference` (300 panels per backend) | 0.97 | 0.96 | 0.95 |
-| `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.88 / 0.88 | 0.91 / 0.91 | 0.94 / 0.92 |
-| `conformal_effect_interval` | 0.87 | 0.86 | 0.83 |
+| `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.945 / 0.94 | 0.965 / 0.93 | 0.96 / 0.97 |
+| the same by jackknife, before: in-sample level term | 0.925 | 0.94 | 0.95 |
+| `conformal_effect_interval` on `ub["treated"]` (held-out effects) | 0.90 | 0.87 | 0.82 |
+| `conformal_effect_interval` on the fit | 0.87 | 0.86 | 0.83 |
 | the same, before (Newey-West, post period only) | 0.68 | 0.62 | 0.59 |
 | `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
 | the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
+
+The `uncertainty_bands` ATT rows rest on 200 panels per backend by jackknife and 100
+by bootstrap; `conformal_effect_interval` on `ub["treated"]` on 200.
+
+The ATT's level-calibration term comes from held-out pre-period effects. Each block
+of the treated unit's pre period, about as long as the post period, is dropped and
+the backend refitted without it; the refit predicts the block as it predicts the post
+period. An in-sample fit absorbs the persistent part of the error, the weights' error
+times the donors' drift, and the jackknife misses it where the weights are sparse.
+The held-out effects see it. The refits cost one fit per block, about
+`n_pre / n_post` of them; `pre_holdout=False` skips them. On the other backends the
+jackknife ATT interval covered 0.94 on `robust` (0.92 before), 0.967 on `abadie`
+(0.933, 60 panels) and 0.84 on `did` (0.77), whose parallel trends do not hold here.
+The pointwise bands keep the in-sample term on these backends: the refits' spread
+carries the error's profile over time, which a flat held-out term would lose (on
+`abadie`, held-out effects alone covered 0.935 pointwise, against 0.961).
 
 `mcnnm` and `mlscm` fit the treated unit's observed pre-period outcomes, so their
 in-sample residuals understate their error:

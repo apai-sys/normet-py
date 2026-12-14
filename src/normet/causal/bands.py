@@ -13,7 +13,7 @@ from ..utils._time import to_datetime_coerced
 from ..utils.logging import get_logger
 from ..viz import style as S
 from ..viz.style import styled
-from ._common import _att_noise_variance, _parallel_map, _welch_dof
+from ._common import _att_noise_variance, _holdout_blocks, _parallel_map, _welch_dof
 from .run_scm import run_scm
 
 log = get_logger(__name__)
@@ -190,29 +190,78 @@ def _out_of_sample_error(
     pre_rows: np.ndarray,
     n_donors: int,
     holdout: np.ndarray | None = None,
+    *,
+    holdout_point: bool = True,
 ) -> tuple[float, float, float, int, int] | None:
     """Per-period out-of-sample variance and the ATT's noise parts, from the pre-period fit.
 
     The per-period variance is the pre-period residual mean square, scaled by
     ``n_pre / (n_pre - k)`` with ``k = min(n_donors + 1, n_pre // 2)`` for the
     degrees of freedom the fit spent, plus the level-calibration variance.
-    ``holdout``, where the backend gives one, holds pre-period effects predicted
-    with their own block hidden. Those are out of sample already, so they replace
-    the in-sample residuals with ``k = 0``.
+    ``holdout``, where given, holds pre-period effects predicted with their own
+    block hidden. They are out of sample already and always set the ATT's level
+    term. With ``holdout_point`` they replace the in-sample residuals in the
+    per-period variance too, with ``k = 0``.
     Returns ``None`` on a pre period too short to say anything.
     """
     held = holdout[pre_rows] if holdout is not None else np.empty(0)
     held = held[np.isfinite(held)]
-    pre = effect[pre_rows] if held.size < 4 else held
-    pre = pre[np.isfinite(pre)]
+    pre_in = effect[pre_rows]
+    pre_in = pre_in[np.isfinite(pre_in)]
+    from_held = held.size >= 4
+    pre = held if from_held and holdout_point else pre_in
     n0 = int(pre.size)
     if n0 < 4:
         return None
-    k = 0 if held.size >= 4 else min(int(n_donors) + 1, n0 // 2)
-    v1, v0, lrv0, nu1, nu0 = _att_noise_variance(effect[~pre_rows], pre)
+    k = 0 if from_held and holdout_point else min(int(n_donors) + 1, n0 // 2)
+    post = effect[~pre_rows]
+    v1, v0, lrv0, nu1, nu0 = _att_noise_variance(post, pre)
     level = lrv0 / n0 if np.isfinite(lrv0) else 0.0
     point = float(np.mean(pre * pre)) * n0 / max(n0 - k, 1) + level
+    if from_held and not holdout_point:
+        v1, v0, _, nu1, nu0 = _att_noise_variance(post, held)
     return point, v1, v0, nu1, nu0
+
+
+# Backends that fit a treated unit with a gap in its record, so a refit without one of
+# its pre-period blocks predicts that block. mcnnm and mlscm hold out natively.
+_NATIVE_HOLDOUT = frozenset({"mcnnm", "mlscm"})
+_REFIT_HOLDOUT = frozenset({"scm", "ascm", "sdid", "abadie", "did", "robust"})
+
+
+def _refit_held_out_effects(
+    df: pd.DataFrame,
+    observed: pd.Series,
+    pre_rows: np.ndarray,
+    *,
+    donors: list[str],
+    run_kw: dict[str, Any],
+) -> np.ndarray:
+    """The treated unit's pre-period effects, each block predicted by a refit without it.
+
+    The treated unit's observed pre-period rows are split into contiguous blocks
+    about as long as the post period. Each block is dropped from ``df`` in turn,
+    the backend is refitted on the rest, and its synthetic predicts the block as
+    it predicts the post period. Returns the held-out effects on those rows,
+    ``NaN`` elsewhere.
+    """
+    out = np.full(len(observed), np.nan)
+    obs = observed.to_numpy(dtype=float)
+    rows = np.flatnonzero(pre_rows & np.isfinite(obs))
+    if rows.size < 4:
+        return out
+    n_post = int((~pre_rows).sum())
+    date_col, unit_col = run_kw["date_col"], run_kw["unit_col"]
+    is_treated = (df[unit_col] == run_kw["treated_unit"]).to_numpy()
+    for blk in _holdout_blocks(rows, n_post if n_post > 0 else rows.size // 4):
+        hide = is_treated & df[date_col].isin(observed.index[blk]).to_numpy()
+        try:
+            syn = run_scm(df=df.loc[~hide], donors=donors, **run_kw)["synthetic"]
+        except Exception as e:
+            log.debug("held-out refit of %d pre-period rows failed: %s", blk.size, e)
+            continue
+        out[blk] = obs[blk] - syn.reindex(observed.index).to_numpy(dtype=float)[blk]
+    return out
 
 
 def uncertainty_bands(
@@ -276,12 +325,36 @@ def uncertainty_bands(
 
     The ATT (post-period mean effect) is returned with ``att_se``,
     ``att_low``, ``att_high`` and ``att_p_value``. Its variance is the spread
-    of the resampled ATTs plus the noise variance of
-    :func:`conformal_effect_interval`, referred to Student t with
-    Welch-Satterthwaite degrees of freedom. It covered 0.88 / 0.91 / 0.92-0.94
-    for ``scm`` / ``ascm`` / ``sdid``. The refits undercount the weights' error
-    of a sparse simplex fit: dropping a donor whose weight is zero changes
-    nothing. ``mcnnm``'s ATT error is mostly a persistent prediction error, the
+    of the resampled ATTs plus two noise parts, as in
+    :func:`conformal_effect_interval`: the post-period noise and the level
+    calibration. It is referred to Student t with Welch-Satterthwaite degrees
+    of freedom. The level-calibration part comes from held-out pre-period
+    effects on every backend that has them. On ``scm``, ``ascm``, ``sdid``,
+    ``abadie``, ``did`` and ``robust`` each block is dropped from the treated
+    unit's record and the backend is refitted without it: one refit per
+    block, about ``n_pre / n_post`` blocks and at least two.
+    ``pre_holdout=False`` skips them. An in-sample fit absorbs
+    the persistent part of the error, the weights' error times the donors'
+    drift, and the jackknife misses it where the weights are sparse: dropping a
+    donor whose weight is zero changes nothing. With the held-out level term
+    the jackknife ATT interval covered (200 panels per backend, 60 for
+    ``abadie``):
+
+    * ``scm`` 0.945 (0.925 with the in-sample term);
+    * ``ascm`` 0.965 (0.94);
+    * ``sdid`` 0.96 (0.95);
+    * ``robust`` 0.94 (0.92);
+    * ``abadie`` 0.967 (0.933);
+    * ``did`` 0.84 (0.77). ``did`` assumes parallel trends, which do not hold
+      on these panels.
+
+    By bootstrap (``B = 60``, 100 panels) it covered 0.94 / 0.93 / 0.97 on
+    ``scm`` / ``ascm`` / ``sdid``. On those backends the pointwise bands keep
+    the in-sample term: the refits' spread carries the error's profile over
+    time, which a flat held-out term would lose. On ``abadie``, held-out
+    effects alone covered 0.935 pointwise, against 0.961.
+
+    ``mcnnm``'s ATT error is mostly a persistent prediction error, the
     loadings' error times the factors over the post period. Bootstrap subsets
     of 80 % of the donors move the loadings enough to see it: the ATT interval
     covered 0.97 (60 panels). Leaving out one donor at a time barely moves
@@ -290,7 +363,9 @@ def uncertainty_bands(
     jackknife ATT interval covered 0.98 (0.95 with the in-sample term), its
     bootstrap one 0.92 (60 panels, ``B = 40``).
     :func:`conformal_inference` stays the reference for the ATT on every
-    backend (0.96 on ``mcnnm``).
+    backend but ``did`` (0.95-0.97).
+    ``treated`` carries the held-out effects as ``effect_holdout``; passed to
+    :func:`conformal_effect_interval`, they raise its coverage too.
     ``out_of_sample_sd`` is the per-period out-of-sample standard deviation.
     """
     from scipy.stats import norm
@@ -328,37 +403,50 @@ def uncertainty_bands(
     # Held-out effects serve the base fit's out-of-sample term only; the refits
     # measure the weights' error and would compute them for nothing.
     holdout_req = common.pop("pre_holdout", None)
+    want_holdout = bool(out_of_sample) if holdout_req is None else bool(holdout_req)
+    backend_l = str(scm_backend).lower()
     base_kw = dict(common)
-    if holdout_req is not None:
-        base_kw["pre_holdout"] = holdout_req
-    elif out_of_sample and str(scm_backend).lower() in {"mcnnm", "mlscm"}:
-        # MC-NNM's low-rank term and mlscm's learner fit the treated unit's pre-period
-        # outcomes; only effects predicted with their block hidden measure the error
-        # the post period has.
+    if want_holdout and backend_l in _NATIVE_HOLDOUT:
         base_kw["pre_holdout"] = True
     df_true = run_scm(df=df, donors=base_donors, **base_kw)
     effect_index = df_true.index
     eff_true = df_true["effect"].to_numpy(dtype=float)
     pre_rows = np.asarray(pd.DatetimeIndex(effect_index) < cutoff_ts, dtype=bool)
+    if want_holdout and backend_l in _REFIT_HOLDOUT and "effect_holdout" not in df_true:
+        df_true = df_true.copy()
+        df_true["effect_holdout"] = _refit_held_out_effects(
+            df, df_true["observed"], pre_rows, donors=base_donors, run_kw=common
+        )
     holdout = (
         df_true["effect_holdout"].to_numpy(dtype=float)
         if "effect_holdout" in df_true.columns
         else None
     )
+    # mcnnm and mlscm fit the treated unit's pre-period outcomes, so only held-out
+    # effects measure their per-period error. The other backends' in-sample residuals
+    # do, after the degrees-of-freedom correction, and their refits' spread carries
+    # the error's profile over time; there the held-out effects set the ATT's level
+    # term only, where they see the persistent error an in-sample fit absorbs.
+    holdout_point = backend_l in _NATIVE_HOLDOUT
     oos = (
-        _out_of_sample_error(eff_true, pre_rows, len(base_donors), holdout)
+        _out_of_sample_error(
+            eff_true, pre_rows, len(base_donors), holdout, holdout_point=holdout_point
+        )
         if out_of_sample
         else None
     )
     oos_sd = float(np.sqrt(oos[0])) if oos is not None else 0.0
-    # Held-out effects are out of sample as the post period is: their error holds the
-    # fit's own error at a new time as well as the treated unit's shock. The refits'
-    # pointwise spread is part of the former, so adding it would count it twice. The
-    # ATT still takes the refits' spread: the held-out effects enter it only through
-    # the level calibration, which does not see an error that persists over the post
-    # period.
+    # Where held-out effects set the per-period term (mcnnm, mlscm), they are out of
+    # sample as the post period is: their error holds the fit's own error at a new time
+    # as well as the treated unit's shock. The refits' pointwise spread is part of the
+    # former, so adding it would count it twice. The ATT still takes the refits'
+    # spread: the held-out effects enter it only through the level calibration, which
+    # does not see an error that persists over the post period.
     held_oos = (
-        oos is not None and holdout is not None and int(np.isfinite(holdout[pre_rows]).sum()) >= 4
+        holdout_point
+        and oos is not None
+        and holdout is not None
+        and int(np.isfinite(holdout[pre_rows]).sum()) >= 4
     )
 
     def _att_parts(paths_post_means: np.ndarray, in_scale: float, in_dof: int) -> dict:

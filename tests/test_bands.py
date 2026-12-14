@@ -437,6 +437,56 @@ def test_pointwise_bands_from_held_out_effects_add_no_refit_spread(method):
     np.testing.assert_allclose(half, norm.ppf(0.975) * out["out_of_sample_sd"], rtol=1e-9)
 
 
+def test_holdout_blocks_are_near_equal_with_no_short_tail():
+    from normet.causal._common import _holdout_blocks
+
+    blocks = _holdout_blocks(np.arange(548), 182)
+    assert [b.size for b in blocks] == [183, 183, 182]  # not 182, 182, 182 and a tail of 2
+    assert np.array_equal(np.concatenate(blocks), np.arange(548))
+    assert len(_holdout_blocks(np.arange(10), 100)) == 2  # one block would leave nothing to fit
+    assert _holdout_blocks(np.arange(0), 5) == []
+
+
+def test_bands_hold_out_pre_period_blocks_on_the_standard_backends():
+    from normet.causal import run_scm
+
+    df, cut = _overfit_panel()
+    donors = sorted(set(df["ID"]) - {"T"})
+    kw = dict(date_col="date", unit_col="ID", outcome_col="value", treated_unit="T")
+    out = uncertainty_bands(
+        df, cutoff_date=cut, donors=donors, scm_backend="ascm", method="jackknife", **kw
+    )
+    tr = out["treated"]
+    pre = tr.index < pd.Timestamp(cut)
+    assert tr.loc[pre, "effect_holdout"].notna().all()
+    assert tr.loc[~pre, "effect_holdout"].isna().all()
+    # the first block's effects come from a refit that never saw the treated unit there
+    first = tr.index[pre][:80]
+    hidden = df[~((df["ID"] == "T") & df["date"].isin(first))]
+    syn = run_scm(df=hidden, cutoff_date=cut, donors=donors, scm_backend="ascm", **kw)
+    np.testing.assert_allclose(
+        tr.loc[first, "effect_holdout"].to_numpy(),
+        (tr.loc[first, "observed"] - syn["synthetic"].reindex(first)).to_numpy(),
+        rtol=1e-9,
+        atol=1e-9,
+    )
+    off = uncertainty_bands(
+        df,
+        cutoff_date=cut,
+        donors=donors,
+        scm_backend="ascm",
+        method="jackknife",
+        pre_holdout=False,
+        **kw,
+    )
+    assert "effect_holdout" not in off["treated"]
+    # the pointwise bands keep the in-sample term and the refits' spread over time;
+    # the held-out effects set the ATT's level term, where the in-sample fit had
+    # absorbed the persistent part of the error
+    pd.testing.assert_series_equal(out["low"], off["low"])
+    assert out["att_se"] > off["att_se"]
+
+
 def test_out_of_sample_error_uses_holdout_without_a_dof_correction():
     from normet.causal.bands import _out_of_sample_error
 

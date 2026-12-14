@@ -14,7 +14,7 @@ from ..core.exceptions import ExperimentalWarning
 from ..model.predict import ml_predict
 from ..model.train import build_model
 from ..utils.logging import get_logger
-from ._common import _build_synthetic_df
+from ._common import _build_synthetic_df, _holdout_blocks
 
 log = get_logger(__name__)
 
@@ -145,10 +145,8 @@ def mlscm(
         n_post = int((panel_safe.index >= cutoff_ts).sum())
         pre_rows = np.flatnonzero(pre_panel_safe[treated_safe].notna().to_numpy())
         held = np.full(len(panel_safe), np.nan)
-        block = int(max(1, min(n_post if n_post > 0 else pre_rows.size // 4, pre_rows.size // 2)))
         if pre_rows.size >= 4:
-            for start in range(0, pre_rows.size, block):
-                rows = pre_rows[start : start + block]
+            for rows in _holdout_blocks(pre_rows, n_post if n_post > 0 else pre_rows.size // 4):
                 train = pre_panel_safe.drop(index=pre_panel_safe.index[rows])
                 _, fold_model = build_model(
                     df=train,

@@ -947,6 +947,35 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`uncertainty_bands` takes the ATT's level term from held-out pre-period
+  effects on every standard backend.** The ATT interval adds the refits'
+  spread to two noise parts, the post-period noise and the level calibration.
+  The level part came from the in-sample pre-period residuals. An in-sample
+  fit absorbs the persistent part of the error, the weights' error times the
+  donors' drift, and the jackknife misses it where the weights are sparse:
+  dropping a donor whose weight is zero changes nothing.
+  - On `scm`, `ascm`, `sdid`, `abadie`, `did` and `robust`, each block of the
+    treated unit's pre-period record, about as long as the post period, is
+    dropped and the backend refitted without it. The refit predicts the block
+    as it predicts the post period, and those effects set the level term. The
+    cost is one refit per block, about `n_pre / n_post` blocks.
+    `pre_holdout=False` skips them; it no longer reaches the backend except on
+    `mcnnm` and `mlscm`, which hold out natively.
+  - Jackknife ATT coverage on null panels (200 per backend, 60 for `abadie`),
+    before -> after: `scm` 0.925 -> 0.945, `ascm` 0.94 -> 0.965, `sdid`
+    0.95 -> 0.96, `robust` 0.92 -> 0.94, `abadie` 0.933 -> 0.967, `did`
+    0.77 -> 0.84 (its parallel trends do not hold there). By bootstrap
+    (B = 60, 100 panels): 0.94 / 0.93 / 0.97 on `scm` / `ascm` / `sdid`.
+  - The pointwise bands of these backends are unchanged. Their refits'
+    spread follows the error over time, which a flat held-out term would
+    lose: on `abadie`, held-out effects alone covered 0.935 pointwise,
+    against 0.961.
+  - `treated` carries the held-out effects as `effect_holdout`. Passed to
+    `conformal_effect_interval`, they raised its coverage from 0.86 / 0.855 /
+    0.80 to 0.895 / 0.87 / 0.82 on `scm` / `ascm` / `sdid`.
+  - Held-out blocks are now near-equal, at least two, with no short tail
+    (548 pre-period rows over a 182-row post period: 183 / 183 / 182, not
+    182 / 182 / 182 / 2). `mcnnm` and `mlscm` use the same split.
 - **`mlscm` takes its out-of-sample error from held-out pre-period effects, and
   held-out bands add no refit spread.** `mlscm` trains its learner on the
   treated unit's pre-period outcomes and fits them closely. On null panels the

@@ -863,8 +863,15 @@ is made of.}
         \code{ascm}, \code{sdid}). The same call returns the ATT with \code{att\_low},
         \code{att\_high} and \code{att\_p\_value}: the refits' spread of the ATT plus its
         noise variance, against Student $t$ with Welch--Satterthwaite degrees of freedom
-        (coverage 0.88--0.94; the refits undercount the weights' error of a sparse
-        simplex fit). \code{mcnnm} and \code{mlscm} fit the treated unit's observed
+        The level-calibration part comes from held-out pre-cutoff effects: each block of
+        the treated unit's pre-cutoff record, about as long as the post period, is dropped
+        and the backend refitted without it (\code{pre\_holdout=False} skips these
+        refits). An in-sample fit absorbs the weights' error times the donors' drift, and
+        the jackknife misses it where the weights are sparse. With the held-out term the
+        jackknife ATT interval covered 0.945 / 0.965 / 0.96 on \code{scm} /
+        \code{ascm} / \code{sdid} (0.925 / 0.94 / 0.95 before, 200 panels each), and
+        0.94 / 0.93 / 0.97 by bootstrap. The pointwise bands of these backends keep the
+        in-sample term, whose refit spread follows the error over time. \code{mcnnm} and \code{mlscm} fit the treated unit's observed
         pre-cutoff outcomes, \code{mcnnm} through its low-rank term and \code{mlscm}
         through a learner trained on them, so their in-sample residuals understate
         their error (RMSE 0.71 and 0.40, against 1.12 and 1.27 after the cutoff). Their
