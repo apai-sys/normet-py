@@ -852,7 +852,7 @@ class AnalyseRunMixin(QMainWindow):
             and self.chronos_norm_method.currentText() == "icn"
         )
         seeded = (
-            min(int(self.model.context_length), len(result))
+            min(int(result.attrs.get("seeded_rows", 0)), len(result))
             if (self._is_chronos() and not is_icn)
             else 0
         )

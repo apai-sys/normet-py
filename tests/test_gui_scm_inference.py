@@ -45,11 +45,22 @@ def test_pre_trend_banner_keeps_the_library_traffic_light():
 
 
 def test_conformal_banner_reads_the_p_value():
-    out = {"att": -1.0, "low": -1.6, "high": -0.4, "p_value": 0.02, "n_post": 30, "n_perm": 1000}
+    out = {
+        "att": -1.0,
+        "low": -1.6,
+        "high": -0.4,
+        "p_value": 0.02,
+        "n_post": 30,
+        "n_perm": 1000,
+        "refit": True,
+    }
     level, text = W.conformal_banner(out)
     assert level == "ok" and "significant" in text and "95 % conformal interval" in text
     out["p_value"] = 0.4
     assert W.conformal_banner(out)[0] == "warn"
+    # an interval read off the effect path alone is not called conformal
+    del out["refit"]
+    assert "95 % HAC interval" in W.conformal_banner(out)[1]
 
 
 def _loo_table() -> pd.DataFrame:

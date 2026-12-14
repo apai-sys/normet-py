@@ -371,7 +371,8 @@ def test_the_pava_leg_keeps_the_order_honest() -> None:
     wide = rng.uniform(0.0, 5.0, 40)
     narrow = rng.uniform(0.0, 1.0, 40)
     blocks = [np.column_stack([wide, narrow])]
-    th = cal._fit_pass(blocks, [0.75, 0.9], set(), method="isotonic")
+    th, th_lo = cal._fit_pass(blocks, [0.75, 0.9], set(), method="isotonic")
+    assert th_lo == th  # symmetric: one central threshold per band
     assert th[0] <= th[1]
     assert th[0] > 0.0
 
@@ -407,3 +408,63 @@ def test_the_fit_is_deterministic(record: pd.DataFrame) -> None:
     b = _fit(record, miscal=0.6)
     assert a.calibration.threshold == b.calibration.threshold
     pd.testing.assert_frame_equal(a.coverage, b.coverage)
+
+
+# --------------------------------------------------------------------------
+# Separate tails and uncertifiable levels
+# --------------------------------------------------------------------------
+
+
+def test_separate_tails_give_each_edge_its_own_one_sided_quantile() -> None:
+    """Right-skewed errors: a central |e| threshold over-covers the low tail.
+
+    One-sided conformal edges put the upper edge at the 90th percentile of the
+    signed error and the lower edge at its 10th.
+    """
+    rng = np.random.default_rng(5)
+    e = rng.exponential(1.0, 4000) - np.log(2.0)  # median 0, long right tail
+    blocks = [np.column_stack([e])]
+    hi, lo = cal._fit_pass(blocks, [0.9], set(), method="constant", tails="separate")
+    assert hi[0] == pytest.approx(np.quantile(e, 0.9), abs=0.05)
+    assert -lo[0] == pytest.approx(np.quantile(e, 0.1), abs=0.05)
+    sym, sym_lo = cal._fit_pass(blocks, [0.9], set(), method="constant")
+    assert sym == sym_lo
+    # one-sided miss rates: separate ~10% each; symmetric lopsided
+    assert np.mean(e > hi[0]) == pytest.approx(0.1, abs=0.01)
+    assert np.mean(e < -lo[0]) == pytest.approx(0.1, abs=0.01)
+    assert np.mean(e < -sym[0]) < 0.05 < np.mean(e > sym[0])
+
+
+def test_separate_tails_reach_the_calibrated_band(record: pd.DataFrame) -> None:
+    est = _StubEstimator(miscal=0.6)
+    sym = calibrate_quantiles(est, record, "value", record.index[-1])
+    sep = calibrate_quantiles(est, record, "value", record.index[-1], tails="separate")
+    assert sym.calibration.threshold_lower is None
+    assert sep.calibration.threshold_lower is not None
+    frame = sep.predict_quantiles(record, "value", record.index[-48], horizon=24)
+    med = frame["q0.5"].to_numpy()
+    half = _StubEstimator(miscal=0.6).predict_quantiles(
+        record, "value", record.index[-48], horizon=24, quantiles=(0.05, 0.5, 0.95)
+    )
+    span = ((half["q0.95"] - half["q0.05"]) / 2.0).to_numpy()
+    np.testing.assert_allclose(frame["q0.9"].to_numpy(), med + span * sep.calibration.threshold[0])
+    np.testing.assert_allclose(
+        frame["q0.1"].to_numpy(), med - span * sep.calibration.threshold_lower[0]
+    )
+    with pytest.raises(ConfigError, match="tails"):
+        calibrate_quantiles(est, record, "value", record.index[-1], tails="both")
+
+
+def test_a_level_the_hold_out_cannot_certify_is_named(record: pd.DataFrame) -> None:
+    """ceil((n + 1) * level) > n needs an infinite threshold; the cap is reported."""
+    assert cal._uncertifiable(48, 0.98) and not cal._uncertifiable(48, 0.8)
+    with pytest.warns(CalibrationWarning, match="cannot certify"):
+        res = calibrate_quantiles(
+            _StubEstimator(),
+            record,
+            "value",
+            record.index[-1],
+            quantiles=(0.01, 0.5, 0.99),
+            n_blocks=2,
+        )
+    assert any("cannot certify 98%" in w for w in res.calibration.warnings)

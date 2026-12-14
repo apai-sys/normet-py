@@ -190,7 +190,7 @@ def polar_plot(
     Z = grid.reindex(
         index=pd.Index(sub["_wd_bin"].cat.categories),
         columns=pd.Index(sub["_ws_bin"].cat.categories),
-    ).to_numpy(dtype=float)
+    ).to_numpy(dtype=float, copy=True)  # pandas 3 (CoW) may hand back a read-only view
     Z[~np.isfinite(Z)] = np.nan
     Theta, R = np.meshgrid(np.deg2rad(wd_edges), ws_edges, indexing="ij")
 

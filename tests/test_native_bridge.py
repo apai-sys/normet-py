@@ -1704,7 +1704,7 @@ def test_the_pre_trend_test_takes_its_significance_level(bridge, tmp_path):
     assert reply["n_pre"] == 212
     assert reply["verdict"].startswith("ok: no significant pre-trend")
     assert reply["p_value"] > 0.5
-    assert reply["se_type"] == "ols"
+    assert reply["se_type"] == "lowfreq"
 
     # A weak drift whose p lands between 0.01 and 0.05: caution at Qt's
     # default level, ok at a stricter one -- the level reaches the test.

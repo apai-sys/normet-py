@@ -22,11 +22,32 @@ native levels (Chronos-2 shipped 21) rather than bootstrapping them (check their
 Do not reach for it as a drop-in replacement for the AutoML path. Three
 properties decide most cases:
 
-- **The first `context_length` rows are not a result.** The model has no
-  history to condition on until then, so `deweather` seeds them with the
-  observed values and the two series coincide there *by construction*. On a
-  2400-hour record with the default 2048-hour context, 85% of the output is a
-  copy of the input. Give it years, not months.
+- **The context carries the weather effect.** A zero-shot model learns how
+  the weather moves the target from the (target, meteorology) pairs in its
+  context. `deweather` therefore redraws only the forecast block's own
+  meteorology and leaves the context as observed (`intervene="future_only"`).
+
+  Redrawing the context's meteorology as well, which was the behaviour before
+  2026-12 and survives as `"past_future"`, hides the effect. On a synthetic
+  series with a known answer it left a correlation of 0.58 with the driver,
+  against 0.04.
+
+  Rows after the first week (`min_context`, 168 rows by default) are projected
+  forwards from whatever history they have, in the causal direction. Only the
+  first week, which has too little history, is backcast on the time-reversed
+  record from the rows that follow (`head="backcast"`). `head="observed"`
+  copies the observations instead, and then those rows are not a result:
+  `attrs["seeded_rows"]` counts them, and the GUI shades them.
+  `min_context=context_length` restores the former head, a full context's
+  worth of backcast rows. Either way, give it years, not months.
+
+  A concentration that builds up over hours starts each block from the state
+  the real recent weather left. `deweather` therefore redraws the last
+  `burn_in` hours before each block too, and drops them: 24 h by default, or a
+  quarter of the context if that is shorter. Time reversal turns such a
+  response's lags into leads, which is why the backcast is kept to the first
+  week. On a series with a 12 h memory, rows 168-1024 scored an RMSE of 9.58
+  when backcast and 2.13 when projected forwards.
 - **Every Monte-Carlo sample is a full forward pass.** The AutoML path happily
   runs 300; the pipelines use 8 by default (`resolve_n_samples`), and
   `ChronosEstimator.deweather` defaults to 20; 300 would be days of CPU. An
@@ -91,6 +112,16 @@ out = est.deweather(
 )
 # columns: observed, normalised, q100, q500, q900
 ```
+
+`normalised` is the expectation over the weather draws, the same
+`E_W'[E[Y | W']]` the AutoML path estimates. Each draw's quantile grid is
+integrated, with exponential tails beyond the outer knots, and the draws are
+averaged (`point_estimate="mean"`). The `qNNN` columns are quantiles of the
+mixture over the weather draws: the predictive law of the concentration once
+the weather is integrated out. They are not an average of each draw's own
+quantiles, which would come out narrower. `point_estimate="median"` reports the
+mixture's median instead, which for a right-skewed pollutant sits below the
+mean.
 
 `schema="normet"` renames the result onto the `observed`/`normalised`/`qNNN`
 shape `normalise` emits, so it drops straight into the existing plot and report
@@ -161,6 +192,17 @@ res.to_normet_frame()                # same observed/normalised/qNNN shape
 Any effect smaller than `pre_intervention_bias_pct` is not separable from the
 counterfactual's own error, so read the two numbers together or not at all.
 
+A horizon longer than `prediction_length` is rolled out block by block, and
+`rollout` decides how.
+
+- `"median"`, the default, appends each block's median to the context. Every
+  later block's band is then conditional on that median path, so it leaves out
+  the earlier blocks' uncertainty and is too narrow over a long horizon.
+- `rollout="paths"` (`n_paths=16`) rolls out Monte-Carlo paths instead. Each
+  path is extended by a draw from its own predictive law, and the band at every
+  block is the mixture over the paths. It costs about `n_paths` times as much.
+- `"quantile"` asks the model for the whole horizon in one call.
+
 ### Calibrating the band
 
 The p10/p90 the projection carries are the model's own quantiles, and their
@@ -181,6 +223,16 @@ the correction never touches; what changes is the band and
 hold-out, a `CalibrationWarning` names the level still off target, and the
 band is returned corrected and labelled rather than silently trusted.
 
+The correction is symmetric about the median by default, which fixes each
+band's central coverage. In a skewed record the two tails can still miss
+unevenly. `nm.calibrate_quantiles(..., tails="separate")` fits each edge as a
+one-sided conformal quantile instead, so each tail gets its own coverage.
+
+The held-out points within a block are serially correlated, so the guarantee
+is weaker than their count suggests. A level that the hold-out cannot certify
+at all, where `ceil((n + 1) * level) > n`, is named in
+`calibration.warnings`.
+
 ## From the command line
 
 ```bash
@@ -189,9 +241,9 @@ normet deweather my_site.csv \
   --n-samples 8 --out normalised.csv
 ```
 
-The command rebuilds the time grid, reports the covariate sensitivity before it
-commits to anything, and says how many leading rows were seeded rather than
-projected.
+The command rebuilds the time grid and reports the covariate sensitivity
+before it commits to anything. Every row it writes is a projection: the first
+week is backcast, and the rest is projected forwards.
 
 ## Station embeddings
 

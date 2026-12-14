@@ -5,7 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,7 +70,8 @@ class WorldModelConfig:
     met_head: str = "gam"
     n_knots: int = 6
     met_degree: int = 1
-    met_interactions: bool = False
+    met_interactions: bool | str = "auto"
+    met_season: str = "auto"
     n_harmonics: int = 2
     coordinate_order: str = "auto"
     lambda_rc: float = 1.0
@@ -192,6 +193,13 @@ def _met_state_serde(state: dict[str, Any], *, encode: bool) -> dict[str, Any]:
             if encode
             else {"mu": a_mu, "sd": a_sd, "knots": ks}
         )
+    if "tensor_caps" in state:
+        lo, hi = state["tensor_caps"]
+        a_lo, a_hi = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+        out["tensor_caps"] = [a_lo.tolist(), a_hi.tolist()] if encode else (a_lo, a_hi)
+    if "tensor_keep" in state:
+        keep = np.asarray(state["tensor_keep"], dtype=bool)
+        out["tensor_keep"] = keep.tolist() if encode else keep
     return out
 
 
@@ -215,8 +223,106 @@ def _interp_sorted_q(sorted_vals: np.ndarray, q: float) -> tuple[float, float, f
     return float(sorted_vals[lo]), float(sorted_vals[hi]), float(pos - lo)
 
 
+# A seasonal response needs half a year to be told from the trend, and must cut the
+# out-of-fold unexplained variance by at least this much to be switched on by "auto".
+_SEASON_MIN_DAYS = 180.0
+_SEASON_FVU_GAIN = 0.005
+_SEASON_BINS = 73  # five-day phase bins for integrating a season-dependent response
+# Reliability certificate: residual variance a met x season product may still explain.
+_SEASON_RC_MAX = 0.02
+# "auto" physical met x met interaction terms: same out-of-fold variance gate, and the
+# rollout certificate's ceiling on residual variance a nonlinear met model still explains.
+_INTER_FVU_GAIN = 0.005
+_NONLINEAR_RC_MAX = 0.05
+_TENSOR_MAX_VARS = 6  # 15 pairs of 7 x 7 spline products at most
+_TENSOR_MIN_SUPPORT = 0.05  # a product non-zero on fewer rows is not estimable
+
+
+def _tensor_products(
+    X: np.ndarray,
+    widths: Sequence[int],
+    caps: tuple[np.ndarray, np.ndarray],
+    keep: np.ndarray | None = None,
+) -> np.ndarray:
+    """Every product of one variable's basis column with another variable's.
+
+    These are tensor-product spline terms, ``g_jk(W_j, W_k)``. A pair of hinge
+    bases gives a piecewise-bilinear surface, which can represent a threshold
+    that needs both variables at once.
+
+    Products are restricted to the region the data support:
+
+    * Each factor is clipped to its training 1-99% range (``caps``) before the
+      multiplication. A hinge grows linearly beyond the data, so a product
+      would grow quadratically.
+    * ``keep`` drops products that are non-zero on fewer than
+      ``_TENSOR_MIN_SUPPORT`` of the training rows. Once standardised, such a
+      column is a handful of high-leverage points. On a 120-day record three
+      such columns made one held-out fold miss by 26 sd, and its MSE fell from
+      1.27 to 0.19 without them.
+
+    The main effects keep their full basis.
+    """
+    Xc = np.clip(X, caps[0][None, :], caps[1][None, :])
+    edges = np.cumsum([0, *widths])
+    blocks = [Xc[:, edges[j] : edges[j + 1]] for j in range(len(widths))]
+    prods = [
+        (bj[:, :, None] * bk[:, None, :]).reshape(len(X), -1)
+        for a, bj in enumerate(blocks)
+        for bk in blocks[a + 1 :]
+    ]
+    if not prods:
+        return X
+    P = np.hstack(prods)
+    return np.hstack([X, P if keep is None else P[:, keep]])
+
+
+def _annual_phase(index: pd.DatetimeIndex) -> np.ndarray:
+    """Annual phase ``tau`` in radians, from day of year and hour."""
+    idx = pd.DatetimeIndex(index)
+    return 2.0 * np.pi * ((idx.dayofyear.to_numpy() - 1) + idx.hour.to_numpy() / 24.0) / 365.25
+
+
+def _season_design(B: np.ndarray, tau: np.ndarray) -> np.ndarray:
+    """``[B, B cos tau, B sin tau]``: a met response whose coefficients vary smoothly with season."""
+    c, s_ = np.cos(tau)[:, None], np.sin(tau)[:, None]
+    return np.hstack([B, B * c, B * s_])
+
+
+def _phase_bins(tau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Bin index per row and bin-centre phases for ``_SEASON_BINS`` equal phase bins."""
+    width = 2.0 * np.pi / _SEASON_BINS
+    idx = np.floor(np.mod(tau, 2.0 * np.pi) / width).astype(int) % _SEASON_BINS
+    return idx, (np.arange(_SEASON_BINS) + 0.5) * width
+
+
+def _season_rc(
+    r: np.ndarray, X: np.ndarray, tau: np.ndarray, folds: Sequence[tuple[np.ndarray, np.ndarray]]
+) -> float:
+    """Out-of-fold share of residual variance that met x season products explain beyond met alone."""
+    ok = np.isfinite(r) & np.all(np.isfinite(X), axis=1)
+    if X.shape[1] == 0 or int(ok.sum()) < 48:
+        return 0.0
+    designs = (X, _season_design(X, tau))
+    sse = []
+    for Xd in designs:
+        pred = np.full(len(r), np.nan)
+        for tr, te in folds:
+            tr_ok, te_ok = tr[ok[tr]], te[ok[te]]
+            if len(tr_ok) < 10 or len(te_ok) == 0:
+                continue
+            pred[te_ok] = _ridge_predict(
+                Xd[te_ok], *_ridge_fit(Xd[tr_ok], r[tr_ok, None], alpha=2.0)
+            )[:, 0]
+        m = ok & np.isfinite(pred)
+        sse.append(float(np.sum((r[m] - pred[m]) ** 2)))
+    m_all = ok
+    sst = float(np.sum((r[m_all] - np.mean(r[m_all])) ** 2))
+    return float(max(0.0, (sse[0] - sse[1]) / sst)) if sst > 1e-12 else 0.0
+
+
 class SeparableWorldModel:
-    """Bijective separable latent atmospheric world model."""
+    """Separable latent atmospheric world model (invertible above background; see :meth:`shortfall`)."""
 
     def __init__(self, config: WorldModelConfig | None = None, **kwargs: Any) -> None:
         self.config = (
@@ -228,6 +334,8 @@ class SeparableWorldModel:
             ("backend", ("separable", "torch")),
             ("met_head", ("gam", "linear", "poly", "tree")),
             ("coordinate_order", ("auto", "warp_then_mix", "mix_then_warp")),
+            ("met_season", ("auto", "on", "off")),
+            ("met_interactions", (True, False, "auto", "tensor")),
         ):
             if getattr(self.config, attr) not in allowed:
                 raise ValueError(
@@ -243,6 +351,15 @@ class SeparableWorldModel:
             self._last_decode_clamp_fraction,
             self._is_fitted,
         ) = "warp_then_mix", 0, "cpu", 0.0, False
+        self._season_on = False
+        self._season_info: dict[str, Any] = {"met_season": "off"}
+        self._inter_on = self.config.met_interactions is True
+        self._tensor_on = self.config.met_interactions == "tensor"
+        self._inter_info: dict[str, Any] = {
+            "met_interactions": "physical"
+            if self._inter_on
+            else ("tensor" if self._tensor_on else "off")
+        }
         self._bg_offset, self._gammas, self._z_mu, self._z_sd = (
             e1.copy(),
             e1.copy(),
@@ -340,6 +457,31 @@ class SeparableWorldModel:
 
     def _add_bg(self, Y_exc: np.ndarray) -> np.ndarray:
         return Y_exc + self._bg_offset[None, :] if self._has_bg() else Y_exc
+
+    def shortfall(self, Y: np.ndarray | pd.DataFrame) -> np.ndarray:
+        """The part of ``Y`` the latent coordinates cannot hold: ``Y - decode(encode(Y))``.
+
+        The coordinates represent the excess over background, ``max(Y - bg, 0)``,
+        so an hour below background is encoded as if it sat exactly at
+        background. The same holds for a negative reading, since the power warp
+        is defined on ``[0, inf)``. :meth:`normalise` (paired) and
+        :meth:`counterfactual_rollout` carry this deficit additively as part of
+        the hour's own disturbance, which keeps ``decode(encode(y)) +
+        shortfall(y) == y``. Without it, every hour below background would come
+        back raised to background. The result is zero wherever ``Y`` is
+        representable, and NaN where ``Y`` is missing.
+        """
+        self._require_fitted()
+        Y_arr = np.asarray(Y, dtype=float)
+        Y_arr = Y_arr[:, None] if Y_arr.ndim == 1 else Y_arr
+        out = np.full_like(Y_arr, np.nan)
+        fin = np.all(np.isfinite(Y_arr), axis=1)
+        if np.any(fin):
+            clamp = self._last_decode_clamp_fraction
+            gap = Y_arr[fin] - self.decode(self.encode(Y_arr[fin]))
+            self._last_decode_clamp_fraction = clamp
+            out[fin] = np.where(np.abs(gap) > 1e-9 * (1.0 + np.abs(Y_arr[fin])), gap, 0.0)
+        return out
 
     def _resolve_background_offset(
         self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
@@ -458,12 +600,37 @@ class SeparableWorldModel:
             cols.append(k)
         return df_aug, cols
 
+    def _frame_phase(self, df: pd.DataFrame, tau: np.ndarray | None = None) -> np.ndarray:
+        if tau is not None:
+            return np.asarray(tau, dtype=float)
+        if isinstance(df.index, pd.DatetimeIndex):
+            return _annual_phase(df.index)
+        if "date" in df.columns:
+            return _annual_phase(pd.DatetimeIndex(pd.to_datetime(df["date"])))
+        raise ValueError(
+            "This world model's meteorological response varies with the season, so its features need each "
+            "row's time: give the frame a DatetimeIndex or a 'date' column."
+        )
+
     def _build_met_features(
+        self,
+        df: pd.DataFrame,
+        *,
+        fit_state: bool,
+        tau: np.ndarray | None = None,
+        base_only: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        X_des, X_raw = self._build_base_met_features(df, fit_state=fit_state)
+        if self._season_on and not base_only and X_des.shape[1] > 0:
+            X_des = _season_design(X_des, self._frame_phase(df, tau))
+        return X_des, X_raw
+
+    def _build_base_met_features(
         self, df: pd.DataFrame, *, fit_state: bool
     ) -> tuple[np.ndarray, np.ndarray]:
         df_use, cols_use = (
             self._augment_met_physics(df, self._met_cols)
-            if (self.config.met_interactions and self._met_cols)
+            if (self._inter_on and self._met_cols)
             else (df, list(self._met_cols))
         )
         X_raw = (
@@ -479,8 +646,76 @@ class SeparableWorldModel:
                 degree=self.config.met_degree,
                 n_knots=self.config.n_knots,
             )
-            return X_des, X_raw
-        return _build_met_design(df_use, cols_use, state=self._met_design_state)[0], X_raw
+        else:
+            X_des = _build_met_design(df_use, cols_use, state=self._met_design_state)[0]
+        if self._tensor_on and X_des.shape[1] > 0:
+            widths = self._met_block_widths(len(cols_use), X_des.shape[1])
+            if fit_state:
+                fin = np.where(np.isfinite(X_des), X_des, np.nan)
+                caps = (
+                    np.nan_to_num(np.nanpercentile(fin, 1, axis=0)),
+                    np.nan_to_num(np.nanpercentile(fin, 99, axis=0)),
+                )
+                full = _tensor_products(X_des, widths, caps)[:, X_des.shape[1] :]
+                support = np.mean(np.abs(np.nan_to_num(full)) > 1e-12, axis=0)
+                self._met_design_state["tensor_caps"] = caps
+                self._met_design_state["tensor_keep"] = support >= _TENSOR_MIN_SUPPORT
+            X_des = _tensor_products(
+                X_des,
+                widths,
+                self._met_design_state["tensor_caps"],
+                self._met_design_state["tensor_keep"],
+            )
+        return X_des, X_raw
+
+    def _met_block_widths(self, n_cols: int, width: int) -> list[int]:
+        """Columns per variable in the base met design (gam: 1 + knots; linear: 1)."""
+        st = self._met_design_state
+        if str(st.get("met_head")) == "gam":
+            return [1 + len(k) for k in st["gam_state"]["knots"]]
+        return [width // max(n_cols, 1)] * n_cols
+
+    def _met_effect_parts(
+        self, B: np.ndarray, cols: np.ndarray | slice | None = None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(a, b, c)`` with ``g(W, tau) = a + cos(tau) b + sin(tau) c`` for base design rows ``B``.
+
+        ``cols`` restricts the sum to some base columns (one variable's block). A
+        missing entry contributes nothing, as in :meth:`_predict_latent_components`.
+        Without a seasonal response ``b`` and ``c`` are zero.
+        """
+        p = B.shape[1]
+        sel = np.arange(p) if cols is None else np.arange(p)[cols]
+        mu, sd, coef = self._x_mu[self._n_cal :], self._x_sd[self._n_cal :], self._coef_met
+        nan = ~np.isfinite(B[:, sel])
+        Bs = np.where(nan, mu[sel][None, :], B[:, sel])
+        a = ((Bs - mu[sel][None, :]) / sd[sel][None, :]) @ coef[sel]
+        if not self._season_on:
+            zero = np.zeros_like(a)
+            return a, zero, zero.copy()
+        out = [a]
+        for k in (1, 2):
+            ik = sel + k * p
+            obs = (~nan).astype(float)
+            out[0] = out[0] - (obs * (mu[ik] / sd[ik])[None, :]) @ coef[ik]
+            out.append((np.where(nan, 0.0, B[:, sel]) / sd[ik][None, :]) @ coef[ik])
+        return out[0], out[1], out[2]
+
+    @staticmethod
+    def _at_phase(
+        parts: tuple[np.ndarray, np.ndarray, np.ndarray], tau: float | np.ndarray
+    ) -> np.ndarray:
+        a, b, c = parts
+        t = np.asarray(tau, dtype=float)
+        if t.ndim == 1:
+            t = t[:, None]
+        return a + np.cos(t) * b + np.sin(t) * c
+
+    def _pool_parts(self, pool_df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Seasonal met-effect parts for a weather pool, rows with any missing met dropped."""
+        B = self._build_met_features(pool_df, fit_state=False, base_only=True)[0]
+        keep = np.all(np.isfinite(B), axis=1)
+        return self._met_effect_parts(B[keep])
 
     def _predict_latent_components(
         self, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray | None = None
@@ -527,15 +762,24 @@ class SeparableWorldModel:
         if n < 15:
             raise ValueError(f"Need at least 15 finite rows to fit SeparableWorldModel, got {n}.")
         self._species, self._met_cols = tcols, mcols
+        self._season_on, self._season_info = False, {"met_season": "off"}
 
         idx_tr = pd.DatetimeIndex(df_tr.index)
         self._cal_basis = _calendar_basis_state(idx_tr, n_harmonics=self.config.n_harmonics)
         X_cal = _build_calendar_basis(idx_tr, state=self._cal_basis)
+        self._choose_interactions(df_tr, Y, X_cal)
         X_met, X_met_raw = self._build_met_features(df_tr, fit_state=True)
         self._n_cal = X_cal.shape[1]
         self._bg_offset = self._resolve_background_offset(Y, X_cal, X_met, X_met_raw)
         Y_exc = self._subtract_bg(Y)
 
+        if self.config.met_season == "on" and (
+            self.config.backend == "torch" or self.config.met_head == "tree"
+        ):
+            raise ValueError(
+                "met_season='on' needs the separable backend with a gam, linear or poly head; "
+                f"got backend={self.config.backend!r}, met_head={self.config.met_head!r}."
+            )
         if self.config.backend == "torch":
             self._coord_order = "warp_then_mix"
             if X_met_raw.shape[1] > 0:
@@ -546,7 +790,10 @@ class SeparableWorldModel:
             self._met_design_state = {"met_head": "linear", "stats": stats}
             self._fit_torch(Y_exc, X_cal, X_met)
         else:
-            self._fit_separable_numpy(Y_exc, X_cal, X_met, X_met_raw)
+            tau_tr = _annual_phase(idx_tr)
+            self._fit_separable_numpy(Y_exc, X_cal, X_met, X_met_raw, tau=tau_tr)
+            if self._season_on:
+                X_met = _season_design(X_met, tau_tr)
 
         self._is_fitted = True
         base_tr, met_tr = self._predict_latent_components(X_cal, X_met, X_met_raw)
@@ -587,6 +834,8 @@ class SeparableWorldModel:
             "bg_offset": [float(b) for b in self._bg_offset],
             "latent_phi1": [float(p) for p in phis],
             "base_met_collinearity_r2": base_met_r2,
+            **self._season_info,
+            **self._inter_info,
         }
         return self
 
@@ -631,7 +880,13 @@ class SeparableWorldModel:
         return gammas
 
     def _fit_separable_numpy(
-        self, Y: np.ndarray, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray
+        self,
+        Y: np.ndarray,
+        X_cal: np.ndarray,
+        X_met: np.ndarray,
+        X_met_raw: np.ndarray,
+        *,
+        tau: np.ndarray | None = None,
     ) -> None:
         from scipy.optimize import minimize
 
@@ -748,6 +1003,7 @@ class SeparableWorldModel:
         if self.config.met_head == "tree":
             self._fit_tree_action_head(S, X_cal, X_met_raw)
         else:
+            X_met = self._choose_season_response(S, X_cal, X_met, X_met_raw, tau)
             coef, y_mu, x_mu, x_sd, _ = _ridge_cv_fit(
                 np.hstack([X_cal, X_met]) if X_met.shape[1] > 0 else X_cal,
                 S,
@@ -760,6 +1016,131 @@ class SeparableWorldModel:
                 x_mu,
                 x_sd,
             )
+
+    def _choose_interactions(self, df_tr: pd.DataFrame, Y: np.ndarray, X_cal: np.ndarray) -> None:
+        """Decide ``met_interactions="auto"``: off, the physical products, or tensor-product splines.
+
+        The met head is additive across variables. A stagnation build-up that
+        needs both a low wind and a shallow boundary layer is not a sum of
+        single-variable effects, and the linear RC cannot see what it leaves.
+
+        Two candidates for the missing terms:
+
+        * The physical products (ventilation ``ws * blh``, the wind vector,
+          ``temp * ssrd``). They exist only for those column names.
+        * Tensor-product splines: every product of one variable's basis
+          column with another's. They are piecewise bilinear, so they can
+          represent a two-variable threshold whatever the columns are called.
+
+        On synthetic records the hourly error fell as follows:
+
+        * stagnation: 3.71 additive, 1.98 physical, 0.62 tensor;
+        * a cold-and-humid build-up the physical products do not cover: 2.75
+          additive, 0.78 tensor.
+
+        Without an interaction the tensor terms overfit (0.41 to 0.52), so
+        each candidate must beat "off" on the out-of-fold unexplained variance
+        of the ``log1p``-standardised target, in the coordinate search's
+        blocked folds, by more than ``_INTER_FVU_GAIN``. The best one wins.
+        """
+        mode = self.config.met_interactions
+        self._inter_on, self._tensor_on = mode is True, mode == "tensor"
+        self._inter_info = {
+            "met_interactions": "physical"
+            if self._inter_on
+            else ("tensor" if self._tensor_on else "off")
+        }
+        if mode != "auto" or not self._met_cols:
+            return
+        if self.config.backend == "torch" or self.config.met_head == "tree":
+            return
+        candidates: dict[str, tuple[bool, bool]] = {"off": (False, False)}
+        if len(self._augment_met_physics(df_tr, self._met_cols)[1]) > len(self._met_cols):
+            candidates["physical"] = (True, False)
+        if (
+            self.config.met_head in ("gam", "linear")
+            and 2 <= len(self._met_cols) <= _TENSOR_MAX_VARS
+        ):
+            candidates["tensor"] = (False, True)
+        if len(candidates) == 1:
+            self._inter_info = {
+                "met_interactions": "off",
+                "interaction_reason": "no candidate interaction terms for these columns",
+            }
+            return
+        S0 = _standardize_fit(np.log1p(np.maximum(Y, 0.0)))[0]
+        folds = _day_interleaved_folds(len(S0), block_len=24, n_splits=3, embargo=6)
+        fvu = {}
+        # Each candidate is scored at its own best ridge penalty, as the final fit
+        # will be. At a fixed alpha the 49 spline products of a 120-day record
+        # scored 0.49 against 0.20 for "off", though the fitted model was the most
+        # accurate of the three.
+        for name, (phys, tens) in candidates.items():
+            self._inter_on, self._tensor_on = phys, tens
+            X_m, X_r = self._build_met_features(df_tr, fit_state=True)
+            fvu[name] = min(
+                _fast_oof_separability_proj(
+                    S0, _build_fold_projector(X_cal, X_m, X_r, folds, alpha_mean=float(a))
+                )[2]
+                for a in self.config.alphas
+            )
+        best = min(fvu, key=lambda k: fvu[k])
+        choice = best if fvu["off"] - fvu[best] > _INTER_FVU_GAIN else "off"
+        self._inter_on, self._tensor_on = candidates[choice]
+        self._inter_info = {
+            "met_interactions": choice,
+            **{f"interaction_fvu_{k}": float(v) for k, v in fvu.items()},
+        }
+
+    def _choose_season_response(
+        self,
+        S: np.ndarray,
+        X_cal: np.ndarray,
+        X_met: np.ndarray,
+        X_met_raw: np.ndarray,
+        tau: np.ndarray | None,
+    ) -> np.ndarray:
+        """Return the met design, with season-varying coefficients when ``met_season`` calls for them.
+
+        A met response that differs between winter and summer cannot be written as
+        ``g(W)``. The additive model then splits the difference between the calendar
+        term and the residual, and leaves part of the weather in the normalised
+        series. ``"auto"`` adds ``B cos(tau)`` and ``B sin(tau)`` to the met design
+        ``B`` when the record spans at least half a year and the out-of-fold
+        unexplained variance falls by more than ``_SEASON_FVU_GAIN``.
+        """
+        mode = self.config.met_season
+        span = float((self._cal_basis or {}).get("span_days", 0.0))
+        if mode == "off" or X_met.shape[1] == 0 or tau is None:
+            return X_met
+        if span < _SEASON_MIN_DAYS:
+            if mode == "on":
+                raise ValueError(
+                    f"met_season='on' needs a record of at least {_SEASON_MIN_DAYS:.0f} days to tell a "
+                    f"seasonal response from the trend; this one spans {span:.0f}."
+                )
+            self._season_info = {
+                "met_season": "off",
+                "season_reason": "record shorter than 180 days",
+            }
+            return X_met
+        X_aug = _season_design(X_met, tau)
+        info: dict[str, Any] = {}
+        if mode == "auto":
+            folds = _day_interleaved_folds(len(S), block_len=24, n_splits=3, embargo=6)
+            fvu_off = _fast_oof_separability_proj(
+                S, _build_fold_projector(X_cal, X_met, X_met_raw, folds)
+            )[2]
+            fvu_on = _fast_oof_separability_proj(
+                S, _build_fold_projector(X_cal, X_aug, X_met_raw, folds)
+            )[2]
+            info = {"season_fvu_off": float(fvu_off), "season_fvu_on": float(fvu_on)}
+            if not (fvu_off - fvu_on > _SEASON_FVU_GAIN):
+                self._season_info = {"met_season": "off", **info}
+                return X_met
+        self._season_on = True
+        self._season_info = {"met_season": "on", **info}
+        return X_aug
 
     def _fit_tree_action_head(
         self, S: np.ndarray, X_cal: np.ndarray, X_met_raw: np.ndarray
@@ -1026,7 +1407,10 @@ class SeparableWorldModel:
             ).items()
         }
 
-    def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
+    def _met_term_parts(
+        self, df_s: pd.DataFrame
+    ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] | None:
+        """Per-variable ``(a, b, c)`` parts of the met effect, or None when it is not a per-variable sum."""
         cols = self._met_cols
         if not cols:
             return {}
@@ -1035,31 +1419,54 @@ class SeparableWorldModel:
         if (
             self.config.met_head == "tree"
             or (head == "poly" and len(cols) > 1)
-            or (
-                self.config.met_interactions
-                and len(self._augment_met_physics(df_s, cols)[1]) > len(cols)
-            )
+            or (self._inter_on and len(self._augment_met_physics(df_s, cols)[1]) > len(cols))
+            or self._tensor_on
         ):
             return None
-        Z = _standardize_apply(
-            self._build_met_features(df_s, fit_state=False)[0],
-            self._x_mu[self._n_cal :],
-            self._x_sd[self._n_cal :],
-        )
+        B = self._build_met_features(df_s, fit_state=False, base_only=True)[0]
         widths = (
             [1 + len(k) for k in state["gam_state"]["knots"]]
             if head == "gam"
-            else [Z.shape[1] // len(cols)] * len(cols)
+            else [B.shape[1] // len(cols)] * len(cols)
         )
         edges = np.cumsum([0, *widths])
         return {
-            col: Z[:, edges[j] : edges[j + 1]] @ self._coef_met[edges[j] : edges[j + 1]]
+            col: self._met_effect_parts(B, slice(int(edges[j]), int(edges[j + 1])))
             for j, col in enumerate(cols)
         }
 
+    def _met_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray] | None:
+        parts = self._met_term_parts(df_s)
+        if parts is None:
+            return None
+        if not parts:
+            return {}
+        tau = self._frame_phase(df_s) if self._season_on else np.zeros(len(df_s))
+        return {col: self._at_phase(pc, tau) for col, pc in parts.items()}
+
     def _quadrature_mean(
-        self, anchor: np.ndarray, effect: np.ndarray, n_quad: int = 64
+        self,
+        anchor: np.ndarray,
+        effect: np.ndarray | Callable[[float], np.ndarray],
+        n_quad: int = 64,
+        *,
+        phase: np.ndarray | None = None,
     ) -> np.ndarray:
+        """Exact mean of the decoded state over a pool of weather effects.
+
+        ``effect`` is the pool, one row per draw. Under a seasonal response it is a
+        callable giving the pool at a phase, and ``phase`` holds each anchor row's
+        own phase: the rows are integrated in five-day phase bins.
+        """
+        if callable(effect):
+            if phase is None:
+                raise ValueError("a phase-dependent effect needs each anchor row's phase")
+            out = np.full(len(anchor), np.nan)
+            bin_idx, centres = _phase_bins(np.asarray(phase, dtype=float))
+            for b_i in np.unique(bin_idx):
+                sel = bin_idx == b_i
+                out[sel] = self._quadrature_mean(anchor[sel], effect(float(centres[b_i])), n_quad)
+            return out
         quad_u = (np.arange(n_quad, dtype=float) + 0.5) / float(n_quad)
         out, valid = np.full(len(anchor), np.nan), np.isfinite(anchor[:, 0])
         if not np.any(valid):
@@ -1126,6 +1533,22 @@ class SeparableWorldModel:
         def _mk(d: Mapping[str, dict[str, Any]], k: str) -> float:
             return float(np.nanmean([v[k] for v in d.values()]))
 
+        # A met response that changes with the season leaves residual structure that
+        # is a product of met and season. The linear RC cannot see it, since the
+        # product is uncorrelated with met itself. Below half a year the season is
+        # confounded with the trend, so no score is given.
+        span = float((self._cal_basis or {}).get("span_days", 0.0))
+        if span >= _SEASON_MIN_DAYS and X_met_raw.shape[1] > 0:
+            tau_v = _annual_phase(pd.DatetimeIndex(df_v.index))
+            R_lat = S - S_fact
+            rc_season = float(
+                np.mean(
+                    [_season_rc(R_lat[:, j], X_met_raw, tau_v, folds) for j in range(S.shape[1])]
+                )
+            )
+        else:
+            rc_season = float("nan")
+
         raw_rho, lat_rho = (
             _mk(raw_sp, "interaction_rho_lb_raw"),
             _mk(lat_dim, "interaction_rho_lb_raw"),
@@ -1143,6 +1566,19 @@ class SeparableWorldModel:
                 "mean_rc_latent": _mk(lat_dim, "rc_score_linear"),
                 "mean_w2_raw": _mk(raw_sp, "interaction_w2_lb_raw"),
                 "mean_w2_latent": _mk(lat_dim, "interaction_w2_lb_raw"),
+                "mean_rc_season_latent": rc_season,
+                "mean_rc_nonlinear_latent": float(
+                    np.nanmean(
+                        [
+                            np.nan
+                            if v.get("rc_score_nonlinear") is None
+                            else v["rc_score_nonlinear"]
+                            for v in lat_dim.values()
+                        ]
+                    )
+                )
+                if nonlinear
+                else float("nan"),
             },
         }
 
@@ -1284,16 +1720,26 @@ class SeparableWorldModel:
         S_obs = np.full_like(S_fact, np.nan)
         if np.any(fin_y):
             S_obs[fin_y] = self.encode(Y_arr[fin_y])
-        _, met_pool = self._predict_latent_components(
-            np.zeros((len(pool_src), self._n_cal), dtype=float),
-            *self._build_met_features(pool_src, fit_state=False),
-        )
+        season = self._season_on
+        if season:
+            # g(W', tau) depends on the target hour's season: the pool's weather is
+            # evaluated at each row's own phase, not at the phase it was observed in.
+            pool_parts = self._pool_parts(pool_src)
+            tau_rows = self._frame_phase(df_s)
+            met_pool = pool_parts[0]
+        else:
+            _, met_pool = self._predict_latent_components(
+                np.zeros((len(pool_src), self._n_cal), dtype=float),
+                *self._build_met_features(pool_src, fit_state=False),
+            )
         resid_lat = S_obs - S_fact
         anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
-        can_exact = self.config.backend != "torch" and (
-            m_dim == 1 or self._coord_order != "mix_then_warp"
-        )
+        # Decoding is linear in the warped coordinates under mix_then_warp, so the
+        # mean only needs each coordinate's marginal and is exact. Quantiles of a
+        # mixed species need the joint law, and only Monte Carlo has that.
+        mixed_q = m_dim > 1 and self._coord_order == "mix_then_warp" and bool(quantiles)
+        can_exact = self.config.backend != "torch" and not mixed_q
         if method_norm == "auto":
             method_norm = "exact" if can_exact else "mc"
 
@@ -1303,9 +1749,11 @@ class SeparableWorldModel:
                 raise ValueError(
                     "`method='exact'` is not supported for backend='torch'; use method='mc'."
                 )
-            if m_dim > 1 and self._coord_order == "mix_then_warp":
+            if mixed_q:
                 raise ValueError(
-                    "`method='exact'` requires single-species or coord_order='warp_then_mix'; use method='mc'."
+                    "`method='exact'` gives quantiles only for one species or coord_order='warp_then_mix': "
+                    "under mix_then_warp a species' quantile needs the joint law of the mixed coordinates. "
+                    "Use method='mc', or drop `quantiles` (the mean is exact)."
                 )
             nq = ns_meta = max(4, int(n_quad))
             valid_a, quad_u = (
@@ -1318,25 +1766,27 @@ class SeparableWorldModel:
             bg_vec = (
                 self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
             )
-            if np.any(valid_a):
+
+            def _exact(sel: np.ndarray, met_pool: np.ndarray) -> None:
                 if self._coord_order == "mix_then_warp":
                     w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
-                    z_a, z_p = (
+                    z_a, z_pool = (
                         anchor_lat * self._z_sd[None, :] + self._z_mu[None, :],
-                        (met_pool * self._z_sd[None, :])[:, 0],
+                        met_pool * self._z_sd[None, :],
                     )
-                    mean_phys[valid_a, 0] = (
-                        np.mean(
-                            self._apply_power_decode(
-                                (z_a[valid_a, 0:1] + np.nanquantile(z_p, quad_u)[None, :]).reshape(
-                                    -1, 1
-                                )
-                            ).reshape(-1, nq)
-                            * w_sign,
-                            axis=1,
-                        )
-                        + bg0
+                    z_p = z_pool[:, 0]
+                    # E[Y_j] = sum_k Winv[j, k] * E[psi_k^-1(z_a,k + g_k(W'))] + bg_j:
+                    # one-dimensional quadrature per coordinate, then the linear unmixing.
+                    zq = np.column_stack(
+                        [np.nanquantile(z_pool[:, k], quad_u) for k in range(m_dim)]
                     )
+                    warped_mean = np.mean(
+                        self._apply_power_decode(
+                            (z_a[sel, None, :] + zq[None, :, :]).reshape(-1, m_dim)
+                        ).reshape(-1, nq, m_dim),
+                        axis=1,
+                    )
+                    mean_phys[sel] = warped_mean @ self._W_inv.T + bg_vec[None, :]
                     if quantiles:
                         z_sorted = np.sort(z_p[np.isfinite(z_p)])
                         for q in quantiles:
@@ -1344,13 +1794,13 @@ class SeparableWorldModel:
                             lo_v, hi_v, alpha = _interp_sorted_q(
                                 z_sorted, qf if w_sign >= 0 else 1.0 - qf
                             )
-                            c_lo = self._apply_power_decode(z_a[valid_a, 0:1] + lo_v)[:, 0]
+                            c_lo = self._apply_power_decode(z_a[sel, 0:1] + lo_v)[:, 0]
                             c_hi = (
                                 c_lo
                                 if hi_v == lo_v
-                                else self._apply_power_decode(z_a[valid_a, 0:1] + hi_v)[:, 0]
+                                else self._apply_power_decode(z_a[sel, 0:1] + hi_v)[:, 0]
                             )
-                            q_arrays[qf][valid_a, 0] = (
+                            q_arrays[qf][sel, 0] = (
                                 (1.0 - alpha) * c_lo + alpha * c_hi
                             ) * w_sign + bg0
                 else:
@@ -1358,10 +1808,10 @@ class SeparableWorldModel:
                     zn_quad = np.column_stack(
                         [np.nanquantile(zn_p[:, j], quad_u) for j in range(m_dim)]
                     )
-                    z_grid = (zn_a[valid_a, None, :] + zn_quad[None, :, :]) * self._z_sd[
+                    z_grid = (zn_a[sel, None, :] + zn_quad[None, :, :]) * self._z_sd[
                         None, None, :
                     ] + self._z_mu[None, None, :]
-                    mean_phys[valid_a] = (
+                    mean_phys[sel] = (
                         np.mean(
                             self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
                                 -1, nq, m_dim
@@ -1384,22 +1834,38 @@ class SeparableWorldModel:
                                 )
                             )
                             y_lo = self._apply_power_decode(
-                                (zn_a[valid_a] + lo_d[None, :]) * self._z_sd[None, :]
+                                (zn_a[sel] + lo_d[None, :]) * self._z_sd[None, :]
                                 + self._z_mu[None, :]
                             )
                             y_hi = self._apply_power_decode(
-                                (zn_a[valid_a] + hi_d[None, :]) * self._z_sd[None, :]
+                                (zn_a[sel] + hi_d[None, :]) * self._z_sd[None, :]
                                 + self._z_mu[None, :]
                             )
-                            q_arrays[qf][valid_a] = (
+                            q_arrays[qf][sel] = (
                                 (1.0 - al[None, :]) * y_lo + al[None, :] * y_hi + bg_vec[None, :]
                             )
+
+            if season:
+                bin_idx, centres = _phase_bins(tau_rows)
+                for b_i in np.unique(bin_idx[valid_a]):
+                    _exact(
+                        valid_a & (bin_idx == b_i),
+                        self._at_phase(pool_parts, float(centres[b_i])),
+                    )
+            elif np.any(valid_a):
+                _exact(valid_a, met_pool)
         else:
             rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
             ns = ns_meta = max(2, int(n_samples))
             draws = np.full((ns, n, m_dim), np.nan, dtype=float)
             for k in range(ns):
-                S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
+                if season:
+                    ids = rng.integers(0, len(pool_parts[0]), size=n)
+                    S_cf = base_lat + self._at_phase(
+                        (pool_parts[0][ids], pool_parts[1][ids], pool_parts[2][ids]), tau_rows
+                    )
+                else:
+                    S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
                 if paired:
                     S_k = S_cf + resid_lat
                     vk = np.all(np.isfinite(S_k), axis=1)
@@ -1413,6 +1879,17 @@ class SeparableWorldModel:
                 q_arrays[qf] = np.column_stack(
                     [np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)]
                 )
+
+        below_bg = 0.0
+        if paired:
+            short = self.shortfall(Y_arr)
+            carried = np.where(np.isfinite(short), short, 0.0)
+            mean_phys = mean_phys + carried
+            for qf in q_arrays:
+                q_arrays[qf] = q_arrays[qf] + carried
+            below_bg = (
+                float(np.mean(np.any(carried < 0.0, axis=1)[fin_y])) if np.any(fin_y) else 0.0
+            )
 
         audit_res = self.audit(df_s)
         return WorldModelNormaliseResult(
@@ -1429,6 +1906,8 @@ class SeparableWorldModel:
                 "n_samples": ns_meta,
                 "paired": bool(paired),
                 "method": method_norm,
+                "below_background_fraction": below_bg,
+                "met_season": "on" if season else "off",
             },
         )
 
@@ -1447,7 +1926,27 @@ class SeparableWorldModel:
         block_hours: int = 24,
         seed: int | None = None,
     ) -> TrajectoryRolloutResult:
-        """Execute a trajectory-level What-If rollout over ``[start, end]``."""
+        """Execute a trajectory-level What-If rollout over ``[start, end]``.
+
+        The counterfactual latent state is
+        ``base + g(W_cf) + disturbance_scale * R``, where ``R`` is the hour's
+        realised disturbance.
+
+        ``species_scale`` multiplies a species' *excess over background* in
+        physical space, ``bg + f * (Y - bg)``. That is exact for any power
+        ``gamma``. A latent shift computed at the fitted values is exact only in
+        log coordinates; at ``gamma = 1`` it was 34% off and could go negative.
+
+        The hour's below-background deficit (:meth:`shortfall`) is part of its
+        disturbance. It is carried at ``disturbance_scale`` and is not scaled.
+
+        With ``n_boot > 0``, ``counterfactual_p10/p90`` is the predictive band
+        for a *fresh* disturbance under the scenario's weather. The realised
+        disturbance ``disturbance_scale * R`` is replaced by block-bootstrap
+        training residuals, not added to them, because adding both would
+        double-count it. When the AR(1) carry-over is used, each residual is
+        shrunk to the conditional scale ``sqrt(1 - phi^(2k))``.
+        """
         self._require_fitted()
         df_s = _ensure_datetime_frame(df)
         idx = pd.DatetimeIndex(df_s.index)
@@ -1494,13 +1993,17 @@ class SeparableWorldModel:
         )
         S_fact_ep = base_ep + met_fact_ep
         R_ep = self.encode(Y_ep) - S_fact_ep
+        kappa = float(disturbance_scale)
+        short_ep = np.nan_to_num(self.shortfall(Y_ep), nan=0.0)
         _, met_cf_ep = self._predict_latent_components(
             X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False)
         )
-        S_cf_ep = base_ep + met_cf_ep + float(disturbance_scale) * R_ep
+        S_cf_ep = base_ep + met_cf_ep + kappa * R_ep
+        S_fresh_ep = base_ep + met_cf_ep  # the state a fresh disturbance is added to
+        boot_scale = np.ones((n_ep, len(self._species)), dtype=float)
 
         pre_mask = np.asarray(idx < ep_s, dtype=bool)
-        if ar_carryover and abs(float(disturbance_scale)) < 1e-9 and np.any(pre_mask):
+        if ar_carryover and abs(kappa) < 1e-9 and np.any(pre_mask):
             df_pre, Y_pre = self._finite_subset(df_s.iloc[pre_mask].tail(24), self._species, ())
             if len(df_pre) > 0:
                 b_pre, m_pre = self._predict_latent_components(
@@ -1514,21 +2017,33 @@ class SeparableWorldModel:
                 )
                 for j, phi_j in enumerate(self._phi):
                     if phi_j >= self.config.carryover_min_phi:
-                        S_cf_ep[:, j] += r0[j] * (phi_j**steps)
+                        carry = r0[j] * (phi_j**steps)
+                        S_cf_ep[:, j] += carry
+                        S_fresh_ep[:, j] += carry
+                        boot_scale[:, j] = np.sqrt(np.maximum(1.0 - phi_j ** (2.0 * steps), 0.0))
 
-        if species_scale:
-            Y_base = self.decode(S_fact_ep)
-            Y_scaled = Y_base.copy()
-            for sp, fac in species_scale.items():
-                if sp not in self._species:
-                    raise KeyError(f"Species {sp!r} not in modeled species {self._species}.")
-                Y_scaled[:, self._species.index(sp)] = np.maximum(
-                    0.0, Y_base[:, self._species.index(sp)] * float(fac)
-                )
-            S_cf_ep = S_cf_ep + (self.encode(Y_scaled) - self.encode(Y_base))
+        scale_idx: dict[int, float] = {}
+        for sp, fac in (species_scale or {}).items():
+            if sp not in self._species:
+                raise KeyError(f"Species {sp!r} not in modeled species {self._species}.")
+            scale_idx[self._species.index(sp)] = float(fac)
+        bg_vec = (
+            self._bg_offset
+            if self._bg_offset.size == len(self._species)
+            else np.zeros(len(self._species), dtype=float)
+        )
+
+        def _scale_species(Y_dec: np.ndarray) -> np.ndarray:
+            if not scale_idx:
+                return Y_dec
+            out = Y_dec.copy()
+            for j, fac in scale_idx.items():
+                out[..., j] = np.maximum(0.0, bg_vec[j] + fac * (Y_dec[..., j] - bg_vec[j]))
+            return out
 
         Y_cf_ep = self.decode(S_cf_ep)
         clamp_frac = float(self._last_decode_clamp_fraction)
+        Y_cf_ep = _scale_species(Y_cf_ep) + kappa * short_ep
         p10_df = p90_df = None
         if int(n_boot) > 0 and len(self._train_resid_centered) >= 4:
             n_tr, m_dim = self._train_resid_centered.shape
@@ -1541,14 +2056,12 @@ class SeparableWorldModel:
             )
             boot = np.empty((nb, n_ep, m_dim), dtype=float)
             for bi in range(nb):
-                boot[bi] = self.decode(
-                    S_cf_ep
-                    + self._train_resid_centered[
-                        (
-                            rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets
-                        ).ravel()[:n_ep]
+                r_star = self._train_resid_centered[
+                    (rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets).ravel()[
+                        :n_ep
                     ]
-                )
+                ]
+                boot[bi] = _scale_species(self.decode(S_fresh_ep + boot_scale * r_star))
             p10_df = pd.DataFrame(
                 np.nanquantile(boot, 0.10, axis=0), index=df_ep.index, columns=self._species
             )
@@ -1560,7 +2073,9 @@ class SeparableWorldModel:
             pd.DataFrame(Y_ep, index=df_ep.index, columns=self._species),
             pd.DataFrame(Y_cf_ep, index=df_ep.index, columns=self._species),
         )
-        gain, primary = self.audit(df_s)["separability_gain"], self._species[0]
+        # The certificate runs the nonlinear audit too: a met x met interaction
+        # the additive head missed is invisible to the linear RC.
+        gain, primary = self.audit(df_s, nonlinear=True)["separability_gain"], self._species[0]
         m_act, m_cf = float(actual_df[primary].mean()), float(cf_df[primary].mean())
         return TrajectoryRolloutResult(
             start=pd.Timestamp(df_ep.index[0]),
@@ -1577,10 +2092,14 @@ class SeparableWorldModel:
                 "latent_rho_lb": gain["mean_rho_lb_latent"],
                 "raw_rho_lb": gain["mean_rho_lb_raw"],
                 "rho_lb_reduction": gain["rho_lb_reduction"],
+                "latent_rc_season": gain["mean_rc_season_latent"],
+                "latent_rc_nonlinear": gain["mean_rc_nonlinear_latent"],
                 "reliable": bool(
                     np.isfinite(gain["mean_rc_latent"])
                     and gain["mean_rc_latent"] <= 0.12
                     and gain["mean_rho_lb_latent"] <= 0.20
+                    and not (gain["mean_rc_season_latent"] > _SEASON_RC_MAX)
+                    and not (gain["mean_rc_nonlinear_latent"] > _NONLINEAR_RC_MAX)
                 ),
             },
             summary_metrics={
@@ -1620,6 +2139,9 @@ class SeparableWorldModel:
             "n_cal": int(self._n_cal),
             "calendar_basis": _calendar_basis_serde(self._cal_basis, encode=True),
             "fit_metadata": self.fit_metadata_,
+            "season_met": bool(self._season_on),
+            "met_inter_on": bool(self._inter_on),
+            "met_tensor_on": bool(self._tensor_on),
             **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
@@ -1649,6 +2171,11 @@ class SeparableWorldModel:
         model._met_design_state = _met_state_serde(payload["met_design_state"], encode=False)
         model._cal_basis = _calendar_basis_serde(payload.get("calendar_basis"), encode=False)
         model.fit_metadata_ = dict(payload.get("fit_metadata", {}))
+        model._season_on = bool(payload.get("season_met", False))
+        model._inter_on = bool(payload.get("met_inter_on", model.config.met_interactions is True))
+        model._tensor_on = bool(
+            payload.get("met_tensor_on", model.config.met_interactions == "tensor")
+        )
         for k, a in _ARRAY_FIELDS:
             setattr(
                 model,

@@ -1,4 +1,21 @@
-"""Action-Conditioned JEPA (AC-JEPA) for latent deweathered dynamics and SCM."""
+"""A linear latent state-space model of windowed features ("AC-JEPA"), with an SCM on top.
+
+The name follows the joint-embedding predictive idea, but the model learns no
+encoder and has no joint-embedding training objective (cf. Assran et al. 2023).
+It works in five steps:
+
+1. Each window of ``patch_length`` hours is summarised by fixed spectral and
+   lag statistics: mean, sd, quartiles, slope, the RMS of the first
+   difference, end-minus-start, and one harmonic. For several species, log
+   ratios are added.
+2. The summaries are standardised and projected onto principal components,
+   which give the latent state ``S``.
+3. A state model ridge-regresses ``S_p`` on calendar and met terms.
+4. A transition model ridge-regresses ``S_p`` on ``[S_{p-1}, W_{p-1}, C_p, W_p]``,
+   a VARX.
+5. Anomaly scores are shrinkage-covariance Mahalanobis norms of the
+   innovations, robustly standardised.
+"""
 
 from __future__ import annotations
 
@@ -66,6 +83,10 @@ class JEPASCMResult:
     att_hac_se: float
     pre_rmspe: float
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    placebo_p_value: float = float("nan")
+    att_ci_low: float = float("nan")
+    att_ci_high: float = float("nan")
+    att_p_value: float = float("nan")
 
 
 def _encode_spectral_lag_windows(
@@ -170,7 +191,11 @@ def _flat_centered(mat: np.ndarray) -> np.ndarray:
 
 
 class LatentJEPA:
-    """Action-Conditioned Joint Embedding Predictive Architecture for atmospheric series."""
+    """Linear latent state-space model on windowed spectral/lag features (see the module docstring).
+
+    Despite the name, nothing is learned end to end. The "encoder" is a fixed
+    feature map followed by PCA, and the "predictor" is a ridge VARX.
+    """
 
     def __init__(
         self,
@@ -660,8 +685,65 @@ def jepa_scm(
     top_k: int | None = None,
     min_similarity: float | None = None,
     l2_penalty: float = 0.05,
+    weights: str = "outcome",
+    placebo: bool = True,
+    inference: str = "conformal",
+    ci_level: float = 0.95,
+    conformal_grid_points: int = 31,
 ) -> JEPASCMResult:
-    """Run JEPA-deweathered Synthetic Control across pre- and post-intervention periods."""
+    """Synthetic control on de-weathered outcomes, with donors ranked by latent similarity.
+
+    1. :func:`jepa_select_donors` ranks the candidates by the similarity of
+       their pre-cutoff latent dynamics. ``top_k`` and ``min_similarity``
+       choose which candidates go forward.
+    2. Each unit's outcome is de-weathered by a calendar and met ridge fit on
+       its own observed pre-cutoff hours, so the treatment cannot leak into the
+       met coefficients.
+    3. ``weights="outcome"`` (the default) fits the simplex weights, with an
+       intercept, to the treated unit's de-weathered pre-cutoff outcome. This
+       is the demeaned synthetic control (Doudchenko & Imbens 2016; Ferman &
+       Pinto 2021). The post-cutoff gap in this outcome is the effect, so it is
+       also the series whose pre-cutoff fit the weights should minimise.
+       ``l2_penalty`` is relative to the donors' mean squared norm.
+
+       ``weights="latent"`` keeps the weights fitted to the standardised
+       latent features in step 1, the former behaviour. Those features carry
+       no outcome units or amplitudes, so they need not give the best
+       pre-cutoff fit of the outcome.
+
+    Missing outcome hours stay missing and drop out of the fit and the effect.
+    Filling them forward would turn a post-cutoff gap into a constant run that
+    counts toward the ATT.
+
+    Inference. The ATT is ``mean_post(u) - mean_pre(u)``, where ``u`` is the
+    unshifted gap, since the level shift is itself a pre-cutoff mean.
+
+    * ``att_hac_se`` combines the HAC standard errors of both means, with
+      the Andrews bandwidth to follow strong serial dependence. It still
+      treats the weights and the de-weathering as known. Under the null, on
+      a synthetic panel whose gap is AR(1) with phi = 0.9, its nominal 95%
+      interval covered 80% of 30 replicates. The former post-only
+      Newey-West error covered 50%.
+    * ``inference="conformal"`` (the default) also runs the refitting
+      conformal inference of Chernozhukov, Wuethrich and Zhu (2021). It
+      refits the whole pipeline under each null effect on a grid, and
+      inverts circular-permutation tests into ``att_ci_low``,
+      ``att_ci_high`` and ``att_p_value``. On the same panel it covered
+      87%. It costs about ``conformal_grid_points`` extra fits.
+      ``inference="hac"`` skips it.
+
+    With
+    ``placebo=True`` and ``weights="outcome"``, each selected donor is also run
+    as if it had been treated, with the other selected donors as its pool.
+    ``placebo_p_value`` is the rank of the treated unit's post/pre RMSPE ratio
+    among those runs (Abadie, Diamond & Hainmueller 2010), and
+    ``diagnostics["placebo"]`` holds the table. It is a permutation p-value,
+    so it cannot fall below ``1 / (n_placebos + 1)``.
+    """
+    if weights not in ("outcome", "latent"):
+        raise ValueError(f"weights must be 'outcome' or 'latent', got {weights!r}")
+    if inference not in ("conformal", "hac"):
+        raise ValueError(f"inference must be 'conformal' or 'hac', got {inference!r}")
     donor_tbl = jepa_select_donors(
         df,
         date_col=date_col,
@@ -678,16 +760,19 @@ def jepa_scm(
         min_similarity=min_similarity,
         return_weights=True,
         l2_penalty=l2_penalty,
-    )
+    ).copy()
     work, cutoff_ts = _prepare_panel(df, date_col, unit_col, outcome_col, cutoff_date)
-    active = donor_tbl.loc[donor_tbl["weight"] > 1e-8]
+    if weights == "latent":
+        active = donor_tbl.loc[donor_tbl["weight"] > 1e-8]
+    else:
+        active = donor_tbl.loc[donor_tbl["selected"].astype(bool)]
     if active.empty:
         active = donor_tbl.iloc[:1]
     sel_donors = active["unit"].astype(str).tolist()
-    w_vec: npt.NDArray[np.float64] = active["weight"].to_numpy(dtype=float)
-    w_vec = (
-        w_vec / float(np.sum(w_vec))
-        if float(np.sum(w_vec)) > 0.0
+    latent_w: npt.NDArray[np.float64] = active["weight"].to_numpy(dtype=float)
+    latent_w = (
+        latent_w / float(np.sum(latent_w))
+        if float(np.sum(latent_w)) > 0.0
         else np.full(len(sel_donors), 1.0 / len(sel_donors))
     )
     mcols = [c for c in met_cols if c in work.columns]
@@ -695,17 +780,17 @@ def jepa_scm(
     def _deweather_unit(unit_id: str) -> tuple[pd.Series, pd.Series]:
         sub = _extract_unit_frame(work, unit_col, unit_id, date_col)
         idx_u = pd.DatetimeIndex(sub.index)
-        y_u = pd.to_numeric(sub[outcome_col], errors="coerce").ffill().bfill().to_numpy(dtype=float)
-        pre_m = np.asarray(idx_u < cutoff_ts, dtype=bool)
-        if not mcols or int(pre_m.sum()) < 10:
+        y_u = pd.to_numeric(sub[outcome_col], errors="coerce").to_numpy(dtype=float)
+        fit_m = np.asarray(idx_u < cutoff_ts, dtype=bool) & np.isfinite(y_u)
+        if not mcols or int(fit_m.sum()) < 10:
             ser = pd.Series(y_u, index=idx_u, name=unit_id)
             return ser, ser
         C_full = _build_calendar_basis(idx_u, n_harmonics=2)
         M_pre, met_state = _build_met_design(
-            sub.iloc[pre_m], mcols, met_head=met_head, degree=1, n_knots=n_knots
+            sub.iloc[fit_m], mcols, met_head=met_head, degree=1, n_knots=n_knots
         )
         coef, _, x_mu, x_sd, _ = _ridge_cv_fit(
-            np.hstack([C_full[pre_m], M_pre]), y_u[pre_m], alphas=(0.1, 1.0, 10.0, 50.0)
+            np.hstack([C_full[fit_m], M_pre]), y_u[fit_m], alphas=(0.1, 1.0, 10.0, 50.0)
         )
         M_full, _ = _build_met_design(sub, mcols, state=met_state)
         y_dew = (
@@ -723,37 +808,142 @@ def jepa_scm(
     for d_ser in dew_donors.values():
         common_idx = common_idx.intersection(d_ser.index)
     common_idx = common_idx.sort_values()
-
-    y_tr_al, obs_tr_al = (
-        dew_tr.reindex(common_idx).to_numpy(dtype=float),
-        obs_tr.reindex(common_idx).to_numpy(dtype=float),
+    panel = pd.DataFrame(
+        {
+            treated_unit: dew_tr.reindex(common_idx).to_numpy(dtype=float),
+            **{d: dew_donors[d].reindex(common_idx).to_numpy(dtype=float) for d in sel_donors},
+        },
+        index=common_idx,
     )
-    synth_raw = (
-        np.column_stack(
-            [dew_donors[d].reindex(common_idx).to_numpy(dtype=float) for d in sel_donors]
-        )
-        @ w_vec
-    )
+    obs_tr_al = obs_tr.reindex(common_idx).to_numpy(dtype=float)
     pre_mask = np.asarray(pd.DatetimeIndex(common_idx) < cutoff_ts, dtype=bool)
     post_mask = ~pre_mask
-    if not np.any(pre_mask):
-        raise ValueError("No aligned pre-cutoff timestamps across treated and selected donors.")
-    shift = float(np.mean(y_tr_al[pre_mask] - synth_raw[pre_mask]))
-    synth = synth_raw + shift
-    effect = y_tr_al - synth
-    if np.any(post_mask):
-        post_eff = effect[post_mask]
+
+    def _fit(target_u: str, pool: list[str], w_fixed: np.ndarray | None = None) -> dict[str, Any]:
+        y = panel[target_u].to_numpy(dtype=float)
+        X = panel[pool].to_numpy(dtype=float)
+        ok_pre = pre_mask & np.isfinite(y) & np.all(np.isfinite(X), axis=1)
+        if int(ok_pre.sum()) < 3:
+            raise ValueError(
+                "No aligned pre-cutoff timestamps with the treated unit and every selected donor observed."
+            )
+        if w_fixed is not None:
+            w = w_fixed
+        elif len(pool) == 1:
+            w = np.ones(1, dtype=float)
+        else:
+            Xc = X[ok_pre] - X[ok_pre].mean(axis=0, keepdims=True)
+            yc = y[ok_pre] - float(y[ok_pre].mean())
+            lam = float(l2_penalty) * float(np.mean(np.sum(Xc**2, axis=0)))
+            w = solve_simplex_weights_fast(Xc, yc, l2_penalty=lam)
+        synth_raw = X @ w
+        shift = float(np.mean(y[ok_pre] - synth_raw[ok_pre]))
+        synth = synth_raw + shift
+        effect = y - synth
+        ok_post = post_mask & np.isfinite(effect)
+        pre_rmspe = float(np.sqrt(np.mean(effect[ok_pre] ** 2)))
+        post_rmspe = (
+            float(np.sqrt(np.mean(effect[ok_post] ** 2))) if ok_post.any() else float("nan")
+        )
+        return {
+            "w": w,
+            "y": y,
+            "synth": synth,
+            "effect": effect,
+            "shift": shift,
+            "ok_post": ok_post,
+            "pre_rmspe": pre_rmspe,
+            "post_rmspe": post_rmspe,
+            "n_fit": int(ok_pre.sum()),
+        }
+
+    fit = _fit(treated_unit, sel_donors, latent_w if weights == "latent" else None)
+    w_vec, synth, effect, ok_post = fit["w"], fit["synth"], fit["effect"], fit["ok_post"]
+    if np.any(ok_post):
+        post_eff = effect[ok_post]
         att = float(np.mean(post_eff))
-        att_pct = float(100.0 * att / max(abs(float(np.mean(synth[post_mask]))), 1e-12))
+        att_pct = float(100.0 * att / max(abs(float(np.mean(synth[ok_post]))), 1e-12))
+        pre_eff = effect[pre_mask & np.isfinite(effect)]
         hac_se = (
-            float(newey_west_se_mean(post_eff)[0]) if int(post_mask.sum()) >= 4 else float("nan")
+            float(
+                np.hypot(
+                    newey_west_se_mean(post_eff, bandwidth="andrews")[0],
+                    newey_west_se_mean(pre_eff, bandwidth="andrews")[0],
+                )
+            )
+            if int(ok_post.sum()) >= 4 and len(pre_eff) >= 4
+            else float("nan")
         )
     else:
         att = att_pct = hac_se = float("nan")
 
+    placebo_p, placebo_tbl = float("nan"), None
+    if placebo and weights == "outcome" and len(sel_donors) >= 2 and np.any(ok_post):
+        rows = []
+        for d in sel_donors:
+            try:
+                pf = _fit(d, [u for u in sel_donors if u != d])
+            except ValueError:
+                continue
+            rows.append(
+                {
+                    "unit": d,
+                    "pre_rmspe": pf["pre_rmspe"],
+                    "post_rmspe": pf["post_rmspe"],
+                    "ratio": pf["post_rmspe"] / max(pf["pre_rmspe"], 1e-12),
+                    "att": float(np.mean(pf["effect"][pf["ok_post"]]))
+                    if pf["ok_post"].any()
+                    else float("nan"),
+                }
+            )
+        placebo_tbl = pd.DataFrame(rows)
+        ratios = placebo_tbl["ratio"].to_numpy(dtype=float) if rows else np.empty(0)
+        ratios = ratios[np.isfinite(ratios)]
+        if ratios.size:
+            r_tr = fit["post_rmspe"] / max(fit["pre_rmspe"], 1e-12)
+            placebo_p = float((1 + np.sum(ratios >= r_tr)) / (1 + ratios.size))
+
+    ci_low = ci_high = ci_p = float("nan")
+    if inference == "conformal" and np.any(ok_post):
+        from ..causal.inference import conformal_inference
+
+        conf = conformal_inference(
+            df,
+            date_col=date_col,
+            unit_col=unit_col,
+            outcome_col=outcome_col,
+            treated_unit=treated_unit,
+            cutoff_date=str(cutoff_ts),
+            donors=None if donors is None else [str(d) for d in donors],
+            scm_backend="jepa",
+            ci_level=float(ci_level),
+            grid_points=int(conformal_grid_points),
+            met_cols=list(met_cols),
+            patch_length=patch_length,
+            stride=stride,
+            latent_dim=latent_dim,
+            met_head=met_head,
+            n_knots=n_knots,
+            top_k=top_k,
+            min_similarity=min_similarity,
+            l2_penalty=l2_penalty,
+            weights=weights,
+            placebo=False,
+            inference="hac",
+        )
+        ci_low, ci_high, ci_p = float(conf["low"]), float(conf["high"]), float(conf["p_value"])
+
+    final_w = dict(zip(sel_donors, (float(v) for v in w_vec), strict=True))
+    donor_tbl["latent_weight"] = donor_tbl["weight"].astype(float)
+    donor_tbl["weight"] = donor_tbl["unit"].astype(str).map(lambda u: final_w.get(u, 0.0))
     return JEPASCMResult(
         synthetic=pd.DataFrame(
-            {"observed": obs_tr_al, "deweathered": y_tr_al, "synthetic": synth, "effect": effect},
+            {
+                "observed": obs_tr_al,
+                "deweathered": fit["y"],
+                "synthetic": synth,
+                "effect": effect,
+            },
             index=common_idx,
         ),
         weights=pd.Series(w_vec, index=sel_donors, name="weight"),
@@ -762,12 +952,21 @@ def jepa_scm(
         att=att,
         att_pct=att_pct,
         att_hac_se=hac_se if np.isfinite(hac_se) else float("nan"),
-        pre_rmspe=float(np.sqrt(np.mean(effect[pre_mask] ** 2))),
+        pre_rmspe=fit["pre_rmspe"],
         diagnostics={
             "n_pre": int(pre_mask.sum()),
             "n_post": int(post_mask.sum()),
+            "n_pre_fit": fit["n_fit"],
+            "n_post_missing": int(post_mask.sum() - ok_post.sum()),
             "n_donors_selected": len(sel_donors),
             "met_head": met_head,
-            "pre_level_alignment": shift,
+            "weights": weights,
+            "pre_level_alignment": fit["shift"],
+            "placebo": placebo_tbl,
+            "inference": inference,
         },
+        placebo_p_value=placebo_p,
+        att_ci_low=ci_low,
+        att_ci_high=ci_high,
+        att_p_value=ci_p,
     )

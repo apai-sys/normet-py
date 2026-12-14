@@ -705,6 +705,23 @@ def _decompose_world_model(
     base, met = wm._predict_latent_components(
         wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
     )
+    # Under a seasonal met response the record's weather is integrated at each
+    # row's own phase, so the pools below become functions of the phase.
+    season = bool(getattr(wm, "_season_on", False))
+    phase = wm._frame_phase(df_s) if season else None
+    if season:
+        met_parts = wm._met_effect_parts(
+            wm._build_met_features(df_s, fit_state=False, base_only=True)[0]
+        )
+
+    def _pool(
+        fixed: np.ndarray, parts: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    ) -> Any:
+        """The pool ``met + fixed``, or its phase-dependent form under a seasonal response."""
+        if not season:
+            return met + fixed if parts is None else fixed
+        use = met_parts if parts is None else parts
+        return lambda tau, f=fixed, u=use: wm._at_phase(u, tau) + f
 
     if cfg.method == "emission":
         calendar_only = (
@@ -719,14 +736,14 @@ def _decompose_world_model(
             )
         names = list(terms)
         free = sum((terms[n] for n in names), np.zeros_like(met))
-        emi_base = float(np.nanmean(wm._quadrature_mean(base - free, met + free)))
+        emi_base = float(np.nanmean(wm._quadrature_mean(base - free, _pool(free), phase=phase)))
         previous: float | np.ndarray = emi_base
         for i, name in enumerate(names):
             free = sum((terms[n] for n in names[i + 1 :]), np.zeros_like(met))
             current = (
                 calendar_only
                 if i == len(names) - 1
-                else wm._quadrature_mean(base - free, met + free)
+                else wm._quadrature_mean(base - free, _pool(free), phase=phase)
             )
             result[name], previous = current - previous, current
         result["emi_total"], result["emi_noise"], result["emi_base"] = (
@@ -736,6 +753,7 @@ def _decompose_world_model(
         )
     else:
         met_terms = wm._met_terms(df_s)
+        term_parts = wm._met_term_parts(df_s) if season else None
         if met_terms is None:
             if any(o is not None for o in (*attr_opts, cfg.variable_order)):
                 raise ConfigError(
@@ -759,7 +777,14 @@ def _decompose_world_model(
                 if len(resample) == len(met_terms):
                     return emi_total
                 pool = sum((met_terms[c] for c in resample), np.zeros_like(met))
-                return wm._quadrature_mean(anchor + (met - pool), pool)
+                if not season or term_parts is None:
+                    return wm._quadrature_mean(anchor + (met - pool), pool)
+                pa, pb, pc = (
+                    np.sum([term_parts[c][k] for c in resample], axis=0) for k in range(3)
+                )
+                return wm._quadrature_mean(
+                    anchor + (met - pool), _pool(np.zeros_like(met), (pa, pb, pc)), phase=phase
+                )
 
             emi_total, contributions = _attribute(
                 players,

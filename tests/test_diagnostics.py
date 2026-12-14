@@ -108,11 +108,16 @@ def _pre_r2(fit, panel: pd.DataFrame) -> float:
 
 def test_augmented_scm_fits_noise_once_donors_outnumber_the_pre_period():
     # Why the SCM Studio checks a fit against a shuffled series before reading its
-    # pre-period R²: the augmented estimator's ridge features are the units'
-    # pre-period values, the treated unit's own among them. With more donors than
-    # pre-period dates it reproduces a treated unit that is pure noise; with few
-    # it cannot.
+    # pre-period R²: fitted in sample, the augmented estimator's ridge features are
+    # the units' pre-period values, the treated unit's own among them. With more
+    # donors than pre-period dates it reproduces a treated unit that is pure noise;
+    # with few it cannot. Its default held-out pre-period fit does not.
     many = _noise_panel(n_donors=40)  # 40 donors, 12 pre-period months
     few = _noise_panel(n_donors=4)
-    assert _pre_r2(scm, many) > 0.9
-    assert _pre_r2(scm, few) < 0.5
+
+    def in_sample(**kw):
+        return scm(**kw, pre_fit="in_sample")
+
+    assert _pre_r2(in_sample, many) > 0.9
+    assert _pre_r2(in_sample, few) < 0.5
+    assert _pre_r2(scm, many) < 0.5

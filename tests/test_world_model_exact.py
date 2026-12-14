@@ -99,8 +99,10 @@ def test_exact_validation_errors() -> None:
     wm_multi = fit_world_model(
         df, target_cols=["pm25", "no2"], met_cols=["ws", "temp"], config=cfg_mtw
     )
-    with pytest.raises(ValueError, match="warp_then_mix"):
-        wm_multi.normalise(df, method="exact")
+    # The mean is exact by linearity under mix_then_warp; a quantile needs the joint law.
+    assert wm_multi.normalise(df, method="exact").metadata["method"] == "exact"
+    with pytest.raises(ValueError, match="joint law"):
+        wm_multi.normalise(df, method="exact", quantiles=(0.1, 0.9))
 
 
 def test_rolling_world_model_exact_fast_track() -> None:

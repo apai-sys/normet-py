@@ -367,3 +367,23 @@ def test_a_long_segment_uses_the_bounded_theil_sen(monkeypatch):
     assert seg.ci_low == ref.low_slope
     assert seg.ci_high == ref.high_slope
     assert seg.n == n
+
+
+def test_a_persistent_series_without_a_break_is_not_given_one():
+    """A 33-day correlation time and no break: the old 31-day block declared one.
+
+    The block is now lengthened from the segmented fit's residuals (Politis-White).
+    That keeps the staircase above detectable, where one line's residuals would
+    have read the steps as persistence.
+    """
+    rng = np.random.default_rng(4)
+    n, phi = 1096, 0.97
+    e, u = rng.normal(0, 1, n), np.zeros(n)
+    for t in range(1, n):
+        u[t] = phi * u[t - 1] + e[t]
+    s = pd.Series(-0.6 * np.arange(n) / 365.25 + u * np.sqrt(1 - phi**2), index=_daily(n))
+    old = detect_trend_breaks(s, n_bootstrap=200, seed=1, block_length=31)
+    new = detect_trend_breaks(s, n_bootstrap=200, seed=1)
+    assert old.significant
+    assert not new.significant
+    assert new.block_length > 31

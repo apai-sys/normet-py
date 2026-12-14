@@ -307,6 +307,7 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "plot_jepa_anomalies",
         "plot_rollout",
         "plot_separability_landscape",
+        "regional_contribution_from_inversion",
     ),
 }
 

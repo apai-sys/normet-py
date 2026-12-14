@@ -179,8 +179,7 @@ def test_pre_trend_slope_p_matches_the_textbook_ols_t_test():
     assert pt.p_slope == pytest.approx(ref_pvalue, rel=1e-10, abs=1e-15)
 
 
-def test_pre_trend_test_defaults_to_ols_with_hac_opt_in():
-    """The default must stay classical OLS so existing verdicts are unchanged."""
+def test_pre_trend_test_defaults_to_the_low_frequency_se_with_ols_and_hac_opt_in():
     rng = np.random.default_rng(23)
     n = 80
     z = np.empty(n, dtype=float)
@@ -192,15 +191,40 @@ def test_pre_trend_test_defaults_to_ols_with_hac_opt_in():
     cutoff = idx[n].strftime("%Y-%m-%d")
 
     dflt = pre_trend_test(frame, cutoff)
+    lowfreq = pre_trend_test(frame, cutoff, se_type="lowfreq")
     ols = pre_trend_test(frame, cutoff, se_type="ols")
     hac = pre_trend_test(frame, cutoff, se_type="hac")
 
-    assert dflt.se_type == "ols"
-    assert dflt.p_slope == ols.p_slope
-    assert dflt.se_slope == ols.se_slope
-    assert dflt.verdict == ols.verdict
-    assert hac.se_type == "hac"
-    assert hac.se_slope != dflt.se_slope  # serially correlated residuals
+    assert dflt.se_type == "lowfreq"
+    assert dflt.p_slope == lowfreq.p_slope
+    assert dflt.dof == int(0.4 * n ** (2 / 3))  # 7 cosines
+    assert ols.se_type == "ols" and ols.dof == n - 2
+    assert hac.se_type == "hac" and hac.hac_lags > 0
+    # one slope, three standard errors; the persistent series is wider than OLS says
+    assert dflt.slope == pytest.approx(ols.slope) == pytest.approx(hac.slope)
+    assert dflt.se_slope > ols.se_slope
+    with pytest.raises(ValueError, match="se_type"):
+        pre_trend_test(frame, cutoff, se_type="bootstrap")
+
+
+def test_pre_trend_test_keeps_its_size_on_persistent_residuals():
+    # AR(1) gaps with phi = 0.7 and no trend, 27 points as in a monthly pre-period:
+    # the classical standard error called a trend in about 0.4 of them.
+    rng = np.random.default_rng(5)
+    n, phi, reps = 27, 0.7, 400
+    idx = pd.date_range("2017-01-31", periods=n + 1, freq="ME")
+    cutoff = idx[n].strftime("%Y-%m-%d")
+    rej = {"lowfreq": 0, "ols": 0}
+    for _ in range(reps):
+        e = np.empty(n)
+        e[0] = rng.normal(0.0, 1.0 / np.sqrt(1 - phi**2))
+        for t in range(1, n):
+            e[t] = phi * e[t - 1] + rng.normal()
+        frame = pd.DataFrame({"observed": np.r_[e, 0.0], "synthetic": 0.0}, index=idx)
+        for se_type in rej:
+            rej[se_type] += pre_trend_test(frame, cutoff, se_type=se_type).p_slope < 0.05
+    assert rej["ols"] / reps > 0.3
+    assert rej["lowfreq"] / reps < 0.12
 
 
 def test_run_scm_result_feeds_the_test(scm_panel):
@@ -216,3 +240,28 @@ def test_run_scm_result_feeds_the_test(scm_panel):
     pt = pre_trend_test(res, CUTOFF)
     assert pt.n_periods == 120
     assert pt.verdict.startswith("ok")
+
+
+def test_an_sdid_fit_gets_a_note_not_a_parallel_trends_verdict(scm_panel):
+    # sdid sets its level from time weights near the cutoff and does not assume a flat
+    # pre-period gap, so a slope over the whole pre period does not test it.
+    from normet.causal import BACKENDS
+
+    kw = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        cutoff_date=CUTOFF,
+        donors=DONORS,
+    )
+    res = BACKENDS["sdid"](df=scm_panel, **kw)
+    noted = pre_trend_test(res, CUTOFF)
+    assert noted.verdict.startswith("note: sdid does not assume a flat pre-period gap")
+    assert "Placebo in time" in noted.verdict
+    # the numbers are those of the plain test; only the reading changes
+    plain = pre_trend_test(res["synthetic"], CUTOFF)
+    assert not plain.verdict.startswith("note")
+    assert noted.p_slope == plain.p_slope and noted.rmpe_drift == plain.rmpe_drift
+    assert pre_trend_test(res["synthetic"], CUTOFF, backend="sdid").verdict == noted.verdict
+    assert scm_diagnostics(res, cutoff_date=CUTOFF)["pre_trend"]["verdict"] == noted.verdict

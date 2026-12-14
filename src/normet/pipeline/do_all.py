@@ -400,12 +400,13 @@ def _do_all_zero_shot(
         schema="normet",
     )
     out.index.name = "date"
+    seeded = int(out.attrs.get("seeded_rows", 0))
     if cfg.log_transform:
         out = expm1_columns(out)
     log.info(
         "do_all finished: %d timestamps, first %d seeded with observed values",
         len(out),
-        min(estimator.context_length, len(out)),
+        seeded,
     )
     return out, estimator, df_prep
 
