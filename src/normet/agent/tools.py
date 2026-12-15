@@ -205,8 +205,14 @@ class Tools:
         n_bootstrap: int = 500,
         seed: int = 7_654_321,
         name: str | None = None,
+        seasonal: str | None = None,
     ) -> str:
-        """normet.detect_trend_breaks on one column (default: 'long-term' = date_unix + emi_base)."""
+        """normet.detect_trend_breaks on one column (default: 'long-term' = date_unix + emi_base).
+
+        seasonal removes a cycle before the search: a number of steps ('12' for monthly
+        data), 'auto', or 'annual' (three harmonics of a year, for daily data of two
+        years or more). A strong cycle left in hides real breaks.
+        """
         df, column = self._table(self.path(path)), column or "long-term"
         if column == "long-term":
             for col in ("date_unix", "emi_base"):
@@ -221,6 +227,7 @@ class Tools:
                 raise ValueError(f"{os.path.basename(path)} has no {column!r} column")
             vals, col_name = df[column], column
         from normet import detect_trend_breaks
+        from normet.analysis.trend import parse_seasonal_period
 
         res = detect_trend_breaks(
             self._dated_series(df, vals, col_name),
@@ -228,6 +235,7 @@ class Tools:
             max_segments=int(segments),
             n_bootstrap=int(n_bootstrap),
             seed=seed,
+            seasonal_period=parse_seasonal_period(seasonal),
         )
         return readings.trend_breaks_reading(res, name=name or col_name)
 

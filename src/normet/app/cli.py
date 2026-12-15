@@ -971,7 +971,7 @@ def _build_cli() -> Any:
         "do-all",
         "--target~ --covariates~ --resample-vars~",
         opt("--backend", type=zs_backend_ch, default=None),
-        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
+        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,
@@ -1123,7 +1123,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "normalise",
-        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int",
+        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int",
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,
@@ -2960,11 +2960,12 @@ def _build_cli() -> Any:
 
     @_cmd(
         "trend-breaks",
-        "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seed:int",
+        "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seasonal-period --seed:int",
         OPT_OUT_CFG,
     )
     def trend_breaks_cmd(input: Path, **opts: Any) -> None:
         from .. import detect_trend_breaks
+        from ..analysis.trend import parse_seasonal_period
 
         cfg = _cfg_from_opts(opts)
         vc = _require_option(cfg, "value_col", "--value-col")
@@ -2975,6 +2976,7 @@ def _build_cli() -> Any:
             n_bootstrap=_cfg_int(cfg, "n_bootstrap", 500),
             seed=_cfg_int(cfg, "seed", _SEED),
             alpha=_cfg_float(cfg, "alpha", 0.05),
+            seasonal_period=parse_seasonal_period(cfg.get("seasonal_period")),
         )
         _save_table(res.summary(), Path(cfg["out_path"]))
         click.echo(f"[trend-breaks] {res!s} → {cfg['out_path']}")

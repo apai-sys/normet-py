@@ -21,6 +21,27 @@ from ._widgets import show_text_dialog
 log = logging.getLogger(__name__)
 
 
+def normalise_headline(result: pd.DataFrame, n_samples: int, n_resampled: int) -> str:
+    """The Normalise tab's first line: how many rows, how the weather was averaged, over what.
+
+    It reads the route ``normalise`` recorded on the result, so it does not call a
+    deterministic average Monte-Carlo samples; a result without that record (Chronos,
+    the world model) keeps the panel's sample count.
+    """
+    recorded = result.attrs.get("normalise_integration")
+    integ: dict[str, Any] = recorded if isinstance(recorded, dict) else {}
+    route = integ.get("route")
+    if route == "exact":
+        return f"{len(result):,} timestamps, the weather averaged exactly over every row, {n_resampled} resampled variables"
+    if route == "quadrature":
+        return f"{len(result):,} timestamps, the weather averaged over {integ.get('n_strata')} strata and {integ.get('n_anchors', 0)} anchor rows, {n_resampled} resampled variables"
+    if route == "single_pass":
+        return f"{len(result):,} timestamps, a single pass with nothing resampled"
+    if route == "monte_carlo":
+        n_samples = int(integ.get("n_samples", n_samples))
+    return f"{len(result):,} timestamps, {n_samples} Monte-Carlo samples, {n_resampled} resampled variables"
+
+
 def _long_term_columns(res: pd.DataFrame | None) -> pd.DataFrame | None:
     return (
         res
@@ -901,7 +922,7 @@ class AnalyseRunMixin(QMainWindow):
             return fig
 
         lines = [
-            f"{len(result):,} timestamps, {self.norm_samples.value()} Monte-Carlo samples, {len(self._selected_norm_vars())} resampled variables"
+            normalise_headline(result, self.norm_samples.value(), len(self._selected_norm_vars()))
             + (
                 f"   |   mean(normalised − observed) = {projected['normalised'].mean() - projected['observed'].mean():+.2f}"
                 if len(projected)
@@ -980,7 +1001,6 @@ class AnalyseRunMixin(QMainWindow):
                 self.model,
                 target="value",
                 covariates=self.trained_features + list(TIME_VARS),
-                n_samples=self.decom_samples.value(),
                 seed=self.seed_spin.value(),
                 **{k: v for k, v in options.items() if k != "attribution"},
             )
@@ -996,7 +1016,9 @@ class AnalyseRunMixin(QMainWindow):
             self.model,
             method=method,
             covariates=met if self._is_chronos() else self.trained_features + list(TIME_VARS),
-            n_samples=self.decom_samples.value(),
+            # A trained model's decomposition averages the weather deterministically;
+            # only chronos draws, and only there is the (visible) Samples passed.
+            **({"n_samples": self.decom_samples.value()} if self._is_chronos() else {}),
             seed=self.seed_spin.value(),
             **options,
         )
@@ -1156,14 +1178,24 @@ class AnalyseRunMixin(QMainWindow):
         if (segment := self.tre_segments.value()) > 1:
             name += f", {segment} segments"
         period, note, choice_s = None, "", self.tre_seasonal.currentText()
-        if choice_s == "auto":
+        # The separated long-term trend carries no calendar cycle: under auto the break
+        # search takes it as it is rather than spend a slot per step of a cycle.
+        if choice_s == "auto" and segment > 1 and column == "long-term":
+            pass
+        elif choice_s == "auto":
             from . import _trend
 
             if (index := _trend._datetime_index(frame)) is not None:
-                period, note = _trend.auto_seasonal(
-                    index,
-                    int(frame["date_unix" if column == "long-term" else column].notna().sum()),
-                )
+                n_obs = int(frame["date_unix" if column == "long-term" else column].notna().sum())
+                period, note = _trend.auto_seasonal(index, n_obs)
+                # The break search needs two whole cycles; the single-slope test falls
+                # back to the classical one by itself.
+                if segment > 1 and period is not None and n_obs < 2 * period:
+                    period, note = (
+                        None,
+                        f"Seasonal period auto: fewer than two {period}-step cycles, so the "
+                        "breaks were searched without removing one.",
+                    )
         elif choice_s != "none":
             period = int(choice_s)
         return frame, column, name, period, note
@@ -1189,6 +1221,7 @@ class AnalyseRunMixin(QMainWindow):
                 frame,
                 column,
                 series_name=name,
+                seasonal_period=period,
                 max_segments=self.tre_segments.value(),
                 n_bootstrap=self.tre_n_bootstrap.value(),
                 seed=self.seed_spin.value(),
@@ -1503,6 +1536,12 @@ class AnalyseRunMixin(QMainWindow):
     def _run_rolling(self) -> None:
         if not self._check_model():
             return
+        if self._is_chronos():
+            self.notify(
+                "Not available for chronos — rolling normalisation needs a fitted flaml or lightgbm model (Chronos reads the calendar off the target's own history).",
+                key="need-model",
+            )
+            return
         from normet import rolling
 
         self.runner.submit(
@@ -1516,7 +1555,6 @@ class AnalyseRunMixin(QMainWindow):
             variables_resample=self._selected_norm_vars() or None,
             window_days=self.roll_window.value(),
             rolling_every=self.roll_step.value(),
-            n_samples=self.roll_samples.value(),
             n_cores=self._n_cores(self.norm_cores),
             seed=self.seed_spin.value(),
         )
@@ -1594,6 +1632,12 @@ class AnalyseRunMixin(QMainWindow):
     def _run_multiscale(self) -> None:
         if not self._check_model():
             return
+        if self._is_chronos():
+            self.notify(
+                "Not available for chronos — the multi-scale decomposition runs rolling normalisations, which need a fitted flaml or lightgbm model.",
+                key="need-model",
+            )
+            return
         if "normalise" not in self.results:
             self.notify(
                 "Multi-scale decomposition needs Y_∞ from the normalisation as its full-record baseline — run Normalise, then come back here.",
@@ -1616,7 +1660,6 @@ class AnalyseRunMixin(QMainWindow):
             fast_days=self.ms_fast.value(),
             meso_days=self.ms_meso.value(),
             slow_days=self.ms_slow.value(),
-            n_samples=self.ms_samples.value(),
             n_cores=self._n_cores(self.norm_cores),
             seed=self.seed_spin.value(),
         )

@@ -7,6 +7,8 @@ from collections.abc import Sequence
 import numpy as np
 
 __all__ = [
+    "_anchor_projection",
+    "_choose_anchors",
     "_leave_one_stratum_out_se",
     "_stratified_band",
     "_tail_refined_edges",
@@ -96,3 +98,82 @@ def _leave_one_stratum_out_se(weighted_contrib: np.ndarray, weights: np.ndarray)
     with np.errstate(divide="ignore", invalid="ignore"):
         means = np.where(w_col > 0.0, weighted_contrib / w_col, 0.0)
     return _stratified_band(means, weights)
+
+
+#: Dimensions of the random sketch rows are clustered on (see _anchor_projection).
+_ANCHOR_SKETCH_DIM = 8
+
+
+def _anchor_projection(weights: np.ndarray, seed: int = 0) -> np.ndarray:
+    """A ``(k, d)`` sketch of each row's response across the *k* strata.
+
+    ``batch_y.T @ sketch`` places a row by the shape of its predictions at the
+    representatives: each stratum counts by ``sqrt(w)``, and the columns sum to zero,
+    so a row whose predictions differ from another's by a constant lands on it.
+    """
+    rng = np.random.default_rng(seed)
+    sketch = np.sqrt(np.asarray(weights, dtype=np.float64))[:, None] * rng.standard_normal(
+        (len(weights), _ANCHOR_SKETCH_DIM)
+    )
+    return np.asarray(sketch - sketch.mean(axis=0), dtype=np.float64)
+
+
+def _choose_anchors(
+    sketch: np.ndarray, n_anchors: int, seed: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cluster rows on their sketch; return each row's cluster and the cluster medoids.
+
+    Returns ``(labels, anchor_rows)``: ``anchor_rows[labels[r]]`` is the row whose exact
+    pool mean anchors row *r*. Fewer clusters than asked when the rows are not that
+    distinct (one, when no covariate is held fixed).
+    """
+    n = sketch.shape[0]
+    n_distinct = int(np.unique(np.round(sketch, 12), axis=0).shape[0])
+    n_c = max(1, min(int(n_anchors), n, n_distinct))
+    if n_c == 1:
+        centre = sketch.mean(axis=0)
+        return np.zeros(n, dtype=np.intp), np.array(
+            [int(np.argmin(((sketch - centre) ** 2).sum(axis=1)))], dtype=np.intp
+        )
+    centres = _kmeans_lloyd(sketch, n_c, seed=seed)
+    labels = np.argmin(_sq_dist(sketch, centres), axis=1)
+    used, labels = np.unique(labels, return_inverse=True)
+    anchors = np.empty(len(used), dtype=np.intp)
+    for c, centre in enumerate(centres[used]):
+        members = np.flatnonzero(labels == c)
+        anchors[c] = members[int(np.argmin(((sketch[members] - centre) ** 2).sum(axis=1)))]
+    return labels.astype(np.intp), anchors
+
+
+def _sq_dist(x: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """Squared distances, ``(n, k)``."""
+    return np.asarray(
+        (x * x).sum(axis=1)[:, None]
+        - 2.0 * x @ centres.T
+        + (centres * centres).sum(axis=1)[None, :],
+        dtype=np.float64,
+    )
+
+
+def _kmeans_lloyd(x: np.ndarray, k: int, *, seed: int = 0, n_iter: int = 25) -> np.ndarray:
+    """Deterministic k-means: k-means++ start, then Lloyd's iterations (no sklearn import)."""
+    rng = np.random.default_rng(seed)
+    n = x.shape[0]
+    centres = np.empty((k, x.shape[1]), dtype=np.float64)
+    centres[0] = x[int(rng.integers(n))]
+    d2 = ((x - centres[0]) ** 2).sum(axis=1)
+    for j in range(1, k):
+        total = float(d2.sum())
+        idx = int(rng.choice(n, p=d2 / total)) if total > 0.0 else int(rng.integers(n))
+        centres[j] = x[idx]
+        d2 = np.minimum(d2, ((x - centres[j]) ** 2).sum(axis=1))
+    for _ in range(n_iter):
+        labels = np.argmin(_sq_dist(x, centres), axis=1)
+        counts = np.bincount(labels, minlength=k)
+        sums = np.zeros_like(centres)
+        np.add.at(sums, labels, x)
+        moved = np.where(counts[:, None] > 0, sums / np.maximum(counts, 1)[:, None], centres)
+        if np.allclose(moved, centres):
+            break
+        centres = moved
+    return centres

@@ -2714,6 +2714,22 @@ def test_cli_long_term_column_reads_the_emission_decomposition(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
+    result = runner.invoke(
+        _build_cli(),
+        [
+            "trend-breaks",
+            str(csv),
+            "--value-col",
+            "long-term",
+            "--n-bootstrap",
+            "50",
+            "--seasonal-period",
+            "auto",
+            "--out",
+            str(breaks),
+        ],
+    )
+    assert result.exit_code == 0, result.output
 
     events = tmp_path / "events.csv"
     result = runner.invoke(

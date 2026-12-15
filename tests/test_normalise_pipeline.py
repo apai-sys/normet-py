@@ -322,6 +322,132 @@ def test_batch_reduce_parity_quantiles_mc_se_and_duplicate_dates():
         np.testing.assert_allclose(vec[col], mem[col], rtol=1e-10, atol=1e-10)
 
 
+def _two_sites_one_index(n: int = 24) -> pd.DataFrame:
+    """Two sites (levels 10 and 40) stacked on one date index, on the log1p scale."""
+    dates = pd.date_range("2024-03-01", periods=n, freq="h")
+    ws = np.random.default_rng(8).uniform(1.0, 8.0, n)
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {"date": dates, "value": np.log1p(level), "ws": ws + 0.3 * site, "site": site}
+            )
+            for site, level in ((0, 10.0), (1, 40.0))
+        ],
+        ignore_index=True,
+    )
+
+
+_ALL_PATHS = {
+    "fast": {"method": "fast"},
+    "fast+band": {"method": "fast", "return_discretisation_band": True},
+    "mc vectorised": {"method": "mc", "n_samples": 6, "batch_size": 0},
+    "mc batched": {"method": "mc", "n_samples": 6, "batch_size": 2},
+    "mc memory_save": {"method": "mc", "n_samples": 6, "memory_save": True},
+    "no resampling": {"method": "mc", "n_samples": 6, "variables_resample": []},
+}
+
+
+@pytest.mark.parametrize("back_transform", ["geometric", "arithmetic", "smearing"])
+@pytest.mark.parametrize("path", list(_ALL_PATHS))
+def test_rows_sharing_a_date_are_averaged_on_the_normalised_scale(back_transform, path):
+    """A model that ignores the weather and fits both sites exactly has no weather effect.
+
+    So on a date that holds both sites, ``observed``, ``factual`` and ``normalised`` must
+    agree, in every path. Geometric mode averages the rows on the log1p scale (as it
+    averages draws), the others on the concentration scale. ``observed`` used to be the
+    arithmetic mean on the fast and batched paths and the log-scale mean on the others.
+    """
+    df = _two_sites_one_index()
+    model = _StubModel(
+        ["ws", "site"], lambda X: np.log1p(np.where(X["site"].to_numpy() == 1, 40.0, 10.0))
+    )
+    kw = {"variables_resample": ["ws"], **_ALL_PATHS[path]}
+    out = normalise(
+        df,
+        model,
+        covariates=["ws", "site"],
+        log_transform=True,
+        back_transform=back_transform,
+        paired="additive",
+        seed=3,
+        n_cores=1,
+        verbose=False,
+        **kw,
+    )
+    expected = np.sqrt(11.0 * 41.0) - 1.0 if back_transform == "geometric" else 25.0
+    assert len(out) == 24
+    np.testing.assert_allclose(out["observed"], expected, rtol=1e-12)
+    np.testing.assert_allclose(out["normalised"], expected, rtol=1e-12)
+    np.testing.assert_allclose(out["factual"], expected, rtol=1e-12)
+    np.testing.assert_allclose(out["weather_effect"], 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("back_transform", ["geometric", "arithmetic"])
+def test_wide_table_and_normalise_auto_average_rows_like_the_aggregate(back_transform):
+    df = _two_sites_one_index()
+    model = _StubModel(
+        ["ws", "site"], lambda X: np.log1p(np.where(X["site"].to_numpy() == 1, 40.0, 10.0))
+    )
+    expected = np.sqrt(11.0 * 41.0) - 1.0 if back_transform == "geometric" else 25.0
+    common = {
+        "covariates": ["ws", "site"],
+        "variables_resample": ["ws"],
+        "log_transform": True,
+        "back_transform": back_transform,
+        "n_cores": 1,
+        "verbose": False,
+    }
+    wide = normalise(df, model, method="mc", n_samples=3, aggregate=False, seed=3, **common)
+    np.testing.assert_allclose(wide["observed"], expected, rtol=1e-12)
+    np.testing.assert_allclose(wide.drop(columns="observed").to_numpy(), expected, rtol=1e-12)
+
+    res = normalise_auto(df, model, batch_size=2, max_samples=4, seed=3, **common)["res"]
+    np.testing.assert_allclose(res["observed"], expected, rtol=1e-12)
+    np.testing.assert_allclose(res["normalised"], expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("path", [*_ALL_PATHS, "wide", "auto"])
+def test_geometric_back_transform_is_floored_at_zero_on_every_path(path):
+    """``expm1`` of a log1p-scale mean a little below 0 is negative; the docs promise
+    non-negative output with ``log_transform=True``, and the Rust kernels floor it."""
+    df = _two_sites_one_index().assign(value=0.0)
+    model = _StubModel(["ws", "site"], lambda X: np.full(len(X), -0.05))
+    common = {
+        "covariates": ["ws", "site"],
+        "log_transform": True,
+        "back_transform": "geometric",
+        "n_cores": 1,
+        "verbose": False,
+    }
+    if path == "auto":
+        out = normalise_auto(
+            df, model, variables_resample=["ws"], batch_size=2, max_samples=4, seed=3, **common
+        )["res"].set_index("date")
+    elif path == "wide":
+        out = normalise(
+            df,
+            model,
+            variables_resample=["ws"],
+            method="mc",
+            n_samples=3,
+            aggregate=False,
+            seed=3,
+            **common,
+        )
+    else:
+        out = normalise(
+            df,
+            model,
+            seed=3,
+            return_quantiles=None if "band" in path else [0.1, 0.9],
+            **{"variables_resample": ["ws"], **_ALL_PATHS[path]},
+            **common,
+        )
+    values = out.drop(columns=["observed", "discretisation_band"], errors="ignore").to_numpy(float)
+    assert values.size and np.isfinite(values).all()
+    assert (values == 0.0).all()
+
+
 def test_stratified_resampling_paths_agree_bit_for_bit():
     """``stratify_by`` must draw the same rows whichever execution path runs.
 

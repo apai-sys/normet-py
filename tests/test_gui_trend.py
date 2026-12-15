@@ -421,3 +421,40 @@ def test_the_trend_breaks_tool_refuses_bad_settings(win, qapp):
     t.join(timeout=10)
     assert "series is 'long-term'" in str(box["exc1"])
     assert "segments is 2 to 4" in str(box["exc2"])
+
+
+def test_the_seasonal_choice_reaches_the_segmented_fit(win, qapp):
+    """Segments > 1 used to drop the Seasonal period: a cycle left in hides breaks."""
+    _prepared(win)
+    win.tre_segments.setValue(2)
+    win.trend_series.setCurrentText("emission part (emi_total)")
+    for choice, expected in (("24", "24-slot cycle"), ("none", None)):
+        win.tre_seasonal.setCurrentText(choice)
+        win.results.pop("trend", None)
+        win._run_trend()
+        _wait(
+            qapp,
+            lambda: "trend" in win.results and "#34c759" in win._step_lights["trend"].text(),
+        )
+        assert type(win._trend_raw).__name__ == "TrendBreaks"
+        assert win._trend_raw.seasonal == expected, choice
+    # auto: the emission part's cycle comes out; the separated long-term trend has none
+    win.tre_seasonal.setCurrentText("auto")
+    assert win._trend_resolve()[3] == 24
+    win.trend_series.setCurrentText("long-term trend (separated)")
+    assert win._trend_resolve()[3] is None
+    win.tre_seasonal.setCurrentText("24")
+    assert win._trend_resolve()[3] == 24
+
+
+def test_auto_seasonal_falls_back_on_a_record_shorter_than_two_cycles(win):
+    _prepared(win, n=40)
+    win.trend_series.setCurrentText("emission part (emi_total)")
+    win.tre_seasonal.setCurrentText("auto")
+    win.tre_segments.setValue(1)
+    assert win._trend_resolve()[3] == 24  # the single-slope test falls back by itself
+    win.tre_segments.setValue(2)
+    win.trend_series.setCurrentText("emission part (emi_total)")
+    _frame_, _col, _name, period, note = win._trend_resolve()
+    assert period is None
+    assert "fewer than two 24-step cycles" in note

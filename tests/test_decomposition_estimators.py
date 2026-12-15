@@ -1073,3 +1073,27 @@ def test_cross_fit_decompose_imputes_from_training_rows_only(monkeypatch):
     assert float(fold0_test.loc[fold0_test["date"] == dates[19], "ws"].iloc[0]) == (
         pytest.approx(expected_fill)
     )
+
+
+@pytest.mark.parametrize(("given", "expected"), [({}, 24), ({"normalise_n_anchors": 0}, 0)])
+def test_decom_emi_forwards_its_normalise_anchors(monkeypatch, given, expected):
+    dates = pd.date_range("2023-01-01", periods=60, freq="D")
+    df = pd.DataFrame({"date": dates, "ws": np.sin(np.arange(60) / 3.0) + 4.0})
+    df["value"] = 20.0 + 0.05 * np.arange(60) + 2.0 * df["ws"]
+    model = _CountingLinearModel(
+        ["ws", "date_unix", "day_julian", "hour"],
+        {"ws": 2.0, "date_unix": 1e-7, "day_julian": 0.01, "hour": 0.0},
+        bias=15.0,
+    )
+    seen: list[object] = []
+
+    def spy_norm(df, model, **kw):
+        seen.append(kw.get("n_anchors"))
+        d = df.set_index("date")
+        return pd.DataFrame(
+            {"observed": d["value"], "normalised": np.full(len(d), 10.0)}, index=d.index
+        )
+
+    monkeypatch.setattr(dmod, "normalise", spy_norm)
+    decom_emi(df, model, n_samples=2, **given)
+    assert seen and set(seen) == {expected}

@@ -920,6 +920,10 @@ class WindowTools:
         n_samples: int | None = None,
     ) -> str:
         """Run rolling normalisation across moving windows; returns the reading."""
+        if self._gui(self.win._is_chronos):
+            raise ValueError(
+                "rolling normalisation is not available on chronos: it needs a fitted model's response to the calendar variables, which Chronos reads off the target's own history. Train with flaml or lightgbm."
+            )
 
         def start() -> None:
             for spin, val in (
@@ -944,6 +948,10 @@ class WindowTools:
         slow_days: int | None = None,
     ) -> str:
         """Run multi-scale rolling band decomposition; returns the tab reading."""
+        if self._gui(self.win._is_chronos):
+            raise ValueError(
+                "the multi-scale decomposition is not available on chronos: it runs rolling normalisations, which need a fitted model's response to the calendar variables. Train with flaml or lightgbm."
+            )
 
         def start() -> None:
             for spin, val in (

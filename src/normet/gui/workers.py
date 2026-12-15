@@ -104,11 +104,11 @@ class TaskRunner(QObject):
         thread.start()
         return True
 
-    def _committed(self, _result: Any) -> None:
+    def _committed(self, result: Any) -> None:
         self.settled.emit()
         commit, self._commit = self._commit, None
         if commit is not None:
-            commit()
+            commit(result)
 
     def _failed(self, _tb: str) -> None:
         self.settled.emit()

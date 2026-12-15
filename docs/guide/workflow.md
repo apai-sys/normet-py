@@ -270,8 +270,12 @@ Three things decide whether this is the right tool for a given record:
   far the forecast moves; below ~1% the model is autoregressing and its
   "normalised" series means nothing.
 
-`decompose`, `rolling` and `pdp` have no Chronos equivalent — they are defined
-in terms of a fitted model's response surface. Full guide: {doc}`examples_foundation`.
+`rolling` (and the multi-scale decomposition built on it) and
+`decompose(method="emission")` have no Chronos equivalent — they are defined in
+terms of a fitted model's response surface. `decompose(method="meteorology")`
+does (see above), and partial dependence has a future-only in-context path
+(`nm.chronos_pdp`, or `nm.pdp` with a `ChronosEstimator`; meteorological
+covariates only). Full guide: {doc}`examples_foundation`.
 
 ## Advanced features
 

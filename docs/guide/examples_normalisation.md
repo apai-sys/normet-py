@@ -29,6 +29,40 @@ out.head()
 
 `out` is a DataFrame indexed by date with columns `observed` and `normalised`.
 
+## How the weather is averaged
+
+The normalised value of a row is its prediction averaged over every row of the
+weather pool. By default (`method="auto"`) no draws are taken, and the result
+says how the average was computed:
+
+```python
+out = nm.normalise(df_prep, model, covariates=feats, variables_resample=met_vars)
+out.attrs["normalise_integration"]
+# {'route': 'exact'}
+# or {'route': 'quadrature', 'n_strata': 160, 'n_anchors': 24}
+```
+
+| `route` | When | What it is |
+|---|---|---|
+| `exact` | A LightGBM, random-forest or extra-trees model (also as FLAML's choice) with the optional Rust extension, and no quantiles, `return_discretisation_band` or arithmetic log back-transform; or a pool no larger than `n_strata` | Every pool row, at its own weight |
+| `quadrature` | Otherwise, on the default route | The pool is cut into `n_strata` strata (default 160) along the model's response, one representative row each. `n_anchors` rows (default 24, chosen by clustering how the rows respond) are averaged over the whole pool, and each row takes its anchor's exact mean plus the strata's estimate of the difference |
+| `monte_carlo` | `method="mc"`, or an option only draws support (`return_mc_se`, `block_hours`, `stratify_by`, ...) | The mean of `n_samples` random draws |
+| `single_pass` | Nothing is resampled | The prediction at the observed values |
+
+The anchors matter when a row's own predictors (hour, trend, traffic) change how
+it responds to the weather: the strata come from one reference row, so such a
+row carried a systematic error. On a year of synthetic hourly LightGBM fits it
+was -0.07% to -0.25% of the mean, and more strata did not remove it; with the
+anchors it was 0.04% or less. On the MY1 example (FLAML's LightGBM, nine weather
+variables) the worst monthly error fell from 0.45 to 0.06 µg m⁻³ and the row
+RMSE from 1.0% to 0.44%, the mean error staying near 0.1% with either sign.
+The anchors cost at most a quarter more predictions. `n_anchors=0` restores
+the plain quadrature. `n_strata` and `n_anchors` are taken by `normalise`,
+`do_all`, `do_all_unc`, `crossfit_normalise` and `dml_normalise`, by `decompose`
+as `normalise_n_strata` and `normalise_n_anchors`, and by `normet normalise` and
+`normet do-all` as `--n-strata` and `--n-anchors`. The window's Methods paragraph
+reports the route its normalisation took.
+
 ## Quantile bands (resampling uncertainty)
 
 For a single trained model, ask `normalise` for quantile columns:
@@ -114,6 +148,11 @@ What the flag changes, and what it doesn't:
   fitted on).
 - `nm.normalise` accepts it too, for a model you trained yourself: pass the
   frame and the model in the log1p space, get the original-scale result back.
+- Rows that share a timestamp are averaged on the scale `back_transform` names.
+  The default `"geometric"` averages them on the log1p scale, as it averages
+  the weather draws, so on such a date `observed`, `factual` and `normalised`
+  are geometric means. `"arithmetic"` and `"smearing"` average concentrations.
+  Every execution path follows the same rule.
 - It needs a non-negative target: a concentration that is negative in the
   original units is rejected with an error giving the count and minimum of the
   offending values.

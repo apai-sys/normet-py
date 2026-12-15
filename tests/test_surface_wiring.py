@@ -700,3 +700,52 @@ def test_cli_do_all_rejects_markov_without_block_hours(tmp_path) -> None:
     )
     assert result.exit_code == 2
     assert "block-hours" in result.output
+
+
+@pytest.mark.parametrize(("given", "expected"), [({}, 24), ({"n_anchors": 0}, 0)])
+def test_do_all_forwards_n_anchors(patched_do_all: dict, given: dict, expected: int) -> None:
+    """``n_anchors=0`` restores the plain quadrature: do_all must pass it on."""
+    do_all(_frame(), target="value", covariates=["t2m", "blh"], backend="lightgbm", **given)
+    assert patched_do_all["n_anchors"] == expected
+
+
+def test_crossfit_and_dml_normalise_forward_n_anchors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every fold's normalise gets the anchors the caller asked for."""
+    import importlib
+
+    import normet.model.train as train_mod
+
+    nmod = importlib.import_module("normet.analysis.normalise")
+
+    class _Linear:
+        backend = "flaml"
+        feature_names_in_ = np.array(["ws", "temp"], dtype=object)
+        feature_importances_ = np.ones(2)
+
+        def predict(self, X: pd.DataFrame) -> np.ndarray:
+            return 2.0 * np.asarray(X["ws"], float) + 0.1 * np.asarray(X["temp"], float)
+
+    seen: list[object] = []
+    real = nmod.normalise
+
+    def spy(*args: object, **kwargs: object) -> pd.DataFrame:
+        seen.append(kwargs.get("n_anchors"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(train_mod, "train_model", lambda *a, **k: _Linear())
+    monkeypatch.setattr(nmod, "normalise", spy)
+    rng = np.random.default_rng(0)
+    n = 24 * 40
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=n, freq="h"),
+            "ws": rng.gamma(2.0, 2.0, n),
+            "temp": rng.normal(10.0, 3.0, n),
+        }
+    )
+    df["value"] = 2.0 * df["ws"] + 0.1 * df["temp"] + rng.normal(0.0, 0.1, n)
+    kw = dict(covariates=["ws", "temp"], variables_resample=["ws"], n_splits=2, seed=1)
+    for fn in (nmod.crossfit_normalise, nmod.dml_normalise):
+        seen.clear()
+        fn(df, "value", n_anchors=0, **kw)
+        assert seen and set(seen) == {0}, fn.__name__

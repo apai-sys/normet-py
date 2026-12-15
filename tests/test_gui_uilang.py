@@ -144,3 +144,46 @@ os._exit(0)
         proc.stdout[-1000:],
         proc.stderr[-2000:],
     )
+
+
+@pytest.mark.parametrize(
+    ("integration", "said_en", "said_zh"),
+    [
+        (
+            {"route": "quadrature", "n_strata": 160, "n_anchors": 24},
+            "5,793 timestamps, the weather averaged over 160 strata and 24 anchor rows, 9 resampled variables",
+            "5,793 个时间点，天气在 160 个分层和 24 个锚点行上求平均，9 个重采样变量",
+        ),
+        (
+            {"route": "exact"},
+            "5,793 timestamps, the weather averaged exactly over every row, 9 resampled variables",
+            "5,793 个时间点，天气对每一行精确求平均，9 个重采样变量",
+        ),
+        (
+            {"route": "monte_carlo", "n_samples": 200},
+            "5,793 timestamps, 200 Monte-Carlo samples, 9 resampled variables",
+            "5,793 个时间点，200 个蒙特卡洛样本，9 个重采样变量",
+        ),
+        (
+            None,  # Chronos and the world model record no route: the panel's count stands
+            "5,793 timestamps, 300 Monte-Carlo samples, 9 resampled variables",
+            "5,793 个时间点，300 个蒙特卡洛样本，9 个重采样变量",
+        ),
+    ],
+)
+def test_the_normalise_tab_says_how_the_weather_was_averaged(integration, said_en, said_zh):
+    """The tab once called every run "300 Monte-Carlo samples", the panel's count, though
+    the default run averages the weather exactly or by quadrature and draws nothing."""
+    import pandas as pd
+
+    from normet.gui import uilang
+    from normet.gui._run_analyse import normalise_headline
+
+    result = pd.DataFrame({"normalised": [0.0] * 5793})
+    if integration is not None:
+        result.attrs["normalise_integration"] = integration
+    line = normalise_headline(result, 300, 9)
+    assert line == said_en
+    assert uilang.tr(line + "   |   mean(normalised − observed) = -0.60", "zh") == (
+        said_zh + " | 均值（归一化 − 观测）= -0.60"
+    )

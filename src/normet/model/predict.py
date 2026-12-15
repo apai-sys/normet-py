@@ -26,9 +26,36 @@ def ml_predict(
     *,
     chunk_size: int | None = None,
     num_threads: int | None = None,
-    strict_features: bool = False,
+    strict_features: bool = True,
 ) -> np.ndarray:
-    """Predict with a registered AutoML model, aligning features and chunking large inputs."""
+    """Predict with a registered AutoML model, aligning features and chunking large inputs.
+
+    Columns are put in the model's feature order; extra columns in ``newdata`` are ignored.
+
+    Parameters
+    ----------
+    model
+        A model from :func:`normet.train_model` (``backend`` ``"flaml"`` or ``"lightgbm"``).
+    newdata
+        Rows to predict, holding every feature the model was trained on.
+    chunk_size
+        Rows per ``predict`` call; default keeps each chunk near 256 MiB.
+    num_threads
+        LightGBM threads (ignored by FLAML).
+    strict_features
+        If True (default), a model feature missing from ``newdata`` raises
+        :class:`~normet.core.exceptions.DataError`. A model has no prediction without one
+        of its inputs: the LightGBM wrapper would read the absent column as missing in every
+        row, which it treats as 0 unless the model was trained with ``native_nan``. On
+        synthetic hourly data (noise SD 3) dropping temperature or wind speed moved the
+        mean prediction by -8 and +16. Set False only to reproduce that behaviour, with a
+        warning; FLAML cannot predict without the column either way.
+
+    Returns
+    -------
+    numpy.ndarray
+        One prediction per row of ``newdata``.
+    """
     model_type = getattr(model, "backend", None)
     if not model_type or not backend_registry.has(model_type):
         raise TypeError(
@@ -43,15 +70,25 @@ def ml_predict(
             raise ValueError("`newdata` has no columns to predict on.") from e
         X = newdata
     else:
+        if newdata.shape[1] == 0:
+            raise ValueError("`newdata` has no columns to predict on.")
         use_cols = [c for c in feature_cols if c in newdata.columns]
         if len(use_cols) != len(feature_cols):
             missing = [c for c in feature_cols if c not in newdata.columns]
             if missing and strict_features:
-                raise DataError(f"Missing required model feature(s) in newdata: {missing}")
+                raise DataError(
+                    f"newdata lacks model feature(s) {missing}; the model was trained on "
+                    f"{list(feature_cols)}. Add the column(s): without them a prediction "
+                    "is not defined (strict_features=False reads them as missing values)."
+                )
             if missing:
-                log.warning("Missing features in newdata (excluded from prediction): %s", missing)
-        if newdata.shape[1] == 0:
-            raise ValueError("`newdata` has no columns to predict on.")
+                log.warning(
+                    "newdata lacks model feature(s) %s. strict_features=False: the model "
+                    "reads them as missing in every row (LightGBM treats that as 0 unless "
+                    "trained with native_nan), so these predictions are not the model's "
+                    "conditional mean.",
+                    missing,
+                )
         if not use_cols:
             raise ValueError("No model features found in `newdata`.")
         X = newdata.loc[:, use_cols]
@@ -103,9 +140,13 @@ def ml_predict_dask(
     ddf: Any,
     *,
     chunk_size: int | None = None,
-    strict_features: bool = False,
+    strict_features: bool = True,
 ) -> Any:
-    """Predict lazily over a Dask DataFrame by forwarding each partition to :func:`ml_predict`."""
+    """Predict lazily over a Dask DataFrame by forwarding each partition to :func:`ml_predict`.
+
+    ``strict_features`` is passed on: by default a missing model feature raises
+    :class:`~normet.core.exceptions.DataError` (see :func:`ml_predict`).
+    """
     require("dask.dataframe", hint="pip install dask[dataframe]")
     require("dask.array", hint="pip install dask[array]")
 

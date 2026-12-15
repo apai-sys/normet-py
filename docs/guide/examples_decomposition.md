@@ -26,7 +26,9 @@ df_emi = nm.decompose(method="emission", df=df_prep, model=model,
 
 Each named time column holds that level's marginal contribution; `emi_total`
 is the combined emission-driven signal, split into a constant `emi_base` and a
-zero-mean `emi_noise`.
+zero-mean `emi_noise`. `emi_noise` is the fully resampled run's scatter about its
+mean, so under the default deterministic average (exact or over strata) it is
+zero; it is non-zero only when the weather is drawn (`normalise_method="mc"`).
 
 ## Meteorology (weather effects)
 

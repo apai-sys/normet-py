@@ -338,9 +338,23 @@ $R^2$ 只是一个上界。对若干小时内保持不变的预测变量，这�
 （如 \code{return\_mc\_se}、\code{control\_variates}、\code{block\_hours}、
 \code{stratify\_by}）时，\code{normalise} 与 \code{do\_all} 会走确定性分层求积快轨：
 按敏感度序将天气池按固定尾部加密密度切分为 \code{n\_strata} 层（默认 \textbf{160}，呈 35/91/34
-分布），在每层质量中点预测并附带零额外开销的一阶均值修正，既消除蒙特卡洛抽样方差，又让均值
-在不同分层数间达到机器精度一致。开启 \code{return\_discretisation\_band=True} 可输出
-\code{discretisation\_band} 敏感度诊断列（非正式误差界，从 40 加密到 160 时约减半）。
+分布），在每层质量中点预测并附带零额外开销的一阶均值修正，消除蒙特卡洛抽样方差。分层依据的是
+单一参考行的响应，固定协变量（小时、趋势、交通量）改变天气响应的行因此带有小的系统误差：在一年
+逐时 LightGBM 拟合上为均值的 $-0.07$ 至 $-0.25\,\%$，增加层数也不能消除。快轨因此取
+\code{n\_anchors} 个锚行（默认 24，按各行在各层上的响应聚类选出），对整个天气池精确求平均，
+每行取其锚行的精确均值加上求积给出的两者之差，预测量最多增加四分之一。合成数据上均值误差降至
+$0.04\,\%$ 以内；在 MY1 上（FLAML 选出的 LightGBM，九个气象变量），最差月均误差从 0.45 降到
+0.06\,\ugm{}，逐行 RMSE 从 1.0\,\% 降到 $0.44\,\%$，总体均值误差仍在 $0.1\,\%$ 左右、正负不定
+（\code{n\_anchors=0} 恢复原求积）。装有可选 Rust 扩展且为 LightGBM、随机森林或极端随机树模型时，
+除非请求分位数、离散化区间或算术对数回变换，快轨直接计算每行的精确池均值。\code{n\_strata} 与
+\code{n\_anchors} 可传给 \code{normalise}、\code{do\_all}、\code{do\_all\_unc}、
+\code{crossfit\_normalise} 和 \code{dml\_normalise}，\code{decompose} 中为
+\code{normalise\_n\_strata} 与 \code{normalise\_n\_anchors}，命令行为 \code{-{}-n-strata} 与
+\code{-{}-n-anchors}。结果会注明实际走的路径：\code{attrs["normalise\_integration"]} 为
+\code{\{"route": "exact"\}}、\code{\{"route": "quadrature", "n\_strata": 160, "n\_anchors": 24\}}、
+\code{\{"route": "monte\_carlo", "n\_samples": 300\}} 或 \code{\{"route": "single\_pass"\}}，
+界面的方法段落（第~\ref{sec:methods}~节）据此表述。开启 \code{return\_discretisation\_band=True}
+可输出 \code{discretisation\_band} 敏感度诊断列（非正式误差界，随层数增加而缩小，在锚行上为 0）。
 需要传统随机抽样可传 \code{method="mc"}；世界模型后端支持 \code{do\_all(target=[...])}
 多物种联合拟合与宽表输出。
 
@@ -394,6 +408,11 @@ $\mathrm{NO_x} = \mathrm{NO} + \mathrm{NO_2}$ 去气象化，再用在去气象�
 $f_{\mathrm{NO_2}} = \mathrm{NO_2}/\mathrm{O_x}$ 重新分配 O\textsubscript{x}。
 返回的各物种在数值精度内满足守恒关系，\code{conservation\_max\_err} 报告最差时刻偏离
 多少；由 \NOtwo{} 分数变化挪动的那部分 O\textsubscript{3} 单独报告为滴定再分配项。
+以 \ugm{} 为单位时，\code{NOx\_*} 列是 NO 与 \NOtwo{} 的质量和。滴定把
+30\,g NO 变成 46\,g \NOtwo{}，所以质量和并不守恒，也不是 AURN、EEA 发布的数值。
+\code{NOx\_as\_NO2\_observed} 和 \code{NOx\_as\_NO2\_normalised} 给出“以 \NOtwo{}
+计”的 \NOx{}：$\mathrm{NO_2} + \mathrm{NO}\times 46.0055/30.0061$，即以 \NOtwo{} 的
+摩尔质量表示的摩尔总量。它是守恒的，与监管 \NOx{} 数据比较时应使用这两列。
 
 \code{normalise\_regime\_conditioned} 面向天气响应取决于前体物多少的二次污染物，例如
 \NOx{}、CO 对 O\textsubscript{3} 或 \PMtwo{}。它先逐个去气象化前体物，再把目标拟合在
@@ -423,7 +442,9 @@ $h$         & \ldots{} + \code{hour}                   & 气象       & 日变�
   \text{emi\_total} = \text{emi\_base} + \text{date\_unix} + \text{day\_julian}
      + \text{weekday} + \text{hour} + \text{emi\_noise}.
 \end{equation}
-不在模型预测变量里的日历变量没有对应的列。
+不在模型预测变量里的日历变量没有对应的列。基准运行重采样所有预测变量，所以天气不经抽样求平均时
+——精确地或在分层上，即默认情形——它在每一行都相同，\code{emi\_noise} 为零；只有抽样时它才
+装着抽样的离散。
 
 \caution{顺序决定了每个分量装得下什么。算趋势时，一年中的第几天、星期几和小时仍在被平均，
 所以趋势装不下每年同一日期重复出现的信号——只能是真正的漂移。算季节分量时，每一行自己的
@@ -501,6 +522,12 @@ $\sum_i I_{ii} + \sum_{i<j} I_{ij} = \text{met\_explained}$。不需要额外的
 的是模型，不是大气；相关的预测变量（比如温度和边界层高度）一次只动一个，会走到记录里可能
 从没出现过的组合。
 
+在 Chronos 后端上，部分依赖走零样本上下文内路径（\code{chronos\_pdp}）：在选定锚点窗口的
+预报区块上，把每个气象协变量逐个在一至九十九百分位的网格上取值，上下文保持观测值。只能改变
+气象协变量，因为日历从目标自身的历史中读出。\code{pdp\_mean} 是各锚点、各预报时刻的中位数
+预报的平均；带是原生分位包络（10\,\% 到 90\,\%，\code{pdp\_lower} 与 \code{pdp\_upper}）
+下界和上界的平均，而不是拟合模型上训练行的离散度。
+
 \section{用 Chronos 零样本去气象化}\label{sec:chronos}
 Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经训练：气象走模型的协变量
 通道，天气则照方程~\eqref{eq:norm} 原样通过重采样边缘化。历史短到不足以训练、刚投运的
@@ -531,8 +558,10 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
         重要性。取而代之的是打乱未来的天气，量预测中位数偏移多少。若低于预测值的约
         1\,\%，说明模型在读目标自身的历史、不理天气，它给的“归一化”序列没有意义。
 \end{itemize}
-气象分解有零样本路径。排放分解、滚动归一化和部分依赖没有：它们定义在已拟合模型对日历变量
-的响应上，而 Chronos 是从目标自身的历史里读出这些的。
+气象分解和部分依赖有零样本路径：分解可用 \code{deweather} 或 ICN，部分依赖在选定锚点上
+按网格改动气象协变量（第~\ref{sec:pdptheory}~节）。排放分解和滚动归一化没有（建立在其上
+的多尺度分解也没有）：它们定义在已拟合模型对日历变量的响应上，而 Chronos 是从目标自身的
+历史里读出这些的。
 
 \subsection{上下文内归一化}\label{sec:icntheory}
 逐行重采样气象，等于要求模型从一个历史里从未出现过的气象序列出发做预报——对一个靠上下文
@@ -988,7 +1017,7 @@ HYSPLIT（NOAA ARL）。
         （第~\ref{sec:columns}~节）。
   \item[模型] 后端、划分、训练集比例、搜索次数、估计器、随机种子；换到
         Chronos 则是设备和微调（第\ref{ch:train}章）。
-  \item[归一化] 重采样哪些变量、样本数、CPU 核心数、分位数带（第\ref{ch:normalise}章）。
+  \item[归一化] 重采样哪些变量、样本数（不抽样时置灰）、CPU 核心数、分位数带（第\ref{ch:normalise}章）。
         \emph{引擎}在 \code{standard}、\code{dml}（带 \emph{DML 截止}和 \emph{DML
         分块}）、\code{ox\_invariant}（O\textsubscript{3}、\NOtwo{}、NO 列与单位）和
         \code{regime\_conditioned}（前体物勾选表）之间切换；标准引擎另有\emph{控制变量}
@@ -1004,7 +1033,7 @@ HYSPLIT（NOAA ARL）。
         自助法重采样次数；\emph{事件与异常}：要打分的序列、方法、阈值和最短标记长度
         （第~\ref{sec:eventsui}~节）；\emph{不确定度分解}：成员数、各成员共用的气象抽样数、
         成员后端（第~\ref{sec:uncertainty}~节）。
-  \item[滚动] 窗口、步长和样本数（第~\ref{sec:rollingui}~节）。
+  \item[滚动] 窗口和步长（第~\ref{sec:rollingui}~节）。
   \item[PDP] 变量和网格点数（第\ref{ch:pdp}章）。
 \end{description}
 参数面板的宽度取最宽的那一页。面板的配置从\tab{文件}菜单保存和载入
@@ -1069,7 +1098,7 @@ PDP      & 每个变量一幅部分依赖图 & 计算 PDP \\
 多尺度分解            & 一个 AutoML 模型，一次归一化 & \code{rolling} $\times 3$ \\
 趋势分析              & 一个 AutoML 模型（有分解时检验分解的序列） & \code{trend}（1 段）/\code{detect\_trend\_breaks}（更多） \\
 查找事件              & 一个模型（给分量打分时须有分解） & \code{anomaly\_scores}、\code{detect\_events} \\
-计算 PDP              & 一个 AutoML 模型，至少勾选一个变量 & \code{pdp} \\
+计算 PDP              & 一个模型，至少勾选一个变量 & \code{pdp}；Chronos 上为 \code{chronos\_pdp} \\
 不确定度分解          & 一个 AutoML 模型 & \code{decompose\_uncertainty} \\
 \bottomrule
 \end{tabular}
@@ -1227,8 +1256,8 @@ CRPS 就是绝对误差，所以这就是点预测在连续分级概率评分（
 预报算得出自己的 CRPS：低于这个参考值说明这份分布值得带，高于它则比只报中位数还差。
 
 \screenshot{ui_model.png}{用 FLAML（LightGBM，30 次搜索，随机划分）训练 MY1：在 1,448 个
-留出小时上 $R^2 = 0.900$、RMSE $= 8.00$~\ugm{}，而在 4,345 个训练小时上为 $1.000$。
-风速风向、相对湿度和边界层高度承担了最多的分裂。}{fig:model}
+留出小时上 $R^2 = 0.896$、RMSE $= 8.16$~\ugm{}，而在 4,345 个训练小时上 $R^2 = 0.992$。
+风向风速、边界层高度和相对湿度承担了最多的分裂。}{fig:model}
 
 提升树在训练行上总比在留出行上拟合得好，这在意料之中，本身不是问题；留出集上拟合差才是
 问题。拿一般或差的模型去归一化之前，先试试更多预测变量、更多搜索次数或更多估计器。归一化
@@ -1263,8 +1292,9 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 权重不动（需要 \code{peft}）；\emph{full} 更新全部 1.19 亿个参数，更容易在单个站点上过拟合。
 \emph{基础检查点}指定起点（默认 \code{amazon/chronos-2}，因为 Chronos-3 没有 \code{fit}）。
 \emph{步数}设优化器步数（300）。微调后的权重在本次会话里替换原模型；重新归一化才会用上
-它们，重新载入 Chronos 即可恢复。Chronos 后端上，滚动、部分依赖和排放分解被禁用，建在
-滚动之上的多尺度分解也不适用（第~\ref{sec:chronos}~节）。
+它们，重新载入 Chronos 即可恢复。Chronos 后端上，排放分解和滚动归一化被禁用，建在滚动
+之上的多尺度分解也不适用（第~\ref{sec:chronos}~节）。部分依赖仍可用它的零样本上下文内
+路径，只改变气象协变量（第~\ref{ch:pdp}章）。
 
 \emph{Chronos 模式}决定“运行归一化”按钮跑什么：\code{deweather}（原来的零样本边缘化）或
 \code{icn}（上下文内归一化，第~\ref{sec:icntheory}~节）。选 \code{icn} 时，本页多出
@@ -1292,7 +1322,8 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
         默认 160，或兼容世界模型的 \code{exact} 积分）；选 \code{mc} 可回退蒙特卡洛抽样。
   \item[样本数] 走 \code{mc} 方法时的蒙特卡洛抽样次数，默认 300（Chronos 为 8；抽多少才够，见
         第~\ref{sec:normalise}~节）。走 Chronos 的 \code{icn} 方法时，这个数是每个
-        锚点的反事实气象轨迹条数。
+        锚点的反事实气象轨迹条数。按当前设置运行不抽样时——标准引擎配 \code{auto} 或
+        \code{fast}、不勾控制变量、不做块重采样——它会置灰，因为这时的平均是精确的或在分层上的。
   \item[CPU 核心数] \emph{auto} 用除一个以外的全部核心。
   \item[控制变量] 标准引擎上的降方差抽样（第~\ref{sec:normalise}~节）。
   \item[分块重采样] \emph{independent} 或 \emph{markov}，以及块长：气象按连续块抽，
@@ -1306,24 +1337,26 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 显示的分辨率无关。脚本里写作：\code{nm.cycle\_profiles(result, ["observed",
 "normalised"])}。
 
-\screenshot{ui_normalise.png}{用全部九个气象变量、300 次抽样归一化 MY1，按日均显示。归一化
+\screenshot{ui_normalise.png}{对全部九个气象变量归一化 MY1，按日均显示。勾了分位数带，
+这次运行走分层求积，图上方一行写着：天气在 160 个分层和 24 个锚点行上求平均，不做抽样，所以\emph{样本数}是灰的。归一化
 序列（红色）在三月第三周下降，那是封控，天气解释不了它。下方是它的周期：归一化序列保留了
 早晚高峰和工作日与周末的差别——日历保持观测值——离散度则小于观测序列。}{fig:normalise}
 
-图上方一行给出时刻数、抽样次数、重采样变量数，以及整条记录上归一化 $-$ 观测的均值：这里是
-$+0.02$~\ugm{}，八个月下来天气的影响大致相互抵消。月均值把图里的故事讲了出来：
+图上方一行给出时刻数、天气是怎么求平均的——对每一行精确求平均、在分层和锚点行上求平均，
+或蒙特卡洛抽样次数，按运行自己的记录——重采样变量数，以及整条记录上归一化 $-$ 观测的均值：
+这里是 $-0.60$~\ugm{}，跟封控造成的下降比很小，八个月下来天气的影响大致相互抵消。月均值把图里的故事讲了出来：
 \begin{center}\small
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
 \NOtwo{}（\ugm{}） & 1 月 & 2 月 & 3 月 & 4 月 & 5 月 & 6 月 & 7 月 & 8 月 \\
 \midrule
 观测     & 60.3 & 65.2 & 51.7 & 34.5 & 30.7 & 35.1 & 31.6 & 36.6 \\
-归一化   & 59.3 & 66.1 & 54.4 & 33.9 & 32.1 & 32.6 & 32.3 & 35.1 \\
+归一化   & 59.2 & 64.5 & 53.2 & 33.8 & 31.9 & 32.2 & 32.0 & 34.0 \\
 \bottomrule
 \end{tabular}
 \end{center}
-2 月到 4 月，归一化序列降了 32.2~\ugm{}（49\,\%），观测降了 30.7~\ugm{}：春季这场下降，
-几乎都不是天气造成的。3 月的天气比常年干净（观测比归一化低 2.7），6 月和 8 月则更脏。
+2 月到 4 月，归一化序列降了 30.7~\ugm{}（48\,\%），和观测降得一样多：春季这场下降，
+全都不是天气造成的。3 月的天气比常年干净（观测比归一化低 1.5），6 月和 8 月则更脏。
 
 \note{用 Chronos 的 \code{deweather} 方法时，每一行都是外推结果：第一周在时间反转的记录上反向预测，其余正向外推。只有用 \code{head="observed"} 得到的结果才带观测值填的行；
 这时图上用灰色阴影标出，图下方一行说明有多少行，均值只在其余行上算。走 \code{icn} 时双向
@@ -1343,11 +1376,12 @@ $+0.02$~\ugm{}，八个月下来天气的影响大致相互抵消。月均值把
 形式——该分量按一天中的小时和星期几取的平均，25 至 75 百分位之间加阴影——而不是几条月的
 振荡曲线。
 
-\screenshot{ui_decompose_emission.png}{MY1 的排放分解（每次归一化 100 次抽样；基准
-43.06~\ugm{}）。封控同时表现为趋势（$\sigma = 9.1$）和季节分量（$\sigma = 5.6$）里的
-台阶：一次性事件不是季节，而记录太短，分不开二者。趋势是最大的分量，其次是日变化
-（右，$\sigma = 8.81$）：05:00 前低，工作时间高，离散度大是因为它在封控后减弱了，跟早晚
-高峰的交通一样；星期循环（$\sigma = 3.57$）周末下降。}{fig:emission}
+\screenshot{ui_decompose_emission.png}{MY1 的排放分解（每次归一化都确定性地对天气取平均，
+不做抽样；基准 43.13~\ugm{}）。封控同时表现为趋势（$\sigma = 11.85$）和季节分量
+（$\sigma = 2.46$）里的台阶：一次性事件不是季节，而记录太短，分不开二者。趋势是最大的
+分量，其次是日变化（右，$\sigma = 9.70$）：05:00 前低，工作时间高，离散度大是因为它在
+封控后减弱了，跟早晚高峰的交通一样；星期循环（$\sigma = 3.58$）周末下降。短期分量是平的：
+它是全部重采样那次运行围绕自身均值的离散，而不抽样的平均没有这种离散。}{fig:emission}
 
 \section{按变量：气象分解}
 \emph{方法}选 \emph{meteorology} 时，分解把观测 $-$ 归一化摊到各个气象变量上
@@ -1369,12 +1403,13 @@ Grabisch--Roubens 指数——标准引擎在 Shapley 归因下、ICN 引擎从�
 部分）旁边给出它们 $\sigma$ 的排序（图~\ref{fig:metdecomp}）。
 
 \screenshot{ui_decompose_met.png}{MY1 的天气影响（观测 $-$ 归一化，
-$\sigma = 16.72$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分组：风（\code{ws}、
-\code{wd}；$\sigma = 9.73$）、热力（\code{temp}、\code{RH}；4.98）、混合（\code{blh}、
-\code{atmos\_pres}；5.10）和天空（\code{tcc}、\code{tp}、\code{ssrd}；4.12）。}{fig:metdecomp}
+$\sigma = 16.66$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分组：风（\code{ws}、
+\code{wd}；$\sigma = 10.00$）、热力（\code{temp}、\code{RH}；4.75）、混合（\code{blh}、
+\code{atmos\_pres}；4.84）和天空（\code{tcc}、\code{tp}、\code{ssrd}；3.64）。}{fig:metdecomp}
 
-顺序归因下分解跑 $k+1$ 次归一化，Shapley 下跑 $2^k$ 次，每次\emph{样本数}次抽样，开销随
-变量数涨得很快。十个变量用 Shapley 就是 1024 次归一化：请分组。\emph{成对交互}复用
+顺序归因下分解跑 $k+1$ 次归一化，Shapley 下跑 $2^k$ 次，开销随变量数涨得很快。用训练好的
+模型时，每一次都像默认的归一化那样对天气求平均——精确地或在分层上——不做抽样，所以只有在
+Chronos 的标准引擎上——唯一会抽样的分解——方框里才有\emph{样本数}，即抽样次数。十个变量用 Shapley 就是 1024 次归一化：请分组。\emph{成对交互}复用
 这些联盟值，精确 Shapley 下不增加任何归一化；顺序归因或抽样排列下它不适用。气象分解和
 归一化不一样，
 它总是重采样训练用到的每一个气象变量，不跟\tab{归一化}页上的列表走。
@@ -1382,7 +1417,7 @@ $\sigma = 16.72$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分
 \section{趋势}\label{sec:trend}
 分解画完的序列会带出一个问题：它在升、在降，还是平的？这个上升是真的吗？\emph{分解}一栏下
 的\emph{趋势分析}方框对所选序列跑 Mann--Kendall 和 Theil--Sen 检验；记录有自相关时——MY1
-的排放分量 AR(1) 残差自相关 0.95——用块自助法代替斜率的经典误差棒。勾上\emph{每次排放分解
+的排放分量 AR(1) 残差自相关 0.97——用块自助法代替斜率的经典误差棒。勾上\emph{每次排放分解
 后运行}（默认不勾），每次排放分解结束时它还会自动再跑一遍。
 
 \emph{序列}指明检验哪一条：分解的排放分量（默认，即气象解释不了的那部分）、\emph{分离出的
@@ -1392,7 +1427,9 @@ $\sigma = 16.72$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分
 中断的地方把序列切开（如果真断了），每段各给一条 Theil--Sen 斜率及其区间；断点要过两道门槛
 才成立：BIC 得改善，最终拟合相对单段的 SSE 改善还须胜过把同一搜索在块自助法重采样上重跑
 一遍（要引用的 p）。哪道门槛没过，记录就按单段报告，最优候选切点及其 p 保留下来，标签页
-据此说明搜索看过了哪里。把\emph{段数}从 1 调高时，仍是默认的\emph{排放分量}会自动改选长期
+据此说明搜索看过了哪里。\emph{季节周期}在这里同样起作用：先把该循环与一条直线联合拟合后去掉
+再搜索，因为留着的循环会掩盖断点。选 \emph{auto} 时，分离出的长期趋势本来就不含日历循环，
+按原样搜索；不足两个周期的记录也是如此。把\emph{段数}从 1 调高时，仍是默认的\emph{排放分量}会自动改选长期
 趋势（更干净的输入）；这个选择留着，除非你自己改。
 
 单段检验在\tab{Trend}标签页（图~\ref{fig:trend}）画出序列和它的 Theil--Sen 直线，再给一句
@@ -1407,9 +1444,9 @@ $\sigma = 16.72$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分
 自助法 p 值——图上方的评估结论说明该引哪一个。}{fig:trend}
 
 \screenshot{ui_trend_breaks.png}{段数 2、对 MY1 分离出的长期趋势做分段拟合：搜索在 2020-03-18 20:00（2020-03-23
-封控的前奏）找到断点——相对单段的 SSE 下降 91.2\,\%，搜索的块自助法 p 为 0.001，要引用的是它。第 1 段
-斜率 +0.0792 每天（95\,\% [0.0747, 0.0836]），第 2 段放缓到 $+0.0028$ 每天（95\,\% [0.0015, 0.0041]）
-——从每年 28.9 降到每年 1.0。图上方的评估结论和每段一行的表格，就是\tab{趋势}标签页的内容。}{fig:trend_breaks}
+封控的前奏）找到断点——相对单段的 SSE 下降 95.4\,\%，搜索的块自助法 p 为 0.005（1000 次重采样，
+块长 485），要引用的是它。第 1 段每天上升 $+0.0537$（95\,\% [0.0514, 0.0563]），第 2 段转为每天
+$-0.0053$（95\,\% [$-0.0058$, $-0.0047$]）——从每年 $+19.6$ 变成每年 $-1.9$。图上方的评估结论和每段一行的表格，就是\tab{趋势}标签页的内容。}{fig:trend_breaks}
 
 \section{事件与异常}\label{sec:eventsui}
 和趋势并列的另一个问题：这条记录要往哪儿去是一回事，里面\emph{发生了什么}是另一回事。
@@ -1432,9 +1469,10 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 
 \screenshot{ui_events.png}{MY1 排放分量（第~\ref{sec:emission}~节）的\tab{事件}标签页：每个
 时刻的 iqr 分数，$k=2$ 阈值画成一条线——方框默认的 $k=3$ 在这条去气象化序列上一个窗口都标
-不出，所以取 2 作为第一个能标出的值——被标记的 7 个窗口打着阴影，图上方是按最高分排序的
-窗口表，最高分 2.17。阴影恰好是曲线越过那条线的地方：阈值低时，标出来的正是普通天气的尾巴，
-表顶是 2020-02-19 15:00--17:00 那一段，三个小时。}{fig:events}
+不出，所以取 2 作为第一个能标出的值——被标记的 42 个窗口打着阴影（占记录的 5.9\,\%），
+图上方是按最高分排序的窗口表，最高分 2.45。阴影恰好是曲线越过那条线的地方。中位数和 IQR
+取自整条记录，而它八个月里有五个月在封控之后，所以突出来的是封控前的工作日：被标记的窗口
+都是 1 月 20 日到 3 月 17 日之间工作日的白天时段，表顶是 2020-03-04 07:00--19:00，十二步。}{fig:events}
 
 \section{不确定度分解}\label{sec:uncertainty}
 去气象化后的估计又引出一个问题：效果估计的区间里，哪部分来自气象重采样，哪部分来自模型
@@ -1467,24 +1505,26 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 \chapter{滚动与多尺度}\label{ch:rolling}
 
 \section{滚动归一化}\label{sec:rollingui}
-\emph{窗口}（14~天）、\emph{步长}（7~天）和\emph{样本数}（100）决定第~\ref{sec:rolling}~节
-的窗口；重采样哪些变量，跟\tab{归一化}页走。标签页显示每个时刻各重叠窗口的均值，两个及以上
+\emph{窗口}（14~天）和\emph{步长}（7~天）决定第~\ref{sec:rolling}~节的窗口；重采样哪些
+变量，跟\tab{归一化}页走。每个窗口像默认的归一化那样在自己的行上对天气求平均——精确地或在
+分层上——不做抽样，所以这一栏没有\emph{样本数}。标签页显示每个时刻各重叠窗口的均值，两个及以上
 窗口重叠的地方，附带它们之间 $\pm 1$ 个标准差（图~\ref{fig:rolling}）。导出的结果表每个窗口
 一列。
 
-\screenshot{ui_rolling.png}{MY1 的滚动归一化：33 个两周窗口，每周起一个，每个 50 次抽样。
+\screenshot{ui_rolling.png}{MY1 的滚动归一化：33 个两周窗口，每周起一个，每个都确定性地对天气
+取平均，不做抽样。
 每个窗口只去掉在它自己那两周里变化的天气。}{fig:rolling}
 
 \section{多尺度分解}\label{sec:multiscaleui}
 多尺度一栏按三种宽度各跑一次滚动归一化——默认\emph{快窗口}（14~天）、\emph{中窗口}（90~天）
 和\emph{慢窗口}（365~天）——再把它们相互之间、以及与归一化序列求差
-（第~\ref{sec:multiscale}~节）；所以得先跑归一化。它用\tab{滚动}页上的\emph{样本数}，开销
-大约是三倍滚动运行。评估结论指出能量（$\sigma$）最大的频带；算不出来的频带会在说明里列出，
+（第~\ref{sec:multiscale}~节）；所以得先跑归一化。开销大约是三倍滚动运行；它和滚动一样
+不抽样，所以也没有\emph{样本数}。评估结论指出能量（$\sigma$）最大的频带；算不出来的频带会在说明里列出，
 并附原因。
 
 \screenshot{ui_multiscale.png}{MY1 在 14、60 和 120~天下的多尺度分解（默认的 365 天比这条
 八个月的记录还长）：分别 77、13 和 5 个窗口。天气尺度频带承载最多（$D_\text{fast}$，
-$\sigma \approx 2.9$），其次是季节内和慢频带。}{fig:multiscale}
+$\sigma = 2.60$），其次是季节内（1.06）和慢频带（0.88）。}{fig:multiscale}
 
 % ============================ 10. PDP =========================================
 \chapter{部分依赖}\label{ch:pdp}
@@ -1493,7 +1533,9 @@ $\sigma \approx 2.9$），其次是季节内和慢频带。}{fig:multiscale}
 在这两组之间切换；\emph{网格点数}（50）管曲线画多细。每幅子图画出曲线（\code{pdp\_mean}）
 和 $\pm$ \code{pdp\_std} 的带，即该取值下各训练行预测值的离散度（第~\ref{sec:pdptheory}~节）。
 底部短刻度是该变量在训练数据里的十分位数：刻度稀的地方——曲线两头——数据少。只取少数几个
-整数值的变量（小时、星期几）画成阶梯，每个取值一个点。
+整数值的变量（小时、星期几）画成阶梯，每个取值一个点。Chronos 后端上这一页用
+\code{chronos\_pdp}，只对气象变量计算，带改为 10--90\,\% 原生分位包络
+（\code{pdp\_lower}--\code{pdp\_upper}），而不是 $\pm$ \code{pdp\_std}。
 
 \screenshot{ui_pdp.png}{MY1 模型的部分依赖：\NOtwo{} 随风速增大而下降，随边界层从最浅处
 加深而下降，在约 20\,$^\circ$C 以上上升，并跟随交通的一天——05:00 前低，07:00 到 17:00
@@ -1830,40 +1872,47 @@ GeoJSON 或 Shapefile 文件里的多边形（\code{geo} 扩展）。每个区�
 放到剪贴板，\emph{保存为脚本…}（\tab{文件 $\rightarrow$ 将会话保存为脚本…}也行）把它写成
 一个能重复本次会话的 Python 文件，\emph{清空}清空日志。
 
-\screenshot{ui_command_log.png}{本手册会话之后的命令日志，显示的是最后几条：多尺度运行和
-部分依赖，写成能重复它们的调用。}{fig:commandlog}
+\screenshot{ui_command_log.png}{本手册会话之后的命令日志，显示的是最后几条：多尺度运行、
+部分依赖和不确定度分解，写成能重复它们的调用。}{fig:commandlog}
 
-本手册各图背后的会话存下来是这样（路径已缩短，省略了导入语句以及多尺度和部分依赖的调用）：
+本手册各图背后的会话存下来是这样（路径已缩短；省略了导入语句、两次分解之间窗口自带的趋势、
+分段趋势和事件辅助调用，以及滚动之后的多尺度、部分依赖和不确定度分解调用）：
 \begin{lstlisting}[language=Python]
-# 21:09:36  Load example: London Marylebone Road NO2 (2020)
+# 13:34:12  Load example: London Marylebone Road NO2 (2020)
 df = nm.datasets.load_my1()
 
-# 21:10:09  Train model
+# 13:34:58  Train model
 df_prep, model = build_model(df, 'NO2', backend='flaml',
                              covariates=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd', 'date_unix', 'day_julian', 'weekday', 'hour'],
                              split_method='random', train_fraction=0.75,
                              model_config={'max_iter': 30, 'estimator_list': ['lgbm']},
-                             seed=7654321)
+                             seed=7654321, n_cores=None)
 
-# 21:10:11  Normalise
+# 13:35:03  Normalise
 normalised = normalise(df_prep, model,
                        covariates=[...the same 13...],
+                       return_quantiles=(0.05, 0.25, 0.75, 0.95),
+                       control_variates=False, block_mode='independent',
+                       block_hours=None, method='auto', n_strata=160,
                        variables_resample=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd'],
-                       n_samples=300, n_cores=None,
-                       return_quantiles=(0.05, 0.25, 0.75, 0.95))
+                       n_samples=300, n_cores=None, seed=7654321)
 
-# 21:10:22  Decompose
+# 13:35:04  Decompose
+decomposition = decompose(df_prep, model, method='emission',
+                          covariates=[...the same 13...], seed=7654321)
+
+# 13:35:10  Decompose
 decomposition = decompose(df_prep, model, method='meteorology',
-                          covariates=[...the same 13...], n_samples=100,
+                          covariates=[...the same 13...], seed=7654321,
                           groups={'Wind': ['ws', 'wd'],
                                   'Temperature and humidity': ['temp', 'RH'],
                                   'Boundary layer and pressure': ['atmos_pres', 'blh'],
                                   'Sky and rain': ['tcc', 'tp', 'ssrd']})
 
-# 21:10:25  Rolling normalisation
+# 13:35:11  Rolling normalisation
 rolled = rolling(df_prep, model, covariates=[...],
                  variables_resample=[...the nine...],
-                 window_days=14, rolling_every=7, n_samples=50)
+                 window_days=14, rolling_every=7, n_cores=None, seed=7654321)
 \end{lstlisting}
 再跑一遍，得到同一个模型、同一份归一化和分解：FLAML 的搜索以固定次数为界，且有种子
 （第~\ref{sec:train}~节）。
@@ -1923,9 +1972,10 @@ Nature 指南对它的要求——唯一没过的是 4.9~pt 的下标，低于 N
 \section{方法段落}\label{sec:methods}
 \tab{文件 $\rightarrow$ 方法段落…}把这次会话跑过的内容写成能放进论文方法部分的话，直接复制
 即可（图~\ref{fig:methods}）：记录（长度、时间跨度、步长）、模型（后端、搜索、预测变量、
-划分、随机种子）及其在留出集上的拟合，然后是跑过的每一步——归一化的抽样次数和重采样变量、
+划分、随机种子）及其在留出集上的拟合，然后是跑过的每一步——归一化怎样对天气求平均、对哪些变量、
 分解、滚动窗口、多尺度宽度、部分依赖的变量——后面附方法依据的参考文献。它依据每一步实际
-运行时的调用写，不看参数面板此刻的状态，用界面语言。请对着你实际做的事核一遍。
+运行时的调用写，不看参数面板此刻的状态，用界面语言。归一化按它实际走的路径表述
+（第~\ref{sec:normalise}~节）：对天气池每一行精确求平均、分层加锚点，或随机抽样；分解和滚动窗口里的归一化也一样。请对着你实际做的事核一遍。
 
 \screenshot{ui_methods.png}{本手册会话的方法段落：记录、FLAML 模型及其留出集拟合，以及跑过
 的每一步，并附参考文献。}{fig:methods}
@@ -2038,7 +2088,7 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 \code{normalise\_plot}, \code{decomposition\_stack}, \code{scm\_dashboard} & 窗口中的图 \\
 \code{make\_run}, \code{save\_run}, \code{generate\_html\_report} & 溯源和报告 \\
 \code{trend}, \code{mann\_kendall}, \code{theil\_sen} & 趋势分析及其块自助法修正（\tab{趋势}标签页，第~\ref{sec:trend}~节） \\
-\code{detect\_trend\_breaks} & 分段趋势：水平或斜率在哪处断掉（BIC + 块自助法门槛） \\
+\code{detect\_trend\_breaks} & 分段趋势：水平或斜率在哪处断掉（BIC + 块自助法门槛）；\code{seasonal\_period} 先去掉季节循环 \\
 \code{decompose\_uncertainty} & 把总离散分摊到气象、模型形式及二者交互（\tab{不确定性}标签页，第~\ref{sec:uncertainty}~节） \\
 \code{dml\_normalise}, \code{crossfit\_normalise} & Double-ML 与交叉拟合去气象化（第~\ref{sec:dmltheory}~节） \\
 \code{normalise\_ox\_invariant}, \code{normalise\_regime\_conditioned} & 守恒 O\textsubscript{x} 与前体物体制去气象化（第~\ref{sec:chemtheory}~节） \\
@@ -2154,9 +2204,9 @@ LightGBM 搜索次数              & 6 & 50 \\
 归一化抽样次数                 & 300（Chronos：8） & 300（Chronos：8） \\
 重采样变量                     & 识别出的气象 & 所有非日历预测变量 \\
 分位数                         & 勾选时 5、25、75、95\,\% & 无 \\
-分解抽样次数                   & 300 & 300 \\
+分解抽样次数                   & 8，仅 Chronos & 300，抽样时 \\
 归因方式                       & auto & 顺序（有分组时 Shapley） \\
-滚动窗口 / 步长 / 抽样次数     & 14 d / 7 d / 100 & 14 d / 7 d / 300 \\
+滚动窗口 / 步长 / 抽样次数     & 14 d / 7 d / --- & 14 d / 7 d / 300，抽样时 \\
 多尺度宽度                     & 14 / 90 / 365 d & --- \\
 PDP 网格点数 / 范围            & 50 / 第 1--99 百分位 & 50 / 第 1--99 百分位 \\
 \code{normalise\_auto}          & --- & 每批 100，P95 RSE $<$ 3\,\%，连续 3 次，$\le$ 5000 \\
@@ -2220,7 +2270,9 @@ Chronos 权重                 & Hugging Face 缓存 \\
         档案，它属于 \code{data} 扩展：\code{pip install "normet[data]"}。安装包已包含它。
   \item[多尺度提示先运行归一化] 它要与归一化序列求差。
   \item[某个多尺度频带被跳过] 它的宽度使记录上的窗口少于两个；请调小。
-  \item[滚动和 PDP 被禁用] 它们需要 AutoML 模型；Chronos 后端没有可供改变的响应面。
+  \item[滚动和多尺度被禁用] 它们需要 AutoML 模型；Chronos 后端没有可供改变的响应面。
+  \item[Chronos PDP 要求勾选气象变量] 它的上下文内路径只改变气象协变量；日历从目标自身的
+        历史中读出。
   \item[Chronos 呈灰色] 安装 \code{normet[foundation]}（微调还需 \code{normet[finetune]}）。
   \item[Chronos 的评估结论为红色] 打乱天气几乎不改变它的预测：它在做自回归。检查气象列，
         或改用 AutoML 后端。

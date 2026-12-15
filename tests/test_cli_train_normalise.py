@@ -285,3 +285,29 @@ def test_model_settings_that_are_not_a_json_object_are_refused(files, tmp_path, 
     assert result.exit_code != 0
     assert message in result.output
     assert not (tmp_path / "never.joblib").exists()
+
+
+def test_the_anchors_reach_the_engine_and_the_archive(files, tmp_path, monkeypatch):
+    """``--n-anchors 0`` restores the plain quadrature; the archive keeps it, so a
+    later ``normalise RUN`` applies the same setting."""
+    import importlib
+
+    from normet.utils.provenance import load_run
+
+    da = importlib.import_module("normet.pipeline.do_all")
+    seen: list[object] = []
+    real = da.normalise
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("n_anchors"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(da, "normalise", spy)
+    _ok(
+        "normalise", files["run"], "--method", "fast", "--n-anchors", "0",
+        "--out", tmp_path / "plain.csv", "--run-path", tmp_path / "plain",
+    )  # fmt: skip
+    assert seen == [0]
+    assert load_run(tmp_path / "plain.joblib").metadata["config"]["n_anchors"] == 0
+    _ok("normalise", tmp_path / "plain.joblib", "--out", tmp_path / "again.csv")
+    assert seen == [0, 0]

@@ -35,7 +35,17 @@ _MOLAR_MASS: dict[str, float] = {"O3": 48.0000, "NO2": 46.0055, "NO": 30.0061}
 
 @dataclass
 class ConservedOxResult:
-    """Output of :func:`normalise_ox_invariant` with mass constituent sums and molar closure error."""
+    """Output of :func:`normalise_ox_invariant` with mass constituent sums and molar closure error.
+
+    ``species`` holds each species in the input unit. ``Ox_*`` and ``NOx_*`` are the sums
+    of their constituents in that unit. In ``ppb`` those sums are the molar totals. In
+    ``ug_m3`` each species keeps its own molar mass, so ``NOx_*`` = NO + NO2 by mass. That
+    is not the conserved quantity: titration turns 30 g of NO into 46 g of NO2. It is also
+    not the regulatory figure. With NO present in ``ug_m3``, ``NOx_as_NO2_observed`` and
+    ``NOx_as_NO2_normalised`` give NOx "as NO2" (NO2 + NO * 46.0055/30.0061), the convention
+    of UK AURN and EEA NOx data. It is 46.0055 times the molar total, so it is conserved,
+    and it exceeds the mass sum by 0.53 * NO.
+    """
 
     species: pd.DataFrame
     ox_result: pd.DataFrame
@@ -423,6 +433,10 @@ def normalise_ox_invariant(
     }
     if has_no:
         species_dict["NO_observed"], species_dict["NO_normalised"] = no_obs_g, no_mass_dew
+        if unit == "ug_m3":
+            # The regulatory NOx: the molar total in NO2's mass (UK AURN, EEA "NOx as NO2").
+            species_dict["NOx_as_NO2_observed"] = no2_obs_g + no_obs_g * (mw_no2 / mw_no)
+            species_dict["NOx_as_NO2_normalised"] = nox_dew * mw_no2
 
     species_df = pd.DataFrame(species_dict, index=pd.Index(common_idx, name="date"))
     micro_to_mol = 1e-6 if unit == "ug_m3" else 1.0

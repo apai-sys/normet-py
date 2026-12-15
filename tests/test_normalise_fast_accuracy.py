@@ -283,7 +283,9 @@ def test_discretisation_band_shrinks_when_strata_double() -> None:
 
     Measured on the gamma pool, 40 strata give a band of 0.372 and 160 give
     0.198 -- roughly a half. A change that leaves the band flat, or flips it,
-    breaks the only reading the number supports.
+    breaks the only reading the number supports. It is the quadrature's own
+    band, so anchoring is off: with no covariate held fixed one anchor makes
+    the answer exact and the band 0.
     """
     df, _ = _panel(n=2000, seed=2, pool="gamma")
     kw: dict[str, Any] = {
@@ -293,6 +295,7 @@ def test_discretisation_band_shrinks_when_strata_double() -> None:
         "n_cores": 1,
         "method": "fast",
         "return_discretisation_band": True,
+        "n_anchors": 0,
     }
     band_40 = float(
         normalise(df, _AnalyticModel(["ws"]), n_strata=40, **kw)["discretisation_band"].mean()
@@ -519,3 +522,204 @@ def test_a_constant_model_normalises_to_that_constant_exactly() -> None:
             )
     finally:
         mod.ml_predict = original
+
+
+# ---------------------------------------------------------------------------
+# Anchors: rows averaged exactly over the pool pin the quadrature
+# ---------------------------------------------------------------------------
+
+
+class _InteractionModel:
+    """``(1 + 0.8 sin(2 pi hour / 24)) * (2 + 3 sin(ws) + 0.1 ws^2)``: hour scales the
+    weather response, so each row's response differs from the reference row's by more
+    than a constant, which the single-reference correction cannot see."""
+
+    backend: str = "flaml"
+
+    def __init__(self, step: int = 1) -> None:
+        self.feature_names_in_ = np.array(["ws", "hour"], dtype=object)
+        self.feature_importances_ = np.ones(2, dtype=float)
+        self.step = step
+
+    def g(self, hour: np.ndarray) -> np.ndarray:
+        h = np.asarray(hour, dtype=float) // self.step * self.step
+        return 1.0 + 0.8 * np.sin(2 * np.pi * h / 24.0)
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        ws = np.asarray(pd.to_numeric(X["ws"]), dtype=float)
+        return self.g(X["hour"].to_numpy()) * _AnalyticModel.f(ws)
+
+
+def _interaction_panel(n: int = 2400, step: int = 1) -> tuple[pd.DataFrame, np.ndarray]:
+    df, _ = _panel(n=n, seed=5, pool="gamma")
+    df["hour"] = df["date"].dt.hour
+    g = _InteractionModel(step).g(df["hour"].to_numpy())
+    return df, g * float(_AnalyticModel.f(df["ws"]).mean())
+
+
+def _fast(df: pd.DataFrame, step: int = 1, **kw: Any) -> pd.DataFrame:
+    return normalise(
+        df,
+        _InteractionModel(step),
+        covariates=["ws", "hour"],
+        variables_resample=["ws"],
+        method="fast",
+        n_strata=40,
+        seed=1,
+        n_cores=1,
+        **kw,
+    )
+
+
+def test_anchors_are_exact_when_rows_take_few_responses():
+    """Each row's exact pool mean is ``g(hour) * mean(f(ws))``. Unanchored, a row's error
+    is proportional to ``g(hour)/g(ref) - 1``, the same on every row of an hour. Taking
+    the hour in 3-hour steps leaves 5 distinct ``g``: within the budget of 10 anchors
+    (a quarter of 40 strata), every row shares its response with its anchor and the
+    answer is the exact pool mean."""
+    df, truth = _interaction_panel(step=3)
+    old = _fast(df, step=3, n_anchors=0)["normalised"].to_numpy() - truth
+    new = _fast(df, step=3)["normalised"].to_numpy() - truth
+    assert np.abs(old).mean() / np.abs(truth).mean() > 1e-3
+    assert np.abs(new).max() < 1e-9 * np.abs(truth).mean()
+
+
+def test_anchors_remove_most_of_the_error_a_row_interaction_leaves():
+    """Hourly ``g`` takes 13 values, more than the 10 anchors: hours that share an anchor
+    keep ``(g_r - g_c)`` times the quadrature error."""
+    df, truth = _interaction_panel()
+    old = _fast(df, n_anchors=0)["normalised"].to_numpy() - truth
+    new = _fast(df)["normalised"].to_numpy() - truth
+    rel = np.abs(truth).mean()
+    assert np.abs(old).mean() / rel > 1e-3
+    assert np.abs(new).mean() < 0.05 * np.abs(old).mean()
+    # The old error changes sign with g(hour) - g(ref), so it cancels in the overall
+    # mean; per hour it is systematic.
+    hour = df["hour"].to_numpy()
+    per_hour = lambda e: np.abs(pd.Series(e).groupby(hour).mean()).max()  # noqa: E731
+    assert per_hour(new) < 0.15 * per_hour(old)
+
+
+def test_anchors_shrink_the_band_with_the_error():
+    df, _ = _interaction_panel()
+    band_old = _fast(df, n_anchors=0, return_discretisation_band=True)["discretisation_band"]
+    band_new = _fast(df, return_discretisation_band=True)["discretisation_band"]
+    assert float(band_new.mean()) < 0.1 * float(band_old.mean())
+
+
+def test_one_anchor_is_exact_when_no_covariate_is_held_fixed():
+    df, _ = _panel(n=2000, seed=2, pool="gamma")
+    out = normalise(
+        df,
+        _AnalyticModel(["ws"]),
+        covariates=["ws"],
+        variables_resample=["ws"],
+        method="fast",
+        seed=1,
+        n_cores=1,
+        return_discretisation_band=True,
+    )
+    exact = float(_AnalyticModel.f(df["ws"]).mean())
+    np.testing.assert_allclose(out["normalised"], exact, rtol=1e-12)
+    assert (out["discretisation_band"] == 0.0).all()
+
+
+def test_anchors_are_skipped_when_the_pool_dwarfs_the_rows():
+    """24 exact pool passes must not cost more than a quarter of the quadrature."""
+    df, _ = _interaction_panel(n=48)
+    pool, _ = _panel(n=40_000, seed=9, pool="gamma")
+    kw: dict[str, Any] = {"resample_df": pool[["ws"]]}
+    np.testing.assert_array_equal(
+        _fast(df, **kw)["normalised"], _fast(df, n_anchors=0, **kw)["normalised"]
+    )
+
+
+@pytest.mark.parametrize("bad", [-1, 2.5, True])
+def test_n_anchors_must_be_a_non_negative_integer(bad):
+    from normet.core.exceptions import ConfigError
+
+    df, _ = _interaction_panel(n=200)
+    with pytest.raises(ConfigError, match="n_anchors"):
+        _fast(df, n_anchors=bad)
+
+
+class _NanHourModel(_InteractionModel):
+    """Returns NaN for every prediction at hour 5."""
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        y = super().predict(X)
+        return np.where(X["hour"].to_numpy() == 5, np.nan, y)
+
+
+def test_rows_a_model_cannot_predict_stay_nan_and_the_rest_are_anchored():
+    df, truth = _interaction_panel(step=3)
+    kw: dict[str, Any] = {
+        "covariates": ["ws", "hour"],
+        "variables_resample": ["ws"],
+        "method": "fast",
+        "n_strata": 40,
+        "seed": 1,
+        "n_cores": 1,
+    }
+    out = normalise(df, _NanHourModel(step=3), **kw)["normalised"].to_numpy()
+    nan_rows = df["hour"].to_numpy() == 5
+    assert np.isnan(out[nan_rows]).all()
+    assert np.abs(out[~nan_rows] - truth[~nan_rows]).max() < 1e-9 * np.abs(truth).mean()
+
+
+# ---------------------------------------------------------------------------
+# The result says how the weather was averaged
+# ---------------------------------------------------------------------------
+
+
+def _integration(out: pd.DataFrame) -> dict[str, Any]:
+    from normet.analysis.normalise import INTEGRATION_ATTR
+
+    return dict(out.attrs[INTEGRATION_ATTR])
+
+
+def test_the_result_records_the_quadrature_and_the_anchors_it_used():
+    df, _ = _interaction_panel(step=3)
+    # 5 distinct responses, within the budget of 10: 5 anchors.
+    assert _integration(_fast(df, step=3)) == {
+        "route": "quadrature",
+        "n_strata": 40,
+        "n_anchors": 5,
+    }
+    assert _integration(_fast(df, step=3, n_anchors=0))["n_anchors"] == 0
+    # A pool no larger than the strata is averaged row by row: exact.
+    small = _fast(df, step=3, resample_df=df[["ws"]].iloc[:30])
+    assert _integration(small) == {"route": "exact"}
+
+
+def test_the_result_records_draws_and_a_single_pass():
+    df, _ = _interaction_panel(n=600, step=3)
+    kw: dict[str, Any] = {"covariates": ["ws", "hour"], "seed": 1, "n_cores": 1}
+    mc = normalise(
+        df, _InteractionModel(3), variables_resample=["ws"], method="mc", n_samples=7, **kw
+    )
+    assert _integration(mc) == {"route": "monte_carlo", "n_samples": 7}
+    single = normalise(df, _InteractionModel(3), variables_resample=[], **kw)
+    assert _integration(single) == {"route": "single_pass"}
+
+
+def test_the_rust_paths_record_themselves():
+    from normet.core.rust_accel import load_rust
+
+    if load_rust() is None:
+        pytest.skip("normet_rust extension not built")
+    import normet as nm
+
+    df, _ = _interaction_panel(n=600, step=3)
+    model = nm.train_model(
+        df,
+        target="value",
+        backend="lightgbm",
+        covariates=["ws", "hour"],
+        model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 20},
+        seed=1,
+    )
+    kw: dict[str, Any] = {"covariates": ["ws", "hour"], "variables_resample": ["ws"], "seed": 1}
+    assert _integration(normalise(df, model, method="fast", **kw)) == {"route": "exact"}
+    mc = normalise(df, model, method="mc", n_samples=9, **kw)
+    assert _integration(mc) == {"route": "monte_carlo", "n_samples": 9}

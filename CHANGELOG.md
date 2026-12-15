@@ -6,7 +6,122 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+- **The window disables Multi-scale on Chronos, like Rolling, and `rolling`
+  refuses a `ChronosEstimator`.** Multi-scale runs three rolling
+  normalisations, which evaluate a fitted model's response surface; Chronos
+  has none. Once a Chronos normalisation existed the Multi-scale button became
+  enabled, every window failed on `ml_predict`'s "Unsupported model backend
+  'None'", the errors were swallowed per window and the tab reported "only 0
+  window(s) fit in the record" with no bands. The button is disabled with a
+  tooltip that says why, direct and assistant calls refuse with the reason,
+  and `rolling()` raises `ConfigError` for a `ChronosEstimator`.
+- **The manuals and guides no longer say Chronos disables partial dependence.**
+  Chronos has a future-only in-context PDP (`chronos_pdp`, also dispatched by
+  `pdp` / `nm.pdp` when the model is a `ChronosEstimator`), varying
+  meteorological covariates over a grid at selected anchors with the context
+  observed and reporting the median forecast with its native quantile
+  envelope. Both manuals describe that path in the theory and GUI chapters,
+  the run-button table and troubleshooting; `docs/guide/workflow.md` and
+  `examples_foundation.md` stop listing `pdp` among the steps with no Chronos
+  equivalent (only emission decomposition, rolling and multi-scale lack one).
+- **The Python fast normalisation track anchors its quadrature at rows
+  averaged exactly over the pool (`n_anchors`, default 24).** The strata are
+  cut on one reference row's response and every row is evaluated at the same
+  representatives, so a row whose fixed covariates change its weather
+  response carried a systematic error: -0.07% to -0.25% of the mean, and
+  0.09-0.27% RMSE on daily means, on a year of hourly LightGBM fits with
+  weather x traffic interactions. 640 strata did not remove it. Rows are now
+  clustered on their responses across the strata; each cluster's medoid is
+  averaged over the whole pool, and every row takes its anchor's exact mean
+  plus the quadrature's difference from it. The mean error fell to
+  0.006-0.04% and the daily RMSE to 0.04-0.08%, at most a quarter more
+  predictions (anchors are skipped when the pool is too large for that). On
+  the MY1 example (FLAML's LightGBM, nine weather variables, against the exact
+  pool mean) the worst monthly error fell from 0.45 to 0.06 µg m⁻³ and the
+  row RMSE from 1.0% to 0.44%; the mean error stayed near 0.1%, its sign
+  changing with the number of anchors.
+  `discretisation_band` now measures the error left relative to the anchor.
+  `n_anchors=0` restores the plain quadrature. The Rust exact path, which a
+  tree model takes when no quantiles, band or arithmetic log back-transform
+  are requested, was already exact and is unchanged.
+- **The window's Methods paragraph described strata where the average was
+  exact.** With a LightGBM, random-forest or extra-trees model and the Rust
+  extension, the default fast track averages over every pool row; the
+  window's default run (quantiles off) on its example data takes that route.
+  The paragraph said the rows were split into 160 strata, one representative
+  each. It now reports the route `normalise` recorded, with the quadrature's
+  anchors. Sessions saved
+  before this keep the old wording. The DML, cross-fitted, decomposition and
+  rolling sentences no longer claim strata, which they cannot see.
+- **The manual's screenshots and the numbers quoted beside them are this
+  session's again.** All 23 were regenerated in both languages, and every
+  caption and passage that quotes the session was checked against the run.
+  Many had drifted from it:
+  - the segmented trend: slopes +0.0537 and −0.0053 per day, not +0.0792 and
+    +0.0028; the SSE down 95.4%, not 91.2%; p 0.005, not 0.001;
+  - the model's held-out fit: R² 0.896 and RMSE 8.16, not 0.900 and 8.00;
+  - the σ of both decompositions, the normalised monthly means, and the
+    multi-scale band's σ;
+  - the events: 42 windows, all weekday working hours before the lockdown,
+    with a maximum of 2.45, not 7 windows with a maximum of 2.17;
+  - the AR(1) acf, the command log's last entries, and the saved session
+    script.
+
+  The captions said the decompositions and the rolling windows took 100 and 50
+  draws. They now say these averaged the weather deterministically, as they do
+  by default. The manual also says why the emission decomposition's
+  short-term panel is flat: `emi_noise` is zero when nothing is drawn. The
+  SCM, uncertainty, data, transport, polar and print captions were already
+  current.
+- **The Normalise tab says how the weather was averaged.** Its first line read
+  "300 Monte-Carlo samples", the panel's count, even when the run took the
+  exact or the quadrature route and drew nothing. It now reads the route the
+  result records, for example "the weather averaged over 160 strata and 24
+  anchor rows".
+- **The Methods paragraph no longer says a meteorological decomposition drew
+  its weather** ("each normalisation of 100 draws") when its normalisations
+  averaged it exactly or by quadrature. Like the emission decomposition's
+  sentence, it names draws only for Monte Carlo or when the draws are kept
+  (`return_uncertainty`).
+
 ### Added
+- **`n_anchors` wherever `n_strata` is taken, and the result says how the
+  weather was averaged.** `do_all`, `do_all_unc`, `crossfit_normalise` and
+  `dml_normalise` take `n_anchors`; `decompose` takes `normalise_n_anchors`;
+  `normet do-all` and `normet normalise` take `--n-anchors`, which the run
+  archive keeps. Before, only `normalise` took it, so `n_anchors=0` (the plain
+  quadrature) could not be asked of the pipeline. `normalise`'s result carries
+  `attrs["normalise_integration"]`: `exact`, `quadrature` with its strata and
+  the anchors it used, `monte_carlo` with its draws, or `single_pass`. The
+  window and the assistant keep the default: nobody needs to tune it there,
+  and the Methods paragraph reports what ran.
+- **`detect_trend_breaks(seasonal_period=...)` removes a cycle before the
+  search** (also `normet trend-breaks --seasonal-period` and the assistant's
+  `trend_breaks(seasonal=...)`). A strong cycle left in hid breaks rather than
+  inventing them: it set the block length and swamped a real break's SSE gain.
+  With a cycle of three noise SDs, the search found 2% of real slope changes
+  and no steps on 10 monthly years, and neither on 3 daily years. With the
+  cycle removed it found 55% and 22% (monthly), and 95% and 70% (daily). The
+  no-break rate stayed at 0.04-0.05. An integer or `"auto"` takes slot means,
+  as `trend()` does. `"annual"` takes three harmonics of 365.25 days, for
+  daily records of two years or more. The cycle is fitted jointly with one
+  line, the no-break model: raw slot means would turn a trend into a
+  staircase. The default (`None`) is the test as before.
+- **The window's Trend analysis applies the Seasonal period to the segmented
+  fit.** With Segments above 1 the choice was ignored and breaks were searched
+  on the cycled series. The cycle is now removed before the search. Under
+  `auto` the separated long-term trend, which carries no calendar cycle, is
+  searched as it is, as is a record shorter than two cycles.
+- **`normalise_ox_invariant` reports NOx "as NO2" in µg m⁻³
+  (`NOx_as_NO2_observed`, `NOx_as_NO2_normalised`).** The `NOx_*` columns are
+  mass sums, NO + NO2. Titration turns 30 g of NO into 46 g of NO2, so a mass
+  sum is not the conserved quantity the method deweathers. It is also not the
+  NOx that UK AURN and the EEA publish: those report NO2 + NO × 46/30, which is
+  0.53 × NO higher (32-43 µg m⁻³ at a roadside site with 60-80 µg m⁻³ of NO). The new
+  columns are the molar total in NO2's mass. The existing columns are
+  unchanged, and `ppb` input, where the plain sum is already the molar total,
+  gets no new column.
 - **Tensor-product spline interactions for the world model
   (`met_interactions="tensor"`, and a candidate of `"auto"`).** The physical
   products exist only for a few column names, and only approximate a
@@ -947,6 +1062,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **The window offers a Samples box only where its step draws the weather.**
+  Under the default method a trained model's normalisation averages the
+  weather exactly or over strata, and so do its decompositions, rolling
+  windows and multi-scale runs. Their Samples boxes changed nothing, yet read
+  as if raising them bought precision. Now:
+  - Normalise greys Samples (with a tooltip saying why) unless Method is `mc`,
+    control variates or block resampling are on, the engine is another one,
+    or the model is Chronos.
+  - Decompose shows Samples only on Chronos's standard engine, the one
+    decomposition that draws.
+  - Rolling and Multi-scale no longer show it.
+
+  These steps no longer pass the hidden values, so the command log and the
+  saved scripts stop showing an `n_samples` nothing used. Saved sessions,
+  configs and scripts that carry one still restore it. The *Formal Shapley
+  preset* no longer sets 10 draws its coalitions never took, and its tooltip
+  says they are averaged deterministically.
+- **`ml_predict` refuses `newdata` that lacks a model feature
+  (`strict_features=True` is now the default, also in `ml_predict_dask`).** It used
+  to log a warning and pass the other columns on. The LightGBM wrapper then
+  reindexed to its features and read the absent column as 0 in every row, unless
+  the model was trained with `native_nan`. On synthetic hourly data (noise SD 3)
+  dropping wind speed moved the mean prediction by +16, temperature by -8 and
+  hour by -6. FLAML raised a bare `KeyError`. The `DataError` now names the
+  missing and the expected columns. `strict_features=False` keeps the old
+  behaviour, with a warning that says what those predictions are.
 - **`build_footprint_matrix` and physics trajectory features add the footprint
   outside every region** (`other`, or `traj_footprint_other` and its horizon
   bands). Emissions from the rest of the domain still reach the receptor. Their
@@ -1571,6 +1712,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`normalise` with `log_transform=True`: one rule for rows that share a date,
+  and output floored at 0 on every path.** On a date with several rows, in
+  geometric mode, `observed` was the arithmetic mean on the fast, Rust and
+  batched paths but `expm1` of the log1p mean on the others. `factual` was
+  arithmetic while `normalised` was geometric. In arithmetic and smearing mode,
+  `aggregate=False` and `normalise_auto` still took the log1p mean of
+  `observed`. With two sites at 10 and 40 stacked on one index, `observed` was
+  28.1 or 21.9 depending on the path, and `weather_effect` was off by the gap
+  between the two means. Rows are now
+  averaged on the scale `back_transform` names, the same way for `observed`,
+  `factual` and `normalised`: log1p for `"geometric"`, concentrations for
+  `"arithmetic"` and `"smearing"`. In arithmetic mode the `aggregate=False`
+  columns back-transformed the mean log1p of a date's rows; they now average the
+  back-transformed rows. The geometric back-transform and the quantile columns
+  were not floored on several paths, so a mean a little below 0 on the log1p
+  scale came out negative. The guide promises non-negative output, and the Rust
+  kernels already floored it. Dates with one row are unchanged apart from that
+  floor.
 - **`transport_adjusted_scm` estimates the spillover as the change in transport,
   not its level.** Regressing post-cutoff donor outcomes on exposure returned
   `kappa * E_post`: the transport of all of the treated site's air after the
