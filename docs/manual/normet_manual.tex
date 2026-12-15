@@ -1827,7 +1827,11 @@ under the two-part gate (Section~\ref{sec:emission} for the components it tests 
 the BIC must improve, and the SSE improvement of the final fit over the single
 slope must beat the same search re-run on block-bootstrapped resamples (the p to
 quote). A record that fails a gate is reported as one regime, with the best
-candidate cut and its p kept so the tab can say what was looked at. Raising
+candidate cut and its p kept so the tab can say what was looked at. The
+\emph{seasonal period} applies here too: its cycle is fitted with one line and removed
+before the search, since a cycle left in hides breaks. Under \emph{auto} the separated
+long-term trend, which carries no calendar cycle, is searched as it is, as is a record
+shorter than two cycles. Raising
 \emph{Segments} above one moves a still-default \emph{emission part} choice to
 the long-term trend (the clean input); the choice stays until changed.
 

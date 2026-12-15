@@ -271,7 +271,11 @@ The number of segments picks which test runs on the chosen series:
   columns, so the segmentation runs on the drift plus one-off structural
   breaks rather than on the full, cycled `emi_total`. Raising Segments above
   `1` moves the default *emission part* choice to the long-term trend; the
-  choice stays until the analyst changes it.
+  choice stays until the analyst changes it. The seasonal period applies here
+  as `seasonal_period` does (above): the cycle is fitted with one line and
+  removed before the search. Under `auto` the long-term trend, which carries
+  no calendar cycle, is searched as it is, as is a record shorter than two
+  cycles.
 
 Its result opens on the **Trend** tab: the figure above, a traffic-light
 verdict, the test's notes, and its tidy summary (one row per segment for the

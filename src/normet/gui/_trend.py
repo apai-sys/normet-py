@@ -86,18 +86,24 @@ def trend_breaks_call(
     column: str,
     *,
     series_name: str | None = None,
+    seasonal_period: int | None = None,
     max_segments: int = 2,
     n_bootstrap: int = 500,
     seed: int = 7_654_321,
     alpha: float = 0.05,
 ) -> Any:
-    """Run :func:`normet.detect_trend_breaks` on a column (or ``"long-term"``) of *frame*."""
+    """Run :func:`normet.detect_trend_breaks` on a column (or ``"long-term"``) of *frame*.
+
+    *seasonal_period* removes that cycle (slot means, fitted with one line) before the
+    search: a cycle left in hides breaks.
+    """
     from normet import detect_trend_breaks
 
     series = long_term_series(frame) if column == "long-term" else trend_series(frame, column)
     return detect_trend_breaks(
         series,
         name=series_name or (None if series.name is None else str(series.name)),
+        seasonal_period=seasonal_period,
         max_segments=int(max_segments),
         n_bootstrap=int(n_bootstrap),
         seed=seed,

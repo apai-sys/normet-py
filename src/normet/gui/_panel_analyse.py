@@ -559,7 +559,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
         )
         self.tre_seasonal = make_combo(
             ("auto", "none", "24", "7", "12"),
-            tip="Sen's seasonal test pairs by calendar slot (hour 14 with hour 14, ...), which is the right test of a record that carries a repeating cycle.\nauto: from the record's step (hourly → 24, 30-minute → 48, daily → 7, monthly → 12), falling back to the classical test where the record is not a whole number of periods.\n24 hourly / 7 daily / 12 monthly where auto would guess wrong.",
+            tip="Sen's seasonal test pairs by calendar slot (hour 14 with hour 14, ...), which is the right test of a record that carries a repeating cycle.\nauto: from the record's step (hourly → 24, 30-minute → 48, daily → 7, monthly → 12), falling back to the classical test where the record is not a whole number of periods.\n24 hourly / 7 daily / 12 monthly where auto would guess wrong.\nWith Segments > 1 the cycle's slot means are fitted with one line and removed before the break search: a cycle left in hides breaks.",
         )
         self.tre_segments = make_spin(
             1,

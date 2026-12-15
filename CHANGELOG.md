@@ -37,6 +37,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   daily records of two years or more. The cycle is fitted jointly with one
   line, the no-break model: raw slot means would turn a trend into a
   staircase. The default (`None`) is the test as before.
+- **The window's Trend analysis applies the Seasonal period to the segmented
+  fit.** With Segments above 1 the choice was ignored and breaks were searched
+  on the cycled series. The cycle is now removed before the search. Under
+  `auto` the separated long-term trend, which carries no calendar cycle, is
+  searched as it is, as is a record shorter than two cycles.
 - **`normalise_ox_invariant` reports NOx "as NO2" in µg m⁻³
   (`NOx_as_NO2_observed`, `NOx_as_NO2_normalised`).** The `NOx_*` columns are
   mass sums, NO + NO2. Titration turns 30 g of NO into 46 g of NO2, so a mass
