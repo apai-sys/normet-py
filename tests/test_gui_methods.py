@@ -110,6 +110,26 @@ def test_an_emission_decomposition_says_whether_it_sampled(extra, said):
     assert said in methods_paragraph({**INFO, "ran": ran}, "en")
 
 
+@pytest.mark.parametrize(
+    ("extra", "said_en", "said_zh"),
+    [
+        (
+            {},
+            "each normalisation averaging the weather deterministically, without random draws",
+            "每次归一化都确定性地对天气取平均，不做随机抽样",
+        ),
+        ({"normalise_method": "mc"}, "each normalisation of 100 draws", "每次归一化 100 次抽样"),
+        ({"return_uncertainty": True}, "each normalisation of 100 draws", "每次归一化 100 次抽样"),
+    ],
+)
+def test_a_meteorological_decomposition_says_whether_it_sampled(extra, said_en, said_zh):
+    # Its normalisations take the exact or the quadrature route unless they draw:
+    # the manual's session ran it with Samples 100 and drew nothing.
+    ran = {**INFO["ran"], "decompose": {**INFO["ran"]["decompose"], **extra}}
+    assert said_en in methods_paragraph({**INFO, "ran": ran}, "en")
+    assert said_zh in methods_paragraph({**INFO, "ran": ran}, "zh")
+
+
 def test_the_paragraph_in_chinese():
     text = methods_paragraph(INFO, "zh")
     assert "5,793 个逐时观测值" in text and "FLAML（Wang 等，2021）" in text

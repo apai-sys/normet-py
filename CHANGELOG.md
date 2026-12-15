@@ -36,6 +36,36 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   anchors. Sessions saved
   before this keep the old wording. The DML, cross-fitted, decomposition and
   rolling sentences no longer claim strata, which they cannot see.
+- **The manual's screenshots and the numbers quoted beside them are this
+  session's again.** All 23 were regenerated in both languages, and every
+  caption and passage that quotes the session was checked against the run.
+  Many had drifted from it:
+  - the segmented trend: slopes +0.0537 and −0.0053 per day, not +0.0792 and
+    +0.0028; the SSE down 95.4%, not 91.2%; p 0.005, not 0.001;
+  - the model's held-out fit: R² 0.896 and RMSE 8.16, not 0.900 and 8.00;
+  - the σ of both decompositions, the normalised monthly means, and the
+    multi-scale band's σ;
+  - the events: 42 windows, all weekday working hours before the lockdown,
+    with a maximum of 2.45, not 7 windows with a maximum of 2.17;
+  - the AR(1) acf, the command log's last entries, and the saved session
+    script.
+
+  The captions said the decompositions and the rolling windows took 100 and 50
+  draws. They now say these averaged the weather deterministically, as they do
+  by default. The manual also says why the emission decomposition's
+  short-term panel is flat: `emi_noise` is zero when nothing is drawn. The
+  SCM, uncertainty, data, transport, polar and print captions were already
+  current.
+- **The Normalise tab says how the weather was averaged.** Its first line read
+  "300 Monte-Carlo samples", the panel's count, even when the run took the
+  exact or the quadrature route and drew nothing. It now reads the route the
+  result records, for example "the weather averaged over 160 strata and 24
+  anchor rows".
+- **The Methods paragraph no longer says a meteorological decomposition drew
+  its weather** ("each normalisation of 100 draws") when its normalisations
+  averaged it exactly or by quadrature. Like the emission decomposition's
+  sentence, it names draws only for Monte Carlo or when the draws are kept
+  (`return_uncertainty`).
 
 ### Added
 - **`n_anchors` wherever `n_strata` is taken, and the result says how the

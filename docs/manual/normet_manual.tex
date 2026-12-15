@@ -540,7 +540,10 @@ The base run is split into its mean, \code{emi\_base}, and its deviation from th
   \text{emi\_total} = \text{emi\_base} + \text{date\_unix} + \text{day\_julian}
      + \text{weekday} + \text{hour} + \text{emi\_noise}.
 \end{equation}
-A calendar variable that is not among the model's predictors gets no column.
+A calendar variable that is not among the model's predictors gets no column. The base run
+resamples every predictor, so where the weather is averaged without draws --- exactly or
+over strata, the default --- it is the same at every row and \code{emi\_noise} is zero; it
+holds the draws' scatter only when draws are taken.
 
 \caution{The order decides what each component can hold. The trend is computed while the
 day of the year, weekday and hour are still being averaged over, so it cannot carry a
@@ -1613,9 +1616,9 @@ spread scores its own CRPS; below this reference the spread is worth carrying, a
 the band is worse than forecasting the median alone.
 
 \screenshot{ui_model.png}{MY1 trained with FLAML (LightGBM, 30 search trials, random
-split): on the 1,448 held-out hours $R^2 = 0.900$ and RMSE $= 8.00$~\ugm{}, against
-$1.000$ on the 4,345 training hours. Wind speed and direction, relative humidity and the
-boundary-layer height carry the most splits.}{fig:model}
+split): on the 1,448 held-out hours $R^2 = 0.896$ and RMSE $= 8.16$~\ugm{}, against
+$R^2 = 0.992$ on the 4,345 training hours. Wind direction and speed, the boundary-layer
+height and relative humidity carry the most splits.}{fig:model}
 
 A fit on the training rows much better than on the held-out rows is expected of boosted
 trees and is not by itself a problem; a poor held-out fit is. Before normalising with a
@@ -1721,28 +1724,32 @@ out; the cycles are averaged from the record as it is, whatever resolution the s
 above is shown at. In a script: \code{nm.cycle\_profiles(result, ["observed",
 "normalised"])}.
 
-\screenshot{ui_normalise.png}{MY1 normalised with 300 draws of all nine meteorological
-variables, shown as daily means. The normalised series (red) falls in the third week
+\screenshot{ui_normalise.png}{MY1 normalised over all nine meteorological variables,
+shown as daily means. With the quantile band ticked the run takes the stratified
+quadrature, as the line above the figure says: the weather averaged over 160 strata and
+24 anchor rows, no draws taken. The normalised series (red) falls in the third week
 of March, the lockdown, which the weather does not explain. Beneath, its cycles: the
 normalised series keeps the rush hours and the weekday--weekend difference --- the
 calendar is held at its observed values --- with less of the observed series' spread.}{fig:normalise}
 
-The line above the figure gives the number of timestamps, draws and resampled variables,
-and the mean of normalised $-$ observed over the record: here $+0.02$~\ugm{}, since over
-eight months the weather averages out. The monthly means tell the story the figure shows:
+The line above the figure gives the number of timestamps, how the weather was averaged
+--- exactly over every row, over strata and anchor rows, or the number of Monte-Carlo
+draws, as the run recorded it --- and the resampled variables, and the mean of
+normalised $-$ observed over the record: here $-0.60$~\ugm{}, small beside the drop the
+lockdown made, since over eight months the weather largely averages out. The monthly means tell the story the figure shows:
 \begin{center}\small
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
 \NOtwo{} (\ugm{}) & Jan & Feb & Mar & Apr & May & Jun & Jul & Aug \\
 \midrule
 observed   & 60.3 & 65.2 & 51.7 & 34.5 & 30.7 & 35.1 & 31.6 & 36.6 \\
-normalised & 59.3 & 66.1 & 54.4 & 33.9 & 32.1 & 32.6 & 32.3 & 35.1 \\
+normalised & 59.2 & 64.5 & 53.2 & 33.8 & 31.9 & 32.2 & 32.0 & 34.0 \\
 \bottomrule
 \end{tabular}
 \end{center}
-From February to April the normalised series falls by 32.2~\ugm{} (49\,\%), against
-30.7~\ugm{} observed: almost none of the spring drop was the weather. In March the weather
-was cleaner than usual (observed 2.7 below normalised), in June and August dirtier.
+From February to April the normalised series falls by 30.7~\ugm{} (48\,\%), as much as
+the observed: none of the spring drop was the weather. In March the weather was cleaner
+than usual (observed 1.5 below normalised), in June and August dirtier.
 
 \note{On Chronos with the \code{deweather} method every row is a projection: the first
 week is backcast on the time-reversed record and the rest projected forwards. Only a result
@@ -1769,13 +1776,16 @@ drawn on the right as their cycles --- the component's mean by hour of day and b
 week, shaded between its 25th and 75th percentiles --- rather than as months of
 oscillation.
 
-\screenshot{ui_decompose_emission.png}{The emission decomposition of MY1 (100 draws per
-normalisation; baseline 43.06~\ugm{}). The lockdown appears as a step in both the trend
-($\sigma = 9.1$) and the seasonal component ($\sigma = 5.6$): a one-off event is not a
-season, and the record is too short to tell them apart. The trend is the largest component;
-the diurnal cycle (right) comes next ($\sigma = 8.81$): low before 05:00, high through the
-working day, its spread wide because it shrank after the lockdown, as rush-hour traffic
-did; the weekly cycle ($\sigma = 3.57$) dips at the weekend.}{fig:emission}
+\screenshot{ui_decompose_emission.png}{The emission decomposition of MY1 (each
+normalisation averaging the weather deterministically, without draws; baseline
+43.13~\ugm{}). The lockdown appears as a step in both the trend ($\sigma = 11.85$) and
+the seasonal component ($\sigma = 2.46$): a one-off event is not a season, and the record
+is too short to tell them apart. The trend is the largest component; the diurnal cycle
+(right) comes next ($\sigma = 9.70$): low before 05:00, high through the working day, its
+spread wide because it shrank after the lockdown, as rush-hour traffic did; the weekly
+cycle ($\sigma = 3.58$) dips at the weekend. The short-term panel is flat: it is the
+fully resampled run's scatter about its mean, and an average without draws has
+none.}{fig:emission}
 
 \section{By variable: the meteorological decomposition}
 With \emph{Method} set to \emph{meteorology}, the decomposition splits observed $-$ normalised among
@@ -1803,13 +1813,15 @@ $\sigma$ beside \code{met\_noise}, the part the model does not reproduce
 (Figure~\ref{fig:metdecomp}).
 
 \screenshot{ui_decompose_met.png}{MY1's weather influence (observed $-$ normalised,
-$\sigma = 16.72$~\ugm{}) split among four groups by exact Shapley values (16 coalitions):
-wind (\code{ws}, \code{wd}; $\sigma = 9.73$), thermodynamics (\code{temp}, \code{RH};
-4.98), mixing (\code{blh}, \code{atmos\_pres}; 5.10) and sky (\code{tcc}, \code{tp},
-\code{ssrd}; 4.12).}{fig:metdecomp}
+$\sigma = 16.66$~\ugm{}) split among four groups by exact Shapley values (16 coalitions):
+wind (\code{ws}, \code{wd}; $\sigma = 10.00$), thermodynamics (\code{temp}, \code{RH};
+4.75), mixing (\code{blh}, \code{atmos\_pres}; 4.84) and sky (\code{tcc}, \code{tp},
+\code{ssrd}; 3.64).}{fig:metdecomp}
 
-The decomposition runs $k+1$ normalisations sequentially or $2^k$ by Shapley, each of
-\emph{Samples} draws, so its cost grows quickly with the number of variables. Ten
+The decomposition runs $k+1$ normalisations sequentially or $2^k$ by Shapley, so its
+cost grows quickly with the number of variables. On a trained model each of them averages
+the weather as the normalisation does by default, exactly or over strata, without draws,
+and \emph{Samples} does not change the result; it is the number of draws on Chronos. Ten
 variables by Shapley is 1024 normalisations: group them. \emph{Pairwise interactions}
 reuse those coalitions, so under exact Shapley they cost no extra normalisation; under
 sequential attribution or sampled permutations they do not apply. Unlike the
@@ -1820,7 +1832,7 @@ variable trained on; it does not follow the \tab{Normalise} page's list.
 The question a decomposition invites: is the series it just drew rising, falling or flat,
 and is the rise real? The \emph{Trend analysis} box under \emph{Decompose} runs
 Mann--Kendall and Theil--Sen on the chosen series and, the record carrying the
-autocorrelation the correction exists for (MY1's emission part: AR(1) residual acf 0.95),
+autocorrelation the correction exists for (MY1's emission part: AR(1) residual acf 0.97),
 replaces the slope's classical error bar with a moving-block bootstrap. It runs again
 each time an emission decomposition ends where \emph{Run after each emission
 decomposition} is ticked (unticked by default).
@@ -1865,10 +1877,10 @@ block-bootstrap one --- with the verdict above the figure saying which to quote.
 
 \screenshot{ui_trend_breaks.png}{The segmented fit (Segments 2) on MY1's separated
 long-term trend: the search found the break at 2020-03-18 20:00 --- the 2020-03-23
-lockdown's lead-in --- the single-slope SSE down 91.2\,\% with the block-bootstrap
-p of the search 0.001, the one to quote. Segment 1 runs +0.0792 per day
-(95\,\% [0.0747, 0.0836]); segment 2 flattens to $+0.0028$ per day
-(95\,\% [0.0015, 0.0041]) --- from 28.9 to 1.0 a year. The piecewise Theil--Sen
+lockdown's lead-in --- the single-slope SSE down 95.4\,\% with the block-bootstrap
+p of the search 0.005 (1000 resamples, block length 485), the one to quote. Segment 1
+rises $+0.0537$ per day (95\,\% [0.0514, 0.0563]); segment 2 turns to $-0.0053$ per day
+(95\,\% [$-0.0058$, $-0.0047$]) --- from $+19.6$ to $-1.9$ a year. The piecewise Theil--Sen
 lines and the marked break are in the figure; the per-segment table and the
 verdict above it are the Trend tab's.}{fig:trend_breaks}
 
@@ -1905,11 +1917,13 @@ strip's shading are the same stretches, hour for hour.
 \screenshot{ui_events.png}{The \tab{Events} tab on MY1's emission part
 (Section~\ref{sec:emission}): the iqr score of every timestamp, the $k=2$
 threshold as a line --- the box's default $k=3$ flags no window on this
-de-weathered series, so 2 is the first value that does --- and the 7 flagged
-windows shaded, the table of them ranked by the maximum score above the figure,
-the largest scoring 2.17. The shading is simply where the curve crosses the
-line; at a low threshold the ordinary-weather tails are what get flagged, and
-the top of the table is the 2020-02-19 15:00--17:00 stretch, three hours.}{fig:events}
+de-weathered series, so 2 is the first value that does --- and the 42 flagged
+windows shaded (5.9\,\% of the record), the table of them ranked by the maximum
+score above the figure, the largest scoring 2.45. The shading is simply where the
+curve crosses the line. The median and the IQR are the whole record's, five of
+its eight months after the lockdown, so what stands out is the working day before
+it: every flagged window is a weekday's working hours between 20~January and
+17~March, and the top of the table is 2020-03-04 07:00--19:00, twelve steps.}{fig:events}
 
 \section{Uncertainty decomposition}\label{sec:uncertainty}
 The question a de-weathered estimate invites: of the band around an effect, how
@@ -1957,28 +1971,32 @@ is not separated from the weather by the model form at all.}{fig:uncertainty}
 \chapter{Rolling and multi-scale}\label{ch:rolling}
 
 \section{Rolling normalisation}\label{sec:rollingui}
-\emph{Window} (14~d), \emph{Step} (7~d) and \emph{Samples} (100) set the windows of
-Section~\ref{sec:rolling}; the variables resampled are the \tab{Normalise} page's. The tab shows the mean of
+\emph{Window} (14~d) and \emph{Step} (7~d) set the windows of
+Section~\ref{sec:rolling}; the variables resampled are the \tab{Normalise} page's. Each
+window averages the weather over its own rows as the normalisation does by default,
+exactly or over strata, without draws, so \emph{Samples} (100) does not change the
+result. The tab shows the mean of
 the overlapping windows at each time, with $\pm 1$ standard deviation across them where
 two or more overlap (Figure~\ref{fig:rolling}). The result table, exported, has one column
 per window.
 
 \screenshot{ui_rolling.png}{Rolling normalisation of MY1: 33 fortnightly windows started
-weekly, 50 draws each. Each window removes only the weather that varies within its own
+weekly, each averaging the weather deterministically, without draws. Each window removes only the weather that varies within its own
 fortnight.}{fig:rolling}
 
 \section{Multi-scale decomposition}\label{sec:multiscaleui}
 The multi-scale box runs rolling normalisations at three widths --- \emph{Fast} (14~d),
 \emph{Meso} (90~d) and \emph{Slow} (365~d) by default --- and differences them against each
 other and against the normalised series (Section~\ref{sec:multiscale}); so the
-normalisation must have been run first. It uses the \tab{Rolling} page's \emph{Samples} and costs about three rolling runs. The
+normalisation must have been run first. It costs about three rolling runs; its own
+\emph{Samples}, like the \tab{Rolling} page's, does not change a deterministic average. The
 verdict names the band with the most energy ($\sigma$); a band that could not be computed
 is named in the notes, with why.
 
 \screenshot{ui_multiscale.png}{Multi-scale decomposition of MY1 at 14, 60 and 120~days
 (the 365-day default is longer than this eight-month record): 77, 13 and 5 windows. The
-synoptic band carries the most ($D_\text{fast}$, $\sigma \approx 2.9$), then the intra-seasonal
-and the slow.}{fig:multiscale}
+synoptic band carries the most ($D_\text{fast}$, $\sigma = 2.60$), then the intra-seasonal
+(1.06) and the slow (0.88).}{fig:multiscale}
 
 % ============================ 10. PDP =========================================
 \chapter{Partial dependence}\label{ch:pdp}
@@ -2431,41 +2449,52 @@ $\rightarrow$ Save Session as Script\ldots}) writes it as a Python file that rep
 session, and \emph{Clear} empties it.
 
 \screenshot{ui_command_log.png}{The Command Log after this manual's session, its last
-entries in view: the multi-scale run and the partial dependence, as the calls that
-repeat them.}{fig:commandlog}
+entries in view: the multi-scale run, the partial dependence and the uncertainty
+decomposition, as the calls that repeat them.}{fig:commandlog}
 
-The session behind this manual's figures saves as (paths shortened, imports and the
-multi-scale and partial-dependence calls left out):
+The session behind this manual's figures saves as (paths shortened; left out are the
+imports, the window's own trend, segmented-trend and event helpers between the two
+decompositions, and the multi-scale, partial-dependence and uncertainty calls after the
+rolling one):
 \begin{lstlisting}[language=Python]
-# 21:09:36  Load example: London Marylebone Road NO2 (2020)
+# 13:00:53  Load example: London Marylebone Road NO2 (2020)
 df = nm.datasets.load_my1()
 
-# 21:10:09  Train model
+# 13:01:29  Train model
 df_prep, model = build_model(df, 'NO2', backend='flaml',
                              covariates=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd', 'date_unix', 'day_julian', 'weekday', 'hour'],
                              split_method='random', train_fraction=0.75,
                              model_config={'max_iter': 30, 'estimator_list': ['lgbm']},
-                             seed=7654321)
+                             seed=7654321, n_cores=None)
 
-# 21:10:11  Normalise
+# 13:01:32  Normalise
 normalised = normalise(df_prep, model,
                        covariates=[...the same 13...],
+                       return_quantiles=(0.05, 0.25, 0.75, 0.95),
+                       control_variates=False, block_mode='independent',
+                       block_hours=None, method='auto', n_strata=160,
                        variables_resample=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd'],
-                       n_samples=300, n_cores=None,
-                       return_quantiles=(0.05, 0.25, 0.75, 0.95))
+                       n_samples=300, n_cores=None, seed=7654321)
 
-# 21:10:22  Decompose
+# 13:01:33  Decompose
+decomposition = decompose(df_prep, model, method='emission',
+                          covariates=[...the same 13...], n_samples=100,
+                          seed=7654321)
+
+# 13:01:37  Decompose
 decomposition = decompose(df_prep, model, method='meteorology',
                           covariates=[...the same 13...], n_samples=100,
+                          seed=7654321,
                           groups={'Wind': ['ws', 'wd'],
                                   'Temperature and humidity': ['temp', 'RH'],
                                   'Boundary layer and pressure': ['atmos_pres', 'blh'],
                                   'Sky and rain': ['tcc', 'tp', 'ssrd']})
 
-# 21:10:25  Rolling normalisation
+# 13:01:38  Rolling normalisation
 rolled = rolling(df_prep, model, covariates=[...],
                  variables_resample=[...the nine...],
-                 window_days=14, rolling_every=7, n_samples=50)
+                 window_days=14, rolling_every=7, n_samples=50, n_cores=None,
+                 seed=7654321)
 \end{lstlisting}
 Run again, it gives the same model, normalisation and decompositions: FLAML's search is
 bounded by a fixed number of trials and is seeded (Section~\ref{sec:train}).
@@ -2542,12 +2571,13 @@ and runs as it is written, so the window asks first.
 \tab{File $\rightarrow$ Methods Paragraph\ldots} writes what the session ran as a paper's
 Methods says it, ready to copy (Figure~\ref{fig:methods}): the record (its length, span and
 step), the model (backend, search, predictors, split and seed) and its held-out fit, then
-each step run --- the normalisation's draws and resampled variables, the decomposition, the
-rolling windows, the multi-scale widths, the partial-dependence variables --- with the
+each step run --- how the normalisation averaged the weather and over which variables, the
+decomposition, the rolling windows, the multi-scale widths, the partial-dependence variables --- with the
 references the methods rest on. It is written from each step's call as it ran, not from
 the panel as it stands, and in the window's language. The normalisation is described by
 the route it took (Section~\ref{sec:normalise}): an exact average over every row of the
-pool, strata with their anchors, or random draws. Check it against what you did.
+pool, strata with their anchors, or random draws; so are the decompositions' and the
+rolling windows' normalisations. Check it against what you did.
 
 \screenshot{ui_methods.png}{The Methods paragraph of this manual's session: the record,
 the FLAML model and its held-out fit, and each step that was run, with its

@@ -406,9 +406,26 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 if isinstance(groups, dict)
                 else _met(call.get("covariates"))
             )
+            # Its normalisations draw only on Monte Carlo or when the draws are kept;
+            # otherwise they average the weather exactly or by quadrature.
+            sampled = _sampled(call, "normalise_method") or bool(call.get("return_uncertainty"))
+            each_z = (
+                "以分位数求积确定性地完成"
+                if world
+                else (f" {n} 次抽样" if sampled else "都确定性地对天气取平均，不做随机抽样")
+            )
+            each_e = (
+                "by quantile quadrature"
+                if world
+                else (
+                    f"of {n} draws"
+                    if sampled
+                    else "averaging the weather deterministically, without random draws"
+                )
+            )
             say(
-                f"天气的影响（观测 − 归一化）以{'Shapley 值' if how == 'shapley' else '顺序'}归因分摊到{'各分组' if groups else '各气象变量'}：{_names(parts, 'zh')}，每次归一化{'以分位数求积确定性地完成' if world else f' {n} 次抽样'}。",
-                f"The weather's influence (observed − normalised) was split by {'Shapley values' if how == 'shapley' else 'sequential attribution'} among {'groups' if groups else 'the meteorological variables'}: {_names(parts, 'en')}, each normalisation {'by quantile quadrature' if world else f'of {n} draws'}.",
+                f"天气的影响（观测 − 归一化）以{'Shapley 值' if how == 'shapley' else '顺序'}归因分摊到{'各分组' if groups else '各气象变量'}：{_names(parts, 'zh')}，每次归一化{each_z}。",
+                f"The weather's influence (observed − normalised) was split by {'Shapley values' if how == 'shapley' else 'sequential attribution'} among {'groups' if groups else 'the meteorological variables'}: {_names(parts, 'en')}, each normalisation {each_e}.",
             )
 
     if "rolling" in ran:

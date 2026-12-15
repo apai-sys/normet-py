@@ -21,6 +21,27 @@ from ._widgets import show_text_dialog
 log = logging.getLogger(__name__)
 
 
+def normalise_headline(result: pd.DataFrame, n_samples: int, n_resampled: int) -> str:
+    """The Normalise tab's first line: how many rows, how the weather was averaged, over what.
+
+    It reads the route ``normalise`` recorded on the result, so it does not call a
+    deterministic average Monte-Carlo samples; a result without that record (Chronos,
+    the world model) keeps the panel's sample count.
+    """
+    recorded = result.attrs.get("normalise_integration")
+    integ: dict[str, Any] = recorded if isinstance(recorded, dict) else {}
+    route = integ.get("route")
+    if route == "exact":
+        return f"{len(result):,} timestamps, the weather averaged exactly over every row, {n_resampled} resampled variables"
+    if route == "quadrature":
+        return f"{len(result):,} timestamps, the weather averaged over {integ.get('n_strata')} strata and {integ.get('n_anchors', 0)} anchor rows, {n_resampled} resampled variables"
+    if route == "single_pass":
+        return f"{len(result):,} timestamps, a single pass with nothing resampled"
+    if route == "monte_carlo":
+        n_samples = int(integ.get("n_samples", n_samples))
+    return f"{len(result):,} timestamps, {n_samples} Monte-Carlo samples, {n_resampled} resampled variables"
+
+
 def _long_term_columns(res: pd.DataFrame | None) -> pd.DataFrame | None:
     return (
         res
@@ -901,7 +922,7 @@ class AnalyseRunMixin(QMainWindow):
             return fig
 
         lines = [
-            f"{len(result):,} timestamps, {self.norm_samples.value()} Monte-Carlo samples, {len(self._selected_norm_vars())} resampled variables"
+            normalise_headline(result, self.norm_samples.value(), len(self._selected_norm_vars()))
             + (
                 f"   |   mean(normalised − observed) = {projected['normalised'].mean() - projected['observed'].mean():+.2f}"
                 if len(projected)
