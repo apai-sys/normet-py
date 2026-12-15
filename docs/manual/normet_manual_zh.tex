@@ -1009,7 +1009,7 @@ HYSPLIT（NOAA ARL）。
         （第~\ref{sec:columns}~节）。
   \item[模型] 后端、划分、训练集比例、搜索次数、估计器、随机种子；换到
         Chronos 则是设备和微调（第\ref{ch:train}章）。
-  \item[归一化] 重采样哪些变量、样本数、CPU 核心数、分位数带（第\ref{ch:normalise}章）。
+  \item[归一化] 重采样哪些变量、样本数（不抽样时置灰）、CPU 核心数、分位数带（第\ref{ch:normalise}章）。
         \emph{引擎}在 \code{standard}、\code{dml}（带 \emph{DML 截止}和 \emph{DML
         分块}）、\code{ox\_invariant}（O\textsubscript{3}、\NOtwo{}、NO 列与单位）和
         \code{regime\_conditioned}（前体物勾选表）之间切换；标准引擎另有\emph{控制变量}
@@ -1025,7 +1025,7 @@ HYSPLIT（NOAA ARL）。
         自助法重采样次数；\emph{事件与异常}：要打分的序列、方法、阈值和最短标记长度
         （第~\ref{sec:eventsui}~节）；\emph{不确定度分解}：成员数、各成员共用的气象抽样数、
         成员后端（第~\ref{sec:uncertainty}~节）。
-  \item[滚动] 窗口、步长和样本数（第~\ref{sec:rollingui}~节）。
+  \item[滚动] 窗口和步长（第~\ref{sec:rollingui}~节）。
   \item[PDP] 变量和网格点数（第\ref{ch:pdp}章）。
 \end{description}
 参数面板的宽度取最宽的那一页。面板的配置从\tab{文件}菜单保存和载入
@@ -1313,7 +1313,8 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
         默认 160，或兼容世界模型的 \code{exact} 积分）；选 \code{mc} 可回退蒙特卡洛抽样。
   \item[样本数] 走 \code{mc} 方法时的蒙特卡洛抽样次数，默认 300（Chronos 为 8；抽多少才够，见
         第~\ref{sec:normalise}~节）。走 Chronos 的 \code{icn} 方法时，这个数是每个
-        锚点的反事实气象轨迹条数。
+        锚点的反事实气象轨迹条数。按当前设置运行不抽样时——标准引擎配 \code{auto} 或
+        \code{fast}、不勾控制变量、不做块重采样——它会置灰，因为这时的平均是精确的或在分层上的。
   \item[CPU 核心数] \emph{auto} 用除一个以外的全部核心。
   \item[控制变量] 标准引擎上的降方差抽样（第~\ref{sec:normalise}~节）。
   \item[分块重采样] \emph{independent} 或 \emph{markov}，以及块长：气象按连续块抽，
@@ -1328,7 +1329,7 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 "normalised"])}。
 
 \screenshot{ui_normalise.png}{对全部九个气象变量归一化 MY1，按日均显示。勾了分位数带，
-这次运行走分层求积，图上方一行写着：天气在 160 个分层和 24 个锚点行上求平均，不做抽样。归一化
+这次运行走分层求积，图上方一行写着：天气在 160 个分层和 24 个锚点行上求平均，不做抽样，所以\emph{样本数}是灰的。归一化
 序列（红色）在三月第三周下降，那是封控，天气解释不了它。下方是它的周期：归一化序列保留了
 早晚高峰和工作日与周末的差别——日历保持观测值——离散度则小于观测序列。}{fig:normalise}
 
@@ -1398,8 +1399,8 @@ $\sigma = 16.66$~\ugm{}）按精确 Shapley 值（16 个联盟）摊到四个分
 \code{atmos\_pres}；4.84）和天空（\code{tcc}、\code{tp}、\code{ssrd}；3.64）。}{fig:metdecomp}
 
 顺序归因下分解跑 $k+1$ 次归一化，Shapley 下跑 $2^k$ 次，开销随变量数涨得很快。用训练好的
-模型时，每一次都像默认的归一化那样对天气求平均——精确地或在分层上——不做抽样，\emph{样本数}
-不改变结果；它是 Chronos 上的抽样次数。十个变量用 Shapley 就是 1024 次归一化：请分组。\emph{成对交互}复用
+模型时，每一次都像默认的归一化那样对天气求平均——精确地或在分层上——不做抽样，所以只有在
+Chronos 的标准引擎上——唯一会抽样的分解——方框里才有\emph{样本数}，即抽样次数。十个变量用 Shapley 就是 1024 次归一化：请分组。\emph{成对交互}复用
 这些联盟值，精确 Shapley 下不增加任何归一化；顺序归因或抽样排列下它不适用。气象分解和
 归一化不一样，
 它总是重采样训练用到的每一个气象变量，不跟\tab{归一化}页上的列表走。
@@ -1497,7 +1498,7 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 \section{滚动归一化}\label{sec:rollingui}
 \emph{窗口}（14~天）和\emph{步长}（7~天）决定第~\ref{sec:rolling}~节的窗口；重采样哪些
 变量，跟\tab{归一化}页走。每个窗口像默认的归一化那样在自己的行上对天气求平均——精确地或在
-分层上——不做抽样，所以\emph{样本数}（100）不改变结果。标签页显示每个时刻各重叠窗口的均值，两个及以上
+分层上——不做抽样，所以这一栏没有\emph{样本数}。标签页显示每个时刻各重叠窗口的均值，两个及以上
 窗口重叠的地方，附带它们之间 $\pm 1$ 个标准差（图~\ref{fig:rolling}）。导出的结果表每个窗口
 一列。
 
@@ -1508,8 +1509,8 @@ $|x-\text{中位数}|/\mathrm{IQR}$，稳健的单变量分数，\emph{阈值 k}
 \section{多尺度分解}\label{sec:multiscaleui}
 多尺度一栏按三种宽度各跑一次滚动归一化——默认\emph{快窗口}（14~天）、\emph{中窗口}（90~天）
 和\emph{慢窗口}（365~天）——再把它们相互之间、以及与归一化序列求差
-（第~\ref{sec:multiscale}~节）；所以得先跑归一化。开销大约是三倍滚动运行；它自己的
-\emph{样本数}和\tab{滚动}页上的一样，不改变确定性的平均。评估结论指出能量（$\sigma$）最大的频带；算不出来的频带会在说明里列出，
+（第~\ref{sec:multiscale}~节）；所以得先跑归一化。开销大约是三倍滚动运行；它和滚动一样
+不抽样，所以也没有\emph{样本数}。评估结论指出能量（$\sigma$）最大的频带；算不出来的频带会在说明里列出，
 并附原因。
 
 \screenshot{ui_multiscale.png}{MY1 在 14、60 和 120~天下的多尺度分解（默认的 365 天比这条
@@ -1866,17 +1867,17 @@ GeoJSON 或 Shapefile 文件里的多边形（\code{geo} 扩展）。每个区�
 本手册各图背后的会话存下来是这样（路径已缩短；省略了导入语句、两次分解之间窗口自带的趋势、
 分段趋势和事件辅助调用，以及滚动之后的多尺度、部分依赖和不确定度分解调用）：
 \begin{lstlisting}[language=Python]
-# 13:00:53  Load example: London Marylebone Road NO2 (2020)
+# 13:34:12  Load example: London Marylebone Road NO2 (2020)
 df = nm.datasets.load_my1()
 
-# 13:01:29  Train model
+# 13:34:58  Train model
 df_prep, model = build_model(df, 'NO2', backend='flaml',
                              covariates=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd', 'date_unix', 'day_julian', 'weekday', 'hour'],
                              split_method='random', train_fraction=0.75,
                              model_config={'max_iter': 30, 'estimator_list': ['lgbm']},
                              seed=7654321, n_cores=None)
 
-# 13:01:32  Normalise
+# 13:35:03  Normalise
 normalised = normalise(df_prep, model,
                        covariates=[...the same 13...],
                        return_quantiles=(0.05, 0.25, 0.75, 0.95),
@@ -1885,25 +1886,22 @@ normalised = normalise(df_prep, model,
                        variables_resample=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd'],
                        n_samples=300, n_cores=None, seed=7654321)
 
-# 13:01:33  Decompose
+# 13:35:04  Decompose
 decomposition = decompose(df_prep, model, method='emission',
-                          covariates=[...the same 13...], n_samples=100,
-                          seed=7654321)
+                          covariates=[...the same 13...], seed=7654321)
 
-# 13:01:37  Decompose
+# 13:35:10  Decompose
 decomposition = decompose(df_prep, model, method='meteorology',
-                          covariates=[...the same 13...], n_samples=100,
-                          seed=7654321,
+                          covariates=[...the same 13...], seed=7654321,
                           groups={'Wind': ['ws', 'wd'],
                                   'Temperature and humidity': ['temp', 'RH'],
                                   'Boundary layer and pressure': ['atmos_pres', 'blh'],
                                   'Sky and rain': ['tcc', 'tp', 'ssrd']})
 
-# 13:01:38  Rolling normalisation
+# 13:35:11  Rolling normalisation
 rolled = rolling(df_prep, model, covariates=[...],
                  variables_resample=[...the nine...],
-                 window_days=14, rolling_every=7, n_samples=50, n_cores=None,
-                 seed=7654321)
+                 window_days=14, rolling_every=7, n_cores=None, seed=7654321)
 \end{lstlisting}
 再跑一遍，得到同一个模型、同一份归一化和分解：FLAML 的搜索以固定次数为界，且有种子
 （第~\ref{sec:train}~节）。
@@ -2195,9 +2193,9 @@ LightGBM 搜索次数              & 6 & 50 \\
 归一化抽样次数                 & 300（Chronos：8） & 300（Chronos：8） \\
 重采样变量                     & 识别出的气象 & 所有非日历预测变量 \\
 分位数                         & 勾选时 5、25、75、95\,\% & 无 \\
-分解抽样次数                   & 300 & 300 \\
+分解抽样次数                   & 8，仅 Chronos & 300，抽样时 \\
 归因方式                       & auto & 顺序（有分组时 Shapley） \\
-滚动窗口 / 步长 / 抽样次数     & 14 d / 7 d / 100 & 14 d / 7 d / 300 \\
+滚动窗口 / 步长 / 抽样次数     & 14 d / 7 d / --- & 14 d / 7 d / 300，抽样时 \\
 多尺度宽度                     & 14 / 90 / 365 d & --- \\
 PDP 网格点数 / 范围            & 50 / 第 1--99 百分位 & 50 / 第 1--99 百分位 \\
 \code{normalise\_auto}          & --- & 每批 100，P95 RSE $<$ 3\,\%，连续 3 次，$\le$ 5000 \\

@@ -1352,7 +1352,9 @@ def test_synthetic_example_wd_is_compass_bearing():
     assert np.allclose(df["wd"].to_numpy(), derived["wd"].to_numpy(), atol=1e-12)
 
 
-def test_multiscale_and_rolling_use_own_samples_and_forward_n_cores(qapp, monkeypatch):
+def test_multiscale_and_rolling_hide_samples_and_forward_n_cores(qapp, monkeypatch):
+    """Their Samples rows are hidden and restore saved values, but never reach the call:
+    both average the weather deterministically."""
     import pandas as pd
 
     from normet.gui.main_window import MainWindow
@@ -1386,10 +1388,10 @@ def test_multiscale_and_rolling_use_own_samples_and_forward_n_cores(qapp, monkey
         win._run_rolling()
 
         assert submitted[0][0] == "multi-scale decomposition"
-        assert submitted[0][1]["n_samples"] == 123
+        assert "n_samples" not in submitted[0][1]
         assert submitted[0][1]["n_cores"] == 5
         assert submitted[1][0] == "rolling"
-        assert submitted[1][1]["n_samples"] == 777
+        assert "n_samples" not in submitted[1][1]
         assert submitted[1][1]["n_cores"] == 5
     finally:
         win.close()

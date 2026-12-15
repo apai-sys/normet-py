@@ -32,6 +32,16 @@ _SERIES_ITEMS = (
 )
 
 
+_SAMPLES_TIP = (
+    "Monte-Carlo resamples of the meteorological conditions.\nMore = smoother but slower."
+)
+_SAMPLES_UNUSED_TIP = (
+    "Not used: this run averages the weather deterministically (exactly, or over\n"
+    "strata), without draws. Samples counts with Method mc, control variates or\n"
+    "block resampling, on the other engines, and on chronos."
+)
+
+
 def _add_rows(form: Any, *rows: Any) -> None:
     for r in rows:
         form.addRow(*r) if isinstance(r, tuple) else form.addRow(r)
@@ -54,12 +64,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
             max_h=110,
             tip="Which variables are resampled in the Monte-Carlo (their influence is\naveraged out of the target). Ticked = normalised away; unticked stay\nat their observed values. Lists every trained variable, including the\nauto-added time features — resampling those too removes trend and\nseasonality as well. Default (Met only) is the usual deweathering choice.",
         )
-        self.norm_samples = make_spin(
-            1,
-            10_000,
-            300,
-            tip="Monte-Carlo resamples of the meteorological conditions.\nMore = smoother but slower.",
-        )
+        self.norm_samples = make_spin(1, 10_000, 300, tip=_SAMPLES_TIP)
         self.norm_cores = make_spin(0, 64, 0, special="auto")
         self.norm_quantiles = make_check(
             "5–95 % quantile band", tip="Also return the Monte-Carlo quantiles and shade the band."
@@ -126,6 +131,12 @@ class AnalysePanelMixin(Qw.QMainWindow):
                 hbox((self.norm_block_mode, 2), (self.norm_block_hours, 1), wrap=True),
             ),
         )
+        for changed in (
+            self.norm_method.currentTextChanged,
+            self.norm_control_vars.toggled,
+            self.norm_block_hours.valueChanged,
+        ):
+            changed.connect(lambda *_: self._sync_samples())
 
         self._dml_box, dml_f = _subform(nf)
         self.norm_dml_cutoff = make_spin(
@@ -381,6 +392,41 @@ class AnalysePanelMixin(Qw.QMainWindow):
             ("simex_eiv", self._simex_box),
         ):
             box.setVisible(engine == name)
+        self._sync_samples()
+
+    def _norm_draws(self) -> bool:
+        """Whether the normalisation as the panel stands draws the weather, so Samples counts.
+
+        The standard engine on a trained model draws only for mc, control variates or
+        block resampling; otherwise it averages exactly or over strata. The other
+        engines and chronos keep Samples: they may draw.
+        """
+        if self._is_chronos() or self.norm_engine.currentText() != "standard":
+            return True
+        return (
+            self.norm_method.currentText() == "mc"
+            or self.norm_control_vars.isChecked()
+            or self.norm_block_hours.value() > 0
+        )
+
+    def _sync_samples(self) -> None:
+        """Offer a Samples box only where its step draws the weather.
+
+        Normalise greys it when the run averages deterministically; Decompose shows it
+        only on chronos's standard engine, the one decomposition that draws.
+        """
+        if hasattr(self, "norm_block_hours"):
+            draws = self._norm_draws()
+            cfg(
+                self.norm_samples,
+                enabled=draws,
+                tool_tip=_SAMPLES_TIP if draws else _SAMPLES_UNUSED_TIP,
+            )
+        if hasattr(self, "decom_samples"):
+            self._decom_form.setRowVisible(
+                self.decom_samples,
+                self._is_chronos() and self.decom_engine.currentText() == "standard",
+            )
 
     def _refresh_chem_columns(self, numeric: list[str]) -> None:
         """Offer the loaded table's columns to the chemistry and causal-physics selectors."""
@@ -413,6 +459,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
         df_ = self._decom_form = make_form(box)
         self.decom_engine = make_combo(
             ("standard", "icn"),
+            on_change=lambda _: self._sync_samples(),
             tip="standard: nested normalisation of the trained AutoML model.\nicn: in-context group-Shapley with the loaded Chronos estimator,\nbatched over shared weather draws (needs the chronos backend).",
         )
         self.decom_interactions = make_check(
@@ -431,12 +478,17 @@ class AnalysePanelMixin(Qw.QMainWindow):
         self.formal_shapley_btn = make_btn(
             "Formal Shapley preset",
             self._formal_shapley_preset,
-            tip="Set the decomposition to the project's formal eight-variable Shapley run:\nmeteorology, exact Shapley attribution over all 2^k coalitions (256 for\neight variables), 10 Monte Carlo draws per coalition, and each variable\ncounted alone (no groups). Ticks the eight formal predictors\n(ws, blh, t2m, rh2m, sp, tcc, tp, ssrd) when no model is trained yet.",
+            tip="Set the decomposition to the project's formal eight-variable Shapley run:\nmeteorology, exact Shapley attribution over all 2^k coalitions (256 for\neight variables), each coalition's weather averaged deterministically,\nand each variable counted alone (no groups). Ticks the eight formal predictors\n(ws, blh, t2m, rh2m, sp, tcc, tp, ssrd) when no model is trained yet.",
         )
         self.decom_groups, self._decom_groups_label, self.decom_samples = (
             GroupEditor(),
             Qw.QLabel("Groups"),
-            make_spin(1, 10_000, 300),
+            make_spin(
+                1,
+                10_000,
+                300,
+                tip="Chronos's weather draws per normalisation: each is a full forward pass.",
+            ),
         )
         self.decom_button = make_btn(
             "▶  Run decomposition",
@@ -457,13 +509,13 @@ class AnalysePanelMixin(Qw.QMainWindow):
             ("Samples", self.decom_samples),
         )
         self._decom_method_changed(self.decom_method.currentText())
+        self._sync_samples()
         df_.addRow(self.decom_button)
         return box
 
     def _formal_shapley_preset(self) -> None:
         self.decom_method.setCurrentText("meteorology")
         self.decom_attribution.setCurrentText("shapley")
-        self.decom_samples.setValue(10)
         self.decom_groups.clear()
         available = [self.feature_list.item(i).text() for i in range(self.feature_list.count())]
         missing = [v for v in self.FORMAL_SHAPLEY_VARS if v not in available]
@@ -493,7 +545,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
             else "too many for exact Shapley values — group or reduce the predictors"
         )
         self.statusBar().showMessage(
-            f"Formal Shapley preset: meteorology, 10 draws per variable, no groups; {n} variable{'s' if n != 1 else ''} in {source} → {coalitions}. {selection[:1].upper()}{selection[1:]}."
+            f"Formal Shapley preset: meteorology, each coalition averaged deterministically, no groups; {n} variable{'s' if n != 1 else ''} in {source} → {coalitions}. {selection[:1].upper()}{selection[1:]}."
         )
 
     def _build_rolling_box(self) -> Qw.QGroupBox:
@@ -510,13 +562,17 @@ class AnalysePanelMixin(Qw.QMainWindow):
             shortcut="Ctrl+3",
             tip="Windowed re-normalisation — reveals slow changes in the\nemission signal. Resamples the variables ticked under Normalise.",
         )
+        form = make_form(box)
         _add_rows(
-            make_form(box),
+            form,
             ("Window", self.roll_window),
             ("Step", self.roll_step),
             ("Samples", self.roll_samples),
             self.roll_button,
         )
+        # Each window averages the weather deterministically: Samples would change
+        # nothing. Kept, hidden, so saved sessions and configs still restore it.
+        form.setRowVisible(self.roll_samples, False)
         return box
 
     def _build_multiscale_box(self) -> Qw.QGroupBox:
@@ -538,14 +594,17 @@ class AnalysePanelMixin(Qw.QMainWindow):
             shortcut="Ctrl+4",
             tip=self._ms_button_tip,
         )
+        form = make_form(box)
         _add_rows(
-            make_form(box),
+            form,
             ("Fast window", self.ms_fast),
             ("Meso window", self.ms_meso),
             ("Slow window", self.ms_slow),
             ("Samples", self.ms_samples),
             self.ms_button,
         )
+        # Three rolling runs, as deterministic as the Rolling box's: hidden likewise.
+        form.setRowVisible(self.ms_samples, False)
         return box
 
     def _build_trend_box(self) -> Qw.QGroupBox:

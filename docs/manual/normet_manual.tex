@@ -1321,8 +1321,9 @@ Its pages, and what each holds (a page's first box goes untitled, the tab naming
   \item[Model] Backend, split, training fraction, search trials,
         estimators, seed; for Chronos the device and fine-tuning instead
         (Chapter~\ref{ch:train}).
-  \item[Normalise] The variables resampled, the number of samples, CPU cores and the
-        quantile band (Chapter~\ref{ch:normalise}). An \emph{Engine} selector switches
+  \item[Normalise] The variables resampled, the number of samples (greyed when the
+        run draws none), CPU cores and the quantile band (Chapter~\ref{ch:normalise}).
+        An \emph{Engine} selector switches
         between \code{standard}, \code{dml} (with its \emph{DML cutoff} and
         \emph{DML blocks}), \code{ox\_invariant} (O\textsubscript{3}, \NOtwo{} and NO
         columns, units) and \code{regime\_conditioned} (the precursor checklist);
@@ -1343,7 +1344,7 @@ Its pages, and what each holds (a page's first box goes untitled, the tab naming
         (Section~\ref{sec:eventsui}); and \emph{Uncertainty decomposition}: the number
         of ensemble members, the met draws they all share, and the members' backend
         (Section~\ref{sec:uncertainty}).
-  \item[Rolling] Window, step and samples (Section~\ref{sec:rollingui}).
+  \item[Rolling] Window and step (Section~\ref{sec:rollingui}).
   \item[PDP] Variables and grid points (Chapter~\ref{ch:pdp}).
 \end{description}
 The panel is as wide as its widest page needs. A configuration of the panel is saved and
@@ -1705,7 +1706,9 @@ on the spinner keeps the bank's stored value).
   \item[Samples] Monte-Carlo draws, 300 by default when \code{method="mc"} (8 on Chronos;
         Section~\ref{sec:normalise} on how many are enough). Under Chronos's
         \code{icn} method the count is the counterfactual weather trajectories per
-        anchor.
+        anchor. It is greyed while the run as set draws nothing --- the standard engine
+        with \code{auto} or \code{fast}, no control variates and no block resampling ---
+        since that average is exact or over strata.
   \item[CPU cores] \emph{auto} uses all but one.
   \item[Control variates] Variance-reduced draws on the standard engine
         (Section~\ref{sec:normalise}).
@@ -1727,7 +1730,7 @@ above is shown at. In a script: \code{nm.cycle\_profiles(result, ["observed",
 \screenshot{ui_normalise.png}{MY1 normalised over all nine meteorological variables,
 shown as daily means. With the quantile band ticked the run takes the stratified
 quadrature, as the line above the figure says: the weather averaged over 160 strata and
-24 anchor rows, no draws taken. The normalised series (red) falls in the third week
+24 anchor rows, no draws taken, so \emph{Samples} is greyed. The normalised series (red) falls in the third week
 of March, the lockdown, which the weather does not explain. Beneath, its cycles: the
 normalised series keeps the rush hours and the weekday--weekend difference --- the
 calendar is held at its observed values --- with less of the observed series' spread.}{fig:normalise}
@@ -1821,7 +1824,8 @@ wind (\code{ws}, \code{wd}; $\sigma = 10.00$), thermodynamics (\code{temp}, \cod
 The decomposition runs $k+1$ normalisations sequentially or $2^k$ by Shapley, so its
 cost grows quickly with the number of variables. On a trained model each of them averages
 the weather as the normalisation does by default, exactly or over strata, without draws,
-and \emph{Samples} does not change the result; it is the number of draws on Chronos. Ten
+so the box shows \emph{Samples}, the number of draws, only on Chronos's standard engine,
+the one decomposition that draws. Ten
 variables by Shapley is 1024 normalisations: group them. \emph{Pairwise interactions}
 reuse those coalitions, so under exact Shapley they cost no extra normalisation; under
 sequential attribution or sampled permutations they do not apply. Unlike the
@@ -1974,8 +1978,7 @@ is not separated from the weather by the model form at all.}{fig:uncertainty}
 \emph{Window} (14~d) and \emph{Step} (7~d) set the windows of
 Section~\ref{sec:rolling}; the variables resampled are the \tab{Normalise} page's. Each
 window averages the weather over its own rows as the normalisation does by default,
-exactly or over strata, without draws, so \emph{Samples} (100) does not change the
-result. The tab shows the mean of
+exactly or over strata, without draws, so the box has no \emph{Samples}. The tab shows the mean of
 the overlapping windows at each time, with $\pm 1$ standard deviation across them where
 two or more overlap (Figure~\ref{fig:rolling}). The result table, exported, has one column
 per window.
@@ -1988,8 +1991,8 @@ fortnight.}{fig:rolling}
 The multi-scale box runs rolling normalisations at three widths --- \emph{Fast} (14~d),
 \emph{Meso} (90~d) and \emph{Slow} (365~d) by default --- and differences them against each
 other and against the normalised series (Section~\ref{sec:multiscale}); so the
-normalisation must have been run first. It costs about three rolling runs; its own
-\emph{Samples}, like the \tab{Rolling} page's, does not change a deterministic average. The
+normalisation must have been run first. It costs about three rolling runs and, like
+them, draws nothing, so it has no \emph{Samples} either. The
 verdict names the band with the most energy ($\sigma$); a band that could not be computed
 is named in the notes, with why.
 
@@ -2457,17 +2460,17 @@ imports, the window's own trend, segmented-trend and event helpers between the t
 decompositions, and the multi-scale, partial-dependence and uncertainty calls after the
 rolling one):
 \begin{lstlisting}[language=Python]
-# 13:00:53  Load example: London Marylebone Road NO2 (2020)
+# 13:34:12  Load example: London Marylebone Road NO2 (2020)
 df = nm.datasets.load_my1()
 
-# 13:01:29  Train model
+# 13:34:58  Train model
 df_prep, model = build_model(df, 'NO2', backend='flaml',
                              covariates=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd', 'date_unix', 'day_julian', 'weekday', 'hour'],
                              split_method='random', train_fraction=0.75,
                              model_config={'max_iter': 30, 'estimator_list': ['lgbm']},
                              seed=7654321, n_cores=None)
 
-# 13:01:32  Normalise
+# 13:35:03  Normalise
 normalised = normalise(df_prep, model,
                        covariates=[...the same 13...],
                        return_quantiles=(0.05, 0.25, 0.75, 0.95),
@@ -2476,25 +2479,22 @@ normalised = normalise(df_prep, model,
                        variables_resample=['ws', 'wd', 'temp', 'RH', 'atmos_pres', 'blh', 'tcc', 'tp', 'ssrd'],
                        n_samples=300, n_cores=None, seed=7654321)
 
-# 13:01:33  Decompose
+# 13:35:04  Decompose
 decomposition = decompose(df_prep, model, method='emission',
-                          covariates=[...the same 13...], n_samples=100,
-                          seed=7654321)
+                          covariates=[...the same 13...], seed=7654321)
 
-# 13:01:37  Decompose
+# 13:35:10  Decompose
 decomposition = decompose(df_prep, model, method='meteorology',
-                          covariates=[...the same 13...], n_samples=100,
-                          seed=7654321,
+                          covariates=[...the same 13...], seed=7654321,
                           groups={'Wind': ['ws', 'wd'],
                                   'Temperature and humidity': ['temp', 'RH'],
                                   'Boundary layer and pressure': ['atmos_pres', 'blh'],
                                   'Sky and rain': ['tcc', 'tp', 'ssrd']})
 
-# 13:01:38  Rolling normalisation
+# 13:35:11  Rolling normalisation
 rolled = rolling(df_prep, model, covariates=[...],
                  variables_resample=[...the nine...],
-                 window_days=14, rolling_every=7, n_samples=50, n_cores=None,
-                 seed=7654321)
+                 window_days=14, rolling_every=7, n_cores=None, seed=7654321)
 \end{lstlisting}
 Run again, it gives the same model, normalisation and decompositions: FLAML's search is
 bounded by a fixed number of trials and is seeded (Section~\ref{sec:train}).
@@ -2835,9 +2835,9 @@ Seed                           & 7654321 & 7654321 \\
 Normalisation samples          & 300 (Chronos: 8) & 300 (Chronos: 8) \\
 Resampled variables            & recognised meteorology & every non-calendar predictor \\
 Quantiles                      & 5, 25, 75, 95\,\% when ticked & none \\
-Decomposition samples          & 300 & 300 \\
+Decomposition samples          & 8, on Chronos only & 300, when drawn \\
 Attribution                    & auto & sequential (Shapley with groups) \\
-Rolling window / step / samples & 14 d / 7 d / 100 & 14 d / 7 d / 300 \\
+Rolling window / step / samples & 14 d / 7 d / --- & 14 d / 7 d / 300, when drawn \\
 Multi-scale widths             & 14 / 90 / 365 d & --- \\
 PDP grid points / range        & 50 / 1st--99th percentile & 50 / 1st--99th percentile \\
 \code{normalise\_auto}          & --- & batches of 100, P95 RSE $<$ 3\,\%, 3 in a row, $\le$ 5000 \\

@@ -1001,7 +1001,6 @@ class AnalyseRunMixin(QMainWindow):
                 self.model,
                 target="value",
                 covariates=self.trained_features + list(TIME_VARS),
-                n_samples=self.decom_samples.value(),
                 seed=self.seed_spin.value(),
                 **{k: v for k, v in options.items() if k != "attribution"},
             )
@@ -1017,7 +1016,9 @@ class AnalyseRunMixin(QMainWindow):
             self.model,
             method=method,
             covariates=met if self._is_chronos() else self.trained_features + list(TIME_VARS),
-            n_samples=self.decom_samples.value(),
+            # A trained model's decomposition averages the weather deterministically;
+            # only chronos draws, and only there is the (visible) Samples passed.
+            **({"n_samples": self.decom_samples.value()} if self._is_chronos() else {}),
             seed=self.seed_spin.value(),
             **options,
         )
@@ -1548,7 +1549,6 @@ class AnalyseRunMixin(QMainWindow):
             variables_resample=self._selected_norm_vars() or None,
             window_days=self.roll_window.value(),
             rolling_every=self.roll_step.value(),
-            n_samples=self.roll_samples.value(),
             n_cores=self._n_cores(self.norm_cores),
             seed=self.seed_spin.value(),
         )
@@ -1648,7 +1648,6 @@ class AnalyseRunMixin(QMainWindow):
             fast_days=self.ms_fast.value(),
             meso_days=self.ms_meso.value(),
             slow_days=self.ms_slow.value(),
-            n_samples=self.ms_samples.value(),
             n_cores=self._n_cores(self.norm_cores),
             seed=self.seed_spin.value(),
         )

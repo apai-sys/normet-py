@@ -1044,6 +1044,23 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **The window offers a Samples box only where its step draws the weather.**
+  Under the default method a trained model's normalisation averages the
+  weather exactly or over strata, and so do its decompositions, rolling
+  windows and multi-scale runs. Their Samples boxes changed nothing, yet read
+  as if raising them bought precision. Now:
+  - Normalise greys Samples (with a tooltip saying why) unless Method is `mc`,
+    control variates or block resampling are on, the engine is another one,
+    or the model is Chronos.
+  - Decompose shows Samples only on Chronos's standard engine, the one
+    decomposition that draws.
+  - Rolling and Multi-scale no longer show it.
+
+  These steps no longer pass the hidden values, so the command log and the
+  saved scripts stop showing an `n_samples` nothing used. Saved sessions,
+  configs and scripts that carry one still restore it. The *Formal Shapley
+  preset* no longer sets 10 draws its coalitions never took, and its tooltip
+  says they are averaged deterministically.
 - **`ml_predict` refuses `newdata` that lacks a model feature
   (`strict_features=True` is now the default, also in `ml_predict_dask`).** It used
   to log a warning and pass the other columns on. The LightGBM wrapper then

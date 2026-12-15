@@ -255,6 +255,7 @@ class TrainPanelMixin(Qw.QMainWindow):
             self._decom_samples_parked, r2 = self.decom_samples.value(), self._decom_samples_parked
             self.decom_samples.setValue(r2)
             self._norm_samples_is_chronos = is_chronos
+        self._sync_samples()
         cfg(
             self.decom_method.model().item(0),
             enabled=not is_chronos,

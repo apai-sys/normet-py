@@ -183,7 +183,6 @@ def main_figures(app):
     print("decompose: emission")
     win.show_panel_page("Decompose")  # the panel's page for the step
     win.decom_method.setCurrentText("emission")
-    win.decom_samples.setValue(100)
     win._run_decompose()
     print("  columns:", list(win.results["decompose"].columns))
     emi = win.results["decompose"]
@@ -324,7 +323,6 @@ def main_figures(app):
     win.show_panel_page("Rolling")  # the panel's page for the step
     win.roll_window.setValue(14)
     win.roll_step.setValue(7)
-    win.roll_samples.setValue(50)
     win._run_rolling()
     rolled = win.results["rolling"]
     print("  windows:", len(window_columns(rolled)))

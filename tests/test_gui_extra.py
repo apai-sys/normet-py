@@ -27,10 +27,14 @@ def test_formal_shapley_preset_sets_the_protocol(qapp):
         win._formal_shapley_preset()
         assert win.decom_method.currentText() == "meteorology"
         assert win.decom_attribution.currentText() == "shapley"
-        assert win.decom_samples.value() == 10
+        # A trained model's coalitions average the weather deterministically: the
+        # preset no longer sets the draws its normalisations never took.
+        assert win.decom_samples.value() == 300
         assert win.decom_groups.text() == ""
         assert set(win._selected_features()) == set(win.FORMAL_SHAPLEY_VARS)
-        assert "256 coalitions" in win.statusBar().currentMessage()
+        status = win.statusBar().currentMessage()
+        assert "256 coalitions" in status and "10 draws" not in status
+        assert "deterministically" in status
     finally:
         win.close()
 
