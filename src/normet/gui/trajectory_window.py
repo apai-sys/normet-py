@@ -1349,9 +1349,8 @@ class TrajectoryWindow(Qw.QMainWindow):
                 )
                 for site, files in matched.items()
             }
-            return invert_multisite_footprints(
-                fps, series_by_site, value_col=value_col, region_cols=[str(k) for k in regions]
-            )
+            # Every column of the matrix, the footprint outside all regions included.
+            return invert_multisite_footprints(fps, series_by_site, value_col=value_col)
 
         self._pending_multisite_label = f"{label}, {len(matched)} sites" + (
             f" (+{len(missing)} unmatched)" if missing else ""
