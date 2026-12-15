@@ -479,7 +479,13 @@ $f_{\mathrm{NO_2}} = \mathrm{NO_2}/\mathrm{O_x}$ evaluated at the de-weathered
 \NOx{} level. The reported species satisfy the conservation identity to numerical
 precision, and \code{conservation\_max\_err} says how far from it the worst timestamp
 fell. The portion of O\textsubscript{3} that the changed \NOtwo{} fraction moves is
-reported separately as the titration reallocation.
+reported separately as the titration reallocation. In \ugm{} the
+\code{NOx\_*} columns are mass sums, NO + \NOtwo{}. Titration turns 30\,g of NO into
+46\,g of \NOtwo{}, so a mass sum is not conserved. It is also not the figure AURN and
+the EEA publish. \code{NOx\_as\_NO2\_observed} and \code{NOx\_as\_NO2\_normalised} give
+\NOx{} ``as \NOtwo{}'', $\mathrm{NO_2} + \mathrm{NO}\times 46.0055/30.0061$: the molar
+total in \NOtwo{}'s mass. It is conserved, and it is the figure to compare with
+regulatory \NOx{} data.
 
 \code{normalise\_regime\_conditioned} handles a secondary pollutant whose weather
 response depends on how much precursor is present, e.g.\ O\textsubscript{3} or

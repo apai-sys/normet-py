@@ -394,6 +394,11 @@ $\mathrm{NO_x} = \mathrm{NO} + \mathrm{NO_2}$ 去气象化，再用在去气象�
 $f_{\mathrm{NO_2}} = \mathrm{NO_2}/\mathrm{O_x}$ 重新分配 O\textsubscript{x}。
 返回的各物种在数值精度内满足守恒关系，\code{conservation\_max\_err} 报告最差时刻偏离
 多少；由 \NOtwo{} 分数变化挪动的那部分 O\textsubscript{3} 单独报告为滴定再分配项。
+以 \ugm{} 为单位时，\code{NOx\_*} 列是 NO 与 \NOtwo{} 的质量和。滴定把
+30\,g NO 变成 46\,g \NOtwo{}，所以质量和并不守恒，也不是 AURN、EEA 发布的数值。
+\code{NOx\_as\_NO2\_observed} 和 \code{NOx\_as\_NO2\_normalised} 给出“以 \NOtwo{}
+计”的 \NOx{}：$\mathrm{NO_2} + \mathrm{NO}\times 46.0055/30.0061$，即以 \NOtwo{} 的
+摩尔质量表示的摩尔总量。它是守恒的，与监管 \NOx{} 数据比较时应使用这两列。
 
 \code{normalise\_regime\_conditioned} 面向天气响应取决于前体物多少的二次污染物，例如
 \NOx{}、CO 对 O\textsubscript{3} 或 \PMtwo{}。它先逐个去气象化前体物，再把目标拟合在

@@ -726,6 +726,57 @@ def test_ox_columns_are_constituent_sums(ox_deweather_result):
     assert set(ox_deweather_result.ox_result.columns) >= {"observed", "normalised"}
 
 
+def test_nox_as_no2_is_the_molar_total_in_no2_mass(ox_deweather_result):
+    """``NOx_as_NO2_*`` is the regulatory NOx (AURN, EEA): NO2 + NO * 46/30 by mass.
+
+    It is 46.0055 times the molar total, so it does not move when titration turns NO
+    into NO2, while the mass sum ``NOx_*`` grows by 16 g per mole converted.
+    """
+    sp = ox_deweather_result.species
+    ratio = 46.0055 / 30.0061
+    np.testing.assert_allclose(
+        sp["NOx_as_NO2_observed"], sp["NO2_observed"] + ratio * sp["NO_observed"], rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        sp["NOx_as_NO2_normalised"],
+        sp["NO2_normalised"] + ratio * sp["NO_normalised"],
+        rtol=1e-12,
+        atol=1e-9,
+    )
+    np.testing.assert_allclose(
+        sp["NOx_as_NO2_observed"] - sp["NOx_observed"],
+        (ratio - 1.0) * sp["NO_observed"],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    # Titration of 1 umol m^-3 of NO leaves NOx as NO2 unchanged; the mass sum is not.
+    no, no2 = sp["NO_normalised"].to_numpy(), sp["NO2_normalised"].to_numpy()
+    no_t, no2_t = no - 30.0061, no2 + 46.0055
+    np.testing.assert_allclose(no2_t + ratio * no_t, no2 + ratio * no, rtol=1e-12)
+    np.testing.assert_allclose((no2_t + no_t) - (no2 + no), 46.0055 - 30.0061)
+
+
+def test_nox_as_no2_columns_only_in_ug_m3():
+    from normet.analysis.chemistry import normalise_ox_invariant
+
+    rng = np.random.default_rng(1)
+    n = 96
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=n, freq="h"),
+            "O3": 20.0 + 5.0 * rng.random(n),
+            "NO2": 10.0 + 4.0 * rng.random(n),
+            "NO": 5.0 + 3.0 * rng.random(n),
+            "ws": rng.gamma(2, 2, n),
+            "t2m": rng.normal(10, 5, n),
+        }
+    )
+    res = normalise_ox_invariant(
+        df, covariates=["ws", "t2m"], unit="ppb", method="standard", n_samples=2, n_cores=1
+    )
+    assert not any(c.startswith("NOx_as_NO2") for c in res.species.columns)
+
+
 def test_conservation_max_err_is_roundoff_and_grows_when_perturbed(ox_deweather_result):
     """A consistent fit leaves round-off; perturbing a column raises it."""
     from normet.analysis.chemistry import ox_conservation_error

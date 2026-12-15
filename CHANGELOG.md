@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **`normalise_ox_invariant` reports NOx "as NO2" in µg m⁻³
+  (`NOx_as_NO2_observed`, `NOx_as_NO2_normalised`).** The `NOx_*` columns are
+  mass sums, NO + NO2. Titration turns 30 g of NO into 46 g of NO2, so a mass
+  sum is not the conserved quantity the method deweathers. It is also not the
+  NOx that UK AURN and the EEA publish: those report NO2 + NO × 46/30, which is
+  0.53 × NO higher (32-43 µg m⁻³ at a roadside site with 60-80 µg m⁻³ of NO). The new
+  columns are the molar total in NO2's mass. The existing columns are
+  unchanged, and `ppb` input, where the plain sum is already the molar total,
+  gets no new column.
 - **Tensor-product spline interactions for the world model
   (`met_interactions="tensor"`, and a candidate of `"auto"`).** The physical
   products exist only for a few column names, and only approximate a
