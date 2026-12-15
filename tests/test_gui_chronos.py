@@ -256,6 +256,43 @@ def test_scm_studio_ticks_the_most_similar(qapp, monkeypatch):
         w.close()
 
 
+def test_multiscale_is_disabled_on_chronos_like_rolling(chronos_win, qapp, monkeypatch):
+    """Multi-scale runs rolling normalisations, which need a fitted AutoML model.
+
+    With Y_inf present the button used to enable on chronos; running it made
+    compute_multiscale call rolling three times, each failure swallowed window by
+    window, and report "only 0 window(s) fit in the record". It is now gated like
+    rolling, direct calls say why, and the assistant refuses it.
+    """
+    from normet.gui import _chronos
+
+    w = chronos_win
+    w.results["normalise"] = pd.DataFrame({"normalised": [1.0, 2.0]})
+    w._sync_enabled()
+    assert not w.ms_button.isEnabled()
+    assert "chronos" in w.ms_button.toolTip().lower()
+
+    submitted, said = [], []
+    monkeypatch.setattr(w.runner, "submit", lambda *a, **k: submitted.append(a) or True)
+    monkeypatch.setattr(w, "notify", lambda text, **kw: said.append(text))
+    w._run_rolling()
+    w._run_multiscale()
+    assert submitted == []
+    assert len(said) == 2 and all("chronos" in text for text in said)
+
+    with pytest.raises(ValueError, match="not available on chronos"):
+        w.assistant.tools.rolling()
+    with pytest.raises(ValueError, match="not available on chronos"):
+        w.assistant.tools.multiscale()
+
+    w.backend_combo.setCurrentText("flaml")
+    w._sync_enabled()
+    assert w.ms_button.isEnabled()
+    w.backend_combo.setCurrentText(_chronos.BACKEND)
+    w._sync_enabled()
+    assert not w.ms_button.isEnabled()
+
+
 def test_the_assistant_reads_the_chronos_check(chronos_win):
     from normet.gui.assistant import chronos_reading
 

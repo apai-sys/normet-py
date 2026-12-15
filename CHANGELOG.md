@@ -7,6 +7,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **The window disables Multi-scale on Chronos, like Rolling, and `rolling`
+  refuses a `ChronosEstimator`.** Multi-scale runs three rolling
+  normalisations, which evaluate a fitted model's response surface; Chronos
+  has none. Once a Chronos normalisation existed the Multi-scale button became
+  enabled, every window failed on `ml_predict`'s "Unsupported model backend
+  'None'", the errors were swallowed per window and the tab reported "only 0
+  window(s) fit in the record" with no bands. The button is disabled with a
+  tooltip that says why, direct and assistant calls refuse with the reason,
+  and `rolling()` raises `ConfigError` for a `ChronosEstimator`.
 - **The Python fast normalisation track anchors its quadrature at rows
   averaged exactly over the pool (`n_anchors`, default 24).** The strata are
   cut on one reference row's response and every row is evaluated at the same

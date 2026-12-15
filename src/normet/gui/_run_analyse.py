@@ -1536,6 +1536,12 @@ class AnalyseRunMixin(QMainWindow):
     def _run_rolling(self) -> None:
         if not self._check_model():
             return
+        if self._is_chronos():
+            self.notify(
+                "Not available for chronos — rolling normalisation needs a fitted flaml or lightgbm model (Chronos reads the calendar off the target's own history).",
+                key="need-model",
+            )
+            return
         from normet import rolling
 
         self.runner.submit(
@@ -1625,6 +1631,12 @@ class AnalyseRunMixin(QMainWindow):
 
     def _run_multiscale(self) -> None:
         if not self._check_model():
+            return
+        if self._is_chronos():
+            self.notify(
+                "Not available for chronos — the multi-scale decomposition runs rolling normalisations, which need a fitted flaml or lightgbm model.",
+                key="need-model",
+            )
             return
         if "normalise" not in self.results:
             self.notify(

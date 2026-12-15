@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core.exceptions import ConfigError
 from ..model.train import build_model
 from ..utils import progress
 from ..utils._config import DEFAULT_SEED, resolve_config, resolve_workers
@@ -158,6 +159,14 @@ def rolling(
     df = df[df["date"].notna()].sort_values("date").reset_index(drop=True)
     if _cfg.target not in df.columns:
         raise ValueError(f"`df` does not contain the target column '{_cfg.target}'.")
+
+    if model is not None:
+        from ..foundation.estimator import ChronosEstimator
+
+        if isinstance(model, ChronosEstimator):
+            raise ConfigError(
+                "rolling is not available for the chronos backend: it normalises each window with a fitted model's response to the calendar variables, which Chronos reads off the target's own history instead. Use flaml or lightgbm."
+            )
 
     df_work = df.copy()
     if _cfg.target != "value":

@@ -88,6 +88,21 @@ def test_rolling_missing_value():
         rolling(df=df, target="nonexistent", covariates=["ws"])
 
 
+def test_rolling_refuses_chronos_explicitly(rolling_df):
+    from normet.core.exceptions import ConfigError
+    from normet.foundation.estimator import ChronosEstimator
+
+    est = ChronosEstimator(met_covariates=["ws", "wd"])
+    with pytest.raises(ConfigError, match="not available for the chronos backend"):
+        rolling(
+            df=rolling_df,
+            model=est,
+            covariates=["ws", "wd"],
+            window_days=10,
+            rolling_every=5,
+        )
+
+
 def test_rolling_window_too_large(rolling_df):
     # Span is 30 days, ask for 40 day window
     # pass model so it gets past model building

@@ -70,8 +70,11 @@ class TaskMixin(Qw.QMainWindow):
             )
         cfg(
             self.ms_button,
-            enabled=not busy and has_model and has_y_inf,
-            tool_tip=self._ms_button_tip
+            enabled=not busy and has_model and has_y_inf and not chronos,
+            tool_tip="Not available for chronos — the multi-scale decomposition runs rolling "
+            "normalisations, which need a fitted flaml or lightgbm model."
+            if chronos and has_model
+            else self._ms_button_tip
             if has_y_inf
             else "Run the normalisation first — it provides Y_∞, the full-record baseline.",
         )
