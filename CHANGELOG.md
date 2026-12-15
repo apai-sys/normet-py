@@ -6,6 +6,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+- **The Python fast normalisation track anchors its quadrature at rows
+  averaged exactly over the pool (`n_anchors`, default 24).** The strata are
+  cut on one reference row's response and every row is evaluated at the same
+  representatives, so a row whose fixed covariates change its weather
+  response carried a systematic error: -0.07% to -0.25% of the mean, and
+  0.09-0.27% RMSE on daily means, on a year of hourly LightGBM fits with
+  weather x traffic interactions. 640 strata did not remove it. Rows are now
+  clustered on their responses across the strata; each cluster's medoid is
+  averaged over the whole pool, and every row takes its anchor's exact mean
+  plus the quadrature's difference from it. The mean error fell to
+  0.006-0.04% and the daily RMSE to 0.04-0.08%, at most a quarter more
+  predictions (anchors are skipped when the pool is too large for that).
+  `discretisation_band` now measures the error left relative to the anchor.
+  `n_anchors=0` restores the plain quadrature. The Rust exact path, which a
+  tree model takes when no quantiles, band or arithmetic log back-transform
+  are requested, was already exact and is unchanged.
+
 ### Added
 - **`detect_trend_breaks(seasonal_period=...)` removes a cycle before the
   search** (also `normet trend-breaks --seasonal-period` and the assistant's

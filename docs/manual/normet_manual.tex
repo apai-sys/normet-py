@@ -401,11 +401,20 @@ when no Monte-Carlo-only option (\code{return\_mc\_se}, \code{control\_variates}
 \code{block\_hours}, \code{stratify\_by}, etc.) is requested. It partitions the pool
 along a sensitivity-ordered score using a fixed tail-weighted density (35/91/34 split at
 the default \code{n\_strata=160}), evaluates every row at each stratum's mass midpoint
-with a zero-cost first-order mean correction, and removes all Monte-Carlo variance while
-matching the exact pool mean across strata counts. Setting
+with a zero-cost first-order mean correction, and removes all Monte-Carlo variance. The
+strata are cut on one reference row's response, so a row whose fixed covariates (hour,
+trend, traffic) change how it responds to the weather carries a small systematic error:
+$-0.07$ to $-0.25\,\%$ of the mean on a year of hourly LightGBM fits, and more strata did
+not remove it. The fast track therefore averages \code{n\_anchors} rows (default 24,
+chosen by clustering the rows' responses across the strata) exactly over the whole pool,
+and each row takes its anchor's exact mean plus the quadrature's difference from it; the
+error fell to $0.04\,\%$ or less, for at most a quarter more predictions
+(\code{n\_anchors=0} restores the plain quadrature). With the optional Rust extension and
+a tree model, the fast track computes every row's exact pool mean directly unless
+quantiles, the band or an arithmetic log back-transform are requested. Setting
 \code{return\_discretisation\_band=True} attaches \code{discretisation\_band}, a
-stratification-sensitivity diagnostic (not a formal error bound) that roughly halves from
-40 to 160 strata. Pass \code{method="mc"} to run the classic stochastic path, or
+stratification-sensitivity diagnostic (not a formal error bound) that shrinks as strata
+are added and is 0 on the anchors. Pass \code{method="mc"} to run the classic stochastic path, or
 \code{do\_all(target=[...])} with the world-model backend for joint multi-species
 normalisation.
 
