@@ -16,7 +16,10 @@ from ..utils._config import DEFAULT_SEED
 from ..utils.prepare import add_date_variables, process_date
 from .normalise import (
     _CROSSFIT_DEFAULT_EMBARGO,
+    _extract_strata,
     _is_time_feature,
+    _parse_stratify_by,
+    _standardize_for_knn,
     crossfit_normalise,
     dml_normalise,
     normalise,
@@ -82,7 +85,11 @@ def _safe_theil_sen_per_year(series: pd.Series) -> float:
 
 
 def _conditional_support_metrics(
-    df: pd.DataFrame, pool: pd.DataFrame, cond_cols: Sequence[str], k: int
+    df: pd.DataFrame,
+    pool: pd.DataFrame,
+    cond_cols: Sequence[str],
+    k: int,
+    stratify_by: str | Sequence[str] | None = None,
 ) -> dict[str, float | bool | int]:
     cols = [
         c
@@ -103,23 +110,28 @@ def _conditional_support_metrics(
             "p95_knn_distance": float("nan"),
             "support_ok": False,
         }
-    p_mat = pool[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-    t_mat = df[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-    p_mean = np.nanmean(p_mat, axis=0)
-    p_std = np.where(np.isfinite(s := np.nanstd(p_mat, axis=0)) & (s > 1e-12), s, 1.0)
-    p_z = np.where(np.isfinite(p_mat), (p_mat - p_mean) / p_std, 0.0)
-    t_z = np.where(np.isfinite(t_mat), (t_mat - p_mean) / p_std, 0.0)
-    k_eff = max(1, min(int(k), n_pool))
-    t_eval = t_z[np.linspace(0, len(t_z) - 1, 2000, dtype=int)] if len(t_z) > 2000 else t_z
+    from scipy.spatial import cKDTree
 
-    p_sq = np.sum(p_z * p_z, axis=1)
-    kth = np.empty(len(t_eval), dtype=np.float64)
-    for start in range(0, len(t_eval), 256):
-        blk = t_eval[start : min(len(t_eval), start + 256)]
-        d2 = np.maximum(
-            0.0, np.sum(blk * blk, axis=1, keepdims=True) + p_sq[None, :] - 2.0 * (blk @ p_z.T)
-        )
-        kth[start : start + len(blk)] = np.sqrt(np.partition(d2, k_eff - 1, axis=1)[:, k_eff - 1])
+    target_z, pool_z = _standardize_for_knn(df, pool, cols)
+    strata = _parse_stratify_by(stratify_by)
+    target_groups = _extract_strata(df, strata, label="df") if strata else np.zeros(len(df))
+    pool_groups = _extract_strata(pool, strata, label="pool") if strata else np.zeros(n_pool)
+    kth = np.empty(len(df), dtype=float)
+    k_eff = min(int(k), n_pool)
+    fallback = False
+    for group in np.unique(target_groups):
+        target_mask = target_groups == group
+        candidates = pool_z[pool_groups == group] if strata else pool_z
+        if not len(candidates):
+            candidates = pool_z
+            fallback = True
+        width = min(int(k), len(candidates))
+        k_eff = min(k_eff, width)
+        kth[target_mask] = cKDTree(candidates).query(target_z[target_mask], k=[width])[0][:, 0]
+    complete = len(cols) == len(cond_cols) and bool(
+        np.isfinite(df[cols].to_numpy(dtype=float)).all()
+        and np.isfinite(pool[cols].to_numpy(dtype=float)).all()
+    )
     norm_d = kth / float(np.sqrt(len(cols)))
     p95_d = float(np.percentile(norm_d, 95.0))
     return {
@@ -129,7 +141,8 @@ def _conditional_support_metrics(
         "effective_pool_fraction": float(k_eff / max(1, n_pool)),
         "mean_knn_distance": float(np.mean(norm_d)),
         "p95_knn_distance": p95_d,
-        "support_ok": bool(p95_d <= 1.25 and k_eff >= 15),
+        "used_stratum_fallback": fallback,
+        "support_ok": bool(complete and not fallback and p95_d <= 1.25 and k_eff >= 15),
     }
 
 
@@ -141,6 +154,7 @@ def _ols_hac_inference(
     ridge_alpha: float = 1e-8,
     bandwidth: str = "andrews",
     maxlags: int | None = None,
+    segments: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
     n, p = X.shape
     if n <= p + 2:
@@ -167,7 +181,11 @@ def _ols_hac_inference(
         )
     meat = scores.T @ scores
     for lag in range(1, lags + 1):
-        gamma_l = scores[lag:].T @ scores[:-lag]
+        left, right = scores[lag:], scores[:-lag]
+        if segments is not None:
+            same = segments[lag:] == segments[:-lag]
+            left, right = left[same], right[same]
+        gamma_l = left.T @ right
         meat = meat + (1.0 - float(lag) / float(lags + 1)) * (gamma_l + gamma_l.T)
     cov = (float(n) / float(max(1, n - p))) * (inv_xtx @ meat @ inv_xtx)
     return beta, np.sqrt(np.maximum(np.diag(cov), 0.0)), resid, int(lags)
@@ -220,6 +238,7 @@ class PathConditionalResult:
     model: Any = None
     trend_mediated_per_year: float | None = None
     mediation_audit: ThermalMediationAudit | None = None
+    full_reference_support: dict[str, float | bool | int] | None = None
 
     def to_normet_frame(self, estimand: str = "dispersion") -> pd.DataFrame:
         """Return standard ``observed/normalised`` frame for ``dispersion``/``full``/``mediated``."""
@@ -263,7 +282,7 @@ class PathConditionalResult:
             f"  Thermal vars conditioned  : {', '.join(self.thermal_vars)}",
         ]
         if self.activity_vars:
-            lines.append(f"  Front-door mediators fixed: {', '.join(self.activity_vars)}")
+            lines.append(f"  Activity covariates fixed: {', '.join(self.activity_vars)}")
         tr_line = f"  Annual trends (Theil-Sen) : observed={self.trend_observed_per_year:+.4g}/yr, Estimand A (disp-only)={self.trend_dispersion_per_year:+.4g}/yr"
         if self.trend_mediated_per_year is not None and np.isfinite(self.trend_mediated_per_year):
             tr_line += f", Estimand C (mediated)={self.trend_mediated_per_year:+.4g}/yr"
@@ -279,6 +298,10 @@ class PathConditionalResult:
             f"pool_frac={float(self.conditional_support.get('effective_pool_fraction', float('nan'))):.3f}, "
             f"p95_std_dist={float(self.conditional_support.get('p95_knn_distance', float('nan'))):.2f}"
         )
+        if self.full_reference_support is not None:
+            lines.append(
+                f"  Full reference support    : k={self.full_reference_support['k']}, p95_std_dist={self.full_reference_support['p95_knn_distance']:.2f}"
+            )
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
         return "\n".join(lines)
@@ -364,8 +387,19 @@ def normalise_path_conditional(
             raise ConfigError(f"`conditional_k` must be >= 1, got {conditional_k!r}.")
         k_eff = min(int(conditional_k), max(1, n_pool))
 
-    sup = _conditional_support_metrics(work, pool, therm_list, k_eff)
     need_full = bool(compute_full_reference or decouple_direct_thermal)
+
+    def matching_columns(resampled: Sequence[str]) -> list[str]:
+        return [c for c in all_covariates if c not in resampled and not _is_time_feature(c)]
+
+    sup = _conditional_support_metrics(work, pool, matching_columns(disp_list), k_eff, stratify_by)
+    full_sup = (
+        _conditional_support_metrics(
+            work, pool, matching_columns([*disp_list, *therm_list]), k_eff, stratify_by
+        )
+        if need_full and act_list
+        else None
+    )
     fitted_model = model
 
     if method == "standard":
@@ -605,7 +639,11 @@ def normalise_path_conditional(
     warn_list: list[str] = []
     if not bool(sup["support_ok"]):
         warn_list.append(
-            f"Thin conditional support in thermal_vars (k={sup['k']}, p95_std_dist={float(sup['p95_knn_distance']):.2f}); consider increasing pool span or adjusting conditional_k."
+            f"Thin conditional support for Estimand A (k={sup['k']}, p95_std_dist={float(sup['p95_knn_distance']):.2f}); consider increasing pool span or adjusting conditional_k."
+        )
+    if full_sup is not None and not full_sup["support_ok"]:
+        warn_list.append(
+            "Thin conditional support for the activity-conditioned full reference (Estimand B)."
         )
     if therm_var_share is not None and np.isfinite(therm_var_share) and therm_var_share > 0.15:
         warn_list.append(
@@ -625,6 +663,7 @@ def normalise_path_conditional(
         trend_divergence_per_year=trend_div,
         thermal_variance_share=therm_var_share,
         conditional_support=sup,
+        full_reference_support=full_sup,
         warnings=warn_list,
         model=fitted_model,
         trend_mediated_per_year=trend_mediated,
@@ -796,14 +835,23 @@ def _evaluate_switch_rdd(
     t_sec = dates.to_numpy(dtype="datetime64[ns]").astype(np.int64).astype(np.float64) / 1e9
     w_sec = float(window_days) * 86400.0
     keep_idx, run_parts, post_parts = [], [], []
+    centers = set()
     for raw_d in switch_dates:
         ts = pd.Timestamp(raw_d)
         if dates.tz is not None and ts.tz is None:
             ts = ts.tz_localize(dates.tz)
         elif dates.tz is None and ts.tz is not None:
             ts = ts.tz_localize(None)
-        diff = t_sec - float(ts.value) / 1e9
-        idx = np.flatnonzero(np.abs(diff) <= w_sec)
+        centers.add(float(ts.value) / 1e9)
+    centers_sorted = sorted(centers)
+    for j, center in enumerate(centers_sorted):
+        diff = t_sec - center
+        keep = np.abs(diff) <= w_sec
+        if j > 0:
+            keep &= t_sec > 0.5 * (centers_sorted[j - 1] + center)
+        if j + 1 < len(centers_sorted):
+            keep &= t_sec <= 0.5 * (center + centers_sorted[j + 1])
+        idx = np.flatnonzero(keep)
         if idx.size >= 10:
             post = (diff[idx] >= 0.0).astype(np.float64)
             if float(post.sum()) >= 3 and float((1.0 - post).sum()) >= 3:
@@ -825,6 +873,8 @@ def _evaluate_switch_rdd(
         run_d * post_arr,
         t_c[all_idx] - float(np.mean(t_c[all_idx])),
     ]
+    segments = np.repeat(np.arange(len(keep_idx)), [len(idx) for idx in keep_idx])
+    parts.extend((segments == j).astype(float) for j in range(1, len(keep_idx)))
     if Z_nuis.shape[1] > 0:
         parts.append(Z_nuis[all_idx])
     X_rdd = np.column_stack(parts)
@@ -835,6 +885,7 @@ def _evaluate_switch_rdd(
             ridge_mask=np.arange(X_rdd.shape[1]) >= 4,
             ridge_alpha=1e-4,
             bandwidth=hac_bandwidth,
+            segments=segments,
         )
     except DataError:
         return None, None, None
@@ -844,6 +895,35 @@ def _evaluate_switch_rdd(
     from scipy import stats as sp_stats
 
     return jump, se_j, float(2.0 * sp_stats.norm.sf(abs(jump / se_j)))
+
+
+def _searched_kink_p_value(z_selected: float, z_grid: Sequence[float] | None) -> float:
+    """Two-sided p-value of a hinge whose threshold was chosen from a candidate grid.
+
+    With one fixed threshold this is the usual normal p-value. With a searched
+    threshold the statistic is (at most) the supremum of ``|Z(theta)|`` over the
+    grid, a smooth process under "no kink", so the nominal p-value is too small.
+    Two valid upper bounds on ``P(sup |Z| > u)`` are combined (both bound the same
+    tail, so their minimum is still a valid p-value): Bonferroni over the grid,
+    and Davies (1987, Biometrika 74:33) for a chi-square(1) process,
+    ``2 Phi(-u) + V exp(-u^2 / 2) / sqrt(2 pi)``, with ``V`` the total variation
+    of ``|Z|`` along the grid. Davies uses the correlation between neighbouring
+    thresholds that Bonferroni ignores, and is much the tighter on fine grids.
+    """
+    from scipy import stats as sp_stats
+
+    u = abs(float(z_selected))
+    p_point = float(2.0 * sp_stats.norm.sf(u))
+    if z_grid is None or len(z_grid) <= 1:
+        return p_point
+    z_abs = np.abs(np.asarray(z_grid, dtype=float))
+    z_abs = z_abs[np.isfinite(z_abs)]
+    bonferroni = min(1.0, p_point * len(z_grid))
+    if z_abs.size < 2:
+        return bonferroni
+    variation = float(np.sum(np.abs(np.diff(z_abs))))
+    davies = p_point + variation * float(np.exp(-0.5 * u * u)) / float(np.sqrt(2.0 * np.pi))
+    return float(min(bonferroni, davies, 1.0))
 
 
 def audit_thermal_mediation(
@@ -920,6 +1000,17 @@ def audit_thermal_mediation(
         X_full = np.column_stack(parts)
         return X_full, np.arange(X_full.shape[1]) >= n_core, warm_idx
 
+    def _hdd_z(t0: float) -> float:
+        X_g, rmask_g, _ = _design(t0)
+        try:
+            b_g, se_g, _, _ = _ols_hac_inference(
+                X_g, y, ridge_mask=rmask_g, ridge_alpha=1e-6, bandwidth=hac_bandwidth
+            )
+        except DataError:
+            return float("nan")
+        h = 2 if smooth_degree == 1 else 3
+        return float(b_g[h] / se_g[h]) if se_g[h] > 1e-12 else 0.0
+
     profile_rows, best_rss, best_t0 = [], float("inf"), float(cand_grid[0])
     for t0 in cand_grid:
         X_try, rmask_try, _ = _design(float(t0))
@@ -941,7 +1032,18 @@ def audit_thermal_mediation(
     smooth_slope, smooth_se = float(beta[1]), float(se[1])
     kink_slope, kink_se = float(beta[hdd_idx]), float(se[hdd_idx])
     kink_z = float(kink_slope / kink_se) if kink_se > 1e-12 else 0.0
-    kink_p = float(2.0 * sp_stats.norm.sf(abs(kink_z)))
+    kink_p = _searched_kink_p_value(
+        kink_z, [_hdd_z(float(t0)) for t0 in cand_grid] if len(cand_grid) > 1 else None
+    )
+
+    # A smooth quadratic and a linear response with one hinge have the same
+    # dimension. Check whether observable curvature explains the apparent kink.
+    smooth_explains = False
+    if smooth_degree == 1:
+        smooth_design = X_best.copy()
+        smooth_design[:, hdd_idx] = (t_c - best_t0) ** 2
+        smooth_coef = np.linalg.lstsq(smooth_design, y, rcond=None)[0]
+        smooth_explains = float(np.sum((y - smooth_design @ smooth_coef) ** 2)) <= best_rss
 
     warm_base_out = warm_slope_out = warm_se_out = warm_p_out = None
     if include_warm_kink and warm_idx is not None:
@@ -983,7 +1085,9 @@ def audit_thermal_mediation(
         and warm_p_out < 0.05
         and (warm_slope_out or 0.0) > 0.0
     )
-    hdd_sig = bool(np.isfinite(kink_p) and kink_p < 0.05 and kink_slope > 0.0)
+    hdd_sig = bool(
+        np.isfinite(kink_p) and kink_p < 0.05 and kink_slope > 0.0 and not smooth_explains
+    )
     rdd_sig = bool(
         rdd_p is not None and np.isfinite(rdd_p) and rdd_p < 0.05 and (rdd_jump or 0.0) > 0.0
     )
@@ -994,9 +1098,13 @@ def audit_thermal_mediation(
     )
 
     warn_list: list[str] = []
+    if smooth_explains and kink_p < 0.05:
+        warn_list.append(
+            "A smooth quadratic fits at least as well as the linear heating kink; the HDD test is sensitive to curvature."
+        )
     if risk in ("high", "moderate"):
         warn_list.append(
-            f"Significant non-smooth thermal kink detected (risk={risk}): full temperature normalisation will partially absorb temperature-driven emissions (T -> E -> Y). Use normalise_path_conditional() for Estimand A or fix an explicit activity mediator."
+            f"Significant non-smooth thermal kink detected (risk={risk}): the association is compatible with heating emissions or a misspecified smooth response. Use normalise_path_conditional() for Estimand A or fix an explicit activity mediator."
         )
     if float(np.mean(t_c < best_t0)) < 0.10 or float(np.mean(t_c >= best_t0)) < 0.10:
         warn_list.append(
@@ -1163,6 +1271,8 @@ def normalise_tracer_ratio(
     ratio[valid_ratio] = y_exc[valid_ratio] / tr_exc[valid_ratio]
     masked_frac = float(1.0 - np.mean(valid_ratio))
 
+    if set(chem_vars or ()) & set(dispersion_vars or ()):
+        raise ConfigError("chem_vars and dispersion_vars must be disjoint.")
     ratio_adj = ratio.copy()
     if chem_vars and (
         use_chem := [
@@ -1244,6 +1354,10 @@ def normalise_tracer_ratio(
                 disp_wrf = float(1.0 - disp_r2_norm / disp_r2_obs)
 
     warn_list: list[str] = []
+    if chem_vars:
+        warn_list.append(
+            "Chemical adjustment removes associations with the selected variables, including emission changes correlated with them."
+        )
     if masked_frac > 0.30:
         warn_list.append(
             f"{100.0 * masked_frac:.1f}% of rows were masked due to low tracer excess (< {floor_val:.4g}); check tracer background or lower `min_tracer_excess`."

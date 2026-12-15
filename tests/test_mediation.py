@@ -146,7 +146,7 @@ class TestThermalMediationAudit:
         assert "Heating kink" in res.summary()
         assert res.to_dict()["over_adjustment_risk"] == "high"
 
-        # On raw additive scale, the kink is still strongly detected as high risk.
+        # On the raw scale the hinge is significant, but smooth curvature fits better.
         res_raw = audit_thermal_mediation(
             df,
             target="value",
@@ -156,7 +156,8 @@ class TestThermalMediationAudit:
         )
         assert res_raw.heating_kink_slope > 1.0
         assert res_raw.heating_kink_p_value < 0.01
-        assert res_raw.over_adjustment_risk == "high"
+        assert res_raw.over_adjustment_risk == "low"
+        assert any("smooth quadratic" in warning for warning in res_raw.warnings)
 
     def test_low_risk_when_temperature_effect_is_purely_smooth(self) -> None:
         df = _make_heating_box_data(heating_gamma=0.0, direct_temp_slope=0.6, seed=11)
@@ -410,3 +411,39 @@ def test_a_per_year_trend_needs_a_time_axis():
     dated = pd.Series(y, index=pd.date_range("2020-01-01", periods=40, freq="D"))
     assert _safe_theil_sen_per_year(dated) == pytest.approx(365.25)
     assert np.isnan(_safe_theil_sen_per_year(pd.Series(y)))
+
+
+def test_support_uses_held_activity_and_within_stratum_pool() -> None:
+    from normet.analysis.mediation import _conditional_support_metrics
+
+    target = pd.DataFrame({"t2m": 10.0, "activity": 100.0, "site": ["a"] * 20})
+    pool = target.assign(activity=np.tile([0.0, 1.0], 10))
+    support = _conditional_support_metrics(target, pool, ["t2m", "activity"], 20)
+    assert not support["support_ok"]
+    assert support["p95_knn_distance"] > 1.25
+    pool["site"] = ["a"] * 3 + ["b"] * 17
+    support = _conditional_support_metrics(target, pool, ["t2m"], 20, "site")
+    assert support["k"] == 3 and not support["support_ok"]
+
+
+def test_grid_selection_adjusts_p_and_checks_smooth_curvature() -> None:
+    rng = np.random.default_rng(5301)
+    t = rng.uniform(4, 28, 220)
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=len(t)),
+            "t2m": t,
+            "value": 20 + 0.5 * t + rng.normal(size=t.size),
+        }
+    )
+    scan = audit_thermal_mediation(frame)
+    fixed = audit_thermal_mediation(frame, heating_base_c=scan.heating_base_c)
+    # The searched threshold pays for the search: never below the fixed-threshold
+    # p-value, never above Bonferroni over the grid (Davies is usually tighter).
+    assert fixed.heating_kink_p_value <= scan.heating_kink_p_value
+    assert (
+        scan.heating_kink_p_value
+        <= min(1.0, len(scan.profile_curve) * fixed.heating_kink_p_value) + 1e-12
+    )
+    frame["value"] = 20 + 0.05 * (t - 16) ** 2 + rng.normal(0, 0.1, t.size)
+    assert audit_thermal_mediation(frame, heating_base_c=16).over_adjustment_risk == "low"
