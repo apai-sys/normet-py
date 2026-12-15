@@ -70,6 +70,8 @@ def ml_predict(
             raise ValueError("`newdata` has no columns to predict on.") from e
         X = newdata
     else:
+        if newdata.shape[1] == 0:
+            raise ValueError("`newdata` has no columns to predict on.")
         use_cols = [c for c in feature_cols if c in newdata.columns]
         if len(use_cols) != len(feature_cols):
             missing = [c for c in feature_cols if c not in newdata.columns]
@@ -87,8 +89,6 @@ def ml_predict(
                     "conditional mean.",
                     missing,
                 )
-        if newdata.shape[1] == 0:
-            raise ValueError("`newdata` has no columns to predict on.")
         if not use_cols:
             raise ValueError("No model features found in `newdata`.")
         X = newdata.loc[:, use_cols]

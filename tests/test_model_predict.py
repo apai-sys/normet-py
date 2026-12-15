@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from normet.core.exceptions import DataError
 from normet.model.predict import ml_predict
 
 
@@ -102,8 +103,10 @@ class TestMlPredict:
         # the frame's columns instead: an AutoML backend would fill the
         # named features with zeros.
         model = _NoFeatureModel()
-        with pytest.raises(ValueError, match="No model features"):
+        with pytest.raises(DataError, match=r"lacks model feature\(s\) \['a', 'b'\]"):
             ml_predict(model, pd.DataFrame({"x": [1.0, 2.0]}))
+        with pytest.raises(ValueError, match="No model features"):
+            ml_predict(model, pd.DataFrame({"x": [1.0, 2.0]}), strict_features=False)
 
     def test_empty_newdata_columns(self) -> None:
         model = _StubModel(["a"])
@@ -126,10 +129,12 @@ class TestMlPredict:
         assert np.allclose(result, 1.0)
 
     def test_subset_features_available(self) -> None:
-        """Some features present, some missing — predict with the intersection."""
+        """Some features missing: refused by default, the intersection only when asked."""
         model = _StubModel(["a", "b", "c"])
         df = pd.DataFrame({"a": [1.0], "b": [2.0]})  # 'c' missing
-        result = ml_predict(model, df)
+        with pytest.raises(DataError, match="'c'"):
+            ml_predict(model, df)
+        result = ml_predict(model, df, strict_features=False)
         assert result.shape == (1,)
 
     def test_chunk_size_zero(self) -> None:
