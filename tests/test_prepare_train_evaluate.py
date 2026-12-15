@@ -476,6 +476,47 @@ def test_ml_predict_dask_forwards_strict_features() -> None:
         ).compute()
 
 
+def test_ml_predict_refuses_a_missing_feature_by_default() -> None:
+    df = _make_hourly_df(24)
+    model = _SimpleLinearModel(["ws", "temp"], np.array([1.0, 0.5]))
+
+    with pytest.raises(DataError, match=r"lacks model feature\(s\) \['temp'\]"):
+        ml_predict(model, df.drop(columns=["temp"]))
+
+
+def test_lightgbm_without_a_feature_refuses_unless_told_and_then_reads_it_as_zero(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The wrapper reindexes to its features and maps non-finite values to 0 (no
+    # native_nan), so an absent column used to predict as if it were 0 in every row.
+    df = _make_hourly_df(240)
+    covs = ["ws", "temp"]
+    model = train_lgb(
+        df,
+        target="value",
+        covariates=covs,
+        model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 40},
+        seed=3,
+        n_cores=1,
+    )
+    with pytest.raises(DataError, match="temp"):
+        ml_predict(model, df.drop(columns=["temp"]))
+
+    with caplog.at_level(logging.WARNING, logger="normet"):
+        loose = ml_predict(model, df.drop(columns=["temp"]), strict_features=False)
+    assert "not the model's conditional mean" in caplog.text
+    assert np.allclose(loose, ml_predict(model, df.assign(temp=0.0)))
+    assert not np.allclose(loose, ml_predict(model, df))
+
+
+def test_ml_predict_dask_refuses_a_missing_feature_by_default() -> None:
+    dd = pytest.importorskip("dask.dataframe")
+    df = _make_hourly_df(24)
+    model = _SimpleLinearModel(["ws", "temp"], np.array([1.0, 0.5]))
+    with pytest.raises(DataError):
+        ml_predict_dask(model, dd.from_pandas(df.drop(columns=["temp"]), npartitions=2)).compute()
+
+
 def test_lgb_backend_categoricals_objectives_deterministic_warning_and_weights(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
