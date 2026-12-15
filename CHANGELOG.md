@@ -947,6 +947,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   0.96 s -> 0.55 s, all with identical output.
 
 ### Changed
+- **`ml_predict` refuses `newdata` that lacks a model feature
+  (`strict_features=True` is now the default, also in `ml_predict_dask`).** It used
+  to log a warning and pass the other columns on. The LightGBM wrapper then
+  reindexed to its features and read the absent column as 0 in every row, unless
+  the model was trained with `native_nan`. On synthetic hourly data (noise SD 3)
+  dropping wind speed moved the mean prediction by +16, temperature by -8 and
+  hour by -6. FLAML raised a bare `KeyError`. The `DataError` now names the
+  missing and the expected columns. `strict_features=False` keeps the old
+  behaviour, with a warning that says what those predictions are.
 - **`build_footprint_matrix` and physics trajectory features add the footprint
   outside every region** (`other`, or `traj_footprint_other` and its horizon
   bands). Emissions from the rest of the domain still reach the receptor. Their
