@@ -16,6 +16,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   window(s) fit in the record" with no bands. The button is disabled with a
   tooltip that says why, direct and assistant calls refuse with the reason,
   and `rolling()` raises `ConfigError` for a `ChronosEstimator`.
+- **The manuals and guides no longer say Chronos disables partial dependence.**
+  Chronos has a future-only in-context PDP (`chronos_pdp`, also dispatched by
+  `pdp` / `nm.pdp` when the model is a `ChronosEstimator`), varying
+  meteorological covariates over a grid at selected anchors with the context
+  observed and reporting the median forecast with its native quantile
+  envelope. Both manuals describe that path in the theory and GUI chapters,
+  the run-button table and troubleshooting; `docs/guide/workflow.md` and
+  `examples_foundation.md` stop listing `pdp` among the steps with no Chronos
+  equivalent (only emission decomposition, rolling and multi-scale lack one).
 - **The Python fast normalisation track anchors its quadrature at rows
   averaged exactly over the pool (`n_anchors`, default 24).** The strata are
   cut on one reference row's response and every row is evaluated at the same

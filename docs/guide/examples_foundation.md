@@ -309,6 +309,18 @@ refused rather than served. And no attribution method fixes it: integrated
 gradients over the covariate channel would faithfully report near-zero for the
 calendar inputs, because near-zero is the truth about how the model uses them.
 
+## Partial dependence
+
+`nm.pdp(df, est, var_list=["t2m", "blh"], grid_points=25, target="PM2.5")`
+dispatches a `ChronosEstimator` to `nm.chronos_pdp`: a future-only in-context
+curve. At each of up to `n_anchors` anchor windows (8 by default) it sets the
+forecast block's chosen meteorological covariate to each grid value, leaves the
+context observed, and averages the median forecast over anchors and horizon
+(`pdp_mean`). The band is the mean 10th-90th native quantile envelope
+(`pdp_lower`, `pdp_upper`), not a spread over training rows. Only
+meteorological covariates can be varied; the calendar is read from the target's
+own history. The CLI exposes the same call as `normet chronos-pdp`.
+
 ## Grouping sites by how they behave
 
 `embed_multisite` reads each site's series through the encoder and returns the
@@ -479,7 +491,10 @@ data; the package supplies the path, not the promise.
 
 ## Limits
 
-`rolling` and `pdp` have no Chronos equivalent — they are defined
-in terms of a fitted model's response surface, and there is no fitted model
-here. `decompose(method="meteorology")` does (see above). Use the AutoML
-backends for the rest.
+`rolling` (and the multi-scale decomposition built on it) has no Chronos
+equivalent — it is defined in terms of a fitted model's response surface, and
+there is no fitted model here. `decompose(method="meteorology")` and partial
+dependence do: the latter is `nm.chronos_pdp` (or `nm.pdp` on a
+`ChronosEstimator`), a future-only in-context curve over meteorological
+covariates with native quantile envelopes. Use the AutoML backends for the
+rest.

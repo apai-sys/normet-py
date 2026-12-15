@@ -522,6 +522,12 @@ $\sum_i I_{ii} + \sum_{i<j} I_{ij} = \text{met\_explained}$。不需要额外的
 的是模型，不是大气；相关的预测变量（比如温度和边界层高度）一次只动一个，会走到记录里可能
 从没出现过的组合。
 
+在 Chronos 后端上，部分依赖走零样本上下文内路径（\code{chronos\_pdp}）：在选定锚点窗口的
+预报区块上，把每个气象协变量逐个在一至九十九百分位的网格上取值，上下文保持观测值。只能改变
+气象协变量，因为日历从目标自身的历史中读出。\code{pdp\_mean} 是各锚点、各预报时刻的中位数
+预报的平均；带是原生分位包络（10\,\% 到 90\,\%，\code{pdp\_lower} 与 \code{pdp\_upper}）
+下界和上界的平均，而不是拟合模型上训练行的离散度。
+
 \section{用 Chronos 零样本去气象化}\label{sec:chronos}
 Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经训练：气象走模型的协变量
 通道，天气则照方程~\eqref{eq:norm} 原样通过重采样边缘化。历史短到不足以训练、刚投运的
@@ -552,8 +558,10 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
         重要性。取而代之的是打乱未来的天气，量预测中位数偏移多少。若低于预测值的约
         1\,\%，说明模型在读目标自身的历史、不理天气，它给的“归一化”序列没有意义。
 \end{itemize}
-气象分解有零样本路径。排放分解、滚动归一化和部分依赖没有：它们定义在已拟合模型对日历变量
-的响应上，而 Chronos 是从目标自身的历史里读出这些的。
+气象分解和部分依赖有零样本路径：分解可用 \code{deweather} 或 ICN，部分依赖在选定锚点上
+按网格改动气象协变量（第~\ref{sec:pdptheory}~节）。排放分解和滚动归一化没有（建立在其上
+的多尺度分解也没有）：它们定义在已拟合模型对日历变量的响应上，而 Chronos 是从目标自身的
+历史里读出这些的。
 
 \subsection{上下文内归一化}\label{sec:icntheory}
 逐行重采样气象，等于要求模型从一个历史里从未出现过的气象序列出发做预报——对一个靠上下文
@@ -1090,7 +1098,7 @@ PDP      & 每个变量一幅部分依赖图 & 计算 PDP \\
 多尺度分解            & 一个 AutoML 模型，一次归一化 & \code{rolling} $\times 3$ \\
 趋势分析              & 一个 AutoML 模型（有分解时检验分解的序列） & \code{trend}（1 段）/\code{detect\_trend\_breaks}（更多） \\
 查找事件              & 一个模型（给分量打分时须有分解） & \code{anomaly\_scores}、\code{detect\_events} \\
-计算 PDP              & 一个 AutoML 模型，至少勾选一个变量 & \code{pdp} \\
+计算 PDP              & 一个模型，至少勾选一个变量 & \code{pdp}；Chronos 上为 \code{chronos\_pdp} \\
 不确定度分解          & 一个 AutoML 模型 & \code{decompose\_uncertainty} \\
 \bottomrule
 \end{tabular}
@@ -1284,8 +1292,9 @@ $\sqrt{\pi/2}\cdot\mathrm{MAE}$）。表下一行说明这个分布带有没有�
 权重不动（需要 \code{peft}）；\emph{full} 更新全部 1.19 亿个参数，更容易在单个站点上过拟合。
 \emph{基础检查点}指定起点（默认 \code{amazon/chronos-2}，因为 Chronos-3 没有 \code{fit}）。
 \emph{步数}设优化器步数（300）。微调后的权重在本次会话里替换原模型；重新归一化才会用上
-它们，重新载入 Chronos 即可恢复。Chronos 后端上，滚动、部分依赖和排放分解被禁用，建在
-滚动之上的多尺度分解也不适用（第~\ref{sec:chronos}~节）。
+它们，重新载入 Chronos 即可恢复。Chronos 后端上，排放分解和滚动归一化被禁用，建在滚动
+之上的多尺度分解也不适用（第~\ref{sec:chronos}~节）。部分依赖仍可用它的零样本上下文内
+路径，只改变气象协变量（第~\ref{ch:pdp}章）。
 
 \emph{Chronos 模式}决定“运行归一化”按钮跑什么：\code{deweather}（原来的零样本边缘化）或
 \code{icn}（上下文内归一化，第~\ref{sec:icntheory}~节）。选 \code{icn} 时，本页多出
@@ -1524,7 +1533,9 @@ $\sigma = 2.60$），其次是季节内（1.06）和慢频带（0.88）。}{fig:
 在这两组之间切换；\emph{网格点数}（50）管曲线画多细。每幅子图画出曲线（\code{pdp\_mean}）
 和 $\pm$ \code{pdp\_std} 的带，即该取值下各训练行预测值的离散度（第~\ref{sec:pdptheory}~节）。
 底部短刻度是该变量在训练数据里的十分位数：刻度稀的地方——曲线两头——数据少。只取少数几个
-整数值的变量（小时、星期几）画成阶梯，每个取值一个点。
+整数值的变量（小时、星期几）画成阶梯，每个取值一个点。Chronos 后端上这一页用
+\code{chronos\_pdp}，只对气象变量计算，带改为 10--90\,\% 原生分位包络
+（\code{pdp\_lower}--\code{pdp\_upper}），而不是 $\pm$ \code{pdp\_std}。
 
 \screenshot{ui_pdp.png}{MY1 模型的部分依赖：\NOtwo{} 随风速增大而下降，随边界层从最浅处
 加深而下降，在约 20\,$^\circ$C 以上上升，并跟随交通的一天——05:00 前低，07:00 到 17:00
@@ -2259,7 +2270,9 @@ Chronos 权重                 & Hugging Face 缓存 \\
         档案，它属于 \code{data} 扩展：\code{pip install "normet[data]"}。安装包已包含它。
   \item[多尺度提示先运行归一化] 它要与归一化序列求差。
   \item[某个多尺度频带被跳过] 它的宽度使记录上的窗口少于两个；请调小。
-  \item[滚动和 PDP 被禁用] 它们需要 AutoML 模型；Chronos 后端没有可供改变的响应面。
+  \item[滚动和多尺度被禁用] 它们需要 AutoML 模型；Chronos 后端没有可供改变的响应面。
+  \item[Chronos PDP 要求勾选气象变量] 它的上下文内路径只改变气象协变量；日历从目标自身的
+        历史中读出。
   \item[Chronos 呈灰色] 安装 \code{normet[foundation]}（微调还需 \code{normet[finetune]}）。
   \item[Chronos 的评估结论为红色] 打乱天气几乎不改变它的预测：它在做自回归。检查气象列，
         或改用 AutoML 后端。

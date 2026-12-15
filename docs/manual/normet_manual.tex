@@ -644,6 +644,16 @@ that value and the predictions are averaged. \code{pdp\_mean} is that average an
 the atmosphere; correlated predictors (temperature and boundary-layer height, say) are
 varied one at a time, into combinations the record may never contain.
 
+On the Chronos backend, partial dependence takes a zero-shot in-context path
+(\code{chronos\_pdp}): each meteorological covariate is varied over its 1st--99th
+percentile grid on the forecast block of the selected anchor windows (six in the
+window; eight by default in the library), leaving the context observed. Only
+meteorological covariates can be varied, since the calendar is read off the target's own
+history. \code{pdp\_mean} is the mean, over anchors and the forecast horizon, of the
+median forecast; the band is the mean lower-to-upper native quantile envelope (10 and
+90\,\%, \code{pdp\_lower} and \code{pdp\_upper}), not the spread of training rows about
+a fitted model.
+
 \section{Zero-shot de-weathering with Chronos}\label{sec:chronos}
 Chronos is a pretrained time-series foundation model. \nm{} uses it without training:
 the meteorology enters through the model's covariate channel, and the weather is
@@ -685,10 +695,12 @@ decide whether it is the right tool:
         the prediction the model is reading the target's own history and ignoring the
         weather, and a ``normalised'' series from it means nothing.
 \end{itemize}
-The meteorological decomposition has a zero-shot path. The emission decomposition, the
-rolling normalisation and partial dependence do not: they are defined on a fitted
-model's response to the calendar variables, which Chronos reads off the target's own
-history instead.
+The meteorological decomposition and partial dependence have zero-shot paths: the
+decomposition works with \code{deweather} or ICN, and partial dependence varies
+meteorological covariates over a grid at selected anchors (Section~\ref{sec:pdptheory}).
+The emission decomposition and the rolling normalisation do not (nor the multi-scale
+decomposition built on rolling): they are defined on a fitted model's response to the
+calendar variables, which Chronos reads off the target's own history instead.
 
 \subsection{In-context normalisation}\label{sec:icntheory}
 Resampling the weather for one row at a time asks the model to forecast from a
@@ -1418,7 +1430,7 @@ Run rolling normalisation & an AutoML model      & \code{rolling} \\
 Multi-scale decomposition & an AutoML model, a normalisation & \code{rolling} $\times 3$ \\
 Trend analysis      & an AutoML model (a decomposition, where it tests one) & \code{trend} (1 segment), \code{detect\_trend\_breaks} (more) \\
 Find events         & a model (a decomposition, where it scores a part) & \code{anomaly\_scores}, \code{detect\_events} \\
-Compute PDP           & an AutoML model, one variable ticked & \code{pdp} \\
+Compute PDP           & a model, one variable ticked & \code{pdp}; \code{chronos\_pdp} on Chronos \\
 Uncertainty decomposition & an AutoML model & \code{decompose\_uncertainty} \\
 \bottomrule
 \end{tabular}
@@ -1667,9 +1679,10 @@ more easily. \emph{Base checkpoint} names the checkpoint it starts from (default
 \code{amazon/chronos-2}, because Chronos-3 has no \code{fit}). \emph{Steps} sets the
 optimiser steps (300). The tuned weights replace the model for the session; normalise
 again to use them, or load Chronos again to go back.
-On the Chronos backend, rolling, partial dependence and the emission decomposition
-are disabled, and the multi-scale decomposition, built on rolling, does not apply
-(Section~\ref{sec:chronos}).
+On the Chronos backend, the emission decomposition and the rolling normalisation are
+disabled, and the multi-scale decomposition, built on rolling, does not apply
+(Section~\ref{sec:chronos}). Partial dependence stays available through its zero-shot
+in-context path and varies meteorological covariates only (Chapter~\ref{ch:pdp}).
 
 \emph{Chronos mode} chooses what the Normalise button runs: \code{deweather} (the
 original zero-shot marginalisation) or \code{icn} (in-context normalisation,
@@ -2011,7 +2024,10 @@ the first four ticked. \emph{Time variables} and \emph{Met only} toggle those gr
 across the training rows at that value (Section~\ref{sec:pdptheory}). The short ticks
 along the bottom are the variable's deciles in the training data: where they are far
 apart --- a curve's ends --- the data are few. A variable of a few whole values (the hour,
-the weekday) is drawn as steps, a point on each value.
+the weekday) is drawn as steps, a point on each value. On the Chronos backend the tab
+uses \code{chronos\_pdp} over meteorological variables only, and the band is the 10--90\,\%
+native quantile envelope (\code{pdp\_lower}--\code{pdp\_upper}) in place of
+$\pm$ \code{pdp\_std}.
 
 \screenshot{ui_pdp.png}{Partial dependence of the MY1 model: \NOtwo{} falls as wind
 speed rises and as the boundary layer deepens from its shallowest, rises above about
@@ -2907,8 +2923,11 @@ text size and the report's language are kept in the settings store with the rest
         normalised series.
   \item[A multi-scale band was skipped] Its width leaves fewer than two windows on the
         record; lower it.
-  \item[Rolling and PDP are disabled] They need an AutoML model; the Chronos backend
-        has no response surface to vary.
+  \item[Rolling and multi-scale are disabled] They need an AutoML model; the Chronos
+        backend has no response surface to vary.
+  \item[Chronos PDP asks for a meteorological variable] Its in-context path varies
+        meteorological covariates only; the calendar is read off the target's own
+        history.
   \item[Chronos is greyed out] Install \code{normet[foundation]} (and
         \code{normet[finetune]} to fine-tune).
   \item[Chronos's verdict is red] Shuffling the weather barely moves its forecast: it is
