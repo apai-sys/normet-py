@@ -148,9 +148,14 @@ class SessionMixin(Qw.QMainWindow):
             getattr(fn, "__name__", ""),
         )
 
-        def commit() -> None:
+        def commit(result: Any = None) -> None:
             if step in ("build_model", "load_estimator"):
                 self._ran.clear()
+            # normalise says how it averaged the weather; the methods paragraph reports it.
+            if isinstance(result, pd.DataFrame) and isinstance(
+                integ := result.attrs.get("normalise_integration"), dict
+            ):
+                call["integration"] = dict(integ)
             self._ran[step] = call
             if entry is not None:
                 self._log_command(entry)

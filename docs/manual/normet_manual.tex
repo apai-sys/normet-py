@@ -407,11 +407,22 @@ trend, traffic) change how it responds to the weather carries a small systematic
 $-0.07$ to $-0.25\,\%$ of the mean on a year of hourly LightGBM fits, and more strata did
 not remove it. The fast track therefore averages \code{n\_anchors} rows (default 24,
 chosen by clustering the rows' responses across the strata) exactly over the whole pool,
-and each row takes its anchor's exact mean plus the quadrature's difference from it; the
-error fell to $0.04\,\%$ or less, for at most a quarter more predictions
+and each row takes its anchor's exact mean plus the quadrature's difference from it, for
+at most a quarter more predictions. On the synthetic fits the mean error fell to
+$0.04\,\%$ or less. On MY1 (FLAML's LightGBM, nine weather variables) the worst monthly
+error fell from 0.45 to 0.06\,\ugm{} and the row RMSE from 1.0 to $0.44\,\%$, the mean
+error staying near $0.1\,\%$ with either sign
 (\code{n\_anchors=0} restores the plain quadrature). With the optional Rust extension and
-a tree model, the fast track computes every row's exact pool mean directly unless
-quantiles, the band or an arithmetic log back-transform are requested. Setting
+a LightGBM, random-forest or extra-trees model, the fast track computes every row's exact
+pool mean directly unless quantiles, the band or an arithmetic log back-transform are
+requested. \code{n\_strata} and \code{n\_anchors} are taken by \code{normalise},
+\code{do\_all}, \code{do\_all\_unc}, \code{crossfit\_normalise} and \code{dml\_normalise},
+by \code{decompose} as \code{normalise\_n\_strata} and \code{normalise\_n\_anchors}, and
+on the command line as \code{-{}-n-strata} and \code{-{}-n-anchors}. The result says which
+route it took: \code{attrs["normalise\_integration"]} is \code{\{"route": "exact"\}},
+\code{\{"route": "quadrature", "n\_strata": 160, "n\_anchors": 24\}},
+\code{\{"route": "monte\_carlo", "n\_samples": 300\}} or \code{\{"route": "single\_pass"\}},
+and the window's Methods paragraph (Section~\ref{sec:methods}) reports it. Setting
 \code{return\_discretisation\_band=True} attaches \code{discretisation\_band}, a
 stratification-sensitivity diagnostic (not a formal error bound) that shrinks as strata
 are added and is 0 on the anchors. Pass \code{method="mc"} to run the classic stochastic path, or
@@ -2534,7 +2545,9 @@ step), the model (backend, search, predictors, split and seed) and its held-out 
 each step run --- the normalisation's draws and resampled variables, the decomposition, the
 rolling windows, the multi-scale widths, the partial-dependence variables --- with the
 references the methods rest on. It is written from each step's call as it ran, not from
-the panel as it stands, and in the window's language. Check it against what you did.
+the panel as it stands, and in the window's language. The normalisation is described by
+the route it took (Section~\ref{sec:normalise}): an exact average over every row of the
+pool, strata with their anchors, or random draws. Check it against what you did.
 
 \screenshot{ui_methods.png}{The Methods paragraph of this manual's session: the record,
 the FLAML model and its held-out fit, and each step that was run, with its

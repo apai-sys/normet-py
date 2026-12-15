@@ -470,3 +470,47 @@ def test_the_paragraph_names_the_decomposition_engine():
         "en",
     )
     assert "pairwise Shapley interactions" in inter
+
+
+def test_the_paragraph_says_the_average_was_exact_where_it_was():
+    """With a tree model and the Rust extension the fast track averages over every row:
+    no strata were used, and the paragraph must not claim them."""
+    text = methods_paragraph(_normalised(integration={"route": "exact"}), "en")
+    assert "every row of the record itself in turn" in text and "exact" in text
+    assert "strata" not in text and "300 predictions" not in text
+    zh = methods_paragraph(_normalised(integration={"route": "exact"}), "zh")
+    assert "平均是精确的" in zh and "分为" not in zh
+
+
+def test_the_paragraph_says_the_anchors_the_quadrature_used():
+    integ = {"route": "quadrature", "n_strata": 160, "n_anchors": 24}
+    text = methods_paragraph(_normalised(integration=integ), "en")
+    assert "split into 160 strata" in text and "every row where" not in text
+    assert "24 rows, chosen by clustering the rows' responses" in text
+    assert "选出 24 行" in methods_paragraph(_normalised(integration=integ), "zh")
+    plain = methods_paragraph(_normalised(integration={**integ, "n_anchors": 0}), "en")
+    assert "split into 160 strata" in plain and "clustering" not in plain
+
+
+def test_the_recorded_draws_override_a_guess_from_the_options():
+    text = methods_paragraph(
+        _normalised(integration={"route": "monte_carlo", "n_samples": 300}), "en"
+    )
+    assert "mean of 300 predictions" in text and "strata" not in text
+
+
+def test_the_window_records_how_normalise_averaged(qapp):
+    import pandas as pd
+
+    import normet as nm
+    from normet.gui.main_window import MainWindow
+
+    w = MainWindow()
+    try:
+        commit = w._record_task(nm.normalise, (None, None), {"variables_resample": ["ws"]})
+        result = pd.DataFrame({"normalised": [1.0]})
+        result.attrs["normalise_integration"] = {"route": "exact"}
+        commit(result)
+        assert w._ran["normalise"]["integration"] == {"route": "exact"}
+    finally:
+        w.close()

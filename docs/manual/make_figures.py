@@ -76,7 +76,7 @@ def run_inline(runner):
             on_error(traceback.format_exc(limit=8))
             raise
         if commit is not None:
-            commit()
+            commit(result)
         on_result(result)
         runner.finished.emit()
         return True

@@ -971,7 +971,7 @@ def _build_cli() -> Any:
         "do-all",
         "--target~ --covariates~ --resample-vars~",
         opt("--backend", type=zs_backend_ch, default=None),
-        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
+        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,
@@ -1123,7 +1123,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "normalise",
-        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int",
+        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int",
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,

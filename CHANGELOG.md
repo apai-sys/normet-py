@@ -18,13 +18,36 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   averaged over the whole pool, and every row takes its anchor's exact mean
   plus the quadrature's difference from it. The mean error fell to
   0.006-0.04% and the daily RMSE to 0.04-0.08%, at most a quarter more
-  predictions (anchors are skipped when the pool is too large for that).
+  predictions (anchors are skipped when the pool is too large for that). On
+  the MY1 example (FLAML's LightGBM, nine weather variables, against the exact
+  pool mean) the worst monthly error fell from 0.45 to 0.06 µg m⁻³ and the
+  row RMSE from 1.0% to 0.44%; the mean error stayed near 0.1%, its sign
+  changing with the number of anchors.
   `discretisation_band` now measures the error left relative to the anchor.
   `n_anchors=0` restores the plain quadrature. The Rust exact path, which a
   tree model takes when no quantiles, band or arithmetic log back-transform
   are requested, was already exact and is unchanged.
+- **The window's Methods paragraph described strata where the average was
+  exact.** With a LightGBM, random-forest or extra-trees model and the Rust
+  extension, the default fast track averages over every pool row; the
+  window's default run (quantiles off) on its example data takes that route.
+  The paragraph said the rows were split into 160 strata, one representative
+  each. It now reports the route `normalise` recorded, with the quadrature's
+  anchors. Sessions saved
+  before this keep the old wording. The DML, cross-fitted, decomposition and
+  rolling sentences no longer claim strata, which they cannot see.
 
 ### Added
+- **`n_anchors` wherever `n_strata` is taken, and the result says how the
+  weather was averaged.** `do_all`, `do_all_unc`, `crossfit_normalise` and
+  `dml_normalise` take `n_anchors`; `decompose` takes `normalise_n_anchors`;
+  `normet do-all` and `normet normalise` take `--n-anchors`, which the run
+  archive keeps. Before, only `normalise` took it, so `n_anchors=0` (the plain
+  quadrature) could not be asked of the pipeline. `normalise`'s result carries
+  `attrs["normalise_integration"]`: `exact`, `quadrature` with its strata and
+  the anchors it used, `monte_carlo` with its draws, or `single_pass`. The
+  window and the assistant keep the default: nobody needs to tune it there,
+  and the Methods paragraph reports what ran.
 - **`detect_trend_breaks(seasonal_period=...)` removes a cycle before the
   search** (also `normet trend-breaks --seasonal-period` and the assistant's
   `trend_breaks(seasonal=...)`). A strong cycle left in hid breaks rather than

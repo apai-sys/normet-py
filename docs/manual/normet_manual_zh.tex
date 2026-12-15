@@ -342,9 +342,18 @@ $R^2$ 只是一个上界。对若干小时内保持不变的预测变量，这�
 单一参考行的响应，固定协变量（小时、趋势、交通量）改变天气响应的行因此带有小的系统误差：在一年
 逐时 LightGBM 拟合上为均值的 $-0.07$ 至 $-0.25\,\%$，增加层数也不能消除。快轨因此取
 \code{n\_anchors} 个锚行（默认 24，按各行在各层上的响应聚类选出），对整个天气池精确求平均，
-每行取其锚行的精确均值加上求积给出的两者之差；误差降至 $0.04\,\%$ 以内，预测量最多增加四分之一
-（\code{n\_anchors=0} 恢复原求积）。装有可选 Rust 扩展且为树模型时，除非请求分位数、离散化
-区间或算术对数回变换，快轨直接计算每行的精确池均值。开启 \code{return\_discretisation\_band=True}
+每行取其锚行的精确均值加上求积给出的两者之差，预测量最多增加四分之一。合成数据上均值误差降至
+$0.04\,\%$ 以内；在 MY1 上（FLAML 选出的 LightGBM，九个气象变量），最差月均误差从 0.45 降到
+0.06\,\ugm{}，逐行 RMSE 从 1.0\,\% 降到 $0.44\,\%$，总体均值误差仍在 $0.1\,\%$ 左右、正负不定
+（\code{n\_anchors=0} 恢复原求积）。装有可选 Rust 扩展且为 LightGBM、随机森林或极端随机树模型时，
+除非请求分位数、离散化区间或算术对数回变换，快轨直接计算每行的精确池均值。\code{n\_strata} 与
+\code{n\_anchors} 可传给 \code{normalise}、\code{do\_all}、\code{do\_all\_unc}、
+\code{crossfit\_normalise} 和 \code{dml\_normalise}，\code{decompose} 中为
+\code{normalise\_n\_strata} 与 \code{normalise\_n\_anchors}，命令行为 \code{-{}-n-strata} 与
+\code{-{}-n-anchors}。结果会注明实际走的路径：\code{attrs["normalise\_integration"]} 为
+\code{\{"route": "exact"\}}、\code{\{"route": "quadrature", "n\_strata": 160, "n\_anchors": 24\}}、
+\code{\{"route": "monte\_carlo", "n\_samples": 300\}} 或 \code{\{"route": "single\_pass"\}}，
+界面的方法段落（第~\ref{sec:methods}~节）据此表述。开启 \code{return\_discretisation\_band=True}
 可输出 \code{discretisation\_band} 敏感度诊断列（非正式误差界，随层数增加而缩小，在锚行上为 0）。
 需要传统随机抽样可传 \code{method="mc"}；世界模型后端支持 \code{do\_all(target=[...])}
 多物种联合拟合与宽表输出。
@@ -1937,7 +1946,8 @@ Nature 指南对它的要求——唯一没过的是 4.9~pt 的下标，低于 N
 即可（图~\ref{fig:methods}）：记录（长度、时间跨度、步长）、模型（后端、搜索、预测变量、
 划分、随机种子）及其在留出集上的拟合，然后是跑过的每一步——归一化的抽样次数和重采样变量、
 分解、滚动窗口、多尺度宽度、部分依赖的变量——后面附方法依据的参考文献。它依据每一步实际
-运行时的调用写，不看参数面板此刻的状态，用界面语言。请对着你实际做的事核一遍。
+运行时的调用写，不看参数面板此刻的状态，用界面语言。归一化按它实际走的路径表述
+（第~\ref{sec:normalise}~节）：对天气池每一行精确求平均、分层加锚点，或随机抽样。请对着你实际做的事核一遍。
 
 \screenshot{ui_methods.png}{本手册会话的方法段落：记录、FLAML 模型及其留出集拟合，以及跑过
 的每一步，并附参考文献。}{fig:methods}

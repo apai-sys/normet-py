@@ -230,6 +230,15 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             _sampled(call),
             int(call.get("n_strata") or 160),
         )
+        # How the weather was averaged, as normalise recorded it (absent in older sessions).
+        integ = call.get("integration") or {}
+        route = integ.get("route")
+        if route == "monte_carlo":
+            sampled = True
+        elif route in ("exact", "quadrature", "single_pass"):
+            sampled = False
+            strata = int(integ.get("n_strata") or strata)
+        anchors = int(integ.get("n_anchors") or 0) if route == "quadrature" else 0
         if zh:
             src, kept = (
                 pool or "记录本身",
@@ -240,7 +249,17 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 if sampled
                 else f"归一化序列是模型在各行日期上的预测对天气取平均：{_names(res, 'zh')} 的整体效应在{src}的取值分布上以 64 点分位数求积积分，不做随机抽样（Grange 等，2018；Grange 和 Carslaw，2019）{kept}"
                 if world
-                else f"归一化序列是每一行的预测对天气取平均：{_names(res, 'zh')} 整体替换为{src}中代表行的取值，其余预测变量保持观测值（Grange 等，2018；Grange 和 Carslaw，2019）{kept}代表行并非随机抽取：各行按模型对其响应排序后分为 {strata} 层（两端更细），每层取一行并按该层所占比例加权（行数不超过 {strata} 时逐行全算）。"
+                else "归一化序列是模型在观测预测变量上的预测：没有变量被重抽样。"
+                if route == "single_pass"
+                else f"归一化序列是每一行的预测对天气取平均：{_names(res, 'zh')} 依次整体替换为{src}中每一行的取值，其余预测变量保持观测值（Grange 等，2018；Grange 和 Carslaw，2019）{kept}平均是精确的，不做随机抽样。"
+                if route == "exact"
+                else f"归一化序列是每一行的预测对天气取平均：{_names(res, 'zh')} 整体替换为{src}中代表行的取值，其余预测变量保持观测值（Grange 等，2018；Grange 和 Carslaw，2019）{kept}代表行并非随机抽取：各行按模型对其响应排序后分为 {strata} 层（两端更细），每层取一行并按该层所占比例加权"
+                + ("。" if route else f"（行数不超过 {strata} 时逐行全算）。")
+                + (
+                    f"某行自身的预测变量改变其天气响应时，分层会留下误差；为此按各行在各层上的响应聚类选出 {anchors} 行，在{src}的每一行上精确求平均，每行取其所在簇这一行的精确均值，加上分层对两者之差的估计。"
+                    if anchors
+                    else ""
+                )
             )
         else:
             src, kept = (
@@ -256,7 +275,17 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 if sampled
                 else f"The normalised series was the model's prediction at each row's date averaged over the weather: the joint effect of {_names(res, 'en')} was integrated over its values in {src} by 64-point quantile quadrature, without random draws (Grange et al., 2018; Grange and Carslaw, 2019){kept}"
                 if world
-                else f"The normalised series was each row's prediction averaged over the weather: {_names(res, 'en')} were replaced together by those of representative rows of {src}, the other predictors keeping their observed values (Grange et al., 2018; Grange and Carslaw, 2019){kept} The rows were not drawn at random: they were ranked by the model's response to them and split into {strata} strata, finer in the tails, and one row of each stratum was weighted by the stratum's share (every row where there were no more than {strata})."
+                else "The normalised series was the model's prediction at the observed predictors: no variable was resampled."
+                if route == "single_pass"
+                else f"The normalised series was each row's prediction averaged over the weather: {_names(res, 'en')} were replaced together by those of every row of {src} in turn, the other predictors keeping their observed values (Grange et al., 2018; Grange and Carslaw, 2019){kept} The average was exact, without random draws."
+                if route == "exact"
+                else f"The normalised series was each row's prediction averaged over the weather: {_names(res, 'en')} were replaced together by those of representative rows of {src}, the other predictors keeping their observed values (Grange et al., 2018; Grange and Carslaw, 2019){kept} The rows were not drawn at random: they were ranked by the model's response to them and split into {strata} strata, finer in the tails, and one row of each stratum was weighted by the stratum's share"
+                + ("." if route else f" (every row where there were no more than {strata}).")
+                + (
+                    f" Where a row's own predictors change its response to the weather, the strata leave an error; to remove it, {anchors} rows, chosen by clustering the rows' responses across the strata, were averaged over every row of {src}, and each row took the exact mean of its cluster's row plus the strata's estimate of its difference from it."
+                    if anchors
+                    else ""
+                )
             )
     elif "deweather" in ran:
         call = ran["deweather"]
@@ -314,9 +343,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             _sampled(call),
         )
         say(
-            f"归一化序列来自 Double-ML 归一化：低频干扰基（cutoff {cutoff} 天）被partial out，{splits} 个连续块各自样本外预测，{f'共 {n} 次抽样' if sampled else '天气在代表性分层上确定性地取平均'}。"
+            f"归一化序列来自 Double-ML 归一化：低频干扰基（cutoff {cutoff} 天）被partial out，{splits} 个连续块各自样本外预测，{f'共 {n} 次抽样' if sampled else '天气确定性地取平均，不做随机抽样'}。"
             + (f"重采样变量取自{pool}。" if pool else ""),
-            f"The normalised series was the Double-ML normalisation: a low-frequency nuisance basis (cutoff {cutoff} d) was partialled out and each of {splits} contiguous blocks predicted out of fold, {f'over {n} draws' if sampled else 'the weather averaged deterministically over representative strata'}."
+            f"The normalised series was the Double-ML normalisation: a low-frequency nuisance basis (cutoff {cutoff} d) was partialled out and each of {splits} contiguous blocks predicted out of fold, {f'over {n} draws' if sampled else 'the weather averaged deterministically, without random draws'}."
             + (f" The resampled variables were drawn from {pool}." if pool else ""),
         )
     elif "crossfit_normalise" in ran:
@@ -329,9 +358,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             _sampled(call),
         )
         say(
-            f"归一化序列来自时序分块、带隔离带的样本外归一化：{splits} 个连续块各自由块外模型（两侧各隔离 {embargo} 行）预测，{f'共 {n} 次抽样' if sampled else '天气在代表性分层上确定性地取平均'}。"
+            f"归一化序列来自时序分块、带隔离带的样本外归一化：{splits} 个连续块各自由块外模型（两侧各隔离 {embargo} 行）预测，{f'共 {n} 次抽样' if sampled else '天气确定性地取平均，不做随机抽样'}。"
             + (f"重采样变量取自{pool}。" if pool else ""),
-            f"The normalised series was the temporally blocked, embargoed out-of-fold normalisation: each of {splits} contiguous blocks was predicted by a model fitted outside it (with an embargo of {embargo} rows on each side), {f'over {n} draws' if sampled else 'the weather averaged deterministically over representative strata'}."
+            f"The normalised series was the temporally blocked, embargoed out-of-fold normalisation: each of {splits} contiguous blocks was predicted by a model fitted outside it (with an embargo of {embargo} rows on each side), {f'over {n} draws' if sampled else 'the weather averaged deterministically, without random draws'}."
             + (f" The resampled variables were drawn from {pool}." if pool else ""),
         )
 
@@ -354,7 +383,7 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             how_z = (
                 "天气与其余日历项每次以分位数求积确定性地取平均"
                 if world
-                else (f"每次 {n} 次抽样" if sampled else "天气每次在代表性分层上确定性地取平均")
+                else (f"每次 {n} 次抽样" if sampled else "天气每次确定性地取平均，不做随机抽样")
             )
             how_e = (
                 "each averaging the weather and the remaining calendar terms by quantile quadrature"
@@ -362,7 +391,7 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                 else (
                     f"each of {n} draws"
                     if sampled
-                    else "each averaging the weather deterministically over representative strata"
+                    else "each averaging the weather deterministically, without random draws"
                 )
             )
             say(
@@ -391,8 +420,8 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             _sampled(call),
         )
         say(
-            f"滚动归一化使用 {w} 天的窗口，每 {s} 天开始一个，{f'每个窗口 {n} 次抽样' if sampled else '每个窗口在代表性分层上确定性地取平均'}，天气只取自窗口内。",
-            f"A rolling normalisation used {w}-day windows started every {s} days, {f'{n} draws each' if sampled else 'each averaging deterministically over representative strata'}, the weather taken from within each window only.",
+            f"滚动归一化使用 {w} 天的窗口，每 {s} 天开始一个，{f'每个窗口 {n} 次抽样' if sampled else '每个窗口确定性地取平均，不做随机抽样'}，天气只取自窗口内。",
+            f"A rolling normalisation used {w}-day windows started every {s} days, {f'{n} draws each' if sampled else 'each averaging the weather deterministically, without random draws'}, the weather taken from within each window only.",
         )
     if "compute_multiscale" in ran:
         call = ran["compute_multiscale"]

@@ -1553,6 +1553,17 @@ def _attach_paired_columns(
 #: Exact anchor means may cost at most this share of the quadrature's own predictions.
 _ANCHOR_BUDGET = 0.25
 
+#: ``DataFrame.attrs`` key under which :func:`normalise` says how it averaged the weather.
+INTEGRATION_ATTR = "normalise_integration"
+
+
+def _tag_integration(df_out: pd.DataFrame, route: str, **detail: int) -> pd.DataFrame:
+    """Record how the weather was averaged: ``route`` is ``"exact"`` (every pool row),
+    ``"quadrature"`` (``n_strata`` strata, ``n_anchors`` anchors), ``"monte_carlo"``
+    (``n_samples`` draws) or ``"single_pass"`` (nothing resampled)."""
+    df_out.attrs[INTEGRATION_ATTR] = {"route": route, **{k: int(v) for k, v in detail.items()}}
+    return df_out
+
 
 def _anchor_fast_track(
     norm_raw_mean: np.ndarray,
@@ -1570,7 +1581,7 @@ def _anchor_fast_track(
     is_log_arith: bool,
     n_cores_eff: int,
     verbose: bool,
-) -> tuple[np.ndarray, np.ndarray | None]:
+) -> tuple[np.ndarray, np.ndarray | None, int]:
     """Anchor the stratified quadrature at rows whose pool mean is computed exactly.
 
     The strata come from one reference row's response, and every row is evaluated at
@@ -1594,11 +1605,11 @@ def _anchor_fast_track(
         log.debug(
             "Fast-track anchors skipped: the pool (%d rows) is too large for the budget.", n_pool
         )
-        return norm_raw_mean, se_w
+        return norm_raw_mean, se_w, 0
     # A model that returns NaN for some rows leaves them as the quadrature had them.
     finite_rows = np.flatnonzero(np.isfinite(row_sketch).all(axis=1) & np.isfinite(norm_raw_mean))
     if finite_rows.size == 0:
-        return norm_raw_mean, se_w
+        return norm_raw_mean, se_w, 0
     labels, anchor_rows = _choose_anchors(row_sketch[finite_rows], n_req)
     anchor_rows = finite_rows[anchor_rows]
     res_cols = [c for c in cov_list if c in res_set]
@@ -1634,7 +1645,7 @@ def _anchor_fast_track(
         len(anchor_rows),
         n_pool,
     )
-    return out, se_w
+    return out, se_w, int(np.unique(anchor_of_row).size)
 
 
 def _normalise_quantized_fast(
@@ -1741,6 +1752,7 @@ def _normalise_quantized_fast(
         )
 
     norm_raw_mean, const_value, const_ok = np.zeros(n_rows, dtype=np.float64), None, True
+    n_anchors_used = 0
     # Anchors (see _anchor_fast_track): each row's response across the strata, sketched.
     sketch = (
         _anchor_projection(weights_arr) if (n_pool > k_req and int(_cfg.n_anchors) > 0) else None
@@ -1795,7 +1807,7 @@ def _normalise_quantized_fast(
     if const_ok and const_value is not None:
         norm_raw_mean = np.full(n_rows, const_value, dtype=np.float64)
     elif row_sketch is not None:
-        norm_raw_mean, se_w = _anchor_fast_track(
+        norm_raw_mean, se_w, n_anchors_used = _anchor_fast_track(
             norm_raw_mean,
             se_w,
             row_sketch,
@@ -1880,7 +1892,9 @@ def _normalise_quantized_fast(
         n_cores_eff=n_cores_eff,
     )
     (log.info if _cfg.verbose else log.debug)("Finished fast-track normalisation.")
-    return df_out
+    if n_pool <= k_req:  # every pool row was a representative, at its own weight
+        return _tag_integration(df_out, "exact")
+    return _tag_integration(df_out, "quadrature", n_strata=k_eff, n_anchors=n_anchors_used)
 
 
 def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) -> pd.DataFrame:
@@ -2024,7 +2038,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         (log.info if _cfg.verbose else log.debug)(
             "Finished normalisation (no resampled variables; single pass)."
         )
-        return df_out
+        return _tag_integration(df_out, "single_pass")
 
     if _cfg.method == "exact":
         raise ConfigError(
@@ -2100,16 +2114,19 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                             "normalised": _by_date(preds_r, dates_r, **by_date_kw),
                         }
                     )
-                    return _attach_paired_columns(
-                        df_out,
-                        df,
-                        model,
-                        _cfg,
-                        phi=phi,
-                        paired_mode=paired_mode,
-                        is_log_arith=is_log_arith,
-                        is_log_geom=is_log_geom,
-                        n_cores_eff=n_cores_eff,
+                    return _tag_integration(
+                        _attach_paired_columns(
+                            df_out,
+                            df,
+                            model,
+                            _cfg,
+                            phi=phi,
+                            paired_mode=paired_mode,
+                            is_log_arith=is_log_arith,
+                            is_log_geom=is_log_geom,
+                            n_cores_eff=n_cores_eff,
+                        ),
+                        "exact",
                     )
         return _normalise_quantized_fast(
             df,
@@ -2197,16 +2214,20 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                         else np.full(n_r, np.nan, dtype=float),
                         index=idx_dt,
                     ).sort_index()
-                return _attach_paired_columns(
-                    df_out,
-                    df,
-                    model,
-                    _cfg,
-                    phi=phi,
-                    paired_mode=paired_mode,
-                    is_log_arith=is_log_arith,
-                    is_log_geom=is_log_geom,
-                    n_cores_eff=n_cores_eff,
+                return _tag_integration(
+                    _attach_paired_columns(
+                        df_out,
+                        df,
+                        model,
+                        _cfg,
+                        phi=phi,
+                        paired_mode=paired_mode,
+                        is_log_arith=is_log_arith,
+                        is_log_geom=is_log_geom,
+                        n_cores_eff=n_cores_eff,
+                    ),
+                    "monte_carlo",
+                    n_samples=n_s,
                 )
 
     if _cfg.batch_size is None:
@@ -2485,7 +2506,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         n_cores_eff=n_cores_eff,
     )
     (log.info if _cfg.verbose else log.debug)("Finished normalisation.")
-    return df_out
+    return _tag_integration(df_out, "monte_carlo", n_samples=int(_cfg.n_samples))
 
 
 def normalise_auto(
@@ -2885,6 +2906,7 @@ def crossfit_normalise(
     block_mode: str = "independent",
     method: str = "auto",
     n_strata: int = 160,
+    n_anchors: int = 24,
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,
     memory_save: bool = False,
@@ -2974,6 +2996,7 @@ def crossfit_normalise(
             block_mode=block_mode,
             method=method,
             n_strata=n_strata,
+            n_anchors=n_anchors,
             memory_save=memory_save,
             cache=cache,
             verbose=False,
@@ -3080,6 +3103,7 @@ def dml_normalise(
     block_mode: str = "independent",
     method: str = "auto",
     n_strata: int = 160,
+    n_anchors: int = 24,
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,
     memory_save: bool = False,
@@ -3308,6 +3332,7 @@ def dml_normalise(
             block_mode=block_mode,
             method=method,
             n_strata=n_strata,
+            n_anchors=n_anchors,
             memory_save=memory_save,
             cache=cache,
             verbose=False,

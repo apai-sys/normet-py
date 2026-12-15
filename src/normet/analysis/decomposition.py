@@ -73,6 +73,7 @@ class DecomposeConfig:
     n_sensitivity_anchors: int = 1
     normalise_method: str = "auto"
     normalise_n_strata: int = 160
+    normalise_n_anchors: int = 24
 
 
 @dataclass
@@ -1227,6 +1228,7 @@ def _decom_normalise(
         cache=cfg.cache,
         method=cfg.normalise_method,
         n_strata=cfg.normalise_n_strata,
+        n_anchors=cfg.normalise_n_anchors,
     )
 
 

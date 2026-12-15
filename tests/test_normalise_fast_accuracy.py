@@ -665,3 +665,61 @@ def test_rows_a_model_cannot_predict_stay_nan_and_the_rest_are_anchored():
     nan_rows = df["hour"].to_numpy() == 5
     assert np.isnan(out[nan_rows]).all()
     assert np.abs(out[~nan_rows] - truth[~nan_rows]).max() < 1e-9 * np.abs(truth).mean()
+
+
+# ---------------------------------------------------------------------------
+# The result says how the weather was averaged
+# ---------------------------------------------------------------------------
+
+
+def _integration(out: pd.DataFrame) -> dict[str, Any]:
+    from normet.analysis.normalise import INTEGRATION_ATTR
+
+    return dict(out.attrs[INTEGRATION_ATTR])
+
+
+def test_the_result_records_the_quadrature_and_the_anchors_it_used():
+    df, _ = _interaction_panel(step=3)
+    # 5 distinct responses, within the budget of 10: 5 anchors.
+    assert _integration(_fast(df, step=3)) == {
+        "route": "quadrature",
+        "n_strata": 40,
+        "n_anchors": 5,
+    }
+    assert _integration(_fast(df, step=3, n_anchors=0))["n_anchors"] == 0
+    # A pool no larger than the strata is averaged row by row: exact.
+    small = _fast(df, step=3, resample_df=df[["ws"]].iloc[:30])
+    assert _integration(small) == {"route": "exact"}
+
+
+def test_the_result_records_draws_and_a_single_pass():
+    df, _ = _interaction_panel(n=600, step=3)
+    kw: dict[str, Any] = {"covariates": ["ws", "hour"], "seed": 1, "n_cores": 1}
+    mc = normalise(
+        df, _InteractionModel(3), variables_resample=["ws"], method="mc", n_samples=7, **kw
+    )
+    assert _integration(mc) == {"route": "monte_carlo", "n_samples": 7}
+    single = normalise(df, _InteractionModel(3), variables_resample=[], **kw)
+    assert _integration(single) == {"route": "single_pass"}
+
+
+def test_the_rust_paths_record_themselves():
+    from normet.core.rust_accel import load_rust
+
+    if load_rust() is None:
+        pytest.skip("normet_rust extension not built")
+    import normet as nm
+
+    df, _ = _interaction_panel(n=600, step=3)
+    model = nm.train_model(
+        df,
+        target="value",
+        backend="lightgbm",
+        covariates=["ws", "hour"],
+        model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 20},
+        seed=1,
+    )
+    kw: dict[str, Any] = {"covariates": ["ws", "hour"], "variables_resample": ["ws"], "seed": 1}
+    assert _integration(normalise(df, model, method="fast", **kw)) == {"route": "exact"}
+    mc = normalise(df, model, method="mc", n_samples=9, **kw)
+    assert _integration(mc) == {"route": "monte_carlo", "n_samples": 9}

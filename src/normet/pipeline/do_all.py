@@ -101,6 +101,7 @@ class SingleConfig:
     dml_n_harmonics: int | None = None
     method: str = "auto"
     n_strata: int = 160
+    n_anchors: int = 24
 
     @property
     def target_cols(self) -> list[str]:
@@ -179,6 +180,7 @@ def _common_norm_kwargs(cfg: SingleConfig, *, include_outputs: bool = True) -> d
         "block_mode": cfg.block_mode,
         "method": cfg.method,
         "n_strata": int(cfg.n_strata),
+        "n_anchors": int(cfg.n_anchors),
         "n_cores": cfg.n_cores,
         "memory_save": bool(cfg.memory_save),
         "cache": cfg.cache,
@@ -625,6 +627,7 @@ def do_all(
     dml_n_harmonics: int | None = None,
     method: str | None = None,
     n_strata: int | None = None,
+    n_anchors: int | None = None,
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
     """Run the standard single-call pipeline: prepare -> train -> normalise."""
@@ -745,6 +748,7 @@ def do_all_unc(
     dml_n_harmonics: int | None = None,
     method: str | None = None,
     n_strata: int | None = None,
+    n_anchors: int | None = None,
     unc_method: str | None = None,
     ci_method: str | None = None,
     block_length: int | None = None,
