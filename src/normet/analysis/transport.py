@@ -497,11 +497,10 @@ def build_footprint_matrix(
     }
     if rem_name is not None:
         # An endpoint with no position lies in no known region, not outside them all.
-        masks[rem_name] = (
-            ~np.logical_or.reduce(list(masks.values()))
-            & np.isfinite(lon_all)
-            & np.isfinite(lat_all)
-        )
+        known = np.zeros(lon_all.shape, dtype=bool)
+        for inside in masks.values():
+            known |= inside
+        masks[rem_name] = ~known & np.isfinite(lon_all) & np.isfinite(lat_all)
     rows = [
         {
             "date": t_stamp,

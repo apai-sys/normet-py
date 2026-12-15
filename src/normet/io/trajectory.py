@@ -672,11 +672,10 @@ def trajectory_features(
         if physics and rem_name is not None:
             assert phys_w is not None
             # An endpoint with no position lies in no known region, not outside them all.
-            region_masks[rem_name] = (
-                ~np.logical_or.reduce(list(region_masks.values()))
-                & np.isfinite(lon_arr)
-                & np.isfinite(lat_arr)
-            )
+            known = np.zeros(lon_arr.shape, dtype=bool)
+            for inside in region_masks.values():
+                known |= inside
+            region_masks[rem_name] = ~known & np.isfinite(lon_arr) & np.isfinite(lat_arr)
             f[f"{prefix}footprint_{rem_name}"] = float(phys_w[region_masks[rem_name]].sum())
 
     if "rainfall" in t:
