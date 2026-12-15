@@ -162,6 +162,47 @@ candidate split passes two gates before it is reported:
    multiple-testing-corrected, autocorrelation-aware test; it is why a
    grid search can be honest.
 
+### A seasonal record: `seasonal_period`
+
+A strong cycle left in the series hides breaks rather than inventing them. The
+cycle sets the residuals' block length, and it swamps the SSE gain a real
+break would give. Take synthetic monthly data with a cycle three times the
+noise SD (10 years, AR(1) 0.3, 100 replicates). The search found a real slope
+change 2 % of the time and a real step never. On daily data (3 years, AR(1)
+0.7, 40 replicates) it found neither.
+
+`seasonal_period` removes the cycle before the search. The cycle is fitted
+jointly with one line, the no-break model, so the bootstrap p keeps its
+meaning. Raw slot means would carry the within-year part of the trend and
+turn a line into a staircase.
+
+```python
+nm.detect_trend_breaks(monthly, seasonal_period=12)        # or "auto": 12 for monthly
+nm.detect_trend_breaks(daily, seasonal_period="annual")    # 3 harmonics of 365.25 days
+```
+
+| Synthetic, cycle = 3 noise SDs | none | `12` | `"annual"` |
+|---|---|---|---|
+| monthly: no break flagged | 0.00 | 0.04 | 0.04 |
+| monthly: slope change found | 0.02 | 0.55 | 0.56 |
+| monthly: step found | 0.00 | 0.22 | 0.24 |
+| daily: no break flagged | 0.00 | | 0.05 |
+| daily: slope change found | 0.00 | | 0.95 |
+| daily: step found | 0.00 | | 0.70 |
+
+- An integer or `"auto"` takes slot means, as `trend()` does. That is right
+  for 12 months, 24 hours or 7 days, with several cycles behind each slot.
+  `"auto"` is the cycle the record's step implies (`nm.infer_seasonal_period`),
+  so for daily data it is the week, not the year.
+- `"annual"` is for daily or sub-daily records of two years or more, where a
+  slot per day of the year would have only a few values.
+- With no cycle present the harmonics cost some power on a step (0.85 to 0.73
+  daily), so pass it when the series has a cycle. A deseasonalised series
+  (`emi_base` + `date_unix`) does not need it.
+
+Segments, slopes and SSEs then refer to the deseasonalised series, and a note
+says so.
+
 If either gate fails, the series is reported as **one regime** and
 `summary()` has a single row; the search is not hidden -- `best_break`,
 `best_split_pct` and `notes` keep *where it wanted to cut* and *what the

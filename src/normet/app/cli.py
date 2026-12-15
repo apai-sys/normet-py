@@ -2960,11 +2960,12 @@ def _build_cli() -> Any:
 
     @_cmd(
         "trend-breaks",
-        "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seed:int",
+        "--value-col,--target@value_col~ --date-col --max-segments:int --n-bootstrap:int --alpha:float --seasonal-period --seed:int",
         OPT_OUT_CFG,
     )
     def trend_breaks_cmd(input: Path, **opts: Any) -> None:
         from .. import detect_trend_breaks
+        from ..analysis.trend import parse_seasonal_period
 
         cfg = _cfg_from_opts(opts)
         vc = _require_option(cfg, "value_col", "--value-col")
@@ -2975,6 +2976,7 @@ def _build_cli() -> Any:
             n_bootstrap=_cfg_int(cfg, "n_bootstrap", 500),
             seed=_cfg_int(cfg, "seed", _SEED),
             alpha=_cfg_float(cfg, "alpha", 0.05),
+            seasonal_period=parse_seasonal_period(cfg.get("seasonal_period")),
         )
         _save_table(res.summary(), Path(cfg["out_path"]))
         click.echo(f"[trend-breaks] {res!s} → {cfg['out_path']}")

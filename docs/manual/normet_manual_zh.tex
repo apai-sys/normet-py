@@ -2043,7 +2043,7 @@ curves = nm.pdp(df_prep, model, var_list=["ws", "temp"])
 \code{normalise\_plot}, \code{decomposition\_stack}, \code{scm\_dashboard} & 窗口中的图 \\
 \code{make\_run}, \code{save\_run}, \code{generate\_html\_report} & 溯源和报告 \\
 \code{trend}, \code{mann\_kendall}, \code{theil\_sen} & 趋势分析及其块自助法修正（\tab{趋势}标签页，第~\ref{sec:trend}~节） \\
-\code{detect\_trend\_breaks} & 分段趋势：水平或斜率在哪处断掉（BIC + 块自助法门槛） \\
+\code{detect\_trend\_breaks} & 分段趋势：水平或斜率在哪处断掉（BIC + 块自助法门槛）；\code{seasonal\_period} 先去掉季节循环 \\
 \code{decompose\_uncertainty} & 把总离散分摊到气象、模型形式及二者交互（\tab{不确定性}标签页，第~\ref{sec:uncertainty}~节） \\
 \code{dml\_normalise}, \code{crossfit\_normalise} & Double-ML 与交叉拟合去气象化（第~\ref{sec:dmltheory}~节） \\
 \code{normalise\_ox\_invariant}, \code{normalise\_regime\_conditioned} & 守恒 O\textsubscript{x} 与前体物体制去气象化（第~\ref{sec:chemtheory}~节） \\

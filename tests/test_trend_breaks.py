@@ -387,3 +387,109 @@ def test_a_persistent_series_without_a_break_is_not_given_one():
     assert old.significant
     assert not new.significant
     assert new.block_length > 31
+
+
+# ---------------------------------------------------------------------------
+# seasonal_period: a cycle is removed before the search
+# ---------------------------------------------------------------------------
+
+
+def _monthly_cycle_record(*, slope_change: float, amp: float = 3.0, seed: int = 0) -> pd.Series:
+    n = 120
+    t = np.arange(n, dtype=float)
+    rng = np.random.default_rng(seed)
+    cyc = np.cos(2 * np.pi * t / 12) + 0.4 * np.sin(4 * np.pi * t / 12)
+    cut = 72
+    trend = 0.01 * t + np.where(t > cut, (t - cut) * slope_change / (n - cut), 0.0)
+    idx = pd.date_range("2010-01-01", periods=n, freq="MS")
+    return pd.Series(trend + amp * cyc + _ar1(n, 0.3, rng), index=idx)
+
+
+def test_removing_a_cycle_keeps_the_line():
+    """Raw slot means carry the within-cycle part of a trend and would leave a
+    staircase; the cycle fitted with the line leaves the line exactly."""
+    from normet.analysis.trend import _remove_cycle
+
+    t = np.arange(240, dtype=float) * 30.4375
+    line = 5.0 + 0.002 * t
+    slots = np.eye(12)[np.arange(240) % 12]
+    cycle = slots @ np.linspace(-3, 3, 12)
+    np.testing.assert_allclose(_remove_cycle(line + cycle, t, slots), line, atol=1e-9)
+    w = 2 * np.pi * t / 365.25
+    harm = np.column_stack([f(h * w) for h in (1, 2, 3) for f in (np.cos, np.sin)])
+    np.testing.assert_allclose(
+        _remove_cycle(line + harm @ np.array([2.0, -1, 0.5, 0.3, 0, 0.2]), t, harm),
+        line,
+        atol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("seasonal_period", [12, "annual"])
+def test_a_slope_change_under_a_strong_cycle_is_found_once_the_cycle_is_removed(
+    seasonal_period,
+):
+    """A cycle of 3 noise SDs sets the block length and swamps a slope change's SSE gain."""
+    raw = seasonal = 0
+    for r in range(20):
+        s = _monthly_cycle_record(slope_change=4.0, seed=r)
+        raw += detect_trend_breaks(s, n_bootstrap=100, seed=1).significant
+        res = detect_trend_breaks(s, n_bootstrap=100, seed=1, seasonal_period=seasonal_period)
+        seasonal += res.significant
+        if res.significant:
+            # A kink in AR noise is found within years, not months; the slopes are the check.
+            assert res.n_segments == 2
+            slopes = res.summary()["slope"].to_numpy()
+            assert slopes[-1] > slopes[0]
+    assert seasonal >= 10 and seasonal - raw >= 6, (raw, seasonal)
+
+
+def test_auto_takes_the_twelve_month_cycle():
+    s = _monthly_cycle_record(slope_change=4.0, seed=2)
+    a = detect_trend_breaks(s, n_bootstrap=100, seed=1, seasonal_period="auto")
+    b = detect_trend_breaks(s, n_bootstrap=100, seed=1, seasonal_period=12)
+    assert a.seasonal == b.seasonal == "12-slot cycle" and a.p_value == b.p_value
+    assert any("deseasonalised" in note for note in a.notes)
+
+
+def test_a_strong_cycle_alone_is_not_a_break():
+    hits = sum(
+        detect_trend_breaks(
+            _monthly_cycle_record(slope_change=0.0, seed=r),
+            n_bootstrap=100,
+            seed=r,
+            seasonal_period=12,
+        ).significant
+        for r in range(20)
+    )
+    assert hits <= 3
+
+
+def test_seasonal_period_none_is_the_old_test():
+    s = _monthly_cycle_record(slope_change=8.0)
+    a = detect_trend_breaks(s, n_bootstrap=100, seed=4)
+    b = detect_trend_breaks(s, n_bootstrap=100, seed=4, seasonal_period=None)
+    assert a.p_value == b.p_value and a.sse_single == b.sse_single and b.seasonal is None
+
+
+def test_seasonal_period_guards():
+    s = _monthly_cycle_record(slope_change=0.0)
+    with pytest.raises(DataError, match="DatetimeIndex"):
+        detect_trend_breaks(s.reset_index(drop=True), seasonal_period="annual")
+    short = pd.Series(np.random.default_rng(0).normal(size=400), index=_daily(400))
+    with pytest.raises(DataError, match="two years"):
+        detect_trend_breaks(short, seasonal_period="annual")
+    with pytest.raises(DataError, match="two cycles"):
+        detect_trend_breaks(s.iloc[:60], seasonal_period=40, min_segment=5)
+    with pytest.raises(DataError, match=">= 2"):
+        detect_trend_breaks(s, seasonal_period=1)
+
+
+def test_parse_seasonal_period():
+    from normet.analysis.trend import parse_seasonal_period
+    from normet.core.exceptions import ConfigError
+
+    assert parse_seasonal_period(None) is None and parse_seasonal_period("") is None
+    assert parse_seasonal_period("12") == 12 and parse_seasonal_period(7) == 7
+    assert parse_seasonal_period(" Annual ") == "annual" and parse_seasonal_period("auto") == "auto"
+    with pytest.raises(ConfigError, match="'auto' or 'annual'"):
+        parse_seasonal_period("weekly")

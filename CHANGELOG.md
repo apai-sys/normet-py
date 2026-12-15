@@ -7,6 +7,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Added
+- **`detect_trend_breaks(seasonal_period=...)` removes a cycle before the
+  search** (also `normet trend-breaks --seasonal-period` and the assistant's
+  `trend_breaks(seasonal=...)`). A strong cycle left in hid breaks rather than
+  inventing them: it set the block length and swamped a real break's SSE gain.
+  With a cycle of three noise SDs, the search found 2% of real slope changes
+  and no steps on 10 monthly years, and neither on 3 daily years. With the
+  cycle removed it found 55% and 22% (monthly), and 95% and 70% (daily). The
+  no-break rate stayed at 0.04-0.05. An integer or `"auto"` takes slot means,
+  as `trend()` does. `"annual"` takes three harmonics of 365.25 days, for
+  daily records of two years or more. The cycle is fitted jointly with one
+  line, the no-break model: raw slot means would turn a trend into a
+  staircase. The default (`None`) is the test as before.
 - **`normalise_ox_invariant` reports NOx "as NO2" in µg m⁻³
   (`NOx_as_NO2_observed`, `NOx_as_NO2_normalised`).** The `NOx_*` columns are
   mass sums, NO + NO2. Titration turns 30 g of NO into 46 g of NO2, so a mass

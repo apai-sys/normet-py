@@ -570,6 +570,9 @@ def test_headless_trend_breaks_runs_on_a_result_table(tools, tmp_path):
     assert "p (block bootstrap of the search)" in said
     on_emission = tools.trend_breaks(path, column="emission")
     assert "break" in on_emission or "one regime" in on_emission
+    # Hourly data: 'auto' is the 24-hour cycle, removed before the search and said so.
+    daily_cycle = tools.trend_breaks(path, seasonal="auto")
+    assert "24-slot cycle was fitted with one line and removed" in daily_cycle
     plain = pd.DataFrame({"date": idx, "a": np.arange(n, dtype=float)})
     p2 = str(tmp_path / "plain.csv")
     plain.to_csv(p2, index=False)
