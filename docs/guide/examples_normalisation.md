@@ -114,6 +114,11 @@ What the flag changes, and what it doesn't:
   fitted on).
 - `nm.normalise` accepts it too, for a model you trained yourself: pass the
   frame and the model in the log1p space, get the original-scale result back.
+- Rows that share a timestamp are averaged on the scale `back_transform` names.
+  The default `"geometric"` averages them on the log1p scale, as it averages
+  the weather draws, so on such a date `observed`, `factual` and `normalised`
+  are geometric means. `"arithmetic"` and `"smearing"` average concentrations.
+  Every execution path follows the same rule.
 - It needs a non-negative target: a concentration that is negative in the
   original units is rejected with an error giving the count and minimum of the
   offending values.

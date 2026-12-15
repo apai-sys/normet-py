@@ -1580,6 +1580,24 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   ignored without a word.
 
 ### Fixed
+- **`normalise` with `log_transform=True`: one rule for rows that share a date,
+  and output floored at 0 on every path.** On a date with several rows, in
+  geometric mode, `observed` was the arithmetic mean on the fast, Rust and
+  batched paths but `expm1` of the log1p mean on the others. `factual` was
+  arithmetic while `normalised` was geometric. In arithmetic and smearing mode,
+  `aggregate=False` and `normalise_auto` still took the log1p mean of
+  `observed`. With two sites at 10 and 40 stacked on one index, `observed` was
+  28.1 or 21.9 depending on the path, and `weather_effect` was off by the gap
+  between the two means. Rows are now
+  averaged on the scale `back_transform` names, the same way for `observed`,
+  `factual` and `normalised`: log1p for `"geometric"`, concentrations for
+  `"arithmetic"` and `"smearing"`. In arithmetic mode the `aggregate=False`
+  columns back-transformed the mean log1p of a date's rows; they now average the
+  back-transformed rows. The geometric back-transform and the quantile columns
+  were not floored on several paths, so a mean a little below 0 on the log1p
+  scale came out negative. The guide promises non-negative output, and the Rust
+  kernels already floored it. Dates with one row are unchanged apart from that
+  floor.
 - **`transport_adjusted_scm` estimates the spillover as the change in transport,
   not its level.** Regressing post-cutoff donor outcomes on exposure returned
   `kappa * E_post`: the transport of all of the treated site's air after the
