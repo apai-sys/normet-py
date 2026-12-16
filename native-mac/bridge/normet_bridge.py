@@ -1641,7 +1641,7 @@ def _audit_reply(res: Any, grade_key: str, grade_attr: str, metrics: tuple[str, 
 
 def _audit_mediation(params: dict[str, Any]) -> dict[str, Any]:
     """Run RKD/HDD/RDD thermal bidirectional causality audit (T -> E -> Y)."""
-    res = _mod("normet").audit_thermal_mediation(_read_table(str(params["path"])), target=str(params["target"]), temp_col=str(params.get("temp_col") or "t2m"), dispersion_vars=_opt_csv(params.get("dispersion_vars")) or None, heating_base_c=_opt_float(params, "heating_base_c"), include_warm_kink=bool(params.get("include_warm_kink")), cooling_base_c=float(params.get("cooling_base_c", 24.0)), smooth_degree=int(params.get("smooth_degree", 1)), log_transform=bool(params.get("log_transform", True)), switch_dates=_opt_csv(params.get("switch_dates")) or None, rdd_window_days=float(params.get("rdd_window_days", 14.0)))
+    res = _mod("normet").audit_thermal_mediation(_read_table(str(params["path"])), target=str(params["target"]), temp_col=str(params.get("temp_col") or "t2m"), dispersion_vars=_opt_csv(params.get("dispersion_vars")) or None, heating_base_c=_opt_float(params, "heating_base_c"), include_warm_kink=bool(params.get("include_warm_kink")), cooling_base_c=float(params.get("cooling_base_c", 24.0)), smooth_degree=(int(params["smooth_degree"]) if params.get("smooth_degree") is not None else None), log_transform=bool(params.get("log_transform", True)), switch_dates=_opt_csv(params.get("switch_dates")) or None, rdd_window_days=float(params.get("rdd_window_days", 14.0)))
     return _audit_reply(res, "risk", "over_adjustment_risk", ("heating_base_c", "heating_kink_p_value", "hdd_variance_share"))
 
 

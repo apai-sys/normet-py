@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -146,6 +148,13 @@ class TestThermalMediationAudit:
         assert "Heating kink" in res.summary()
         assert res.to_dict()["over_adjustment_risk"] == "high"
 
+        # The default picks that scale for a non-negative target, with a cubic smooth term.
+        res_auto = audit_thermal_mediation(df, temp_col="t2m", dispersion_vars=["ws", "blh"])
+        assert res_auto.working_scale.startswith("log(Y + ")
+        assert res_auto.smooth_degree == 3
+        assert res_auto.over_adjustment_risk == "high"
+        assert abs(res_auto.heating_base_c - 16.0) <= 2.5
+
         # On the raw scale the hinge is significant, but smooth curvature fits better.
         res_raw = audit_thermal_mediation(
             df,
@@ -153,7 +162,9 @@ class TestThermalMediationAudit:
             temp_col="t2m",
             dispersion_vars=["ws", "blh"],
             heating_base_c=16.0,
+            log_transform=False,
         )
+        assert res_raw.working_scale == "raw" and res_raw.smooth_degree == 1
         assert res_raw.heating_kink_slope > 1.0
         assert res_raw.heating_kink_p_value < 0.01
         assert res_raw.over_adjustment_risk == "low"
@@ -167,10 +178,18 @@ class TestThermalMediationAudit:
             temp_col="t2m",
             dispersion_vars=["ws", "blh"],
             heating_base_c=16.0,
+            log_transform=False,
         )
         assert res.over_adjustment_risk == "low"
         assert res.heating_kink_p_value > 0.05
         assert abs(res.smooth_temp_slope - 0.6) < 0.35
+        # The default log scale bends the additive direct term; its cubic absorbs that.
+        assert (
+            audit_thermal_mediation(
+                df, temp_col="t2m", dispersion_vars=["ws", "blh"]
+            ).over_adjustment_risk
+            == "low"
+        )
 
     def test_kelvin_autodetection_and_switch_date_rdd(self) -> None:
         df = _make_heating_box_data(heating_gamma=0.8, switch_jump=10.0, seed=12)
@@ -185,6 +204,7 @@ class TestThermalMediationAudit:
             rdd_window_days=21.0,
             include_warm_kink=True,
             cooling_base_c=24.0,
+            log_transform=False,
         )
         assert res.temp_unit_detected == "K"
         assert res.rdd_jump is not None and res.rdd_jump > 4.0
@@ -194,7 +214,7 @@ class TestThermalMediationAudit:
     def test_validation_errors(self) -> None:
         df = _make_heating_box_data(n_days=60)
         with pytest.raises(ConfigError):
-            audit_thermal_mediation(df, smooth_degree=3)
+            audit_thermal_mediation(df, smooth_degree=4)
         with pytest.raises(DataError):
             audit_thermal_mediation(df, temp_col="nonexistent")
 
@@ -449,6 +469,44 @@ def test_grid_selection_adjusts_p_and_checks_smooth_curvature() -> None:
     assert audit_thermal_mediation(frame, heating_base_c=16).over_adjustment_risk == "low"
 
 
+def test_audit_scale_is_unit_free_and_kink_wording_names_partitioning() -> None:
+    """R1/R2: the default scale gives the same verdict in any units; a kink is not called heating.
+
+    The former log scale was log1p(Y): log-like on ug/m3 records, nearly linear on mg/m3 ones,
+    so the same record could pass or fail the audit with its units. Its quadratic-free smooth
+    term also turned an additive direct temperature term into a false kink.
+    """
+    df = _make_heating_box_data(heating_gamma=2.0, heating_base_c=16.0, seed=10)
+    kw: dict[str, Any] = {"temp_col": "t2m", "dispersion_vars": ["ws", "blh"]}
+    ug = audit_thermal_mediation(df, **kw)
+    mg = audit_thermal_mediation(df.assign(value=df["value"] * 1e-3), **kw)
+    assert ug.over_adjustment_risk == mg.over_adjustment_risk == "high"
+    assert ug.heating_base_c == mg.heating_base_c and abs(ug.heating_base_c - 16.0) <= 2.5
+    assert mg.heating_kink_z == pytest.approx(ug.heating_kink_z, rel=1e-9)
+    assert any("ammonium nitrate" in w and "independent evidence" in w for w in ug.warnings)
+
+    # No heating: background and an additive direct term do not make a kink on the log scale.
+    null = _make_heating_box_data(heating_gamma=0.0, seed=10)
+    assert audit_thermal_mediation(null, **kw).over_adjustment_risk == "low"
+    # Nor does a raw response that is exactly quadratic in temperature.
+    rng = np.random.default_rng(0)
+    t = rng.uniform(4.0, 28.0, 730)
+    quad = pd.DataFrame(
+        {
+            "date": pd.date_range("2020-01-01", periods=t.size),
+            "t2m": t,
+            "value": 20.0 + 0.05 * (t - 16.0) ** 2 + rng.normal(0.0, 0.3, t.size),
+        }
+    )
+    assert audit_thermal_mediation(quad).over_adjustment_risk == "low"
+
+    # A signed target stays on the raw scale; an unknown scale is refused.
+    signed = audit_thermal_mediation(df.assign(value=df["value"] - df["value"].mean()), **kw)
+    assert signed.working_scale == "raw" and signed.smooth_degree == 1
+    with pytest.raises(ConfigError):
+        audit_thermal_mediation(df, log_transform="log1p", **kw)
+
+
 def test_rkd_positive_search_collinear_ridge_and_davies_zero_crossing() -> None:
     """CP1 regressions: exact signed Davies V, positive heating-kink search, and collinear ridge parity."""
     from scipy import stats as sp_stats
@@ -481,7 +539,9 @@ def test_rkd_positive_search_collinear_ridge_and_davies_zero_crossing() -> None:
     df_hijack = pd.DataFrame(
         {"date": pd.date_range("2022-01-01", periods=n, freq="D"), "value": y_hijack, "t2m": t_vals}
     )
-    aud_h = audit_thermal_mediation(df_hijack, n_harmonics=0, include_trend=False)
+    aud_h = audit_thermal_mediation(
+        df_hijack, n_harmonics=0, include_trend=False, log_transform=False
+    )
     assert aud_h.heating_kink_slope > 0.3
     assert aud_h.heating_base_c < 17.0
     assert aud_h.over_adjustment_risk in ("moderate", "high")

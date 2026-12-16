@@ -2333,7 +2333,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "audit-mediation",
-        "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --switch-dates --rdd-window-days:float --json-out:out",
+        "--target~ --temp-col --dispersion-vars --heating-base:float --include-warm-kink:flag --cooling-base:float --smooth-degree:ch=1|2 --log-transform:flag --raw-scale:flag --switch-dates --rdd-window-days:float --json-out:out",
         OPT_OUT_CFG,
     )
     def audit_mediation_cmd(input: Path, **opts: Any) -> None:
@@ -2350,8 +2350,12 @@ def _build_cli() -> Any:
             else None,
             include_warm_kink=bool(cfg.get("include_warm_kink")),
             cooling_base_c=_cfg_float(cfg, "cooling_base", 24.0),
-            smooth_degree=int(cfg["smooth_degree"]) if cfg.get("smooth_degree") is not None else 1,
-            log_transform=bool(cfg.get("log_transform")),
+            smooth_degree=int(cfg["smooth_degree"])
+            if cfg.get("smooth_degree") is not None
+            else None,
+            log_transform=(
+                True if cfg.get("log_transform") else (False if cfg.get("raw_scale") else "auto")
+            ),
             switch_dates=_split_csv(cfg.get("switch_dates")),
             rdd_window_days=_cfg_float(cfg, "rdd_window_days", 14.0),
         )

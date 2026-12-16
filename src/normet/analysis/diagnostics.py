@@ -998,26 +998,15 @@ def diagnose_normalisation(
             ]
             med_df = met_al[[resolved_temp, *disp_for_med]].reset_index(drop=True)
             med_df["__obs__"], med_df["date"] = y_obs, norm_al.index.to_numpy()
+            # Non-negative concentrations are audited on the unit-free log scale with a
+            # quadratic smooth term (log_transform="auto"): the raw scale mislocates the
+            # kink under multiplicative dilution, so it is not consulted first.
             med_res = audit_thermal_mediation(
                 med_df,
                 target="__obs__",
                 temp_col=resolved_temp,
                 dispersion_vars=disp_for_med or None,
             )
-            if (
-                med_res.over_adjustment_risk == "low"
-                and bool(np.all(y_obs >= 0.0))
-                and any("smooth quadratic" in w for w in med_res.warnings)
-            ):
-                med_log = audit_thermal_mediation(
-                    med_df,
-                    target="__obs__",
-                    temp_col=resolved_temp,
-                    dispersion_vars=disp_for_med or None,
-                    log_transform=True,
-                )
-                if med_log.over_adjustment_risk in ("moderate", "high"):
-                    med_res = med_log
             med_diag = med_res.to_dict()
         except Exception as exc:
             audit_status["mediation"] = f"failed: {exc}"

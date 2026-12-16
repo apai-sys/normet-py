@@ -775,12 +775,16 @@ class Tools:
         heating_base_c: float | None = None,
         include_warm_kink: bool = False,
         cooling_base_c: float = 24.0,
-        smooth_degree: int = 1,
-        log_transform: bool = False,
+        smooth_degree: int | None = None,
+        log_transform: bool | None = None,
         switch_dates: list[str] | None = None,
         rdd_window_days: float = 14.0,
     ) -> str:
-        """Synchronous RKD/HDD/RDD audit for temperature-driven emissions (T -> E -> Y)."""
+        """Synchronous RKD/HDD/RDD screen for a heating-type temperature kink (T -> E -> Y).
+
+        ``log_transform=None`` lets the audit choose (log scale for non-negative targets);
+        a kink is compatible with heating but also with semi-volatile partitioning.
+        """
         from normet import audit_thermal_mediation
 
         return audit_thermal_mediation(
@@ -792,7 +796,7 @@ class Tools:
             include_warm_kink=include_warm_kink,
             cooling_base_c=cooling_base_c,
             smooth_degree=smooth_degree,
-            log_transform=log_transform,
+            log_transform="auto" if log_transform is None else bool(log_transform),
             switch_dates=switch_dates,
             rdd_window_days=rdd_window_days,
         ).summary()

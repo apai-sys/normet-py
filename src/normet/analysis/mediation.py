@@ -349,6 +349,8 @@ def normalise_path_conditional(
     """Path-specific deweathering resampling ``P(M_disp | M_dual)`` (Estimands A, B, and optional C)."""
     if method not in ("standard", "crossfit", "dml"):
         raise ConfigError(f"`method` must be 'standard', 'crossfit', or 'dml', got {method!r}.")
+    if smooth_degree not in (1, 2):
+        raise ConfigError(f"`smooth_degree` must be 1 or 2, got {smooth_degree!r}.")
     work = _ensure_dated_frame(df)
     if target not in work.columns:
         raise DataError(f"Target column {target!r} not found in DataFrame.")
@@ -789,6 +791,8 @@ class ThermalMediationAudit:
     hdd_contribution: pd.Series
     profile_curve: pd.DataFrame
     warnings: list[str] = field(default_factory=list)
+    working_scale: str = "raw"
+    smooth_degree: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         opt_f = (
@@ -817,6 +821,8 @@ class ThermalMediationAudit:
             "temp_col": self.temp_col,
             "temp_unit_detected": self.temp_unit_detected,
             "hac_lags": int(self.hac_lags),
+            "working_scale": self.working_scale,
+            "smooth_degree": int(self.smooth_degree),
             "over_adjustment_risk": self.over_adjustment_risk,
             "warnings": list(self.warnings),
             **{k: float(getattr(self, k)) for k in req_f},
@@ -826,7 +832,7 @@ class ThermalMediationAudit:
     def summary(self) -> str:
         lines = [
             f"Thermal Mediation Audit (RKD/HDD, n={self.n_obs}, HAC lags={self.hac_lags})",
-            f"  Target={self.target_col}, Temp={self.temp_col} (detected {self.temp_unit_detected})",
+            f"  Target={self.target_col}, Temp={self.temp_col} (detected {self.temp_unit_detected}); scale={self.working_scale}, smooth degree={self.smooth_degree}",
             f"  Heating kink (T < {self.heating_base_c:.1f} C): slope={self.heating_kink_slope:+.4g} ± {self.heating_kink_se:.4g} (z={self.heating_kink_z:+.2f}, p={self.heating_kink_p_value:.4g})",
             f"  Smooth direct T slope   : {self.smooth_temp_slope:+.4g} ± {self.smooth_temp_se:.4g} /C",
             f"  HDD share of thermal var: {100.0 * self.hdd_variance_share:.1f}% (thermal R²={self.thermal_signal_r2:.3f})",
@@ -986,6 +992,14 @@ def _evaluate_switch_rdd(
     return jump, se_j, float(2.0 * sp_stats.norm.sf(abs(jump / se_j)))
 
 
+# Offset of the audit's log scale, as a fraction of the median positive concentration.
+# log1p(Y) behaves like log Y only where Y >> 1, so it changed with the units: a record in
+# mg/m3 was fitted nearly linearly, the same record in ug/m3 on a log scale. A fixed
+# fraction of the median keeps the scale unit-free; 0.03 matches log1p on ug/m3 records
+# near 30 ug/m3, on which the audit was first calibrated.
+_LOG_OFFSET_FRACTION = 0.03
+
+
 def _searched_kink_p_value(z_selected: float, z_grid: Sequence[float] | None) -> float:
     """Two-sided p-value of a hinge whose threshold was chosen from a candidate grid.
 
@@ -1027,18 +1041,41 @@ def audit_thermal_mediation(
     search_range_c: tuple[float, float] = (8.0, 22.0),
     include_warm_kink: bool = False,
     cooling_base_c: float = 24.0,
-    smooth_degree: int = 1,
+    smooth_degree: int | None = None,
     n_harmonics: int = 2,
     include_trend: bool = True,
-    log_transform: bool = False,
+    log_transform: bool | str = "auto",
     temp_unit: str = "auto",
     switch_dates: Sequence[str | pd.Timestamp] | None = None,
     rdd_window_days: float = 14.0,
     hac_bandwidth: str = "andrews",
 ) -> ThermalMediationAudit:
-    """Test for temperature-driven emissions (T -> E -> Y) via RKD/HDD and optional switch RDD."""
-    if smooth_degree not in (1, 2):
-        raise ConfigError(f"`smooth_degree` must be 1 or 2, got {smooth_degree!r}.")
+    """Screen the temperature response for a heating-type kink (RKD/HDD), with an optional switch RDD.
+
+    The test asks whether, given a smooth polynomial in temperature and the dispersion,
+    calendar and trend controls, the response has a convex corner at a threshold
+    ``T0``: a steeper slope below it, as space heating would produce. It does not
+    identify heating. Any temperature path with a corner passes it, and so does
+    curvature sharper than the polynomial: semi-volatile partitioning in particular
+    (solid ammonium nitrate evaporates completely above the temperature where
+    ``Kp = [NH3][HNO3]``, a genuine kink; aqueous partitioning bends over ~4 K).
+    Attribute a kink to heating only with independent evidence: activity data, a
+    heating switch-date jump, or the same kink in a non-volatile co-emitted species.
+
+    ``log_transform="auto"`` (the default) fits a non-negative target on the scale
+    ``log(Y + 0.03 median(Y))`` and any other target as it is. On that scale a
+    multiplicative dilution becomes additive, the kink keeps its location (a smooth
+    monotone transform moves no corner), and the result does not depend on the
+    concentration units. ``smooth_degree=None`` uses a cubic on the log scale,
+    which absorbs the curvature the transform puts into additive or quadratic terms
+    of the raw response, and a straight line on the raw scale. In either case a
+    significant kink raises the risk only if the polynomial one degree higher does
+    not fit as well as the kink.
+    """
+    if smooth_degree is not None and smooth_degree not in (1, 2, 3):
+        raise ConfigError(f"`smooth_degree` must be 1, 2, 3 or None, got {smooth_degree!r}.")
+    if not isinstance(log_transform, (bool, np.bool_)) and log_transform != "auto":
+        raise ConfigError(f"`log_transform` must be True, False or 'auto', got {log_transform!r}.")
     work = _ensure_dated_frame(df)
     for col, lbl in ((target, "Target"), (temp_col, "Temperature")):
         if col not in work.columns:
@@ -1049,13 +1086,27 @@ def audit_thermal_mediation(
         pd.to_numeric(work[temp_col], errors="coerce").to_numpy(dtype=np.float64),
         temp_unit=temp_unit,
     )
-    ok = np.isfinite(y_raw) & np.isfinite(t_c_all) & ((y_raw >= 0.0) if log_transform else True)
+    finite = np.isfinite(y_raw) & np.isfinite(t_c_all)
+    use_log = (
+        bool(np.all(y_raw[finite] >= 0.0) and np.any(y_raw[finite] > 0.0))
+        if log_transform == "auto"
+        else bool(log_transform)
+    )
+    smooth_degree = smooth_degree if smooth_degree is not None else (3 if use_log else 1)
+    ok = finite & ((y_raw >= 0.0) if use_log else True)
     if int(ok.sum()) < 30:
         raise DataError(f"Need at least 30 finite observations for RKD audit, got {int(ok.sum())}.")
 
     sub = work.loc[ok].reset_index(drop=True)
     dates = pd.DatetimeIndex(sub["date"])
-    y = np.log1p(y_raw[ok]) if log_transform else y_raw[ok]
+    if use_log:
+        positive = y_raw[ok][y_raw[ok] > 0.0]
+        offset = _LOG_OFFSET_FRACTION * float(np.median(positive)) if positive.size else 1.0
+        y = np.log(y_raw[ok] + offset)
+        working_scale = f"log(Y + {offset:.4g})"
+    else:
+        y = y_raw[ok]
+        working_scale = "raw"
     t_c = t_c_all[ok]
     dropped_thermal_nuis = [
         str(c)
@@ -1084,9 +1135,8 @@ def audit_thermal_mediation(
 
     def _design(t0: float) -> tuple[np.ndarray, np.ndarray, int | None]:
         dt = t_c - t0
-        parts: list[np.ndarray] = [np.ones(len(t_c)), dt]
-        if smooth_degree == 2:
-            parts.append(dt * dt)
+        parts: list[np.ndarray] = [np.ones(len(t_c))]
+        parts.extend(dt**k for k in range(1, smooth_degree + 1))
         parts.append(np.maximum(0.0, t0 - t_c))
         warm_idx: int | None = None
         if (
@@ -1114,10 +1164,10 @@ def audit_thermal_mediation(
             )
         except DataError:
             return float("nan")
-        h = 2 if smooth_degree == 1 else 3
+        h = smooth_degree + 1
         return float(b_g[h] / se_g[h]) if se_g[h] > 1e-12 else 0.0
 
-    hdd_idx = 2 if smooth_degree == 1 else 3
+    hdd_idx = smooth_degree + 1
     profile_rows = []
     best_pos_rss, best_pos_t0 = float("inf"), None
     best_any_rss, best_any_t0 = float("inf"), float(cand_grid[0])
@@ -1154,17 +1204,15 @@ def audit_thermal_mediation(
         else None,
     )
 
-    # A smooth quadratic and a linear response with one hinge have the same
-    # dimension. Check whether observable curvature explains the apparent kink
+    # The smooth polynomial one degree higher and the polynomial with one hinge have the
+    # same dimension. Check whether observable curvature explains the apparent kink
     # under the identical nuisance ridge regularisation.
-    smooth_explains = False
-    if smooth_degree == 1:
-        smooth_design = X_best.copy()
-        smooth_design[:, hdd_idx] = (t_c - best_t0) ** 2
-        smooth_coef = np.linalg.pinv(
-            smooth_design.T @ smooth_design + np.diag(np.where(rmask_best, 1e-6, 0.0))
-        ) @ (smooth_design.T @ y)
-        smooth_explains = float(np.sum((y - smooth_design @ smooth_coef) ** 2)) <= best_rss
+    smooth_design = X_best.copy()
+    smooth_design[:, hdd_idx] = (t_c - best_t0) ** (smooth_degree + 1)
+    smooth_coef = np.linalg.pinv(
+        smooth_design.T @ smooth_design + np.diag(np.where(rmask_best, 1e-6, 0.0))
+    ) @ (smooth_design.T @ y)
+    smooth_explains = float(np.sum((y - smooth_design @ smooth_coef) ** 2)) <= best_rss
 
     warm_base_out = warm_slope_out = warm_se_out = warm_p_out = None
     if include_warm_kink and warm_idx is not None:
@@ -1180,9 +1228,7 @@ def audit_thermal_mediation(
 
     hdd_contrib_arr = kink_slope * np.maximum(0.0, best_t0 - t_c)
     dt_best = t_c - best_t0
-    smooth_contrib = smooth_slope * dt_best + (
-        float(beta[2]) * dt_best * dt_best if smooth_degree == 2 else 0.0
-    )
+    smooth_contrib = sum(float(beta[k]) * dt_best**k for k in range(1, smooth_degree + 1))
     warm_contrib = (
         warm_slope_out * np.maximum(0.0, t_c - float(cooling_base_c))
         if (warm_slope_out is not None and warm_base_out is not None)
@@ -1224,12 +1270,19 @@ def audit_thermal_mediation(
             f"Excluded degree-day/temperature columns {dropped_thermal_nuis} from `dispersion_vars` to avoid collinearity with the heating kink test."
         )
     if smooth_explains and kink_p < 0.05:
+        power = {2: "quadratic", 3: "cubic", 4: "quartic"}[smooth_degree + 1]
         warn_list.append(
-            "A smooth quadratic fits at least as well as the linear heating kink; the HDD test is sensitive to curvature."
+            f"A smooth {power} fits at least as well as the heating kink; the HDD test is sensitive to curvature."
         )
     if risk in ("high", "moderate"):
         warn_list.append(
-            f"Significant non-smooth thermal kink detected (risk={risk}): the association is compatible with heating emissions or a misspecified smooth response. Use normalise_path_conditional() for Estimand A or fix an explicit activity mediator."
+            f"Temperature kink near {best_t0:.1f} C (risk={risk}). It is compatible with heating "
+            "emissions, but also with semi-volatile gas-particle partitioning (solid ammonium "
+            "nitrate evaporates completely above a threshold temperature, a genuine kink) or with "
+            "curvature the smooth term misses. Attribute it to heating only with independent "
+            "evidence (activity data, a switch-date jump, or the same kink in a non-volatile "
+            "co-emitted species such as CO, BC or SO2). If it is heating, use "
+            "normalise_path_conditional() for Estimand A or fix an explicit activity mediator."
         )
     if float(np.mean(t_c < best_t0)) < 0.10 or float(np.mean(t_c >= best_t0)) < 0.10:
         warn_list.append(
@@ -1262,6 +1315,8 @@ def audit_thermal_mediation(
         hdd_contribution=pd.Series(hdd_contrib_arr, index=dates, name="hdd_contribution"),
         profile_curve=pd.DataFrame(profile_rows),
         warnings=warn_list,
+        working_scale=working_scale,
+        smooth_degree=int(smooth_degree),
     )
 
 

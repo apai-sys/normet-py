@@ -23,6 +23,32 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   covers every hour are unchanged. The result reports `validated_hours` and
   `unvalidated_hour_fraction`, and warns that the out-of-fold errors describe
   validated hours only.
+- **`audit_thermal_mediation` fits a unit-free scale and calls a kink a kink,
+  not heating.** Its log option was `log1p(Y)`, log-like on ug/m3 records and
+  nearly linear on mg/m3 ones, so one record could pass or fail with its
+  units: on a synthetic box model with a heating kink at 16 C it was found in
+  100% of runs in ug/m3 and 32.5% in mg/m3. With a linear smooth term the log
+  scale also turned an additive direct temperature term into a false kink
+  (52.5% of runs with no heating). `log_transform` now defaults to `"auto"`:
+  a non-negative target is fitted as `log(Y + 0.03 median(Y))`, any other as
+  it is; `smooth_degree` defaults to a cubic on that scale and a straight line
+  on the raw one. A kink keeps its location under the transform, while
+  multiplicative dilution, which made the raw scale place the threshold near
+  8-10 C instead of 16 C, becomes additive. Across 13 synthetic designs the
+  default flags every heating case at the right threshold and none of the
+  designs with no temperature path; strongly curved, nearly noise-free
+  quadratic responses are flagged in 5-20% of runs and smooth (aqueous)
+  nitrate partitioning in 90%, which no temperature-only test can tell from
+  heating. The check that a higher-order polynomial fits as well as the
+  kink now applies at every degree; `smooth_degree=3` is accepted.
+  `diagnose_normalisation` calls this default directly instead of auditing on
+  the raw scale and falling back to `log1p`. The result reports
+  `working_scale` and `smooth_degree`. The warning and the GUI descriptions
+  no longer present a kink as heating: semi-volatile partitioning gives the
+  same signal (solid ammonium nitrate evaporates completely above a threshold
+  temperature, a genuine kink), so attribution needs independent evidence.
+  `normet audit-mediation` gains `--raw-scale`; the assistant tool and the
+  native bridge leave the scale and degree to the audit.
 - **The window disables Multi-scale on Chronos, like Rolling, and `rolling`
   refuses a `ChronosEstimator`.** Multi-scale runs three rolling
   normalisations, which evaluate a fitted model's response surface; Chronos

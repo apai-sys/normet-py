@@ -1371,7 +1371,7 @@ class AnalyseRunMixin(QMainWindow):
     def _mediation_audit_done(self, audit: Any) -> None:
         self._show_audit_dialog(
             "Thermal mediation audit (T→E→Y)",
-            "Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions (e.g. winter space heating) from smooth physical/chemical temperature effects.",
+            "Regression Kink Design (RKD/HDD) screening the temperature response for a heating-type kink. A kink fits winter space heating, but also semi-volatile partitioning (ammonium nitrate); confirm heating with independent evidence.",
             audit.summary(),
         )
 
