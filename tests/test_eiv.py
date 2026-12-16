@@ -756,6 +756,51 @@ def test_calibration_conditional_smearing_and_transition_hour_guard() -> None:
     assert p_vals[0] == pytest.approx(p_vals[1], rel=1e-4)
 
 
+def test_calibration_holds_hour_dependence_to_validated_hours() -> None:
+    """R3: the hour dependence is fitted at launch hours; other hours borrow from their neighbours.
+
+    Before the fix the diurnal harmonics were extrapolated to never-sounded hours, and with
+    4x-daily launches the nocturnal hours between them came out worse than the raw reanalysis
+    while the out-of-fold errors, computed at launch hours, looked fine.
+    """
+    from normet.analysis.eiv import _hour_support_plan
+
+    night = (22, 23, 0, 1, 2, 3, 4, 5)
+    a, b, w = _hour_support_plan(np.arange(24), np.array([0, 6, 12, 18]), night)
+    assert (a[3], b[3], w[3]) == (0.0, 0.0, 1.0)  # night borrows from night only
+    assert (a[22], b[22]) == (0.0, 0.0)
+    assert (a[20], b[20]) == (18.0, 18.0)  # evening transition never takes the night
+    assert (a[9], b[9], w[9]) == (6.0, 12.0, 0.5)  # same group both sides: interpolate
+    a_f, b_f, w_f = _hour_support_plan(np.arange(24), np.arange(24), night)
+    assert np.array_equal(a_f, np.arange(24.0)) and np.array_equal(b_f, a_f)
+    assert np.all(w_f == 1.0)
+
+    df = _make_nocturnal_eiv_data(n_days=240, seed=300)
+    hour = df["date"].dt.hour.to_numpy()
+    rng = np.random.default_rng(300)
+    noise = np.exp(rng.normal(0.0, 0.05, len(df)))
+    df["sonde"] = np.where(np.isin(hour, [0, 6, 12, 18]), df["blh_true"] * noise, np.nan)
+    cal = calibrate_met_errors(df, "blh", reference_col="sonde", conditioning_cols=["ws", "t2m"])
+    assert cal.validated_hours == [0, 6, 12, 18]
+    assert cal.unvalidated_hour_fraction == pytest.approx(20.0 / 24.0)
+    assert any("Validation covers hours 0, 6, 12, 18 only" in w for w in cal.warnings)
+    assert cal.to_dict()["validated_hours"] == [0, 6, 12, 18]
+
+    unsounded_night = np.isin(hour, [22, 23, 1, 2, 3, 4, 5])
+    log_true = np.log(df["blh_true"].to_numpy(dtype=float))[unsounded_night]
+    err_raw = np.log(df["blh"].to_numpy(dtype=float))[unsounded_night] - log_true
+    err_cal = np.log(cal.df["blh_calibrated"].to_numpy(dtype=float))[unsounded_night] - log_true
+    assert np.sqrt(np.mean(err_cal**2)) < 0.5 * np.sqrt(np.mean(err_raw**2))
+    assert abs(np.mean(err_cal)) < 0.5 * abs(np.mean(err_raw))
+
+    # Every hour validated: the support rule is the identity and nothing is reported.
+    df["lidar"] = np.where(np.arange(len(df)) < 60 * 24, df["blh_true"] * noise, np.nan)
+    cal_all = calibrate_met_errors(df, "blh", reference_col="lidar")
+    assert cal_all.validated_hours == list(range(24))
+    assert cal_all.unvalidated_hour_fraction == 0.0
+    assert not any("Validation covers hours" in w for w in cal_all.warnings)
+
+
 def test_simex_refreshes_derived_ventilation_and_nonzero_mc_se0() -> None:
     """CP5 regressions: SIMEX refreshes `ventilation_coef` when perturbing `blh` and estimates SE_0 > 0 for stochastic models."""
     rng = np.random.default_rng(77)

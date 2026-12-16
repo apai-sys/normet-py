@@ -242,6 +242,8 @@ class MetCalibrationResult:
     night_bias_after: float
     smearing_factor: float
     warnings: list[str] = field(default_factory=list)
+    validated_hours: list[int] = field(default_factory=list)
+    unvalidated_hour_fraction: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         f_keys = (
@@ -261,6 +263,7 @@ class MetCalibrationResult:
             "night_bias_before",
             "night_bias_after",
             "smearing_factor",
+            "unvalidated_hour_fraction",
         )
         return {
             "met_col": self.met_col,
@@ -270,6 +273,7 @@ class MetCalibrationResult:
             "model_type": self.model_type,
             "log_positive": bool(self.log_positive),
             "n_validation": int(self.n_validation),
+            "validated_hours": [int(h) for h in self.validated_hours],
             **{k: float(getattr(self, k)) for k in f_keys},
             "warnings": list(self.warnings),
         }
@@ -283,6 +287,11 @@ class MetCalibrationResult:
             f"  Daytime OOF RMSE        : {self.day_rmse_before:.4g} -> {self.day_rmse_after:.4g}",
             f"  Nocturnal OOF RMSE      : {self.night_rmse_before:.4g} -> {self.night_rmse_after:.4g} (bias {self.night_bias_before:+.4g} -> {self.night_bias_after:+.4g})",
         ]
+        if self.unvalidated_hour_fraction > 0.0:
+            lines.append(
+                f"  Validated hours         : {', '.join(str(h) for h in self.validated_hours)} "
+                f"({100.0 * self.unvalidated_hour_fraction:.0f}% of rows at other hours; OOF errors cover validated hours only)"
+            )
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
         return "\n".join(lines)
@@ -331,6 +340,7 @@ def _build_calibration_features(
     floor: float,
     include_diurnal_seasonal: bool,
     diurnal_harmonics: int = 1,
+    hours: np.ndarray | None = None,
 ) -> tuple[np.ndarray, list[str]]:
     dates = pd.DatetimeIndex(df["date"])
     m_raw = pd.to_numeric(df[met_col], errors="coerce").to_numpy(dtype=np.float64)
@@ -343,10 +353,12 @@ def _build_calibration_features(
             cols.append(pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=np.float64))
             names.append(c)
     if include_diurnal_seasonal:
-        hour, doy = (
-            dates.hour.to_numpy(dtype=np.float64),
-            dates.dayofyear.to_numpy(dtype=np.float64),
+        hour = (
+            dates.hour.to_numpy(dtype=np.float64)
+            if hours is None
+            else np.asarray(hours, dtype=np.float64)
         )
+        doy = dates.dayofyear.to_numpy(dtype=np.float64)
         d_s, d_c = np.sin(2.0 * np.pi * doy / 365.25), np.cos(2.0 * np.pi * doy / 365.25)
         cols.extend([d_s, d_c, m_t * d_s, m_t * d_c])
         names.extend(["doy_sin", "doy_cos", "m_x_doy_sin", "m_x_doy_cos"])
@@ -359,6 +371,47 @@ def _build_calibration_features(
                 [f"hour_sin{suf}", f"hour_cos{suf}", f"m_x_hour_sin{suf}", f"m_x_hour_cos{suf}"]
             )
     return np.column_stack(cols), names
+
+
+def _hour_support_plan(
+    hours: np.ndarray, validated: np.ndarray, night_hours: Sequence[int]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Hours to evaluate the calibration at: ``(hour_a, hour_b, weight on hour_a)``.
+
+    The hour dependence of the calibration is identified only at validated hours.
+    A validated hour is used as it is. Any other hour is interpolated linearly
+    (on the circle) between the validated hours either side of it when both lie
+    in its group, takes the one that does when only one does, and otherwise the
+    nearest validated hour of its group. The groups are the nocturnal hours and
+    all the others: the nocturnal calibration moves values the furthest, so it is
+    never lent to a daytime or transition hour, nor a daytime one to the night.
+    A group with no validated hour falls back to the nearest validated hour.
+    """
+    h_int = np.asarray(hours, dtype=np.int64) % 24
+    val = np.unique(np.asarray(validated, dtype=np.int64) % 24)
+    if val.size == 0 or val.size == 24:
+        h_f = h_int.astype(np.float64)
+        return h_f, h_f.copy(), np.ones(len(h_int))
+    is_night = np.zeros(24, dtype=bool)
+    is_night[[int(h) % 24 for h in night_hours]] = True
+    tab_a, tab_b, tab_w = np.arange(24.0), np.arange(24.0), np.ones(24)
+    for h in sorted(set(range(24)) - set(val.tolist())):
+        back, fwd = (h - val) % 24, (val - h) % 24
+        prev, nxt = int(val[np.argmin(back)]), int(val[np.argmin(fwd)])
+        d_p, d_n = float(back.min()), float(fwd.min())
+        same_p, same_n = is_night[prev] == is_night[h], is_night[nxt] == is_night[h]
+        if same_p and same_n:
+            tab_a[h], tab_b[h], tab_w[h] = prev, nxt, d_n / (d_p + d_n)
+            continue
+        if same_p or same_n:
+            pick = prev if same_p else nxt
+        else:
+            group = val[is_night[val] == is_night[h]]
+            cand = group if group.size else val
+            dist = np.minimum((h - cand) % 24, (cand - h) % 24)
+            pick = int(cand[np.lexsort(((h - cand) % 24, dist))[0]])
+        tab_a[h] = tab_b[h] = float(pick)
+    return tab_a[h_int], tab_b[h_int], tab_w[h_int]
 
 
 def _conditional_duan_smearing(
@@ -421,7 +474,20 @@ def calibrate_met_errors(
     night_hours: Sequence[int] = (22, 23, 0, 1, 2, 3, 4, 5),
     seed: int = DEFAULT_SEED,
 ) -> MetCalibrationResult:
-    """Calibrate noisy meteorological covariates via external-validation Regression Calibration."""
+    """Calibrate noisy meteorological covariates via external-validation Regression Calibration.
+
+    The calibration is ``E[X* | X_obs, t, W]``, fitted on the rows that have a
+    reference value. With ``include_diurnal_seasonal`` its dependence on the hour
+    of day is a set of diurnal harmonics, used only when the reference samples
+    both ``day_hours`` and ``night_hours``. A harmonic fitted on a few launch hours
+    is not identified at the hours between them, so it is evaluated only at
+    validated hours (at least three reference rows). Every other hour is
+    interpolated between the validated hours either side of it in the same group,
+    nocturnal (``night_hours``) or not, or takes the nearest validated hour of its
+    group; the nocturnal calibration is never applied outside the night.
+    ``validated_hours`` and ``unvalidated_hour_fraction`` report the support, and
+    the out-of-fold errors describe validated hours only.
+    """
     if model_type not in ("ridge", "lightgbm"):
         raise ConfigError(f"`model_type` must be 'ridge' or 'lightgbm', got {model_type!r}.")
     if floor is None:
@@ -500,23 +566,43 @@ def calibrate_met_errors(
     all_hours = pd.DatetimeIndex(work["date"]).hour.to_numpy(dtype=np.float64)
     val_hours = all_hours[val_mask]
     is_day, is_night, _, _ = _day_night_masks(val_hours.astype(int), day_hours, night_hours)
-    n_unique_val_hours = int(len(np.unique(val_hours.astype(int))))
+    hour_counts = np.bincount(val_hours.astype(np.int64) % 24, minlength=24)
+    validated_hours = np.flatnonzero(hour_counts >= 3)
+    if validated_hours.size == 0:
+        validated_hours = np.flatnonzero(hour_counts > 0)
+    n_unique_val_hours = int(validated_hours.size)
     has_diurnal_contrast = bool(int(is_day.sum()) >= 3 and int(is_night.sum()) >= 3)
     diurnal_harmonics = (
         0
         if (not include_diurnal_seasonal or (n_unique_val_hours > 1 and not has_diurnal_contrast))
         else (2 if n_unique_val_hours >= 6 else (1 if n_unique_val_hours >= 2 else 0))
     )
+    # The hour dependence is identified only at validated hours. Every other hour takes
+    # the calibration of validated hours next to it (see _hour_support_plan) instead of
+    # extrapolating the diurnal harmonics there.
+    if diurnal_harmonics > 0:
+        hour_a, hour_b, w_a = _hour_support_plan(all_hours, validated_hours, night_hours)
+    else:
+        hour_a, hour_b, w_a = all_hours, all_hours, np.ones(len(all_hours))
+    blend = bool(np.any(w_a < 1.0))
+    unvalidated = ~np.isin(all_hours.astype(np.int64) % 24, validated_hours)
+    fin_m = np.isfinite(m_obs)
+    unvalidated_frac = float(np.mean(unvalidated[fin_m])) if np.any(fin_m) else 0.0
 
-    X_all, feature_names = _build_calibration_features(
-        work,
-        met_col,
-        cond_list,
-        log_positive=log_positive,
-        floor=float(floor),
-        include_diurnal_seasonal=include_diurnal_seasonal,
-        diurnal_harmonics=diurnal_harmonics,
-    )
+    def _features(hrs: np.ndarray) -> tuple[np.ndarray, list[str]]:
+        return _build_calibration_features(
+            work,
+            met_col,
+            cond_list,
+            log_positive=log_positive,
+            floor=float(floor),
+            include_diurnal_seasonal=include_diurnal_seasonal,
+            diurnal_harmonics=diurnal_harmonics,
+            hours=hrs,
+        )
+
+    X_all, feature_names = _features(hour_a)
+    X_all_b = _features(hour_b)[0] if blend else X_all
     # Regression calibration needs E[X | W, t]: time is in the trend model, so it is in
     # the calibration design. Outside the validation launches' time span that
     # expectation is not identified, so the time term is held at its boundary values
@@ -529,8 +615,16 @@ def calibrate_met_errors(
         )
     )
     X_all[:, t_col] = np.clip(X_all[:, t_col], t_lo, t_hi)
+    if blend:
+        X_all_b[:, t_col] = np.clip(X_all_b[:, t_col], t_lo, t_hi)
 
-    X_val, y_val_phys, m_val_phys = X_all[val_mask], ref_series[val_mask], m_obs[val_mask]
+    # Validation rows at an hour below the support threshold are fitted at their nearer
+    # mapped hour, so the model never sees an hour it is not used at.
+    use_a = w_a >= 0.5
+    X_fit = np.where(use_a[:, None], X_all, X_all_b) if blend else X_all
+    hours_fit = np.where(use_a, hour_a, hour_b)
+    X_val, y_val_phys, m_val_phys = X_fit[val_mask], ref_series[val_mask], m_obs[val_mask]
+    val_hours_fit = hours_fit[val_mask]
     y_val_t = np.log(np.maximum(y_val_phys, float(floor))) if log_positive else y_val_phys.copy()
 
     oof_phys = np.full(n_val, np.nan, dtype=np.float64)
@@ -549,32 +643,54 @@ def calibrate_met_errors(
                 smear_te, _ = _conditional_duan_smearing(
                     y_val_t[tr],
                     ptr_f,
-                    val_hours[tr],
+                    val_hours_fit[tr],
                     pte_f,
-                    val_hours[te],
+                    val_hours_fit[te],
                     diurnal_harmonics=diurnal_harmonics,
                 )
                 oof_phys[te] = np.maximum(float(floor), smear_te * np.exp(pte_f))
             else:
                 oof_phys[te] = pte_f
 
-    pred_val_full_t, pred_all_t = _fit_pred_tabular(
-        X_val, y_val_t, X_all, model_type=model_type, seed=seed, leaf_floor=5, leaf_div=15
+    n_all = len(work)
+    pred_val_full_t, pred_ab_t = _fit_pred_tabular(
+        X_val,
+        y_val_t,
+        np.vstack([X_all, X_all_b]) if blend else X_all,
+        model_type=model_type,
+        seed=seed,
+        leaf_floor=5,
+        leaf_div=15,
     )
+    pred_a_t = pred_ab_t[:n_all]
+    pred_b_t = pred_ab_t[n_all:] if blend else pred_a_t
     if log_positive:
-        smear_all, smearing = _conditional_duan_smearing(
+        smear_a, smearing = _conditional_duan_smearing(
             y_val_t,
             pred_val_full_t,
-            val_hours,
-            pred_all_t,
-            all_hours,
+            val_hours_fit,
+            pred_a_t,
+            hour_a,
             diurnal_harmonics=diurnal_harmonics,
         )
-        cal_all = np.where(
-            np.isfinite(m_obs), np.maximum(float(floor), smear_all * np.exp(pred_all_t)), np.nan
+        smear_b = (
+            _conditional_duan_smearing(
+                y_val_t,
+                pred_val_full_t,
+                val_hours_fit,
+                pred_b_t,
+                hour_b,
+                diurnal_harmonics=diurnal_harmonics,
+            )[0]
+            if blend
+            else smear_a
         )
+        # Interpolate the conditional mean on the physical scale.
+        cal_phys = w_a * smear_a * np.exp(pred_a_t) + (1.0 - w_a) * smear_b * np.exp(pred_b_t)
+        cal_all = np.where(np.isfinite(m_obs), np.maximum(float(floor), cal_phys), np.nan)
     else:
-        smearing, cal_all = 1.0, np.where(np.isfinite(m_obs), pred_all_t, np.nan)
+        smearing = 1.0
+        cal_all = np.where(np.isfinite(m_obs), w_a * pred_a_t + (1.0 - w_a) * pred_b_t, np.nan)
 
     t_val_vec = X_val[:, t_col]
     m_rel = np.log(np.maximum(m_val_phys, float(floor))) if log_positive else m_val_phys
@@ -598,6 +714,13 @@ def calibrate_met_errors(
         warn_list.append(
             "Validation launches do not sample both `day_hours` and `night_hours` (e.g. transition-hour 00Z/12Z soundings): "
             "diurnal CBL-vs-SBL calibration harmonics were suppressed to prevent out-of-phase extrapolation."
+        )
+    if diurnal_harmonics > 0 and unvalidated_frac > 0.0:
+        warn_list.append(
+            f"Validation covers hours {', '.join(str(int(h)) for h in validated_hours)} only: "
+            f"{100.0 * unvalidated_frac:.0f}% of rows lie at other hours and take the calibration of "
+            "the validated hours beside them (nocturnal and other hours kept apart); the "
+            "out-of-fold errors describe validated hours only."
         )
     if outside_window > 0.10:
         warn_list.append(
@@ -640,6 +763,8 @@ def calibrate_met_errors(
         night_bias_after=n_bias_a,
         smearing_factor=smearing,
         warnings=warn_list,
+        validated_hours=[int(h) for h in validated_hours],
+        unvalidated_hour_fraction=unvalidated_frac,
     )
 
 

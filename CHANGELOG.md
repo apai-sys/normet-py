@@ -7,6 +7,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **`calibrate_met_errors` evaluates its hour dependence only at validated
+  hours.** The diurnal harmonics of the calibration are identified only at the
+  hours the reference samples, yet they were evaluated at every hour. With
+  launches at fixed hours (4x daily at 00/06/12/18 local, 2x daily at 00/12, a
+  3-hourly grid) the never-sounded nocturnal hours came out worse than the raw
+  reanalysis: on a synthetic record with a known truth, log RMSE 0.71-1.41
+  against 0.83 uncalibrated, while the out-of-fold errors, computed at launch
+  hours, showed 0.1-0.3. An hour with fewer than three reference rows now takes
+  the calibration of the validated hours beside it: interpolated between them
+  when both lie in its group, nocturnal (`night_hours`) or not, otherwise the
+  nearest validated hour of its group, so the nocturnal calibration is never
+  applied outside the night. Across 40 schedule, model and error-shape cases
+  none is worse than the raw reanalysis (17 were). Records whose reference
+  covers every hour are unchanged. The result reports `validated_hours` and
+  `unvalidated_hour_fraction`, and warns that the out-of-fold errors describe
+  validated hours only.
 - **The window disables Multi-scale on Chronos, like Rolling, and `rolling`
   refuses a `ChronosEstimator`.** Multi-scale runs three rolling
   normalisations, which evaluate a fitted model's response surface; Chronos
