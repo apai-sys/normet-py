@@ -145,7 +145,12 @@ def ewc_lrv(x: np.ndarray, *, nu: int | None = None) -> tuple[float, int]:
     return float(np.mean(proj * proj)), k
 
 
-def low_frequency_slope(e: np.ndarray, *, q: int | None = None) -> tuple[float, float, int]:
+def low_frequency_slope(
+    e: np.ndarray,
+    *,
+    q: int | None = None,
+    days: np.ndarray | None = None,
+) -> tuple[float, float, int]:
     """OLS slope of ``e_t ~ 1 + t``, its low-frequency standard error, and the t degrees of freedom.
 
     A slope is a low-frequency quantity: its error is set by the residual's
@@ -158,26 +163,61 @@ def low_frequency_slope(e: np.ndarray, *, q: int | None = None) -> tuple[float, 
     ``floor(0.4 n^(2/3))`` as in Lazarus, Lewis, Stock & Watson (2018), at
     least 2 and at most ``n - 3``.
 
-    The classical OLS standard error treats the residuals as independent, and
-    Newey-West with a plug-in bandwidth and a t_{n-2} reference under-covers on
-    persistent series. On AR(1) series of 27 points with phi = 0.7, a 5 % test
-    rejected 0.41 of the time by OLS, 0.32 by Newey-West and 0.086 here; on 365
-    points, 0.42, 0.15 and 0.064.
+    When ``e`` contains ``NaN`` gaps (or explicit increasing ``days`` offsets are
+    provided), observations keep their true elapsed grid positions rather than
+    being compacted onto ``0..n-1``, and the restricted low-frequency cosines are
+    re-centred and QR-orthonormalised against ``(1, t)``.
     """
-    arr = np.asarray(e, dtype=float).ravel()
-    arr = arr[np.isfinite(arr)]
+    raw = np.asarray(e, dtype=float).ravel()
+    mask = np.isfinite(raw)
+    arr = raw[mask]
     n = arr.size
     if n < 5:
         return float("nan"), float("nan"), 0
+
+    if days is not None:
+        t_raw = np.asarray(days, dtype=float).ravel()
+        if t_raw.shape == raw.shape and t_raw.shape != arr.shape:
+            t_raw = t_raw[mask]
+        if (
+            t_raw.shape != arr.shape
+            or not np.all(np.isfinite(t_raw))
+            or not np.all(np.diff(t_raw) > 0)
+        ):
+            raise ValueError("days must contain strictly increasing finite time offsets")
+        t = t_raw - float(t_raw[0])
+        t_span = float(t[-1] + 1.0)
+        has_gaps = True
+    elif not bool(np.all(mask)):
+        pos = np.flatnonzero(mask).astype(float)
+        t = pos - float(pos[0])
+        t_span = float(t[-1] + 1.0)
+        has_gaps = True
+    else:
+        t = np.arange(n, dtype=float)
+        t_span = float(n)
+        has_gaps = False
+
     k = int(q) if q is not None else max(2, int(np.floor(0.4 * float(n) ** (2.0 / 3.0))))
     k = max(1, min(k, n - 3))
-    t = np.arange(n, dtype=float)
-    tau = t - t.mean()
+    tau = t - float(np.mean(t))
     norm = float(np.sqrt(np.dot(tau, tau)))
+    if norm <= 0.0:
+        return float("nan"), float("nan"), 0
     tau /= norm
-    C = np.cos(np.pi * np.outer(t + 0.5, np.arange(1, k + 1)) / n)
+    C = np.cos(np.pi * np.outer(t + 0.5, np.arange(1, k + 1)) / t_span)
+    if has_gaps:
+        arr_use = arr - float(np.mean(arr))
+        C = C - np.mean(C, axis=0, keepdims=True)
+    else:
+        arr_use = arr
     C -= np.outer(tau, tau @ C)
-    basis, _ = np.linalg.qr(C)
-    slope = float(np.dot(tau, arr)) / norm
-    se = float(np.sqrt(np.mean((basis.T @ arr) ** 2))) / norm
-    return slope, se, k
+    basis, r_mat = np.linalg.qr(C)
+    if has_gaps and r_mat.ndim == 2:
+        keep = np.abs(np.diag(r_mat)) > 1e-10
+        if not np.any(keep):
+            return float("nan"), float("nan"), 0
+        basis = basis[:, keep]
+    slope = float(np.dot(tau, arr_use)) / norm
+    se = float(np.sqrt(np.mean((basis.T @ arr_use) ** 2))) / norm
+    return slope, se, int(basis.shape[1])

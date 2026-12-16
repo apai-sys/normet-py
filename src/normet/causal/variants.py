@@ -229,6 +229,54 @@ def _soft_threshold_svd(
     return (U * np.maximum(s - lam, 0.0)) @ Vt
 
 
+def _solve_masked_2fe(
+    R_in: np.ndarray,
+    M_obs: np.ndarray,
+    *,
+    with_unit_fe: bool,
+    with_time_fe: bool,
+    unit_init: np.ndarray | None = None,
+    time_init: np.ndarray | None = None,
+    max_sweeps: int = 64,
+    tol: float = 1e-11,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Converge masked two-way fixed effects on ``R_in`` over unbalanced ``M_obs``."""
+    T, N = R_in.shape
+    unit_fe = np.zeros(N, dtype=float) if unit_init is None else unit_init.copy()
+    time_fe = np.zeros(T, dtype=float) if time_init is None else time_init.copy()
+    if not with_unit_fe and not with_time_fe:
+        return unit_fe, time_fe, np.zeros((T, N), dtype=float)
+
+    col_cnt = M_obs.sum(axis=0)
+    row_cnt = M_obs.sum(axis=1)
+    R_safe = np.where(M_obs, R_in, 0.0)
+    scale = max(1.0, float(np.max(np.abs(R_safe)))) if M_obs.any() else 1.0
+    fe_tol = tol * scale
+    sweeps = max_sweeps if (with_unit_fe and with_time_fe) else 1
+
+    for _ in range(sweeps):
+        delta = 0.0
+        if with_unit_fe:
+            res_u = np.where(M_obs, R_safe - (time_fe[:, None] if with_time_fe else 0.0), 0.0)
+            next_u = np.where(col_cnt > 0, res_u.sum(axis=0) / np.maximum(col_cnt, 1), 0.0)
+            delta = max(delta, float(np.max(np.abs(next_u - unit_fe))))
+            unit_fe = next_u
+        if with_time_fe:
+            res_t = np.where(M_obs, R_safe - (unit_fe[None, :] if with_unit_fe else 0.0), 0.0)
+            next_t = np.where(row_cnt > 0, res_t.sum(axis=1) / np.maximum(row_cnt, 1), 0.0)
+            delta = max(delta, float(np.max(np.abs(next_t - time_fe))))
+            time_fe = next_t
+        if delta <= fe_tol:
+            break
+
+    fe = np.zeros((T, N), dtype=float)
+    if with_unit_fe:
+        fe = fe + unit_fe[None, :]
+    if with_time_fe:
+        fe = fe + time_fe[:, None]
+    return unit_fe, time_fe, fe
+
+
 def _mcnnm_core(
     Y_full: np.ndarray,
     M_obs: np.ndarray,
@@ -268,38 +316,30 @@ def _mcnnm_core(
             return fitted
 
     unit_fe, time_fe, L = np.zeros(N), np.zeros(T), np.zeros((T, N))
-
-    def _fe_mat() -> np.ndarray:
-        fe = np.zeros_like(L)
-        if with_unit_fe:
-            fe = fe + unit_fe[None, :]
-        if with_time_fe:
-            fe = fe + time_fe[:, None]
-        return fe
+    fitted_prev = np.zeros((T, N), dtype=float)
+    fe_mat = np.zeros((T, N), dtype=float)
+    r0_norm = 0.0
 
     prev_diff = np.inf
     for it in range(int(max_iter)):
-        R = Y_full - L
-        if with_unit_fe:
-            R = R - time_fe[:, None]
-            with np.errstate(invalid="ignore"):
-                denom = M_obs.sum(axis=0)
-                unit_fe = np.where(
-                    denom > 0, np.where(M_obs, R, 0.0).sum(axis=0) / np.maximum(denom, 1), 0.0
-                )
-            R = R - unit_fe[None, :]
-        if with_time_fe:
-            with np.errstate(invalid="ignore"):
-                denom = M_obs.sum(axis=1)
-                time_fe = np.where(
-                    denom > 0, np.where(M_obs, R, 0.0).sum(axis=1) / np.maximum(denom, 1), 0.0
-                )
-
-        target = np.where(M_obs, Y_full - _fe_mat(), L)
+        unit_fe, time_fe, fe_mat = _solve_masked_2fe(
+            Y_full - L,
+            M_obs,
+            with_unit_fe=with_unit_fe,
+            with_time_fe=with_time_fe,
+            unit_init=unit_fe,
+            time_init=time_fe,
+        )
+        target = np.where(M_obs, Y_full - fe_mat, L)
+        if it == 0:
+            r0_norm = float(np.linalg.norm(np.where(M_obs, target, 0.0)))
         L_new = _soft_threshold_svd(target, lam, max_rank=max_rank, random_state=random_state)
-        diff = float(np.linalg.norm(L_new - L) / max(1.0, float(np.linalg.norm(L))))
+        fitted_cur = L_new + fe_mat
+        scale_den = max(float(np.linalg.norm(L)), r0_norm, 1e-12)
+        diff = float(np.linalg.norm(fitted_cur - fitted_prev) / scale_den)
         L = L_new
-        if diff < tol:
+        fitted_prev = fitted_cur
+        if it >= 1 and diff < tol:
             log.debug("MC-NNM converged at iter %d (diff=%.2e)", it, diff)
             break
         prev_diff = diff
@@ -308,7 +348,7 @@ def _mcnnm_core(
             "MC-NNM did not converge in %d iterations (last diff=%.2e).", max_iter, prev_diff
         )
 
-    return L + _fe_mat()
+    return L + fe_mat
 
 
 def _mcnnm_cv_lambda(
@@ -478,12 +518,22 @@ def scm_mcnnm(
         raise ValueError("Observation mask is empty; nothing to fit.")
 
     if lam is None:
+        _, _, fe_init = _solve_masked_2fe(
+            Y_full,
+            M_obs,
+            with_unit_fe=with_unit_fe,
+            with_time_fe=with_time_fe,
+        )
+        R_init = np.where(M_obs, Y_full - fe_init, 0.0)
+        y_scale = max(1.0, float(np.max(np.abs(np.where(M_obs, Y_full, 0.0)))))
         try:
-            sigma_max = float(np.linalg.svd(np.where(M_obs, Y_full, 0.0), compute_uv=False)[0])
+            sigma_max = float(np.linalg.svd(R_init, compute_uv=False)[0])
         except Exception:
             sigma_max = 1.0
-        sigma_max = sigma_max if sigma_max > 0 else 1.0
-        if cv and cv > 1:
+        if sigma_max <= 1e-12 * y_scale:
+            # Pure fixed-effect panel (zero residual spectrum): any positive penalty yields L = 0.
+            lam = 1.0
+        elif cv and cv > 1:
             grid = (
                 np.geomspace(1e-3 * sigma_max, sigma_max, 8)
                 if lam_grid is None
@@ -506,7 +556,7 @@ def scm_mcnnm(
             )
             log.info("MC-NNM selected lam=%.4g via %d-fold (%s) CV.", lam, int(cv), cv_strategy)
         else:
-            lam = 0.1 * sigma_max
+            lam = 0.5 * sigma_max
 
     Y_hat = _mcnnm_core(
         Y_full,
