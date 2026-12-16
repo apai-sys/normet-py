@@ -11,12 +11,20 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
+from ..model.predict import ml_predict
 from ..model.train import build_model, train_model
-from ..utils._config import DEFAULT_SEED
+from ..utils._config import DEFAULT_SEED, resolve_workers
+from ..utils.cv import blocked_time_cv
+from ..utils.features import extract_features
 from ..utils.prepare import prepare_data, process_date
 from .normalise import (
     _CROSSFIT_DEFAULT_EMBARGO,
+    _back_transform_values,
+    _compute_paired_series,
+    _geom_back,
     _is_time_feature,
+    _prepare_cv_base,
+    _prepare_cv_fold,
     crossfit_normalise,
     dml_normalise,
     normalise,
@@ -345,61 +353,128 @@ def normalise_ox_invariant(
     ox_dew = np.maximum(ox_dew_s.reindex(common_idx).to_numpy(dtype=float), 0.0)
     nox_dew = np.maximum(nox_dew_s.reindex(common_idx).to_numpy(dtype=float), 0.0)
 
-    work_part = work_chem.assign(_f_no2=np.clip(no2_mol / np.maximum(ox_mol, 1e-6), 0.0, 1.0))
-    part_covs = list(
-        dict.fromkeys(
-            [*[c for c in cov_list if c not in ("date_unix", "year")], "_Ox_mol", "_NOx_mol"]
+    if has_no:
+        work_part = work_chem.assign(_f_no2=np.clip(no2_mol / np.maximum(ox_mol, 1e-6), 0.0, 1.0))
+        # Leighton photostationary partitioning depends on instantaneous chemical totals,
+        # meteorology, and diurnal solar zenith proxies (`hour*`), never multi-day calendar
+        # counters (`date_unix`, `year`, `day_julian`, `dayofyear`, `month`, `doy_*`).
+        part_covs = list(
+            dict.fromkeys(
+                [
+                    *[
+                        c
+                        for c in cov_list
+                        if (not _is_time_feature(c)) or c in ("hour", "hour_sin", "hour_cos")
+                    ],
+                    "_Ox_mol",
+                    "_NOx_mol",
+                ]
+            )
         )
-    )
-    df_part = prepare_data(
-        work_part,
-        target="_f_no2",
-        covariates=part_covs,
-        dropna=True,
-        split_method="ts",
-        train_fraction=1.0,
-        seed=seed,
-        impute="train_median",
-    )
-    part_model = train_model(
-        df=df_part,
-        target="value",
-        backend=backend,
-        covariates=part_covs,
-        model_config=model_config,
-        seed=seed + 202,
-        n_cores=n_cores,
-        verbose=False,
-    )
-
-    df_part_dew = (
-        df_part.set_index("date").reindex(common_idx).assign(_Ox_mol=ox_dew, _NOx_mol=nox_dew)
-    )
-    part_res_vars = [c for c in res_list if c in part_covs and c not in ("_Ox_mol", "_NOx_mol")]
-
-    def _eval_frac(frame: pd.DataFrame) -> np.ndarray:
-        out = normalise(
-            frame,
-            part_model,
+        df_part = prepare_data(
+            work_part,
+            target="_f_no2",
             covariates=part_covs,
-            variables_resample=part_res_vars,
-            n_samples=n_samples,
-            sampling="balanced",
-            seed=seed + 303,
-            n_cores=n_cores,
-            verbose=False,
+            dropna=True,
+            split_method="ts",
+            train_fraction=1.0,
+            seed=seed,
+            impute="train_median",
         )
-        return np.clip(out["normalised"].reindex(common_idx).to_numpy(dtype=float), 0.0, 1.0)
+        df_part_dew = (
+            df_part.set_index("date").reindex(common_idx).assign(_Ox_mol=ox_dew, _NOx_mol=nox_dew)
+        )
+        df_part_clim = df_part_dew.assign(_NOx_mol=float(np.nanmean(nox_dew)))
+        part_res_vars = [c for c in res_list if c in part_covs and c not in ("_Ox_mol", "_NOx_mol")]
 
-    f_dew = _eval_frac(df_part_dew)
-    f_clim = _eval_frac(df_part_dew.assign(_NOx_mol=float(np.nanmean(nox_dew))))
+        def _eval_frac_with_model(
+            frame: pd.DataFrame, mdl: object, pool_df: pd.DataFrame
+        ) -> pd.Series:
+            if frame.empty:
+                return pd.Series(dtype=float)
+            out = normalise(
+                frame.reset_index(),
+                mdl,
+                covariates=part_covs,
+                variables_resample=part_res_vars,
+                resample_df=pool_df,
+                n_samples=n_samples,
+                sampling="balanced",
+                seed=seed + 303,
+                n_cores=n_cores,
+                verbose=False,
+            )
+            return out["normalised"].clip(0.0, 1.0)
 
-    no2_mol_dew = np.clip(f_dew * ox_dew, 0.0, np.minimum(ox_dew, nox_dew))
+        f_dew_s = pd.Series(np.nan, index=common_idx, dtype=float)
+        f_clim_s = pd.Series(np.nan, index=common_idx, dtype=float)
+        if method in ("dml", "crossfit") and len(df_part) >= max(4, 2 * int(n_splits)):
+            part_folds = list(
+                blocked_time_cv(df_part, n_splits=n_splits, embargo=embargo, date_col="date")
+            )
+            for k_f, (tr_idx, te_idx) in enumerate(part_folds):
+                if len(tr_idx) == 0 or len(te_idx) == 0:
+                    continue
+                tr_part = df_part.iloc[tr_idx].copy()
+                tr_part["set"] = "training"
+                mdl_k = train_model(
+                    df=tr_part,
+                    target="value",
+                    backend=backend,
+                    covariates=part_covs,
+                    model_config=model_config,
+                    seed=seed + 202 + k_f,
+                    n_cores=n_cores,
+                    verbose=False,
+                )
+                te_dates = pd.DatetimeIndex(df_part.iloc[te_idx]["date"]).intersection(
+                    pd.DatetimeIndex(common_idx)
+                )
+                if len(te_dates) == 0:
+                    continue
+                s_d = _eval_frac_with_model(df_part_dew.loc[te_dates], mdl_k, df_part)
+                s_c = _eval_frac_with_model(df_part_clim.loc[te_dates], mdl_k, df_part)
+                f_dew_s.loc[s_d.index] = s_d.to_numpy(dtype=float)
+                f_clim_s.loc[s_c.index] = s_c.to_numpy(dtype=float)
+
+        if f_dew_s.isna().any() or f_clim_s.isna().any():
+            part_model = train_model(
+                df=df_part,
+                target="value",
+                backend=backend,
+                covariates=part_covs,
+                model_config=model_config,
+                seed=seed + 202,
+                n_cores=n_cores,
+                verbose=False,
+            )
+            rem_idx = common_idx[f_dew_s.isna().to_numpy(dtype=bool)]
+            if len(rem_idx) > 0:
+                s_d = _eval_frac_with_model(df_part_dew.loc[rem_idx], part_model, df_part)
+                s_c = _eval_frac_with_model(df_part_clim.loc[rem_idx], part_model, df_part)
+                f_dew_s.loc[s_d.index] = s_d.to_numpy(dtype=float)
+                f_clim_s.loc[s_c.index] = s_c.to_numpy(dtype=float)
+
+        f_dew = np.clip(f_dew_s.to_numpy(dtype=float), 0.0, 1.0)
+        f_clim = np.clip(f_clim_s.to_numpy(dtype=float), 0.0, 1.0)
+        no2_mol_dew = np.clip(f_dew * ox_dew, 0.0, np.minimum(ox_dew, nox_dew))
+        titration_series = pd.Series(
+            (f_clim - f_dew) * ox_dew * mw_o3, index=common_idx, name="O3_titration_effect"
+        )
+    else:
+        # Without observed NO, total NOx is unobserved (`nox_dew` is standalone deweathered NO2).
+        # Projecting standalone NO2 onto [0, ox_dew] enforces exact Ox = O3 + NO2 closure
+        # without fitting a degenerate y/x ratio model or taking min(est_1, est_2).
+        no2_mol_dew = np.clip(nox_dew, 0.0, ox_dew)
+        f_dew = np.where(
+            ox_dew > 1e-12, np.clip(no2_mol_dew / np.maximum(ox_dew, 1e-12), 0.0, 1.0), 0.0
+        )
+        titration_series = pd.Series(0.0, index=common_idx, name="O3_titration_effect")
+
     o3_mass_dew = np.maximum(0.0, ox_dew - no2_mol_dew) * mw_o3
     no2_mass_dew = no2_mol_dew * mw_no2
-    no_mass_dew = np.maximum(0.0, nox_dew - no2_mol_dew) * mw_no
-    titration_series = pd.Series(
-        (f_clim - f_dew) * ox_dew * mw_o3, index=common_idx, name="O3_titration_effect"
+    no_mass_dew = (
+        np.maximum(0.0, nox_dew - no2_mol_dew) * mw_no if has_no else np.zeros_like(ox_dew)
     )
 
     obs_frame = (
@@ -455,6 +530,248 @@ def normalise_ox_invariant(
         method=method,
         conservation_max_err=cons_err,
     )
+
+
+def _inject_precursors(
+    frame: pd.DataFrame, prec_df: pd.DataFrame, prec_list: Sequence[str]
+) -> pd.DataFrame:
+    out = frame.copy()
+    dates = pd.DatetimeIndex(out["date"])
+    for p_col in prec_list:
+        if p_col in out.columns and p_col in prec_df.columns:
+            mapped = prec_df[p_col].reindex(dates).to_numpy(dtype=float)
+            orig_p = pd.to_numeric(out[p_col], errors="coerce").to_numpy(dtype=float)
+            out[p_col] = np.where(np.isfinite(mapped), mapped, orig_p)
+    return out
+
+
+def _deweather_structural_g(
+    df_fact: pd.DataFrame,
+    target_col: str,
+    *,
+    prec_df: pd.DataFrame,
+    prec_list: list[str],
+    sec_covs: list[str],
+    met_res: list[str],
+    method: str,
+    backend: str,
+    model_config: dict[str, Any] | None,
+    cutoff_days: float,
+    n_splits: int,
+    embargo: int,
+    n_samples: int,
+    log_transform: bool,
+    use_paired: bool,
+    seed: int,
+    n_cores: int | None,
+    verbose: bool,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """Fit structural response g(P_obs, W_obs, tau) on factual data, then evaluate
+    the mediation G-formula E_W[g(P_dew, W, tau)] while preserving factual residuals.
+    """
+    n_cores_eff = resolve_workers(n_cores)
+    paired_mode = "log_ratio" if log_transform else "additive"
+
+    if method == "standard":
+        df_prep, mdl = build_model(
+            df_fact,
+            target=target_col,
+            backend=backend,
+            covariates=sec_covs,
+            model_config=model_config,
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
+            log_transform=bool(log_transform),
+        )
+        df_eval = _inject_precursors(df_prep, prec_df, prec_list)
+        cond_df = normalise(
+            df_eval,
+            mdl,
+            covariates=sec_covs,
+            variables_resample=met_res,
+            resample_df=df_prep,
+            n_samples=n_samples,
+            paired=False,
+            sampling="balanced",
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
+            log_transform=bool(log_transform),
+        )
+        raw_fact = np.asarray(ml_predict(mdl, df_prep, num_threads=n_cores_eff), dtype=float)
+        y_fact_row = _back_transform_values(raw_fact) if log_transform else raw_fact
+        fact_al = (
+            pd.Series(y_fact_row, index=pd.Index(df_prep["date"].to_numpy(), name="date"))
+            .groupby(level=0)
+            .mean()
+            .reindex(cond_df.index)
+            .to_numpy(dtype=float)
+        )
+        norm_al = cond_df["normalised"].to_numpy(dtype=float)
+        obs_al = cond_df["observed"].to_numpy(dtype=float)
+        cond_df["factual"] = fact_al
+        cond_df["weather_effect"] = fact_al - norm_al
+        cond_df["paired"] = _compute_paired_series(
+            obs_al, fact_al, norm_al, mode=paired_mode, floor=1e-6
+        )
+    elif method == "crossfit":
+        df_base, _ = _prepare_cv_base(df_fact, target_col, sec_covs, sec_covs, None, seed)
+        folds = list(blocked_time_cv(df_base, n_splits=n_splits, embargo=embargo, date_col="date"))
+        fold_frames: list[pd.DataFrame] = []
+        for k_f, (tr_idx, te_idx) in enumerate(folds):
+            df_tr, df_te, pool_k = _prepare_cv_fold(
+                df_base,
+                tr_idx,
+                te_idx,
+                impute="train_median",
+                max_gap=6,
+                circular_cols=None,
+                ext_pool=None,
+                log_transform=bool(log_transform),
+            )
+            mdl_k = train_model(
+                df=df_tr,
+                target="value",
+                backend=backend,
+                covariates=sec_covs,
+                model_config=model_config,
+                seed=int(seed) + k_f,
+                verbose=bool(verbose and k_f == 0),
+                n_cores=n_cores,
+            )
+            df_te_eval = _inject_precursors(df_te, prec_df, prec_list)
+            norm_k = normalise(
+                df_te_eval,
+                mdl_k,
+                covariates=sec_covs,
+                variables_resample=met_res,
+                resample_df=pool_k,
+                n_samples=n_samples,
+                paired=False,
+                sampling="balanced",
+                seed=int(seed),
+                n_cores=n_cores,
+                log_transform=bool(log_transform),
+                verbose=False,
+            )
+            raw_fact_k = np.asarray(ml_predict(mdl_k, df_te, num_threads=n_cores_eff), dtype=float)
+            y_fact_k = _back_transform_values(raw_fact_k) if log_transform else raw_fact_k
+            fact_al_k = (
+                pd.Series(y_fact_k, index=pd.Index(df_te["date"].to_numpy(), name="date"))
+                .groupby(level=0)
+                .mean()
+                .reindex(norm_k.index)
+                .to_numpy(dtype=float)
+            )
+            norm_al_k = norm_k["normalised"].to_numpy(dtype=float)
+            obs_al_k = norm_k["observed"].to_numpy(dtype=float)
+            norm_k["factual"] = fact_al_k
+            norm_k["weather_effect"] = fact_al_k - norm_al_k
+            norm_k["paired"] = _compute_paired_series(
+                obs_al_k, fact_al_k, norm_al_k, mode=paired_mode, floor=1e-6
+            )
+            norm_k["fold"] = int(k_f)
+            fold_frames.append(norm_k)
+        cond_df = pd.concat(fold_frames, axis=0).sort_index()
+        cond_df.index.name = "date"
+    else:
+        # method == "dml": fit factual partially-linear Robinson DML model y = m(t) + g(P_obs, W_obs, tau),
+        # then shift g's weather-marginal expectation from P_obs to P_dew on each held-out fold.
+        dml_fact = dml_normalise(
+            df_fact,
+            target=target_col,
+            covariates=sec_covs,
+            variables_resample=met_res,
+            backend=backend,
+            model_config=model_config,
+            cutoff_days=cutoff_days,
+            n_splits=n_splits,
+            embargo=embargo,
+            paired=paired_mode,
+            n_samples=n_samples,
+            log_transform=bool(log_transform),
+            sampling="balanced",
+            seed=seed,
+            n_cores=n_cores,
+            verbose=verbose,
+        )
+        cond_df = dml_fact.normalised.copy()
+        tree_covs = [str(c) for c in extract_features(dml_fact.fold_models[0])]
+        tree_res = [c for c in met_res if c in tree_covs]
+        df_base, _ = _prepare_cv_base(df_fact, target_col, sec_covs, tree_covs, None, seed)
+        folds = list(blocked_time_cv(df_base, n_splits=n_splits, embargo=embargo, date_col="date"))
+        g_obs_parts: list[pd.Series] = []
+        g_cond_parts: list[pd.Series] = []
+        for k_f, (tr_idx, te_idx) in enumerate(folds):
+            _, df_te, pool_k = _prepare_cv_fold(
+                df_base,
+                tr_idx,
+                te_idx,
+                impute="train_median",
+                max_gap=6,
+                circular_cols=None,
+                ext_pool=None,
+                log_transform=bool(log_transform),
+            )
+            mdl_k = dml_fact.fold_models[k_f]
+            df_te_obs = df_te.assign(value=0.0)
+            df_te_cond = _inject_precursors(df_te_obs, prec_df, prec_list)
+            go = normalise(
+                df_te_obs,
+                mdl_k,
+                covariates=tree_covs,
+                variables_resample=tree_res,
+                resample_df=pool_k,
+                n_samples=n_samples,
+                paired=False,
+                sampling="balanced",
+                seed=int(seed),
+                n_cores=n_cores,
+                log_transform=bool(log_transform),
+                verbose=False,
+            )["normalised"]
+            gc = normalise(
+                df_te_cond,
+                mdl_k,
+                covariates=tree_covs,
+                variables_resample=tree_res,
+                resample_df=pool_k,
+                n_samples=n_samples,
+                paired=False,
+                sampling="balanced",
+                seed=int(seed),
+                n_cores=n_cores,
+                log_transform=bool(log_transform),
+                verbose=False,
+            )["normalised"]
+            g_obs_parts.append(go)
+            g_cond_parts.append(gc)
+        g_obs_all = (
+            pd.concat(g_obs_parts, axis=0).sort_index().reindex(cond_df.index).to_numpy(float)
+        )
+        g_cond_all = (
+            pd.concat(g_cond_parts, axis=0).sort_index().reindex(cond_df.index).to_numpy(float)
+        )
+        base_norm = cond_df["normalised"].to_numpy(dtype=float)
+        if log_transform:
+            cond_norm = _geom_back(
+                np.log1p(np.maximum(base_norm, 0.0))
+                + np.log1p(np.maximum(g_cond_all, 0.0))
+                - np.log1p(np.maximum(g_obs_all, 0.0))
+            )
+        else:
+            cond_norm = base_norm + (g_cond_all - g_obs_all)
+        obs_al = cond_df["observed"].to_numpy(dtype=float)
+        fact_al = cond_df["factual"].to_numpy(dtype=float)
+        cond_df["normalised"] = cond_norm
+        cond_df["weather_effect"] = fact_al - cond_norm
+        cond_df["paired"] = _compute_paired_series(
+            obs_al, fact_al, cond_norm, mode=paired_mode, floor=1e-6
+        )
+
+    col = "paired" if (use_paired and "paired" in cond_df.columns) else "normalised"
+    return cond_df, cond_df[col].astype(float)
 
 
 def normalise_regime_conditioned(
@@ -526,19 +843,26 @@ def normalise_regime_conditioned(
     prec_df = pd.DataFrame(prec_series)
     prec_df.index.name = "date"
 
-    work_sec = work.copy()
-    work_dates = pd.DatetimeIndex(work_sec["date"])
-    for p_col in prec_list:
-        mapped = prec_df[p_col].reindex(work_dates).to_numpy(dtype=float)
-        orig_p = pd.to_numeric(work_sec[p_col], errors="coerce").to_numpy(dtype=float)
-        work_sec[p_col] = np.where(np.isfinite(mapped), mapped, orig_p)
-
-    cond_df, cond_s = _deweather_series(
-        work_sec,
+    sec_covs = list(dict.fromkeys([*cov_list, *prec_list]))
+    cond_df, cond_s = _deweather_structural_g(
+        work,
         target,
-        covariates=list(dict.fromkeys([*cov_list, *prec_list])),
+        prec_df=prec_df,
+        prec_list=prec_list,
+        sec_covs=sec_covs,
+        met_res=met_res,
         seed=seed + 500,
-        **dw_kw,
+        method=method,
+        backend=backend,
+        model_config=model_config,
+        cutoff_days=cutoff_days,
+        n_splits=n_splits,
+        embargo=embargo,
+        n_samples=n_samples,
+        log_transform=log_transform,
+        use_paired=use_paired,
+        n_cores=n_cores,
+        verbose=verbose,
     )
     _, uncond_s = _deweather_series(work, target, covariates=prec_covs, seed=seed + 600, **dw_kw)
 

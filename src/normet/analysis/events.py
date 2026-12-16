@@ -77,6 +77,20 @@ def _prepare_chronos_frame(series: pd.Series | pd.DataFrame, value_col: str | No
     return work.sort_index()
 
 
+def _validate_direction(direction: str) -> str:
+    if direction not in ("both", "high", "low"):
+        raise ValueError(f"`direction` must be 'both', 'high', or 'low', got {direction!r}.")
+    return direction
+
+
+def _directional_score(signed: pd.Series, direction: str) -> pd.Series:
+    if direction == "high":
+        return signed.clip(lower=0.0)
+    if direction == "low":
+        return (-signed).clip(lower=0.0)
+    return signed.abs()
+
+
 def anomaly_scores(
     series: pd.Series | pd.DataFrame,
     *,
@@ -89,8 +103,10 @@ def anomaly_scores(
     past_only_covariates: Sequence[str] | None = None,
     calibration: Any | None = None,
     adaptive: bool = False,
+    direction: str = "both",
 ) -> pd.Series:
     """Compute a per-timestamp anomaly score (larger = more anomalous)."""
+    _validate_direction(direction)
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
@@ -109,36 +125,76 @@ def anomaly_scores(
         return scores_df["surprise"].rename("score")
 
     s = _to_series(series, value_col).astype(float)
+    na_mask = s.isna()
     if method == "iqr":
+        if bool(na_mask.all()):
+            return pd.Series(np.nan, index=s.index, name="score")
         med, q1, q3 = float(s.median()), float(s.quantile(0.25)), float(s.quantile(0.75))
         iqr = q3 - q1
-        return (
-            pd.Series(0.0, index=s.index, name="score")
-            if iqr <= 0
-            else ((s - med).abs() / iqr).rename("score")
-        )
+        if not np.isfinite(iqr) or iqr <= 0:
+            out = pd.Series(0.0, index=s.index, name="score")
+            out.loc[na_mask] = np.nan
+            return out
+        return _directional_score((s - med) / iqr, direction).rename("score")
 
     if method == "isolation":
         sk = require("sklearn.ensemble", hint="pip install scikit-learn")
         if len(s) == 0:
             return pd.Series(dtype=float, index=s.index, name="score")
-        feats = pd.DataFrame({"x": s, **{f"lag_{lag}": s.shift(lag) for lag in (1, 2, 3, 6, 12)}})
+        if bool(na_mask.all()):
+            return pd.Series(np.nan, index=s.index, name="score")
+        s_interp = (
+            s.interpolate(method="time")
+            if isinstance(s.index, pd.DatetimeIndex)
+            else s.interpolate()
+        )
+        s_fill = s_interp.bfill().ffill().fillna(0.0)
+        feats = pd.DataFrame(
+            {"x": s_fill, **{f"lag_{lag}": s_fill.shift(lag) for lag in (1, 2, 3, 6, 12)}}
+        )
         feats = feats.bfill().ffill().fillna(0.0)
         iso = sk.IsolationForest(contamination="auto", random_state=int(seed)).fit(feats.values)
         raw = -iso.decision_function(feats.values)
-        med = float(np.median(raw))
-        iqr = float(np.quantile(raw, 0.75) - np.quantile(raw, 0.25))
-        return pd.Series(0.0 if iqr <= 1e-12 else (raw - med) / iqr, index=s.index, name="score")
+        obs_mask = ~na_mask.to_numpy(dtype=bool)
+        raw_obs = raw[obs_mask]
+        med = float(np.median(raw_obs))
+        iqr = float(np.quantile(raw_obs, 0.75) - np.quantile(raw_obs, 0.25))
+        z_arr = np.zeros(len(s), dtype=float) if iqr <= 1e-12 else (raw - med) / iqr
+        if direction != "both":
+            s_med = float(s.median())
+            s_vals = s.to_numpy(dtype=float)
+            feat_dev = feats.values - s_med
+            if direction == "high":
+                pos_cur = s_vals - s_med
+                max_neg_lag = np.max(np.maximum(-feat_dev, 0.0), axis=1)
+                wrong_side = (pos_cur <= 0.0) | (pos_cur < max_neg_lag)
+            else:
+                neg_cur = s_med - s_vals
+                max_pos_lag = np.max(np.maximum(feat_dev, 0.0), axis=1)
+                wrong_side = (neg_cur <= 0.0) | (neg_cur < max_pos_lag)
+            z_arr = np.where(wrong_side, 0.0, z_arr)
+        z_arr = np.where(obs_mask, z_arr, np.nan)
+        return pd.Series(z_arr, index=s.index, name="score")
 
     if method == "stl_residual":
         sm = require("statsmodels.tsa.seasonal", hint="pip install statsmodels")
+        if bool(na_mask.all()):
+            return pd.Series(np.nan, index=s.index, name="score")
         if stl_period is None:
             freq = pd.infer_freq(pd.DatetimeIndex(s.index))
             stl_period = {"H": 24, "h": 24, "D": 7, "W": 52, "M": 12}.get(freq or "", 12)
-        resid = sm.STL(s.ffill().bfill(), period=int(stl_period), robust=True).fit().resid
-        med = float(resid.median())
-        iqr = max(float(resid.quantile(0.75) - resid.quantile(0.25)), 1e-12)
-        return ((resid - med).abs() / iqr).rename("score")
+        s_interp = (
+            s.interpolate(method="time")
+            if isinstance(s.index, pd.DatetimeIndex)
+            else s.interpolate()
+        )
+        resid = sm.STL(s_interp.ffill().bfill(), period=int(stl_period), robust=True).fit().resid
+        resid_obs = resid.loc[~na_mask]
+        med = float(resid_obs.median())
+        iqr = max(float(resid_obs.quantile(0.75) - resid_obs.quantile(0.25)), 1e-12)
+        out = _directional_score((resid - med) / iqr, direction).rename("score")
+        out.loc[na_mask] = np.nan
+        return out
 
     raise ValueError(f"Unknown method: {method}")
 
@@ -161,6 +217,7 @@ def detect_events(
     direction: str = "both",
 ) -> pd.DataFrame:
     """Identify consecutive anomalous time intervals ranked by ``max_score``."""
+    _validate_direction(direction)
     if method == "chronos":
         work = _prepare_chronos_frame(series, value_col)
         assert value_col is not None
@@ -181,7 +238,12 @@ def detect_events(
         )
 
     score = anomaly_scores(
-        series, value_col=value_col, method=method, stl_period=stl_period, seed=seed
+        series,
+        value_col=value_col,
+        method=method,
+        stl_period=stl_period,
+        seed=seed,
+        direction=direction,
     )
     arr = score.to_numpy(dtype=float)
     events = _intervals_from_mask(
@@ -256,11 +318,17 @@ def hindsight_episode_counterfactual(
     base_full = pd.to_numeric(work[base_col], errors="coerce").to_numpy(dtype=float)
     fin_full = np.isfinite(obs_full) & np.isfinite(base_full)
 
+    pre_mask = np.asarray(idx < ep_s, dtype=bool) & fin_full
     if coordinate == "auto":
-        non_neg = bool(np.all(obs_full[fin_full] >= -1e-9)) and bool(
-            np.all(base_full[fin_full] >= -1e-9)
+        uses_pre = isinstance(alternative_residual, str) and alternative_residual in (
+            "pre_mean",
+            "pre_median",
         )
-        coord_eff = "log1p" if (non_neg and np.any(fin_full)) else "raw"
+        scope_mask = ((ep_mask | pre_mask) if uses_pre else ep_mask) & fin_full
+        non_neg = bool(np.all(obs_full[scope_mask] >= -1e-9)) and bool(
+            np.all(base_full[scope_mask] >= -1e-9)
+        )
+        coord_eff = "log1p" if (non_neg and np.any(scope_mask)) else "raw"
     else:
         coord_eff = coordinate
 
@@ -269,7 +337,6 @@ def hindsight_episode_counterfactual(
         if coord_eff == "log1p"
         else obs_full - base_full
     )
-    pre_mask = np.asarray(idx < ep_s, dtype=bool) & fin_full
     if isinstance(alternative_residual, str):
         if alternative_residual == "zero":
             r_alt = np.zeros(n_ep, dtype=float)
@@ -326,14 +393,17 @@ def hindsight_episode_counterfactual(
         if np.isfinite(attr_abs) and np.isfinite(cf_mean)
         else float("nan")
     )
-    r_ep_fin = r_coord[ep_mask & fin_full]
+    r_ep_grid = np.where(fin_full[ep_mask], r_coord[ep_mask], np.nan)
     ep_ac1 = float("nan")
-    if (
-        len(r_ep_fin) >= 4
-        and float(np.std(r_ep_fin[:-1])) > 1e-12
-        and float(np.std(r_ep_fin[1:])) > 1e-12
-    ):
-        ep_ac1 = float(np.corrcoef(r_ep_fin[:-1], r_ep_fin[1:])[0, 1])
+    if len(r_ep_grid) >= 2:
+        r_prev, r_next = r_ep_grid[:-1], r_ep_grid[1:]
+        adj_ok = np.isfinite(r_prev) & np.isfinite(r_next)
+        if (
+            int(adj_ok.sum()) >= 3
+            and float(np.std(r_prev[adj_ok])) > 1e-12
+            and float(np.std(r_next[adj_ok])) > 1e-12
+        ):
+            ep_ac1 = float(np.corrcoef(r_prev[adj_ok], r_next[adj_ok])[0, 1])
 
     summary: dict[str, Any] = {
         "coordinate": coord_eff,
