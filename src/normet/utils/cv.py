@@ -28,6 +28,30 @@ def _resolve_date_col(df: pd.DataFrame, date_col: str) -> pd.DataFrame:
     return work
 
 
+def _ordered_time_groups(dates_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sort positions by timestamp and return ``(sort_pos, group_starts, group_stops)``."""
+    sort_pos = np.argsort(dates_arr, kind="stable")
+    if sort_pos.size == 0:
+        empty = np.empty(0, dtype=np.int64)
+        return sort_pos, empty, empty
+    sorted_dates = dates_arr[sort_pos]
+    change = np.flatnonzero(sorted_dates[1:] != sorted_dates[:-1]) + 1
+    starts = np.r_[0, change].astype(np.int64)
+    stops = np.r_[change, sort_pos.size].astype(np.int64)
+    return sort_pos, starts, stops
+
+
+def _expand_time_slice(
+    sort_pos: np.ndarray, starts: np.ndarray, stops: np.ndarray, u_indices: np.ndarray
+) -> np.ndarray:
+    if u_indices.size == 0:
+        return np.empty(0, dtype=sort_pos.dtype)
+    if starts.size == sort_pos.size:
+        return sort_pos[u_indices]
+    pieces = [sort_pos[int(starts[u]) : int(stops[u])] for u in u_indices]
+    return np.concatenate(pieces) if pieces else np.empty(0, dtype=sort_pos.dtype)
+
+
 def blocked_time_cv(
     df: pd.DataFrame, n_splits: int = 5, *, embargo: int = 0, date_col: str = "date"
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
@@ -38,22 +62,28 @@ def blocked_time_cv(
         raise ValueError("`embargo` must be >= 0.")
     work = _resolve_date_col(df, date_col)
     n, k_splits, emb = len(work), int(n_splits), int(embargo)
-    if n < k_splits:
-        raise ValueError(f"Need at least n_splits ({k_splits}) rows; got {n}.")
-    sort_pos = np.argsort(work[date_col].to_numpy(), kind="stable")
-    for blk in np.array_split(np.arange(n, dtype=np.int64), k_splits):
-        s, e = int(blk[0]), int(blk[-1]) + 1
-        tr_pos = np.concatenate(
+    sort_pos, starts, stops = _ordered_time_groups(work[date_col].to_numpy())
+    n_unique = int(starts.size)
+    if n_unique < k_splits:
+        raise ValueError(
+            f"Need at least n_splits ({k_splits}) unique timestamps (rows={n}); got {n_unique}."
+        )
+    for blk_u in np.array_split(np.arange(n_unique, dtype=np.int64), k_splits):
+        s, e = int(blk_u[0]), int(blk_u[-1]) + 1
+        tr_u = np.concatenate(
             [
                 np.arange(0, max(0, s - emb), dtype=np.int64),
-                np.arange(min(n, e + emb), n, dtype=np.int64),
+                np.arange(min(n_unique, e + emb), n_unique, dtype=np.int64),
             ]
         )
-        if tr_pos.size == 0:
+        if tr_u.size == 0:
             raise ValueError(
-                f"With n={n}, n_splits={k_splits}, embargo={emb}, no room left for training."
+                f"With n_unique={n_unique}, n_splits={k_splits}, embargo={emb}, no room left for training."
             )
-        yield sort_pos[tr_pos], sort_pos[blk]
+        yield (
+            _expand_time_slice(sort_pos, starts, stops, tr_u),
+            _expand_time_slice(sort_pos, starts, stops, blk_u),
+        )
 
 
 def time_series_cv(
@@ -72,17 +102,20 @@ def time_series_cv(
         raise ValueError("`gap` must be >= 0.")
     work = _resolve_date_col(df, date_col)
     n = len(work)
-    if n < n_splits + 1:
-        raise ValueError(f"Need at least n_splits+1 ({n_splits + 1}) rows; got {n}.")
-    sort_pos = np.argsort(work[date_col].to_numpy(), kind="stable")
-    if test_size is None:
-        test_size = max(1, n // (n_splits + 1))
-    if n - n_splits * test_size - gap < 1:
+    sort_pos, starts, stops = _ordered_time_groups(work[date_col].to_numpy())
+    n_unique = int(starts.size)
+    if n_unique < n_splits + 1:
         raise ValueError(
-            f"With n={n}, n_splits={n_splits}, test_size={test_size}, gap={gap}, "
+            f"Need at least n_splits+1 ({n_splits + 1}) unique timestamps (rows={n}); got {n_unique}."
+        )
+    if test_size is None:
+        test_size = max(1, n_unique // (n_splits + 1))
+    if n_unique - n_splits * test_size - gap < 1:
+        raise ValueError(
+            f"With n_unique={n_unique}, n_splits={n_splits}, test_size={test_size}, gap={gap}, "
             "no room left for training. Reduce n_splits or test_size."
         )
-    for test_end in [n - i * test_size for i in range(n_splits)][::-1]:
+    for test_end in [n_unique - i * test_size for i in range(n_splits)][::-1]:
         test_start = test_end - test_size
         train_end = test_start - gap
         train_start = (
@@ -97,7 +130,10 @@ def time_series_cv(
                 train_start,
             )
             continue
-        yield sort_pos[train_start:train_end], sort_pos[test_start:test_end]
+        yield (
+            sort_pos[int(starts[train_start]) : int(stops[train_end - 1])],
+            sort_pos[int(starts[test_start]) : int(stops[test_end - 1])],
+        )
 
 
 def cv_score(
@@ -146,7 +182,15 @@ def cv_score(
     from ..model.predict import ml_predict
     from ..model.train import train_model
 
+    logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
     work = df.copy()
+    if log_transform and target in logged_cols:
+        work[target] = np.expm1(pd.to_numeric(work[target], errors="coerce").to_numpy(dtype=float))
+        rem = tuple(sorted(logged_cols - {str(target)}))
+        if rem:
+            work.attrs["_normet_log1p_cols"] = rem
+        else:
+            work.attrs.pop("_normet_log1p_cols", None)
     if date_col in work.columns and pd.api.types.is_datetime64_any_dtype(work[date_col]):
         work = work.sort_values(date_col).reset_index(drop=True)
     elif isinstance(work.index, pd.DatetimeIndex):

@@ -19,7 +19,7 @@ from ..utils.prepare import compute_duan_smearing, log1p_target, prepare_data
 from ..viz import style as S
 from ..viz.style import styled
 from .normalise import (
-    _back_transform_values,
+    _by_date,
     _compute_paired_series,
     _resolve_paired_mode,
     normalise,
@@ -221,12 +221,9 @@ def _met_matrix(
     from ..world_model.latent_wm import SeparableWorldModel
 
     if isinstance(model, SeparableWorldModel):
-        nq = max(4, int(n_samples))
-        quad_u = [(i + 0.5) / float(nq) for i in range(nq)]
-        wm_res = model.normalise(
-            df, paired=False, pool_df=resample_df, quantiles=quad_u, method="exact"
+        return model.sample_normalised_draws(
+            df, n_samples=int(n_samples), pool_df=resample_df, seed=int(seed)
         )
-        return wm_res.df[[f"q{int(round(1000 * q)):03d}" for q in quad_u]].to_numpy(dtype=float).T
 
     res = normalise(
         df,
@@ -293,6 +290,7 @@ def decompose_uncertainty(
     embargo: int = 0,
     estimate: str = "level",
     paired_mode: bool | str = "auto",
+    bootstrap_train: bool = False,
 ) -> UncDecomposition:
     """Attribute de-weathered total variance orthogonally to weather draws, model form, and interaction."""
     if n_samples < 2:
@@ -308,19 +306,35 @@ def decompose_uncertainty(
     if estimate not in ("level", "paired"):
         raise ConfigError(f"`estimate` must be 'level' or 'paired', got {estimate!r}.")
 
-    pmode_eff = (
-        _resolve_paired_mode(
+    pmode_eff: str | None = None
+    if estimate == "paired":
+        pmode_eff = _resolve_paired_mode(
             True if paired_mode == "auto" else paired_mode, log_transform=log_transform
         )
-        if estimate == "paired"
-        else None
-    )
+        if pmode_eff is None:
+            raise ConfigError(
+                "`estimate='paired'` requires an active `paired_mode` ('auto', True, 'additive', or 'multiplicative'); got False."
+            )
     covariates = list(covariates)
     if model_config is None:
         model_config = {"n_trials": 6} if backend == "lightgbm" else {"time_budget": 20}
 
+    logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
+    df_in = df
+    if log_transform and (target in logged_cols or "value" in logged_cols):
+        df_in = df.copy()
+        col_to_restore = target if target in df_in.columns else "value"
+        df_in[col_to_restore] = np.expm1(
+            pd.to_numeric(df_in[col_to_restore], errors="coerce").to_numpy(dtype=float)
+        )
+        rem = tuple(sorted(logged_cols - {str(target), "value"}))
+        if rem:
+            df_in.attrs["_normet_log1p_cols"] = rem
+        else:
+            df_in.attrs.pop("_normet_log1p_cols", None)
+
     df_prep = prepare_data(
-        df=df,
+        df=df_in,
         target=target,
         covariates=covariates,
         split_method=split_method,
@@ -329,9 +343,21 @@ def decompose_uncertainty(
         impute=impute,
         embargo=embargo,
     )
-    obs_orig = df_prep["value"].to_numpy(dtype=float)
+    dates_prep = df_prep["date"].to_numpy()
+    date_index = pd.DatetimeIndex(np.sort(pd.unique(dates_prep)), name="date")
+    is_log_geom = bool(log_transform and back_transform == "geometric")
     if log_transform:
         df_prep = log1p_target(df_prep)
+    obs_by_date = (
+        _by_date(
+            df_prep["value"].to_numpy(dtype=float),
+            dates_prep,
+            log_scale=bool(log_transform),
+            geometric=is_log_geom,
+        )
+        .reindex(date_index)
+        .to_numpy(dtype=float)
+    )
     member_seeds = [
         int(s)
         for s in np.random.default_rng([seed, 1]).choice(1_000_000, size=n_models, replace=False)
@@ -340,7 +366,7 @@ def decompose_uncertainty(
         "decompose_uncertainty: %d members x %d met draws on %d timestamps (seed=%d, estimate=%s)",
         n_models,
         n_samples,
-        len(df_prep),
+        len(date_index),
         seed,
         estimate,
     )
@@ -350,10 +376,26 @@ def decompose_uncertainty(
         if "set" in df_prep.columns and bool((df_prep["set"] == "training").any())
         else np.ones(len(df_prep), dtype=bool)
     )
-    Z = np.empty((n_models, n_samples, len(df_prep)), dtype=float)
+    tr_positions = np.flatnonzero(tr_mask)
+    non_tr_positions = np.flatnonzero(~tr_mask)
+    boot_b_len = max(1, int(block_hours) if block_hours is not None else 24)
+    Z: np.ndarray | None = None
     for i, ms in enumerate(member_seeds):
+        if bootstrap_train and len(tr_positions) >= 2:
+            rng_b = np.random.default_rng([seed, ms, 7919])
+            n_tr = len(tr_positions)
+            b_eff = min(boot_b_len, n_tr)
+            n_blocks = (n_tr + b_eff - 1) // b_eff
+            max_start = max(1, n_tr - b_eff + 1)
+            starts = np.sort(rng_b.integers(0, max_start, size=n_blocks))
+            offsets = np.arange(b_eff, dtype=np.int64)[None, :]
+            boot_local = (starts[:, None] + offsets).ravel()[:n_tr]
+            boot_idx = np.concatenate([tr_positions[boot_local], non_tr_positions])
+            df_train_i = df_prep.iloc[boot_idx].reset_index(drop=True)
+        else:
+            df_train_i = df_prep
         model_i = train_model(
-            df=df_prep,
+            df=df_train_i,
             target="value",
             backend=backend,
             covariates=covariates,
@@ -380,29 +422,39 @@ def decompose_uncertainty(
             sampling=sampling,
             block_hours=block_hours,
         )
+        if Z is None:
+            if norm_mat.shape[1] != len(date_index) and norm_mat.shape[1] == len(df_prep):
+                date_index = pd.DatetimeIndex(df_prep["date"])
+            Z = np.empty((n_models, n_samples, norm_mat.shape[1]), dtype=float)
         if estimate == "paired":
             assert pmode_eff is not None
             pred_raw_i = np.asarray(ml_predict(model_i, df_prep, num_threads=n_cores), dtype=float)
-            if log_transform:
-                smear = (
-                    compute_duan_smearing(
-                        df_prep["value"].to_numpy(dtype=float)[tr_mask], pred_raw_i[tr_mask]
-                    )
-                    if back_transform == "smearing"
-                    else 1.0
+            smear = (
+                compute_duan_smearing(
+                    df_prep["value"].to_numpy(dtype=float)[tr_mask], pred_raw_i[tr_mask]
                 )
-                fact_orig_i = np.maximum(
-                    _back_transform_values(pred_raw_i, smearing_factor=smear), 0.0
+                if (log_transform and back_transform == "smearing")
+                else 1.0
+            )
+            fact_orig_i = (
+                _by_date(
+                    pred_raw_i,
+                    dates_prep,
+                    log_scale=bool(log_transform),
+                    geometric=is_log_geom,
+                    smearing_factor=smear,
                 )
-            else:
-                fact_orig_i = pred_raw_i
+                .reindex(date_index)
+                .to_numpy(dtype=float)
+            )
             Z[i] = _compute_paired_series(
-                obs_orig[None, :], fact_orig_i[None, :], norm_mat, mode=pmode_eff, floor=1e-6
+                obs_by_date[None, :], fact_orig_i[None, :], norm_mat, mode=pmode_eff, floor=1e-6
             )
         else:
             Z[i] = norm_mat
         (log.info if verbose else log.debug)("member %d/%d done", i + 1, n_models)
 
+    assert Z is not None
     var_weather, var_model, var_interaction, var_total = _decompose(Z)
     notes = [
         "Each source's variance is a two-way main effect; 'interaction' is what the models do not share about a met draw (a residual, not an independent draw).",
@@ -419,7 +471,7 @@ def decompose_uncertainty(
         var_model=var_model,
         var_interaction=var_interaction,
         var_total=var_total,
-        index=pd.DatetimeIndex(df_prep["date"]),
+        index=date_index,
         target=target,
         n_models=n_models,
         n_weather_draws=n_samples,
