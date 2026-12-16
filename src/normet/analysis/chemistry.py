@@ -277,7 +277,13 @@ def normalise_ox_invariant(
     icn_design: Any = None,
     icn_pipeline: Any = None,
 ) -> ConservedOxResult:
-    """Conserved O_x-NO_x photochemical coordinate deweathering with exact molar closure."""
+    """Conserved O_x-NO_x photochemical coordinate deweathering with exact molar closure.
+
+    With NO present, titration compares projected O3 with projected O3 at
+    mean NOx. f_no2_normalised is the feasible molar fraction (zero for zero
+    Ox), while f_no2_unprojected retains the model output. Without NO the
+    zero titration column is a placeholder for an unavailable contrast.
+    """
     if unit not in ("ug_m3", "ppb"):
         raise ConfigError(f"`unit` must be 'ug_m3' or 'ppb', got {unit!r}.")
     if method not in ("dml", "crossfit", "standard", "icn"):
@@ -458,8 +464,9 @@ def normalise_ox_invariant(
         f_dew = np.clip(f_dew_s.to_numpy(dtype=float), 0.0, 1.0)
         f_clim = np.clip(f_clim_s.to_numpy(dtype=float), 0.0, 1.0)
         no2_mol_dew = np.clip(f_dew * ox_dew, 0.0, np.minimum(ox_dew, nox_dew))
+        no2_clim = np.minimum(f_clim * ox_dew, np.minimum(ox_dew, np.nanmean(nox_dew)))
         titration_series = pd.Series(
-            (f_clim - f_dew) * ox_dew * mw_o3, index=common_idx, name="O3_titration_effect"
+            (no2_clim - no2_mol_dew) * mw_o3, index=common_idx, name="O3_titration_effect"
         )
     else:
         # Without observed NO, total NOx is unobserved (`nox_dew` is standalone deweathered NO2).
@@ -504,9 +511,12 @@ def normalise_ox_invariant(
         "NOx_observed": no2_obs_g + no_obs_g if has_no else no2_obs_g,
         "NOx_normalised": no2_mass_dew + no_mass_dew if has_no else no2_mass_dew,
         "O3_titration_effect": titration_series.to_numpy(dtype=float),
-        "f_no2_normalised": f_dew,
+        "f_no2_normalised": np.divide(
+            no2_mol_dew, ox_dew, out=np.zeros_like(ox_dew), where=ox_dew > 0
+        ),
     }
     if has_no:
+        species_dict["f_no2_unprojected"] = f_dew
         species_dict["NO_observed"], species_dict["NO_normalised"] = no_obs_g, no_mass_dew
         if unit == "ug_m3":
             # The regulatory NOx: the molar total in NO2's mass (UK AURN, EEA "NOx as NO2").
@@ -540,8 +550,9 @@ def _inject_precursors(
     for p_col in prec_list:
         if p_col in out.columns and p_col in prec_df.columns:
             mapped = prec_df[p_col].reindex(dates).to_numpy(dtype=float)
-            orig_p = pd.to_numeric(out[p_col], errors="coerce").to_numpy(dtype=float)
-            out[p_col] = np.where(np.isfinite(mapped), mapped, orig_p)
+            if not np.isfinite(mapped).all():
+                raise DataError(f"Missing normalised precursor estimates for {p_col!r}.")
+            out[p_col] = mapped
     return out
 
 
@@ -789,12 +800,17 @@ def normalise_regime_conditioned(
     embargo: int = _CROSSFIT_DEFAULT_EMBARGO,
     n_samples: int = 300,
     log_transform: bool = False,
-    use_paired: bool = True,
+    use_paired: bool = False,
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,
     verbose: bool = False,
 ) -> RegimeConditionedResult:
-    """Deweather a secondary pollutant conditioned on deweathered primary precursors."""
+    """Deweather a secondary pollutant conditioned on deweathered primary precursors.
+
+    By default compare integrated predictions at normalised precursors.
+    use_paired=True selects residual-paired precursors and paired contrasts.
+    Both contrast columns use the selected precursor inputs.
+    """
     if method not in ("dml", "crossfit", "standard"):
         raise ConfigError(f"`method` must be 'dml', 'crossfit', or 'standard', got {method!r}.")
     prec_list = list(dict.fromkeys(str(p) for p in precursors))
@@ -864,14 +880,19 @@ def normalise_regime_conditioned(
         n_cores=n_cores,
         verbose=verbose,
     )
-    _, uncond_s = _deweather_series(work, target, covariates=prec_covs, seed=seed + 600, **dw_kw)
+    uncond_df, uncond_s = _deweather_series(
+        work, target, covariates=prec_covs, seed=seed + 600, **dw_kw
+    )
 
     common = cond_df.index.intersection(uncond_s.index)
     regime_eff = (cond_s.reindex(common) - uncond_s.reindex(common)).rename(
         "precursor_regime_effect"
     )
     out_df = cond_df.loc[common].copy()
-    out_df["normalised_unconditioned"] = uncond_s.reindex(common).to_numpy(dtype=float)
+    out_df["normalised_unconditioned"] = uncond_df["normalised"].reindex(common)
+    out_df["paired_unconditioned"] = uncond_df["paired"].reindex(common)
+    out_df["regime_normalised"] = out_df["normalised"] - out_df["normalised_unconditioned"]
+    out_df["regime_paired"] = out_df["paired"] - out_df["paired_unconditioned"]
     out_df["precursor_regime_effect"] = regime_eff.to_numpy(dtype=float)
 
     return RegimeConditionedResult(

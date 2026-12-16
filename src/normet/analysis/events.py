@@ -122,7 +122,12 @@ def anomaly_scores(
             calibration=calibration,
             adaptive=adaptive,
         )
-        return scores_df["surprise"].rename("score")
+        score = scores_df["surprise"].rename("score")
+        if direction != "both":
+            pit = scores_df["pit"]
+            side = pit > 0.5 if direction == "high" else pit < 0.5
+            score = score.where(side, 0.0).where(pit.notna() & score.notna())
+        return score
 
     s = _to_series(series, value_col).astype(float)
     na_mask = s.isna()
@@ -276,9 +281,15 @@ def hindsight_episode_counterfactual(
     normalised_col: str = "normalised",
     factual_col: str = "factual",
     coordinate: str = "auto",
+    sampling_interval: str | pd.Timedelta | None = None,
     alternative_residual: str | float | np.ndarray | pd.Series = "zero",
 ) -> HindsightEpisodeResult:
-    """Construct a hindsight counterfactual trajectory for a specific episode window."""
+    """Construct a hindsight counterfactual trajectory for a specific episode window.
+
+    Residual lag one requires a positive elapsed sampling_interval (e.g. "1h").
+    By default infer the unique most frequent positive gap within the episode.
+    Tied gap frequencies give an undefined autocorrelation.
+    """
     if coordinate not in ("auto", "raw", "log1p"):
         raise ValueError(f"`coordinate` must be 'auto', 'raw', or 'log1p', got {coordinate!r}.")
 
@@ -394,10 +405,19 @@ def hindsight_episode_counterfactual(
         else float("nan")
     )
     r_ep_grid = np.where(fin_full[ep_mask], r_coord[ep_mask], np.nan)
+    gaps = pd.Series(idx[ep_mask]).diff().dropna()
+    modes = gaps[gaps > pd.Timedelta(0)].mode()
+    step = (
+        pd.Timedelta(sampling_interval)
+        if sampling_interval is not None
+        else (modes.iloc[0] if len(modes) == 1 else pd.NaT)
+    )
+    if sampling_interval is not None and (pd.isna(step) or step <= pd.Timedelta(0)):
+        raise ValueError("sampling_interval must be positive")
     ep_ac1 = float("nan")
     if len(r_ep_grid) >= 2:
         r_prev, r_next = r_ep_grid[:-1], r_ep_grid[1:]
-        adj_ok = np.isfinite(r_prev) & np.isfinite(r_next)
+        adj_ok = np.isfinite(r_prev) & np.isfinite(r_next) & (gaps == step).to_numpy()
         if (
             int(adj_ok.sum()) >= 3
             and float(np.std(r_prev[adj_ok])) > 1e-12

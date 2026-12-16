@@ -527,8 +527,8 @@ def test_a6_cross_fit_decompose_multiplicative_global_lmdi_closure() -> None:
     np.testing.assert_allclose(cf["emi_noise"].to_numpy(), 0.0, atol=1e-11)
 
     time_cols = ["date_unix", "day_julian", "weekday", "hour"]
-    factor_prod = np.ones(len(cf), dtype=float)
-    add_sum = cf["emi_base"].to_numpy() + cf["emi_noise"].to_numpy()
+    factor_prod = (cf["emi_fold_offset_factor"] * cf["emi_noise_factor"]).to_numpy()
+    add_sum = (cf["emi_base"] + cf["emi_noise"] + cf["emi_fold_offset"]).to_numpy()
     for t in time_cols:
         factor_prod *= cf[f"{t}_factor"].to_numpy()
         add_sum = add_sum + cf[t].to_numpy()

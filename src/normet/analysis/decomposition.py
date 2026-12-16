@@ -28,6 +28,7 @@ from ..utils.logging import get_logger
 from ..utils.prepare import add_date_variables, log1p_target, process_date
 from .normalise import (
     _apply_conditional_filter,
+    _cycle_factor,
     _draw_sample_indices,
     _is_time_feature,
     _mc_seeds,
@@ -382,7 +383,9 @@ def _mean_series(arr: np.ndarray) -> np.ndarray:
 
 
 def _mc_se(arr: np.ndarray) -> np.ndarray:
-    if arr.ndim < 2 or arr.shape[1] <= 1:
+    if arr.ndim == 2 and arr.shape[1] == 1:
+        return np.full(len(arr), np.nan)
+    if arr.ndim < 2 or arr.shape[1] == 0:
         return np.zeros(arr.shape[0] if arr.ndim >= 1 else 0, dtype=float)
     same = np.all(arr == arr[:, :1], axis=1)
     out = np.std(arr, axis=1, ddof=1) / np.sqrt(float(arr.shape[1]))
@@ -607,7 +610,10 @@ def _attribute_core(
             for i in range(k):
                 pair_means[i].append(_mean_series(pair_accum[i] / 2.0))
         totals = [t / (2 * n_pairs) for t in totals]
-        if n_pairs >= 2:
+        if n_pairs == 1:
+            for err in perm_se.values():
+                err.fill(np.nan)
+        else:
             for idx_p, (name, _) in enumerate(players):
                 perm_se[name] = np.std(
                     np.stack(pair_means[idx_p], axis=0), axis=0, ddof=1
@@ -1880,8 +1886,7 @@ def _run_met_attribution(
     def _fpc_factor(n_draws: int) -> float:
         if not apply_balanced_fpc or n_draws <= 0:
             return 1.0
-        rem = n_draws % n_pool_fpc
-        return float(np.sqrt((rem * (n_pool_fpc - rem)) / float(n_pool_fpc * n_draws)))
+        return float(_cycle_factor(np.array([n_pool_fpc]), n_draws)[0])
 
     value_of: Callable[[list[str]], np.ndarray]
     attribution_span: contextlib.AbstractContextManager[Any] = contextlib.nullcontext()
@@ -2189,7 +2194,13 @@ def cross_fit_decompose(
     config: DecomposeConfig | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Out-of-fold temporally blocked decomposition to prevent emission absorption."""
+    """Out-of-fold temporally blocked decomposition to prevent emission absorption.
+
+    Equal timestamps stay together. Reconstruct emission totals by adding
+    emi_base, emi_fold_offset, emi_noise and the time contributions. For
+    multiplicative reconstruction multiply 1 + emi_base by the time factors,
+    emi_fold_offset_factor and emi_noise_factor, then subtract one.
+    """
     _cfg = _resolve_config(
         config=config, target=target, covariates=list(covariates), backend=backend, **kwargs
     )
@@ -2242,14 +2253,13 @@ def cross_fit_decompose(
             if not grp.empty
         ]
     else:
-        if int(n_folds) < 2 or int(n_folds) > len(work_fit):
+        starts = np.flatnonzero(~work_fit["date"].duplicated().to_numpy())
+        if int(n_folds) < 2 or int(n_folds) > len(starts):
             raise ConfigError(
-                f"`n_folds` must be between 2 and len(df) ({len(work_fit)}), got {n_folds}."
+                f"`n_folds` must be between 2 and the number of timestamps ({len(starts)}), got {n_folds}."
             )
-        folds = [
-            np.asarray(idx, dtype=int)
-            for idx in np.array_split(np.arange(len(work_fit)), int(n_folds))
-        ]
+        cuts = [chunk[0] for chunk in np.array_split(starts, int(n_folds))[1:]]
+        folds = list(np.split(np.arange(len(work_fit)), cuts))
     if len(folds) < 2:
         raise DataError("Temporal partitioning produced fewer than 2 non-empty folds.")
 
@@ -2329,136 +2339,27 @@ def cross_fit_decompose(
         comp_cols = [
             c for c in _ordered_time_features(use_covs, stitched.columns) if c in stitched.columns
         ]
+        # A fold intercept is not a player. Keep its contrast separate, even
+        # when an exact pool makes the within-fold baseline noise zero.
+        local = stitched["emi_base"].to_numpy(dtype=float)
         if _cfg.scale == "multiplicative":
-            # Re-anchor fold-local log baselines onto a single global log baseline and
-            # recompute global LMDI weights so emi_noise has no fold-boundary staircase
-            # and (1 + emi_base) * prod(factors) == (1 + emi_total) holds across folds.
-            main_names = [c for c in comp_cols if f"{c}_main" in stitched.columns]
-            pair_cols = [
-                str(c)
-                for c in stitched.columns
-                if ":" in str(c) and str(c).split(":", 1)[0] in comp_cols
-            ]
-            reb_parts: list[pd.DataFrame] = []
-            zb_means: list[float] = []
-            zb_all_list: list[np.ndarray] = []
-            fold_log_data: list[
-                tuple[
-                    pd.Index,
-                    np.ndarray,
-                    np.ndarray,
-                    np.ndarray,
-                    dict[str, np.ndarray],
-                    dict[str, np.ndarray],
-                    dict[str, np.ndarray],
-                ]
-            ] = []
-            for p_df in parts:
-                obs_f = p_df["observed"].to_numpy(dtype=float)
-                etot_c_f = np.maximum(p_df["emi_total"].to_numpy(dtype=float), 0.0)
-                ebase_c_f = max(float(p_df["emi_base"].iloc[0]), 0.0)
-                z_tot_f = np.log1p(etot_c_f)
-                zb_mean_f = float(np.log1p(ebase_c_f))
-                w_fold = _lmdi_weight(etot_c_f, np.full_like(etot_c_f, ebase_c_f))
-                w_safe = np.where(np.abs(w_fold) > 1e-12, w_fold, 1.0)
-                dz_comp_f = {
-                    c: np.log(np.maximum(p_df[f"{c}_factor"].to_numpy(dtype=float), 1e-300))
-                    for c in comp_cols
-                }
-                if comp_cols:
-                    zb_t_f = z_tot_f - sum(dz_comp_f.values(), np.zeros_like(z_tot_f))
-                else:
-                    zb_t_f = zb_mean_f + p_df["emi_noise"].to_numpy(dtype=float) / w_safe
-                dz_noise_f = zb_t_f - zb_mean_f
-                dz_main_f = {
-                    c: p_df[f"{c}_main"].to_numpy(dtype=float) / w_safe for c in main_names
-                }
-                dz_pair_f = {pc: p_df[pc].to_numpy(dtype=float) / w_safe for pc in pair_cols}
-                zb_means.append(zb_mean_f)
-                zb_all_list.append(zb_t_f)
-                fold_log_data.append(
-                    (p_df.index, obs_f, z_tot_f, dz_noise_f, dz_comp_f, dz_main_f, dz_pair_f)
-                )
-
-            zb_global = float(np.mean(np.concatenate(zb_all_list)))
-            for zb_mean_f, (
-                idx_f,
-                obs_f,
-                z_tot_f,
-                dz_noise_f,
-                dz_comp_f,
-                dz_main_f,
-                dz_pair_f,
-            ) in zip(zb_means, fold_log_data, strict=True):
-                delta_f = zb_mean_f - zb_global
-                if comp_cols:
-                    lead_c = comp_cols[0]
-                    dz_comp_f[lead_c] = dz_comp_f[lead_c] + delta_f
-                    if lead_c in dz_main_f:
-                        dz_main_f[lead_c] = dz_main_f[lead_c] + delta_f
-                else:
-                    dz_noise_f = dz_noise_f + delta_f
-                reb_parts.append(
-                    pd.DataFrame(
-                        {
-                            "observed": obs_f,
-                            "__z_base__": zb_global + dz_noise_f,
-                            "__z_total__": z_tot_f,
-                            **{f"__c__{c}": dz_comp_f[c] for c in comp_cols},
-                            **{f"__m__{c}": dz_main_f[c] for c in main_names},
-                            **{f"__p__{pc}": dz_pair_f[pc] for pc in pair_cols},
-                        },
-                        index=idx_f,
-                    )
-                )
-            reb = pd.concat(reb_parts, axis=0).sort_index()
-            res_frame = pd.DataFrame(
-                {"observed": reb["observed"].to_numpy(dtype=float)}, index=reb.index
-            )
-            res_frame.index.name = stitched.index.name
-            z_series_map: dict[str, np.ndarray] = {
-                "__base__": reb["__z_base__"].to_numpy(dtype=float),
-                "__total__": reb["__z_total__"].to_numpy(dtype=float),
-                **{c: reb[f"__c__{c}"].to_numpy(dtype=float) for c in comp_cols},
-            }
-            main_global = (
-                {c: reb[f"__m__{c}"].to_numpy(dtype=float) for c in main_names}
-                if main_names
-                else None
-            )
-            pair_global = (
-                {pc: reb[f"__p__{pc}"].to_numpy(dtype=float) for pc in pair_cols}
-                if pair_cols
-                else None
-            )
-            stitched = _finalise_emission_scale(
-                res_frame,
-                comp_cols,
-                z_series_map,
-                base_key="__base__",
-                total_key="__total__",
-                scale="multiplicative",
-                is_log_space=True,
-                main_effects=main_global,
-                pairwise=pair_global,
-            )
+            total = stitched["emi_total"].to_numpy(dtype=float)
+            z_local = np.log1p(local)
+            z_global = float(z_local.mean())
+            global_base = float(np.expm1(z_global))
+            w = _lmdi_weight(total, np.full_like(total, global_base))
+            ratio = w / _lmdi_weight(total, local)
+            terms = set(comp_cols) | {f"{c}_main" for c in comp_cols} | {"emi_noise"}
+            for name in stitched.columns:
+                if name in terms or (":" in name and name.split(":", 1)[0] in comp_cols):
+                    stitched[name] = stitched[name].to_numpy(dtype=float) * ratio
+            stitched["emi_fold_offset"] = w * (z_local - z_global)
+            stitched["emi_fold_offset_factor"] = np.exp(z_local - z_global)
+            stitched["emi_noise_factor"] = np.exp(stitched["emi_noise"] / w)
         else:
-            raw_base_all = (stitched["emi_base"] + stitched["emi_noise"]).to_numpy(dtype=float)
-            g_base = float(np.mean(raw_base_all))
-            if comp_cols:
-                lead_c = comp_cols[0]
-                fold_offset = stitched["emi_base"].to_numpy(dtype=float) - g_base
-                stitched[lead_c] = stitched[lead_c].to_numpy(dtype=float) + fold_offset
-                if f"{lead_c}_main" in stitched.columns:
-                    stitched[f"{lead_c}_main"] = (
-                        stitched[f"{lead_c}_main"].to_numpy(dtype=float) + fold_offset
-                    )
-                stitched["emi_base"] = g_base
-            else:
-                stitched["emi_noise"], stitched["emi_base"] = (
-                    stitched["emi_noise"] + (stitched["emi_base"] - g_base),
-                    g_base,
-                )
+            global_base = float(local.mean())
+            stitched["emi_fold_offset"] = local - global_base
+        stitched["emi_base"] = global_base
     return stitched
 
 
@@ -2565,10 +2466,8 @@ def decom_met_treeshap(
             z_pred = np.maximum(pred_raw, 0.0)
             raw_dz_total = pred_raw - emi_raw
             eff_dz_total = z_pred - z_emi
-            clamp_ratio = np.where(
-                np.abs(raw_dz_total) > 1e-12,
-                eff_dz_total / np.where(np.abs(raw_dz_total) > 1e-12, raw_dz_total, 1.0),
-                0.0,
+            clamp_ratio = np.divide(
+                eff_dz_total, raw_dz_total, out=(emi_raw > 0).astype(float), where=raw_dz_total != 0
             )
             dz_contribs = {k: v * clamp_ratio for k, v in raw_contribs.items()}
             emi_total = np.maximum(np.expm1(z_emi), 0.0)
@@ -2578,12 +2477,13 @@ def decom_met_treeshap(
             pred_c = np.maximum(pred_raw, 0.0)
             z_emi, z_pred = np.log1p(emi_total), np.log1p(pred_c)
             raw_dc_total = pred_raw - emi_raw
-            eff_dz_total = z_pred - z_emi
-            conv_ratio = np.where(
-                np.abs(raw_dc_total) > 1e-12,
-                eff_dz_total / np.where(np.abs(raw_dc_total) > 1e-12, raw_dc_total, 1.0),
-                0.0,
-            )
+            # log1p secant via its reciprocal logarithmic mean, including ties.
+            conv_ratio = np.divide(
+                pred_c - emi_total,
+                raw_dc_total,
+                out=(emi_raw > 0).astype(float),
+                where=raw_dc_total != 0,
+            ) / _lmdi_weight(pred_c, emi_total)
             dz_contribs = {k: v * conv_ratio for k, v in raw_contribs.items()}
         w = _lmdi_weight(pred_c, emi_total)
         contributions = {k: w * dz for k, dz in dz_contribs.items()}
