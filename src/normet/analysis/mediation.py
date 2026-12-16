@@ -113,17 +113,22 @@ def _conditional_support_metrics(
     from scipy.spatial import cKDTree
 
     target_z, pool_z = _standardize_for_knn(df, pool, cols)
+    pool_raw = pool[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+    pool_fin_mask = np.all(np.isfinite(pool_raw), axis=1)
+    if not np.any(pool_fin_mask):
+        pool_fin_mask = np.ones(n_pool, dtype=bool)
+    pool_z_fin = pool_z[pool_fin_mask]
     strata = _parse_stratify_by(stratify_by)
     target_groups = _extract_strata(df, strata, label="df") if strata else np.zeros(len(df))
     pool_groups = _extract_strata(pool, strata, label="pool") if strata else np.zeros(n_pool)
     kth = np.empty(len(df), dtype=float)
-    k_eff = min(int(k), n_pool)
+    k_eff = min(int(k), len(pool_z_fin))
     fallback = False
     for group in np.unique(target_groups):
         target_mask = target_groups == group
-        candidates = pool_z[pool_groups == group] if strata else pool_z
+        candidates = pool_z[(pool_groups == group) & pool_fin_mask] if strata else pool_z_fin
         if not len(candidates):
-            candidates = pool_z
+            candidates = pool_z_fin
             fallback = True
         width = min(int(k), len(candidates))
         k_eff = min(k_eff, width)
@@ -378,6 +383,10 @@ def normalise_path_conditional(
                 raise DataError(f"Time variables not found: {still_missing}.")
 
     all_covariates = list(dict.fromkeys([*t_list, *disp_list, *therm_list, *act_list]))
+    if target != "value" and "value" in all_covariates:
+        raise ConfigError(
+            "Covariate cannot be named 'value' when `target != 'value'` because 'value' is reserved internally."
+        )
     pool = _ensure_dated_frame(resample_df) if resample_df is not None else work
     n_pool = len(pool)
     if conditional_k is None:
@@ -421,7 +430,7 @@ def normalise_path_conditional(
         raw_y = pd.to_numeric(work_for_norm[target], errors="coerce")
         work_for_norm["value"] = np.log1p(np.maximum(raw_y, 0.0)) if log_transform else raw_y
         pool_for_norm = process_date(pool.copy())
-        if target in pool_for_norm.columns and "value" not in pool_for_norm.columns:
+        if target in pool_for_norm.columns:
             raw_py = pd.to_numeric(pool_for_norm[target], errors="coerce")
             pool_for_norm["value"] = np.log1p(np.maximum(raw_py, 0.0)) if log_transform else raw_py
 
@@ -543,20 +552,6 @@ def normalise_path_conditional(
                 },
             }
         )
-        med_audit_res = audit_thermal_mediation(
-            audit_in,
-            target="__delta__",
-            temp_col=t_col_use,
-            dispersion_vars=other_therm or None,
-            heating_base_c=heating_base_c,
-            include_warm_kink=include_warm_kink,
-            cooling_base_c=cooling_base_c,
-            smooth_degree=smooth_degree,
-            n_harmonics=0,
-            include_trend=False,
-            log_transform=False,
-            temp_unit=temp_unit,
-        )
         t_vals_all, _ = _temp_to_celsius(
             audit_in[t_col_use].to_numpy(dtype=np.float64), temp_unit=temp_unit
         )
@@ -567,29 +562,7 @@ def normalise_path_conditional(
             np.full(len(out_df), np.nan),
         )
         if int(ok_dec.sum()) >= 30:
-            y_delta, t_sub, t0 = (
-                delta_g[ok_dec],
-                t_vals_all[ok_dec],
-                float(med_audit_res.heating_base_c),
-            )
-            dt, hdd_sub = t_sub - t0, np.maximum(0.0, t0 - t_sub)
-            d_parts: list[np.ndarray] = [np.ones(len(t_sub)), dt]
-            smooth_idxs = [1]
-            if smooth_degree == 2:
-                d_parts.append(dt * dt)
-                smooth_idxs.append(2)
-            kink_idxs = [len(d_parts)]
-            d_parts.append(hdd_sub)
-            if float(np.std(hdd_sub)) > 1e-9:
-                kink_idxs.append(len(d_parts))
-                d_parts.append(hdd_sub * hdd_sub)
-            if (
-                include_warm_kink
-                and float(np.std(cdd_sub := np.maximum(0.0, t_sub - float(cooling_base_c)))) > 1e-9
-            ):
-                kink_idxs.extend([len(d_parts), len(d_parts) + 1])
-                d_parts.extend([cdd_sub, cdd_sub * cdd_sub])
-            n_core_d = len(d_parts)
+            y_delta, t_sub = delta_g[ok_dec], t_vals_all[ok_dec]
             Z_other = (
                 _build_mediation_nuisance(
                     out_df.index[ok_dec],
@@ -601,22 +574,123 @@ def normalise_path_conditional(
                 if other_therm
                 else np.empty((len(t_sub), 0))
             )
-            if Z_other.shape[1] > 0:
-                d_parts.append(Z_other)
-            X_dec = np.column_stack(d_parts)
-            rmask = np.arange(X_dec.shape[1]) >= n_core_d
+
+            def _build_dec_design(
+                t0_val: float,
+            ) -> tuple[np.ndarray, np.ndarray, list[int], list[int]]:
+                dt_v, hdd_v = t_sub - t0_val, np.maximum(0.0, t0_val - t_sub)
+                parts_v: list[np.ndarray] = [np.ones(len(t_sub)), dt_v]
+                s_idxs = [1]
+                if smooth_degree == 2:
+                    parts_v.append(dt_v * dt_v)
+                    s_idxs.append(2)
+                k_idxs = [len(parts_v)]
+                parts_v.append(hdd_v)
+                if float(np.std(hdd_v)) > 1e-9:
+                    k_idxs.append(len(parts_v))
+                    parts_v.append(hdd_v * hdd_v)
+                if (
+                    include_warm_kink
+                    and float(np.std(cdd_v := np.maximum(0.0, t_sub - float(cooling_base_c))))
+                    > 1e-9
+                ):
+                    k_idxs.extend([len(parts_v), len(parts_v) + 1])
+                    parts_v.extend([cdd_v, cdd_v * cdd_v])
+                n_core_v = len(parts_v)
+                if Z_other.shape[1] > 0:
+                    parts_v.append(Z_other)
+                X_v = np.column_stack(parts_v)
+                return X_v, np.arange(X_v.shape[1]) >= n_core_v, s_idxs, k_idxs
+
+            if heating_base_c is not None:
+                t0 = float(heating_base_c)
+            else:
+                lo_d = max(8.0, float(np.percentile(t_sub, 15.0)))
+                hi_d = min(22.0, float(np.percentile(t_sub, 85.0)))
+                grid_d = (
+                    np.array([float(np.median(t_sub))], dtype=np.float64)
+                    if hi_d <= lo_d + 0.5
+                    else np.arange(np.floor(lo_d * 2.0) / 2.0, hi_d + 1e-9, 0.5, dtype=np.float64)
+                )
+                p5_t, p95_t = (
+                    float(np.percentile(t_sub, 5.0)),
+                    float(np.percentile(t_sub, 95.0)),
+                )
+                in_search = (t_sub >= p5_t) & (t_sub <= p95_t)
+                if int(in_search.sum()) < 30:
+                    in_search = np.ones(len(t_sub), dtype=bool)
+                y_search, t_search = y_delta[in_search], t_sub[in_search]
+                best_pos_rss, best_pos_t0 = float("inf"), None
+                best_any_rss, best_any_t0 = float("inf"), float(grid_d[0])
+                for t0_try in grid_d:
+                    X_full_t, rm_t, _, k_t = _build_dec_design(float(t0_try))
+                    X_t = X_full_t[in_search]
+                    c_t = np.linalg.pinv(X_t.T @ X_t + np.diag(np.where(rm_t, 1e-6, 0.0))) @ (
+                        X_t.T @ y_search
+                    )
+                    rss_t = float(np.sum((y_search - X_t @ c_t) ** 2))
+                    if rss_t < best_any_rss:
+                        best_any_rss, best_any_t0 = rss_t, float(t0_try)
+                    hdd_try = np.maximum(0.0, float(t0_try) - t_search)
+                    n_hdd_c = 2 if (len(k_t) >= 2 and float(np.std(hdd_try)) > 1e-9) else 1
+                    hdd_cols = k_t[:n_hdd_c]
+                    hdd_curve = X_t[:, hdd_cols] @ c_t[hdd_cols]
+                    cold_active = hdd_try > 0.0
+                    mean_hdd_eff = (
+                        float(np.mean(hdd_curve[cold_active])) if np.any(cold_active) else 0.0
+                    )
+                    q75_hdd_eff = (
+                        float(np.percentile(hdd_curve[cold_active], 75.0))
+                        if np.any(cold_active)
+                        else 0.0
+                    )
+                    if mean_hdd_eff > 0.0 and q75_hdd_eff > 0.0 and rss_t < best_pos_rss:
+                        best_pos_rss, best_pos_t0 = rss_t, float(t0_try)
+                t0 = best_pos_t0 if best_pos_t0 is not None else best_any_t0
+
+            med_audit_res = audit_thermal_mediation(
+                audit_in,
+                target="__delta__",
+                temp_col=t_col_use,
+                dispersion_vars=other_therm or None,
+                heating_base_c=t0,
+                include_warm_kink=include_warm_kink,
+                cooling_base_c=cooling_base_c,
+                smooth_degree=smooth_degree,
+                n_harmonics=0,
+                include_trend=False,
+                log_transform=False,
+                temp_unit=temp_unit,
+            )
+            X_dec, rmask, smooth_idxs, kink_idxs = _build_dec_design(t0)
+            n_core_d = int(np.flatnonzero(~rmask)[-1]) + 1
             coef_d = np.linalg.pinv(X_dec.T @ X_dec + np.diag(np.where(rmask, 1e-6, 0.0))) @ (
                 X_dec.T @ y_delta
             )
             direct_t = X_dec[:, smooth_idxs] @ coef_d[smooth_idxs]
+            # Center smooth direct thermal response against the reference pool distribution P_ref.
+            ref_direct_mean = float(np.mean(direct_t))
+            if t_col_use in pool.columns:
+                t_pool_all, _ = _temp_to_celsius(
+                    pd.to_numeric(pool[t_col_use], errors="coerce").to_numpy(dtype=np.float64),
+                    temp_unit=temp_unit,
+                )
+                t_pool_fin = t_pool_all[np.isfinite(t_pool_all)]
+                if t_pool_fin.size > 0:
+                    dt_p = t_pool_fin - t0
+                    X_p_sm = (
+                        np.column_stack([dt_p, dt_p * dt_p])
+                        if smooth_degree == 2
+                        else dt_p[:, None]
+                    )
+                    ref_direct_mean = float(np.mean(X_p_sm @ coef_d[smooth_idxs]))
             direct_other = (
                 X_dec[:, n_core_d:] @ coef_d[n_core_d:]
                 if Z_other.shape[1] > 0
                 else np.zeros_like(direct_t)
             )
             y_med_scale = g_disp[ok_dec] - (
-                (direct_t - float(np.mean(direct_t)))
-                + (direct_other - float(np.mean(direct_other)))
+                (direct_t - ref_direct_mean) + (direct_other - float(np.mean(direct_other)))
             )
             kink_scale = X_dec[:, kink_idxs] @ coef_d[kink_idxs]
             if log_transform:
@@ -628,6 +702,21 @@ def normalise_path_conditional(
                 med_sub,
                 disp_vals[ok_dec] - med_sub,
                 kink_sub,
+            )
+        else:
+            med_audit_res = audit_thermal_mediation(
+                audit_in,
+                target="__delta__",
+                temp_col=t_col_use,
+                dispersion_vars=other_therm or None,
+                heating_base_c=heating_base_c,
+                include_warm_kink=include_warm_kink,
+                cooling_base_c=cooling_base_c,
+                smooth_degree=smooth_degree,
+                n_harmonics=0,
+                include_trend=False,
+                log_transform=False,
+                temp_unit=temp_unit,
             )
         (
             out_df["mediated_normalised"],
@@ -916,12 +1005,14 @@ def _searched_kink_p_value(z_selected: float, z_grid: Sequence[float] | None) ->
     p_point = float(2.0 * sp_stats.norm.sf(u))
     if z_grid is None or len(z_grid) <= 1:
         return p_point
-    z_abs = np.abs(np.asarray(z_grid, dtype=float))
-    z_abs = z_abs[np.isfinite(z_abs)]
+    z_fin = np.asarray(z_grid, dtype=float)
+    z_fin = z_fin[np.isfinite(z_fin)]
     bonferroni = min(1.0, p_point * len(z_grid))
-    if z_abs.size < 2:
+    if z_fin.size < 2:
         return bonferroni
-    variation = float(np.sum(np.abs(np.diff(z_abs))))
+    # Piecewise-linear total variation of |Z(theta)| equals sum_i |Z_i - Z_{i-1}|,
+    # accounting for zero-crossing bounces |Z_{i-1}| -> 0 -> |Z_i| that diff(|Z|) drops.
+    variation = float(np.sum(np.abs(np.diff(z_fin))))
     davies = p_point + variation * float(np.exp(-0.5 * u * u)) / float(np.sqrt(2.0 * np.pi))
     return float(min(bonferroni, davies, 1.0))
 
@@ -966,8 +1057,18 @@ def audit_thermal_mediation(
     dates = pd.DatetimeIndex(sub["date"])
     y = np.log1p(y_raw[ok]) if log_transform else y_raw[ok]
     t_c = t_c_all[ok]
+    dropped_thermal_nuis = [
+        str(c)
+        for c in (dispersion_vars or ())
+        if str(c) == temp_col or str(c).lower() in {"hdd", "cdd"}
+    ]
+    clean_disp_vars = (
+        [c for c in dispersion_vars if str(c) != temp_col and str(c).lower() not in {"hdd", "cdd"}]
+        if dispersion_vars is not None
+        else None
+    )
     Z_nuis, _ = _build_mediation_nuisance(
-        dates, sub, dispersion_vars, n_harmonics=n_harmonics, include_trend=include_trend
+        dates, sub, clean_disp_vars, n_harmonics=n_harmonics, include_trend=include_trend
     )
 
     if heating_base_c is not None:
@@ -1000,30 +1101,44 @@ def audit_thermal_mediation(
         X_full = np.column_stack(parts)
         return X_full, np.arange(X_full.shape[1]) >= n_core, warm_idx
 
-    def _hdd_z(t0: float) -> float:
+    def _hdd_z(t0: float, fixed_lags: int | None = None) -> float:
         X_g, rmask_g, _ = _design(t0)
         try:
             b_g, se_g, _, _ = _ols_hac_inference(
-                X_g, y, ridge_mask=rmask_g, ridge_alpha=1e-6, bandwidth=hac_bandwidth
+                X_g,
+                y,
+                ridge_mask=rmask_g,
+                ridge_alpha=1e-6,
+                bandwidth=hac_bandwidth,
+                maxlags=fixed_lags,
             )
         except DataError:
             return float("nan")
         h = 2 if smooth_degree == 1 else 3
         return float(b_g[h] / se_g[h]) if se_g[h] > 1e-12 else 0.0
 
-    profile_rows, best_rss, best_t0 = [], float("inf"), float(cand_grid[0])
+    hdd_idx = 2 if smooth_degree == 1 else 3
+    profile_rows = []
+    best_pos_rss, best_pos_t0 = float("inf"), None
+    best_any_rss, best_any_t0 = float("inf"), float(cand_grid[0])
     for t0 in cand_grid:
         X_try, rmask_try, _ = _design(float(t0))
         coef = np.linalg.pinv(X_try.T @ X_try + np.diag(np.where(rmask_try, 1e-6, 0.0))) @ (
             X_try.T @ y
         )
         rss = float(np.sum((y - X_try @ coef) ** 2))
-        profile_rows.append({"threshold_c": float(t0), "rss": rss})
-        if rss < best_rss:
-            best_rss, best_t0 = rss, float(t0)
+        profile_rows.append(
+            {"threshold_c": float(t0), "rss": rss, "kink_slope": float(coef[hdd_idx])}
+        )
+        if rss < best_any_rss:
+            best_any_rss, best_any_t0 = rss, float(t0)
+        if float(coef[hdd_idx]) > 0.0 and rss < best_pos_rss:
+            best_pos_rss, best_pos_t0 = rss, float(t0)
+    best_t0, best_rss = (
+        (best_pos_t0, best_pos_rss) if best_pos_t0 is not None else (best_any_t0, best_any_rss)
+    )
 
     X_best, rmask_best, warm_idx = _design(best_t0)
-    hdd_idx = 2 if smooth_degree == 1 else 3
     beta, se, _, hac_lags = _ols_hac_inference(
         X_best, y, ridge_mask=rmask_best, ridge_alpha=1e-6, bandwidth=hac_bandwidth
     )
@@ -1033,16 +1148,22 @@ def audit_thermal_mediation(
     kink_slope, kink_se = float(beta[hdd_idx]), float(se[hdd_idx])
     kink_z = float(kink_slope / kink_se) if kink_se > 1e-12 else 0.0
     kink_p = _searched_kink_p_value(
-        kink_z, [_hdd_z(float(t0)) for t0 in cand_grid] if len(cand_grid) > 1 else None
+        kink_z,
+        [_hdd_z(float(t0), fixed_lags=hac_lags) for t0 in cand_grid]
+        if len(cand_grid) > 1
+        else None,
     )
 
     # A smooth quadratic and a linear response with one hinge have the same
-    # dimension. Check whether observable curvature explains the apparent kink.
+    # dimension. Check whether observable curvature explains the apparent kink
+    # under the identical nuisance ridge regularisation.
     smooth_explains = False
     if smooth_degree == 1:
         smooth_design = X_best.copy()
         smooth_design[:, hdd_idx] = (t_c - best_t0) ** 2
-        smooth_coef = np.linalg.lstsq(smooth_design, y, rcond=None)[0]
+        smooth_coef = np.linalg.pinv(
+            smooth_design.T @ smooth_design + np.diag(np.where(rmask_best, 1e-6, 0.0))
+        ) @ (smooth_design.T @ y)
         smooth_explains = float(np.sum((y - smooth_design @ smooth_coef) ** 2)) <= best_rss
 
     warm_base_out = warm_slope_out = warm_se_out = warm_p_out = None
@@ -1098,6 +1219,10 @@ def audit_thermal_mediation(
     )
 
     warn_list: list[str] = []
+    if dropped_thermal_nuis:
+        warn_list.append(
+            f"Excluded degree-day/temperature columns {dropped_thermal_nuis} from `dispersion_vars` to avoid collinearity with the heating kink test."
+        )
     if smooth_explains and kink_p < 0.05:
         warn_list.append(
             "A smooth quadratic fits at least as well as the linear heating kink; the HDD test is sensitive to curvature."
@@ -1266,10 +1391,13 @@ def normalise_tracer_ratio(
         if floor_val <= 0.0:
             raise ConfigError(f"`min_tracer_excess` must be positive, got {floor_val!r}.")
 
-    valid_ratio = np.isfinite(y_exc) & np.isfinite(tr_exc) & (tr_exc >= floor_val)
+    both_finite = np.isfinite(y_exc) & np.isfinite(tr_exc)
+    valid_ratio = both_finite & (tr_exc >= floor_val)
     ratio = np.full(len(work), np.nan, dtype=np.float64)
     ratio[valid_ratio] = y_exc[valid_ratio] / tr_exc[valid_ratio]
-    masked_frac = float(1.0 - np.mean(valid_ratio))
+    masked_frac = (
+        float(1.0 - np.mean(tr_exc[both_finite] >= floor_val)) if np.any(both_finite) else 1.0
+    )
 
     if set(chem_vars or ()) & set(dispersion_vars or ()):
         raise ConfigError("chem_vars and dispersion_vars must be disjoint.")
@@ -1303,7 +1431,14 @@ def normalise_tracer_ratio(
         ref_exc = float(reference_tracer_excess)
     elif reference_tracer_excess in ("median", "mean"):
         agg = np.median if reference_tracer_excess == "median" else np.mean
-        ref_exc = float(agg(tr_exc[valid_ratio] if np.any(valid_ratio) else pos_tr))
+        fin_tr_all = tr_exc[np.isfinite(tr_exc)]
+        untrunc_tr = fin_tr_all if allow_negative_excess else np.maximum(0.0, fin_tr_all)
+        cand_ref = float(agg(untrunc_tr)) if untrunc_tr.size else 0.0
+        ref_exc = (
+            cand_ref
+            if cand_ref > 1e-9
+            else float(agg(tr_exc[valid_ratio] if np.any(valid_ratio) else pos_tr))
+        )
     else:
         raise ConfigError(
             f"`reference_tracer_excess` must be a float, 'median', or 'mean'; got {reference_tracer_excess!r}."

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -101,6 +102,9 @@ class FootprintInversionResult:
     rmse: float
     n_obs: int
     rolling_beta: pd.DataFrame | None = None
+    effective_rank: int = 0
+    condition_number: float = float("nan")
+    identifiable: bool = True
 
 
 @dataclass
@@ -116,6 +120,9 @@ class MultisiteInversionResult:
     r2: float
     rmse: float
     n_obs: int
+    effective_rank: int = 0
+    condition_number: float = float("nan")
+    identifiable: bool = True
 
 
 @dataclass
@@ -713,6 +720,189 @@ def _bootstrap_beta_ci(
     return np.percentile(boot_betas, 2.5, axis=0), np.percentile(boot_betas, 97.5, axis=0)
 
 
+def _design_rank_diagnostics(Fc: np.ndarray) -> tuple[int, float, bool]:
+    """Return ``(effective_rank, condition_number, identifiable)`` of centered footprints ``Fc``."""
+    p = int(Fc.shape[1]) if Fc.ndim == 2 else 0
+    if p == 0 or Fc.shape[0] == 0:
+        return 0, float("nan"), False
+    s = np.linalg.svd(Fc, compute_uv=False)
+    if s.size == 0 or float(s[0]) <= 1e-12:
+        return 0, float("inf"), False
+    tol = 1e-8 * float(s[0]) * max(Fc.shape)
+    eff_rank = int(np.sum(s > tol))
+    s_min = float(s[-1]) if s.size == p else 0.0
+    cond = float(s[0] / s_min) if s_min > tol else float("inf")
+    identifiable = (eff_rank == p) and (cond <= 1e4)
+    return eff_rank, cond, identifiable
+
+
+def _warn_if_collinear_footprints(eff_rank: int, p: int, cond: float) -> None:
+    if eff_rank < p or cond > 1e4:
+        warnings.warn(
+            f"Centered footprint matrix is rank-deficient or ill-conditioned "
+            f"(effective_rank={eff_rank}/{p}, condition_number={cond:.3g}), e.g. because "
+            "total footprint across all regions is nearly constant. Background intercept "
+            "and absolute regional betas cannot be uniquely separated by the data alone "
+            "and are anchored by regularization / non-negativity constraints.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _demean_multisite_subset(
+    F_all: np.ndarray, y_all: np.ndarray, s_codes: np.ndarray, n_sites: int, idx: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Demean ``(F_all[idx], y_all[idx])`` per site using subset site means."""
+    F_sub, y_sub, sc = F_all[idx], y_all[idx], s_codes[idx]
+    counts = np.bincount(sc, minlength=n_sites).astype(float)
+    safe_c = np.maximum(counts, 1.0)
+    y_sum = np.bincount(sc, weights=y_sub, minlength=n_sites)
+    y_mu = y_sum / safe_c
+    f_mu = np.column_stack(
+        [
+            np.bincount(sc, weights=F_sub[:, j], minlength=n_sites) / safe_c
+            for j in range(F_all.shape[1])
+        ]
+    )
+    return F_sub - f_mu[sc], y_sub - y_mu[sc], f_mu, y_mu, counts > 0.0
+
+
+def _select_alpha_multisite_cv(
+    F_all: np.ndarray,
+    y_all: np.ndarray,
+    s_codes: np.ndarray,
+    n_sites: int,
+    time_groups: list[np.ndarray],
+    alphas: np.ndarray,
+    non_negative: bool,
+    spatial_reg: np.ndarray | None,
+) -> float:
+    """Blocked CV over unique timestamps with within-fold per-site centering."""
+    if len(alphas) == 1:
+        return float(alphas[0])
+    n_times, p = len(time_groups), F_all.shape[1]
+    n_folds = min(5, max(2, n_times // max(8, p + 2)))
+    if n_times < 2 * n_folds:
+        return float(alphas[len(alphas) // 2])
+    t_splits = np.array_split(np.arange(n_times), n_folds)
+    fold_tr_fc: list[np.ndarray] = []
+    fold_tr_yc: list[np.ndarray] = []
+    fold_meta: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]] = []
+    for val_t in t_splits:
+        if val_t.size == 0:
+            continue
+        t_mask = np.ones(n_times, dtype=bool)
+        t_mask[val_t] = False
+        tr_t = np.flatnonzero(t_mask)
+        if tr_t.size == 0:
+            continue
+        tr_rows = np.concatenate([time_groups[i] for i in tr_t])
+        val_rows = np.concatenate([time_groups[i] for i in val_t])
+        if tr_rows.size <= p or val_rows.size == 0:
+            continue
+        Fc_tr, yc_tr, f_mu, y_mu, seen = _demean_multisite_subset(
+            F_all, y_all, s_codes, n_sites, tr_rows
+        )
+        global_f_mu, global_y_mu = F_all[tr_rows].mean(axis=0), float(y_all[tr_rows].mean())
+        f_mu_eff = np.where(seen[:, None], f_mu, global_f_mu[None, :])
+        y_mu_eff = np.where(seen, y_mu, global_y_mu)
+        fold_tr_fc.append(Fc_tr)
+        fold_tr_yc.append(yc_tr)
+        fold_meta.append((val_rows, f_mu_eff, y_mu_eff, seen, global_y_mu))
+    if not fold_tr_fc:
+        return float(alphas[0])
+
+    F_cat = np.vstack(fold_tr_fc)
+    y_cat = np.concatenate(fold_tr_yc)
+    offsets = np.cumsum([0, *[len(x) for x in fold_tr_fc]])
+    fold_slices = [np.arange(offsets[i], offsets[i + 1]) for i in range(len(fold_tr_fc))]
+    tasks: list[tuple[int, int]] = []
+    row_sets: list[np.ndarray] = []
+    for ai in range(len(alphas)):
+        for fi in range(len(fold_slices)):
+            tasks.append((ai, fi))
+            row_sets.append(fold_slices[fi])
+    fits = _ridge_batch(
+        F_cat,
+        y_cat,
+        row_sets,
+        [float(alphas[ai]) for ai, _ in tasks],
+        non_negative,
+        center=False,
+        spatial_reg=spatial_reg,
+    )
+    sq_errs: list[list[np.ndarray]] = [[] for _ in alphas]
+    for (ai, fi), (_, b) in zip(tasks, fits, strict=True):
+        val_rows, f_mu_eff, y_mu_eff, _, _ = fold_meta[fi]
+        b0_site = y_mu_eff - f_mu_eff @ b
+        pred = b0_site[s_codes[val_rows]] + F_all[val_rows] @ b
+        sq_errs[ai].append((y_all[val_rows] - pred) ** 2)
+    best_alpha, best_mse = float(alphas[0]), np.inf
+    for ai, a in enumerate(alphas):
+        if sq_errs[ai] and (mse := float(np.mean(np.concatenate(sq_errs[ai])))) < best_mse:
+            best_mse, best_alpha = mse, float(a)
+    return best_alpha
+
+
+def _bootstrap_multisite_beta_ci(
+    F_all: np.ndarray,
+    y_all: np.ndarray,
+    s_codes: np.ndarray,
+    n_sites: int,
+    time_groups: list[np.ndarray],
+    alpha: float,
+    non_negative: bool,
+    spatial_reg: np.ndarray | None,
+    n_bootstrap: int,
+    block_length: int | None,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Moving-block bootstrap over unique timestamps with within-resample site centering."""
+    p = F_all.shape[1]
+    n_times = len(time_groups)
+    if int(n_bootstrap) <= 0 or n_times < 4:
+        return np.full(p, np.nan), np.full(p, np.nan)
+    L = min(
+        n_times,
+        max(1, int(block_length) if block_length is not None else round(n_times ** (1.0 / 3.0))),
+    )
+    max_start, n_draws = max(1, n_times - L + 1), int(np.ceil(n_times / L))
+    rng = np.random.default_rng(int(seed))
+    offsets = np.arange(L)
+    t_idx_list = [
+        (rng.integers(0, max_start, size=n_draws)[:, None] + offsets).ravel()[:n_times]
+        for _ in range(int(n_bootstrap))
+    ]
+    nb = int(n_bootstrap)
+    boot_betas = np.empty((nb, p), dtype=float)
+    chunk = 32
+    for c0 in range(0, nb, chunk):
+        c1 = min(nb, c0 + chunk)
+        fc_blocks: list[np.ndarray] = []
+        yc_blocks: list[np.ndarray] = []
+        for t_idx in t_idx_list[c0:c1]:
+            rows_b = np.concatenate([time_groups[int(ti)] for ti in t_idx])
+            fc_b, yc_b, *_ = _demean_multisite_subset(F_all, y_all, s_codes, n_sites, rows_b)
+            fc_blocks.append(fc_b)
+            yc_blocks.append(yc_b)
+        F_cat = np.vstack(fc_blocks)
+        y_cat = np.concatenate(yc_blocks)
+        offs = np.cumsum([0, *[len(x) for x in fc_blocks]])
+        r_sets = [np.arange(offs[i], offs[i + 1]) for i in range(len(fc_blocks))]
+        fits = _ridge_batch(
+            F_cat,
+            y_cat,
+            r_sets,
+            [float(alpha)] * len(r_sets),
+            non_negative,
+            center=False,
+            spatial_reg=spatial_reg,
+        )
+        for i, (_, b) in enumerate(fits):
+            boot_betas[c0 + i] = b
+    return np.percentile(boot_betas, 2.5, axis=0), np.percentile(boot_betas, 97.5, axis=0)
+
+
 def _r2_rmse(y: np.ndarray, pred: np.ndarray) -> tuple[float, float]:
     resid = y - pred
     rmse = float(np.sqrt(np.mean(resid * resid)))
@@ -797,6 +987,8 @@ def invert_source_footprints(
 
     F, y = joined[r_cols].to_numpy(dtype=float), joined["_y"].to_numpy(dtype=float)
     n, p = F.shape
+    eff_rank, cond_num, identifiable = _design_rank_diagnostics(F - F.mean(axis=0, keepdims=True))
+    _warn_if_collinear_footprints(eff_rank, p, cond_num)
     chosen_alpha = _select_alpha_blocked_cv(F, y, _resolve_alpha_candidates(alpha, F), non_negative)
     beta0, beta = _solve_centered_ridge(F, y, chosen_alpha, non_negative)
     pred = beta0 + F @ beta
@@ -870,6 +1062,9 @@ def invert_source_footprints(
         rmse=rmse,
         n_obs=n,
         rolling_beta=rolling_df,
+        effective_rank=eff_rank,
+        condition_number=cond_num,
+        identifiable=identifiable,
     )
 
 
@@ -991,15 +1186,27 @@ def invert_multisite_footprints(
     if n_tot < max(3, p + 1):
         raise ValueError(f"Need at least {max(3, p + 1)} total aligned rows, got {n_tot}.")
 
+    n_sites = len(site_data)
+    s_codes = np.concatenate(
+        [np.full(len(y_s), si, dtype=np.int64) for si, (_, _, _, y_s) in enumerate(site_data)]
+    )
+    eff_rank, cond_num, identifiable = _design_rank_diagnostics(Fc_all)
+    _warn_if_collinear_footprints(eff_rank, p, cond_num)
+
     ord_t = np.argsort(t_all, kind="stable")
-    Fc_ord, yc_ord = Fc_all[ord_t], yc_all[ord_t]
-    chosen_alpha = _select_alpha_blocked_cv(
-        Fc_ord,
-        yc_ord,
+    t_sorted = t_all[ord_t]
+    t_breaks = np.r_[0, np.flatnonzero(t_sorted[1:] != t_sorted[:-1]) + 1, n_tot]
+    time_groups = [ord_t[t_breaks[i] : t_breaks[i + 1]] for i in range(len(t_breaks) - 1)]
+
+    chosen_alpha = _select_alpha_multisite_cv(
+        F_all,
+        y_all,
+        s_codes,
+        n_sites,
+        time_groups,
         _resolve_alpha_candidates(alpha, Fc_all),
         non_negative,
-        precentered=True,
-        spatial_reg=spatial_reg,
+        spatial_reg,
     )
     beta = _solve_joint_centered(Fc_all, yc_all, chosen_alpha, non_negative, spatial_reg)
     intercepts = {
@@ -1018,23 +1225,15 @@ def invert_multisite_footprints(
         cursor += m_s
 
     r2_all, rmse_all = _r2_rmse(y_all, pred_all)
-    ci_lo, ci_hi = _bootstrap_beta_ci(
-        lambda idx_list: np.vstack(
-            [
-                b
-                for _, b in _ridge_batch(
-                    Fc_ord,
-                    yc_ord,
-                    idx_list,
-                    [chosen_alpha] * len(idx_list),
-                    non_negative,
-                    center=False,
-                    spatial_reg=spatial_reg,
-                )
-            ]
-        ),
-        n_tot,
-        p,
+    ci_lo, ci_hi = _bootstrap_multisite_beta_ci(
+        F_all,
+        y_all,
+        s_codes,
+        n_sites,
+        time_groups,
+        chosen_alpha,
+        non_negative,
+        spatial_reg,
         n_bootstrap,
         block_length,
         seed,
@@ -1067,6 +1266,9 @@ def invert_multisite_footprints(
         r2=r2_all,
         rmse=rmse_all,
         n_obs=n_tot,
+        effective_rank=eff_rank,
+        condition_number=cond_num,
+        identifiable=identifiable,
     )
 
 

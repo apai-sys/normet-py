@@ -352,7 +352,7 @@ def add_met_physics_features(
     upper_temp_col: str | None = None,
     upper_height_m: float = 100.0,
     upper_pressure_hpa: float | None = None,
-    surface_pressure_hpa: float = 1013.25,
+    surface_pressure_hpa: float | str = 1013.25,
     net_lw_col: str | None = None,
     friction_velocity_col: str | None = None,
     temp_unit: str = "auto",
@@ -370,12 +370,24 @@ def add_met_physics_features(
         raise ValueError(f"`residence_tau_hours` must be positive, got {residence_tau_hours!r}.")
     if float(upper_height_m) <= 0.0:
         raise ValueError(f"`upper_height_m` must be positive, got {upper_height_m!r}.")
-    if upper_pressure_hpa is not None and not (
-        0.0 < float(upper_pressure_hpa) < float(surface_pressure_hpa)
-    ):
-        raise ValueError(
-            "`upper_pressure_hpa` must lie strictly between 0 and `surface_pressure_hpa`."
-        )
+    if upper_pressure_hpa is not None:
+        if isinstance(surface_pressure_hpa, str):
+            if surface_pressure_hpa not in df.columns:
+                raise ValueError(
+                    f"`surface_pressure_hpa` column {surface_pressure_hpa!r} not found in DataFrame."
+                )
+            p_sfc_chk = pd.to_numeric(df[surface_pressure_hpa], errors="coerce").to_numpy(
+                dtype=float
+            )
+            fin_p = p_sfc_chk[np.isfinite(p_sfc_chk)]
+            if fin_p.size == 0 or not (0.0 < float(upper_pressure_hpa) < float(np.min(fin_p))):
+                raise ValueError(
+                    "`upper_pressure_hpa` must lie strictly between 0 and `surface_pressure_hpa`."
+                )
+        elif not (0.0 < float(upper_pressure_hpa) < float(surface_pressure_hpa)):
+            raise ValueError(
+                "`upper_pressure_hpa` must lie strictly between 0 and `surface_pressure_hpa`."
+            )
 
     out = df.copy()
 
@@ -483,7 +495,12 @@ def add_met_physics_features(
         t_sfc_k, t_up_k = t_c + 273.15, tu_c + 273.15
         dz_m: np.ndarray | float
         if upper_pressure_hpa is not None:
-            p_sfc, p_up = float(surface_pressure_hpa), float(upper_pressure_hpa)
+            p_up = float(upper_pressure_hpa)
+            p_sfc: np.ndarray | float = (
+                num(surface_pressure_hpa)
+                if isinstance(surface_pressure_hpa, str)
+                else float(surface_pressure_hpa)
+            )
             theta_sfc, theta_up = (
                 t_sfc_k * ((1000.0 / p_sfc) ** 0.2854),
                 t_up_k * ((1000.0 / p_up) ** 0.2854),
@@ -491,7 +508,7 @@ def add_met_physics_features(
             d_theta, theta_bar, dz_m = (
                 theta_up - theta_sfc,
                 0.5 * (theta_sfc + theta_up),
-                (287.05 / 9.80665) * (0.5 * (t_sfc_k + t_up_k)) * float(np.log(p_sfc / p_up)),
+                (287.05 / 9.80665) * (0.5 * (t_sfc_k + t_up_k)) * np.log(p_sfc / p_up),
             )
         else:
             dz_m = float(upper_height_m)

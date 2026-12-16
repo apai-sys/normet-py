@@ -206,11 +206,17 @@ def _bbox_geometry(region: tuple[float, float, float, float]) -> Any:
 def _region_mask(region: Any, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     if _is_bbox(region):
         xmn, ymn, xmx, ymx = (float(v) for v in region)
-        return (
-            ((lon >= xmn) & (lon <= xmx) if xmn <= xmx else (lon >= xmn) | (lon <= xmx))
-            & (lat >= ymn)
-            & (lat <= ymx)
-        )
+        if xmn < xmx:
+            lon_in = (lon >= xmn) & ((lon <= xmx) if xmx >= 180.0 else (lon < xmx))
+        elif xmn > xmx:
+            lon_in = (lon >= xmn) | ((lon <= xmx) if xmx >= 180.0 else (lon < xmx))
+        else:
+            lon_in = lon == xmn
+        if ymn < ymx:
+            lat_in = (lat >= ymn) & ((lat <= ymx) if ymx >= 90.0 else (lat < ymx))
+        else:
+            lat_in = lat == ymn
+        return lon_in & lat_in
     from shapely import contains_xy
 
     return contains_xy(region, lon, lat)
@@ -440,13 +446,23 @@ def _endpoint_weights_flat(
 
     prev = np.empty(n, dtype=float)
     prev[0], prev[1:] = 0.0, steps_corr[:-1]
-    dt = (prev + steps_corr) / 2.0
     first_mask = np.zeros(n, dtype=bool)
     first_mask[starts] = True
-    dt[first_mask], dt[last_row] = steps_corr[first_mask] / 2.0, prev[last_row] / 2.0
+    prev[first_mask] = 0.0
+    trap_dt = (prev + steps_corr) / 2.0
+    trap_dt[first_mask], trap_dt[last_row] = steps_corr[first_mask] / 2.0, prev[last_row] / 2.0
+    # When the receptor endpoint (age == 0 at group start) is excluded, each older
+    # endpoint k >= 1 represents the backward segment [u_{k-1}, u_k] of duration
+    # prev[k] = u_k - u_{k-1}, conserving total trajectory duration u_m - u_0 on
+    # non-uniform grids while matching step0_b identically on uniform grids.
+    has_excluded_receptor = exclude_receptor & (counts > 1) & (age_s[starts] == 0.0)
+    use_seg_dt = np.repeat(has_excluded_receptor & ~bad_group & ~uniform, counts)
     dt = np.where(
-        np.repeat(bad_group, counts), 1.0, np.where(np.repeat(uniform, counts), step0_b, dt)
+        np.repeat(bad_group, counts),
+        1.0,
+        np.where(np.repeat(uniform, counts), step0_b, np.where(use_seg_dt, prev, trap_dt)),
     )
+    step_dt = np.where(np.repeat(bad_group, counts), 1.0, steps_corr)
 
     sens = _blh_sensitivity(
         h_s,
@@ -468,7 +484,7 @@ def _endpoint_weights_flat(
         ):  # +inf rain is clipped to float max; x dt may overflow back to inf -> full washout
             rain_mm = (
                 np.maximum(0.0, np.nan_to_num(np.asarray(rainfall, dtype=float)[order], nan=0.0))
-                * dt
+                * step_dt
             )
         coef = float(scavenging_coeff)
         for gi in range(starts.size):

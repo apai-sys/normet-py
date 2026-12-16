@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
-from ..core.hac import newey_west_se_slope
+from ..core.hac import low_frequency_slope, newey_west_se_slope
 from ..utils._config import DEFAULT_SEED
-from ..utils.featureeng import add_met_physics_features
+from ..utils.featureeng import add_met_physics_features, wind_to_uv
 from .mediation import (
     _ensure_dated_frame,
     _ols_hac_inference,
@@ -42,6 +42,27 @@ def _day_night_masks(
     return np.isin(hours, list(day_tup)), np.isin(hours, list(night_tup)), day_tup, night_tup
 
 
+_TEMP_FALLBACK_NAMES: tuple[str, ...] = ("t2m", "temp", "temperature", "air_temp", "tas", "t_2m")
+_WS_FALLBACK_NAMES: tuple[str, ...] = ("ws", "wind_speed")
+
+
+def _resolve_col_case_insensitive(
+    columns: Sequence[str], requested: str | None, fallbacks: Sequence[str]
+) -> str | None:
+    col_set = set(columns)
+    if requested and requested in col_set:
+        return requested
+    lower_map = {str(c).lower(): str(c) for c in columns}
+    if requested and requested.lower() in lower_map:
+        return lower_map[requested.lower()]
+    for fb in fallbacks:
+        if fb in col_set:
+            return fb
+        if fb.lower() in lower_map:
+            return lower_map[fb.lower()]
+    return requested
+
+
 def _enrich_stability_proxies(
     df: pd.DataFrame,
     *,
@@ -49,23 +70,29 @@ def _enrich_stability_proxies(
     blh_col: str | None,
     temp_col: str,
     reset_date: bool = False,
+    group_col: str | None = None,
 ) -> pd.DataFrame:
-    if temp_col not in df.columns or (
-        "nocturnal_cooling_rate" in df.columns and "diurnal_temp_range" in df.columns
+    res_temp = _resolve_col_case_insensitive(list(df.columns), temp_col, _TEMP_FALLBACK_NAMES)
+    res_ws = _resolve_col_case_insensitive(list(df.columns), ws_col, _WS_FALLBACK_NAMES)
+    if (
+        res_temp is None
+        or res_temp not in df.columns
+        or ("nocturnal_cooling_rate" in df.columns and "diurnal_temp_range" in df.columns)
     ):
         return df
     inp = df.reset_index() if reset_date else df
     enriched = add_met_physics_features(
         inp,
-        ws_col=ws_col if (ws_col and ws_col in df.columns) else None,
+        ws_col=res_ws if (res_ws and res_ws in df.columns) else None,
         wd_col=None,
         blh_col=blh_col if (blh_col and blh_col in df.columns) else None,
-        temp_col=temp_col,
+        temp_col=res_temp,
         rh_col=None,
         dewpoint_col=None,
         ssrd_col=None,
         precip_col=None,
         include_stability=True,
+        group_col=group_col if (group_col and group_col in inp.columns) else None,
     )
     if reset_date:
         enriched = enriched.set_index("date")
@@ -261,11 +288,22 @@ class MetCalibrationResult:
         return "\n".join(lines)
 
 
-def _reliability_ratio(obs: np.ndarray, ref: np.ndarray) -> float:
+def _reliability_ratio(obs: np.ndarray, ref: np.ndarray, t_vec: np.ndarray | None = None) -> float:
     ok = np.isfinite(obs) & np.isfinite(ref)
-    if int(ok.sum()) < 5 or (vx := float(np.var(obs[ok]))) <= 1e-12:
+    if t_vec is not None:
+        ok &= np.isfinite(t_vec)
+    if int(ok.sum()) < 5:
         return float("nan")
-    x, y = obs[ok], ref[ok]
+    x, y = obs[ok].astype(np.float64), ref[ok].astype(np.float64)
+    if t_vec is not None:
+        tv = t_vec[ok].astype(np.float64)
+        tc = tv - float(np.mean(tv))
+        vt = float(np.dot(tc, tc))
+        if vt > 1e-12:
+            x = x - tc * (float(np.dot(tc, x - float(np.mean(x)))) / vt)
+            y = y - tc * (float(np.dot(tc, y - float(np.mean(y)))) / vt)
+    if (vx := float(np.var(x))) <= 1e-12:
+        return float("nan")
     return float(np.mean((x - np.mean(x)) * (y - np.mean(y))) / vx)
 
 
@@ -292,6 +330,7 @@ def _build_calibration_features(
     log_positive: bool,
     floor: float,
     include_diurnal_seasonal: bool,
+    diurnal_harmonics: int = 1,
 ) -> tuple[np.ndarray, list[str]]:
     dates = pd.DatetimeIndex(df["date"])
     m_raw = pd.to_numeric(df[met_col], errors="coerce").to_numpy(dtype=np.float64)
@@ -308,22 +347,59 @@ def _build_calibration_features(
             dates.hour.to_numpy(dtype=np.float64),
             dates.dayofyear.to_numpy(dtype=np.float64),
         )
-        h_s, h_c = np.sin(2.0 * np.pi * hour / 24.0), np.cos(2.0 * np.pi * hour / 24.0)
         d_s, d_c = np.sin(2.0 * np.pi * doy / 365.25), np.cos(2.0 * np.pi * doy / 365.25)
-        cols.extend([h_s, h_c, d_s, d_c, m_t * h_s, m_t * h_c, m_t * d_s, m_t * d_c])
-        names.extend(
-            [
-                "hour_sin",
-                "hour_cos",
-                "doy_sin",
-                "doy_cos",
-                "m_x_hour_sin",
-                "m_x_hour_cos",
-                "m_x_doy_sin",
-                "m_x_doy_cos",
-            ]
-        )
+        cols.extend([d_s, d_c, m_t * d_s, m_t * d_c])
+        names.extend(["doy_sin", "doy_cos", "m_x_doy_sin", "m_x_doy_cos"])
+        for k_h in range(1, max(0, int(diurnal_harmonics)) + 1):
+            h_s = np.sin(2.0 * np.pi * float(k_h) * hour / 24.0)
+            h_c = np.cos(2.0 * np.pi * float(k_h) * hour / 24.0)
+            suf = "" if k_h == 1 else f"_{k_h}"
+            cols.extend([h_s, h_c, m_t * h_s, m_t * h_c])
+            names.extend(
+                [f"hour_sin{suf}", f"hour_cos{suf}", f"m_x_hour_sin{suf}", f"m_x_hour_cos{suf}"]
+            )
     return np.column_stack(cols), names
+
+
+def _conditional_duan_smearing(
+    y_tr_log: np.ndarray,
+    pred_tr_log: np.ndarray,
+    hours_tr: np.ndarray,
+    pred_te_log: np.ndarray,
+    hours_te: np.ndarray,
+    *,
+    diurnal_harmonics: int,
+) -> tuple[np.ndarray, float]:
+    """Heteroscedasticity-aware Duan smearing E[exp(u) | m_hat, hour] via k-NN Gaussian kernel."""
+    from scipy.spatial import cKDTree
+
+    s_tr = np.exp(np.clip(y_tr_log - pred_tr_log, -5.0, 5.0))
+    s_mean = float(np.mean(s_tr))
+    if len(s_tr) < 12 or float(np.std(s_tr)) <= 1e-6:
+        return np.full(len(pred_te_log), s_mean, dtype=np.float64), s_mean
+
+    def _basis(p_log: np.ndarray, hrs: np.ndarray) -> np.ndarray:
+        p_fin = np.where(np.isfinite(p_log), p_log, float(np.nanmean(pred_tr_log)))
+        parts = [p_fin]
+        if diurnal_harmonics >= 1:
+            parts.append(np.sin(2.0 * np.pi * hrs / 24.0))
+            parts.append(np.cos(2.0 * np.pi * hrs / 24.0))
+        return np.column_stack(parts)
+
+    B_tr, B_te = _basis(pred_tr_log, hours_tr), _basis(pred_te_log, hours_te)
+    mu_b = np.mean(B_tr, axis=0)
+    sd_b = np.where((sb := np.std(B_tr, axis=0)) > 1e-12, sb, 1.0)
+    Z_tr = (B_tr - mu_b[None, :]) / sd_b[None, :]
+    Z_te = (B_te - mu_b[None, :]) / sd_b[None, :]
+    k_nn = min(len(s_tr), max(16, min(256, len(s_tr) // 6)))
+    dists, idxs = cKDTree(Z_tr).query(Z_te, k=k_nn)
+    if k_nn == 1:
+        dists, idxs = dists[:, None], idxs[:, None]
+    bw = 0.45
+    w = np.exp(-0.5 * (np.asarray(dists, dtype=np.float64) / bw) ** 2) + 1e-12
+    w /= np.sum(w, axis=1, keepdims=True)
+    s_hat = np.sum(w * s_tr[np.asarray(idxs, dtype=np.int64)], axis=1)
+    return s_hat, s_mean
 
 
 def calibrate_met_errors(
@@ -410,14 +486,6 @@ def calibrate_met_errors(
         if c in work.columns and c not in (met_col, ref_col)
     ]
     m_obs = pd.to_numeric(work[met_col], errors="coerce").to_numpy(dtype=np.float64)
-    X_all, feature_names = _build_calibration_features(
-        work,
-        met_col,
-        cond_list,
-        log_positive=log_positive,
-        floor=float(floor),
-        include_diurnal_seasonal=include_diurnal_seasonal,
-    )
     val_mask = (
         np.isfinite(m_obs)
         & np.isfinite(ref_series)
@@ -428,6 +496,27 @@ def calibrate_met_errors(
         raise DataError(
             f"Need at least 15 matched finite validation rows for calibration, got {n_val}."
         )
+
+    all_hours = pd.DatetimeIndex(work["date"]).hour.to_numpy(dtype=np.float64)
+    val_hours = all_hours[val_mask]
+    is_day, is_night, _, _ = _day_night_masks(val_hours.astype(int), day_hours, night_hours)
+    n_unique_val_hours = int(len(np.unique(val_hours.astype(int))))
+    has_diurnal_contrast = bool(int(is_day.sum()) >= 3 and int(is_night.sum()) >= 3)
+    diurnal_harmonics = (
+        0
+        if (not include_diurnal_seasonal or (n_unique_val_hours > 1 and not has_diurnal_contrast))
+        else (2 if n_unique_val_hours >= 6 else (1 if n_unique_val_hours >= 2 else 0))
+    )
+
+    X_all, feature_names = _build_calibration_features(
+        work,
+        met_col,
+        cond_list,
+        log_positive=log_positive,
+        floor=float(floor),
+        include_diurnal_seasonal=include_diurnal_seasonal,
+        diurnal_harmonics=diurnal_harmonics,
+    )
     # Regression calibration needs E[X | W, t]: time is in the trend model, so it is in
     # the calibration design. Outside the validation launches' time span that
     # expectation is not identified, so the time term is held at its boundary values
@@ -456,34 +545,43 @@ def calibrate_met_errors(
                 leaf_floor=5,
                 leaf_div=15,
             )
-            oof_phys[te] = (
-                np.maximum(
-                    float(floor),
-                    float(np.mean(np.exp(np.clip(y_val_t[tr] - ptr_f, -5.0, 5.0)))) * np.exp(pte_f),
+            if log_positive:
+                smear_te, _ = _conditional_duan_smearing(
+                    y_val_t[tr],
+                    ptr_f,
+                    val_hours[tr],
+                    pte_f,
+                    val_hours[te],
+                    diurnal_harmonics=diurnal_harmonics,
                 )
-                if log_positive
-                else pte_f
-            )
+                oof_phys[te] = np.maximum(float(floor), smear_te * np.exp(pte_f))
+            else:
+                oof_phys[te] = pte_f
 
     pred_val_full_t, pred_all_t = _fit_pred_tabular(
         X_val, y_val_t, X_all, model_type=model_type, seed=seed, leaf_floor=5, leaf_div=15
     )
     if log_positive:
-        smearing = float(np.mean(np.exp(np.clip(y_val_t - pred_val_full_t, -5.0, 5.0))))
+        smear_all, smearing = _conditional_duan_smearing(
+            y_val_t,
+            pred_val_full_t,
+            val_hours,
+            pred_all_t,
+            all_hours,
+            diurnal_harmonics=diurnal_harmonics,
+        )
         cal_all = np.where(
-            np.isfinite(m_obs), np.maximum(float(floor), smearing * np.exp(pred_all_t)), np.nan
+            np.isfinite(m_obs), np.maximum(float(floor), smear_all * np.exp(pred_all_t)), np.nan
         )
     else:
         smearing, cal_all = 1.0, np.where(np.isfinite(m_obs), pred_all_t, np.nan)
 
-    is_day, is_night, _, _ = _day_night_masks(
-        pd.DatetimeIndex(work.loc[val_mask, "date"]).hour.to_numpy(), day_hours, night_hours
-    )
+    t_val_vec = X_val[:, t_col]
     m_rel = np.log(np.maximum(m_val_phys, float(floor))) if log_positive else m_val_phys
     rel_all, rel_day, rel_night = (
-        _reliability_ratio(m_rel, y_val_t),
-        _reliability_ratio(m_rel[is_day], y_val_t[is_day]),
-        _reliability_ratio(m_rel[is_night], y_val_t[is_night]),
+        _reliability_ratio(m_rel, y_val_t, t_val_vec),
+        _reliability_ratio(m_rel[is_day], y_val_t[is_day], t_val_vec[is_day]),
+        _reliability_ratio(m_rel[is_night], y_val_t[is_night], t_val_vec[is_night]),
     )
     bias_b, rmse_b, corr_b = _err_stats(m_val_phys, y_val_phys)
     bias_a, rmse_a, corr_a = _err_stats(oof_phys, y_val_phys)
@@ -496,6 +594,11 @@ def calibrate_met_errors(
         work, met_col, cal_all, replace=replace, output_col=output_col, suffix="calibrated"
     )
     warn_list: list[str] = []
+    if include_diurnal_seasonal and n_unique_val_hours > 1 and not has_diurnal_contrast:
+        warn_list.append(
+            "Validation launches do not sample both `day_hours` and `night_hours` (e.g. transition-hour 00Z/12Z soundings): "
+            "diurnal CBL-vs-SBL calibration harmonics were suppressed to prevent out-of-phase extrapolation."
+        )
     if outside_window > 0.10:
         warn_list.append(
             f"{100.0 * outside_window:.0f}% of rows lie outside the validation launches' time span: "
@@ -694,6 +797,78 @@ def _estimate_ensemble_noise_sd(df: pd.DataFrame, cols: Sequence[str], *, noise_
             "Need at least 10 complete rows across `reanalysis_cols` to estimate noise."
         )
     return float(np.sqrt(max(0.0, float(np.mean(np.var(mat_use, axis=1, ddof=1))))))
+
+
+def _refresh_perturbed_physics(
+    df_pert: pd.DataFrame, noisy_vars: Sequence[str], orig_df: pd.DataFrame
+) -> None:
+    """Recompute present derived physics columns in *df_pert* after perturbing *noisy_vars*."""
+    noisy_set = set(noisy_vars)
+    cols = set(df_pert.columns)
+    ws_c = next((c for c in ("ws", "wind_speed") if c in cols), None)
+    blh_c = next((c for c in ("blh", "pblh") if c in cols), None)
+    ws_hit = ws_c is not None and ws_c in noisy_set
+    blh_hit = blh_c is not None and blh_c in noisy_set
+
+    if (
+        "ventilation_coef" in cols
+        and ws_c is not None
+        and blh_c is not None
+        and (ws_hit or blh_hit)
+    ):
+        df_pert["ventilation_coef"] = pd.to_numeric(df_pert[ws_c], errors="coerce") * pd.to_numeric(
+            df_pert[blh_c], errors="coerce"
+        )
+    if "mechanical_mixing_scale" in cols and blh_c is not None:
+        ust_c = next((c for c in ("u_star", "ustar", "friction_velocity") if c in cols), None)
+        if ust_c is not None and (blh_hit or ust_c in noisy_set):
+            df_pert["mechanical_mixing_scale"] = np.maximum(
+                pd.to_numeric(df_pert[ust_c], errors="coerce").to_numpy(dtype=float), 0.0
+            ) * np.maximum(
+                pd.to_numeric(df_pert[blh_c], errors="coerce").to_numpy(dtype=float), 0.0
+            )
+    if (
+        "u_wind" in cols
+        and "v_wind" in cols
+        and ws_c is not None
+        and "wd" in cols
+        and (ws_hit or "wd" in noisy_set)
+    ):
+        df_pert["u_wind"], df_pert["v_wind"] = wind_to_uv(
+            pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float),
+            pd.to_numeric(df_pert["wd"], errors="coerce").to_numpy(dtype=float),
+            convention="meteorological",
+        )
+    if "stagnation_memory" in cols and blh_c is not None and (blh_hit or ws_hit):
+        mem_df = add_met_physics_features(
+            df_pert,
+            ws_col=ws_c,
+            wd_col=None,
+            blh_col=blh_c,
+            temp_col=None,
+            rh_col=None,
+            dewpoint_col=None,
+            ssrd_col=None,
+            precip_col=None,
+            include_memory=True,
+        )
+        df_pert["stagnation_memory"] = mem_df["stagnation_memory"]
+    if (
+        "shear_stability_proxy" in cols
+        and "nocturnal_cooling_rate" in cols
+        and ws_c is not None
+        and ws_hit
+    ):
+        cr = pd.to_numeric(df_pert["nocturnal_cooling_rate"], errors="coerce").to_numpy(dtype=float)
+        wv = np.maximum(pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
+        df_pert["shear_stability_proxy"] = np.where(
+            np.isfinite(cr) & np.isfinite(wv), np.maximum(0.0, cr) / (wv * wv + 0.5), np.nan
+        )
+    if "bulk_richardson" in cols and ws_c is not None and ws_hit:
+        w_old = np.maximum(pd.to_numeric(orig_df[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
+        w_new = np.maximum(pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
+        ri_old = pd.to_numeric(orig_df["bulk_richardson"], errors="coerce").to_numpy(dtype=float)
+        df_pert["bulk_richardson"] = ri_old * ((w_old * w_old + 0.25) / (w_new * w_new + 0.25))
 
 
 def _generate_unit_ar1_noise(
@@ -943,6 +1118,17 @@ def simex_deweather(
     dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
     use_ar1 = error_tau_hours is not None or float(error_autocorr) > 0.0
 
+    is_stochastic_est = deweather_fn is None and (
+        method in ("standard", "dml")
+        or (
+            method == "world_model"
+            and (
+                str((model_config or {}).get("backend", "separable")) == "torch"
+                or str((model_config or {}).get("met_head", "gam")) == "tree"
+            )
+        )
+    )
+
     mean_series_by_lam, curve_rows = [], []
     slopes_mean, slopes_se, wrf_mean = (
         np.empty(lam_arr.size),
@@ -951,16 +1137,51 @@ def simex_deweather(
     )
     for idx_l, lam in enumerate(lam_arr):
         if lam == 0.0:
-            y_base = _run_one(work, int(seed))
-            s0, w0 = (
-                _trend_slope_per_year(pd.Series(y_base, index=dates), trend_estimator),
-                _wrf_of(y_base),
-            )
-            mean_series_by_lam.append(y_base)
-            slopes_mean[idx_l], wrf_mean[idx_l] = s0, w0
-            curve_rows.append(
-                {"lambda": 0.0, "n_sim": 1, "trend_per_year": s0, "trend_se": 0.0, "wrf": w0}
-            )
+            if not is_stochastic_est:
+                y_base = _run_one(work, int(seed))
+                s0, w0 = (
+                    _trend_slope_per_year(pd.Series(y_base, index=dates), trend_estimator),
+                    _wrf_of(y_base),
+                )
+                mean_series_by_lam.append(y_base)
+                slopes_mean[idx_l], wrf_mean[idx_l] = s0, w0
+                curve_rows.append(
+                    {"lambda": 0.0, "n_sim": 1, "trend_per_year": s0, "trend_se": 0.0, "wrf": w0}
+                )
+            else:
+                rep_s0, rep_w0 = [], []
+                acc_s0, acc_c0 = np.zeros(len(work)), np.zeros(len(work))
+                for r0_i in range(n_sim_eff):
+                    y_r0 = _run_one(work, int(seed) + r0_i)
+                    fin_r0 = np.isfinite(y_r0)
+                    acc_s0[fin_r0] += y_r0[fin_r0]
+                    acc_c0[fin_r0] += 1.0
+                    rep_s0.append(
+                        _trend_slope_per_year(pd.Series(y_r0, index=dates), trend_estimator)
+                    )
+                    rep_w0.append(_wrf_of(y_r0))
+                y_base = np.where(acc_c0 > 0, acc_s0 / np.maximum(acc_c0, 1.0), np.nan)
+                mean_series_by_lam.append(y_base)
+                s0_arr = np.asarray(rep_s0, dtype=float)
+                s0_fin = s0_arr[np.isfinite(s0_arr)]
+                w0_fin = np.asarray(rep_w0, dtype=float)[np.isfinite(rep_w0)]
+                s0 = float(np.mean(s0_fin)) if s0_fin.size else float("nan")
+                se0 = (
+                    float(np.std(s0_fin, ddof=1) / np.sqrt(s0_fin.size))
+                    if s0_fin.size >= 2
+                    else 0.0
+                )
+                w0 = float(np.mean(w0_fin)) if w0_fin.size else float("nan")
+                slopes_mean[idx_l], slopes_se[idx_l], wrf_mean[idx_l] = s0, se0, w0
+                curve_rows.append(
+                    {
+                        "lambda": 0.0,
+                        "n_sim": int(n_sim_eff),
+                        "trend_per_year": s0,
+                        "trend_se": se0,
+                        "wrf": w0,
+                    }
+                )
             continue
         sqrt_lam = float(np.sqrt(lam))
         rep_slopes, rep_wrfs = [], []
@@ -989,6 +1210,7 @@ def simex_deweather(
                         if noise_mode == "multiplicative"
                         else base_vals[nv] + step
                     )
+                _refresh_perturbed_physics(df_pert, noisy_vars, work)
                 y_rep = _run_one(df_pert, int(seed) + 1000 * idx_l + 2 * p_i + sign_i + 1)
                 fin_r = np.isfinite(y_rep)
                 acc_s[fin_r] += y_rep[fin_r]
@@ -1197,8 +1419,19 @@ def audit_diurnal_eiv(
         )
 
     norm_al = norm_f.loc[common]
+    resolved_ws = (
+        _resolve_col_case_insensitive(list(met_f.columns), ws_col, _WS_FALLBACK_NAMES) or ws_col
+    )
+    resolved_temp = (
+        _resolve_col_case_insensitive(list(met_f.columns), temp_col, _TEMP_FALLBACK_NAMES)
+        or temp_col
+    )
     met_al = _enrich_stability_proxies(
-        met_f.loc[common], ws_col=ws_col, blh_col=blh_col, temp_col=temp_col, reset_date=True
+        met_f.loc[common],
+        ws_col=resolved_ws,
+        blh_col=blh_col,
+        temp_col=resolved_temp,
+        reset_date=True,
     )
     y_norm = pd.to_numeric(norm_al[normalised_col], errors="coerce").to_numpy(dtype=np.float64)
     if "factual" in norm_al.columns and observed_col in norm_al.columns:
@@ -1231,8 +1464,50 @@ def audit_diurnal_eiv(
         _safe_theil_sen_per_year(s_day),
         _safe_theil_sen_per_year(s_night),
     )
+
+    # Group contiguous physical nights across midnight: when night_hours spans both
+    # evening hours (> max(day_hours)) and early-morning hours (< min(day_hours)),
+    # evening hours of day d-1 and morning hours of day d form one nocturnal SBL episode
+    # anchored to calendar day d.
+    day_hi, day_lo = max(day_tup), min(day_tup)
+    crosses_midnight = any(h > day_hi for h in night_tup) and any(h < day_lo for h in night_tup)
+
+    def _night_bucket_index(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+        if not crosses_midnight:
+            return idx.floor("D")
+        shift_days = pd.to_timedelta((idx.hour > day_hi).astype(int), unit="D")
+        return (idx + shift_days).floor("D")
+
+    s_night_dt = pd.DatetimeIndex(s_night.index)
+    night_buckets = _night_bucket_index(s_night_dt)
+    night_daily = s_night.groupby(night_buckets).mean()
+    if crosses_midnight:
+        n_hrs = s_night_dt.hour.to_numpy()
+        has_eve_global = bool(np.any(n_hrs > day_hi))
+        has_morn_global = bool(np.any(n_hrs < day_lo))
+        if has_eve_global and has_morn_global:
+            eve_cnt = (
+                pd.Series((n_hrs > day_hi).astype(int), index=s_night.index)
+                .groupby(night_buckets)
+                .sum()
+            )
+            morn_cnt = (
+                pd.Series((n_hrs < day_lo).astype(int), index=s_night.index)
+                .groupby(night_buckets)
+                .sum()
+            )
+            complete_nights = (eve_cnt > 0) & (morn_cnt > 0)
+            cand_daily = pd.DataFrame(
+                {
+                    "day_mean": s_day.resample("D").mean(),
+                    "night_mean": night_daily.loc[complete_nights],
+                }
+            ).dropna()
+            if len(cand_daily) >= 15:
+                night_daily = night_daily.loc[complete_nights]
+
     daily_df = pd.DataFrame(
-        {"day_mean": s_day.resample("D").mean(), "night_mean": s_night.resample("D").mean()}
+        {"day_mean": s_day.resample("D").mean(), "night_mean": night_daily}
     ).dropna()
     daily_df["night_minus_day"] = daily_df["night_mean"] - daily_df["day_mean"]
 
@@ -1241,15 +1516,26 @@ def audit_diurnal_eiv(
     if len(daily_df) >= 15:
         civil_dates = pd.DatetimeIndex(daily_df.index).tz_localize(None)
         days = (civil_dates - civil_dates[0]).days.to_numpy()
-        slope_day, se_day, _ = newey_west_se_slope(
-            daily_df["night_minus_day"].to_numpy(dtype=float), days=days, bandwidth="andrews"
-        )
-        diff_trend_yr, diff_se_yr = slope_day * 365.25, se_day * 365.25
-        diff_p = (
-            float(2.0 * sp_stats.norm.sf(abs(diff_trend_yr / diff_se_yr)))
-            if (np.isfinite(diff_se_yr) and diff_se_yr > 1e-12)
-            else float("nan")
-        )
+        diff_vals = daily_df["night_minus_day"].to_numpy(dtype=float)
+        if len(days) == int(days[-1] - days[0]) + 1:
+            slope_day, se_day, df_t = low_frequency_slope(diff_vals)
+            diff_trend_yr, diff_se_yr = slope_day * 365.25, se_day * 365.25
+            diff_p = (
+                float(2.0 * sp_stats.t.sf(abs(diff_trend_yr / diff_se_yr), df=max(1, df_t)))
+                if (np.isfinite(diff_se_yr) and diff_se_yr > 1e-12 and df_t >= 1)
+                else float("nan")
+            )
+        else:
+            slope_day, se_day, lags_nw = newey_west_se_slope(
+                diff_vals, days=days, bandwidth="andrews"
+            )
+            diff_trend_yr, diff_se_yr = slope_day * 365.25, se_day * 365.25
+            df_eff = max(2, int(len(days) // max(1, lags_nw + 1)))
+            diff_p = (
+                float(2.0 * sp_stats.t.sf(abs(diff_trend_yr / diff_se_yr), df=df_eff))
+                if (np.isfinite(diff_se_yr) and diff_se_yr > 1e-12)
+                else float("nan")
+            )
     else:
         diff_trend_yr = (
             float(trend_night - trend_day)
@@ -1265,24 +1551,60 @@ def audit_diurnal_eiv(
         "shear_stability_proxy",
         "nocturnal_cooling_rate",
         "diurnal_temp_range",
-        ws_col,
+        resolved_ws,
         blh_col,
     ]
-    cand_cols = stability_proxy_cols if stability_proxy_cols is not None else preferred
-    proxy_cols = [
-        str(c)
-        for c in cand_cols
-        if c in met_al.columns and pd.api.types.is_numeric_dtype(met_al[c])
-    ]
+    if stability_proxy_cols is not None:
+        cand_cols = list(stability_proxy_cols)
+    else:
+        cand_cols = [
+            c for c in preferred if c in met_al.columns and pd.api.types.is_numeric_dtype(met_al[c])
+        ] or [blh_col]
+    proxy_cols = list(
+        dict.fromkeys(
+            str(c)
+            for c in cand_cols
+            if c in met_al.columns and pd.api.types.is_numeric_dtype(met_al[c])
+        )
+    )
+
+    def _oof_linear_r2_impute_in_fold(
+        X_raw: np.ndarray, y_vec: np.ndarray, n_splits: int = 3
+    ) -> float:
+        n_sub = len(y_vec)
+        if n_sub < 15 or X_raw.shape[1] == 0:
+            return float("nan")
+        edges = np.linspace(0, n_sub, min(n_splits, max(2, n_sub // 5)) + 1, dtype=int)
+        preds, all_idx = np.full(n_sub, np.nan, dtype=np.float64), np.arange(n_sub)
+        for s_i, e_i in zip(edges[:-1], edges[1:], strict=True):
+            te, tr = np.arange(s_i, e_i), np.concatenate([all_idx[:s_i], all_idx[e_i:]])
+            if tr.size < X_raw.shape[1] + 2 or te.size == 0:
+                continue
+            mu = np.where(np.isfinite(m := np.nanmean(X_raw[tr], axis=0)), m, 0.0)
+            xtr_i = np.where(np.isfinite(X_raw[tr]), X_raw[tr], mu[None, :])
+            xte_i = np.where(np.isfinite(X_raw[te]), X_raw[te], mu[None, :])
+            sd = np.where((s := np.std(xtr_i, axis=0)) > 1e-12, s, 1.0)
+            X_tr = np.column_stack([np.ones(tr.size), (xtr_i - mu) / sd])
+            X_te = np.column_stack([np.ones(te.size), (xte_i - mu) / sd])
+            xtx = X_tr.T @ X_tr
+            xtx[1:, 1:] += np.eye(X_raw.shape[1])
+            preds[te] = X_te @ (np.linalg.pinv(xtx) @ (X_tr.T @ y_vec[tr]))
+        ok_p = np.isfinite(preds) & np.isfinite(y_vec)
+        if (
+            int(ok_p.sum()) < 5
+            or (ss_tot := float(np.sum((y_vec[ok_p] - float(np.mean(y_vec[ok_p]))) ** 2))) <= 1e-12
+        ):
+            return float("nan")
+        return float(max(0.0, 1.0 - float(np.sum((y_vec[ok_p] - preds[ok_p]) ** 2)) / ss_tot))
 
     day_r2 = night_r2 = float("nan")
     corr_rows: list[dict[str, Any]] = []
     if proxy_cols:
         Xp = met_al[proxy_cols].apply(pd.to_numeric, errors="coerce")
-        Xp_mat = Xp.fillna(Xp.mean(axis=0).fillna(0.0)).to_numpy(dtype=np.float64)
+        Xp_raw = Xp.to_numpy(dtype=np.float64)
         day_r2, night_r2 = (
-            _oof_linear_r2(Xp_mat[is_day], leak_target[is_day]),
-            _oof_linear_r2(Xp_mat[is_night], leak_target[is_night]),
+            _oof_linear_r2_impute_in_fold(Xp_raw[is_day], leak_target[is_day]),
+            _oof_linear_r2_impute_in_fold(Xp_raw[is_night], leak_target[is_night]),
         )
         for c in proxy_cols:
             xv = Xp[c].to_numpy(dtype=np.float64)
@@ -1292,12 +1614,20 @@ def audit_diurnal_eiv(
             )
             r_d = (
                 float(sp_stats.spearmanr(xv[ok_d], leak_target[ok_d]).statistic)
-                if (int(ok_d.sum()) >= 10 and float(np.std(xv[ok_d])) > 1e-12)
+                if (
+                    int(ok_d.sum()) >= 10
+                    and float(np.std(xv[ok_d])) > 1e-12
+                    and float(np.std(leak_target[ok_d])) > 1e-12
+                )
                 else float("nan")
             )
             r_n = (
                 float(sp_stats.spearmanr(xv[ok_n], leak_target[ok_n]).statistic)
-                if (int(ok_n.sum()) >= 10 and float(np.std(xv[ok_n])) > 1e-12)
+                if (
+                    int(ok_n.sum()) >= 10
+                    and float(np.std(xv[ok_n])) > 1e-12
+                    and float(np.std(leak_target[ok_n])) > 1e-12
+                )
                 else float("nan")
             )
             corr_rows.append(
@@ -1317,21 +1647,25 @@ def audit_diurnal_eiv(
         else float("nan")
     )
 
-    stag_specs: list[tuple[Any, Any, str, float]] = [
-        (ws_col, is_night, "mean", -1.0),
-        ("diurnal_temp_range", slice(None), "max", 1.0),
+    stag_specs: list[tuple[str, bool, str, float]] = [
+        (resolved_ws, True, "mean", -1.0),
+        ("diurnal_temp_range", False, "max", 1.0),
         (
-            ("dtheta_dz", is_night, "mean", 1.0)
+            ("dtheta_dz", True, "mean", 1.0)
             if "dtheta_dz" in met_al.columns
-            else (blh_col, is_night, "mean", -1.0)
+            else (blh_col, True, "mean", -1.0)
         ),
     ]
     stag_components: list[pd.Series] = []
-    for col_s, row_sel, agg_m, sign_s in stag_specs:
+    night_met_buckets = _night_bucket_index(pd.DatetimeIndex(met_al.index[is_night]))
+    for col_s, use_night_bucket, agg_m, sign_s in stag_specs:
         if col_s in met_al.columns:
-            ser = getattr(
-                pd.to_numeric(met_al.loc[row_sel, col_s], errors="coerce").resample("D"), agg_m
-            )()
+            if use_night_bucket:
+                raw_s = pd.to_numeric(met_al.loc[is_night, col_s], errors="coerce")
+                ser = getattr(raw_s.groupby(night_met_buckets), agg_m)()
+            else:
+                raw_s = pd.to_numeric(met_al[col_s], errors="coerce")
+                ser = getattr(raw_s.resample("D"), agg_m)()
             if np.isfinite(sd_s := float(ser.std())) and sd_s > 1e-12:
                 stag_components.append(sign_s * (ser - float(ser.mean())) / sd_s)
 
@@ -1349,8 +1683,13 @@ def audit_diurnal_eiv(
             if np.std(rank_y) > 0:
                 rank_x = (rank_x - rank_x.mean()) / rank_x.std()
                 rank_y = (rank_y - rank_y.mean()) / rank_y.std()
+                pair_civil = pd.DatetimeIndex(pair_ok.index).tz_localize(None)
+                pair_days = (pair_civil - pair_civil[0]).days.to_numpy()
+                pair_segs = np.cumsum(np.r_[0, (np.diff(pair_days) > 1).astype(int)])
                 beta, se, _, _ = _ols_hac_inference(
-                    np.column_stack((np.ones(len(rank_x)), rank_x)), rank_y
+                    np.column_stack((np.ones(len(rank_x)), rank_x)),
+                    rank_y,
+                    segments=pair_segs,
                 )
                 stag_r = float(np.clip(beta[1], -1.0, 1.0))
                 if se[1] > 0:
@@ -1528,25 +1867,63 @@ def _rts_kalman_smooth_1d(
                 else 0.0
             )
             a_p = phi_t * a_filt[t - 1]
-            p_p = (phi_t * phi_t) * p_filt[t - 1] + max(0.0, (1.0 - phi_t * phi_t) * sig_v)
+            p_p = max(
+                (phi_t * phi_t) * p_filt[t - 1] + max(0.0, (1.0 - phi_t * phi_t) * sig_v), 1e-12
+            )
         phis[t], a_pred[t], p_pred[t] = phi_t, a_p, p_p
-        if np.isfinite(r_obs[t]) and np.isfinite(obs_var[t]):
-            k_t = p_p / (p_p + max(float(obs_var[t]), 1e-8))
+        r_t = float(obs_var[t])
+        if np.isfinite(r_obs[t]) and np.isfinite(r_t) and r_t > 0.0:
+            k_t = p_p / (p_p + r_t)
             gains[t], a_filt[t], p_filt[t] = (
                 k_t,
                 a_p + k_t * (float(r_obs[t]) - a_p),
-                max(1e-10, (1.0 - k_t) * p_p),
+                max(1e-12, (1.0 - k_t) * p_p),
             )
         else:
             a_filt[t], p_filt[t] = a_p, p_p
 
     a_smooth, p_smooth = a_filt.copy(), p_filt.copy()
     for t in range(n - 2, -1, -1):
-        if phis[t + 1] > 0.0 and p_pred[t + 1] > 1e-12:
+        if p_pred[t + 1] > 1e-15:
             j_t = (phis[t + 1] * p_filt[t]) / p_pred[t + 1]
             a_smooth[t] = a_filt[t] + j_t * (a_smooth[t + 1] - a_pred[t + 1])
-            p_smooth[t] = max(1e-10, p_filt[t] + (j_t * j_t) * (p_smooth[t + 1] - p_pred[t + 1]))
+            p_smooth[t] = max(1e-12, p_filt[t] + (j_t * j_t) * (p_smooth[t + 1] - p_pred[t + 1]))
     return a_smooth, p_smooth, gains
+
+
+def _build_proxy_design_pair(
+    raw_proxies: np.ndarray,
+    cal_base: np.ndarray,
+    h_s: np.ndarray,
+    h_c: np.ndarray,
+    tr_idx: np.ndarray,
+    te_idx: np.ndarray,
+    extra_cols: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build fold-standardised proxy design matrices without cross-fold mean/SD leakage."""
+    raw_tr, raw_te = raw_proxies[tr_idx], raw_proxies[te_idx]
+    mu = np.where(np.isfinite(m := np.nanmean(raw_tr, axis=0)), m, 0.0)
+    sd = np.where(np.isfinite(s := np.nanstd(raw_tr, axis=0)) & (s > 1e-12), s, 1.0)
+    Z_tr = np.where(np.isfinite(raw_tr), (raw_tr - mu[None, :]) / sd[None, :], 0.0)
+    Z_te = np.where(np.isfinite(raw_te), (raw_te - mu[None, :]) / sd[None, :], 0.0)
+    parts_tr = [
+        cal_base[tr_idx],
+        Z_tr,
+        Z_tr * Z_tr,
+        Z_tr * h_s[tr_idx, None],
+        Z_tr * h_c[tr_idx, None],
+    ]
+    parts_te = [
+        cal_base[te_idx],
+        Z_te,
+        Z_te * Z_te,
+        Z_te * h_s[te_idx, None],
+        Z_te * h_c[te_idx, None],
+    ]
+    if extra_cols is not None and extra_cols.shape[1] > 0:
+        parts_tr.append(extra_cols[tr_idx])
+        parts_te.append(extra_cols[te_idx])
+    return np.hstack(parts_tr), np.hstack(parts_te)
 
 
 def fuse_latent_blh(
@@ -1564,6 +1941,8 @@ def fuse_latent_blh(
     night_noise_ratio: float | None = None,
     day_hours: Sequence[int] = (13, 14, 15, 16),
     night_hours: Sequence[int] = (22, 23, 0, 1, 2, 3, 4, 5),
+    scale: str = "geometric",
+    group_col: str | None = None,
     output_col: str | None = None,
     replace: bool = False,
     seed: int = DEFAULT_SEED,
@@ -1571,6 +1950,10 @@ def fuse_latent_blh(
     """Zero-sonde latent BLH fusion combining cross-fitted stability proxies with an RTS Kalman smoother."""
     if model_type not in ("ridge", "lightgbm"):
         raise ConfigError(f"`model_type` must be 'ridge' or 'lightgbm', got {model_type!r}.")
+    if scale not in ("geometric", "arithmetic", "harmonic"):
+        raise ConfigError(
+            f"`scale` must be 'geometric', 'arithmetic', or 'harmonic', got {scale!r}."
+        )
     if float(floor) <= 0.0:
         raise ConfigError(f"`floor` must be positive, got {floor!r}.")
     if not (0.0 < float(day_noise_fraction) < 1.0):
@@ -1587,9 +1970,146 @@ def fuse_latent_blh(
     work = _ensure_dated_frame(df)
     if blh_col not in work.columns:
         raise DataError(f"BLH column {blh_col!r} not found in DataFrame.")
+    if group_col is not None and group_col not in work.columns:
+        raise DataError(f"Group column {group_col!r} not found in DataFrame.")
+
+    resolved_group = group_col
+    auto_grouped = False
+    if resolved_group is None and bool(work["date"].duplicated().any()):
+        for cand_g in ("site", "site_id", "station", "station_id"):
+            if cand_g in work.columns and not bool(work.duplicated([cand_g, "date"]).any()):
+                resolved_group = cand_g
+                auto_grouped = True
+                break
+
+    if resolved_group is not None:
+        # Sort chronologically within each site group while preserving a clean mapping back to work.
+        work["_orig_row_"] = np.arange(len(work), dtype=np.int64)
+        work_sorted = work.sort_values([resolved_group, "date"], kind="mergesort").reset_index(
+            drop=True
+        )
+        grp_vals = work_sorted[resolved_group].to_numpy()
+        unique_grps = list(dict.fromkeys(grp_vals))
+        blh_num = pd.to_numeric(work_sorted[blh_col], errors="coerce").to_numpy(dtype=np.float64)
+        grp_slices = [np.flatnonzero(grp_vals == g) for g in unique_grps]
+        if len(unique_grps) > 1 and all(
+            int((np.isfinite(blh_num[idx_g]) & (blh_num[idx_g] > 0.0)).sum()) >= 30
+            for idx_g in grp_slices
+        ):
+            # Independent per-site state-space fusion: zero cross-site leakage or level pooling.
+            sub_results: list[tuple[np.ndarray, LatentBLHResult]] = []
+            for idx_g in grp_slices:
+                sub_df = work_sorted.iloc[idx_g].drop(columns=["_orig_row_"]).reset_index(drop=True)
+                res_g = fuse_latent_blh(
+                    sub_df,
+                    blh_col=blh_col,
+                    proxy_cols=proxy_cols,
+                    ws_col=ws_col,
+                    temp_col=temp_col,
+                    floor=floor,
+                    model_type=model_type,
+                    n_cv_splits=n_cv_splits,
+                    kalman_tau_hours=kalman_tau_hours,
+                    day_noise_fraction=day_noise_fraction,
+                    night_noise_ratio=night_noise_ratio,
+                    day_hours=day_hours,
+                    night_hours=night_hours,
+                    scale=scale,
+                    group_col=None,
+                    output_col=output_col,
+                    replace=replace,
+                    seed=seed,
+                )
+                sub_results.append((idx_g, res_g))
+            first_res = sub_results[0][1]
+            out_col = first_res.output_col
+            iv_col, sd_col = first_res.proxy_iv_col, first_res.latent_sd_col
+            n_tot = len(work_sorted)
+            fused_all = np.full(n_tot, np.nan, dtype=np.float64)
+            iv_all = np.full(n_tot, np.nan, dtype=np.float64)
+            sd_all = np.full(n_tot, np.nan, dtype=np.float64)
+            weights_g = []
+            for idx_g, res_g in sub_results:
+                fused_all[idx_g] = res_g.df[out_col].to_numpy(dtype=np.float64)
+                iv_all[idx_g] = res_g.df[iv_col].to_numpy(dtype=np.float64)
+                sd_all[idx_g] = res_g.df[sd_col].to_numpy(dtype=np.float64)
+                weights_g.append(float(len(idx_g)))
+            w_arr = np.asarray(weights_g, dtype=np.float64)
+            w_arr /= max(float(np.sum(w_arr)), 1.0)
+            inv_order = np.argsort(work_sorted["_orig_row_"].to_numpy(dtype=np.int64))
+            work_clean = work.drop(columns=["_orig_row_"])
+            out_df, out_col = _write_calibrated_col(
+                work_clean,
+                blh_col,
+                fused_all[inv_order],
+                replace=replace,
+                output_col=output_col,
+                suffix="latent",
+            )
+            out_df[iv_col] = iv_all[inv_order]
+            out_df[sd_col] = sd_all[inv_order]
+            agg_warns = list(first_res.warnings)
+            if auto_grouped:
+                agg_warns.insert(
+                    0,
+                    f"Detected multi-site duplicate timestamps; isolated RTS Kalman fusion by `{resolved_group}`.",
+                )
+            return LatentBLHResult(
+                df=out_df,
+                blh_col=blh_col,
+                output_col=out_col,
+                proxy_iv_col=iv_col,
+                latent_sd_col=sd_col,
+                proxy_cols=list(first_res.proxy_cols),
+                model_type=model_type,
+                proxy_r2_oof=float(
+                    sum(w * r.proxy_r2_oof for w, (_, r) in zip(w_arr, sub_results, strict=True))
+                ),
+                estimated_day_noise_sd=float(
+                    np.sqrt(
+                        sum(
+                            w * (r.estimated_day_noise_sd**2)
+                            for w, (_, r) in zip(w_arr, sub_results, strict=True)
+                        )
+                    )
+                ),
+                estimated_night_noise_sd=float(
+                    np.sqrt(
+                        sum(
+                            w * (r.estimated_night_noise_sd**2)
+                            for w, (_, r) in zip(w_arr, sub_results, strict=True)
+                        )
+                    )
+                ),
+                estimated_signal_sd=float(
+                    np.sqrt(
+                        sum(
+                            w * (r.estimated_signal_sd**2)
+                            for w, (_, r) in zip(w_arr, sub_results, strict=True)
+                        )
+                    )
+                ),
+                kalman_weight_day=float(
+                    sum(
+                        w * r.kalman_weight_day
+                        for w, (_, r) in zip(w_arr, sub_results, strict=True)
+                    )
+                ),
+                kalman_weight_night=float(
+                    sum(
+                        w * r.kalman_weight_night
+                        for w, (_, r) in zip(w_arr, sub_results, strict=True)
+                    )
+                ),
+                kalman_tau_hours=float(kalman_tau_hours),
+                warnings=agg_warns,
+            )
+
     blh_dependent = {blh_col, "ventilation_coef", "mechanical_mixing_scale", "stagnation_memory"}
     work_feat = (
-        _enrich_stability_proxies(work, ws_col=ws_col, blh_col=None, temp_col=temp_col)
+        _enrich_stability_proxies(
+            work, ws_col=ws_col, blh_col=None, temp_col=temp_col, group_col=resolved_group
+        )
         if proxy_cols is None
         else work.copy()
     )
@@ -1644,50 +2164,92 @@ def fuse_latent_blh(
     y_log = np.where(ok_y, np.log(np.maximum(blh_raw, float(floor))), np.nan)
 
     hours, doy = dates.hour.to_numpy(dtype=np.float64), dates.dayofyear.to_numpy(dtype=np.float64)
+    hours_int = dates.hour.to_numpy(dtype=np.int64)
     h_s, h_c = np.sin(2.0 * np.pi * hours / 24.0), np.cos(2.0 * np.pi * hours / 24.0)
-    p_cols_list: list[np.ndarray] = [
-        h_s,
-        h_c,
-        np.sin(4.0 * np.pi * hours / 24.0),
-        np.cos(4.0 * np.pi * hours / 24.0),
-        np.sin(2.0 * np.pi * doy / 365.25),
-        np.cos(2.0 * np.pi * doy / 365.25),
-    ]
-    for c in use_proxies:
-        v = pd.to_numeric(work_feat[c], errors="coerce").to_numpy(dtype=np.float64)
-        fin = np.isfinite(v)
-        mu = float(np.nanmean(v)) if np.any(fin) else 0.0
-        sd_raw = float(np.nanstd(v)) if np.any(fin) else 1.0
-        z = np.where(
-            fin, (v - mu) / (sd_raw if (np.isfinite(sd_raw) and sd_raw > 1e-12) else 1.0), 0.0
-        )
-        p_cols_list.extend([z, z * z, z * h_s, z * h_c])
-    X_proxy = np.column_stack(p_cols_list)
+    cal_base = np.column_stack(
+        [
+            h_s,
+            h_c,
+            np.sin(4.0 * np.pi * hours / 24.0),
+            np.cos(4.0 * np.pi * hours / 24.0),
+            np.sin(6.0 * np.pi * hours / 24.0),
+            np.cos(6.0 * np.pi * hours / 24.0),
+            np.sin(8.0 * np.pi * hours / 24.0),
+            np.cos(8.0 * np.pi * hours / 24.0),
+            np.sin(2.0 * np.pi * doy / 365.25),
+            np.cos(2.0 * np.pi * doy / 365.25),
+        ]
+    )
+    raw_proxies = (
+        work_feat[use_proxies].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+    )
+    extra_grp_dummies: np.ndarray | None = None
+    if resolved_group is not None:
+        g_codes = pd.Categorical(work_feat[resolved_group]).codes
+        n_g = int(np.max(g_codes)) + 1 if g_codes.size else 0
+        if n_g >= 2:
+            extra_grp_dummies = np.column_stack(
+                [(g_codes == j).astype(np.float64) for j in range(1, n_g)]
+            )
+
+    def _center_hourly_bias(
+        tr_rows: np.ndarray, pred_tr_v: np.ndarray, te_rows: np.ndarray, pred_te_v: np.ndarray
+    ) -> np.ndarray:
+        adj = pred_te_v.copy()
+        res_tr = y_log[tr_rows] - pred_tr_v
+        hr_tr, hr_te = hours_int[tr_rows], hours_int[te_rows]
+        for h_val in range(24):
+            m_h = hr_tr == h_val
+            if int(m_h.sum()) >= 3:
+                adj[hr_te == h_val] += float(np.mean(res_tr[m_h]))
+        return adj
 
     valid_idx = np.flatnonzero(ok_y)
     x_phys: np.ndarray = np.full(len(work_feat), np.nan, dtype=np.float64)
     for tr_v, te_v in _blocked_folds(len(valid_idx), n_cv_splits, 10):
         if tr_v.size >= 10:
-            x_phys[valid_idx[te_v]] = _fit_pred_tabular(
-                X_proxy[valid_idx[tr_v]],
-                y_log[valid_idx[tr_v]],
-                X_proxy[valid_idx[te_v]],
+            tr_rows, te_rows = valid_idx[tr_v], valid_idx[te_v]
+            X_tr_p, X_te_p = _build_proxy_design_pair(
+                raw_proxies,
+                cal_base,
+                h_s,
+                h_c,
+                tr_rows,
+                te_rows,
+                extra_cols=extra_grp_dummies,
+            )
+            p_tr_f, p_te_f = _fit_pred_tabular(
+                X_tr_p,
+                y_log[tr_rows],
+                X_te_p,
                 model_type=model_type,
                 seed=seed,
                 leaf_floor=10,
                 leaf_div=30,
-            )[1]
+            )
+            x_phys[te_rows] = _center_hourly_bias(tr_rows, p_tr_f, te_rows, p_te_f)
     if np.any(~np.isfinite(x_phys)):
-        p_all = _fit_pred_tabular(
-            X_proxy[valid_idx],
+        all_rows = np.arange(len(work_feat), dtype=np.int64)
+        X_all_tr, X_all_te = _build_proxy_design_pair(
+            raw_proxies,
+            cal_base,
+            h_s,
+            h_c,
+            valid_idx,
+            all_rows,
+            extra_cols=extra_grp_dummies,
+        )
+        p_all_tr, p_all_te = _fit_pred_tabular(
+            X_all_tr,
             y_log[valid_idx],
-            X_proxy,
+            X_all_te,
             model_type=model_type,
             seed=seed,
             leaf_floor=10,
             leaf_div=30,
-        )[1]
-        x_phys = np.where(np.isfinite(x_phys), x_phys, p_all)
+        )
+        p_all_adj = _center_hourly_bias(valid_idx, p_all_tr, all_rows, p_all_te)
+        x_phys = np.where(np.isfinite(x_phys), x_phys, p_all_adj)
 
     ok_oof = ok_y & np.isfinite(x_phys)
     ss_res = float(np.sum((y_log[ok_oof] - x_phys[ok_oof]) ** 2))
@@ -1710,16 +2272,43 @@ def fuse_latent_blh(
     obs_var = np.where(
         is_day, r_var_day, np.where(is_night, r_var_night, float(np.sqrt(r_var_day * r_var_night)))
     )
-    dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
 
-    a_smooth, p_smooth, gains = _rts_kalman_smooth_1d(
-        resid, dt_hours, obs_var, signal_var=sig_var, tau_hours=float(kalman_tau_hours)
-    )
+    if resolved_group is not None:
+        a_smooth = np.zeros(len(work_feat), dtype=np.float64)
+        p_smooth = np.full(len(work_feat), sig_var, dtype=np.float64)
+        gains = np.zeros(len(work_feat), dtype=np.float64)
+        g_arr = work_feat[resolved_group].to_numpy()
+        for g_val in dict.fromkeys(g_arr):
+            idx_g = np.flatnonzero(g_arr == g_val)
+            dt_g = (
+                pd.Series(dates[idx_g]).diff().dt.total_seconds().to_numpy(dtype=np.float64)
+                / 3600.0
+            )
+            a_g, p_g, k_g = _rts_kalman_smooth_1d(
+                resid[idx_g],
+                dt_g,
+                obs_var[idx_g],
+                signal_var=sig_var,
+                tau_hours=float(kalman_tau_hours),
+            )
+            a_smooth[idx_g], p_smooth[idx_g], gains[idx_g] = a_g, p_g, k_g
+    else:
+        dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
+        a_smooth, p_smooth, gains = _rts_kalman_smooth_1d(
+            resid, dt_hours, obs_var, signal_var=sig_var, tau_hours=float(kalman_tau_hours)
+        )
+
+    var_mult = 0.0 if scale == "geometric" else (0.5 if scale == "arithmetic" else -0.5)
     blh_fused = np.maximum(
-        float(floor), np.exp(np.clip(x_phys + a_smooth + 0.5 * p_smooth, -2.0, 10.0))
+        float(floor), np.exp(np.clip(x_phys + a_smooth + var_mult * p_smooth, -2.0, 10.0))
     )
     out_df, out_col = _write_calibrated_col(
-        work, blh_col, blh_fused, replace=replace, output_col=output_col, suffix="latent"
+        work.drop(columns=["_orig_row_"], errors="ignore"),
+        blh_col,
+        blh_fused,
+        replace=replace,
+        output_col=output_col,
+        suffix="latent",
     )
     iv_col, sd_col = f"{blh_col}_proxy_iv", f"{blh_col}_latent_sd"
     out_df[iv_col] = np.maximum(float(floor), np.exp(np.clip(x_phys, -2.0, 10.0)))
@@ -1734,9 +2323,13 @@ def fuse_latent_blh(
         else float(np.mean(gains))
     )
     warn_list: list[str] = [
-        "Fusion assumes comparable unresolved BLH signal variances by day and night. "
-        "Proxy residuals alone cannot distinguish greater nocturnal variability from measurement noise."
+        "Fusion assumes comparable unresolved BLH signal variances by day and night and zero systematic diurnal reanalysis bias; "
+        "use `calibrate_met_errors` with external soundings/lidar when nocturnal reanalysis bias is non-zero."
     ]
+    if resolved_group is None and bool(work["date"].duplicated().any()):
+        warn_list.append(
+            "Duplicate timestamps detected without a `group_col`; pass `group_col` on multi-site panels to prevent cross-site Kalman smoothing."
+        )
     if proxy_r2 < 0.25:
         warn_list.append(
             f"Weak stability-proxy R² ({100.0 * proxy_r2:.1f}%): add upper-air dtheta_dz, bulk_richardson, or radiative_cooling_flux to sharpen latent BLH estimation."

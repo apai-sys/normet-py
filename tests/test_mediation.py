@@ -447,3 +447,207 @@ def test_grid_selection_adjusts_p_and_checks_smooth_curvature() -> None:
     )
     frame["value"] = 20 + 0.05 * (t - 16) ** 2 + rng.normal(0, 0.1, t.size)
     assert audit_thermal_mediation(frame, heating_base_c=16).over_adjustment_risk == "low"
+
+
+def test_rkd_positive_search_collinear_ridge_and_davies_zero_crossing() -> None:
+    """CP1 regressions: exact signed Davies V, positive heating-kink search, and collinear ridge parity."""
+    from scipy import stats as sp_stats
+
+    from normet.analysis.mediation import _searched_kink_p_value
+
+    # 1) Signed piecewise-linear Davies total variation counts zero-crossings accurately.
+    z_alt = [2.1, -2.0, 2.0, -2.1, 2.2]
+    u = 2.2
+    p_point = float(2.0 * sp_stats.norm.sf(u))
+    v_exact = float(np.sum(np.abs(np.diff(z_alt))))
+    expected_p = min(
+        1.0,
+        p_point * len(z_alt),
+        p_point + v_exact * float(np.exp(-0.5 * u * u) / np.sqrt(2.0 * np.pi)),
+    )
+    assert _searched_kink_p_value(u, z_alt) == pytest.approx(expected_p, rel=1e-6)
+
+    # 2) Warm-side negative saturation cannot hijack cold-side positive heating kink search.
+    rng = np.random.default_rng(77)
+    n = 500
+    t_vals = rng.uniform(6.0, 25.0, n)
+    y_hijack = (
+        20.0
+        + 1.0 * (t_vals - 13.0)
+        + 1.6 * np.maximum(0.0, 13.0 - t_vals)
+        - 3.4 * np.maximum(0.0, t_vals - 20.5)
+        + rng.normal(0.0, 0.9, n)
+    )
+    df_hijack = pd.DataFrame(
+        {"date": pd.date_range("2022-01-01", periods=n, freq="D"), "value": y_hijack, "t2m": t_vals}
+    )
+    aud_h = audit_thermal_mediation(df_hijack, n_harmonics=0, include_trend=False)
+    assert aud_h.heating_kink_slope > 0.3
+    assert aud_h.heating_base_c < 17.0
+    assert aud_h.over_adjustment_risk in ("moderate", "high")
+
+    # 3) Near-collinear dispersion columns & accidental `hdd` inclusion do not suppress real heating kink.
+    rng_c = np.random.default_rng(2026)
+    n_c = 365
+    t_c = rng_c.uniform(2.0, 26.0, n_c)
+    u_base = rng_c.normal(0.0, 1.0, n_c)
+    d1 = 10.0 + 1e-4 * u_base
+    d2 = 10.0 + 1e-4 * u_base + 1e-8 * rng_c.normal(0.0, 1.0, n_c)
+    hdd_16 = np.maximum(0.0, 16.0 - t_c)
+    y_col = 20.0 + 0.35 * hdd_16 + 4.0 * ((d2 - d1) * 1e8) + rng_c.normal(0.0, 0.8, n_c)
+    df_col = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=n_c, freq="D"),
+            "value": y_col,
+            "t2m": t_c,
+            "d1": d1,
+            "d2": d2,
+            "hdd": hdd_16,
+        }
+    )
+    aud_col = audit_thermal_mediation(
+        df_col,
+        dispersion_vars=["d1", "d2", "hdd"],
+        heating_base_c=16.0,
+        n_harmonics=0,
+        include_trend=False,
+    )
+    assert aud_col.over_adjustment_risk in ("moderate", "high")
+    assert any("Excluded degree-day/temperature columns" in w for w in aud_col.warnings)
+
+
+def test_path_conditional_estimand_c_unknown_base_pool_centering_and_knn_nan() -> None:
+    """CP2 regressions: Estimand C unknown threshold under convex cold tail, pool centering, k-NN NaN exclusion, and DML log shift."""
+    from normet.analysis.normalise import _build_knn_indices, dml_normalise
+
+    # 1) _build_knn_indices never maps NaN conditioning rows in pool to pool mean z=0.
+    pool_knn = pd.DataFrame(
+        {
+            "t2m": [0.0, 2.0, 26.0, 28.0, np.nan, np.nan],
+            "blh": [90.0, 110.0, 1400.0, 1500.0, 70.0, 80.0],
+        }
+    )
+    knn_idx, _ = _build_knn_indices(pd.DataFrame({"t2m": [14.0]}), pool_knn, ["t2m"], k=2)
+    assert set(knn_idx[0].tolist()).isdisjoint({4, 5})
+
+    # 2) Estimand C with heating_base_c=None under convex cold-tail heating + external cooler pool centering.
+    rng = np.random.default_rng(301)
+    n = 540
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    doy = dates.dayofyear.to_numpy(dtype=float)
+    t2m = 14.0 - 13.0 * np.cos(2.0 * np.pi * (doy - 15.0) / 365.25) + rng.normal(0.0, 2.5, n)
+    ws = np.clip(3.5 + rng.normal(0.0, 0.8, n), 0.6, 10.0)
+    blh = np.clip(600.0 + rng.normal(0.0, 120.0, n), 150.0, 1800.0)
+    hdd = np.maximum(0.0, 16.0 - t2m)
+    y = (
+        40.0
+        + 1.5 * (t2m - 16.0)
+        + 0.5 * hdd
+        + 0.30 * (hdd**2)
+        - 3.0 * (ws - 3.5)
+        - 0.02 * (blh - 600.0)
+        + rng.normal(0.0, 0.8, n)
+    )
+    df_c = pd.DataFrame({"date": dates, "value": y, "t2m": t2m, "ws": ws, "blh": blh})
+    res_c = normalise_path_conditional(
+        df_c,
+        dispersion_vars=["ws", "blh"],
+        thermal_vars=["t2m"],
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_samples=45,
+        decouple_direct_thermal=True,
+        heating_base_c=None,
+        seed=301,
+    )
+    assert res_c.mediation_audit is not None
+    assert 13.0 <= res_c.mediation_audit.heating_base_c <= 17.5
+    warm = t2m >= 16.0
+    slope_a = float(np.polyfit(t2m[warm], res_c.df["dispersion_normalised"].to_numpy()[warm], 1)[0])
+    slope_c = float(np.polyfit(t2m[warm], res_c.df["mediated_normalised"].to_numpy()[warm], 1)[0])
+    assert abs(slope_c) < abs(slope_a) * 0.25
+
+    pool_cool = df_c.copy()
+    pool_cool["t2m"] = pool_cool["t2m"] - 4.0
+    df_log = df_c.copy()
+    df_log["value"] = np.exp(2.5 + 0.08 * (t2m - 16.0) + 0.10 * hdd - 0.12 * (ws - 3.5))
+    pool_cool["value"] = df_log["value"]
+    res_pool = normalise_path_conditional(
+        df_log,
+        dispersion_vars=["ws", "blh"],
+        thermal_vars=["t2m"],
+        resample_df=pool_cool,
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_samples=40,
+        log_transform=True,
+        decouple_direct_thermal=True,
+        heating_base_c=16.0,
+        seed=305,
+    )
+    # Removing a positive direct thermal slope relative to a cooler reference pool lowers mean below Estimand A.
+    assert float(res_pool.df["mediated_normalised"].mean()) < float(
+        res_pool.df["dispersion_normalised"].mean()
+    )
+
+    # 3) dml_normalise with log_transform=True + arithmetic back-transform handles negative partialled log residuals.
+    u_d = np.linspace(0.0, 1.0, 240)
+    ws_d = np.where(u_d < 0.45, rng.uniform(1.0, 9.5, 240), rng.uniform(1.0, 4.0, 240))
+    m_true = np.where(u_d < 0.45, 1.85, 0.35)
+    g_true = -0.18 * (ws_d - 2.5)
+    y_dml = np.expm1(np.maximum(0.05, m_true + g_true))
+    df_dml = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=240, freq="D"),
+            "value": y_dml,
+            "ws": ws_d,
+        }
+    )
+    dml_res = dml_normalise(
+        df_dml,
+        covariates=["ws"],
+        backend="lightgbm",
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_splits=3,
+        embargo=2,
+        n_samples=50,
+        log_transform=True,
+        back_transform="arithmetic",
+        seed=402,
+    )
+    assert np.all(np.isfinite(dml_res.normalised["normalised"].to_numpy()))
+
+
+def test_tracer_ratio_untruncated_reference_median_and_nan_mask_separation() -> None:
+    """CP3 regressions: untruncated reference_tracer_excess='median' and NaN exclusion from low-SNR fraction."""
+    rng = np.random.default_rng(31)
+    n = 24 * 120
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    t_yr = np.arange(n, dtype=float) / (24.0 * 365.25)
+    vent = rng.uniform(0.3, 4.0, n)
+    vent_ref = float(np.median(vent))
+    c_target = 5.0 + (25.0 + 15.0 * t_yr) * (vent_ref / vent)
+    c_tracer = 1.5 + 10.0 * (vent_ref / vent)
+    df = pd.DataFrame({"date": dates, "value": c_target, "CO": c_tracer})
+
+    res = normalise_tracer_ratio(
+        df,
+        target="value",
+        tracer_col="CO",
+        target_bg=5.0,
+        tracer_bg=1.5,
+        tracer_floor_quantile=0.35,
+        reference_tracer_excess="median",
+    )
+    assert res.reference_tracer_excess == pytest.approx(10.0, rel=1e-3)
+    assert res.trend_normalised_per_year == pytest.approx(15.0, rel=1e-2)
+
+    df_nan = df.copy()
+    df_nan.loc[df_nan.index[: int(0.35 * n)], "value"] = np.nan
+    res_nan = normalise_tracer_ratio(
+        df_nan,
+        target="value",
+        tracer_col="CO",
+        target_bg=5.0,
+        tracer_bg=1.5,
+        min_tracer_excess=1e-6,
+    )
+    assert res_nan.masked_low_snr_fraction == pytest.approx(0.0, abs=1e-9)
