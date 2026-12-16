@@ -266,7 +266,10 @@ def _finite_values(s: pd.Series) -> pd.Series:
 def _time_grid(s: pd.Series, x: pd.Series, positional: bool) -> np.ndarray:
     if not positional:
         assert isinstance(x.index, pd.DatetimeIndex)
-        return x.index.to_numpy(dtype="datetime64[ns]").astype("int64") / (10**9 * 86400)
+        return np.asarray(
+            x.index.to_numpy(dtype="datetime64[ns]").astype("int64") / (10**9 * 86400),
+            dtype=float,
+        )
     finite = np.isfinite(s.to_numpy())
     assert int(finite.sum()) == x.size
     return np.asarray(s.index, dtype=float)[finite]
@@ -415,7 +418,13 @@ def mann_kendall(
 
     if var_S <= 0:
         return TrendTest(
-            S=0, var_S=0.0, z=0.0, p=1.0, n=x.size, seasonal=False, n_periods=n_periods_out
+            S=0,
+            var_S=0.0,
+            z=0.0,
+            p=1.0,
+            n=x.size,
+            seasonal=n_periods_out is not None,
+            n_periods=n_periods_out,
         )
     z = (S - 1) / np.sqrt(var_S) if S > 0 else ((S + 1) / np.sqrt(var_S) if S < 0 else 0.0)
     return TrendTest(
@@ -479,7 +488,13 @@ def _seasonal_theil_sen(
     slopes would not fit in memory (over ``_SEASONAL_SEN_MAX_PAIRS``).
     """
     sizes = np.bincount(slot, minlength=period).astype(np.float64)
-    if float(np.sum(sizes * (sizes - 1.0) / 2.0)) > _SEASONAL_SEN_MAX_PAIRS:
+    n_within_pairs = float(np.sum(sizes * (sizes - 1.0) / 2.0))
+    if n_within_pairs > _SEASONAL_SEN_MAX_PAIRS:
+        log.info(
+            "Within-season pair count (%.0f) exceeds %d; falling back to classical Theil-Sen slope.",
+            n_within_pairs,
+            _SEASONAL_SEN_MAX_PAIRS,
+        )
         return None
     parts: list[np.ndarray] = []
     sigsq = 0.0
@@ -583,7 +598,7 @@ def theil_sen(
     x = _finite_values(s)
     if x.size < 4:
         raise DataError(f"theil_sen needs at least 4 observed values, got {x.size}.")
-    xtime, y = _time_grid(s, x, positional), x.to_numpy()
+    xtime, y = _time_grid(s, x, positional), x.to_numpy(dtype=float)
     if (period := _resolve_seasonal_period(s, seasonal_period)) is not None:
         if period < 2:
             raise DataError(f"seasonal_period must be >= 2, got {period}.")
@@ -631,20 +646,40 @@ def _remove_slot_means(
     return y - effect[slot] + float(resid.mean())
 
 
-def _ar1_residuals_acf(y: np.ndarray, x: np.ndarray) -> tuple[float, float]:
+def _ar1_residuals_acf(
+    y: np.ndarray, x: np.ndarray, *, grid_pos: np.ndarray | None = None
+) -> tuple[float, float]:
     n = y.size
     if n < 8:
         return float("nan"), float("nan")
-    slope, intercept = np.polyfit(x, y, 1)
-    resid = y - (slope * x + intercept)
-    denom = float(np.sum(resid**2))
-    if denom <= 0:
+    xc = x - float(np.mean(x))
+    yc = y - float(np.mean(y))
+    sxx = float(np.dot(xc, xc))
+    slope = float(np.dot(xc, yc) / sxx) if sxx > 0.0 else 0.0
+    resid = yc - slope * xc
+    denom = float(np.dot(resid, resid))
+    if denom <= 0.0:
         return 0.0, 1.0
+    if grid_pos is not None and grid_pos.size == n:
+        steps = np.diff(np.asarray(grid_pos, dtype=np.int64))
+        if np.any(steps > 1):
+            adj = steps == 1
+            n_adj = int(np.sum(adj))
+            if n_adj >= 6:
+                r_prev = resid[:-1][adj]
+                r_next = resid[1:][adj]
+                d_adj = float(np.sqrt(np.dot(r_prev, r_prev) * np.dot(r_next, r_next)))
+                if d_adj <= 0.0:
+                    return 0.0, 1.0
+                acf1_adj = float(np.clip(float(np.dot(r_next, r_prev)) / d_adj, -1.0, 1.0))
+                return acf1_adj, float(
+                    2.0 * (1.0 - NormalDist().cdf(abs(acf1_adj * np.sqrt(n_adj))))
+                )
     acf1 = float(np.sum(resid[1:] * resid[:-1])) / denom
     return float(acf1), float(2.0 * (1.0 - NormalDist().cdf(abs(acf1 * np.sqrt(n)))))
 
 
-def _politis_white_block_length(resid: np.ndarray) -> float:
+def _politis_white_block_length(resid: np.ndarray, *, grid_pos: np.ndarray | None = None) -> float:
     """Automatic block length for the moving/circular block bootstrap.
 
     Politis & White (2004), with the correction of Patton, Politis & White (2009):
@@ -655,28 +690,63 @@ def _politis_white_block_length(resid: np.ndarray) -> float:
     in ``n`` alone cannot do. The lag search runs to ``n / 5`` rather than to
     ``sqrt(n) + K_N``, so a very persistent series is not truncated.
     """
-    e = np.asarray(resid, dtype=float)
-    e = e[np.isfinite(e)]
+    raw = np.asarray(resid, dtype=float)
+    fin = np.isfinite(raw)
+    e = raw[fin]
     n = e.size
     if n < 20:
         return 1.0
     e = e - float(e.mean())
-    k_n = max(5, int(np.ceil(np.sqrt(np.log10(n)))))
-    # The published search stops at sqrt(n) + K_N lags. That truncates the window
-    # of a strongly persistent series: about 60 instead of 120 at phi = 0.97. So
-    # the search runs to n / 5.
-    m_max = min(n - 1, max(int(np.ceil(np.sqrt(n))) + k_n, n // 5))
-    spec = np.fft.rfft(e, 2 * n)
-    acov = np.fft.irfft(spec * np.conj(spec), 2 * n)[: m_max + 1] / n
-    if acov[0] <= 0.0:
-        return 1.0
-    rho = acov / acov[0]
-    crit = 2.0 * np.sqrt(np.log10(n) / n)
-    m_hat = m_max - k_n
-    for m in range(0, m_max - k_n + 1):
-        if np.all(np.abs(rho[m + 1 : m + k_n + 1]) < crit):
-            m_hat = m
-            break
+
+    g_use: np.ndarray | None = None
+    if grid_pos is not None and grid_pos.size == raw.size:
+        g_cand = np.asarray(grid_pos, dtype=np.int64)[fin]
+        if g_cand.size == n and np.all(np.diff(g_cand) > 0) and np.any(np.diff(g_cand) > 1):
+            g_cand = g_cand - int(g_cand[0])
+            if int(g_cand[-1]) + 1 <= max(10 * n, 50_000):
+                g_use = g_cand
+
+    if g_use is not None:
+        n_grid = int(g_use[-1]) + 1
+        k_n = max(5, int(np.ceil(np.sqrt(np.log10(n)))))
+        m_max = min(n_grid - 1, max(int(np.ceil(np.sqrt(n_grid))) + k_n, n_grid // 5))
+        z = np.zeros(n_grid, dtype=float)
+        ind = np.zeros(n_grid, dtype=float)
+        z[g_use] = e
+        ind[g_use] = 1.0
+        spec_z = np.fft.rfft(z, 2 * n_grid)
+        spec_i = np.fft.rfft(ind, 2 * n_grid)
+        num_cov = np.fft.irfft(spec_z * np.conj(spec_z), 2 * n_grid)[: m_max + 1]
+        cnt_cov = np.fft.irfft(spec_i * np.conj(spec_i), 2 * n_grid)[: m_max + 1]
+        if num_cov[0] <= 0.0 or cnt_cov[0] <= 0.0:
+            return 1.0
+        acov = np.where(cnt_cov >= 5.0, num_cov / np.maximum(cnt_cov, 1.0), 0.0)
+        acov[0] = num_cov[0] / cnt_cov[0]
+        crit = 2.0 * np.sqrt(np.log10(n) / np.maximum(cnt_cov, float(max(n // 4, 1))))
+        rho = acov / acov[0]
+        m_hat = m_max - k_n
+        for m in range(0, m_max - k_n + 1):
+            if np.all(np.abs(rho[m + 1 : m + k_n + 1]) < crit[m + 1 : m + k_n + 1]):
+                m_hat = m
+                break
+    else:
+        k_n = max(5, int(np.ceil(np.sqrt(np.log10(n)))))
+        # The published search stops at sqrt(n) + K_N lags. That truncates the window
+        # of a strongly persistent series: about 60 instead of 120 at phi = 0.97. So
+        # the search runs to n / 5.
+        m_max = min(n - 1, max(int(np.ceil(np.sqrt(n))) + k_n, n // 5))
+        spec = np.fft.rfft(e, 2 * n)
+        acov = np.fft.irfft(spec * np.conj(spec), 2 * n)[: m_max + 1] / n
+        if acov[0] <= 0.0:
+            return 1.0
+        rho = acov / acov[0]
+        crit_s = 2.0 * np.sqrt(np.log10(n) / n)
+        m_hat = m_max - k_n
+        for m in range(0, m_max - k_n + 1):
+            if np.all(np.abs(rho[m + 1 : m + k_n + 1]) < crit_s):
+                m_hat = m
+                break
+
     big_m = int(min(max(1, 2 * m_hat), m_max))
     lags = np.arange(-big_m, big_m + 1)
     t = np.abs(lags) / big_m
@@ -698,9 +768,14 @@ def _default_block_length(n: int, med_days: float | None = None) -> int:
 
 
 def _ols_slope(x: np.ndarray, y: np.ndarray) -> float:
-    sx, sy = x.sum(), y.sum()
-    denom = x.size * float(np.dot(x, x)) - sx * sx
-    return float("nan") if denom == 0 else (x.size * float(np.dot(x, y)) - sx * sy) / denom
+    if x.size < 2:
+        return float("nan")
+    xc = x - float(np.mean(x))
+    yc = y - float(np.mean(y))
+    denom = float(np.dot(xc, xc))
+    var_x = float(np.var(x)) if x.size else 0.0
+    tol = max(1e-30, 1e-13 * x.size * var_x)
+    return float("nan") if denom <= tol else float(np.dot(xc, yc)) / denom
 
 
 def _block_indices(n: int, block_length: int, rng: np.random.Generator) -> np.ndarray:
@@ -782,6 +857,8 @@ def _block_bootstrap_slopes(
             dtype=np.float64,
         )
 
+    use_rust_ts = estimator == "theil-sen" and _auto_backend() == "rust"
+    stats_ts = require_scipy_stats() if estimator == "theil-sen" and not use_rust_ts else None
     slopes = np.empty(n_bootstrap)
     for b in range(n_bootstrap):
         idx = _block_indices(n, block_length, rng)
@@ -790,25 +867,49 @@ def _block_bootstrap_slopes(
             xb, yb = x, fit + resid[idx]
         else:
             xb, yb = x[idx], y[idx]
-        slopes[b] = (
-            float(require_scipy_stats().theilslopes(yb, xb)[0])
-            if estimator == "theil-sen"
-            else _ols_slope(xb, yb)
-        )
+        if estimator == "theil-sen":
+            if use_rust_ts:
+                slopes[b] = _theil_sen_rust(xb, yb)[0]
+            elif xb.size > _THEIL_SEN_LARGE:
+                slopes[b] = _theil_sen_large(xb, yb, stats_ts)[0]
+            else:
+                assert stats_ts is not None
+                slopes[b] = float(stats_ts.theilslopes(yb, xb)[0])
+        else:
+            slopes[b] = _ols_slope(xb, yb)
     return slopes
 
 
 def _prefix_sums(
     x: np.ndarray, y: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    zero = np.zeros(1)
+    if x.size > 0:
+        xc = np.asarray(x, dtype=float) - float(np.mean(x))
+        yc = np.asarray(y, dtype=float) - float(np.mean(y))
+    else:
+        xc = np.asarray(x, dtype=float)
+        yc = np.asarray(y, dtype=float)
+    zero = np.zeros(1, dtype=float)
     return (
-        np.concatenate([zero, np.cumsum(x)]),
-        np.concatenate([zero, np.cumsum(y)]),
-        np.concatenate([zero, np.cumsum(x * x)]),
-        np.concatenate([zero, np.cumsum(y * y)]),
-        np.concatenate([zero, np.cumsum(x * y)]),
+        np.concatenate([zero, np.cumsum(xc)]),
+        np.concatenate([zero, np.cumsum(yc)]),
+        np.concatenate([zero, np.cumsum(xc * xc)]),
+        np.concatenate([zero, np.cumsum(yc * yc)]),
+        np.concatenate([zero, np.cumsum(xc * yc)]),
     )
+
+
+def _sxx_tol(pre: tuple[np.ndarray, ...], m: int | np.ndarray) -> float | np.ndarray:
+    Sxx = pre[2]
+    n_tot = max(1, int(Sxx.size) - 1)
+    var_x = float(Sxx[-1]) / float(n_tot) if Sxx.size > 1 else 0.0
+    return np.maximum(1e-30, 1e-13 * m * var_x)
+
+
+def _sse_floor(pre: tuple[np.ndarray, ...]) -> float:
+    Syy = pre[3]
+    syy_tot = float(Syy[-1]) if Syy.size > 1 else 0.0
+    return max(1e-300, 1e-15 * syy_tot) if syy_tot > 0.0 else 1e-300
 
 
 def _segment_sse(pre: tuple[np.ndarray, ...], i: int, j: int) -> float:
@@ -825,7 +926,8 @@ def _segment_sse(pre: tuple[np.ndarray, ...], i: int, j: int) -> float:
     )
     sxx_c = sxx - sx * sx / m
     syy_c = syy - sy * sy / m
-    if sxx_c <= 1e-12:
+    tol = float(_sxx_tol(pre, m))
+    if sxx_c <= tol:
         return float(max(0.0, syy_c))
     sxy_c = sxy - sx * sy / m
     return float(max(0.0, syy_c - sxy_c * sxy_c / sxx_c))
@@ -840,9 +942,10 @@ def _sse_slices(
     sxx_c = (Sxx[hi] - Sxx[lo]) - sx * sx / m
     syy_c = (Syy[hi] - Syy[lo]) - sy * sy / m
     sxy_c = (Sxy[hi] - Sxy[lo]) - sx * sy / m
+    tol = _sxx_tol(pre, m)
     with np.errstate(invalid="ignore", divide="ignore"):
         sse = np.where(
-            sxx_c > 1e-12, syy_c - sxy_c * sxy_c / np.where(sxx_c > 1e-12, sxx_c, 1.0), syy_c
+            sxx_c > tol, syy_c - sxy_c * sxy_c / np.where(sxx_c > tol, sxx_c, 1.0), syy_c
         )
     return np.clip(sse, 0.0, None)
 
@@ -851,10 +954,9 @@ def _segment_sse_range(pre: tuple[np.ndarray, ...], i: int, j: int, c: np.ndarra
     return _sse_slices(pre, i, c) + _sse_slices(pre, c, j)
 
 
-def _bic(sse: float, n: int, n_segments: int) -> float:
-    return (
-        float("-inf") if sse <= 0.0 else float(n * np.log(sse / n) + 3.0 * n_segments * np.log(n))
-    )
+def _bic(sse: float, n: int, n_segments: int, floor: float = 1e-300) -> float:
+    sse_eff = max(float(sse), max(floor, 1e-300))
+    return float(n * np.log(sse_eff / n) + 3.0 * n_segments * np.log(n))
 
 
 def _scan_split(
@@ -873,32 +975,96 @@ def _scan_split(
 def _greedy_segments(
     x: np.ndarray, y: np.ndarray, max_segments: int, min_segment: int
 ) -> tuple[list[tuple[int, int]], float, int, tuple[int, float] | None]:
+    """Global BIC-optimal piecewise linear segmentation via dynamic programming."""
     n = x.size
     pre = _prefix_sums(x, y)
-    total, segs, first_candidate, k = _segment_sse(pre, 0, n), [(0, n)], None, 1
-    while k < max_segments:
-        best_gain: float | None = None
-        best_cut: tuple[int, int, int] | None = None
-        bic_now = _bic(total, n, k)
-        for i, j in segs:
-            c, now, after = _scan_split(pre, i, j, min_segment)
-            if c is None:
-                continue
-            if k == 1 and i == 0:
-                first_candidate = (c, 100.0 * (now - after) / now) if now > 0 else (c, 0.0)
-            gain = now - after
-            if not np.isfinite(gain) or gain <= 0.0 or _bic(total - gain, n, k + 1) >= bic_now:
-                continue
-            if best_gain is None or gain > best_gain:
-                best_gain, best_cut = gain, (i, j, c)
-        if best_cut is None or best_gain is None:
+    floor = _sse_floor(pre)
+    sse_1 = _segment_sse(pre, 0, n)
+    bic_1 = _bic(sse_1, n, 1, floor)
+    c_best, _, sse_2 = _scan_split(pre, 0, n, min_segment)
+    if c_best is None:
+        return [(0, n)], sse_1, 1, None
+    pct_1 = 100.0 * max(0.0, sse_1 - sse_2) / sse_1 if sse_1 > floor else 0.0
+    first_candidate: tuple[int, float] | None = (c_best, pct_1)
+
+    best_k = 1
+    best_sse = sse_1
+    best_bic = bic_1
+    best_segs: list[tuple[int, int]] = [(0, n)]
+    if sse_1 - sse_2 > floor:
+        bic_2 = _bic(sse_2, n, 2, floor)
+        if bic_2 < best_bic:
+            best_k, best_sse, best_bic = 2, sse_2, bic_2
+            best_segs = [(0, c_best), (c_best, n)]
+
+    if max_segments <= 2 or n < 3 * min_segment:
+        return best_segs, best_sse, best_k, first_candidate
+
+    stride = 1 if n <= 600 else max(1, n // 400)
+    if stride == 1:
+        nodes = np.arange(0, n + 1, dtype=np.int64)
+    else:
+        inner = np.arange(min_segment, n - min_segment + 1, stride, dtype=np.int64)
+        nodes = np.unique(
+            np.concatenate([np.array([0], dtype=np.int64), inner, np.array([n], dtype=np.int64)])
+        )
+    m_nodes = nodes.size
+    seg_sse = np.full((m_nodes, m_nodes), np.inf, dtype=float)
+    for ui in range(m_nodes - 1):
+        i_pos = int(nodes[ui])
+        valid = nodes[ui + 1 :] - i_pos >= min_segment
+        if not np.any(valid):
             break
-        i, j, c = best_cut
-        segs = [seg for seg in segs if seg != (i, j)] + [(i, c), (c, j)]
-        total -= best_gain
-        k += 1
-    segs.sort()
-    return segs, total, k, first_candidate
+        ujs = np.arange(ui + 1, m_nodes)[valid]
+        seg_sse[ui, ujs] = _sse_slices(pre, i_pos, nodes[ujs])
+
+    dp = np.full((max_segments + 1, m_nodes), np.inf, dtype=float)
+    parent = np.full((max_segments + 1, m_nodes), -1, dtype=np.int64)
+    dp[1, :] = seg_sse[0, :]
+    parent[1, :] = 0
+    for k_seg in range(2, max_segments + 1):
+        for uj in range(k_seg, m_nodes):
+            if int(nodes[uj]) < k_seg * min_segment:
+                continue
+            cand = dp[k_seg - 1, 1:uj] + seg_sse[1:uj, uj]
+            rel = int(np.argmin(cand))
+            if np.isfinite(cand[rel]):
+                dp[k_seg, uj] = float(cand[rel])
+                parent[k_seg, uj] = 1 + rel
+
+    for k_seg in range(3, max_segments + 1):
+        sse_k = float(dp[k_seg, m_nodes - 1])
+        if not np.isfinite(sse_k):
+            continue
+        cuts_rev = [n]
+        cur = m_nodes - 1
+        ok = True
+        for kk in range(k_seg, 1, -1):
+            prev = int(parent[kk, cur])
+            if prev <= 0:
+                ok = False
+                break
+            cuts_rev.append(int(nodes[prev]))
+            cur = prev
+        if not ok:
+            continue
+        cuts = [0, *reversed(cuts_rev)]
+        if stride > 1:
+            for _ in range(2):
+                for r in range(1, k_seg):
+                    lo_r = max(cuts[r - 1] + min_segment, cuts[r] - 2 * stride)
+                    hi_r = min(cuts[r + 1] - min_segment, cuts[r] + 2 * stride)
+                    if hi_r >= lo_r:
+                        c_cand = np.arange(lo_r, hi_r + 1)
+                        loc = _segment_sse_range(pre, cuts[r - 1], cuts[r + 1], c_cand)
+                        cuts[r] = int(c_cand[int(np.argmin(loc))])
+            sse_k = float(sum(_segment_sse(pre, cuts[r], cuts[r + 1]) for r in range(k_seg)))
+        bic_k = _bic(sse_k, n, k_seg, floor)
+        if sse_1 - sse_k > floor and bic_k < best_bic:
+            best_k, best_sse, best_bic = k_seg, sse_k, bic_k
+            best_segs = [(cuts[r], cuts[r + 1]) for r in range(k_seg)]
+
+    return best_segs, best_sse, best_k, first_candidate
 
 
 _ANNUAL_DAYS = 365.25
@@ -969,19 +1135,66 @@ def _break_cycle(
 def _break_search_p(
     x: np.ndarray,
     y: np.ndarray,
+    segs: list[tuple[int, int]],
     max_segments: int,
     min_segment: int,
     improvement_obs: float,
     block_length: int,
     n_bootstrap: int,
     seed: int,
+    extra_df: int = 0,
 ) -> float:
+    """Shaman-Stine bias-corrected AR(1)-sieve moving-block bootstrap on fixed ordered time."""
+    from scipy.signal import lfilter
+
     n, rng, ge = x.size, np.random.default_rng(seed), 0
+    k_fit = max(len(segs), 2)
+    e_seg = np.empty(n, dtype=float)
+    num_ac = 0.0
+    den_ac = 0.0
+    for i0, j0 in segs:
+        xc_s = x[i0:j0] - float(np.mean(x[i0:j0]))
+        yc_s = y[i0:j0] - float(np.mean(y[i0:j0]))
+        sxx_s = float(np.dot(xc_s, xc_s))
+        b_s = float(np.dot(xc_s, yc_s) / sxx_s) if sxx_s > 0.0 else 0.0
+        r_s = yc_s - b_s * xc_s
+        e_seg[i0:j0] = r_s
+        if j0 - i0 >= 2:
+            num_ac += float(np.dot(r_s[1:], r_s[:-1]))
+            den_ac += float(np.dot(r_s[:-1], r_s[:-1]))
+    if den_ac <= 1e-30:
+        return 1.0 / float(1 + n_bootstrap)
+
+    phi_raw = num_ac / den_ac
+    m_eff = float(n) / (1.5 * float(k_fit) + 0.5 * float(extra_df))
+    phi_bc = (m_eff * phi_raw + 1.0) / max(m_eff - 3.0, 1.0) if m_eff > 6.0 else phi_raw
+    if phi_bc > 0.0:
+        phi_max = 0.0 if block_length <= 1 else max(0.0, 1.0 - 2.0 / float(block_length))
+        phi_hat = float(np.clip(min(max(phi_raw, phi_bc), phi_max), -0.99, 0.99))
+    else:
+        phi_hat = float(np.clip(phi_bc, -0.99, 0.0))
+
+    stat_scale = float(np.sqrt(max(1.0 - phi_hat * phi_hat, 1e-4)))
+    innov = np.empty(n, dtype=float)
+    for i0, j0 in segs:
+        r_s = e_seg[i0:j0]
+        innov[i0] = r_s[0] * stat_scale
+        if j0 - i0 >= 2:
+            innov[i0 + 1 : j0] = r_s[1:] - phi_hat * r_s[:-1]
+    innov -= float(np.mean(innov))
+    dof_used = min(n // 2, 3 * k_fit + int(extra_df))
+    innov *= float(np.sqrt(float(n) / float(max(1, n - dof_used))))
+
+    bl_in = max(1, block_length // 4)
+    a_filt = np.array([1.0, -phi_hat], dtype=float)
+    b_filt = np.array([1.0], dtype=float)
     for _ in range(n_bootstrap):
-        idx = _block_indices(n, block_length, rng)
-        xb, yb = x[idx], y[idx]
-        sse_single_rep = _segment_sse(_prefix_sums(xb, yb), 0, n)
-        _, sse_best_rep, _, _ = _greedy_segments(xb, yb, max_segments, min_segment)
+        idx = _block_indices(n, bl_in, rng)
+        w = innov[idx].copy()
+        w[0] /= stat_scale
+        yb = np.asarray(lfilter(b_filt, a_filt, w), dtype=float)
+        sse_single_rep = _segment_sse(_prefix_sums(x, yb), 0, n)
+        _, sse_best_rep, _, _ = _greedy_segments(x, yb, max_segments, min_segment)
         if sse_single_rep - sse_best_rep >= improvement_obs - 1e-9:
             ge += 1
     return (1 + ge) / (1 + n_bootstrap)
@@ -1049,13 +1262,15 @@ def detect_trend_breaks(
             f"min_segment={min_seg} leaves no room for two segments ({2 * min_seg} > {n} observed values)."
         )
 
-    xtime, y = _time_grid(s, x, positional), x.to_numpy()
+    xtime, y = _time_grid(s, x, positional), x.to_numpy(dtype=float)
     cycle, cycle_label = _break_cycle(s, x, xtime, seasonal_period)
     if cycle is not None:
         y = _remove_cycle(np.asarray(y, dtype=float), np.asarray(xtime, dtype=float), cycle)
     # The single-regime slope is reported on the series the search saw.
     s_fit = pd.Series(y, index=x.index, name=s.name) if cycle is not None else s
-    sse_single = _segment_sse(_prefix_sums(xtime, y), 0, n)
+    pre_obs = _prefix_sums(xtime, y)
+    floor_obs = _sse_floor(pre_obs)
+    sse_single = _segment_sse(pre_obs, 0, n)
     segs, sse_final, k, first_candidate = _greedy_segments(xtime, y, int(max_segments), min_seg)
     result = TrendBreaks(
         name=name or (str(s.name) if s.name is not None else "series"),
@@ -1071,8 +1286,8 @@ def detect_trend_breaks(
         sse_single=sse_single,
         sse_segmented=sse_final,
         improvement_pct=0.0 if sse_single <= 0 else 100.0 * (1.0 - sse_final / sse_single),
-        bic_single=_bic(sse_single, n, 1),
-        bic_segmented=_bic(sse_final, n, k),
+        bic_single=_bic(sse_single, n, 1, floor_obs),
+        bic_segmented=_bic(sse_final, n, k, floor_obs),
         alpha=float(alpha),
         max_segments=int(max_segments),
         min_segment=min_seg,
@@ -1109,25 +1324,33 @@ def detect_trend_breaks(
     # found 88% of the time, against 90% before). They cut the false-break rate
     # to 7% at 8.6 days and 18% at 33 days; at that persistence the test is still
     # liberal.
+    finite_mask = np.isfinite(s.to_numpy(dtype=float))
+    grid_pos = _grid_positions(s)[finite_mask]
     bl_rule = _default_block_length(n, med_days=_median_index_days(s, is_dt=not positional))
     if block_length is None:
         xt, yv = np.asarray(xtime, dtype=float), np.asarray(y, dtype=float)
         resid = np.empty_like(yv)
         for i, j in segs:
-            a_ols, b_ols = np.polyfit(xt[i:j], yv[i:j], 1)
-            resid[i:j] = yv[i:j] - (a_ols * xt[i:j] + b_ols)
-        pw_len = _politis_white_block_length(resid)
+            xc_s = xt[i:j] - float(np.mean(xt[i:j]))
+            yc_s = yv[i:j] - float(np.mean(yv[i:j]))
+            sxx_s = float(np.dot(xc_s, xc_s))
+            a_ols = float(np.dot(xc_s, yc_s) / sxx_s) if sxx_s > 0.0 else 0.0
+            resid[i:j] = yc_s - a_ols * xc_s
+        pw_len = _politis_white_block_length(resid, grid_pos=grid_pos)
         bl_auto = max(bl_rule, int(np.ceil(pw_len))) if np.isfinite(pw_len) else bl_rule
     bl = max(1, min(int(block_length) if block_length is not None else bl_auto, n // 3))
+    extra_df = max(0, int(cycle.shape[1]) - 1) if cycle is not None else 0
     p = _break_search_p(
         xtime,
         y,
+        segs,
         int(max_segments),
         min_seg,
         sse_single - sse_final,
         bl,
         int(n_bootstrap),
         int(seed),
+        extra_df=extra_df,
     )
     result.block_length, result.n_bootstrap, result.p_value, result.significant = (
         bl,
@@ -1158,6 +1381,7 @@ def detect_trend_breaks(
         return result
 
     result.n_segments = k
+    result.best_break = x.index[segs[1][0]]
     result.starts = [x.index[i] for i, _ in segs]
     result.ends = [x.index[j - 1] for _, j in segs]
     result.segments = [_segment_theil_sen(xtime, y, i, j, positional=positional) for i, j in segs]
@@ -1198,17 +1422,19 @@ def trend(
         backend=_auto_backend(),
         seasonal_period=test.n_periods if test.seasonal else None,
     )
-    xtime, y = _time_grid(s, x, positional), x.to_numpy()
+    finite_mask = np.isfinite(s.to_numpy(dtype=float))
+    grid_pos = _grid_positions(s)[finite_mask]
+    xtime, y = _time_grid(s, x, positional), x.to_numpy(dtype=float)
     deseasonalised = False
     if test.seasonal and test.n_periods is not None and np.isfinite(slope.slope):
         # Under the seasonal model y = a + b t + s(slot) + e the AR(1) check and the
         # bootstrap are about e. Left in, a smooth cycle reads as strong lag-1
         # autocorrelation (it fired on every iid record) and inflates the replicate
         # slopes' spread (4x on a monthly cycle), so the "corrected" p lost its power.
-        slot = (_grid_positions(s) % test.n_periods)[np.isfinite(s.to_numpy(dtype=float))]
+        slot = grid_pos % test.n_periods
         y = _remove_slot_means(y, xtime, slot, slope.slope)
         deseasonalised = True
-    acf1, acf_p = _ar1_residuals_acf(y, xtime)
+    acf1, acf_p = _ar1_residuals_acf(y, xtime, grid_pos=grid_pos)
     autocorrelated = bool(np.isfinite(acf_p) and acf_p < test_alpha)
     result = TrendResult(
         name=name or (str(s.name) if s.name is not None else "series"),
@@ -1240,9 +1466,10 @@ def trend(
         raise DataError(
             f"replicate_estimator must be 'ols' or 'theil-sen', got {replicate_estimator!r}."
         )
-    if estimator == "theil-sen" and x.size > 5_000:
+    ts_max_n = 25_000 if _auto_backend() == "rust" else 5_000
+    if estimator == "theil-sen" and x.size > ts_max_n:
         raise DataError(
-            f"a Theil-Sen replicate on {x.size:,} points is O(n^2); aggregate or use replicate_estimator='ols'."
+            f"a Theil-Sen replicate on {x.size:,} points exceeds the {ts_max_n:,}-point cap; aggregate or use replicate_estimator='ols'."
         )
 
     if not autocorrelated and scheme == "moving":
@@ -1251,6 +1478,18 @@ def trend(
         )
         return result
 
+    y_boot = y
+    huber_bounded = False
+    if estimator == "ols" and np.isfinite(slope.slope):
+        r_ts = y - slope.slope * xtime
+        med_r = float(np.median(r_ts))
+        dev_r = r_ts - med_r
+        mad_sigma = 1.4826 * float(np.median(np.abs(dev_r)))
+        if mad_sigma > 0.0 and float(np.max(np.abs(dev_r))) > 6.0 * mad_sigma:
+            cap = 4.5 * mad_sigma
+            y_boot = med_r + slope.slope * xtime + np.clip(dev_r, -cap, cap)
+            huber_bounded = True
+
     # The block has to outlast the residuals' dependence. The rule in n alone keeps
     # 31 days on a three-year daily record whatever the persistence: at a 33-day
     # correlation time its 95% interval covered 70%. The Politis-White length
@@ -1258,9 +1497,12 @@ def trend(
     bl_rule = _default_block_length(x.size, med_days=_median_index_days(x, is_dt=not positional))
     pw_len = float("nan")
     if block_length is None:
-        xt, yv = np.asarray(xtime, dtype=float), np.asarray(y, dtype=float)
-        a_ols, b_ols = np.polyfit(xt, yv, 1)
-        pw_len = _politis_white_block_length(yv - (a_ols * xt + b_ols))
+        xt, yv = np.asarray(xtime, dtype=float), np.asarray(y_boot, dtype=float)
+        xc_t = xt - float(np.mean(xt))
+        yc_t = yv - float(np.mean(yv))
+        sxx_t = float(np.dot(xc_t, xc_t))
+        a_ols = float(np.dot(xc_t, yc_t) / sxx_t) if sxx_t > 0.0 else 0.0
+        pw_len = _politis_white_block_length(yc_t - a_ols * xc_t, grid_pos=grid_pos)
         bl_auto = max(bl_rule, int(np.ceil(pw_len))) if np.isfinite(pw_len) else bl_rule
     bl = max(
         1,
@@ -1268,7 +1510,7 @@ def trend(
     )
     boots = _block_bootstrap_slopes(
         xtime,
-        y,
+        y_boot,
         block_length=bl,
         n_bootstrap=int(n_bootstrap),
         seed=int(seed),
@@ -1300,6 +1542,11 @@ def trend(
         if autocorrelated
         else f"AR(1) residual autocorrelation {acf1:.2f} (p={acf_p:.2g}) not significant; residual block bootstrap requested: "
     )
+    if huber_bounded:
+        result.notes.append(
+            "Gross residual spikes (> 6 MAD from the Theil-Sen line) were Huber-bounded at 4.5 MAD "
+            "for the OLS bootstrap surrogate so the interval stays aligned with the robust slope."
+        )
     result.notes.append(
         prefix
         + f"{scheme} block bootstrap (length {bl}"

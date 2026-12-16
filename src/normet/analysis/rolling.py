@@ -20,7 +20,7 @@ from ..utils._config import DEFAULT_SEED, resolve_config, resolve_workers
 from ..utils.features import extract_features
 from ..utils.logging import _progress_str, get_logger
 from ..utils.prepare import add_date_variables, log1p_target, process_date
-from .normalise import _check_world_model_selection, _is_time_feature, normalise
+from .normalise import _check_world_model_selection, _geom_back, _is_time_feature, normalise
 
 log = get_logger(__name__)
 _WINDOW_COLUMN = re.compile(r"window_\d+")
@@ -77,12 +77,16 @@ def _resolve_rolling_config(config: RollingConfig | None = None, **kwargs: Any) 
 def _window_schedule(
     dates: pd.Series, window_days: int, rolling_every: int
 ) -> tuple[pd.Series, pd.DatetimeIndex]:
+    if int(window_days) < 1:
+        raise ValueError(f"`window_days` must be >= 1, got {window_days}.")
+    if int(rolling_every) < 1:
+        raise ValueError(f"`rolling_every` must be >= 1, got {rolling_every}.")
     d_floor = dates.dt.floor("D")
     min_day, max_day = d_floor.min(), d_floor.max()
-    last_start = max_day - pd.Timedelta(days=window_days - 1)
+    last_start = max_day - pd.Timedelta(days=int(window_days) - 1)
     if last_start < min_day:
         raise ValueError("Window is larger than the entire time span of `df`.")
-    return d_floor, pd.date_range(min_day, last_start, freq=f"{rolling_every}D")
+    return d_floor, pd.date_range(min_day, last_start, freq=f"{int(rolling_every)}D")
 
 
 def _finalize_rolling(
@@ -154,6 +158,8 @@ def rolling(
         raise ValueError("`df` must be provided.")
     if _cfg.target is None:
         raise ValueError("`target` (target column name) must be provided.")
+    if int(_cfg.min_pool_rows) < 2:
+        raise ValueError(f"`min_pool_rows` must be >= 2, got {_cfg.min_pool_rows}.")
     if "date" not in df.columns:
         df = process_date(df)
     df = df[df["date"].notna()].sort_values("date").reset_index(drop=True)
@@ -167,6 +173,9 @@ def rolling(
             raise ConfigError(
                 "rolling is not available for the chronos backend: it normalises each window with a fitted model's response to the calendar variables, which Chronos reads off the target's own history instead. Use flaml or lightgbm."
             )
+
+    pre_logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
+    input_is_prelogged = bool(_cfg.log_transform and str(_cfg.target) in pre_logged_cols)
 
     df_work = df.copy()
     if _cfg.target != "value":
@@ -187,12 +196,23 @@ def rolling(
                 )
 
     result = df_work.set_index("date")[["value"]].rename(columns={"value": "observed"})
+    if input_is_prelogged:
+        result["observed"] = np.expm1(result["observed"].to_numpy(dtype=float))
 
     from ..world_model.latent_wm import SeparableWorldModel, WorldModelConfig, fit_world_model
 
     if isinstance(model, SeparableWorldModel) or (
         model is None and str(_cfg.backend).strip().lower() == "world_model"
     ):
+        if input_is_prelogged:
+            # SeparableWorldModel always models physical-scale concentrations directly.
+            df_work["value"] = np.expm1(df_work["value"].to_numpy(dtype=float))
+            if "_normet_log1p_cols" in df_work.attrs:
+                df_work.attrs["_normet_log1p_cols"] = tuple(
+                    c
+                    for c in df_work.attrs["_normet_log1p_cols"]
+                    if c not in ("value", str(_cfg.target))
+                )
         if not pd.api.types.is_datetime64_any_dtype(df_work["date"]):
             df_work = (
                 df_work.assign(date=pd.to_datetime(df_work["date"]))
@@ -250,6 +270,8 @@ def rolling(
                 result[name] = win_wm.normalise(
                     dfa_idx, paired=bool(_cfg.paired), method="exact"
                 ).df["normalised"]
+            except (TypeError, ConfigError):
+                raise
             except Exception as e:
                 log.warning(
                     "%s: error in %s [%s..%s]: %s",
@@ -261,7 +283,7 @@ def rolling(
                 )
         return _finalize_rolling(result, small_pools, total, _cfg)
 
-    if _cfg.log_transform:
+    if _cfg.log_transform and not input_is_prelogged:
         df_work = log1p_target(df_work, "value")
     if model is None:
         if not _cfg.covariates:
@@ -303,6 +325,7 @@ def rolling(
     if (
         not _cfg.refit_per_window
         and not is_log_arith
+        and _cfg.sampling == "iid"
         and not _cfg.stratify_by
         and _cfg.conditional_k is None
         and _cfg.conditional_on is None
@@ -348,7 +371,7 @@ def rolling(
                 )
                 if mat is not None:
                     if is_log_geom:
-                        mat = np.expm1(mat)
+                        mat = _geom_back(mat)
                     win_data: dict[str, np.ndarray] = {}
                     for w_i, (lo, hi, name) in enumerate(
                         zip(win_starts, win_ends, win_names, strict=True)
@@ -420,6 +443,8 @@ def rolling(
             result[name] = df_norm[
                 "paired" if (_cfg.paired and "paired" in df_norm.columns) else "normalised"
             ]
+        except (TypeError, ConfigError):
+            raise
         except Exception as e:
             log.warning(
                 "%s: error in %s [%s..%s]: %s",
