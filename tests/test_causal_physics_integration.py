@@ -204,3 +204,45 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
         med_mod.audit_thermal_mediation = original
     assert diag_fail.thermal_mediation is None
     assert diag_fail.audit_status["mediation"] == "failed: synthetic audit failure"
+
+
+def test_workflow_step1_add_met_physics_features_does_not_sabotage_diagnose_trap1() -> None:
+    """CP1 workflow regression: Step 1 `hdd`/`cdd` features and all-NaN columns do not break `diagnose_normalisation`."""
+    import warnings as py_warnings
+
+    rng = np.random.default_rng(10)
+    n = 365 * 2
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    doy = dates.dayofyear.to_numpy(dtype=float)
+    t2m = 14.0 - 12.0 * np.cos(2.0 * np.pi * (doy - 15.0) / 365.25) + rng.normal(0.0, 3.2, n)
+    ws = np.clip(3.2 + 0.04 * (t2m - 14.0) + rng.normal(0.0, 1.1, n), 0.5, 12.0)
+    blh = np.clip(520.0 + 14.0 * (t2m - 14.0) + rng.normal(0.0, 140.0, n), 120.0, 1800.0)
+    vent = ws * blh
+    hdd18 = np.maximum(0.0, 18.0 - t2m)
+    conc = np.maximum(
+        0.5,
+        6.0
+        + (30.0 + 2.2 * hdd18) * (float(np.median(vent)) / vent)
+        + 0.2 * (t2m - 14.0)
+        + rng.normal(0.0, 1.5, n),
+    )
+    df_raw = pd.DataFrame(
+        {"date": dates, "value": conc, "t2m": t2m, "ws": ws, "blh": blh, "all_nan_col": np.nan}
+    )
+    df_step1 = nm.add_met_physics_features(df_raw, include_stability=True, heating_base_c=18.0)
+    df_norm = pd.DataFrame({"date": dates, "observed": conc, "normalised": conc})
+    met_cols = [c for c in df_step1.columns if c not in {"date", "value"}]
+
+    with py_warnings.catch_warnings(record=True) as caught:
+        py_warnings.simplefilter("always", RuntimeWarning)
+        diag = nm.diagnose_normalisation(
+            df_norm,
+            df_step1,
+            met_cols=met_cols,
+            nonlinear_wrf=False,
+            audit_eiv=False,
+        )
+    runtime_msgs = [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert not any("empty slice" in m or "Degrees of freedom" in m for m in runtime_msgs)
+    assert diag.thermal_mediation is not None
+    assert diag.thermal_mediation["over_adjustment_risk"] in ("moderate", "high")

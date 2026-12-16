@@ -82,25 +82,42 @@ def support_audit(
         cell_total += len(ok)
 
     extrap_rate, knn_thresh = 0.0, float("nan")
-    if n_pool >= 2:
+    knn_cols = [
+        c
+        for c in use_cols
+        if np.any(np.isfinite(pd.to_numeric(pool[c], errors="coerce").to_numpy(dtype=float)))
+    ]
+    if n_pool >= 2 and knn_cols:
         from scipy.spatial import cKDTree
 
-        x_pool = pool[use_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-        x_tgt = df[use_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+        x_pool = pool[knn_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+        x_tgt = df[knn_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
         mu = np.where(np.isfinite(m := np.nanmean(x_pool, axis=0)), m, 0.0)
         sd = np.where(np.isfinite(s := np.nanstd(x_pool, axis=0)) & (s > 1e-12), s, 1.0)
-        z_pool = np.where(np.isfinite(x_pool), (x_pool - mu) / sd, 0.0)
-        z_tgt = np.where(np.isfinite(x_tgt), (x_tgt - mu) / sd, 0.0)
-        k_eff = min(max(1, int(k)), n_pool - 1)
+        z_pool_all = np.where(np.isfinite(x_pool), (x_pool - mu) / sd, 0.0)
+        pool_fin_rows = np.all(np.isfinite(x_pool), axis=1)
+        z_pool = z_pool_all[pool_fin_rows] if int(pool_fin_rows.sum()) >= 2 else z_pool_all
+        k_eff = min(max(1, int(k)), len(z_pool) - 1)
         tree = cKDTree(z_pool)
         pool_k = np.asarray(tree.query(z_pool, k=k_eff + 1)[0], dtype=float).reshape(
-            n_pool, k_eff + 1
+            len(z_pool), k_eff + 1
         )[:, -1]
         knn_thresh = float(np.quantile(pool_k, float(quantile)))
-        tgt_k = np.asarray(tree.query(z_tgt, k=k_eff)[0], dtype=float).reshape(n_target, k_eff)[
-            :, -1
-        ]
-        extrap_rate = float(np.mean(tgt_k > knn_thresh))
+
+        tgt_fin_rows = np.all(np.isfinite(x_tgt), axis=1)
+        tgt_extrap = np.ones(n_target, dtype=bool)
+        if np.any(tgt_fin_rows):
+            z_tgt_fin = (x_tgt[tgt_fin_rows] - mu) / sd
+            k_q = min(len(z_pool), k_eff + 1)
+            dists = np.asarray(tree.query(z_tgt_fin, k=k_q)[0], dtype=float).reshape(
+                len(z_tgt_fin), k_q
+            )
+            if k_q == k_eff + 1:
+                tgt_k_fin = np.where(dists[:, 0] <= 1e-12, dists[:, k_eff], dists[:, k_eff - 1])
+            else:
+                tgt_k_fin = dists[:, -1]
+            tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh
+        extrap_rate = float(np.mean(tgt_extrap))
 
     return {
         "support_fraction": float((inside_total / cell_total) if cell_total else 1.0),
@@ -263,7 +280,7 @@ def _interaction_rho_lower_bound(
         return 0.0, 0.0
     sigma_hat = np.sqrt(np.maximum(best_v[mask], 0.0))
     return float(
-        np.clip(2.0 * np.var(sigma_hat) / max(float(np.mean(r[mask] ** 2)), 1e-12), 0.0, 2.0)
+        np.clip(2.0 * np.var(sigma_hat) / max(float(np.mean(r[mask] ** 2)), 1e-12), 0.0, 1.0)
     ), float(best_r2)
 
 
@@ -317,7 +334,7 @@ def _interaction_w2_lower_bound(
 
     rng = np.random.default_rng(seed)
     w2_null = sum(_grouped_w2(rng.permutation(rv_c)) for _ in range(8)) / 8.0
-    return float(np.clip(2.0 * max(0.0, _grouped_w2(rv_c) - w2_null) / denom, 0.0, 2.0))
+    return float(np.clip(2.0 * max(0.0, _grouped_w2(rv_c) - w2_null) / denom, 0.0, 1.0))
 
 
 def _block_bootstrap_rc_upper(
@@ -412,8 +429,24 @@ def counterfactual_separability_audit(
         }
 
     yo, yf, Xm = y_o[ok], y_f[ok], X_arr[ok]
-    if folds is not None and bool(np.all(ok)):
-        use_folds = list(folds)
+    use_folds: list[tuple[np.ndarray, np.ndarray]]
+    if folds is not None:
+        if bool(np.all(ok)):
+            use_folds = list(folds)
+        else:
+            remap = np.full(len(ok), -1, dtype=np.int64)
+            remap[np.flatnonzero(ok)] = np.arange(n_ok, dtype=np.int64)
+            remapped: list[tuple[np.ndarray, np.ndarray]] = []
+            for tr_i, te_i in folds:
+                tr_arr = np.asarray(tr_i, dtype=np.int64)
+                te_arr = np.asarray(te_i, dtype=np.int64)
+                tr_arr = tr_arr[(tr_arr >= 0) & (tr_arr < len(ok))]
+                te_arr = te_arr[(te_arr >= 0) & (te_arr < len(ok))]
+                tr_m, te_m = remap[tr_arr], remap[te_arr]
+                tr_m, te_m = tr_m[tr_m >= 0], te_m[te_m >= 0]
+                if tr_m.size >= 3 and te_m.size >= 1:
+                    remapped.append((tr_m, te_m))
+            use_folds = remapped or [(np.arange(n_ok), np.arange(n_ok))]
     elif n_ok >= 15:
         edges = np.linspace(0, n_ok, min(3, n_ok // 5) + 1, dtype=int)
         all_idx = np.arange(n_ok)
@@ -629,7 +662,7 @@ class NormalisationDiagnostics:
             return f"{100 * v:.1f}%" if v is not None and np.isfinite(v) else "n/a"
 
         lines = [
-            f"NormalisationDiagnostics: WRF(lin)={100 * self.wrf_linear:.1f}%, WRF(nl)={_pct(self.wrf_nonlinear)}",
+            f"NormalisationDiagnostics: WRF(lin)={_pct(self.wrf_linear)}, WRF(nl)={_pct(self.wrf_nonlinear)}",
             f"  support={_pct(self.support_fraction)}, extrapolation_rate={_pct(self.extrapolation_rate)}, overcorrection_flags={self.overcorrection_flags or 'none'}",
         ]
         parts = []
@@ -655,6 +688,9 @@ def diagnose_normalisation(
     observed_col: str = "observed",
     resample_df: pd.DataFrame | None = None,
     model: object | None = None,
+    log_transform: bool | str = "auto",
+    back_transform: str = "arithmetic",
+    smearing_factor: float | None = None,
     nonlinear_wrf: bool = True,
     audit_mediation: bool = True,
     audit_eiv: bool = True,
@@ -666,6 +702,13 @@ def diagnose_normalisation(
 
     from ..utils.cv import blocked_time_cv
 
+    if not isinstance(log_transform, bool) and log_transform != "auto":
+        raise ValueError(f"`log_transform` must be bool or 'auto', got {log_transform!r}.")
+    if back_transform not in ("arithmetic", "smearing", "geometric"):
+        raise ValueError(
+            f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
+        )
+    df_met_logged_cols = set(df_met.attrs.get("_normet_log1p_cols", ()))
     norm_idx, met_idx = _align_by_date(df_norm), _align_by_date(df_met)
     for req_col in (normalised_col, observed_col):
         if req_col not in norm_idx.columns:
@@ -817,9 +860,42 @@ def diagnose_normalisation(
     elif model is not None:
         try:
             from ..model.predict import ml_predict
+            from ..utils.prepare import compute_duan_smearing
 
-            cand_f = ml_predict(model, met_al, num_threads=1)
+            cand_f = np.asarray(ml_predict(model, met_al, num_threads=1), dtype=float)
             if len(cand_f) == len(y_obs):
+                fin_cf = np.isfinite(cand_f) & np.isfinite(y_obs)
+                need_expm1 = False
+                if isinstance(log_transform, bool):
+                    need_expm1 = log_transform
+                elif int(fin_cf.sum()) >= 5 and bool(np.all(y_obs[fin_cf] >= -1e-9)):
+                    yo_f, cf_f = np.maximum(y_obs[fin_cf], 0.0), cand_f[fin_cf]
+                    if bool(np.all(cf_f < 25.0)):
+                        mse_phys = float(np.mean((cf_f - yo_f) ** 2))
+                        mse_log = float(np.mean((cf_f - np.log1p(yo_f)) ** 2))
+                        if (
+                            df_met_logged_cols
+                            and float(np.median(yo_f)) > float(np.median(cf_f)) + 1.0
+                        ):
+                            need_expm1 = mse_log * 10.0 < mse_phys
+                        elif float(np.median(yo_f)) > 10.0:
+                            need_expm1 = mse_log * 25.0 < mse_phys
+                if need_expm1:
+                    if back_transform == "smearing":
+                        if smearing_factor is not None:
+                            phi = float(smearing_factor)
+                        else:
+                            ref_m = np.ones(len(y_obs), dtype=bool)
+                            if "set" in met_al.columns:
+                                tr_cand = (met_al["set"].to_numpy() == "training") & fin_cf
+                                if np.any(tr_cand):
+                                    ref_m = tr_cand
+                            phi = compute_duan_smearing(
+                                np.log1p(np.maximum(y_obs[ref_m], 0.0)), cand_f[ref_m]
+                            )
+                        cand_f = np.clip(phi * np.exp(cand_f) - 1.0, 0.0, None)
+                    else:
+                        cand_f = np.clip(np.expm1(cand_f), 0.0, None)
                 y_fact = cand_f
         except Exception:
             y_fact = None
@@ -899,19 +975,50 @@ def diagnose_normalisation(
         try:
             from .mediation import audit_thermal_mediation
 
+            thermal_derived_lower = {
+                "ssrd",
+                "rh",
+                "rh_derived",
+                "d2m",
+                "dewpoint",
+                "dewpoint_depression",
+                "vpd",
+                "hdd",
+                "cdd",
+                "nocturnal_cooling_rate",
+                "diurnal_temp_range",
+                "shear_stability_proxy",
+                "photochemical_dose",
+                "radiative_cooling_flux",
+                "dtheta_dz",
+                "bulk_richardson",
+            }
             disp_for_med = [
-                c
-                for c in inferred
-                if c != resolved_temp and c.lower() not in {"ssrd", "rh", "d2m", "dewpoint"}
+                c for c in inferred if c != resolved_temp and c.lower() not in thermal_derived_lower
             ]
             med_df = met_al[[resolved_temp, *disp_for_med]].reset_index(drop=True)
             med_df["__obs__"], med_df["date"] = y_obs, norm_al.index.to_numpy()
-            med_diag = audit_thermal_mediation(
+            med_res = audit_thermal_mediation(
                 med_df,
                 target="__obs__",
                 temp_col=resolved_temp,
                 dispersion_vars=disp_for_med or None,
-            ).to_dict()
+            )
+            if (
+                med_res.over_adjustment_risk == "low"
+                and bool(np.all(y_obs >= 0.0))
+                and any("smooth quadratic" in w for w in med_res.warnings)
+            ):
+                med_log = audit_thermal_mediation(
+                    med_df,
+                    target="__obs__",
+                    temp_col=resolved_temp,
+                    dispersion_vars=disp_for_med or None,
+                    log_transform=True,
+                )
+                if med_log.over_adjustment_risk in ("moderate", "high"):
+                    med_res = med_log
+            med_diag = med_res.to_dict()
         except Exception as exc:
             audit_status["mediation"] = f"failed: {exc}"
         else:

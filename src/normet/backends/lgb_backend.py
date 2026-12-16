@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +41,16 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "deterministic": False,
 }
 _KNOWN_CONFIG_KEYS: frozenset[str] = frozenset(
-    set(_DEFAULT_CONFIG) | {"num_leaves_min", "num_leaves_max", "native_nan"}
+    set(_DEFAULT_CONFIG)
+    | {
+        "num_leaves_min",
+        "num_leaves_max",
+        "native_nan",
+        "n_estimators",
+        "monotone_constraints",
+        "interaction_constraints",
+        "max_depth",
+    }
 )
 _OBJECTIVE_DEFAULT_METRIC: dict[str, str] = {
     "regression": "rmse",
@@ -86,9 +95,13 @@ def _sanitize_array(arr: np.ndarray, native_nan: bool) -> np.ndarray:
 
 
 def _encode_frame_for_lgb(
-    X: pd.DataFrame, feature_names: list[str], category_levels: Mapping[str, list[Any]]
+    X: pd.DataFrame,
+    feature_names: list[str],
+    category_levels: Mapping[str, list[Any]],
+    *,
+    native_nan: bool = False,
 ) -> np.ndarray:
-    """Convert feature DataFrame to float64 matrix, mapping categories and ±inf -> NaN."""
+    """Convert feature DataFrame to float64 matrix, honouring ``native_nan`` on numeric columns."""
     cols: list[np.ndarray] = []
     for col in feature_names:
         s, levels = X[col], category_levels.get(col)
@@ -114,7 +127,7 @@ def _encode_frame_for_lgb(
                     )
         else:
             arr = _sanitize_array(
-                pd.to_numeric(s, errors="coerce").to_numpy(dtype=float), native_nan=True
+                pd.to_numeric(s, errors="coerce").to_numpy(dtype=float), native_nan=native_nan
             )
         cols.append(arr)
     return np.column_stack(cols) if cols else np.empty((len(X), 0), dtype=float)
@@ -201,7 +214,9 @@ class LgbModel:
         if isinstance(X, pd.DataFrame):
             X_re = X.reindex(columns=self.feature_names)
             if self.category_levels:
-                return _encode_frame_for_lgb(X_re, self.feature_names, self.category_levels)
+                return _encode_frame_for_lgb(
+                    X_re, self.feature_names, self.category_levels, native_nan=self.native_nan
+                )
             X_arr = np.asarray(X_re, dtype=float)
         else:
             X_arr = np.asarray(X, dtype=float)
@@ -277,6 +292,33 @@ def train_lgb(
                 ", ".join(sorted(unknown)),
             )
         cfg.update(model_config)
+        if "n_estimators" in model_config and "nrounds" not in model_config:
+            cfg["nrounds"] = int(model_config["n_estimators"])
+
+    mono_raw = cfg.get("monotone_constraints")
+    mono_list: list[int] | None = None
+    if mono_raw is not None:
+        if isinstance(mono_raw, Mapping):
+            unknown_m = set(mono_raw) - set(covariates)
+            if unknown_m:
+                raise ValueError(
+                    f"`monotone_constraints` contains unknown feature(s): {sorted(unknown_m)}"
+                )
+            mono_list = [int(mono_raw.get(c, 0)) for c in covariates]
+        elif isinstance(mono_raw, Sequence) and not isinstance(mono_raw, (str, bytes)):
+            if len(mono_raw) != n_feat:
+                raise ValueError(
+                    f"`monotone_constraints` length ({len(mono_raw)}) must match covariates ({n_feat})."
+                )
+            mono_list = [int(v) for v in mono_raw]
+        else:
+            raise ValueError(
+                "`monotone_constraints` must be a sequence of {-1, 0, 1} or a {feature: sign} mapping."
+            )
+        if any(v not in (-1, 0, 1) for v in mono_list):
+            raise ValueError(
+                f"`monotone_constraints` entries must be in {{-1, 0, 1}}, got {mono_list}."
+            )
     native_nan = bool(cfg.get("native_nan", native_nan))
     cv_strategy = str(cfg.get("cv_strategy", "random")).lower()
     if cv_strategy not in ("random", "blocked"):
@@ -324,15 +366,19 @@ def train_lgb(
                 if isinstance(s_col.dtype, pd.CategoricalDtype)
                 else sorted(set(s_col.dropna().tolist()), key=str)
             )
-    x_mat = (
-        _encode_frame_for_lgb(df_train[covariates], covariates, cat_levels)
-        if cat_cols
-        else np.asarray(df_train[covariates], dtype=float)
-    )
-    x_mat = _sanitize_array(x_mat, native_nan)
+    if cat_cols:
+        x_mat = _encode_frame_for_lgb(
+            df_train[covariates], covariates, cat_levels, native_nan=native_nan
+        )
+    else:
+        x_mat = _sanitize_array(np.asarray(df_train[covariates], dtype=float), native_nan)
     y_vec = pd.to_numeric(df_train[target], errors="coerce").to_numpy(dtype=float)
     if np.any(np.isnan(y_vec)):
         raise ValueError("Target column contains NA values.")
+    if lgb_objective in ("poisson", "tweedie") and bool(np.any(y_vec < 0.0)):
+        raise ValueError(
+            f"LightGBM objective {lgb_objective!r} requires non-negative target values, got min={float(np.min(y_vec)):g}."
+        )
 
     ds_kwargs: dict[str, Any] = {
         "label": y_vec,
@@ -410,6 +456,12 @@ def train_lgb(
             params["alpha"] = float(alpha_val)
         if tweedie_p is not None and lgb_objective == "tweedie":
             params["tweedie_variance_power"] = float(tweedie_p)
+        if mono_list is not None:
+            params["monotone_constraints"] = mono_list
+        if cfg.get("interaction_constraints") is not None:
+            params["interaction_constraints"] = cfg["interaction_constraints"]
+        if cfg.get("max_depth") is not None:
+            params["max_depth"] = int(cfg["max_depth"])
         if is_deterministic:
             params["deterministic"] = True
             params["force_col_wise"] = True
