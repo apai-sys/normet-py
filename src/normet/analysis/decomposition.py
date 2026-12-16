@@ -30,6 +30,7 @@ from .normalise import (
     _apply_conditional_filter,
     _draw_sample_indices,
     _is_time_feature,
+    _mc_seeds,
     _parse_stratify_by,
     _prepare_resample_context,
     normalise,
@@ -1716,7 +1717,7 @@ def _build_fused_coalition_evaluator(
         stratify_by=cfg.stratify_by,
     )
     n_samples, n_rows = int(cfg.n_samples or 300), len(df_checked)
-    random_seeds = np.random.default_rng(cfg.seed).choice(1_000_000, size=n_samples, replace=False)
+    random_seeds = _mc_seeds(cfg.seed, n_samples)
     eff_batch_size = int(
         max(
             1,

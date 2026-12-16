@@ -55,6 +55,7 @@ class RollingConfig:
     memory_save: bool = False
     verbose: bool = False
     log_transform: bool = False
+    input_is_log1p: bool | None = None
     back_transform: str = "geometric"
     smearing_factor: float | None = None
     stratify_by: str | Sequence[str] | None = None
@@ -134,6 +135,7 @@ def rolling(
     memory_save: bool | None = None,
     verbose: bool | None = None,
     log_transform: bool | None = None,
+    input_is_log1p: bool | None = None,
     back_transform: str | None = None,
     smearing_factor: float | None = None,
     stratify_by: str | Sequence[str] | None = None,
@@ -149,7 +151,11 @@ def rolling(
     min_pool_rows: int | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Apply weather normalisation over sliding windows, returning one ``window_<i>`` column each."""
+    """Apply weather normalisation over sliding windows.
+
+    Set input_is_log1p explicitly when the target scale marker was lost during
+    serialisation. By default use the marker, falling back to raw concentrations.
+    """
     loc = locals()
     overrides = {f.name: loc[f.name] for f in fields(RollingConfig) if f.name in loc}
     _cfg = _resolve_rolling_config(config=config or RollingConfig(), **overrides, **kwargs)
@@ -175,7 +181,16 @@ def rolling(
             )
 
     pre_logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
-    input_is_prelogged = bool(_cfg.log_transform and str(_cfg.target) in pre_logged_cols)
+    if _cfg.input_is_log1p and not _cfg.log_transform:
+        raise ConfigError("input_is_log1p=True requires log_transform=True")
+    input_is_prelogged = bool(
+        _cfg.log_transform
+        and (
+            str(_cfg.target) in pre_logged_cols
+            if _cfg.input_is_log1p is None
+            else _cfg.input_is_log1p
+        )
+    )
 
     df_work = df.copy()
     if _cfg.target != "value":

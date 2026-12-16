@@ -381,6 +381,11 @@ pub fn exact_tree_normalise(
         if ws.len() != n_pool {
             return Err("pool_weights length must match n_pool".to_string());
         }
+        if ws.iter().any(|&w| !w.is_finite() || w < 0.0)
+            || (ws.iter().sum::<f64>() - 1.0).abs() > 1e-10
+        {
+            return Err("pool_weights must be finite, nonnegative and sum to one".to_string());
+        }
     }
 
     let n_trees = ens.tree_roots.len();
@@ -1205,7 +1210,7 @@ pub fn batch_tree_predict_resampled(
             };
             if back_transform_mode == 2 {
                 *m_slot = mean.exp_m1().max(0.0);
-                *s_slot = mean.exp() * std;
+                *s_slot = if mean < 0.0 { 0.0 } else { mean.exp() * std };
             } else {
                 *m_slot = mean;
                 *s_slot = std;
@@ -1265,6 +1270,9 @@ mod tests {
         let w = vec![0.0, 1.0, 0.0, 2.5, 0.0, 4.0, 0.0, f64::NAN];
         let is_res = vec![0u8, 1u8];
 
+        for weights in [[0.0; 4], [-0.5, 0.5, 0.5, 0.5], [f64::NAN; 4]] {
+            assert!(exact_tree_normalise(&ens, &x, 4, &w, 4, &is_res, Some(&weights)).is_err());
+        }
         let exact = exact_tree_normalise(&ens, &x, 4, &w, 4, &is_res, None).unwrap();
         for i in 0..4 {
             let mut brute = 0.0;

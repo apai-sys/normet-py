@@ -78,15 +78,16 @@ def _weighted_quantiles_interp(
 
 
 def _stratified_band(stratum_means: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Within-stratum quadrature error band for ordered 1D response-stratified means.
+    """Local-difference heuristic for ordered 1D response-stratified means.
 
     Strata are ordered monotonically along the reference score's quantile axis with
     masses ``p_s = w_s / sum(w)`` and midpoint quantile coordinates ``x_s``. Estimating
     each stratum's internal variation ``Delta_s = p_s * (dm / dx)_s`` via local finite
     differences across adjacent ordered strata gives within-stratum variance
     ``Delta_s^2 / 12`` and quadrature standard error ``sqrt(sum_s p_s^2 Delta_s^2 / 12)``
-    of order ``O(K^{-3/2})``, rather than mistaking between-strata total weather
-    variance ``O(1)`` for discretisation error.
+    of order ``O(K^{-3/2})`` for independent random points and bounded slopes.
+    With deterministic representatives this is neither a calibrated standard
+    error nor an upper bound, and it may miss off-grid interactions.
     """
     means = np.asarray(stratum_means, dtype=np.float64)
     w = np.asarray(weights, dtype=np.float64)
