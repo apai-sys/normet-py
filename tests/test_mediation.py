@@ -368,7 +368,7 @@ class TestTracerRatioNormalisation:
         # True emission trend is +15.0/yr; algebraic cancellation should recover it tightly.
         assert abs(res.trend_normalised_per_year - 15.0) < 1.5
         # Almost all dispersion variance should be cancelled without fitting a dispersion model.
-        assert res.dispersion_wrf is not None and res.dispersion_wrf > 0.85
+        assert res.dispersion_mrf is not None and res.dispersion_mrf > 0.85
         # Correlation with true dispersion-free target should be > 0.98.
         truth = df.set_index("date")["true_target_norm"].reindex(res.df.index)
         ok = res.df["normalised"].notna() & truth.notna()

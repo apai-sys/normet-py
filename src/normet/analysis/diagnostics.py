@@ -1,5 +1,5 @@
 # src/normet/analysis/diagnostics.py
-"""Quality diagnostics for meteorological normalisation: WRF, support, separability, mediation, and EIV."""
+"""Quality diagnostics for meteorological normalisation: MRF, support, separability, mediation, and EIV."""
 
 from __future__ import annotations
 
@@ -586,8 +586,8 @@ def counterfactual_separability_audit(
 class NormalisationDiagnostics:
     """Comprehensive diagnostic report for a de-weathered time series."""
 
-    wrf_linear: float
-    wrf_nonlinear: float | None
+    mrf_linear: float
+    mrf_nonlinear: float | None
     r2_met_observed_linear: float
     r2_met_normalised_linear: float
     r2_met_observed_nonlinear: float | None
@@ -609,8 +609,8 @@ class NormalisationDiagnostics:
     def summary(self) -> pd.DataFrame:
         """Return a tidy two-column (``metric``, ``value``) summary table."""
         rows: list[tuple[str, Any]] = [
-            ("wrf_linear", self.wrf_linear),
-            ("wrf_nonlinear", self.wrf_nonlinear),
+            ("mrf_linear", self.mrf_linear),
+            ("mrf_nonlinear", self.mrf_nonlinear),
             ("r2_met_observed_linear", self.r2_met_observed_linear),
             ("r2_met_normalised_linear", self.r2_met_normalised_linear),
             ("r2_met_observed_nonlinear", self.r2_met_observed_nonlinear),
@@ -662,7 +662,7 @@ class NormalisationDiagnostics:
             return f"{100 * v:.1f}%" if v is not None and np.isfinite(v) else "n/a"
 
         lines = [
-            f"NormalisationDiagnostics: WRF(lin)={_pct(self.wrf_linear)}, WRF(nl)={_pct(self.wrf_nonlinear)}",
+            f"NormalisationDiagnostics: MRF(lin)={_pct(self.mrf_linear)}, MRF(nl)={_pct(self.mrf_nonlinear)}",
             f"  support={_pct(self.support_fraction)}, extrapolation_rate={_pct(self.extrapolation_rate)}, overcorrection_flags={self.overcorrection_flags or 'none'}",
         ]
         parts = []
@@ -691,7 +691,7 @@ def diagnose_normalisation(
     log_transform: bool | str = "auto",
     back_transform: str = "arithmetic",
     smearing_factor: float | None = None,
-    nonlinear_wrf: bool = True,
+    nonlinear_mrf: bool = True,
     audit_mediation: bool = True,
     audit_eiv: bool = True,
     temp_col: str | None = None,
@@ -789,14 +789,14 @@ def diagnose_normalisation(
         _oof_r2_linear(X_mat, y_obs, folds),
         _oof_r2_linear(X_mat, y_norm, folds),
     )
-    wrf_lin = float(1.0 - r2_norm_lin / r2_obs_lin) if r2_obs_lin > 1e-6 else float("nan")
+    mrf_lin = float(1.0 - r2_norm_lin / r2_obs_lin) if r2_obs_lin > 1e-6 else float("nan")
 
-    r2_obs_nl = r2_norm_nl = wrf_nl = None
-    if nonlinear_wrf and n >= 30 and folds:
+    r2_obs_nl = r2_norm_nl = mrf_nl = None
+    if nonlinear_mrf and n >= 30 and folds:
         r2_obs_nl = _oof_r2_nonlinear(X_mat, y_obs, folds, seed=seed)
         r2_norm_nl = _oof_r2_nonlinear(X_mat, y_norm, folds, seed=seed)
         if r2_obs_nl is not None and r2_norm_nl is not None:
-            wrf_nl = float(1.0 - r2_norm_nl / r2_obs_nl) if r2_obs_nl > 1e-6 else float("nan")
+            mrf_nl = float(1.0 - r2_norm_nl / r2_obs_nl) if r2_obs_nl > 1e-6 else float("nan")
 
     corr_rows: list[dict[str, Any]] = []
     over_flags: list[str] = []
@@ -947,7 +947,7 @@ def diagnose_normalisation(
                 y_fact[ok_f],
                 X_mat[ok_f],
                 folds=sub_folds,
-                nonlinear=nonlinear_wrf,
+                nonlinear=nonlinear_mrf,
                 met_names=inferred,
                 seed=seed,
             )
@@ -1055,13 +1055,13 @@ def diagnose_normalisation(
         msg
         for cond, msg in (
             (
-                np.isfinite(wrf_lin) and wrf_lin < 0.5,
-                f"Low linear WRF ({wrf_lin:.2f} < 0.50): substantial meteorological signal remains.",
+                np.isfinite(mrf_lin) and mrf_lin < 0.5,
+                f"Low linear MRF ({mrf_lin:.2f} < 0.50): substantial meteorological signal remains.",
             ),
             (
-                wrf_nl is not None and np.isfinite(wrf_nl) and wrf_nl < 0.5,
-                f"Low nonlinear WRF ({wrf_nl:.2f} < 0.50): nonlinear meteorological signal remains."
-                if wrf_nl is not None
+                mrf_nl is not None and np.isfinite(mrf_nl) and mrf_nl < 0.5,
+                f"Low nonlinear MRF ({mrf_nl:.2f} < 0.50): nonlinear meteorological signal remains."
+                if mrf_nl is not None
                 else "",
             ),
             (
@@ -1136,8 +1136,8 @@ def diagnose_normalisation(
         )
 
     return NormalisationDiagnostics(
-        wrf_linear=float(wrf_lin),
-        wrf_nonlinear=wrf_nl,
+        mrf_linear=float(mrf_lin),
+        mrf_nonlinear=mrf_nl,
         r2_met_observed_linear=float(r2_obs_lin),
         r2_met_normalised_linear=float(r2_norm_lin),
         r2_met_observed_nonlinear=r2_obs_nl,

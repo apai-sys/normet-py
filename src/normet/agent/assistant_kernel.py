@@ -128,7 +128,7 @@ _CLAIM_METRIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("RMSE", rf"(?<![A-Za-z0-9_])RMSE{_EQ}{_NUM}"),
         ("MAE", rf"(?<![A-Za-z0-9_])MAE{_EQ}{_NUM}"),
         ("FAC2", rf"(?<![A-Za-z0-9_])FAC2{_EQ}{_NUM}\s*%?"),
-        ("WRF", rf"(?<![A-Za-z0-9_])WRF{_EQ}{_NUM}\s*%?"),
+        ("MRF", rf"(?<![A-Za-z0-9_])MRF{_EQ}{_NUM}\s*%?"),
         ("NMB", rf"(?<![A-Za-z0-9_])NMB{_EQ}{_NUM}\s*%?"),
         ("slope", rf"(?<![A-Za-z0-9_])(?:Theil[- ]Sen\s+)?slope{_EQ}{_NUM}"),
         ("p_value", rf"(?<![A-Za-z0-9_])p(?:[-_\s]?value)?\s*(?:=|≈|:|为)\s*{_NUM}"),

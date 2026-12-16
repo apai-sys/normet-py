@@ -669,8 +669,8 @@ class SimexResult:
     trend_simex_se_per_year: float
     trend_correction_per_year: float
     attenuation_ratio: float
-    wrf_naive: float
-    wrf_simex: float
+    mrf_naive: float
+    mrf_simex: float
     warnings: list[str] = field(default_factory=list)
     error_autocorr: float = 0.0
     error_tau_hours: float | None = None
@@ -688,8 +688,8 @@ class SimexResult:
             "trajectory_trend_per_year",
             "trend_correction_per_year",
             "attenuation_ratio",
-            "wrf_naive",
-            "wrf_simex",
+            "mrf_naive",
+            "mrf_simex",
             "error_autocorr",
         )
         return {
@@ -714,7 +714,7 @@ class SimexResult:
             f"  SIMEX-debiased trend    : {self.trend_simex_per_year:+.4g} /yr (Monte Carlo SE {self.trend_simex_se_per_year:.4g} /yr) (linear extrapolant: {self.trend_simex_linear_per_year:+.4g} /yr)",
             f"  Exported series trend   : {self.trajectory_trend_per_year:+.4g} /yr",
             f"  EIV bias correction     : {self.trend_correction_per_year:+.4g} /yr (attenuation ratio={self.attenuation_ratio:.3f})",
-            f"  Weather removal (WRF)   : naive={100.0 * self.wrf_naive:.1f}% -> SIMEX={100.0 * self.wrf_simex:.1f}%",
+            f"  Meteorological removal (MRF): naive={100.0 * self.mrf_naive:.1f}% -> SIMEX={100.0 * self.mrf_simex:.1f}%",
         ]
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
@@ -1099,7 +1099,7 @@ def simex_deweather(
             res["paired" if (paired and "paired" in res.columns) else "normalised"], errors="coerce"
         ).to_numpy(dtype=np.float64)
 
-    def _wrf_of(y_norm: np.ndarray) -> float:
+    def _mrf_of(y_norm: np.ndarray) -> float:
         if (
             not np.isfinite(r2_obs)
             or r2_obs <= 1e-6
@@ -1130,7 +1130,7 @@ def simex_deweather(
     )
 
     mean_series_by_lam, curve_rows = [], []
-    slopes_mean, slopes_se, wrf_mean = (
+    slopes_mean, slopes_se, mrf_mean = (
         np.empty(lam_arr.size),
         np.zeros(lam_arr.size),
         np.empty(lam_arr.size),
@@ -1141,12 +1141,12 @@ def simex_deweather(
                 y_base = _run_one(work, int(seed))
                 s0, w0 = (
                     _trend_slope_per_year(pd.Series(y_base, index=dates), trend_estimator),
-                    _wrf_of(y_base),
+                    _mrf_of(y_base),
                 )
                 mean_series_by_lam.append(y_base)
-                slopes_mean[idx_l], wrf_mean[idx_l] = s0, w0
+                slopes_mean[idx_l], mrf_mean[idx_l] = s0, w0
                 curve_rows.append(
-                    {"lambda": 0.0, "n_sim": 1, "trend_per_year": s0, "trend_se": 0.0, "wrf": w0}
+                    {"lambda": 0.0, "n_sim": 1, "trend_per_year": s0, "trend_se": 0.0, "mrf": w0}
                 )
             else:
                 rep_s0, rep_w0 = [], []
@@ -1159,7 +1159,7 @@ def simex_deweather(
                     rep_s0.append(
                         _trend_slope_per_year(pd.Series(y_r0, index=dates), trend_estimator)
                     )
-                    rep_w0.append(_wrf_of(y_r0))
+                    rep_w0.append(_mrf_of(y_r0))
                 y_base = np.where(acc_c0 > 0, acc_s0 / np.maximum(acc_c0, 1.0), np.nan)
                 mean_series_by_lam.append(y_base)
                 s0_arr = np.asarray(rep_s0, dtype=float)
@@ -1172,19 +1172,19 @@ def simex_deweather(
                     else 0.0
                 )
                 w0 = float(np.mean(w0_fin)) if w0_fin.size else float("nan")
-                slopes_mean[idx_l], slopes_se[idx_l], wrf_mean[idx_l] = s0, se0, w0
+                slopes_mean[idx_l], slopes_se[idx_l], mrf_mean[idx_l] = s0, se0, w0
                 curve_rows.append(
                     {
                         "lambda": 0.0,
                         "n_sim": int(n_sim_eff),
                         "trend_per_year": s0,
                         "trend_se": se0,
-                        "wrf": w0,
+                        "mrf": w0,
                     }
                 )
             continue
         sqrt_lam = float(np.sqrt(lam))
-        rep_slopes, rep_wrfs = [], []
+        rep_slopes, rep_mrfs = [], []
         acc_s, acc_c = np.zeros(len(work)), np.zeros(len(work))
         for p_i in range(n_pairs):
             z_draws = {
@@ -1218,26 +1218,26 @@ def simex_deweather(
                 rep_slopes.append(
                     _trend_slope_per_year(pd.Series(y_rep, index=dates), trend_estimator)
                 )
-                rep_wrfs.append(_wrf_of(y_rep))
+                rep_mrfs.append(_mrf_of(y_rep))
         mean_series_by_lam.append(np.where(acc_c > 0, acc_s / np.maximum(acc_c, 1.0), np.nan))
         pair_means = np.asarray(rep_slopes, dtype=float).reshape(-1, 2).mean(axis=1)
         sl_fin = pair_means[np.isfinite(pair_means)]
-        wrf_fin = np.asarray(rep_wrfs, dtype=np.float64)[np.isfinite(rep_wrfs)]
+        mrf_fin = np.asarray(rep_mrfs, dtype=np.float64)[np.isfinite(rep_mrfs)]
         mu_s = float(np.mean(sl_fin)) if sl_fin.size else float("nan")
         se_s = (
             float(np.std(sl_fin, ddof=1) / np.sqrt(sl_fin.size))
             if sl_fin.size >= 2
             else float("nan")
         )
-        mu_w = float(np.mean(wrf_fin)) if wrf_fin.size else float("nan")
-        slopes_mean[idx_l], slopes_se[idx_l], wrf_mean[idx_l] = mu_s, se_s, mu_w
+        mu_w = float(np.mean(mrf_fin)) if mrf_fin.size else float("nan")
+        slopes_mean[idx_l], slopes_se[idx_l], mrf_mean[idx_l] = mu_s, se_s, mu_w
         curve_rows.append(
             {
                 "lambda": float(lam),
                 "n_sim": int(n_sim_eff),
                 "trend_per_year": mu_s,
                 "trend_se": se_s,
-                "wrf": mu_w,
+                "mrf": mu_w,
             }
         )
 
@@ -1260,10 +1260,10 @@ def simex_deweather(
         if (np.isfinite(trend_simex) and abs(trend_simex) > 1e-12)
         else float("nan")
     )
-    wrf_naive = float(wrf_mean[0])
-    wrf_simex = (
-        float(np.clip(float(weights @ wrf_mean), -1.0, 1.0))
-        if np.all(np.isfinite(wrf_mean))
+    mrf_naive = float(mrf_mean[0])
+    mrf_simex = (
+        float(np.clip(float(weights @ mrf_mean), -1.0, 1.0))
+        if np.all(np.isfinite(mrf_mean))
         else float("nan")
     )
     y_simex = weights @ np.vstack(mean_series_by_lam)
@@ -1313,8 +1313,8 @@ def simex_deweather(
         trajectory_trend_per_year=_trend_slope_per_year(out_df["normalised"], trend_estimator),
         trend_correction_per_year=trend_corr,
         attenuation_ratio=att_ratio,
-        wrf_naive=wrf_naive,
-        wrf_simex=wrf_simex,
+        mrf_naive=mrf_naive,
+        mrf_simex=mrf_simex,
         warnings=warn_list,
         error_autocorr=float(error_autocorr),
         error_tau_hours=None if error_tau_hours is None else float(error_tau_hours),

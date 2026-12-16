@@ -120,7 +120,7 @@ def test_dml_normalise_prevents_event_absorption_and_boundary_steps() -> None:
     # and achieving strong event recovery on paired.
     score_level = nm.evaluate_benchmark(bm, res_dml.normalised, col="normalised")
     score_paired = nm.evaluate_benchmark(bm, res_dml.normalised, col="paired")
-    assert score_level["wrf_linear"] > 0.70
+    assert score_level["mrf_linear"] > 0.70
     assert score_level["nrmse_pct"] < 25.0
     assert score_paired["event_recovery_pct"] > 75.0
 

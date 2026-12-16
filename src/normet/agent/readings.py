@@ -456,17 +456,17 @@ def cv_reading(scores: pd.DataFrame) -> str:
 
 def separability_report(diag: Any, lang: str = "en") -> str:
     zh = lang == "zh"
-    wrf, wrf_nl = float(diag.wrf_linear), diag.wrf_nonlinear
+    mrf, mrf_nl = float(diag.mrf_linear), diag.mrf_nonlinear
     r2o, r2n = float(diag.r2_met_observed_linear), float(diag.r2_met_normalised_linear)
     lines = [
         (
-            f"气象去除比（线性）：{wrf:.3f}"
-            + (f"；非线性：{float(wrf_nl):.3f}" if wrf_nl is not None else "")
+            f"气象去除比（线性）：{mrf:.3f}"
+            + (f"；非线性：{float(mrf_nl):.3f}" if mrf_nl is not None else "")
         )
         if zh
         else (
-            f"Weather removed (linear): {wrf:.3f}"
-            + (f"; nonlinear: {float(wrf_nl):.3f}" if wrf_nl is not None else "")
+            f"Weather removed (linear): {mrf:.3f}"
+            + (f"; nonlinear: {float(mrf_nl):.3f}" if mrf_nl is not None else "")
         ),
         f"气象可解释的方差：观测 {r2o:.3f} → 归一化后 {r2n:.3f}"
         if zh

@@ -561,14 +561,14 @@ def evaluate_benchmark(
     err_obs, err_est = obs_f - truth_f, est_f - truth_f
     v_obs = _linear_r2(X_w, err_obs) * float(np.var(err_obs))
     v_est = _linear_r2(X_w, err_est) * float(np.var(err_est))
-    wrf_linear = float(max(0.0, 1.0 - v_est / v_obs)) if v_obs > 1e-9 else float("nan")
+    mrf_linear = float(max(0.0, 1.0 - v_est / v_obs)) if v_obs > 1e-9 else float("nan")
 
     out: dict[str, float] = {
         "nrmse_pct": float(nrmse_pct),
         "bias_pct": float(bias_pct),
         "event_recovery_pct": float(event_recovery_pct),
         "absorption_pct": float(absorption_pct),
-        "wrf_linear": float(wrf_linear),
+        "mrf_linear": float(mrf_linear),
         "pearson_r": float(pearson_r),
         "cf_r2": float(_r2_score(truth_f, est_f)),
         "factual_copy_r2": float(_r2_score(truth_f, obs_f)),

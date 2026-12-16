@@ -144,7 +144,7 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
         df_norm,
         df,
         met_cols=["ws", "blh", "t2m"],
-        nonlinear_wrf=False,
+        nonlinear_mrf=False,
     )
 
     # Trap 1 auto-audit detects heating kink risk.
@@ -177,7 +177,7 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
         df_norm,
         df,
         met_cols=["ws", "blh", "t2m"],
-        nonlinear_wrf=False,
+        nonlinear_mrf=False,
         audit_mediation=False,
         audit_eiv=False,
     )
@@ -198,7 +198,7 @@ def test_diagnose_normalisation_runs_unified_trap1_trap2_trap3_audits() -> None:
     med_mod.audit_thermal_mediation = broken
     try:
         diag_fail = nm.diagnose_normalisation(
-            df_norm, df, met_cols=["ws", "blh", "t2m"], nonlinear_wrf=False
+            df_norm, df, met_cols=["ws", "blh", "t2m"], nonlinear_mrf=False
         )
     finally:
         med_mod.audit_thermal_mediation = original
@@ -239,7 +239,7 @@ def test_workflow_step1_add_met_physics_features_does_not_sabotage_diagnose_trap
             df_norm,
             df_step1,
             met_cols=met_cols,
-            nonlinear_wrf=False,
+            nonlinear_mrf=False,
             audit_eiv=False,
         )
     runtime_msgs = [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]

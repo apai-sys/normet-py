@@ -207,7 +207,7 @@ def test_separable_world_model_discovers_ox_coupling_on_f3_titration() -> None:
     assert res.separability_gain["rho_lb_reduction"] >= 0.0
     o3_frame = res.to_normet_frame("O3")
     scores = evaluate_benchmark(bm, o3_frame, shuffle_control=True, seed=19)
-    assert scores["wrf_linear"] > 0.70
+    assert scores["mrf_linear"] > 0.70
     assert scores["cf_r2"] > scores["shuffle_control_r2"]
 
 
@@ -371,10 +371,10 @@ def test_gam_head_accuracy_gains_and_tree_head() -> None:
     s_gam = evaluate_benchmark(
         bm_f1, wm_gam.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame()
     )
-    assert s_gam["wrf_linear"] > 0.78
+    assert s_gam["mrf_linear"] > 0.78
     assert s_gam["cf_r2"] > 0.75
     assert s_gam["cf_r2"] > s_lin["cf_r2"] + 0.20
-    assert s_gam["wrf_linear"] > s_lin["wrf_linear"] + 0.35
+    assert s_gam["mrf_linear"] > s_lin["mrf_linear"] + 0.35
 
     bm_f2 = make_synthetic_benchmark("F2_multiplicative", n_days=55, noise_sd=0.8, seed=11)
     wm_f2 = SeparableWorldModel(WorldModelConfig(met_head="gam", n_knots=6, seed=11)).fit(
@@ -383,7 +383,7 @@ def test_gam_head_accuracy_gains_and_tree_head() -> None:
     s_f2 = evaluate_benchmark(
         bm_f2, wm_f2.normalise(bm_f2.df, n_samples=60, seed=11).to_normet_frame()
     )
-    assert s_f2["wrf_linear"] > 0.90
+    assert s_f2["mrf_linear"] > 0.90
     assert s_f2["cf_r2"] > 0.62
     assert s_f2["nrmse_pct"] < 11.0
 
@@ -396,7 +396,7 @@ def test_gam_head_accuracy_gains_and_tree_head() -> None:
 
 
 def test_mix_then_warp_conservation_on_f3_titration() -> None:
-    """Explicit mix_then_warp mode maintains strict invertibility and high O3 WRF."""
+    """Explicit mix_then_warp mode maintains strict invertibility and high O3 MRF."""
     bm3 = make_synthetic_benchmark("F3_titration", n_days=55, noise_sd=0.8, seed=19)
     cfg = WorldModelConfig(met_head="gam", coordinate_order="mix_then_warp", seed=19)
     wm3 = SeparableWorldModel(cfg).fit(bm3.df, ["O3", "NO2"], bm3.met_covariates)
@@ -406,7 +406,7 @@ def test_mix_then_warp_conservation_on_f3_titration() -> None:
 
     res = wm3.normalise(bm3.df, n_samples=60, paired=True, seed=19)
     sc = evaluate_benchmark(bm3, res.to_normet_frame("O3"))
-    assert sc["wrf_linear"] > 0.90
+    assert sc["mrf_linear"] > 0.90
     assert sc["nrmse_pct"] < 8.0
     assert sc["cf_r2"] > 0.35
     assert sc["cf_r2"] > sc["factual_copy_r2"] + 5.0

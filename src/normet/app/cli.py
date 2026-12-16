@@ -2999,7 +2999,7 @@ def _build_cli() -> Any:
             normalised_col=cfg.get("normalised_col") or "normalised",
             observed_col=cfg.get("observed_col") or "observed",
             model=load_run(Path(cfg["model_path"])).model if cfg.get("model_path") else None,
-            nonlinear_wrf=not bool(cfg.get("no_nonlinear")),
+            nonlinear_mrf=not bool(cfg.get("no_nonlinear")),
             audit_mediation=not bool(cfg.get("no_audit_mediation")),
             audit_eiv=not bool(cfg.get("no_audit_eiv")),
             temp_col=cfg.get("temp_col") or None,

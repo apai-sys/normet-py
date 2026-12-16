@@ -214,7 +214,7 @@ struct WireTests {
         let scores = try #require(BenchmarkScores(raw))
         #expect(scores.rows.map(\.name) == ["event_recovery_pct", "nrmse_pct", "pearson_r"])
         #expect(ScoreText.value("nrmse_pct", 12.5) == "12.5 %")
-        #expect(ScoreText.value("wrf_linear", 0.62) == "62.0 %")
+        #expect(ScoreText.value("mrf_linear", 0.62) == "62.0 %")
         #expect(ScoreText.value("pearson_r", .nan) == "—")
     }
 

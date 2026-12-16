@@ -1279,7 +1279,7 @@ class TracerRatioResult:
     masked_low_snr_fraction: float
     dispersion_r2_observed: float | None
     dispersion_r2_normalised: float | None
-    dispersion_wrf: float | None
+    dispersion_mrf: float | None
     trend_observed_per_year: float
     trend_normalised_per_year: float
     trend_ratio_per_year: float
@@ -1295,9 +1295,9 @@ class TracerRatioResult:
             f"  Ref tracer excess       : {self.reference_tracer_excess:.4g} (floor={self.min_tracer_excess:.4g}, masked={100.0 * self.masked_low_snr_fraction:.1f}%)",
             f"  Annual trends (Theil-Sen): observed={self.trend_observed_per_year:+.4g}/yr, normalised={self.trend_normalised_per_year:+.4g}/yr, ratio={self.trend_ratio_per_year:+.4g}/yr",
         ]
-        if self.dispersion_wrf is not None and np.isfinite(self.dispersion_wrf):
+        if self.dispersion_mrf is not None and np.isfinite(self.dispersion_mrf):
             lines.append(
-                f"  Dispersion cancellation : WRF={100.0 * self.dispersion_wrf:.1f}% (R² {self.dispersion_r2_observed:.3f} -> {self.dispersion_r2_normalised:.3f})"
+                f"  Dispersion cancellation : MRF={100.0 * self.dispersion_mrf:.1f}% (R² {self.dispersion_r2_observed:.3f} -> {self.dispersion_r2_normalised:.3f})"
             )
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
@@ -1470,7 +1470,7 @@ def normalise_tracer_ratio(
         index=dates,
     )
 
-    disp_r2_obs = disp_r2_norm = disp_wrf = None
+    disp_r2_obs = disp_r2_norm = disp_mrf = None
     if dispersion_vars and (
         d_cols := [
             c
@@ -1486,7 +1486,7 @@ def normalise_tracer_ratio(
                 _oof_linear_r2(Xd[ok_d], y_norm[ok_d]),
             )
             if np.isfinite(disp_r2_obs) and np.isfinite(disp_r2_norm) and disp_r2_obs > 1e-6:
-                disp_wrf = float(1.0 - disp_r2_norm / disp_r2_obs)
+                disp_mrf = float(1.0 - disp_r2_norm / disp_r2_obs)
 
     warn_list: list[str] = []
     if chem_vars:
@@ -1497,9 +1497,9 @@ def normalise_tracer_ratio(
         warn_list.append(
             f"{100.0 * masked_frac:.1f}% of rows were masked due to low tracer excess (< {floor_val:.4g}); check tracer background or lower `min_tracer_excess`."
         )
-    if disp_wrf is not None and np.isfinite(disp_wrf) and disp_wrf < 0.30:
+    if disp_mrf is not None and np.isfinite(disp_mrf) and disp_mrf < 0.30:
         warn_list.append(
-            f"Low dispersion cancellation WRF ({100.0 * disp_wrf:.1f}%): the tracer and target may not share the same source footprint or dispersion regime."
+            f"Low dispersion cancellation MRF ({100.0 * disp_mrf:.1f}%): the tracer and target may not share the same source footprint or dispersion regime."
         )
 
     return TracerRatioResult(
@@ -1513,7 +1513,7 @@ def normalise_tracer_ratio(
         masked_low_snr_fraction=masked_frac,
         dispersion_r2_observed=disp_r2_obs,
         dispersion_r2_normalised=disp_r2_norm,
-        dispersion_wrf=disp_wrf,
+        dispersion_mrf=disp_mrf,
         trend_observed_per_year=_safe_theil_sen_per_year(out_df["observed"]),
         trend_normalised_per_year=_safe_theil_sen_per_year(out_df["normalised"]),
         trend_ratio_per_year=_safe_theil_sen_per_year(out_df["ratio"]),

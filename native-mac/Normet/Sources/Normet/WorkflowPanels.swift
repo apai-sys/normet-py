@@ -439,7 +439,7 @@ struct NormalisePanel: View {
                 Rule()
                 if !model.separabilityWarnings.isEmpty { Notice(L.text("\(model.separabilityWarnings.count) warnings", "\(model.separabilityWarnings.count) 条警告"), message: model.separabilityWarnings.joined(separator: "\n"), tone: .warning) }
                 TileGrid(minimum: 170) {
-                    StatTile(label: L.text("Weather removed (linear)", "天气去除（线性）"), value: fmtVal(model.separabilityWrf))
+                    StatTile(label: L.text("Weather removed (linear)", "天气去除（线性）"), value: fmtVal(model.separabilityMrf))
                     StatTile(label: L.text("Warnings", "警告数"), value: "\(model.separabilityWarnings.count)")
                 }
                 MonoBlock(text: model.separabilityText)

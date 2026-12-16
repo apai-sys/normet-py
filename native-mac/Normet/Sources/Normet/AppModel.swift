@@ -156,7 +156,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var rollingWindowDays = 14; var rollingStepDays = 7; var rollingSamples = 100; var rollingCores = 0
     var multiscaleSeries: SeriesPayload?; var multiscaleBands: [MultiscaleBand] = []; var multiscaleNotes: [String] = []; var multiscaleDominant: String?
     var multiscaleFastDays = 14; var multiscaleMesoDays = 90; var multiscaleSlowDays = 365; var multiscaleSamples = 100
-    var separabilityText = ""; var separabilityRows: [DiagnosticRow] = []; var separabilityWarnings: [String] = []; var separabilityWrf: Double?
+    var separabilityText = ""; var separabilityRows: [DiagnosticRow] = []; var separabilityWarnings: [String] = []; var separabilityMrf: Double?
     var separabilityNonlinear = true; var separabilitySeed = 0
     var mediationAuditText = ""; var mediationAuditRisk = ""; var mediationAuditWarnings: [String] = []
     var eivAuditText = ""; var eivAuditSeverity = ""; var eivAuditWarnings: [String] = []
@@ -329,7 +329,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     private func forgetWorkingTable() { exclusionText = ""; exclusionSpans = []; rowsLeftOut = 0; metAttachment = nil; trajectoryJoin = nil; tableRevision += 1 }
     private func clearTrend() { trendText = ""; trendResult = nil; trendBreaks = []; trendBreaksP = nil; trendBreaksSignificant = false; trendBreakAt = "" }
     private func clearSeparability() {
-        separabilityText = ""; separabilityRows = []; separabilityWarnings = []; separabilityWrf = nil
+        separabilityText = ""; separabilityRows = []; separabilityWarnings = []; separabilityMrf = nil
         eivAuditText = ""; eivAuditSeverity = ""; eivAuditWarnings = []
     }
     private func clearWorldRollout() {
@@ -1227,7 +1227,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func runDiagnose() async {
         await rpc("diagnose", diagnoseParams()) { raw in
             self.separabilityText = raw.s("text", ""); self.separabilityRows = raw.list("summary", DiagnosticRow.init)
-            self.separabilityWarnings = raw.strs("warnings"); self.separabilityWrf = raw.d("wrf_linear"); self.completed.insert("diagnose")
+            self.separabilityWarnings = raw.strs("warnings"); self.separabilityMrf = raw.d("mrf_linear"); self.completed.insert("diagnose")
         }
     }
     func auditMediationParams() -> [String: JSONValue]? {

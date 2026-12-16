@@ -99,8 +99,8 @@ def test_l2_harmonic_paired_nan_impact_cov_boundary_isolation_and_default_t0() -
     assert float(pred_default_t0.iloc[0]) == pytest.approx(50.0, abs=0.2)
 
 
-def test_l3_diagnose_normalisation_log_model_backtransform_and_nan_wrf_str() -> None:
-    """L3: diagnose_normalisation back-transforms log1p model predictions & formats NaN WRF cleanly."""
+def test_l3_diagnose_normalisation_log_model_backtransform_and_nan_mrf_str() -> None:
+    """L3: diagnose_normalisation back-transforms log1p model predictions & formats NaN MRF cleanly."""
     rng = np.random.default_rng(71)
     n = 120
     dates = pd.date_range("2024-03-01", periods=n, freq="h")
@@ -132,7 +132,7 @@ def test_l3_diagnose_normalisation_log_model_backtransform_and_nan_wrf_str() -> 
         df_prelog,
         met_cols=["ws", "t2m"],
         model=_ExactLogOracleModel(),
-        nonlinear_wrf=False,
+        nonlinear_mrf=False,
     )
     assert diag.residual_diagnostics is not None and diag.counterfactual_diagnostics is not None
     assert float(diag.residual_diagnostics["rmse"]) < 2.0
@@ -143,16 +143,16 @@ def test_l3_diagnose_normalisation_log_model_backtransform_and_nan_wrf_str() -> 
     df_const_norm = pd.DataFrame(
         {"date": dates[:20], "observed": y_phys[:20], "normalised": y_phys[:20]}
     )
-    diag_nan_wrf = diagnose_normalisation(
+    diag_nan_mrf = diagnose_normalisation(
         df_const_norm,
         df_const_met,
         met_cols=["ws"],
-        nonlinear_wrf=False,
+        nonlinear_mrf=False,
         audit_mediation=False,
         audit_eiv=False,
     )
-    assert "nan%" not in str(diag_nan_wrf)
-    assert "WRF(lin)=n/a" in str(diag_nan_wrf)
+    assert "nan%" not in str(diag_nan_mrf)
+    assert "MRF(lin)=n/a" in str(diag_nan_mrf)
 
 
 def test_l4_l5_support_audit_nan_and_loo_symmetry_plus_separability_bounds_and_folds() -> None:

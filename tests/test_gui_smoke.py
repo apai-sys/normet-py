@@ -1540,7 +1540,7 @@ def test_file_menu_checks_the_separability_certificate(qapp, monkeypatch):
         assert captured["fn"] is _run_analyse.separability_call
 
         diag = captured["fn"](*captured["args"], **captured["kwargs"])
-        assert np.isfinite(diag.wrf_linear)
+        assert np.isfinite(diag.mrf_linear)
         text = _run_analyse.separability_report(diag, "en")
         assert "Weather removed" in text
         assert "Counterfactual separability" in text

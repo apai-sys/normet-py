@@ -344,7 +344,7 @@ def test_p6_f3_titration_noise_free_weather_true_and_exact_pool_truth() -> None:
         index=bm_noisy.truth.index,
     )
     scores = evaluate_benchmark(bm_noisy, paired_oracle)
-    assert scores["wrf_linear"] > 0.985
+    assert scores["mrf_linear"] > 0.985
 
     # Exact full-pool expectation check (zero Monte-Carlo error for n=600 <= 4096)
     ox_emi_mol = bm_quiet.truth["Ox_true_deweathered"].to_numpy(dtype=float) / 48.0

@@ -81,7 +81,7 @@ def test_counterfactual_separability_audit_and_diagnose_normalisation() -> None:
             "factual": y_fact_mult,
         }
     )
-    diag_mult = nm.diagnose_normalisation(norm_df, met_df, met_cols=["w"], nonlinear_wrf=True)
+    diag_mult = nm.diagnose_normalisation(norm_df, met_df, met_cols=["w"], nonlinear_mrf=True)
     assert diag_mult.counterfactual_diagnostics is not None
     assert "cf_recommended_coordinate" in set(diag_mult.summary()["metric"])
     assert any("log_transform=True" in msg for msg in diag_mult.warnings)
@@ -106,7 +106,7 @@ def test_counterfactual_separability_audit_and_diagnose_normalisation() -> None:
             "factual": y_fact_floor,
         }
     )
-    diag_floor = nm.diagnose_normalisation(norm_floor, met_df, met_cols=["w"], nonlinear_wrf=False)
+    diag_floor = nm.diagnose_normalisation(norm_floor, met_df, met_cols=["w"], nonlinear_mrf=False)
     assert any("saturation" in msg.lower() for msg in diag_floor.warnings)
 
 
@@ -554,7 +554,7 @@ def test_separability_audit_deepened_metrics() -> None:
             "factual": y_fact_ceil,
         }
     )
-    diag = nm.diagnose_normalisation(norm_df, met_df, met_cols=["ws", "noise"], nonlinear_wrf=False)
+    diag = nm.diagnose_normalisation(norm_df, met_df, met_cols=["ws", "noise"], nonlinear_mrf=False)
     assert any("ceiling clipping" in msg.lower() for msg in diag.warnings)
     assert "cf_rc_by_feature" not in set(diag.summary()["metric"])
 
