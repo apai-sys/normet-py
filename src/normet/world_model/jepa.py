@@ -355,13 +355,14 @@ class LatentJEPA:
             if W_p.shape[1] > 0 and len(S) >= 12
             else {}
         )
-        sst = float(np.var(S[1:]))
+        sst = float(np.sum(np.var(S[1:], axis=0)))
+        sse = float(np.sum(np.mean(E**2, axis=0)))
         self.diagnostics_ = {
             "n_patches": int(n_p),
             "latent_dim": int(d_lat),
             "static_alpha": float(s_alpha),
             "transition_alpha": float(t_alpha),
-            "latent_r2": float(1.0 - float(np.mean(E**2)) / sst) if sst > 1e-12 else 0.0,
+            "latent_r2": float(1.0 - sse / sst) if sst > 1e-12 else 0.0,
             "latent_rc_score": float(audit.get("rc_score_linear", float("nan"))),
             "latent_rho_lb": float(audit.get("interaction_rho_lb_raw", float("nan"))),
         }
@@ -762,12 +763,19 @@ def jepa_scm(
         l2_penalty=l2_penalty,
     ).copy()
     work, cutoff_ts = _prepare_panel(df, date_col, unit_col, outcome_col, cutoff_date)
+    selected_rows = donor_tbl.loc[donor_tbl["selected"].astype(bool)]
+    if selected_rows.empty:
+        max_sim = float(donor_tbl["similarity"].max()) if not donor_tbl.empty else float("nan")
+        raise ValueError(
+            f"No candidate donors satisfy min_similarity={min_similarity!r} "
+            f"(highest similarity is {max_sim:.3f})."
+        )
     if weights == "latent":
-        active = donor_tbl.loc[donor_tbl["weight"] > 1e-8]
+        active = selected_rows.loc[selected_rows["weight"] > 1e-8]
+        if active.empty:
+            active = selected_rows
     else:
-        active = donor_tbl.loc[donor_tbl["selected"].astype(bool)]
-    if active.empty:
-        active = donor_tbl.iloc[:1]
+        active = selected_rows
     sel_donors = active["unit"].astype(str).tolist()
     latent_w: npt.NDArray[np.float64] = active["weight"].to_numpy(dtype=float)
     latent_w = (

@@ -30,9 +30,10 @@ class MultisiteDecompositionResult:
 
     The factor model runs on each site's de-weathered series *minus its own
     mean*. ``regional_component`` and ``local_component`` are therefore
-    zero-mean anomalies. The level of regional transport is folded into each
-    site's mean together with the level of its local sources, and the
-    anomalies alone cannot tell the two apart.
+    centered anomalies (up to the small location resistance of Huber IRLS when
+    station spikes are one-sided). The level of regional transport is folded
+    into each site's mean together with the level of its local sources, and
+    the anomalies alone cannot tell the two apart.
     """
 
     observed: pd.DataFrame
@@ -123,15 +124,17 @@ class MultisiteWorldModel:
         )
 
         D = dew_df.to_numpy(dtype=float)
-        fin_rows = np.all(np.isfinite(D), axis=1)
+        obs_mask = np.isfinite(D)
+        fin_rows = np.all(obs_mask, axis=1)
         D_clean = D[fin_rows]
         if len(D_clean) < 10:
             raise ValueError("Fewer than 10 finite aligned rows across sites.")
         site_means = np.mean(D_clean, axis=0, keepdims=True)
-        D_anom, D_anom_clean = (
-            np.where(fin_rows[:, None], D - site_means, 0.0),
-            D_clean - site_means,
-        )
+        D_diff = D - site_means
+        D_anom_clean = D_clean - site_means
+        D_fill = np.where(obs_mask, D_diff, 0.0)
+        obs_w = obs_mask.astype(float)
+        any_obs = np.any(obs_mask, axis=1)
 
         k = min(self.n_regional_factors, len(valid_sites) - 1, len(D_anom_clean) - 1)
         _, s_vals, Vt = np.linalg.svd(D_anom_clean, full_matrices=False)
@@ -148,25 +151,29 @@ class MultisiteWorldModel:
         )
 
         V_k, eye_k = Vt[:k, :], 1e-6 * np.eye(k, dtype=float)
-        F_all = D_anom @ V_k.T
+        F_all = np.full((len(D), k), np.nan, dtype=float)
+        for t in range(len(D)):
+            if any_obs[t]:
+                Vw0 = V_k * obs_w[t][None, :]
+                F_all[t] = np.linalg.solve(Vw0 @ V_k.T + eye_k, Vw0 @ D_fill[t])
         for _ in range(6):
-            E_mat = D_anom - F_all @ V_k
-            scale_t = np.maximum(
-                1.4826
-                * np.median(
-                    np.abs(E_mat - np.median(E_mat, axis=1, keepdims=True)), axis=1, keepdims=True
-                ),
-                1e-3,
-            )
-            abs_e = np.abs(E_mat)
-            huber_w = np.where(
-                abs_e <= 1.345 * scale_t, 1.0, (1.345 * scale_t) / np.maximum(abs_e, 1e-8)
-            )
-            for t in range(len(D_anom)):
-                Vw = V_k * huber_w[t][None, :]
-                F_all[t] = np.linalg.solve(Vw @ V_k.T + eye_k, Vw @ D_anom[t])
-        R_comp = F_all @ V_k
-        L_comp = D_anom - R_comp
+            R_cur = np.where(any_obs[:, None], F_all @ V_k, 0.0)
+            E_mat = D_fill - R_cur
+            for t in range(len(D)):
+                if not any_obs[t]:
+                    continue
+                m_t = obs_mask[t]
+                e_obs = E_mat[t, m_t]
+                med_t = float(np.median(e_obs))
+                sc_t = max(1.4826 * float(np.median(np.abs(e_obs - med_t))), 1e-3)
+                abs_e = np.abs(E_mat[t])
+                hw_t = obs_w[t] * np.where(
+                    abs_e <= 1.345 * sc_t, 1.0, (1.345 * sc_t) / np.maximum(abs_e, 1e-8)
+                )
+                Vw = V_k * hw_t[None, :]
+                F_all[t] = np.linalg.solve(Vw @ V_k.T + eye_k, Vw @ D_fill[t])
+        R_comp = np.where(any_obs[:, None], F_all @ V_k, np.nan)
+        L_comp = np.where(obs_mask, D_diff - R_comp, np.nan)
 
         fcols = [f"regional_{i + 1}" for i in range(k)]
         self._sites, self._site_models, self._local_scales, self._local_medians = (
@@ -176,11 +183,13 @@ class MultisiteWorldModel:
             {},
         )
         for j, s in enumerate(valid_sites):
-            col_l = L_comp[fin_rows, j]
-            med = float(np.median(col_l))
+            col_l = L_comp[obs_mask[:, j], j]
+            med = float(np.median(col_l)) if col_l.size else 0.0
             self._local_medians[s] = med
-            self._local_scales[s] = max(
-                1.4826 * float(np.median(np.abs(col_l - med))), float(np.std(col_l)), 1e-6
+            self._local_scales[s] = (
+                max(1.4826 * float(np.median(np.abs(col_l - med))), float(np.std(col_l)), 1e-6)
+                if col_l.size
+                else 1.0
             )
 
         self._decomp = MultisiteDecompositionResult(
@@ -244,7 +253,8 @@ class MultisiteWorldModel:
           assumption (Lenschow et al., 2001): the least-polluted station sees
           regional transport and nothing local. Where that station has local
           sources of its own, the floor over-states the regional level by
-          their size, so it is an upper bound.
+          their size; conversely, across many noisy background sites the
+          hourly minimum carries a negative extreme-value residual bias.
 
         * ``regional_contribution`` is a Series on the record's timestamps that
           gives the site's whole regional contribution, level and fluctuation

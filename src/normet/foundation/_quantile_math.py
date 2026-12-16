@@ -16,8 +16,9 @@ pair of knots. In the upper tail that is
     Q(u) = Q_K - theta_K * log((1 - u) / (1 - q_K)),
     theta_K = (1 - q_K) * (Q_K - Q_{K-1}) / (q_K - q_{K-1}),
 
-and the lower tail mirrors it. The tail is exact for exponential tails and
-within about 3% of the Gaussian tail mass at ``q_K = 0.95``. A truncated
+and the lower tail mirrors it. The secant scale is a close approximation for
+exponential tails (ratio ``log(r) / (r - 1)`` for tail-probability ratio ``r``)
+and within about 3% of the Gaussian tail mass at ``q_K = 0.95``. A truncated
 integral over ``[q_0, q_K]`` instead drops the tails, and that biases a
 right-skewed pollutant low.
 """

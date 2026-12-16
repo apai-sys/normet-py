@@ -392,3 +392,211 @@ def test_conformal_inference_keeps_an_intraday_cutoff():
     )
     n_pre_expected = int((pd.DatetimeIndex(panel.loc[panel["ID"] == "T", "date"]) < intraday).sum())
     assert res["n_pre"] == n_pre_expected
+
+
+# ---------------------------------------------------------------- 2026-12-15 recheck regressions
+
+
+def test_debias_icn_residuals_keeps_unbiased_level_and_fixes_paired():
+    from normet.foundation.in_context import ICNResult, debias_icn_residuals
+
+    ix = pd.date_range("2024-01-01", periods=120, freq="h")
+    x = pd.Series(np.tile([-1.0, 1.0], 60), index=ix)
+    y = 30.0 + 4.0 * x
+    base = pd.Series(30.0, index=ix)
+    res = ICNResult(
+        level=base,
+        paired=y,
+        weather_effect=y - base,
+        spread_by_source=pd.DataFrame(),
+        hour_contrib=pd.Series(1.0, index=ix),
+        observed=y,
+        factual=base,
+    )
+    adj = debias_icn_residuals(res, x.to_frame("x"))
+    assert float(np.sqrt(np.mean((adj.level - 30.0) ** 2))) < 1e-4
+    assert float(np.sqrt(np.mean((adj.paired - 30.0) ** 2))) < 1e-4
+
+
+def test_counterfactual_summary_aligns_missing_observations():
+    from normet.foundation.estimator import ChronosEstimator
+
+    ix = pd.date_range("2024-01-01", periods=2, freq="h")
+    obs = pd.Series([10.0, np.nan], index=ix)
+    proj = {
+        0.1: np.array([0.0, 99.0]),
+        0.5: np.array([1.0, 100.0]),
+        0.9: np.array([2.0, 101.0]),
+    }
+    cf = ChronosEstimator._build_cf_result(
+        obs, obs, np.ones(1), np.ones(1), proj, (0.1, 0.5, 0.9), ix[0], 1
+    )
+    assert cf.summary["valid_post_hours"] == 1
+    assert cf.summary["mean_observed"] == pytest.approx(10.0)
+    assert cf.summary["mean_counterfactual_bau"] == pytest.approx(1.0)
+    assert cf.summary["net_impact"] == pytest.approx(9.0)
+    assert cf.summary["fraction_outside_interval"] == pytest.approx(1.0)
+
+
+def test_rescale_block_keeps_full_native_grid_monotone_through_mixture():
+    from normet.foundation.calibration import QuantileCalibration
+
+    levels = np.linspace(0.05, 0.95, 19)
+    cal = QuantileCalibration((0.9,), [2.0], [], pd.DataFrame(), (), "constant", 500, 5)
+    raw = ((levels - 0.5) / 0.45)[:, None]
+    q = cal.rescale_block(raw, lambda p: int(np.argmin(np.abs(levels - p))))
+    assert (np.diff(q[:, 0]) >= -1e-12).all()
+    assert q[-2, 0] == pytest.approx(2.0)
+    assert q[-1, 0] >= q[-2, 0]
+    mix_p90 = mixture_quantiles(np.stack([q, q]), levels, np.array([0.9]))[0, 0]
+    assert mix_p90 == pytest.approx(2.0, abs=1e-6)
+
+
+def test_short_record_deweather_backcast_and_median_without_p50_knot():
+    from normet.foundation.estimator import ChronosEstimator
+
+    ix = pd.date_range("2024-01-01", periods=120, freq="h")
+    x = np.tile([-1.0, 1.0], 60)
+    df = pd.DataFrame({"x": x, "y": 30.0 + 4.0 * x}, index=ix)
+    est = ChronosEstimator(context_length=168, prediction_length=168, met_covariates=["x"])
+    est._pipeline = object()
+    est._quantiles = np.array([0.1, 0.5, 0.9])
+
+    def stub(items, cols, horizon):
+        return np.tile(
+            np.array([1.0, 2.0, 3.0])[None, :, None], (len(items), 1, horizon)
+        ) + np.arange(horizon)
+
+    est._forecast_blocks = stub  # type: ignore[method-assign]
+    short_out = est.deweather(df, "y", n_samples=1)
+    valid_p50 = short_out["dew_p50"].dropna()
+    assert len(valid_p50) == 119
+    assert valid_p50.nunique() == 119
+
+    norm_out = est.deweather(
+        df,
+        "y",
+        min_context=48,
+        quantiles=(0.1, 0.9),
+        point_estimate="median",
+        schema="normet",
+        n_samples=1,
+    )
+    tail = norm_out.iloc[48:]
+    np.testing.assert_allclose(tail["normalised"] - tail["q100"], 1.0, atol=1e-9)
+
+    fine_q = est.deweather(df, "y", min_context=48, quantiles=(0.101, 0.5, 0.109), n_samples=1)
+    assert {"dew_p10.1", "dew_p50", "dew_p10.9"} <= set(fine_q.columns)
+
+
+def test_world_model_exact_discrete_pool_rollout_and_met_decomposition_closure():
+    from normet.analysis.decomposition import decompose
+
+    rng = np.random.default_rng(4)
+    n = 240
+    ix = pd.date_range("2022-01-01", periods=n, freq="h")
+    x = rng.uniform(-1.0, 1.0, n)
+    w = rng.uniform(-1.0, 1.0, n)
+    df = pd.DataFrame({"x": x, "y": 30.0 + 10.0 * x, "w": 20.0 + 3.0 * w}, index=ix)
+    model = SeparableWorldModel(met_head="linear", fixed_gamma=1.0, met_season="off").fit(
+        df, "y", ["x"]
+    )
+
+    # W1: small discrete pool with ties integrates exact empirical measure
+    pool = pd.DataFrame({"x": [-1.0, -1.0, 1.0]})
+    got_exact = model.normalise(df, pool_df=pool, n_quad=64, method="exact").df["normalised"].mean()
+    enum_mean = float(
+        np.mean(
+            [
+                model.normalise(df, pool_df=pool.iloc[[i]], method="exact").df["normalised"].mean()
+                for i in range(3)
+            ]
+        )
+    )
+    assert got_exact == pytest.approx(enum_mean, rel=1e-12)
+
+    # W2: disturbance_scale=0 keeps point counterfactual finite when target is missing
+    missing = df.copy()
+    missing.loc[ix[-6:], "y"] = np.nan
+    cf_miss = model.counterfactual_rollout(
+        missing, start=ix[-12], end=ix[-1], disturbance_scale=0.0, ar_carryover=False, n_boot=30
+    )
+    assert cf_miss.counterfactual["y"].isna().sum() == 0
+    assert cf_miss.counterfactual_p10["y"].isna().sum() == 0
+
+    # W3: mix_then_warp + fixed_gamma fits without AssertionError
+    mtw = SeparableWorldModel(coordinate_order="mix_then_warp", fixed_gamma=1.0).fit(
+        df, ["y", "w"], ["x"]
+    )
+    assert mtw._is_fitted
+
+    # W5: below-background bootstrap band carries shortfall distribution
+    low = df.assign(y=10.0 + x)
+    low_wm = SeparableWorldModel(background=20.0, fixed_gamma=1.0).fit(low, "y", ["x"])
+    ref_low = low_wm.counterfactual_rollout(low, start=ix[0], end=ix[-1], n_boot=60)
+    assert float(np.max(np.abs(ref_low.difference["y"]))) == pytest.approx(0.0, abs=1e-9)
+    assert float(ref_low.counterfactual_p10["y"].min()) < 11.0
+    assert float(ref_low.counterfactual_p90["y"].max()) < 12.0
+
+    # W6: physical non-negativity preserved after adding negative shortfall
+    high_wm = SeparableWorldModel(background=25.0, fixed_gamma=1.0, met_head="linear").fit(
+        df, "y", ["x"]
+    )
+    cf_scaled = high_wm.counterfactual_rollout(
+        df, start=ix[0], end=ix[-1], species_scale={"y": 2.0}, met_shifts={"x": -1.9}
+    )
+    assert float(cf_scaled.counterfactual["y"].min()) >= 0.0
+
+    # W7: meteorological decomposition closes met_total == sum_i phi_i even below background
+    y_d = 20.0 + 4.0 * x + 2.0 * w
+    y_d[::10] = 5.0
+    df_d = pd.DataFrame({"y": y_d, "x1": x, "x2": w}, index=ix)
+    wm_d = SeparableWorldModel(background=15.0, fixed_gamma=1.0, met_head="linear").fit(
+        df_d, "y", ["x1", "x2"]
+    )
+    dec_d = decompose(df_d, model=wm_d, target="y", method="meteorology")
+    np.testing.assert_allclose(
+        dec_d["x1"].to_numpy() + dec_d["x2"].to_numpy(),
+        dec_d["met_total"].to_numpy(),
+        atol=1e-12,
+    )
+
+
+def test_multisite_incomplete_row_and_jepa_scm_validation():
+    rng = np.random.default_rng(12)
+    n = 240
+    ix = pd.date_range("2022-01-01", periods=n, freq="h")
+    shared = rng.normal(0.0, 8.0, n)
+    shared[1] = 15.0  # strong regional episode at t=1
+    rows = []
+    for j in range(4):
+        y = 100.0 + shared + rng.normal(0.0, 0.3, n)
+        if j == 1:
+            y[1] = np.nan
+        rows.append(pd.DataFrame({"date": ix, "value": y, "ID": str(j)}))
+    panel = pd.concat(rows, ignore_index=True)
+
+    # W4: one missing station at t=1 must not zero out observed stations' regional plume
+    ms = fit_multisite_world_model(panel, met_cols=[], fixed_gamma=1.0)
+    dec = ms.decompose()
+    assert abs(float(dec.regional_component.loc[ix[1], "0"])) > 5.0
+    assert np.isnan(dec.local_component.loc[ix[1], "1"])
+    assert abs(float(ms.regional_what_if("0").loc[ix[1], "difference"])) > 5.0
+
+    # J1: impossible min_similarity raises instead of silently picking an unselected donor
+    with pytest.raises(ValueError, match="min_similarity"):
+        jepa_scm(
+            panel.assign(x=np.tile(rng.uniform(-1, 1, n), 4)),
+            met_cols=["x"],
+            treated_unit="0",
+            cutoff_date=ix[180],
+            min_similarity=1.01,
+            inference="hac",
+        )
+
+    # J2: met_cols=[] works under default conformal inference
+    res_nomet = jepa_scm(
+        panel, met_cols=[], treated_unit="0", cutoff_date=ix[180], conformal_grid_points=7
+    )
+    assert np.isfinite(res_nomet.att)
+    assert np.isfinite(res_nomet.att_ci_low) and np.isfinite(res_nomet.att_ci_high)

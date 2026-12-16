@@ -1171,9 +1171,24 @@ class ChronosEstimator:
         n, ctx, step = len(df), self.context_length, self.prediction_length
         levels = np.asarray(self.quantile_levels, dtype=float)
         q_arr = np.asarray([float(q) for q in quantiles], dtype=float)
+        if np.any((q_arr <= 0.0) | (q_arr >= 1.0)):
+            raise ValueError(f"quantiles must lie strictly in (0, 1), got {tuple(quantiles)!r}")
+
+        def _dew_col_name(q: float) -> str:
+            pct = float(q) * 100.0
+            rounded = round(pct)
+            return f"dew_p{int(rounded)}" if abs(pct - rounded) <= 1e-9 else f"dew_p{pct:g}"
+
+        col_names = [_dew_col_name(float(q)) for q in q_arr]
+        if len(set(col_names)) != len(col_names):
+            raise ValueError(f"quantiles map to duplicate column names: {tuple(quantiles)!r}")
+        need_extra_p50 = point_estimate == "median" and not np.any(np.abs(q_arr - 0.5) <= 1e-9)
+        q_eval = np.append(q_arr, 0.5) if need_extra_p50 else q_arr
+        p50_idx = len(q_eval) - 1 if need_extra_p50 else int(np.argmin(np.abs(q_arr - 0.5)))
+
         obs = df[target].to_numpy()
         mean_out = np.full(n, np.nan)
-        q_out = np.full((len(q_arr), n), np.nan)
+        q_out = np.full((len(q_eval), n), np.nan)
         if min_context is not None and not 1 <= int(min_context) <= ctx:
             raise ValueError(
                 f"min_context must be between 1 and context_length, got {min_context!r}"
@@ -1183,15 +1198,16 @@ class ChronosEstimator:
         if head == "observed":
             mean_out[:head_n], q_out[:, :head_n] = obs[:head_n], obs[:head_n]
 
-        fwd = [(s, min(s + step, n)) for s in range(start, n, step)]
+        fwd = [(s, min(s + step, n)) for s in range(start, n, step) if s >= 1]
+        bwd_start = max(1, n - head_n)
         bwd = (
-            [(s, min(s + step, n)) for s in range(n - head_n, n, step)]
-            if head == "backcast"
+            [(s, min(s + step, n)) for s in range(bwd_start, n, step)]
+            if (head == "backcast" and n >= 2 and bwd_start < n)
             else []
         )
 
         def cut_of(s: int) -> int:
-            return max(1, s - burn)
+            return min(s, max(1, s - burn))
 
         def skipped_of(target: np.ndarray, spans: list[tuple[int, int]], what: str) -> set:
             shifted = self._blocks_without_context(
@@ -1235,10 +1251,18 @@ class ChronosEstimator:
                         items.append((hist, sp, sf))
                     draws.append(self._forecast_blocks(items, cols, e - cut))
                 # (K, levels, h); the burn-in hours are dropped
-                blk = np.concatenate(draws, axis=0).astype(np.float64)[..., s - cut :]
+                burn_eff = s - cut
+                assert burn_eff >= 0, (
+                    f"Invalid negative burn_in offset {burn_eff} (s={s}, cut={cut})"
+                )
+                blk = np.concatenate(draws, axis=0).astype(np.float64)[..., burn_eff:]
                 rows = (n - 1 - np.arange(s, e)) if flip else np.arange(s, e)
+                if blk.shape[-1] != len(rows):
+                    raise RuntimeError(
+                        f"Forecast horizon mismatch: got {blk.shape[-1]} steps for {len(rows)} target rows."
+                    )
                 mean_out[rows] = quantile_grid_mean(blk, levels).mean(axis=0)
-                q_out[:, rows] = mixture_quantiles(blk, levels, q_arr)
+                q_out[:, rows] = mixture_quantiles(blk, levels, q_eval)
 
         project(df, fwd, skip_f, flip=False)
         if bwd:
@@ -1248,7 +1272,7 @@ class ChronosEstimator:
             {
                 "observed": obs,
                 "dew_mean": mean_out,
-                **{f"dew_p{int(q * 100)}": q_out[i] for i, q in enumerate(q_arr)},
+                **{col_names[i]: q_out[i] for i in range(len(q_arr))},
             },
             index=df.index,
         )
@@ -1256,11 +1280,16 @@ class ChronosEstimator:
         if schema == "chronos":
             out.attrs["seeded_rows"] = seeded
             return out
-        median = min(quantiles, key=lambda q: abs(q - 0.5))
+        work_out = out.assign(_dew_p50_internal=q_out[p50_idx]) if need_extra_p50 else out
+        pt_col = (
+            "dew_mean"
+            if point_estimate == "mean"
+            else ("_dew_p50_internal" if need_extra_p50 else col_names[p50_idx])
+        )
         res = to_normet_frame(
-            out,
-            point_col="dew_mean" if point_estimate == "mean" else f"dew_p{int(median * 100)}",
-            quantile_cols={q: f"dew_p{int(q * 100)}" for q in quantiles},
+            work_out,
+            point_col=pt_col,
+            quantile_cols={q: col_names[i] for i, q in enumerate(quantiles)},
         )
         res.attrs["seeded_rows"] = seeded
         return res
@@ -1362,18 +1391,49 @@ class ChronosEstimator:
         )
         impact = post_obs - p50
         impact_pct = 100.0 * impact / p50.where(p50.abs() > 1e-6)
-        mean_obs, mean_bau = float(np.nanmean(post_obs)), float(np.nanmean(p50))
+        obs_v = post_obs.to_numpy(dtype=float)
+        p50_v = p50.to_numpy(dtype=float)
+        p10_v = p10.to_numpy(dtype=float)
+        p90_v = p90.to_numpy(dtype=float)
+        valid_pt = np.isfinite(obs_v) & np.isfinite(p50_v)
+        if np.any(valid_pt):
+            mean_obs = float(np.mean(obs_v[valid_pt]))
+            mean_bau = float(np.mean(p50_v[valid_pt]))
+            net_imp = float(np.mean(obs_v[valid_pt] - p50_v[valid_pt]))
+            net_imp_pct = float(100.0 * net_imp / max(abs(mean_bau), 1e-6))
+            r_obs: float = round(mean_obs, 3)
+            r_bau: float = round(mean_bau, 3)
+            r_imp: float = round(net_imp, 3)
+            r_pct: float = round(net_imp_pct, 3)
+        else:
+            r_obs = r_imp = r_pct = float("nan")
+            r_bau = (
+                round(float(np.nanmean(p50_v)), 3) if np.any(np.isfinite(p50_v)) else float("nan")
+            )
+        valid_band = np.isfinite(obs_v) & np.isfinite(p10_v) & np.isfinite(p90_v)
+        frac_out = (
+            round(
+                float(
+                    np.mean(
+                        (obs_v[valid_band] < p10_v[valid_band])
+                        | (obs_v[valid_band] > p90_v[valid_band])
+                    )
+                ),
+                3,
+            )
+            if np.any(valid_band)
+            else float("nan")
+        )
         summary: dict[str, Any] = {
             "intervention_date": str(interv),
             "post_intervention_hours": int(len(post_obs)),
-            "mean_observed": round(mean_obs, 3),
-            "mean_counterfactual_bau": round(mean_bau, 3),
-            "net_impact": round(mean_obs - mean_bau, 3),
-            "net_impact_pct": round(100.0 * (mean_obs - mean_bau) / max(abs(mean_bau), 1e-6), 3),
+            "valid_post_hours": int(valid_pt.sum()),
+            "mean_observed": r_obs,
+            "mean_counterfactual_bau": r_bau,
+            "net_impact": r_imp,
+            "net_impact_pct": r_pct,
             "pre_intervention_bias_pct": round(bias_pct, 3),
-            "fraction_outside_interval": round(
-                float(np.nanmean((post_obs < p10) | (post_obs > p90))), 3
-            ),
+            "fraction_outside_interval": frac_out,
             "validation_hours": int(validation_hours),
         }
         if extra_summary:

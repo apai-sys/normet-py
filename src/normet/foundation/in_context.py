@@ -2658,8 +2658,10 @@ def debias_icn_residuals(
 
     def _fit_predict_folds(
         X_mat: np.ndarray, target_r: np.ndarray, X_p: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
-        c_oof_a, delta_a = np.full(len(target_r), np.nan), np.full(len(target_r), np.nan)
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        c_oof_a = np.full(len(target_r), np.nan)
+        c_pl_a = np.full(len(target_r), np.nan)
+        delta_a = np.full(len(target_r), np.nan)
         for f_i, (tr_idx, te_idx) in enumerate(folds):
             if method == "ridge":
                 x_tr = X_mat[tr_idx]
@@ -2686,11 +2688,11 @@ def debias_icn_residuals(
                 )
                 reg_et.fit(X_mat[tr_idx], target_r[tr_idx])
                 c_te, c_pl = reg_et.predict(X_mat[te_idx]), float(np.mean(reg_et.predict(X_p)))
-            c_oof_a[te_idx], delta_a[te_idx] = c_te, c_pl - c_te
-        return c_oof_a, delta_a
+            c_oof_a[te_idx], c_pl_a[te_idx], delta_a[te_idx] = c_te, c_pl, c_pl - c_te
+        return c_oof_a, c_pl_a, delta_a
 
-    c_oof, delta_ok = _fit_predict_folds(X_ok, r_ok, X_pool)
-    fin = np.isfinite(c_oof) & np.isfinite(delta_ok)
+    c_oof, c_pl_ok, delta_ok = _fit_predict_folds(X_ok, r_ok, X_pool)
+    fin = np.isfinite(c_oof) & np.isfinite(c_pl_ok) & np.isfinite(delta_ok)
     rc_before = _rc_score(r_ok, c_oof, fin)
     if rc_before < float(min_rc_score) or not np.any(fin):
         return replace(
@@ -2702,26 +2704,60 @@ def debias_icn_residuals(
                     "rc_score_before": rc_before,
                     "rc_score_after": rc_before,
                     "method": method,
+                    "in_sample_fallback": bool(n_ok < 15),
                 },
             },
         )
 
     r_after = r_ok - np.where(np.isfinite(c_oof), c_oof, 0.0)
-    c_after_oof, _ = _fit_predict_folds(X_ok, r_after, X_pool)
+    c_after_oof, _, _ = _fit_predict_folds(X_ok, r_after, X_pool)
     rc_after = _rc_score(r_after, c_after_oof, np.isfinite(c_after_oof))
 
-    c_full, delta_full = np.zeros(len(obs_idx)), np.zeros(len(obs_idx))
+    c_full = np.zeros(len(obs_idx))
+    c_pl_full = np.zeros(len(obs_idx))
+    delta_full = np.zeros(len(obs_idx))
     c_full[ok] = np.where(np.isfinite(c_oof), c_oof, 0.0)
+    c_pl_full[ok] = np.where(np.isfinite(c_pl_ok), c_pl_ok, 0.0)
     delta_full[ok] = np.where(np.isfinite(delta_ok), delta_ok, 0.0)
+    # `level` already averages over the resampled weather pool (no current-hour W_t term),
+    # so it receives only the pool-mean shift E_{W'}[c(W')]. Additive `paired` retains
+    # `Y_t - f(C_t, W_t)` and therefore receives `E_{W'}[c(W')] - c(W_t)`.
     new_level = _named_series(
-        result.level + pd.Series(delta_full, index=result.level.index), result.level.name
-    )
-    new_paired = _named_series(
-        result.paired + pd.Series(delta_full, index=result.paired.index), result.paired.name
+        result.level + pd.Series(c_pl_full, index=result.level.index), result.level.name
     )
     new_factual = _named_series(
         result.factual + pd.Series(c_full, index=result.factual.index), result.factual.name
     )
+    pmode = str(result.diagnostics.get("paired_mode", "additive")).lower()
+    lvl_arr = new_level.reindex(obs_idx).to_numpy(dtype=float)
+    nf_arr = new_factual.reindex(obs_idx).to_numpy(dtype=float)
+    base_paired_arr = result.paired.reindex(obs_idx).to_numpy(dtype=float)
+    add_paired = base_paired_arr + delta_full
+    if pmode == "log_ratio":
+        pos_m = ok & np.isfinite(lvl_arr) & (obs_arr > -1.0) & (lvl_arr > -1.0) & (nf_arr > -1.0)
+        paired_vals = np.where(
+            pos_m,
+            np.expm1(
+                np.log1p(np.maximum(obs_arr, -1.0 + 1e-12))
+                + np.log1p(np.maximum(lvl_arr, -1.0 + 1e-12))
+                - np.log1p(np.maximum(nf_arr, -1.0 + 1e-12))
+            ),
+            add_paired,
+        )
+        new_paired = _named_series(
+            pd.Series(paired_vals, index=obs_idx).reindex(result.paired.index), result.paired.name
+        )
+    elif pmode == "ratio":
+        pos_m = ok & np.isfinite(lvl_arr) & (nf_arr > 1e-6) & (lvl_arr >= 0.0)
+        safe_nf = np.where(pos_m, nf_arr, 1.0)
+        paired_vals = np.where(pos_m, obs_arr * (lvl_arr / safe_nf), add_paired)
+        new_paired = _named_series(
+            pd.Series(paired_vals, index=obs_idx).reindex(result.paired.index), result.paired.name
+        )
+    else:
+        new_paired = _named_series(
+            result.paired + pd.Series(delta_full, index=result.paired.index), result.paired.name
+        )
     new_we = _named_series(result.observed - new_level, result.weather_effect.name)
     return replace(
         result,
@@ -2736,7 +2772,9 @@ def debias_icn_residuals(
                 "rc_score_before": rc_before,
                 "rc_score_after": rc_after,
                 "mean_abs_adjustment": float(np.mean(np.abs(delta_ok[fin]))),
+                "mean_pool_shift": float(np.mean(c_pl_ok[fin])),
                 "method": method,
+                "in_sample_fallback": bool(n_ok < 15),
             },
         },
     )
