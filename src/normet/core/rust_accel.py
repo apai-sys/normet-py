@@ -131,10 +131,16 @@ class CompiledTreeEnsemble:
             ),
             dtype=float,
         )
+        probe_df = frame.iloc[probe]
         try:
-            want = np.asarray(self.reference_predict(frame.iloc[probe]), dtype=float).reshape(-1)
+            want = np.asarray(self.reference_predict(probe_df), dtype=float).reshape(-1)
         except Exception:
-            return False
+            try:
+                want = np.asarray(
+                    self.reference_predict(probe_df[list(self.feature_names)]), dtype=float
+                ).reshape(-1)
+            except Exception:
+                return False
         return bool(np.array_equal(got, want))
 
 

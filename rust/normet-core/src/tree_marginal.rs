@@ -161,14 +161,11 @@ struct CollapsedTree {
 
 impl CollapsedTree {
     #[inline]
-    fn eval(&self, row: &[f64]) -> f64 {
-        let mut stack = [0usize; 128];
-        let mut sp = 1usize;
-        stack[0] = 0;
+    fn eval_with_stack(&self, row: &[f64], stack: &mut Vec<usize>) -> f64 {
+        stack.clear();
+        stack.push(0);
         let mut acc = 0.0f64;
-        while sp > 0 {
-            sp -= 1;
-            let u = stack[sp];
+        while let Some(u) = stack.pop() {
             let l = self.left[u];
             if l < 0 {
                 acc += self.value[u];
@@ -190,17 +187,15 @@ impl CollapsedTree {
                 } else {
                     v <= self.threshold[u]
                 };
-                stack[sp] = if go_l {
+                stack.push(if go_l {
                     l as usize
                 } else {
                     self.right[u] as usize
-                };
-                sp += 1;
+                });
             } else {
                 // Resampled split with fixed descendants on at least one branch: sum both.
-                stack[sp] = l as usize;
-                stack[sp + 1] = self.right[u] as usize;
-                sp += 2;
+                stack.push(l as usize);
+                stack.push(self.right[u] as usize);
             }
         }
         acc
@@ -242,7 +237,7 @@ fn marginalise_one_tree(
     } else {
         let nf = ens.n_features;
         let uniform_w = 1.0 / (n_pool as f64);
-        let mut stack = [0usize; 128];
+        let mut stack: Vec<usize> = Vec::with_capacity(128);
         for j in 0..n_pool {
             let w_row = &w_pool[j * nf..(j + 1) * nf];
             let weight = match pool_weights {
@@ -252,11 +247,9 @@ fn marginalise_one_tree(
             if weight == 0.0 {
                 continue;
             }
-            stack[0] = root;
-            let mut sp = 1usize;
-            while sp > 0 {
-                sp -= 1;
-                let u = stack[sp];
+            stack.clear();
+            stack.push(root);
+            while let Some(u) = stack.pop() {
                 let lu = u - root;
                 let l = ens.left[u];
                 if l < 0 || !has_res[lu] {
@@ -270,12 +263,10 @@ fn marginalise_one_tree(
                     } else {
                         ens.right[u] as usize
                     };
-                    stack[sp] = next;
-                    sp += 1;
+                    stack.push(next);
                 } else {
-                    stack[sp] = l as usize;
-                    stack[sp + 1] = ens.right[u] as usize;
-                    sp += 2;
+                    stack.push(l as usize);
+                    stack.push(ens.right[u] as usize);
                 }
             }
         }
@@ -326,17 +317,19 @@ fn marginalise_one_tree(
         value: Vec::with_capacity(n_local),
     };
 
-    fn emit(
-        ens: &TreeEnsemble<'_>,
-        root: usize,
-        u: usize,
-        has_fix: &[bool],
-        sub_val: &[f64],
-        is_res: &[u8],
-        ct: &mut CollapsedTree,
-    ) -> i32 {
+    // Iterative pre-order emission avoids OS stack overflow on arbitrary-depth trees.
+    let mut emit_stack: Vec<(usize, usize, bool)> = Vec::with_capacity(128);
+    emit_stack.push((root, usize::MAX, false));
+    while let Some((u, parent_idx, is_right)) = emit_stack.pop() {
         let lu = u - root;
         let idx = ct.left.len() as i32;
+        if parent_idx != usize::MAX {
+            if is_right {
+                ct.right[parent_idx] = idx;
+            } else {
+                ct.left[parent_idx] = idx;
+            }
+        }
         let l = ens.left[u];
         if l < 0 || !has_fix[lu] {
             ct.left.push(-1);
@@ -346,7 +339,7 @@ fn marginalise_one_tree(
             ct.default_left.push(0);
             ct.cat_mask.push(0);
             ct.value.push(sub_val[lu]);
-            return idx;
+            continue;
         }
         let f = ens.feature[u] as usize;
         let feat_code = if is_res[f] != 0 { -1 } else { f as i32 };
@@ -357,14 +350,9 @@ fn marginalise_one_tree(
         ct.default_left.push(ens.default_left[u]);
         ct.cat_mask.push(ens.cat_mask[u]);
         ct.value.push(0.0);
-        let cl = emit(ens, root, l as usize, has_fix, sub_val, is_res, ct);
-        let cr = emit(ens, root, ens.right[u] as usize, has_fix, sub_val, is_res, ct);
-        ct.left[idx as usize] = cl;
-        ct.right[idx as usize] = cr;
-        idx
+        emit_stack.push((ens.right[u] as usize, idx as usize, true));
+        emit_stack.push((l as usize, idx as usize, false));
     }
-
-    emit(ens, root, root, &has_fix, &sub_val, is_res, &mut ct);
     (0.0, Some(ct))
 }
 
@@ -425,14 +413,17 @@ pub fn exact_tree_normalise(
     }
 
     let mut out = vec![0.0f64; n_rows];
-    out.par_iter_mut().enumerate().for_each(|(i, slot)| {
-        let row = &x_fixed[i * nf..(i + 1) * nf];
-        let mut s = const_bias;
-        for t in &active {
-            s += t.eval(row);
-        }
-        *slot = s;
-    });
+    out.par_iter_mut().enumerate().for_each_init(
+        || Vec::with_capacity(128),
+        |stack, (i, slot)| {
+            let row = &x_fixed[i * nf..(i + 1) * nf];
+            let mut s = const_bias;
+            for t in &active {
+                s += t.eval_with_stack(row, stack);
+            }
+            *slot = s;
+        },
+    );
     Ok(out)
 }
 
@@ -554,24 +545,27 @@ pub fn exact_tree_normalise_multi(
     by_row
         .par_chunks_mut(ROWS_PER_TASK * n_masks)
         .enumerate()
-        .for_each(|(blk, out_blk)| {
-            let i0 = blk * ROWS_PER_TASK;
-            for (di, out_row) in out_blk.chunks_mut(n_masks).enumerate() {
-                let i = i0 + di;
-                let row = &x_fixed[i * nf..(i + 1) * nf];
-                out_row.copy_from_slice(&const_bias);
-                for (b, plan) in plans.iter().enumerate() {
-                    for (key, members) in plan.masks_of_key.iter().enumerate() {
-                        if let Some(t) = &collapsed[key_offset[b] + key].1 {
-                            let v = t.eval(row);
-                            for &m in members {
-                                out_row[m as usize] += v;
+        .for_each_init(
+            || Vec::with_capacity(128),
+            |stack, (blk, out_blk)| {
+                let i0 = blk * ROWS_PER_TASK;
+                for (di, out_row) in out_blk.chunks_mut(n_masks).enumerate() {
+                    let i = i0 + di;
+                    let row = &x_fixed[i * nf..(i + 1) * nf];
+                    out_row.copy_from_slice(&const_bias);
+                    for (b, plan) in plans.iter().enumerate() {
+                        for (key, members) in plan.masks_of_key.iter().enumerate() {
+                            if let Some(t) = &collapsed[key_offset[b] + key].1 {
+                                let v = t.eval_with_stack(row, stack);
+                                for &m in members {
+                                    out_row[m as usize] += v;
+                                }
                             }
                         }
                     }
                 }
-            }
-        });
+            },
+        );
 
     let mut out = vec![0.0f64; n_masks * n_rows];
     out.par_chunks_mut(n_rows).enumerate().for_each(|(m, dst)| {
@@ -686,15 +680,13 @@ pub fn exact_tree_rolling(
                 win_prob[..n_win].fill(1.0);
             } else {
                 let mut bin_counts = vec![0.0f64; n_local * n_bins];
-                let mut stack = [0usize; 128];
+                let mut stack: Vec<usize> = Vec::with_capacity(128);
                 for j in 0..n_pool {
                     let bin = row_bin[j];
                     let w_row = &w_pool[j * nf..(j + 1) * nf];
-                    stack[0] = root;
-                    let mut sp = 1usize;
-                    while sp > 0 {
-                        sp -= 1;
-                        let u = stack[sp];
+                    stack.clear();
+                    stack.push(root);
+                    while let Some(u) = stack.pop() {
                         let lu = u - root;
                         let l = ens.left[u];
                         if l < 0 || !has_res[lu] {
@@ -708,12 +700,10 @@ pub fn exact_tree_rolling(
                             } else {
                                 ens.right[u] as usize
                             };
-                            stack[sp] = next;
-                            sp += 1;
+                            stack.push(next);
                         } else {
-                            stack[sp] = l as usize;
-                            stack[sp + 1] = ens.right[u] as usize;
-                            sp += 2;
+                            stack.push(l as usize);
+                            stack.push(ens.right[u] as usize);
                         }
                     }
                 }
@@ -788,18 +778,18 @@ pub fn exact_tree_rolling(
                 leaf_win_vals: Vec::new(),
             };
 
-            fn emit_r(
-                ens: &TreeEnsemble<'_>,
-                root: usize,
-                u: usize,
-                has_fix: &[bool],
-                sub_val: &[f64],
-                n_win: usize,
-                is_res: &[u8],
-                rt: &mut RollingTree,
-            ) -> i32 {
+            let mut emit_stack: Vec<(usize, usize, bool)> = Vec::with_capacity(128);
+            emit_stack.push((root, usize::MAX, false));
+            while let Some((u, parent_idx, is_right)) = emit_stack.pop() {
                 let lu = u - root;
                 let idx = rt.left.len() as i32;
+                if parent_idx != usize::MAX {
+                    if is_right {
+                        rt.right[parent_idx] = idx;
+                    } else {
+                        rt.left[parent_idx] = idx;
+                    }
+                }
                 let l = ens.left[u];
                 if l < 0 || !has_fix[lu] {
                     let leaf_id = (rt.leaf_win_vals.len() / n_win) as i32;
@@ -811,7 +801,7 @@ pub fn exact_tree_rolling(
                     rt.cat_mask.push(0);
                     rt.leaf_win_vals
                         .extend_from_slice(&sub_val[lu * n_win..(lu + 1) * n_win]);
-                    return idx;
+                    continue;
                 }
                 let f = ens.feature[u] as usize;
                 let feat_code = if is_res[f] != 0 { -1 } else { f as i32 };
@@ -821,23 +811,9 @@ pub fn exact_tree_rolling(
                 rt.threshold.push(ens.threshold[u]);
                 rt.default_left.push(ens.default_left[u]);
                 rt.cat_mask.push(ens.cat_mask[u]);
-                let cl = emit_r(ens, root, l as usize, has_fix, sub_val, n_win, is_res, rt);
-                let cr = emit_r(
-                    ens,
-                    root,
-                    ens.right[u] as usize,
-                    has_fix,
-                    sub_val,
-                    n_win,
-                    is_res,
-                    rt,
-                );
-                rt.left[idx as usize] = cl;
-                rt.right[idx as usize] = cr;
-                idx
+                emit_stack.push((ens.right[u] as usize, idx as usize, true));
+                emit_stack.push((l as usize, idx as usize, false));
             }
-
-            emit_r(ens, root, root, &has_fix, &sub_val, n_win, is_res, &mut rt);
             (vec![0.0f64; n_win], Some(rt))
         })
         .collect();
@@ -855,55 +831,53 @@ pub fn exact_tree_rolling(
 
     // Output layout: (n_rows, n_win) row-major so each row thread owns a disjoint slice!
     let mut out = vec![0.0f64; n_rows * n_win];
-    out.par_chunks_mut(n_win).enumerate().for_each(|(i, out_row)| {
-        out_row.copy_from_slice(&const_bias);
-        let row = &x_fixed[i * nf..(i + 1) * nf];
-        let mut stack = [0usize; 128];
-        for rt in &active {
-            stack[0] = 0;
-            let mut sp = 1usize;
-            while sp > 0 {
-                sp -= 1;
-                let u = stack[sp];
-                let l = rt.left[u];
-                if l < 0 {
-                    let leaf_id = (-1 - l) as usize;
-                    let lv = &rt.leaf_win_vals[leaf_id * n_win..(leaf_id + 1) * n_win];
-                    for w in 0..n_win {
-                        out_row[w] += lv[w];
+    out.par_chunks_mut(n_win).enumerate().for_each_init(
+        || Vec::with_capacity(128),
+        |stack, (i, out_row)| {
+            out_row.copy_from_slice(&const_bias);
+            let row = &x_fixed[i * nf..(i + 1) * nf];
+            for rt in &active {
+                stack.clear();
+                stack.push(0);
+                while let Some(u) = stack.pop() {
+                    let l = rt.left[u];
+                    if l < 0 {
+                        let leaf_id = (-1 - l) as usize;
+                        let lv = &rt.leaf_win_vals[leaf_id * n_win..(leaf_id + 1) * n_win];
+                        for w in 0..n_win {
+                            out_row[w] += lv[w];
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                let f = rt.feature[u];
-                if f >= 0 {
-                    let v = row[f as usize];
-                    let cm = rt.cat_mask[u];
-                    let go_l = if cm != 0 {
-                        if v.is_nan() || v < 0.0 {
+                    let f = rt.feature[u];
+                    if f >= 0 {
+                        let v = row[f as usize];
+                        let cm = rt.cat_mask[u];
+                        let go_l = if cm != 0 {
+                            if v.is_nan() || v < 0.0 {
+                                rt.default_left[u] != 0
+                            } else {
+                                let code = v as u64;
+                                code < 64 && ((cm >> code) & 1) != 0
+                            }
+                        } else if v.is_nan() {
                             rt.default_left[u] != 0
                         } else {
-                            let code = v as u64;
-                            code < 64 && ((cm >> code) & 1) != 0
-                        }
-                    } else if v.is_nan() {
-                        rt.default_left[u] != 0
+                            v <= rt.threshold[u]
+                        };
+                        stack.push(if go_l {
+                            l as usize
+                        } else {
+                            rt.right[u] as usize
+                        });
                     } else {
-                        v <= rt.threshold[u]
-                    };
-                    stack[sp] = if go_l {
-                        l as usize
-                    } else {
-                        rt.right[u] as usize
-                    };
-                    sp += 1;
-                } else {
-                    stack[sp] = l as usize;
-                    stack[sp + 1] = rt.right[u] as usize;
-                    sp += 2;
+                        stack.push(l as usize);
+                        stack.push(rt.right[u] as usize);
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     Ok(out)
 }
 
@@ -933,6 +907,23 @@ pub fn exact_tree_pdp_one(
     if g_len == 0 || n_rows == 0 {
         return Ok((vec![f64::NAN; g_len], vec![f64::NAN; g_len]));
     }
+    if grid.iter().any(|v| !v.is_finite()) {
+        return Err("PDP grid must contain finite values".to_string());
+    }
+
+    // Ensure sorted ascending grid for binary `partition_point` interval routing;
+    // if caller supplied an unsorted/descending grid, permute and restore order at exit.
+    let is_sorted = grid.windows(2).all(|w| w[0] <= w[1]);
+    let mut order: Vec<usize> = Vec::new();
+    let sorted_storage: Vec<f64>;
+    let grid_eval: &[f64] = if is_sorted {
+        grid
+    } else {
+        order = (0..g_len).collect();
+        order.sort_by(|&a, &b| grid[a].total_cmp(&grid[b]));
+        sorted_storage = order.iter().map(|&idx| grid[idx]).collect();
+        &sorted_storage
+    };
 
     // Partition trees into those that do NOT split on `var_idx` vs those that DO.
     let mut no_var_roots: Vec<usize> = Vec::new();
@@ -952,16 +943,20 @@ pub fn exact_tree_pdp_one(
         }
     }
 
-    // Parallel reduction with thread-local Welford / shifted-sum accumulators.
-    // Using shifted two-moment accumulation with first-row anchor avoids catastrophic
-    // cancellation and matches numpy float64 std to ~1e-13.
+    // Parallel reduction with thread-local first-row-anchored shifted two-moment
+    // accumulators `(anchor, sum(y - anchor), sum((y - anchor)^2), count)`.
+    // Both inner-loop accumulation (zero division!) and cross-chunk re-anchoring operate on
+    // O(spread) residuals rather than O(baseline), eliminating catastrophic cancellation in
+    // both `pdp_mean` and `pdp_std`.
+    type ChunkAcc = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<u64>);
     let chunk_size = (n_rows / (rayon::current_num_threads() * 4).max(1)).clamp(64, 1024);
-    let partials: Vec<(Vec<f64>, Vec<f64>, Vec<u64>)> = (0..n_rows)
+    let partials: Vec<ChunkAcc> = (0..n_rows)
         .into_par_iter()
         .chunks(chunk_size)
         .map(|chunk| {
-            let mut sum = vec![0.0f64; g_len];
-            let mut sum_sq = vec![0.0f64; g_len];
+            let mut anc = vec![0.0f64; g_len];
+            let mut sum_d = vec![0.0f64; g_len];
+            let mut sum_d2 = vec![0.0f64; g_len];
             let mut cnt = vec![0u64; g_len];
             let mut row_pred = vec![0.0f64; g_len];
             let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(64);
@@ -996,7 +991,7 @@ pub fn exact_tree_pdp_one(
                             stack.push((next, lo, hi));
                         } else if ens.cat_mask[u] != 0 {
                             // Categorical split on PDP variable: evaluate each grid point in [lo, hi).
-                            for (offset, &gv) in grid[lo..hi].iter().enumerate() {
+                            for (offset, &gv) in grid_eval[lo..hi].iter().enumerate() {
                                 let g_i = lo + offset;
                                 let next = if ens.go_left(u, gv) {
                                     l as usize
@@ -1008,7 +1003,7 @@ pub fn exact_tree_pdp_one(
                         } else {
                             let thresh = ens.threshold[u];
                             // Sorted grid: entries <= thresh go left, entries > thresh go right.
-                            let rel = grid[lo..hi].partition_point(|&gv| gv <= thresh);
+                            let rel = grid_eval[lo..hi].partition_point(|&gv| gv <= thresh);
                             let mid = lo + rel;
                             if mid > lo {
                                 stack.push((l as usize, lo, mid));
@@ -1027,43 +1022,65 @@ pub fn exact_tree_pdp_one(
                         _ => row_pred[g],
                     };
                     if y.is_finite() {
-                        sum[g] += y;
-                        sum_sq[g] += y * y;
-                        cnt[g] += 1;
+                        if cnt[g] == 0 {
+                            anc[g] = y;
+                            cnt[g] = 1;
+                        } else {
+                            let d = y - anc[g];
+                            sum_d[g] += d;
+                            sum_d2[g] += d * d;
+                            cnt[g] += 1;
+                        }
                     }
                 }
             }
-            (sum, sum_sq, cnt)
+            (anc, sum_d, sum_d2, cnt)
         })
         .collect();
 
-    let mut tot_sum = vec![0.0f64; g_len];
-    let mut tot_sq = vec![0.0f64; g_len];
+    let mut tot_anc = vec![0.0f64; g_len];
+    let mut tot_sd = vec![0.0f64; g_len];
+    let mut tot_sd2 = vec![0.0f64; g_len];
     let mut tot_cnt = vec![0u64; g_len];
-    for (s, sq, c) in partials {
+    for (anc_b, sd_b, sd2_b, c_b) in partials {
         for g in 0..g_len {
-            tot_sum[g] += s[g];
-            tot_sq[g] += sq[g];
-            tot_cnt[g] += c[g];
+            let cb = c_b[g];
+            if cb == 0 {
+                continue;
+            }
+            if tot_cnt[g] == 0 {
+                tot_anc[g] = anc_b[g];
+                tot_sd[g] = sd_b[g];
+                tot_sd2[g] = sd2_b[g];
+                tot_cnt[g] = cb;
+            } else {
+                let shift = anc_b[g] - tot_anc[g];
+                let cbf = cb as f64;
+                tot_sd[g] += sd_b[g] + cbf * shift;
+                tot_sd2[g] += sd2_b[g] + 2.0 * shift * sd_b[g] + cbf * shift * shift;
+                tot_cnt[g] += cb;
+            }
         }
     }
 
     let mut means = vec![f64::NAN; g_len];
     let mut stds = vec![f64::NAN; g_len];
     for g in 0..g_len {
+        let dst = if is_sorted { g } else { order[g] };
         let c = tot_cnt[g];
         if c == 0 {
             continue;
         }
-        let m = tot_sum[g] / (c as f64);
-        let var = (tot_sq[g] / (c as f64) - m * m).max(0.0);
+        let mean_d = tot_sd[g] / (c as f64);
+        let m = tot_anc[g] + mean_d;
+        let var = (tot_sd2[g] / (c as f64) - mean_d * mean_d).max(0.0);
         let s = var.sqrt();
         if back_transform_mode == 2 {
-            means[g] = m.exp_m1().max(0.0);
-            stds[g] = m.exp() * s;
+            means[dst] = m.exp_m1().max(0.0);
+            stds[dst] = m.exp() * s;
         } else {
-            means[g] = m;
-            stds[g] = s;
+            means[dst] = m;
+            stds[dst] = s;
         }
     }
     Ok((means, stds))
@@ -1362,6 +1379,137 @@ mod tests {
             let s = (vals.iter().map(|z| (z - m) * (z - m)).sum::<f64>() / 3.0).sqrt();
             assert!((means[g] - m).abs() < 1e-12);
             assert!((stds[g] - s).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn exact_pdp_high_offset_and_unsorted_grid_are_exact() {
+        let (l, r, f, t, dl, mut v, roots, ends) = sample_ensemble();
+        // Scale leaf values to small ~1e-2 variations atop a 1e9 base_offset
+        // where naive E[Y^2] - E[Y]^2 suffers complete catastrophic cancellation.
+        for slot in &mut v {
+            *slot *= 1e-2;
+        }
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 1.0e9,
+            n_features: 2,
+        };
+        // 150 rows spanning multiple Rayon chunks
+        let mut x = Vec::with_capacity(300);
+        for i in 0..150 {
+            x.push((i as f64) / 150.0);
+            x.push(((i * 7) % 5) as f64);
+        }
+        // Descending / unsorted grid
+        let grid = vec![3.5, 0.5, 2.5, 1.7];
+        let (means, stds) = exact_tree_pdp_one(&ens, &x, 150, 1, &grid, 0, 1.0).unwrap();
+        for (g, &gv) in grid.iter().enumerate() {
+            let mut vals = Vec::with_capacity(150);
+            for i in 0..150 {
+                let row = [x[2 * i], gv];
+                let mut pred = ens.base_offset;
+                for &rt in ens.tree_roots {
+                    pred += ens.eval_tree(rt, &row);
+                }
+                vals.push(pred);
+            }
+            let anc = vals[0];
+            let mean_d = vals.iter().map(|&z| z - anc).sum::<f64>() / 150.0;
+            let m = anc + mean_d;
+            let s = (vals
+                .iter()
+                .map(|&z| {
+                    let d = (z - anc) - mean_d;
+                    d * d
+                })
+                .sum::<f64>()
+                / 150.0)
+                .sqrt();
+            assert!((means[g] - m).abs() <= 2e-7, "mean g={g}: {} vs {m}", means[g]);
+            assert!((stds[g] - s).abs() < 1e-12, "std g={g}: {} vs {s}", stds[g]);
+        }
+    }
+
+    #[test]
+    fn deep_degenerate_tree_exceeding_128_levels_is_exact_and_panic_free() {
+        // Depth-300 chain alternating fixed (feat 0) and resampled (feat 1) splits so
+        // both pool traversal and collapsed-tree evaluation push >128 nodes simultaneously.
+        let depth = 300usize;
+        let n_nodes = 2 * depth + 1;
+        let mut left = vec![-1i32; n_nodes];
+        let mut right = vec![-1i32; n_nodes];
+        let mut feature = vec![0i32; n_nodes];
+        let mut threshold = vec![0.0f64; n_nodes];
+        let default_left = vec![1u8; n_nodes];
+        let cat_mask = vec![0u64; n_nodes];
+        let mut value = vec![0.0f64; n_nodes];
+
+        for d in 0..depth {
+            let u = 2 * d;
+            left[u] = (2 * d + 1) as i32;
+            right[u] = (2 * d + 2) as i32;
+            feature[u] = (d % 2) as i32;
+            threshold[u] = d as f64;
+            value[2 * d + 1] = (d as f64) + 1.0;
+        }
+        value[2 * depth] = 999.0;
+
+        let roots = [0usize];
+        let ends = [n_nodes];
+        let ens = TreeEnsemble {
+            left: &left,
+            right: &right,
+            feature: &feature,
+            threshold: &threshold,
+            default_left: &default_left,
+            cat_mask: &cat_mask,
+            value: &value,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.25,
+            n_features: 2,
+        };
+
+        let x = vec![50.0, 0.0, 180.0, 0.0, 350.0, 0.0];
+        let w = vec![0.0, 25.0, 0.0, 140.0, 0.0, 260.0, 0.0, 400.0];
+        let is_res = vec![0u8, 1u8];
+
+        let exact = exact_tree_normalise(&ens, &x, 3, &w, 4, &is_res, None).unwrap();
+        for i in 0..3 {
+            let mut brute = 0.0;
+            for j in 0..4 {
+                brute += (ens.base_offset
+                    + ens.eval_tree_mixed(0, &x[2 * i..2 * i + 2], &w[2 * j..2 * j + 2], &is_res))
+                    / 4.0;
+            }
+            assert!((exact[i] - brute).abs() < 1e-12, "row {i}: {} vs {brute}", exact[i]);
+        }
+
+        let masks = vec![0u8, 1, 1, 0, 1, 1];
+        let multi = exact_tree_normalise_multi(&ens, &x, 3, &w, 4, &masks, 3).unwrap();
+        for i in 0..3 {
+            assert_eq!(multi[i].to_bits(), exact[i].to_bits());
+        }
+
+        let ws = vec![0usize, 1];
+        let we = vec![3usize, 4];
+        let roll = exact_tree_rolling(&ens, &x, 3, &w, 4, &is_res, &ws, &we).unwrap();
+        for win in 0..2 {
+            let sub_w = &w[ws[win] * 2..we[win] * 2];
+            let ref_w =
+                exact_tree_normalise(&ens, &x, 3, sub_w, we[win] - ws[win], &is_res, None).unwrap();
+            for i in 0..3 {
+                assert!((roll[i * 2 + win] - ref_w[i]).abs() < 1e-12);
+            }
         }
     }
 }

@@ -78,18 +78,36 @@ def _weighted_quantiles_interp(
 
 
 def _stratified_band(stratum_means: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Standard error of a stratified mean from its per-stratum means."""
-    k = stratum_means.shape[0]
+    """Within-stratum quadrature error band for ordered 1D response-stratified means.
+
+    Strata are ordered monotonically along the reference score's quantile axis with
+    masses ``p_s = w_s / sum(w)`` and midpoint quantile coordinates ``x_s``. Estimating
+    each stratum's internal variation ``Delta_s = p_s * (dm / dx)_s`` via local finite
+    differences across adjacent ordered strata gives within-stratum variance
+    ``Delta_s^2 / 12`` and quadrature standard error ``sqrt(sum_s p_s^2 Delta_s^2 / 12)``
+    of order ``O(K^{-3/2})``, rather than mistaking between-strata total weather
+    variance ``O(1)`` for discretisation error.
+    """
+    means = np.asarray(stratum_means, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)
+    k = means.shape[0]
     if k < 2:
-        return np.zeros(stratum_means.shape[1], dtype=np.float64)
-    w_col = weights.reshape(k, 1)
-    mean = np.sum(w_col * stratum_means, axis=0)
-    w_sum, w_sq = float(np.sum(weights)), float(np.sum(weights**2))
-    denom = w_sum - w_sq / w_sum if w_sum > 0.0 else 0.0
-    if denom <= 0.0:
-        return np.zeros(stratum_means.shape[1], dtype=np.float64)
-    var = np.sum(w_col * (stratum_means - mean[None, :]) ** 2, axis=0) / denom
-    return np.sqrt(np.clip(var, 0.0, None) * w_sq / w_sum**2)
+        return np.zeros(means.shape[1], dtype=np.float64)
+    w_sum = float(np.sum(w))
+    if not np.isfinite(w_sum) or w_sum <= 0.0:
+        return np.zeros(means.shape[1], dtype=np.float64)
+    p = w / w_sum
+    x_mid = np.cumsum(p) - 0.5 * p
+    delta = np.zeros_like(means)
+    dx0 = max(float(x_mid[1] - x_mid[0]), 1e-15)
+    delta[0] = p[0] * (means[1] - means[0]) / dx0
+    dx_end = max(float(x_mid[-1] - x_mid[-2]), 1e-15)
+    delta[-1] = p[-1] * (means[-1] - means[-2]) / dx_end
+    if k >= 3:
+        dx_mid = np.maximum(x_mid[2:] - x_mid[:-2], 1e-15)[:, None]
+        delta[1:-1] = p[1:-1, None] * (means[2:] - means[:-2]) / dx_mid
+    var_quad = np.sum((p[:, None] ** 2) * (delta**2), axis=0) / 12.0
+    return np.sqrt(np.clip(var_quad, 0.0, None))
 
 
 def _leave_one_stratum_out_se(weighted_contrib: np.ndarray, weights: np.ndarray) -> np.ndarray:

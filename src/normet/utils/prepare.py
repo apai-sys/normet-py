@@ -487,6 +487,8 @@ def log1p_target(df: pd.DataFrame, target: str = "value") -> pd.DataFrame:
         )
     out = df.copy()
     out[target] = np.log1p(values.to_numpy(dtype=float))
+    prev_logged = set(df.attrs.get("_normet_log1p_cols", ()))
+    out.attrs["_normet_log1p_cols"] = tuple(sorted(prev_logged | {str(target)}))
     return out
 
 

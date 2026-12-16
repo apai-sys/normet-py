@@ -54,6 +54,19 @@ __all__ = [
 log = get_logger(__name__)
 _CROSSFIT_DEFAULT_EMBARGO = 24
 _DML_SLOW_TIME_COVARIATES: frozenset[str] = frozenset({"date_unix", "year", "day_julian"})
+_DML_ANNUAL_CALENDAR_COVARIATES: frozenset[str] = frozenset(
+    {
+        "dayofyear",
+        "day_of_year",
+        "month",
+        "doy_sin",
+        "doy_cos",
+        "month_sin",
+        "month_cos",
+        "day_julian_sin",
+        "day_julian_cos",
+    }
+)
 _TIME_VARS_EXACT: frozenset[str] = frozenset(
     {
         "date_unix",
@@ -66,6 +79,13 @@ _TIME_VARS_EXACT: frozenset[str] = frozenset(
         "dayofweek",
         "day_of_year",
         "day_of_week",
+        "doy",
+        "dow",
+        "week",
+        "quarter",
+        "season",
+        "trend",
+        "time_trend",
     }
 )
 _TIME_VARS_CYCLICAL: frozenset[str] = frozenset(
@@ -82,12 +102,15 @@ _TIME_VARS_CYCLICAL: frozenset[str] = frozenset(
         "day_julian_cos",
         "month_sin",
         "month_cos",
+        "week_sin",
+        "week_cos",
     }
 )
 
 
 def _is_time_feature(col: str) -> bool:
-    return col in _TIME_VARS_EXACT or col in _TIME_VARS_CYCLICAL
+    low = str(col).strip().lower()
+    return low in _TIME_VARS_EXACT or low in _TIME_VARS_CYCLICAL
 
 
 def _world_model_met_cols(
@@ -236,6 +259,7 @@ class NormaliseConfig:
     method: str = "auto"
     n_strata: int = 160
     n_anchors: int = 24
+    sample_offset: int = 0
 
 
 def _resolve_normalise_config(
@@ -654,6 +678,7 @@ def _draw_rows_block(
     *,
     df_strata: np.ndarray | None = None,
     pool_strata: np.ndarray | None = None,
+    knn_spec: tuple[np.ndarray, np.ndarray | None] | None = None,
     z_pool: np.ndarray | None = None,
     block_mode: str = "independent",
     cycle_cache: dict[tuple[Any, ...], Any] | None = None,
@@ -664,7 +689,7 @@ def _draw_rows_block(
         np.empty(n_rows, dtype=np.int64),
     )
     pool_idx_map: dict[Any, np.ndarray] | None = None
-    if df_strata is not None and pool_strata is not None:
+    if knn_spec is None and df_strata is not None and pool_strata is not None:
         gkey = ("block_pool_map", stream, id(pool_strata))
         pool_idx_map = cycle_cache.get(gkey) if cycle_cache is not None else None
         if pool_idx_map is None:
@@ -676,16 +701,21 @@ def _draw_rows_block(
         end_r = min(n_rows, start_r + b_len)
         seg = end_r - start_r
         ref_idx = (int(out[start_r - 1]) + 1) % n_pool if start_r > 0 else 0
-        cands = (
-            pool_idx_map.get(df_strata[start_r])
-            if (pool_idx_map is not None and df_strata is not None)
-            else None
-        )
-        if cands is not None and cands.size > 0:
-            valid = cands[cands <= n_pool - seg] if seg <= n_pool else cands
-            choices: np.ndarray | int = valid if valid.size > 0 else cands
+        cands: np.ndarray | None
+        if knn_spec is not None:
+            nbr_idx, valid_counts = knn_spec
+            k_r = int(valid_counts[start_r]) if valid_counts is not None else int(nbr_idx.shape[1])
+            cands = nbr_idx[start_r, :k_r]
+        elif pool_idx_map is not None and df_strata is not None:
+            cands = pool_idx_map.get(df_strata[start_r])
         else:
-            choices = max(1, n_pool - seg + 1) if seg <= n_pool else n_pool
+            cands = None
+        if cands is not None and cands.size > 0:
+            choices: np.ndarray | int = cands
+        else:
+            # Circular block bootstrap (Politis & Romano 1992): uniform starts across
+            # 0..n_pool-1 guarantee exact 1/n_pool marginal weight on every pool row.
+            choices = max(1, n_pool)
         start_p = _pick_block_start(
             rng, choices, use_markov=use_markov and start_r > 0, z_pool=z_pool, ref_idx=ref_idx
         )
@@ -721,28 +751,42 @@ def _build_knn_indices(
     if n_pool == 0:
         raise DataError("Resample pool has no rows for conditional_k matching.")
     k_target = max(1, int(k))
-    z_df, z_pool = _standardize_for_knn(df, pool, cond_cols)
+    cols = list(cond_cols)
+    x_pool_raw = pool[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+    has_fin_col = np.any(np.isfinite(x_pool_raw), axis=0)
+    pool_valid = (
+        np.all(np.isfinite(x_pool_raw[:, has_fin_col]), axis=1)
+        if np.any(has_fin_col)
+        else np.ones(n_pool, dtype=bool)
+    )
+    valid_pool_idx = (
+        np.flatnonzero(pool_valid) if np.any(pool_valid) else np.arange(n_pool, dtype=np.int64)
+    )
+    z_df, z_pool = _standardize_for_knn(df, pool, cols)
 
     if df_strata is not None and pool_strata is not None:
-        width = min(k_target, n_pool)
+        width = min(k_target, len(valid_pool_idx))
         out, counts, need_counts = (
             np.zeros((n_rows, width), dtype=np.int64),
             np.full(n_rows, width, dtype=np.int64),
             False,
         )
         pool_idx_map = {
-            str(key): np.flatnonzero(pool_strata == key) for key in sorted(set(pool_strata))
+            str(key): np.flatnonzero((pool_strata == key) & pool_valid)
+            for key in sorted(set(pool_strata))
         }
         full_tree: cKDTree | None = None
         for key in sorted(set(df_strata)):
             pos, cand = np.flatnonzero(df_strata == key), pool_idx_map.get(str(key))
             if cand is None or cand.size == 0:
                 if full_tree is None:
-                    full_tree = cKDTree(z_pool)
-                k_eff = min(width, n_pool)
-                mapped: np.ndarray = np.asarray(
-                    full_tree.query(z_df[pos], k=k_eff)[1], dtype=np.int64
-                ).reshape(len(pos), k_eff)
+                    full_tree = cKDTree(z_pool[valid_pool_idx])
+                k_eff = min(width, len(valid_pool_idx))
+                mapped: np.ndarray = valid_pool_idx[
+                    np.asarray(full_tree.query(z_df[pos], k=k_eff)[1], dtype=np.int64).reshape(
+                        len(pos), k_eff
+                    )
+                ]
             else:
                 k_eff = min(width, cand.size)
                 mapped = cand[
@@ -755,22 +799,25 @@ def _build_knn_indices(
                 counts[pos], need_counts = k_eff, True
         return out, (counts if need_counts else None)
 
-    k_eff = min(k_target, n_pool)
+    k_eff = min(k_target, len(valid_pool_idx))
+    z_pool_valid = z_pool[valid_pool_idx]
     from ..core.rust_accel import load_rust
 
-    if (rs := load_rust()) is not None and n_rows * n_pool <= 200_000_000:
+    if (rs := load_rust()) is not None and n_rows * len(valid_pool_idx) <= 200_000_000:
         idx = np.asarray(
             rs.knn_l2_indices(
                 np.ascontiguousarray(z_df, dtype=np.float64),
-                np.ascontiguousarray(z_pool, dtype=np.float64),
+                np.ascontiguousarray(z_pool_valid, dtype=np.float64),
                 int(k_eff),
             ),
             dtype=np.int64,
         )
-        return idx.reshape(n_rows, k_eff), None
-    return np.asarray(cKDTree(z_pool).query(z_df, k=k_eff)[1], dtype=np.int64).reshape(
-        n_rows, k_eff
-    ), None
+        return valid_pool_idx[idx.reshape(n_rows, k_eff)], None
+    return valid_pool_idx[
+        np.asarray(cKDTree(z_pool_valid).query(z_df, k=k_eff)[1], dtype=np.int64).reshape(
+            n_rows, k_eff
+        )
+    ], None
 
 
 def _draw_rows_knn(
@@ -851,6 +898,7 @@ def _draw_sample_indices(
             block_hours,
             df_strata=df_strata,
             pool_strata=p_strata,
+            knn_spec=knn_spec,
             z_pool=z_pool,
             block_mode=block_mode,
             cycle_cache=cycle_cache,
@@ -1052,6 +1100,10 @@ def _validate_normalise_config(_cfg: NormaliseConfig) -> None:
     if isinstance(na, bool) or not isinstance(na, numbers.Integral) or int(na) < 0:
         raise ConfigError(f"`n_anchors` must be an integer >= 0, got {na!r}.")
     _cfg.n_anchors = int(na)
+    so: object = _cfg.sample_offset
+    if isinstance(so, bool) or not isinstance(so, numbers.Integral) or int(so) < 0:
+        raise ConfigError(f"`sample_offset` must be an integer >= 0, got {so!r}.")
+    _cfg.sample_offset = int(so)
 
 
 def normalise(
@@ -1240,6 +1292,7 @@ def normalise(
         *([("method", _cfg.method)] if _cfg.method != "auto" else []),
         *([("n_strata", int(_cfg.n_strata))] if int(_cfg.n_strata) != 160 else []),
         *([("n_anchors", int(_cfg.n_anchors))] if int(_cfg.n_anchors) != 24 else []),
+        *([("sample_offset", int(_cfg.sample_offset))] if int(_cfg.sample_offset) != 0 else []),
         dataframe_hash(df_keyed[[c for c in key_cols if c in df_keyed.columns]]),
         dataframe_hash(resample_pool[resample_key_cols]),
         model_hash(model),
@@ -1291,15 +1344,21 @@ def _prepare_control_variate(
     phi: float,
     df_strata: np.ndarray | None,
     knn_map: Mapping[int, tuple[np.ndarray, np.ndarray | None]],
+    block_hours: int | None = None,
 ) -> tuple[list[str], np.ndarray, np.ndarray] | None:
     n_rows = len(df)
     if n_rows < 3 or not draw_arrays:
         return None
+    b_len = int(block_hours) if (block_hours is not None and int(block_hours) > 1) else 1
     cv_cols, mu_parts, df_cols = [], [], []
     for stream, cols, pool_vals, p_strata in draw_arrays:
         if len(pool_vals) == 0:
             continue
+        n_pool = len(pool_vals)
         p_df, knn_spec = pd.DataFrame(pool_vals, columns=cols), knn_map.get(stream)
+        pool_idx_map: dict[Any, np.ndarray] | None = None
+        if b_len > 1 and knn_spec is None and df_strata is not None and p_strata is not None:
+            pool_idx_map = {s: np.flatnonzero(p_strata == s) for s in sorted(set(p_strata))}
         for col in cols:
             if col not in df.columns or not pd.api.types.is_numeric_dtype(df[col]):
                 continue
@@ -1309,26 +1368,58 @@ def _prepare_control_variate(
             if p_fin.size == 0 or float(np.std(p_fin)) <= 1e-12:
                 continue
             g_mean = float(np.mean(p_fin))
-            p_filled, d_filled = (
-                np.where(np.isfinite(p_num), p_num, g_mean),
-                np.where(np.isfinite(d_num), d_num, g_mean),
-            )
-            if knn_spec is not None:
+            d_filled = np.where(np.isfinite(d_num), d_num, g_mean)
+            if b_len > 1 and (
+                knn_spec is not None or (df_strata is not None and p_strata is not None)
+            ):
+                mu_col = np.full(n_rows, g_mean, dtype=np.float64)
+                for start_r in range(0, n_rows, b_len):
+                    end_r = min(n_rows, start_r + b_len)
+                    seg = end_r - start_r
+                    cands_b: np.ndarray | None
+                    if knn_spec is not None:
+                        nbr_idx, valid_counts = knn_spec
+                        k_r = (
+                            int(valid_counts[start_r])
+                            if valid_counts is not None
+                            else int(nbr_idx.shape[1])
+                        )
+                        cands_b = nbr_idx[start_r, :k_r]
+                    elif pool_idx_map is not None and df_strata is not None:
+                        cands_b = pool_idx_map.get(df_strata[start_r])
+                    else:
+                        cands_b = None
+                    if cands_b is not None and cands_b.size > 0:
+                        shifted = (
+                            cands_b[:, None] + np.arange(seg, dtype=np.int64)[None, :]
+                        ) % n_pool
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", RuntimeWarning)
+                            m_seg = np.nanmean(p_num[shifted], axis=0)
+                        mu_col[start_r:end_r] = np.where(np.isfinite(m_seg), m_seg, g_mean)
+            elif knn_spec is not None:
                 nbr_idx, valid_counts = knn_spec
                 if valid_counts is None:
-                    mu_col = p_filled[nbr_idx].mean(axis=1)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        m_knn = np.nanmean(p_num[nbr_idx], axis=1)
+                    mu_col = np.where(np.isfinite(m_knn), m_knn, g_mean)
                 else:
                     mu_col = np.empty(n_rows, dtype=np.float64)
                     for k_val in np.unique(valid_counts):
                         k_int, pos = int(k_val), np.flatnonzero(valid_counts == int(k_val))
-                        mu_col[pos] = p_filled[nbr_idx[pos, :k_int]].mean(axis=1)
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", RuntimeWarning)
+                            m_sub = np.nanmean(p_num[nbr_idx[pos, :k_int]], axis=1)
+                        mu_col[pos] = np.where(np.isfinite(m_sub), m_sub, g_mean)
             elif df_strata is not None and p_strata is not None:
                 mu_col = np.full(n_rows, g_mean, dtype=np.float64)
-                s_means = {
-                    k: float(np.mean(p_filled[p_strata == k]))
-                    for k in set(p_strata)
-                    if np.any(p_strata == k)
-                }
+                s_means: dict[Any, float] = {}
+                for k in set(p_strata):
+                    vals_k = p_num[p_strata == k]
+                    fin_k = vals_k[np.isfinite(vals_k)]
+                    if fin_k.size > 0:
+                        s_means[k] = float(np.mean(fin_k))
                 for k in set(df_strata):
                     if k in s_means:
                         mu_col[df_strata == k] = s_means[k]
@@ -1464,14 +1555,39 @@ def _aggregate_draws_frame(
             df_out["mc_se"] = np.exp(mean_z) * se_vals if mean_z is not None else se_vals
         if _cfg.return_quantiles:
             q_arr = sorted({float(q) for q in _cfg.return_quantiles})
+            if has_cv and is_log_arith:
+                q_src = pd.DataFrame(
+                    {
+                        "date": df_result["date"].to_numpy(),
+                        "normalised": _back_transform_values(
+                            df_result["normalised"].to_numpy(dtype=float), smearing_factor=phi
+                        ),
+                    }
+                )
+                q_log_after = False
+            else:
+                q_src = df_result
+                q_log_after = bool(_cfg.log_transform)
             q_df = (
-                (df_work if has_cv else df_result)
-                .groupby("date", as_index=True)["normalised"]
+                q_src.groupby("date", as_index=True)["normalised"]
                 .quantile(np.asarray(q_arr))
                 .unstack(level=-1)
             )
+            if has_cv:
+                # Apply only the per-date sample-mean control-variate level shift so
+                # counterfactual weather spread across draws is never collapsed.
+                cv_shift = (
+                    df_result.groupby("date", as_index=True)["_cv_adj"]
+                    .mean()
+                    .reindex(q_df.index)
+                    .to_numpy(dtype=float)[:, None]
+                )
+                q_shifted = q_df.to_numpy(dtype=float) - cv_shift
+                if is_log_arith:
+                    q_shifted = np.maximum(q_shifted, 0.0)
+                q_df = pd.DataFrame(q_shifted, index=q_df.index, columns=q_df.columns)
             df_out = df_out.join(
-                _format_quantiles_df(q_df, is_log_geom if has_cv else bool(_cfg.log_transform)),
+                _format_quantiles_df(q_df, q_log_after),
                 how="left",
             )
         return df_out
@@ -1666,6 +1782,8 @@ def _normalise_quantized_fast(
     cov_list, res_set = list(_cfg.covariates), set(variables_resample)
     n_rows, n_pool, k_req = len(df), len(resample_df), int(_cfg.n_strata)
     score_mean_arr: np.ndarray | None = None
+    z_score_mean_arr: np.ndarray | None = None
+    w_score_z: np.ndarray | None = None
     rep_idx_arr: np.ndarray
     weights_arr: np.ndarray
     if n_pool <= k_req:
@@ -1702,15 +1820,16 @@ def _normalise_quantized_fast(
                         if isinstance(s_col.dtype, pd.CategoricalDtype)
                         else pd.Series([ref_val] * n_pool, dtype=s_col.dtype)
                     )
-        w_score = np.asarray(
+        w_score_z = np.asarray(
             ml_predict(model, pd.DataFrame(ref_cols), num_threads=n_cores_eff), dtype=np.float64
         )
         # The within-stratum correction below is added to batch_y, so it is taken
         # on batch_y's scale: concentrations when an arithmetic back-transform
         # turns log-scale predictions into them. A log-scale correction added to a
         # concentration left a +0.5% bias in the fast track's mean.
-        if is_log_arith:
-            w_score = _back_transform_values(w_score, smearing_factor=phi)
+        w_score = (
+            _back_transform_values(w_score_z, smearing_factor=phi) if is_log_arith else w_score_z
+        )
         order_pool = np.argsort(w_score, kind="mergesort")
         edges = _tail_refined_edges(k_req)
         idx_edges = np.round(edges * n_pool).astype(np.intp)
@@ -1718,7 +1837,7 @@ def _normalise_quantized_fast(
         rep_rows = np.clip(
             np.round(0.5 * (edges[:-1] + edges[1:]) * n_pool).astype(np.intp), 0, n_pool - 1
         )
-        rep_indices, weights, stratum_score_mean = [], [], []
+        rep_indices, weights, stratum_score_mean, stratum_z_mean = [], [], [], []
         for i in range(len(idx_edges) - 1):
             lo, hi = int(idx_edges[i]), int(idx_edges[i + 1])
             if hi <= lo:
@@ -1726,10 +1845,12 @@ def _normalise_quantized_fast(
             rep_indices.append(int(order_pool[min(int(rep_rows[i]), n_pool - 1)]))
             weights.append((hi - lo) / float(n_pool))
             stratum_score_mean.append(float(np.mean(w_score[order_pool[lo:hi]])))
+            stratum_z_mean.append(float(np.mean(w_score_z[order_pool[lo:hi]])))
         rep_idx_arr = np.asarray(rep_indices, dtype=np.intp)
         weights_arr = np.asarray(weights, dtype=np.float64)
         weights_arr /= float(weights_arr.sum())
         score_mean_arr = np.asarray(stratum_score_mean, dtype=np.float64)
+        z_score_mean_arr = np.asarray(stratum_z_mean, dtype=np.float64)
 
     k_eff = len(rep_idx_arr)
     (log.info if _cfg.verbose else log.debug)(
@@ -1782,7 +1903,13 @@ def _normalise_quantized_fast(
             ml_predict(model, pd.DataFrame(batch_dict), num_threads=n_cores_eff), dtype=np.float64
         ).reshape(b_k, n_rows)
         if z_buf is not None:
-            z_buf[start:stop] = batch_z
+            if z_score_mean_arr is not None and w_score_z is not None:
+                z_buf[start:stop] = (
+                    batch_z
+                    + (z_score_mean_arr[start:stop] - w_score_z[rep_idx_arr[start:stop]])[:, None]
+                )
+            else:
+                z_buf[start:stop] = batch_z
         batch_y = _back_transform_values(batch_z, smearing_factor=phi) if is_log_arith else batch_z
         if score_mean_arr is not None:
             batch_y = (
@@ -1807,6 +1934,7 @@ def _normalise_quantized_fast(
     if const_ok and const_value is not None:
         norm_raw_mean = np.full(n_rows, const_value, dtype=np.float64)
     elif row_sketch is not None:
+        unanchored_mean = norm_raw_mean.copy()
         norm_raw_mean, se_w, n_anchors_used = _anchor_fast_track(
             norm_raw_mean,
             se_w,
@@ -1823,6 +1951,15 @@ def _normalise_quantized_fast(
             n_cores_eff=n_cores_eff,
             verbose=bool(_cfg.verbose),
         )
+        if z_buf is not None and n_anchors_used > 0:
+            if is_log_arith:
+                anchor_shift_z = np.log1p(np.maximum(norm_raw_mean, 0.0)) - np.log1p(
+                    np.maximum(unanchored_mean, 0.0)
+                )
+            else:
+                anchor_shift_z = norm_raw_mean - unanchored_mean
+            anchor_shift_z = np.where(np.isfinite(anchor_shift_z), anchor_shift_z, 0.0)
+            z_buf = z_buf + anchor_shift_z[None, :]
 
     obs_raw, dates_arr = df["value"].to_numpy(dtype=float), df["date"].to_numpy()
     df_out, dates_unique, order, mean_z = _reduce_date_means(
@@ -1968,6 +2105,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         )
         else None
     )
+    _block_active = _cfg.block_hours is not None and int(_cfg.block_hours) > 1
+    _cv_unbiased = not (_block_active and _cfg.block_mode == "markov")
     cv_spec = (
         _prepare_control_variate(
             df,
@@ -1978,13 +2117,25 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             phi=phi,
             df_strata=df_strata,
             knn_map=knn_map,
+            block_hours=_cfg.block_hours,
         )
-        if (_cfg.control_variates and _cfg.aggregate and variables_resample)
+        if (_cfg.control_variates and _cfg.aggregate and variables_resample and _cv_unbiased)
         else None
     )
-    random_seeds = np.random.default_rng(_cfg.seed).choice(
-        1_000_000, size=_cfg.n_samples, replace=False
-    )
+    if _cfg.sample_offset == 0:
+        random_seeds = np.random.default_rng(_cfg.seed).choice(
+            1_000_000, size=_cfg.n_samples, replace=False
+        )
+    else:
+        total_span = int(_cfg.sample_offset) + int(_cfg.n_samples)
+        if total_span <= 1_000_000:
+            random_seeds = np.random.default_rng(_cfg.seed).permutation(1_000_000)[
+                int(_cfg.sample_offset) : total_span
+            ]
+        else:
+            random_seeds = np.random.default_rng([_cfg.seed, _cfg.sample_offset]).choice(
+                max(1_000_000, int(_cfg.n_samples) * 2), size=_cfg.n_samples, replace=False
+            )
 
     draw_cycle_cache: dict[tuple[Any, ...], Any] = {}
     if strat_cols and df_strata is not None:
@@ -2166,7 +2317,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                     stream0,
                     int(seed_i),
                     base_seed=int(_cfg.seed),
-                    sample_pos=d_i,
+                    sample_pos=int(_cfg.sample_offset) + d_i,
                     n_pool=len(pool0),
                     n_rows=n_r,
                     replace=bool(_cfg.replace),
@@ -2208,8 +2359,26 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                     index=idx_dt,
                 ).sort_index()
                 if _cfg.return_mc_se:
+                    fpc_r = 1.0
+                    if (
+                        _cfg.sampling == "balanced"
+                        and int(_cfg.block_hours or 1) <= 1
+                        and _cfg.stratify_by is None
+                        and _cfg.conditional_k is None
+                        and not _cfg.resample_pools
+                    ):
+                        n_pool_r = int(len(pool0))
+                        if n_pool_r <= 1 or n_s <= 0:
+                            fpc_r = 0.0
+                        else:
+                            rem_r = int(n_s) % n_pool_r
+                            fpc_r = float(
+                                np.sqrt(
+                                    (rem_r * (n_pool_r - rem_r)) / (float(n_pool_r) * float(n_s))
+                                )
+                            )
                     df_out["mc_se"] = pd.Series(
-                        stds_r / np.sqrt(float(n_s))
+                        (stds_r / np.sqrt(float(n_s))) * fpc_r
                         if n_s >= 2
                         else np.full(n_r, np.nan, dtype=float),
                         index=idx_dt,
@@ -2324,8 +2493,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         q_buf = (
             np.empty((_cfg.n_samples, n_rows), dtype=np.float64) if _cfg.return_quantiles else None
         )
-        q_adj_buf = (
-            np.empty((_cfg.n_samples, n_rows), dtype=np.float64)
+        sum_cv_adj = (
+            np.zeros(n_rows, dtype=np.float64)
             if (_cfg.return_quantiles and _cfg.control_variates and cv_spec is not None)
             else None
         )
@@ -2333,6 +2502,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             random_seeds[i : i + eff_batch_size] for i in range(0, _cfg.n_samples, eff_batch_size)
         ]
         sample_offset = 0
+        base_pos_offset = int(_cfg.sample_offset)
         for b_idx, batch_seeds in enumerate(seeds_batched):
             progress.report(b_idx, len(seeds_batched))
             b_size = len(batch_seeds)
@@ -2344,7 +2514,9 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                 df_strata=df_strata,
                 knn_map=knn_map or None,
                 base_seed=_cfg.seed,
-                sample_positions=list(range(sample_offset, sample_offset + b_size)),
+                sample_positions=list(
+                    range(base_pos_offset + sample_offset, base_pos_offset + sample_offset + b_size)
+                ),
                 sampling=_cfg.sampling,
                 block_hours=_cfg.block_hours,
                 block_mode=_cfg.block_mode,
@@ -2362,8 +2534,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             )
             if (cv_adj := _cv_adjustment(df_batch_dict, b_size, n_rows)) is not None:
                 batch_y_2d = batch_y_2d - cv_adj
-                if q_adj_buf is not None:
-                    q_adj_buf[sample_offset : sample_offset + b_size] = cv_adj
+                if sum_cv_adj is not None:
+                    sum_cv_adj += cv_adj.sum(axis=0)
             sum_norm += batch_y_2d.sum(axis=0)
 
             if _cfg.return_mc_se:
@@ -2407,14 +2579,18 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                 df_out["mc_se"] = np.full(len(df_out), np.nan, dtype=float)
         if q_buf is not None:
             q_arr = sorted({float(q) for q in (_cfg.return_quantiles or ())})
+            mean_cv_adj = (sum_cv_adj / float(n_completed)) if sum_cv_adj is not None else None
             q_log_after = bool(_cfg.log_transform)
-            if q_adj_buf is not None and is_log_arith:
+            if mean_cv_adj is not None and is_log_arith:
                 q_vals, q_log_after = (
-                    _back_transform_values(q_buf, smearing_factor=phi) - q_adj_buf,
+                    np.maximum(
+                        _back_transform_values(q_buf, smearing_factor=phi) - mean_cv_adj[None, :],
+                        0.0,
+                    ),
                     False,
                 )
             else:
-                q_vals = q_buf - q_adj_buf if q_adj_buf is not None else q_buf
+                q_vals = (q_buf - mean_cv_adj[None, :]) if mean_cv_adj is not None else q_buf
             if dates_unique and order is not None:
                 q_mat = np.quantile(q_vals[:, order], q_arr, axis=0)
                 if q_log_after:
@@ -2430,15 +2606,16 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                 )
                 df_out = df_out.join(_format_quantiles_df(q_df, q_log_after), how="left")
             del q_buf
-            if q_adj_buf is not None:
-                del q_adj_buf
+            if sum_cv_adj is not None:
+                del sum_cv_adj
             gc.collect()
 
     elif _cfg.memory_save:
         from joblib import Parallel, delayed
 
         results_raw = Parallel(n_jobs=n_cores_eff, prefer="threads")(
-            delayed(process_one)(pos, int(s)) for pos, s in enumerate(random_seeds)
+            delayed(process_one)(int(_cfg.sample_offset) + pos, int(s))
+            for pos, s in enumerate(random_seeds)
         )
         results = [r for r in results_raw if r is not None]
         if not results:
@@ -2470,7 +2647,9 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                 df_strata=df_strata,
                 knn_map=knn_map or None,
                 base_seed=_cfg.seed,
-                sample_positions=list(range(_cfg.n_samples)),
+                sample_positions=list(
+                    range(int(_cfg.sample_offset), int(_cfg.sample_offset) + _cfg.n_samples)
+                ),
                 sampling=_cfg.sampling,
                 block_hours=_cfg.block_hours,
                 block_mode=_cfg.block_mode,
@@ -2493,6 +2672,24 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             is_log_arith=is_log_arith,
             is_log_geom=is_log_geom,
         )
+
+    if (
+        _cfg.return_mc_se
+        and "mc_se" in df_out.columns
+        and _cfg.sampling == "balanced"
+        and int(_cfg.block_hours or 1) <= 1
+        and _cfg.stratify_by is None
+        and _cfg.conditional_k is None
+        and not _cfg.resample_pools
+    ):
+        n_pool = int(len(resample_df))
+        b_tot = int(_cfg.n_samples)
+        if n_pool <= 1 or b_tot <= 0:
+            fpc = 0.0
+        else:
+            rem = b_tot % n_pool
+            fpc = float(np.sqrt((rem * (n_pool - rem)) / (float(n_pool) * float(b_tot))))
+        df_out["mc_se"] = df_out["mc_se"] * fpc
 
     df_out = _attach_paired_columns(
         df_out,
@@ -2547,16 +2744,30 @@ def normalise_auto(
     if stability_streak is None:
         stability_streak = 3 if metric == "series" else 5
 
+    if int(batch_size) < 1:
+        raise ConfigError(f"`batch_size` must be at least 1, got {batch_size!r}.")
+    if int(max_samples) < 1:
+        raise ConfigError(f"`max_samples` must be at least 1, got {max_samples!r}.")
+
     df_dated = process_date(df)
     resample_df = df if resample_df is None else resample_df
     call_kwargs = {"method": "mc", **normalise_kwargs}
+    req_quantiles = call_kwargs.pop("return_quantiles", None)
+    req_paired = call_kwargs.pop("paired", False)
+    req_paired_floor = float(call_kwargs.get("paired_floor", 1e-6))
+    call_kwargs["paired"] = False
     is_log = bool(call_kwargs.get("log_transform", False))
     bt_mode = str(call_kwargs.get("back_transform", "geometric"))
     if bt_mode not in ("arithmetic", "smearing", "geometric"):
         raise ConfigError(
             f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {bt_mode!r}."
         )
+    paired_mode_auto = _resolve_paired_mode(req_paired, log_transform=is_log)
+    q_arr_auto = sorted({float(q) for q in req_quantiles}) if req_quantiles else None
+    if q_arr_auto:
+        _quantile_column_names(q_arr_auto)
     is_log_geom_auto = is_log and bt_mode == "geometric"
+    is_log_arith_auto = is_log and bt_mode in ("arithmetic", "smearing")
     if is_log and bt_mode == "smearing" and call_kwargs.get("smearing_factor") is None:
         covs_for_phi = covariates or _resolve_normalise_config(**call_kwargs).covariates
         if covs_for_phi is None and model is not None:
@@ -2580,6 +2791,7 @@ def normalise_auto(
                 tmp_cfg,
                 resolve_workers(tmp_cfg.n_cores),
             )
+    phi_auto = float(call_kwargs.get("smearing_factor") or 1.0)
     if is_log_geom_auto:
         call_kwargs["log_transform"] = False
 
@@ -2596,40 +2808,73 @@ def normalise_auto(
     dates_idx: pd.Index | None = None
     mean_bm: np.ndarray | None = None
     m2_bm: np.ndarray | None = None
+    mean_gm = m2_gm = 0.0
     total_n = n_batches = stable_count = 0
-    prev_global_mean, converged = 0.0, False
+    converged = False
     history: list[dict[str, Any]] = []
+    draw_chunks: list[np.ndarray] = []
 
     while total_n < max_samples:
-        bm_series = normalise(
-            df_dated,
-            model,
-            covariates=covariates,
-            variables_resample=variables_resample,
-            resample_df=resample_df,
-            n_samples=batch_size,
-            aggregate=True,
-            seed=seed + total_n,
-            verbose=False,
-            **call_kwargs,
-        )["normalised"]
-        if dates_idx is None:
-            dates_idx = bm_series.index
-            bm = bm_series.reindex(dates_idx).to_numpy(dtype=float)
-            mean_bm, m2_bm = bm.copy(), np.zeros_like(bm)
+        cur_batch = min(int(batch_size), int(max_samples) - total_n)
+        if q_arr_auto is not None:
+            wide_df = normalise(
+                df_dated,
+                model,
+                covariates=covariates,
+                variables_resample=variables_resample,
+                resample_df=resample_df,
+                n_samples=cur_batch,
+                aggregate=False,
+                seed=seed,
+                sample_offset=total_n,
+                verbose=False,
+                **call_kwargs,
+            )
+            seed_cols = [c for c in wide_df.columns if c != "observed"]
+            if dates_idx is None:
+                dates_idx = wide_df.index
+            draws_b = wide_df.reindex(dates_idx)[seed_cols].to_numpy(dtype=float)
+            draw_chunks.append(draws_b)
+            bm = draws_b.mean(axis=1)
         else:
+            bm_series = normalise(
+                df_dated,
+                model,
+                covariates=covariates,
+                variables_resample=variables_resample,
+                resample_df=resample_df,
+                n_samples=cur_batch,
+                aggregate=True,
+                seed=seed,
+                sample_offset=total_n,
+                verbose=False,
+                **call_kwargs,
+            )["normalised"]
+            if dates_idx is None:
+                dates_idx = bm_series.index
             bm = bm_series.reindex(dates_idx).to_numpy(dtype=float)
-        total_n += batch_size
+
+        total_n += cur_batch
         n_batches += 1
-        assert mean_bm is not None and m2_bm is not None
-        if n_batches >= 2:
+        bm_gm = float(np.nanmean(_geom_back(bm) if is_log_geom_auto else bm))
+        if n_batches == 1:
+            mean_bm, m2_bm = bm.copy(), np.zeros_like(bm)
+            mean_gm, m2_gm = bm_gm, 0.0
+        else:
+            assert mean_bm is not None and m2_bm is not None
+            w_frac = float(cur_batch) / float(total_n)
             delta = bm - mean_bm
-            mean_bm = mean_bm + delta / n_batches
-            m2_bm = m2_bm + delta * (bm - mean_bm)
+            mean_bm = mean_bm + w_frac * delta
+            m2_bm = m2_bm + float(cur_batch) * delta * (bm - mean_bm)
+
+            delta_g = bm_gm - mean_gm
+            mean_gm = mean_gm + w_frac * delta_g
+            m2_gm = m2_gm + float(cur_batch) * delta_g * (bm_gm - mean_gm)
+
             cum_mean = _geom_back(mean_bm) if is_log_geom_auto else mean_bm
             current_global_mean = float(np.nanmean(cum_mean))
             if metric == "series":
-                se_raw = np.sqrt(np.clip(m2_bm, 0.0, None) / (n_batches - 1) / n_batches)
+                se_raw = np.sqrt(np.clip(m2_bm, 0.0, None) / (n_batches - 1) / float(total_n))
                 se = np.exp(mean_bm) * se_raw if is_log_geom_auto else se_raw
                 denom = np.abs(cum_mean)
                 ok = denom > 1e-12
@@ -2638,9 +2883,10 @@ def normalise_auto(
                     float(np.percentile(rse, rse_percentile)) if rse.size else float("inf")
                 )
             else:
+                se_gm = float(np.sqrt(max(m2_gm, 0.0) / (n_batches - 1) / float(total_n)))
                 metric_value = (
-                    abs((current_global_mean - prev_global_mean) / prev_global_mean)
-                    if prev_global_mean != 0.0
+                    se_gm / abs(current_global_mean)
+                    if abs(current_global_mean) > 1e-12
                     else float("inf")
                 )
             stable_count = stable_count + 1 if metric_value < convergence_tol else 0
@@ -2655,11 +2901,6 @@ def normalise_auto(
             if stable_count >= stability_streak:
                 converged = True
                 break
-            prev_global_mean = current_global_mean
-        else:
-            prev_global_mean = float(
-                np.nanmean(_geom_back(mean_bm) if is_log_geom_auto else mean_bm)
-            )
 
     if not converged:
         warnings.warn(
@@ -2670,26 +2911,67 @@ def normalise_auto(
     if n_batches and mean_bm is not None:
         cum_mean_out = _geom_back(mean_bm) if is_log_geom_auto else mean_bm
         if n_batches >= 2 and m2_bm is not None:
-            se_raw_out = np.sqrt(np.clip(m2_bm, 0.0, None) / (n_batches - 1) / n_batches)
+            se_raw_out = np.sqrt(np.clip(m2_bm, 0.0, None) / (n_batches - 1) / float(total_n))
             mc_se_out = np.exp(mean_bm) * se_raw_out if is_log_geom_auto else se_raw_out
         else:
             mc_se_out = np.full(len(cum_mean_out), np.nan, dtype=float)
     else:
         cum_mean_out = mc_se_out = np.array([])
 
-    res_dict: dict[str, Any] = {
-        "date": list(dates_idx) if dates_idx is not None else [],
-        "observed": [observed_by_date.get(d, float("nan")) for d in dates_idx]
-        if dates_idx is not None
-        else [],
-        "normalised": cum_mean_out,
-    }
+    res_idx_df = pd.DataFrame(
+        {
+            "observed": [observed_by_date.get(d, float("nan")) for d in dates_idx]
+            if dates_idx is not None
+            else [],
+            "normalised": cum_mean_out,
+        },
+        index=dates_idx if dates_idx is not None else pd.Index([], name="date"),
+    )
     if return_mc_se:
-        res_dict["mc_se"] = mc_se_out
+        res_idx_df["mc_se"] = mc_se_out
+    if return_discretisation_band:
+        res_idx_df["discretisation_band"] = np.zeros(len(res_idx_df), dtype=float)
+    if q_arr_auto is not None and draw_chunks:
+        all_draws = np.concatenate(draw_chunks, axis=1)
+        q_mat_auto = np.quantile(all_draws, q_arr_auto, axis=1)
+        if is_log_geom_auto:
+            q_mat_auto = _geom_back(q_mat_auto)
+        for qi, q_col in enumerate(_quantile_column_names(q_arr_auto)):
+            res_idx_df[q_col] = q_mat_auto[qi]
+    if paired_mode_auto is not None and dates_idx is not None:
+        covs_eff = covariates or _resolve_normalise_config(**call_kwargs).covariates
+        if covs_eff is None and model is not None:
+            from ..utils.features import extract_features
+
+            covs_eff = [str(c) for c in extract_features(model)]
+        df_checked = (
+            check_data(df_dated, list(covs_eff), "value")
+            if (covs_eff is not None and "value" in df_dated.columns)
+            else df_dated
+        )
+        paired_cfg = _resolve_normalise_config(
+            aggregate=True,
+            paired=req_paired,
+            paired_floor=req_paired_floor,
+            log_transform=is_log,
+            back_transform=bt_mode,
+        )
+        res_idx_df = _attach_paired_columns(
+            res_idx_df,
+            df_checked,
+            model,
+            paired_cfg,
+            phi=phi_auto,
+            paired_mode=paired_mode_auto,
+            is_log_arith=is_log_arith_auto,
+            is_log_geom=is_log_geom_auto,
+            n_cores_eff=resolve_workers(call_kwargs.get("n_cores")),
+        )
+    res_df = res_idx_df.sort_index().reset_index().rename(columns={"index": "date"})
     out: dict[str, Any] = {
         "best_n": total_n,
         "converged": converged,
-        "res": pd.DataFrame(res_dict).sort_values("date").reset_index(drop=True),
+        "res": res_df,
     }
     if return_history:
         out["history"] = pd.DataFrame(history)
@@ -2767,9 +3049,18 @@ def _robinson_time_coefficients(
 
 
 def _numeric_matrix(frame: pd.DataFrame, cols: Sequence[str]) -> np.ndarray:
-    X = frame[list(cols)].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-    med = np.nanmedian(np.where(np.isfinite(X), X, np.nan), axis=0)
-    return np.where(np.isfinite(X), X, np.nan_to_num(med)[None, :])
+    n = len(frame)
+    out_cols: list[np.ndarray] = []
+    for c in cols:
+        s = frame[c]
+        arr = pd.to_numeric(s, errors="coerce").to_numpy(dtype=np.float64)
+        if not np.any(np.isfinite(arr)):
+            codes = pd.Categorical(s).codes.astype(np.float64)
+            arr = np.where(codes >= 0, codes, np.nan)
+        fin = arr[np.isfinite(arr)]
+        med = float(np.median(fin)) if fin.size > 0 else 0.0
+        out_cols.append(np.where(np.isfinite(arr), arr, med))
+    return np.column_stack(out_cols) if out_cols else np.zeros((n, 0), dtype=np.float64)
 
 
 def _prepare_cv_base(
@@ -3059,13 +3350,22 @@ def _build_dml_basis(
     n_harmonics: int | None,
 ) -> tuple[np.ndarray, int]:
     span_s = max(float(span_seconds), 3600.0)
-    k_harm = (
-        max(1, int(n_harmonics))
-        if n_harmonics is not None
-        else max(
-            1, min(64, int(round(2.0 * max(span_s / 86400.0, 1.0) / max(float(cutoff_days), 1.0))))
-        )
-    )
+    span_days = max(span_s / 86400.0, 1.0)
+    if n_harmonics is not None:
+        k_harm = max(1, int(n_harmonics))
+    else:
+        k_ideal = max(1, int(round(2.0 * span_days / max(float(cutoff_days), 1.0))))
+        k_cap = max(1, min(512, max(1, len(dates) // 8)))
+        k_harm = min(k_cap, k_ideal)
+        if k_ideal > k_harm:
+            eff_cutoff = 2.0 * span_days / float(k_harm)
+            warnings.warn(
+                f"dml_normalise: harmonic count capped at {k_harm} (requested cutoff_days={cutoff_days:g} "
+                f"implies {k_ideal}); effective cutoff is {eff_cutoff:.2f} days. Pass `n_harmonics` "
+                "explicitly to override.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
     u_t = (dates - t0).total_seconds().to_numpy(dtype=np.float64) / span_s
     return np.column_stack([np.cos(np.pi * float(k) * u_t) for k in range(1, k_harm + 1)]), k_harm
 
@@ -3165,18 +3465,30 @@ def dml_normalise(
         )
     paired_mode_resolved = _resolve_paired_mode(paired, log_transform=log_transform) or "none"
     df_base, ext_pool = _prepare_cv_base(df, target, cov_list, tree_covs, resample_df, seed)
+    all_dates = pd.DatetimeIndex(df_base["date"])
+    t0 = all_dates.min()
+    span_seconds = float((all_dates.max() - t0).total_seconds())
+    span_days = span_seconds / 86400.0
+    # On <= 1.5-year records where the slow cosine basis already covers annual seasonality
+    # (cutoff_days <= 90), annual calendar covariates (dayofyear, month, doy_sin/cos) are
+    # nearly 1-to-1 with t and collinear with Phi(t).
+    if span_days <= 540.0 and float(cutoff_days) <= 90.0:
+        non_annual_tree = [c for c in tree_covs if c not in _DML_ANNUAL_CALENDAR_COVARIATES]
+        if non_annual_tree:
+            tree_covs = non_annual_tree
     res_vars = (
         [c for c in variables_resample if c in tree_covs]
         if variables_resample is not None
         else [c for c in tree_covs if not _is_time_feature(c)]
     )
+    # Stage-1 Robinson nuisance models E[y | W] and E[Phi(t) | W] must not include annual
+    # calendar variables that deterministically encode the seasonal phase of Phi(t).
+    robinson_covs = [c for c in tree_covs if c not in _DML_ANNUAL_CALENDAR_COVARIATES] or tree_covs
 
-    all_dates = pd.DatetimeIndex(df_base["date"])
-    t0 = all_dates.min()
     phi_all, k_harm_used = _build_dml_basis(
         all_dates,
         t0=t0,
-        span_seconds=float((all_dates.max() - t0).total_seconds()),
+        span_seconds=span_seconds,
         cutoff_days=float(cutoff_days),
         n_harmonics=n_harmonics,
     )
@@ -3194,16 +3506,34 @@ def dml_normalise(
         # folds above. Predicting a basis
         # that carries the trend across a contiguous held-out stretch is an
         # extrapolation, and its structured residual biases theta. Interleaving
-        # keeps the out-of-fold prediction an interpolation.
-        span_days = float((all_dates.max() - all_dates.min()).total_seconds()) / 86400.0
+        # keeps the out-of-fold prediction an interpolation, with an embargo
+        # buffer at every block boundary to prevent short-lag autocorrelation leakage.
         block_days = min(14.0, max(span_days / (2.0 * max(int(n_splits), 1)), 1.0 / 24.0))
         block_id = (
             (all_dates - all_dates.min()).total_seconds().to_numpy() // (block_days * 86400.0)
         ).astype(int)
-        nuisance_folds = [
-            (np.flatnonzero(block_id % n_splits != f), np.flatnonzero(block_id % n_splits == f))
-            for f in range(int(n_splits))
-        ]
+        eff_nuis_embargo = min(
+            max(int(embargo), 0),
+            max(0, len(df_base) // (4 * max(int(n_splits), 1))),
+        )
+        nuisance_folds = []
+        for f in range(int(n_splits)):
+            te_mask = block_id % int(n_splits) == f
+            if eff_nuis_embargo > 0 and np.any(te_mask):
+                blocked_mask = (
+                    np.convolve(
+                        te_mask.astype(np.int32),
+                        np.ones(2 * eff_nuis_embargo + 1, dtype=np.int32),
+                        mode="same",
+                    )
+                    > 0
+                )
+                tr_idx_f = np.flatnonzero(~blocked_mask)
+                if len(tr_idx_f) == 0:
+                    tr_idx_f = np.flatnonzero(~te_mask)
+            else:
+                tr_idx_f = np.flatnonzero(~te_mask)
+            nuisance_folds.append((tr_idx_f, np.flatnonzero(te_mask)))
         folds_data = []
         for tr_idx, te_idx in nuisance_folds:
             if len(te_idx) == 0 or len(tr_idx) == 0:
@@ -3224,9 +3554,9 @@ def dml_normalise(
                 )
             folds_data.append(
                 (
-                    _numeric_matrix(f_tr, tree_covs),
+                    _numeric_matrix(f_tr, robinson_covs),
                     np.column_stack([f_tr["value"].to_numpy(dtype=np.float64), phi_all[tr_idx]]),
-                    _numeric_matrix(f_te, tree_covs),
+                    _numeric_matrix(f_te, robinson_covs),
                     np.column_stack([f_te["value"].to_numpy(dtype=np.float64), phi_all[te_idx]]),
                     np.asarray(te_idx),
                 )
@@ -3280,8 +3610,18 @@ def dml_normalise(
             )
         )
 
+        # Shift the partialled log1p residual into strictly positive territory so
+        # _back_transform_values / _geom_back inside normalise() never clamp negative
+        # favourable-dispersion residuals g(W) < 0 at zero; theta_full[0] absorbs
+        # -g_log_shift automatically when fitted on obs - g_fact.
+        raw_res_tr = y_tr - m_tr_zero
+        g_log_shift = (
+            max(4.0, -float(np.nanmin(raw_res_tr)) + 2.5)
+            if (log_transform and np.any(np.isfinite(raw_res_tr)))
+            else 0.0
+        )
         df_tr_res = df_tr.copy()
-        df_tr_res["value"] = y_tr - m_tr_zero
+        df_tr_res["value"] = raw_res_tr + g_log_shift
         model_k = train_model(
             df=df_tr_res,
             target="value",
@@ -3294,14 +3634,30 @@ def dml_normalise(
             cache=cache,
         )
         fold_models.append(model_k)
+        g_tr_pred = np.asarray(
+            ml_predict(model_k, df_tr_res, num_threads=n_cores_eff), dtype=np.float64
+        )
         phi_smear = (
             compute_duan_smearing(
-                y_tr, m_tr_zero + ml_predict(model_k, df_tr_res, num_threads=n_cores_eff)
+                y_tr,
+                m_tr_zero + (g_tr_pred - g_log_shift),
             )
             if (log_transform and back_transform == "smearing")
             else 1.0
         )
         smearing_factors.append(float(phi_smear))
+
+        # Strictly out-of-fold trend fit on tr_idx only, used exclusively for oof_metrics
+        # so out-of-fold predictive R2 / RMSE cannot leak test-fold residuals into m(t).
+        res_tr_oof = y_tr - g_tr_pred
+        phi_tr_aug = np.column_stack([np.ones(len(tr_idx), dtype=np.float64), phi_all[tr_idx]])
+        theta_oof_k = np.linalg.solve(
+            phi_tr_aug.T @ phi_tr_aug
+            + np.diag(
+                [0.0, *(max(float(ridge_alpha), 1e-6) * (max(len(tr_idx), 1) / 100.0) * pen_diag)]
+            ),
+            phi_tr_aug.T @ res_tr_oof,
+        )
 
         g_fact = ml_predict(model_k, df_te, num_threads=n_cores_eff)
         df_te_res = df_te.copy()
@@ -3360,6 +3716,7 @@ def dml_normalise(
                 .reindex(g_norm_df.index)
                 .to_numpy(dtype=np.float64),
                 "phi_smear": float(phi_smear),
+                "theta_oof": theta_oof_k,
                 "n_train": int(len(df_tr)),
                 "n_test": int(len(df_te)),
                 "test_start": df_te["date"].iloc[0],
@@ -3387,31 +3744,40 @@ def dml_normalise(
 
     fold_frames, fold_stats, oof_obs_all, oof_fact_all = [], [], [], []
     for p in fold_payloads:
-        m_te = (
-            np.column_stack([np.ones(len(p["index"]), dtype=np.float64), p["phi_te"]]) @ theta_full
-        )
+        phi_te_aug = np.column_stack([np.ones(len(p["index"]), dtype=np.float64), p["phi_te"]])
+        m_te = phi_te_aug @ theta_full
+        m_te_oof = phi_te_aug @ p["theta_oof"]
         obs_al, g_fact_al, g_norm, g_norm_df = p["obs"], p["g_fact"], p["g_norm"], p["g_norm_df"]
         smear_use = float(p["phi_smear"]) if back_transform == "smearing" else 1.0
         if log_transform:
-            obs_orig, fact_orig, norm_orig = (
+            obs_orig, fact_orig, fact_oof_orig, norm_orig = (
                 np.expm1(obs_al),
                 _back_transform_values(m_te + g_fact_al, smearing_factor=smear_use),
+                _back_transform_values(m_te_oof + g_fact_al, smearing_factor=smear_use),
                 _back_transform_values(m_te + np.log1p(g_norm), smearing_factor=smear_use),
             )
         else:
-            obs_orig, fact_orig, norm_orig = obs_al, m_te + g_fact_al, m_te + g_norm
+            obs_orig, fact_orig, fact_oof_orig, norm_orig = (
+                obs_al,
+                m_te + g_fact_al,
+                m_te_oof + g_fact_al,
+                m_te + g_norm,
+            )
         fold_out = pd.DataFrame({"observed": obs_orig, "normalised": norm_orig}, index=p["index"])
         if return_mc_se and "mc_se" in g_norm_df.columns:
             mc_se_raw = g_norm_df["mc_se"].to_numpy(dtype=np.float64)
             fold_out["mc_se"] = smear_use * np.exp(m_te) * mc_se_raw if log_transform else mc_se_raw
+        if return_discretisation_band and "discretisation_band" in g_norm_df.columns:
+            band_raw = g_norm_df["discretisation_band"].to_numpy(dtype=np.float64)
+            fold_out["discretisation_band"] = (
+                smear_use * np.exp(m_te) * band_raw if log_transform else band_raw
+            )
         if return_quantiles:
             for q_col in _quantile_column_names(sorted({float(q) for q in return_quantiles})):
                 if q_col in g_norm_df.columns:
                     q_res = g_norm_df[q_col].to_numpy(dtype=np.float64)
                     fold_out[q_col] = (
-                        _back_transform_values(m_te + np.log1p(q_res), smearing_factor=smear_use)
-                        if log_transform
-                        else (m_te + q_res)
+                        _geom_back(m_te + np.log1p(q_res)) if log_transform else (m_te + q_res)
                     )
         if paired is not False and paired is not None:
             fold_out["factual"], fold_out["weather_effect"] = fact_orig, fact_orig - norm_orig
@@ -3421,10 +3787,10 @@ def dml_normalise(
         fold_out["fold"] = int(p["fold"])
         fold_frames.append(fold_out)
         oof_obs_all.append(obs_orig)
-        oof_fact_all.append(fact_orig)
+        oof_fact_all.append(fact_oof_orig)
         fold_stats.append(
             _fold_stat_row(
-                fact_orig,
+                fact_oof_orig,
                 obs_orig,
                 p["fold"],
                 p["n_train"],
