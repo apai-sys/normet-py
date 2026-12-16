@@ -800,6 +800,7 @@ class SimexResult:
     error_autocorr: float = 0.0
     error_tau_hours: float | None = None
     trajectory_trend_per_year: float = float("nan")
+    refreshed_columns: list[str] = field(default_factory=list)
 
     def to_normet_frame(self) -> pd.DataFrame:
         return self.df[["observed", "normalised", "naive_normalised"]].copy()
@@ -827,6 +828,7 @@ class SimexResult:
             "error_tau_hours": None
             if self.error_tau_hours is None
             else float(self.error_tau_hours),
+            "refreshed_columns": list(self.refreshed_columns),
             "warnings": list(self.warnings),
         }
 
@@ -835,12 +837,18 @@ class SimexResult:
         lines = [
             f"SIMEX EIV Debiasing (mode={self.noise_mode}, extrapolant={self.extrapolant}, trend={self.trend_estimator})",
             f"  Perturbed covariates    : {noise_desc}",
-            f"  Naive trend             : {self.trend_naive_per_year:+.4g} /yr",
-            f"  SIMEX-debiased trend    : {self.trend_simex_per_year:+.4g} /yr (Monte Carlo SE {self.trend_simex_se_per_year:.4g} /yr) (linear extrapolant: {self.trend_simex_linear_per_year:+.4g} /yr)",
-            f"  Exported series trend   : {self.trajectory_trend_per_year:+.4g} /yr",
-            f"  EIV bias correction     : {self.trend_correction_per_year:+.4g} /yr (attenuation ratio={self.attenuation_ratio:.3f})",
-            f"  Meteorological removal (MRF): naive={100.0 * self.mrf_naive:.1f}% -> SIMEX={100.0 * self.mrf_simex:.1f}%",
         ]
+        if self.refreshed_columns:
+            lines.append(f"  Refreshed derived cols  : {', '.join(self.refreshed_columns)}")
+        lines.extend(
+            [
+                f"  Naive trend             : {self.trend_naive_per_year:+.4g} /yr",
+                f"  SIMEX-debiased trend    : {self.trend_simex_per_year:+.4g} /yr (Monte Carlo SE {self.trend_simex_se_per_year:.4g} /yr) (linear extrapolant: {self.trend_simex_linear_per_year:+.4g} /yr)",
+                f"  Exported series trend   : {self.trajectory_trend_per_year:+.4g} /yr",
+                f"  EIV bias correction     : {self.trend_correction_per_year:+.4g} /yr (attenuation ratio={self.attenuation_ratio:.3f})",
+                f"  Meteorological removal (MRF): naive={100.0 * self.mrf_naive:.1f}% -> SIMEX={100.0 * self.mrf_simex:.1f}%",
+            ]
+        )
         if self.warnings:
             lines.append("  Warnings: " + "; ".join(self.warnings))
         return "\n".join(lines)
@@ -924,52 +932,92 @@ def _estimate_ensemble_noise_sd(df: pd.DataFrame, cols: Sequence[str], *, noise_
     return float(np.sqrt(max(0.0, float(np.mean(np.var(mat_use, axis=1, ddof=1))))))
 
 
-def _refresh_perturbed_physics(
-    df_pert: pd.DataFrame, noisy_vars: Sequence[str], orig_df: pd.DataFrame
-) -> None:
-    """Recompute present derived physics columns in *df_pert* after perturbing *noisy_vars*."""
-    noisy_set = set(noisy_vars)
-    cols = set(df_pert.columns)
-    ws_c = next((c for c in ("ws", "wind_speed") if c in cols), None)
-    blh_c = next((c for c in ("blh", "pblh") if c in cols), None)
-    ws_hit = ws_c is not None and ws_c in noisy_set
-    blh_hit = blh_c is not None and blh_c in noisy_set
+_WS_NAMES: tuple[str, ...] = ("ws", "wind_speed")
+_BLH_NAMES: tuple[str, ...] = ("blh", "pblh")
+_USTAR_NAMES: tuple[str, ...] = ("u_star", "ustar", "friction_velocity")
+_NON_KINEMATIC_MET_NAMES: tuple[str, ...] = (
+    "t2m",
+    "temp",
+    "temperature",
+    "air_temp",
+    "rh",
+    "relative_humidity",
+    "d2m",
+    "dewpoint",
+    "sp",
+    "surface_pressure",
+    "pressure",
+    "ssrd",
+    "solar_radiation",
+    "tp",
+    "precip",
+    "precipitation",
+)
 
-    if (
-        "ventilation_coef" in cols
-        and ws_c is not None
-        and blh_c is not None
-        and (ws_hit or blh_hit)
-    ):
-        df_pert["ventilation_coef"] = pd.to_numeric(df_pert[ws_c], errors="coerce") * pd.to_numeric(
-            df_pert[blh_c], errors="coerce"
-        )
-    if "mechanical_mixing_scale" in cols and blh_c is not None:
-        ust_c = next((c for c in ("u_star", "ustar", "friction_velocity") if c in cols), None)
-        if ust_c is not None and (blh_hit or ust_c in noisy_set):
-            df_pert["mechanical_mixing_scale"] = np.maximum(
-                pd.to_numeric(df_pert[ust_c], errors="coerce").to_numpy(dtype=float), 0.0
-            ) * np.maximum(
-                pd.to_numeric(df_pert[blh_c], errors="coerce").to_numpy(dtype=float), 0.0
-            )
-    if (
-        "u_wind" in cols
-        and "v_wind" in cols
-        and ws_c is not None
-        and "wd" in cols
-        and (ws_hit or "wd" in noisy_set)
-    ):
-        df_pert["u_wind"], df_pert["v_wind"] = wind_to_uv(
-            pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float),
-            pd.to_numeric(df_pert["wd"], errors="coerce").to_numpy(dtype=float),
-            convention="meteorological",
-        )
-    if "stagnation_memory" in cols and blh_c is not None and (blh_hit or ws_hit):
-        mem_df = add_met_physics_features(
-            df_pert,
-            ws_col=ws_c,
+
+def _num(frame: pd.DataFrame, col: str) -> np.ndarray:
+    return pd.to_numeric(frame[col], errors="coerce").to_numpy(dtype=np.float64)
+
+
+def _same_values(a: np.ndarray, b: np.ndarray) -> bool:
+    """Equal finite masks and values equal to a relative 1e-6."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    fin_a, fin_b = np.isfinite(a), np.isfinite(b)
+    if a.shape != b.shape or not np.array_equal(fin_a, fin_b):
+        return False
+    if not np.any(fin_a):
+        return True
+    scale = max(float(np.max(np.abs(a[fin_a]))), 1e-12)
+    return bool(np.allclose(a[fin_a], b[fin_a], rtol=1e-6, atol=1e-9 * scale))
+
+
+def _plan_physics_refresh(
+    work: pd.DataFrame, noisy_vars: Sequence[str], relevant: Sequence[str] | None
+) -> tuple[Callable[[pd.DataFrame], None], list[str], list[str]]:
+    """Plan how SIMEX rebuilds derived physics columns from perturbed inputs.
+
+    A derived column (``ventilation_coef``, ``mechanical_mixing_scale``, ``u_wind`` /
+    ``v_wind``, ``stagnation_memory``, ``shear_stability_proxy``) is rebuilt only from
+    inputs that reproduce its stored values on the unperturbed table, so the perturbed
+    table at zero noise equals the original one. The inputs are found among the usual
+    column names and the perturbed columns, so a BLH column named e.g. ``pbl_height``
+    is recognised by ``ventilation_coef = ws * pbl_height``. ``relevant`` limits the
+    check to the columns the estimator reads (``None``: every column).
+
+    Returns ``(apply, refreshed_columns, warnings)``. Raises ``ConfigError`` when a
+    relevant derived column depends on a perturbed column by its usual name but cannot
+    be reproduced (built with other parameters, per site, or edited): left frozen it
+    would absorb the signal SIMEX perturbs, rebuilt with defaults it would differ from
+    the original at zero noise.
+    """
+    cols = set(work.columns)
+    noisy = [str(v) for v in noisy_vars]
+    keep = set(relevant) if relevant is not None else cols
+
+    def cands(names: Sequence[str]) -> list[str]:
+        return [c for c in names if c in cols] + [v for v in noisy if v not in names]
+
+    def vent(f: pd.DataFrame, w: str, b: str) -> dict[str, np.ndarray]:
+        return {"ventilation_coef": _num(f, w) * _num(f, b)}
+
+    def mms(f: pd.DataFrame, u: str, b: str) -> dict[str, np.ndarray]:
+        return {
+            "mechanical_mixing_scale": np.maximum(_num(f, u), 0.0) * np.maximum(_num(f, b), 0.0)
+        }
+
+    def uv(f: pd.DataFrame, w: str, d: str) -> dict[str, np.ndarray]:
+        u, v = wind_to_uv(_num(f, w), _num(f, d), convention="meteorological")
+        return {
+            "u_wind": np.asarray(u, dtype=np.float64),
+            "v_wind": np.asarray(v, dtype=np.float64),
+        }
+
+    def mem(f: pd.DataFrame, b: str, w: str | None) -> dict[str, np.ndarray]:
+        out = add_met_physics_features(
+            f,
+            ws_col=w,
             wd_col=None,
-            blh_col=blh_c,
+            blh_col=b,
             temp_col=None,
             rh_col=None,
             dewpoint_col=None,
@@ -977,23 +1025,142 @@ def _refresh_perturbed_physics(
             precip_col=None,
             include_memory=True,
         )
-        df_pert["stagnation_memory"] = mem_df["stagnation_memory"]
-    if (
-        "shear_stability_proxy" in cols
-        and "nocturnal_cooling_rate" in cols
-        and ws_c is not None
-        and ws_hit
-    ):
-        cr = pd.to_numeric(df_pert["nocturnal_cooling_rate"], errors="coerce").to_numpy(dtype=float)
-        wv = np.maximum(pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
-        df_pert["shear_stability_proxy"] = np.where(
-            np.isfinite(cr) & np.isfinite(wv), np.maximum(0.0, cr) / (wv * wv + 0.5), np.nan
+        return {"stagnation_memory": out["stagnation_memory"].to_numpy(dtype=np.float64)}
+
+    def ssp(f: pd.DataFrame, w: str) -> dict[str, np.ndarray]:
+        cr, wv = _num(f, "nocturnal_cooling_rate"), np.maximum(_num(f, w), 0.0)
+        ok = np.isfinite(cr) & np.isfinite(wv)
+        return {
+            "shear_stability_proxy": np.where(ok, np.maximum(0.0, cr) / (wv * wv + 0.5), np.nan)
+        }
+
+    # (outputs, builder, role names, candidate inputs per role)
+    specs: list[
+        tuple[
+            tuple[str, ...],
+            Callable[..., dict[str, np.ndarray]],
+            tuple[str, ...],
+            list[list[Any]],
+        ]
+    ] = [
+        (
+            ("ventilation_coef",),
+            vent,
+            ("ws", "blh"),
+            [cands(_WS_NAMES), cands(_BLH_NAMES)],
+        ),
+        (
+            ("mechanical_mixing_scale",),
+            mms,
+            ("ustar", "blh"),
+            [cands(_USTAR_NAMES), cands(_BLH_NAMES)],
+        ),
+        (("u_wind", "v_wind"), uv, ("ws", "wd"), [cands(_WS_NAMES), cands(("wd",))]),
+        (
+            ("stagnation_memory",),
+            mem,
+            ("blh", "ws"),
+            [cands(_BLH_NAMES), [*cands(_WS_NAMES), None]],
+        ),
+    ]
+    if "nocturnal_cooling_rate" in cols:
+        specs.append((("shear_stability_proxy",), ssp, ("ws",), [cands(_WS_NAMES)]))
+
+    from itertools import product
+
+    role_cols: dict[str, set[str]] = {
+        "ws": {c for c in _WS_NAMES if c in cols},
+        "blh": {c for c in _BLH_NAMES if c in cols},
+        "ustar": {c for c in _USTAR_NAMES if c in cols},
+        "wd": {"wd"} & cols,
+    }
+    refreshers: list[tuple[Callable[..., dict[str, np.ndarray]], tuple[Any, ...], list[str]]] = []
+    identified: set[str] = set()
+    unbuildable: list[tuple[str, tuple[str, ...]]] = []
+    for out_cols, builder, role_names, roles in specs:
+        present_outs = [c for c in out_cols if c in cols]
+        if not present_outs:
+            continue
+        is_relevant = bool(set(present_outs) & keep)
+        match: tuple[Any, ...] | None = None
+        for combo in product(*roles):
+            named = [c for c in combo if c is not None]
+            if len(set(named)) < len(named):
+                continue
+            built = builder(work, *combo)
+            if all(_same_values(built[c], _num(work, c)) for c in present_outs):
+                match = combo
+                break
+        if match is None:
+            if is_relevant:
+                for c in present_outs:
+                    if c in keep:
+                        unbuildable.append((c, role_names))
+            continue
+        for r_name, col in zip(role_names, match, strict=True):
+            if col is not None:
+                col_s = str(col)
+                identified.add(col_s)
+                role_cols[r_name].add(col_s)
+        if is_relevant and (set(noisy) & {str(c) for c in match if c is not None}):
+            refreshers.append((builder, match, present_outs))
+
+    # Bulk Richardson scales as 1 / (ws^2 + 0.25): its stored value is updated by the ratio,
+    # which is the identity at zero noise.
+    ri_ws = next(
+        (v for v in noisy if v in role_cols["ws"]),
+        next((c for c in _WS_NAMES if c in cols), None),
+    )
+    use_ri = (
+        "bulk_richardson" in cols
+        and "bulk_richardson" in keep
+        and ri_ws is not None
+        and ri_ws in noisy
+    )
+
+    errors = [
+        c
+        for c, r_names in unbuildable
+        if set(noisy) & set().union(*(role_cols[r] for r in r_names))
+    ]
+    if errors:
+        raise ConfigError(
+            f"SIMEX cannot rebuild {errors} from the perturbed columns {noisy}: the stored values "
+            "do not match how SIMEX would recompute them (for example stagnation_memory built "
+            "with a non-default residence_tau_hours or per site). Left frozen they would absorb "
+            "the error SIMEX adds; pass `derive_fn` to rebuild them, or leave them out."
         )
-    if "bulk_richardson" in cols and ws_c is not None and ws_hit:
-        w_old = np.maximum(pd.to_numeric(orig_df[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
-        w_new = np.maximum(pd.to_numeric(df_pert[ws_c], errors="coerce").to_numpy(dtype=float), 0.0)
-        ri_old = pd.to_numeric(orig_df["bulk_richardson"], errors="coerce").to_numpy(dtype=float)
-        df_pert["bulk_richardson"] = ri_old * ((w_old * w_old + 0.25) / (w_new * w_new + 0.25))
+    known_kinematic = set().union(*role_cols.values())
+    unknown = [
+        v
+        for v in noisy
+        if v not in identified and v not in known_kinematic and v not in _NON_KINEMATIC_MET_NAMES
+    ]
+    warn = (
+        [
+            f"Could not tell whether {[c for c, _ in unbuildable]} depend on {unknown}; if they do, "
+            "pass `derive_fn` to rebuild them from the perturbed columns."
+        ]
+        if unbuildable and unknown
+        else []
+    )
+    refreshed = [c for _, _, outs in refreshers for c in outs if c in keep] + (
+        ["bulk_richardson"] if use_ri else []
+    )
+
+    def apply(df_pert: pd.DataFrame) -> None:
+        for builder, combo, outs in refreshers:
+            built = builder(df_pert, *combo)
+            for c in outs:
+                df_pert[c] = built[c]
+        if use_ri and ri_ws is not None:
+            w_old = np.maximum(_num(work, ri_ws), 0.0)
+            w_new = np.maximum(_num(df_pert, ri_ws), 0.0)
+            df_pert["bulk_richardson"] = _num(work, "bulk_richardson") * (
+                (w_old * w_old + 0.25) / (w_new * w_new + 0.25)
+            )
+
+    return apply, refreshed, warn
 
 
 def _generate_unit_ar1_noise(
@@ -1058,10 +1225,25 @@ def simex_deweather(
     log_transform: bool = False,
     paired: bool | str = False,
     deweather_fn: Callable[[pd.DataFrame], pd.Series | pd.DataFrame] | None = None,
+    derive_fn: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,
 ) -> SimexResult:
-    """Model-agnostic SIMEX EIV debiasing supporting multiplicative/additive and AR(1)/OU errors."""
+    """Model-agnostic SIMEX EIV debiasing supporting multiplicative/additive and AR(1)/OU errors.
+
+    Columns derived from a perturbed column must be perturbed with it, or the
+    estimator reads the error-free copy and the correction vanishes. SIMEX rebuilds
+    ``ventilation_coef``, ``mechanical_mixing_scale``, ``u_wind`` / ``v_wind``,
+    ``stagnation_memory``, ``shear_stability_proxy`` and ``bulk_richardson`` from
+    the inputs that reproduce their stored values, found among the usual names and
+    the perturbed columns. A derived column the estimator reads that depends on a
+    perturbed column but cannot be reproduced (built with other parameters or per
+    site) raises ``ConfigError``. ``derive_fn`` takes over: it receives each
+    perturbed table and returns it with the derived columns rebuilt, and it must
+    return the original table unchanged when given it. Either way the perturbed
+    table at zero noise equals the original, so SIMEX at vanishing noise returns
+    the naive estimate. ``refreshed_columns`` lists what was rebuilt.
+    """
     if noise_mode not in ("multiplicative", "additive"):
         raise ConfigError(
             f"`noise_mode` must be 'multiplicative' or 'additive', got {noise_mode!r}."
@@ -1243,6 +1425,51 @@ def simex_deweather(
     dt_hours = pd.Series(dates).diff().dt.total_seconds().to_numpy(dtype=np.float64) / 3600.0
     use_ar1 = error_tau_hours is not None or float(error_autocorr) > 0.0
 
+    refresh_warn: list[str] = []
+    if derive_fn is not None:
+        check = derive_fn(work.copy())
+        if not isinstance(check, pd.DataFrame) or len(check) != len(work):
+            raise ConfigError("`derive_fn` must return a DataFrame with the rows it was given.")
+        check = check.reset_index(drop=True)
+        changed = [
+            str(c)
+            for c in check.columns
+            if c in work.columns
+            and pd.api.types.is_numeric_dtype(work[c])
+            and pd.api.types.is_numeric_dtype(check[c])
+            and not _same_values(_num(check, c), _num(work, c))
+        ]
+        if changed:
+            raise ConfigError(
+                f"`derive_fn` changes {changed} on the unperturbed table, so SIMEX at zero noise "
+                "would not return the naive estimate; it must rebuild them as they were built."
+            )
+        probe = work.copy()
+        for nv in noisy_vars:
+            probe[nv] = (
+                np.maximum(base_vals[nv], 1e-6) * np.exp(0.1)
+                if noise_mode == "multiplicative"
+                else base_vals[nv] + max(float(resolved_sd[nv]), 0.1)
+            )
+        probed = derive_fn(probe)
+        if not isinstance(probed, pd.DataFrame) or len(probed) != len(work):
+            raise ConfigError("`derive_fn` must return a DataFrame with the rows it was given.")
+        probed = probed.reset_index(drop=True)
+        refreshed_cols = [
+            str(c)
+            for c in probed.columns
+            if c in work.columns
+            and c not in noisy_vars
+            and pd.api.types.is_numeric_dtype(work[c])
+            and pd.api.types.is_numeric_dtype(probed[c])
+            and not _same_values(_num(probed, c), _num(work, c))
+        ]
+    else:
+        relevant = None if deweather_fn is not None else [c for c in cov_list if c in work.columns]
+        apply_refresh, refreshed_cols, refresh_warn = _plan_physics_refresh(
+            work, noisy_vars, relevant
+        )
+
     is_stochastic_est = deweather_fn is None and (
         method in ("standard", "dml")
         or (
@@ -1335,7 +1562,10 @@ def simex_deweather(
                         if noise_mode == "multiplicative"
                         else base_vals[nv] + step
                     )
-                _refresh_perturbed_physics(df_pert, noisy_vars, work)
+                if derive_fn is not None:
+                    df_pert = derive_fn(df_pert).reset_index(drop=True)
+                else:
+                    apply_refresh(df_pert)
                 y_rep = _run_one(df_pert, int(seed) + 1000 * idx_l + 2 * p_i + sign_i + 1)
                 fin_r = np.isfinite(y_rep)
                 acc_s[fin_r] += y_rep[fin_r]
@@ -1404,7 +1634,7 @@ def simex_deweather(
         index=dates,
     )
 
-    warn_list: list[str] = []
+    warn_list: list[str] = list(refresh_warn)
     if (
         np.isfinite(trend_corr)
         and np.isfinite(trend_naive)
@@ -1443,6 +1673,7 @@ def simex_deweather(
         warnings=warn_list,
         error_autocorr=float(error_autocorr),
         error_tau_hours=None if error_tau_hours is None else float(error_tau_hours),
+        refreshed_columns=list(refreshed_cols),
     )
 
 
@@ -2072,7 +2303,27 @@ def fuse_latent_blh(
     replace: bool = False,
     seed: int = DEFAULT_SEED,
 ) -> LatentBLHResult:
-    """Zero-sonde latent BLH fusion combining cross-fitted stability proxies with an RTS Kalman smoother."""
+    """Zero-sonde latent BLH fusion combining cross-fitted stability proxies with an RTS Kalman smoother.
+
+    Stage 1 predicts log-BLH out of fold from BLH-free surface stability proxies; stage 2
+    splits the day and night proxy-residual variances under the assumption that unexplained
+    true BLH variation has the same variance by day and night; stage 3 runs a 1-D RTS
+    Kalman smoother on the unresolved anomaly ``a_t`` with observation model ``r_t = a_t + eta_t``.
+
+    Assumptions and uncertainty limits:
+    - Reanalysis error ``eta_t`` is modelled as temporally uncorrelated (white) noise, unlike
+      the persistent AR(1)/OU errors allowed in :func:`simex_deweather`. When the surface
+      proxies explain most of the nocturnal signal the nocturnal Kalman gain is near zero and
+      error persistence scarcely matters; when substantial true variation sits outside the
+      proxy span, persistent reanalysis errors are partly retained as apparent signal, reducing
+      (though not reversing) the nocturnal variance reduction.
+    - Any systematic diurnal bias ``E[eta_t | hour]`` is absorbed into the stage-1 proxy target
+      and cannot be removed without external reference soundings (:func:`calibrate_met_errors`).
+    - ``latent_sd`` reports the smoother's conditional posterior SD ``sqrt(P_{t|n})`` only: it
+      omits stage-1 prediction uncertainty, variance-split error, and error persistence, so
+      nominal intervals built from ``latent_sd`` alone under-cover. Vary ``day_noise_fraction``
+      and ``night_noise_ratio`` to check sensitivity to the stage-2 variance split.
+    """
     if model_type not in ("ridge", "lightgbm"):
         raise ConfigError(f"`model_type` must be 'ridge' or 'lightgbm', got {model_type!r}.")
     if scale not in ("geometric", "arithmetic", "harmonic"):

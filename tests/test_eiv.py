@@ -950,3 +950,180 @@ def test_fuse_latent_blh_geometric_unbiased_multisite_and_rts_zero_var_parity() 
     fused_panel = fuse_latent_blh(pd.concat([df_a, df_b], ignore_index=True))
     a_in_panel = fused_panel.df.loc[fused_panel.df["site"] == "A", "blh_latent"].to_numpy()
     assert np.allclose(a_in_panel, fused_a.df["blh_latent"].to_numpy(), atol=1e-9)
+
+
+def test_simex_verifies_and_rebuilds_derived_columns() -> None:
+    """R4: SIMEX checks derived columns at zero noise, infers input roles, and supports `derive_fn`."""
+    rng = np.random.default_rng(77)
+    n = 320
+    dates = pd.date_range("2021-01-01", periods=n, freq="2D")
+    t_yr = np.arange(n, dtype=float) * 2.0 / 365.25
+    ws = np.exp(rng.normal(np.log(3.0), 0.35, n))
+    wd = rng.uniform(0.0, 360.0, n)
+    log_blh_true = np.log(400.0) - 0.35 * t_yr + rng.normal(0.0, 0.45, n)
+    sigma_eta = 0.45
+    blh_obs = np.exp(log_blh_true + rng.normal(0.0, sigma_eta, n))
+    log_vent_true = np.log(ws) + log_blh_true
+    y = (
+        40.0
+        - 4.0 * t_yr
+        - 14.0 * (log_vent_true - np.mean(log_vent_true))
+        + rng.normal(0.0, 1.0, n)
+    )
+
+    def _dw_on(col: str, log: bool = True):
+        def _fn(frame: pd.DataFrame) -> pd.Series:
+            xv = frame[col].to_numpy(dtype=float)
+            xv = np.log(np.maximum(xv, 1e-6)) if log else xv
+            t = (pd.DatetimeIndex(frame["date"]) - dates[0]).total_seconds().to_numpy() / (
+                86400.0 * 365.25
+            )
+            Xd = np.column_stack([np.ones(len(frame)), t, xv - np.mean(xv)])
+            coef = np.linalg.lstsq(Xd, frame["value"].to_numpy(dtype=float), rcond=None)[0]
+            return pd.Series(
+                frame["value"].to_numpy(dtype=float) - coef[2] * (xv - np.mean(xv)),
+                index=pd.DatetimeIndex(frame["date"]),
+            )
+
+        return _fn
+
+    # 1) Non-standard BLH name (`pbl_height`) is recognised via `ventilation_coef = ws * pbl_height`.
+    df_std = add_met_physics_features(
+        pd.DataFrame({"date": dates, "value": y, "ws": ws, "blh": blh_obs}), blh_col="blh"
+    )
+    df_alt = add_met_physics_features(
+        pd.DataFrame({"date": dates, "value": y, "ws": ws, "pbl_height": blh_obs}),
+        blh_col="pbl_height",
+    )
+    sim_std = simex_deweather(
+        df_std,
+        covariates=["ws", "blh", "ventilation_coef"],
+        noise_sd={"blh": sigma_eta},
+        extrapolant="rational",
+        trend_estimator="ols",
+        n_sim=12,
+        deweather_fn=_dw_on("ventilation_coef"),
+        seed=77,
+    )
+    sim_alt = simex_deweather(
+        df_alt,
+        covariates=["ws", "pbl_height", "ventilation_coef"],
+        noise_sd={"pbl_height": sigma_eta},
+        extrapolant="rational",
+        trend_estimator="ols",
+        n_sim=12,
+        deweather_fn=_dw_on("ventilation_coef"),
+        seed=77,
+    )
+    assert sim_alt.refreshed_columns == ["ventilation_coef"]
+    assert sim_alt.to_dict()["refreshed_columns"] == ["ventilation_coef"]
+    assert "Refreshed derived cols  : ventilation_coef" in sim_alt.summary()
+    assert sim_alt.trend_simex_per_year == pytest.approx(sim_std.trend_simex_per_year, rel=1e-12)
+
+    # Multi-output wind vector: selecting only `v_wind` in covariates still refreshes `v_wind`.
+    df_uv = add_met_physics_features(pd.DataFrame({"date": dates, "value": y, "ws": ws, "wd": wd}))
+    _, refreshed_uv, _ = __import__(
+        "normet.analysis.eiv", fromlist=["_plan_physics_refresh"]
+    )._plan_physics_refresh(df_uv, ["ws"], ["ws", "v_wind"])
+    assert refreshed_uv == ["v_wind"]
+
+    # 2) Unreproducible `stagnation_memory` (non-default 48 h tau) raises ConfigError rather than
+    #    drifting at zero noise — both for `blh` and when `pbl_height` is identified via ventilation.
+    n_h = 24 * 60
+    dates_h = pd.date_range("2021-01-01", periods=n_h, freq="h")
+    t_h = np.arange(n_h, dtype=float) / (24.0 * 365.25)
+    ws_h = np.exp(rng.normal(1.1, 0.3, n_h))
+    blh_h = np.exp(rng.normal(6.2, 0.6, n_h))
+    df_48 = add_met_physics_features(
+        pd.DataFrame(
+            {"date": dates_h, "ws": ws_h, "blh": blh_h, "t2m": rng.normal(15.0, 4.0, n_h)}
+        ),
+        include_memory=True,
+        residence_tau_hours=48.0,
+    )
+    mem_48 = df_48["stagnation_memory"].to_numpy(dtype=float)
+    df_48["value"] = (
+        30.0
+        - 2.0 * t_h
+        + 8.0 * (np.log(mem_48) - np.mean(np.log(mem_48)))
+        + rng.normal(0.0, 0.5, n_h)
+    )
+    with pytest.raises(ConfigError, match="stagnation_memory"):
+        simex_deweather(
+            df_48,
+            covariates=["ws", "blh", "stagnation_memory"],
+            noise_sd={"blh": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            seed=3,
+        )
+
+    df_48_alt = add_met_physics_features(
+        pd.DataFrame({"date": dates_h, "ws": ws_h, "pbl_height": blh_h, "value": df_48["value"]}),
+        blh_col="pbl_height",
+        include_memory=True,
+        residence_tau_hours=48.0,
+    )
+    with pytest.raises(ConfigError, match="stagnation_memory"):
+        simex_deweather(
+            df_48_alt,
+            covariates=["ws", "pbl_height", "stagnation_memory"],
+            noise_sd={"pbl_height": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            seed=3,
+        )
+
+    # Perturbing an unrelated thermal variable (`t2m`) raises neither error nor warning.
+    sim_t2m = simex_deweather(
+        df_48,
+        covariates=["t2m"],
+        noise_sd={"t2m": 0.5},
+        noise_mode="additive",
+        n_sim=4,
+        deweather_fn=_dw_on("t2m", log=False),
+        seed=3,
+    )
+    assert not any("stagnation_memory" in w for w in sim_t2m.warnings)
+
+    # Dropping `ventilation_coef` leaves `pbl_height` unidentified and warns instead of guessing.
+    sim_warn = simex_deweather(
+        df_48_alt.drop(columns=["ventilation_coef"]),
+        covariates=["ws", "pbl_height", "stagnation_memory"],
+        noise_sd={"pbl_height": 0.3},
+        n_sim=4,
+        deweather_fn=_dw_on("pbl_height"),
+        seed=3,
+    )
+    assert any("stagnation_memory" in w and "pbl_height" in w for w in sim_warn.warnings)
+
+    # 3) `derive_fn`: wrong derivation is rejected at zero noise; matching derivation preserves
+    #    the zero-noise invariant (`trend_simex == trend_naive` as `noise_sd -> 0`).
+    with pytest.raises(ConfigError, match="derive_fn"):
+        simex_deweather(
+            df_48,
+            covariates=["ws", "blh", "stagnation_memory"],
+            noise_sd={"blh": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            derive_fn=lambda f: add_met_physics_features(
+                f, include_memory=True, residence_tau_hours=12.0
+            ),
+            seed=3,
+        )
+
+    sim_zero = simex_deweather(
+        df_48,
+        covariates=["ws", "blh", "stagnation_memory"],
+        noise_sd={"blh": 1e-9},
+        extrapolant="quadratic",
+        trend_estimator="ols",
+        n_sim=4,
+        deweather_fn=_dw_on("stagnation_memory"),
+        derive_fn=lambda f: add_met_physics_features(
+            f, include_memory=True, residence_tau_hours=48.0
+        ),
+        seed=3,
+    )
+    assert sim_zero.refreshed_columns == ["ventilation_coef", "stagnation_memory"]
+    assert sim_zero.trend_simex_per_year == pytest.approx(sim_zero.trend_naive_per_year, abs=1e-7)

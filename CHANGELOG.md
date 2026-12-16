@@ -7,6 +7,28 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **`simex_deweather` verifies derived physics columns at zero noise before
+  rebuilding them, and `fuse_latent_blh` documents its white-noise assumption.**
+  SIMEX previously refreshed `ventilation_coef`, `mechanical_mixing_scale`,
+  `u_wind` / `v_wind`, `stagnation_memory`, `shear_stability_proxy`, and
+  `bulk_richardson` only under fixed input column names and default
+  `add_met_physics_features` parameters: renaming `blh` to `pbl_height` left
+  `ventilation_coef` frozen and erased the correction (-2.05/yr instead of
+  -3.26/yr against a -4.0/yr truth), while building `stagnation_memory` with a
+  48 h time constant shifted SIMEX away from the naive estimate by +0.43/yr even
+  at near-zero added noise (`1e-6`). Before perturbing anything, SIMEX now checks
+  which inputs reproduce each stored derived column on the unperturbed table,
+  searching the usual names and the perturbed columns so non-standard names such
+  as `pbl_height` are recognised by identity. Columns the estimator reads that
+  depend on a perturbed role (`ws`, `blh`, `u_star`, `wd`) but cannot be
+  reproduced now raise `ConfigError` instead of drifting or staying silently
+  frozen; a new `derive_fn` callback lets callers supply their own derivation
+  (checked to leave the unperturbed table unchanged), and `SimexResult` reports
+  `refreshed_columns`. In `fuse_latent_blh`, the docstring now states that the
+  stage-3 RTS smoother assumes temporally white reanalysis errors (unlike the
+  persistent AR(1)/OU errors in `simex_deweather`) and that `latent_sd` omits
+  stage-1 prediction uncertainty and error persistence, pointing to
+  `day_noise_fraction` and `night_noise_ratio` for sensitivity checks.
 - **`calibrate_met_errors` evaluates its hour dependence only at validated
   hours.** The diurnal harmonics of the calibration are identified only at the
   hours the reference samples, yet they were evaluated at every hour. With
