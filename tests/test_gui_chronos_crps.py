@@ -29,11 +29,11 @@ def _record(n: int = 300, seed: int = 5) -> pd.DataFrame:
 
 
 class _QuantileEstimator:
-    """Stands in for Chronos2Estimator: a persistence median with a band of a
+    """Stands in for ChronosEstimator: a persistence median with a band of a
     fixed width around it -- near-calibrated against the record's step scale,
     so the CRPS beats the median's point reference."""
 
-    model_name = "amazon/chronos-2"
+    model_name = "amazon/chronos-3-small"
     device = "cpu"
     context_length = 48
     prediction_length = 24

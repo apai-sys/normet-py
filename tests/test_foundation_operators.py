@@ -3,8 +3,8 @@
 Covers:
   - ``past_only_covariates`` across inference, rolling counterfactuals, and training inputs
   - Native probabilistic rollout (``counterfactual(..., rollout="quantile")``)
-  - ``Chronos2Estimator.save()`` / ``load()`` persistence and ``finetune_multisite()``
-  - ``chronos_scm`` / ``Chronos2Estimator.synthetic_control()`` + ``to_scm_frame()``
+  - ``ChronosEstimator.save()`` / ``load()`` persistence and ``finetune_multisite()``
+  - ``chronos_scm`` / ``ChronosEstimator.synthetic_control()`` + ``to_scm_frame()``
   - ``chronos_anomaly_scores`` and ``detect_chronos_events``
 """
 
@@ -24,8 +24,8 @@ import normet as nm
 from normet.foundation import (
     FINETUNE_MODEL,
     AdaptiveConformalCalibrator,
-    Chronos2Estimator,
     ChronosEmbedder,
+    ChronosEstimator,
     CovariateSensitivityCallback,
     InsufficientContextError,
     calibrate_quantiles,
@@ -49,7 +49,7 @@ def _stub_estimator(
     spread: float = 2.0,
     slope_fn: Any = None,
     past_only_covariates: list[str] | None = None,
-) -> tuple[Chronos2Estimator, list[dict[str, Any]]]:
+) -> tuple[ChronosEstimator, list[dict[str, Any]]]:
     """Build a torch-free estimator backed by a deterministic covariate-aware stub."""
     calls: list[dict[str, Any]] = []
 
@@ -102,7 +102,7 @@ def _stub_estimator(
     # The fake pipeline stands in for the Chronos-2 checkpoint, which is the
     # family finetune() adapts; the name lets finetune reuse it instead of
     # trying to load the real default checkpoint.
-    est = Chronos2Estimator(
+    est = ChronosEstimator(
         model_name=FINETUNE_MODEL,
         context_length=context_length,
         prediction_length=prediction_length,
@@ -196,7 +196,7 @@ def test_training_inputs_exclude_past_only_from_known_future(monkeypatch) -> Non
     monkeypatch.setitem(sys.modules, "chronos.chronos2.preprocess", fake_preprocess)
 
     df = _hourly_frame(200)
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     est._training_inputs(df, "value", ["ws"], horizon=12, past_only_cols=["co"])
 
     assert len(recorded) == 1
@@ -234,11 +234,11 @@ def test_counterfactual_quantile_rollout_and_calibration() -> None:
 
 
 def test_save_and_load_roundtrip_and_bare_dir(monkeypatch, tmp_path) -> None:
-    unloaded = Chronos2Estimator()
+    unloaded = ChronosEstimator()
     with pytest.raises(RuntimeError, match="No Chronos pipeline"):
         unloaded.save(tmp_path / "empty")
     with pytest.raises(FileNotFoundError):
-        Chronos2Estimator.load(tmp_path / "does_not_exist")
+        ChronosEstimator.load(tmp_path / "does_not_exist")
 
     est, _ = _stub_estimator(
         context_length=128,
@@ -261,7 +261,7 @@ def test_save_and_load_roundtrip_and_bare_dir(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(est_mod, "resolve_device", lambda req=None: req or "cpu")
     monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda name, dev, auto: (fake_pipe, dev))
 
-    loaded = Chronos2Estimator.load(out_dir, device="cpu")
+    loaded = ChronosEstimator.load(out_dir, device="cpu")
     assert loaded._pipeline is fake_pipe
     assert loaded.context_length == 128
     assert loaded.prediction_length == 24
@@ -273,7 +273,7 @@ def test_save_and_load_roundtrip_and_bare_dir(monkeypatch, tmp_path) -> None:
     # Bare HuggingFace / LoRA directory without normet_estimator.json
     bare_dir = tmp_path / "bare"
     bare_dir.mkdir()
-    bare = Chronos2Estimator.load(bare_dir)
+    bare = ChronosEstimator.load(bare_dir)
     assert bare.context_length == 2048
     assert bare.device == "cpu"
 
@@ -666,24 +666,24 @@ def test_do_all_and_decompose_chronos_icn_integration(monkeypatch) -> None:
 
     est, _ = _stub_estimator(context_length=48, prediction_length=24, spread=1.0)
     fake_pipe = est._pipeline
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: fake_pipe)
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: fake_pipe)
 
     def _init_with_quantiles(self, *args, **kwargs):
         self._quantiles = np.asarray(LEVELS, dtype=float)
 
-    orig_init = Chronos2Estimator.__init__
+    orig_init = ChronosEstimator.__init__
 
     def _patched_init(self, *args, **kwargs):
         orig_init(self, *args, **kwargs)
         self._quantiles = np.asarray(LEVELS, dtype=float)
 
-    monkeypatch.setattr(Chronos2Estimator, "__init__", _patched_init)
+    monkeypatch.setattr(ChronosEstimator, "__init__", _patched_init)
 
     out, model, _ = nm.do_all(
         raw,
         target="PM2.5",
         covariates=["ws", "t2m"],
-        backend="chronos-2",
+        backend="chronos",
         model_config={
             "method": "icn",
             "estimate": "paired",
@@ -693,7 +693,7 @@ def test_do_all_and_decompose_chronos_icn_integration(monkeypatch) -> None:
         n_samples=2,
         log_transform=True,
     )
-    assert isinstance(model, Chronos2Estimator)
+    assert isinstance(model, ChronosEstimator)
     assert list(out.columns) == ["observed", "normalised", "q100", "q500", "q900"]
     assert (out["normalised"].dropna() >= 0.0).all()
 
@@ -701,7 +701,7 @@ def test_do_all_and_decompose_chronos_icn_integration(monkeypatch) -> None:
         raw,
         target="PM2.5",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["ws", "t2m"],
         model=est,
         model_config={
@@ -941,7 +941,7 @@ def test_chronos_backtest_metrics_and_calibration_closure() -> None:
                 out.append(block[None, ...])
             return out
 
-    est = Chronos2Estimator(context_length=48, prediction_length=16, device="cpu")
+    est = ChronosEstimator(context_length=48, prediction_length=16, device="cpu")
     est._pipeline = _CountingPipe()
     est._quantiles = np.asarray(LEVELS, dtype=float)
 
@@ -1038,7 +1038,7 @@ def test_counterfactual_multivariate_quantile_and_median_rollout() -> None:
                 out.append(np.stack([b1, b2], axis=0))
             return out
 
-    est = Chronos2Estimator(
+    est = ChronosEstimator(
         context_length=48, prediction_length=24, device="cpu", past_only_covariates=["co"]
     )
     est._pipeline = _MultiPipe()

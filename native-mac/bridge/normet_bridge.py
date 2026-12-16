@@ -1770,7 +1770,7 @@ def _chronos_input(params: dict[str, Any], command: str, *, default_model: str |
     work = fnd.to_regular_index(work[selected])
     device, ctx_len, pred_len = params.get("device") or None, params.get("context_length"), params.get("prediction_length")
     if model_path := params.get("model_path"):
-        est = fnd.Chronos2Estimator.load(str(model_path), device=device)
+        est = fnd.ChronosEstimator.load(str(model_path), device=device)
         if met:
             est.met_covariates = met
         if ctx_len is not None:
@@ -1778,7 +1778,7 @@ def _chronos_input(params: dict[str, Any], command: str, *, default_model: str |
         if pred_len is not None:
             est.prediction_length = int(pred_len)
     else:
-        est = fnd.Chronos2Estimator(model_name=str(params.get("model_name") or default_model or fnd.DEFAULT_MODEL), met_covariates=met or None, device=device, context_length=int(ctx_len) if ctx_len else 2048, prediction_length=int(pred_len) if pred_len else 168)
+        est = fnd.ChronosEstimator(model_name=str(params.get("model_name") or default_model or fnd.DEFAULT_MODEL), met_covariates=met or None, device=device, context_length=int(ctx_len) if ctx_len else 2048, prediction_length=int(pred_len) if pred_len else 168)
     est._load_pipeline()
     return work, target, met, est
 
@@ -1854,7 +1854,7 @@ def _save_estimator(params: dict[str, Any]) -> dict[str, Any]:
     """Save a built-in or loaded Chronos checkpoint folder to *out*."""
     if not (out := params.get("out")):
         raise ValueError("save_estimator needs an output folder (out)")
-    cls, source, device = _mod("normet.foundation").Chronos2Estimator, params.get("path"), params.get("device") or None
+    cls, source, device = _mod("normet.foundation").ChronosEstimator, params.get("path"), params.get("device") or None
     if source:
         est = cls.load(str(source), device=device)
     else:

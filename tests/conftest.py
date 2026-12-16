@@ -417,16 +417,12 @@ def chronos_device() -> str:
 
 @pytest.fixture(scope="session")
 def chronos2_pipeline(chronos_device):
-    """Load ``amazon/chronos-2`` once for the whole session.
+    """Load ``amazon/chronos-2`` once for the whole session when requested.
 
-    Both foundation test modules hit the real checkpoint; re-reading ~500 MB of
-    weights per module dominates runtime on a shared filesystem. The pipeline is
-    stateless across calls, so sharing it is safe.
-
-    Pinned to Chronos-2 on purpose: the inference assertions (quantile levels,
-    attention weights, embedding values) were calibrated on this checkpoint.
-    ``DEFAULT_MODEL`` has since moved to Chronos-3-small; tests of the default
-    path load that through :func:`chronos3_pipeline` instead.
+    Only used by tests that specifically require ``FINETUNE_MODEL``
+    (``amazon/chronos-2``), since upstream ``Chronos3Pipeline.fit`` is not
+    implemented. Zero-shot inference and embedding tests share
+    :func:`chronos3_pipeline` instead.
     """
     from chronos import Chronos2Pipeline
 
@@ -435,11 +431,10 @@ def chronos2_pipeline(chronos_device):
 
 @pytest.fixture(scope="session")
 def chronos3_pipeline(chronos_device):
-    """Load ``amazon/chronos-3-small`` once for the whole session.
+    """Load ``amazon/chronos-3-small`` (``DEFAULT_MODEL``) once for the session.
 
-    Used by the tests that exercise the new default checkpoint. It is a separate
-    ~500 MB download from the Chronos-2 fixture, so only modules that assert on
-    Chronos-3 use it.
+    Shared across the foundation estimator and embedder inference suites so the
+    ~500 MB default checkpoint is read from disk at most once per test run.
     """
     from chronos import BaseChronosPipeline
 

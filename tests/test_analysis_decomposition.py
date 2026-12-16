@@ -218,7 +218,7 @@ def test_emission_decomposition_is_refused_on_the_zero_shot_backend():
         }
     )
     with pytest.raises(ConfigError, match="not available on the chronos backend"):
-        decompose(df, target="PM2.5", method="emission", backend="chronos-2", covariates=["t2m"])
+        decompose(df, target="PM2.5", method="emission", backend="chronos", covariates=["t2m"])
 
 
 def test_zero_shot_meteorology_decomposition_needs_meteorological_covariates():
@@ -240,7 +240,7 @@ def test_zero_shot_meteorology_decomposition_needs_meteorological_covariates():
             df,
             target="PM2.5",
             method="meteorology",
-            backend="chronos-2",
+            backend="chronos",
             covariates=["hour", "weekday"],
         )
 

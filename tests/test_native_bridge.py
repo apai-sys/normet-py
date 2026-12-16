@@ -829,7 +829,7 @@ def test_save_estimator_writes_the_page_s_checkpoint(bridge, tmp_path, monkeypat
             made.append(est)
             return est
 
-    monkeypatch.setattr(foundation, "Chronos2Estimator", FakeEstimator)
+    monkeypatch.setattr(foundation, "ChronosEstimator", FakeEstimator)
 
     with pytest.raises(ValueError, match="output folder"):
         bridge._save_estimator({"covariates": ["ws"]})
@@ -3251,14 +3251,14 @@ def test_the_chronos_dependence_and_attention_read_the_live_model(bridge, monkey
     """
     import numpy as np
 
-    from normet.foundation import Chronos2Estimator
+    from normet.foundation import ChronosEstimator
 
     idx = pd.date_range("2024-01-01", periods=80, freq="h")
     src = tmp_path / "series.csv"
     pd.DataFrame({"date": idx, "PM2.5": np.linspace(10.0, 20.0, 80), "t2m": 8.0, "ws": 2.0}).to_csv(
         src, index=False
     )
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: None)
 
     seen: dict = {}
 
@@ -3301,7 +3301,7 @@ def test_the_chronos_dependence_and_attention_read_the_live_model(bridge, monkey
         ]
         return pd.DataFrame(rows)
 
-    monkeypatch.setattr(Chronos2Estimator, "pdp", fake_pdp)
+    monkeypatch.setattr(ChronosEstimator, "pdp", fake_pdp)
     reply = bridge._chronos_pdp(
         {
             "path": str(src),
@@ -3385,7 +3385,7 @@ def test_the_chronos_dependence_and_attention_read_the_live_model(bridge, monkey
             "num_output_patches": 2,
         }
 
-    monkeypatch.setattr(Chronos2Estimator, "attention_attribution", fake_attention)
+    monkeypatch.setattr(ChronosEstimator, "attention_attribution", fake_attention)
     folder = tmp_path / "attention"
     reply = bridge._chronos_attention(
         {

@@ -281,7 +281,7 @@ def test_decom_met_n_cores_and_chronos_guards(monkeypatch):
                 df_ch,
                 target="PM2.5",
                 method="meteorology",
-                backend="chronos-2",
+                backend="chronos",
                 covariates=["ws", "wd"],
                 **bad_kw,
             )
@@ -322,9 +322,9 @@ def test_rank_by_sensitivity_averages_multiple_anchors():
 
 
 def test_chronos_deweather_single_pass_when_met_empty():
-    from normet.foundation.estimator import Chronos2Estimator
+    from normet.foundation.estimator import ChronosEstimator
 
-    est = Chronos2Estimator(context_length=4, prediction_length=2, batch_size=8)
+    est = ChronosEstimator(context_length=4, prediction_length=2, batch_size=8)
     est._pipeline = object()
     est._quantiles = np.array([0.1, 0.5, 0.9])
     calls: list[int] = []

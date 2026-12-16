@@ -41,10 +41,10 @@ CONTEXT = 256
 
 
 @pytest.fixture
-def embedder(chronos2_pipeline, chronos_device) -> ChronosEmbedder:
-    """Embedder wired to the session-loaded pipeline."""
+def embedder(chronos3_pipeline, chronos_device) -> ChronosEmbedder:
+    """Embedder wired to the session-loaded default (Chronos-3-small) pipeline."""
     emb = ChronosEmbedder(device=chronos_device)
-    emb._pipeline = chronos2_pipeline
+    emb._pipeline = chronos3_pipeline
     return emb
 
 
@@ -290,7 +290,7 @@ def test_all_missing_station_is_rejected_not_embedded(embedder):
 
 @needs_chronos
 def test_embed_patches_reg_pooling_and_multivariate_real(embedder):
-    """Real Chronos-2 trims [REG]+output patches cleanly, exposes [REG] and multivariate."""
+    """Real Chronos-3-small trims [REG]+output patches cleanly, exposes [REG] and multivariate."""
     s = _series(CONTEXT, seed=11)
     patches = embedder.embed_patches(s, context_length=CONTEXT)
     with_spec = embedder.embed_patches(s, context_length=CONTEXT, include_special_tokens=True)
@@ -300,6 +300,7 @@ def test_embed_patches_reg_pooling_and_multivariate_real(embedder):
 
     vec_mean = embedder.embed_series(s, context_length=CONTEXT, pooling="mean")
     vec_reg = embedder.embed_series(s, context_length=CONTEXT, pooling="reg")
+    assert vec_mean.shape == (EMBED_DIM,) and np.isfinite(vec_mean).all()
     assert vec_reg.shape == (EMBED_DIM,) and np.isfinite(vec_reg).all()
     assert not np.allclose(vec_mean, vec_reg)
 
@@ -314,44 +315,8 @@ def test_embed_patches_reg_pooling_and_multivariate_real(embedder):
     assert mv.shape == (EMBED_DIM,) and np.isfinite(mv).all()
 
 
-# ------------------------------------------------------- chronos-3 default path
-#
-# The embedder's default checkpoint is now Chronos-3-small. Both families are
-# d_model 768 and share the per-series patch embed contract, so the shape and
-# pooling assertions above still hold; only the encoder values change.
-
-
 def test_default_embedder_uses_the_chronos3_small_checkpoint():
     from normet.foundation.estimator import DEFAULT_MODEL
 
     assert DEFAULT_MODEL == "amazon/chronos-3-small"
     assert ChronosEmbedder().model_name == DEFAULT_MODEL
-
-
-@needs_chronos
-def test_embeds_with_the_chronos3_small_checkpoint(chronos3_pipeline, chronos_device):
-    """The generic embed contract holds on the new default checkpoint."""
-    emb = ChronosEmbedder(device=chronos_device)
-    emb._pipeline = chronos3_pipeline
-
-    s = _series(CONTEXT, seed=21)
-    patches = emb.embed_patches(s, context_length=CONTEXT)
-    with_spec = emb.embed_patches(s, context_length=CONTEXT, include_special_tokens=True)
-    assert patches.shape == (16, EMBED_DIM)
-    assert with_spec.shape == (18, EMBED_DIM)
-
-    vec_mean = emb.embed_series(s, context_length=CONTEXT, pooling="mean")
-    vec_reg = emb.embed_series(s, context_length=CONTEXT, pooling="reg")
-    assert vec_mean.shape == (EMBED_DIM,) and np.isfinite(vec_mean).all()
-    assert vec_reg.shape == (EMBED_DIM,) and np.isfinite(vec_reg).all()
-    assert not np.allclose(vec_mean, vec_reg)
-
-    df = pd.DataFrame(
-        {
-            "pm25": _series(CONTEXT, seed=22),
-            "no2": _series(CONTEXT, seed=23),
-            "ws": _series(CONTEXT, seed=24),
-        }
-    )
-    mv = emb.embed_multivariate(df, cols=["pm25", "no2", "ws"], context_length=CONTEXT)
-    assert mv.shape == (EMBED_DIM,) and np.isfinite(mv).all()

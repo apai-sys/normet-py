@@ -34,9 +34,9 @@ def _wait(qapp, runner, timeout=60):
 
 
 class _Estimator:
-    """Stands in for Chronos2Estimator where the window only passes it on."""
+    """Stands in for ChronosEstimator where the window only passes it on."""
 
-    model_name = "amazon/chronos-2"
+    model_name = "amazon/chronos-3-small"
     device = "cpu"
     context_length = 64
 
@@ -311,7 +311,7 @@ def test_the_assistant_reads_the_chronos_check(chronos_win):
 
 def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
     import normet.foundation.estimator as est_mod
-    from normet.foundation import Chronos2Estimator
+    from normet.foundation import ChronosEstimator
     from normet.gui import _chronos
 
     levels = [0.1, 0.5, 0.9]
@@ -334,7 +334,7 @@ def test_chronos_gui_helpers_icn_and_save_load(monkeypatch, tmp_path):
             p.mkdir(parents=True, exist_ok=True)
             (p / "config.json").write_text('{"architectures": ["Chronos2Model"]}', encoding="utf-8")
 
-    est = Chronos2Estimator(context_length=24, prediction_length=12, device="cpu")
+    est = ChronosEstimator(context_length=24, prediction_length=12, device="cpu")
     est._pipeline = _FakePipe()
     est._quantiles = np.asarray(levels, dtype=float)
 

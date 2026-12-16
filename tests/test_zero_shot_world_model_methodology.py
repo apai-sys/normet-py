@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from normet.foundation import Chronos2Estimator, ICNDesign
+from normet.foundation import ChronosEstimator, ICNDesign
 from normet.foundation._quantile_math import (
     eval_quantile_function,
     mixture_quantiles,
@@ -70,9 +70,9 @@ def test_mixture_quantiles_are_the_mixture_not_the_average_of_quantiles():
 # ---------------------------------------------------------------- Z5 rollout
 
 
-def _random_walk_stub() -> Chronos2Estimator:
+def _random_walk_stub() -> ChronosEstimator:
     """Each block is forecast at the context's last value, +/-1 at the 10th/90th percentiles."""
-    est = Chronos2Estimator(context_length=48, prediction_length=24, device="cpu")
+    est = ChronosEstimator(context_length=48, prediction_length=24, device="cpu")
     est._pipeline = object()
     est._quantiles = np.array([0.1, 0.5, 0.9])
 

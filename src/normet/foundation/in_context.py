@@ -24,6 +24,8 @@ __all__ = [
     "MetPool",
     "ICNResult",
     "ICNDrawBank",
+    "ChronosICLPipeline",
+    "ChronosMultivariateICLPipeline",
     "Chronos2ICLPipeline",
     "Chronos2MultivariateICLPipeline",
     "build_icn_draw_bank",
@@ -699,7 +701,7 @@ def _uniform_horizon(
     return int(horizons.pop())
 
 
-class Chronos2ICLPipeline:
+class ChronosICLPipeline:
     """Bridge :class:`ChronosEstimator` to :class:`ICLPipeline` / :class:`BatchICLPipeline`."""
 
     def __init__(
@@ -775,7 +777,7 @@ class Chronos2ICLPipeline:
         return self._run_blocks(items, cols, h)[:, q_idx, :].astype(np.float64)
 
 
-class Chronos2MultivariateICLPipeline:
+class ChronosMultivariateICLPipeline:
     """Adapter executing joint multivariate Chronos predictions for ICN."""
 
     def __init__(
@@ -834,6 +836,10 @@ class Chronos2MultivariateICLPipeline:
         return blocks[:, :, [self.estimator._q_index(float(q)) for q in quantiles], :].astype(
             np.float64
         )
+
+
+Chronos2ICLPipeline = ChronosICLPipeline
+Chronos2MultivariateICLPipeline = ChronosMultivariateICLPipeline
 
 
 def _aggregate(
@@ -1767,7 +1773,7 @@ def build_icn_draw_bank(
     pipe = (
         pipeline
         if pipeline is not None
-        else Chronos2ICLPipeline(estimator, past_only_cols=past_only_cols)
+        else ChronosICLPipeline(estimator, past_only_cols=past_only_cols)
     )
     req_qs = _resolve_quantile_plan(schema, quantiles, pipe, design).req_qs
     ext_pool = _resolve_ext_pool(pool, met_cols)
@@ -1953,7 +1959,7 @@ def normalise_in_context_multivariate(
     pipe: MultivariateICLPipeline = (
         pipeline
         if pipeline is not None
-        else Chronos2MultivariateICLPipeline(estimator, past_only_cols=past_only_cols)
+        else ChronosMultivariateICLPipeline(estimator, past_only_cols=past_only_cols)
     )
     if not hasattr(pipe, "forecast_multivariate_batch"):
         raise TypeError(
@@ -2152,7 +2158,7 @@ def normalise_in_context_multisite(
     pipe = (
         pipeline
         if pipeline is not None
-        else Chronos2ICLPipeline(estimator, cross_learning=True, past_only_cols=past_only_cols)
+        else ChronosICLPipeline(estimator, cross_learning=True, past_only_cols=past_only_cols)
     )
     req_qs = _resolve_quantile_plan(schema, quantiles, pipe, design).req_qs
     ext_pool = _resolve_ext_pool(pool, met_cols)
@@ -2447,7 +2453,7 @@ def icn_decompose(
     pipe = (
         pipeline
         if pipeline is not None
-        else Chronos2ICLPipeline(estimator, past_only_cols=past_only_cols)
+        else ChronosICLPipeline(estimator, past_only_cols=past_only_cols)
     )
     ext_pool = _resolve_ext_pool(pool, met_cols)
     n = len(work)

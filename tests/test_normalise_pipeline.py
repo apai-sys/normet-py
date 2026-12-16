@@ -1042,7 +1042,7 @@ def test_do_all_forwards_layer1_2_3_and_chronos_icn():
     out_c, est_c, _ = do_all(
         df_c,
         target="pm",
-        backend="chronos-2",
+        backend="chronos",
         chronos_mode="icn",
         covariates=["w"],
         variables_resample=["w"],
@@ -1242,7 +1242,7 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
     design_kw = {"block_h": 24, "stride": 24, "min_context": 24}
     common = dict(
         target="pm",
-        backend="chronos-2",
+        backend="chronos",
         chronos_mode="icn",
         covariates=["w"],
         variables_resample=["w"],

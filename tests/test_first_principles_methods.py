@@ -15,7 +15,7 @@ import pytest
 import normet as nm
 from normet.analysis.normalise import _draw_rows_block
 from normet.foundation import (
-    Chronos2Estimator,
+    ChronosEstimator,
     ICNDesign,
     ICNDrawBank,
     build_icn_draw_bank,
@@ -268,7 +268,7 @@ def test_icn_surprise_weighting_persistence_and_v1_hash(tmp_path: Path) -> None:
     y = level_true + 3.0 * w + 0.05 * rng.standard_normal(n)
     df = pd.DataFrame({"y": y, "w": w}, index=idx)
 
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["w"]], df["y"])
     design = ICNDesign(
         block_h=100,
@@ -326,7 +326,7 @@ def test_icn_decompose_groups_and_interactions() -> None:
     y = 20.0 + 4.0 * w1 - 2.5 * w2 + 1.5 * t2m + 0.05 * rng.standard_normal(n)
     df = pd.DataFrame({"y": y, "ws": w1, "blh": w2, "t2m": t2m}, index=idx)
 
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["ws", "blh", "t2m"]], df["y"])
     design = ICNDesign(
         block_h=80,
@@ -769,7 +769,7 @@ def test_icn_decompose_rejects_reserved_default_player_names() -> None:
     idx = pd.date_range("2022-01-01", periods=n, freq="h")
     w = rng.standard_normal(n)
     df = pd.DataFrame({"y": 10.0 + 2.0 * w, "observed": w}, index=idx)
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["observed"]], df["y"])
     design = ICNDesign(
         block_h=80,
