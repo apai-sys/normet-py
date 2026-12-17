@@ -761,6 +761,7 @@ def transport_adjusted_scm(
     obs_arr, syn_naive_arr, eff_naive = (
         syn_naive[c].to_numpy(dtype=np.float64) for c in ("observed", "synthetic", "effect")
     )
+    syn_debiased: np.ndarray
     if gamma != 0.0 and _fit_scm_with_weights is _DEFAULT_FIT_SCM_WITH_WEIGHTS:
         # Clean post-cutoff donor outcomes directly and refit the SCM backend so ridge-
         # augmented or non-simplex backends propagate their true effective weights.
