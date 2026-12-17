@@ -70,9 +70,14 @@ def _import_foundation() -> tuple[Any, Any]:
     return torch, BaseChronosPipeline
 
 
+def _is_auto_device(requested: str | None) -> bool:
+    return requested is None or (isinstance(requested, str) and requested.strip().lower() == "auto")
+
+
 def resolve_device(requested: str | None = None) -> str:
-    """Pick a torch device, preferring CUDA, then MPS, then CPU when ``requested`` is None."""
-    if requested is not None:
+    """Pick a torch device, preferring CUDA, then MPS, then CPU when ``requested`` is None or ``'auto'``."""
+    if not _is_auto_device(requested):
+        assert requested is not None
         return requested
     torch, _ = _import_foundation()
     if torch.cuda.is_available():
@@ -90,6 +95,70 @@ def _pipeline_family(pipe: Any) -> str:
     return "chronos-2"
 
 
+def _install_chronos_mps_shims() -> None:
+    """Offload Chronos-3's 1-D float64 / int64-scatter_reduce helpers to CPU when inputs live on MPS.
+
+    Upstream ``chronos.chronos3`` runs its transformer backbone in ``float32``, which MPS
+    serves natively, but four small 1-D preprocessing helpers invoke kernels or CPU-default
+    indices MPS rejects:
+    - ``text_layers.context_scale_features`` converts window lengths to ``torch.float64``;
+    - ``trend._linear`` casts ``context`` to ``float64`` for a least-squares R^2 check;
+    - ``trend._running_total`` allocates CPU ``torch.arange`` indices alongside ``context``;
+    - ``model._first_observed_position`` calls ``scatter_reduce(..., reduce="amin")`` on ``int64``.
+    Evaluating those tiny 1-D reductions on CPU preserves exact upstream semantics while
+    keeping every encoder/decoder pass on Apple Silicon's Metal GPU.
+    """
+    try:
+        import chronos.chronos3.model as cm
+        import chronos.chronos3.text_layers as tl
+        import chronos.chronos3.trend as tr
+    except ImportError:
+        return
+    if getattr(cm, "_normet_mps_shimmed", False):
+        return
+
+    orig_csf = tl.context_scale_features
+    orig_lin = tr._linear
+    orig_rt = tr._running_total
+    orig_fop = cm._first_observed_position
+
+    def _mps_safe_csf(context: Any, scale: Any) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_csf(context.cpu(), scale.cpu()).to(context.device)
+        return orig_csf(context, scale)
+
+    def _mps_safe_linear(context: Any, min_r2: float) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_lin(context.cpu(), min_r2).to(context.device)
+        return orig_lin(context, min_r2)
+
+    def _mps_safe_running_total(context: Any) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_rt(context.cpu()).to(context.device)
+        return orig_rt(context)
+
+    def _mps_safe_fop(
+        patched_context_mask: Any,
+        position_ids: Any,
+        group_ids: Any,
+        skip_unobserved: bool = False,
+    ) -> Any:
+        if getattr(getattr(position_ids, "device", None), "type", None) == "mps":
+            return orig_fop(
+                patched_context_mask.cpu(),
+                position_ids.cpu(),
+                group_ids.cpu(),
+                skip_unobserved,
+            ).to(position_ids.device)
+        return orig_fop(patched_context_mask, position_ids, group_ids, skip_unobserved)
+
+    tl.context_scale_features = _mps_safe_csf
+    tr._linear = _mps_safe_linear
+    tr._running_total = _mps_safe_running_total
+    cm._first_observed_position = _mps_safe_fop
+    cm._normet_mps_shimmed = True  # type: ignore[attr-defined]
+
+
 def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, str]:
     """Load a Chronos pipeline (or LoRA adapter dir), falling back to CPU when ``auto`` fails."""
     _, pipeline_cls = _import_foundation()
@@ -98,6 +167,8 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
         from chronos import Chronos2Pipeline
 
         pipeline_cls = Chronos2Pipeline
+    if str(device).startswith("mps"):
+        _install_chronos_mps_shims()
     try:
         pipe = pipeline_cls.from_pretrained(model_name, device_map=device)
     except Exception:
@@ -109,18 +180,6 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
             model_name,
             device,
             exc_info=True,
-        )
-        return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
-    if device == "mps" and _pipeline_family(pipe) == "chronos-3":
-        if not auto:
-            raise ValueError(
-                "Chronos-3 keeps float64 tensors that MPS cannot serve, and its first "
-                "forecast raises 'Cannot convert a MPS Tensor to float64 dtype'. Use "
-                "device='cpu' or 'cuda' for a Chronos-3 checkpoint."
-            )
-        log.warning(
-            "Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. Pass device='cpu' to silence this.",
-            model_name,
         )
         return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
     return pipe, device
@@ -318,7 +377,7 @@ class ChronosEstimator:
     def _load_pipeline(self) -> Any:
         if self._pipeline is not None:
             return self._pipeline
-        auto = self.device is None
+        auto = _is_auto_device(self.device)
         self.device = resolve_device(self.device)
         log.info("Loading %s on %s", self.model_name, self.device)
         self._pipeline, self.device = _load_pipeline_on(self.model_name, self.device, auto)
@@ -731,7 +790,7 @@ class ChronosEstimator:
         if self.model_name == model_name and self._pipeline is not None:
             pipe = self._pipeline
         else:
-            auto = self.device is None
+            auto = _is_auto_device(self.device)
             self.device = resolve_device(self.device)
             pipe, self.device = _load_pipeline_on(model_name, self.device, auto)
             if self.model_name == model_name:
@@ -940,7 +999,9 @@ class ChronosEstimator:
         meta: dict[str, Any] = (
             json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
         )
-        pipeline, landed = _load_pipeline_on(str(src), resolve_device(device), device is None)
+        pipeline, landed = _load_pipeline_on(
+            str(src), resolve_device(device), _is_auto_device(device)
+        )
         est = cls(
             model_name=str(meta.get("model_name", src)),
             prediction_length=int(meta.get("prediction_length", 168)),
@@ -1171,9 +1232,24 @@ class ChronosEstimator:
         n, ctx, step = len(df), self.context_length, self.prediction_length
         levels = np.asarray(self.quantile_levels, dtype=float)
         q_arr = np.asarray([float(q) for q in quantiles], dtype=float)
+        if np.any((q_arr <= 0.0) | (q_arr >= 1.0)):
+            raise ValueError(f"quantiles must lie strictly in (0, 1), got {tuple(quantiles)!r}")
+
+        def _dew_col_name(q: float) -> str:
+            pct = float(q) * 100.0
+            rounded = round(pct)
+            return f"dew_p{int(rounded)}" if abs(pct - rounded) <= 1e-9 else f"dew_p{pct:g}"
+
+        col_names = [_dew_col_name(float(q)) for q in q_arr]
+        if len(set(col_names)) != len(col_names):
+            raise ValueError(f"quantiles map to duplicate column names: {tuple(quantiles)!r}")
+        need_extra_p50 = point_estimate == "median" and not np.any(np.abs(q_arr - 0.5) <= 1e-9)
+        q_eval = np.append(q_arr, 0.5) if need_extra_p50 else q_arr
+        p50_idx = len(q_eval) - 1 if need_extra_p50 else int(np.argmin(np.abs(q_arr - 0.5)))
+
         obs = df[target].to_numpy()
         mean_out = np.full(n, np.nan)
-        q_out = np.full((len(q_arr), n), np.nan)
+        q_out = np.full((len(q_eval), n), np.nan)
         if min_context is not None and not 1 <= int(min_context) <= ctx:
             raise ValueError(
                 f"min_context must be between 1 and context_length, got {min_context!r}"
@@ -1183,15 +1259,16 @@ class ChronosEstimator:
         if head == "observed":
             mean_out[:head_n], q_out[:, :head_n] = obs[:head_n], obs[:head_n]
 
-        fwd = [(s, min(s + step, n)) for s in range(start, n, step)]
+        fwd = [(s, min(s + step, n)) for s in range(start, n, step) if s >= 1]
+        bwd_start = max(1, n - head_n)
         bwd = (
-            [(s, min(s + step, n)) for s in range(n - head_n, n, step)]
-            if head == "backcast"
+            [(s, min(s + step, n)) for s in range(bwd_start, n, step)]
+            if (head == "backcast" and n >= 2 and bwd_start < n)
             else []
         )
 
         def cut_of(s: int) -> int:
-            return max(1, s - burn)
+            return min(s, max(1, s - burn))
 
         def skipped_of(target: np.ndarray, spans: list[tuple[int, int]], what: str) -> set:
             shifted = self._blocks_without_context(
@@ -1235,10 +1312,18 @@ class ChronosEstimator:
                         items.append((hist, sp, sf))
                     draws.append(self._forecast_blocks(items, cols, e - cut))
                 # (K, levels, h); the burn-in hours are dropped
-                blk = np.concatenate(draws, axis=0).astype(np.float64)[..., s - cut :]
+                burn_eff = s - cut
+                assert burn_eff >= 0, (
+                    f"Invalid negative burn_in offset {burn_eff} (s={s}, cut={cut})"
+                )
+                blk = np.concatenate(draws, axis=0).astype(np.float64)[..., burn_eff:]
                 rows = (n - 1 - np.arange(s, e)) if flip else np.arange(s, e)
+                if blk.shape[-1] != len(rows):
+                    raise RuntimeError(
+                        f"Forecast horizon mismatch: got {blk.shape[-1]} steps for {len(rows)} target rows."
+                    )
                 mean_out[rows] = quantile_grid_mean(blk, levels).mean(axis=0)
-                q_out[:, rows] = mixture_quantiles(blk, levels, q_arr)
+                q_out[:, rows] = mixture_quantiles(blk, levels, q_eval)
 
         project(df, fwd, skip_f, flip=False)
         if bwd:
@@ -1248,7 +1333,7 @@ class ChronosEstimator:
             {
                 "observed": obs,
                 "dew_mean": mean_out,
-                **{f"dew_p{int(q * 100)}": q_out[i] for i, q in enumerate(q_arr)},
+                **{col_names[i]: q_out[i] for i in range(len(q_arr))},
             },
             index=df.index,
         )
@@ -1256,11 +1341,16 @@ class ChronosEstimator:
         if schema == "chronos":
             out.attrs["seeded_rows"] = seeded
             return out
-        median = min(quantiles, key=lambda q: abs(q - 0.5))
+        work_out = out.assign(_dew_p50_internal=q_out[p50_idx]) if need_extra_p50 else out
+        pt_col = (
+            "dew_mean"
+            if point_estimate == "mean"
+            else ("_dew_p50_internal" if need_extra_p50 else col_names[p50_idx])
+        )
         res = to_normet_frame(
-            out,
-            point_col="dew_mean" if point_estimate == "mean" else f"dew_p{int(median * 100)}",
-            quantile_cols={q: f"dew_p{int(q * 100)}" for q in quantiles},
+            work_out,
+            point_col=pt_col,
+            quantile_cols={q: col_names[i] for i, q in enumerate(quantiles)},
         )
         res.attrs["seeded_rows"] = seeded
         return res
@@ -1362,18 +1452,49 @@ class ChronosEstimator:
         )
         impact = post_obs - p50
         impact_pct = 100.0 * impact / p50.where(p50.abs() > 1e-6)
-        mean_obs, mean_bau = float(np.nanmean(post_obs)), float(np.nanmean(p50))
+        obs_v = post_obs.to_numpy(dtype=float)
+        p50_v = p50.to_numpy(dtype=float)
+        p10_v = p10.to_numpy(dtype=float)
+        p90_v = p90.to_numpy(dtype=float)
+        valid_pt = np.isfinite(obs_v) & np.isfinite(p50_v)
+        if np.any(valid_pt):
+            mean_obs = float(np.mean(obs_v[valid_pt]))
+            mean_bau = float(np.mean(p50_v[valid_pt]))
+            net_imp = float(np.mean(obs_v[valid_pt] - p50_v[valid_pt]))
+            net_imp_pct = float(100.0 * net_imp / max(abs(mean_bau), 1e-6))
+            r_obs: float = round(mean_obs, 3)
+            r_bau: float = round(mean_bau, 3)
+            r_imp: float = round(net_imp, 3)
+            r_pct: float = round(net_imp_pct, 3)
+        else:
+            r_obs = r_imp = r_pct = float("nan")
+            r_bau = (
+                round(float(np.nanmean(p50_v)), 3) if np.any(np.isfinite(p50_v)) else float("nan")
+            )
+        valid_band = np.isfinite(obs_v) & np.isfinite(p10_v) & np.isfinite(p90_v)
+        frac_out = (
+            round(
+                float(
+                    np.mean(
+                        (obs_v[valid_band] < p10_v[valid_band])
+                        | (obs_v[valid_band] > p90_v[valid_band])
+                    )
+                ),
+                3,
+            )
+            if np.any(valid_band)
+            else float("nan")
+        )
         summary: dict[str, Any] = {
             "intervention_date": str(interv),
             "post_intervention_hours": int(len(post_obs)),
-            "mean_observed": round(mean_obs, 3),
-            "mean_counterfactual_bau": round(mean_bau, 3),
-            "net_impact": round(mean_obs - mean_bau, 3),
-            "net_impact_pct": round(100.0 * (mean_obs - mean_bau) / max(abs(mean_bau), 1e-6), 3),
+            "valid_post_hours": int(valid_pt.sum()),
+            "mean_observed": r_obs,
+            "mean_counterfactual_bau": r_bau,
+            "net_impact": r_imp,
+            "net_impact_pct": r_pct,
             "pre_intervention_bias_pct": round(bias_pct, 3),
-            "fraction_outside_interval": round(
-                float(np.nanmean((post_obs < p10) | (post_obs > p90))), 3
-            ),
+            "fraction_outside_interval": frac_out,
             "validation_hours": int(validation_hours),
         }
         if extra_summary:

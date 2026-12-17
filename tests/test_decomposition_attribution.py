@@ -282,7 +282,7 @@ def test_zero_shot_backend_checks_options_before_loading_weights():
             df,
             target="PM2.5",
             method="meteorology",
-            backend="chronos-2",
+            backend="chronos",
             covariates=["a", "b"],
             attribution="shapley",
             variable_order=["a", "b"],
@@ -345,7 +345,7 @@ def test_zero_shot_backend_refuses_pools_before_loading_anything():
             df,
             target="PM2.5",
             method="meteorology",
-            backend="chronos-2",
+            backend="chronos",
             covariates=["a", "b"],
             resample_pools={"clean": df[["a"]]},
         )

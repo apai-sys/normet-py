@@ -372,7 +372,7 @@ struct NormalisePanel: View {
                     if model.normaliseSubTab == "diagnostics" {
                         separability
                         auditCard(L.text("Thermal mediation (T → E → Y)", "温度中介审计（T → E → Y）"),
-                                  L.text("Regression Kink Design (RKD/HDD) separating non-smooth temperature-driven emissions from smooth physical/chemical temperature effects.", "通过拐点回归（RKD/HDD）分离非光滑的温度驱动排放（如冬季供暖）与光滑的物理/化学温度效应。"),
+                                  L.text("Regression Kink Design (RKD/HDD) screening the temperature response for a heating-type kink. A kink fits winter space heating, but also semi-volatile partitioning (ammonium nitrate); confirm heating with independent evidence.", "用拐点回归（RKD/HDD）筛查温度响应中的供暖型拐点。拐点与冬季供暖相符，也与半挥发物种的气粒分配（硝酸铵）相符；归因于供暖需要独立证据。"),
                                   L.text("Check mediation", "检查温度中介"), "thermometer.medium",
                                   model.auditMediationParams() == nil ? L.text("Needs a table with a temperature column (t2m / temp)", "需要包含温度列（t2m / temp）的数据表") : "",
                                   model.auditMediationParams() == nil || model.busy,
@@ -439,7 +439,7 @@ struct NormalisePanel: View {
                 Rule()
                 if !model.separabilityWarnings.isEmpty { Notice(L.text("\(model.separabilityWarnings.count) warnings", "\(model.separabilityWarnings.count) 条警告"), message: model.separabilityWarnings.joined(separator: "\n"), tone: .warning) }
                 TileGrid(minimum: 170) {
-                    StatTile(label: L.text("Weather removed (linear)", "天气去除（线性）"), value: fmtVal(model.separabilityWrf))
+                    StatTile(label: L.text("Weather removed (linear)", "天气去除（线性）"), value: fmtVal(model.separabilityMrf))
                     StatTile(label: L.text("Warnings", "警告数"), value: "\(model.separabilityWarnings.count)")
                 }
                 MonoBlock(text: model.separabilityText)

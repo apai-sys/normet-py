@@ -137,7 +137,8 @@ fn split_tall(rows: usize, work: usize) -> bool {
 /// Tall inputs are reduced block by block in parallel; the block Gram
 /// matrices are then summed in block order, so the result is deterministic.
 pub fn gram_cols(a: &[f64], rows: usize, cols: usize, g: &mut [f64]) {
-    if split_tall(rows, rows * cols * cols) {
+    let work = rows.saturating_mul(cols).saturating_mul(cols);
+    if split_tall(rows, work) {
         let parts: Vec<Vec<f64>> = a[..rows * cols]
             .par_chunks(TALL_BLOCK_ROWS * cols)
             .map(|blk| {

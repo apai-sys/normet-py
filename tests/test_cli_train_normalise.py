@@ -224,7 +224,7 @@ def test_do_all_dml_draws_from_the_dataset_given(files, tmp_path):
 def test_do_all_chronos_refuses_a_dataset(files, tmp_path):
     result = _invoke(
         "do-all", files["table"], "--target", "NO2", "--covariates", "ws,temp",
-        "--backend", "chronos-2", "--resample-data", files["table"],
+        "--backend", "chronos", "--resample-data", files["table"],
         "--out", tmp_path / "never.csv",
     )  # fmt: skip
     assert result.exit_code != 0

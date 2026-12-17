@@ -215,3 +215,181 @@ def test_positive_ages_are_rejected_not_silently_reversed() -> None:
     ):
         with pytest.raises(ValueError, match="hours before arrival"):
             call()
+
+
+# --------------------------------------------------------------------------
+# 2026-12-15 methodology recheck regressions (T1-T7)
+# --------------------------------------------------------------------------
+
+
+def test_nonuniform_endpoint_weights_conserve_duration_and_causal_rain_and_tile_edges() -> None:
+    ep = pd.DataFrame(
+        {
+            "age_h": [0.0, -1.0, -3.0],
+            "rainfall": 1.0,
+            "blh": 1000.0,
+            "height": 50.0,
+            "lon": 0.0,
+            "lat": 1.0,
+            "date": pd.Timestamp("2022-01-01"),
+        }
+    )
+    dry = trajectory_endpoint_weights(ep)
+    wet = trajectory_endpoint_weights(ep, scavenging_coeff=1.0)
+    np.testing.assert_allclose(dry, [0.0, 1.0, 2.0], atol=1e-12)
+    assert float(dry.sum()) == pytest.approx(3.0)
+    np.testing.assert_allclose(-np.log(wet[1:] / dry[1:]), [1.0, 3.0], atol=1e-12)
+
+    # Tiled bboxes sharing lon=0 must partition endpoints without double-counting
+    tiled = build_footprint_matrix(ep, {"L": (-1.0, 0.0, 0.0, 2.0), "R": (0.0, 0.0, 1.0, 2.0)})
+    row = tiled.iloc[0]
+    assert row["L"] == pytest.approx(0.0)
+    assert row["R"] == pytest.approx(3.0)
+    assert row["other"] == pytest.approx(0.0)
+
+
+def test_constant_sum_footprints_flag_unidentifiable_and_warn() -> None:
+    n = 120
+    idx = pd.date_range("2022-01-01", periods=n, freq="D")
+    a = (np.arange(n) % 25).astype(float)
+    fp = pd.DataFrame({"A": a, "other": 24.0 - a}, index=idx)
+    y = pd.Series(5.0 + 2.0 * fp["A"] + 1.0 * fp["other"], index=idx)
+    with pytest.warns(UserWarning, match="rank-deficient or ill-conditioned"):
+        inv = invert_source_footprints(fp, y, n_bootstrap=20)
+    assert inv.effective_rank == 1
+    assert inv.identifiable is False
+
+
+def test_spillover_slope_change_rank_deficiency_scale_invariance_and_donor_cleaning() -> None:
+    from normet.causal.run_scm import run_scm
+    from normet.causal.scm import scm
+
+    n = 120
+    idx = pd.date_range("2022-01-01", periods=n, freq="D")
+    post = np.arange(n) >= n // 2
+
+    # 1. T3: proportional exposure jump without policy effect is collinear -> skip bogus adjustment
+    x_prop = np.array([1.0, 2.0, 3.0])[None, :] * (1.0 + post[:, None])
+    y_prop = 10.0 + 5.0 * x_prop + np.sin(np.arange(n))[:, None]
+    panel_prop = pd.concat(
+        [
+            pd.DataFrame({"date": idx, "ID": name, "value": y_prop[:, i], "expo": x_prop[:, i]})
+            for name, i in [("T", 0), ("D1", 0), ("D2", 1), ("D3", 2)]
+        ],
+        ignore_index=True,
+    )
+    with pytest.warns(UserWarning, match="collinear"):
+        res_prop = dw.transport_adjusted_scm(
+            panel_prop,
+            treated_unit="T",
+            cutoff_date=idx[n // 2],
+            spillover_exposure="expo",
+            scm_backend="scm",
+        )
+    assert res_prop.gamma == 0.0
+    assert abs(res_prop.att_debiased) < 1e-3
+
+    # 2. T3 fixed F: time-invariant exposure identifies delta via unit FE without 0/0 NaNs
+    xf = np.tile([1.0, 2.0, 3.0], (n, 1))
+    yf = 10.0 + 5.0 * xf - 2.0 * xf * post[:, None]
+    delta_f, se_f, p_f, theta_f, th_id_f, st_f = dw._spillover_slope_change(yf, xf, post)
+    assert delta_f == pytest.approx(-2.0, abs=1e-10)
+    assert np.isfinite(se_f) and np.isfinite(p_f)
+    assert np.isnan(theta_f) and th_id_f is False and st_f == "unit_fe_absorbed_pre"
+
+    # 3. T3 scale 1e-8: exposure rescaling preserves delta * F identically
+    rng = np.random.default_rng(1)
+    xr = rng.uniform(size=(n, 3))
+    yr = 10.0 + 5.0 * xr - 2.0 * xr * post[:, None]
+    d1, *_ = dw._spillover_slope_change(yr, xr, post)
+    d_tiny, *_ = dw._spillover_slope_change(yr, xr * 1e-8, post)
+    assert d1 == pytest.approx(-2.0, rel=1e-9)
+    assert d_tiny * 1e-8 == pytest.approx(d1, rel=1e-9)
+
+    # 4. T6: run_scm(scm_backend="transport") preserves intraday cutoff timestamp
+    ix_h = pd.date_range("2023-03-01", periods=240, freq="h")
+    cut_h = ix_h[132]  # 2023-03-06 12:00:00
+    blocks = []
+    for u in ["T", "A", "B", "C"]:
+        ex = rng.uniform(0.1, 1.0, len(ix_h))
+        yv = 40.0 + 2.0 * np.sin(np.arange(len(ix_h))) + (5.0 - 3.0 * (ix_h >= cut_h)) * ex
+        blocks.append(pd.DataFrame({"ID": u, "date": ix_h, "value": yv, "expo": ex}))
+    panel_h = pd.concat(blocks, ignore_index=True)
+    kw_h = dict(
+        df=panel_h,
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        donors=["A", "B", "C"],
+        cutoff_date=str(cut_h),
+        spillover_exposure="expo",
+    )
+    direct = dw.transport_adjusted_scm(**kw_h).synthetic
+    via_run = run_scm(scm_backend="transport", **kw_h)
+    assert direct.index[direct["spillover_adjustment"].abs() > 1e-8][0] == cut_h
+    assert via_run.index[via_run["spillover_adjustment"].abs() > 1e-8][0] == cut_h
+
+    # 5. T7: donor cleaning before refit removes ridge-extrapolation bias outside donor hull
+    factor = 1.0 + 0.5 * np.sin(np.arange(n) * np.pi / 10.0)
+    hull_rows = []
+    for j, name in enumerate(["A", "B", "C", "T"], start=1):
+        f_j = j * factor
+        shift = -3.0 * f_j * post if name != "T" else np.zeros(n)
+        hull_rows.append(
+            pd.DataFrame(
+                {
+                    "date": idx,
+                    "ID": name,
+                    "value": 20.0 + 5.0 * f_j + shift,
+                    "expo": f_j,
+                    "s": shift,
+                }
+            )
+        )
+    hull_panel = pd.concat(hull_rows, ignore_index=True)
+    kw_hull = dict(
+        date_col="date",
+        unit_col="ID",
+        outcome_col="value",
+        treated_unit="T",
+        donors=["A", "B", "C"],
+        cutoff_date=str(idx[60]),
+    )
+    fit_hull = dw.transport_adjusted_scm(
+        hull_panel,
+        **kw_hull,
+        spillover_exposure="expo",
+        scm_backend="scm",
+        scm_kwargs={"alphas": [1.0]},
+    )
+    ref_clean = scm(
+        hull_panel.assign(value=hull_panel["value"] - hull_panel["s"]), **kw_hull, alphas=[1.0]
+    )["synthetic"]
+    assert fit_hull.gamma == pytest.approx(-3.0, abs=1e-9)
+    assert fit_hull.att_naive > 10.0
+    assert fit_hull.att_debiased == pytest.approx(float(ref_clean["effect"][post].mean()), abs=1e-9)
+    assert abs(fit_hull.att_debiased) < 0.05
+
+
+def test_multisite_bootstrap_ci_does_not_shrink_under_duplicate_stations() -> None:
+    from normet.analysis.transport import invert_multisite_footprints
+
+    rng = np.random.default_rng(881)
+    n = 160
+    ix = pd.date_range("2020-01-01", periods=n, freq="D")
+    f = pd.DataFrame({"A": rng.uniform(size=n)}, index=ix)
+    y = pd.Series(4.0 + 2.0 * f["A"] + rng.normal(size=n), index=ix)
+    widths = []
+    for copies in (1, 25):
+        fit = invert_multisite_footprints(
+            {str(i): f for i in range(copies)},
+            {str(i): y for i in range(copies)},
+            n_bootstrap=200,
+            alpha=0.0,
+            non_negative=False,
+            seed=42,
+        )
+        row = fit.regions.iloc[0]
+        widths.append(float(row["beta_ci_high"] - row["beta_ci_low"]))
+    assert widths[0] == pytest.approx(widths[1], rel=1e-9)

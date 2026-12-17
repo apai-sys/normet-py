@@ -65,7 +65,7 @@ def _post_period_effect(synthetic_df: pd.DataFrame, cutoff_ts: pd.Timestamp) -> 
 
 
 def _weight_concentration(weights: pd.Series | None, top_k: int = 5) -> dict[str, Any]:
-    """Herfindahl index, effective N, and top-k donor share."""
+    """Herfindahl index, effective N, and top-k donor share (handling NaN and signed/extrapolating weights)."""
     if weights is None or len(weights) == 0:
         return {
             "hhi": np.nan,
@@ -74,16 +74,53 @@ def _weight_concentration(weights: pd.Series | None, top_k: int = 5) -> dict[str
             "top_donor_share": np.nan,
             "n_donors": 0,
         }
-    w = pd.Series(weights, dtype=float).fillna(0.0)
-    s = w.sum()
-    w_norm = w / s if abs(s) > 1e-12 else w
-    hhi = float(np.sum(w_norm**2))
-    top = w_norm.abs().sort_values(ascending=False).head(top_k)
+    w_raw = pd.Series(weights, dtype=float)
+    if bool(w_raw.isna().all()):
+        return {
+            "hhi": np.nan,
+            "effective_n_donors": np.nan,
+            "top_donors": [],
+            "top_donor_share": np.nan,
+            "n_donors": int(len(w_raw)),
+        }
+    w = w_raw.fillna(0.0)
+    l1 = float(w.abs().sum())
+    if l1 <= 1e-12:
+        return {
+            "hhi": np.nan,
+            "effective_n_donors": np.nan,
+            "top_donors": [],
+            "top_donor_share": 0.0,
+            "n_donors": int(len(w)),
+        }
+    has_negative = bool((w < -1e-12).any())
+    if not has_negative:
+        w_pos = pd.Series(np.maximum(w.to_numpy(dtype=float), 0.0), index=w.index, dtype=float)
+        s = float(w_pos.sum())
+        p = w_pos / s if s > 1e-12 else w_pos
+        hhi = float(np.sum(p.to_numpy(dtype=float) ** 2))
+        top_s = p.sort_values(ascending=False).head(top_k)
+        return {
+            "hhi": hhi,
+            "effective_n_donors": 1.0 / hhi if hhi > 0 else np.nan,
+            "top_donors": [(idx, float(val)) for idx, val in top_s.items()],
+            "top_donor_share": float(top_s.sum()),
+            "n_donors": int(len(w)),
+        }
+
+    # Signed/extrapolating weights (e.g. ASCM / unconstrained Robust SCM):
+    # concentration is defined on normalized gross leverage shares |w_j| / ||w||_1 in [0, 1],
+    # while top_donors preserves the true signed weights and l1_leverage quantifies extrapolation.
+    p_gross = w.abs() / l1
+    hhi = float(np.sum(p_gross**2))
+    top_idx = w.abs().sort_values(ascending=False).head(top_k).index
     return {
         "hhi": hhi,
         "effective_n_donors": 1.0 / hhi if hhi > 0 else np.nan,
-        "top_donors": [(idx, float(val)) for idx, val in top.items()],
-        "top_donor_share": float(top.sum()),
+        "top_donors": [(idx, float(w[idx])) for idx in top_idx],
+        "top_donor_share": float(p_gross.loc[top_idx].sum()),
+        "l1_leverage": l1,
+        "negative_weight_share": float(-w[w < 0.0].sum() / l1),
         "n_donors": int(len(w)),
     }
 
@@ -159,10 +196,17 @@ def loo_weight_stability(
     treated_unit: str,
     cutoff_date: str,
     donors: list[str],
+    scm_backend: str = "scm",
     **scm_kwargs: Any,
 ) -> pd.DataFrame:
-    """Leave-one-donor-out weight drift and ATT shift stability for classic SCM."""
-    from .scm import scm
+    """Leave-one-donor-out weight drift and ATT shift stability across weight-bearing SCM backends."""
+    from ._common import _resolve_std_backend
+
+    fit_fn = _resolve_std_backend((scm_backend or "scm").lower())
+    if fit_fn is None:
+        raise ValueError(
+            f"loo_weight_stability requires a standard weight-bearing backend, got {scm_backend!r}."
+        )
 
     common: dict[str, Any] = {
         "df": df,
@@ -172,8 +216,8 @@ def loo_weight_stability(
         "treated_unit": treated_unit,
         "cutoff_date": cutoff_date,
     }
-    base = scm(**common, donors=donors, **scm_kwargs)
-    w_base = base["weights"]
+    base = fit_fn(**common, donors=donors, **scm_kwargs)
+    w_base = pd.Series(base["weights"], dtype=float).reindex(donors).fillna(0.0)
     cutoff_ts = pd.to_datetime(cutoff_date)
     att_base = float(base["synthetic"].loc[base["synthetic"].index >= cutoff_ts, "effect"].mean())
 
@@ -183,19 +227,21 @@ def loo_weight_stability(
         if len(sub_donors) < 2:
             continue
         try:
-            r = scm(**common, donors=sub_donors, **scm_kwargs)
+            r = fit_fn(**common, donors=sub_donors, **scm_kwargs)
         except Exception as e:
             log.warning("LOO failed dropping donor %s: %s", d, e)
             continue
-        drift = (
-            r["weights"].reindex(sub_donors).fillna(0.0) - w_base.reindex(sub_donors).fillna(0.0)
-        ).abs()
+        w_loo_full = (
+            pd.Series(r["weights"], dtype=float).reindex(donors, fill_value=0.0).fillna(0.0)
+        )
+        drift_full = (w_loo_full - w_base).abs()
         att = float(r["synthetic"].loc[r["synthetic"].index >= cutoff_ts, "effect"].mean())
         rows.append(
             {
                 "dropped_donor": d,
-                "mean_abs_drift": float(drift.mean()),
-                "max_abs_drift": float(drift.max()),
+                "mean_abs_drift": float(drift_full.mean()),
+                "max_abs_drift": float(drift_full.max()),
+                "l2_drift": float(np.linalg.norm(drift_full.to_numpy(dtype=float))),
                 "effect_shift": float(att - att_base),
             }
         )

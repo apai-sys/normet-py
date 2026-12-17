@@ -70,17 +70,48 @@ def _value_grid(
     return np.linspace(float(lo), float(hi), int(max(2, grid_points)))
 
 
+def _validate_quantile_range(quantile_range: tuple[float, float]) -> tuple[float, float]:
+    if len(quantile_range) != 2:
+        raise ValueError(f"`quantile_range` must have length 2, got {quantile_range!r}.")
+    q_lo, q_hi = float(quantile_range[0]), float(quantile_range[1])
+    if not (np.isfinite(q_lo) and np.isfinite(q_hi) and 0.0 <= q_lo < q_hi <= 1.0):
+        raise ValueError(
+            f"`quantile_range` must satisfy 0 <= q_lo < q_hi <= 1, got {quantile_range!r}."
+        )
+    return q_lo, q_hi
+
+
 def _accumulate_ale(
-    var: str, edges: np.ndarray, bin_idx: np.ndarray, diffs: np.ndarray
+    var: str,
+    edges: np.ndarray,
+    bin_idx: np.ndarray,
+    diffs: np.ndarray,
+    *,
+    z_lo: np.ndarray | None = None,
+    z_hi: np.ndarray | None = None,
 ) -> pd.DataFrame:
     deltas, lows, highs, vals, counts = [], [], [], [], []
+    use_geom = z_lo is not None and z_hi is not None
     for k in range(len(edges) - 1):
         mask_k = bin_idx == k
         n_k = int(mask_k.sum())
-        if n_k == 0 or not np.isfinite(diffs[mask_k]).any():
+        if n_k == 0:
             continue
+        if use_geom:
+            assert z_lo is not None and z_hi is not None
+            zlo_k, zhi_k = z_lo[mask_k], z_hi[mask_k]
+            fin_k = np.isfinite(zlo_k) & np.isfinite(zhi_k)
+            if not np.any(fin_k):
+                continue
+            mz_lo = float(np.mean(zlo_k[fin_k]))
+            mz_hi = float(np.mean(zhi_k[fin_k]))
+            delta_k = max(0.0, float(np.expm1(mz_hi))) - max(0.0, float(np.expm1(mz_lo)))
+        else:
+            if not np.isfinite(diffs[mask_k]).any():
+                continue
+            delta_k = float(np.nanmean(diffs[mask_k]))
         lo_k, hi_k = float(edges[k]), float(edges[k + 1])
-        deltas.append(float(np.nanmean(diffs[mask_k])))
+        deltas.append(delta_k)
         lows.append(lo_k)
         highs.append(hi_k)
         vals.append(0.5 * (lo_k + hi_k))
@@ -273,6 +304,12 @@ def pdp(
     horizon: int | None = None,
 ) -> pd.DataFrame:
     """Compute Partial Dependence profiles (``variable``, ``value``, ``pdp_mean``, ``pdp_std``)."""
+    gp_obj: object = grid_points
+    if isinstance(gp_obj, bool) or not isinstance(gp_obj, numbers.Integral) or int(gp_obj) < 1:
+        raise ValueError(f"`grid_points` must be a positive integer, got {grid_points!r}.")
+    grid_points = int(gp_obj)
+    quantile_range = _validate_quantile_range(quantile_range)
+
     from ..world_model.latent_wm import SeparableWorldModel
 
     if isinstance(model, SeparableWorldModel):
@@ -433,13 +470,7 @@ def ale(
     if isinstance(nb_obj, bool) or not isinstance(nb_obj, numbers.Integral) or int(nb_obj) < 1:
         raise ValueError(f"`n_bins` must be a positive integer, got {n_bins!r}.")
     n_bins_int = int(nb_obj)
-    if len(quantile_range) != 2:
-        raise ValueError(f"`quantile_range` must have length 2, got {quantile_range!r}.")
-    q_lo, q_hi = float(quantile_range[0]), float(quantile_range[1])
-    if not (np.isfinite(q_lo) and np.isfinite(q_hi) and 0.0 <= q_lo < q_hi <= 1.0):
-        raise ValueError(
-            f"`quantile_range` must satisfy 0 <= q_lo < q_hi <= 1, got {quantile_range!r}."
-        )
+    q_lo, q_hi = _validate_quantile_range(quantile_range)
 
     from ..world_model.latent_wm import SeparableWorldModel
 
@@ -479,25 +510,41 @@ def ale(
         bin_idx = np.clip(np.searchsorted(edges, s[in_range], side="left") - 1, 0, len(edges) - 2)
         X_lo, X_hi = X_in.copy(), X_in.copy()
         X_lo[var], X_hi[var] = edges[bin_idx], edges[bin_idx + 1]
+        is_geom_log = bool(log_transform and back_transform == "geometric")
         diffs_chunks: list[np.ndarray] = []
+        zlo_chunks: list[np.ndarray] = []
+        zhi_chunks: list[np.ndarray] = []
         for start in range(0, len(X_in), 500_000):
             end = min(len(X_in), start + 500_000)
-            yhat_pair = _back_transform_preds(
-                np.asarray(
-                    ml_predict(
-                        model,
-                        pd.concat([X_lo.iloc[start:end], X_hi.iloc[start:end]], ignore_index=True),
-                        num_threads=1,
-                    ),
-                    dtype=float,
-                ),
-                log_transform=log_transform,
-                back_transform=back_transform,
-                smearing_factor=sf,
-            )
             m = end - start
-            diffs_chunks.append(yhat_pair[m:] - yhat_pair[:m])
-        return _accumulate_ale(var, edges, bin_idx, np.concatenate(diffs_chunks))
+            raw_pair = np.asarray(
+                ml_predict(
+                    model,
+                    pd.concat([X_lo.iloc[start:end], X_hi.iloc[start:end]], ignore_index=True),
+                    num_threads=1,
+                ),
+                dtype=float,
+            )
+            if is_geom_log:
+                zlo_chunks.append(raw_pair[:m])
+                zhi_chunks.append(raw_pair[m:])
+                diffs_chunks.append(raw_pair[m:] - raw_pair[:m])
+            else:
+                yhat_pair = _back_transform_preds(
+                    raw_pair,
+                    log_transform=log_transform,
+                    back_transform=back_transform,
+                    smearing_factor=sf,
+                )
+                diffs_chunks.append(yhat_pair[m:] - yhat_pair[:m])
+        return _accumulate_ale(
+            var,
+            edges,
+            bin_idx,
+            np.concatenate(diffs_chunks),
+            z_lo=np.concatenate(zlo_chunks) if is_geom_log else None,
+            z_hi=np.concatenate(zhi_chunks) if is_geom_log else None,
+        )
 
     from joblib import Parallel, delayed
 

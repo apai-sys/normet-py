@@ -90,3 +90,48 @@ weather is still drawn from the whole record (`resample_df`, filtered by
 
 If you omit `model`, `decompose` trains one for you — pass `backend=` (and
 optionally `model_config=`) so it knows how.
+
+## Cross-fitted attribution and reconstruction
+
+`cross_fit_decompose` keeps identical timestamps in the same fold. Each model
+can have a different intercept even when it ignores every time feature. The
+output now records that contrast in `emi_fold_offset`. Older outputs assigned
+it to the first time feature. When comparing runs, recompute the decomposition
+before interpreting changes in that feature.
+
+For an emission result `cf`, let `players` contain exactly the time features
+in the decomposition, excluding interaction and diagnostic columns.
+
+```python
+level = cf["emi_base"] + cf["emi_fold_offset"] + cf["emi_noise"]
+reconstructed = level + cf[players].sum(axis=1)
+
+# For scale="multiplicative", the same total can be recovered from factors.
+factor = cf["emi_fold_offset_factor"] * cf["emi_noise_factor"]
+for player in players:
+    factor = factor * cf[f"{player}_factor"]
+from_factors = (1 + cf["emi_base"]) * factor - 1
+```
+
+Both expressions recover `emi_total` up to rounding. The fold offset and
+within-fold noise account for different sources of variation. Exact integration
+can remove the second while leaving the first intact.
+
+A single forward/reverse permutation pair gives no estimate of permutation
+variance. Its standard error is missing unless the algorithm enumerates all
+coalitions. Request at least two independent pairs for a sampling error estimate.
+
+## Chemical contrasts
+
+`normalise_regime_conditioned` now defaults to `use_paired=False`. The selected
+effect compares integrated predictions at normalised precursor inputs. Pass
+`use_paired=True` to reproduce the former paired inputs and residual adjustment.
+For the chosen inputs, `regime_normalised` compares the two normalised columns
+and `regime_paired` compares the two paired columns. The selected contrast is
+also available as `precursor_regime_effect`.
+
+With observed NO, `normalise_ox_invariant` constrains NO₂ separately under
+current and mean NOx before subtracting the two O₃ levels. The returned
+`f_no2_normalised` is the feasible molar fraction. Use `f_no2_unprojected`
+to inspect the model output before clipping. Without NO, a zero titration
+column indicates that this contrast is unavailable.

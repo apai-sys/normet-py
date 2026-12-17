@@ -1631,8 +1631,8 @@ def _multiscale(params: dict[str, Any]) -> dict[str, Any]:
 def _diagnose(params: dict[str, Any]) -> dict[str, Any]:
     """Compute the separability certificate plus Trap 1 thermal mediation and Trap 3 EIV audits."""
     pd, nm, readings, run = _mod("pandas"), _mod("normet"), _mod("normet.agent.readings"), _load_run(str(params["run"]))
-    diag = nm.diagnose_normalisation(pd.read_csv(str(params["result"]), index_col=0, parse_dates=True), run.df_prep, met_cols=[str(c) for c in (params.get("met_cols") or [])] or None, normalised_col=str(params.get("normalised_col", "normalised")), observed_col=str(params.get("observed_col", "observed")), model=run.model, nonlinear_wrf=not bool(params.get("no_nonlinear")), audit_mediation=bool(params.get("audit_mediation", True)), audit_eiv=bool(params.get("audit_eiv", True)), temp_col=_opt_s(params, "temp_col"), seed=int(params.get("seed", 7_654_321)))
-    return {"text": readings.separability_report(diag, str(params.get("language") or "en")), "summary": [{"metric": str(r["metric"]), "value": str(r["value"])} for _, r in diag.summary().iterrows()], "wrf_linear": float(diag.wrf_linear), "wrf_nonlinear": None if diag.wrf_nonlinear is None else float(diag.wrf_nonlinear), "thermal_mediation": _clean_dict(getattr(diag, "thermal_mediation", None)), "diurnal_eiv": _clean_dict(getattr(diag, "diurnal_eiv", None)), "warnings": [str(w) for w in diag.warnings]}
+    diag = nm.diagnose_normalisation(pd.read_csv(str(params["result"]), index_col=0, parse_dates=True), run.df_prep, met_cols=[str(c) for c in (params.get("met_cols") or [])] or None, normalised_col=str(params.get("normalised_col", "normalised")), observed_col=str(params.get("observed_col", "observed")), model=run.model, nonlinear_mrf=not bool(params.get("no_nonlinear")), audit_mediation=bool(params.get("audit_mediation", True)), audit_eiv=bool(params.get("audit_eiv", True)), temp_col=_opt_s(params, "temp_col"), seed=int(params.get("seed", 7_654_321)))
+    return {"text": readings.separability_report(diag, str(params.get("language") or "en")), "summary": [{"metric": str(r["metric"]), "value": str(r["value"])} for _, r in diag.summary().iterrows()], "mrf_linear": float(diag.mrf_linear), "mrf_nonlinear": None if diag.mrf_nonlinear is None else float(diag.mrf_nonlinear), "thermal_mediation": _clean_dict(getattr(diag, "thermal_mediation", None)), "diurnal_eiv": _clean_dict(getattr(diag, "diurnal_eiv", None)), "warnings": [str(w) for w in diag.warnings]}
 
 
 def _audit_reply(res: Any, grade_key: str, grade_attr: str, metrics: tuple[str, ...]) -> dict[str, Any]:
@@ -1641,7 +1641,7 @@ def _audit_reply(res: Any, grade_key: str, grade_attr: str, metrics: tuple[str, 
 
 def _audit_mediation(params: dict[str, Any]) -> dict[str, Any]:
     """Run RKD/HDD/RDD thermal bidirectional causality audit (T -> E -> Y)."""
-    res = _mod("normet").audit_thermal_mediation(_read_table(str(params["path"])), target=str(params["target"]), temp_col=str(params.get("temp_col") or "t2m"), dispersion_vars=_opt_csv(params.get("dispersion_vars")) or None, heating_base_c=_opt_float(params, "heating_base_c"), include_warm_kink=bool(params.get("include_warm_kink")), cooling_base_c=float(params.get("cooling_base_c", 24.0)), smooth_degree=int(params.get("smooth_degree", 1)), log_transform=bool(params.get("log_transform", True)), switch_dates=_opt_csv(params.get("switch_dates")) or None, rdd_window_days=float(params.get("rdd_window_days", 14.0)))
+    res = _mod("normet").audit_thermal_mediation(_read_table(str(params["path"])), target=str(params["target"]), temp_col=str(params.get("temp_col") or "t2m"), dispersion_vars=_opt_csv(params.get("dispersion_vars")) or None, heating_base_c=_opt_float(params, "heating_base_c"), include_warm_kink=bool(params.get("include_warm_kink")), cooling_base_c=float(params.get("cooling_base_c", 24.0)), smooth_degree=(int(params["smooth_degree"]) if params.get("smooth_degree") is not None else None), log_transform=bool(params.get("log_transform", True)), switch_dates=_opt_csv(params.get("switch_dates")) or None, rdd_window_days=float(params.get("rdd_window_days", 14.0)))
     return _audit_reply(res, "risk", "over_adjustment_risk", ("heating_base_c", "heating_kink_p_value", "hdd_variance_share"))
 
 
@@ -1770,7 +1770,7 @@ def _chronos_input(params: dict[str, Any], command: str, *, default_model: str |
     work = fnd.to_regular_index(work[selected])
     device, ctx_len, pred_len = params.get("device") or None, params.get("context_length"), params.get("prediction_length")
     if model_path := params.get("model_path"):
-        est = fnd.Chronos2Estimator.load(str(model_path), device=device)
+        est = fnd.ChronosEstimator.load(str(model_path), device=device)
         if met:
             est.met_covariates = met
         if ctx_len is not None:
@@ -1778,7 +1778,7 @@ def _chronos_input(params: dict[str, Any], command: str, *, default_model: str |
         if pred_len is not None:
             est.prediction_length = int(pred_len)
     else:
-        est = fnd.Chronos2Estimator(model_name=str(params.get("model_name") or default_model or fnd.DEFAULT_MODEL), met_covariates=met or None, device=device, context_length=int(ctx_len) if ctx_len else 2048, prediction_length=int(pred_len) if pred_len else 168)
+        est = fnd.ChronosEstimator(model_name=str(params.get("model_name") or default_model or fnd.DEFAULT_MODEL), met_covariates=met or None, device=device, context_length=int(ctx_len) if ctx_len else 2048, prediction_length=int(pred_len) if pred_len else 168)
     est._load_pipeline()
     return work, target, met, est
 
@@ -1854,7 +1854,7 @@ def _save_estimator(params: dict[str, Any]) -> dict[str, Any]:
     """Save a built-in or loaded Chronos checkpoint folder to *out*."""
     if not (out := params.get("out")):
         raise ValueError("save_estimator needs an output folder (out)")
-    cls, source, device = _mod("normet.foundation").Chronos2Estimator, params.get("path"), params.get("device") or None
+    cls, source, device = _mod("normet.foundation").ChronosEstimator, params.get("path"), params.get("device") or None
     if source:
         est = cls.load(str(source), device=device)
     else:

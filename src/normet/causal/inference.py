@@ -737,9 +737,34 @@ def conformal_inference(
 
     pointwise_df: pd.DataFrame | None = None
     if pointwise:
-        if u_att is None:
-            _, u_att = _eval_null(att)
-        fin_u = np.abs(u_att[np.isfinite(u_att)])
+        # Calibrate pointwise conformal bands from pre-period path-model residuals so
+        # time-varying / ramping post-period treatment effects (tau_t != att) cannot
+        # contaminate the noise distribution or tilt full-sample donor weights.
+        if backend_eff == "mcnnm":
+            pre_obs_mc = pre_mask & obs_mc
+            if int(pre_obs_mc.sum()) > X_mc.shape[1]:
+                beta_pt = np.linalg.lstsq(X_mc[pre_obs_mc], y_mc[pre_obs_mc], rcond=None)[0]
+                u_pt = y_mc[pre_obs_mc] - X_mc[pre_obs_mc] @ beta_pt
+            else:
+                if u_att is None:
+                    _, u_att = _eval_null(att)
+                u_pt = u_att[pre_mask]
+        elif backend_eff == "sdid":
+            pre_fin_sd = pre_mask & finite_all
+            if int(pre_fin_sd.sum()) >= 3:
+                Y_co_pre_c = Y_co_all[pre_fin_sd] - Y_co_all[pre_fin_sd].mean(axis=0, keepdims=True)
+                y_pre_c = y_tr_all_orig[pre_fin_sd] - float(np.mean(y_tr_all_orig[pre_fin_sd]))
+                omega_pt = solve_simplex_weights_fast(Y_co_pre_c, y_pre_c)
+                u_pt = y_pre_c - (Y_co_pre_c @ omega_pt)
+            else:
+                u_pt = eff_pre
+        elif "effect_holdout" in unrest_df.columns:
+            held_pt = unrest_df["effect_holdout"].reindex(dates_all).to_numpy(dtype=float)[pre_mask]
+            u_pt = held_pt if int(np.isfinite(held_pt).sum()) >= 4 else eff_pre
+        else:
+            u_pt = eff_pre
+
+        fin_u = np.abs(u_pt[np.isfinite(u_pt)])
         pointwise_df = pd.DataFrame({"effect": eff_post}, index=dates_all[post_mask])
         if fin_u.size > 0:
             q_pt = float(

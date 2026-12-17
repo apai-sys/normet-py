@@ -52,16 +52,10 @@ def _numeric_column(values: Any) -> np.ndarray:
 
 def _fac2(y_pred: np.ndarray, y_true: np.ndarray) -> float:
     """Fraction of predictions within a factor of 2 of observations."""
-    ratio = np.divide(
-        y_pred,
-        y_true + 1e-9,
-        out=np.full_like(y_pred, np.nan, dtype=float),
-        where=np.isfinite(y_true) & (y_true != 0),
-    )
-    mask = np.isfinite(ratio)
-    if not np.any(mask):
+    valid = np.isfinite(y_pred) & np.isfinite(y_true) & (y_true != 0.0)
+    if not np.any(valid):
         return np.nan
-    r = ratio[mask]
+    r = y_pred[valid] / y_true[valid]
     return float(np.mean((r >= 0.5) & (r <= 2.0)))
 
 
@@ -283,6 +277,7 @@ def _wrap_log_predictor(
     *,
     back_transform: str,
     smearing_factor: float | None,
+    y_scale: str = "auto",
 ) -> tuple[pd.DataFrame, Callable[[object, pd.DataFrame], np.ndarray]]:
     from .prepare import compute_duan_smearing
 
@@ -290,6 +285,24 @@ def _wrap_log_predictor(
         raise ValueError(
             f"`back_transform` must be 'arithmetic', 'smearing', or 'geometric', got {back_transform!r}."
         )
+    if y_scale not in ("auto", "log1p", "original"):
+        raise ValueError(f"`y_scale` must be 'auto', 'log1p', or 'original', got {y_scale!r}.")
+
+    val_arr = pd.to_numeric(df["value"], errors="coerce").to_numpy(dtype=float)
+    fin_vals = val_arr[np.isfinite(val_arr)]
+    logged_cols = set(df.attrs.get("_normet_log1p_cols", ()))
+    if y_scale == "log1p":
+        value_is_logged = True
+    elif y_scale == "original":
+        value_is_logged = False
+    elif "value" in logged_cols:
+        value_is_logged = True
+    elif fin_vals.size > 0 and float(np.max(fin_vals)) > 25.0:
+        # exp(25) - 1 > 7.2e10 ug/m3 exceeds solid-matter density in air; input is physical scale
+        value_is_logged = False
+    else:
+        value_is_logged = True
+
     phi = 1.0
     if back_transform == "smearing":
         if smearing_factor is not None:
@@ -304,13 +317,16 @@ def _wrap_log_predictor(
                 if ("set" in df.columns and bool((df["set"] == "training").any()))
                 else df
             )
+            ref_vals = pd.to_numeric(ref["value"], errors="coerce").to_numpy(dtype=float)
+            ref_y_log = ref_vals if value_is_logged else np.log1p(np.clip(ref_vals, 0.0, None))
             phi = compute_duan_smearing(
-                ref["value"], np.asarray(raw_predictor(model, ref), dtype=float)
+                ref_y_log, np.asarray(raw_predictor(model, ref), dtype=float)
             )
     df_orig = df.copy()
-    df_orig["value"] = np.expm1(
-        pd.to_numeric(df_orig["value"], errors="coerce").to_numpy(dtype=float)
-    )
+    if value_is_logged:
+        df_orig["value"] = np.expm1(val_arr)
+    else:
+        df_orig["value"] = val_arr
     return df_orig, lambda m, x: _invert_log_vals(
         np.asarray(raw_predictor(m, x), dtype=float), back_transform, phi
     )
@@ -328,6 +344,7 @@ def modStats(
     log_transform: bool = False,
     back_transform: str = "arithmetic",
     smearing_factor: float | None = None,
+    y_scale: str = "auto",
     effective_n: bool = False,
     weekday_start: int = 0,
 ) -> pd.DataFrame:
@@ -346,7 +363,12 @@ def modStats(
 
     df_eval, predict_fn = (
         _wrap_log_predictor(
-            df, model, base_pred, back_transform=back_transform, smearing_factor=smearing_factor
+            df,
+            model,
+            base_pred,
+            back_transform=back_transform,
+            smearing_factor=smearing_factor,
+            y_scale=y_scale,
         )
         if log_transform
         else (df, base_pred)
@@ -467,6 +489,74 @@ def exceedance_stats(y_pred: Any, y_true: Any, threshold: float) -> pd.DataFrame
     )
 
 
+def _r2_value_and_eif(p: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray]:
+    """Return sample Pearson ``R^2`` and its zero-mean empirical influence function."""
+    pc = p - float(np.mean(p))
+    yc = y - float(np.mean(y))
+    vp = float(np.mean(pc * pc))
+    vy = float(np.mean(yc * yc))
+    if vp <= 1e-15 or vy <= 1e-15:
+        return 0.0, np.zeros_like(y, dtype=float)
+    denom = float(np.sqrt(vp * vy))
+    r = float(np.clip(float(np.mean(pc * yc)) / denom, -1.0, 1.0))
+    psi_r = (pc * yc) / denom - 0.5 * r * ((pc * pc) / vp + (yc * yc) / vy)
+    return float(r * r), 2.0 * r * psi_r
+
+
+def _kge_value_and_eif(p: np.ndarray, y: np.ndarray) -> tuple[float, np.ndarray]:
+    """Return sample Kling-Gupta Efficiency and its first-order empirical influence function."""
+    mu_p, mu_y = float(np.mean(p)), float(np.mean(y))
+    pc, yc = p - mu_p, y - mu_y
+    vp, vy = float(np.mean(pc * pc)), float(np.mean(yc * yc))
+    if vy <= 1e-15 or abs(mu_y) <= 1e-12:
+        return np.nan, np.zeros_like(y, dtype=float)
+    sd_p, sd_y = float(np.sqrt(vp)), float(np.sqrt(vy))
+    alpha = sd_p / sd_y
+    beta = mu_p / mu_y
+    psi_beta = (p - beta * y) / mu_y
+    if vp <= 1e-15:
+        r = 0.0
+        psi_r = np.zeros_like(y, dtype=float)
+        psi_alpha = np.zeros_like(y, dtype=float)
+    else:
+        denom = sd_p * sd_y
+        r = float(np.clip(float(np.mean(pc * yc)) / denom, -1.0, 1.0))
+        psi_r = (pc * yc) / denom - 0.5 * r * ((pc * pc) / vp + (yc * yc) / vy)
+        psi_alpha = 0.5 * alpha * ((pc * pc) / vp - (yc * yc) / vy)
+    dist = float(np.sqrt((r - 1.0) ** 2 + (alpha - 1.0) ** 2 + (beta - 1.0) ** 2))
+    kge = 1.0 - dist
+    if dist <= 1e-15:
+        return float(kge), np.zeros_like(y, dtype=float)
+    psi_kge = -((r - 1.0) * psi_r + (alpha - 1.0) * psi_alpha + (beta - 1.0) * psi_beta) / dist
+    return float(kge), psi_kge
+
+
+def _dm_loss_differential(
+    pa: np.ndarray, pb: np.ndarray, yt: np.ndarray, metric_norm: str
+) -> np.ndarray:
+    """Generalized per-timestamp loss differential ``L_A - L_B`` (negative => Model A better)."""
+    if metric_norm == "MGE":
+        return np.abs(pa - yt) - np.abs(pb - yt)
+    if metric_norm == "RMSE":
+        return (pa - yt) ** 2 - (pb - yt) ** 2
+    if metric_norm == "NSE":
+        yc = yt - float(np.mean(yt))
+        vy = float(np.mean(yc * yc))
+        sq_diff = (pa - yt) ** 2 - (pb - yt) ** 2
+        return sq_diff / vy if vy > 1e-15 else sq_diff
+    if metric_norm == "R2":
+        r2_a, psi_a = _r2_value_and_eif(pa, yt)
+        r2_b, psi_b = _r2_value_and_eif(pb, yt)
+        return (r2_b - r2_a) + (psi_b - psi_a)
+    if metric_norm == "KGE":
+        kge_a, psi_a = _kge_value_and_eif(pa, yt)
+        kge_b, psi_b = _kge_value_and_eif(pb, yt)
+        if not (np.isfinite(kge_a) and np.isfinite(kge_b)):
+            return np.zeros_like(yt, dtype=float)
+        return (kge_b - kge_a) + (psi_b - psi_a)
+    return (pa - yt) ** 2 - (pb - yt) ** 2
+
+
 def compare_models(
     df: pd.DataFrame,
     model_a: object,
@@ -552,9 +642,11 @@ def compare_models(
     rng = np.random.default_rng(seed)
     b_len = max(1, min(int(block_size), n))
     n_blocks, offsets = int(np.ceil(n / b_len)), np.arange(b_len, dtype=np.int64)
+    max_start = max(1, n - b_len + 1)
     boot_diffs = np.empty(int(n_bootstrap), dtype=float)
     for b_idx in range(int(n_bootstrap)):
-        idx = (rng.integers(0, n, size=n_blocks)[:, None] + offsets[None, :]).ravel()[:n] % n
+        starts = rng.integers(0, max_start, size=n_blocks)
+        idx = (starts[:, None] + offsets[None, :]).ravel()[:n]
         sa_b = float(
             cast(Any, _stats_from_arrays(pa_m[idx], yt[idx], [metric_norm])[metric_norm].iloc[0])
         )
@@ -571,18 +663,20 @@ def compare_models(
         else (np.nan, np.nan)
     )
 
-    d = (
-        (np.abs(pa_m - yt) - np.abs(pb_m - yt))
-        if metric_norm == "MGE"
-        else ((pa_m - yt) ** 2 - (pb_m - yt) ** 2)
-    )
+    d = _dm_loss_differential(pa_m, pb_m, yt, metric_norm)
     d_mean = float(np.mean(d))
     dc = d - d_mean
     max_lag = min(max(0, b_len - 1), n - 1)
-    lrv = float(np.dot(dc, dc) / n) + sum(
+    lrv_raw = float(np.dot(dc, dc) / n) + sum(
         2.0 * (1.0 - lag / (max_lag + 1.0)) * float(np.dot(dc[lag:], dc[:-lag]) / n)
         for lag in range(1, max_lag + 1)
     )
+    # Exact white-noise finite-sample bias factor for Bartlett HAC variance
+    bartlett_df_factor = max(
+        1e-6,
+        1.0 - (max_lag + 1.0) / n + (max_lag * (max_lag + 2.0)) / (3.0 * n * n),
+    )
+    lrv = lrv_raw / bartlett_df_factor
     if not np.isfinite(lrv) or lrv <= 1e-18:
         dm_stat, dm_pval = 0.0, 1.0
     else:

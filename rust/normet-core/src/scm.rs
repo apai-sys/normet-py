@@ -175,93 +175,113 @@ pub fn mcnnm_core(
     let mut time_next = vec![0.0f64; t_len];
     let mut l = vec![0.0f64; tn];
     let mut l_new = vec![0.0f64; tn];
+    let mut fitted_prev = vec![0.0f64; tn];
     let mut target = vec![0.0f64; tn];
     let mut last_diff = f64::INFINITY;
     let mut converged = false;
     let mut last_iter = 0usize;
+    let mut r0_norm = 0.0f64;
+
+    let y_scale = y
+        .iter()
+        .zip(mask)
+        .filter(|(_, &m)| m)
+        .fold(0.0f64, |acc, (&v, _)| acc.max(v.abs()))
+        .max(1.0);
+    let fe_tol = 1e-11 * y_scale;
+    let fe_sweeps = if with_unit_fe && with_time_fe { 64usize } else { 1usize };
 
     for it in 0..max_iter {
         last_iter = it;
-        if with_unit_fe {
-            // unit_fe[j] = masked column mean of (y - L) - time_fe[t].
-            let col_sum = y
-                .par_chunks(ROW_BLOCK * n)
-                .zip(mask.par_chunks(ROW_BLOCK * n))
-                .zip(l.par_chunks(ROW_BLOCK * n))
-                .enumerate()
-                .map(|(b, ((yb, mb), lb))| {
-                    let mut acc = vec![0.0f64; n];
-                    for (r, ((yr, mr), lr)) in
-                        yb.chunks(n).zip(mb.chunks(n)).zip(lb.chunks(n)).enumerate()
-                    {
-                        let tf = time_fe[b * ROW_BLOCK + r];
-                        for j in 0..n {
-                            if mr[j] {
-                                acc[j] += (yr[j] - lr[j]) - tf;
+        for _fe_it in 0..fe_sweeps {
+            let mut max_fe_delta = 0.0f64;
+            if with_unit_fe {
+                // unit_fe[j] = masked column mean of (y - L) - time_fe[t].
+                let col_sum = y
+                    .par_chunks(ROW_BLOCK * n)
+                    .zip(mask.par_chunks(ROW_BLOCK * n))
+                    .zip(l.par_chunks(ROW_BLOCK * n))
+                    .enumerate()
+                    .map(|(b, ((yb, mb), lb))| {
+                        let mut acc = vec![0.0f64; n];
+                        for (r, ((yr, mr), lr)) in
+                            yb.chunks(n).zip(mb.chunks(n)).zip(lb.chunks(n)).enumerate()
+                        {
+                            let tf = time_fe[b * ROW_BLOCK + r];
+                            for j in 0..n {
+                                if mr[j] {
+                                    acc[j] += (yr[j] - lr[j]) - tf;
+                                }
                             }
                         }
+                        acc
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .fold(vec![0.0f64; n], |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b) {
+                            *x += y;
+                        }
+                        a
+                    });
+                for j in 0..n {
+                    let next_u = if col_cnt[j] > 0.0 {
+                        col_sum[j] / col_cnt[j].max(1.0)
+                    } else {
+                        0.0
+                    };
+                    max_fe_delta = max_fe_delta.max((next_u - unit_fe[j]).abs());
+                    unit_fe[j] = next_u;
+                }
+            }
+            if with_time_fe {
+                for t in 0..t_len {
+                    let row = t * n;
+                    let (yr, mr, lr) = (&y[row..row + n], &mask[row..row + n], &l[row..row + n]);
+                    let mut s = 0.0f64;
+                    for j in 0..n {
+                        if mr[j] {
+                            let mut res = yr[j] - lr[j];
+                            if with_unit_fe {
+                                res -= unit_fe[j];
+                            }
+                            s += res;
+                        }
                     }
-                    acc
-                })
-                .collect::<Vec<_>>()
-                .into_iter()
-                .fold(vec![0.0f64; n], |mut a, b| {
-                    for (x, y) in a.iter_mut().zip(b) {
-                        *x += y;
-                    }
-                    a
-                });
-            for j in 0..n {
-                unit_fe[j] = if col_cnt[j] > 0.0 {
-                    col_sum[j] / col_cnt[j].max(1.0)
-                } else {
-                    0.0
-                };
+                    let next_t = if row_cnt[t] > 0.0 {
+                        s / row_cnt[t].max(1.0)
+                    } else {
+                        0.0
+                    };
+                    max_fe_delta = max_fe_delta.max((next_t - time_fe[t]).abs());
+                    time_next[t] = next_t;
+                }
+                std::mem::swap(&mut time_fe, &mut time_next);
+            }
+            if max_fe_delta <= fe_tol {
+                break;
             }
         }
-        // One pass per row block: time_fe[t] (masked row mean of the residual
-        // after the new unit_fe) and target = where(mask, y - fe, L). Row t's
-        // time effect depends on row t only, so both fit in the same sweep.
+
+        // Assemble target = where(mask, y - fe, L).
         {
             let uf = &unit_fe;
-            let tf_old = &time_fe;
+            let tf = &time_fe;
             target
                 .par_chunks_mut(ROW_BLOCK * n)
-                .zip(time_next.par_chunks_mut(ROW_BLOCK))
                 .enumerate()
-                .for_each(|(b, (tb, tnb))| {
-                    for (r, (tr, tn_slot)) in tb.chunks_mut(n).zip(tnb.iter_mut()).enumerate() {
+                .for_each(|(b, tb)| {
+                    for (r, tr) in tb.chunks_mut(n).enumerate() {
                         let t = b * ROW_BLOCK + r;
                         let row = t * n;
                         let (yr, mr, lr) =
                             (&y[row..row + n], &mask[row..row + n], &l[row..row + n]);
-                        let mut tf_t = 0.0f64;
-                        if with_time_fe {
-                            let mut s = 0.0f64;
-                            for j in 0..n {
-                                if mr[j] {
-                                    let mut res = yr[j] - lr[j];
-                                    if with_unit_fe {
-                                        res = (res - tf_old[t]) - uf[j];
-                                    }
-                                    s += res;
-                                }
-                            }
-                            tf_t = if row_cnt[t] > 0.0 {
-                                s / row_cnt[t].max(1.0)
-                            } else {
-                                0.0
-                            };
-                            *tn_slot = tf_t;
-                        }
+                        let tf_t = if with_time_fe { tf[t] } else { 0.0 };
                         for j in 0..n {
                             tr[j] = if mr[j] {
-                                let mut fe = 0.0f64;
+                                let mut fe = tf_t;
                                 if with_unit_fe {
                                     fe += uf[j];
-                                }
-                                if with_time_fe {
-                                    fe += tf_t;
                                 }
                                 yr[j] - fe
                             } else {
@@ -270,9 +290,16 @@ pub fn mcnnm_core(
                         }
                     }
                 });
-            if with_time_fe {
-                std::mem::swap(&mut time_fe, &mut time_next);
-            }
+        }
+
+        if it == 0 {
+            r0_norm = target
+                .iter()
+                .zip(mask)
+                .filter(|(_, &m)| m)
+                .map(|(&v, _)| v * v)
+                .sum::<f64>()
+                .sqrt();
         }
 
         let info = soft_threshold_gram(&target, t_len, n, lam, &mut l_new)?;
@@ -284,26 +311,46 @@ pub fn mcnnm_core(
             ));
         }
 
-        let (num, den) = l_new
+        let uf = &unit_fe;
+        let tf = &time_fe;
+        let (num, l_prev_n2) = l_new
             .par_chunks(ROW_BLOCK * n)
             .zip(l.par_chunks(ROW_BLOCK * n))
-            .map(|(a, b)| {
+            .zip(fitted_prev.par_chunks_mut(ROW_BLOCK * n))
+            .enumerate()
+            .map(|(b, ((ln_b, lp_b), fp_b))| {
                 let mut d2 = 0.0f64;
-                let mut n2 = 0.0f64;
-                for (x, y) in a.iter().zip(b) {
-                    let d = x - y;
-                    d2 += d * d;
-                    n2 += y * y;
+                let mut ln2 = 0.0f64;
+                for (r, ((ln_r, lp_r), fp_r)) in ln_b
+                    .chunks(n)
+                    .zip(lp_b.chunks(n))
+                    .zip(fp_b.chunks_mut(n))
+                    .enumerate()
+                {
+                    let t = b * ROW_BLOCK + r;
+                    let tf_t = if with_time_fe { tf[t] } else { 0.0 };
+                    for j in 0..n {
+                        let mut fit_cur = ln_r[j] + tf_t;
+                        if with_unit_fe {
+                            fit_cur += uf[j];
+                        }
+                        let prev = fp_r[j];
+                        let d = fit_cur - prev;
+                        d2 += d * d;
+                        ln2 += lp_r[j] * lp_r[j];
+                        fp_r[j] = fit_cur;
+                    }
                 }
-                (d2, n2)
+                (d2, ln2)
             })
             .collect::<Vec<_>>()
             .into_iter()
             .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-        let diff = num.sqrt() / den.sqrt().max(1.0);
+        let scale_den = l_prev_n2.sqrt().max(r0_norm).max(1e-12);
+        let diff = num.sqrt() / scale_den;
         std::mem::swap(&mut l, &mut l_new);
         last_diff = diff;
-        if diff < tol {
+        if it >= 1 && diff < tol {
             converged = true;
             break;
         }
@@ -626,6 +673,25 @@ pub fn simplex_weights_fista(
     }
     let uniform = vec![1.0 / (j_n as f64); j_n];
 
+    // Project out the row-mean common mode across donors: for every w on the
+    // simplex (sum_j w_j = 1), X w - y == (X - xbar 1^T) w - (y - xbar).
+    // Removing xbar 1^T eliminates Lipschitz inflation from regional/seasonal
+    // common modes orthogonal to the simplex tangent space {1^T d = 0}.
+    let inv_j = 1.0 / (j_n as f64);
+    let mut xc = vec![0.0f64; n * j_n];
+    let mut yc = vec![0.0f64; n];
+    for r in 0..n {
+        let row = &x[r * j_n..(r + 1) * j_n];
+        let mu = row.iter().sum::<f64>() * inv_j;
+        let dst = &mut xc[r * j_n..(r + 1) * j_n];
+        for c in 0..j_n {
+            dst[c] = row[c] - mu;
+        }
+        yc[r] = y[r] - mu;
+    }
+    let x = xc.as_slice();
+    let y = yc.as_slice();
+
     let mut gram = Vec::new();
     let lam_max = if p == 0 {
         0.0
@@ -697,6 +763,10 @@ pub fn simplex_weights_fista(
             .iter()
             .zip(&w)
             .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+        let pg_diff = w_next
+            .iter()
+            .zip(&z)
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
         if diff <= tol * 0.1 || (diff <= tol && it % 5 == 0) {
             let f_cur = if use_gram {
                 gram_mv(&w_next, &mut tmp);
@@ -704,7 +774,10 @@ pub fn simplex_weights_fista(
             } else {
                 objective_resid(&w_next) + l2 * dot(&w_next, &w_next)
             };
-            if (f_prev - f_cur).abs() <= tol * f_cur.abs().max(1.0) && diff <= 1e-7 {
+            if (f_prev - f_cur).abs() <= tol * f_cur.abs().max(1.0)
+                && diff <= 1e-7
+                && pg_diff <= tol.sqrt().min(1e-7)
+            {
                 w.copy_from_slice(&w_next);
                 break;
             }
@@ -958,11 +1031,64 @@ mod tests {
             };
             let uniform = vec![1.0 / j as f64; j];
             assert!(obj(&w) <= 1e-4 * obj(&uniform), "n={n} j={j}: {}", obj(&w));
-            if n > j {
-                for k in 0..j {
-                    assert!((w[k] - w_true[k]).abs() < 1e-6, "w[{k}]={}", w[k]);
+                if n > j {
+                    for k in 0..j {
+                        assert!((w[k] - w_true[k]).abs() < 1e-6, "w[{k}]={}", w[k]);
+                    }
                 }
             }
         }
+
+        #[test]
+        fn mcnnm_unbalanced_block_mask_pure_2fe_has_zero_spurious_bias() {
+            // Regression test for S1: pure two-way fixed effects Y_{t,j} = alpha_j + beta_t
+            // with post-treatment treated block masked out (unbalanced mask).
+            let (t_pre, t_post, j_donors) = (20usize, 10usize, 4usize);
+            let t_tot = t_pre + t_post;
+            let n = j_donors + 1;
+            let mut y = vec![0.0f64; t_tot * n];
+            let mut mask = vec![true; t_tot * n];
+            for t in 0..t_tot {
+                let beta_t = if t < t_pre { 0.0 } else { 20.0 };
+                for j in 0..j_donors {
+                    y[t * n + j] = beta_t;
+                }
+                y[t * n + j_donors] = 30.0 + beta_t;
+                if t >= t_pre {
+                    mask[t * n + j_donors] = false;
+                }
+            }
+            let res =
+                mcnnm_core(&y, &mask, t_tot, n, 100.0, 300, 1e-6, true, true, 1e-3).unwrap();
+            assert!(res.converged);
+            assert!(res.last_iter >= 1);
+            for t in 0..t_tot {
+                let err = (y[t * n + j_donors] - res.fitted[t * n + j_donors]).abs();
+                assert!(err < 1e-10, "t={t}: err={err}");
+            }
+        }
+
+        #[test]
+        fn fista_recovers_weights_under_dominant_common_mode() {
+            // Regression test for S3a: huge common row factor across donors must not stall FISTA.
+            let (n, j) = (25usize, 85usize);
+            let common = stream(101, n);
+            let idiosyncratic = stream(202, n * j);
+            let mut x = vec![0.0f64; n * j];
+            for r in 0..n {
+                for c in 0..j {
+                    x[r * j + c] = 500.0 * common[r] + 0.05 * idiosyncratic[r * j + c];
+                }
+            }
+            let y: Vec<f64> = (0..n).map(|r| x[r * j]).collect();
+            let w = simplex_weights_fista(&x, n, j, &y, 0.0, 2000, 1e-9).unwrap();
+            let mse: f64 = (0..n)
+                .map(|r| {
+                    let pred: f64 = (0..j).map(|c| x[r * j + c] * w[c]).sum();
+                    (pred - y[r]).powi(2)
+                })
+                .sum::<f64>()
+                / (n as f64);
+            assert!(mse < 1e-10, "common-mode FISTA stalled with mse={mse}");
+        }
     }
-}

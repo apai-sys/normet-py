@@ -26,22 +26,46 @@ pub fn sym_eigh(a: &[f64], n: usize) -> Result<(Vec<f64>, Vec<f64>), String> {
     if n == 0 {
         return Ok((Vec::new(), Vec::new()));
     }
+    if n == 1 {
+        return Ok((vec![a[0]], vec![1.0]));
+    }
+    let mut amax = 0.0f64;
+    for i in 0..n {
+        for j in 0..=i {
+            amax = amax.max(a[i * n + j].abs());
+        }
+    }
+    if amax == 0.0 {
+        let mut eye = vec![0.0f64; n * n];
+        for i in 0..n {
+            eye[i * n + i] = 1.0;
+        }
+        return Ok((vec![0.0f64; n], eye));
+    }
+    // Exact power-of-two equilibration prevents overflow/underflow with 0-ULP mantissa loss.
+    let scale = if !(1.0e-120..=1.0e120).contains(&amax) {
+        2.0f64.powi(amax.log2().floor() as i32)
+    } else {
+        1.0
+    };
+    let inv_scale = 1.0 / scale;
     let mut v = vec![0.0f64; n * n];
     for i in 0..n {
         for j in 0..=i {
-            v[i * n + j] = a[i * n + j];
-            v[j * n + i] = a[i * n + j];
+            let val = a[i * n + j] * inv_scale;
+            v[i * n + j] = val;
+            v[j * n + i] = val;
         }
     }
     let mut d = vec![0.0f64; n];
     let mut e = vec![0.0f64; n];
-    if n == 1 {
-        d[0] = v[0];
-        v[0] = 1.0;
-        return Ok((d, v));
-    }
     tred2(n, &mut v, &mut d, &mut e);
     tql2(n, &mut v, &mut d, &mut e)?;
+    if scale != 1.0 {
+        for di in &mut d {
+            *di *= scale;
+        }
+    }
     Ok((d, v))
 }
 
@@ -140,83 +164,89 @@ fn tred2(n: usize, v: &mut [f64], d: &mut [f64], e: &mut [f64]) {
     e[0] = 0.0;
 }
 
-/// Implicit QL iterations on the tridiagonal `(d, e)`, then sort ascending.
+/// LAPACK `dsteqr`-style implicit-shift QL iterations on tridiagonal `(d, e)`, sorted ascending.
+///
+/// Uses local scale-invariant Wilkinson deflation `|e[m]| <= eps * (|d[m]| + |d[m+1]|)`
+/// and avoids global shift subtraction `d[k] -= h` so graded matrices spanning `1..1e18`
+/// retain full precision across all decoupled subblocks.
 fn tql2(n: usize, v: &mut [f64], d: &mut [f64], e: &mut [f64]) -> Result<(), String> {
     for i in 1..n {
         e[i - 1] = e[i];
     }
     e[n - 1] = 0.0;
-    let mut f = 0.0f64;
-    let mut tst1 = 0.0f64;
     let eps = f64::EPSILON;
-    for l in 0..n {
-        tst1 = tst1.max(d[l].abs() + e[l].abs());
-        let mut m = l;
-        while m < n - 1 {
-            if e[m].abs() <= eps * tst1 {
-                break;
-            }
-            m += 1;
-        }
-        if m > l {
-            let mut iter = 0usize;
-            loop {
-                iter += 1;
-                if iter > 64 * n.max(8) {
-                    return Err("sym_eigh: QL iteration did not converge".to_string());
-                }
-                let mut g = d[l];
-                let mut p = (d[l + 1] - g) / (2.0 * e[l]);
-                let mut r = p.hypot(1.0);
-                if p < 0.0 {
-                    r = -r;
-                }
-                d[l] = e[l] / (p + r);
-                d[l + 1] = e[l] * (p + r);
-                let dl1 = d[l + 1];
-                let mut h = g - d[l];
-                for di in d.iter_mut().take(n).skip(l + 2) {
-                    *di -= h;
-                }
-                f += h;
+    let safemin = f64::MIN_POSITIVE;
+    let max_total_iter = 64 * n.max(8);
+    let mut total_iter = 0usize;
 
-                p = d[m];
-                let mut c = 1.0f64;
-                let mut c2 = c;
-                let mut c3 = c;
-                let el1 = e[l + 1];
-                let mut s = 0.0f64;
-                let mut s2 = 0.0f64;
-                for i in (l..m).rev() {
-                    c3 = c2;
-                    c2 = c;
-                    s2 = s;
-                    g = c * e[i];
-                    h = c * p;
-                    r = p.hypot(e[i]);
-                    e[i + 1] = s * r;
-                    s = e[i] / r;
-                    c = p / r;
-                    p = c * d[i] - s * g;
-                    d[i + 1] = h + s * (c * g + s * d[i]);
-                    for k in 0..n {
-                        let row = k * n;
-                        h = v[row + i + 1];
-                        v[row + i + 1] = s * v[row + i] + c * h;
-                        v[row + i] = c * v[row + i] - s * h;
-                    }
-                }
-                p = -s * s2 * c3 * el1 * e[l] / dl1;
-                e[l] = s * p;
-                d[l] = c * p;
-                if e[l].abs() <= eps * tst1 {
+    let mut l = 0usize;
+    while l < n {
+        loop {
+            let mut m = l;
+            while m < n - 1 {
+                let dd = d[m].abs() + d[m + 1].abs();
+                if e[m].abs() <= eps * dd + safemin {
+                    e[m] = 0.0;
                     break;
                 }
+                m += 1;
+            }
+            if m == l {
+                break;
+            }
+            total_iter += 1;
+            if total_iter > max_total_iter {
+                return Err("sym_eigh: QL iteration did not converge".to_string());
+            }
+
+            // Wilkinson shift from leading 2x2 block (d[l], e[l]; e[l], d[l+1])
+            let p = (d[l + 1] - d[l]) / (2.0 * e[l]);
+            let r = if p >= 0.0 {
+                p.hypot(1.0)
+            } else {
+                -p.hypot(1.0)
+            };
+            let mut g = d[m] - d[l] + e[l] / (p + r);
+            let mut s = 1.0f64;
+            let mut c = 1.0f64;
+            let mut p_shift = 0.0f64;
+            let mut underflowed = false;
+
+            for i in (l..m).rev() {
+                let f_b = s * e[i];
+                let b = c * e[i];
+                let r_rot = g.hypot(f_b);
+                e[i + 1] = r_rot;
+                if r_rot == 0.0 {
+                    d[i + 1] -= p_shift;
+                    e[m] = 0.0;
+                    underflowed = true;
+                    break;
+                }
+                s = f_b / r_rot;
+                c = g / r_rot;
+                g = d[i + 1] - p_shift;
+                let r_diag = (d[i] - g) * s + 2.0 * c * b;
+                p_shift = s * r_diag;
+                d[i + 1] = g + p_shift;
+                g = c * r_diag - b;
+
+                for k in 0..n {
+                    let row = k * n;
+                    let f_v = v[row + i + 1];
+                    v[row + i + 1] = s * v[row + i] + c * f_v;
+                    v[row + i] = c * v[row + i] - s * f_v;
+                }
+            }
+            if !underflowed {
+                d[l] -= p_shift;
+                e[l] = g;
+                e[m] = 0.0;
             }
         }
-        d[l] += f;
-        e[l] = 0.0;
+        l += 1;
     }
+
     for i in 0..(n - 1) {
         let mut k = i;
         let mut p = d[i];
@@ -247,7 +277,7 @@ pub fn gram_eigh(
     rows: usize,
     cols: usize,
 ) -> Result<(Vec<f64>, Vec<f64>, bool), String> {
-    if x.len() != rows * cols {
+    if Some(x.len()) != rows.checked_mul(cols) {
         return Err("gram_eigh: x must be rows x cols".to_string());
     }
     if x.iter().any(|v| !v.is_finite()) {
@@ -255,13 +285,43 @@ pub fn gram_eigh(
     }
     let rows_side = rows <= cols;
     let p = rows.min(cols);
+    if p == 0 {
+        return Ok((Vec::new(), Vec::new(), rows_side));
+    }
+    let xmax = x.iter().fold(0.0f64, |m, &v| m.max(v.abs()));
+    if xmax == 0.0 {
+        let mut eye = vec![0.0f64; p * p];
+        for i in 0..p {
+            eye[i * p + i] = 1.0;
+        }
+        return Ok((vec![0.0f64; p], eye, rows_side));
+    }
+    let x_scale = if !(1.0e-120..=1.0e120).contains(&xmax) {
+        2.0f64.powi(xmax.log2().floor() as i32)
+    } else {
+        1.0
+    };
     let mut g = vec![0.0f64; p * p];
-    if rows_side {
+    if x_scale != 1.0 {
+        let inv = 1.0 / x_scale;
+        let xs: Vec<f64> = x.iter().map(|&v| v * inv).collect();
+        if rows_side {
+            crate::blas::gram_rows(&xs, rows, cols, &mut g);
+        } else {
+            crate::blas::gram_cols(&xs, rows, cols, &mut g);
+        }
+    } else if rows_side {
         crate::blas::gram_rows(x, rows, cols, &mut g);
     } else {
         crate::blas::gram_cols(x, rows, cols, &mut g);
     }
-    let (w, v) = sym_eigh(&g, p)?;
+    let (mut w, v) = sym_eigh(&g, p)?;
+    if x_scale != 1.0 {
+        let s2 = x_scale * x_scale;
+        for wi in &mut w {
+            *wi *= s2;
+        }
+    }
     Ok((w, v, rows_side))
 }
 
@@ -360,6 +420,40 @@ mod tests {
             assert!((a - b).abs() < 1e-10 * b.abs().max(1.0));
         }
         assert!(gram_eigh(&[f64::NAN], 1, 1).is_err());
+    }
+
+    #[test]
+    fn graded_multiscale_and_extreme_exponent_matrices_converge_accurately() {
+        // Coupled 4x4 graded matrix spanning 1e18 and O(1) blocks:
+        // Block 0..2 has eigenvalues [0.5e18, 1.5e18]; Block 2..4 has eigenvalues [1.0, 3.0].
+        let a = vec![
+            1.0e18, 0.5e18, 0.0, 0.0,
+            0.5e18, 1.0e18, 0.0, 0.0,
+            0.0, 0.0, 2.0, 1.0,
+            0.0, 0.0, 1.0, 2.0,
+        ];
+        let (w, v) = sym_eigh(&a, 4).unwrap();
+        assert!((w[0] - 1.0).abs() < 1e-12, "w[0]={}", w[0]);
+        assert!((w[1] - 3.0).abs() < 1e-12, "w[1]={}", w[1]);
+        assert!((w[2] - 0.5e18).abs() < 1e4, "w[2]={}", w[2]);
+        assert!((w[3] - 1.5e18).abs() < 1e4, "w[3]={}", w[3]);
+        // Eigenvector 0 must solve A v_0 = 1.0 * v_0 to machine precision
+        for i in 0..4 {
+            let av_i: f64 = (0..4).map(|j| a[i * 4 + j] * v[j * 4]).sum();
+            assert!((av_i - w[0] * v[i * 4]).abs() < 1e-12);
+        }
+
+        // Subnormal-Gram scale (1e-155) and huge scale (1e150) via gram_eigh
+        let x_tiny = vec![1.0e-155, 2.0e-155, 2.0e-155, 1.0e-155];
+        let (wt, vt, _) = gram_eigh(&x_tiny, 2, 2).unwrap();
+        assert!(wt.iter().all(|z| z.is_finite()) && vt.iter().all(|z| z.is_finite()));
+        assert!((wt[0] - 1.0e-310).abs() < 1e-322);
+        assert!((wt[1] - 9.0e-310).abs() < 1e-321);
+
+        let x_huge = vec![1.0e150, 2.0e150, 2.0e150, 1.0e150];
+        let (wh, _, _) = gram_eigh(&x_huge, 2, 2).unwrap();
+        assert!((wh[0] - 1.0e300).abs() / 1.0e300 < 1e-12);
+        assert!((wh[1] - 9.0e300).abs() / 9.0e300 < 1e-12);
     }
 
     #[test]

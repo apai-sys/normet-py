@@ -672,3 +672,516 @@ def test_calibration_does_not_extrapolate_time_beyond_the_validation_window() ->
     ratio = np.median(cal[late] / truth[late]) / np.median(cal[edge] / truth[edge])
     assert 0.9 < ratio < 1.1
     assert any("outside the validation launches' time span" in w for w in result.warnings)
+
+
+def test_surface_pressure_column_in_add_met_physics_features() -> None:
+    """P2 regression: `surface_pressure_hpa` accepts either a scalar float or a column name."""
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2022-01-01", periods=24, freq="h"),
+            "t2m": np.linspace(5.0, 15.0, 24),
+            "t_750": np.linspace(-2.0, 6.0, 24),
+            "ws": np.full(24, 3.0),
+            "sp_hpa": np.full(24, 850.0),
+        }
+    )
+    out_scalar = add_met_physics_features(
+        df,
+        upper_temp_col="t_750",
+        upper_pressure_hpa=750.0,
+        surface_pressure_hpa=850.0,
+        include_stability=True,
+    )
+    out_col = add_met_physics_features(
+        df,
+        upper_temp_col="t_750",
+        upper_pressure_hpa=750.0,
+        surface_pressure_hpa="sp_hpa",
+        include_stability=True,
+    )
+    assert np.allclose(out_scalar["dtheta_dz"].to_numpy(), out_col["dtheta_dz"].to_numpy())
+    assert np.allclose(
+        out_scalar["bulk_richardson"].to_numpy(), out_col["bulk_richardson"].to_numpy()
+    )
+
+
+def test_calibration_conditional_smearing_and_transition_hour_guard() -> None:
+    """CP4 regressions: heteroscedastic smearing preserves clean daytime CBL; transition-only launches suppress diurnal harmonics."""
+    rng = np.random.default_rng(41)
+    n = 365 * 24
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    hour = dates.hour.to_numpy()
+    is_night = np.isin(hour, [22, 23, 0, 1, 2, 3, 4, 5])
+    is_day = np.isin(hour, [11, 12, 13, 14, 15, 16])
+
+    blh_true = np.where(
+        is_night,
+        150.0 * np.exp(rng.normal(0.0, 0.60, n)),
+        1200.0 * np.exp(rng.normal(0.0, 0.15, n)),
+    )
+    blh_obs = np.where(
+        is_night,
+        blh_true * np.exp(0.40 + rng.normal(0.0, 0.85, n)),
+        blh_true * np.exp(rng.normal(0.0, 0.05, n)),
+    )
+    sonde_6h = np.where(np.isin(hour, [0, 6, 12, 18]), blh_true, np.nan)
+    df_6h = pd.DataFrame({"date": dates, "blh": blh_obs, "blh_sonde": sonde_6h})
+    cal = calibrate_met_errors(df_6h, met_col="blh", reference_col="blh_sonde", model_type="ridge")
+    assert cal.day_rmse_after < cal.day_rmse_before * 1.40
+    m_hat = cal.df["blh_calibrated"].to_numpy(dtype=float)
+    assert abs(float(np.mean(m_hat[is_day] - blh_true[is_day]))) < 65.0
+
+    # Transition-only 08:00 / 20:00 launches (e.g. WMO 00Z/12Z in UTC+8) suppress unidentifiable diurnal harmonics.
+    sonde_bjt = np.where(np.isin(hour, [8, 20]), blh_true, np.nan)
+    df_bjt = pd.DataFrame({"date": dates, "blh": blh_obs, "blh_sonde": sonde_bjt})
+    probe_rows = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2022-03-15 02:30:00", "2022-03-15 14:30:00"]),
+            "blh": [500.0, 500.0],
+            "blh_sonde": [np.nan, np.nan],
+        }
+    )
+    cal_bjt = calibrate_met_errors(
+        pd.concat([df_bjt, probe_rows], ignore_index=True),
+        met_col="blh",
+        reference_col="blh_sonde",
+        model_type="ridge",
+    )
+    assert any(
+        "diurnal CBL-vs-SBL calibration harmonics were suppressed" in w for w in cal_bjt.warnings
+    )
+    p_vals = cal_bjt.df.loc[cal_bjt.df["date"].isin(probe_rows["date"]), "blh_calibrated"].to_numpy(
+        dtype=float
+    )
+    assert p_vals[0] == pytest.approx(p_vals[1], rel=1e-4)
+
+
+def test_calibration_holds_hour_dependence_to_validated_hours() -> None:
+    """R3: the hour dependence is fitted at launch hours; other hours borrow from their neighbours.
+
+    Before the fix the diurnal harmonics were extrapolated to never-sounded hours, and with
+    4x-daily launches the nocturnal hours between them came out worse than the raw reanalysis
+    while the out-of-fold errors, computed at launch hours, looked fine.
+    """
+    from normet.analysis.eiv import _hour_support_plan
+
+    night = (22, 23, 0, 1, 2, 3, 4, 5)
+    a, b, w = _hour_support_plan(np.arange(24), np.array([0, 6, 12, 18]), night)
+    assert (a[3], b[3], w[3]) == (0.0, 0.0, 1.0)  # night borrows from night only
+    assert (a[22], b[22]) == (0.0, 0.0)
+    assert (a[20], b[20]) == (18.0, 18.0)  # evening transition never takes the night
+    assert (a[9], b[9], w[9]) == (6.0, 12.0, 0.5)  # same group both sides: interpolate
+    a_f, b_f, w_f = _hour_support_plan(np.arange(24), np.arange(24), night)
+    assert np.array_equal(a_f, np.arange(24.0)) and np.array_equal(b_f, a_f)
+    assert np.all(w_f == 1.0)
+
+    df = _make_nocturnal_eiv_data(n_days=240, seed=300)
+    hour = df["date"].dt.hour.to_numpy()
+    rng = np.random.default_rng(300)
+    noise = np.exp(rng.normal(0.0, 0.05, len(df)))
+    df["sonde"] = np.where(np.isin(hour, [0, 6, 12, 18]), df["blh_true"] * noise, np.nan)
+    cal = calibrate_met_errors(df, "blh", reference_col="sonde", conditioning_cols=["ws", "t2m"])
+    assert cal.validated_hours == [0, 6, 12, 18]
+    assert cal.unvalidated_hour_fraction == pytest.approx(20.0 / 24.0)
+    assert any("Validation covers hours 0, 6, 12, 18 only" in w for w in cal.warnings)
+    assert cal.to_dict()["validated_hours"] == [0, 6, 12, 18]
+
+    unsounded_night = np.isin(hour, [22, 23, 1, 2, 3, 4, 5])
+    log_true = np.log(df["blh_true"].to_numpy(dtype=float))[unsounded_night]
+    err_raw = np.log(df["blh"].to_numpy(dtype=float))[unsounded_night] - log_true
+    err_cal = np.log(cal.df["blh_calibrated"].to_numpy(dtype=float))[unsounded_night] - log_true
+    assert np.sqrt(np.mean(err_cal**2)) < 0.5 * np.sqrt(np.mean(err_raw**2))
+    assert abs(np.mean(err_cal)) < 0.5 * abs(np.mean(err_raw))
+
+    # Every hour validated: the support rule is the identity and nothing is reported.
+    df["lidar"] = np.where(np.arange(len(df)) < 60 * 24, df["blh_true"] * noise, np.nan)
+    cal_all = calibrate_met_errors(df, "blh", reference_col="lidar")
+    assert cal_all.validated_hours == list(range(24))
+    assert cal_all.unvalidated_hour_fraction == 0.0
+    assert not any("Validation covers hours" in w for w in cal_all.warnings)
+
+
+def test_simex_refreshes_derived_ventilation_and_nonzero_mc_se0() -> None:
+    """CP5 regressions: SIMEX refreshes `ventilation_coef` when perturbing `blh` and estimates SE_0 > 0 for stochastic models."""
+    rng = np.random.default_rng(77)
+    n = 320
+    dates = pd.date_range("2021-01-01", periods=n, freq="2D")
+    t_yr = np.arange(n, dtype=float) * 2.0 / 365.25
+    ws = np.exp(rng.normal(np.log(3.0), 0.35, n))
+    log_blh_true = np.log(400.0) - 0.35 * t_yr + rng.normal(0.0, 0.45, n)
+    sigma_eta = 0.45
+    log_blh_obs = log_blh_true + rng.normal(0.0, sigma_eta, n)
+    log_vent_true = np.log(ws) + log_blh_true
+    y = (
+        40.0
+        - 4.0 * t_yr
+        - 14.0 * (log_vent_true - np.mean(log_vent_true))
+        + rng.normal(0.0, 1.0, n)
+    )
+
+    df_feat = add_met_physics_features(
+        pd.DataFrame({"date": dates, "value": y, "ws": ws, "blh": np.exp(log_blh_obs)})
+    )
+
+    def _dw_vent_only(frame: pd.DataFrame) -> pd.Series:
+        xv = np.log(np.maximum(frame["ventilation_coef"].to_numpy(dtype=float), 1e-3))
+        t = (pd.DatetimeIndex(frame["date"]) - dates[0]).total_seconds().to_numpy() / (
+            86400.0 * 365.25
+        )
+        Xd = np.column_stack([np.ones(len(frame)), t, xv - np.mean(xv)])
+        coef = np.linalg.lstsq(Xd, frame["value"].to_numpy(dtype=float), rcond=None)[0]
+        return pd.Series(
+            frame["value"].to_numpy(dtype=float) - coef[2] * (xv - np.mean(xv)),
+            index=pd.DatetimeIndex(frame["date"]),
+        )
+
+    sim = simex_deweather(
+        df_feat,
+        covariates=["ws", "blh", "ventilation_coef"],
+        noise_sd={"blh": sigma_eta},
+        extrapolant="rational",
+        trend_estimator="ols",
+        n_sim=12,
+        deweather_fn=_dw_vent_only,
+        seed=77,
+    )
+    assert abs(sim.trend_simex_per_year - (-4.0)) < abs(sim.trend_naive_per_year - (-4.0)) * 0.50
+
+    sim_std = simex_deweather(
+        df_feat.iloc[:140].copy(),
+        covariates=["ws", "blh"],
+        noise_sd={"blh": sigma_eta},
+        method="standard",
+        backend="lightgbm",
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_samples=20,
+        n_sim=4,
+        lambdas=(0.0, 1.0, 2.0),
+        seed=101,
+    )
+    assert float(sim_std.curve["trend_se"].iloc[0]) > 0.0
+
+
+def test_audit_diurnal_eiv_temp_alias_and_contiguous_night_pairing() -> None:
+    """CP6 regressions: `temp` column alias matches `t2m`, and cross-midnight nocturnal window groups contiguous physical nights."""
+    rng = np.random.default_rng(55)
+    n = 120 * 24
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    hr = dates.hour.to_numpy()
+    night = np.isin(hr, [22, 23, 0, 1, 2, 3, 4, 5])
+    clear = np.repeat(np.clip(0.6 + 0.4 * rng.normal(0.0, 1.0, 120), 0.0, 1.6), 24)
+    temp = (
+        14.0
+        - (3.0 + 5.0 * clear) * np.cos(2.0 * np.pi * (hr - 2.0) / 24.0)
+        + rng.normal(0.0, 0.3, n)
+    )
+    ws = np.clip(3.2 + rng.normal(0.0, 0.5, n), 0.5, 9.0)
+    blh_true = np.where(night, 180.0 * np.exp(-0.7 * clear), 1100.0 * np.exp(-0.1 * clear))
+    blh_noisy = np.where(
+        night,
+        blh_true * np.exp(rng.normal(0.4, 0.9, n)),
+        blh_true * np.exp(rng.normal(0.0, 0.08, n)),
+    )
+    y_obs = 50.0 - 12.0 * (np.log(blh_true) - np.mean(np.log(blh_true))) + rng.normal(0.0, 1.0, n)
+    X_nb = np.column_stack([np.ones(n), ws, np.log(blh_noisy), night.astype(float)])
+    y_fact = X_nb @ np.linalg.lstsq(X_nb, y_obs, rcond=None)[0]
+    y_norm = y_obs - (y_fact - float(np.mean(y_fact)))
+
+    df_norm = pd.DataFrame(
+        {"date": dates, "observed": y_obs, "normalised": y_norm, "factual": y_fact}
+    )
+    df_temp = pd.DataFrame({"date": dates, "ws": ws, "blh": blh_noisy, "temp": temp})
+    df_t2m = df_temp.rename(columns={"temp": "t2m"})
+    aud_temp = audit_diurnal_eiv(df_norm, df_temp)
+    aud_t2m = audit_diurnal_eiv(df_norm, df_t2m)
+    assert aud_temp.night_proxy_leakage_r2 == pytest.approx(
+        aud_t2m.night_proxy_leakage_r2, rel=1e-6
+    )
+    assert aud_temp.night_proxy_leakage_r2 > 0.15
+
+
+def test_fuse_latent_blh_geometric_unbiased_multisite_and_rts_zero_var_parity() -> None:
+    """CP7 regressions: log-unbiased default geometric scale, multi-site panel isolation, and Rust/Python obs_var=0 parity."""
+    from unittest.mock import patch
+
+    from normet import fuse_latent_blh
+    from normet.analysis.eiv import _rts_kalman_smooth_1d
+
+    # 1) Rust and Python RTS smoothers agree identically when obs_var contains 0.0.
+    r_obs = np.array([0.5, -1.2, 0.8, 1.5], dtype=float)
+    dt_h = np.array([np.nan, 1.0, 1.0, 1.0], dtype=float)
+    obs_v = np.array([0.1, 0.0, 0.1, 0.1], dtype=float)
+    a_r, p_r, k_r = _rts_kalman_smooth_1d(r_obs, dt_h, obs_v, signal_var=0.5, tau_hours=4.0)
+    with patch("normet.core.rust_accel.load_rust", return_value=None):
+        a_p, p_p, k_p = _rts_kalman_smooth_1d(r_obs, dt_h, obs_v, signal_var=0.5, tau_hours=4.0)
+    assert np.allclose(a_r, a_p, atol=1e-9)
+    assert np.allclose(p_r, p_p, atol=1e-9)
+    assert np.allclose(k_r, k_p, atol=1e-9)
+
+    # 2) Unbiased log-EIV gives near-zero nocturnal log bias under default scale='geometric', and multi-site panels stay isolated.
+    rng = np.random.default_rng(61)
+    n = 90 * 24
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    hr = dates.hour.to_numpy()
+    is_night = np.isin(hr, [22, 23, 0, 1, 2, 3, 4, 5])
+    clear = np.repeat(np.clip(0.5 + 0.35 * rng.normal(0.0, 1.0, 90), 0.0, 1.5), 24)
+    t2m = (
+        12.0
+        - (4.0 + 4.0 * clear) * np.cos(2.0 * np.pi * (hr - 2.0) / 24.0)
+        + rng.normal(0.0, 0.4, n)
+    )
+    ws = np.clip(
+        3.5 - 1.0 * clear * np.where(is_night, 1.0, 0.3) + rng.normal(0.0, 0.5, n), 0.4, 10.0
+    )
+    blh_true = np.where(is_night, 150.0 * np.exp(-0.5 * clear), 1100.0 * np.exp(-0.1 * clear))
+    eta = np.where(is_night, rng.normal(0.0, 0.85, n), rng.normal(0.0, 0.08, n))
+    df_a = pd.DataFrame(
+        {"date": dates, "blh": blh_true * np.exp(eta), "ws": ws, "t2m": t2m, "site": "A"}
+    )
+    fused_a = fuse_latent_blh(df_a)
+    night_log_bias = float(
+        np.mean(np.log(fused_a.df["blh_latent"].to_numpy()[is_night]) - np.log(blh_true[is_night]))
+    )
+    assert abs(night_log_bias) < 0.05
+
+    df_b = df_a.copy()
+    df_b["site"] = "B"
+    df_b["blh"] = df_b["blh"] * 8.0
+    fused_panel = fuse_latent_blh(pd.concat([df_a, df_b], ignore_index=True))
+    a_in_panel = fused_panel.df.loc[fused_panel.df["site"] == "A", "blh_latent"].to_numpy()
+    assert np.allclose(a_in_panel, fused_a.df["blh_latent"].to_numpy(), atol=1e-9)
+
+
+def test_simex_verifies_and_rebuilds_derived_columns() -> None:
+    """R4: SIMEX checks derived columns at zero noise, infers input roles, and supports `derive_fn`."""
+    rng = np.random.default_rng(77)
+    n = 320
+    dates = pd.date_range("2021-01-01", periods=n, freq="2D")
+    t_yr = np.arange(n, dtype=float) * 2.0 / 365.25
+    ws = np.exp(rng.normal(np.log(3.0), 0.35, n))
+    wd = rng.uniform(0.0, 360.0, n)
+    log_blh_true = np.log(400.0) - 0.35 * t_yr + rng.normal(0.0, 0.45, n)
+    sigma_eta = 0.45
+    blh_obs = np.exp(log_blh_true + rng.normal(0.0, sigma_eta, n))
+    log_vent_true = np.log(ws) + log_blh_true
+    y = (
+        40.0
+        - 4.0 * t_yr
+        - 14.0 * (log_vent_true - np.mean(log_vent_true))
+        + rng.normal(0.0, 1.0, n)
+    )
+
+    def _dw_on(col: str, log: bool = True):
+        def _fn(frame: pd.DataFrame) -> pd.Series:
+            xv = frame[col].to_numpy(dtype=float)
+            xv = np.log(np.maximum(xv, 1e-6)) if log else xv
+            t = (pd.DatetimeIndex(frame["date"]) - dates[0]).total_seconds().to_numpy() / (
+                86400.0 * 365.25
+            )
+            Xd = np.column_stack([np.ones(len(frame)), t, xv - np.mean(xv)])
+            coef = np.linalg.lstsq(Xd, frame["value"].to_numpy(dtype=float), rcond=None)[0]
+            return pd.Series(
+                frame["value"].to_numpy(dtype=float) - coef[2] * (xv - np.mean(xv)),
+                index=pd.DatetimeIndex(frame["date"]),
+            )
+
+        return _fn
+
+    # 1) Non-standard BLH name (`pbl_height`) is recognised via `ventilation_coef = ws * pbl_height`.
+    df_std = add_met_physics_features(
+        pd.DataFrame({"date": dates, "value": y, "ws": ws, "blh": blh_obs}), blh_col="blh"
+    )
+    df_alt = add_met_physics_features(
+        pd.DataFrame({"date": dates, "value": y, "ws": ws, "pbl_height": blh_obs}),
+        blh_col="pbl_height",
+    )
+    sim_std = simex_deweather(
+        df_std,
+        covariates=["ws", "blh", "ventilation_coef"],
+        noise_sd={"blh": sigma_eta},
+        extrapolant="rational",
+        trend_estimator="ols",
+        n_sim=12,
+        deweather_fn=_dw_on("ventilation_coef"),
+        seed=77,
+    )
+    sim_alt = simex_deweather(
+        df_alt,
+        covariates=["ws", "pbl_height", "ventilation_coef"],
+        noise_sd={"pbl_height": sigma_eta},
+        extrapolant="rational",
+        trend_estimator="ols",
+        n_sim=12,
+        deweather_fn=_dw_on("ventilation_coef"),
+        seed=77,
+    )
+    assert sim_alt.refreshed_columns == ["ventilation_coef"]
+    assert sim_alt.to_dict()["refreshed_columns"] == ["ventilation_coef"]
+    assert "Refreshed derived cols  : ventilation_coef" in sim_alt.summary()
+    assert sim_alt.trend_simex_per_year == pytest.approx(sim_std.trend_simex_per_year, rel=1e-12)
+
+    # Multi-output wind vector: selecting only `v_wind` in covariates still refreshes `v_wind`.
+    df_uv = add_met_physics_features(pd.DataFrame({"date": dates, "value": y, "ws": ws, "wd": wd}))
+    _, refreshed_uv, _ = __import__(
+        "normet.analysis.eiv", fromlist=["_plan_physics_refresh"]
+    )._plan_physics_refresh(df_uv, ["ws"], ["ws", "v_wind"])
+    assert refreshed_uv == ["v_wind"]
+
+    # 2) Unreproducible `stagnation_memory` (non-default 48 h tau) raises ConfigError rather than
+    #    drifting at zero noise — both for `blh` and when `pbl_height` is identified via ventilation.
+    n_h = 24 * 60
+    dates_h = pd.date_range("2021-01-01", periods=n_h, freq="h")
+    t_h = np.arange(n_h, dtype=float) / (24.0 * 365.25)
+    ws_h = np.exp(rng.normal(1.1, 0.3, n_h))
+    blh_h = np.exp(rng.normal(6.2, 0.6, n_h))
+    df_48 = add_met_physics_features(
+        pd.DataFrame(
+            {"date": dates_h, "ws": ws_h, "blh": blh_h, "t2m": rng.normal(15.0, 4.0, n_h)}
+        ),
+        include_memory=True,
+        residence_tau_hours=48.0,
+    )
+    mem_48 = df_48["stagnation_memory"].to_numpy(dtype=float)
+    df_48["value"] = (
+        30.0
+        - 2.0 * t_h
+        + 8.0 * (np.log(mem_48) - np.mean(np.log(mem_48)))
+        + rng.normal(0.0, 0.5, n_h)
+    )
+    with pytest.raises(ConfigError, match="stagnation_memory"):
+        simex_deweather(
+            df_48,
+            covariates=["ws", "blh", "stagnation_memory"],
+            noise_sd={"blh": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            seed=3,
+        )
+
+    df_48_alt = add_met_physics_features(
+        pd.DataFrame({"date": dates_h, "ws": ws_h, "pbl_height": blh_h, "value": df_48["value"]}),
+        blh_col="pbl_height",
+        include_memory=True,
+        residence_tau_hours=48.0,
+    )
+    with pytest.raises(ConfigError, match="stagnation_memory"):
+        simex_deweather(
+            df_48_alt,
+            covariates=["ws", "pbl_height", "stagnation_memory"],
+            noise_sd={"pbl_height": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            seed=3,
+        )
+
+    # Perturbing an unrelated thermal variable (`t2m`) raises neither error nor warning.
+    sim_t2m = simex_deweather(
+        df_48,
+        covariates=["t2m"],
+        noise_sd={"t2m": 0.5},
+        noise_mode="additive",
+        n_sim=4,
+        deweather_fn=_dw_on("t2m", log=False),
+        seed=3,
+    )
+    assert not any("stagnation_memory" in w for w in sim_t2m.warnings)
+
+    # Dropping `ventilation_coef` leaves `pbl_height` unidentified and warns instead of guessing.
+    sim_warn = simex_deweather(
+        df_48_alt.drop(columns=["ventilation_coef"]),
+        covariates=["ws", "pbl_height", "stagnation_memory"],
+        noise_sd={"pbl_height": 0.3},
+        n_sim=4,
+        deweather_fn=_dw_on("pbl_height"),
+        seed=3,
+    )
+    assert any("stagnation_memory" in w and "pbl_height" in w for w in sim_warn.warnings)
+
+    # 3) `derive_fn`: wrong derivation is rejected at zero noise; matching derivation preserves
+    #    the zero-noise invariant (`trend_simex == trend_naive` as `noise_sd -> 0`).
+    with pytest.raises(ConfigError, match="derive_fn"):
+        simex_deweather(
+            df_48,
+            covariates=["ws", "blh", "stagnation_memory"],
+            noise_sd={"blh": 0.3},
+            n_sim=4,
+            deweather_fn=_dw_on("stagnation_memory"),
+            derive_fn=lambda f: add_met_physics_features(
+                f, include_memory=True, residence_tau_hours=12.0
+            ),
+            seed=3,
+        )
+
+    sim_zero = simex_deweather(
+        df_48,
+        covariates=["ws", "blh", "stagnation_memory"],
+        noise_sd={"blh": 1e-9},
+        extrapolant="quadratic",
+        trend_estimator="ols",
+        n_sim=4,
+        deweather_fn=_dw_on("stagnation_memory"),
+        derive_fn=lambda f: add_met_physics_features(
+            f, include_memory=True, residence_tau_hours=48.0
+        ),
+        seed=3,
+    )
+    assert sim_zero.refreshed_columns == ["ventilation_coef", "stagnation_memory"]
+    assert sim_zero.trend_simex_per_year == pytest.approx(sim_zero.trend_naive_per_year, abs=1e-7)
+
+
+def test_stagnation_divergence_coupling_uses_ewc_t_and_handles_gaps() -> None:
+    """R6: stagnation-divergence coupling uses gap-aware EWC LRV + t_nu to control persistent-series size."""
+    from normet.core.hac import ewc_lrv
+
+    rng = np.random.default_rng(808)
+    u_test = rng.standard_normal(80)
+    lrv_dct, nu_dct = ewc_lrv(u_test)
+    lrv_contig, nu_contig = ewc_lrv(u_test, days=np.arange(80))
+    assert (lrv_contig, nu_contig) == (lrv_dct, nu_dct)
+
+    # Algebraically check that the QR-cosine branch on a contiguous grid agrees with DCT-II.
+    t_span = 80.0
+    C = np.cos(np.pi * np.outer(np.arange(80) + 0.5, np.arange(1, nu_dct + 1)) / t_span)
+    basis, _ = np.linalg.qr(C - np.mean(C, axis=0, keepdims=True))
+    proj_qr = basis.T @ (u_test - np.mean(u_test))
+    assert float(np.mean(proj_qr * proj_qr)) == pytest.approx(lrv_dct, rel=1e-12)
+
+    days_gap = np.sort(rng.choice(110, size=80, replace=False))
+    lrv_gap, nu_gap = ewc_lrv(u_test, days=days_gap)
+    assert np.isfinite(lrv_gap) and lrv_gap > 0.0 and nu_gap == nu_dct
+
+    # Null size check on independent persistent AR(1) daily night-day anomaly vs stagnation (20% missing days).
+    n_days, phi = 120, 0.75
+    hours_per_day = np.array([2, 3, 14, 15])
+    base_dates = pd.to_datetime("2022-01-01") + pd.to_timedelta(
+        np.repeat(np.arange(n_days) * 24, 4) + np.tile(hours_per_day, n_days), unit="h"
+    )
+    is_night_h = np.tile(np.array([True, True, False, False]), n_days)
+    rej = 0
+    n_trials = 80
+    for tr in range(n_trials):
+        r_tr = np.random.default_rng(1200 + tr)
+        x_ar, y_ar = np.empty(n_days), np.empty(n_days)
+        x_ar[0], y_ar[0] = r_tr.standard_normal(), r_tr.standard_normal()
+        sc = np.sqrt(1.0 - phi * phi)
+        for i in range(1, n_days):
+            x_ar[i] = phi * x_ar[i - 1] + sc * r_tr.standard_normal()
+            y_ar[i] = phi * y_ar[i - 1] + sc * r_tr.standard_normal()
+        keep_d = np.repeat(r_tr.random(n_days) >= 0.20, 4)
+        ws_h = np.where(is_night_h, np.clip(3.5 - 0.8 * np.repeat(x_ar, 4), 0.5, 8.0), 4.0)
+        blh_h = np.where(
+            is_night_h, np.clip(300.0 * np.exp(-0.4 * np.repeat(x_ar, 4)), 50.0, 1500.0), 1000.0
+        )
+        y_h = np.where(is_night_h, 30.0 + np.repeat(y_ar, 4), 30.0)
+        norm_df = pd.DataFrame(
+            {"date": base_dates[keep_d], "observed": y_h[keep_d], "normalised": y_h[keep_d]}
+        )
+        met_df = pd.DataFrame(
+            {"date": base_dates[keep_d], "ws": ws_h[keep_d], "blh": blh_h[keep_d], "t2m": 15.0}
+        )
+        aud = audit_diurnal_eiv(norm_df, met_df)
+        rej += bool(
+            np.isfinite(aud.stagnation_divergence_p_value)
+            and aud.stagnation_divergence_p_value < 0.05
+        )
+    assert rej / n_trials <= 0.125

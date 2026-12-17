@@ -11,7 +11,7 @@ import pytest
 
 import normet as nm
 from normet.foundation import (
-    Chronos2Estimator,
+    ChronosEstimator,
     ICNDesign,
     ICNDrawBank,
     build_icn_draw_bank,
@@ -81,7 +81,7 @@ def test_counterfactual_separability_audit_and_diagnose_normalisation() -> None:
             "factual": y_fact_mult,
         }
     )
-    diag_mult = nm.diagnose_normalisation(norm_df, met_df, met_cols=["w"], nonlinear_wrf=True)
+    diag_mult = nm.diagnose_normalisation(norm_df, met_df, met_cols=["w"], nonlinear_mrf=True)
     assert diag_mult.counterfactual_diagnostics is not None
     assert "cf_recommended_coordinate" in set(diag_mult.summary()["metric"])
     assert any("log_transform=True" in msg for msg in diag_mult.warnings)
@@ -106,7 +106,7 @@ def test_counterfactual_separability_audit_and_diagnose_normalisation() -> None:
             "factual": y_fact_floor,
         }
     )
-    diag_floor = nm.diagnose_normalisation(norm_floor, met_df, met_cols=["w"], nonlinear_wrf=False)
+    diag_floor = nm.diagnose_normalisation(norm_floor, met_df, met_cols=["w"], nonlinear_mrf=False)
     assert any("saturation" in msg.lower() for msg in diag_floor.warnings)
 
 
@@ -143,7 +143,7 @@ def test_icn_quantile_mean_reduces_skewness_bias() -> None:
                 out.append(q_mat)
             return np.stack(out, axis=0)
 
-    est = Chronos2Estimator(met_covariates=["w"])
+    est = ChronosEstimator(met_covariates=["w"])
     base_kw: dict[str, Any] = dict(
         context_length=200,
         block_h=100,
@@ -210,7 +210,7 @@ def test_icn_rank_transport_preserves_extreme_shocks_and_heteroscedasticity() ->
                 )
             return np.stack(out, axis=0)
 
-    est = Chronos2Estimator(met_covariates=["w"])
+    est = ChronosEstimator(met_covariates=["w"])
     common: dict[str, Any] = dict(
         context_length=200,
         block_h=80,
@@ -286,7 +286,7 @@ def test_icn_past_only_covariates_forwarding_and_isolation() -> None:
             seen_calls.append((list(past.columns), list(future_met.columns), list(cols)))
             return super().forecast(target_history, past, future_met, cols, target)
 
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     design = ICNDesign(
         context_length=200,
         block_h=80,
@@ -311,8 +311,8 @@ def test_icn_past_only_covariates_forwarding_and_isolation() -> None:
         assert passed_cols == ["w"]
     assert res.diagnostics["past_only_covariates"] == ["precursor"]
 
-    # Also verify Chronos2ICLPipeline forwards past_only_cols to estimator._forecast_blocks
-    from normet.foundation.in_context import Chronos2ICLPipeline
+    # Also verify ChronosICLPipeline forwards past_only_cols to estimator._forecast_blocks
+    from normet.foundation.in_context import ChronosICLPipeline
 
     recorded: dict[str, Any] = {}
 
@@ -328,7 +328,7 @@ def test_icn_past_only_covariates_forwarding_and_isolation() -> None:
             recorded["past_only_cols"] = tuple(past_only_cols)
             return np.zeros((len(items), 1, horizon), dtype=float)
 
-    pipe_c = Chronos2ICLPipeline(_StubEst(), past_only_cols=["precursor"])
+    pipe_c = ChronosICLPipeline(_StubEst(), past_only_cols=["precursor"])
     pipe_c.forecast(
         np.ones(20),
         df.iloc[:20],
@@ -361,7 +361,7 @@ def test_icn_factual_debias_and_draw_bank_roundtrip(tmp_path: Path) -> None:
                 out.append(np.stack([med + 1.0 * (float(q) - 0.5) for q in quantiles], axis=0))
             return np.stack(out, axis=0)
 
-    est = Chronos2Estimator(met_covariates=["w"])
+    est = ChronosEstimator(met_covariates=["w"])
     design = ICNDesign(
         context_length=200,
         block_h=80,
@@ -554,7 +554,7 @@ def test_separability_audit_deepened_metrics() -> None:
             "factual": y_fact_ceil,
         }
     )
-    diag = nm.diagnose_normalisation(norm_df, met_df, met_cols=["ws", "noise"], nonlinear_wrf=False)
+    diag = nm.diagnose_normalisation(norm_df, met_df, met_cols=["ws", "noise"], nonlinear_mrf=False)
     assert any("ceiling clipping" in msg.lower() for msg in diag.warnings)
     assert "cf_rc_by_feature" not in set(diag.summary()["metric"])
 
@@ -588,7 +588,7 @@ def test_icn_decompose_honors_paired_mode_and_operating_window() -> None:
                 out.append(q_mat)
             return np.stack(out, axis=0)
 
-    est = Chronos2Estimator(met_covariates=["w"])
+    est = ChronosEstimator(met_covariates=["w"])
     pipe = _SkewQuantilePipe()
 
     d_add = ICNDesign(

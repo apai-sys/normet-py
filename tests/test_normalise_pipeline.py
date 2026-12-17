@@ -913,7 +913,7 @@ def test_crossfit_normalise_and_do_all_cross_fit_recovery():
     assert all(f > 0 for f in cf_log.smearing_factors)
 
 
-def test_diagnostics_wrf_overcorrection_support_and_residual_audit():
+def test_diagnostics_mrf_overcorrection_support_and_residual_audit():
     """diagnose_normalisation distinguishes good deweathering, leaky, sign-flipped, and extrapolated."""
     rng = np.random.default_rng(55)
     n = 120
@@ -935,10 +935,10 @@ def test_diagnostics_wrf_overcorrection_support_and_residual_audit():
             "factual": obs + rng.normal(0.0, 0.1, n),
         }
     )
-    diag_good = diagnose_normalisation(df_good, met, met_cols=["ws", "t2m"], nonlinear_wrf=True)
+    diag_good = diagnose_normalisation(df_good, met, met_cols=["ws", "t2m"], nonlinear_mrf=True)
     assert isinstance(diag_good, NormalisationDiagnostics)
-    assert diag_good.wrf_linear > 0.85
-    assert diag_good.wrf_nonlinear is not None and diag_good.wrf_nonlinear > 0.75
+    assert diag_good.mrf_linear > 0.85
+    assert diag_good.mrf_nonlinear is not None and diag_good.mrf_nonlinear > 0.75
     assert not diag_good.overcorrection_flags
     assert diag_good.mc_se_summary is not None and diag_good.mc_se_summary[
         "median_se"
@@ -959,7 +959,7 @@ def test_diagnostics_wrf_overcorrection_support_and_residual_audit():
     )
     pool_shifted = met.assign(ws=met["ws"] - 10.0)
     diag_bad = diagnose_normalisation(
-        df_bad, met, met_cols=["ws", "t2m"], resample_df=pool_shifted, nonlinear_wrf=False
+        df_bad, met, met_cols=["ws", "t2m"], resample_df=pool_shifted, nonlinear_mrf=False
     )
     assert "ws" in diag_bad.overcorrection_flags
     assert diag_bad.support_fraction is not None and diag_bad.support_fraction < 0.9
@@ -1042,7 +1042,7 @@ def test_do_all_forwards_layer1_2_3_and_chronos_icn():
     out_c, est_c, _ = do_all(
         df_c,
         target="pm",
-        backend="chronos-2",
+        backend="chronos",
         chronos_mode="icn",
         covariates=["w"],
         variables_resample=["w"],
@@ -1242,7 +1242,7 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
     design_kw = {"block_h": 24, "stride": 24, "min_context": 24}
     common = dict(
         target="pm",
-        backend="chronos-2",
+        backend="chronos",
         chronos_mode="icn",
         covariates=["w"],
         variables_resample=["w"],

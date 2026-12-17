@@ -59,6 +59,7 @@ _ARRAY_FIELDS: tuple[tuple[str, str], ...] = (
     ("x_sd", "_x_sd"),
     ("phi", "_phi"),
     ("train_resid_centered", "_train_resid_centered"),
+    ("train_shortfall", "_train_shortfall"),
 )
 
 
@@ -223,6 +224,25 @@ def _interp_sorted_q(sorted_vals: np.ndarray, q: float) -> tuple[float, float, f
     return float(sorted_vals[lo]), float(sorted_vals[hi]), float(pos - lo)
 
 
+def _empirical_quad_nodes(vals_1d: np.ndarray, quad_u: np.ndarray) -> np.ndarray:
+    """Quadrature nodes for ``E_{\\hat P}[g(Z)]`` over finite empirical draws ``vals_1d``.
+
+    When the pool has ``m <= len(quad_u)`` finite draws, returning all ``m`` draws
+    evaluates the empirical expectation ``(1/m) sum_i g(z_i)`` with zero quadrature
+    error (avoiding linear-quantile endpoint half-weighting on small or tied pools).
+    For larger pools, midpoint nodes on the empirical step inverse CDF
+    ``z_sorted[floor(u * m)]`` preserve the empirical measure as ``len(quad_u)`` grows.
+    """
+    fin = np.sort(vals_1d[np.isfinite(vals_1d)])
+    m = len(fin)
+    if m == 0:
+        return np.full(len(quad_u), np.nan, dtype=float)
+    if m <= len(quad_u):
+        return fin
+    idx = np.minimum((quad_u * m).astype(int), m - 1)
+    return fin[idx]
+
+
 # A seasonal response needs half a year to be told from the trend, and must cut the
 # out-of-fold unexplained variance by at least this much to be switched on by "auto".
 _SEASON_MIN_DAYS = 180.0
@@ -383,6 +403,8 @@ class SeparableWorldModel:
             e2.copy(),
             e2.copy(),
         )
+        self._train_shortfall: np.ndarray = e2.copy()
+        self._nonneg_targets = True
         self._met_design_state: dict[str, Any] = {}
         self._cal_stats: tuple[np.ndarray, np.ndarray] = (e1.copy(), e1.copy())
         self._cal_basis: dict[str, Any] | None = None
@@ -796,9 +818,11 @@ class SeparableWorldModel:
                 X_met = _season_design(X_met, tau_tr)
 
         self._is_fitted = True
+        self._nonneg_targets = bool(np.min(Y) >= -1e-9)
         base_tr, met_tr = self._predict_latent_components(X_cal, X_met, X_met_raw)
         R_tr = self.encode(Y) - (base_tr + met_tr)
         self._train_resid_centered = R_tr - np.mean(R_tr, axis=0, keepdims=True)
+        self._train_shortfall = np.nan_to_num(self.shortfall(Y), nan=0.0)
         phis = np.zeros(m_dim, dtype=float)
         if self.config.ar_persistence and n >= 16:
             for j in range(m_dim):
@@ -935,11 +959,15 @@ class SeparableWorldModel:
             order_cfg in ("auto", "mix_then_warp")
             and m_dim >= 2
             and self.config.learn_mixing
-            and self.config.fixed_gamma is None
             and has_met
             and float(np.min(Y)) >= -1e-9
         ):
             n_params = m_dim * (m_dim - 1)
+            g_cands_mtw = (
+                (float(self.config.fixed_gamma),)
+                if self.config.fixed_gamma is not None
+                else (1.0, 0.5, 0.0)
+            )
 
             def _eval_mtw(theta: np.ndarray) -> tuple[float, np.ndarray]:
                 t_pos = np.clip(theta, 0.0, 2.5)
@@ -948,7 +976,7 @@ class SeparableWorldModel:
                 Z_m = np.empty_like(C)
                 for j in range(m_dim):
                     best_lj, best_col = float("inf"), C[:, j]
-                    for gc in (1.0, 0.5, 0.0):
+                    for gc in g_cands_mtw:
                         col_p = _shifted_power(C[:, j], gc)[:, None]
                         lj = self._sep_loss(
                             *_fast_oof_separability_proj(_standardize_fit(col_p)[0], proj)
@@ -981,6 +1009,22 @@ class SeparableWorldModel:
                     )
                 )
                 best_state, best_loss = ("mix_then_warp", g_ref, z_mu_m, z_sd_m, W_m), loss_mtw
+        elif best_state is None:
+            # Explicit mix_then_warp fallback when has_met is False or Y has negative values:
+            # with identity mixing W = I, mix_then_warp and warp_then_mix coincide.
+            gammas_fb = self._optimize_single_gammas(Y, proj, has_met=has_met)
+            _, z_mu_fb, z_sd_fb = _standardize_fit(
+                np.column_stack(
+                    [_shifted_power(Y[:, j], float(gammas_fb[j])) for j in range(m_dim)]
+                )
+            )
+            best_state = (
+                "mix_then_warp" if order_cfg == "mix_then_warp" else "warp_then_mix",
+                gammas_fb,
+                z_mu_fb,
+                z_sd_fb,
+                np.eye(m_dim, dtype=float),
+            )
 
         assert best_state is not None
         self._coord_order, self._gammas, self._z_mu, self._z_sd, W_f = best_state
@@ -1474,12 +1518,13 @@ class SeparableWorldModel:
         bg0 = float(self._bg_offset[0]) if self._bg_offset.size > 0 else 0.0
         if self._coord_order == "mix_then_warp":
             z_a = anchor * self._z_sd[None, :] + self._z_mu[None, :]
-            delta = np.nanquantile((effect * self._z_sd[None, :])[:, 0], quad_u)
+            delta = _empirical_quad_nodes((effect * self._z_sd[None, :])[:, 0], quad_u)
+            nq_eff = len(delta)
             out[valid] = (
                 np.mean(
                     self._apply_power_decode(
                         (z_a[valid, 0:1] + delta[None, :]).reshape(-1, 1)
-                    ).reshape(-1, n_quad)
+                    ).reshape(-1, nq_eff)
                     * float(self._W_inv[0, 0]),
                     axis=1,
                 )
@@ -1488,12 +1533,13 @@ class SeparableWorldModel:
         else:
             zn_a, delta = (
                 anchor @ self._W_inv.T,
-                np.nanquantile((effect @ self._W_inv.T)[:, 0], quad_u),
+                _empirical_quad_nodes((effect @ self._W_inv.T)[:, 0], quad_u),
             )
+            nq_eff = len(delta)
             z = (zn_a[valid, 0:1] + delta[None, :]).reshape(-1, 1) * self._z_sd[
                 None, :
             ] + self._z_mu[None, :]
-            out[valid] = np.mean(self._apply_power_decode(z).reshape(-1, n_quad), axis=1) + bg0
+            out[valid] = np.mean(self._apply_power_decode(z).reshape(-1, nq_eff), axis=1) + bg0
         return out
 
     def audit(self, df: pd.DataFrame, *, nonlinear: bool = False) -> dict[str, Any]:
@@ -1744,6 +1790,7 @@ class SeparableWorldModel:
             method_norm = "exact" if can_exact else "mc"
 
         q_arrays: dict[float, np.ndarray] = {}
+        mean_phys: np.ndarray
         if method_norm == "exact":
             if self.config.backend == "torch":
                 raise ValueError(
@@ -1777,15 +1824,15 @@ class SeparableWorldModel:
                     z_p = z_pool[:, 0]
                     # E[Y_j] = sum_k Winv[j, k] * E[psi_k^-1(z_a,k + g_k(W'))] + bg_j:
                     # one-dimensional quadrature per coordinate, then the linear unmixing.
-                    zq = np.column_stack(
-                        [np.nanquantile(z_pool[:, k], quad_u) for k in range(m_dim)]
-                    )
-                    warped_mean = np.mean(
-                        self._apply_power_decode(
-                            (z_a[sel, None, :] + zq[None, :, :]).reshape(-1, m_dim)
-                        ).reshape(-1, nq, m_dim),
-                        axis=1,
-                    )
+                    warped_cols = []
+                    for k in range(m_dim):
+                        nodes_k = _empirical_quad_nodes(z_pool[:, k], quad_u)
+                        dec_k, _ = _inv_shifted_power_checked(
+                            (z_a[sel, k : k + 1] + nodes_k[None, :]).ravel(),
+                            float(self._gammas[k]),
+                        )
+                        warped_cols.append(np.mean(dec_k.reshape(-1, len(nodes_k)), axis=1))
+                    warped_mean = np.column_stack(warped_cols)
                     mean_phys[sel] = warped_mean @ self._W_inv.T + bg_vec[None, :]
                     if quantiles:
                         z_sorted = np.sort(z_p[np.isfinite(z_p)])
@@ -1805,21 +1852,17 @@ class SeparableWorldModel:
                             ) * w_sign + bg0
                 else:
                     zn_a, zn_p = anchor_lat @ self._W_inv.T, met_pool @ self._W_inv.T
-                    zn_quad = np.column_stack(
-                        [np.nanquantile(zn_p[:, j], quad_u) for j in range(m_dim)]
-                    )
-                    z_grid = (zn_a[sel, None, :] + zn_quad[None, :, :]) * self._z_sd[
-                        None, None, :
-                    ] + self._z_mu[None, None, :]
-                    mean_phys[sel] = (
-                        np.mean(
-                            self._apply_power_decode(z_grid.reshape(-1, m_dim)).reshape(
-                                -1, nq, m_dim
-                            ),
-                            axis=1,
+                    mean_cols = []
+                    for j in range(m_dim):
+                        nodes_j = _empirical_quad_nodes(zn_p[:, j], quad_u)
+                        z_j = (zn_a[sel, j : j + 1] + nodes_j[None, :]) * float(
+                            self._z_sd[j]
+                        ) + float(self._z_mu[j])
+                        dec_j, _ = _inv_shifted_power_checked(z_j.ravel(), float(self._gammas[j]))
+                        mean_cols.append(
+                            np.mean(dec_j.reshape(-1, len(nodes_j)), axis=1) + float(bg_vec[j])
                         )
-                        + bg_vec[None, :]
-                    )
+                    mean_phys[sel] = np.column_stack(mean_cols)
                     if quantiles:
                         zn_sorted = [
                             np.sort(zn_p[np.isfinite(zn_p[:, j]), j]) for j in range(m_dim)
@@ -1885,8 +1928,14 @@ class SeparableWorldModel:
             short = self.shortfall(Y_arr)
             carried = np.where(np.isfinite(short), short, 0.0)
             mean_phys = mean_phys + carried
+            if self._has_bg() or self._nonneg_targets:
+                mean_phys = np.where(np.isnan(mean_phys), np.nan, np.maximum(0.0, mean_phys))
             for qf in q_arrays:
                 q_arrays[qf] = q_arrays[qf] + carried
+                if self._has_bg() or self._nonneg_targets:
+                    q_arrays[qf] = np.where(
+                        np.isnan(q_arrays[qf]), np.nan, np.maximum(0.0, q_arrays[qf])
+                    )
             below_bg = (
                 float(np.mean(np.any(carried < 0.0, axis=1)[fin_y])) if np.any(fin_y) else 0.0
             )
@@ -1910,6 +1959,63 @@ class SeparableWorldModel:
                 "met_season": "on" if season else "off",
             },
         )
+
+    def sample_normalised_draws(
+        self,
+        df: pd.DataFrame,
+        *,
+        n_samples: int,
+        pool_df: pd.DataFrame | None = None,
+        seed: int = 0,
+    ) -> np.ndarray:
+        """Return ``(n_samples, n_unique_dates)`` common-random-number counterfactual draws (species 0)."""
+        self._require_fitted()
+        df_s = _ensure_datetime_frame(df)
+        n = len(df_s)
+        pool_src = (
+            df_s
+            if pool_df is None
+            else (
+                _ensure_datetime_frame(pool_df)
+                if (isinstance(pool_df.index, pd.DatetimeIndex) or "date" in pool_df.columns)
+                else pool_df
+            )
+        )
+        base_lat, _ = self._predict_latent_components(
+            self._calendar_basis(pd.DatetimeIndex(df_s.index)),
+            *self._build_met_features(df_s, fit_state=False),
+        )
+        season = self._season_on
+        if season:
+            pool_parts = self._pool_parts(pool_src)
+            tau_rows = self._frame_phase(df_s)
+            n_pool = len(pool_parts[0])
+        else:
+            _, met_pool = self._predict_latent_components(
+                np.zeros((len(pool_src), self._n_cal), dtype=float),
+                *self._build_met_features(pool_src, fit_state=False),
+            )
+            n_pool = len(pool_src)
+        ns = max(1, int(n_samples))
+        rng = np.random.default_rng(int(seed))
+        draws = np.empty((ns, n), dtype=float)
+        for k in range(ns):
+            ids = rng.integers(0, n_pool, size=n)
+            if season:
+                S_cf = base_lat + self._at_phase(
+                    (pool_parts[0][ids], pool_parts[1][ids], pool_parts[2][ids]), tau_rows
+                )
+            else:
+                S_cf = base_lat + met_pool[ids]
+            y_cf = self.decode(S_cf)[:, 0]
+            if self._has_bg() or self._nonneg_targets:
+                y_cf = np.where(np.isnan(y_cf), np.nan, np.maximum(0.0, y_cf))
+            draws[k] = y_cf
+        idx_dt = pd.DatetimeIndex(df_s.index)
+        if idx_dt.is_unique and idx_dt.is_monotonic_increasing:
+            return draws
+        wide = pd.DataFrame(draws.T, index=idx_dt).groupby(level=0).mean().sort_index()
+        return wide.to_numpy(dtype=float).T
 
     def counterfactual_rollout(
         self,
@@ -1998,8 +2104,23 @@ class SeparableWorldModel:
         _, met_cf_ep = self._predict_latent_components(
             X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False)
         )
-        S_cf_ep = base_ep + met_cf_ep + kappa * R_ep
+        bad_met_cf = (
+            ~np.all(
+                np.isfinite(
+                    df_met_cf[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+                ),
+                axis=1,
+            )
+            if self._met_cols
+            else np.zeros(n_ep, dtype=bool)
+        )
+        S_cf_ep = (
+            (base_ep + met_cf_ep) if abs(kappa) <= 1e-12 else (base_ep + met_cf_ep + kappa * R_ep)
+        )
         S_fresh_ep = base_ep + met_cf_ep  # the state a fresh disturbance is added to
+        if np.any(bad_met_cf):
+            S_cf_ep[bad_met_cf] = np.nan
+            S_fresh_ep[bad_met_cf] = np.nan
         boot_scale = np.ones((n_ep, len(self._species)), dtype=float)
 
         pre_mask = np.asarray(idx < ep_s, dtype=bool)
@@ -2043,10 +2164,21 @@ class SeparableWorldModel:
 
         Y_cf_ep = self.decode(S_cf_ep)
         clamp_frac = float(self._last_decode_clamp_fraction)
-        Y_cf_ep = _scale_species(Y_cf_ep) + kappa * short_ep
+        short_term = np.zeros_like(Y_cf_ep) if abs(kappa) <= 1e-12 else kappa * short_ep
+        Y_cf_ep = _scale_species(Y_cf_ep) + short_term
+        clamp_nonneg = self._has_bg() or self._nonneg_targets or bool(scale_idx)
+        if clamp_nonneg:
+            Y_cf_ep = np.where(np.isnan(Y_cf_ep), np.nan, np.maximum(0.0, Y_cf_ep))
+        if np.any(bad_met_cf):
+            Y_cf_ep[bad_met_cf] = np.nan
         p10_df = p90_df = None
         if int(n_boot) > 0 and len(self._train_resid_centered) >= 4:
             n_tr, m_dim = self._train_resid_centered.shape
+            tr_short = (
+                self._train_shortfall
+                if self._train_shortfall.shape == (n_tr, m_dim)
+                else np.zeros((n_tr, m_dim), dtype=float)
+            )
             b_len = max(1, min(int(block_hours), n_tr // 2))
             rng_b = np.random.default_rng(self.config.seed if seed is None else int(seed))
             nb, n_blocks, offsets = (
@@ -2056,12 +2188,19 @@ class SeparableWorldModel:
             )
             boot = np.empty((nb, n_ep, m_dim), dtype=float)
             for bi in range(nb):
-                r_star = self._train_resid_centered[
-                    (rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets).ravel()[
-                        :n_ep
-                    ]
-                ]
-                boot[bi] = _scale_species(self.decode(S_fresh_ep + boot_scale * r_star))
+                draw_idx = (
+                    rng_b.integers(0, n_tr - b_len + 1, size=n_blocks)[:, None] + offsets
+                ).ravel()[:n_ep]
+                r_star = self._train_resid_centered[draw_idx]
+                s_star = tr_short[draw_idx]
+                b_val = _scale_species(self.decode(S_fresh_ep + boot_scale * r_star)) + (
+                    boot_scale * s_star
+                )
+                if clamp_nonneg:
+                    b_val = np.where(np.isnan(b_val), np.nan, np.maximum(0.0, b_val))
+                if np.any(bad_met_cf):
+                    b_val[bad_met_cf] = np.nan
+                boot[bi] = b_val
             p10_df = pd.DataFrame(
                 np.nanquantile(boot, 0.10, axis=0), index=df_ep.index, columns=self._species
             )
@@ -2177,14 +2316,16 @@ class SeparableWorldModel:
             payload.get("met_tensor_on", model.config.met_interactions == "tensor")
         )
         for k, a in _ARRAY_FIELDS:
-            setattr(
-                model,
-                a,
-                np.asarray(
-                    payload.get(k, [0.0] * len(model._species)) if k == "bg_offset" else payload[k],
-                    dtype=float,
-                ),
-            )
+            if k == "bg_offset":
+                raw_v = payload.get(k, [0.0] * len(model._species))
+            elif k == "train_shortfall":
+                raw_v = payload.get(
+                    k, np.zeros_like(model._train_resid_centered, dtype=float).tolist()
+                )
+            else:
+                raw_v = payload[k]
+            setattr(model, a, np.asarray(raw_v, dtype=float))
+        model._nonneg_targets = bool(np.all(model._bg_offset >= 0.0))
         model._is_fitted = True
         return model
 

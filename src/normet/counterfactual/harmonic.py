@@ -101,19 +101,37 @@ class HarmonicCounterfactual:
         self._train_y: np.ndarray | None = None
         self._train_residuals: np.ndarray | None = None
 
-    def _clean_covs(self, times: pd.DatetimeIndex, covariates: pd.DataFrame) -> pd.DataFrame:
+    def _clean_covs(
+        self,
+        times: pd.DatetimeIndex,
+        covariates: pd.DataFrame,
+        *,
+        split_at: pd.Timestamp | None = None,
+    ) -> pd.DataFrame:
         block = covariates[self.covariate_names_].reindex(times).copy()
         for col in self.covariate_names_:
             block[col] = pd.to_numeric(block[col], errors="coerce")
+        if split_at is not None:
+            split_ts = _on_index_clock(split_at, times)
+            pre_m = np.asarray(times < split_ts, dtype=bool)
+            if np.any(pre_m) and not np.all(pre_m):
+                pre_clean = block.loc[pre_m].interpolate().bfill().ffill().fillna(0.0)
+                seeded = pd.concat([pre_clean.tail(1), block.loc[~pre_m]])
+                post_clean = seeded.interpolate().ffill().iloc[1:].bfill().fillna(0.0)
+                return pd.concat([pre_clean, post_clean]).reindex(times)
         return block.interpolate().bfill().ffill().fillna(0.0)
 
     def _prepare_covariate_block(
-        self, times: pd.DatetimeIndex, covariates: pd.DataFrame
+        self,
+        times: pd.DatetimeIndex,
+        covariates: pd.DataFrame,
+        *,
+        split_at: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
         missing = [c for c in self.covariate_names_ if c not in covariates.columns]
         if missing:
             raise ValueError(f"covariates missing required column(s): {missing}")
-        block = self._clean_covs(times, covariates)
+        block = self._clean_covs(times, covariates, split_at=split_at)
         if self.standardize_covariates and self.cov_mean_ is not None and self.cov_std_ is not None:
             block = (block - self.cov_mean_) / self.cov_std_
         cols: dict[str, np.ndarray] = {}
@@ -129,6 +147,8 @@ class HarmonicCounterfactual:
         times: pd.DatetimeIndex,
         t0_timestamp: pd.Timestamp,
         covariates: pd.DataFrame | None = None,
+        *,
+        split_cov_at: pd.Timestamp | None = None,
     ) -> pd.DataFrame:
         dow_hour = pd.Categorical(
             [f"dow_{d}_h_{h:02d}" for d, h in zip(times.dayofweek, times.hour, strict=True)],
@@ -138,11 +158,15 @@ class HarmonicCounterfactual:
             pd.get_dummies(dow_hour, prefix="dh", drop_first=True, dtype=np.float64).set_axis(times)
         ]
         extra: dict[str, Any] = {}
+        t0_aligned = _on_index_clock(t0_timestamp, times)
         if self.include_trend:
-            extra["linear_trend"] = ((times - t0_timestamp).total_seconds() / 3600.0) / 8766.0
-        doy = times.dayofyear.to_numpy(dtype=np.float64) + (times.hour / 24.0)
+            extra["linear_trend"] = ((times - t0_aligned).total_seconds() / 3600.0) / 8766.0
+        t_utc = times.tz_convert("UTC").tz_localize(None) if times.tz is not None else times
+        years_j2000 = (t_utc - pd.Timestamp("2000-01-01 00:00:00")).total_seconds().to_numpy(
+            dtype=np.float64
+        ) / (365.25 * 86400.0)
         for k in range(1, self.n_harmonics + 1):
-            ang = 2.0 * np.pi * k * doy / 365.25
+            ang = 2.0 * np.pi * k * years_j2000
             extra[f"fourier_sin_{k}"], extra[f"fourier_cos_{k}"] = np.sin(ang), np.cos(ang)
         if self.bank_holidays:
             extra["is_bank_holiday"] = np.asarray(
@@ -151,7 +175,7 @@ class HarmonicCounterfactual:
         if extra:
             parts.append(pd.DataFrame(extra, index=times))
         if covariates is not None and self.covariate_names_:
-            parts.append(self._prepare_covariate_block(times, covariates))
+            parts.append(self._prepare_covariate_block(times, covariates, split_at=split_cov_at))
         return pd.concat(parts, axis=1).fillna(0.0)
 
     def _fit_cov_scaler(self, index: pd.DatetimeIndex, covariates: pd.DataFrame) -> None:
@@ -176,6 +200,9 @@ class HarmonicCounterfactual:
         # Fit on what was observed. An interpolated target is not data: a gap of days
         # filled with a straight line flattens the DoW x hour profile it is fitted to
         # and inflates res_std (and with it the parametric band).
+        if not index.is_monotonic_increasing:
+            series = series.sort_index()
+            index = pd.DatetimeIndex(series.index)
         y_all = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
         observed = np.isfinite(y_all)
         if not observed.any():
@@ -271,7 +298,18 @@ class HarmonicCounterfactual:
         X_arr, y_obs = X_full.to_numpy(dtype=float)[observed], y_all[observed]
         self.model = Ridge(alpha=self.alpha_selected_, fit_intercept=True).fit(X_arr, y_obs)
         residuals = y_obs - self.model.predict(X_arr)
-        self.res_std = float(np.std(residuals))
+        n_obs_tr = int(X_arr.shape[0])
+        if n_obs_tr >= 2:
+            s_tr = np.linalg.svd(X_arr - X_arr.mean(axis=0, keepdims=True), compute_uv=False)
+            alpha_eff = max(float(self.alpha_selected_), 0.0)
+            s2 = s_tr**2
+            denom_s = s2 + alpha_eff
+            d_k = np.where(denom_s > 0.0, s2 / denom_s, 0.0)
+            # Effective residual degrees of freedom tr((I - H_alpha)^2) = N - 2*tr(H) + tr(H^2)
+            nu_res = max(float(n_obs_tr - 1) - float(np.sum(d_k * (2.0 - d_k))), 1.0)
+            self.res_std = float(np.sqrt(float(np.dot(residuals, residuals)) / nu_res))
+        else:
+            self.res_std = float(np.std(residuals))
         self._train_X, self._train_y, self._train_residuals = (
             X_arr.copy(),
             y_obs.copy(),
@@ -288,9 +326,10 @@ class HarmonicCounterfactual:
     def predict(
         self,
         future_times: pd.DatetimeIndex,
-        t0_timestamp: pd.Timestamp,
+        t0_timestamp: pd.Timestamp | str | None = None,
         *,
         covariates: pd.DataFrame | None = None,
+        split_cov_at: pd.Timestamp | str | None = None,
     ) -> pd.Series:
         if self.model is None:
             raise RuntimeError("Model is not fitted. Call fit() first.")
@@ -298,8 +337,20 @@ class HarmonicCounterfactual:
             raise ValueError(
                 f"Model was fitted with covariates {self.covariate_names_}; pass `covariates` to predict()."
             )
+        if t0_timestamp is None:
+            if self._t0 is None:
+                raise ValueError("`t0_timestamp` is required when model has no stored `_t0`.")
+            t0_eff = _on_index_clock(self._t0, future_times)
+        else:
+            t0_eff = _on_index_clock(t0_timestamp, future_times)
+        split_eff = (
+            _on_index_clock(split_cov_at, future_times) if split_cov_at is not None else None
+        )
         X_aligned = self._build_feature_matrix(
-            future_times, t0_timestamp=t0_timestamp, covariates=covariates
+            future_times,
+            t0_timestamp=t0_eff,
+            covariates=covariates,
+            split_cov_at=split_eff,
         ).reindex(columns=self.feature_names, fill_value=0.0)
         return pd.Series(
             np.maximum(0.0, self.model.predict(X_aligned.to_numpy(dtype=float))),
@@ -334,6 +385,9 @@ class HarmonicCounterfactual:
         if len(full_series) == 0:
             raise ValueError("full_series is empty; cannot evaluate intervention.")
 
+        if not index.is_monotonic_increasing:
+            full_series = full_series.sort_index()
+            index = pd.DatetimeIndex(full_series.index)
         train_ts = _on_index_clock(train_end_date, index)
         interv_ts = _on_index_clock(intervention_start_date, index)
         val_ts = _on_index_clock(val_start_date, index) if val_start_date else train_ts
@@ -353,12 +407,20 @@ class HarmonicCounterfactual:
                 f"Empty post-intervention window: no observations fall on or after intervention_start_date={interv_ts} (series ends at {index[-1]})."
             )
 
+        in_train_split = (
+            val_ts
+            if (val_start_date is not None and val_ts <= train_ts and bool(np.any(index < val_ts)))
+            else None
+        )
         self.fit(
             full_series[train_mask],
+            validation_split_date=in_train_split,
             covariates=covariates.reindex(index[train_mask]) if covariates is not None else None,
         )
         t0 = index[0]
-        bau_full = self.predict(index, t0_timestamp=t0, covariates=covariates)
+        bau_full = self.predict(
+            index, t0_timestamp=t0, covariates=covariates, split_cov_at=interv_ts
+        )
         bau_values = bau_full.to_numpy(dtype=float)
 
         boot_net_stats: dict[str, float] = {}
@@ -373,7 +435,9 @@ class HarmonicCounterfactual:
             )
             X_tr, y_tr, r_tr = self._train_X, self._train_y, self._train_residuals
             X_eval = (
-                self._build_feature_matrix(index, t0_timestamp=t0, covariates=covariates)
+                self._build_feature_matrix(
+                    index, t0_timestamp=t0, covariates=covariates, split_cov_at=interv_ts
+                )
                 .reindex(columns=self.feature_names, fill_value=0.0)
                 .to_numpy(dtype=float)
             )
@@ -411,13 +475,24 @@ class HarmonicCounterfactual:
         y_pre, bau_pre = full_series.to_numpy(dtype=float)[pre_mask], bau_values[pre_mask]
         fin_pre = np.isfinite(y_pre) & np.isfinite(bau_pre)
         r_pre = y_pre[fin_pre] - bau_pre[fin_pre]
+        pre_times_fin = index[pre_mask][fin_pre]
+        idx_ns = index.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+        dt_sec = (
+            float(np.median(np.diff(idx_ns))) / 1e9
+            if len(index) >= 2 and float(np.median(np.diff(idx_ns))) > 0.0
+            else 3600.0
+        )
         phi1 = 0.0
-        if (
-            len(r_pre) >= 12
-            and float(np.std(r_pre[:-1])) > 1e-12
-            and float(np.std(r_pre[1:])) > 1e-12
-        ):
-            phi1 = float(np.clip(np.corrcoef(r_pre[:-1], r_pre[1:])[0, 1], 0.0, 0.99))
+        if len(r_pre) >= 12:
+            if len(pre_times_fin) >= 2:
+                pre_ns = pre_times_fin.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+                gaps_pre = np.diff(pre_ns) / 1e9
+                adj_ok = (gaps_pre >= 0.5 * dt_sec) & (gaps_pre <= 1.5 * dt_sec)
+                r_prev, r_next = r_pre[:-1][adj_ok], r_pre[1:][adj_ok]
+            else:
+                r_prev, r_next = r_pre[:-1], r_pre[1:]
+            if len(r_prev) >= 8 and float(np.std(r_prev)) > 1e-12 and float(np.std(r_next)) > 1e-12:
+                phi1 = float(np.clip(np.corrcoef(r_prev, r_next)[0, 1], 0.0, 0.99))
 
         carryover_applied, carryover_r0 = False, 0.0
         if (
@@ -427,7 +502,13 @@ class HarmonicCounterfactual:
             and len(r_pre) > 0
         ):
             carryover_r0 = float(np.mean(r_pre[-max(1, min(int(carryover_window), len(r_pre))) :]))
-            cvec = carryover_r0 * (phi1 ** np.arange(1, int(interv_mask.sum()) + 1, dtype=float))
+            t_last_pre = pre_times_fin[-1]
+            elapsed_steps = np.maximum(
+                1.0,
+                (index[interv_mask] - t_last_pre).total_seconds().to_numpy(dtype=float)
+                / max(dt_sec, 1e-6),
+            )
+            cvec = carryover_r0 * (phi1**elapsed_steps)
             for attr_s, target in ((bau_full, "bau"), (p10_full, "p10"), (p90_full, "p90")):
                 arr = attr_s.to_numpy(dtype=float).copy()
                 arr[interv_mask] = np.maximum(0.0, arr[interv_mask] + cvec)
@@ -484,29 +565,41 @@ class HarmonicCounterfactual:
 
         impact_abs = full_series - bau_full
         impact_pct = (impact_abs / np.maximum(bau_full, _PCT_DENOM_FLOOR)) * 100.0
-        # Validation is out of sample: rows after the last one the model was fitted on.
-        if val_ts <= train_ts:
-            if val_start_date:
-                log.warning(
-                    "val_start_date %s is not after train_end_date %s; validation uses only the rows after training.",
-                    val_ts,
-                    train_ts,
-                )
-            val_ts = train_ts
-        val_mask = (index > train_ts) & (index >= val_ts) & (index < interv_ts)
-        if val_mask.sum() > 0:
-            v_obs, v_bau = float(full_series[val_mask].mean()), float(bau_full[val_mask].mean())
+        # Validation is strictly out of sample: either held-out inside train_mask via
+        # validation_split_date or rows in (train_ts, interv_ts) after training.
+        post_train_val_mask = (
+            (index > train_ts)
+            & (index >= (val_ts if val_ts > train_ts else train_ts))
+            & (index < interv_ts)
+            & full_series.notna().to_numpy(dtype=bool)
+        )
+        if int(post_train_val_mask.sum()) > 0:
+            v_obs = float(full_series[post_train_val_mask].mean())
+            v_bau = float(bau_full[post_train_val_mask].mean())
             val_bias_pct = float(((v_bau - v_obs) / max(v_obs, _PCT_DENOM_FLOOR)) * 100.0)
+        elif in_train_split is not None and self.validation_bias_pct_ is not None:
+            val_bias_pct = float(self.validation_bias_pct_)
         else:
-            val_bias_pct = 0.0
+            if val_start_date is not None and val_ts <= index[0]:
+                log.warning(
+                    "val_start_date %s leaves no training observations before validation; reporting NaN validation bias.",
+                    val_ts,
+                )
+            val_bias_pct = float("nan")
 
-        mean_obs_i = float(full_series[interv_mask].mean()) if interv_mask.any() else float("nan")
-        mean_bau_i = float(bau_full[interv_mask].mean()) if interv_mask.any() else float("nan")
-        net_imp = float(mean_obs_i - mean_bau_i)
-        net_pct = float((net_imp / max(mean_bau_i, _PCT_DENOM_FLOOR)) * 100.0)
+        obs_all_arr = pd.to_numeric(full_series, errors="coerce").to_numpy(dtype=float)
+        bau_final_arr = bau_full.to_numpy(dtype=float)
+        valid_interv = interv_mask & np.isfinite(obs_all_arr) & np.isfinite(bau_final_arr)
+        if np.any(valid_interv):
+            mean_obs_i = float(np.mean(obs_all_arr[valid_interv]))
+            mean_bau_i = float(np.mean(bau_final_arr[valid_interv]))
+            net_imp = float(mean_obs_i - mean_bau_i)
+            net_pct = float((net_imp / max(mean_bau_i, _PCT_DENOM_FLOOR)) * 100.0)
+        else:
+            mean_obs_i = mean_bau_i = net_imp = net_pct = float("nan")
         hac_se, _ = (
-            newey_west_se_mean(impact_abs.to_numpy(dtype=float)[interv_mask])
-            if int(interv_mask.sum()) >= 2
+            newey_west_se_mean(obs_all_arr[valid_interv] - bau_final_arr[valid_interv])
+            if int(valid_interv.sum()) >= 2
             else (float("nan"), 0)
         )
 
@@ -515,7 +608,9 @@ class HarmonicCounterfactual:
             "intervention_start": str(interv_ts),
             "alpha_ridge": round(float(self.alpha_selected_), 6),
             "uncertainty_method": unc_mode,
-            "validation_bias_pct": round(val_bias_pct, 2),
+            "validation_bias_pct": round(val_bias_pct, 2)
+            if np.isfinite(val_bias_pct)
+            else float("nan"),
             "mean_observed_during_intervention": round(mean_obs_i, 2),
             "mean_counterfactual_bau": round(mean_bau_i, 2),
             "net_impact_ugm3": round(net_imp, 2),

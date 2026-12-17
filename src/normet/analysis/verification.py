@@ -241,6 +241,7 @@ def crps_from_quantiles(
     quantiles: None | list[float] = None,
     *,
     backend: str = "python",
+    rearrange: bool = False,
 ) -> float:
     """Exact CRPS of a piecewise-linear quantile forecast against ``obs``."""
     _check_backend(backend)
@@ -251,7 +252,12 @@ def crps_from_quantiles(
     mask = np.isfinite(p).all(axis=1) & np.isfinite(o)
     if not mask.any():
         raise DataError("Nothing to score: no finite forecast-observation row.")
-    return (_crps_rows_rust if backend == "rust" else _crps_rows)(p[mask], lev, o[mask])
+    p_clean = p[mask]
+    if rearrange:
+        lev_order = np.argsort(np.asarray(lev, dtype=float), kind="stable")
+        lev = [lev[int(i)] for i in lev_order]
+        p_clean = np.sort(p_clean[:, lev_order], axis=1, kind="stable")
+    return (_crps_rows_rust if backend == "rust" else _crps_rows)(p_clean, lev, o[mask])
 
 
 def crps_from_samples(
@@ -296,7 +302,9 @@ def crps_skill_score(crps_model: float, crps_reference: float) -> float:
     return float(1.0 - cm / cr)
 
 
-def interval_score(lower: Any, upper: Any, obs: Any, alpha: float = 0.1) -> float:
+def interval_score(
+    lower: Any, upper: Any, obs: Any, alpha: float = 0.1, *, rearrange: bool = False
+) -> float:
     """Proper Winkler / Gneiting-Raftery (2007) interval score for ``(1 - alpha)`` intervals."""
     level = _as_quantile_level(alpha, "alpha")
     lo, hi, o = _to_float_arr(lower).reshape(-1), _to_float_arr(upper).reshape(-1), _obs_array(obs)
@@ -308,6 +316,8 @@ def interval_score(lower: Any, upper: Any, obs: Any, alpha: float = 0.1) -> floa
     if not mask.any():
         raise DataError("Nothing to score: no finite interval-observation row.")
     lm, hm, om = lo[mask], hi[mask], o[mask]
+    if rearrange:
+        lm, hm = np.minimum(lm, hm), np.maximum(lm, hm)
     if np.any(lm > hm):
         raise DataError("Lower interval bound exceeds upper bound.")
     penalty = (2.0 / level) * (np.where(om < lm, lm - om, 0.0) + np.where(om > hm, om - hm, 0.0))
@@ -322,6 +332,7 @@ def interval_coverage(
     upper: Any = None,
     alpha: float | None = None,
     pairs: Sequence[tuple[str, str, float]] | None = None,
+    rearrange: bool = False,
 ) -> pd.DataFrame:
     """Evaluate prediction interval empirical coverage, sharpness, and Winkler score."""
     o = _obs_array(obs)
@@ -333,6 +344,8 @@ def interval_coverage(
         if not mask.any():
             raise DataError(f"Interval {name!r} has no finite rows to evaluate.")
         lm, hm, om = lo_arr[mask], hi_arr[mask], o[mask]
+        if rearrange:
+            lm, hm = np.minimum(lm, hm), np.maximum(lm, hm)
         if np.any(lm > hm):
             raise DataError(f"Lower bound exceeds upper bound in interval {name!r}.")
         emp, widths = float(np.mean((om >= lm) & (om <= hm))), hm - lm
@@ -365,23 +378,36 @@ def interval_coverage(
         raise DataError("Pass a DataFrame to `preds` or explicit `lower`/`upper` arrays.")
     if len(preds) != len(o):
         raise DataError(f"`preds` has {len(preds)} rows and `obs` has {len(o)}.")
+    q_cols_all = sorted(
+        (
+            (_column_level(c), str(c))
+            for c in preds.columns
+            if isinstance(c, str) and c.startswith("q") and c[1:].isdigit()
+        ),
+        key=lambda item: item[0],
+    )
+    preds_work = preds
+    if rearrange and len(q_cols_all) >= 2:
+        ordered_names = [col for _, col in q_cols_all]
+        mat = np.column_stack(
+            [pd.to_numeric(preds[c], errors="coerce").to_numpy(dtype=float) for c in ordered_names]
+        )
+        fin_rows = np.isfinite(mat).all(axis=1)
+        if np.any(fin_rows):
+            mat[fin_rows] = np.sort(mat[fin_rows], axis=1, kind="stable")
+        preds_work = preds.copy()
+        for j, col_name in enumerate(ordered_names):
+            preds_work[col_name] = mat[:, j]
+
     if pairs is not None:
         spec_pairs = [
             (str(lo_c), str(hi_c), _as_quantile_level(a_c, "alpha")) for lo_c, hi_c, a_c in pairs
         ]
     else:
-        q_cols = sorted(
-            (
-                (_column_level(c), str(c))
-                for c in preds.columns
-                if isinstance(c, str) and c.startswith("q") and c[1:].isdigit()
-            ),
-            key=lambda item: item[0],
-        )
-        by_level = {round(lvl, 6): col for lvl, col in q_cols}
+        by_level = {round(lvl, 6): col for lvl, col in q_cols_all}
         used: set[str] = set()
         spec_pairs = []
-        for lvl, lo_col in q_cols:
+        for lvl, lo_col in q_cols_all:
             hi_col = by_level.get(round(1.0 - lvl, 6))
             if lo_col not in used and lvl < 0.5 and hi_col is not None and hi_col != lo_col:
                 used.update({lo_col, hi_col})
@@ -391,13 +417,13 @@ def interval_coverage(
     rows = []
     for lo_col, hi_col, a_c in spec_pairs:
         for col in (lo_col, hi_col):
-            if col not in preds.columns:
+            if col not in preds_work.columns:
                 raise DataError(f"Column {col!r} not found in `preds`.")
         rows.append(
             _eval_one(
                 f"{lo_col}..{hi_col}",
-                pd.to_numeric(preds[lo_col], errors="coerce").to_numpy(dtype=float),
-                pd.to_numeric(preds[hi_col], errors="coerce").to_numpy(dtype=float),
+                pd.to_numeric(preds_work[lo_col], errors="coerce").to_numpy(dtype=float),
+                pd.to_numeric(preds_work[hi_col], errors="coerce").to_numpy(dtype=float),
                 a_c,
             )
         )
@@ -426,21 +452,29 @@ def pit_diagnostics(
         0.0,
         1.0,
     )
-    counts, edges = np.histogram(pit_vals, bins=int(n_bins), range=(0.0, 1.0))
+    nb = int(n_bins)
+    counts, edges = np.histogram(pit_vals, bins=nb, range=(0.0, 1.0))
     mean_p, std_p = float(np.mean(pit_vals)), float(np.std(pit_vals, ddof=1)) if n > 1 else 0.0
     ks_res = _stats.kstest(pit_vals, "uniform")
     ks_stat, ks_pval = float(ks_res.statistic), float(ks_res.pvalue)
+    exp_per_bin = float(n) / float(nb)
+    chisq_stat = float(np.sum((counts.astype(float) - exp_per_bin) ** 2) / max(exp_per_bin, 1e-12))
+    chisq_pval = float(_stats.chi2.sf(chisq_stat, df=nb - 1))
     u_std = float(1.0 / np.sqrt(12.0))
-    if abs(mean_p - 0.5) > 0.08:
-        diag = "biased"
-    elif std_p > u_std + 0.035 and ks_pval < 0.05:
-        diag = "under_dispersed"
-    elif std_p < u_std - 0.035 and ks_pval < 0.05:
-        diag = "over_dispersed"
-    elif ks_pval >= 0.05 or (abs(mean_p - 0.5) <= 0.05 and abs(std_p - u_std) <= 0.03):
+
+    uniform_ok = ks_pval >= 0.05 and (exp_per_bin < 5.0 or chisq_pval >= 0.01)
+    if uniform_ok:
         diag = "well_calibrated"
     else:
-        diag = "under_dispersed" if std_p > u_std else "over_dispersed"
+        # Exact Unif(0,1) standard errors: SE(mean) = 1/sqrt(12*n), SE(std) = 1/sqrt(60*n)
+        z_mean = abs(mean_p - 0.5) * float(np.sqrt(12.0 * n))
+        z_std = abs(std_p - u_std) * float(np.sqrt(60.0 * n)) if n > 1 else 0.0
+        if z_mean < 2.5 and z_std < 2.5:
+            diag = "miscalibrated"
+        elif (z_mean >= 2.5 or abs(mean_p - 0.5) > 0.08) and (z_mean >= z_std or z_std < 2.5):
+            diag = "biased"
+        else:
+            diag = "under_dispersed" if std_p > u_std else "over_dispersed"
     return {
         "pit": pit_vals,
         "counts": counts,
@@ -449,6 +483,8 @@ def pit_diagnostics(
         "std": std_p,
         "ks_stat": ks_stat,
         "ks_pvalue": ks_pval,
+        "chisq_stat": chisq_stat,
+        "chisq_pvalue": chisq_pval,
         "diagnosis": diag,
     }
 

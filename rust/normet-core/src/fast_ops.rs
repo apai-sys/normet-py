@@ -107,22 +107,26 @@ pub fn block_bootstrap_ols_moving(
         return Err("rem_starts length mismatch".to_string());
     }
     let m = (n_full * block_len + rem_len) as f64;
-    if m < 2.0 {
+    if n == 0 || m < 2.0 {
         return Ok(vec![f64::NAN; n_bootstrap]);
     }
 
+    let x_mean = x.iter().sum::<f64>() / (n as f64);
+    let y_mean = y.iter().sum::<f64>() / (n as f64);
     let mut px = vec![0.0f64; n + 1];
     let mut py = vec![0.0f64; n + 1];
     let mut pxx = vec![0.0f64; n + 1];
     let mut pxy = vec![0.0f64; n + 1];
     for i in 0..n {
-        let xi = x[i];
-        let yi = y[i];
+        let xi = x[i] - x_mean;
+        let yi = y[i] - y_mean;
         px[i + 1] = px[i] + xi;
         py[i + 1] = py[i] + yi;
         pxx[i + 1] = pxx[i] + xi * xi;
         pxy[i + 1] = pxy[i] + xi * yi;
     }
+    let var_x_global = pxx[n] / (n as f64);
+    let denom_tol = (1e-13 * m * m * var_x_global).max(1e-30);
 
     let out: Vec<f64> = (0..n_bootstrap)
         .into_par_iter()
@@ -148,7 +152,7 @@ pub fn block_bootstrap_ols_moving(
                 sxy += pxy[e0] - pxy[s0];
             }
             let denom = m * sxx - sx * sx;
-            if denom == 0.0 {
+            if !denom.is_finite() || denom <= denom_tol {
                 f64::NAN
             } else {
                 (m * sxy - sx * sy) / denom
@@ -180,15 +184,27 @@ pub fn block_bootstrap_ols_residual(
     if rem_len > 0 && rem_starts.len() != n_bootstrap {
         return Err("rem_starts length mismatch".to_string());
     }
-    let nf = n as f64;
-    let sx: f64 = x.iter().sum();
-    let sxx: f64 = x.iter().map(|v| v * v).sum();
-    let denom = nf * sxx - sx * sx;
-    if denom == 0.0 {
+    if n < 2 {
         return Ok(vec![f64::NAN; n_bootstrap]);
     }
-    let s_fit: f64 = fit.iter().sum();
-    let sx_fit: f64 = x.iter().zip(fit.iter()).map(|(a, b)| a * b).sum();
+    let nf = n as f64;
+    let x_mean = x.iter().sum::<f64>() / nf;
+    let fit_mean = fit.iter().sum::<f64>() / nf;
+    let xc: Vec<f64> = x.iter().map(|&v| v - x_mean).collect();
+    let sx: f64 = xc.iter().sum();
+    let sxx: f64 = xc.iter().map(|&v| v * v).sum();
+    let denom_tol = (1e-13 * nf * sxx).max(1e-30);
+    let denom = nf * sxx - sx * sx;
+    if !denom.is_finite() || denom <= denom_tol {
+        return Ok(vec![f64::NAN; n_bootstrap]);
+    }
+    let mut s_fit = 0.0f64;
+    let mut sx_fit = 0.0f64;
+    for i in 0..n {
+        let fc = fit[i] - fit_mean;
+        s_fit += fc;
+        sx_fit += xc[i] * fc;
+    }
     let base_num = nf * sx_fit - sx * s_fit;
 
     let out: Vec<f64> = (0..n_bootstrap)
@@ -202,7 +218,7 @@ pub fn block_bootstrap_ols_residual(
                 for j in 0..block_len {
                     let r = resid[s + j];
                     sr += r;
-                    sxr += x[pos] * r;
+                    sxr += xc[pos] * r;
                     pos += 1;
                 }
             }
@@ -211,7 +227,7 @@ pub fn block_bootstrap_ols_residual(
                 for j in 0..rem_len {
                     let r = resid[s0 + j];
                     sr += r;
-                    sxr += x[pos] * r;
+                    sxr += xc[pos] * r;
                     pos += 1;
                 }
             }
@@ -360,5 +376,41 @@ mod tests {
         let sxy: f64 = idx0.iter().map(|&i| x[i] * y[i]).sum();
         let ref0 = (8.0 * sxy - sx * sy) / (8.0 * sxx - sx * sx);
         assert!((got[0] - ref0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bootstrap_ols_high_unix_offset_is_exact() {
+        let n = 30usize;
+        let x: Vec<f64> = (0..n).map(|i| 1_700_000_000.0 + i as f64).collect();
+        let resid = [
+            0.12, -0.08, 0.05, -0.15, 0.09, 0.03, -0.11, 0.07, -0.04, 0.14, -0.09, 0.02, 0.08,
+            -0.06, 0.01, -0.13, 0.10, -0.02, 0.06, -0.07, 0.11, -0.05, 0.04, -0.10, 0.03, 0.09,
+            -0.12, 0.05, -0.03, 0.02,
+        ];
+        let fit: Vec<f64> = (0..n).map(|i| 1e8 + 0.05 * (i as f64)).collect();
+        let y: Vec<f64> = (0..n).map(|i| fit[i] + resid[i]).collect();
+        let starts = [0usize, 6, 12, 18, 24];
+        let got_mov = block_bootstrap_ols_moving(&x, &y, &starts, 1, 5, 6, &[], 0).unwrap();
+        let got_res =
+            block_bootstrap_ols_residual(&x, &fit, &resid, &starts, 1, 5, 6, &[], 0).unwrap();
+
+        let xm = x.iter().sum::<f64>() / (n as f64);
+        let ym = y.iter().sum::<f64>() / (n as f64);
+        let num: f64 = (0..n).map(|i| (x[i] - xm) * (y[i] - ym)).sum();
+        let den: f64 = (0..n).map(|i| (x[i] - xm).powi(2)).sum();
+        let oracle = num / den;
+
+        assert!(
+            (got_mov[0] - oracle).abs() < 1e-8,
+            "moving got {} vs oracle {}",
+            got_mov[0],
+            oracle
+        );
+        assert!(
+            (got_res[0] - oracle).abs() < 1e-8,
+            "residual got {} vs oracle {}",
+            got_res[0],
+            oracle
+        );
     }
 }

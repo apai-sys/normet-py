@@ -132,7 +132,7 @@ def test_cli_finetune_saves_the_adapted_checkpoint(monkeypatch, tmp_path):
     from click.testing import CliRunner
 
     from normet.app.cli import _build_cli
-    from normet.foundation import Chronos2Estimator
+    from normet.foundation import ChronosEstimator
 
     src = tmp_path / "site.csv"
     idx = pd.date_range("2024-01-01", periods=100, freq="h")
@@ -140,7 +140,7 @@ def test_cli_finetune_saves_the_adapted_checkpoint(monkeypatch, tmp_path):
         src, index=False
     )
 
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: None)
     seen = {}
 
     class _Tuned:
@@ -154,7 +154,7 @@ def test_cli_finetune_saves_the_adapted_checkpoint(monkeypatch, tmp_path):
         seen.update(kwargs, target=target, rows=len(df))
         return _Tuned()
 
-    monkeypatch.setattr(Chronos2Estimator, "finetune", _fake_finetune)
+    monkeypatch.setattr(ChronosEstimator, "finetune", _fake_finetune)
     out = tmp_path / "adapted"
     res = CliRunner().invoke(
         _build_cli(),
@@ -892,7 +892,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
 
     import normet.foundation as foundation
     from normet.app.cli import _build_cli
-    from normet.foundation import Chronos2Estimator, ICNResult
+    from normet.foundation import ChronosEstimator, ICNResult
 
     runner = CliRunner()
     help_out = runner.invoke(_build_cli(), ["deweather", "--help"]).output
@@ -907,9 +907,9 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     df = pd.DataFrame({"date": idx, "PM2.5": np.linspace(10.0, 20.0, 100), "t2m": 5.0})
     df.to_csv(src, index=False)
 
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: None)
     monkeypatch.setattr(
-        Chronos2Estimator,
+        ChronosEstimator,
         "covariate_sensitivity",
         lambda self, *a, **kw: {
             "mean_abs_shift": 1.2,
@@ -938,7 +938,7 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
             ),
         )
 
-    monkeypatch.setattr(Chronos2Estimator, "normalise_in_context", _fake_nic)
+    monkeypatch.setattr(ChronosEstimator, "normalise_in_context", _fake_nic)
     seen_debias = []
 
     def _fake_debias(result, frame, *, met_cols=None, seed=0, **kw):
@@ -2164,7 +2164,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
     import normet
     import normet.foundation.operators as ops_mod
     from normet.app.cli import _build_cli
-    from normet.foundation import Chronos2Estimator, QuantileCalibration
+    from normet.foundation import ChronosEstimator, QuantileCalibration
 
     runner = CliRunner()
     top_help = runner.invoke(_build_cli(), ["--help"]).output
@@ -2186,8 +2186,8 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
         loaded_paths.append(str(path))
         return cls(device=device or "cpu", context_length=12, prediction_length=6)
 
-    monkeypatch.setattr(Chronos2Estimator, "load", classmethod(_fake_load))
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    monkeypatch.setattr(ChronosEstimator, "load", classmethod(_fake_load))
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: None)
 
     seen_impute: dict[str, object] = {}
 
@@ -2233,7 +2233,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(normet.foundation, "calibrate_quantiles", _fake_cal)
-    monkeypatch.setattr(Chronos2Estimator, "impute", _fake_impute)
+    monkeypatch.setattr(ChronosEstimator, "impute", _fake_impute)
 
     imp_out = tmp_path / "imputed.csv"
     r_imp = runner.invoke(
@@ -2321,7 +2321,7 @@ def test_cli_impute_backtest_events_and_model_path(monkeypatch, tmp_path):
             "calibrated_summary": {"coverage_80": 0.83} if calibrate else None,
         }
 
-    monkeypatch.setattr(Chronos2Estimator, "backtest", _fake_backtest)
+    monkeypatch.setattr(ChronosEstimator, "backtest", _fake_backtest)
     bt_out = tmp_path / "by_lead.csv"
     bt_preds = tmp_path / "preds.csv"
     r_bt = runner.invoke(
@@ -3063,7 +3063,7 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
 
     import normet
     from normet.app.cli import _build_cli
-    from normet.foundation import Chronos2Estimator
+    from normet.foundation import ChronosEstimator
 
     idx = pd.date_range("2024-01-01", periods=80, freq="h")
     src = tmp_path / "series.csv"
@@ -3075,7 +3075,7 @@ def test_cli_chronos_pdp_and_attention_read_the_live_estimator(monkeypatch, tmp_
             "ws": 2.0,
         }
     ).to_csv(src, index=False)
-    monkeypatch.setattr(Chronos2Estimator, "_load_pipeline", lambda self: None)
+    monkeypatch.setattr(ChronosEstimator, "_load_pipeline", lambda self: None)
 
     seen: dict[str, object] = {}
 

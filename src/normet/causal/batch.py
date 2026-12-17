@@ -13,7 +13,12 @@ import pandas as pd
 from ..utils._config import resolve_workers
 from ..utils._time import to_datetime_coerced
 from ..utils.logging import get_logger
-from ._common import _coerce_post_agg, _parallel_map, _permutation_pvalue
+from ._common import (
+    _coerce_post_agg,
+    _format_cutoff_timestamp,
+    _parallel_map,
+    _permutation_pvalue,
+)
 from .placebo import _resolve_chronos_scm_kwargs
 from .run_scm import run_scm
 
@@ -232,11 +237,12 @@ def run_scm_staggered(
         resolve_workers(n_cores),
     )
 
-    slot_specs, use_slice = [], bool(horizon is not None or include_not_yet_treated)
+    slot_specs = []
     for unit, c_ts in pairs:
         u_post = unit_dates[unit][unit_dates[unit] >= c_ts]
-        u_end = (
-            pd.Timestamp(
+        u_sliced = False
+        if horizon is not None:
+            u_end = pd.Timestamp(
                 u_post.iloc[
                     max(
                         int(
@@ -251,14 +257,27 @@ def run_scm_staggered(
                     )
                 ]
             )
-            if horizon is not None
-            else pd.Timestamp(unit_dates[unit].iloc[-1])
-        )
+            u_sliced = True
+        elif include_not_yet_treated:
+            later_cutoffs = [c_v for v, c_v in pairs if v != unit and c_v > c_ts]
+            if later_cutoffs:
+                next_cutoff = min(later_cutoffs)
+                u_clean = u_post[u_post < next_cutoff]
+                if not u_clean.empty:
+                    u_end = pd.Timestamp(u_clean.iloc[-1])
+                    u_sliced = True
+                else:
+                    u_end = pd.Timestamp(unit_dates[unit].iloc[-1])
+            else:
+                u_end = pd.Timestamp(unit_dates[unit].iloc[-1])
+        else:
+            u_end = pd.Timestamp(unit_dates[unit].iloc[-1])
+
         pool_u = list(donor_pool) + (
             [v for v, c_v in pairs if v != unit and c_v > u_end] if include_not_yet_treated else []
         )
         slot_specs.append(
-            (unit, c_ts, c_ts.strftime("%Y-%m-%d"), u_end if use_slice else None, pool_u)
+            (unit, c_ts, _format_cutoff_timestamp(c_ts), u_end if u_sliced else None, pool_u)
         )
 
     def _one(
@@ -420,6 +439,8 @@ def run_scm_staggered(
             else:
                 perm_e = np.empty(0, dtype=float)
             if perm_e.size > 0:
+                if not np.isfinite(se_e) and perm_e.size >= 2:
+                    se_e = float(np.std(perm_e, ddof=1))
                 p_e, ci_lo, ci_hi = (
                     _permutation_pvalue(att_e, perm_e),
                     float(att_e - np.quantile(perm_e, 0.975)),

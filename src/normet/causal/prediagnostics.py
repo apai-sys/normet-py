@@ -75,6 +75,34 @@ def _insufficient(n: int, min_periods: int, se_type: str = "lowfreq") -> PreTren
     )
 
 
+def _calendar_period_positions(index: pd.Index) -> np.ndarray:
+    """Return period offsets from ``index[0]`` scaled by the median base time step."""
+    n = len(index)
+    if n <= 1 or not isinstance(index, pd.DatetimeIndex):
+        return np.arange(n, dtype=float)
+    ns = index.to_numpy(dtype="datetime64[ns]").astype(np.int64)
+    diffs = np.diff(ns)
+    pos_diffs = diffs[diffs > 0]
+    if pos_diffs.size == 0:
+        return np.arange(n, dtype=float)
+    step = float(np.median(pos_diffs))
+    return (ns - ns[0]).astype(float) / step
+
+
+def _regular_grid_interpolate(e_fin: np.ndarray, pos_fin: np.ndarray) -> np.ndarray:
+    """Embed finite values onto integer period positions and linearly bridge internal gaps."""
+    if e_fin.size <= 1:
+        return e_fin
+    steps = np.diff(pos_fin)
+    if not bool(np.any(steps > 1.5)):
+        return e_fin
+    span = int(round(float(pos_fin[-1] - pos_fin[0]))) + 1
+    if span <= e_fin.size or span > max(50_000, 20 * e_fin.size):
+        return np.interp(np.linspace(pos_fin[0], pos_fin[-1], max(e_fin.size, 2)), pos_fin, e_fin)
+    grid_x = np.arange(span, dtype=float) + float(pos_fin[0])
+    return np.interp(grid_x, pos_fin, e_fin)
+
+
 _DRIFT_DRAWS = 500
 _DRIFT_SEED = 7_654_321
 
@@ -196,26 +224,33 @@ def pre_trend_test(
         return _insufficient(0, min_periods, se_mode)
 
     obs, syn = pre["observed"].to_numpy(dtype=float), pre["synthetic"].to_numpy(dtype=float)
-    e = (obs - syn)[np.isfinite(obs) & np.isfinite(syn)]
+    fin_mask = np.isfinite(obs) & np.isfinite(syn)
+    e = (obs - syn)[fin_mask]
     n = int(e.size)
     if n < max(min_periods, 3):
         return _insufficient(n, min_periods, se_mode)
+    pos_all = _calendar_period_positions(pre.index)
+    pos_fin = pos_all[fin_mask]
+    has_gaps = bool(n >= 2 and np.any(np.diff(pos_fin) > 1.5))
 
     dof = n - 2
     lags_used = 0
     if se_mode == "lowfreq":
-        slope, se_slope, dof = low_frequency_slope(e)
+        e_spec = _regular_grid_interpolate(e, pos_fin) if has_gaps else e
+        slope, se_slope, dof_raw = low_frequency_slope(e_spec)
+        dof = min(int(dof_raw), max(n - 2, 1)) if has_gaps else dof_raw
     elif se_mode == "hac":
-        slope, se_slope, lags_used = newey_west_se_slope(e, maxlags=maxlags)
+        e_spec = _regular_grid_interpolate(e, pos_fin) if has_gaps else e
+        slope, se_slope, lags_used = newey_west_se_slope(e_spec, maxlags=maxlags)
     else:
         lags_used = 0
-        x = np.vstack([np.ones(n), np.arange(n, dtype=float)]).T
+        t_vec = pos_fin if has_gaps else np.arange(n, dtype=float)
+        x = np.vstack([np.ones(n), t_vec]).T
         beta, _, _, _ = np.linalg.lstsq(x, e, rcond=None)
         s2 = float(np.sum((e - x @ beta) ** 2)) / dof
-        n_f = float(n)
-        t_sum = n_f * (n_f - 1.0) / 2.0
-        det = n_f * (n_f * (n_f - 1.0) * (2.0 * n_f - 1.0) / 6.0) - t_sum * t_sum
-        se_slope = float(np.sqrt(max(s2, 0.0) * n_f / det)) if det > 0.0 else float("nan")
+        t_c = t_vec - float(np.mean(t_vec))
+        s_tt = float(np.dot(t_c, t_c))
+        se_slope = float(np.sqrt(max(s2, 0.0) / s_tt)) if s_tt > 0.0 else float("nan")
         slope = float(beta[1])
 
     if se_slope > 0.0 and np.isfinite(se_slope):
@@ -336,8 +371,12 @@ def honest_did_bounds(
             raise ValueError(f"horizon must be >= 1, got {horizon}")
         post = post.iloc[: int(horizon)]
 
-    e_pre = (pre["observed"] - pre["synthetic"]).to_numpy(dtype=float)
-    e_pre = e_pre[np.isfinite(e_pre)]
+    e_pre_raw = (pre["observed"] - pre["synthetic"]).to_numpy(dtype=float)
+    fin_pre_mask = np.isfinite(e_pre_raw)
+    e_pre = e_pre_raw[fin_pre_mask]
+    pos_pre_all = _calendar_period_positions(pre.index)
+    pos_pre = pos_pre_all[fin_pre_mask]
+    has_pre_gaps = bool(e_pre.size >= 2 and np.any(np.diff(pos_pre) > 1.5))
     e_post = (post["observed"] - post["synthetic"]).to_numpy(dtype=float)
     e_post = e_post[np.isfinite(e_post)]
     n_pre, n_post = int(e_pre.size), int(e_post.size)
@@ -370,29 +409,34 @@ def honest_did_bounds(
 
     pre_slope = bias_center = 0.0
     if method_eff == "relative_magnitude":
-        ref = float(np.max(np.abs(np.diff(e_pre))))
+        step_gaps = np.maximum(1.0, np.diff(pos_pre)) if has_pre_gaps else np.ones(n_pre - 1)
+        ref = float(np.max(np.abs(np.diff(e_pre)) / step_gaps))
         hw_per_m, default_grid = 0.5 * float(n_post + 1) * ref, [0.0, 0.25, 0.5, 1.0, 1.5, 2.0]
     elif method_eff == "level_magnitude":
         ref = float(np.max(np.abs(e_pre)))
         hw_per_m, default_grid = ref, [0.0, 0.25, 0.5, 1.0, 1.5, 2.0]
     else:
-        t_c = np.arange(n_pre, dtype=float) - 0.5 * (n_pre - 1)
+        t_raw = pos_pre if has_pre_gaps else np.arange(n_pre, dtype=float)
+        t_mean = float(np.mean(t_raw))
+        t_c = t_raw - t_mean
         s_tt = float(np.dot(t_c, t_c))
         pre_mean = float(np.mean(e_pre))
         pre_slope = float(np.dot(t_c, e_pre - pre_mean) / s_tt) if s_tt > 0 else 0.0
-        # Under smoothness the bias is the pre-period gap's line carried on: at
-        # post step t it sits at pre_mean + pre_slope * ((n_pre - 1) / 2 + t),
-        # since the line is centred mid-pre-period, not at the cutoff. Its mean
-        # over t = 1..n_post is the centre; with M = 0 a gap that only follows
-        # its pre-period line identifies a zero effect.
-        reach = 0.5 * float(n_pre - 1 + n_post + 1)
+        # Under smoothness the bias is the pre-period gap's line carried on:
+        # centred at t_mean, the post period starts after pre's calendar span.
+        pre_end_pos = (
+            float(pos_pre_all[-1]) if (has_pre_gaps and pos_pre_all.size) else float(n_pre - 1)
+        )
+        reach = (pre_end_pos - t_mean) + 0.5 * float(n_post + 1)
         bias_center = pre_mean + pre_slope * reach
         if se is None:
-            _, se_slope, q = low_frequency_slope(e_pre)
+            e_spec = _regular_grid_interpolate(e_pre, pos_pre) if has_pre_gaps else e_pre
+            _, se_slope, q = low_frequency_slope(e_spec)
             if np.isfinite(se_slope) and q > 0:
-                var_parts.append(((reach * se_slope) ** 2, float(q)))
+                var_parts.append(((reach * se_slope) ** 2, float(min(int(q), max(n_pre - 2, 1)))))
         hw_per_m = float((n_post + 1) * (n_post + 2)) / 6.0
-        diffs = np.diff(e_pre, n=2) if n_pre >= 4 else np.diff(e_pre)
+        e_diff_src = _regular_grid_interpolate(e_pre, pos_pre) if has_pre_gaps else e_pre
+        diffs = np.diff(e_diff_src, n=2) if e_diff_src.size >= 4 else np.diff(e_diff_src)
         ref = float(np.std(diffs, ddof=1 if diffs.size >= 2 else 0))
         default_grid = (
             [0.0, 0.1 * ref, 0.25 * ref, 0.5 * ref, 1.0 * ref, 2.0 * ref]

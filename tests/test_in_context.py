@@ -21,7 +21,11 @@ import pandas as pd
 import pytest
 
 from normet.foundation import (
-    Chronos2Estimator,
+    Chronos2ICLPipeline,
+    Chronos2MultivariateICLPipeline,
+    ChronosEstimator,
+    ChronosICLPipeline,
+    ChronosMultivariateICLPipeline,
     ICNDesign,
     MetPool,
     build_icn_draw_bank,
@@ -89,8 +93,8 @@ def _synthetic(n: int = 3000, seed: int = 0) -> pd.DataFrame:
     return df
 
 
-def _estimator() -> Chronos2Estimator:
-    est = Chronos2Estimator()
+def _estimator() -> ChronosEstimator:
+    est = ChronosEstimator()
     est.fit(_synthetic()[["w"]], _synthetic()["y"])
     return est
 
@@ -145,7 +149,7 @@ def test_a_categorical_covariate_is_not_resampled_as_weather() -> None:
     """
     df = _synthetic(n=1500)
     df["site"] = np.where(np.arange(len(df)) % 2, "A", "B")
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["w", "site"]], df["y"])
     design = ICNDesign(
         intervene="future_only",
@@ -229,8 +233,10 @@ def test_schema_normet_renames_level() -> None:
 
 def test_deweather_untouched() -> None:
     # the new method is additive; the existing de-weathering entry point remains
-    assert hasattr(Chronos2Estimator, "deweather")
-    assert hasattr(Chronos2Estimator, "normalise_in_context")
+    assert hasattr(ChronosEstimator, "deweather")
+    assert hasattr(ChronosEstimator, "normalise_in_context")
+    assert Chronos2ICLPipeline is ChronosICLPipeline
+    assert Chronos2MultivariateICLPipeline is ChronosMultivariateICLPipeline
 
 
 def test_d4_multi_anchor_overlap() -> None:
@@ -502,7 +508,7 @@ def test_log_transform_icn_additive_pairing_and_guards() -> None:
     df = _synthetic(n=1800, seed=19)
     # Shift values near zero so linear paired would explode or cross zero, keeping >= 0
     df["y"] = np.maximum(df["y"] - 8.5, 0.0)
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["w"]], df["y"])
     design = ICNDesign(
         context_length=600,
@@ -532,7 +538,7 @@ def test_log_transform_icn_additive_pairing_and_guards() -> None:
 
 def test_icn_draw_bank_matches_direct_across_aggregations() -> None:
     df = _synthetic(n=1800, seed=23)
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     est.fit(df[["w"]], df["y"])
     design = ICNDesign(
         context_length=600,
@@ -628,7 +634,7 @@ def test_normalise_in_context_multivariate() -> None:
     y2 = 50.0 - 3.0 * w + 0.1 * rng.standard_normal(n)
     df = pd.DataFrame({"y1": y1, "y2": y2, "w": w}, index=idx)
 
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     seen_cols: list[list[str]] = []
 
     class _FakeMultiVarPipe:
@@ -685,7 +691,7 @@ def test_normalise_in_context_multisite_cross_learning_slot_batching() -> None:
     df_short = _synthetic(n=1224, seed=42).copy()
     df_short.index = df_long.index[-1224:]
     frames = {"LONG": df_long, "SHORT": df_short}
-    est = Chronos2Estimator(met_covariates=["w"])
+    est = ChronosEstimator(met_covariates=["w"])
 
     recorded_batches: list[list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]]] = []
 

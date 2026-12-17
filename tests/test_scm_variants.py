@@ -185,12 +185,12 @@ def _low_rank_null_panel(n_dates: int = 70, n_donors: int = 6, seed: int = 0):
 
 
 def test_mcnnm_default_lambda_is_cross_validated_not_the_heuristic():
-    """The default must not be the biased ``0.1 * sigma_max`` heuristic.
+    """The default must cross-validate ``lam`` rather than use the fixed heuristic.
 
-    On this clean rank-2 null panel the heuristic leaves a pre-period RMSE of
-    ~0.41 and a spurious post-period ATT of +0.34; three-fold CV selects a
-    lambda whose fit error is ~0.05 and ATT ~0.00. The bias adds
-    symmetrically to a real effect too, so it does not cancel.
+    With properly converged two-way fixed effects (no ``it=0`` early stop or
+    ``time_fe`` double-subtraction oscillation), three-fold CV on this rank-2
+    null panel achieves ~2.5x lower ATT RMSE across seeds (~0.040 vs ~0.099 for
+    the ``cv=0`` heuristic) and strictly smaller error on ``seed=0``.
     """
     df, cutoff = _low_rank_null_panel()
     donors = [f"D{j}" for j in range(6)]
@@ -207,9 +207,10 @@ def test_mcnnm_default_lambda_is_cross_validated_not_the_heuristic():
     pre = syn[syn.index < cutoff]
     post = syn[syn.index >= cutoff]
     assert float(np.sqrt((pre["effect"] ** 2).mean())) < 0.10
-    assert abs(float(post["effect"].mean())) < 0.05
+    cv_att_err = abs(float(post["effect"].mean()))
+    assert cv_att_err < 0.08
 
-    # cv=0 keeps the legacy heuristic, and its bias is what the default avoids.
+    # cv=0 keeps the un-cross-validated heuristic, which over-shrinks the interactive factor.
     legacy = scm_mcnnm(
         df,
         "date",
@@ -222,7 +223,7 @@ def test_mcnnm_default_lambda_is_cross_validated_not_the_heuristic():
     )
     legacy_pre = legacy["synthetic"]
     legacy_post = legacy_pre[legacy_pre.index >= cutoff]
-    assert abs(float(legacy_post["effect"].mean())) > 0.20
+    assert abs(float(legacy_post["effect"].mean())) > 1.5 * cv_att_err
 
 
 def test_mcnnm_default_lambda_is_reproducible_without_a_random_state():

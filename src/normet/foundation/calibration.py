@@ -128,18 +128,104 @@ class QuantileCalibration:
         """Rescale a raw ``(n_native_quantiles, horizon)`` block around the median.
 
         The scaling is symmetric unless the calibration was fitted with
-        ``tails="separate"``.
+        ``tails="separate"``. Uncalibrated native quantile knots are interpolated
+        and extrapolated proportionally between/beyond the calibrated anchors so
+        the full native quantile grid stays non-crossing before mixture pooling.
         """
-        med = block[int(q_index(0.5))]
+        idx_med = int(q_index(0.5))
+        med = block[idx_med]
         span = (block[int(q_index(float(_SPAN[1])))] - block[int(q_index(float(_SPAN[0])))]) / 2.0
         if not (span > 0).any():
             return block
         out = block.copy()
+        n_q = out.shape[0]
+        hi_anchors: dict[int, np.ndarray] = {idx_med: med}
+        lo_anchors: dict[int, np.ndarray] = {idx_med: med}
         for bi, b in enumerate(self.levels):
-            out[int(q_index(b))], out[int(q_index(_round_q(1.0 - b)))] = (
-                med + span * self.threshold[bi],
-                med - span * self._lower(bi),
-            )
+            i_hi = int(q_index(b))
+            i_lo = int(q_index(_round_q(1.0 - b)))
+            val_hi = med + span * self.threshold[bi]
+            val_lo = med - span * self._lower(bi)
+            out[i_hi] = val_hi
+            out[i_lo] = val_lo
+            if i_hi > idx_med:
+                hi_anchors[i_hi] = np.maximum(val_hi, med)
+            if i_lo < idx_med:
+                lo_anchors[i_lo] = np.minimum(val_lo, med)
+
+        # Interpolate intermediate native knots and scale outer tails proportionally
+        hi_keys = sorted(hi_anchors)
+        if len(hi_keys) >= 2:
+            for a_idx, c_idx in zip(hi_keys[:-1], hi_keys[1:], strict=True):
+                out[a_idx] = hi_anchors[a_idx]
+                out[c_idx] = hi_anchors[c_idx]
+                if c_idx - a_idx > 1:
+                    raw_gap = block[c_idx] - block[a_idx]
+                    cal_gap = hi_anchors[c_idx] - hi_anchors[a_idx]
+                    for m in range(a_idx + 1, c_idx):
+                        frac = np.where(
+                            raw_gap > 1e-12,
+                            np.clip(
+                                (block[m] - block[a_idx]) / np.maximum(raw_gap, 1e-12), 0.0, 1.0
+                            ),
+                            (m - a_idx) / float(c_idx - a_idx),
+                        )
+                        out[m] = hi_anchors[a_idx] + frac * cal_gap
+            top_idx = hi_keys[-1]
+            if top_idx < n_q - 1:
+                raw_top = block[top_idx] - med
+                scale_hi = np.where(
+                    raw_top > 1e-12,
+                    (hi_anchors[top_idx] - med) / np.maximum(raw_top, 1e-12),
+                    1.0,
+                )
+                for m in range(top_idx + 1, n_q):
+                    out[m] = hi_anchors[top_idx] + np.maximum(scale_hi, 0.0) * np.maximum(
+                        block[m] - block[top_idx], 0.0
+                    )
+            out[idx_med:] = np.maximum.accumulate(out[idx_med:], axis=0)
+
+        lo_keys = sorted(lo_anchors, reverse=True)
+        if len(lo_keys) >= 2:
+            for c_idx, a_idx in zip(lo_keys[:-1], lo_keys[1:], strict=True):
+                out[c_idx] = lo_anchors[c_idx]
+                out[a_idx] = lo_anchors[a_idx]
+                if c_idx - a_idx > 1:
+                    raw_gap = block[c_idx] - block[a_idx]
+                    cal_gap = lo_anchors[c_idx] - lo_anchors[a_idx]
+                    for m in range(a_idx + 1, c_idx):
+                        frac = np.where(
+                            raw_gap > 1e-12,
+                            np.clip(
+                                (block[m] - block[a_idx]) / np.maximum(raw_gap, 1e-12), 0.0, 1.0
+                            ),
+                            (m - a_idx) / float(c_idx - a_idx),
+                        )
+                        out[m] = lo_anchors[a_idx] + frac * cal_gap
+            bot_idx = lo_keys[-1]
+            if bot_idx > 0:
+                raw_bot = med - block[bot_idx]
+                scale_lo = np.where(
+                    raw_bot > 1e-12,
+                    (med - lo_anchors[bot_idx]) / np.maximum(raw_bot, 1e-12),
+                    1.0,
+                )
+                for m in range(bot_idx - 1, -1, -1):
+                    out[m] = lo_anchors[bot_idx] - np.maximum(scale_lo, 0.0) * np.maximum(
+                        block[bot_idx] - block[m], 0.0
+                    )
+            out[: idx_med + 1] = np.minimum.accumulate(out[: idx_med + 1][::-1], axis=0)[::-1]
+
+        # Preserve exact calibrated thresholds on requested band indices when separate tails
+        # cross the median on skewed distributions.
+        for bi, b in enumerate(self.levels):
+            i_hi = int(q_index(b))
+            i_lo = int(q_index(_round_q(1.0 - b)))
+            if self.threshold_lower is not None:
+                v_hi = med + span * self.threshold[bi]
+                v_lo = med - span * self._lower(bi)
+                out[i_hi] = np.maximum(v_hi, v_lo)
+                out[i_lo] = np.minimum(v_lo, v_hi)
         return out
 
 

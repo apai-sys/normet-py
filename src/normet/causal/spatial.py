@@ -153,12 +153,29 @@ def spatial_summary(
 
     rad = np.deg2rad(placed["bearing_deg"].to_numpy(dtype=float))
     d = placed["distance_km"].to_numpy(dtype=float)
-    east, north = float(np.mean(d * np.sin(rad))), float(np.mean(d * np.cos(rad)))
+    east_vec, north_vec = d * np.sin(rad), d * np.cos(rad)
+    pool_east, pool_north = float(np.mean(east_vec)), float(np.mean(north_vec))
+    pool_offset_km = float(np.hypot(pool_east, pool_north))
+    pool_bearing_deg = float(
+        np.degrees((np.arctan2(pool_east, pool_north) + 2.0 * np.pi) % (2.0 * np.pi))
+    )
+
+    east, north = pool_east, pool_north
+    if "weight" in placed.columns:
+        w_abs = np.abs(
+            pd.to_numeric(placed["weight"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        )
+        w_sum = float(np.sum(w_abs))
+        if np.isfinite(w_sum) and w_sum > 1e-12:
+            w_norm = w_abs / w_sum
+            east = float(np.sum(w_norm * east_vec))
+            north = float(np.sum(w_norm * north_vec))
+
     counts = placed["sector"].value_counts()
     sectors = sorted(
         counts.index, key=lambda s: float(placed.loc[placed["sector"] == s, "bearing_deg"].min())
     )
-    return {
+    out: dict[str, Any] = {
         "centroid_offset_km": float(np.hypot(east, north)),
         "centroid_bearing_deg": float(
             np.degrees((np.arctan2(east, north) + 2.0 * np.pi) % (2.0 * np.pi))
@@ -168,6 +185,10 @@ def spatial_summary(
         "n_donors_placed": n_placed,
         "n_donors_missing": n_missing,
     }
+    if "weight" in placed.columns:
+        out["pool_centroid_offset_km"] = pool_offset_km
+        out["pool_centroid_bearing_deg"] = pool_bearing_deg
+    return out
 
 
 def screen_donors(

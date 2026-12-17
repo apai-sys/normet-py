@@ -307,7 +307,7 @@ enum ScoreText {
         case "bias_pct": language.text("Bias", "偏差")
         case "event_recovery_pct": language.text("Event recovery", "事件恢复")
         case "absorption_pct": language.text("Absorption", "吸收")
-        case "wrf_linear": language.text("Weather removed", "天气去除")
+        case "mrf_linear": language.text("Weather removed", "天气去除")
         case "pearson_r": language.text("Correlation with the truth", "与真值的相关")
         case "cf_r2": language.text("R² against the counterfactual", "对反事实的 R²")
         case "factual_copy_r2": language.text("R² of copying the record", "直接复制记录的 R²")
@@ -318,7 +318,7 @@ enum ScoreText {
 
     static func value(_ name: String, _ value: Double) -> String {
         guard value.isFinite else { return "—" }
-        if name == "wrf_linear" { return String(format: "%.1f %%", value * 100) }
+        if name == "mrf_linear" { return String(format: "%.1f %%", value * 100) }
         if name.hasSuffix("_pct") { return String(format: "%.1f %%", value) }
         if name == "pearson_r" || name.hasSuffix("_r2") { return String(format: "%.3f", value) }
         return String(format: "%.4g", value)

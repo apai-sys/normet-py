@@ -48,9 +48,14 @@ def run_scm(
         raise ValueError("No donors available after excluding the treated unit.")
 
     try:
-        cutoff_str = pd.to_datetime(cutoff_date).strftime("%Y-%m-%d")
+        cutoff_ts = pd.to_datetime(cutoff_date)
     except Exception as e:
         raise ValueError("`cutoff_date` must be parseable to a date.") from e
+    cutoff_str = (
+        cutoff_ts.strftime("%Y-%m-%d")
+        if cutoff_ts == cutoff_ts.normalize()
+        else cutoff_ts.isoformat()
+    )
 
     common: dict[str, Any] = {
         "df": df,
@@ -130,8 +135,6 @@ def run_scm(
                 "scm_backend='jepa' needs met_cols: the meteorological columns its donor ranking and deweathering read."
             )
         met_names = [str(c) for c in met_cols]
-        if not met_names:
-            raise ValueError("scm_backend='jepa' needs at least one met column.")
         absent = [c for c in met_names if c not in df.columns]
         if absent:
             raise ValueError(f"met_cols not in df: {absent}")

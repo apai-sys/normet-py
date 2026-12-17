@@ -53,23 +53,37 @@ needs_chronos = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="session")
-def loaded_pipeline(chronos2_pipeline):
-    """The session-shared checkpoint, plus its native quantile levels."""
-    return chronos2_pipeline, np.asarray(chronos2_pipeline.quantiles, dtype=float)
+def loaded_pipeline(chronos3_pipeline):
+    """The session-shared default (Chronos-3-small) checkpoint and its native quantiles."""
+    return chronos3_pipeline, np.asarray(chronos3_pipeline.quantiles, dtype=float)
 
 
 @pytest.fixture
 def make_estimator(loaded_pipeline, chronos_device):
-    """Build estimators that reuse the session-loaded pipeline."""
+    """Build estimators that reuse the session-loaded default (Chronos-3-small) pipeline."""
     pipeline, quantiles = loaded_pipeline
 
-    def _factory(**kwargs) -> Chronos2Estimator:
+    def _factory(**kwargs) -> ChronosEstimator:
         kwargs.setdefault("device", chronos_device)
-        # The session fixture is the Chronos-2 checkpoint, so the estimator
-        # must name it too or finetune() would load a different one.
-        kwargs.setdefault("model_name", "amazon/chronos-2")
-        est = Chronos2Estimator(**kwargs)
+        kwargs.setdefault("model_name", DEFAULT_MODEL)
+        est = ChronosEstimator(**kwargs)
         est._pipeline = pipeline
+        est._quantiles = quantiles
+        return est
+
+    return _factory
+
+
+@pytest.fixture
+def make_finetune_estimator(chronos2_pipeline, chronos_device):
+    """Build fine-tuning estimators wired to ``FINETUNE_MODEL`` (``amazon/chronos-2``)."""
+    quantiles = np.asarray(chronos2_pipeline.quantiles, dtype=float)
+
+    def _factory(**kwargs) -> ChronosEstimator:
+        kwargs.setdefault("device", chronos_device)
+        kwargs.setdefault("model_name", FINETUNE_MODEL)
+        est = ChronosEstimator(**kwargs)
+        est._pipeline = chronos2_pipeline
         est._quantiles = quantiles
         return est
 
@@ -95,9 +109,9 @@ def met_frame() -> pd.DataFrame:
 def test_rejects_chronos_one_checkpoints():
     """Chronos-1/Bolt silently drop covariates, so they must not be selectable."""
     with pytest.raises(ValueError, match="does not accept covariates"):
-        Chronos2Estimator(model_name="amazon/chronos-t5-base")
+        ChronosEstimator(model_name="amazon/chronos-t5-base")
     with pytest.raises(ValueError, match="does not accept covariates"):
-        Chronos2Estimator(model_name="amazon/chronos-bolt-small")
+        ChronosEstimator(model_name="amazon/chronos-bolt-small")
 
 
 def test_default_model_is_chronos_three_small():
@@ -261,9 +275,9 @@ def test_pipeline_for_finetune_refuses_a_chronos3_checkpoint(monkeypatch):
 
 def test_batch_size_cannot_be_zero():
     """A zero or negative batch would make the chunking loop skip every draw."""
-    assert Chronos2Estimator(batch_size=0).batch_size == 1
-    assert Chronos2Estimator(batch_size=-4).batch_size == 1
-    assert Chronos2Estimator().batch_size == 32
+    assert ChronosEstimator(batch_size=0).batch_size == 1
+    assert ChronosEstimator(batch_size=-4).batch_size == 1
+    assert ChronosEstimator().batch_size == 32
 
 
 def test_calendar_covariates_are_cyclical(met_frame):
@@ -281,7 +295,7 @@ def test_calendar_covariates_require_datetime_index():
 
 
 def test_covariate_resolution_picks_up_met_and_calendar(met_frame):
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     cols = est._resolve_covariates(met_frame, "value")
     assert "ws" in cols and "blh" in cols
     assert "hour_sin" in cols
@@ -289,13 +303,13 @@ def test_covariate_resolution_picks_up_met_and_calendar(met_frame):
 
 
 def test_explicit_covariates_are_validated(met_frame):
-    est = Chronos2Estimator(met_covariates=["ws", "not_a_column"])
+    est = ChronosEstimator(met_covariates=["ws", "not_a_column"])
     with pytest.raises(KeyError, match="not_a_column"):
         est._resolve_covariates(met_frame, "value")
 
 
 def test_fit_records_metadata_without_training(met_frame):
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     out = est.fit(met_frame[["ws", "blh"]], met_frame["value"])
     assert out is est
     assert est.target_col == "value"
@@ -303,13 +317,13 @@ def test_fit_records_metadata_without_training(met_frame):
 
 
 def test_counterfactual_rejects_insufficient_history(met_frame):
-    est = Chronos2Estimator(context_length=2048)
+    est = ChronosEstimator(context_length=2048)
     with pytest.raises(ValueError, match="pre-intervention hours"):
         est.counterfactual(met_frame, "value", "2020-01-05", validation_hours=720)
 
 
 def test_counterfactual_rejects_empty_post_window(met_frame):
-    est = Chronos2Estimator(context_length=64)
+    est = ChronosEstimator(context_length=64)
     with pytest.raises(ValueError, match="no post-intervention data"):
         est.counterfactual(met_frame, "value", met_frame.index[-1] + pd.Timedelta("1h"))
 
@@ -461,7 +475,7 @@ def test_empty_context_is_refused_not_silently_projected(met_frame):
     where a record gap across the window produced a business-as-usual level of
     0.25 ug/m3 against 26 ug/m3 observed, i.e. an apparent +10,000% effect.
     """
-    est = Chronos2Estimator(context_length=512, prediction_length=48)
+    est = ChronosEstimator(context_length=512, prediction_length=48)
     blank = met_frame.copy()
     blank.loc[blank.index[:1500], "value"] = np.nan
     with pytest.raises(InsufficientContextError, match="finite"):
@@ -470,7 +484,7 @@ def test_empty_context_is_refused_not_silently_projected(met_frame):
 
 def test_partial_context_is_allowed(met_frame):
     """Ordinary gappy records must still project; only near-empty ones are refused."""
-    est = Chronos2Estimator(context_length=512, prediction_length=48, min_context_coverage=0.25)
+    est = ChronosEstimator(context_length=512, prediction_length=48, min_context_coverage=0.25)
     gappy = met_frame.copy()
     gappy.loc[gappy.index[600:900], "value"] = np.nan  # ~60% of a 512 h context intact
     est._check_context(gappy["value"].to_numpy()[488:1000])
@@ -486,8 +500,8 @@ def test_partial_context_is_allowed(met_frame):
 GAP_L, GAP_STEP = 48, 24
 
 
-def _stub_estimator() -> Chronos2Estimator:
-    est = Chronos2Estimator(context_length=GAP_L, prediction_length=GAP_STEP, device="cpu")
+def _stub_estimator() -> ChronosEstimator:
+    est = ChronosEstimator(context_length=GAP_L, prediction_length=GAP_STEP, device="cpu")
     est._pipeline = object()
     est._quantiles = np.array([0.1, 0.5, 0.9])
 
@@ -574,7 +588,7 @@ class _RecordingStub:
     differ only through the redrawn weather, and the right skew is known.
     """
 
-    def __init__(self, est: Chronos2Estimator) -> None:
+    def __init__(self, est: ChronosEstimator) -> None:
         self.calls: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] = []
         self.est = est
 
@@ -588,7 +602,7 @@ class _RecordingStub:
         return np.stack(out)
 
 
-def _recording_estimator() -> tuple[Chronos2Estimator, _RecordingStub]:
+def _recording_estimator() -> tuple[ChronosEstimator, _RecordingStub]:
     est = _stub_estimator()
     stub = _RecordingStub(est)
     est._forecast_blocks = stub  # type: ignore[method-assign]
@@ -766,7 +780,7 @@ def test_zero_shot_decomposition_survives_a_long_gap():
         _stub_estimator(),
         target="value",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["ws", "blh"],
         groups={"wind": ["ws"], "mixing": ["blh"]},
         n_samples=2,
@@ -796,7 +810,7 @@ def test_zero_shot_ranking_survives_a_gap_at_the_end_of_the_record():
         _stub_estimator(),
         target="value",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["ws", "blh"],
         n_samples=2,
     )
@@ -876,7 +890,7 @@ def test_irregular_index_is_refused(met_frame):
     shifting every later point against its own calendar covariates. On the UK
     network this raised projected business-as-usual levels by roughly 40%.
     """
-    est = Chronos2Estimator(context_length=512, prediction_length=48)
+    est = ChronosEstimator(context_length=512, prediction_length=48)
     gappy = met_frame.drop(met_frame.index[700:740])
     with pytest.raises(IrregularIndexError, match="not uniformly spaced"):
         est.predict_quantiles(gappy, "value", anchor=gappy.index[1000], horizon=48)
@@ -888,11 +902,11 @@ def test_to_regular_index_restores_the_grid(met_frame):
     assert len(fixed) == len(met_frame)
     assert (fixed.index == met_frame.index).all()
     assert fixed["value"].isna().sum() == 40  # the dropped hours come back as missing
-    Chronos2Estimator()._check_index(fixed.index)  # no longer raises
+    ChronosEstimator()._check_index(fixed.index)  # no longer raises
 
 
 def test_regular_index_passes_unchanged(met_frame):
-    Chronos2Estimator()._check_index(met_frame.index)
+    ChronosEstimator()._check_index(met_frame.index)
 
 
 def test_index_order_and_calendar_spacing_are_checked(met_frame):
@@ -904,7 +918,7 @@ def test_index_order_and_calendar_spacing_are_checked(met_frame):
     uniform in position -- the unit Chronos-2's horizon counts -- though its
     nanosecond steps differ, so it must not be refused as gappy.
     """
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     with pytest.raises(IrregularIndexError, match="not increasing"):
         est._check_index(met_frame.index[::-1])
     monthly = pd.date_range("2020-01-01", periods=48, freq="MS")
@@ -920,7 +934,7 @@ def test_index_order_and_calendar_spacing_are_checked(met_frame):
 
 @pytest.fixture
 def dew_frame() -> pd.DataFrame:
-    """A frame shaped like ``Chronos2Estimator.deweather``'s native output."""
+    """A frame shaped like ``ChronosEstimator.deweather``'s native output."""
     idx = pd.date_range("2020-01-01", periods=48, freq="h")
     base = np.linspace(10.0, 30.0, len(idx))
     return pd.DataFrame(
@@ -1015,7 +1029,7 @@ def test_counterfactual_result_converts_to_normet_schema():
 
 def test_deweather_rejects_unknown_schema_before_loading_weights(met_frame):
     """The guard must fire up front -- deweather is minutes of forward passes."""
-    est = Chronos2Estimator(context_length=64, prediction_length=12)
+    est = ChronosEstimator(context_length=64, prediction_length=12)
     with pytest.raises(ValueError, match="schema must be"):
         est.deweather(met_frame, "value", schema="normett")
     assert est._pipeline is None
@@ -1059,6 +1073,7 @@ def test_resolve_device_prefers_an_accelerator_over_the_cpu(monkeypatch, cuda, m
     elif mps:
         pytest.skip("this torch build has no mps backend to stub")
     assert resolve_device(None) == expected
+    assert resolve_device("auto") == expected
 
 
 @needs_torch
@@ -1073,18 +1088,30 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
     calls: list[str] = []
 
     class _Boom:
+        quantiles = [0.1, 0.5, 0.9]
+
+        def fit(self, *args, **kwargs):
+            return self
+
         @staticmethod
         def from_pretrained(name, device_map):
             calls.append(device_map)
             if device_map != "cpu":
                 raise RuntimeError("no kernel for this dtype")
-            return object()
+            return _Boom()
 
     monkey = pytest.MonkeyPatch()
     monkey.setattr(est_mod, "_import_foundation", lambda: (None, _Boom))
     try:
         pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
         assert landed == "cpu" and pipe is not None
+        assert calls == ["mps", "cpu"]
+
+        calls.clear()
+        monkey.setattr(est_mod, "resolve_device", lambda req=None: "mps")
+        est_auto = est_mod.ChronosEstimator(model_name="amazon/chronos-2", device="auto")
+        est_auto._pipeline_for_finetune("amazon/chronos-2")
+        assert est_auto.device == "cpu"
         assert calls == ["mps", "cpu"]
 
         calls.clear()
@@ -1095,17 +1122,12 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
         monkey.undo()
 
 
-def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
-    """Chronos-3 loads on MPS and fails at the first forward pass, not at load.
-
-    The checkpoint keeps float64 tensors; MPS refuses them when the first
-    tensor is converted inside ``predict``. The loader must notice the pair
-    after loading, so the automatic path falls back instead of deferring the
-    TypeError into a Monte-Carlo run.
-    """
+def test_chronos_on_mps_installs_shims_and_stays_on_mps():
+    """Chronos runs natively on MPS once the 1-D float64 / int64-scatter_reduce shims are installed."""
     import normet.foundation.estimator as est_mod
 
     calls: list[str] = []
+    shim_calls: list[int] = []
 
     class Chronos3Pipeline:
         @staticmethod
@@ -1113,31 +1135,86 @@ def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
             calls.append(device_map)
             return Chronos3Pipeline()
 
-    class Chronos2Pipeline:
-        @staticmethod
-        def from_pretrained(name, device_map):
-            calls.append(device_map)
-            return Chronos2Pipeline()
-
+    orig_shim = est_mod._install_chronos_mps_shims
     monkey = pytest.MonkeyPatch()
     try:
         monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos3Pipeline))
+        monkey.setattr(est_mod, "_install_chronos_mps_shims", lambda: shim_calls.append(1))
+
         pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=True)
-        assert landed == "cpu" and isinstance(pipe, Chronos3Pipeline)
-        assert calls == ["mps", "cpu"]
+        assert landed == "mps" and isinstance(pipe, Chronos3Pipeline)
+        assert calls == ["mps"]
+        assert shim_calls == [1]
 
         calls.clear()
-        with pytest.raises(ValueError, match="float64"):
-            est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        shim_calls.clear()
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        assert landed == "mps" and isinstance(pipe, Chronos3Pipeline)
         assert calls == ["mps"]
-
-        calls.clear()
-        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos2Pipeline))
-        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
-        assert landed == "mps" and isinstance(pipe, Chronos2Pipeline)
-        assert calls == ["mps"]
+        assert shim_calls == [1]
     finally:
         monkey.undo()
+    # Real shim installer is idempotent when chronos is available
+    orig_shim()
+    orig_shim()
+
+
+@needs_chronos
+def test_chronos_mps_shims_match_cpu_semantics():
+    """Verify the four shimmed Chronos helpers match exact CPU outputs on MPS tensors."""
+    import torch
+
+    mps = getattr(torch.backends, "mps", None)
+    if mps is None or not mps.is_available():
+        pytest.skip("MPS device not available on this host")
+    try:
+        import chronos.chronos3.model as cm
+        import chronos.chronos3.text_layers as tl
+        import chronos.chronos3.trend as tr
+    except ImportError:
+        pytest.skip("chronos.chronos3 not installed")
+
+    from normet.foundation.estimator import _install_chronos_mps_shims
+
+    _install_chronos_mps_shims()
+
+    ctx_cpu = torch.tensor(
+        [
+            [float("nan"), 1.0, 2.0, 3.1, 4.0, 5.2, 6.1, 7.0],
+            [5.0, 2.0, 4.0, 1.0, 3.0, 2.5, 4.5, 1.5],
+        ],
+        dtype=torch.float32,
+    )
+    scale_cpu = torch.tensor([[2.0], [1.5]], dtype=torch.float32)
+    csf_cpu = tl.context_scale_features(ctx_cpu, scale_cpu)
+    csf_mps = tl.context_scale_features(ctx_cpu.to("mps"), scale_cpu.to("mps"))
+    assert csf_mps.device.type == "mps"
+    assert torch.allclose(csf_mps.cpu(), csf_cpu, atol=1e-6)
+
+    lin_cpu = tr._linear(ctx_cpu, 0.85)
+    lin_mps = tr._linear(ctx_cpu.to("mps"), 0.85)
+    assert lin_mps.device.type == "mps"
+    assert torch.equal(lin_mps.cpu(), lin_cpu)
+
+    rt_cpu = tr._running_total(ctx_cpu)
+    rt_mps = tr._running_total(ctx_cpu.to("mps"))
+    assert rt_mps.device.type == "mps"
+    assert torch.equal(rt_mps.cpu(), rt_cpu)
+
+    tr_cpu = tr.is_trending(ctx_cpu, 0.85, 4)
+    tr_mps = tr.is_trending(ctx_cpu.to("mps"), 0.85, 4)
+    assert tr_mps.device.type == "mps"
+    assert torch.equal(tr_mps.cpu(), tr_cpu)
+
+    mask_cpu = torch.tensor([[False, True, True], [True, True, True]], dtype=torch.bool)
+    pos_cpu = torch.tensor([[10, 11, 12], [20, 21, 22]], dtype=torch.int64)
+    grp_cpu = torch.tensor([0, 0], dtype=torch.int64)
+    fop_cpu = cm._first_observed_position(mask_cpu, pos_cpu, grp_cpu, False)
+    fop_mps = cm._first_observed_position(
+        mask_cpu.to("mps"), pos_cpu.to("mps"), grp_cpu.to("mps"), False
+    )
+    assert fop_mps.device.type == "mps"
+    assert torch.equal(fop_mps.cpu(), fop_cpu)
 
 
 @needs_chronos
@@ -1176,7 +1253,7 @@ def test_a_lora_adapter_directory_loads_through_the_chronos2_pipeline(tmp_path, 
 
 
 @needs_chronos
-def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipeline):
+def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos3_pipeline, monkeypatch):
     """`do_all` keeps its three-tuple shape but skips the middle step entirely.
 
     The AutoML path is prepare -> train -> normalise. Nothing is fitted here, so
@@ -1184,8 +1261,10 @@ def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipel
     model_config carries the constructor settings the search parameters would
     have carried.
     """
+    import normet.foundation.estimator as est_mod
     from normet import do_all
-    from normet.foundation import Chronos2Estimator
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 900
     rng = np.random.default_rng(3)
@@ -1199,14 +1278,14 @@ def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipel
     out, model, df_prep = do_all(
         df,
         target="PM2.5",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["t2m", "blh"],
         variables_resample=["t2m", "blh"],
         n_samples=2,
         model_config={"context_length": 512, "prediction_length": 48, "device": "cpu"},
     )
 
-    assert isinstance(model, Chronos2Estimator)
+    assert isinstance(model, ChronosEstimator)
     assert model.context_length == 512 and model.device == "cpu"
     # Same schema as normalise, so the existing plot and report paths apply.
     assert {"observed", "normalised"} <= set(out.columns)
@@ -1221,11 +1300,14 @@ def test_do_all_runs_the_zero_shot_path_and_returns_the_estimator(chronos2_pipel
 
 
 @needs_chronos
-def test_do_all_zero_shot_log_transform_back_transforms(chronos2_pipeline):
+def test_do_all_zero_shot_log_transform_back_transforms(chronos3_pipeline, monkeypatch):
     """The chronos branch honours log_transform: the de-weathering runs on the
     log1p scale and the result comes back through expm1, so the observed
     column is exactly the input target and nothing is negative."""
+    import normet.foundation.estimator as est_mod
     from normet import do_all
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 900
     rng = np.random.default_rng(3)
@@ -1239,7 +1321,7 @@ def test_do_all_zero_shot_log_transform_back_transforms(chronos2_pipeline):
     out, _, df_prep = do_all(
         df,
         target="PM2.5",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["t2m", "blh"],
         variables_resample=["t2m", "blh"],
         n_samples=2,
@@ -1255,8 +1337,7 @@ def test_do_all_zero_shot_log_transform_back_transforms(chronos2_pipeline):
     assert out["normalised"].notna().all()  # the backcast head comes back through expm1 too
 
 
-@needs_chronos
-def test_do_all_zero_shot_defaults_to_a_sane_sample_count(chronos2_pipeline):
+def test_do_all_zero_shot_defaults_to_a_sane_sample_count():
     """300 Monte-Carlo samples is a tree-ensemble budget, not a transformer one.
 
     Each sample here is a full forward pass, so carrying the AutoML default
@@ -1291,7 +1372,7 @@ def test_do_all_zero_shot_needs_meteorological_covariates():
         {"date": pd.date_range("2024-01-01", periods=48, freq="h"), "PM2.5": range(48)}
     )
     with pytest.raises(ValueError, match="meteorological covariates"):
-        do_all(df, target="PM2.5", backend="chronos-2", covariates=[])
+        do_all(df, target="PM2.5", backend="chronos", covariates=[])
 
 
 def test_do_all_zero_shot_allows_the_meteorology_via_variables_resample(monkeypatch):
@@ -1325,7 +1406,7 @@ def test_do_all_zero_shot_allows_the_meteorology_via_variables_resample(monkeypa
     do_all(
         df,
         target="PM2.5",
-        backend="chronos-2",
+        backend="chronos",
         variables_resample=["t2m", "blh"],
         n_samples=2,
     )
@@ -1334,7 +1415,9 @@ def test_do_all_zero_shot_allows_the_meteorology_via_variables_resample(monkeypa
 
 
 @needs_chronos
-def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(chronos2_pipeline):
+def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(
+    chronos3_pipeline, monkeypatch
+):
     """A variables_resample-only call must still carry the weather into the frame.
 
     prepare keeps exactly the columns its covariates list names, so a call that
@@ -1342,7 +1425,10 @@ def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(chronos2_p
     de-weathering a frame with no weather in it; the prepared frame must carry
     the resampled columns for the condition to mean anything.
     """
+    import normet.foundation.estimator as est_mod
     from normet import do_all
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 900
     rng = np.random.default_rng(3)
@@ -1356,7 +1442,7 @@ def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(chronos2_p
     out, model, df_prep = do_all(
         df,
         target="PM2.5",
-        backend="chronos-2",
+        backend="chronos",
         variables_resample=["t2m", "blh"],
         n_samples=2,
         model_config={"context_length": 512, "prediction_length": 48, "device": "cpu"},
@@ -1369,13 +1455,16 @@ def test_do_all_zero_shot_keeps_the_meteorology_in_the_prepared_frame(chronos2_p
 
 
 @needs_chronos
-def test_embed_multisite_returns_one_vector_per_site(chronos2_pipeline):
+def test_embed_multisite_returns_one_vector_per_site(chronos3_pipeline, monkeypatch):
     """The long-to-wide pivot is what connects multi-site frames to the embedder.
 
     Site keys must come back as the caller's own values, not stringified, so the
     result joins against their frame directly.
     """
+    import normet.foundation.chronos as chr_mod
     from normet import embed_multisite
+
+    monkeypatch.setattr(chr_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 400
     rng = np.random.default_rng(11)
@@ -1402,7 +1491,7 @@ def test_embed_multisite_returns_one_vector_per_site(chronos2_pipeline):
 
 
 @needs_chronos
-def test_zero_shot_meteorology_decomposition_adds_up(chronos2_pipeline):
+def test_zero_shot_meteorology_decomposition_adds_up(chronos3_pipeline, monkeypatch):
     """Nested de-weathering, one feature fixed at a time -- same shape as decom_met.
 
     The identity that matters is that the pieces reconstruct the whole: observed
@@ -1410,7 +1499,10 @@ def test_zero_shot_meteorology_decomposition_adds_up(chronos2_pipeline):
     per-feature contributions is met_noise. If the successive differences were
     misaligned this would not close.
     """
+    import normet.foundation.estimator as est_mod
     from normet import decompose
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 800
     rng = np.random.default_rng(5)
@@ -1425,7 +1517,7 @@ def test_zero_shot_meteorology_decomposition_adds_up(chronos2_pipeline):
         df,
         target="PM2.5",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["t2m", "blh"],
         n_samples=2,
         model_config={"context_length": 256, "prediction_length": 48, "device": "cpu"},
@@ -1447,15 +1539,18 @@ def test_zero_shot_meteorology_decomposition_adds_up(chronos2_pipeline):
 
 
 @needs_chronos
-def test_zero_shot_decomposition_honours_an_explicit_variable_order(chronos2_pipeline):
+def test_zero_shot_decomposition_honours_an_explicit_variable_order(chronos3_pipeline, monkeypatch):
     """Without fitted importances the order comes from covariate sensitivity.
 
     That is a measurement, so it can move between runs; variable_order pins it
     for results that stay comparable. A wrong set must be rejected rather than
     silently partially applied.
     """
+    import normet.foundation.estimator as est_mod
     from normet import decompose
     from normet.core.exceptions import ConfigError
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 700
     rng = np.random.default_rng(6)
@@ -1469,7 +1564,7 @@ def test_zero_shot_decomposition_honours_an_explicit_variable_order(chronos2_pip
     common = dict(
         target="PM2.5",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["t2m", "blh"],
         n_samples=2,
         model_config={"context_length": 256, "prediction_length": 48, "device": "cpu"},
@@ -1482,14 +1577,17 @@ def test_zero_shot_decomposition_honours_an_explicit_variable_order(chronos2_pip
 
 
 @needs_chronos
-def test_zero_shot_decomposition_takes_groups_and_shapley(chronos2_pipeline):
+def test_zero_shot_decomposition_takes_groups_and_shapley(chronos3_pipeline, monkeypatch):
     """The zero-shot path shares decom_met's attribution machinery.
 
     Shapley over two features and Shapley over two one-feature groups evaluate
     the same four coalitions with the same seed, so they must agree exactly; and
     the Shapley split must still add up to the prediction minus emi_total.
     """
+    import normet.foundation.estimator as est_mod
     from normet import decompose
+
+    monkeypatch.setattr(est_mod, "_load_pipeline_on", lambda *a: (chronos3_pipeline, "cpu"))
 
     n = 700
     rng = np.random.default_rng(8)
@@ -1503,7 +1601,7 @@ def test_zero_shot_decomposition_takes_groups_and_shapley(chronos2_pipeline):
     common = dict(
         target="PM2.5",
         method="meteorology",
-        backend="chronos-2",
+        backend="chronos",
         covariates=["t2m", "blh"],
         n_samples=2,
         model_config={"context_length": 256, "prediction_length": 48, "device": "cpu"},
@@ -1556,7 +1654,7 @@ def test_is_categorical_splits_on_pandas_numeric(categorical_frame):
 
 def test_categorical_covariate_survives_resolution(categorical_frame):
     """A string column used to be dropped by the numeric-dtype filter."""
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     cols = est._resolve_covariates(categorical_frame, "value")
     assert "regime" in cols
     assert "ws" in cols
@@ -1564,7 +1662,7 @@ def test_categorical_covariate_survives_resolution(categorical_frame):
 
 def test_categorical_reaches_the_input_dict_unconverted(categorical_frame):
     """Numerics are float32; categoricals stay object so upstream reads them as categories."""
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     past = categorical_frame.iloc[:100]
     future = categorical_frame.iloc[100:124]
     item = est._make_input(past["value"].to_numpy(), past, future, ["ws", "regime"])
@@ -1579,7 +1677,7 @@ def test_categorical_missing_values_are_not_imputed(categorical_frame):
     """NaN gets its own category upstream, so filling it here would invent a level."""
     frame = categorical_frame.copy()
     frame.loc[frame.index[:10], "regime"] = np.nan
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     past = frame.iloc[:100]
     item = est._make_input(past["value"].to_numpy(), past, frame.iloc[100:124], ["regime"])
 
@@ -1652,7 +1750,7 @@ def site_frames(two_species_frame) -> dict[str, pd.DataFrame]:
 
 def test_multivariate_refuses_a_single_target(two_species_frame):
     """One variate is not a joint task; the univariate method is the honest route."""
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     with pytest.raises(ValueError, match="at least two targets"):
         est.predict_quantiles_multivariate(
             two_species_frame, ["no2"], anchor=two_species_frame.index[1000]
@@ -1660,7 +1758,7 @@ def test_multivariate_refuses_a_single_target(two_species_frame):
 
 
 def test_multivariate_refuses_an_absent_target(two_species_frame):
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     with pytest.raises(KeyError, match="target columns absent"):
         est.predict_quantiles_multivariate(
             two_species_frame, ["no2", "pm25"], anchor=two_species_frame.index[1000]
@@ -1669,19 +1767,19 @@ def test_multivariate_refuses_an_absent_target(two_species_frame):
 
 def test_multivariate_excludes_every_target_from_the_covariates(two_species_frame):
     """A target must not also be fed in as a covariate of itself."""
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     cols = est._resolve_covariates(two_species_frame, ["no2", "nox"])
     assert cols == ["ws"]
 
 
 def test_multisite_refuses_empty_input():
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     with pytest.raises(ValueError, match="nothing to forecast"):
         est.predict_quantiles_multisite({}, "no2", anchor="2020-01-01")
 
 
 def test_multisite_refuses_a_site_without_the_target(site_frames):
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     frames = dict(site_frames)
     frames["broken"] = frames["urban"].drop(columns=["no2"])
     with pytest.raises(KeyError, match="has no column"):
@@ -1692,7 +1790,7 @@ def test_multisite_refuses_a_site_without_the_target(site_frames):
 
 def test_multisite_refuses_a_site_missing_a_covariate(site_frames):
     """The batch shares one covariate schema, so a ragged site is an error, not a gap."""
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     frames = dict(site_frames)
     frames["broken"] = frames["urban"].drop(columns=["ws"])
     with pytest.raises(KeyError, match="missing covariates"):
@@ -1795,7 +1893,7 @@ def test_fit_still_trains_nothing(met_frame):
     ``do_all`` calls ``fit`` as a matter of course. If that ever started
     optimising, a routine call would silently become a GPU job.
     """
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     same = est.fit(met_frame[["ws", "blh"]], met_frame["value"])
     assert same is est
     assert est._pipeline is None
@@ -1804,13 +1902,13 @@ def test_fit_still_trains_nothing(met_frame):
 
 
 def test_finetune_rejects_an_unknown_mode(met_frame):
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     with pytest.raises(ValueError, match="mode must be"):
         est.finetune(met_frame, "value", mode="adapter")
 
 
 def test_finetune_rejects_an_absent_target(met_frame):
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     with pytest.raises(KeyError, match="target column absent"):
         est.finetune(met_frame, "pm25", mode="full")
 
@@ -1823,7 +1921,7 @@ def test_lora_refuses_rather_than_falling_back_to_full(met_frame):
     trained adapters; treating them as interchangeable hides both the cost and
     the overfitting risk.
     """
-    est = Chronos2Estimator()
+    est = ChronosEstimator()
     with pytest.raises(ImportError, match="requires peft"):
         est.finetune(met_frame, "value", mode="lora")
 
@@ -1836,7 +1934,7 @@ def test_training_inputs_keep_covariates_known_into_the_future(met_frame):
     problem normet never poses -- de-weathering exists precisely because the
     weather over the counterfactual window is available.
     """
-    est = Chronos2Estimator(context_length=256, use_calendar=False)
+    est = ChronosEstimator(context_length=256, use_calendar=False)
     prepared = est._training_inputs(met_frame, "value", ["ws", "blh"], horizon=24)
 
     assert len(prepared) == 1
@@ -1849,7 +1947,7 @@ def test_training_inputs_keep_covariates_known_into_the_future(met_frame):
 
 @needs_chronos
 def test_training_inputs_accept_a_categorical_covariate(categorical_frame):
-    est = Chronos2Estimator(use_calendar=False)
+    est = ChronosEstimator(use_calendar=False)
     prepared = est._training_inputs(categorical_frame, "value", ["ws", "regime"], horizon=12)
     assert prepared[0]["n_covariates"] == 2
     assert np.isfinite(prepared[0]["context"].numpy()).any()
@@ -1858,7 +1956,7 @@ def test_training_inputs_accept_a_categorical_covariate(categorical_frame):
 @needs_chronos
 @pytest.mark.slow
 def test_full_finetune_returns_a_new_estimator_on_tuned_weights(
-    make_estimator, met_frame, tmp_path
+    make_finetune_estimator, met_frame, tmp_path
 ):
     """Two optimiser steps: enough to prove the path, not to claim an improvement.
 
@@ -1866,7 +1964,7 @@ def test_full_finetune_returns_a_new_estimator_on_tuned_weights(
     original keeps its pretrained pipeline, and the tuned one still forecasts.
     Whether fine-tuning helps is a question about data, not about this wiring.
     """
-    est = make_estimator(context_length=256, prediction_length=24, use_calendar=False)
+    est = make_finetune_estimator(context_length=256, prediction_length=24, use_calendar=False)
     before = est._pipeline
 
     tuned = est.finetune(
@@ -1913,8 +2011,8 @@ CF_SIGMA = 2.0
 CF_HONEST_S = 1.602 * CF_SIGMA
 
 
-def _cf_estimator(s: float) -> Chronos2Estimator:
-    est = Chronos2Estimator(context_length=96, prediction_length=48, device="cpu")
+def _cf_estimator(s: float) -> ChronosEstimator:
+    est = ChronosEstimator(context_length=96, prediction_length=48, device="cpu")
     est._pipeline = object()
     est._quantiles = np.asarray(CF_LEVELS)
 

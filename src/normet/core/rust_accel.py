@@ -81,6 +81,7 @@ class CompiledTreeEnsemble:
     #: rather than owned by the model (FLAML / scikit-learn LightGBM wrappers):
     #: :meth:`prepare_matrix` then checks a probe of rows against it on every call.
     reference_predict: Any = None
+    sklearn_float32: bool = False
 
     def prepare_matrix(self, frame: pd.DataFrame) -> np.ndarray | None:
         """Extract contiguous float64 matrix matching the model's exact feature order & encoding."""
@@ -100,11 +101,25 @@ class CompiledTreeEnsemble:
             arr = frame[cols].to_numpy(dtype=np.float64, copy=True)
         except (TypeError, ValueError):
             return None
+        if self.sklearn_float32:
+            try:
+                return self.kernel_input(arr)
+            except ValueError:
+                return None
         if self.native_nan:
             arr[np.isinf(arr)] = np.nan
         else:
             arr[~np.isfinite(arr)] = 0.0
         return np.ascontiguousarray(arr, dtype=np.float64)
+
+    def kernel_input(self, values: np.ndarray) -> np.ndarray:
+        """Mirror sklearn input rounding even for directly supplied arrays or PDP grids."""
+        if self.sklearn_float32:
+            with np.errstate(over="ignore"):
+                values = np.asarray(values, dtype=np.float32)
+            if np.isinf(values).any() or (not self.native_nan and np.isnan(values).any()):
+                raise ValueError("Unsupported non-finite forest input")
+        return np.ascontiguousarray(values, dtype=np.float64)
 
     def _encoding_verified(self, frame: pd.DataFrame, arr: np.ndarray) -> bool:
         """Probe rows predict bit for bit as ``reference_predict`` does (``True`` if unset)."""
@@ -131,10 +146,16 @@ class CompiledTreeEnsemble:
             ),
             dtype=float,
         )
+        probe_df = frame.iloc[probe]
         try:
-            want = np.asarray(self.reference_predict(frame.iloc[probe]), dtype=float).reshape(-1)
+            want = np.asarray(self.reference_predict(probe_df), dtype=float).reshape(-1)
         except Exception:
-            return False
+            try:
+                want = np.asarray(
+                    self.reference_predict(probe_df[list(self.feature_names)]), dtype=float
+                ).reshape(-1)
+            except Exception:
+                return False
         return bool(np.array_equal(got, want))
 
 
@@ -326,6 +347,9 @@ def _extract_sklearn_forest(
         cl = t.children_left
         cr = t.children_right
         feat = t.feature
+        if t.n_outputs != 1:
+            return None
+        missing_left = getattr(t, "missing_go_to_left", None)
         thr = t.threshold
         val = t.value.reshape(n_nodes, -1)[:, 0]
         for i in range(n_nodes):
@@ -341,7 +365,7 @@ def _extract_sklearn_forest(
                 right.append(off + int(cr[i]))
                 feature.append(int(feat[i]))
                 threshold.append(float(thr[i]))
-                default_left.append(1)
+                default_left.append(int(missing_left[i]) if missing_left is not None else 0)
                 value.append(0.0)
         ends.append(len(left))
 
@@ -357,7 +381,8 @@ def _extract_sklearn_forest(
         tree_ends=np.asarray(ends, dtype=np.int64),
         base_offset=float(base_offset),
         feature_names=tuple(str(c) for c in feature_names),
-        native_nan=False,
+        native_nan=all(hasattr(e.tree_, "missing_go_to_left") for e in flat_trees),
+        sklearn_float32=True,
     )
 
 
@@ -438,6 +463,15 @@ def rust_exact_normalise(
     rs = load_rust()
     if rs is None:
         return None
+    if pool_weights is not None:
+        w = np.asarray(pool_weights, dtype=float)
+        if (
+            w.shape != (len(w_pool),)
+            or not np.isfinite(w).all()
+            or (w < 0).any()
+            or not np.isclose(w.sum(), 1.0, rtol=0.0, atol=1e-10)
+        ):
+            raise ValueError("pool_weights must be finite, nonnegative and sum to one")
     return np.asarray(
         rs.exact_tree_normalise(
             ens.left,
@@ -450,8 +484,8 @@ def rust_exact_normalise(
             ens.tree_roots,
             ens.tree_ends,
             ens.base_offset,
-            np.ascontiguousarray(x_fixed, dtype=np.float64),
-            np.ascontiguousarray(w_pool, dtype=np.float64),
+            ens.kernel_input(x_fixed),
+            ens.kernel_input(w_pool),
             np.ascontiguousarray(is_resampled, dtype=np.uint8),
             None if pool_weights is None else np.ascontiguousarray(pool_weights, dtype=np.float64),
         ),
@@ -480,8 +514,8 @@ def rust_exact_normalise_multi(
             ens.tree_roots,
             ens.tree_ends,
             ens.base_offset,
-            np.ascontiguousarray(x_fixed, dtype=np.float64),
-            np.ascontiguousarray(w_pool, dtype=np.float64),
+            ens.kernel_input(x_fixed),
+            ens.kernel_input(w_pool),
             np.ascontiguousarray(masks, dtype=np.uint8),
         ),
         dtype=np.float64,
@@ -512,8 +546,8 @@ def rust_exact_rolling(
             ens.tree_roots,
             ens.tree_ends,
             ens.base_offset,
-            np.ascontiguousarray(x_fixed, dtype=np.float64),
-            np.ascontiguousarray(w_pool, dtype=np.float64),
+            ens.kernel_input(x_fixed),
+            ens.kernel_input(w_pool),
             np.ascontiguousarray(is_resampled, dtype=np.uint8),
             np.ascontiguousarray(win_starts, dtype=np.int64),
             np.ascontiguousarray(win_ends, dtype=np.int64),
@@ -545,9 +579,9 @@ def rust_exact_pdp_one(
         ens.tree_roots,
         ens.tree_ends,
         ens.base_offset,
-        np.ascontiguousarray(x_data, dtype=np.float64),
+        ens.kernel_input(x_data),
         int(var_idx),
-        np.ascontiguousarray(grid, dtype=np.float64),
+        ens.kernel_input(grid),
         int(back_transform_mode),
         float(smearing_factor),
     )
@@ -577,8 +611,8 @@ def rust_batch_predict_resampled(
         ens.tree_roots,
         ens.tree_ends,
         ens.base_offset,
-        np.ascontiguousarray(x_fixed, dtype=np.float64),
-        np.ascontiguousarray(w_pool, dtype=np.float64),
+        ens.kernel_input(x_fixed),
+        ens.kernel_input(w_pool),
         np.ascontiguousarray(is_resampled, dtype=np.uint8),
         np.ascontiguousarray(sample_indices, dtype=np.int64),
         int(back_transform_mode),

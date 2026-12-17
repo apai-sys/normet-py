@@ -122,9 +122,9 @@ def test_pdp_workers_do_not_each_open_a_predictor_pool(
     assert calls and all(c == {"num_threads": 1} for c in calls)
 
 
-def test_pdp_dispatches_to_chronos2_estimator():
-    """pdp() routes Chronos2Estimator models through chronos_pdp for date-column & indexed frames."""
-    from normet.foundation import Chronos2Estimator
+def test_pdp_dispatches_to_chronos_estimator():
+    """pdp() routes ChronosEstimator models through chronos_pdp for date-column & indexed frames."""
+    from normet.foundation import ChronosEstimator
 
     levels = [0.1, 0.5, 0.9]
 
@@ -139,7 +139,7 @@ def test_pdp_dispatches_to_chronos2_estimator():
                 out.append(np.stack([med - 1.0, med, med + 1.0])[None, ...])
             return out
 
-    est = Chronos2Estimator(context_length=24, prediction_length=8, device="cpu")
+    est = ChronosEstimator(context_length=24, prediction_length=8, device="cpu")
     est._pipeline = _FakePipe()
     est._quantiles = np.asarray(levels, dtype=float)
 

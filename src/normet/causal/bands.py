@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -160,12 +161,43 @@ def effect_bands_time(
         raise RuntimeError("Failed to assemble placebo matrix with the requested horizon.")
     idx_k = pd.RangeIndex(start=0, stop=K, step=1, name="event_time")
     out = pd.DataFrame(index=idx_k)
+
+    eff_k: np.ndarray | None = None
+    df_true = placebo_time_out.get("treated")
+    if isinstance(df_true, pd.DataFrame) and "effect" in df_true.columns and not df_true.empty:
+        cut_raw = placebo_time_out.get("cutoff_date") or df_true.attrs.get("cutoff_date")
+        if cut_raw is not None:
+            post_s = df_true.loc[df_true.index >= pd.to_datetime(cut_raw), "effect"]
+        else:
+            plc_max_ts = [
+                df_eff.index.max()
+                for df_eff in plc_dict.values()
+                if isinstance(df_eff, pd.DataFrame)
+                and isinstance(df_eff.index, pd.DatetimeIndex)
+                and not df_eff.empty
+            ]
+            post_s = (
+                df_true.loc[df_true.index > max(plc_max_ts), "effect"]
+                if plc_max_ts
+                else df_true["effect"].iloc[-K:]
+            )
+        arr_t = post_s.to_numpy(dtype=float)
+        eff_k = np.full(K, np.nan, dtype=float)
+        n_copy = min(K, arr_t.size)
+        if n_copy > 0:
+            eff_k[:n_copy] = arr_t[:n_copy]
+        out["effect"] = eff_k
+
+    has_eff = eff_k is not None and bool(np.any(np.isfinite(eff_k)))
     if method == "quantile":
         alpha = (1.0 - float(level)) / 2.0
-        out["lower"], out["upper"] = (
-            np.nanquantile(M, alpha, axis=0),
-            np.nanquantile(M, 1.0 - alpha, axis=0),
-        )
+        q_low = np.nanquantile(M, alpha, axis=0)
+        q_high = np.nanquantile(M, 1.0 - alpha, axis=0)
+        if has_eff and eff_k is not None:
+            out["lower"], out["upper"] = eff_k - q_high, eff_k - q_low
+        else:
+            out["lower"], out["upper"] = q_low, q_high
+        out["plc_q_low"], out["plc_q_high"] = q_low, q_high
         out["p10"], out["p90"] = np.nanpercentile(M, 10, axis=0), np.nanpercentile(M, 90, axis=0)
     elif method == "std":
         from scipy.stats import norm
@@ -175,7 +207,12 @@ def effect_bands_time(
             np.nanmean(M, axis=0),
             np.nanstd(M, axis=0, ddof=1),
         )
-        out["mean"], out["std"], out["lower"], out["upper"] = mu, sd, mu - z * sd, mu + z * sd
+        out["mean"], out["std"] = mu, sd
+        out["plc_mean"], out["plc_std"] = mu, sd
+        if has_eff and eff_k is not None:
+            out["lower"], out["upper"] = eff_k - mu - z * sd, eff_k - mu + z * sd
+        else:
+            out["lower"], out["upper"] = mu - z * sd, mu + z * sd
     else:
         raise ValueError("`method` must be 'quantile' or 'std'.")
     return {
@@ -663,12 +700,18 @@ def uncertainty_bands(
 
 @styled
 def plot_effect_with_bands(
-    bands_df: pd.DataFrame,
+    bands_df: pd.DataFrame | Mapping[str, Any],
     cutoff_date: object | None = None,
     title: str = "Effect with Placebo Bands",
     ax: Any = None,
 ) -> Any:
     """Plot treated effect with placebo-based uncertainty bands (date or event-time index)."""
+    if isinstance(bands_df, Mapping):
+        if "bands" not in bands_df or not isinstance(bands_df["bands"], pd.DataFrame):
+            raise ValueError(
+                "Mapping passed to plot_effect_with_bands must contain a 'bands' DataFrame."
+            )
+        bands_df = bands_df["bands"]
     ax = _ensure_ax(ax)
     if "effect" not in bands_df.columns:
         raise ValueError("bands_df must have an 'effect' column.")

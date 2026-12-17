@@ -7,6 +7,107 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **Chronos-3 runs natively on Apple Silicon Metal (`mps`), and
+  `resolve_device("auto")` matches `device=None`.** Upstream
+  `chronos.chronos3` executes its transformer backbone in `float32` (supported
+  by `mps`) but invokes four tiny 1-D preprocessing helpers that call `float64`,
+  `int64` `scatter_reduce(..., reduce="amin")`, or CPU-default index tensors MPS
+  rejects, so loading Chronos-3 on `mps` previously downgraded to the CPU or
+  raised `ValueError`. `_load_pipeline_on` now installs idempotent CPU-offload
+  shims for those four 1-D helpers while keeping every encoder/decoder pass on
+  the Metal GPU (~2.4x faster `deweather` than CPU on Apple M1 Pro with
+  `float32` parity within `~5e-5`). Passing `device="auto"` to
+  `resolve_device`, `ChronosEstimator` (including `load` and `finetune`), or
+  `ChronosEmbedder` is now treated identically to `device=None`.
+- **`audit_diurnal_eiv`, `normalise_path_conditional`, and
+  `audit_thermal_mediation` close three P2 consistency and inference gaps.**
+  - `audit_diurnal_eiv` tested the daily stagnation-divergence Spearman rank
+    correlation with an Andrews Bartlett HAC variance and a normal critical
+    value, rejecting 13.8-14.4% of independent persistent daily series
+    (`phi = 0.75`, 120 days) at the 5% level. It now evaluates the rank
+    regression score with gap-aware equal-weighted cosine long-run variance
+    (`ewc_lrv(..., days=...)`) and a `t_nu` distribution, bringing the 120-day
+    size down to 7.9-8.2% on both contiguous and 20%-gapped series.
+  - In `normalise_path_conditional(..., decouple_direct_thermal=True)`,
+    non-temperature thermal controls (`other_therm`, such as `ssrd` or `rh`) are
+    now centred on the reference pool `resample_df` just like temperature
+    (eliminating a +7.6 ug/m3 baseline gap against Estimand B when an external
+    pool shifts solar radiation), and `PathConditionalResult.mediation_audit` is
+    computed directly from the fitted `(HDD, HDD^2)` decomposition model with
+    full searched-grid Davies p-values rather than a separate linear-HDD refit
+    at the pre-selected threshold.
+  - `_build_mediation_nuisance` now encodes circular wind-direction columns
+    (`wd`, `wind_dir`, `wind_direction`, `wind_deg`) as 1st- and 2nd-order
+    sine/cosine harmonics instead of `log(wd)` and `1/wd`, avoiding the 360x
+    discontinuity across due north and keeping `wd` from crowding out
+    `1 / (ws * blh)` when five positive dispersion columns are present.
+  - `normalise_tracer_ratio` documents its exact dilution-cancellation conditions
+    under reactive or wet-scavenged loss (`Phi = 1 / (1 + q L / u)` and
+    time-varying `C0`).
+- **`simex_deweather` verifies derived physics columns at zero noise before
+  rebuilding them, and `fuse_latent_blh` documents its white-noise assumption.**
+  SIMEX previously refreshed `ventilation_coef`, `mechanical_mixing_scale`,
+  `u_wind` / `v_wind`, `stagnation_memory`, `shear_stability_proxy`, and
+  `bulk_richardson` only under fixed input column names and default
+  `add_met_physics_features` parameters: renaming `blh` to `pbl_height` left
+  `ventilation_coef` frozen and erased the correction (-2.05/yr instead of
+  -3.26/yr against a -4.0/yr truth), while building `stagnation_memory` with a
+  48 h time constant shifted SIMEX away from the naive estimate by +0.43/yr even
+  at near-zero added noise (`1e-6`). Before perturbing anything, SIMEX now checks
+  which inputs reproduce each stored derived column on the unperturbed table,
+  searching the usual names and the perturbed columns so non-standard names such
+  as `pbl_height` are recognised by identity. Columns the estimator reads that
+  depend on a perturbed role (`ws`, `blh`, `u_star`, `wd`) but cannot be
+  reproduced now raise `ConfigError` instead of drifting or staying silently
+  frozen; a new `derive_fn` callback lets callers supply their own derivation
+  (checked to leave the unperturbed table unchanged), and `SimexResult` reports
+  `refreshed_columns`. In `fuse_latent_blh`, the docstring now states that the
+  stage-3 RTS smoother assumes temporally white reanalysis errors (unlike the
+  persistent AR(1)/OU errors in `simex_deweather`) and that `latent_sd` omits
+  stage-1 prediction uncertainty and error persistence, pointing to
+  `day_noise_fraction` and `night_noise_ratio` for sensitivity checks.
+- **`calibrate_met_errors` evaluates its hour dependence only at validated
+  hours.** The diurnal harmonics of the calibration are identified only at the
+  hours the reference samples, yet they were evaluated at every hour. With
+  launches at fixed hours (4x daily at 00/06/12/18 local, 2x daily at 00/12, a
+  3-hourly grid) the never-sounded nocturnal hours came out worse than the raw
+  reanalysis: on a synthetic record with a known truth, log RMSE 0.71-1.41
+  against 0.83 uncalibrated, while the out-of-fold errors, computed at launch
+  hours, showed 0.1-0.3. An hour with fewer than three reference rows now takes
+  the calibration of the validated hours beside it: interpolated between them
+  when both lie in its group, nocturnal (`night_hours`) or not, otherwise the
+  nearest validated hour of its group, so the nocturnal calibration is never
+  applied outside the night. Across 40 schedule, model and error-shape cases
+  none is worse than the raw reanalysis (17 were). Records whose reference
+  covers every hour are unchanged. The result reports `validated_hours` and
+  `unvalidated_hour_fraction`, and warns that the out-of-fold errors describe
+  validated hours only.
+- **`audit_thermal_mediation` fits a unit-free scale and calls a kink a kink,
+  not heating.** Its log option was `log1p(Y)`, log-like on ug/m3 records and
+  nearly linear on mg/m3 ones, so one record could pass or fail with its
+  units: on a synthetic box model with a heating kink at 16 C it was found in
+  100% of runs in ug/m3 and 32.5% in mg/m3. With a linear smooth term the log
+  scale also turned an additive direct temperature term into a false kink
+  (52.5% of runs with no heating). `log_transform` now defaults to `"auto"`:
+  a non-negative target is fitted as `log(Y + 0.03 median(Y))`, any other as
+  it is; `smooth_degree` defaults to a cubic on that scale and a straight line
+  on the raw one. A kink keeps its location under the transform, while
+  multiplicative dilution, which made the raw scale place the threshold near
+  8-10 C instead of 16 C, becomes additive. Across 13 synthetic designs the
+  default flags every heating case at the right threshold and none of the
+  designs with no temperature path; strongly curved, nearly noise-free
+  quadratic responses are flagged in 5-20% of runs and smooth (aqueous)
+  nitrate partitioning in 90%, which no temperature-only test can tell from
+  heating. The check that a higher-order polynomial fits as well as the
+  kink now applies at every degree; `smooth_degree=3` is accepted.
+  `diagnose_normalisation` calls this default directly instead of auditing on
+  the raw scale and falling back to `log1p`. The result reports
+  `working_scale` and `smooth_degree`. The warning and the GUI descriptions
+  no longer present a kink as heating: semi-volatile partitioning gives the
+  same signal (solid ammonium nitrate evaporates completely above a threshold
+  temperature, a genuine kink), so attribution needs independent evidence.
+  `normet audit-mediation` gains `--raw-scale`; the assistant tool and the
+  native bridge leave the scale and degree to the audit.
 - **The window disables Multi-scale on Chronos, like Rolling, and `rolling`
   refuses a `ChronosEstimator`.** Multi-scale runs three rolling
   normalisations, which evaluate a fitted model's response surface; Chronos

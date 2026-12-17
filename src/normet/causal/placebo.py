@@ -12,7 +12,12 @@ import pandas as pd
 from ..utils._config import resolve_workers
 from ..utils._time import to_datetime_coerced
 from ..utils.logging import get_logger
-from ._common import _coerce_post_agg, _parallel_map, _permutation_pvalue
+from ._common import (
+    _coerce_post_agg,
+    _format_cutoff_timestamp,
+    _parallel_map,
+    _permutation_pvalue,
+)
 from .run_scm import run_scm
 
 log = get_logger(__name__)
@@ -74,7 +79,7 @@ def placebo_in_space(
     if max_pre_mspe_ratio is not None and float(max_pre_mspe_ratio) <= 0.0:
         raise ValueError(f"max_pre_mspe_ratio must be positive, got {max_pre_mspe_ratio}")
     cutoff_ts = pd.to_datetime(cutoff_date)
-    cutoff_str = cutoff_ts.strftime("%Y-%m-%d")
+    cutoff_str = _format_cutoff_timestamp(cutoff_ts)
     post_agg = _coerce_post_agg(post_agg, log)
     log.info(
         "Placebo-in-space: scm_backend=%s | backend=%s | treated=%s | cutoff=%s",
@@ -271,11 +276,12 @@ def placebo_in_time(
         unit_col=unit_col,
         outcome_col=outcome_col,
         treated_unit=treated_unit,
-        cutoff_date=cutoff_dt.strftime("%Y-%m-%d"),
+        cutoff_date=_format_cutoff_timestamp(cutoff_dt),
         donors=donors,
         scm_backend=scm_backend,
         **run_kw,
     )
+    df_true.attrs["cutoff_date"] = _format_cutoff_timestamp(cutoff_dt)
     dates_all = df_true.index.sort_values()
     post_len = len(dates_all[(dates_all >= cutoff_dt).tolist()])
     if post_len == 0:
@@ -314,7 +320,7 @@ def placebo_in_time(
                 unit_col=unit_col,
                 outcome_col=outcome_col,
                 treated_unit=treated_unit,
-                cutoff_date=pc_date.strftime("%Y-%m-%d"),
+                cutoff_date=_format_cutoff_timestamp(pc_date),
                 donors=donors,
                 scm_backend=scm_backend,
                 **run_kw,
@@ -348,8 +354,10 @@ def placebo_in_time(
         log.warning("All placebo-in-time runs failed.")
         return empty_time
 
-    placebo_dict = {pc.strftime("%Y-%m-%d"): seg for pc, seg, _ in jobs}
-    placebo_stats = pd.Series({pc.strftime("%Y-%m-%d"): stat for pc, _, stat in jobs}).sort_index()
+    placebo_dict = {_format_cutoff_timestamp(pc): seg for pc, seg, _ in jobs}
+    placebo_stats = pd.Series(
+        {_format_cutoff_timestamp(pc): stat for pc, _, stat in jobs}
+    ).sort_index()
     obs_series = df_true["effect"][df_true.index.to_series() >= cutoff_dt]
     obs_stat = float(obs_series.mean() if post_agg == "mean" else obs_series.sum())
     p_value = _permutation_pvalue(obs_stat, placebo_stats.to_numpy(dtype=float))

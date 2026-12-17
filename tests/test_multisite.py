@@ -297,7 +297,7 @@ def test_wide_by_site_rejects_a_missing_column():
 
 
 def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatch):
-    """backend='chronos-2' loads one checkpoint in-process for both deweather and cross-learning ICN."""
+    """backend='chronos' loads one checkpoint in-process for both deweather and cross-learning ICN."""
     import numpy as np
 
     import normet.foundation.estimator as est_mod
@@ -327,7 +327,7 @@ def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatc
     monkeypatch.setattr(est_mod, "resolve_device", lambda req=None: req or "cpu")
 
     def _fail_parallel(*a, **k):
-        raise AssertionError("chronos-2 fast path should not spawn joblib.Parallel")
+        raise AssertionError("chronos fast path should not spawn joblib.Parallel")
 
     import joblib
 
@@ -349,7 +349,7 @@ def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatc
         site_col="site",
         target="PM2.5",
         covariates=["ws"],
-        backend="chronos-2",
+        backend="chronos",
         n_samples=2,
         return_models=True,
         model_config={"context_length": 24, "prediction_length": 12, "device": "cpu"},
@@ -364,7 +364,7 @@ def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatc
         site_col="site",
         target="PM2.5",
         covariates=["ws"],
-        backend="chronos-2",
+        backend="chronos",
         n_samples=2,
         return_models=True,
         model_config={
@@ -384,7 +384,7 @@ def test_do_all_multisite_chronos_single_checkpoint_deweather_and_icn(monkeypatc
 
 
 def test_decompose_multisite_chronos_single_checkpoint(monkeypatch):
-    """decompose_multisite(..., backend='chronos-2') loads once and avoids joblib processes."""
+    """decompose_multisite(..., backend='chronos') loads once and avoids joblib processes."""
     import joblib
     import numpy as np
 
@@ -415,7 +415,7 @@ def test_decompose_multisite_chronos_single_checkpoint(monkeypatch):
         joblib,
         "Parallel",
         lambda *a, **k: (_ for _ in ()).throw(
-            AssertionError("chronos-2 decompose_multisite should not spawn joblib")
+            AssertionError("chronos decompose_multisite should not spawn joblib")
         ),
     )
 
@@ -434,7 +434,7 @@ def test_decompose_multisite_chronos_single_checkpoint(monkeypatch):
         target="PM2.5",
         method="meteorology",
         covariates=["ws"],
-        backend="chronos-2",
+        backend="chronos",
         model_config={
             "method": "icn",
             "context_length": 24,

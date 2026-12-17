@@ -241,7 +241,14 @@ def make_synthetic_benchmark(
             np.maximum(0.0, nox_mol_obs - no2_mol_obs),
         )
 
-        pool_pos = np.random.default_rng(int(seed) + 991).integers(0, n, size=512)
+        o3_mol_clean, _, _ = _titration_species(
+            ox_emi_mol, nox_emi_mol, phi_dil, met["ssrd"], met["t2m"]
+        )
+        pool_pos = (
+            np.arange(n, dtype=np.int64)
+            if n <= 4096
+            else np.linspace(0, n - 1, 4096, dtype=np.int64)
+        )
         o3_t, no2_t, no_t = _titration_species(
             ox_emi_mol[:, None],
             nox_emi_mol[:, None],
@@ -270,7 +277,7 @@ def make_synthetic_benchmark(
                 "NO_true_deweathered": no_mol_true * _MW_NO,
                 "Ox_true_deweathered": ox_emi_mol * _MW_O3,
                 "NOx_true_deweathered": nox_emi_mol * _MW_NO2,
-                "weather_true": (o3_mol_obs - o3_mol_true) * _MW_O3,
+                "weather_true": (o3_mol_clean - o3_mol_true) * _MW_O3,
                 "event_mask": ev_mask,
             },
             index=dates,
@@ -554,14 +561,14 @@ def evaluate_benchmark(
     err_obs, err_est = obs_f - truth_f, est_f - truth_f
     v_obs = _linear_r2(X_w, err_obs) * float(np.var(err_obs))
     v_est = _linear_r2(X_w, err_est) * float(np.var(err_est))
-    wrf_linear = float(max(0.0, 1.0 - v_est / v_obs)) if v_obs > 1e-9 else float("nan")
+    mrf_linear = float(max(0.0, 1.0 - v_est / v_obs)) if v_obs > 1e-9 else float("nan")
 
     out: dict[str, float] = {
         "nrmse_pct": float(nrmse_pct),
         "bias_pct": float(bias_pct),
         "event_recovery_pct": float(event_recovery_pct),
         "absorption_pct": float(absorption_pct),
-        "wrf_linear": float(wrf_linear),
+        "mrf_linear": float(mrf_linear),
         "pearson_r": float(pearson_r),
         "cf_r2": float(_r2_score(truth_f, est_f)),
         "factual_copy_r2": float(_r2_score(truth_f, obs_f)),

@@ -216,7 +216,7 @@ class ShellMixin(Qw.QMainWindow):
                     "Check thermal &mediation (T→E→Y)…",
                     self._run_mediation_audit,
                     "",
-                    "Test for non-smooth temperature-driven emissions (RKD/HDD) to detect\npotential over-adjustment bias (normet.audit_thermal_mediation).",
+                    "Screen for a heating-type temperature kink (RKD/HDD), a sign of potential\nover-adjustment bias (normet.audit_thermal_mediation).",
                 ),
                 (
                     "Check &EIV / nocturnal BLH…",
