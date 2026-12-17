@@ -61,18 +61,19 @@ properties decide most cases:
 ## Where it runs
 
 CPU works everywhere and is the fallback; it is also slow, because de-weathering
-spends one full forward pass per Monte-Carlo sample. `device=None` (the default)
-picks CUDA if there is a GPU, then Apple Silicon's Metal backend (`mps`), then
-the CPU — so a Mac laptop gets the accelerator without being asked. Name one
-explicitly to override:
+spends one full forward pass per Monte-Carlo sample. `device=None` (the default;
+`"auto"` means the same) picks CUDA if there is a GPU, then Apple Silicon's
+Metal backend (`mps`), then the CPU — so a Mac laptop gets the accelerator
+without being asked. Chronos-3 runs its transformer passes natively on `mps`
+(its four small 1-D `float64` / `int64` preprocessing helpers are offloaded to
+the CPU transparently). Name a device explicitly to override:
 
 ```python
 est = ChronosEstimator(met_covariates=met, device="mps")   # or "cpu", "cuda", "cuda:1"
 ```
 
-An auto-selected accelerator that cannot serve the checkpoint -- a load failure,
-or the float64 tensors Chronos-3 keeps that MPS cannot run -- falls back to the
-CPU with a warning; a device you named explicitly does not, so you see the error
+An auto-selected accelerator that fails to load falls back to the CPU with a
+warning; a device you named explicitly does not, so you see the original error
 rather than a silent downgrade. The estimator's `.device` attribute always
 reports where it actually landed. The CLI exposes this as `--device` and the
 desktop GUI as a **Device** selector next to the backend.

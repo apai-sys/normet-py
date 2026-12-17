@@ -70,9 +70,14 @@ def _import_foundation() -> tuple[Any, Any]:
     return torch, BaseChronosPipeline
 
 
+def _is_auto_device(requested: str | None) -> bool:
+    return requested is None or (isinstance(requested, str) and requested.strip().lower() == "auto")
+
+
 def resolve_device(requested: str | None = None) -> str:
-    """Pick a torch device, preferring CUDA, then MPS, then CPU when ``requested`` is None."""
-    if requested is not None:
+    """Pick a torch device, preferring CUDA, then MPS, then CPU when ``requested`` is None or ``'auto'``."""
+    if not _is_auto_device(requested):
+        assert requested is not None
         return requested
     torch, _ = _import_foundation()
     if torch.cuda.is_available():
@@ -90,6 +95,70 @@ def _pipeline_family(pipe: Any) -> str:
     return "chronos-2"
 
 
+def _install_chronos_mps_shims() -> None:
+    """Offload Chronos-3's 1-D float64 / int64-scatter_reduce helpers to CPU when inputs live on MPS.
+
+    Upstream ``chronos.chronos3`` runs its transformer backbone in ``float32``, which MPS
+    serves natively, but four small 1-D preprocessing helpers invoke kernels or CPU-default
+    indices MPS rejects:
+    - ``text_layers.context_scale_features`` converts window lengths to ``torch.float64``;
+    - ``trend._linear`` casts ``context`` to ``float64`` for a least-squares R^2 check;
+    - ``trend._running_total`` allocates CPU ``torch.arange`` indices alongside ``context``;
+    - ``model._first_observed_position`` calls ``scatter_reduce(..., reduce="amin")`` on ``int64``.
+    Evaluating those tiny 1-D reductions on CPU preserves exact upstream semantics while
+    keeping every encoder/decoder pass on Apple Silicon's Metal GPU.
+    """
+    try:
+        import chronos.chronos3.model as cm
+        import chronos.chronos3.text_layers as tl
+        import chronos.chronos3.trend as tr
+    except ImportError:
+        return
+    if getattr(cm, "_normet_mps_shimmed", False):
+        return
+
+    orig_csf = tl.context_scale_features
+    orig_lin = tr._linear
+    orig_rt = tr._running_total
+    orig_fop = cm._first_observed_position
+
+    def _mps_safe_csf(context: Any, scale: Any) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_csf(context.cpu(), scale.cpu()).to(context.device)
+        return orig_csf(context, scale)
+
+    def _mps_safe_linear(context: Any, min_r2: float) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_lin(context.cpu(), min_r2).to(context.device)
+        return orig_lin(context, min_r2)
+
+    def _mps_safe_running_total(context: Any) -> Any:
+        if getattr(getattr(context, "device", None), "type", None) == "mps":
+            return orig_rt(context.cpu()).to(context.device)
+        return orig_rt(context)
+
+    def _mps_safe_fop(
+        patched_context_mask: Any,
+        position_ids: Any,
+        group_ids: Any,
+        skip_unobserved: bool = False,
+    ) -> Any:
+        if getattr(getattr(position_ids, "device", None), "type", None) == "mps":
+            return orig_fop(
+                patched_context_mask.cpu(),
+                position_ids.cpu(),
+                group_ids.cpu(),
+                skip_unobserved,
+            ).to(position_ids.device)
+        return orig_fop(patched_context_mask, position_ids, group_ids, skip_unobserved)
+
+    tl.context_scale_features = _mps_safe_csf
+    tr._linear = _mps_safe_linear
+    tr._running_total = _mps_safe_running_total
+    cm._first_observed_position = _mps_safe_fop
+    cm._normet_mps_shimmed = True  # type: ignore[attr-defined]
+
+
 def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, str]:
     """Load a Chronos pipeline (or LoRA adapter dir), falling back to CPU when ``auto`` fails."""
     _, pipeline_cls = _import_foundation()
@@ -98,6 +167,8 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
         from chronos import Chronos2Pipeline
 
         pipeline_cls = Chronos2Pipeline
+    if str(device).startswith("mps"):
+        _install_chronos_mps_shims()
     try:
         pipe = pipeline_cls.from_pretrained(model_name, device_map=device)
     except Exception:
@@ -109,18 +180,6 @@ def _load_pipeline_on(model_name: str, device: str, auto: bool) -> tuple[Any, st
             model_name,
             device,
             exc_info=True,
-        )
-        return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
-    if device == "mps" and _pipeline_family(pipe) == "chronos-3":
-        if not auto:
-            raise ValueError(
-                "Chronos-3 keeps float64 tensors that MPS cannot serve, and its first "
-                "forecast raises 'Cannot convert a MPS Tensor to float64 dtype'. Use "
-                "device='cpu' or 'cuda' for a Chronos-3 checkpoint."
-            )
-        log.warning(
-            "Chronos-3 cannot run on MPS (float64 tensors); loading %s on the CPU instead. Pass device='cpu' to silence this.",
-            model_name,
         )
         return pipeline_cls.from_pretrained(model_name, device_map="cpu"), "cpu"
     return pipe, device
@@ -318,7 +377,7 @@ class ChronosEstimator:
     def _load_pipeline(self) -> Any:
         if self._pipeline is not None:
             return self._pipeline
-        auto = self.device is None
+        auto = _is_auto_device(self.device)
         self.device = resolve_device(self.device)
         log.info("Loading %s on %s", self.model_name, self.device)
         self._pipeline, self.device = _load_pipeline_on(self.model_name, self.device, auto)
@@ -731,7 +790,7 @@ class ChronosEstimator:
         if self.model_name == model_name and self._pipeline is not None:
             pipe = self._pipeline
         else:
-            auto = self.device is None
+            auto = _is_auto_device(self.device)
             self.device = resolve_device(self.device)
             pipe, self.device = _load_pipeline_on(model_name, self.device, auto)
             if self.model_name == model_name:
@@ -940,7 +999,9 @@ class ChronosEstimator:
         meta: dict[str, Any] = (
             json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
         )
-        pipeline, landed = _load_pipeline_on(str(src), resolve_device(device), device is None)
+        pipeline, landed = _load_pipeline_on(
+            str(src), resolve_device(device), _is_auto_device(device)
+        )
         est = cls(
             model_name=str(meta.get("model_name", src)),
             prediction_length=int(meta.get("prediction_length", 168)),

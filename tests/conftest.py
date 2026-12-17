@@ -407,7 +407,7 @@ def chronos_device() -> str:
     """Where the foundation tests put the checkpoint.
 
     The CPU by default, so the suite runs anywhere and gives the same numbers on
-    every machine. ``NORMET_TEST_DEVICE=cuda`` re-runs the same tests on a GPU,
+    every machine. ``NORMET_TEST_DEVICE=cuda`` (or ``mps``) re-runs the same tests on a GPU,
     which is worth doing after touching the shared forward pass: batching sends
     several inputs through one call, and a device can disagree with the CPU
     about a batched op in a way no CPU-only run would ever show.
@@ -438,4 +438,8 @@ def chronos3_pipeline(chronos_device):
     """
     from chronos import BaseChronosPipeline
 
+    if str(chronos_device).startswith("mps"):
+        from normet.foundation.estimator import _install_chronos_mps_shims
+
+        _install_chronos_mps_shims()
     return BaseChronosPipeline.from_pretrained("amazon/chronos-3-small", device_map=chronos_device)

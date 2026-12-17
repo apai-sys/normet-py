@@ -7,6 +7,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **Chronos-3 runs natively on Apple Silicon Metal (`mps`), and
+  `resolve_device("auto")` matches `device=None`.** Upstream
+  `chronos.chronos3` executes its transformer backbone in `float32` (supported
+  by `mps`) but invokes four tiny 1-D preprocessing helpers that call `float64`,
+  `int64` `scatter_reduce(..., reduce="amin")`, or CPU-default index tensors MPS
+  rejects, so loading Chronos-3 on `mps` previously downgraded to the CPU or
+  raised `ValueError`. `_load_pipeline_on` now installs idempotent CPU-offload
+  shims for those four 1-D helpers while keeping every encoder/decoder pass on
+  the Metal GPU (~2.4x faster `deweather` than CPU on Apple M1 Pro with
+  `float32` parity within `~5e-5`). Passing `device="auto"` to
+  `resolve_device`, `ChronosEstimator` (including `load` and `finetune`), or
+  `ChronosEmbedder` is now treated identically to `device=None`.
 - **`audit_diurnal_eiv`, `normalise_path_conditional`, and
   `audit_thermal_mediation` close three P2 consistency and inference gaps.**
   - `audit_diurnal_eiv` tested the daily stagnation-divergence Spearman rank

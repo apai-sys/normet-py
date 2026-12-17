@@ -11,7 +11,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .estimator import DEFAULT_MODEL, InsufficientContextError, _load_pipeline_on, resolve_device
+from .estimator import (
+    DEFAULT_MODEL,
+    InsufficientContextError,
+    _is_auto_device,
+    _load_pipeline_on,
+    resolve_device,
+)
 
 log = logging.getLogger(__name__)
 EMBED_DIM = 768
@@ -57,7 +63,7 @@ class ChronosEmbedder:
 
     def _load_model(self) -> Any:
         if self._pipeline is None:
-            auto = self.device is None
+            auto = _is_auto_device(self.device)
             self.device = resolve_device(self.device)
             log.info("Loading %s on %s", self.model_name, self.device)
             self._pipeline, self.device = _load_pipeline_on(self.model_name, self.device, auto)

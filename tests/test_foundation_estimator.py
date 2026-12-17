@@ -1073,6 +1073,7 @@ def test_resolve_device_prefers_an_accelerator_over_the_cpu(monkeypatch, cuda, m
     elif mps:
         pytest.skip("this torch build has no mps backend to stub")
     assert resolve_device(None) == expected
+    assert resolve_device("auto") == expected
 
 
 @needs_torch
@@ -1087,18 +1088,30 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
     calls: list[str] = []
 
     class _Boom:
+        quantiles = [0.1, 0.5, 0.9]
+
+        def fit(self, *args, **kwargs):
+            return self
+
         @staticmethod
         def from_pretrained(name, device_map):
             calls.append(device_map)
             if device_map != "cpu":
                 raise RuntimeError("no kernel for this dtype")
-            return object()
+            return _Boom()
 
     monkey = pytest.MonkeyPatch()
     monkey.setattr(est_mod, "_import_foundation", lambda: (None, _Boom))
     try:
         pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
         assert landed == "cpu" and pipe is not None
+        assert calls == ["mps", "cpu"]
+
+        calls.clear()
+        monkey.setattr(est_mod, "resolve_device", lambda req=None: "mps")
+        est_auto = est_mod.ChronosEstimator(model_name="amazon/chronos-2", device="auto")
+        est_auto._pipeline_for_finetune("amazon/chronos-2")
+        assert est_auto.device == "cpu"
         assert calls == ["mps", "cpu"]
 
         calls.clear()
@@ -1109,17 +1122,12 @@ def test_auto_selected_device_falls_back_to_the_cpu_but_an_explicit_one_does_not
         monkey.undo()
 
 
-def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
-    """Chronos-3 loads on MPS and fails at the first forward pass, not at load.
-
-    The checkpoint keeps float64 tensors; MPS refuses them when the first
-    tensor is converted inside ``predict``. The loader must notice the pair
-    after loading, so the automatic path falls back instead of deferring the
-    TypeError into a Monte-Carlo run.
-    """
+def test_chronos_on_mps_installs_shims_and_stays_on_mps():
+    """Chronos runs natively on MPS once the 1-D float64 / int64-scatter_reduce shims are installed."""
     import normet.foundation.estimator as est_mod
 
     calls: list[str] = []
+    shim_calls: list[int] = []
 
     class Chronos3Pipeline:
         @staticmethod
@@ -1127,31 +1135,86 @@ def test_chronos3_on_an_auto_selected_mps_loads_on_the_cpu():
             calls.append(device_map)
             return Chronos3Pipeline()
 
-    class Chronos2Pipeline:
-        @staticmethod
-        def from_pretrained(name, device_map):
-            calls.append(device_map)
-            return Chronos2Pipeline()
-
+    orig_shim = est_mod._install_chronos_mps_shims
     monkey = pytest.MonkeyPatch()
     try:
         monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos3Pipeline))
+        monkey.setattr(est_mod, "_install_chronos_mps_shims", lambda: shim_calls.append(1))
+
         pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=True)
-        assert landed == "cpu" and isinstance(pipe, Chronos3Pipeline)
-        assert calls == ["mps", "cpu"]
+        assert landed == "mps" and isinstance(pipe, Chronos3Pipeline)
+        assert calls == ["mps"]
+        assert shim_calls == [1]
 
         calls.clear()
-        with pytest.raises(ValueError, match="float64"):
-            est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        shim_calls.clear()
+        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-3-small", "mps", auto=False)
+        assert landed == "mps" and isinstance(pipe, Chronos3Pipeline)
         assert calls == ["mps"]
-
-        calls.clear()
-        monkey.setattr(est_mod, "_import_foundation", lambda: (None, Chronos2Pipeline))
-        pipe, landed = est_mod._load_pipeline_on("amazon/chronos-2", "mps", auto=True)
-        assert landed == "mps" and isinstance(pipe, Chronos2Pipeline)
-        assert calls == ["mps"]
+        assert shim_calls == [1]
     finally:
         monkey.undo()
+    # Real shim installer is idempotent when chronos is available
+    orig_shim()
+    orig_shim()
+
+
+@needs_chronos
+def test_chronos_mps_shims_match_cpu_semantics():
+    """Verify the four shimmed Chronos helpers match exact CPU outputs on MPS tensors."""
+    import torch
+
+    mps = getattr(torch.backends, "mps", None)
+    if mps is None or not mps.is_available():
+        pytest.skip("MPS device not available on this host")
+    try:
+        import chronos.chronos3.model as cm
+        import chronos.chronos3.text_layers as tl
+        import chronos.chronos3.trend as tr
+    except ImportError:
+        pytest.skip("chronos.chronos3 not installed")
+
+    from normet.foundation.estimator import _install_chronos_mps_shims
+
+    _install_chronos_mps_shims()
+
+    ctx_cpu = torch.tensor(
+        [
+            [float("nan"), 1.0, 2.0, 3.1, 4.0, 5.2, 6.1, 7.0],
+            [5.0, 2.0, 4.0, 1.0, 3.0, 2.5, 4.5, 1.5],
+        ],
+        dtype=torch.float32,
+    )
+    scale_cpu = torch.tensor([[2.0], [1.5]], dtype=torch.float32)
+    csf_cpu = tl.context_scale_features(ctx_cpu, scale_cpu)
+    csf_mps = tl.context_scale_features(ctx_cpu.to("mps"), scale_cpu.to("mps"))
+    assert csf_mps.device.type == "mps"
+    assert torch.allclose(csf_mps.cpu(), csf_cpu, atol=1e-6)
+
+    lin_cpu = tr._linear(ctx_cpu, 0.85)
+    lin_mps = tr._linear(ctx_cpu.to("mps"), 0.85)
+    assert lin_mps.device.type == "mps"
+    assert torch.equal(lin_mps.cpu(), lin_cpu)
+
+    rt_cpu = tr._running_total(ctx_cpu)
+    rt_mps = tr._running_total(ctx_cpu.to("mps"))
+    assert rt_mps.device.type == "mps"
+    assert torch.equal(rt_mps.cpu(), rt_cpu)
+
+    tr_cpu = tr.is_trending(ctx_cpu, 0.85, 4)
+    tr_mps = tr.is_trending(ctx_cpu.to("mps"), 0.85, 4)
+    assert tr_mps.device.type == "mps"
+    assert torch.equal(tr_mps.cpu(), tr_cpu)
+
+    mask_cpu = torch.tensor([[False, True, True], [True, True, True]], dtype=torch.bool)
+    pos_cpu = torch.tensor([[10, 11, 12], [20, 21, 22]], dtype=torch.int64)
+    grp_cpu = torch.tensor([0, 0], dtype=torch.int64)
+    fop_cpu = cm._first_observed_position(mask_cpu, pos_cpu, grp_cpu, False)
+    fop_mps = cm._first_observed_position(
+        mask_cpu.to("mps"), pos_cpu.to("mps"), grp_cpu.to("mps"), False
+    )
+    assert fop_mps.device.type == "mps"
+    assert torch.equal(fop_mps.cpu(), fop_cpu)
 
 
 @needs_chronos
