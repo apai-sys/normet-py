@@ -374,6 +374,7 @@ def test_rolling_explicit_scale_without_attrs():
         dict(date=pd.date_range("2020", periods=40), value=np.log1p(8.0), w=np.arange(40.0))
     )
     model = RandomForestRegressor(n_estimators=1, random_state=1).fit(df[["w"]], df.value)
+    model.backend = "flaml"
     got = rolling(
         df, model, covariates=["w"], window_days=35, log_transform=True, input_is_log1p=True
     )

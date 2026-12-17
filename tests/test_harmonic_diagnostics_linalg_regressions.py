@@ -24,6 +24,7 @@ from normet.utils.prepare import log1p_target
 
 def test_l1_rust_gram_eigh_graded_multiscale_and_extreme_exponent_stability() -> None:
     """L1: Safe-Rust gram_eigh/sym_eigh solves 1e18-to-1 graded blocks & 1e-155..1e150 scales accurately."""
+    pytest.importorskip("normet_rust")
     rc = rust_core()
     X_graded = np.array(
         [
