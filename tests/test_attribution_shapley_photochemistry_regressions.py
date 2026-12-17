@@ -254,36 +254,39 @@ def test_a3_pdp_high_offset_std_quantile_validation_and_geometric_ale() -> None:
     assert ens_hi is not None
     x_mat_hi = ens_hi.prepare_matrix(df_hi_x)
     assert x_mat_hi is not None
-    grid_hi = np.linspace(0.5, 9.5, 12)
-    out_hi = rust_exact_pdp_one(
-        ens_hi,
-        x_mat_hi,
-        0,
-        np.ascontiguousarray(grid_hi, dtype=np.float64),
-        back_transform_mode=0,
-        smearing_factor=1.0,
-    )
-    assert out_hi is not None
-    true_std = np.array(
-        [
-            float(np.std(rf_hi.predict(pd.DataFrame({"x1": np.full(n, g), "x2": x2}))))
-            for g in grid_hi
-        ]
-    )
-    np.testing.assert_allclose(out_hi[1], true_std, rtol=1e-5, atol=1e-8)
+    from normet.core.rust_accel import load_rust
 
-    # Descending / unsorted direct grid to Rust kernel must also remain exact
-    grid_desc = grid_hi[::-1].copy()
-    out_desc = rust_exact_pdp_one(
-        ens_hi,
-        x_mat_hi,
-        0,
-        np.ascontiguousarray(grid_desc, dtype=np.float64),
-        back_transform_mode=0,
-        smearing_factor=1.0,
-    )
-    assert out_desc is not None
-    np.testing.assert_allclose(out_desc[0], out_hi[0][::-1], rtol=1e-12, atol=1e-9)
+    if load_rust() is not None:
+        grid_hi = np.linspace(0.5, 9.5, 12)
+        out_hi = rust_exact_pdp_one(
+            ens_hi,
+            x_mat_hi,
+            0,
+            np.ascontiguousarray(grid_hi, dtype=np.float64),
+            back_transform_mode=0,
+            smearing_factor=1.0,
+        )
+        assert out_hi is not None
+        true_std = np.array(
+            [
+                float(np.std(rf_hi.predict(pd.DataFrame({"x1": np.full(n, g), "x2": x2}))))
+                for g in grid_hi
+            ]
+        )
+        np.testing.assert_allclose(out_hi[1], true_std, rtol=1e-5, atol=1e-8)
+
+        # Descending / unsorted direct grid to Rust kernel must also remain exact
+        grid_desc = grid_hi[::-1].copy()
+        out_desc = rust_exact_pdp_one(
+            ens_hi,
+            x_mat_hi,
+            0,
+            np.ascontiguousarray(grid_desc, dtype=np.float64),
+            back_transform_mode=0,
+            smearing_factor=1.0,
+        )
+        assert out_desc is not None
+        np.testing.assert_allclose(out_desc[0], out_hi[0][::-1], rtol=1e-12, atol=1e-9)
 
     # pdp() must reject reversed quantile_range and invalid grid_points
     df_log = pd.DataFrame({"x1": x1, "x2": x2, "value": 1.5 + 0.25 * x1 + 1.1 * x2})
@@ -462,6 +465,18 @@ def test_a5_balanced_full_pool_exactness_and_uncertainty_point_invariance() -> N
         seed=42,
         n_cores=1,
     )
+    from normet.core.rust_accel import load_rust
+
+    dmet_40 = decom_met(
+        df,
+        lgb_model,
+        covariates=covs,
+        attribution="shapley",
+        return_uncertainty=False,
+        n_samples=40,
+        seed=42,
+        n_cores=1,
+    )
     dmet_unc = decom_met(
         df,
         lgb_model,
@@ -487,7 +502,14 @@ def test_a5_balanced_full_pool_exactness_and_uncertainty_point_invariance() -> N
         np.testing.assert_allclose(
             dmet_mc_fused[col].to_numpy(), dmet_exact[col].to_numpy(), atol=1e-11
         )
-        np.testing.assert_allclose(dmet_unc[col].to_numpy(), dmet_exact[col].to_numpy(), atol=1e-12)
+        np.testing.assert_allclose(
+            dmet_unc_full[col].to_numpy(), dmet_exact[col].to_numpy(), atol=1e-12
+        )
+        np.testing.assert_allclose(dmet_unc[col].to_numpy(), dmet_40[col].to_numpy(), atol=1e-12)
+        if load_rust() is not None:
+            np.testing.assert_allclose(
+                dmet_unc[col].to_numpy(), dmet_exact[col].to_numpy(), atol=1e-12
+            )
     # Full-pool balanced draws must have identically zero MC SE
     np.testing.assert_allclose(dmet_unc_full["emi_total_se"].to_numpy(), 0.0, atol=1e-14)
     np.testing.assert_allclose(dmet_unc_full["ws_se"].to_numpy(), 0.0, atol=1e-14)
