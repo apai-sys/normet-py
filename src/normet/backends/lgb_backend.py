@@ -15,6 +15,7 @@ from ..utils._lazy import require
 from ..utils.logging import get_logger
 from ._shared import (
     auto_train_threads,
+    configure_openmp_passive_wait,
     prepare_training_frame,
     resolve_model_file,
     resolve_sample_weight,
@@ -133,18 +134,9 @@ def _encode_frame_for_lgb(
     return np.column_stack(cols) if cols else np.empty((len(X), 0), dtype=float)
 
 
-def _guard_macos_openmp() -> None:
-    """Allow two libomp runtimes to coexist on macOS (best effort)."""
-    import os
-    import sys
-
-    if sys.platform == "darwin":
-        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-
-
 def _import_lightgbm() -> Any:
     """Dynamically import lightgbm."""
-    _guard_macos_openmp()
+    configure_openmp_passive_wait()
     return require("lightgbm", hint="pip install lightgbm")
 
 
@@ -257,7 +249,7 @@ def save_lgb(model: LgbModel, path: str | Path = ".", filename: str = "automl.jo
 def load_lgb(path: str | Path = ".", filename: str | None = None) -> LgbModel:
     """Load a LightGBM model saved with :func:`save_lgb`."""
     joblib = require("joblib", hint="pip install joblib")
-    _guard_macos_openmp()
+    configure_openmp_passive_wait()
     target = resolve_model_file(path, filename, "LightGBM")
     model = joblib.load(str(target))
     if not isinstance(model, LgbModel):

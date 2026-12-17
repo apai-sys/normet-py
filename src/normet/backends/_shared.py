@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 import warnings
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -12,25 +15,88 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from ..utils._config import available_cores
 from ..utils._lazy import require
 
 
-def auto_train_threads(n_rows: int, n_cols: int, n_cores: int | None) -> int:
-    """Resolve effective tree-training thread count.
+@lru_cache(maxsize=1)
+def _apple_silicon_p_cores() -> int | None:
+    """Return physical performance-core (P-core) count on Apple Silicon macOS, or ``None``."""
+    if sys.platform != "darwin":
+        return None
+    for key in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
+        try:
+            out = subprocess.run(
+                ["sysctl", "-n", key],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            if out.returncode == 0 and (val := int(out.stdout.strip())) >= 1:
+                return val
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+    return None
 
-    When ``n_cores`` is explicitly positive, honour it verbatim. Otherwise size threads
-    adaptively: on small-to-medium air-quality records (< 25k rows, e.g. 1-3 years hourly)
-    OpenMP barrier synchronisation per leaf split dominates histogram work (causing a
-    4-15x slowdown on macOS ARM64 libomp), so 1 thread is dramatically faster.
+
+def configure_openmp_passive_wait() -> None:
+    """Default OpenMP worker pools to passive sleep so multiple runtimes do not spin-fight.
+
+    On macOS/conda environments where LightGBM, XGBoost, scikit-learn, and PyTorch can
+    each link an independent ``libomp``, LLVM OpenMP's default 200 ms active spin-wait
+    (``KMP_BLOCKTIME=200``) causes idle threads from one library to starve active threads
+    of the next. Using ``setdefault`` preserves any explicit caller environment settings.
+    """
+    os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    os.environ.setdefault("KMP_BLOCKTIME", "0")
+    if sys.platform == "darwin":
+        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+
+def _coarse_parallel_threads(n_cores: int | None) -> int:
+    """Thread budget for coarse-grained tree ensembles (RF / ExtraTrees) or large GBDTs.
+
+    Respects explicit ``n_cores``, scheduler/cgroup quotas via :func:`available_cores`,
+    and caps to Apple Silicon P-cores on macOS so heterogeneous E-cores do not straggle.
     """
     if n_cores is not None and int(n_cores) > 0:
         return int(n_cores)
-    avail = max(1, (os.cpu_count() or 4) - 1)
+    alloc = available_cores()
+    p_cores = _apple_silicon_p_cores()
+    if p_cores is not None:
+        return max(1, min(alloc, p_cores, 8))
+    return max(1, min(max(1, alloc - 1), 8))
+
+
+def auto_train_threads(
+    n_rows: int,
+    n_cols: int,
+    n_cores: int | None,
+    *,
+    fine_grained_omp: bool = True,
+) -> int:
+    """Resolve effective tree-training thread count.
+
+    When ``n_cores`` is explicitly positive, honour it verbatim. When
+    ``fine_grained_omp=False`` (coarse-grained tree-level parallelism such as
+    ``RandomForest`` or ``ExtraTrees``), allocate up to the P-core / scheduler budget
+    regardless of row count. For fine-grained per-leaf histogram OpenMP learners
+    (``LightGBM``), small-to-medium records (< 25k rows) on macOS suffer barrier and
+    multi-``libomp`` contention, so 1 thread is faster.
+    """
+    if n_cores is not None and int(n_cores) > 0:
+        return int(n_cores)
+    coarse = _coarse_parallel_threads(None)
+    if not fine_grained_omp:
+        return coarse
     if n_rows < 25_000 and n_rows * max(1, n_cols) < 500_000:
-        return 1
+        if sys.platform == "darwin":
+            return 1
+        return min(2, coarse)
     if n_rows < 100_000:
-        return max(1, min(4, avail))
-    return max(1, min(8, avail))
+        return min(4, coarse)
+    return coarse
 
 
 def resolve_sample_weight(

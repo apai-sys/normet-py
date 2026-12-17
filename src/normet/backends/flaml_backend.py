@@ -15,6 +15,7 @@ from ..utils._lazy import require
 from ..utils.logging import get_logger
 from ._shared import (
     auto_train_threads,
+    configure_openmp_passive_wait,
     prepare_training_frame,
     resolve_model_file,
     resolve_sample_weight,
@@ -44,7 +45,51 @@ _BACKEND_ONLY_KEYS = {"save_model", "path", "filename", "cv_strategy", "cv_folds
 
 def _import_flaml_automl() -> Any:
     """Dynamically import FLAML's AutoML class."""
+    configure_openmp_passive_wait()
     return require("flaml.automl:AutoML", hint="pip install flaml")
+
+
+_FINE_GRAINED_OMP_ESTIMATORS: frozenset[str] = frozenset({"lgbm", "lgbm_spark"})
+
+
+def _decouple_flaml_estimator_threads(
+    automl_kwargs: dict[str, Any],
+    *,
+    n_rows: int,
+    n_cols: int,
+    n_cores: int | None,
+    explicit_n_jobs: bool,
+) -> None:
+    """Route coarse P-core threads to RF/ExtraTrees/XGBoost while capping small-N LightGBM.
+
+    FLAML passes one top-level ``n_jobs`` to every candidate learner. Passing ``n_jobs=1``
+    for <25k rows avoids macOS ``libomp`` barrier contention in LightGBM, but needlessly
+    forces ``RandomForest`` and ``ExtraTrees`` to build hundreds of trees single-threaded.
+    Instead, when ``n_jobs`` was not explicitly pinned in ``model_config``, give FLAML the
+    coarse parallel thread budget and pin ``num_threads`` only on ``lgbm`` via ``custom_hp``.
+    """
+    if explicit_n_jobs:
+        return
+    est_list = [str(e) for e in (automl_kwargs.get("estimator_list") or ())]
+    if not est_list:
+        return
+    fine_threads = auto_train_threads(n_rows, n_cols, n_cores, fine_grained_omp=True)
+    coarse_threads = auto_train_threads(n_rows, n_cols, n_cores, fine_grained_omp=False)
+    if all(e in _FINE_GRAINED_OMP_ESTIMATORS for e in est_list):
+        automl_kwargs["n_jobs"] = fine_threads
+        return
+    automl_kwargs["n_jobs"] = coarse_threads
+    if fine_threads >= coarse_threads or "lgbm" not in est_list:
+        return
+    user_hp = automl_kwargs.get("custom_hp")
+    merged_hp: dict[str, dict[str, Any]] = (
+        {k: dict(v) for k, v in user_hp.items()} if isinstance(user_hp, dict) else {}
+    )
+    lgb_hp = dict(merged_hp.get("lgbm") or {})
+    if "num_threads" not in lgb_hp:
+        lgb_hp["num_threads"] = {"domain": fine_threads, "init_value": fine_threads}
+        merged_hp["lgbm"] = lgb_hp
+        automl_kwargs["custom_hp"] = merged_hp
 
 
 def save_flaml(model: Any, path: str | Path = ".", filename: str = "automl.joblib") -> str:
@@ -95,6 +140,7 @@ def train_flaml(
         "verbose": 3 if verbose else 0,
         "n_jobs": auto_train_threads(len(df_train), len(covariates), n_cores),
     }
+    explicit_n_jobs = bool(model_config and "n_jobs" in model_config)
     if model_config:
         if "time_budget" in model_config and "max_iter" not in model_config:
             default_cfg.pop("max_iter", None)
@@ -105,6 +151,13 @@ def train_flaml(
             "FLAML backend ignoring unsupported model_config key(s): %s", ", ".join(sorted(ignored))
         )
     automl_kwargs = {k: default_cfg[k] for k in _PASSTHROUGH if k in default_cfg}
+    _decouple_flaml_estimator_threads(
+        automl_kwargs,
+        n_rows=len(df_train),
+        n_cols=len(covariates),
+        n_cores=n_cores,
+        explicit_n_jobs=explicit_n_jobs or (n_cores is not None and int(n_cores) > 0),
+    )
     X_tr, y_tr = df_train[covariates], df_train[target]
     cv_strategy = str((model_config or {}).get("cv_strategy", "auto")).lower()
     if cv_strategy not in {"auto", "random", "blocked", "time"}:

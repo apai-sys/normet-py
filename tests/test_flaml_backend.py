@@ -138,3 +138,58 @@ def test_a_real_search_given_no_time_still_returns_a_model():
     )
     pred = np.asarray(model.predict(df[["x", "z"]]))
     assert pred.shape == (4000,) and np.corrcoef(pred, df["value"])[0, 1] > 0.8
+
+
+def test_flaml_decouples_rf_pcore_threads_from_small_n_lgbm(fake_automl, monkeypatch):
+    """Small-N (<25k) mixed FLAML searches give RF/ExtraTrees full coarse P-core threads
+    while pinning LightGBM's fine-grained OpenMP ``num_threads`` via ``custom_hp``."""
+    from normet.backends import _shared
+
+    monkeypatch.setattr(_shared, "_coarse_parallel_threads", lambda n_cores: 6)
+    monkeypatch.setattr(_shared.sys, "platform", "darwin")
+
+    # 1. Pure RF (M0 rmweather style): gets full 6 P-core threads, no custom_hp needed
+    flaml_backend.train_flaml(
+        _df(),
+        target="value",
+        covariates=["x"],
+        model_config={"estimator_list": ["rf"], "max_iter": 5},
+    )
+    kw_rf = fake_automl["automl"].fit_kwargs
+    assert kw_rf["n_jobs"] == 6
+    assert "custom_hp" not in kw_rf
+
+    # 2. Mixed 4-family AutoML: top-level n_jobs=6 for RF/ExtraTrees/XGB, lgbm pinned to 1
+    flaml_backend.train_flaml(
+        _df(),
+        target="value",
+        covariates=["x"],
+        model_config={
+            "estimator_list": ["lgbm", "xgb_limitdepth", "rf", "extra_tree"],
+            "max_iter": 10,
+        },
+    )
+    kw_mix = fake_automl["automl"].fit_kwargs
+    assert kw_mix["n_jobs"] == 6
+    assert kw_mix["custom_hp"]["lgbm"]["num_threads"] == {"domain": 1, "init_value": 1}
+
+    # 3. Pure LightGBM: stays at n_jobs=1 without redundant custom_hp
+    flaml_backend.train_flaml(
+        _df(),
+        target="value",
+        covariates=["x"],
+        model_config={"estimator_list": ["lgbm"], "max_iter": 5},
+    )
+    kw_lgb = fake_automl["automl"].fit_kwargs
+    assert kw_lgb["n_jobs"] == 1
+    assert "custom_hp" not in kw_lgb
+
+    # 4. Explicit caller n_jobs or n_cores is always respected verbatim
+    flaml_backend.train_flaml(
+        _df(),
+        target="value",
+        covariates=["x"],
+        model_config={"estimator_list": ["lgbm", "rf"], "n_jobs": 2},
+    )
+    assert fake_automl["automl"].fit_kwargs["n_jobs"] == 2
+    assert "custom_hp" not in fake_automl["automl"].fit_kwargs
