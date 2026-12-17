@@ -204,13 +204,17 @@ def test_p3_pit_diagnostics_rejects_bimodal_spikes_and_identifies_bias_plus_rear
     crps_rearr = crps_from_quantiles(q_df, obs_q, rearrange=True)
     assert crps_rearr <= crps_raw + 1e-12
 
-    # Verify 0-ULP Python vs Safe-Rust CRPS parity remains untouched
+    # Verify 0-ULP Python vs Safe-Rust CRPS parity remains untouched when Rust is built
+    from normet.core.rust_accel import load_rust
+
     q_mat = rng.normal(20.0, 4.0, size=(40, 19))
     lev = list(np.linspace(0.05, 0.95, 19))
     y_vec = rng.normal(20.0, 5.0, size=40)
     py_val = _crps_rows(q_mat, lev, y_vec)
-    rs_val = _crps_rows_rust(q_mat, lev, y_vec)
-    assert int(np.float64(py_val).view(np.uint64)) == int(np.float64(rs_val).view(np.uint64))
+    assert np.isfinite(py_val)
+    if load_rust() is not None:
+        rs_val = _crps_rows_rust(q_mat, lev, y_vec)
+        assert int(np.float64(py_val).view(np.uint64)) == int(np.float64(rs_val).view(np.uint64))
 
 
 def test_p4_uncertainty_prelogged_idempotence_and_paired_config_error() -> None:
