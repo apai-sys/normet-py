@@ -151,7 +151,7 @@ def _conditional_support_metrics(
     }
 
 
-def _ols_hac_inference(
+def _ols_hac_cov(
     X: np.ndarray,
     y: np.ndarray,
     *,
@@ -193,7 +193,29 @@ def _ols_hac_inference(
         gamma_l = left.T @ right
         meat = meat + (1.0 - float(lag) / float(lags + 1)) * (gamma_l + gamma_l.T)
     cov = (float(n) / float(max(1, n - p))) * (inv_xtx @ meat @ inv_xtx)
-    return beta, np.sqrt(np.maximum(np.diag(cov), 0.0)), resid, int(lags)
+    return beta, cov, resid, int(lags)
+
+
+def _ols_hac_inference(
+    X: np.ndarray,
+    y: np.ndarray,
+    *,
+    ridge_mask: np.ndarray | None = None,
+    ridge_alpha: float = 1e-8,
+    bandwidth: str = "andrews",
+    maxlags: int | None = None,
+    segments: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    beta, cov, resid, lags = _ols_hac_cov(
+        X,
+        y,
+        ridge_mask=ridge_mask,
+        ridge_alpha=ridge_alpha,
+        bandwidth=bandwidth,
+        maxlags=maxlags,
+        segments=segments,
+    )
+    return beta, np.sqrt(np.maximum(np.diag(cov), 0.0)), resid, lags
 
 
 def _oof_linear_r2(X: np.ndarray, y: np.ndarray, n_splits: int = 3) -> float:
@@ -554,7 +576,7 @@ def normalise_path_conditional(
                 },
             }
         )
-        t_vals_all, _ = _temp_to_celsius(
+        t_vals_all, unit_det_dec = _temp_to_celsius(
             audit_in[t_col_use].to_numpy(dtype=np.float64), temp_unit=temp_unit
         )
         ok_dec = np.isfinite(delta_g) & np.isfinite(g_disp) & np.isfinite(t_vals_all)
@@ -565,51 +587,77 @@ def normalise_path_conditional(
         )
         if int(ok_dec.sum()) >= 30:
             y_delta, t_sub = delta_g[ok_dec], t_vals_all[ok_dec]
-            Z_other = (
-                _build_mediation_nuisance(
-                    out_df.index[ok_dec],
-                    audit_in.loc[ok_dec].reset_index(drop=True),
-                    other_therm,
-                    n_harmonics=0,
-                    include_trend=False,
-                )[0]
+            sub_dates_dec = pd.DatetimeIndex(out_df.index[ok_dec])
+            fit_other_df = audit_in.loc[ok_dec].reset_index(drop=True)
+            pool_other_cols = [c for c in other_therm if c in pool.columns]
+            pool_eval_df: pd.DataFrame | None = None
+            if other_therm and pool_other_cols:
+                pool_num = pool[pool_other_cols].apply(pd.to_numeric, errors="coerce")
+                pool_fin_m = np.all(np.isfinite(pool_num.to_numpy(dtype=np.float64)), axis=1)
+                if np.any(pool_fin_m):
+                    pool_eval_df = pool.iloc[np.flatnonzero(pool_fin_m)].reset_index(drop=True)
+                elif len(pool) > 0:
+                    pool_eval_df = pool.reset_index(drop=True)
+            Z_other, _, Z_other_pool = (
+                _fit_eval_nuisance_vars(fit_other_df, other_therm, eval_df=pool_eval_df)
                 if other_therm
-                else np.empty((len(t_sub), 0))
+                else (np.empty((len(t_sub), 0)), [], None)
             )
+
+            def _kink_contrast(col_mat: np.ndarray) -> np.ndarray:
+                if col_mat.shape[1] <= 1:
+                    return np.ones(col_mat.shape[1], dtype=np.float64)
+                s1 = float(np.sum(col_mat[:, 0]))
+                hbar = float(np.sum(col_mat[:, 1]) / s1) if s1 > 1e-12 else 0.0
+                return np.array([1.0, hbar], dtype=np.float64)
 
             def _build_dec_design(
                 t0_val: float,
-            ) -> tuple[np.ndarray, np.ndarray, list[int], list[int]]:
+            ) -> tuple[np.ndarray, np.ndarray, list[int], list[int], list[int]]:
                 dt_v, hdd_v = t_sub - t0_val, np.maximum(0.0, t0_val - t_sub)
                 parts_v: list[np.ndarray] = [np.ones(len(t_sub)), dt_v]
                 s_idxs = [1]
                 if smooth_degree == 2:
                     parts_v.append(dt_v * dt_v)
                     s_idxs.append(2)
-                k_idxs = [len(parts_v)]
+                h_idxs = [len(parts_v)]
                 parts_v.append(hdd_v)
                 if float(np.std(hdd_v)) > 1e-9:
-                    k_idxs.append(len(parts_v))
+                    h_idxs.append(len(parts_v))
                     parts_v.append(hdd_v * hdd_v)
+                w_idxs: list[int] = []
                 if (
                     include_warm_kink
                     and float(np.std(cdd_v := np.maximum(0.0, t_sub - float(cooling_base_c))))
                     > 1e-9
                 ):
-                    k_idxs.extend([len(parts_v), len(parts_v) + 1])
+                    w_idxs = [len(parts_v), len(parts_v) + 1]
                     parts_v.extend([cdd_v, cdd_v * cdd_v])
                 n_core_v = len(parts_v)
                 if Z_other.shape[1] > 0:
                     parts_v.append(Z_other)
                 X_v = np.column_stack(parts_v)
-                return X_v, np.arange(X_v.shape[1]) >= n_core_v, s_idxs, k_idxs
+                return X_v, np.arange(X_v.shape[1]) >= n_core_v, s_idxs, h_idxs, w_idxs
 
+            profile_rows_d: list[dict[str, float]] = []
             if heating_base_c is not None:
+                cand_grid_d = np.array([float(heating_base_c)], dtype=np.float64)
                 t0 = float(heating_base_c)
+                X_f0, rm_f0, _, h_f0, _ = _build_dec_design(t0)
+                c_f0 = np.linalg.pinv(X_f0.T @ X_f0 + np.diag(np.where(rm_f0, 1e-6, 0.0))) @ (
+                    X_f0.T @ y_delta
+                )
+                profile_rows_d.append(
+                    {
+                        "threshold_c": t0,
+                        "rss": float(np.sum((y_delta - X_f0 @ c_f0) ** 2)),
+                        "kink_slope": float(_kink_contrast(X_f0[:, h_f0]) @ c_f0[h_f0]),
+                    }
+                )
             else:
                 lo_d = max(8.0, float(np.percentile(t_sub, 15.0)))
                 hi_d = min(22.0, float(np.percentile(t_sub, 85.0)))
-                grid_d = (
+                cand_grid_d = (
                     np.array([float(np.median(t_sub))], dtype=np.float64)
                     if hi_d <= lo_d + 0.5
                     else np.arange(np.floor(lo_d * 2.0) / 2.0, hi_d + 1e-9, 0.5, dtype=np.float64)
@@ -623,20 +671,25 @@ def normalise_path_conditional(
                     in_search = np.ones(len(t_sub), dtype=bool)
                 y_search, t_search = y_delta[in_search], t_sub[in_search]
                 best_pos_rss, best_pos_t0 = float("inf"), None
-                best_any_rss, best_any_t0 = float("inf"), float(grid_d[0])
-                for t0_try in grid_d:
-                    X_full_t, rm_t, _, k_t = _build_dec_design(float(t0_try))
+                best_any_rss, best_any_t0 = float("inf"), float(cand_grid_d[0])
+                for t0_try in cand_grid_d:
+                    X_full_t, rm_t, _, h_t, _ = _build_dec_design(float(t0_try))
                     X_t = X_full_t[in_search]
                     c_t = np.linalg.pinv(X_t.T @ X_t + np.diag(np.where(rm_t, 1e-6, 0.0))) @ (
                         X_t.T @ y_search
                     )
                     rss_t = float(np.sum((y_search - X_t @ c_t) ** 2))
+                    profile_rows_d.append(
+                        {
+                            "threshold_c": float(t0_try),
+                            "rss": rss_t,
+                            "kink_slope": float(_kink_contrast(X_full_t[:, h_t]) @ c_t[h_t]),
+                        }
+                    )
                     if rss_t < best_any_rss:
                         best_any_rss, best_any_t0 = rss_t, float(t0_try)
                     hdd_try = np.maximum(0.0, float(t0_try) - t_search)
-                    n_hdd_c = 2 if (len(k_t) >= 2 and float(np.std(hdd_try)) > 1e-9) else 1
-                    hdd_cols = k_t[:n_hdd_c]
-                    hdd_curve = X_t[:, hdd_cols] @ c_t[hdd_cols]
+                    hdd_curve = X_t[:, h_t] @ c_t[h_t]
                     cold_active = hdd_try > 0.0
                     mean_hdd_eff = (
                         float(np.mean(hdd_curve[cold_active])) if np.any(cold_active) else 0.0
@@ -650,21 +703,8 @@ def normalise_path_conditional(
                         best_pos_rss, best_pos_t0 = rss_t, float(t0_try)
                 t0 = best_pos_t0 if best_pos_t0 is not None else best_any_t0
 
-            med_audit_res = audit_thermal_mediation(
-                audit_in,
-                target="__delta__",
-                temp_col=t_col_use,
-                dispersion_vars=other_therm or None,
-                heating_base_c=t0,
-                include_warm_kink=include_warm_kink,
-                cooling_base_c=cooling_base_c,
-                smooth_degree=smooth_degree,
-                n_harmonics=0,
-                include_trend=False,
-                log_transform=False,
-                temp_unit=temp_unit,
-            )
-            X_dec, rmask, smooth_idxs, kink_idxs = _build_dec_design(t0)
+            X_dec, rmask, smooth_idxs, hdd_cols, cdd_cols = _build_dec_design(t0)
+            kink_idxs = [*hdd_cols, *cdd_cols]
             n_core_d = int(np.flatnonzero(~rmask)[-1]) + 1
             coef_d = np.linalg.pinv(X_dec.T @ X_dec + np.diag(np.where(rmask, 1e-6, 0.0))) @ (
                 X_dec.T @ y_delta
@@ -691,8 +731,13 @@ def normalise_path_conditional(
                 if Z_other.shape[1] > 0
                 else np.zeros_like(direct_t)
             )
+            ref_other_mean = (
+                float(np.mean(Z_other_pool @ coef_d[n_core_d:]))
+                if (Z_other_pool is not None and Z_other_pool.shape[1] == Z_other.shape[1] > 0)
+                else float(np.mean(direct_other))
+            )
             y_med_scale = g_disp[ok_dec] - (
-                (direct_t - ref_direct_mean) + (direct_other - float(np.mean(direct_other)))
+                (direct_t - ref_direct_mean) + (direct_other - ref_other_mean)
             )
             kink_scale = X_dec[:, kink_idxs] @ coef_d[kink_idxs]
             if log_transform:
@@ -705,6 +750,167 @@ def normalise_path_conditional(
                 disp_vals[ok_dec] - med_sub,
                 kink_sub,
             )
+
+            # Build `mediation_audit` directly from the eq. (2.6b) decomposition model so its
+            # smooth slope, kink statistics, searched-threshold p-value and variance shares
+            # describe the decomposition actually subtracted above.
+            from scipy import stats as sp_stats
+
+            def _dec_hdd_z(t0_g: float, fixed_lags: int | None = None) -> float:
+                X_g, rm_g, _, h_g, _ = _build_dec_design(t0_g)
+                try:
+                    b_g, cov_g, _, _ = _ols_hac_cov(
+                        X_g, y_delta, ridge_mask=rm_g, ridge_alpha=1e-6, maxlags=fixed_lags
+                    )
+                except DataError:
+                    return float("nan")
+                c_g = _kink_contrast(X_g[:, h_g])
+                sl_g = float(c_g @ b_g[h_g])
+                se_g = float(np.sqrt(max(float(c_g @ cov_g[np.ix_(h_g, h_g)] @ c_g), 0.0)))
+                return float(sl_g / se_g) if se_g > 1e-12 else 0.0
+
+            try:
+                b_dec, cov_dec, resid_dec, hac_lags_dec = _ols_hac_cov(
+                    X_dec, y_delta, ridge_mask=rmask, ridge_alpha=1e-6
+                )
+                c_hdd_dec = _kink_contrast(X_dec[:, hdd_cols])
+                kink_slope_dec = float(c_hdd_dec @ b_dec[hdd_cols])
+                kink_se_dec = float(
+                    np.sqrt(
+                        max(float(c_hdd_dec @ cov_dec[np.ix_(hdd_cols, hdd_cols)] @ c_hdd_dec), 0.0)
+                    )
+                )
+                kink_z_dec = float(kink_slope_dec / kink_se_dec) if kink_se_dec > 1e-12 else 0.0
+                kink_p_dec = _searched_kink_p_value(
+                    kink_z_dec,
+                    [_dec_hdd_z(float(tg), fixed_lags=hac_lags_dec) for tg in cand_grid_d]
+                    if len(cand_grid_d) > 1
+                    else None,
+                )
+                sm_slope_dec = float(b_dec[1])
+                sm_se_dec = float(np.sqrt(max(float(cov_dec[1, 1]), 0.0)))
+
+                sm_alt = X_dec.copy()
+                for j_p, col_i in enumerate(hdd_cols, start=1):
+                    sm_alt[:, col_i] = (t_sub - t0) ** (smooth_degree + j_p)
+                sm_alt_c = np.linalg.pinv(
+                    sm_alt.T @ sm_alt + np.diag(np.where(rmask, 1e-6, 0.0))
+                ) @ (sm_alt.T @ y_delta)
+                sm_explains_dec = float(np.sum((y_delta - sm_alt @ sm_alt_c) ** 2)) <= float(
+                    np.sum(resid_dec**2)
+                )
+
+                w_base_d = w_slope_d = w_se_d = w_p_d = None
+                if include_warm_kink and cdd_cols:
+                    c_cdd_dec = _kink_contrast(X_dec[:, cdd_cols])
+                    w_base_d = float(cooling_base_c)
+                    w_slope_d = float(c_cdd_dec @ b_dec[cdd_cols])
+                    w_se_d = float(
+                        np.sqrt(
+                            max(
+                                float(c_cdd_dec @ cov_dec[np.ix_(cdd_cols, cdd_cols)] @ c_cdd_dec),
+                                0.0,
+                            )
+                        )
+                    )
+                    w_p_d = float(
+                        2.0 * sp_stats.norm.sf(abs(w_slope_d / w_se_d if w_se_d > 1e-12 else 0.0))
+                    )
+
+                hdd_curve_dec = X_dec[:, hdd_cols] @ b_dec[hdd_cols]
+                warm_curve_dec = (
+                    (X_dec[:, cdd_cols] @ b_dec[cdd_cols])
+                    if (include_warm_kink and cdd_cols)
+                    else 0.0
+                )
+                var_hdd_dec = float(np.var(hdd_curve_dec))
+                var_tot_dec = float(np.var(direct_t + hdd_curve_dec + warm_curve_dec))
+                hdd_share_dec = (
+                    float(
+                        np.clip(
+                            var_hdd_dec / max(var_hdd_dec + float(np.var(direct_t)), 1e-12),
+                            0.0,
+                            1.0,
+                        )
+                    )
+                    if (kink_slope_dec > 0.0 and var_tot_dec > 1e-12)
+                    else 0.0
+                )
+                therm_r2_dec = float(
+                    np.clip(var_tot_dec / max(float(np.var(y_delta)), 1e-12), 0.0, 1.0)
+                )
+                hdd_sig_dec = bool(
+                    np.isfinite(kink_p_dec)
+                    and kink_p_dec < 0.05
+                    and kink_slope_dec > 0.0
+                    and not sm_explains_dec
+                )
+                warm_sig_dec = bool(
+                    w_p_d is not None
+                    and np.isfinite(w_p_d)
+                    and w_p_d < 0.05
+                    and (w_slope_d or 0.0) > 0.0
+                )
+                risk_dec = (
+                    "high"
+                    if (hdd_sig_dec and hdd_share_dec >= 0.30)
+                    else ("moderate" if (hdd_sig_dec or warm_sig_dec) else "low")
+                )
+                warns_dec: list[str] = []
+                if sm_explains_dec and kink_p_dec < 0.05:
+                    deg_hi = smooth_degree + len(hdd_cols)
+                    p_lbl = {2: "quadratic", 3: "cubic", 4: "quartic"}.get(
+                        deg_hi, f"degree-{deg_hi} polynomial"
+                    )
+                    warns_dec.append(
+                        f"A smooth {p_lbl} fits at least as well as the heating kink; the HDD test is sensitive to curvature."
+                    )
+                if risk_dec in ("high", "moderate"):
+                    warns_dec.append(
+                        f"Temperature kink near {t0:.1f} C (risk={risk_dec}). It is compatible with heating "
+                        "emissions, but also with semi-volatile gas-particle partitioning (solid ammonium "
+                        "nitrate evaporates completely above a threshold temperature, a genuine kink) or with "
+                        "curvature the smooth term misses. Attribute it to heating only with independent "
+                        "evidence (activity data, a switch-date jump, or the same kink in a non-volatile "
+                        "co-emitted species such as CO, BC or SO2)."
+                    )
+                if float(np.mean(t_sub < t0)) < 0.10 or float(np.mean(t_sub >= t0)) < 0.10:
+                    warns_dec.append(
+                        f"Temperature support on one side of {t0:.1f} C is < 10%; kink slope identification may be noisy."
+                    )
+                med_audit_res = ThermalMediationAudit(
+                    n_obs=len(y_delta),
+                    target_col="__delta__",
+                    temp_col=t_col_use,
+                    temp_unit_detected=unit_det_dec,
+                    heating_base_c=t0,
+                    heating_kink_slope=kink_slope_dec,
+                    heating_kink_se=kink_se_dec,
+                    heating_kink_z=kink_z_dec,
+                    heating_kink_p_value=kink_p_dec,
+                    smooth_temp_slope=sm_slope_dec,
+                    smooth_temp_se=sm_se_dec,
+                    warm_base_c=w_base_d,
+                    warm_kink_slope=w_slope_d,
+                    warm_kink_se=w_se_d,
+                    warm_kink_p_value=w_p_d,
+                    hdd_variance_share=hdd_share_dec,
+                    thermal_signal_r2=therm_r2_dec,
+                    hac_lags=hac_lags_dec,
+                    rdd_jump=None,
+                    rdd_se=None,
+                    rdd_p_value=None,
+                    over_adjustment_risk=risk_dec,
+                    hdd_contribution=pd.Series(
+                        hdd_curve_dec, index=sub_dates_dec, name="hdd_contribution"
+                    ),
+                    profile_curve=pd.DataFrame(profile_rows_d),
+                    warnings=warns_dec,
+                    working_scale="log1p(A) - log1p(B)" if log_transform else "raw",
+                    smooth_degree=int(smooth_degree),
+                )
+            except DataError:
+                med_audit_res = None
         else:
             med_audit_res = audit_thermal_mediation(
                 audit_in,
@@ -851,6 +1057,119 @@ class ThermalMediationAudit:
         return "\n".join(lines)
 
 
+_CIRCULAR_DEG_LOWER: frozenset[str] = frozenset({"wd", "wind_dir", "wind_direction", "wind_deg"})
+
+
+def _fit_eval_nuisance_vars(
+    fit_df: pd.DataFrame,
+    dispersion_vars: Sequence[str] | None,
+    *,
+    eval_df: pd.DataFrame | None = None,
+) -> tuple[np.ndarray, list[str], np.ndarray | None]:
+    """Build nuisance covariates on *fit_df* and optionally evaluate the same map on *eval_df*."""
+    n = len(fit_df)
+    n_ev = len(eval_df) if eval_df is not None else 0
+    cols: list[np.ndarray] = []
+    ev_cols: list[np.ndarray] | None = [] if eval_df is not None else None
+    names: list[str] = []
+
+    def _add_z_pair(arr_f: np.ndarray, arr_e: np.ndarray | None, name: str) -> None:
+        if (sd_f := float(np.std(arr_f))) > 1e-12:
+            mu_f = float(np.mean(arr_f))
+            cols.append((arr_f - mu_f) / sd_f)
+            names.append(name)
+            if ev_cols is not None:
+                ev_cols.append(
+                    (arr_e - mu_f) / sd_f if arr_e is not None else np.zeros(n_ev, dtype=np.float64)
+                )
+
+    pos_inv_terms: list[tuple[str, np.ndarray, np.ndarray | None]] = []
+    for c in dispersion_vars or ():
+        if c not in fit_df.columns or _is_time_feature(c):
+            continue
+        vals = pd.to_numeric(fit_df[c], errors="coerce").to_numpy(dtype=np.float64)
+        fin = np.isfinite(vals)
+        if int(fin.sum()) < max(10, n // 4) or (sd := float(np.nanstd(vals))) <= 1e-12:
+            continue
+        ev_vals: np.ndarray | None = None
+        ev_fin: np.ndarray | None = None
+        if eval_df is not None and c in eval_df.columns:
+            ev_vals = pd.to_numeric(eval_df[c], errors="coerce").to_numpy(dtype=np.float64)
+            ev_fin = np.isfinite(ev_vals)
+
+        if str(c).lower() in _CIRCULAR_DEG_LOWER:
+            rad_f = np.deg2rad(vals)
+            rad_e = np.deg2rad(ev_vals) if ev_vals is not None else None
+            for k_ang, sfx in ((1, ""), (2, "_2")):
+                sin_f = np.where(fin, np.sin(k_ang * rad_f), 0.0)
+                cos_f = np.where(fin, np.cos(k_ang * rad_f), 0.0)
+                sin_e = (
+                    np.where(ev_fin, np.sin(k_ang * rad_e), float(np.mean(sin_f)))
+                    if (rad_e is not None and ev_fin is not None)
+                    else None
+                )
+                cos_e = (
+                    np.where(ev_fin, np.cos(k_ang * rad_e), float(np.mean(cos_f)))
+                    if (rad_e is not None and ev_fin is not None)
+                    else None
+                )
+                _add_z_pair(sin_f, sin_e, f"disp_{c}_sin{sfx}")
+                _add_z_pair(cos_f, cos_e, f"disp_{c}_cos{sfx}")
+            continue
+
+        mu_v = float(np.nanmean(vals))
+        z = np.where(fin, (vals - mu_v) / sd, 0.0)
+        cols.append(z)
+        names.append(f"disp_{c}")
+        z_ev: np.ndarray | None = None
+        if ev_cols is not None:
+            z_ev = (
+                np.where(ev_fin, (ev_vals - mu_v) / sd, 0.0)
+                if (ev_vals is not None and ev_fin is not None)
+                else np.zeros(n_ev, dtype=np.float64)
+            )
+            ev_cols.append(z_ev)
+        _add_z_pair(z * z, z_ev * z_ev if z_ev is not None else None, f"disp_{c}_sq")
+        if float(np.min(fin_vals := vals[fin])) > 0.0:
+            floor_c = max(1e-6, float(np.percentile(fin_vals, 2.0)))
+            med_c = float(np.median(fin_vals))
+            safe_v = np.where(fin, np.maximum(vals, floor_c), med_c)
+            safe_ev = (
+                np.where(ev_fin, np.maximum(ev_vals, floor_c), med_c)
+                if (ev_vals is not None and ev_fin is not None)
+                else None
+            )
+            _add_z_pair(
+                np.log(safe_v),
+                np.log(safe_ev) if safe_ev is not None else None,
+                f"disp_{c}_log",
+            )
+            inv_v = 1.0 / safe_v
+            inv_ev = (1.0 / safe_ev) if safe_ev is not None else None
+            if float(np.std(inv_v)) > 1e-12:
+                _add_z_pair(inv_v, inv_ev, f"disp_{c}_inv")
+                pos_inv_terms.append((c, inv_v, inv_ev))
+
+    if 2 <= len(pos_inv_terms) <= 5:
+        for i in range(len(pos_inv_terms)):
+            for j in range(i + 1, len(pos_inv_terms)):
+                ci, vi, ei = pos_inv_terms[i]
+                cj, vj, ej = pos_inv_terms[j]
+                _add_z_pair(
+                    vi * vj,
+                    (ei * ej) if (ei is not None and ej is not None) else None,
+                    f"disp_inv_{ci}_x_{cj}",
+                )
+
+    fit_mat = np.column_stack(cols) if cols else np.empty((n, 0), dtype=np.float64)
+    ev_mat = (
+        (np.column_stack(ev_cols) if ev_cols else np.empty((n_ev, 0), dtype=np.float64))
+        if ev_cols is not None
+        else None
+    )
+    return fit_mat, names, ev_mat
+
+
 def _build_mediation_nuisance(
     dates: pd.DatetimeIndex,
     df: pd.DataFrame,
@@ -861,11 +1180,6 @@ def _build_mediation_nuisance(
     n = len(dates)
     cols: list[np.ndarray] = []
     names: list[str] = []
-
-    def _add_z(arr: np.ndarray, name: str) -> None:
-        if (sd := float(np.std(arr))) > 1e-12:
-            cols.append((arr - float(np.mean(arr))) / sd)
-            names.append(name)
 
     doy, hour = dates.dayofyear.to_numpy(dtype=np.float64), dates.hour.to_numpy(dtype=np.float64)
     has_subdaily = len(np.unique(hour)) > 1
@@ -884,34 +1198,10 @@ def _build_mediation_nuisance(
             cols.append((t_days - float(np.mean(t_days))) / t_span)
             names.append("time_trend")
 
-    pos_inv_terms: list[tuple[str, np.ndarray]] = []
-    for c in dispersion_vars or ():
-        if c not in df.columns or _is_time_feature(c):
-            continue
-        vals = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=np.float64)
-        fin = np.isfinite(vals)
-        if int(fin.sum()) < max(10, n // 4) or (sd := float(np.nanstd(vals))) <= 1e-12:
-            continue
-        z = np.where(fin, (vals - float(np.nanmean(vals))) / sd, 0.0)
-        cols.append(z)
-        names.append(f"disp_{c}")
-        _add_z(z * z, f"disp_{c}_sq")
-        if float(np.min(fin_vals := vals[fin])) > 0.0:
-            floor_c = max(1e-6, float(np.percentile(fin_vals, 2.0)))
-            safe_v = np.where(fin, np.maximum(vals, floor_c), float(np.median(fin_vals)))
-            _add_z(np.log(safe_v), f"disp_{c}_log")
-            inv_v = 1.0 / safe_v
-            if float(np.std(inv_v)) > 1e-12:
-                _add_z(inv_v, f"disp_{c}_inv")
-                pos_inv_terms.append((c, inv_v))
-
-    if 2 <= len(pos_inv_terms) <= 5:
-        for i in range(len(pos_inv_terms)):
-            for j in range(i + 1, len(pos_inv_terms)):
-                _add_z(
-                    pos_inv_terms[i][1] * pos_inv_terms[j][1],
-                    f"disp_inv_{pos_inv_terms[i][0]}_x_{pos_inv_terms[j][0]}",
-                )
+    var_mat, var_names, _ = _fit_eval_nuisance_vars(df, dispersion_vars)
+    if var_mat.shape[1] > 0:
+        cols.append(var_mat)
+        names.extend(var_names)
 
     return (np.column_stack(cols), names) if cols else (np.empty((n, 0), dtype=np.float64), [])
 
@@ -1412,7 +1702,24 @@ def normalise_tracer_ratio(
     dispersion_vars: Sequence[str] | None = None,
     allow_negative_excess: bool = False,
 ) -> TracerRatioResult:
-    """Algebraically eliminate shared physical dilution via a co-emitted conservative tracer ratio."""
+    """Algebraically eliminate shared physical dilution via a co-emitted conservative tracer ratio.
+
+    Under the steady box balance ``C - C0 = E / (H (a + q))`` with advection rate
+    ``a = u / L``, loss rate ``q = k_chem + (v_d + Lambda P) / H``, and zero-local-source
+    baseline ``C0 = a C_bg / (a + q)``, the excess ratio is
+    ``(E_target / E_ref) * (Phi_target / Phi_ref)`` where ``Phi = 1 / (1 + q L / u)``:
+
+    - Exact dilution cancellation holds only when loss is negligible for both species
+      (``q << a``) or matched (``q_target == q_ref``). When one species decays or washes
+      out faster (e.g. reactive ``NO2`` against ``CO``, or soluble species under rain),
+      ``Phi_target / Phi_ref`` still depends on wind speed, BLH and precipitation, which
+      ``chem_vars`` (restricted to non-dispersion columns) cannot remove.
+    - For reactive or scavenged species ``C0`` varies with wind and loss rather than
+      equalling a constant or low-quantile regional ``C_bg``.
+    - ``chem_vars`` regresses ``log R`` on chemical/radiation covariates without time
+      controls, so any shared seasonality or trend between ``chem_vars`` and emissions is
+      also removed; always compare against the unadjusted ratio.
+    """
     if not (0.0 <= float(bg_quantile) < 0.5):
         raise ConfigError(f"`bg_quantile` must lie in [0, 0.5), got {bg_quantile!r}.")
     if not (0.0 <= float(tracer_floor_quantile) < 0.9):

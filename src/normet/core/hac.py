@@ -117,7 +117,9 @@ def newey_west_se_slope(
     return slope, float(np.sqrt((float(n) / float(n - 2)) * meat / (s_tt * s_tt))), lags
 
 
-def ewc_lrv(x: np.ndarray, *, nu: int | None = None) -> tuple[float, int]:
+def ewc_lrv(
+    x: np.ndarray, *, nu: int | None = None, days: np.ndarray | None = None
+) -> tuple[float, int]:
     """Equal-weighted cosine long-run variance and its degrees of freedom.
 
     ``LRV = (1/nu) sum_{j=1..nu} Lambda_j^2`` with
@@ -128,18 +130,46 @@ def ewc_lrv(x: np.ndarray, *, nu: int | None = None) -> tuple[float, int]:
     whose rule ``nu = floor(0.4 T^(2/3))`` is the default). A Bartlett estimate
     with a plug-in bandwidth instead pairs a downward-biased variance with a
     normal critical value, and on persistent series the two errors compound.
-    The cosines are orthogonal to the constant, so the mean needs no removal.
-    Computed by a type-II DCT in ``O(T log T)``.
+    The cosines are orthogonal to the constant, so the mean needs no removal on
+    a contiguous grid (computed by a type-II DCT in ``O(T log T)``). When
+    increasing ``days`` offsets contain gaps, observations keep their true grid
+    positions and the restricted cosines are re-centred and QR-orthonormalised
+    against the constant.
     """
     from scipy.fft import dct
 
-    arr = np.asarray(x, dtype=float).ravel()
-    arr = arr[np.isfinite(arr)]
+    raw = np.asarray(x, dtype=float).ravel()
+    mask = np.isfinite(raw)
+    arr = raw[mask]
     n = arr.size
     if n < 4:
         return float("nan"), 0
     k = int(nu) if nu is not None else int(np.floor(0.4 * float(n) ** (2.0 / 3.0)))
     k = max(1, min(k, n - 1))
+    if days is not None:
+        t_raw = np.asarray(days, dtype=float).ravel()
+        if t_raw.shape == raw.shape and t_raw.shape != arr.shape:
+            t_raw = t_raw[mask]
+        if (
+            t_raw.shape != arr.shape
+            or not np.all(np.isfinite(t_raw))
+            or not np.all(np.diff(t_raw) > 0)
+        ):
+            raise ValueError("days must contain strictly increasing finite time offsets")
+        if not (np.all(t_raw == np.floor(t_raw)) and n == int(t_raw[-1] - t_raw[0]) + 1):
+            k_g = min(k, n - 2)
+            t = t_raw - float(t_raw[0])
+            t_span = float(t[-1] + 1.0)
+            C = np.cos(np.pi * np.outer(t + 0.5, np.arange(1, k_g + 1)) / t_span)
+            C = C - np.mean(C, axis=0, keepdims=True)
+            basis, r_mat = np.linalg.qr(C)
+            if r_mat.ndim == 2:
+                keep = np.abs(np.diag(r_mat)) > 1e-10
+                if not np.any(keep):
+                    return float("nan"), 0
+                basis = basis[:, keep]
+            proj = basis.T @ (arr - float(np.mean(arr)))
+            return float(np.mean(proj * proj)), int(basis.shape[1])
     # scipy's DCT-II is y_j = 2 sum_t x_t cos(pi j (2t + 1) / (2n))
     proj = np.sqrt(2.0 / n) * 0.5 * dct(arr, type=2)[1 : k + 1]
     return float(np.mean(proj * proj)), k

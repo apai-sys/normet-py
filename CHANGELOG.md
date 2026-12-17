@@ -7,6 +7,31 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **`audit_diurnal_eiv`, `normalise_path_conditional`, and
+  `audit_thermal_mediation` close three P2 consistency and inference gaps.**
+  - `audit_diurnal_eiv` tested the daily stagnation-divergence Spearman rank
+    correlation with an Andrews Bartlett HAC variance and a normal critical
+    value, rejecting 13.8-14.4% of independent persistent daily series
+    (`phi = 0.75`, 120 days) at the 5% level. It now evaluates the rank
+    regression score with gap-aware equal-weighted cosine long-run variance
+    (`ewc_lrv(..., days=...)`) and a `t_nu` distribution, bringing the 120-day
+    size down to 7.9-8.2% on both contiguous and 20%-gapped series.
+  - In `normalise_path_conditional(..., decouple_direct_thermal=True)`,
+    non-temperature thermal controls (`other_therm`, such as `ssrd` or `rh`) are
+    now centred on the reference pool `resample_df` just like temperature
+    (eliminating a +7.6 ug/m3 baseline gap against Estimand B when an external
+    pool shifts solar radiation), and `PathConditionalResult.mediation_audit` is
+    computed directly from the fitted `(HDD, HDD^2)` decomposition model with
+    full searched-grid Davies p-values rather than a separate linear-HDD refit
+    at the pre-selected threshold.
+  - `_build_mediation_nuisance` now encodes circular wind-direction columns
+    (`wd`, `wind_dir`, `wind_direction`, `wind_deg`) as 1st- and 2nd-order
+    sine/cosine harmonics instead of `log(wd)` and `1/wd`, avoiding the 360x
+    discontinuity across due north and keeping `wd` from crowding out
+    `1 / (ws * blh)` when five positive dispersion columns are present.
+  - `normalise_tracer_ratio` documents its exact dilution-cancellation conditions
+    under reactive or wet-scavenged loss (`Phi = 1 / (1 + q L / u)` and
+    time-varying `C0`).
 - **`simex_deweather` verifies derived physics columns at zero noise before
   rebuilding them, and `fuse_latent_blh` documents its white-noise assumption.**
   SIMEX previously refreshed `ventilation_coef`, `mechanical_mixing_scale`,

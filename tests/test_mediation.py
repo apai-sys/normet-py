@@ -711,3 +711,106 @@ def test_tracer_ratio_untruncated_reference_median_and_nan_mask_separation() -> 
         min_tracer_excess=1e-6,
     )
     assert res_nan.masked_low_snr_fraction == pytest.approx(0.0, abs=1e-9)
+
+
+def test_estimand_c_pool_centering_audit_alignment_and_circular_wd_basis() -> None:
+    """Section 8.3 & 8.4 regressions: reference-pool centering for `other_therm`, eq. (2.6b) audit alignment, and circular `wd` harmonics."""
+    from normet.analysis.mediation import _build_mediation_nuisance
+
+    rng = np.random.default_rng(101)
+    n = 365
+    dates = pd.date_range("2022-01-01", periods=n, freq="D")
+    t2m = rng.normal(15.0, 5.0, n)
+    ssrd = np.clip(rng.normal(220.0, 45.0, n), 40.0, 400.0)
+    ws = np.clip(rng.normal(3.5, 0.8, n), 0.8, 8.0)
+    blh = np.clip(rng.normal(700.0, 150.0, n), 200.0, 1500.0)
+    y = (
+        40.0
+        + 1.2 * (t2m - 15.0)
+        + 0.15 * (ssrd - 220.0)
+        - 3.0 * (ws - 3.5)
+        - 0.015 * (blh - 700.0)
+        + rng.normal(0.0, 0.4, n)
+    )
+    df = pd.DataFrame({"date": dates, "value": y, "t2m": t2m, "ssrd": ssrd, "ws": ws, "blh": blh})
+    pool = df.copy()
+    pool["ssrd"] = np.clip(pool["ssrd"] - 80.0, 20.0, 400.0)
+
+    # 1) External reference pool shifting `ssrd`: Estimand C centers `other_therm` on `pool`, matching Estimand B's baseline.
+    res_pool = normalise_path_conditional(
+        df,
+        dispersion_vars=["ws", "blh"],
+        thermal_vars=["t2m", "ssrd"],
+        resample_df=pool,
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_samples=60,
+        decouple_direct_thermal=True,
+        heating_base_c=16.0,
+        seed=101,
+    )
+    assert (
+        abs(
+            float(res_pool.df["mediated_normalised"].mean() - res_pool.df["full_normalised"].mean())
+        )
+        < 2.0
+    )
+
+    # 2) Under a quadratic cold kink with searched threshold (`heating_base_c=None`), `mediation_audit`
+    #    reflects the actual eq. (2.6b) decomposition and retains the full searched threshold grid.
+    doy = np.arange(1, 541, dtype=float)
+    dates2 = pd.date_range("2022-01-01", periods=540, freq="D")
+    t2 = 14.0 - 13.0 * np.cos(2.0 * np.pi * (doy - 15.0) / 365.25) + rng.normal(0.0, 2.5, 540)
+    ws2 = np.clip(3.5 + rng.normal(0.0, 0.8, 540), 0.6, 10.0)
+    blh2 = np.clip(600.0 + rng.normal(0.0, 120.0, 540), 150.0, 1800.0)
+    hdd2 = np.maximum(0.0, 16.0 - t2)
+    y2 = (
+        40.0
+        + 1.5 * (t2 - 16.0)
+        + 0.5 * hdd2
+        + 0.30 * (hdd2**2)
+        - 3.0 * (ws2 - 3.5)
+        - 0.02 * (blh2 - 600.0)
+        + rng.normal(0.0, 0.8, 540)
+    )
+    df2 = pd.DataFrame({"date": dates2, "value": y2, "t2m": t2, "ws": ws2, "blh": blh2})
+    res_quad = normalise_path_conditional(
+        df2,
+        dispersion_vars=["ws", "blh"],
+        thermal_vars=["t2m"],
+        model_config={"n_trials": 1, "cv_folds": 2},
+        n_samples=45,
+        decouple_direct_thermal=True,
+        heating_base_c=None,
+        seed=301,
+    )
+    aud_quad = res_quad.mediation_audit
+    assert aud_quad is not None
+    assert len(aud_quad.profile_curve) > 10
+    assert np.allclose(
+        aud_quad.hdd_contribution.to_numpy(), res_quad.df["thermal_kink_effect"].to_numpy()
+    )
+    assert 0.8 <= aud_quad.smooth_temp_slope <= 2.0
+
+    # 3) Circular `wd` uses periodic sine/cosine terms rather than `1/wd`, and does not crowd out `1/(ws * blh)`.
+    n3 = 200
+    dates3 = pd.date_range("2022-01-01", periods=n3, freq="h")
+    df3 = pd.DataFrame(
+        {
+            "ws": rng.uniform(1.0, 8.0, n3),
+            "blh": rng.uniform(100.0, 1200.0, n3),
+            "u_star": rng.uniform(0.05, 0.8, n3),
+            "tp": rng.uniform(0.01, 5.0, n3),
+            "ventilation_coef": rng.uniform(100.0, 8000.0, n3),
+            "wd": rng.uniform(0.5, 359.5, n3),
+        }
+    )
+    _, names3 = _build_mediation_nuisance(
+        dates3,
+        df3,
+        ["ws", "blh", "u_star", "tp", "ventilation_coef", "wd"],
+        n_harmonics=1,
+        include_trend=True,
+    )
+    assert "disp_wd_sin" in names3 and "disp_wd_cos" in names3
+    assert "disp_wd_inv" not in names3 and "disp_wd_log" not in names3
+    assert "disp_inv_ws_x_blh" in names3

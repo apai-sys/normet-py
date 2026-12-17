@@ -1127,3 +1127,61 @@ def test_simex_verifies_and_rebuilds_derived_columns() -> None:
     )
     assert sim_zero.refreshed_columns == ["ventilation_coef", "stagnation_memory"]
     assert sim_zero.trend_simex_per_year == pytest.approx(sim_zero.trend_naive_per_year, abs=1e-7)
+
+
+def test_stagnation_divergence_coupling_uses_ewc_t_and_handles_gaps() -> None:
+    """R6: stagnation-divergence coupling uses gap-aware EWC LRV + t_nu to control persistent-series size."""
+    from normet.core.hac import ewc_lrv
+
+    rng = np.random.default_rng(808)
+    u_test = rng.standard_normal(80)
+    lrv_dct, nu_dct = ewc_lrv(u_test)
+    lrv_contig, nu_contig = ewc_lrv(u_test, days=np.arange(80))
+    assert (lrv_contig, nu_contig) == (lrv_dct, nu_dct)
+
+    # Algebraically check that the QR-cosine branch on a contiguous grid agrees with DCT-II.
+    t_span = 80.0
+    C = np.cos(np.pi * np.outer(np.arange(80) + 0.5, np.arange(1, nu_dct + 1)) / t_span)
+    basis, _ = np.linalg.qr(C - np.mean(C, axis=0, keepdims=True))
+    proj_qr = basis.T @ (u_test - np.mean(u_test))
+    assert float(np.mean(proj_qr * proj_qr)) == pytest.approx(lrv_dct, rel=1e-12)
+
+    days_gap = np.sort(rng.choice(110, size=80, replace=False))
+    lrv_gap, nu_gap = ewc_lrv(u_test, days=days_gap)
+    assert np.isfinite(lrv_gap) and lrv_gap > 0.0 and nu_gap == nu_dct
+
+    # Null size check on independent persistent AR(1) daily night-day anomaly vs stagnation (20% missing days).
+    n_days, phi = 120, 0.75
+    hours_per_day = np.array([2, 3, 14, 15])
+    base_dates = pd.to_datetime("2022-01-01") + pd.to_timedelta(
+        np.repeat(np.arange(n_days) * 24, 4) + np.tile(hours_per_day, n_days), unit="h"
+    )
+    is_night_h = np.tile(np.array([True, True, False, False]), n_days)
+    rej = 0
+    n_trials = 80
+    for tr in range(n_trials):
+        r_tr = np.random.default_rng(1200 + tr)
+        x_ar, y_ar = np.empty(n_days), np.empty(n_days)
+        x_ar[0], y_ar[0] = r_tr.standard_normal(), r_tr.standard_normal()
+        sc = np.sqrt(1.0 - phi * phi)
+        for i in range(1, n_days):
+            x_ar[i] = phi * x_ar[i - 1] + sc * r_tr.standard_normal()
+            y_ar[i] = phi * y_ar[i - 1] + sc * r_tr.standard_normal()
+        keep_d = np.repeat(r_tr.random(n_days) >= 0.20, 4)
+        ws_h = np.where(is_night_h, np.clip(3.5 - 0.8 * np.repeat(x_ar, 4), 0.5, 8.0), 4.0)
+        blh_h = np.where(
+            is_night_h, np.clip(300.0 * np.exp(-0.4 * np.repeat(x_ar, 4)), 50.0, 1500.0), 1000.0
+        )
+        y_h = np.where(is_night_h, 30.0 + np.repeat(y_ar, 4), 30.0)
+        norm_df = pd.DataFrame(
+            {"date": base_dates[keep_d], "observed": y_h[keep_d], "normalised": y_h[keep_d]}
+        )
+        met_df = pd.DataFrame(
+            {"date": base_dates[keep_d], "ws": ws_h[keep_d], "blh": blh_h[keep_d], "t2m": 15.0}
+        )
+        aud = audit_diurnal_eiv(norm_df, met_df)
+        rej += bool(
+            np.isfinite(aud.stagnation_divergence_p_value)
+            and aud.stagnation_divergence_p_value < 0.05
+        )
+    assert rej / n_trials <= 0.125

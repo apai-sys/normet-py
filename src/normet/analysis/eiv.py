@@ -11,12 +11,11 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
-from ..core.hac import low_frequency_slope, newey_west_se_slope
+from ..core.hac import ewc_lrv, low_frequency_slope, newey_west_se_slope
 from ..utils._config import DEFAULT_SEED
 from ..utils.featureeng import add_met_physics_features, wind_to_uv
 from .mediation import (
     _ensure_dated_frame,
-    _ols_hac_inference,
     _oof_linear_r2,
     _safe_theil_sen_per_year,
 )
@@ -2041,15 +2040,16 @@ def audit_diurnal_eiv(
                 rank_y = (rank_y - rank_y.mean()) / rank_y.std()
                 pair_civil = pd.DatetimeIndex(pair_ok.index).tz_localize(None)
                 pair_days = (pair_civil - pair_civil[0]).days.to_numpy()
-                pair_segs = np.cumsum(np.r_[0, (np.diff(pair_days) > 1).astype(int)])
-                beta, se, _, _ = _ols_hac_inference(
-                    np.column_stack((np.ones(len(rank_x)), rank_x)),
-                    rank_y,
-                    segments=pair_segs,
+                stag_r = float(np.clip(float(np.mean(rank_x * rank_y)), -1.0, 1.0))
+                score_u = rank_x * (rank_y - stag_r * rank_x)
+                lrv, nu_stag = ewc_lrv(score_u, days=pair_days)
+                se_r = (
+                    float(np.sqrt(lrv / len(rank_x)))
+                    if (np.isfinite(lrv) and lrv >= 0.0)
+                    else float("nan")
                 )
-                stag_r = float(np.clip(beta[1], -1.0, 1.0))
-                if se[1] > 0:
-                    stag_p = float(2.0 * sp_stats.norm.sf(abs(stag_r) / se[1]))
+                if np.isfinite(se_r) and se_r > 1e-12 and nu_stag >= 1:
+                    stag_p = float(2.0 * sp_stats.t.sf(abs(stag_r) / se_r, df=max(1, nu_stag)))
 
     sig_drift = bool(np.isfinite(diff_p) and diff_p < 0.05)
     sig_stag = bool(np.isfinite(stag_p) and stag_p < 0.05 and stag_r >= 0.20)
