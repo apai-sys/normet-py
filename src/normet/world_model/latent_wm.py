@@ -403,7 +403,7 @@ class SeparableWorldModel:
             e2.copy(),
             e2.copy(),
         )
-        self._train_shortfall = e2.copy()
+        self._train_shortfall: np.ndarray = e2.copy()
         self._nonneg_targets = True
         self._met_design_state: dict[str, Any] = {}
         self._cal_stats: tuple[np.ndarray, np.ndarray] = (e1.copy(), e1.copy())
@@ -1790,6 +1790,7 @@ class SeparableWorldModel:
             method_norm = "exact" if can_exact else "mc"
 
         q_arrays: dict[float, np.ndarray] = {}
+        mean_phys: np.ndarray
         if method_norm == "exact":
             if self.config.backend == "torch":
                 raise ValueError(
