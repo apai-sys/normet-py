@@ -2311,6 +2311,7 @@ def fuse_latent_blh(
     Kalman smoother on the unresolved anomaly ``a_t`` with observation model ``r_t = a_t + eta_t``.
 
     Assumptions and uncertainty limits:
+
     - Reanalysis error ``eta_t`` is modelled as temporally uncorrelated (white) noise, unlike
       the persistent AR(1)/OU errors allowed in :func:`simex_deweather`. When the surface
       proxies explain most of the nocturnal signal the nocturnal Kalman gain is near zero and
