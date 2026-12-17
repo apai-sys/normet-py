@@ -1414,6 +1414,7 @@ def _prepare_control_variate(
                 continue
             g_mean = float(np.mean(p_fin))
             d_filled = np.where(np.isfinite(d_num), d_num, g_mean)
+            mu_col: np.ndarray
             if b_len > 1 and (
                 knn_spec is not None or (df_strata is not None and p_strata is not None)
             ):
@@ -2850,7 +2851,7 @@ def normalise_auto(
         bool(opts.get("log_transform")) and opts.get("back_transform", "geometric") == "geometric"
     )
     # Always estimate the same mean, irrespective of requested diagnostics.
-    batch_opts = dict(
+    batch_opts: dict[str, Any] = dict(
         opts, paired=False, return_quantiles=None, return_mc_se=True, _auto_batch=True
     )
     if geom:
