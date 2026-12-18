@@ -59,3 +59,42 @@ def test_dml_normalise_rejects_an_unknown_partialling():
     )
     with pytest.raises(ConfigError, match="partialling"):
         nm.dml_normalise(df, target="pm", covariates=["ws"], partialling="both")
+
+
+def test_dml_compute_oof_metrics_false_preserves_normalised_bit_identically():
+    import pandas as pd
+
+    import normet as nm
+
+    pytest.importorskip("lightgbm")
+    rng = np.random.default_rng(123)
+    n = 24 * 30
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=n, freq="h"),
+            "ws": rng.gamma(2.0, 1.5, n),
+            "temp": rng.normal(12.0, 4.0, n),
+        }
+    )
+    df["pm"] = np.maximum(1.0, 15.0 - 2.0 * df["ws"] + 0.3 * df["temp"] + rng.normal(0.0, 0.8, n))
+    kw = dict(
+        target="pm",
+        covariates=["ws", "temp"],
+        backend="lightgbm",
+        model_config={"n_trials": 1, "cv_folds": 2},
+        partialling="robinson",
+        n_splits=3,
+        embargo=4,
+        n_samples=30,
+        log_transform=True,
+        paired="log_ratio",
+        seed=42,
+        n_cores=1,
+    )
+    r_full = nm.dml_normalise(df, compute_oof_metrics=True, **kw)
+    r_fast = nm.dml_normalise(df, compute_oof_metrics=False, **kw)
+    for col in ("observed", "normalised", "factual", "paired"):
+        np.testing.assert_array_equal(
+            r_full.normalised[col].to_numpy(),
+            r_fast.normalised[col].to_numpy(),
+        )

@@ -1128,6 +1128,70 @@ def test_simex_verifies_and_rebuilds_derived_columns() -> None:
     assert sim_zero.refreshed_columns == ["ventilation_coef", "stagnation_memory"]
     assert sim_zero.trend_simex_per_year == pytest.approx(sim_zero.trend_naive_per_year, abs=1e-7)
 
+    # 4) Parallel replicate execution (`n_cores >= 4`) matches single-worker (`n_cores=1`) identically.
+    sim_par = simex_deweather(
+        df_48,
+        covariates=["ws", "blh", "stagnation_memory"],
+        noise_sd={"blh": 0.25},
+        extrapolant="quadratic",
+        trend_estimator="ols",
+        n_sim=4,
+        deweather_fn=lambda f, n_cores=None: _dw_on("stagnation_memory")(f),
+        derive_fn=lambda f: add_met_physics_features(
+            f, include_memory=True, residence_tau_hours=48.0
+        ),
+        seed=3,
+        n_cores=4,
+    )
+    sim_seq = simex_deweather(
+        df_48,
+        covariates=["ws", "blh", "stagnation_memory"],
+        noise_sd={"blh": 0.25},
+        extrapolant="quadratic",
+        trend_estimator="ols",
+        n_sim=4,
+        deweather_fn=_dw_on("stagnation_memory"),
+        derive_fn=lambda f: add_met_physics_features(
+            f, include_memory=True, residence_tau_hours=48.0
+        ),
+        seed=3,
+        n_cores=1,
+    )
+    np.testing.assert_allclose(
+        sim_par.curve["trend_per_year"], sim_seq.curve["trend_per_year"], rtol=1e-12
+    )
+    assert sim_par.trend_simex_per_year == pytest.approx(sim_seq.trend_simex_per_year, rel=1e-12)
+
+    # 5) Process-parallel SIMEX (`n_cores=4`, 2 processes x 2 inner cores) works cleanly with
+    #    `backend='flaml'` (which is not thread-safe due to `flaml.tune` module globals), matches
+    #    single-process `n_cores=2` (1 process x 2 inner cores), and preserves zero-noise consistency.
+    pytest.importorskip("flaml")
+    df_fl = df_48.iloc[:320].copy()
+    fl_kw = dict(
+        covariates=["ws", "blh"],
+        noise_sd={"blh": 1e-11},
+        method="dml",
+        backend="flaml",
+        model_config={"estimator_list": ["lgbm"], "max_iter": 3, "time_budget": -1},
+        n_samples=60,
+        n_sim=4,
+        lambdas=(0.0, 1.0, 2.0),
+        log_transform=True,
+        paired="log_ratio",
+        trend_estimator="ols",
+        seed=17,
+    )
+    sim_flaml_par = simex_deweather(df_fl, n_cores=4, **fl_kw)
+    sim_flaml_seq = simex_deweather(df_fl, n_cores=2, **fl_kw)
+    np.testing.assert_allclose(
+        sim_flaml_par.curve["trend_per_year"],
+        sim_flaml_seq.curve["trend_per_year"],
+        rtol=1e-10,
+    )
+    assert abs(sim_flaml_par.trend_simex_per_year - sim_flaml_par.trend_naive_per_year) <= max(
+        4.0 * sim_flaml_par.trend_simex_se_per_year, 0.5
+    )
+
 
 def test_stagnation_divergence_coupling_uses_ewc_t_and_handles_gaps() -> None:
     """R6: stagnation-divergence coupling uses gap-aware EWC LRV + t_nu to control persistent-series size."""

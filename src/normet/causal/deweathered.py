@@ -266,7 +266,7 @@ def deweathered_scm(
                 "verbose": verbose,
             }
             res_u = (
-                dml_normalise(df_u, cutoff_days=cutoff_days, **shared_kw)
+                dml_normalise(df_u, cutoff_days=cutoff_days, compute_oof_metrics=False, **shared_kw)
                 if deweather_method == "dml"
                 else crossfit_normalise(df_u, **shared_kw)
             ).normalised

@@ -219,7 +219,7 @@ def _deweather_series(
             "verbose": verbose,
         }
         res = (
-            dml_normalise(df, cutoff_days=cutoff_days, **common)
+            dml_normalise(df, cutoff_days=cutoff_days, compute_oof_metrics=False, **common)
             if method == "dml"
             else crossfit_normalise(df, **common)
         ).normalised
@@ -705,6 +705,7 @@ def _deweather_structural_g(
             sampling="balanced",
             seed=seed,
             n_cores=n_cores,
+            compute_oof_metrics=False,
             verbose=verbose,
         )
         cond_df = dml_fact.normalised.copy()

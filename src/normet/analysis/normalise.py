@@ -3439,6 +3439,7 @@ def dml_normalise(
     impute: str = "train_median",
     max_gap: int | None = 6,
     circular_cols: Sequence[str] | None = None,
+    compute_oof_metrics: bool = True,
     verbose: bool = False,
 ) -> DMLNormaliseResult:
     """Orthogonal partially linear Double-ML meteorological normalisation.
@@ -3458,7 +3459,11 @@ def dml_normalise(
       alone, so ``m`` absorbs the seasonal mean of the weather effect, and the
       final refit of ``m`` on ``y - g`` keeps it there.
 
-    OOF scores use separately nested training-only nuisance and weather fits.
+    OOF scores use separately nested training-only nuisance and weather fits
+    when ``compute_oof_metrics=True`` (the default). Repeated Monte Carlo loops
+    that discard ``oof_metrics`` (such as :func:`simex_deweather` or bootstrap
+    sensitivity checks) can pass ``compute_oof_metrics=False`` to skip those
+    nested diagnostic refits without altering ``normalised`` by a single bit.
     The reported reconstruction uses a full-record trend. Ridge regularisation
     targets a smoothed coefficient and does not provide inferential guarantees.
     """
@@ -3619,7 +3624,7 @@ def dml_normalise(
         # No full-record slope, shift, weather tree or smearing factor in scoring.
         oof_g_tr, oof_g_te, oof_smear = g_tr_pred, g_fact, phi_smear
         inner = None
-        if theta_rob is not None:
+        if compute_oof_metrics and theta_rob is not None:
             inner = fit_robinson(tr_idx)
             inner_trend = phi_all[tr_idx] @ inner if inner is not None else time_trend(phi_tr, y_tr)
             inner_model, inner_shift, oof_g_tr = fit_weather(df_tr, y_tr - inner_trend, k)
@@ -3627,7 +3632,9 @@ def dml_normalise(
                 np.asarray(ml_predict(inner_model, df_te, num_threads=n_cores_eff)) - inner_shift
             )
             oof_smear = compute_duan_smearing(y_tr, inner_trend + oof_g_tr) if smear else 1.0
-        if inner is not None:
+        if not compute_oof_metrics:
+            oof_work = np.full(len(te_idx), np.nan, dtype=np.float64)
+        elif inner is not None:
             intercept = np.mean(y_tr - oof_g_tr - phi_all[tr_idx] @ inner)
             oof_work = intercept + phi_all[te_idx] @ inner + oof_g_te
         else:
@@ -3698,15 +3705,19 @@ def dml_normalise(
                 .to_numpy(dtype=np.float64),
                 "phi_smear": float(phi_smear),
                 "shift": g_log_shift,
-                "oof": _by_date(
-                    oof_work,
-                    te_dates.to_numpy(),
-                    log_scale=log_transform,
-                    geometric=back_transform == "geometric",
-                    smearing_factor=oof_smear,
-                )
-                .reindex(g_norm_df.index)
-                .to_numpy(),
+                "oof": (
+                    np.full(len(g_norm_df), np.nan, dtype=np.float64)
+                    if not compute_oof_metrics
+                    else _by_date(
+                        oof_work,
+                        te_dates.to_numpy(),
+                        log_scale=log_transform,
+                        geometric=back_transform == "geometric",
+                        smearing_factor=oof_smear,
+                    )
+                    .reindex(g_norm_df.index)
+                    .to_numpy()
+                ),
                 "observed": _by_date(
                     y_te,
                     te_dates.to_numpy(),

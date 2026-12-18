@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import inspect
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,7 +14,7 @@ import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError
 from ..core.hac import ewc_lrv, low_frequency_slope, newey_west_se_slope
-from ..utils._config import DEFAULT_SEED
+from ..utils._config import DEFAULT_SEED, available_cores
 from ..utils.featureeng import add_met_physics_features, wind_to_uv
 from .mediation import (
     _ensure_dated_frame,
@@ -1326,9 +1328,39 @@ def simex_deweather(
     )
     diurnal_scale = raw_mult / max(float(np.sqrt(np.mean(raw_mult * raw_mult))), 1e-12)
 
-    def _run_one(df_in: pd.DataFrame, rep_seed: int) -> np.ndarray:
+    user_cores: int | None = int(n_cores) if (n_cores is not None and int(n_cores) > 0) else None
+    total_cores = user_cores if user_cores is not None else available_cores()
+    total_replicates = int(n_sim_eff) * max(1, int(lam_arr.size - 1))
+
+    deweather_accepts_cores = False
+    if deweather_fn is not None:
+        try:
+            deweather_accepts_cores = "n_cores" in inspect.signature(deweather_fn).parameters
+        except (TypeError, ValueError):
+            deweather_accepts_cores = False
+
+    # Parallelise independent SIMEX replicates across isolated worker processes (`joblib`/loky)
+    # rather than threads: `flaml.tune` mutates module-global `_runner`/`_running_trial` state and
+    # raises `StopIteration` if called concurrently across threads, and isolated processes avoid
+    # CPython GIL and multi-thread `libomp` contention. Opaque `deweather_fn` callbacks that do not
+    # accept `n_cores` stay serial so we neither oversubscribe cores nor break unpicklable closures.
+    can_parallel_reps = deweather_fn is None or deweather_accepts_cores
+    if can_parallel_reps and total_cores >= 4 and total_replicates >= 2:
+        sim_workers = min(total_replicates, 4 if total_cores >= 8 else 2)
+        inner_cores: int | None = max(1, total_cores // sim_workers)
+    else:
+        sim_workers = 1
+        inner_cores = user_cores
+
+    def _run_one(
+        df_in: pd.DataFrame, rep_seed: int, rep_cores: int | None = inner_cores
+    ) -> np.ndarray:
         if deweather_fn is not None:
-            s = deweather_fn(df_in)
+            s = (
+                deweather_fn(df_in, n_cores=rep_cores)
+                if deweather_accepts_cores
+                else deweather_fn(df_in)
+            )
             if isinstance(s, pd.DataFrame):
                 s = s["normalised" if "normalised" in s.columns else str(s.columns[0])]
             return pd.to_numeric(
@@ -1358,7 +1390,8 @@ def simex_deweather(
                 log_transform=log_transform,
                 method="auto",
                 seed=rep_seed,
-                n_cores=n_cores,
+                n_cores=rep_cores,
+                compute_oof_metrics=False,
             ).normalised.reindex(dates)
             return pd.to_numeric(
                 res["paired" if (paired and "paired" in res.columns) else "normalised"],
@@ -1383,7 +1416,7 @@ def simex_deweather(
             covariates=full_covs,
             model_config=model_config,
             seed=rep_seed,
-            n_cores=n_cores,
+            n_cores=rep_cores,
             log_transform=log_transform,
         )
         proc = process_date(work_std)
@@ -1399,7 +1432,7 @@ def simex_deweather(
             paired=paired,
             method="auto",
             seed=rep_seed,
-            n_cores=n_cores,
+            n_cores=rep_cores,
         ).reindex(dates)
         return pd.to_numeric(
             res["paired" if (paired and "paired" in res.columns) else "normalised"], errors="coerce"
@@ -1480,6 +1513,46 @@ def simex_deweather(
         )
     )
 
+    def _eval_rep(
+        df_t: pd.DataFrame, r_seed: int, cap_blas: bool = False
+    ) -> tuple[np.ndarray, float, float]:
+        if cap_blas and inner_cores is not None:
+            c_str = str(inner_cores)
+            for ev in (
+                "OMP_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "VECLIB_MAXIMUM_THREADS",
+            ):
+                os.environ[ev] = c_str
+        y_t = _run_one(df_t, r_seed, inner_cores)
+        return (
+            y_t,
+            _trend_slope_per_year(pd.Series(y_t, index=dates), trend_estimator),
+            _mrf_of(y_t),
+        )
+
+    def _dispatch_reps(
+        tasks: list[tuple[pd.DataFrame, int]],
+    ) -> list[tuple[np.ndarray, float, float]]:
+        if sim_workers <= 1 or len(tasks) <= 1:
+            return [_eval_rep(df_t, r_s, False) for df_t, r_s in tasks]
+        from joblib import Parallel, delayed
+
+        n_w = min(sim_workers, len(tasks))
+        try:
+            return list(
+                Parallel(n_jobs=n_w, prefer="processes")(
+                    delayed(_eval_rep)(df_t, r_s, True) for df_t, r_s in tasks
+                )
+            )
+        except Exception as exc:
+            # Fall back cleanly to serial execution ONLY if a custom `deweather_fn` closure cannot be pickled;
+            # genuine estimator / data exceptions must always propagate.
+            if deweather_fn is not None and "pickle" in f"{type(exc).__name__} {exc}".lower():
+                return [_eval_rep(df_t, r_s, False) for df_t, r_s in tasks]
+            raise
+
     mean_series_by_lam, curve_rows = [], []
     slopes_mean, slopes_se, mrf_mean = (
         np.empty(lam_arr.size),
@@ -1489,28 +1562,24 @@ def simex_deweather(
     for idx_l, lam in enumerate(lam_arr):
         if lam == 0.0:
             if not is_stochastic_est:
-                y_base = _run_one(work, int(seed))
-                s0, w0 = (
-                    _trend_slope_per_year(pd.Series(y_base, index=dates), trend_estimator),
-                    _mrf_of(y_base),
-                )
+                # Use `inner_cores` identically at lambda=0 and lambda>0 so thread-count-sensitive
+                # histogram reductions / AutoML configs preserve the exact zero-noise SIMEX identity.
+                y_base, s0, w0 = _eval_rep(work, int(seed), False)
                 mean_series_by_lam.append(y_base)
                 slopes_mean[idx_l], mrf_mean[idx_l] = s0, w0
                 curve_rows.append(
                     {"lambda": 0.0, "n_sim": 1, "trend_per_year": s0, "trend_se": 0.0, "mrf": w0}
                 )
             else:
+                outs0 = _dispatch_reps([(work, int(seed) + r0_i) for r0_i in range(n_sim_eff)])
                 rep_s0, rep_w0 = [], []
                 acc_s0, acc_c0 = np.zeros(len(work)), np.zeros(len(work))
-                for r0_i in range(n_sim_eff):
-                    y_r0 = _run_one(work, int(seed) + r0_i)
+                for y_r0, sl0, mr0 in outs0:
                     fin_r0 = np.isfinite(y_r0)
                     acc_s0[fin_r0] += y_r0[fin_r0]
                     acc_c0[fin_r0] += 1.0
-                    rep_s0.append(
-                        _trend_slope_per_year(pd.Series(y_r0, index=dates), trend_estimator)
-                    )
-                    rep_w0.append(_mrf_of(y_r0))
+                    rep_s0.append(sl0)
+                    rep_w0.append(mr0)
                 y_base = np.where(acc_c0 > 0, acc_s0 / np.maximum(acc_c0, 1.0), np.nan)
                 mean_series_by_lam.append(y_base)
                 s0_arr = np.asarray(rep_s0, dtype=float)
@@ -1537,6 +1606,10 @@ def simex_deweather(
         sqrt_lam = float(np.sqrt(lam))
         rep_slopes, rep_mrfs = [], []
         acc_s, acc_c = np.zeros(len(work)), np.zeros(len(work))
+        # Batch perturbed DataFrames in waves of at most `max(2, 2 * sim_workers)` so large `n_sim`
+        # runs cap memory at O(sim_workers) instead of holding all `n_sim_eff` DataFrames in RAM.
+        batch_cap = max(2, 2 * sim_workers)
+        tasks_batch: list[tuple[pd.DataFrame, int]] = []
         for p_i in range(n_pairs):
             z_draws = {
                 nv: (
@@ -1565,14 +1638,15 @@ def simex_deweather(
                     df_pert = derive_fn(df_pert).reset_index(drop=True)
                 else:
                     apply_refresh(df_pert)
-                y_rep = _run_one(df_pert, int(seed) + 1000 * idx_l + 2 * p_i + sign_i + 1)
-                fin_r = np.isfinite(y_rep)
-                acc_s[fin_r] += y_rep[fin_r]
-                acc_c[fin_r] += 1.0
-                rep_slopes.append(
-                    _trend_slope_per_year(pd.Series(y_rep, index=dates), trend_estimator)
-                )
-                rep_mrfs.append(_mrf_of(y_rep))
+                tasks_batch.append((df_pert, int(seed) + 1000 * idx_l + 2 * p_i + sign_i + 1))
+            if len(tasks_batch) >= batch_cap or p_i == n_pairs - 1:
+                for y_rep, sl_r, mr_r in _dispatch_reps(tasks_batch):
+                    fin_r = np.isfinite(y_rep)
+                    acc_s[fin_r] += y_rep[fin_r]
+                    acc_c[fin_r] += 1.0
+                    rep_slopes.append(sl_r)
+                    rep_mrfs.append(mr_r)
+                tasks_batch.clear()
         mean_series_by_lam.append(np.where(acc_c > 0, acc_s / np.maximum(acc_c, 1.0), np.nan))
         pair_means = np.asarray(rep_slopes, dtype=float).reshape(-1, 2).mean(axis=1)
         sl_fin = pair_means[np.isfinite(pair_means)]

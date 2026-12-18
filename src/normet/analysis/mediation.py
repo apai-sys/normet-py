@@ -491,7 +491,7 @@ def normalise_path_conditional(
             **shared,
         }
         return (
-            dml_normalise(work, cutoff_days=cutoff_days, **cf_kw)
+            dml_normalise(work, cutoff_days=cutoff_days, compute_oof_metrics=False, **cf_kw)
             if method == "dml"
             else crossfit_normalise(work, **cf_kw)
         ).normalised
