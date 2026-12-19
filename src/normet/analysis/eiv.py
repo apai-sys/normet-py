@@ -1225,7 +1225,7 @@ def simex_deweather(
     n_samples: int = 100,
     log_transform: bool = False,
     paired: bool | str = False,
-    deweather_fn: Callable[[pd.DataFrame], pd.Series | pd.DataFrame] | None = None,
+    deweather_fn: Callable[..., pd.Series | pd.DataFrame] | None = None,
     derive_fn: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,

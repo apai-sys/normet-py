@@ -93,7 +93,8 @@ def auto_train_threads(
     if n_rows < 25_000 and n_rows * max(1, n_cols) < 500_000:
         if sys.platform == "darwin":
             return 1
-        return min(2, coarse)
+        else:
+            return min(2, coarse)
     if n_rows < 100_000:
         return min(4, coarse)
     return coarse
