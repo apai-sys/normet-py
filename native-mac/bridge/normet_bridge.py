@@ -1629,10 +1629,29 @@ def _multiscale(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _diagnose(params: dict[str, Any]) -> dict[str, Any]:
-    """Compute the separability certificate plus Trap 1 thermal mediation and Trap 3 EIV audits."""
+    """Compute the separability certificate plus directional support, Trap 1 mediation, and Trap 3 EIV audits."""
     pd, nm, readings, run = _mod("pandas"), _mod("normet"), _mod("normet.agent.readings"), _load_run(str(params["run"]))
-    diag = nm.diagnose_normalisation(pd.read_csv(str(params["result"]), index_col=0, parse_dates=True), run.df_prep, met_cols=[str(c) for c in (params.get("met_cols") or [])] or None, normalised_col=str(params.get("normalised_col", "normalised")), observed_col=str(params.get("observed_col", "observed")), model=run.model, nonlinear_mrf=not bool(params.get("no_nonlinear")), audit_mediation=bool(params.get("audit_mediation", True)), audit_eiv=bool(params.get("audit_eiv", True)), temp_col=_opt_s(params, "temp_col"), seed=int(params.get("seed", 7_654_321)))
-    return {"text": readings.separability_report(diag, str(params.get("language") or "en")), "summary": [{"metric": str(r["metric"]), "value": str(r["value"])} for _, r in diag.summary().iterrows()], "mrf_linear": float(diag.mrf_linear), "mrf_nonlinear": None if diag.mrf_nonlinear is None else float(diag.mrf_nonlinear), "thermal_mediation": _clean_dict(getattr(diag, "thermal_mediation", None)), "diurnal_eiv": _clean_dict(getattr(diag, "diurnal_eiv", None)), "warnings": [str(w) for w in diag.warnings]}
+    run_prep = run.df_prep if isinstance(getattr(run, "df_prep", None), pd.DataFrame) else None
+    meta = getattr(run, "metadata", None)
+    extra = meta.get("extra") if isinstance(meta, dict) and isinstance(meta.get("extra"), dict) else {}
+    saved_pool = extra.get("resample_data")
+    df_met = _read_table(str(params["met_path"])) if params.get("met_path") else run_prep
+    if df_met is None:
+        raise ValueError("diagnose requires run.df_prep or met_path")
+    resample_df = _read_table(str(params["resample_path"])) if params.get("resample_path") else (_read_table(str(saved_pool)) if saved_pool and os.path.isfile(str(saved_pool)) else None)
+    met_cols = [str(c) for c in (params.get("met_cols") or [])] or None
+    train_df = _read_table(str(params["train_path"])) if params.get("train_path") else None
+    if train_df is None and run_prep is not None and (params.get("met_path") or resample_df is not None):
+        tr_cand = run_prep
+        if "set" in run_prep.columns:
+            tr_m = run_prep["set"].astype(str).str.strip().str.lower() == "training"
+            if bool(tr_m.any()):
+                tr_cand = run_prep.loc[tr_m]
+        probe_cols = met_cols or [c for c in df_met.columns if pd.api.types.is_numeric_dtype(df_met[c])]
+        if len(tr_cand) > 0 and any(c in tr_cand.columns and pd.api.types.is_numeric_dtype(tr_cand[c]) for c in probe_cols):
+            train_df = tr_cand
+    diag = nm.diagnose_normalisation(pd.read_csv(str(params["result"]), index_col=0, parse_dates=True), df_met, met_cols=met_cols, normalised_col=str(params.get("normalised_col", "normalised")), observed_col=str(params.get("observed_col", "observed")), resample_df=resample_df, train_df=train_df, model=getattr(run, "model", None), nonlinear_mrf=not bool(params.get("no_nonlinear")), audit_mediation=bool(params.get("audit_mediation", True)), audit_eiv=bool(params.get("audit_eiv", True)), temp_col=_opt_s(params, "temp_col"), seed=int(params.get("seed", 7_654_321)))
+    return {"text": readings.separability_report(diag, str(params.get("language") or "en")), "summary": [{"metric": str(r["metric"]), "value": str(r["value"])} for _, r in diag.summary().iterrows()], "mrf_linear": float(diag.mrf_linear), "mrf_nonlinear": None if diag.mrf_nonlinear is None else float(diag.mrf_nonlinear), "pool_support_fraction": _finite_json(diag.pool_support_fraction), "pool_extrapolation_rate": _finite_json(diag.pool_extrapolation_rate), "train_support": _finite(_clean_dict(diag.train_support)), "thermal_mediation": _clean_dict(getattr(diag, "thermal_mediation", None)), "diurnal_eiv": _clean_dict(getattr(diag, "diurnal_eiv", None)), "warnings": [str(w) for w in diag.warnings]}
 
 
 def _audit_reply(res: Any, grade_key: str, grade_attr: str, metrics: tuple[str, ...]) -> dict[str, Any]:

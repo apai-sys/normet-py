@@ -266,3 +266,204 @@ def test_l6_lgb_categorical_missing_policy_parity_monotone_constraints_and_poiss
             covariates=["ws"],
             model_config={"objective": "poisson", "n_trials": 1, "cv_folds": 2, "nrounds": 5},
         )
+
+
+def test_directional_pool_and_train_support_audits() -> None:
+    """diagnose_normalisation distinguishes Workflow A (pool wider than train) from Workflow B (trained on wide pool)."""
+    from normet.agent.readings import separability_report
+
+    rng = np.random.default_rng(2026)
+    n_win, n_ann = 120, 360
+    dates_win = pd.date_range("2024-01-01", periods=n_win, freq="h")
+    dates_ann = pd.date_range("2023-01-01", periods=n_ann, freq="D")
+
+    met_winter = pd.DataFrame(
+        {
+            "date": dates_win,
+            "ws": rng.uniform(2.0, 8.0, n_win),
+            "t2m": rng.uniform(0.0, 12.0, n_win),
+        }
+    )
+    # Full-year pool spans winter (0..12 C) and summer (12..35 C) so winter subset is strictly inside
+    t_ann = np.concatenate(
+        [
+            [0.0, 12.0],
+            rng.uniform(1.0, 11.0, n_ann // 3 - 2),
+            rng.uniform(15.0, 35.0, n_ann - n_ann // 3),
+        ]
+    )
+    ws_ann = np.concatenate([[2.0, 8.0], rng.uniform(2.2, 7.8, n_ann - 2)])
+    met_annual = pd.DataFrame({"date": dates_ann, "ws": ws_ann, "t2m": t_ann})
+
+    y_obs = 40.0 - 2.0 * met_winter["ws"].to_numpy() + 0.8 * met_winter["t2m"].to_numpy()
+    df_norm_win = pd.DataFrame(
+        {
+            "date": dates_win,
+            "observed": y_obs,
+            "normalised": np.full(n_win, 35.0) + rng.normal(0.0, 0.15, n_win),
+        }
+    )
+
+    # 1. Workflow A without train_df: forward target-in-pool passes (1.0), reverse pool-in-target flags extrapolation
+    diag_wf_a = diagnose_normalisation(
+        df_norm_win,
+        met_winter,
+        met_cols=["ws", "t2m"],
+        resample_df=met_annual,
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert diag_wf_a.support_fraction == pytest.approx(1.0)
+    assert diag_wf_a.extrapolation_rate is not None and diag_wf_a.extrapolation_rate < 0.05
+    assert diag_wf_a.pool_support_fraction is not None and diag_wf_a.pool_support_fraction < 0.75
+    assert (
+        diag_wf_a.pool_extrapolation_rate is not None and diag_wf_a.pool_extrapolation_rate > 0.50
+    )
+    assert any(
+        "Resampling pool extends outside target meteorology" in w for w in diag_wf_a.warnings
+    )
+    assert "pool_support_fraction" in set(diag_wf_a.summary()["metric"])
+    assert "pool_support=" in str(diag_wf_a)
+    assert "Pool-in-target support" in separability_report(diag_wf_a, lang="en")
+    assert "重采样池反向支撑" in separability_report(diag_wf_a, lang="zh")
+
+    # 2. Workflow A with explicit train_df=met_winter (undated plain frame also accepted): flags pool vs training data
+    diag_wf_a_explicit = diagnose_normalisation(
+        df_norm_win,
+        met_winter,
+        met_cols=["ws", "t2m"],
+        resample_df=met_annual[["ws", "t2m"]],
+        train_df=met_winter[["ws", "t2m"]],
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert diag_wf_a_explicit.train_support is not None
+    assert diag_wf_a_explicit.train_support["source"] == "train_df"
+    assert diag_wf_a_explicit.train_support["target_support_fraction"] == pytest.approx(1.0)
+    assert diag_wf_a_explicit.train_support["pool_extrapolation_rate"] > 0.50
+    assert any(
+        "resampling-pool" in w and "vs training data" in w for w in diag_wf_a_explicit.warnings
+    )
+    assert not any("target" in w and "vs training data" in w for w in diag_wf_a_explicit.warnings)
+
+    # 3. Workflow B with explicit train_df=met_annual: narrow winter target + wide annual pool -> ZERO false alarms
+    diag_wf_b = diagnose_normalisation(
+        df_norm_win,
+        met_winter,
+        met_cols=["ws", "t2m"],
+        resample_df=met_annual,
+        train_df=met_annual,
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert diag_wf_b.train_support is not None
+    assert diag_wf_b.train_support["target_support_fraction"] == pytest.approx(1.0)
+    assert diag_wf_b.train_support["pool_support_fraction"] == pytest.approx(1.0)
+    assert diag_wf_b.warnings == []
+    assert "Training support (target in train)" in separability_report(diag_wf_b, lang="en")
+
+    # 3b. Workflow B with narrow intentional sub-regime resample_df inside wide train_df -> ZERO false alarms
+    met_regime = pd.DataFrame({"ws": rng.uniform(3.0, 5.0, 80), "t2m": rng.uniform(4.0, 8.0, 80)})
+    diag_wf_b_sub = diagnose_normalisation(
+        df_norm_win,
+        met_winter,
+        met_cols=["ws", "t2m"],
+        resample_df=met_regime,
+        train_df=met_annual,
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert diag_wf_b_sub.support_fraction is not None and diag_wf_b_sub.support_fraction < 0.8
+    assert diag_wf_b_sub.warnings == []
+
+    # 4. Workflow B with extreme out-of-training target heatwave -> flags target vs training data only
+    met_heatwave = met_winter.assign(t2m=rng.uniform(38.0, 46.0, n_win))
+    diag_wf_b_oot = diagnose_normalisation(
+        df_norm_win,
+        met_heatwave,
+        met_cols=["ws", "t2m"],
+        resample_df=met_annual,
+        train_df=met_annual,
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert any("target" in w and "vs training data" in w for w in diag_wf_b_oot.warnings)
+    assert not any("resampling-pool" in w for w in diag_wf_b_oot.warnings)
+
+    # 5. Time-series train/test split (`set` column) with resample_df=None catches seasonal test extrapolation
+    met_ts_split = met_winter.copy()
+    met_ts_split["t2m"] = np.where(
+        np.arange(n_win) < 60, rng.uniform(0.0, 10.0, n_win), rng.uniform(22.0, 32.0, n_win)
+    )
+    met_ts_split["set"] = ["training"] * 60 + ["testing"] * 60
+    y_ts = 40.0 - 2.0 * met_ts_split["ws"].to_numpy() + 0.5 * met_ts_split["t2m"].to_numpy()
+    df_norm_ts = pd.DataFrame(
+        {
+            "date": dates_win,
+            "observed": y_ts,
+            "normalised": np.full(n_win, 35.0) + rng.normal(0.0, 0.15, n_win),
+        }
+    )
+    diag_ts = diagnose_normalisation(
+        df_norm_ts,
+        met_ts_split,
+        met_cols=["ws", "t2m"],
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert diag_ts.train_support is not None and diag_ts.train_support["source"] == "set_column"
+    assert diag_ts.train_support["target_extrapolation_rate"] > 0.40
+    assert any("vs training split" in w for w in diag_ts.warnings)
+
+    # 5b. `set` column + external wider pool hints to pass train_df=...
+    met_winter_set = met_winter.assign(set=["training"] * 90 + ["testing"] * (n_win - 90))
+    diag_set_pool = diagnose_normalisation(
+        df_norm_win,
+        met_winter_set,
+        met_cols=["ws", "t2m"],
+        resample_df=met_annual,
+        nonlinear_mrf=False,
+        audit_mediation=False,
+        audit_eiv=False,
+    )
+    assert any(
+        "vs training split" in w and "pass train_df=..." in w for w in diag_set_pool.warnings
+    )
+
+    # 6. Validation guards reject empty, partial, or column-mismatched train_df
+    with pytest.raises(ValueError, match="t2m"):
+        diagnose_normalisation(
+            df_norm_win,
+            met_winter,
+            met_cols=["ws", "t2m"],
+            train_df=pd.DataFrame({"ws": [3.0, 4.0, 5.0]}),
+            nonlinear_mrf=False,
+            audit_mediation=False,
+            audit_eiv=False,
+        )
+    with pytest.raises(ValueError, match="train_df"):
+        diagnose_normalisation(
+            df_norm_win,
+            met_winter,
+            met_cols=["ws", "t2m"],
+            train_df=pd.DataFrame({"other": [1.0, 2.0]}),
+            nonlinear_mrf=False,
+            audit_mediation=False,
+            audit_eiv=False,
+        )
+    with pytest.raises(ValueError, match="train_df"):
+        diagnose_normalisation(
+            df_norm_win,
+            met_winter,
+            met_cols=["ws", "t2m"],
+            train_df=met_winter.iloc[0:0],
+            nonlinear_mrf=False,
+            audit_mediation=False,
+            audit_eiv=False,
+        )

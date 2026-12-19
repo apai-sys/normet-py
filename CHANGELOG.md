@@ -7,6 +7,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 ## [Unreleased]
 
 ### Fixed
+- **Resolved two `mypy` type-check errors in `normet.backends._shared` and
+  `normet.analysis.eiv`.** Rewrote the macOS platform branch in
+  `auto_train_threads` as an explicit `if`/`else` so `mypy` no longer flags
+  the non-macOS return as unreachable on Darwin, and widened `simex_deweather`'s
+  `deweather_fn` annotation to `Callable[..., pd.Series | pd.DataFrame]` to
+  match its optional `n_cores` keyword dispatch.
 - **Chronos-3 runs natively on Apple Silicon Metal (`mps`), and
   `resolve_device("auto")` matches `device=None`.** Upstream
   `chronos.chronos3` executes its transformer backbone in `float32` (supported
@@ -187,6 +193,52 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   (`return_uncertainty`).
 
 ### Added
+- **Safe-Rust `method="exact"` analytical normalisation, stratified exact pools,
+  weather-only `resample_df` padding, and XGBoost `gbtree` compilation.**
+  `normalise(..., method="exact")` routes explicitly through the zero-variance
+  Safe-Rust tree marginalisation engine (raising `ConfigError` when an
+  incompatible option or unsupported model is requested). A new single-pass
+  stratified kernel (`exact_tree_normalise_stratified`) extends exact tree
+  integration to `stratify_by=...`; external weather-only `resample_df` pools
+  lacking unresampled covariates are automatically padded before matrix
+  encoding; and `extract_tree_ensemble` compiles numeric XGBoost `gbtree`
+  regressors while honouring early-stopping `best_iteration` truncation.
+- **`deweathered_scm(..., deweather_method="exact", fit_period="pre_cutoff")`
+  and `compare_scm_estimators`.** `deweathered_scm` now supports zero-MC-error
+  exact de-weathering and strictly pre-policy model fitting, imputation, and
+  reference pooling (`fit_period="pre_cutoff"`), while `compare_scm_estimators`
+  fits multiple SCM backends (with optional pre-cutoff backdating) in a single
+  sensitivity table.
+- **Probabilistic verification extensions (`diebold_mariano_test`, per-row CRPS,
+  autocorrelation-adjusted PIT `n_eff`, and quantile-envelope calibration).**
+  Added `diebold_mariano_test` / `DieboldMarianoResult` (Bartlett HAC / HLN
+  loss-differential testing), `return_rows=True` per-timestamp CRPS vectors in
+  Python and Safe-Rust (`crps_rows_vec`), Andrews Bartlett-HAC effective sample
+  size (`n_eff`, `ks_pvalue_eff`, `chisq_pvalue_eff`) in `pit_diagnostics`, and
+  optional `pred_quantiles` envelopes in `calibration_curve`.
+- **`summarize_attribution`, OLS segment fits & `at_min_segment` flags in
+  `detect_trend_breaks`, and `decompose_uncertainty(models_dir=...)`.**
+  `summarize_attribution` reports timescale- and coverage-controlled attribution
+  shares with an explicit interpretation note; `TrendBreaks` now populates
+  `fitted_ols`, `fitted_theil_sen`, `ols_slopes`, `boundary_constrained`, and
+  `time_unit` / `at_min_segment` / `ols_slope` summary columns; and
+  `decompose_uncertainty` can persist individual ensemble members to
+  `models_dir`.
+- **Directional resampling-pool and training-support audits in
+  `diagnose_normalisation` (plus CLI `--resample-data` / `--train-data` and
+  macOS bridge parity).** When an external `resample_df` is supplied,
+  `diagnose_normalisation` now audits both target-in-pool (`support_fraction`,
+  `extrapolation_rate`) and pool-in-target (`pool_support_fraction`,
+  `pool_support_per_col`, `pool_extrapolation_rate`), catching cases where a
+  broader external climate pool forces counterfactual extrapolation outside a
+  narrower target record. An optional `train_df` (or the `set == "training"`
+  split of `df_met` when present) populates `train_support` and scopes support
+  warnings against the actual training domain so intentional sub-regime pools
+  inside a broader training set do not raise false alarms. `normet diagnose`
+  and the macOS bridge `diagnose` method also accept external pool/training
+  paths and reuse `df_prep` and saved `resample_data` provenance from
+  `NormetRun` archives; `separability_report` renders the new lines in English
+  and Chinese.
 - **`n_anchors` wherever `n_strata` is taken, and the result says how the
   weather was averaged.** `do_all`, `do_all_unc`, `crossfit_normalise` and
   `dml_normalise` take `n_anchors`; `decompose` takes `normalise_n_anchors`;

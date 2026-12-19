@@ -2987,7 +2987,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "diagnose",
-        "--met@met_path:ex --met-vars --normalised-col --observed-col --model@model_path:ex --no-nonlinear:flag --no-audit-mediation:flag --no-audit-eiv:flag --temp-col --seed:int",
+        "--met@met_path:ex --resample-data@resample_path:ex --train-data@train_path:ex --met-vars --normalised-col --observed-col --model@model_path:ex --no-nonlinear:flag --no-audit-mediation:flag --no-audit-eiv:flag --temp-col --seed:int",
         OPT_OUT_CFG,
     )
     def diagnose_cmd(input: Path, **opts: Any) -> None:
@@ -2996,13 +2996,65 @@ def _build_cli() -> Any:
 
         cfg = _cfg_from_opts(opts)
         df_norm = _load_table(input)
+        loaded_run = load_run(Path(cfg["model_path"])) if cfg.get("model_path") else None
+        run_prep = (
+            loaded_run.df_prep
+            if (loaded_run is not None and isinstance(loaded_run.df_prep, pd.DataFrame))
+            else None
+        )
+        meta = (
+            loaded_run.metadata
+            if (loaded_run is not None and isinstance(loaded_run.metadata, dict))
+            else {}
+        )
+        raw_extra = meta.get("extra")
+        extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
+        saved_pool = extra.get("resample_data")
+        df_met = (
+            _load_table(Path(cfg["met_path"]))
+            if cfg.get("met_path")
+            else (run_prep if run_prep is not None else df_norm)
+        )
+        resample_df = (
+            _load_table(Path(cfg["resample_path"]))
+            if cfg.get("resample_path")
+            else (
+                _load_table(Path(str(saved_pool)))
+                if (saved_pool and Path(str(saved_pool)).is_file())
+                else None
+            )
+        )
+        met_cols = _split_csv(cfg.get("met_vars")) or None
+        train_df: pd.DataFrame | None = (
+            _load_table(Path(cfg["train_path"])) if cfg.get("train_path") else None
+        )
+        if (
+            train_df is None
+            and run_prep is not None
+            and (cfg.get("met_path") or resample_df is not None)
+        ):
+            tr_cand = run_prep
+            if "set" in run_prep.columns:
+                tr_m = run_prep["set"].astype(str).str.strip().str.lower() == "training"
+                if bool(tr_m.any()):
+                    tr_cand = run_prep.loc[tr_m]
+            probe_cols = met_cols or [
+                c for c in df_met.columns if pd.api.types.is_numeric_dtype(df_met[c])
+            ]
+            if len(tr_cand) > 0 and any(
+                c in tr_cand.columns and pd.api.types.is_numeric_dtype(tr_cand[c])
+                for c in probe_cols
+            ):
+                train_df = tr_cand
         diag = diagnose_normalisation(
             df_norm,
-            _load_table(Path(cfg["met_path"])) if cfg.get("met_path") else df_norm,
-            met_cols=_split_csv(cfg.get("met_vars")) or None,
+            df_met,
+            met_cols=met_cols,
             normalised_col=cfg.get("normalised_col") or "normalised",
             observed_col=cfg.get("observed_col") or "observed",
-            model=load_run(Path(cfg["model_path"])).model if cfg.get("model_path") else None,
+            resample_df=resample_df,
+            train_df=train_df,
+            model=loaded_run.model if loaded_run is not None else None,
             nonlinear_mrf=not bool(cfg.get("no_nonlinear")),
             audit_mediation=not bool(cfg.get("no_audit_mediation")),
             audit_eiv=not bool(cfg.get("no_audit_eiv")),

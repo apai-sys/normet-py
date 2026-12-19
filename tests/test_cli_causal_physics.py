@@ -370,6 +370,46 @@ def test_cli_eiv_calibrate_simex_audit(tmp_path: Path) -> None:
     assert "Thermal mediation audit" not in off_body
     assert "Diurnal BLH EIV audit" not in off_body
 
+    # 5. diagnose resolves df_prep and saved resample_data provenance from --model archive
+    import normet as nm
+
+    met_frame = pd.read_csv(inp)
+    wide_pool = met_frame.copy()
+    wide_pool["t2m"] = np.linspace(-15.0, 45.0, len(wide_pool))
+    pool_csv = tmp_path / "wide_pool.csv"
+    wide_pool.to_csv(pool_csv, index=False)
+    run_art = nm.save_run(
+        nm.make_run(
+            result=pd.read_csv(sim_out),
+            df_prep=met_frame.assign(set="training"),
+            kind="do_all",
+            extra={"resample_data": str(pool_csv)},
+        ),
+        tmp_path / "norm_run",
+    )["artifact"]
+    diag_run_txt = tmp_path / "diag_from_run.txt"
+    r5 = runner.invoke(
+        cli,
+        [
+            "diagnose",
+            str(sim_out),
+            "--model",
+            str(run_art),
+            "--met-vars",
+            "ws,blh,t2m",
+            "--no-nonlinear",
+            "--no-audit-mediation",
+            "--no-audit-eiv",
+            "--out",
+            str(diag_run_txt),
+        ],
+    )
+    assert r5.exit_code == 0, r5.output
+    run_body = diag_run_txt.read_text(encoding="utf-8")
+    assert "Pool-in-target support" in run_body
+    assert "Training support (target in train)" in run_body
+    assert "resampling-pool" in run_body and "vs training data" in run_body
+
 
 def test_agent_tools_sync_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inp = _hourly_fixture(tmp_path / "data.csv", n_days=25)

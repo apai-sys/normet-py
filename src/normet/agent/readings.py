@@ -485,6 +485,41 @@ def separability_report(diag: Any, lang: str = "en") -> str:
                 + (f"; kNN extrapolation rate {float(extrap):.3f}" if extrap is not None else "")
             )
         )
+    pool_sup = getattr(diag, "pool_support_fraction", None)
+    if pool_sup is not None:
+        pool_ext = getattr(diag, "pool_extrapolation_rate", None)
+        lines.append(
+            (
+                f"重采样池反向支撑（池⊂目标）：{float(pool_sup):.3f}"
+                + (f"；kNN 外推率 {float(pool_ext):.3f}" if pool_ext is not None else "")
+            )
+            if zh
+            else (
+                f"Pool-in-target support: {float(pool_sup):.3f}"
+                + (
+                    f"; kNN extrapolation rate {float(pool_ext):.3f}"
+                    if pool_ext is not None
+                    else ""
+                )
+            )
+        )
+    tr_sup = getattr(diag, "train_support", None)
+    if isinstance(tr_sup, dict) and tr_sup:
+        t_sf, t_ex = tr_sup.get("target_support_fraction"), tr_sup.get("target_extrapolation_rate")
+        p_sf, p_ex = tr_sup.get("pool_support_fraction"), tr_sup.get("pool_extrapolation_rate")
+        if t_sf is not None and t_ex is not None:
+            line_tr = (
+                f"训练支撑（目标⊂训练）：{float(t_sf):.3f}（kNN 外推率 {float(t_ex):.3f}）"
+                if zh
+                else f"Training support (target in train): {float(t_sf):.3f} (kNN extrapolation {float(t_ex):.3f})"
+            )
+            if pool_sup is not None and p_sf is not None and p_ex is not None:
+                line_tr += (
+                    f"；池⊂训练 {float(p_sf):.3f}（kNN 外推率 {float(p_ex):.3f}）"
+                    if zh
+                    else f"; pool in train {float(p_sf):.3f} (kNN extrapolation {float(p_ex):.3f})"
+                )
+            lines.append(line_tr)
     cf = diag.counterfactual_diagnostics
     if isinstance(cf, dict) and cf:
         keys = [

@@ -34,6 +34,33 @@ def _align_by_date(frame: pd.DataFrame) -> pd.DataFrame:
     return work.sort_index()
 
 
+def _prepare_support_frame(
+    frame: pd.DataFrame, *, name: str, met_cols: Sequence[str], require_all: bool = False
+) -> pd.DataFrame:
+    """Validate and optionally date-align an external support reference frame."""
+    work = (
+        _align_by_date(frame)
+        if ("date" in frame.columns or isinstance(frame.index, pd.DatetimeIndex))
+        else frame.copy()
+    )
+    if len(work) == 0:
+        raise ValueError(f"`{name}` must contain at least one valid row.")
+    if require_all:
+        missing = [
+            c
+            for c in met_cols
+            if c not in work.columns or not pd.api.types.is_numeric_dtype(work[c])
+        ]
+        if missing:
+            raise ValueError(f"`{name}` is missing numeric meteorological column(s): {missing}.")
+    avail = [c for c in met_cols if c in work.columns and pd.api.types.is_numeric_dtype(work[c])]
+    if not avail:
+        raise ValueError(
+            f"`{name}` contains none of the numeric meteorological columns {list(met_cols)!r}."
+        )
+    return work
+
+
 def support_audit(
     df: pd.DataFrame,
     pool: pd.DataFrame,
@@ -42,7 +69,7 @@ def support_audit(
     k: int = 10,
     quantile: float = 0.99,
 ) -> dict[str, Any]:
-    """Audit marginal A2 range support and multivariate kNN extrapolation against *pool*."""
+    """Audit directional A2 range support and multivariate kNN extrapolation of *df* against *pool*."""
     use_cols = [
         c
         for c in met_cols
@@ -605,6 +632,10 @@ class NormalisationDiagnostics:
     warnings: list[str] = field(default_factory=list)
 
     audit_status: dict[str, str] = field(default_factory=dict)
+    pool_support_fraction: float | None = None
+    pool_support_per_col: dict[str, float] | None = None
+    pool_extrapolation_rate: float | None = None
+    train_support: dict[str, Any] | None = None
 
     def summary(self) -> pd.DataFrame:
         """Return a tidy two-column (``metric``, ``value``) summary table."""
@@ -619,8 +650,13 @@ class NormalisationDiagnostics:
             ("extrapolation_rate", self.extrapolation_rate),
             ("n_overcorrection_flags", len(self.overcorrection_flags)),
         ]
+        if self.pool_support_fraction is not None:
+            rows.append(("pool_support_fraction", self.pool_support_fraction))
+        if self.pool_extrapolation_rate is not None:
+            rows.append(("pool_extrapolation_rate", self.pool_extrapolation_rate))
         rows.extend((f"{name}_status", status) for name, status in self.audit_status.items())
         blocks: list[tuple[dict[str, Any] | None, str, tuple[str, ...] | None]] = [
+            (self.train_support, "train_", None),
             (self.mc_se_summary, "mc_", None),
             (self.residual_diagnostics, "residual_", None),
             (self.counterfactual_diagnostics, "cf_", None),
@@ -663,7 +699,13 @@ class NormalisationDiagnostics:
 
         lines = [
             f"NormalisationDiagnostics: MRF(lin)={_pct(self.mrf_linear)}, MRF(nl)={_pct(self.mrf_nonlinear)}",
-            f"  support={_pct(self.support_fraction)}, extrapolation_rate={_pct(self.extrapolation_rate)}, overcorrection_flags={self.overcorrection_flags or 'none'}",
+            f"  support={_pct(self.support_fraction)}, extrapolation_rate={_pct(self.extrapolation_rate)}"
+            + (
+                f", pool_support={_pct(self.pool_support_fraction)}, pool_extrapolation_rate={_pct(self.pool_extrapolation_rate)}"
+                if self.pool_support_fraction is not None
+                else ""
+            )
+            + f", overcorrection_flags={self.overcorrection_flags or 'none'}",
         ]
         parts = []
         if self.thermal_mediation:
@@ -687,6 +729,7 @@ def diagnose_normalisation(
     normalised_col: str = "normalised",
     observed_col: str = "observed",
     resample_df: pd.DataFrame | None = None,
+    train_df: pd.DataFrame | None = None,
     model: object | None = None,
     log_transform: bool | str = "auto",
     back_transform: str = "arithmetic",
@@ -697,7 +740,7 @@ def diagnose_normalisation(
     temp_col: str | None = None,
     seed: int = DEFAULT_SEED,
 ) -> NormalisationDiagnostics:
-    """Run meteorological-removal, over-correction, support, separability, mediation, and EIV audits."""
+    """Run meteorological-removal, over-correction, directional support, separability, mediation, and EIV audits."""
     from scipy.stats import spearmanr
 
     from ..utils.cv import blocked_time_cv
@@ -836,9 +879,47 @@ def diagnose_normalisation(
             }
         )
     corr_df = pd.DataFrame(corr_rows)
-    sup = support_audit(
-        met_al, _align_by_date(resample_df) if resample_df is not None else met_al, inferred
+    pool_al = (
+        _prepare_support_frame(resample_df, name="resample_df", met_cols=inferred)
+        if resample_df is not None
+        else met_al
     )
+    sup = support_audit(met_al, pool_al, inferred)
+    sup_pool: dict[str, Any] | None = (
+        support_audit(pool_al, met_al, inferred) if resample_df is not None else None
+    )
+
+    train_ref: pd.DataFrame | None = None
+    train_source: str | None = None
+    if train_df is not None:
+        train_ref = _prepare_support_frame(
+            train_df, name="train_df", met_cols=inferred, require_all=True
+        )
+        train_source = "train_df"
+    elif "set" in met_idx.columns:
+        tr_mask_full = (met_idx["set"].astype(str).str.strip().str.lower() == "training").to_numpy()
+        if int(tr_mask_full.sum()) >= 10 and (
+            not bool(np.all(tr_mask_full)) or resample_df is not None
+        ):
+            train_ref = met_idx.iloc[tr_mask_full]
+            train_source = "set_column"
+
+    train_sup_diag: dict[str, Any] | None = None
+    if train_ref is not None and train_source is not None:
+        t_vs_tr = support_audit(met_al, train_ref, inferred)
+        p_vs_tr = (
+            support_audit(pool_al, train_ref, inferred) if resample_df is not None else t_vs_tr
+        )
+        train_sup_diag = {
+            "source": train_source,
+            "n_train": int(t_vs_tr["n_pool"]),
+            "target_support_fraction": float(t_vs_tr["support_fraction"]),
+            "target_per_col": dict(t_vs_tr["per_col"]),
+            "target_extrapolation_rate": float(t_vs_tr["extrapolation_rate"]),
+            "pool_support_fraction": float(p_vs_tr["support_fraction"]),
+            "pool_per_col": dict(p_vs_tr["per_col"]),
+            "pool_extrapolation_rate": float(p_vs_tr["extrapolation_rate"]),
+        }
 
     mc_se_summary: dict[str, float] | None = None
     if "mc_se" in norm_al.columns:
@@ -1040,6 +1121,59 @@ def diagnose_normalisation(
             else:
                 audit_status["eiv"] = "completed"
 
+    support_warns: list[str] = []
+    if train_source == "train_df" and train_sup_diag is not None:
+        if train_sup_diag["target_support_fraction"] < 0.9:
+            support_warns.append(
+                f"Low target marginal support fraction ({train_sup_diag['target_support_fraction']:.2f} < 0.90) vs training data."
+            )
+        if train_sup_diag["target_extrapolation_rate"] > 0.1:
+            support_warns.append(
+                f"High target multivariate kNN extrapolation rate ({train_sup_diag['target_extrapolation_rate']:.2f} > 0.10) vs training data."
+            )
+        if resample_df is not None:
+            if train_sup_diag["pool_support_fraction"] < 0.9:
+                support_warns.append(
+                    f"Low resampling-pool marginal support fraction ({train_sup_diag['pool_support_fraction']:.2f} < 0.90) vs training data."
+                )
+            if train_sup_diag["pool_extrapolation_rate"] > 0.1:
+                support_warns.append(
+                    f"High resampling-pool multivariate kNN extrapolation rate ({train_sup_diag['pool_extrapolation_rate']:.2f} > 0.10) vs training data."
+                )
+    else:
+        if sup["support_fraction"] < 0.9:
+            support_warns.append(
+                f"Low marginal support fraction ({sup['support_fraction']:.2f} < 0.90) vs pool."
+            )
+        if sup["extrapolation_rate"] > 0.1:
+            support_warns.append(
+                f"High multivariate kNN extrapolation rate ({sup['extrapolation_rate']:.2f} > 0.10) vs pool."
+            )
+        if train_source == "set_column" and train_sup_diag is not None:
+            if train_sup_diag["target_support_fraction"] < 0.9:
+                support_warns.append(
+                    f"Low target marginal support fraction ({train_sup_diag['target_support_fraction']:.2f} < 0.90) vs training split."
+                )
+            if train_sup_diag["target_extrapolation_rate"] > 0.1:
+                support_warns.append(
+                    f"High target multivariate kNN extrapolation rate ({train_sup_diag['target_extrapolation_rate']:.2f} > 0.10) vs training split."
+                )
+            if resample_df is not None:
+                if train_sup_diag["pool_support_fraction"] < 0.9:
+                    support_warns.append(
+                        f"Low resampling-pool marginal support fraction ({train_sup_diag['pool_support_fraction']:.2f} < 0.90) vs training split (pass train_df=... if the model was trained on a broader dataset)."
+                    )
+                if train_sup_diag["pool_extrapolation_rate"] > 0.1:
+                    support_warns.append(
+                        f"High resampling-pool multivariate kNN extrapolation rate ({train_sup_diag['pool_extrapolation_rate']:.2f} > 0.10) vs training split (pass train_df=... if the model was trained on a broader dataset)."
+                    )
+        elif sup_pool is not None and (
+            sup_pool["support_fraction"] < 0.9 or sup_pool["extrapolation_rate"] > 0.1
+        ):
+            support_warns.append(
+                f"Resampling pool extends outside target meteorology (pool support={sup_pool['support_fraction']:.2f}, pool kNN extrapolation={sup_pool['extrapolation_rate']:.2f}); counterfactual draws extrapolate unless the model was trained on the broader pool (pass train_df=... to verify)."
+            )
+
     warn_list = [
         msg
         for cond, msg in (
@@ -1057,14 +1191,7 @@ def diagnose_normalisation(
                 bool(over_flags),
                 f"Potential meteorological over-correction (sign flip) on: {', '.join(over_flags)}.",
             ),
-            (
-                sup["support_fraction"] < 0.9,
-                f"Low marginal support fraction ({sup['support_fraction']:.2f} < 0.90) vs pool.",
-            ),
-            (
-                sup["extrapolation_rate"] > 0.1,
-                f"High multivariate kNN extrapolation rate ({sup['extrapolation_rate']:.2f} > 0.10) vs pool.",
-            ),
+            *((True, w) for w in support_warns),
             (
                 mc_se_summary is not None and mc_se_summary["p95_rse"] > 0.05,
                 f"Monte Carlo P95 RSE is {mc_se_summary['p95_rse']:.3f} (> 0.05); increase n_samples or use sampling='balanced'."
@@ -1136,6 +1263,12 @@ def diagnose_normalisation(
         support_fraction=float(sup["support_fraction"]),
         support_per_col=dict(sup["per_col"]),
         extrapolation_rate=float(sup["extrapolation_rate"]),
+        pool_support_fraction=float(sup_pool["support_fraction"]) if sup_pool is not None else None,
+        pool_support_per_col=dict(sup_pool["per_col"]) if sup_pool is not None else None,
+        pool_extrapolation_rate=float(sup_pool["extrapolation_rate"])
+        if sup_pool is not None
+        else None,
+        train_support=train_sup_diag,
         mc_se_summary=mc_se_summary,
         residual_diagnostics=residual_diag,
         counterfactual_diagnostics=cf_diag,

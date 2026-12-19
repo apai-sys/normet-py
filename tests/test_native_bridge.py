@@ -4020,6 +4020,30 @@ def test_bridge_causal_physics_methods(
     assert "Thermal mediation audit" in r_diag["result"]["text"]
     assert "Diurnal BLH EIV audit" in r_diag["result"]["text"]
 
+    pool_wide = df_prep.reset_index().assign(t2m=np.linspace(-20.0, 45.0, len(df_prep)))
+    pool_csv = tmp_path / "bridge_wide_pool.csv"
+    pool_wide.to_csv(pool_csv, index=False)
+    r_diag_pool = bridge.handle(
+        {
+            "id": 108,
+            "method": "diagnose",
+            "params": {
+                "run": str(tmp_path / "dummy.joblib"),
+                "result": str(norm_csv),
+                "resample_path": str(pool_csv),
+                "met_cols": ["ws", "blh", "t2m"],
+                "no_nonlinear": True,
+                "audit_mediation": False,
+                "audit_eiv": False,
+            },
+        }
+    )
+    assert r_diag_pool["ok"], r_diag_pool
+    assert r_diag_pool["result"]["pool_support_fraction"] is not None
+    assert r_diag_pool["result"]["pool_support_fraction"] < 0.9
+    assert r_diag_pool["result"]["train_support"]["pool_extrapolation_rate"] > 0.1
+    assert any("vs training data" in w for w in r_diag_pool["result"]["warnings"])
+
 
 def _font_installed(family: str) -> bool:
     """Whether matplotlib can find ``family`` itself, without falling back."""
