@@ -21,6 +21,7 @@ from .decomposition import (
     long_term_series,
     shapley_interactions,
     suggest_met_groups,
+    summarize_attribution,
 )
 from .diagnostics import (
     NormalisationDiagnostics,
@@ -90,11 +91,13 @@ from .trend import (
 )
 from .uncertainty import UncDecomposition, decompose_uncertainty
 from .verification import (
+    DieboldMarianoResult,
     calibration_curve,
     crps_from_quantiles,
     crps_from_samples,
     crps_observed,
     crps_skill_score,
+    diebold_mariano_test,
     fair_crps_from_samples,
     interval_coverage,
     interval_score,
@@ -156,6 +159,7 @@ __all__ = [
     "long_term_series",
     "shapley_interactions",
     "suggest_met_groups",
+    "summarize_attribution",
     "cross_fit_decompose",
     "compare_attributions",
     "pdp",
@@ -178,11 +182,13 @@ __all__ = [
     "invert_multisite_footprints",
     "cluster_trajectories",
     "screen_donor_transport",
+    "DieboldMarianoResult",
     "crps_from_quantiles",
     "crps_from_samples",
     "crps_observed",
     "fair_crps_from_samples",
     "crps_skill_score",
+    "diebold_mariano_test",
     "interval_score",
     "interval_coverage",
     "pit_diagnostics",

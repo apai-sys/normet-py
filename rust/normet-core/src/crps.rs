@@ -279,6 +279,47 @@ pub fn crps_rows_chunked(
     Ok(total.value() / n_rows as f64)
 }
 
+/// Per-row exact CRPS vector of length `n_rows` over `(n_rows, n_levels)` forecasts.
+///
+/// Each element `out[i]` is bit-identical to the `i`-th summand accumulated by
+/// [`crps_rows_chunked`] (and to `_row_crps` in `normet.analysis.verification`),
+/// enabling zero-overhead loss-differential series for Diebold–Mariano tests.
+pub fn crps_rows_vec_chunked(
+    values: &[f64],
+    n_rows: usize,
+    n_levels: usize,
+    levels: &[f64],
+    obs: &[f64],
+    reduce_chunk: usize,
+) -> Result<Vec<f64>, CrpsError> {
+    let Some(total_len) = n_rows.checked_mul(n_levels) else {
+        return Err(CrpsError::LengthMismatch);
+    };
+    if n_levels == 0 || values.len() != total_len || levels.len() != n_levels || obs.len() != n_rows
+    {
+        return Err(CrpsError::LengthMismatch);
+    }
+    if n_rows == 0 {
+        return Err(CrpsError::Empty);
+    }
+    if values
+        .iter()
+        .chain(levels.iter())
+        .chain(obs.iter())
+        .any(|v| !v.is_finite())
+    {
+        return Err(CrpsError::NonFinite);
+    }
+
+    let mut scratch = CrpsScratch::default();
+    let mut out = Vec::with_capacity(n_rows);
+    for (i, &y) in obs.iter().enumerate() {
+        let start = i * n_levels;
+        out.push(scratch.row_chunked(&values[start..start + n_levels], levels, y, reduce_chunk));
+    }
+    Ok(out)
+}
+
 /// Neumaier-compensated sum in iteration order: the steps of the host's
 /// `_neumaier_sum`, which are CPython >= 3.12's built-in `sum` over floats.
 ///

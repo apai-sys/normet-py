@@ -886,6 +886,292 @@ pub fn exact_tree_rolling(
     Ok(out)
 }
 
+/// Exact analytical stratified expectation across `n_strata` discrete weather sub-pools.
+///
+/// Each pool row `j` belongs to stratum `0 <= pool_strata[j] < n_strata`.
+/// Each target row `i` evaluates against stratum `row_strata[i]` (`0 <= s < n_strata`),
+/// or against the full unstratified pool `w_pool` when `row_strata[i] < 0` or that
+/// stratum has zero rows in `w_pool` (matching `normet`'s stratified fallback semantics).
+///
+/// `w_pool` is scanned only ONCE per tree across all strata simultaneously.
+pub fn exact_tree_normalise_stratified(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    is_res: &[u8],
+    row_strata: &[i32],
+    pool_strata: &[i32],
+    n_strata: usize,
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if is_res.len() != nf || x_fixed.len() != n_rows * nf || w_pool.len() != n_pool * nf {
+        return Err("input matrix shape mismatch".to_string());
+    }
+    if row_strata.len() != n_rows || pool_strata.len() != n_pool {
+        return Err("strata index length mismatch".to_string());
+    }
+    if n_pool == 0 {
+        return Err("weather pool must be non-empty".to_string());
+    }
+    if n_rows == 0 {
+        return Ok(Vec::new());
+    }
+    if n_strata == 0 {
+        return exact_tree_normalise(ens, x_fixed, n_rows, w_pool, n_pool, is_res, None);
+    }
+
+    // Slot `0..n_strata` holds per-stratum probabilities; slot `n_strata` holds full-pool fallback.
+    let n_slots = n_strata + 1;
+    let full_slot = n_strata;
+    let mut stratum_counts = vec![0usize; n_strata];
+    for &ps in pool_strata {
+        if ps < 0 || (ps as usize) >= n_strata {
+            return Err(format!("pool_strata entry {ps} out of range 0..{n_strata}"));
+        }
+        stratum_counts[ps as usize] += 1;
+    }
+    let mut eff_row_slot = Vec::with_capacity(n_rows);
+    for &rs in row_strata {
+        if rs < 0 {
+            eff_row_slot.push(full_slot);
+        } else {
+            let su = rs as usize;
+            if su >= n_strata {
+                return Err(format!("row_strata entry {rs} out of range -1..{n_strata}"));
+            }
+            eff_row_slot.push(if stratum_counts[su] > 0 { su } else { full_slot });
+        }
+    }
+    let inv_stratum: Vec<f64> = stratum_counts
+        .iter()
+        .map(|&c| if c > 0 { 1.0 / (c as f64) } else { 0.0 })
+        .collect();
+    let inv_full = 1.0 / (n_pool as f64);
+
+    struct StratifiedTree {
+        left: Vec<i32>,
+        right: Vec<i32>,
+        feature: Vec<i32>,
+        threshold: Vec<f64>,
+        default_left: Vec<u8>,
+        cat_mask: Vec<u64>,
+        /// For each collapsed leaf `k` (stored as `-1 - k` in `left`), slice of length `n_slots`.
+        leaf_slot_vals: Vec<f64>,
+    }
+
+    let n_trees = ens.tree_roots.len();
+    let per_tree: Vec<(Vec<f64>, Option<StratifiedTree>)> = (0..n_trees)
+        .into_par_iter()
+        .map(|b| {
+            let root = ens.tree_roots[b];
+            let end = ens.tree_ends[b];
+            let n_local = end - root;
+            let post = tree_postorder(ens, root, n_local);
+            let mut has_res = vec![false; n_local];
+            let mut has_fix = vec![false; n_local];
+            for &u in &post {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l >= 0 {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    let f_res = is_res[ens.feature[u] as usize] != 0;
+                    has_res[lu] = f_res || has_res[ll] || has_res[lr];
+                    has_fix[lu] = (!f_res) || has_fix[ll] || has_fix[lr];
+                }
+            }
+
+            let mut slot_prob = vec![0.0f64; n_local * n_slots];
+            if !has_res[0] {
+                slot_prob[..n_slots].fill(1.0);
+            } else {
+                let mut stack: Vec<usize> = Vec::with_capacity(128);
+                for j in 0..n_pool {
+                    let s = pool_strata[j] as usize;
+                    let w_s = inv_stratum[s];
+                    let w_row = &w_pool[j * nf..(j + 1) * nf];
+                    stack.clear();
+                    stack.push(root);
+                    while let Some(u) = stack.pop() {
+                        let lu = u - root;
+                        let l = ens.left[u];
+                        if l < 0 || !has_res[lu] {
+                            let base = lu * n_slots;
+                            slot_prob[base + s] += w_s;
+                            slot_prob[base + full_slot] += inv_full;
+                            continue;
+                        }
+                        let f = ens.feature[u] as usize;
+                        if is_res[f] != 0 {
+                            let next = if ens.go_left(u, w_row[f]) {
+                                l as usize
+                            } else {
+                                ens.right[u] as usize
+                            };
+                            stack.push(next);
+                        } else {
+                            stack.push(l as usize);
+                            stack.push(ens.right[u] as usize);
+                        }
+                    }
+                }
+            }
+
+            // Propagate pure-fixed subtree root probabilities downward across all slots.
+            for &u in post.iter().rev() {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l >= 0 {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    for s in 0..n_slots {
+                        let p = slot_prob[lu * n_slots + s];
+                        if p != 0.0 {
+                            slot_prob[ll * n_slots + s] += p;
+                            slot_prob[lr * n_slots + s] += p;
+                        }
+                    }
+                }
+            }
+
+            // Bottom-up collapse of pure-resampled subtrees per slot.
+            let mut sub_val = vec![0.0f64; n_local * n_slots];
+            for &u in &post {
+                let lu = u - root;
+                let l = ens.left[u];
+                if l < 0 {
+                    let v = ens.value[u];
+                    for s in 0..n_slots {
+                        sub_val[lu * n_slots + s] = v * slot_prob[lu * n_slots + s];
+                    }
+                } else if !has_fix[lu] {
+                    let ll = (l as usize) - root;
+                    let lr = (ens.right[u] as usize) - root;
+                    for s in 0..n_slots {
+                        sub_val[lu * n_slots + s] =
+                            sub_val[ll * n_slots + s] + sub_val[lr * n_slots + s];
+                    }
+                }
+            }
+
+            if !has_fix[0] {
+                return (sub_val[0..n_slots].to_vec(), None);
+            }
+
+            let mut st = StratifiedTree {
+                left: Vec::with_capacity(n_local),
+                right: Vec::with_capacity(n_local),
+                feature: Vec::with_capacity(n_local),
+                threshold: Vec::with_capacity(n_local),
+                default_left: Vec::with_capacity(n_local),
+                cat_mask: Vec::with_capacity(n_local),
+                leaf_slot_vals: Vec::new(),
+            };
+
+            let mut emit_stack: Vec<(usize, usize, bool)> = Vec::with_capacity(128);
+            emit_stack.push((root, usize::MAX, false));
+            while let Some((u, parent_idx, is_right)) = emit_stack.pop() {
+                let lu = u - root;
+                let idx = st.left.len() as i32;
+                if parent_idx != usize::MAX {
+                    if is_right {
+                        st.right[parent_idx] = idx;
+                    } else {
+                        st.left[parent_idx] = idx;
+                    }
+                }
+                let l = ens.left[u];
+                if l < 0 || !has_fix[lu] {
+                    let leaf_id = (st.leaf_slot_vals.len() / n_slots) as i32;
+                    st.left.push(-1 - leaf_id);
+                    st.right.push(-1);
+                    st.feature.push(-1);
+                    st.threshold.push(0.0);
+                    st.default_left.push(0);
+                    st.cat_mask.push(0);
+                    st.leaf_slot_vals
+                        .extend_from_slice(&sub_val[lu * n_slots..(lu + 1) * n_slots]);
+                    continue;
+                }
+                let f = ens.feature[u] as usize;
+                let feat_code = if is_res[f] != 0 { -1 } else { f as i32 };
+                st.left.push(0);
+                st.right.push(0);
+                st.feature.push(feat_code);
+                st.threshold.push(ens.threshold[u]);
+                st.default_left.push(ens.default_left[u]);
+                st.cat_mask.push(ens.cat_mask[u]);
+                emit_stack.push((ens.right[u] as usize, idx as usize, true));
+                emit_stack.push((l as usize, idx as usize, false));
+            }
+            (vec![0.0f64; n_slots], Some(st))
+        })
+        .collect();
+
+    let mut const_bias = vec![ens.base_offset; n_slots];
+    let mut active: Vec<StratifiedTree> = Vec::with_capacity(n_trees);
+    for (cvec, maybe_st) in per_tree {
+        for s in 0..n_slots {
+            const_bias[s] += cvec[s];
+        }
+        if let Some(st) = maybe_st {
+            active.push(st);
+        }
+    }
+
+    let mut out = vec![0.0f64; n_rows];
+    out.par_iter_mut().enumerate().for_each_init(
+        || Vec::with_capacity(128),
+        |stack, (i, slot_out)| {
+            let s = eff_row_slot[i];
+            let mut acc = const_bias[s];
+            let row = &x_fixed[i * nf..(i + 1) * nf];
+            for st in &active {
+                stack.clear();
+                stack.push(0);
+                while let Some(u) = stack.pop() {
+                    let l = st.left[u];
+                    if l < 0 {
+                        let leaf_id = (-1 - l) as usize;
+                        acc += st.leaf_slot_vals[leaf_id * n_slots + s];
+                        continue;
+                    }
+                    let f = st.feature[u];
+                    if f >= 0 {
+                        let v = row[f as usize];
+                        let cm = st.cat_mask[u];
+                        let go_l = if cm != 0 {
+                            if v.is_nan() || v < 0.0 {
+                                st.default_left[u] != 0
+                            } else {
+                                let code = v as u64;
+                                code < 64 && ((cm >> code) & 1) != 0
+                            }
+                        } else if v.is_nan() {
+                            st.default_left[u] != 0
+                        } else {
+                            v <= st.threshold[u]
+                        };
+                        stack.push(if go_l {
+                            l as usize
+                        } else {
+                            st.right[u] as usize
+                        });
+                    } else {
+                        stack.push(l as usize);
+                        stack.push(st.right[u] as usize);
+                    }
+                }
+            }
+            *slot_out = acc;
+        },
+    );
+    Ok(out)
+}
+
 /// Exact Partial Dependence (`pdp_mean`, `pdp_std`) for a single feature `var_idx`
 /// over a sorted `grid`, computed in one zero-copy parallel pass over the rows.
 ///
@@ -1519,5 +1805,59 @@ mod tests {
                 assert!((roll[i * 2 + win] - ref_w[i]).abs() < 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn exact_stratified_matches_per_stratum_and_fallback_normalises() {
+        let (l, r, f, t, dl, v, roots, ends) = sample_ensemble();
+        let ens = TreeEnsemble {
+            left: &l,
+            right: &r,
+            feature: &f,
+            threshold: &t,
+            default_left: &dl,
+            cat_mask: &[0u64; 13],
+            value: &v,
+            tree_roots: &roots,
+            tree_ends: &ends,
+            base_offset: 0.5,
+            n_features: 2,
+        };
+        let x = vec![0.1, 0.0, 0.4, 0.0, 0.8, 0.0, 0.25, 0.0];
+        let w = vec![
+            0.0, 1.0, // s=0
+            0.0, 2.5, // s=0
+            0.0, 1.2, // s=1
+            0.0, 4.0, // s=1
+            0.0, 3.3, // s=1
+        ];
+        let is_res = vec![0u8, 1u8];
+        let pool_strata = vec![0i32, 0, 1, 1, 1];
+        // Row 0 -> stratum 0; Row 1 -> stratum 1; Row 2 -> empty stratum 2 (fallback); Row 3 -> -1 (fallback)
+        let row_strata = vec![0i32, 1, 2, -1];
+        let got = exact_tree_normalise_stratified(
+            &ens,
+            &x,
+            4,
+            &w,
+            5,
+            &is_res,
+            &row_strata,
+            &pool_strata,
+            3,
+        )
+        .unwrap();
+
+        let ref_s0 = exact_tree_normalise(&ens, &x[0..2], 1, &w[0..4], 2, &is_res, None).unwrap()[0];
+        let ref_s1 = exact_tree_normalise(&ens, &x[2..4], 1, &w[4..10], 3, &is_res, None).unwrap()[0];
+        let ref_full_2 =
+            exact_tree_normalise(&ens, &x[4..6], 1, &w, 5, &is_res, None).unwrap()[0];
+        let ref_full_3 =
+            exact_tree_normalise(&ens, &x[6..8], 1, &w, 5, &is_res, None).unwrap()[0];
+
+        assert!((got[0] - ref_s0).abs() < 1e-12);
+        assert!((got[1] - ref_s1).abs() < 1e-12);
+        assert!((got[2] - ref_full_2).abs() < 1e-12);
+        assert!((got[3] - ref_full_3).abs() < 1e-12);
     }
 }

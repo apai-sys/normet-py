@@ -14,6 +14,7 @@ use pyo3::prelude::*;
 
 use normet_core::angle_distance_matrix_chunked as core_angle_matrix;
 use normet_core::crps_rows_chunked as core_crps_rows;
+use normet_core::crps_rows_vec_chunked as core_crps_rows_vec;
 use normet_core::theil_sen_interval as core_theil_sen;
 use normet_core::theil_sen_interval_with_config as core_theil_sen_cfg;
 use normet_core::{
@@ -23,6 +24,7 @@ use normet_core::{
     block_bootstrap_ols_residual as core_boot_residual,
     exact_tree_normalise as core_exact_tree_normalise,
     exact_tree_normalise_multi as core_exact_tree_normalise_multi,
+    exact_tree_normalise_stratified as core_exact_tree_normalise_stratified,
     exact_tree_pdp_one as core_exact_tree_pdp_one,
     exact_tree_rolling as core_exact_tree_rolling, knn_l2_indices as core_knn_l2_indices,
     mann_kendall_s as core_mann_kendall_s, rts_kalman_1d as core_rts_kalman_1d, TheilSenConfig,
@@ -160,6 +162,34 @@ fn crps_rows(
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
+/// Per-row exact CRPS vector over a `(rows, levels)` block of quantile or
+/// ensemble forecasts, returning one score per row.
+#[pyfunction]
+#[pyo3(signature = (values, levels, obs, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
+fn crps_rows_vec<'py>(
+    py: Python<'py>,
+    values: PyReadonlyArray2<'py, f64>,
+    levels: PyReadonlyArray1<'py, f64>,
+    obs: PyReadonlyArray1<'py, f64>,
+    reduce_chunk: usize,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let shape = values.shape();
+    let (n_rows, n_levels) = (shape[0], shape[1]);
+    let vals = values
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(format!("values must be contiguous: {e}")))?;
+    let lev = levels
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(format!("levels must be contiguous: {e}")))?;
+    let ob = obs
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(format!("obs must be contiguous: {e}")))?;
+    let out = py
+        .detach(|| core_crps_rows_vec(vals, n_rows, n_levels, lev, ob, reduce_chunk))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyArray1::from_vec(py, out))
+}
+
 /// Sirois-Bottenheim mean directional-angle distances for trajectory pairs.
 ///
 /// `vx`, `vy` and `norms` are `(n_traj, n_steps)` contiguous float64
@@ -270,6 +300,81 @@ fn exact_tree_normalise<'py>(
     };
     let out = py
         .detach(|| core_exact_tree_normalise(&ens, xs, n_rows, ws, n_pool, res_mask, pw))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyArray1::from_vec(py, out))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (left, right, feature, threshold, default_left, cat_mask, value, tree_roots, tree_ends, base_offset, x_fixed, w_pool, is_resampled, row_strata, pool_strata, n_strata))]
+fn exact_tree_normalise_stratified<'py>(
+    py: Python<'py>,
+    left: PyReadonlyArray1<'py, i32>,
+    right: PyReadonlyArray1<'py, i32>,
+    feature: PyReadonlyArray1<'py, i32>,
+    threshold: PyReadonlyArray1<'py, f64>,
+    default_left: PyReadonlyArray1<'py, u8>,
+    cat_mask: PyReadonlyArray1<'py, u64>,
+    value: PyReadonlyArray1<'py, f64>,
+    tree_roots: PyReadonlyArray1<'py, i64>,
+    tree_ends: PyReadonlyArray1<'py, i64>,
+    base_offset: f64,
+    x_fixed: PyReadonlyArray2<'py, f64>,
+    w_pool: PyReadonlyArray2<'py, f64>,
+    is_resampled: PyReadonlyArray1<'py, u8>,
+    row_strata: PyReadonlyArray1<'py, i32>,
+    pool_strata: PyReadonlyArray1<'py, i32>,
+    n_strata: usize,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let n_rows = x_fixed.shape()[0];
+    let n_features = x_fixed.shape()[1];
+    let n_pool = w_pool.shape()[0];
+    if w_pool.shape()[1] != n_features {
+        return Err(PyValueError::new_err("x_fixed and w_pool feature counts differ"));
+    }
+    let l = left.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let r = right.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let f = feature.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let t = threshold.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let dl = default_left.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let cm = cat_mask.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let v = value.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let roots: Vec<usize> = tree_roots
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .iter()
+        .map(|&x| x as usize)
+        .collect();
+    let ends: Vec<usize> = tree_ends
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .iter()
+        .map(|&x| x as usize)
+        .collect();
+    let xs = x_fixed.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let ws = w_pool.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let res_mask = is_resampled.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let rs = row_strata.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let ps = pool_strata.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let ens = TreeEnsemble {
+        left: l,
+        right: r,
+        feature: f,
+        threshold: t,
+        default_left: dl,
+        cat_mask: cm,
+        value: v,
+        tree_roots: &roots,
+        tree_ends: &ends,
+        base_offset,
+        n_features,
+    };
+    let out = py
+        .detach(|| {
+            core_exact_tree_normalise_stratified(
+                &ens, xs, n_rows, ws, n_pool, res_mask, rs, ps, n_strata,
+            )
+        })
         .map_err(PyValueError::new_err)?;
     Ok(PyArray1::from_vec(py, out))
 }
@@ -999,8 +1104,10 @@ fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(theil_sen_interval, m)?)?;
     m.add_function(wrap_pyfunction!(theil_sen_interval_cfg, m)?)?;
     m.add_function(wrap_pyfunction!(crps_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(crps_rows_vec, m)?)?;
     m.add_function(wrap_pyfunction!(angle_distances, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_normalise, m)?)?;
+    m.add_function(wrap_pyfunction!(exact_tree_normalise_stratified, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_normalise_multi, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_rolling, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_pdp_one, m)?)?;

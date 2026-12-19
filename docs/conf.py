@@ -98,6 +98,7 @@ exclude_patterns = [
     "Thumbs.db",
     ".DS_Store",
     "plans/*",
+    "papers/*",
     # AppleDouble sidecars (macOS on exFAT): `**/._*` misses a top-level one, and
     # Sphinx reads each as a source file and fails to decode it.
     "**/._*",

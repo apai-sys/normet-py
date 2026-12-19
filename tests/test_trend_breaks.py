@@ -291,7 +291,8 @@ def test_summary_shape():
     s = _slope_change(400, 400, 0.0, 0.5, sd=1.0, seed=29)
     res = detect_trend_breaks(s, n_bootstrap=300)
     df = res.summary()
-    assert list(df.columns[:5]) == ["start", "end", "n", "slope", "ci_low"]
+    assert list(df.columns[:6]) == ["start", "end", "n", "time_unit", "slope", "ci_low"]
+    assert {"ci_high", "at_min_segment"} <= set(df.columns)
     if res.n_segments == 2:
         assert len(df) == 2
         assert "slope_per_year" in df.columns

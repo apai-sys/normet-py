@@ -13,6 +13,7 @@ from .bands import (
     uncertainty_bands,
 )
 from .batch import run_scm_staggered, scm_all
+from .compare import compare_scm_estimators
 from .deweathered import (
     DeweatheredSCMResult,
     TransportSCMResult,
@@ -98,6 +99,7 @@ __all__ = [
     "prepare_panel",
     "run_scm_staggered",
     "scm_all",
+    "compare_scm_estimators",
     "scm_diagnostics",
     "loo_weight_stability",
     "PreTrend",

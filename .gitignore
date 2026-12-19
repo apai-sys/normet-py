@@ -17,6 +17,7 @@ scripts/
 # names and unpublished results). The files stay on disk; they are just
 # untracked. Previous copies remain in git history.
 /docs/plans/
+/docs/papers/
 
 # Sphinx autosummary stubs (auto-generated at build time)
 docs/_autosummary/

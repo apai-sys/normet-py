@@ -189,24 +189,38 @@ class TrendBreaks:
     block_length: int | None = None
     n_bootstrap: int | None = None
     seasonal: str | None = None
+    fitted_ols: pd.Series | None = field(default=None, repr=False)
+    fitted_theil_sen: pd.Series | None = field(default=None, repr=False)
+    ols_slopes: list[float] = field(default_factory=list)
+    boundary_constrained: bool = False
     notes: list[str] = field(default_factory=list)
 
     def summary(self) -> pd.DataFrame:
-        """One row per segment (start, end, n, slope, CI, and optional per-year columns)."""
+        """One row per segment (start, end, n, explicit slope units, CI, OLS slope, boundary flag)."""
         per_year = self.time_unit == "day"
         rows = []
-        for seg, start, end in zip(self.segments, self.starts, self.ends, strict=True):
+        for idx_s, (seg, start, end) in enumerate(
+            zip(self.segments, self.starts, self.ends, strict=True)
+        ):
+            at_min = (
+                self.min_segment is not None and self.n_segments > 1 and seg.n <= self.min_segment
+            )
             row: dict[str, Any] = {
                 "start": start,
                 "end": end,
                 "n": seg.n,
+                "time_unit": self.time_unit,
                 "slope": seg.slope,
                 "ci_low": seg.ci_low,
                 "ci_high": seg.ci_high,
+                "at_min_segment": bool(at_min),
             }
+            if idx_s < len(self.ols_slopes):
+                row["ols_slope"] = self.ols_slopes[idx_s]
             if per_year and seg.slope_per_year is not None:
                 row.update(
                     {
+                        "slope_per_day": seg.slope,
                         "slope_per_year": seg.slope_per_year,
                         "ci_low_per_year": seg.ci_low_per_year,
                         "ci_high_per_year": seg.ci_high_per_year,
@@ -1299,6 +1313,32 @@ def detect_trend_breaks(
             "segments and slopes refer to the deseasonalised series."
         )
 
+    def _populate_segment_fits(active_segs: list[tuple[int, int]]) -> None:
+        fit_ols_arr = np.empty(n, dtype=float)
+        fit_ts_arr = np.empty(n, dtype=float)
+        ols_list: list[float] = []
+        for idx_seg, (i0, j0) in enumerate(active_segs):
+            xs_sub = xtime[i0:j0]
+            ys_sub = y[i0:j0]
+            xc_sub = xs_sub - float(np.mean(xs_sub))
+            sxx_sub = float(np.dot(xc_sub, xc_sub))
+            b_ols = (
+                float(np.dot(xc_sub, ys_sub - float(np.mean(ys_sub))) / sxx_sub)
+                if sxx_sub > 0.0
+                else 0.0
+            )
+            ols_list.append(b_ols)
+            fit_ols_arr[i0:j0] = float(np.mean(ys_sub)) + b_ols * xc_sub
+            b_ts = float(result.segments[idx_seg].slope)
+            fit_ts_arr[i0:j0] = float(np.median(ys_sub) - b_ts * np.median(xs_sub)) + b_ts * xs_sub
+        result.ols_slopes = ols_list
+        result.fitted_ols = pd.Series(fit_ols_arr, index=x.index, name="fitted_ols").reindex(
+            s.index
+        )
+        result.fitted_theil_sen = pd.Series(
+            fit_ts_arr, index=x.index, name="fitted_theil_sen"
+        ).reindex(s.index)
+
     if k == 1:
         result.notes.append(
             f"No split passed the BIC gate; the record is one regime. The search's best candidate cut is recorded "
@@ -1309,6 +1349,7 @@ def detect_trend_breaks(
             [x.index[0]],
             [x.index[-1]],
         )
+        _populate_segment_fits([(0, n)])
         return result
 
     # As in trend(): the block must outlast the residuals' dependence. With the
@@ -1378,6 +1419,7 @@ def detect_trend_breaks(
             [x.index[0]],
             [x.index[-1]],
         )
+        _populate_segment_fits([(0, n)])
         return result
 
     result.n_segments = k
@@ -1385,6 +1427,14 @@ def detect_trend_breaks(
     result.starts = [x.index[i] for i, _ in segs]
     result.ends = [x.index[j - 1] for _, j in segs]
     result.segments = [_segment_theil_sen(xtime, y, i, j, positional=positional) for i, j in segs]
+    _populate_segment_fits(segs)
+    hit_segs = [idx_s + 1 for idx_s, (i0, j0) in enumerate(segs) if j0 - i0 <= min_seg]
+    if hit_segs:
+        result.boundary_constrained = True
+        result.notes.append(
+            f"Segment(s) {hit_segs} hit the `min_segment={min_seg}` length constraint; "
+            "adjacent break dates are boundary-constrained and should not be over-interpreted as exact calendar causal timestamps."
+        )
     nbreaks = f"{k - 1} break" + ("" if k - 1 == 1 else "s")
     result.notes.append(
         f"{nbreaks} accepted: each passed the BIC gate and the block-bootstrap gate (p={p:.3g} < alpha={alpha}, "

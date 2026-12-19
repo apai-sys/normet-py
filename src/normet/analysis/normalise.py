@@ -252,6 +252,7 @@ class NormaliseConfig:
     log_transform: bool = False
     stratify_by: str | Sequence[str] | None = None
     conditional_k: int | None = None
+    conditional_cols: str | Sequence[str] | None = None
     back_transform: str = "geometric"
     smearing_factor: float | None = None
     return_mc_se: bool = False
@@ -442,6 +443,7 @@ def _prepare_resample_context(
     resample_pools: Mapping[str, pd.DataFrame] | None,
     conditional_on: Mapping[str, Any] | None,
     stratify_by: str | Sequence[str] | None,
+    conditional_cols: str | Sequence[str] | None = None,
     verbose: bool = False,
 ) -> tuple[
     pd.DataFrame,
@@ -465,6 +467,23 @@ def _prepare_resample_context(
         if resample_df is None
         else resample_df
     )
+    if conditional_cols:
+        extra_c = (
+            [conditional_cols]
+            if isinstance(conditional_cols, str)
+            else [str(c) for c in conditional_cols]
+        )
+        miss_df = [c for c in extra_c if c not in df_checked.columns and c in df_dated.columns]
+        if miss_df:
+            df_checked = df_checked.copy()
+            for c in miss_df:
+                df_checked[c] = df_dated[c].to_numpy()
+        if resample_df is None:
+            miss_res = [c for c in extra_c if c not in res_df.columns and c in df_dated.columns]
+            if miss_res:
+                res_df = res_df.copy()
+                for c in miss_res:
+                    res_df[c] = df_dated[c].to_numpy()
     base_strata_source = df_dated if resample_df is None else res_df
     vars_res = (
         variables_resample
@@ -2124,6 +2143,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             resample_pools=_cfg.resample_pools,
             conditional_on=_cfg.conditional_on,
             stratify_by=_cfg.stratify_by,
+            conditional_cols=_cfg.conditional_cols,
             verbose=_cfg.verbose,
         )
     )
@@ -2142,11 +2162,24 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         for stream, cols, pool in draws
     ]
     knn_map: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
-    if (
-        _cfg.conditional_k is not None
-        and variables_resample
-        and (
-            cond_cols := [
+    if _cfg.conditional_k is not None and variables_resample:
+        if _cfg.conditional_cols is not None:
+            raw_cc = (
+                [_cfg.conditional_cols]
+                if isinstance(_cfg.conditional_cols, str)
+                else [str(c) for c in _cfg.conditional_cols]
+            )
+            missing_cc = [c for c in raw_cc if c not in df.columns]
+            if missing_cc:
+                raise ConfigError(f"`conditional_cols` column(s) {missing_cc} not found in `df`.")
+            non_num_cc = [c for c in raw_cc if not pd.api.types.is_numeric_dtype(df[c])]
+            if non_num_cc:
+                raise ConfigError(
+                    f"`conditional_cols` must be numeric for Euclidean k-NN matching, got non-numeric: {non_num_cc}."
+                )
+            cond_cols = list(dict.fromkeys(raw_cc))
+        else:
+            cond_cols = [
                 c
                 for c in _cfg.covariates
                 if c not in variables_resample
@@ -2154,20 +2187,29 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
                 and c in df.columns
                 and pd.api.types.is_numeric_dtype(df[c])
             ]
-        )
-    ):
-        for stream, _, pool in draws:
-            if p_cond := [
-                c for c in cond_cols if c in pool.columns and pd.api.types.is_numeric_dtype(pool[c])
-            ]:
-                knn_map[stream] = _build_knn_indices(
-                    df,
-                    pool,
-                    p_cond,
-                    int(_cfg.conditional_k),
-                    df_strata=df_strata,
-                    pool_strata=pool_strata_map.get(stream),
-                )
+        if not cond_cols:
+            warnings.warn(
+                "`conditional_k` was specified, but no unresampled non-time numeric covariates "
+                "remain to match on (pass `conditional_cols=[...]` explicitly to match on calendar "
+                "or external conditioning columns); falling back to unconditional resampling.",
+                UserWarning,
+                stacklevel=3,
+            )
+        else:
+            for stream, _, pool in draws:
+                if p_cond := [
+                    c
+                    for c in cond_cols
+                    if c in pool.columns and pd.api.types.is_numeric_dtype(pool[c])
+                ]:
+                    knn_map[stream] = _build_knn_indices(
+                        df,
+                        pool,
+                        p_cond,
+                        int(_cfg.conditional_k),
+                        df_strata=df_strata,
+                        pool_strata=pool_strata_map.get(stream),
+                    )
 
     n_cores_eff = resolve_workers(_cfg.n_cores)
     is_log_arith = bool(_cfg.log_transform and _cfg.back_transform in ("arithmetic", "smearing"))
@@ -2308,10 +2350,148 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             result["mc_se"] *= _cycle_factor(widths, _cfg.n_samples, _cfg.sample_offset)
             result.loc[widths == 1, "mc_se"] = 0.0
 
-    if _cfg.method == "exact":
-        raise ConfigError(
-            "`method='exact'` requires a SeparableWorldModel; use method='auto' or method='fast' for general ML models."
+    from ..core.rust_accel import (
+        extract_tree_ensemble,
+        load_rust,
+        rust_batch_predict_resampled,
+        rust_exact_normalise,
+        rust_exact_normalise_stratified,
+    )
+    from ..model.predict import ml_predict as _orig_ml_predict
+
+    _rust_ok = ml_predict is _orig_ml_predict and load_rust() is not None
+
+    exact_blockers = [
+        lbl
+        for lbl, active in (
+            ("aggregate=False", not _cfg.aggregate),
+            ("return_mc_se=True", _cfg.return_mc_se),
+            ("return_quantiles", bool(_cfg.return_quantiles)),
+            ("return_discretisation_band=True", _cfg.return_discretisation_band),
+            ("block_hours", _cfg.block_hours is not None),
+            ("conditional_k", _cfg.conditional_k is not None),
+            ("resample_pools", _cfg.resample_pools is not None),
+            ("log_transform with arithmetic/smearing back_transform", is_log_arith),
         )
+        if active
+    ]
+    mc_soft_flags = (
+        _cfg.memory_save
+        or not _cfg.replace
+        or _cfg.sampling != "iid"
+        or _cfg.control_variates
+        or _cfg.batch_size is not None
+    )
+
+    if _cfg.method == "exact":
+        if exact_blockers:
+            raise ConfigError(
+                f"`method='exact'` cannot be combined with {', '.join(exact_blockers)}; "
+                "use method='auto' or method='mc'."
+            )
+        if not _rust_ok:
+            raise ConfigError(
+                "`method='exact'` requires the compiled Safe-Rust extension (`normet_rust`) and "
+                "standard `ml_predict`."
+            )
+        ens_exact = extract_tree_ensemble(model)
+        if ens_exact is None:
+            raise ConfigError(
+                "`method='exact'` requires a supported additive decision-tree ensemble "
+                "(LightGBM, XGBoost, sklearn RandomForest/GradientBoosting/ExtraTrees) or a "
+                "SeparableWorldModel; use method='auto' or method='fast' for other models."
+            )
+
+    def _try_rust_exact() -> pd.DataFrame | None:
+        if not _rust_ok or exact_blockers:
+            return None
+        ens = extract_tree_ensemble(model)
+        if ens is None:
+            return None
+        res_set = set(variables_resample)
+        w_source = resample_df
+        missing_unres = [
+            c for c in ens.feature_names if c not in w_source.columns and c not in res_set
+        ]
+        if missing_unres and len(df) > 0 and all(c in df.columns for c in missing_unres):
+            w_source = w_source.copy()
+            first_row = df.iloc[0]
+            for c in missing_unres:
+                val0 = first_row[c]
+                if isinstance(df[c].dtype, pd.CategoricalDtype):
+                    w_source[c] = pd.Categorical(
+                        [val0] * len(w_source),
+                        categories=df[c].cat.categories,
+                        ordered=df[c].cat.ordered,
+                    )
+                else:
+                    w_source[c] = val0
+        x_mat, w_mat = ens.prepare_matrix(df), ens.prepare_matrix(w_source)
+        if x_mat is None or w_mat is None:
+            return None
+        is_res_arr = np.array([1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8)
+        if strat_cols and df_strata is not None and 0 in pool_strata_map:
+            p_str_raw = pool_strata_map[0]
+            p_codes, uniques = pd.factorize(p_str_raw, sort=True)
+            stratum_to_id = {val: idx for idx, val in enumerate(uniques)}
+            r_codes = np.array([stratum_to_id.get(val, -1) for val in df_strata], dtype=np.int32)
+            preds_r = rust_exact_normalise_stratified(
+                ens,
+                x_mat,
+                w_mat,
+                is_res_arr,
+                r_codes,
+                np.asarray(p_codes, dtype=np.int32),
+                len(uniques),
+            )
+            tag_kw: dict[str, int] = {"n_strata": int(len(uniques))}
+        else:
+            preds_r = rust_exact_normalise(ens, x_mat, w_mat, is_res_arr)
+            tag_kw = {}
+        if preds_r is None:
+            return None
+        dates_r, by_date_kw = (
+            df["date"].to_numpy(),
+            {"log_scale": bool(_cfg.log_transform), "geometric": is_log_geom},
+        )
+        df_out = pd.DataFrame(
+            {
+                "observed": _by_date(df["value"].to_numpy(dtype=float), dates_r, **by_date_kw),
+                "normalised": _by_date(preds_r, dates_r, **by_date_kw),
+            }
+        )
+        return _tag_integration(
+            _attach_paired_columns(
+                df_out,
+                df,
+                model,
+                _cfg,
+                phi=phi,
+                paired_mode=paired_mode,
+                is_log_arith=is_log_arith,
+                is_log_geom=is_log_geom,
+                n_cores_eff=n_cores_eff,
+            ),
+            "exact",
+            **tag_kw,
+        )
+
+    if _cfg.method == "exact":
+        exact_res = _try_rust_exact()
+        if exact_res is None:
+            raise ConfigError(
+                "`method='exact'` could not encode input matrices for the Safe-Rust tree engine "
+                "(check for unsupported categorical/non-numeric feature encodings)."
+            )
+        return exact_res
+
+    if (
+        _cfg.method == "auto"
+        and not exact_blockers
+        and not mc_soft_flags
+        and (exact_res := _try_rust_exact()) is not None
+    ):
+        return exact_res
 
     mc_only_reasons = [
         lbl
@@ -2325,23 +2505,6 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
         )
         if active
     ]
-    mc_soft_flags = (
-        _cfg.memory_save
-        or not _cfg.replace
-        or _cfg.sampling != "iid"
-        or _cfg.control_variates
-        or _cfg.batch_size is not None
-    )
-
-    from ..core.rust_accel import (
-        extract_tree_ensemble,
-        load_rust,
-        rust_batch_predict_resampled,
-        rust_exact_normalise,
-    )
-    from ..model.predict import ml_predict as _orig_ml_predict
-
-    _rust_ok = ml_predict is _orig_ml_predict and load_rust() is not None
 
     if _cfg.method in ("fast", "quantized") or (
         _cfg.method == "auto" and not mc_only_reasons and not mc_soft_flags
@@ -2350,52 +2513,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             raise ConfigError(
                 f"`method={_cfg.method!r}` cannot be combined with {', '.join(mc_only_reasons)}; use method='mc' (or method='auto')."
             )
-        if (
-            _rust_ok
-            and not is_log_arith
-            and not _cfg.return_quantiles
-            and not _cfg.return_discretisation_band
-            and (ens := extract_tree_ensemble(model)) is not None
-        ):
-            x_mat, w_mat = ens.prepare_matrix(df), ens.prepare_matrix(resample_df)
-            if x_mat is not None and w_mat is not None:
-                res_set = set(variables_resample)
-                if (
-                    preds_r := rust_exact_normalise(
-                        ens,
-                        x_mat,
-                        w_mat,
-                        np.array(
-                            [1 if c in res_set else 0 for c in ens.feature_names], dtype=np.uint8
-                        ),
-                    )
-                ) is not None:
-                    dates_r, by_date_kw = (
-                        df["date"].to_numpy(),
-                        {"log_scale": bool(_cfg.log_transform), "geometric": is_log_geom},
-                    )
-                    df_out = pd.DataFrame(
-                        {
-                            "observed": _by_date(
-                                df["value"].to_numpy(dtype=float), dates_r, **by_date_kw
-                            ),
-                            "normalised": _by_date(preds_r, dates_r, **by_date_kw),
-                        }
-                    )
-                    return _tag_integration(
-                        _attach_paired_columns(
-                            df_out,
-                            df,
-                            model,
-                            _cfg,
-                            phi=phi,
-                            paired_mode=paired_mode,
-                            is_log_arith=is_log_arith,
-                            is_log_geom=is_log_geom,
-                            n_cores_eff=n_cores_eff,
-                        ),
-                        "exact",
-                    )
+        if (exact_res := _try_rust_exact()) is not None:
+            return exact_res
         return _normalise_quantized_fast(
             df,
             resample_df,
@@ -3213,6 +3332,7 @@ def crossfit_normalise(
     back_transform: str = "geometric",
     stratify_by: str | Sequence[str] | None = None,
     conditional_k: int | None = None,
+    conditional_cols: str | Sequence[str] | None = None,
     conditional_on: Mapping[str, Any] | None = None,
     resample_pools: Mapping[str, pd.DataFrame] | None = None,
     resample_df: pd.DataFrame | None = None,
@@ -3301,6 +3421,7 @@ def crossfit_normalise(
             conditional_on=conditional_on,
             stratify_by=stratify_by,
             conditional_k=conditional_k,
+            conditional_cols=conditional_cols,
             return_quantiles=return_quantiles,
             return_mc_se=return_mc_se,
             return_discretisation_band=return_discretisation_band,
@@ -3419,6 +3540,7 @@ def dml_normalise(
     back_transform: str = "geometric",
     stratify_by: str | Sequence[str] | None = None,
     conditional_k: int | None = None,
+    conditional_cols: str | Sequence[str] | None = None,
     conditional_on: Mapping[str, Any] | None = None,
     resample_pools: Mapping[str, pd.DataFrame] | None = None,
     resample_df: pd.DataFrame | None = None,
@@ -3664,6 +3786,7 @@ def dml_normalise(
             conditional_on=conditional_on,
             stratify_by=stratify_by,
             conditional_k=conditional_k,
+            conditional_cols=conditional_cols,
             return_quantiles=return_quantiles,
             return_mc_se=return_mc_se,
             return_discretisation_band=return_discretisation_band,

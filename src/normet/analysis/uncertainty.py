@@ -5,12 +5,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError
+from ..model.io import save_model
 from ..model.predict import ml_predict
 from ..model.train import train_model
 from ..utils._config import DEFAULT_SEED
@@ -344,6 +346,7 @@ def decompose_uncertainty(
     estimate: str = "level",
     paired_mode: bool | str = "auto",
     bootstrap_train: bool = False,
+    models_dir: str | Path | None = None,
 ) -> UncDecomposition:
     """Attribute de-weathered total variance orthogonally to weather draws, model form, and interaction."""
     if n_samples < 2:
@@ -461,6 +464,22 @@ def decompose_uncertainty(
             n_cores=n_cores,
             verbose=verbose and i == 0,
         )
+        if models_dir is not None:
+            out_dir = Path(models_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            save_model(
+                model_i,
+                path=str(out_dir),
+                filename=f"uncertainty_member_{i:02d}.joblib",
+                metadata={
+                    "member": i,
+                    "member_seed": ms,
+                    "n_models": n_models,
+                    "n_training_rows": int(len(df_train_i)),
+                    "bootstrap_train": bool(bootstrap_train),
+                    "ensemble_seed": seed,
+                },
+            )
         smear: float | None = None
         fact_orig_i = None
         if estimate == "paired":

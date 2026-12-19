@@ -386,6 +386,126 @@ def _extract_sklearn_forest(
     )
 
 
+def _extract_xgb_booster(
+    booster: Any,
+    feature_names: list[str],
+    *,
+    best_iteration: int | None = None,
+    prepare_fn: Any = None,
+    reference_predict: Any = None,
+) -> CompiledTreeEnsemble | None:
+    """Compile an XGBoost ``gbtree`` Booster into flat SoA arrays (numeric splits).
+
+    XGBoost evaluates numerical splits in float32 with strict ``<`` (go left if
+    ``float32(x) < float32(thr)``). Converting each float32 threshold to
+    ``np.nextafter(np.float32(thr), np.float32(-np.inf))`` reproduces strict ``<``
+    with the Safe-Rust kernel's ``<=`` test identically on all float32 inputs.
+    """
+    import json
+
+    raw = json.loads(booster.save_raw(raw_format="json"))
+    learner = raw.get("learner") or {}
+    obj_name = str((learner.get("objective") or {}).get("name", ""))
+    if obj_name not in (
+        "reg:squarederror",
+        "reg:absoluteerror",
+        "reg:pseudohubererror",
+        "reg:quantileerror",
+    ):
+        return None
+    lmp = learner.get("learner_model_param") or {}
+    if int(lmp.get("num_target", 1)) != 1 or int(lmp.get("num_class", 0)) not in (0, 1):
+        return None
+    gb = learner.get("gradient_booster") or {}
+    if gb.get("name") != "gbtree":
+        return None
+    model_d = gb.get("model") or {}
+    trees = model_d.get("trees") or []
+    if not trees:
+        return None
+    best_it: Any = best_iteration
+    if best_it is None:
+        best_it = getattr(booster, "best_iteration", None)
+    if best_it is None and hasattr(booster, "attributes"):
+        attrs = booster.attributes() or {}
+        best_it = attrs.get("best_iteration")
+    if best_it is not None:
+        n_par = max(1, int((model_d.get("gbtree_model_param") or {}).get("num_parallel_tree", 1)))
+        trees = trees[: (int(best_it) + 1) * n_par]
+        if not trees:
+            return None
+
+    bs_raw = str(lmp.get("base_score", "0.5")).strip()
+    if bs_raw.startswith("[") and bs_raw.endswith("]"):
+        bs_parts = [p.strip() for p in bs_raw[1:-1].split(",") if p.strip()]
+        if len(bs_parts) != 1:
+            return None
+        base_score = float(np.float32(float(bs_parts[0])))
+    else:
+        base_score = float(np.float32(float(bs_raw)))
+
+    left: list[int] = []
+    right: list[int] = []
+    feature: list[int] = []
+    threshold: list[float] = []
+    default_left: list[int] = []
+    value: list[float] = []
+    roots: list[int] = []
+    ends: list[int] = []
+
+    neg_inf = np.float32(-np.inf)
+    for tr in trees:
+        l_ch = tr.get("left_children") or []
+        r_ch = tr.get("right_children") or []
+        s_idx = tr.get("split_indices") or []
+        s_cond = tr.get("split_conditions") or []
+        d_left = tr.get("default_left") or []
+        s_type = tr.get("split_type")
+        if s_type is not None and any(int(st) != 0 for st in s_type):
+            return None
+        n_nodes = len(l_ch)
+        if n_nodes == 0:
+            return None
+        off = len(left)
+        roots.append(off)
+        for i in range(n_nodes):
+            li = int(l_ch[i])
+            if li < 0:
+                left.append(-1)
+                right.append(-1)
+                feature.append(0)
+                threshold.append(0.0)
+                default_left.append(0)
+                value.append(float(np.float32(float(s_cond[i]))))
+            else:
+                left.append(off + li)
+                right.append(off + int(r_ch[i]))
+                feature.append(int(s_idx[i]))
+                thr32 = np.float32(float(s_cond[i]))
+                threshold.append(float(np.nextafter(thr32, neg_inf)))
+                default_left.append(1 if int(d_left[i]) != 0 else 0)
+                value.append(0.0)
+        ends.append(len(left))
+
+    return CompiledTreeEnsemble(
+        left=np.asarray(left, dtype=np.int32),
+        right=np.asarray(right, dtype=np.int32),
+        feature=np.asarray(feature, dtype=np.int32),
+        threshold=np.asarray(threshold, dtype=np.float64),
+        default_left=np.asarray(default_left, dtype=np.uint8),
+        cat_mask=np.zeros(len(left), dtype=np.uint64),
+        value=np.asarray(value, dtype=np.float64),
+        tree_roots=np.asarray(roots, dtype=np.int64),
+        tree_ends=np.asarray(ends, dtype=np.int64),
+        base_offset=base_score,
+        feature_names=tuple(str(c) for c in feature_names),
+        native_nan=True,
+        prepare_fn=prepare_fn,
+        reference_predict=reference_predict,
+        sklearn_float32=True,
+    )
+
+
 def extract_tree_ensemble(model: Any) -> CompiledTreeEnsemble | None:
     """Compile a supported tree model into flat Safe-Rust arrays (cached per model)."""
     if model is None or isinstance(model, (str, bytes, int, float)):
@@ -444,6 +564,38 @@ def extract_tree_ensemble(model: Any) -> CompiledTreeEnsemble | None:
                         compiled = _extract_sklearn_forest(
                             est, fnames_list, scale=1.0 / float(n_est)
                         )
+                elif hasattr(est, "get_booster") or (
+                    type(est).__name__ == "Booster" and hasattr(est, "save_raw")
+                ):
+                    xgb_booster = est.get_booster() if hasattr(est, "get_booster") else est
+                    xgb_names = getattr(xgb_booster, "feature_names", None) or fnames_list
+                    xgb_names_list = [str(c) for c in xgb_names]
+                    preprocess = getattr(model, "_preprocess", None) if inner is not None else None
+                    prep_fn = None
+                    if preprocess is not None:
+
+                        def _xgb_prep(
+                            frame: pd.DataFrame,
+                            _p: Any = preprocess,
+                            _c: list[str] = xgb_names_list,
+                        ) -> np.ndarray:
+                            X_p = _p(frame)
+                            return np.asarray(
+                                X_p.reindex(columns=_c).to_numpy(dtype=np.float32),
+                                dtype=np.float64,
+                            )
+
+                        prep_fn = _xgb_prep
+                    best_it_est = _first_not_none(
+                        getattr(est, "best_iteration", None),
+                        getattr(xgb_booster, "best_iteration", None),
+                    )
+                    compiled = _extract_xgb_booster(
+                        xgb_booster,
+                        xgb_names_list,
+                        best_iteration=int(best_it_est) if best_it_est is not None else None,
+                        prepare_fn=prep_fn,
+                    )
     except Exception:
         compiled = None
 
@@ -488,6 +640,41 @@ def rust_exact_normalise(
             ens.kernel_input(w_pool),
             np.ascontiguousarray(is_resampled, dtype=np.uint8),
             None if pool_weights is None else np.ascontiguousarray(pool_weights, dtype=np.float64),
+        ),
+        dtype=np.float64,
+    )
+
+
+def rust_exact_normalise_stratified(
+    ens: CompiledTreeEnsemble,
+    x_fixed: np.ndarray,
+    w_pool: np.ndarray,
+    is_resampled: np.ndarray,
+    row_strata: np.ndarray,
+    pool_strata: np.ndarray,
+    n_strata: int,
+) -> np.ndarray | None:
+    fn = _kernel("exact_tree_normalise_stratified")
+    if fn is None:
+        return None
+    return np.asarray(
+        fn(
+            ens.left,
+            ens.right,
+            ens.feature,
+            ens.threshold,
+            ens.default_left,
+            ens.cat_mask,
+            ens.value,
+            ens.tree_roots,
+            ens.tree_ends,
+            ens.base_offset,
+            ens.kernel_input(x_fixed),
+            ens.kernel_input(w_pool),
+            np.ascontiguousarray(is_resampled, dtype=np.uint8),
+            np.ascontiguousarray(row_strata, dtype=np.int32),
+            np.ascontiguousarray(pool_strata, dtype=np.int32),
+            int(n_strata),
         ),
         dtype=np.float64,
     )

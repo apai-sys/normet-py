@@ -175,15 +175,30 @@ def deweathered_scm(
     seed: int = DEFAULT_SEED,
     n_cores: int | None = None,
     verbose: bool = False,
+    fit_period: str = "full",
 ) -> DeweatheredSCMResult:
-    """Two-stage meteorological normalisation + SCM with Law-of-Total-Variance uncertainty propagation."""
+    """Two-stage meteorological normalisation + SCM with Law-of-Total-Variance uncertainty propagation.
+
+    ``deweather_method='exact'`` fits one tree model per unit and normalises with the
+    zero-variance Safe-Rust analytical engine (no weather-resampling MC error). With
+    ``fit_period='pre_cutoff'`` the weather model *and* the reference weather pool use only
+    pre-``cutoff_date`` rows, so post-policy observations cannot shape the deweathered
+    pre-period (required for leak-free placebo-in-time checks). Only ``'exact'`` and
+    ``'standard'`` support ``fit_period='pre_cutoff'``.
+    """
     from scipy.stats import norm
 
     if not treated_unit:
         raise ConfigError("`treated_unit` must be a non-empty string.")
-    if deweather_method not in ("dml", "crossfit", "standard", "world_model"):
+    if deweather_method not in ("dml", "crossfit", "standard", "world_model", "exact"):
         raise ConfigError(
-            f"`deweather_method` must be 'dml', 'crossfit', 'standard', or 'world_model', got {deweather_method!r}."
+            f"`deweather_method` must be 'dml', 'crossfit', 'standard', 'world_model', or 'exact', got {deweather_method!r}."
+        )
+    if fit_period not in ("full", "pre_cutoff"):
+        raise ConfigError(f"`fit_period` must be 'full' or 'pre_cutoff', got {fit_period!r}.")
+    if fit_period == "pre_cutoff" and deweather_method not in ("exact", "standard"):
+        raise ConfigError(
+            "`fit_period='pre_cutoff'` requires deweather_method 'exact' or 'standard'."
         )
     if not (0.0 < float(confidence_level) < 1.0):
         raise ConfigError(f"`confidence_level` must lie in (0, 1), got {confidence_level!r}.")
@@ -271,30 +286,80 @@ def deweathered_scm(
                 else crossfit_normalise(df_u, **shared_kw)
             ).normalised
         else:
-            df_prep, mdl = build_model(
-                df_u,
-                target=outcome_col,
-                backend=ml_backend,
-                covariates=cov_list,
-                model_config=model_config,
-                seed=u_seed,
-                n_cores=n_cores,
-                verbose=verbose,
-                log_transform=bool(log_transform),
+            is_exact = deweather_method == "exact"
+            if fit_period == "pre_cutoff":
+                from ..utils.prepare import (
+                    add_date_variables,
+                    check_data,
+                    impute_values,
+                    log1p_target,
+                    process_date,
+                )
+
+                df_full = (
+                    df_u.copy()
+                    .pipe(process_date)
+                    .pipe(check_data, covariates=cov_list, target=outcome_col)
+                    .dropna(subset=["value"])
+                    .reset_index(drop=True)
+                )
+                df_full = add_date_variables(df_full)
+                dts = pd.to_datetime(df_full["date"])
+                pre_mask = (dts < cutoff_ts).to_numpy()
+                if int(pre_mask.sum()) < 30:
+                    raise DataError(
+                        f"Unit {unit!r} has only {int(pre_mask.sum())} pre-cutoff rows for fit_period='pre_cutoff'."
+                    )
+                df_full["set"] = np.where(pre_mask, "training", "testing")
+                df_full = impute_values(
+                    df_full,
+                    dropna=False,
+                    strategy="train_median",
+                    within_split=True,
+                )
+                df_pre_raw = df_full.loc[pre_mask].drop(columns=["set"]).reset_index(drop=True)
+                pool_u, mdl = build_model(
+                    df_pre_raw,
+                    target="value",
+                    backend=ml_backend,
+                    covariates=cov_list,
+                    model_config=model_config,
+                    seed=u_seed,
+                    n_cores=n_cores,
+                    verbose=verbose,
+                    log_transform=bool(log_transform),
+                )
+                df_prep = log1p_target(df_full, "value") if log_transform else df_full
+            else:
+                df_prep, mdl = build_model(
+                    df_u,
+                    target=outcome_col,
+                    backend=ml_backend,
+                    covariates=cov_list,
+                    model_config=model_config,
+                    seed=u_seed,
+                    n_cores=n_cores,
+                    verbose=verbose,
+                    log_transform=bool(log_transform),
+                )
+                pool_u = None
+            norm_kw: dict[str, Any] = (
+                {"method": "exact"}
+                if is_exact
+                else {"return_mc_se": True, "sampling": "balanced", "n_samples": n_samples}
             )
             res_u = normalise(
                 df_prep,
                 mdl,
                 covariates=cov_list,
                 variables_resample=res_list,
-                n_samples=n_samples,
+                resample_df=pool_u,
                 paired="log_ratio" if log_transform else True,
-                return_mc_se=True,
-                sampling="balanced",
                 seed=u_seed,
                 n_cores=n_cores,
                 verbose=verbose,
                 log_transform=bool(log_transform),
+                **norm_kw,
             )
 
         est_vals = pd.to_numeric(
@@ -322,7 +387,7 @@ def deweathered_scm(
                 "mean_deweathered": float(np.nanmean(est_vals)),
                 "median_mc_se": float(np.nanmedian(mc_se_s)),
                 "uncertainty_basis": "exact_zero_mc"
-                if deweather_method == "world_model"
+                if deweather_method in ("world_model", "exact")
                 else "mc_weather_resampling",
             }
         )

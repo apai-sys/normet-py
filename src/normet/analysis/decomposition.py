@@ -2378,18 +2378,11 @@ def _predict_tree_contrib(
             or getattr(model, "model", None)
             or model
         )
-        booster = getattr(inner, "booster_", None) or getattr(inner, "_Booster", None)
+        booster = getattr(inner, "booster_", None)
         if inner.__class__.__name__.startswith("LGBM") and callable(
             inner_pred := getattr(inner, "predict", None)
         ):
             arr = np.asarray(inner_pred(X, pred_contrib=True), dtype=float)
-        elif booster is not None and callable(getattr(booster, "predict", None)):
-            try:
-                arr = np.asarray(booster.predict(X, pred_contrib=True), dtype=float)
-            except (TypeError, ValueError):
-                arr = np.asarray(
-                    booster.predict(X.to_numpy(dtype=float), pred_contrib=True), dtype=float
-                )
         elif hasattr(inner, "get_booster"):
             import xgboost as xgb
 
@@ -2398,6 +2391,13 @@ def _predict_tree_contrib(
             except (TypeError, ValueError):
                 dmat = xgb.DMatrix(X.to_numpy(dtype=float), feature_names=feat_names)
             arr = np.asarray(inner.get_booster().predict(dmat, pred_contribs=True), dtype=float)
+        elif booster is not None and callable(getattr(booster, "predict", None)):
+            try:
+                arr = np.asarray(booster.predict(X, pred_contrib=True), dtype=float)
+            except (TypeError, ValueError):
+                arr = np.asarray(
+                    booster.predict(X.to_numpy(dtype=float), pred_contrib=True), dtype=float
+                )
         else:
             raise ModelError(
                 f"Model type {type(model).__name__!r} does not expose TreeSHAP pred_contrib."
@@ -2559,3 +2559,126 @@ def compare_attributions(
             }
         )
     return pd.DataFrame(rows).set_index("component")
+
+
+def summarize_attribution(
+    decom_df: pd.DataFrame,
+    *,
+    cols: Sequence[str] | None = None,
+    freq: str | None = None,
+    min_coverage: float = 0.0,
+    weight_by_count: bool = True,
+) -> pd.DataFrame:
+    """Summarize signed and absolute attribution shares with timescale & coverage controls.
+
+    Addresses temporal-cancellation sensitivity in grouped Shapley / sequential
+    decompositions (where daily or weekly averaging cancels local diurnal reversals more
+    than synoptic/trajectory terms) and prevents partial boundary periods from receiving
+    equal weight:
+
+    * ``freq=None`` summarises at the native row resolution of ``decom_df``.
+    * ``freq='D'`` / ``'W'`` / ``'MS'`` first averages signed contributions within each
+      period, filters periods whose valid count is below ``min_coverage`` of the median
+      period count, and weights period absolute values by valid row count when
+      ``weight_by_count=True``.
+    * Attaches ``df.attrs['interpretation_note']`` clarifying that ``share_abs_pct``
+      measures model attribution dependency rather than physical mass/source apportionment.
+    """
+    if not (0.0 <= float(min_coverage) <= 1.0):
+        raise ConfigError(f"`min_coverage` must lie in [0, 1], got {min_coverage!r}.")
+    work = decom_df.copy()
+    if "date" in work.columns and not isinstance(work.index, pd.DatetimeIndex):
+        work["date"] = pd.to_datetime(work["date"], errors="coerce")
+        work = work.loc[work["date"].notna()].set_index("date")
+    work = work.sort_index()
+
+    skip = set(_MET_RESULT_COLUMNS) | {"emi_base", "emi_noise", "emi_total"}
+    if cols is not None:
+        use_cols = [str(c) for c in cols]
+        missing = [c for c in use_cols if c not in work.columns]
+        if missing:
+            raise DataError(f"Attribution column(s) not found in `decom_df`: {missing}")
+    else:
+        use_cols = [
+            str(c)
+            for c in work.columns
+            if str(c) not in skip
+            and not str(c).endswith(("_se", "_factor", "_ci_low", "_ci_high"))
+            and pd.api.types.is_numeric_dtype(work[c])
+        ]
+    if not use_cols:
+        raise DataError("No numeric attribution component columns found to summarize.")
+
+    mat_df = work[use_cols].apply(pd.to_numeric, errors="coerce")
+    valid_rows = mat_df.notna().all(axis=1)
+    mat_df = mat_df.loc[valid_rows]
+    if mat_df.empty:
+        raise DataError("No finite rows available across the selected attribution columns.")
+
+    n_native = len(mat_df)
+    n_periods_kept = n_native
+    n_periods_dropped = 0
+    weights: np.ndarray
+    if freq is not None:
+        if not isinstance(mat_df.index, pd.DatetimeIndex):
+            raise ConfigError("`freq` resampling requires a DatetimeIndex or 'date' column.")
+        grp = mat_df.resample(freq)
+        counts = grp.size()
+        non_empty = counts[counts > 0]
+        if non_empty.empty:
+            raise DataError(f"Resampling at freq={freq!r} produced no non-empty periods.")
+        ref_count = float(np.median(non_empty.to_numpy(dtype=float)))
+        min_req = float(min_coverage) * ref_count
+        keep_mask = (counts > 0) & (
+            counts.astype(float) >= max(1.0, min_req) if min_coverage > 0 else counts > 0
+        )
+        n_periods_dropped = int((counts > 0).sum() - keep_mask.sum())
+        agg_df = grp.mean().loc[keep_mask]
+        kept_counts = counts.loc[keep_mask].to_numpy(dtype=float)
+        if agg_df.empty:
+            raise DataError(
+                f"All periods were filtered out by min_coverage={min_coverage!r} at freq={freq!r}."
+            )
+        n_periods_kept = len(agg_df)
+        vals = agg_df.to_numpy(dtype=float)
+        weights = (
+            kept_counts / float(np.sum(kept_counts))
+            if weight_by_count
+            else np.full(n_periods_kept, 1.0 / n_periods_kept)
+        )
+    else:
+        vals = mat_df.to_numpy(dtype=float)
+        weights = np.full(n_native, 1.0 / float(n_native), dtype=float)
+
+    mean_signed = weights @ vals
+    mean_abs = weights @ np.abs(vals)
+    total_abs = float(np.sum(mean_abs))
+    shares = 100.0 * mean_abs / total_abs if total_abs > 1e-15 else np.zeros_like(mean_abs)
+
+    rows = []
+    for j, col in enumerate(use_cols):
+        vj = vals[:, j]
+        mu_j = float(mean_signed[j])
+        var_j = float(np.sum(weights * ((vj - mu_j) ** 2)))
+        rows.append(
+            {
+                "component": col,
+                "mean_signed": mu_j,
+                "std": float(np.sqrt(max(var_j, 0.0))),
+                "mean_abs": float(mean_abs[j]),
+                "share_abs_pct": float(shares[j]),
+                "n_valid_rows": int(n_native),
+                "n_periods": int(n_periods_kept),
+            }
+        )
+    out = pd.DataFrame(rows).set_index("component")
+    out.attrs["freq"] = freq or "native"
+    out.attrs["weight_by_count"] = bool(weight_by_count)
+    out.attrs["min_coverage"] = float(min_coverage)
+    out.attrs["n_periods_dropped"] = int(n_periods_dropped)
+    out.attrs["total_mean_abs"] = total_abs
+    out.attrs["interpretation_note"] = (
+        "share_abs_pct measures each component's share of total mean absolute model attribution "
+        "at the chosen aggregation timescale; it is not a physical mass fraction or causal source share."
+    )
+    return out

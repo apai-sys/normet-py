@@ -40,7 +40,10 @@ pub mod trend;
 
 pub use angles::{angle_distance_matrix, angle_distance_matrix_chunked, AngleError};
 pub use blas::{blas_backend, dgemm};
-pub use crps::{crps_rows, crps_rows_chunked, CrpsError, CrpsScratch, NUMPY1_REDUCE_CHUNK};
+pub use crps::{
+    crps_rows, crps_rows_chunked, crps_rows_vec_chunked, CrpsError, CrpsScratch,
+    NUMPY1_REDUCE_CHUNK,
+};
 pub use fast_ops::{
     block_bootstrap_ols_moving, block_bootstrap_ols_residual, knn_l2_indices, mann_kendall_s,
     rts_kalman_1d,
@@ -54,7 +57,8 @@ pub use scm::{
 pub use symeig::{gram_eigh, sym_eigh};
 pub use tree_marginal::{
     batch_tree_predict, batch_tree_predict_resampled, exact_tree_normalise,
-    exact_tree_normalise_multi, exact_tree_pdp_one, exact_tree_rolling, TreeEnsemble,
+    exact_tree_normalise_multi, exact_tree_normalise_stratified, exact_tree_pdp_one,
+    exact_tree_rolling, TreeEnsemble,
 };
 pub use trend::{theil_sen_interval, TheilSenError, TheilSenInterval};
 
