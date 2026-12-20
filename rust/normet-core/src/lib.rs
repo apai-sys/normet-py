@@ -56,9 +56,9 @@ pub use scm::{
 };
 pub use symeig::{gram_eigh, sym_eigh};
 pub use tree_marginal::{
-    batch_tree_predict, batch_tree_predict_resampled, exact_tree_normalise,
-    exact_tree_normalise_multi, exact_tree_normalise_stratified, exact_tree_pdp_one,
-    exact_tree_rolling, TreeEnsemble,
+    batch_tree_predict, batch_tree_predict_resampled, batch_tree_predict_resampled_matrix,
+    exact_tree_normalise, exact_tree_normalise_multi, exact_tree_normalise_stratified,
+    exact_tree_pdp_one, exact_tree_rolling, TreeEnsemble,
 };
 pub use trend::{theil_sen_interval, TheilSenError, TheilSenInterval};
 

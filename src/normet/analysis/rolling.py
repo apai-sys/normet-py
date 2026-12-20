@@ -14,14 +14,24 @@ import numpy as np
 import pandas as pd
 
 from ..core.exceptions import ConfigError
+from ..model.predict import ml_predict
 from ..model.train import build_model
 from ..utils import progress
 from ..utils._config import DEFAULT_SEED, resolve_config, resolve_workers
 from ..utils.features import extract_features
 from ..utils.logging import _progress_str, get_logger
 from ..utils.prepare import add_date_variables, log1p_target, process_date
-from .normalise import _check_world_model_selection, _geom_back, _is_time_feature, normalise
+from .normalise import (
+    _check_world_model_selection,
+    _compute_paired_series,
+    _geom_back,
+    _is_time_feature,
+    _resolve_paired_mode,
+    normalise,
+)
 
+_DEFAULT_NORMALISE = normalise
+_DEFAULT_ML_PREDICT = ml_predict
 log = get_logger(__name__)
 _WINDOW_COLUMN = re.compile(r"window_\d+")
 
@@ -335,10 +345,13 @@ def rolling(
 
     is_log_arith = bool(_cfg.log_transform and _cfg.back_transform in ("arithmetic", "smearing"))
     is_log_geom = bool(_cfg.log_transform and _cfg.back_transform == "geometric")
+    paired_mode = _resolve_paired_mode(_cfg.paired, log_transform=bool(_cfg.log_transform))
     from ..core.rust_accel import extract_tree_ensemble, load_rust, rust_exact_rolling
 
     if (
-        not _cfg.refit_per_window
+        normalise is _DEFAULT_NORMALISE
+        and ml_predict is _DEFAULT_ML_PREDICT
+        and not _cfg.refit_per_window
         and not is_log_arith
         and _cfg.sampling == "iid"
         and not _cfg.stratify_by
@@ -346,7 +359,6 @@ def rolling(
         and _cfg.conditional_on is None
         and _cfg.resample_pools is None
         and _cfg.block_hours is None
-        and not _cfg.paired
         and not df_work["date"].duplicated().any()
         and load_rust() is not None
     ):
@@ -387,12 +399,34 @@ def rolling(
                 if mat is not None:
                     if is_log_geom:
                         mat = _geom_back(mat)
+                    obs_orig: np.ndarray | None = None
+                    fact_orig: np.ndarray | None = None
+                    if paired_mode is not None:
+                        raw_obs = df_work["value"].to_numpy(dtype=float)
+                        obs_orig = np.expm1(raw_obs) if _cfg.log_transform else raw_obs
+                        fact_raw = np.asarray(
+                            ml_predict(model, df_work, num_threads=n_cores_eff), dtype=float
+                        )
+                        fact_orig = _geom_back(fact_raw) if is_log_geom else fact_raw
                     win_data: dict[str, np.ndarray] = {}
                     for w_i, (lo, hi, name) in enumerate(
                         zip(win_starts, win_ends, win_names, strict=True)
                     ):
                         col = np.full(len(df_work), np.nan, dtype=np.float64)
-                        col[lo:hi] = mat[lo:hi, w_i]
+                        seg = mat[lo:hi, w_i]
+                        if (
+                            paired_mode is not None
+                            and obs_orig is not None
+                            and fact_orig is not None
+                        ):
+                            seg = _compute_paired_series(
+                                obs_orig[lo:hi],
+                                fact_orig[lo:hi],
+                                seg,
+                                mode=paired_mode,
+                                floor=1e-6,
+                            )
+                        col[lo:hi] = seg
                         win_data[name] = col
                     # Keyed by date, not by row: build_model drops rows with no target, so
                     # df_work can be shorter than the observed frame `result` was built from.

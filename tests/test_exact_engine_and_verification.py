@@ -291,3 +291,239 @@ def test_compare_scm_estimators_paired_post_pct_change_with_missing_post_obs():
     )
     assert tbl.loc["did", "post_att"] == pytest.approx(-4.0, abs=1e-9)
     assert tbl.loc["did", "post_pct_change"] == pytest.approx(-20.0, abs=1e-9)
+
+
+def test_exact_conditional_k_matches_balanced_full_cycle_and_supports_back_transforms(fitted):
+    prep, mdl = fitted
+    sub = prep.iloc[:240].copy()
+    k = 12
+    # Resample ws & blh conditioned on held-fixed temp.
+    exact_res = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=k,
+        method="exact",
+        paired=True,
+    )
+    auto_res = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=k,
+        method="auto",
+        seed=999,
+        paired=True,
+    )
+    full_cycle = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=k,
+        n_samples=k,
+        sampling="balanced",
+        method="mc",
+        paired=True,
+    )
+    assert exact_res.attrs["normalise_integration"] == {"route": "exact", "conditional_k": k}
+    assert auto_res.attrs["normalise_integration"] == {"route": "exact", "conditional_k": k}
+    np.testing.assert_allclose(exact_res["normalised"], auto_res["normalised"], atol=1e-12)
+    np.testing.assert_allclose(exact_res["normalised"], full_cycle["normalised"], atol=1e-9)
+    np.testing.assert_allclose(exact_res["paired"], full_cycle["paired"], atol=1e-9)
+
+    # Stratified + conditional_k exact integration (including heterogeneous small-stratum counts).
+    strat_exact = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=15,
+        stratify_by="hour",
+        method="exact",
+    )
+    strat_cycle = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=10,
+        stratify_by="hour",
+        n_samples=10,
+        sampling="balanced",
+        method="mc",
+    )
+    strat_exact_10 = nm.normalise(
+        sub,
+        mdl,
+        covariates=COVS,
+        variables_resample=["ws", "blh"],
+        conditional_k=10,
+        stratify_by="hour",
+        method="exact",
+    )
+    assert strat_exact.attrs["normalise_integration"]["route"] == "exact"
+    assert strat_exact.attrs["normalise_integration"]["n_strata"] == 24
+    np.testing.assert_allclose(strat_exact_10["normalised"], strat_cycle["normalised"], atol=1e-9)
+
+    # Log-scale exact kNN works for geometric, arithmetic, and smearing back-transforms.
+    sub_log = sub.assign(value=np.log1p(np.maximum(sub["value"].to_numpy(), 0.0)))
+    for bt in ("geometric", "arithmetic", "smearing"):
+        ex_bt = nm.normalise(
+            sub_log,
+            mdl,
+            covariates=COVS,
+            variables_resample=["ws", "blh"],
+            conditional_k=8,
+            log_transform=True,
+            back_transform=bt,
+            smearing_factor=1.05 if bt == "smearing" else None,
+            method="exact",
+        )
+        mc_bt = nm.normalise(
+            sub_log,
+            mdl,
+            covariates=COVS,
+            variables_resample=["ws", "blh"],
+            conditional_k=8,
+            n_samples=8,
+            sampling="balanced",
+            log_transform=True,
+            back_transform=bt,
+            smearing_factor=1.05 if bt == "smearing" else None,
+            method="mc",
+        )
+        assert ex_bt.attrs["normalise_integration"]["route"] == "exact"
+        np.testing.assert_allclose(ex_bt["normalised"], mc_bt["normalised"], atol=1e-8)
+
+
+def test_python_exact_knn_handles_non_tree_models_and_quantiles():
+    class _QuadStub:
+        backend = "flaml"
+        feature_names_in_ = np.array(["ws", "temp"])
+
+        def predict(self, X: pd.DataFrame) -> np.ndarray:
+            return 10.0 + 1.5 * X["ws"].to_numpy(float) ** 2 - 0.3 * X["temp"].to_numpy(float)
+
+    n = 96
+    dates = pd.date_range("2022-01-01", periods=n, freq="h")
+    df = pd.DataFrame(
+        {
+            "date": dates,
+            "value": np.linspace(15.0, 30.0, n),
+            "ws": np.linspace(1.0, 7.0, n),
+            "temp": np.sin(np.arange(n) / 10.0) * 8.0 + 12.0,
+        }
+    )
+    k = 9
+    auto_q = nm.normalise(
+        df,
+        _QuadStub(),
+        covariates=["ws", "temp"],
+        variables_resample=["ws"],
+        conditional_k=k,
+        return_quantiles=[0.1, 0.5, 0.9],
+        seed=1,
+    )
+    auto_q_seed2 = nm.normalise(
+        df,
+        _QuadStub(),
+        covariates=["ws", "temp"],
+        variables_resample=["ws"],
+        conditional_k=k,
+        return_quantiles=[0.1, 0.5, 0.9],
+        seed=777,
+    )
+    cycle_ref = nm.normalise(
+        df,
+        _QuadStub(),
+        covariates=["ws", "temp"],
+        variables_resample=["ws"],
+        conditional_k=k,
+        n_samples=k,
+        sampling="balanced",
+        return_quantiles=[0.1, 0.5, 0.9],
+        method="mc",
+    )
+    assert auto_q.attrs["normalise_integration"] == {"route": "exact", "conditional_k": k}
+    pd.testing.assert_frame_equal(auto_q, auto_q_seed2)
+    np.testing.assert_allclose(auto_q["normalised"], cycle_ref["normalised"], atol=1e-11)
+    np.testing.assert_allclose(auto_q["q500"], cycle_ref["q500"], atol=1e-11)
+
+
+def test_exact_rolling_supports_paired_modes_and_matches_per_window_normalise(fitted, monkeypatch):
+    import sys
+
+    rolling_mod = sys.modules["normet.analysis.rolling"]
+    prep, mdl = fitted
+    sub = prep.iloc[: 24 * 25].copy()
+    sub["value"] = np.maximum(sub["value"], 1.0)
+    orig_norm = rolling_mod.normalise
+    for log_tf, paired_opt in (
+        (False, True),
+        (False, "ratio"),
+        (True, "log_ratio"),
+        (True, "additive"),
+    ):
+        fast_roll = nm.rolling(
+            sub,
+            model=mdl,
+            covariates=COVS,
+            variables_resample=MET,
+            window_days=7,
+            rolling_every=5,
+            log_transform=log_tf,
+            paired=paired_opt,
+            include_summary=True,
+        )
+        # Force Python loop fallback by wrapping normalise so `normalise is _DEFAULT_NORMALISE` is False.
+        with monkeypatch.context() as m:
+            m.setattr(rolling_mod, "normalise", lambda *a, **kw: orig_norm(*a, **kw))
+            ref_roll = nm.rolling(
+                sub,
+                model=mdl,
+                covariates=COVS,
+                variables_resample=MET,
+                window_days=7,
+                rolling_every=5,
+                log_transform=log_tf,
+                paired=paired_opt,
+                include_summary=True,
+            )
+        pd.testing.assert_frame_equal(fast_roll, ref_roll, rtol=1e-9, atol=1e-9)
+
+
+def test_rust_resampled_matrix_matches_python_wide_draws(fitted, monkeypatch):
+    import sys
+
+    normalise_mod = sys.modules["normet.analysis.normalise"]
+    prep, mdl = fitted
+    sub = prep.iloc[:180].copy()
+    sub["value"] = np.maximum(sub["value"], 1.0)
+    sub_log = sub.assign(value=np.log1p(sub["value"].to_numpy()))
+
+    orig_pred = normalise_mod.ml_predict
+    for frame, log_tf, bt in (
+        (sub, False, "geometric"),
+        (sub_log, True, "geometric"),
+        (sub_log, True, "arithmetic"),
+        (sub_log, True, "smearing"),
+    ):
+        kw = dict(
+            covariates=COVS,
+            variables_resample=MET,
+            n_samples=12,
+            aggregate=False,
+            log_transform=log_tf,
+            back_transform=bt,
+            smearing_factor=1.04 if bt == "smearing" else None,
+            sampling="balanced",
+            seed=31,
+        )
+        rust_wide = nm.normalise(frame, mdl, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(normalise_mod, "ml_predict", lambda *a, **k: orig_pred(*a, **k))
+            py_wide = nm.normalise(frame, mdl, **kw)
+        pd.testing.assert_frame_equal(rust_wide, py_wide, rtol=1e-10, atol=1e-10)

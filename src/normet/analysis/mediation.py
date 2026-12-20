@@ -459,7 +459,9 @@ def normalise_path_conditional(
             pool_for_norm["value"] = np.log1p(np.maximum(raw_py, 0.0)) if log_transform else raw_py
 
     def _run_norm(res_vars: list[str], use_cond_k: bool) -> pd.DataFrame:
-        extra = {"conditional_k": k_eff, "method": "mc"} if use_cond_k else {"method": "auto"}
+        extra: dict[str, Any] = (
+            {"conditional_k": k_eff, "method": "auto"} if use_cond_k else {"method": "auto"}
+        )
         shared: dict[str, Any] = {
             "covariates": all_covariates,
             "variables_resample": res_vars,

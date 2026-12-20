@@ -1506,6 +1506,92 @@ pub fn batch_tree_predict_resampled(
     Ok((means, stds))
 }
 
+/// Parallel resampled draw matrix evaluation for `aggregate=False` wide tables and uncertainty decomposition.
+///
+/// `sample_indices` has shape `(n_rows, n_draws)` row-major (`sample_indices[i * n_draws + d]`).
+/// Pure-fixed trees (not splitting on any resampled feature) are evaluated once per row instead of `n_draws` times.
+///
+/// `back_transform_mode`:
+/// - `0`: raw model-scale prediction
+/// - `1` or `2`: `expm1(z).max(0.0)`
+/// - `3`: `(exp(z) * smearing_factor - 1.0).max(0.0)`
+///
+/// Returns row-major `(n_rows, n_draws)` flattened `Vec<f64>`.
+pub fn batch_tree_predict_resampled_matrix(
+    ens: &TreeEnsemble<'_>,
+    x_fixed: &[f64],
+    n_rows: usize,
+    w_pool: &[f64],
+    n_pool: usize,
+    is_res: &[u8],
+    sample_indices: &[usize],
+    n_draws: usize,
+    back_transform_mode: u8,
+    smearing_factor: f64,
+) -> Result<Vec<f64>, String> {
+    ens.validate()?;
+    let nf = ens.n_features;
+    if is_res.len() != nf
+        || x_fixed.len() != n_rows * nf
+        || w_pool.len() != n_pool * nf
+        || sample_indices.len() != n_rows * n_draws
+    {
+        return Err("resampled matrix prediction shape mismatch".to_string());
+    }
+    if n_draws == 0 {
+        return Err("n_draws must be >= 1".to_string());
+    }
+    for &idx in sample_indices {
+        if idx >= n_pool {
+            return Err(format!("sample index {idx} out of bounds for pool {n_pool}"));
+        }
+    }
+
+    let mut fixed_only_roots: Vec<usize> = Vec::new();
+    let mut mixed_roots: Vec<usize> = Vec::new();
+    for (&r, &e) in ens.tree_roots.iter().zip(ens.tree_ends.iter()) {
+        let mut uses_res = false;
+        for u in r..e {
+            if ens.left[u] >= 0 && is_res[ens.feature[u] as usize] != 0 {
+                uses_res = true;
+                break;
+            }
+        }
+        if uses_res {
+            mixed_roots.push(r);
+        } else {
+            fixed_only_roots.push(r);
+        }
+    }
+
+    let mut out = vec![0.0f64; n_rows * n_draws];
+    if n_rows == 0 {
+        return Ok(out);
+    }
+    out.par_chunks_mut(n_draws).enumerate().for_each(|(i, row_out)| {
+        let x_row = &x_fixed[i * nf..(i + 1) * nf];
+        let mut fixed_base = ens.base_offset;
+        for &r in &fixed_only_roots {
+            fixed_base += ens.eval_tree(r, x_row);
+        }
+        let draws = &sample_indices[i * n_draws..(i + 1) * n_draws];
+        for (slot, &pool_idx) in row_out.iter_mut().zip(draws.iter()) {
+            let w_row = &w_pool[pool_idx * nf..(pool_idx + 1) * nf];
+            let mut raw = fixed_base;
+            for &r in &mixed_roots {
+                raw += ens.eval_tree_mixed(r, x_row, w_row, is_res);
+            }
+            *slot = match back_transform_mode {
+                1 | 2 => raw.exp_m1().max(0.0),
+                3 => (raw.exp() * smearing_factor - 1.0).max(0.0),
+                _ => raw,
+            };
+        }
+    });
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

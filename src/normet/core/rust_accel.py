@@ -808,6 +808,39 @@ def rust_batch_predict_resampled(
     return np.asarray(m, dtype=np.float64), np.asarray(s, dtype=np.float64)
 
 
+def rust_batch_predict_resampled_matrix(
+    ens: CompiledTreeEnsemble,
+    x_fixed: np.ndarray,
+    w_pool: np.ndarray,
+    is_resampled: np.ndarray,
+    sample_indices: np.ndarray,
+    back_transform_mode: int = 0,
+    smearing_factor: float = 1.0,
+) -> np.ndarray | None:
+    fn = _kernel("batch_tree_predict_resampled_matrix")
+    if fn is None:
+        return None
+    out = fn(
+        ens.left,
+        ens.right,
+        ens.feature,
+        ens.threshold,
+        ens.default_left,
+        ens.cat_mask,
+        ens.value,
+        ens.tree_roots,
+        ens.tree_ends,
+        ens.base_offset,
+        ens.kernel_input(x_fixed),
+        ens.kernel_input(w_pool),
+        np.ascontiguousarray(is_resampled, dtype=np.uint8),
+        np.ascontiguousarray(sample_indices, dtype=np.int64),
+        int(back_transform_mode),
+        float(smearing_factor),
+    )
+    return np.asarray(out, dtype=np.float64)
+
+
 def _kernel(name: str) -> Any | None:
     """Return ``normet_rust.<name>`` when the loaded extension provides it."""
     rs = load_rust()

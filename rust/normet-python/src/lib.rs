@@ -20,6 +20,7 @@ use normet_core::theil_sen_interval_with_config as core_theil_sen_cfg;
 use normet_core::{
     batch_tree_predict as core_batch_tree_predict,
     batch_tree_predict_resampled as core_batch_tree_predict_resampled,
+    batch_tree_predict_resampled_matrix as core_batch_tree_predict_resampled_matrix,
     block_bootstrap_ols_moving as core_boot_moving,
     block_bootstrap_ols_residual as core_boot_residual,
     exact_tree_normalise as core_exact_tree_normalise,
@@ -736,6 +737,95 @@ fn batch_tree_predict_resampled<'py>(
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (left, right, feature, threshold, default_left, cat_mask, value, tree_roots, tree_ends, base_offset, x_fixed, w_pool, is_resampled, sample_indices, back_transform_mode = 0, smearing_factor = 1.0))]
+fn batch_tree_predict_resampled_matrix<'py>(
+    py: Python<'py>,
+    left: PyReadonlyArray1<'py, i32>,
+    right: PyReadonlyArray1<'py, i32>,
+    feature: PyReadonlyArray1<'py, i32>,
+    threshold: PyReadonlyArray1<'py, f64>,
+    default_left: PyReadonlyArray1<'py, u8>,
+    cat_mask: PyReadonlyArray1<'py, u64>,
+    value: PyReadonlyArray1<'py, f64>,
+    tree_roots: PyReadonlyArray1<'py, i64>,
+    tree_ends: PyReadonlyArray1<'py, i64>,
+    base_offset: f64,
+    x_fixed: PyReadonlyArray2<'py, f64>,
+    w_pool: PyReadonlyArray2<'py, f64>,
+    is_resampled: PyReadonlyArray1<'py, u8>,
+    sample_indices: PyReadonlyArray2<'py, i64>,
+    back_transform_mode: u8,
+    smearing_factor: f64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let n_rows = x_fixed.shape()[0];
+    let n_features = x_fixed.shape()[1];
+    let n_pool = w_pool.shape()[0];
+    let n_draws = sample_indices.shape()[1];
+    if sample_indices.shape()[0] != n_rows {
+        return Err(PyValueError::new_err("sample_indices row count mismatch"));
+    }
+    let l = left.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let r = right.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let f = feature.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let t = threshold.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let dl = default_left.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let cm = cat_mask.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let v = value.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let roots: Vec<usize> = tree_roots
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .iter()
+        .map(|&x| x as usize)
+        .collect();
+    let ends: Vec<usize> = tree_ends
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .iter()
+        .map(|&x| x as usize)
+        .collect();
+    let xs = x_fixed.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let ws = w_pool.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let res_mask = is_resampled.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let idx: Vec<usize> = sample_indices
+        .as_slice()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?
+        .iter()
+        .map(|&x| x as usize)
+        .collect();
+    let ens = TreeEnsemble {
+        left: l,
+        right: r,
+        feature: f,
+        threshold: t,
+        default_left: dl,
+        cat_mask: cm,
+        value: v,
+        tree_roots: &roots,
+        tree_ends: &ends,
+        base_offset,
+        n_features,
+    };
+    let out = py
+        .detach(|| {
+            core_batch_tree_predict_resampled_matrix(
+                &ens,
+                xs,
+                n_rows,
+                ws,
+                n_pool,
+                res_mask,
+                &idx,
+                n_draws,
+                back_transform_mode,
+                smearing_factor,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    into_2d(py, out, n_rows, n_draws)
+}
+
+#[pyfunction]
 #[pyo3(signature = (y))]
 fn mann_kendall_s(py: Python<'_>, y: PyReadonlyArray1<'_, f64>) -> PyResult<(i64, u64)> {
     let ys = y.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -1113,6 +1203,7 @@ fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(exact_tree_pdp_one, m)?)?;
     m.add_function(wrap_pyfunction!(batch_tree_predict, m)?)?;
     m.add_function(wrap_pyfunction!(batch_tree_predict_resampled, m)?)?;
+    m.add_function(wrap_pyfunction!(batch_tree_predict_resampled_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(mann_kendall_s, m)?)?;
     m.add_function(wrap_pyfunction!(block_bootstrap_ols_moving, m)?)?;
     m.add_function(wrap_pyfunction!(block_bootstrap_ols_residual, m)?)?;
