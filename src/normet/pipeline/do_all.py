@@ -331,7 +331,7 @@ def _do_all_zero_shot(
         )
         out = icn_res.to_normet_frame(estimate=estimate)
         log.info(
-            "do_all (ICN-v1, %s) finished: %d timestamps, %d uncovered hours",
+            "do_all (ICN, %s) finished: %d timestamps, %d uncovered hours",
             estimate,
             len(out),
             int(icn_res.diagnostics["uncovered_hours"]),

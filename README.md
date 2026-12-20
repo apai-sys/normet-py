@@ -9,15 +9,17 @@
 [![Build GUI](https://github.com/apai-sys/normet-py/actions/workflows/build-gui.yml/badge.svg)](https://github.com/apai-sys/normet-py/actions/workflows/build-gui.yml)
 [![Docs](https://img.shields.io/badge/docs-docs%2F-blue)](https://github.com/apai-sys/normet-py/tree/main/docs)
 
-`normet` is a Python package for **deweathering**, **causal inference**, and **policy evaluation** on environmental time-series data. It wraps AutoML model training, Monte Carlo meteorological normalisation, and Synthetic Control Methods behind a clean, high-level API — so you spend time on science, not boilerplate.
+`normet` is a Python package for **deweathering**, **causal inference**, and **policy evaluation** on environmental time-series data. It wraps AutoML model training, exact / deterministic meteorological normalisation (with Monte Carlo fallback for stochastic options), and Synthetic Control Methods behind a clean, high-level API — so you spend time on science, not boilerplate.
 
 `normet` brings together three ideas behind one API:
 
 1. **AutoML model training** (FLAML or LightGBM) learns how a pollutant
    concentration depends on meteorology, time, and other predictors.
-2. **Monte Carlo meteorological normalisation ("deweathering")** re-runs that model
-   thousands of times against resampled, randomised meteorology to cancel out
-   day-to-day meteorological noise and reveal the underlying emission-driven trend.
+2. **Exact & deterministic meteorological normalisation ("deweathering")** integrates
+   the fitted model directly over the empirical meteorological distribution (including
+   stratified pools and on-manifold `conditional_k` neighbourhoods via Safe-Rust tree
+   kernels, with response-guided quadrature and Monte Carlo resampling where needed)
+   to cancel out day-to-day meteorological noise and reveal the emission-driven trend.
 3. **Synthetic Control Methods (SCM)** answer "what would have happened
    without this policy?" by building a counterfactual from untreated donor
    units, with placebo tests and uncertainty bands.
@@ -35,14 +37,14 @@ MCP server for AI assistants and a desktop app build on the same API.
 |---|---|
 | `nm.prepare_data` | Imputation, date-feature engineering, train/test splitting — deduplication, strict covariates, split-local interpolation, UTC (default) or `local_time=` calendar features, and `freq=`-aligned lags/rollings via `nm.add_lag_features` / `nm.add_rolling_features` |
 | `nm.train_model` / `nm.build_model` | AutoML via FLAML or tuned LightGBM — `nm.model_feature_names` pins the training feature order, `nm.permutation_importance` scores importance on held-out rows, LightGBM takes native categoricals, objectives/metrics, `sample_weight` and a deterministic mode, and `nm.save_model(metadata=)` / `nm.load_model_metadata` round-trip a `*.meta.json` sidecar |
-| `nm.normalise` / `nm.dml_normalise` | Monte Carlo meteorological normalisation (`stratify_by`, `conditional_k` on-manifold resampling, `control_variates`, Markov-bridge `block_mode="markov"`) and orthogonal Double-ML deweathering (`nm.dml_normalise`, whose time term is partialled on the weather, Robinson 1988, so seasonal weather is not absorbed into it) |
+| `nm.normalise` / `nm.dml_normalise` | Exact empirical & deterministic meteorological normalisation (`stratify_by`, exact `conditional_k` on-manifold integration, Monte Carlo fallback for `control_variates` / Markov-bridge `block_mode="markov"` / raw draw tables) and orthogonal Double-ML deweathering (`nm.dml_normalise`, Robinson 1988) |
 | `nm.normalise_ox_invariant` / `nm.normalise_regime_conditioned` | Stoichiometrically conserved $\mathrm{O_x\text{–}NO_x}$ photochemical deweathering (LightGBM/DML engines, or Chronos-3 in-context with `method="icn"`) and precursor-regime-conditioned normalisation for secondary pollutants |
 | `nm.wpscf` / `nm.wcwt` / `nm.build_footprint_matrix` / `nm.invert_source_footprints` / `nm.invert_multisite_footprints` / `nm.cluster_trajectories` / `nm.screen_donor_transport` | Physical BLH-coupled Lagrangian receptor mapping, time x region footprint matrices, single- and multi-receptor regularized source-footprint inversion, TSV trajectory clustering (angle metric accepts the optional `backend="rust"` kernel), and SCM spillover screening; with `normet_rust` built, the inversions' CV, bootstrap and rolling-window solves run as one parallel Rust batch |
 | `nm.decompose` / `nm.decom_emi_shapley` / `nm.shapley_interactions` / `nm.cross_fit_decompose` / `nm.decom_met_treeshap` | Emission, meteorological, order-independent time-Shapley, 2nd-order Shapley interaction, multiplicative LMDI, temporally blocked cross-fitted, and TreeSHAP decompositions (`suggest_met_groups`, `compare_attributions`) |
 | `nm.rolling` | Rolling-window normalisation for trend analysis |
 | `nm.run_scm` / `nm.scm` / `nm.scm_ascm` / `nm.sdid` | Synthetic Control Methods with selectable backends: `ascm` (Ben-Michael et al. 2021 de-meaned Ridge ASCM), `sdid` (Synthetic DiD), `scm` (row-ridge augmented), `abadie` (classic / demeaned / Elastic-Net simplex), `did`, `mcnnm` (block-CV matrix completion), `robust` and `mlscm`; staggered adoption via `nm.run_scm_staggered` ($G$-tuple permutation p-values, optional not-yet-treated controls, dynamic event study); with the optional `normet_rust` extension built, the `scm`, `mcnnm`, `ascm` and `sdid` backends (and `conformal_inference`'s permutation scoring) run their dense algebra in Safe Rust on Apple Accelerate (AMX on Apple Silicon) and fall back to numpy otherwise |
-| `nm.mlscm` | ML-augmented SCM (**experimental** — see [Synthetic control](https://github.com/apai-sys/normet-py/blob/main/docs/guide/examples_scm_guide.md)) |
-| `nm.HarmonicCounterfactual` / `nm.HarmonicCounterfactualResult` | Econometric harmonic/calendar counterfactual for policy evaluation — 168-D day-of-week × hour, fleet-renewal trend, Fourier harmonics, optional meteorological covariates, time-blocked `alpha_ridge="auto"` CV, parametric or moving-block bootstrap p10/p90 bands |
+| `nm.mlscm` | ML-augmented SCM (**deprecated** in favour of `nm.deweathered_scm`, `nm.scm_ascm`, `nm.sdid`, and `nm.scm_mcnnm`) |
+| `nm.causal.HarmonicCounterfactual` / `nm.select_donors` | Econometric single-unit harmonic/calendar counterfactual (168-D day-of-week × hour, trend, Fourier harmonics, optional met covariates, blocked Ridge CV, parametric or block-bootstrap bands) and unified pre-cutoff donor screening (`method="jepa" \| "chronos" \| "correlation"`) |
 | `nm.placebo_in_space` / `nm.placebo_in_time` / `nm.rmspe_ratio_test` | Placebo significance tests (with pre-MSPE screening & strict pre-cutoff slicing) and Abadie's RMSPE-ratio test |
 | `nm.uncertainty_bands` | Rescaled subsampling / cloned replacement / moving-block bootstrap and jackknife bands that add the treated unit's out-of-sample shock to the donor refits' spread (Cattaneo, Feng & Titiunik 2021), plus an ATT interval |
 | `nm.do_all` | End-to-end pipeline in one call; on the command line, `normet train` and `normet normalise` run its two steps on their own, so one saved model can be normalised again with other resampled variables or another dataset (`--resample-data`) |

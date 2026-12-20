@@ -981,6 +981,7 @@ def test_chronos_normalise_panel_declares_the_seeded_rows(qapp):
     try:
         win.load_example()
         win.backend_combo.setCurrentText(_chronos.BACKEND)
+        win.chronos_norm_method.setCurrentText("deweather")
         win.model = types.SimpleNamespace(context_length=ctx)
         win._normalise_done(result)
 

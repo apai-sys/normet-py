@@ -392,7 +392,7 @@ class Tools:
         model_path: str | None = None,
         label: str = "",
     ) -> str:
-        """Zero-shot Chronos normalisation / ICN-v1 (``normet deweather``)."""
+        """Zero-shot Chronos In-Context Normalisation (``normet deweather``)."""
         if not met_vars:
             raise ValueError("give the meteorological covariates (met_vars) to condition on")
         if method not in ("deweather", "icn"):

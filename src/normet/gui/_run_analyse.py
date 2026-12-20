@@ -809,7 +809,7 @@ class AnalyseRunMixin(QMainWindow):
         method = (
             self.chronos_norm_method.currentText()
             if hasattr(self, "chronos_norm_method")
-            else "deweather"
+            else "icn"
         )
         args = (
             self.model,
@@ -825,6 +825,7 @@ class AnalyseRunMixin(QMainWindow):
                 self._normalise_done,
                 self._show_error,
                 *args,
+                method="deweather",
             )
             return
         estimate = (
@@ -835,7 +836,7 @@ class AnalyseRunMixin(QMainWindow):
         bank = self.chronos_norm_bank.text().strip() if hasattr(self, "chronos_norm_bank") else ""
         use_bank = bool(bank) and getattr(self, "_icn_bank_load", False)
         self.runner.submit(
-            f"ICN-v1 ({estimate}, chronos)",
+            f"ICN ({estimate}, chronos)",
             _chronos.deweather,
             self._normalise_done,
             self._show_error,

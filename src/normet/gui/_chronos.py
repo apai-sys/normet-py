@@ -95,7 +95,7 @@ def deweather(
     with_quantiles: bool,
     n_samples: int = DEFAULT_SAMPLES,
     *,
-    method: str = "deweather",
+    method: str = "icn",
     estimate: str = "level",
     log_transform: bool = False,
     surprise_tau: float = 0.0,

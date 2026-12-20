@@ -80,12 +80,12 @@ class AnalysePanelMixin(Qw.QMainWindow):
                 "tracer_ratio",
                 "simex_eiv",
             ),
-            tip="standard: fitted model + Monte-Carlo weather resampling.\ndml: orthogonal Double-ML — a smooth low-frequency nuisance basis is\npartialled out and each block is predicted out-of-fold, so short\nemission events are not absorbed by the model.\nox_invariant: conserved Ox = O3 + NO2 / NOx = NO + NO2 deweathering,\nrepartitioned by the photochemical NO2 fraction.\nregime_conditioned: deweather the target holding deweathered primary\nprecursors (NOx, CO, ...) at their emission-driven trajectories.\nworld_model: separable latent model — a monotone meteorological action\nin latent space; no trained model is needed beyond the covariates.\npath_conditional: resample pure dispersion variables conditionally on\nbidirectional thermal/radiative variables P(M_disp | M_dual), preserving\ntemperature-driven emissions (T -> E -> Y).\ntracer_ratio: algebraically cancel physical dispersion & BLH EIV via a\nco-emitted conservative primary tracer (CO, NOx, or Rn-222).\nsimex_eiv: model-agnostic Simulation-Extrapolation (SIMEX) debiasing for\nnoisy reanalysis covariates such as nocturnal ERA5 BLH.",
+            tip="standard: fitted model + exact empirical / deterministic quadrature weather integration (MC fallback).\ndml: orthogonal Double-ML — a smooth low-frequency nuisance basis is\npartialled out and each block is predicted out-of-fold, so short\nemission events are not absorbed by the model.\nox_invariant: conserved Ox = O3 + NO2 / NOx = NO + NO2 deweathering,\nrepartitioned by the photochemical NO2 fraction.\nregime_conditioned: deweather the target holding deweathered primary\nprecursors (NOx, CO, ...) at their emission-driven trajectories.\nworld_model: separable latent model — a monotone meteorological action\nin latent space; no trained model is needed beyond the covariates.\npath_conditional: resample pure dispersion variables conditionally on\nbidirectional thermal/radiative variables P(M_disp | M_dual), preserving\ntemperature-driven emissions (T -> E -> Y).\ntracer_ratio: algebraically cancel physical dispersion & BLH EIV via a\nco-emitted conservative primary tracer (CO, NOx, or Rn-222).\nsimex_eiv: model-agnostic Simulation-Extrapolation (SIMEX) debiasing for\nnoisy reanalysis covariates such as nocturnal ERA5 BLH.",
             on_change=self._norm_engine_changed,
         )
         self.norm_method = make_combo(
             ("auto", "fast", "exact", "mc"),
-            tip="auto: fast deterministic track where it applies, MC only for options it\ncannot express (aggregate=False, return_mc_se, memory_save, balanced\nsampling, control variates, block resampling, conditional_k).\nfast: response-guided tail-refined weather strata (~8-10x faster than\n300-draw MC, zero MC variance, better P01-P99 accuracy).\nexact: analytical quantiles + quadrature (world model only).\nmc: legacy Monte Carlo resampling, kept as the backup method.",
+            tip="auto: exact empirical integration on tree ensembles (including stratify_by and\nconditional_k) or deterministic strata quadrature, falling back to MC only for\nstochastic options (aggregate=False, return_mc_se, memory_save, balanced\nsampling, control variates, block resampling).\nfast: response-guided tail-refined weather strata (~8-10x faster than\n300-draw MC, zero MC variance, better P01-P99 accuracy).\nexact: exact empirical distribution integration over the full pool / k-NN\nmanifold (tree ensembles & world model, zero MC variance).\nmc: Monte Carlo resampling, kept for stochastic variance/draw options.",
         )
         self.norm_strata = make_spin(
             2,
@@ -273,25 +273,25 @@ class AnalysePanelMixin(Qw.QMainWindow):
         self._norm_engine_changed(self.norm_engine.currentText())
         self._chronos_norm_box, cn_f = _subform(nf)
         self.chronos_norm_method = make_combo(
-            ("deweather", "icn"),
+            ("icn", "deweather"),
             on_change=self._chronos_norm_method_changed,
-            tip="deweather: legacy Chronos context+future covariate resampling.\nicn: future-only In-Context Normalisation (ICN-v1, no target leakage).",
+            tip="icn: future-only In-Context Normalisation (ICN, recommended default, no target leakage).\ndeweather: legacy rolling Chronos covariate resampling.",
         )
         self.chronos_norm_estimate = make_combo(
             ("level", "paired"),
-            tip="For ICN-v1: counterfactual 'level' or event-preserving 'paired'.",
+            tip="For ICN: counterfactual 'level' or event-preserving 'paired'.",
         )
         self.chronos_norm_pairing = make_combo(
             ("auto", "additive", "ratio", "log_ratio", "rank"),
-            tip="For ICN-v1: how each anchor's factual and counterfactual are paired.\nauto: from the data; additive: level; ratio: multiplicative;\nlog_ratio: ratio in log1p space; rank: move the observed value\nthrough the anchor's quantile fan (keeps a multiplicative shock\nwithout clipping).",
+            tip="For ICN: how each anchor's factual and counterfactual are paired.\nauto: from the data; additive: level; ratio: multiplicative;\nlog_ratio: ratio in log1p space; rank: move the observed value\nthrough the anchor's quantile fan (keeps a multiplicative shock\nwithout clipping).",
         )
         self.chronos_norm_point = make_combo(
             ("median", "quantile_mean"),
-            tip="For ICN-v1: the point estimate over each anchor's fan.\nmedian: the fan's median; quantile_mean: its mean, which removes\nthe median's downward bias on a skewed fan.",
+            tip="For ICN: the point estimate over each anchor's fan.\nmedian: the fan's median; quantile_mean: its mean, which removes\nthe median's downward bias on a skewed fan.",
         )
         self.chronos_norm_log = make_check(
             "Log-space (log1p)",
-            tip="For ICN-v1: run in log1p space (additive pairing, non-negative).",
+            tip="For ICN: run in log1p space (additive pairing, non-negative).",
         )
         self.chronos_norm_surprise = make_spin(
             0.0,
@@ -301,11 +301,11 @@ class AnalysePanelMixin(Qw.QMainWindow):
             decimals=2,
             special="off",
             double=True,
-            tip="For ICN-v1: gate each anchor's draws by exp(-(err/tau)^2), so\nhigh-error anchors contribute less. off = unweighted (ICN-v1).",
+            tip="For ICN: gate each anchor's draws by exp(-(err/tau)^2), so\nhigh-error anchors contribute less. off = unweighted.",
         )
         self.chronos_norm_debias = make_check(
             "Debias residual (out-of-fold)",
-            tip="For ICN-v1: fit an out-of-fold residual corrector on the factual\nresiduals and shift level/paired/factual by the action contrast.\nCosts a second pass over the record on CPU; the correction is\ngated, so a record whose residuals carry no meteorological\nstructure is left as it is.",
+            tip="For ICN: fit an out-of-fold residual corrector on the factual\nresiduals and shift level/paired/factual by the action contrast.\nCosts a second pass over the record on CPU; the correction is\ngated, so a record whose residuals carry no meteorological\nstructure is left as it is.",
         )
         self.chronos_norm_bank = cfg(
             Qw.QLineEdit(),

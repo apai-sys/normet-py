@@ -1014,6 +1014,26 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     )
     assert bad.exit_code != 0
 
+    # Default `normet deweather` (without --method) now routes directly to ICN-v1.
+    default_icn_csv = tmp_path / "default_icn.csv"
+    res_def = runner.invoke(
+        _build_cli(),
+        [
+            "deweather",
+            str(src),
+            "--target",
+            "PM2.5",
+            "--met-vars",
+            "t2m",
+            "--pairing",
+            "ratio",
+            "--out",
+            str(default_icn_csv),
+        ],
+    )
+    assert res_def.exit_code == 0, res_def.output
+    assert len(seen_designs) == 2
+
     bad_pairing = runner.invoke(
         _build_cli(),
         [
@@ -1023,6 +1043,8 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
             "PM2.5",
             "--met-vars",
             "t2m",
+            "--method",
+            "deweather",
             "--pairing",
             "ratio",
             "--out",

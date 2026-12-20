@@ -1347,7 +1347,7 @@ def _build_cli() -> Any:
         cfg = _cfg_from_opts(opts)
         df, method, estimate, log_tf = (
             _load_table(input),
-            cfg.get("method") or "deweather",
+            cfg.get("method") or "icn",
             cfg.get("estimate") or "level",
             bool(cfg.get("log_transform")),
         )
@@ -1478,7 +1478,7 @@ def _build_cli() -> Any:
                 icn_res = debias_icn_residuals(icn_res, df_icn, met_cols=met, seed=seed)
             out = icn_res.to_normet_frame(estimate=estimate)
             click.echo(
-                f"[deweather] ICN-v1 ({estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
+                f"[deweather] ICN ({estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
             )
             if len(tail := out.dropna(subset=["normalised", "observed"])):
                 click.echo(
@@ -3501,7 +3501,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "select-donors",
-        "--treated~ --cutoff~ --method@donor_method:ch=embedding|jepa --met-vars --donors~",
+        "--treated~ --cutoff~ --method@donor_method:ch=embedding|jepa|correlation --met-vars --donors~",
         OPT_SCM_COLS,
         "--device",
         OPT_OUT_CFG,
@@ -3518,7 +3518,8 @@ def _build_cli() -> Any:
             cfg.get("unit_col") or "ID",
             cfg.get("outcome_col") or "value",
         )
-        if (cfg.get("donor_method") or "embedding") == "jepa":
+        dmethod = cfg.get("donor_method") or "embedding"
+        if dmethod == "jepa":
             from .. import jepa_select_donors
 
             if not (mc := _split_csv(cfg.get("met_vars"))):
@@ -3531,6 +3532,19 @@ def _build_cli() -> Any:
                 unit_col=uc,
                 outcome_col=oc,
                 met_cols=mc,
+                treated_unit=treated,
+                cutoff_date=cutoff,
+                donors=_split_csv(cfg.get("donors")),
+            )
+        elif dmethod == "correlation":
+            from .. import select_donors
+
+            table = select_donors(
+                df,
+                method="correlation",
+                date_col=dc,
+                unit_col=uc,
+                outcome_col=oc,
                 treated_unit=treated,
                 cutoff_date=cutoff,
                 donors=_split_csv(cfg.get("donors")),

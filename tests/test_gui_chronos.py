@@ -423,9 +423,11 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     assert seen_pdp["target"] == "value" and seen_pdp["n_anchors"] == 6
     assert "pdp" in w.results
 
-    # 2. Normalise ICN controls: hidden on flaml, visible on chronos, forwards options
+    # 2. Normalise ICN controls: hidden on flaml, visible on chronos (defaults to ICN-v1), forwards options
     assert not w._chronos_norm_box.isHidden()
-    assert w.chronos_norm_method.currentText() == "deweather"
+    assert w.chronos_norm_method.currentText() == "icn"
+    assert w.chronos_norm_estimate.isEnabled() and w.chronos_norm_log.isEnabled()
+    w.chronos_norm_method.setCurrentText("deweather")
     assert not w.chronos_norm_estimate.isEnabled()
     w.chronos_norm_method.setCurrentText("icn")
     assert w.chronos_norm_estimate.isEnabled() and w.chronos_norm_log.isEnabled()

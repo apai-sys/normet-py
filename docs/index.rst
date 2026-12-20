@@ -10,9 +10,11 @@ records. It brings together three ideas behind one API:
 
 1. **AutoML model training** (FLAML or LightGBM) learns how a pollutant
    concentration depends on meteorology, time, and other predictors.
-2. **Monte Carlo meteorological normalisation ("deweathering")** re-runs that model
-   thousands of times against resampled, randomised meteorology to cancel out
-   day-to-day meteorological noise and reveal the underlying emission-driven trend.
+2. **Exact & deterministic meteorological normalisation ("deweathering")** integrates
+   that model directly over the empirical meteorological distribution (including
+   stratified pools and ``conditional_k`` on-manifold neighbourhoods, with Monte Carlo
+   resampling kept for stochastic draw/block options) to cancel out day-to-day
+   meteorological noise and reveal the underlying emission-driven trend.
 3. **Synthetic Control Methods (SCM)** answer "what would have happened
    without this policy?" by building a counterfactual from untreated donor
    units, with placebo tests and uncertainty bands.
