@@ -196,13 +196,13 @@ def loo_weight_stability(
     treated_unit: str,
     cutoff_date: str,
     donors: list[str],
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     **scm_kwargs: Any,
 ) -> pd.DataFrame:
     """Leave-one-donor-out weight drift and ATT shift stability across weight-bearing SCM backends."""
     from ._common import _resolve_std_backend
 
-    fit_fn = _resolve_std_backend((scm_backend or "scm").lower())
+    fit_fn = _resolve_std_backend((scm_backend or "ascm").lower())
     if fit_fn is None:
         raise ValueError(
             f"loo_weight_stability requires a standard weight-bearing backend, got {scm_backend!r}."

@@ -310,7 +310,7 @@ def uncertainty_bands(
     cutoff_date: str,
     donors: list[str] | None = None,
     *,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     method: str = "jackknife",
     B: int = 200,
     random_state: int = DEFAULT_SEED,

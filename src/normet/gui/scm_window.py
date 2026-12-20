@@ -39,9 +39,7 @@ BACKEND_TIPS = {
     # 1. Primary canonical panel estimators
     "ascm": "Ridge ASCM (Ben-Michael 2021) — recommended default, leak-free time-blocked CV.",
     "sdid": "Synthetic DiD (Arkhangelsky 2021) — joint unit + pre-period time weights.",
-    "abadie": "Classic Abadie SCM — non-negative simplex weights (zero extrapolation).",
     "mcnnm": "Matrix-completion (MC-NNM, Athey 2021) — unbalanced panels & multi-factor baselines.",
-    "scm": "Cross-sectional LOO-ridge + simplex residual SCM (held-out pre-fit).",
     "did": "Difference-in-differences baseline (uniform donor & time weights).",
     # 2. Two-stage physical & meteorological coupling pipelines
     "deweathered": "Two-stage deweather-then-SCM pipeline, propagating meteorological + matching uncertainty.",
@@ -1017,13 +1015,7 @@ class SCMWindow(Qw.QMainWindow):
             ]
             if shuffled_r2 is not None:
                 rows.append(["Pre-period R², donors shuffled", f"{shuffled_r2:.3f}"])
-            lines = (
-                [
-                    "Its donor weights balance the ridge model's residuals only; they do not say which donors the synthetic unit is made of."
-                ]
-                if backend == "scm"
-                else []
-            ) + ["Next: run the Inference tools (left) to test significance."]
+            lines = ["Next: run the Inference tools (left) to test significance."]
             if pt := d.get("pre_trend"):
                 rows += [
                     ["Pre-trend slope (per step)", f"{pt['slope']:+.4f}"],

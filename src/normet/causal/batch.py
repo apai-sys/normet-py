@@ -35,7 +35,7 @@ def scm_all(
     unit_col: str,
     donors: list[str] | None,
     cutoff_date: str,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     n_cores: int | None = None,
     **kwargs: Any,
 ) -> pd.DataFrame:
@@ -185,7 +185,7 @@ def run_scm_staggered(
     unit_col: str,
     outcome_col: str,
     donors: list[str] | None = None,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     post_agg: str = "mean",
     include_not_yet_treated: bool = False,
     horizon: int | None = None,

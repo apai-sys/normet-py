@@ -17,12 +17,10 @@ log = get_logger(__name__)
 __all__ = ["compare_scm_estimators"]
 
 _DEFAULT_ESTIMATORS: tuple[tuple[str, dict[str, Any]], ...] = (
-    ("scm", {"pre_fit": "held_out"}),
     ("ascm", {}),
-    ("abadie", {}),
     ("sdid", {}),
-    ("did", {}),
     ("mcnnm", {}),
+    ("did", {}),
 )
 
 
@@ -64,7 +62,7 @@ def compare_scm_estimators(
     """Fit several SCM estimators and tabulate pre-fit error, ATT and RMSPE ratio.
 
     ``estimators`` items are a backend name or ``(backend, kwargs)``; the default is
-    ``scm`` (held-out), ``ascm``, ``abadie``, ``sdid``, ``did`` and ``mcnnm``. With
+    the four canonical panel estimators ``ascm``, ``sdid``, ``mcnnm`` and ``did``. With
     ``backdate`` (an earlier date), each estimator is refitted on the pre-cutoff panel
     alone with that date as a placebo cutoff and ``backdate_att`` / ``backdate_rmse``
     are added. Failed estimators are logged and reported with ``error`` set.

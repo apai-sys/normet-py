@@ -158,19 +158,17 @@ result = nm.run_scm(
     treated_unit=treated_unit,
     donors=donor_pool,
     cutoff_date=cutoff_date,
-    scm_backend="scm",      # "scm" | "mlscm"
+    scm_backend="ascm",     # default ("ascm" | "sdid" | "mcnnm" | "did")
 )
 print(result.tail())
 ```
 
-Available backends (`normet scm --help` lists the same set): `scm` (augmented ridge
-SCM), `ascm` (Ben-Michael et al. 2021 ridge ASCM), `abadie` (classic simplex), `did`
-(DiD), `sdid` (Synthetic DiD), `mcnnm` (matrix completion), `robust` (Robust SCM —
-HSVT de-noising, Amjad et al. 2018), `deweathered` (two-stage deweather-then-SCM),
-`transport` (downwind plume spillover-corrected), `chronos` (zero-shot
-covariate-conditioned SCM, needs `normet[foundation]`) and `mlscm`
-(**experimental** — a direct `nm.mlscm` call emits `ExperimentalWarning`; `run_scm`
-suppresses it).
+Primary panel backends (`normet.causal.PRIMARY_BACKENDS`): `ascm` (Ben-Michael et al.
+2021 de-meaned ridge ASCM; default, includes classical simplex SCM as
+`ridge_lambda=np.inf, demean=False`), `sdid` (Synthetic DiD), `mcnnm` (nuclear-norm
+matrix completion), and `did` (parallel-trends baseline). Two-stage physical wrappers
+(`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `jepa`,
+`bayes`, `robust`) are also accepted (`scm`, `abadie`, and `mlscm` are deprecated).
 
 ### Placebo tests
 
@@ -178,7 +176,7 @@ suppresses it).
 placebo = nm.placebo_in_space(
     df=df, date_col="date", outcome_col="NO2_dw", unit_col="code",
     treated_unit=treated_unit, donors=donor_pool,
-    cutoff_date=cutoff_date, scm_backend="scm",
+    cutoff_date=cutoff_date, scm_backend="ascm",
 )
 
 bands = nm.effect_bands_space(placebo, level=0.95)
@@ -191,7 +189,7 @@ nm.plot_effect_with_bands(bands, cutoff_date=cutoff_date)
 boot_bands = nm.uncertainty_bands(
     df=df, date_col="date", outcome_col="NO2_dw", unit_col="code",
     treated_unit=treated_unit, donors=donor_pool,
-    cutoff_date=cutoff_date, scm_backend="scm",
+    cutoff_date=cutoff_date, scm_backend="ascm",
     method="bootstrap", B=200,
 )
 nm.plot_uncertainty_bands(boot_bands, cutoff_date=cutoff_date)

@@ -72,7 +72,7 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
         "scm_ascm",
         "sdid",
         "scm_mcnnm",
-        "scm_abadie",
+        "did_baseline",
         "conformal_inference",
         "deweathered_scm",
         "transport_adjusted_scm",
@@ -90,6 +90,8 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
 }
 #: Tier-1 deprecated APIs and parameter modes mapped to their first-principles replacements.
 DEPRECATED_APIS: dict[str, str] = {
+    "scm": "scm_ascm (scm_backend='ascm')",
+    "scm_abadie": "scm_ascm(..., ridge_lambda=np.inf, demean=False)",
     "mlscm": "deweathered_scm / scm_ascm / sdid / scm_mcnnm",
     "ml_predict_dask": "ml_predict / multisite_apply",
     "ChronosEstimator.deweather(intervene='past_future')": (

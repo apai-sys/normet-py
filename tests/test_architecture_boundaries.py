@@ -116,12 +116,11 @@ def test_stability_registry_and_api_groups_are_consistent() -> None:
     assert set(normet.causal.PRIMARY_BACKENDS) == {
         "ascm",
         "sdid",
-        "abadie",
         "mcnnm",
-        "scm",
         "did",
     }
-    assert "mlscm" not in normet.causal.BACKENDS
+    for dep_be in ("mlscm", "scm", "abadie"):
+        assert dep_be not in normet.causal.BACKENDS
 
     for group_name, symbols in API_GROUPS.items():
         for sym in symbols:

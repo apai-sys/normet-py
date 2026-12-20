@@ -125,13 +125,13 @@ plt.show()
 
 ---
 
-## 6. Contrast with Standard Abadie SCM
+## 6. Contrast with Ridge ASCM
 
-To cross-check the Bayesian fit against a deterministic Abadie simplex SCM, run the same panel through `run_scm`:
+To cross-check the Bayesian fit against deterministic Ridge Augmented SCM, run the same panel through `run_scm`:
 
 ```python
-# Run classic Abadie SCM
-classic_res = nm.run_scm(
+# Run deterministic Ridge ASCM (default backend)
+ascm_res = nm.run_scm(
     df=df_panel,
     date_col="date",
     unit_col="code",
@@ -139,19 +139,19 @@ classic_res = nm.run_scm(
     treated_unit="Beijing",
     cutoff_date="2024-02-10",
     donors=donors,
-    scm_backend="abadie",
+    scm_backend="ascm",
 )
 
 # run_scm returns a DataFrame indexed by date with columns
 # [observed, synthetic, effect] — the synthetic counterfactual and its gap.
-print("\nClassic Abadie SCM (observed vs. synthetic counterfactual):")
-print(classic_res.tail())
+print("\nRidge ASCM (observed vs. synthetic counterfactual):")
+print(ascm_res.tail())
 ```
 
 > [!NOTE]
 > `run_scm` returns only the synthetic-control **series**. For donor weights
 > and fit diagnostics (HHI, effective donor count, top donors), call the
-> backend directly — `nm.scm_abadie(...)` or whichever backend is in use
-> returns `{"synthetic", "weights"}` — and pass that dict to
-> `nm.scm_diagnostics(weights, cutoff_date="2024-02-10")`; a bare series
+> backend directly — `nm.scm_ascm(...)` (pass `ridge_lambda=np.inf, demean=False`
+> for pure simplex weights) returns `{"synthetic", "weights"}` — and pass that
+> dict to `nm.scm_diagnostics(weights, cutoff_date="2024-02-10")`; a bare series
 > leaves the weight diagnostics NaN/empty.

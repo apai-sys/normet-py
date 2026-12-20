@@ -36,7 +36,7 @@ def _resolve_chronos_scm_kwargs(
     scm_backend: str, kwargs: Mapping[str, Any]
 ) -> tuple[bool, dict[str, Any]]:
     """Prepare shared-estimator kwargs so Chronos SCM batches load weights once."""
-    if str(scm_backend or "scm").lower() != "chronos":
+    if str(scm_backend or "ascm").lower() != "chronos":
         return False, dict(kwargs)
     from ..foundation import ChronosEstimator
 
@@ -69,7 +69,7 @@ def placebo_in_space(
     treated_unit: str,
     cutoff_date: str,
     donors: list[str] | None = None,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     post_agg: str = "mean",
     max_pre_mspe_ratio: float | None = None,
     n_cores: int | None = None,
@@ -243,7 +243,7 @@ def placebo_in_time(
     treated_unit: str,
     cutoff_date: str,
     donors: list[str] | None = None,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     post_agg: str = "mean",
     min_pre_period: int = 30,
     placebo_every: int = 7,

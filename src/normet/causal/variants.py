@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from typing import Any
 
@@ -58,7 +59,18 @@ def scm_abadie(
     l1_penalty: float = 0.0,
     sum_to_one: bool = True,
 ) -> dict[str, Any]:
-    """Classic / Demeaned / Elastic-Net Abadie SCM returning ``synthetic``, ``weights``, and ``intercept``."""
+    """Classic / Demeaned / Elastic-Net Abadie SCM returning ``synthetic``, ``weights``, and ``intercept``.
+
+    .. deprecated:: 0.3
+        Classical simplex SCM is the ``ridge_lambda=np.inf, demean=False`` boundary case
+        of :func:`normet.causal.scm_ascm` (``scm_backend="ascm"``).
+    """
+    warnings.warn(
+        "scm_abadie() (scm_backend='abadie') is deprecated; classical simplex SCM is the "
+        "exact ridge_lambda=np.inf, demean=False limit of scm_ascm() (scm_backend='ascm').",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     _, panel, donors, cutoff_ts = _parse_and_pivot(
         df, date_col, unit_col, outcome_col, treated_unit, cutoff_date, donors
     )

@@ -26,19 +26,18 @@ def run_scm(
     treated_unit: str,
     cutoff_date: str,
     donors: list[str] | None,
-    scm_backend: str = "scm",
+    scm_backend: str = "ascm",
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Validate inputs and dispatch a single synthetic-control fit to ``scm_backend``.
 
     Primary canonical panel kernels (:data:`normet.causal.PRIMARY_BACKENDS`):
-    ``"ascm"`` (de-meaned Ridge ASCM, Ben-Michael et al. 2021), ``"sdid"``
-    (Synthetic DiD, Arkhangelsky et al. 2021), ``"abadie"`` (classic simplex SCM),
-    ``"mcnnm"`` (Nuclear-Norm Matrix Completion, Athey et al. 2021), ``"scm"``
-    (held-out cross-sectional LOO-ridge + simplex residual SCM), and ``"did"``.
+    ``"ascm"`` (de-meaned Ridge ASCM, Ben-Michael et al. 2021; default), ``"sdid"``
+    (Synthetic DiD, Arkhangelsky et al. 2021), ``"mcnnm"`` (Nuclear-Norm Matrix
+    Completion, Athey et al. 2021), and ``"did"`` (parallel-trends benchmark).
     Also accepts two-stage wrappers (``"deweathered"``, ``"transport"``) and
     optional/experimental backends (``"chronos"``, ``"jepa"``, ``"bayes"``,
-    ``"robust"``); ``"mlscm"`` is deprecated.
+    ``"robust"``); ``"scm"``, ``"abadie"``, and ``"mlscm"`` are deprecated.
     """
     missing_cols = [c for c in (date_col, unit_col, outcome_col) if c not in df.columns]
     if missing_cols:
@@ -46,7 +45,7 @@ def run_scm(
     if not treated_unit:
         raise ValueError("`treated_unit` must be a non-empty string.")
 
-    scm_backend = (scm_backend or "scm").lower()
+    scm_backend = (scm_backend or "ascm").lower()
     all_units = list(pd.unique(df[unit_col]))
     if treated_unit not in all_units:
         raise ValueError(f"Treated unit '{treated_unit}' not present in `{unit_col}`.")

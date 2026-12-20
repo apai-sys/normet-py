@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -166,7 +167,16 @@ def scm(
     ``conformal_inference`` refits this backend with ``pre_fit="in_sample"``: its
     test needs a fit that treats every period alike, and contiguous blocks
     depend on the order of time.
+
+    .. deprecated:: 0.3
+        Use :func:`normet.causal.scm_ascm` (``scm_backend="ascm"``) instead.
     """
+    warnings.warn(
+        "scm() (scm_backend='scm') is deprecated; use scm_ascm() / scm_backend='ascm' "
+        "(Ben-Michael et al., 2021 de-meaned Ridge ASCM) instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     if pre_fit not in {"held_out", "in_sample"}:
         raise ValueError(f"pre_fit must be 'held_out' or 'in_sample', got {pre_fit!r}")
     t0 = time.time()

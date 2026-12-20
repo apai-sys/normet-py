@@ -1046,7 +1046,7 @@ def _scm_panel(params: dict[str, Any]) -> tuple[str, Any, str, str, str, list[st
     path, frame = str(params["path"]), _read_table(str(params["path"]))
     dc, uc, oc, treated = str(params.get("date_col") or "date"), str(params.get("unit_col") or "ID"), str(params.get("outcome_col") or "value"), str(params.get("treated") or "")
     donors = _opt_csv(params.get("donors")) or [str(u) for u in sorted(_mod("pandas").unique(frame[uc])) if str(u) != treated]
-    return path, frame, dc, uc, oc, donors, str(params["cutoff"]), str(params.get("backend") or "scm")
+    return path, frame, dc, uc, oc, donors, str(params["cutoff"]), str(params.get("backend") or "ascm")
 
 
 def _scm_common_kw(params: dict[str, Any], backend: str, *, donors: list[str] | None = None, include_treated: bool = True) -> dict[str, Any]:
@@ -1062,7 +1062,7 @@ def _scm_common_kw(params: dict[str, Any], backend: str, *, donors: list[str] | 
 def _scm_placebo(params: dict[str, Any]) -> dict[str, Any]:
     """Run placebo-in-space or placebo-in-time reference distribution for SCM."""
     pd, causal, plac = _mods("pandas", "normet.causal", "normet.causal.placebo")
-    path, cutoff, backend, place = str(params["path"]), str(params["cutoff"]), str(params.get("backend") or "scm"), str(params.get("place") or "space")
+    path, cutoff, backend, place = str(params["path"]), str(params["cutoff"]), str(params.get("backend") or "ascm"), str(params.get("place") or "space")
     common = {**_scm_common_kw(params, backend), "post_agg": str(params.get("post_agg") or "mean"), "n_cores": _pos_int(params, "n_cores")}
     if place == "time":
         res = plac.placebo_in_time(_read_table(path), min_pre_period=int(params.get("min_pre_period") or 30), placebo_every=int(params.get("placebo_every") or 7), **common)
@@ -1126,7 +1126,7 @@ def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
     cutoffs = {str(k).strip(): str(v).strip() for k, v in cutoffs.items()} if isinstance(cutoffs, dict) else ([str(v) for v in cutoffs] if isinstance(cutoffs, (list, tuple)) else None)
     if not cutoffs:
         raise ValueError("name each treated unit's cutoff first")
-    backend = str(params.get("backend") or "scm")
+    backend = str(params.get("backend") or "ascm")
     kw = {**_scm_jepa_kwargs(params, backend, "the jepa engine needs the meteorological covariates"), **({"backend": str(params["ml_backend"])} if backend == "mlscm" and params.get("ml_backend") else {})}
     summary = causal.run_scm_staggered(
         _read_table(path), treated_units=treated, cutoff_dates=cutoffs,
@@ -1151,7 +1151,7 @@ def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
 def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
     """Fit every unit in turn as treated and rank post-cutoff ATT magnitudes."""
     np, pd = _mods("numpy", "pandas")
-    path, uc, dc, cutoff, backend = str(params["path"]), str(params.get("unit_col") or "ID"), str(params.get("date_col") or "date"), str(params["cutoff"]), str(params.get("backend") or "scm")
+    path, uc, dc, cutoff, backend = str(params["path"]), str(params.get("unit_col") or "ID"), str(params.get("date_col") or "date"), str(params["cutoff"]), str(params.get("backend") or "ascm")
     all_units = _mod("normet.causal.batch").scm_all(_read_table(path), n_cores=_pos_int(params, "n_cores"), **_scm_common_kw(params, backend, include_treated=False))
     long_p = _write_beside(path, "scm_all_units.csv", all_units.reset_index(drop=True), index=False)
     att = all_units.loc[pd.to_datetime(all_units[dc]) >= pd.Timestamp(cutoff)].groupby(uc)["effect"].mean()

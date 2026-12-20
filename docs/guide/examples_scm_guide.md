@@ -1,36 +1,15 @@
 # Synthetic-control modelling
 
-`normet.causal` ships six backends, all callable through `nm.run_scm`:
+`normet.causal` centres on four canonical panel kernels (`PRIMARY_BACKENDS`), all callable through `nm.run_scm`:
 
-| Backend  | Estimator                                  | When to use                                         |
-|----------|--------------------------------------------|-----------------------------------------------------|
-| `scm`    | Ridge-augmented SCM (default)              | Most cases; robust to noisy donors                  |
-| `mlscm`  | Simplex donor base plus a FLAML learner    | Many donors, non-linear donor-outcome relationships |
-| `abadie` | Classic Abadie simplex SCM                 | Sparse donor pool; transparent weights              |
-| `did`    | Difference-in-differences baseline         | Sanity check against parallel-trends assumption     |
-| `mcnnm`  | Matrix Completion (Athey et al. 2021)      | Highly unbalanced panels; missing observations      |
-| `robust` | Robust SCM — HSVT de-noising (Amjad 2018)  | Noisy/low-rank donor matrices; measurement error    |
+| Backend  | Estimator                                         | When to use                                                        |
+|----------|---------------------------------------------------|--------------------------------------------------------------------|
+| `ascm`   | De-meaned Ridge ASCM (Ben-Michael 2021, default)  | Default choice; handles convex-hull extrapolation (`ridge_lambda=np.inf, demean=False` gives pure Abadie simplex) |
+| `sdid`   | Synthetic DiD (Arkhangelsky et al. 2021)          | Joint unit and pre-period time weights                             |
+| `mcnnm`  | Matrix Completion (Athey et al. 2021)             | Highly unbalanced panels; missing observations; staggered adoption |
+| `did`    | Difference-in-differences baseline                | Zero-DOF sanity check against parallel-trends assumption           |
 
-`mlscm` fits an intercept plus simplex donor weights first, as synthetic control
-does, and trains its learner on what they leave (`base="simplex"`, the default). A
-tree learner cannot extrapolate: where the donors leave their pre-cutoff range, its
-prediction stays flat, and the base carries the path there. The ATT's RMSE on null
-panels (60 each) was 0.31 with the base against 0.63 for the learner alone on linear
-panels, and 0.55 against 0.37 where the treated unit is a strongly nonlinear function
-of a donor combination. Held-out pre-period error could not tell the two apart, so the
-default is the one with the smaller worst case; `base=None` trains the learner alone.
-
-`scm` predicts each block of the pre period from the other blocks' dates, as it
-predicts the post period from dates it is not among (`pre_fit="held_out"`, the default;
-each block is about a quarter of the post period long). Fitted in sample
-(`pre_fit="in_sample"`), a pre-cutoff date's own value is one of its ridge features.
-With more donors than pre-cutoff dates and a penalty near least squares, the ridge then
-copies it, and the pre-period fit checks nothing. On the bundled monthly NO2 panel the
-former fit (in sample, penalties of 0.1 to 10) had a pre-period RMSE of 0.002-0.006
-µg/m³, against 1.9-3.0 after the cutoff. The ridge penalties now scale with the data,
-from `1e-3 * s_max**2` (as in `ascm`) upwards: the penalty is chosen by the donors'
-leave-one-out error, an interpolation, while a treated unit outside the donors' range
-is predicted by extrapolation, which is noisy near least squares.
+Two-stage atmospheric wrappers (`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `jepa`, `bayes`, `robust`) are also available through `run_scm`; legacy `scm`, `abadie`, and `mlscm` are deprecated.
 
 ```python
 out = nm.run_scm(
@@ -38,7 +17,7 @@ out = nm.run_scm(
     date_col="date", unit_col="ID", outcome_col="value",
     treated_unit="Beijing", donors=["Tianjin", "Shanghai", "Guangzhou"],
     cutoff_date="2020-01-23",
-    scm_backend="scm",
+    scm_backend="ascm",
 )
 out.tail()  # observed, synthetic, effect
 ```
@@ -167,7 +146,7 @@ ub["att_low"], ub["att_high"], ub["att_p_value"]
 ci = nm.conformal_effect_interval(out, cutoff_date="2020-01-23", ci_level=0.95)
 
 # Abadie's RMSPE-ratio placebo test
-pl  = nm.placebo_in_space(panel, ..., scm_backend="scm")
+pl  = nm.placebo_in_space(panel, ..., scm_backend="ascm")
 rmt = nm.rmspe_ratio_test(pl, cutoff_date="2020-01-23")
 # treated_ratio, placebo_ratios, p_value, rank
 ```

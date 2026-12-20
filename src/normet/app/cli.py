@@ -3437,7 +3437,7 @@ def _build_cli() -> Any:
             _require_option(cfg, "treated", "--treated"),
             _require_option(cfg, "cutoff", "--cutoff"),
             _load_table(input),
-            cfg.get("scm_backend") or "scm",
+            cfg.get("scm_backend") or "ascm",
             dict[str, Any](),
         )
         if sb == "deweathered":
@@ -3649,7 +3649,7 @@ def _build_cli() -> Any:
             if all("=" in e for e in entries)
             else entries
         )
-        sb, kw = cfg.get("scm_backend") or "scm", {}
+        sb, kw = cfg.get("scm_backend") or "ascm", {}
         if sb == "jepa":
             if not (mc := _split_csv(cfg.get("met_vars"))):
                 raise click.UsageError("--backend jepa needs --met-vars")
