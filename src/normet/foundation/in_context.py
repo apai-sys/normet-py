@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -123,6 +124,14 @@ class ICNDesign:
         for attr, allowed, label in checks:
             if (val := getattr(self, attr)) not in allowed:
                 raise ValueError(f"{attr} must be {label}, got {val!r}")
+        if self.intervene == "past_future":
+            warnings.warn(
+                "ICNDesign(intervene='past_future') is deprecated because resampling past context "
+                "meteorology destroys in-context weather conditioning; use intervene='future_only' "
+                "(the default).",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         if self.min_context is not None and self.min_context <= 0:
             raise ValueError(f"min_context must be positive or None, got {self.min_context}")
         if not 0.0 <= self.support_min_frac <= 1.0:

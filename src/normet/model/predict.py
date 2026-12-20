@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -144,9 +145,19 @@ def ml_predict_dask(
 ) -> Any:
     """Predict lazily over a Dask DataFrame by forwarding each partition to :func:`ml_predict`.
 
+    .. deprecated:: 0.3
+        Use :func:`ml_predict` (which already performs memory-bounded chunked inference
+        and Safe-Rust batch tree evaluation) or :func:`~normet.multisite_apply`.
+
     ``strict_features`` is passed on: by default a missing model feature raises
     :class:`~normet.core.exceptions.DataError` (see :func:`ml_predict`).
     """
+    warnings.warn(
+        "ml_predict_dask() is deprecated and scheduled for removal in a future release; "
+        "use ml_predict() (chunked + Safe-Rust accelerated) or multisite_apply() instead.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     require("dask.dataframe", hint="pip install dask[dataframe]")
     require("dask.array", hint="pip install dask[array]")
 

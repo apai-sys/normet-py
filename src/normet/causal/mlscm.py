@@ -10,7 +10,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..core.exceptions import ExperimentalWarning
 from ..model.predict import ml_predict
 from ..model.train import build_model
 from ..utils.logging import get_logger
@@ -109,10 +108,10 @@ def mlscm(
     with either base (120 panels).
     """
     warnings.warn(
-        "mlscm() is experimental and lacks the causal guarantees of classic SCM. "
-        "Prefer scm(), scm_abadie(), or scm_mcnnm() for inferential conclusions. "
-        "See mlscm docstring Notes for details.",
-        ExperimentalWarning,
+        "mlscm() is deprecated and lacks the causal factor-exchangeability and out-of-support "
+        "extrapolation guarantees of synthetic control. Prefer deweathered_scm() for weather-"
+        "confounded panels, or scm_ascm() / sdid() / scm_mcnnm() for causal inference.",
+        DeprecationWarning,
         stacklevel=2,
     )
     work = df.copy()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1207,6 +1208,14 @@ class ChronosEstimator:
             raise ValueError(f"schema must be 'chronos' or 'normet', got {schema!r}")
         if intervene not in ("future_only", "past_future"):
             raise ValueError(f"intervene must be 'future_only' or 'past_future', got {intervene!r}")
+        if intervene == "past_future":
+            warnings.warn(
+                "intervene='past_future' in ChronosEstimator.deweather() is deprecated because "
+                "resampling historical context meteorology destroys in-context weather conditioning; "
+                "use intervene='future_only' (the default) or normalise_in_context().",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         if head not in ("backcast", "observed", "nan"):
             raise ValueError(f"head must be 'backcast', 'observed' or 'nan', got {head!r}")
         if burn_in is None:
