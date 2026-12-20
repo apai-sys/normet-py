@@ -5,12 +5,119 @@ from __future__ import annotations
 from importlib import import_module as _import_module
 from typing import Any as _Any
 
-_MODULES: dict[str, tuple[str, ...]] = {
+# Curated first-class public API surfaced in ``__all__``, ``dir(normet)``, star-imports,
+# and assistant ``api_help('')``. Secondary, experimental, low-level, and deprecated
+# symbols remain lazily accessible via ``_COMPAT_MODULES`` below without cluttering
+# the primary top-level namespace.
+_PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
     ".analysis": (
-        "ConservedOxResult",
         "CrossFitNormaliseResult",
         "DMLNormaliseResult",
         "DecomposeConfig",
+        "NormaliseConfig",
+        "RollingConfig",
+        "ale",
+        "audit_diurnal_eiv",
+        "audit_thermal_mediation",
+        "calibrate_met_errors",
+        "cluster_trajectories",
+        "counterfactual_separability_audit",
+        "cross_fit_decompose",
+        "crossfit_normalise",
+        "decom_emi_shapley",
+        "decom_met",
+        "decom_met_treeshap",
+        "decompose",
+        "decompose_uncertainty",
+        "detect_events",
+        "detect_trend_breaks",
+        "diagnose_normalisation",
+        "diebold_mariano_test",
+        "dml_normalise",
+        "gridded_receptor_model",
+        "invert_multisite_footprints",
+        "invert_source_footprints",
+        "mann_kendall",
+        "normalise",
+        "normalise_ox_invariant",
+        "normalise_path_conditional",
+        "normalise_regime_conditioned",
+        "normalise_tracer_ratio",
+        "pdp",
+        "rolling",
+        "shapley_interactions",
+        "theil_sen",
+        "trend",
+        "wcwt",
+        "wpscf",
+    ),
+    ".causal": (
+        "conformal_inference",
+        "deweathered_scm",
+        "placebo_in_space",
+        "run_scm",
+        "run_scm_staggered",
+        "scm_abadie",
+        "scm_ascm",
+        "scm_mcnnm",
+        "sdid",
+        "select_donors",
+        "transport_adjusted_scm",
+        "uncertainty_bands",
+    ),
+    ".core.exceptions": (
+        "ConfigError",
+        "DataError",
+        "ModelError",
+        "NormetError",
+    ),
+    ".foundation": (
+        "ChronosEstimator",
+        "normalise_in_context",
+    ),
+    ".model": (
+        "build_model",
+        "load_model",
+        "ml_predict",
+        "save_model",
+        "train_model",
+    ),
+    ".pipeline": (
+        "do_all",
+        "do_all_multisite",
+        "do_all_unc",
+        "multisite_apply",
+    ),
+    ".utils": (
+        "add_date_variables",
+        "add_lag_features",
+        "add_met_physics_features",
+        "add_rolling_features",
+        "blocked_time_cv",
+        "compare_models",
+        "modStats",
+        "prepare_data",
+        "screen_aq_data",
+    ),
+    ".viz.plotting": (
+        "decomposition_stack",
+        "normalise_plot",
+        "scm_dashboard",
+    ),
+    ".world_model": (
+        "SeparableWorldModel",
+        "WorldModelConfig",
+        "fit_world_model",
+    ),
+}
+
+# Second-tier, subpackage-level, experimental, and deprecated symbols kept for 100%
+# backwards-compatible lazy ``normet.<name>`` resolution. Prefer importing these from
+# their canonical subpackages (``normet.causal``, ``normet.foundation``, ``normet.io``,
+# ``normet.viz``, ``normet.world_model``, ``normet.utils``, ``normet.eval``).
+_COMPAT_MODULES: dict[str, tuple[str, ...]] = {
+    ".analysis": (
+        "ConservedOxResult",
         "DieboldMarianoResult",
         "DiurnalEIVAudit",
         "FootprintInversionResult",
@@ -20,11 +127,9 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "MetCalibrationResult",
         "MultisiteInversionResult",
         "NormalisationDiagnostics",
-        "NormaliseConfig",
         "PathConditionalResult",
         "ReceptorGridResult",
         "RegimeConditionedResult",
-        "RollingConfig",
         "ShapleyInteractionResult",
         "SimexResult",
         "ThermalMediationAudit",
@@ -35,77 +140,44 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "TrendSlope",
         "TrendTest",
         "UncDecomposition",
-        "ale",
         "anomaly_scores",
-        "audit_diurnal_eiv",
-        "audit_thermal_mediation",
         "build_footprint_matrix",
-        "calibrate_met_errors",
         "calibration_curve",
-        "cluster_trajectories",
         "compare_attributions",
-        "counterfactual_separability_audit",
-        "cross_fit_decompose",
-        "crossfit_normalise",
         "crps_from_quantiles",
         "crps_from_samples",
         "crps_observed",
         "crps_skill_score",
         "decom_emi",
-        "decom_emi_shapley",
-        "decom_met",
-        "decom_met_treeshap",
-        "decompose",
-        "decompose_uncertainty",
-        "diebold_mariano_test",
-        "summarize_attribution",
-        "detect_events",
-        "detect_trend_breaks",
-        "diagnose_normalisation",
-        "dml_normalise",
         "fair_crps_from_samples",
         "fuse_latent_blh",
-        "gridded_receptor_model",
         "hindsight_episode_counterfactual",
         "infer_seasonal_period",
         "interval_coverage",
         "interval_score",
-        "invert_multisite_footprints",
-        "invert_source_footprints",
         "long_term_series",
-        "mann_kendall",
-        "normalise",
         "normalise_auto",
-        "normalise_ox_invariant",
-        "normalise_path_conditional",
-        "normalise_regime_conditioned",
-        "normalise_tracer_ratio",
         "ox_conservation_error",
-        "pdp",
         "pinball_loss",
         "pit_diagnostics",
-        "rolling",
         "screen_donor_transport",
-        "shapley_interactions",
         "simex_deweather",
         "suggest_met_groups",
+        "summarize_attribution",
         "support_audit",
-        "theil_sen",
-        "trend",
-        "wcwt",
         "window_columns",
-        "wpscf",
     ),
     ".causal": (
         "DeweatheredSCMResult",
+        "HarmonicCounterfactual",
+        "HarmonicCounterfactualResult",
         "HonestDiDResult",
+        "JEPASCMResult",
         "TransportSCMResult",
         "bayesian_scm",
         "bearing",
         "compare_scm_estimators",
         "conformal_effect_interval",
-        "conformal_inference",
-        "deweathered_scm",
         "did_baseline",
         "donor_spatial_summary",
         "donut_hole_sensitivity",
@@ -113,9 +185,10 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "effect_bands_time",
         "haversine",
         "honest_did_bounds",
+        "jepa_scm",
+        "jepa_select_donors",
         "loo_weight_stability",
         "mlscm",
-        "placebo_in_space",
         "placebo_in_time",
         "plot_effect_with_bands",
         "plot_event_study",
@@ -123,30 +196,17 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "pre_trend_test",
         "prepare_panel",
         "rmspe_ratio_test",
-        "run_scm",
-        "run_scm_staggered",
         "scm",
-        "scm_abadie",
         "scm_all",
-        "scm_ascm",
         "scm_diagnostics",
-        "scm_mcnnm",
         "scm_robust",
         "screen_donors",
-        "sdid",
         "spatial_summary",
-        "transport_adjusted_scm",
-        "uncertainty_bands",
     ),
     ".core.exceptions": (
         "CalibrationWarning",
-        "ConfigError",
-        "DataError",
         "ExperimentalWarning",
-        "ModelError",
-        "NormetError",
     ),
-    ".counterfactual": ("HarmonicCounterfactual", "HarmonicCounterfactualResult"),
     ".eval.benchmarks": (
         "SyntheticBenchmark",
         "benchmark_interaction_diagnostics",
@@ -160,7 +220,6 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "Chronos2ICLPipeline",
         "Chronos2MultivariateICLPipeline",
         "ChronosEmbedder",
-        "ChronosEstimator",
         "ChronosICLPipeline",
         "ChronosMultivariateICLPipeline",
         "CounterfactualResult",
@@ -183,7 +242,6 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "detect_chronos_events",
         "embedding_projection",
         "icn_decompose",
-        "normalise_in_context",
         "normalise_in_context_multisite",
         "normalise_in_context_multivariate",
         "plot_embedding_diagnostics",
@@ -222,37 +280,22 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "trajectory_features",
     ),
     ".model": (
-        "build_model",
-        "load_model",
         "load_model_metadata",
-        "ml_predict",
         "ml_predict_dask",
-        "save_model",
-        "train_model",
     ),
     ".pipeline": (
         "SingleConfig",
         "UncConfig",
         "decompose_multisite",
-        "do_all",
-        "do_all_multisite",
-        "do_all_unc",
         "embed_multisite",
-        "multisite_apply",
         "run_workflow",
     ),
     ".reporting.report": ("report_to_markdown",),
     ".utils": (
         "LagDiagnostics",
         "NormetRun",
-        "add_date_variables",
-        "add_lag_features",
-        "add_met_physics_features",
-        "add_rolling_features",
         "analyze_lag",
-        "blocked_time_cv",
         "check_data",
-        "compare_models",
         "compute_duan_smearing",
         "config_hash",
         "cv_score",
@@ -263,21 +306,16 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "load_run",
         "make_memory",
         "make_run",
-        "modStats",
         "model_feature_names",
         "permutation_importance",
-        "prepare_data",
         "process_date",
         "save_run",
-        "screen_aq_data",
         "split_into_sets",
         "time_series_cv",
         "wind_to_uv",
     ),
     ".viz.plotting": (
         "cycle_profiles",
-        "decomposition_stack",
-        "normalise_plot",
         "pdp_grid",
         "plot_attention_attribution",
         "plot_bayesian_scm",
@@ -289,29 +327,22 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "plot_trajectory_clusters",
         "polar_plot",
         "pollution_rose",
-        "scm_dashboard",
         "time_series_plot",
         "wind_rose",
     ),
     ".world_model": (
         "JEPAResult",
-        "JEPASCMResult",
         "LatentJEPA",
         "MultisiteDecompositionResult",
         "MultisiteWorldModel",
-        "SeparableWorldModel",
         "TrajectoryRolloutResult",
-        "WorldModelConfig",
         "WorldModelNormaliseResult",
         "benchmark_interaction_sweep",
         "benchmark_world_models",
         "detect_jepa_events",
         "fit_latent_jepa",
         "fit_multisite_world_model",
-        "fit_world_model",
         "jepa_anomaly_scores",
-        "jepa_scm",
-        "jepa_select_donors",
         "plot_jepa_anomalies",
         "plot_rollout",
         "plot_separability_landscape",
@@ -319,12 +350,41 @@ _MODULES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_EXPORTS: dict[str, tuple[str, str | None]] = {
+_SUBPACKAGES: tuple[str, ...] = (
+    "analysis",
+    "causal",
+    "core",
+    "data",
+    "eval",
+    "foundation",
+    "io",
+    "model",
+    "pipeline",
+    "reporting",
+    "utils",
+    "viz",
+    "world_model",
+)
+_LEGACY_SUBPACKAGES: tuple[str, ...] = ("counterfactual",)
+
+_PRIMARY_EXPORTS: dict[str, tuple[str, str | None]] = {
     "datasets": (".data.datasets", None),
     "generate_html_report": (".reporting.report", "generate_html"),
-    **{sym: (mod, sym) for mod, syms in _MODULES.items() for sym in syms},
+    **{sym: (mod, sym) for mod, syms in _PRIMARY_MODULES.items() for sym in syms},
 }
-__all__ = ["__version__", *_EXPORTS]
+_COMPAT_EXPORTS: dict[str, tuple[str, str | None]] = {
+    sym: (mod, sym)
+    for mod, syms in _COMPAT_MODULES.items()
+    for sym in syms
+    if sym not in _PRIMARY_EXPORTS
+}
+_EXPORTS: dict[str, tuple[str, str | None]] = {**_PRIMARY_EXPORTS, **_COMPAT_EXPORTS}
+_MODULES: dict[str, tuple[str, ...]] = {
+    mod: tuple(dict.fromkeys((*_PRIMARY_MODULES.get(mod, ()), *_COMPAT_MODULES.get(mod, ()))))
+    for mod in dict.fromkeys((*_PRIMARY_MODULES, *_COMPAT_MODULES))
+}
+
+__all__ = ["__version__", *_PRIMARY_EXPORTS]
 
 
 def __getattr__(name: str) -> _Any:
@@ -343,6 +403,10 @@ def __getattr__(name: str) -> _Any:
             val = False
         globals()["_HAS_IO"] = val
         return val
+    if name in _SUBPACKAGES or name in _LEGACY_SUBPACKAGES:
+        val = _import_module(f".{name}", __name__)
+        globals()[name] = val
+        return val
     spec = _EXPORTS.get(name)
     if spec is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -354,4 +418,4 @@ def __getattr__(name: str) -> _Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted((set(globals()) | set(__all__) | set(_SUBPACKAGES)) - set(_LEGACY_SUBPACKAGES))

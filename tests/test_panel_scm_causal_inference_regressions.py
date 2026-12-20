@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 from normet.causal import (
+    HarmonicCounterfactual,
     conformal_inference,
     deweathered_scm,
     donor_spatial_summary,
@@ -35,7 +36,6 @@ from normet.causal import (
     spatial_summary,
 )
 from normet.causal._common import solve_simplex_weights, solve_simplex_weights_fast
-from normet.counterfactual import HarmonicCounterfactual
 
 
 def _make_panel(

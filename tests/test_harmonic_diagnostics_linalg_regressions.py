@@ -17,7 +17,7 @@ from normet.analysis.diagnostics import (
     support_audit,
 )
 from normet.backends.lgb_backend import train_lgb
-from normet.counterfactual.harmonic import HarmonicCounterfactual
+from normet.causal.harmonic import HarmonicCounterfactual
 from normet.utils._rust import rust_core
 from normet.utils.prepare import log1p_target
 

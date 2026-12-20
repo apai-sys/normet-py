@@ -125,7 +125,7 @@ def run_scm(
         return fn(**common, **kwargs).synthetic
 
     if scm_backend == "jepa":
-        from ..world_model.jepa import jepa_scm
+        from .latent_scm import jepa_scm
 
         kw = dict(kwargs)
         kw.setdefault("inference", "hac")  # only the synthetic frame is returned

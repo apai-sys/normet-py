@@ -43,7 +43,8 @@ def api_help(name: str = "") -> str:
         )
     name = name.strip().removeprefix("normet.")
     if (fn := getattr(normet, name, None)) is None:
-        close = [n for n in names if name.lower() in n.lower()]
+        all_candidates = list(dict.fromkeys((*names, *getattr(normet, "_EXPORTS", ()))))
+        close = [n for n in all_candidates if name.lower() in n.lower()]
         hint = f"; did you mean {', '.join(close[:5])}?" if close else ""
         raise ValueError(f"normet has no {name!r}{hint} api_help('') lists the calls.")
     try:

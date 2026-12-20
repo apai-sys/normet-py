@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from .benchmarks import benchmark_interaction_sweep, benchmark_world_models
 from .jepa import (
     JEPAResult,
-    JEPASCMResult,
     LatentJEPA,
     detect_jepa_events,
     fit_latent_jepa,
     jepa_anomaly_scores,
-    jepa_scm,
-    jepa_select_donors,
 )
+
+if TYPE_CHECKING:
+    from ..causal.latent_scm import JEPASCMResult, jepa_scm, jepa_select_donors
 from .latent_wm import (
     SeparableWorldModel,
     TrajectoryRolloutResult,
@@ -52,3 +54,15 @@ __all__ = [
     "benchmark_world_models",
     "benchmark_interaction_sweep",
 ]
+
+_CAUSAL_COMPAT = frozenset({"JEPASCMResult", "jepa_scm", "jepa_select_donors"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _CAUSAL_COMPAT:
+        from ..causal import latent_scm
+
+        val = getattr(latent_scm, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

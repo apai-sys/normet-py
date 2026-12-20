@@ -1,13 +1,15 @@
-"""Alias of :mod:`normet.viz.plotting`, kept for the historical import path.
-
-The figure functions moved into :mod:`normet.viz`; this module is the same
-module object as the implementation, so ``from normet.plotting import ...``,
-attribute access and monkeypatching all keep working.
-"""
+"""Deprecated alias of :mod:`normet.viz.plotting`, kept for historical import compatibility."""
 
 from __future__ import annotations
 
 import importlib
 import sys
+import warnings
 
+warnings.warn(
+    "Importing 'normet.plotting' is deprecated and will be removed in a future release; "
+    "use 'normet.viz.plotting' (or top-level 'normet') instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 sys.modules[__name__] = importlib.import_module("normet.viz.plotting")

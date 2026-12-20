@@ -3,7 +3,7 @@
 import pytest
 
 from normet.agent.readings import role
-from normet.datasets import load_my1, load_my1_pm25
+from normet.data.datasets import load_my1, load_my1_pm25
 from normet.utils.columns import MET_NAMES, POLLUTANTS, is_met, is_pollutant
 
 

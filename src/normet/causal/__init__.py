@@ -21,7 +21,9 @@ from .deweathered import (
     transport_adjusted_scm,
 )
 from .diagnostics import loo_weight_stability, scm_diagnostics
+from .harmonic import HarmonicCounterfactual, HarmonicCounterfactualResult
 from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
+from .latent_scm import JEPASCMResult, jepa_scm, jepa_select_donors, select_donors
 from .panel import prepare_panel
 from .placebo import placebo_in_space, placebo_in_time
 from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
@@ -124,5 +126,11 @@ __all__ = [
     "TransportSCMResult",
     "deweathered_scm",
     "transport_adjusted_scm",
+    "HarmonicCounterfactual",
+    "HarmonicCounterfactualResult",
+    "JEPASCMResult",
+    "jepa_scm",
+    "jepa_select_donors",
+    "select_donors",
     "BACKENDS",
 ]

@@ -13,6 +13,7 @@ from normet.causal import _common as causal_common
 from normet.core import hac as core_hac
 from normet.core.stability import (
     API_GROUPS,
+    DEPRECATED_APIS,
     MODULE_STABILITY,
     get_api_stability,
     list_apis_by_stability,
@@ -107,7 +108,8 @@ def test_stability_registry_and_api_groups_are_consistent() -> None:
     assert "normet.foundation.in_context" in experimental
     assert "normet.world_model.jepa" in experimental
     assert get_api_stability("normet.analysis.normalise") == "stable"
-    assert get_api_stability("normet.counterfactual.harmonic") == "experimental"
+    assert get_api_stability("normet.causal.harmonic") == "stable"
+    assert get_api_stability("normet.causal.latent_scm") == "experimental"
     assert set(stable) | set(experimental) == set(MODULE_STABILITY)
 
     for group_name, symbols in API_GROUPS.items():
@@ -189,3 +191,86 @@ def test_every_call_to_a_normet_function_binds_to_its_signature() -> None:
             except TypeError as exc:
                 problems.append(f"{path.relative_to(SRC_ROOT.parent)}:{node.lineno}: {exc}")
     assert not problems, "\n".join(problems)
+
+
+def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
+    """Tier-1 retired scientific paths emit formal DeprecationWarning pointing to first-principles replacements."""
+    import pandas as pd
+
+    assert {
+        "mlscm",
+        "ml_predict_dask",
+        "ChronosEstimator.deweather(intervene='past_future')",
+        "ICNDesign(intervene='past_future')",
+        "dml_normalise(partialling='time')",
+        "normet.counterfactual",
+    } <= set(DEPRECATED_APIS)
+    assert get_api_stability("normet.analysis.eiv") == "stable"
+    assert get_api_stability("normet.analysis.mediation") == "stable"
+    assert get_api_stability("normet.analysis._eiv_simex") == "experimental"
+    assert get_api_stability("normet.analysis._eiv_latent_blh") == "experimental"
+
+    # 1. dml_normalise(..., partialling="time") warns on explicit non-orthogonal request.
+    dates = pd.date_range("2024-01-01", periods=96, freq="h")
+    rng = np.random.default_rng(7)
+    df = pd.DataFrame(
+        {"date": dates, "pm": 20.0 + rng.normal(size=96), "ws": rng.uniform(1, 5, 96)}
+    )
+    with pytest.warns(DeprecationWarning, match="partialling='time'"):
+        normet.dml_normalise(
+            df,
+            target="pm",
+            covariates=["ws"],
+            partialling="time",
+            n_splits=2,
+            embargo=2,
+            model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 10},
+            compute_oof_metrics=False,
+        )
+
+    # 2. ml_predict_dask warns immediately before touching Dask partitions.
+    class _DummyDdf:
+        def map_partitions(self, fn, meta=None):
+            return self
+
+        def to_dask_array(self, lengths=True):
+            return "ok"
+
+    pytest.importorskip("dask.dataframe")
+    with pytest.warns(DeprecationWarning, match="ml_predict_dask"):
+        normet.ml_predict_dask(object(), _DummyDdf())
+
+    # 3. ICNDesign(intervene="past_future") warns on construction.
+    from normet.foundation import ICNDesign
+
+    with pytest.warns(DeprecationWarning, match="past_future"):
+        ICNDesign(intervene="past_future")
+
+    # 4. Unified normet.causal.select_donors dispatches jepa & correlation cleanly.
+    panel_rows = []
+    for unit, scale, offset in (("T", 1.0, 20.0), ("D1", 1.0, 19.5), ("D2", -0.8, 30.0)):
+        ws_u = rng.uniform(1.0, 6.0, 96)
+        val_u = offset + scale * np.sin(np.arange(96) / 6.0) - 0.5 * ws_u
+        panel_rows.append(pd.DataFrame({"date": dates, "ID": unit, "pm": val_u, "ws": ws_u}))
+    panel = pd.concat(panel_rows, ignore_index=True)
+
+    corr_tbl = normet.select_donors(
+        panel,
+        method="correlation",
+        outcome_col="pm",
+        treated_unit="T",
+        cutoff_date="2024-01-04",
+    )
+    assert list(corr_tbl["unit"]) == ["D1", "D2"]
+    assert float(corr_tbl.loc[0, "similarity"]) > float(corr_tbl.loc[1, "similarity"])
+
+    jepa_tbl = normet.select_donors(
+        panel,
+        method="jepa",
+        outcome_col="pm",
+        met_cols=["ws"],
+        treated_unit="T",
+        cutoff_date="2024-01-04",
+    )
+    assert set(jepa_tbl["unit"]) == {"D1", "D2"}
+    assert jepa_tbl.loc[0, "unit"] == "D1"

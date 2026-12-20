@@ -721,7 +721,7 @@ def test_hindsight_episode_counterfactual() -> None:
 def test_harmonic_counterfactual_carryover() -> None:
     """Persistence-gated carryover propagates pre-intervention shocks when phi1 >= min_phi."""
     pytest.importorskip("sklearn")
-    from normet.counterfactual import HarmonicCounterfactual
+    from normet.causal import HarmonicCounterfactual
 
     rng = np.random.default_rng(41)
     n = 24 * 45

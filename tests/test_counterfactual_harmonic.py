@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from normet.counterfactual import HarmonicCounterfactual, HarmonicCounterfactualResult
+from normet.causal import HarmonicCounterfactual, HarmonicCounterfactualResult
 
 
 @pytest.fixture(scope="module")
