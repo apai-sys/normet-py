@@ -52,6 +52,7 @@ _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
         "wpscf",
     ),
     ".causal": (
+        "compare_scm_estimators",
         "conformal_inference",
         "deweathered_scm",
         "placebo_in_space",
@@ -176,7 +177,6 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "TransportSCMResult",
         "bayesian_scm",
         "bearing",
-        "compare_scm_estimators",
         "conformal_effect_interval",
         "did_baseline",
         "donor_spatial_summary",

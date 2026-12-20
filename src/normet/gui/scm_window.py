@@ -36,19 +36,20 @@ from .workers import TaskRunner
 log = logging.getLogger(__name__)
 TREATED_COLOR, DONOR_COLOR, NO_CHECK_R2 = S.MODELLED, S.NEUTRAL, 0.5
 BACKEND_TIPS = {
-    "scm": "Augmented SCM (ridge) — the recommended default.",
-    "ascm": "Ridge ASCM (Ben-Michael 2021) — leak-free time-blocked CV.",
-    "sdid": "Synthetic DiD (Arkhangelsky 2021) — unit + time weights.",
-    "mlscm": "ML-augmented SCM (AutoML) — experimental, slower.",
-    "abadie": "Classic Abadie SCM (simplex weights).",
-    "did": "Difference-in-differences baseline.",
-    "mcnnm": "Matrix-completion (MC-NNM) estimator.",
-    "robust": "Robust SCM (de-noised donor matrix).",
-    "bayesian": "Bayesian simplex SCM — needs pymc, gives credible bands.",
+    # 1. Primary canonical panel estimators
+    "ascm": "Ridge ASCM (Ben-Michael 2021) — recommended default, leak-free time-blocked CV.",
+    "sdid": "Synthetic DiD (Arkhangelsky 2021) — joint unit + pre-period time weights.",
+    "abadie": "Classic Abadie SCM — non-negative simplex weights (zero extrapolation).",
+    "mcnnm": "Matrix-completion (MC-NNM, Athey 2021) — unbalanced panels & multi-factor baselines.",
+    "scm": "Cross-sectional LOO-ridge + simplex residual SCM (held-out pre-fit).",
+    "did": "Difference-in-differences baseline (uniform donor & time weights).",
+    # 2. Two-stage physical & meteorological coupling pipelines
+    "deweathered": "Two-stage deweather-then-SCM pipeline, propagating meteorological + matching uncertainty.",
+    "transport": "Downwind spillover-adjusted SCM pipeline (needs a plume exposure column).",
+    # 3. Optional / experimental extensions
     "chronos": "Zero-shot Chronos SCM (covariate-conditioned foundation model) — needs foundation extra.",
-    "deweathered": "Two-stage deweather-then-SCM, propagating meteorological and matching uncertainty.",
-    "transport": "SCM corrected for downwind spillover onto donors (needs an exposure column).",
-    "jepa": "AC-JEPA latent SCM: donors ranked in weather-invariant latent space and each unit de-weathered with a pre-cutoff meteorological action (needs the covariates).",
+    "jepa": "Experimental AC-JEPA latent donor ranking + pre-cutoff deweathered SCM (needs covariates).",
+    "bayesian": "Optional Bayesian Dirichlet simplex SCM — needs pymc, gives posterior credible bands.",
 }
 SCM_EXAMPLES = {
     "ulez": (
@@ -339,13 +340,6 @@ class SCMWindow(Qw.QMainWindow):
         self.spillover_combo = make_combo(
             tip="Column carrying donor exposure F_j(t) from the treated zone.\nUsed by the transport backend only."
         )
-        self.ml_backend_combo = make_combo(("flaml", "lightgbm"))
-        self.ml_budget = make_spin(
-            1,
-            500,
-            20,
-            tip="AutoML search trials per fit (flaml). Placebo tests refit many\ntimes — keep this small.",
-        )
         self.bayes_draws = make_spin(
             100, 10_000, 1000, tip="Posterior draws per chain (bayesian backend)."
         )
@@ -361,8 +355,6 @@ class SCMWindow(Qw.QMainWindow):
             (self.scm_covariates,),
             ("Deweather method", self.deweather_method_combo),
             ("Spillover exposure", self.spillover_combo),
-            ("ML backend", self.ml_backend_combo),
-            ("Search trials", self.ml_budget),
             ("Draws", self.bayes_draws),
             (self.fit_btn,),
         ):
@@ -709,10 +701,8 @@ class SCMWindow(Qw.QMainWindow):
         _fill_checklist(self.donor_list, donors, set(donors))
 
     def _backend_changed(self, backend: str) -> None:
-        is_ml, is_bayes = backend == "mlscm", backend == "bayesian"
+        is_bayes = backend == "bayesian"
         for w, on in (
-            (self.ml_backend_combo, is_ml),
-            (self.ml_budget, is_ml),
             (self.bayes_draws, is_bayes),
             (self.scm_covariates, backend in ("deweathered", "jepa")),
             (self.deweather_method_combo, backend == "deweathered"),
@@ -830,23 +820,8 @@ class SCMWindow(Qw.QMainWindow):
     def _scm_covariates(self) -> list[str]:
         return _checked(self.scm_covariates)
 
-    def _ml_kwargs(self) -> dict:
-        ml = self.ml_backend_combo.currentText()
-        return {
-            "backend": ml,
-            "model_config": {
-                "max_iter": self.ml_budget.value(),
-                "metric": "r2",
-                "estimator_list": ["lgbm"],
-                "task": "regression",
-            }
-            if ml == "flaml"
-            else None,
-        }
-
     def _infer_kwargs(self) -> dict:
-        backend = self.backend_combo.currentText()
-        return {"scm_backend": backend, **(self._ml_kwargs() if backend == "mlscm" else {})}
+        return {"scm_backend": self.backend_combo.currentText()}
 
     def _sync_enabled(self) -> None:
         busy, has_df, is_bayes = (
@@ -926,9 +901,8 @@ class SCMWindow(Qw.QMainWindow):
     def _run_fit(self) -> None:
         if (design := self._design()) is None:
             return
-        backend, ml_kw, draws = (
+        backend, draws = (
             self.backend_combo.currentText(),
-            self._ml_kwargs(),
             self.bayes_draws.value(),
         )
         covs, dw_method, spill, kw = (
@@ -963,7 +937,7 @@ class SCMWindow(Qw.QMainWindow):
                     "att_se_total": r.att_se_total,
                 }, None
             if backend == "jepa":
-                from normet.world_model import jepa_scm
+                from normet.causal import jepa_scm
 
                 if not covs:
                     raise ValueError("the jepa backend needs the covariates ticked")
@@ -988,10 +962,6 @@ class SCMWindow(Qw.QMainWindow):
                     "att_naive": r.att_naive,
                     "att_debiased": r.att_debiased,
                 }, None
-            if backend == "mlscm":
-                from normet.causal import mlscm
-
-                return {"synthetic": mlscm(design["df"], **kw, **ml_kw), "weights": None}, None
             if backend == "bayesian":
                 from normet.causal import bayesian_scm
 

@@ -1572,11 +1572,13 @@ def test_scm_studio_offers_the_latent_backend(qapp):
     win = MainWindow()
     try:
         assert "jepa" in BACKEND_TIPS
+        assert "mlscm" not in BACKEND_TIPS and "robust" not in BACKEND_TIPS
         win.open_scm_example()
         studio = win._scm_window
         try:
             names = [studio.backend_combo.itemText(i) for i in range(studio.backend_combo.count())]
-            assert "jepa" in names
+            assert names[0] == "ascm"
+            assert "jepa" in names and "mlscm" not in names and "robust" not in names
             studio.backend_combo.setCurrentText("jepa")
             studio._backend_changed("jepa")
             assert studio.scm_covariates.isEnabled()

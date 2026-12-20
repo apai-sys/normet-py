@@ -1,5 +1,31 @@
 # src/normet/causal/__init__.py
-"""Synthetic-control / counterfactual estimators, diagnostics, and inference."""
+"""Synthetic-control / counterfactual estimators, diagnostics, and inference.
+
+First-principles three-stage architecture
+-----------------------------------------
+1. **Donor screening & spatial diagnostics**: :func:`select_donors` (``method="correlation"``,
+   ``"jepa"``, or ``"chronos"``), :func:`screen_donors`, :func:`donut_hole_sensitivity`.
+2. **Core panel estimators** (:data:`PRIMARY_BACKENDS`, dispatched by :func:`run_scm` and
+   tabulated by :func:`compare_scm_estimators`):
+
+   * ``"ascm"`` (:func:`scm_ascm`): de-meaned Ridge Augmented SCM (Ben-Michael et al. 2021) —
+     recommended column-space default.
+   * ``"sdid"`` (:func:`sdid`): Synthetic Difference-in-Differences (Arkhangelsky et al. 2021) —
+     joint unit and pre-period time weights.
+   * ``"abadie"`` (:func:`scm_abadie`): classical non-negative simplex SCM (Abadie et al. 2010).
+   * ``"mcnnm"`` (:func:`scm_mcnnm`): Nuclear-Norm Matrix Completion (Athey et al. 2021) —
+     gappy/unbalanced panels and multi-factor baselines.
+   * ``"scm"`` (:func:`scm`): held-out cross-sectional LOO-ridge + simplex residual SCM.
+   * ``"did"`` (:func:`did_baseline`): uniform-weight parallel-trends benchmark.
+   * Single-unit interrupted time series (no donors): :class:`HarmonicCounterfactual`.
+3. **Physical coupling & valid autocorrelation inference**: :func:`deweathered_scm`
+   (two-stage meteorological + SCM variance propagation), :func:`transport_adjusted_scm`
+   (downwind plume spillover debiasing), :func:`conformal_inference`, :func:`placebo_in_space`,
+   and :func:`honest_did_bounds`.
+
+Secondary / experimental backends (``"robust"``, ``"bayes"``, ``"jepa"``, ``"chronos"``) remain
+available via :data:`SECONDARY_BACKENDS` and :func:`run_scm`; ``mlscm`` is deprecated.
+"""
 
 from typing import Any
 
@@ -73,18 +99,32 @@ except Exception as _bay_err:
         )
 
 
-BACKENDS = {
-    "scm": scm,
+#: First-tier panel synthetic-control kernels (plus the ``did`` zero-DOF baseline).
+PRIMARY_BACKENDS = {
     "ascm": scm_ascm,
     "sdid": sdid,
-    "mlscm": mlscm,
     "abadie": scm_abadie,
-    "did": did_baseline,
     "mcnnm": scm_mcnnm,
+    "scm": scm,
+    "did": did_baseline,
+}
+
+#: Secondary / optional / experimental panel backends.
+SECONDARY_BACKENDS = {
+    "robust": scm_robust,
+    "bayesian": bayesian_scm,
+    "jepa": jepa_scm,
+}
+
+#: Active dict-returning panel backends (excludes deprecated ``mlscm``).
+BACKENDS = {
+    **PRIMARY_BACKENDS,
     "robust": scm_robust,
 }
 
 __all__ = [
+    "PRIMARY_BACKENDS",
+    "SECONDARY_BACKENDS",
     "scm",
     "scm_ascm",
     "sdid",

@@ -30,6 +30,7 @@ _STABLE_MODULES = (
 _EXPERIMENTAL_MODULES = (
     "normet.analysis._eiv_simex",
     "normet.analysis._eiv_latent_blh",
+    "normet.causal.bayesian_scm",
     "normet.causal.latent_scm",
     "normet.world_model.latent_wm",
     "normet.world_model.jepa",
@@ -67,6 +68,7 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "causal_inference": (
         "run_scm",
+        "compare_scm_estimators",
         "scm_ascm",
         "sdid",
         "scm_mcnnm",
@@ -82,7 +84,8 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
         "simex_deweather",
         "fuse_latent_blh",
         "jepa_select_donors",
-        "HarmonicCounterfactual",
+        "bayesian_scm",
+        "scm_robust",
     ),
 }
 #: Tier-1 deprecated APIs and parameter modes mapped to their first-principles replacements.

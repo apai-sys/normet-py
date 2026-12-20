@@ -29,7 +29,17 @@ def run_scm(
     scm_backend: str = "scm",
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Validate inputs and dispatch a single synthetic-control fit to ``scm_backend``."""
+    """Validate inputs and dispatch a single synthetic-control fit to ``scm_backend``.
+
+    Primary canonical panel kernels (:data:`normet.causal.PRIMARY_BACKENDS`):
+    ``"ascm"`` (de-meaned Ridge ASCM, Ben-Michael et al. 2021), ``"sdid"``
+    (Synthetic DiD, Arkhangelsky et al. 2021), ``"abadie"`` (classic simplex SCM),
+    ``"mcnnm"`` (Nuclear-Norm Matrix Completion, Athey et al. 2021), ``"scm"``
+    (held-out cross-sectional LOO-ridge + simplex residual SCM), and ``"did"``.
+    Also accepts two-stage wrappers (``"deweathered"``, ``"transport"``) and
+    optional/experimental backends (``"chronos"``, ``"jepa"``, ``"bayes"``,
+    ``"robust"``); ``"mlscm"`` is deprecated.
+    """
     missing_cols = [c for c in (date_col, unit_col, outcome_col) if c not in df.columns]
     if missing_cols:
         raise ValueError(f"Missing required columns in df: {missing_cols}")
