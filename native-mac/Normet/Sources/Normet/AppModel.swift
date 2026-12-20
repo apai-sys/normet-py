@@ -224,7 +224,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var scmUncertaintyMethod = "jackknife"; var scmUncertaintyB = 200; var scmSimilarityKeep = 10; var scmSimilarityMethod = "embedding"
     var scmDonutRadii = "0,25,50,100"; var scmDonutMinDonors = 3; var scmScreenMinKm = ""; var scmScreenMaxKm = ""; var scmScreenSectors = ""; var scmScreenNSectors = 8
     var scmPrepareMinCoverage = 0.65; var scmPrepareFreq = "D"; var scmHonestMethod = "relative_magnitude"; var scmHonestCI = 0.95; var scmHonestHorizon = 0; var scmHonestGrid = ""
-    var scmStaggeredTreated = ""; var scmStaggeredCutoffs = ""; var scmStaggeredIncludeNYT = false; var scmStaggeredHorizon = 0; var scmStaggeredBackend = "scm"
+    var scmStaggeredTreated = ""; var scmStaggeredCutoffs = ""; var scmStaggeredIncludeNYT = false; var scmStaggeredHorizon = 0; var scmStaggeredBackend = "ascm"
     var scmConformalATT: Double?; var scmConformalLow: Double?; var scmConformalHigh: Double?; var scmConformalP: Double?; var scmConformalPost = 0
     var scmEventStudySeries: SeriesPayload?; var scmEventStudyPath: String?; var scmEventStudyPre = 0; var scmEventStudyPost = 0
     var scmPretrendVerdict = ""; var scmPretrendP: Double?; var scmPretrendDrift: Double?; var scmPretrendN = 0
@@ -1863,7 +1863,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         p["method"] = .string(scmHonestMethod); p["ci_level"] = .double(min(max(scmHonestCI, 0.5), 0.999)); p.put("horizon", scmHonestHorizon)
         let grid = scmHonestGrid.csvList.compactMap(Double.init); if !grid.isEmpty { p["m_grid"] = .array(grid.map { .double($0) }) }; return p
     }
-    static let scmStaggeredBackends = ["scm", "ascm", "sdid", "mlscm", "abadie", "did", "mcnnm", "robust"]
+    static let scmStaggeredBackends = ["ascm", "sdid", "mcnnm", "did"]
     func scmStaggeredParams() -> [String: JSONValue]? {
         let treated = scmStaggeredTreated.csvList, cutoffs = scmStaggeredCutoffs.csvList, named = cutoffs.contains { $0.contains("=") }
         guard let panel = panelPath, !treated.isEmpty, !cutoffs.isEmpty, named || cutoffs.count == treated.count else { return nil }
@@ -1888,7 +1888,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         if scmSimilarityMethod == "jepa" { let met = scmCovariates.csvList; if met.isEmpty { return nil }; p["met_cols"] = .array(met.map { .string($0) }) }
         return p
     }
-    static let scmDonutBackends: Set<String> = ["scm", "ascm", "sdid", "mlscm", "abadie", "did", "mcnnm", "robust"]
+    static let scmDonutBackends: Set<String> = ["ascm", "sdid", "mcnnm", "did", "scm", "abadie", "robust", "mlscm"]
     func scmDonutParams() -> [String: JSONValue]? {
         guard Self.scmDonutBackends.contains(scmBackend), !scmLatCol.isEmpty, !scmLonCol.isEmpty, var p = scmCheckParams() else { return nil }
         let radii = scmDonutRadii.csvList.compactMap(Double.init)

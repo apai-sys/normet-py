@@ -653,7 +653,7 @@ struct StaggeredEventChart: View {
 struct SCMPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
-    private static let estimators = ["ascm", "scm", "mlscm", "abadie", "did", "mcnnm", "robust", "sdid", "deweathered", "transport", "jepa", "bayes", "chronos"]
+    private static let estimators = ["ascm", "sdid", "mcnnm", "did", "deweathered", "transport", "chronos", "jepa", "bayes"]
     var body: some View {
         Page {
             setupCard; preparePanelCard
@@ -680,7 +680,7 @@ struct SCMPanel: View {
             TextRow(label: L.text("Treated unit", "处理单元"), placeholder: L.text("Unit name as in the table", "表中的单元名"), text: $model.treatedUnit, width: 260)
             FormRow(L.text("Cutoff date", "断点日期")) { TextField("YYYY-MM-DD", text: $model.cutoff).textFieldStyle(.roundedBorder).monospacedDigit().frame(maxWidth: 160) }
             ColumnMenuRow(label: L.text("Estimator", "估计量"),
-                          help: L.text("The counterfactual engine: the augmented/robust SCM family, difference-in-differences, matrix completion, the deweathered, transport-adjusted and JEPA latent-space variants, the Bayesian simplex fit (posterior credible bands, needs pymc), or Chronos.", "反事实引擎：增强/稳健 SCM 族、双重差分、矩阵补全，去气象化、输运调整、JEPA 潜空间变体、贝叶斯单纯形拟合（后验可信区间，需要 pymc），或 Chronos。"),
+                          help: L.text("The counterfactual engine: the four canonical panel estimators (ascm, sdid, mcnnm, did), the two-stage deweathered and transport-adjusted pipelines, Chronos, the JEPA latent-space variant, or the Bayesian simplex fit (posterior credible bands, needs pymc).", "反事实引擎：四个核心面板估计器（ascm、sdid、mcnnm、did）、两阶段去气象化与输运调整流水线、Chronos、JEPA 潜空间变体，或贝叶斯单纯形拟合（后验可信区间，需要 pymc）。"),
                           selection: $model.scmBackend, columns: Self.estimators, width: 200)
             if model.scmBackend == "bayes" {
                 StepperRow(label: L.text("Posterior draws", "后验抽样"), value: $model.scmBayesDraws, range: 100...10_000, step: 100, unit: L.text("per chain", "每条链"),

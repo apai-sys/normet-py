@@ -912,7 +912,7 @@ struct SessionTests {
         #expect(
             state.scmStaggeredTreated == "" && state.scmStaggeredCutoffs == ""
                 && !state.scmStaggeredIncludeNYT && state.scmStaggeredHorizon == 0
-                && state.scmStaggeredBackend == "scm")
+                && state.scmStaggeredBackend == "ascm")
         #expect(state.scmStaggeredPath == nil && state.scmStaggeredUnits == 0)
         #expect(state.scmStaggeredPoints.isEmpty)
         #expect(state.scmStaggeredEffect == nil && state.scmStaggeredEventsPath == nil)

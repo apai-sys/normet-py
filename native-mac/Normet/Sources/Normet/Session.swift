@@ -86,7 +86,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var scmPrepareMinCoverage = 0.65, scmPrepareFreq = "D", scmHonestMethod = "relative_magnitude"
     var scmHonestCI = 0.95, scmHonestHorizon = 0, scmHonestGrid = "", scmStaggeredTreated = ""
     var scmStaggeredCutoffs = "", scmStaggeredIncludeNYT = false, scmStaggeredHorizon = 0
-    var scmStaggeredBackend = "scm", scmMLBackend = "flaml", scmMLBudget = 0, scmBayesDraws = 1000
+    var scmStaggeredBackend = "ascm", scmMLBackend = "flaml", scmMLBudget = 0, scmBayesDraws = 1000
     var scmPlaceboMinPre = 30, scmConformalRefit = false, trajPrefix = "traj_", trajPhysics = true
     var trajMinHours = 0, trajRegionFile: String?, trajRegionFiles = "", footprintBLHCoupled = true
     var footprintDecayHours = "", footprintScavenging = "", physicsBLHFactor = "", physicsMinBLH = ""

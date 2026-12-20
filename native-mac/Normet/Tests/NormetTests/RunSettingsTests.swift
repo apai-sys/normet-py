@@ -1867,7 +1867,7 @@ struct RunSettingsTests {
         let positional = try #require(model.scmStaggeredParams())
         #expect(positional["treated"] == .array([.string("T1"), .string("T2")]))
         #expect(positional["cutoffs"] == .array([.string("2023-03-02"), .string("2023-04-01")]))
-        #expect(positional["backend"] == .string("scm"))
+        #expect(positional["backend"] == .string("ascm"))
         #expect(positional["include_not_yet_treated"] == .bool(false))
         #expect(positional["horizon"] == nil)
 

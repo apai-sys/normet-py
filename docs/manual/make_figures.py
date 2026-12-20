@@ -416,7 +416,7 @@ def scm_figures(parent):
     grab(w, "ui_scm_panel.png")
 
     w.panel.show_page("Estimator")
-    w.backend_combo.setCurrentText("scm")
+    w.backend_combo.setCurrentText("ascm")
     w._run_fit()
     said(w.tab_fit)
     d = w.diagnostics
