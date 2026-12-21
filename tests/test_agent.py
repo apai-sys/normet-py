@@ -26,6 +26,9 @@ def tools(tmp_path):
 def test_num_and_table():
     assert readings.num(0.000123456) == "1.235e-04"
     assert readings.num(12.3456) == "12.35"
+    assert readings.num(12345) == "12345"
+    assert readings.num(12345.6) == "12350"
+    assert readings.num(True) == "True"
     assert readings.num(float("nan")) == "—"
     assert readings.num("x") == "x"
     text = readings.table(["a", "bb"], [["x", 1.0], ["yy", 22.5]])

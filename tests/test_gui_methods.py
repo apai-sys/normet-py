@@ -455,7 +455,7 @@ def test_a_fold_by_fold_model_claims_no_held_out_rows():
     assert "fitted fold by fold" in en and "held out" not in en
     assert "模型逐折拟合" in zh and "留作检验" not in zh
     # Neither named, so the engine's defaults are what ran.
-    assert "cutoff 30.0 d" in en and "each of 5 contiguous blocks" in en
+    assert "cutoff 30 d" in en and "each of 5 contiguous blocks" in en
 
 
 def test_the_paragraph_names_the_decomposition_engine():
@@ -534,3 +534,34 @@ def test_the_window_records_how_normalise_averaged(qapp):
         assert w._ran["normalise"]["integration"] == {"route": "exact"}
     finally:
         w.close()
+
+
+def test_methods_paragraph_preserves_significant_figures():
+    small = {
+        **INFO,
+        "test": {"r2": 0.912, "rmse": 0.004218, "n": 1448},
+        "ran": {
+            "build_model": {
+                **INFO["ran"]["build_model"],
+                "train_fraction": 0.725,
+                "model_config": {"time_budget": 60.0, "estimator_list": ["lgbm"]},
+            },
+            "dml_normalise_frame": {"cutoff_days": 30.0, "n_splits": 5, "n_samples": 100},
+        },
+    }
+    text = methods_paragraph(small, "en")
+    assert "RMSE = 0.00422" in text and "RMSE = 0.00 " not in text
+    assert "72.5% of the rows" in text
+    assert "within 60 s" in text
+    assert "cutoff 30 d" in text
+
+    large = {**INFO, "test": {"r2": 0.85, "rmse": 1234.56, "n": 1448}}
+    assert "RMSE = 1,235" in methods_paragraph(large, "en")
+
+    chronos = {
+        **INFO,
+        "chronos_pct": 0.03,
+        "ran": {"load_estimator": {"args": [None, None, None, ["ws", "temp"]]}},
+    }
+    assert "by <0.1% of the prediction" in methods_paragraph(chronos, "en")
+    assert "偏移预测值的 <0.1%" in methods_paragraph(chronos, "zh")

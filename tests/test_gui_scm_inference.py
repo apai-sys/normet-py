@@ -61,6 +61,12 @@ def test_conformal_banner_reads_the_p_value():
     # an interval read off the effect path alone is not called conformal
     del out["refit"]
     assert "95 % HAC interval" in W.conformal_banner(out)[1]
+    # tiny p-values never print p = 0.000, and small-scale ATTs keep significant figures
+    tiny = {"att": -0.00421, "low": -0.00612, "high": -0.00231, "p_value": 0.0001, "refit": True}
+    lvl, msg = W.conformal_banner(tiny)
+    assert lvl == "ok"
+    assert "p < 0.001" in msg and "p = 0.000" not in msg
+    assert "ATT = -0.00421" in msg and "-0.00612 to -0.00231" in msg
 
 
 def _loo_table() -> pd.DataFrame:

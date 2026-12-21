@@ -33,6 +33,45 @@ _SPLITS = {
 }
 
 
+def _fmt_metric(v: Any) -> str:
+    """Format a scale-dependent metric (e.g. RMSE) without losing significant figures."""
+    x = float(v)
+    if x == 0.0:
+        return "0"
+    ax = abs(x)
+    if ax < 1.0:
+        return f"{x:.3g}"
+    if ax < 100.0:
+        return f"{x:.2f}"
+    if ax < 1000.0:
+        return f"{x:.1f}"
+    return f"{x:,.0f}"
+
+
+def _fmt_pct(frac: float) -> str:
+    """Format a fraction (0–1) as a clean percentage without rounding away half-percents."""
+    pct = float(frac) * 100.0
+    if abs(pct - round(pct)) < 1e-9:
+        return f"{round(pct)}%"
+    return f"{pct:.3g}%"
+
+
+def _fmt_small_pct(pct: float) -> str:
+    """Format a percentage magnitude (0–100+) without printing 0.0% for positive values."""
+    x = float(pct)
+    if 0.0 < abs(x) < 0.05:
+        return "<0.1%"
+    return f"{x:.1f}%"
+
+
+def _fmt_param(v: Any) -> str:
+    """Format a numeric parameter cleanly (e.g. 30.0 -> '30', 30.5 -> '30.5')."""
+    try:
+        return f"{float(v):g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
 def _names(items: list[str], lang: str) -> str:
     return (
         "、".join(items)
@@ -111,13 +150,13 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         say(
             f"以全部数据行拟合了 {target} 的可分离潜空间世界模型（normet.world_model），气象预测变量 {len(met)} 个（{_names(met, 'zh')}）；日历项由模型自身构造（趋势、日周期和周周期，记录不少于 180 天时另有年周期）。"
             + (
-                f"模型技能由另一次仅用 {frac:.0%} 数据行（{_SPLITS['zh'].get(split, split)}{f'，随机种子 {seed}' if seed is not None else ''}）的拟合评估，在其余行上 R² = {test['r2']:.2f}，RMSE = {test['rmse']:.2f}（n = {int(test['n']):,}）。"
+                f"模型技能由另一次仅用 {_fmt_pct(frac)} 数据行（{_SPLITS['zh'].get(split, split)}{f'，随机种子 {seed}' if seed is not None else ''}）的拟合评估，在其余行上 R² = {test['r2']:.2f}，RMSE = {_fmt_metric(test['rmse'])}（n = {int(test['n']):,}）。"
                 if test
                 else ""
             ),
             f"A separable latent world model of {target} (normet.world_model) was fitted to all rows on {len(met)} meteorological predictors ({_names(met, 'en')}), with calendar terms of its own (a trend, daily and weekly cycles and, for a record of 180 days or more, an annual cycle)."
             + (
-                f" Its skill was measured on a second fit to {frac:.0%} of the rows, {_SPLITS['en'].get(split, split)}{f' (seed {seed})' if seed is not None else ''}, which reached R² = {test['r2']:.2f} and RMSE = {test['rmse']:.2f} on the rows held out (n = {int(test['n']):,})."
+                f" Its skill was measured on a second fit to {_fmt_pct(frac)} of the rows, {_SPLITS['en'].get(split, split)}{f' (seed {seed})' if seed is not None else ''}, which reached R² = {test['r2']:.2f} and RMSE = {_fmt_metric(test['rmse'])} on the rows held out (n = {int(test['n']):,})."
                 if test
                 else ""
             ),
@@ -156,12 +195,12 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             cites.append(REFERENCES["flaml"])
             en_e, zh_e = _names([str(e) for e in ests], "en"), _names([str(e) for e in ests], "zh")
             how_e = f"by an automated search with FLAML (Wang et al., 2021) over {en_e} " + (
-                f"with {trials} trials" if trials is not None else f"within {seconds} s"
+                f"with {trials} trials" if trials is not None else f"within {_fmt_param(seconds)} s"
             )
             how_z = "用 FLAML（Wang 等，2021）" + (
                 f"对 {zh_e} 进行 {trials} 次试验的自动搜索"
                 if trials is not None
-                else f"在 {seconds} 秒内对 {zh_e} 进行自动搜索"
+                else f"在 {_fmt_param(seconds)} 秒内对 {zh_e} 进行自动搜索"
             )
         else:
             trials = cfg.get("n_trials")
@@ -181,9 +220,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             out.append(
                 f"{fit}；模型逐折拟合，每个时刻由未见过它的模型预测。"
                 if folded
-                else f"{fit}。{frac:.0%} 的数据行（{_SPLITS['zh'].get(split, split)}{f'，随机种子 {seed}' if seed is not None else ''}）用于训练，其余留作检验"
+                else f"{fit}。{_fmt_pct(frac)} 的数据行（{_SPLITS['zh'].get(split, split)}{f'，随机种子 {seed}' if seed is not None else ''}）用于训练，其余留作检验"
                 + (
-                    f"，模型在留出集上的 R² = {test['r2']:.2f}，RMSE = {test['rmse']:.2f}（n = {int(test['n']):,}）。"
+                    f"，模型在留出集上的 R² = {test['r2']:.2f}，RMSE = {_fmt_metric(test['rmse'])}（n = {int(test['n']):,}）。"
                     if test
                     else "。"
                 )
@@ -198,9 +237,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             out.append(
                 f"{fit}; it was fitted fold by fold, each point being predicted by a model that had not seen it."
                 if folded
-                else f"{fit}. {frac:.0%} of the rows, {_SPLITS['en'].get(split, split)}{f' (seed {seed})' if seed is not None else ''}, were used for training and the rest held out"
+                else f"{fit}. {_fmt_pct(frac)} of the rows, {_SPLITS['en'].get(split, split)}{f' (seed {seed})' if seed is not None else ''}, were used for training and the rest held out"
                 + (
-                    f"; on the held-out rows the model reached R² = {test['r2']:.2f} and RMSE = {test['rmse']:.2f} (n = {int(test['n']):,})."
+                    f"; on the held-out rows the model reached R² = {test['r2']:.2f} and RMSE = {_fmt_metric(test['rmse'])} (n = {int(test['n']):,})."
                     if test
                     else "."
                 )
@@ -211,10 +250,10 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         met, pct = (list(args[3]) if len(args) > 3 else []), info.get("chronos_pct")
         say(
             f"未训练模型，而是以预训练时间序列基础模型 Chronos 零样本使用，气象变量（{_names(met, 'zh')}）经其协变量通道输入"
-            + (f"；打乱未来天气使预测中位数平均偏移预测值的 {pct:.1f}%。" if pct else "。"),
+            + (f"；打乱未来天气使预测中位数平均偏移预测值的 {_fmt_small_pct(pct)}。" if pct else "。"),
             f"No model was trained: the pretrained Chronos time-series foundation model was used zero-shot, the meteorology ({_names(met, 'en')}) entering through its covariate channel"
             + (
-                f"; shuffling the future weather moved its median forecast by {pct:.1f}% of the prediction."
+                f"; shuffling the future weather moved its median forecast by {_fmt_small_pct(pct)} of the prediction."
                 if pct
                 else "."
             ),
@@ -343,9 +382,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             _sampled(call),
         )
         say(
-            f"归一化序列来自 Double-ML 归一化：低频干扰基（cutoff {cutoff} 天）被partial out，{splits} 个连续块各自样本外预测，{f'共 {n} 次抽样' if sampled else '天气确定性地取平均，不做随机抽样'}。"
+            f"归一化序列来自 Double-ML 归一化：低频干扰基（cutoff {_fmt_param(cutoff)} 天）被partial out，{splits} 个连续块各自样本外预测，{f'共 {n} 次抽样' if sampled else '天气确定性地取平均，不做随机抽样'}。"
             + (f"重采样变量取自{pool}。" if pool else ""),
-            f"The normalised series was the Double-ML normalisation: a low-frequency nuisance basis (cutoff {cutoff} d) was partialled out and each of {splits} contiguous blocks predicted out of fold, {f'over {n} draws' if sampled else 'the weather averaged deterministically, without random draws'}."
+            f"The normalised series was the Double-ML normalisation: a low-frequency nuisance basis (cutoff {_fmt_param(cutoff)} d) was partialled out and each of {splits} contiguous blocks predicted out of fold, {f'over {n} draws' if sampled else 'the weather averaged deterministically, without random draws'}."
             + (f" The resampled variables were drawn from {pool}." if pool else ""),
         )
     elif "crossfit_normalise" in ran:

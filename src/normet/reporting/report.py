@@ -104,8 +104,15 @@ def _image_to_b64(path: str | Path) -> tuple[str, str]:
 
 
 def _fmt_meta(val: Any) -> str:
-    if val is None or val == "" or (isinstance(val, float | np.floating) and np.isnan(val)):
+    if val is None or val == "":
         return "—"
+    if isinstance(val, bool | np.bool_):
+        return str(bool(val))
+    if isinstance(val, int | np.integer):
+        return str(int(val))
+    if isinstance(val, float | np.floating):
+        v = float(val)
+        return "—" if not np.isfinite(v) else f"{v:.4g}"
     return str(val)
 
 
@@ -370,24 +377,28 @@ def generate_html(
 
 def _fmt_md_cell(val: Any) -> str:
     if isinstance(val, bool | np.bool_):
-        return str(val)
-    if isinstance(val, int | float | np.number):
-        return f"{val:.4g}"
+        return str(bool(val))
+    if isinstance(val, int | np.integer):
+        return str(int(val))
+    if isinstance(val, float | np.floating):
+        v = float(val)
+        return "—" if not np.isfinite(v) else f"{v:.4g}"
     return str(val).replace("|", "\\|").replace("\n", " ")
 
 
 def _df_markdown(df: pd.DataFrame, *, max_rows: int = 12) -> str:
     head = _normalise_df_head(df, max_rows=max_rows)
+    formatted = head.apply(lambda col: col.map(_fmt_md_cell))
     try:
-        return head.to_markdown()
+        return formatted.to_markdown()
     except Exception as e:
         log.debug("to_markdown() failed (is 'tabulate' installed?); building table manually: %s", e)
-    cols = [str(c) for c in head.columns]
-    is_dt = isinstance(head.index, pd.DatetimeIndex)
+    cols = [str(c) for c in formatted.columns]
+    is_dt = isinstance(formatted.index, pd.DatetimeIndex)
     header = (["date"] + cols) if is_dt else cols
     rows = [
-        ([str(idx)] if is_dt else []) + [_fmt_md_cell(v) for v in row]
-        for idx, row in head.iterrows()
+        ([str(idx)] if is_dt else []) + [str(v) for v in row]
+        for idx, row in formatted.iterrows()
     ]
     return "\n".join(
         ["| " + " | ".join(header) + " |", "| " + " | ".join(["---"] * len(header)) + " |"]

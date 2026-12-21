@@ -134,12 +134,43 @@ def pre_trend_banner(verdict: str) -> tuple[str, str]:
     return ("ok" if head == "ok" else "error" if head == "fail" else "warn"), verdict
 
 
+def _fmt_p(p: Any) -> str:
+    """Format a p-value for prose without ever printing 'p = 0.000'."""
+    v = float(p)
+    if v != v:
+        return "= nan"
+    return "< 0.001" if v < 0.001 else f"= {v:.3f}"
+
+
+def _fmt_p_val(p: Any) -> str:
+    """Format a bare p-value for table cells without printing '0.000'."""
+    v = float(p)
+    if v != v:
+        return "nan"
+    return "< 0.001" if v < 0.001 else f"{v:.3f}"
+
+
+def _fmt_signed(v: Any) -> str:
+    """Format a signed effect size (ATT / CI) without losing significant figures."""
+    x = float(v)
+    if x == 0.0:
+        return "0"
+    ax = abs(x)
+    if ax < 1.0:
+        return f"{x:+.3g}"
+    if ax < 100.0:
+        return f"{x:+.2f}"
+    if ax < 1000.0:
+        return f"{x:+.1f}"
+    return f"{x:+,.0f}"
+
+
 def conformal_banner(out: dict[str, Any]) -> tuple[str, str]:
     p = out["p_value"]
     kind = "conformal" if out.get("refit") else "HAC"
     return (
         ("ok" if p <= 0.05 else "warn"),
-        f"The average post-cutoff effect is {'significant' if p <= 0.05 else 'not significant'} (p = {p:.3f}): 95 % {kind} interval {out['low']:+.2f} to {out['high']:+.2f} (ATT = {out['att']:+.2f}).",
+        f"The average post-cutoff effect is {'significant' if p <= 0.05 else 'not significant'} (p {_fmt_p(p)}): 95 % {kind} interval {_fmt_signed(out['low'])} to {_fmt_signed(out['high'])} (ATT = {_fmt_signed(out['att'])}).",
     )
 
 
@@ -1097,18 +1128,18 @@ class SCMWindow(Qw.QMainWindow):
         S.outer_ticks([ax1, ax2])
         p = out.get("p_value", float("nan"))
         verdict = (
-            ("ok", f"Effect is significant against the placebo distribution (p = {p:.3f}).")
+            ("ok", f"Effect is significant against the placebo distribution (p {_fmt_p(p)}).")
             if p == p and p <= 0.05
             else (
                 "warn",
-                f"Borderline significance (p = {p:.3f}) — more donors or a longer post-period would help.",
+                f"Borderline significance (p {_fmt_p(p)}) — more donors or a longer post-period would help.",
             )
             if p == p and p <= 0.15
-            else ("warn", f"Effect is not distinguishable from placebo variation (p = {p:.3f}).")
+            else ("warn", f"Effect is not distinguishable from placebo variation (p {_fmt_p(p)}).")
         )
         lines = (
             [
-                f"Abadie's RMSPE-ratio test (post/pre RMSPE): treated {rmspe['treated_ratio']:.2f}, rank {rmspe['rank']} of {len(rmspe['placebo_ratios']) + 1}, p = {rmspe['p_value']:.3f}."
+                f"Abadie's RMSPE-ratio test (post/pre RMSPE): treated {rmspe['treated_ratio']:.2f}, rank {rmspe['rank']} of {len(rmspe['placebo_ratios']) + 1}, p {_fmt_p(rmspe['p_value'])}."
             ]
             if rmspe is not None
             else None
@@ -1217,12 +1248,12 @@ class SCMWindow(Qw.QMainWindow):
         ax.plot(att, 0.5, marker="o", ms=8, color=S.INK)
         S.zero_line(ax)
         ax.set_yticks([])
-        ax.set_title(f"95 % {kind} interval for the average post-cutoff effect (p = {p:.3f})")
+        ax.set_title(f"95 % {kind} interval for the average post-cutoff effect (p {_fmt_p(p)})")
         S.grid(ax)
         rows = [
-            ["Mean effect (ATT)", f"{att:+.3f}"],
-            [f"95 % {kind} interval", f"{low:+.3f} to {high:+.3f}"],
-            ["p-value (H0: effect = 0)", f"{p:.3f}"],
+            ["Mean effect (ATT)", _fmt_signed(att)],
+            [f"95 % {kind} interval", f"{_fmt_signed(low)} to {_fmt_signed(high)}"],
+            ["p-value (H0: effect = 0)", _fmt_p_val(p)],
             ["Post-cutoff points", out["n_post"]],
             ["Circular shifts" if out.get("refit") else "p-value floor (draws)", out["n_perm"]],
         ]
@@ -1380,14 +1411,14 @@ class SCMWindow(Qw.QMainWindow):
         p, n_plc = out.get("p_value", float("nan")), len(out.get("placebos") or {})
         min_p = 1.0 / (n_plc + 1) if n_plc else float("nan")
         verdict = (
-            ("ok", f"Post-cutoff effect is significant vs. fake cutoffs (p = {p:.3f}).")
+            ("ok", f"Post-cutoff effect is significant vs. fake cutoffs (p {_fmt_p(p)}).")
             if p == p and p <= 0.05
             else (
                 "warn",
-                f"Effect is the largest among all {n_plc} fake cutoffs (p = {p:.3f} — the smallest achievable with {n_plc} placebos; lower 'Placebo every' for more resolution).",
+                f"Effect is the largest among all {n_plc} fake cutoffs (p {_fmt_p(p)} — the smallest achievable with {n_plc} placebos; lower 'Placebo every' for more resolution).",
             )
             if p == p and abs(p - min_p) < 1e-9
-            else ("warn", f"Effect is not clearly larger than at fake cutoffs (p = {p:.3f}).")
+            else ("warn", f"Effect is not clearly larger than at fake cutoffs (p {_fmt_p(p)}).")
             if p == p
             else (
                 "warn",
@@ -1447,12 +1478,12 @@ class SCMWindow(Qw.QMainWindow):
         if att_p == att_p:
             verdict = (
                 "ok" if att_p <= 0.05 else "warn",
-                f"Mean post-cutoff effect {out['att']:+.2f}, 95 % interval {out['att_low']:+.2f} to {out['att_high']:+.2f} (p = {att_p:.3f}); the pointwise bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
+                f"Mean post-cutoff effect {_fmt_signed(out['att'])}, 95 % interval {_fmt_signed(out['att_low'])} to {_fmt_signed(out['att_high'])} (p {_fmt_p(att_p)}); the pointwise bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
             )
         else:
             verdict = (
                 "ok" if sig >= 50 else "warn",
-                f"Mean post-cutoff effect {tr.loc[post, 'effect'].mean():+.2f}; bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
+                f"Mean post-cutoff effect {_fmt_signed(tr.loc[post, 'effect'].mean())}; bands exclude zero on {sig:.0f} % of post-cutoff days ({method}).",
             )
         self._finish_tab(
             self.tab_unc,

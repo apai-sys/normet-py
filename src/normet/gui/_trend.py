@@ -115,6 +115,16 @@ def _quoted(res: Any) -> float:
     return res.p_wald_boot if res.p_wald_boot is not None else res.test.p
 
 
+def _fmt_p(p: Any) -> str:
+    """Format a p-value in trend verdicts without printing exact '0'."""
+    v = float(p)
+    if v != v:
+        return "nan"
+    if v == 0.0:
+        return "< 0.001"
+    return f"{v:.3g}"
+
+
 def trend_verdict(res: Any, name: str = "series") -> tuple[str, str]:
     """Return ``(level, message)`` verdict for a single-slope trend result."""
     slope, quoted, per = (
@@ -131,27 +141,27 @@ def trend_verdict(res: Any, name: str = "series") -> tuple[str, str]:
     if res.ar_autocorrelated and res.test.p < 0.05 and quoted >= 0.05:
         return (
             "warn",
-            f"{name}: the classical Mann-Kendall test is significant (p {res.test.p:.3g}) but the record is autocorrelated (AR(1) acf {res.ar1_acf:.2f}) and the block-bootstrap correction does not confirm it (p {quoted:.3g}). Do not quote a trend from the record yet.",
+            f"{name}: the classical Mann-Kendall test is significant (p {_fmt_p(res.test.p)}) but the record is autocorrelated (AR(1) acf {res.ar1_acf:.2f}) and the block-bootstrap correction does not confirm it (p {_fmt_p(quoted)}). Do not quote a trend from the record yet.",
         )
     if res.ar_autocorrelated and quoted < 0.05:
         also = (
             " and the block-bootstrap-corrected test"
             if res.test.p < 0.05
-            else f" that the classical test missed (MK p {res.test.p:.3g}); the block bootstrap found it"
+            else f" that the classical test missed (MK p {_fmt_p(res.test.p)}); the block bootstrap found it"
         )
         return (
             "ok",
-            f"{name}: significant {res.test.direction} trend{also}, slope {slope.slope:.4g} {per}{ci}; the corrected p is {quoted:.3g}, the one to quote.",
+            f"{name}: significant {res.test.direction} trend{also}, slope {slope.slope:.4g} {per}{ci}; the corrected p is {_fmt_p(quoted)}, the one to quote.",
         )
     if quoted < 0.05:
-        extra = f", MK p {res.test.p:.3g}" if res.ar_autocorrelated else f" (MK p {res.test.p:.3g})"
+        extra = f", MK p {_fmt_p(res.test.p)}" if res.ar_autocorrelated else f" (MK p {_fmt_p(res.test.p)})"
         return (
             "ok",
-            f"{name}: significant {res.test.direction} trend, slope {slope.slope:.4g} {per}{ci}, p {quoted:.3g}{extra}.",
+            f"{name}: significant {res.test.direction} trend, slope {slope.slope:.4g} {per}{ci}, p {_fmt_p(quoted)}{extra}.",
         )
     return (
         "warn",
-        f"{name}: no significant trend at the 5% level (p {quoted:.3g}); slope {slope.slope:.4g} {per}{ci}.",
+        f"{name}: no significant trend at the 5% level (p {_fmt_p(quoted)}); slope {slope.slope:.4g} {per}{ci}.",
     )
 
 

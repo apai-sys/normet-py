@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -27,7 +28,11 @@ _MET_PHYSICS_FEATURES = (
 
 
 def num(x: Any, digits: int = 4) -> str:
-    """A number as text: *digits* significant figures, ``—`` for missing."""
+    """A number as text: *digits* significant figures for floats, exact ints, ``—`` for missing."""
+    if isinstance(x, (bool, np.bool_)):
+        return str(bool(x))
+    if isinstance(x, (int, np.integer)):
+        return str(int(x))
     try:
         v = float(x)
     except (TypeError, ValueError):
@@ -36,8 +41,12 @@ def num(x: Any, digits: int = 4) -> str:
         return "—"
     if v == 0:
         return "0"
-    if abs(v) >= 10 ** (digits + 2) or abs(v) < 10 ** -(digits - 1):
+    av = abs(v)
+    if av >= 10 ** (digits + 2) or av < 10 ** -(digits - 1):
         return f"{v:.{digits - 1}e}"
+    if av >= 10**digits:
+        exp = int(math.floor(math.log10(av)))
+        return f"{round(v, digits - 1 - exp):.0f}"
     return f"{v:.{digits}g}"
 
 
@@ -539,7 +548,9 @@ def separability_report(diag: Any, lang: str = "en") -> str:
             lines += ["", "反事实可分离性：" if zh else "Counterfactual separability:"]
             for lbl, val in shown:
                 try:
-                    lines.append(f"  {lbl.ljust(w)}  {float(val):.3f}")
+                    fv = float(val)
+                    fstr = f"{fv:.3f}" if (fv == 0.0 or abs(fv) >= 0.001) else f"{fv:.2e}"
+                    lines.append(f"  {lbl.ljust(w)}  {fstr}")
                 except (TypeError, ValueError):
                     lines.append(f"  {lbl.ljust(w)}  {val}")
     else:

@@ -497,3 +497,21 @@ def test_cli_report_embeds_an_extra_image_and_refuses_it_for_markdown(tmp_path):
     )
     assert res.exit_code != 0
     assert "--extra-image" in res.output
+
+
+def test_report_number_formatting_preserves_ints_and_sigfigs():
+    from normet.reporting.report import _df_markdown, _fmt_md_cell, _fmt_meta
+
+    assert _fmt_md_cell(12345) == "12345"
+    assert _fmt_md_cell(True) == "True"
+    assert _fmt_md_cell(0.0042189) == "0.004219"
+    assert _fmt_md_cell(float("nan")) == "—"
+    assert _fmt_meta(0.8734291847) == "0.8734"
+    assert _fmt_meta(12345) == "12345"
+
+    df = pd.DataFrame({"n": [12345], "rmse": [0.0042189123456789]})
+    md = _df_markdown(df)
+    assert "12345" in md
+    assert "1.234e+04" not in md
+    assert "0.004219" in md
+    assert "0.0042189123" not in md
