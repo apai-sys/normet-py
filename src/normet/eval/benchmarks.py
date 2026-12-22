@@ -12,6 +12,7 @@ import pandas as pd
 __all__ = [
     "SyntheticBenchmark",
     "make_synthetic_benchmark",
+    "make_pr3_benchmark_suite",
     "benchmark_interaction_diagnostics",
     "evaluate_benchmark",
 ]
@@ -135,6 +136,60 @@ def _titration_species(
     return np.maximum(0.0, ox_g - no2_g), no2_g, np.maximum(0.0, nox_g - no2_g)
 
 
+def _apply_weather_memory(
+    series: np.ndarray, *, dt_hours: float, memory_hours: float, mode: str
+) -> np.ndarray:
+    """Apply causal exponential atmospheric memory kernel with time constant ``memory_hours``."""
+    tau = float(memory_hours)
+    if tau <= 0.0 or len(series) == 0:
+        return series
+    alpha = float(np.exp(-float(dt_hours) / tau))
+    one_minus = 1.0 - alpha
+    out = np.empty(len(series), dtype=np.float64)
+    cur = float(series[0])
+    out[0] = cur
+    for t in range(1, len(series)):
+        cur = alpha * cur + one_minus * float(series[t])
+        out[t] = cur
+    if mode == "additive":
+        return out - float(np.mean(out))
+    # multiplicative: preserve strictly positive unit-mean dilution factor
+    pos = np.maximum(out, 1e-3)
+    return pos / float(np.mean(pos))
+
+
+def _inject_station_missingness(
+    arr: np.ndarray,
+    *,
+    missing_frac: float,
+    block_hours: int,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Inject realistic contiguous station outages without disturbing the primary RNG stream."""
+    out = arr.astype(np.float64, copy=True)
+    n = len(out)
+    mask = np.zeros(n, dtype=bool)
+    frac = float(missing_frac)
+    if frac <= 0.0 or n == 0:
+        return out, mask
+    rng = np.random.default_rng(int(seed) + 10_000_003)
+    blk = max(1, int(block_hours))
+    # Guard first 24 hours so initial history is not completely blanked
+    start_lo = min(24, max(0, n - blk))
+    max_maskable = max(1, n - start_lo)
+    target_n = min(max(1, int(round(n * frac))), max_maskable)
+    attempts = 0
+    while int(mask.sum()) < target_n and attempts < n * 4:
+        attempts += 1
+        rem = target_n - int(mask.sum())
+        length = min(blk, rem) if rem < blk else int(rng.integers(max(1, blk // 2), blk + 1))
+        hi = max(start_lo + 1, n - length + 1)
+        pos = int(rng.integers(start_lo, hi))
+        mask[pos : pos + length] = True
+    out[mask] = np.nan
+    return out, mask
+
+
 def make_synthetic_benchmark(
     family: str = "F1_additive",
     *,
@@ -143,11 +198,17 @@ def make_synthetic_benchmark(
     start_date: str = "2023-01-01",
     event_start_day: int | None = None,
     event_duration_days: int | None = None,
+    event_duration_hours: int | None = None,
     event_reduction_pct: float = -30.0,
+    null_control: bool = False,
     trend_pct_per_year: float = -5.0,
     noise_sd: float = 1.5,
     interaction_lambda: float = 0.5,
     floor_clip_quantile: float = 0.0,
+    met_memory_hours: float = 0.0,
+    missing_frac: float = 0.0,
+    missing_block_hours: int = 12,
+    nonstationary_weather_drift: float = 0.0,
     seed: int = 42,
 ) -> SyntheticBenchmark:
     """Create a synthetic air-quality benchmark with exact ground-truth components."""
@@ -159,6 +220,24 @@ def make_synthetic_benchmark(
         raise ValueError(f"`interaction_lambda` must lie in [0, 1], got {interaction_lambda!r}")
     if not (0.0 <= float(floor_clip_quantile) < 1.0):
         raise ValueError(f"`floor_clip_quantile` must lie in [0, 1), got {floor_clip_quantile!r}")
+    if not np.isfinite(float(met_memory_hours)) or float(met_memory_hours) < 0.0:
+        raise ValueError(f"`met_memory_hours` must be finite and >= 0, got {met_memory_hours!r}")
+    if not np.isfinite(float(missing_frac)) or not (0.0 <= float(missing_frac) < 0.9):
+        raise ValueError(f"`missing_frac` must be finite and in [0, 0.9), got {missing_frac!r}")
+    if int(missing_block_hours) < 1:
+        raise ValueError(f"`missing_block_hours` must be >= 1, got {missing_block_hours!r}")
+    if not np.isfinite(float(nonstationary_weather_drift)):
+        raise ValueError(
+            f"`nonstationary_weather_drift` must be finite, got {nonstationary_weather_drift!r}"
+        )
+    if event_start_day is not None and not (0 <= int(event_start_day) < int(n_days)):
+        raise ValueError(
+            f"`event_start_day` must lie in [0, n_days={n_days}), got {event_start_day!r}"
+        )
+    if event_duration_days is not None and event_duration_hours is not None:
+        raise ValueError("Pass either `event_duration_days` or `event_duration_hours`, not both.")
+    if event_duration_hours is not None and int(event_duration_hours) < 1:
+        raise ValueError(f"`event_duration_hours` must be >= 1, got {event_duration_hours!r}")
 
     rng = np.random.default_rng(int(seed))
     t0 = pd.Timestamp(start_date)
@@ -168,23 +247,36 @@ def make_synthetic_benchmark(
         raise ValueError(f"Invalid `freq` {freq!r}: {exc}") from exc
     dates = pd.date_range(t0, t0 + pd.Timedelta(days=int(n_days)) - step, freq=freq)
     n = len(dates)
+    dt_h = max(float((dates[1] - dates[0]).total_seconds() / 3600.0), 1e-6) if n > 1 else 1.0
 
     met = _generate_synoptic_meteorology(dates, rng)
     t_yr = (dates - t0).total_seconds().to_numpy(dtype=np.float64) / (365.25 * 86400.0)
+    if float(nonstationary_weather_drift) != 0.0:
+        # Smooth non-stationary regime shift over the record (stagnation + warming trend)
+        prog = np.linspace(0.0, 1.0, n, dtype=np.float64)
+        drift = float(nonstationary_weather_drift)
+        met = dict(met)
+        met["ws"] = np.clip(met["ws"] - 1.6 * drift * prog, 0.3, 18.0)
+        met["blh"] = np.clip(met["blh"] - 220.0 * drift * prog, 80.0, 2400.0)
+        met["t2m"] = met["t2m"] + 3.5 * drift * prog
     hr = dates.hour.to_numpy(dtype=np.float64)
     dw = dates.dayofweek.to_numpy(dtype=np.float64)
     doy = dates.dayofyear.to_numpy(dtype=np.float64)
 
     ev_start_d = int(event_start_day) if event_start_day is not None else max(1, int(n_days) // 2)
-    ev_dur_d = (
-        int(event_duration_days)
-        if event_duration_days is not None
-        else min(14, max(2, int(n_days) // 6))
-    )
     ev_start = t0 + pd.Timedelta(days=ev_start_d)
-    ev_end = ev_start + pd.Timedelta(days=ev_dur_d)
+    if event_duration_hours is not None:
+        ev_end = ev_start + pd.Timedelta(hours=int(event_duration_hours))
+    else:
+        ev_dur_d = (
+            int(event_duration_days)
+            if event_duration_days is not None
+            else min(14, max(2, int(n_days) // 6))
+        )
+        ev_end = ev_start + pd.Timedelta(days=ev_dur_d)
     ev_mask = (dates >= ev_start) & (dates < ev_end)
-    ev_mult = np.where(ev_mask, 1.0 + float(event_reduction_pct) / 100.0, 1.0)
+    eff_reduction_pct = 0.0 if null_control else float(event_reduction_pct)
+    ev_mult = np.where(ev_mask, 1.0 + eff_reduction_pct / 100.0, 1.0)
 
     diurnal = 5.0 * np.sin(2.0 * np.pi * (hr - 6.0) / 24.0) - 3.0 * np.cos(4.0 * np.pi * hr / 24.0)
     weekly = np.where(dw < 5, 2.5, -4.5)
@@ -205,6 +297,13 @@ def make_synthetic_benchmark(
     baseline_true = np.maximum(5.0, (42.0 + seas_amp + diurnal + weekly) * trend_factor)
     emission_true = baseline_true * ev_mult
     weather_add, phi_dil = _compute_weather_channels(met)
+    if float(met_memory_hours) > 0.0:
+        weather_add = _apply_weather_memory(
+            weather_add, dt_hours=dt_h, memory_hours=float(met_memory_hours), mode="additive"
+        )
+        phi_dil = _apply_weather_memory(
+            phi_dil, dt_hours=dt_h, memory_hours=float(met_memory_hours), mode="multiplicative"
+        )
 
     df_out = pd.DataFrame(
         {
@@ -323,11 +422,34 @@ def make_synthetic_benchmark(
             index=dates,
         )
 
+    missing_mask = np.zeros(n, dtype=bool)
+    if float(missing_frac) > 0.0:
+        obs_complete = df_out[target_col].to_numpy(dtype=float).copy()
+        obs_with_gaps, missing_mask = _inject_station_missingness(
+            obs_complete,
+            missing_frac=float(missing_frac),
+            block_hours=int(missing_block_hours),
+            seed=int(seed),
+        )
+        df_out[target_col] = obs_with_gaps
+        if target_col != "value" and "value" in df_out.columns:
+            df_out["value"] = obs_with_gaps
+        truth["observed_complete"] = obs_complete
+        truth["observed"] = obs_with_gaps
+        truth["missing_mask"] = missing_mask
+
     meta: dict[str, Any] = {
         "n_days": n_days,
         "freq": freq,
-        "event_reduction_pct": event_reduction_pct,
+        "event_reduction_pct": eff_reduction_pct,
+        "null_control": bool(null_control),
+        "event_duration_hours": int(round((ev_end - ev_start).total_seconds() / 3600.0)),
         "trend_pct_per_year": trend_pct_per_year,
+        "met_memory_hours": float(met_memory_hours),
+        "missing_frac": float(missing_frac),
+        "missing_realized_frac": float(np.mean(missing_mask)),
+        "missing_block_hours": int(missing_block_hours),
+        "nonstationary_weather_drift": float(nonstationary_weather_drift),
         "seed": seed,
     }
     if family == "F6_interaction_dial":
@@ -349,6 +471,115 @@ def make_synthetic_benchmark(
         event_end=ev_end,
         metadata=meta,
     )
+
+
+def make_pr3_benchmark_suite(
+    *,
+    n_days: int = 35,
+    seed: int = 42,
+    event_start_day: int | None = None,
+    event_reduction_pct: float = -30.0,
+) -> dict[str, SyntheticBenchmark]:
+    """Generate the canonical PR 3 synthetic research stress suite.
+
+    Covers:
+    * Atmospheric memory horizons: ``6h``, ``24h``, ``72h`` (``memory_6h``, ``memory_24h``, ``memory_72h``)
+    * Emission pulse durations from hours to weeks: ``pulse_6h``, ``pulse_24h``, ``pulse_72h``, ``pulse_336h``
+    * Matched zero-intervention control: ``null_control`` (same weather & noise as ``pulse_72h``)
+    * Station missingness stress case: ``station_missing_20pct``
+    * Non-stationary weather regime shift: ``nonstationary_weather``
+    """
+    ev_day = int(event_start_day) if event_start_day is not None else max(10, int(n_days) // 2)
+    pulse_long_days = max(int(n_days), ev_day + 16)
+    return {
+        "memory_6h": make_synthetic_benchmark(
+            "F1_additive",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            met_memory_hours=6.0,
+            seed=seed,
+        ),
+        "memory_24h": make_synthetic_benchmark(
+            "F1_additive",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            met_memory_hours=24.0,
+            seed=seed,
+        ),
+        "memory_72h": make_synthetic_benchmark(
+            "F1_additive",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            met_memory_hours=72.0,
+            seed=seed,
+        ),
+        "pulse_6h": make_synthetic_benchmark(
+            "F2_multiplicative",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=6,
+            event_reduction_pct=event_reduction_pct,
+            seed=seed + 1,
+        ),
+        "pulse_24h": make_synthetic_benchmark(
+            "F2_multiplicative",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=24,
+            event_reduction_pct=event_reduction_pct,
+            seed=seed + 1,
+        ),
+        "pulse_72h": make_synthetic_benchmark(
+            "F2_multiplicative",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            seed=seed + 1,
+        ),
+        "pulse_336h": make_synthetic_benchmark(
+            "F2_multiplicative",
+            n_days=pulse_long_days,
+            event_start_day=ev_day,
+            event_duration_hours=336,
+            event_reduction_pct=event_reduction_pct,
+            seed=seed + 1,
+        ),
+        "null_control": make_synthetic_benchmark(
+            "F2_multiplicative",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            null_control=True,
+            seed=seed + 1,
+        ),
+        "station_missing_20pct": make_synthetic_benchmark(
+            "F1_additive",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            missing_frac=0.20,
+            missing_block_hours=12,
+            seed=seed + 2,
+        ),
+        "nonstationary_weather": make_synthetic_benchmark(
+            "F4_nonstationary",
+            n_days=n_days,
+            event_start_day=ev_day,
+            event_duration_hours=72,
+            event_reduction_pct=event_reduction_pct,
+            met_memory_hours=24.0,
+            nonstationary_weather_drift=1.0,
+            seed=seed + 3,
+        ),
+    }
 
 
 def _linear_r2(X: np.ndarray, y: np.ndarray) -> float:

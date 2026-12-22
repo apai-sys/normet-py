@@ -490,6 +490,40 @@ station's record is small next to the model, which is the setting full
 fine-tuning overfits. Whether either helps on your data is a question for your
 data; the package supplies the path, not the promise.
 
+## Native aggregate peak forecasting & vintage replay
+
+Chronos-3 checkpoints with a native aggregation head forecast daily maxima or
+daily means directly (`nm.chronos_backtest(..., target_aggregation="max")` or
+`est.forecast_aggregate(...)`), avoiding post-hoc aggregation of marginal hourly
+quantiles. For strict origin-time meteorological replay without reanalysis
+leakage, supply a `VintageForecastTable` via `vintage_df=` (or `--vintage-data`
+on `normet backtest`) and tag the meteorological provenance with
+`weather_source="operational_forecast"` vs `"era5_reanalysis"`.
+
+## Paired event recovery & mean-only control variates
+
+For policy evaluation and research benchmarking, `normet.foundation` provides a
+two-stage **select → lock → holdout** protocol and explicit guardrails:
+
+- **Pre-intervention freeze invariance**: `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)`
+  freezes all target history at `freeze_at`, verifiable bit-for-bit with
+  `nm.verify_pre_intervention_freeze_invariance(...)`.
+- **Mean-only control variates**: `nm.apply_control_variate_mean`,
+  `nm.exact_surrogate_expectation` (using Safe-Rust exact tree integration when
+  available), and `nm.estimate_control_variate_beta` reduce ICN weather-resampling
+  variance strictly for **conditional means** (`quantity="mean"`). Linear
+  control-variate shifts are explicitly forbidden on quantile curves.
+- **Locked pilot → holdout comparison**: split a series with
+  `nm.split_benchmark_pre_holdout` (or pass separate pilot benchmarks) into
+  `nm.select_experiment_config` to obtain an immutable, SHA-256-fingerprinted
+  `LockedExperimentConfig` (persisted via `.save()` / `.load()`), then evaluate
+  `icn_level`, `icn_paired`, `icn_control_variate`, `icn_residual_corrected`,
+  `tree_exact_integration`, and `dml` on identical reference pools and timestamps
+  with `nm.run_unified_icn_experiment`. Stress scenarios covering 6–72 h
+  meteorological memory, 6–336 h emission pulses, zero-intervention null controls,
+  station missingness, and non-stationary weather drift are built via
+  `nm.make_pr3_benchmark_suite`.
+
 ## Limits
 
 `rolling` (and the multi-scale decomposition built on it) has no Chronos

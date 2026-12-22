@@ -1520,12 +1520,17 @@ def _build_cli() -> Any:
                     met_cols=met,
                     seed=_cfg_int(cfg, "seed", _SEED),
                 )
-            out_bank = icn_res.to_normet_frame(estimate=estimate, include_factual=include_factual)
+            out_bank = (
+                icn_res.to_normet_frame(estimate=estimate, include_factual=True)
+                if include_factual
+                else icn_res.to_normet_frame(estimate=estimate)
+            )
             import datetime as _dt
 
             from ..utils.cache import dependency_versions
             from ..utils.provenance import _normet_version, source_fingerprint
 
+            bank_design = getattr(bank_loaded, "design", None)
             bank_meta = {
                 "kind": "chronos_deweather_bank",
                 "timestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
@@ -1533,15 +1538,15 @@ def _build_cli() -> Any:
                 "source_sha256": source_fingerprint(),
                 "python_version": sys.version.split()[0],
                 "dependencies": dict(dependency_versions()),
-                "seed": int(bank_loaded.design.seed),
+                "seed": int(getattr(bank_design, "seed", _cfg_int(cfg, "seed", _SEED))),
                 "result_shape": list(out_bank.shape),
                 "chronos_run_spec": {
                     "spec_version": 1,
                     "method": "icn",
                     "estimate": estimate,
                     "from_draw_bank": True,
-                    "design": dict(bank_loaded.design.__dict__),
-                    "diagnostics": icn_res.diagnostics,
+                    "design": dict(bank_design.__dict__) if bank_design is not None else {},
+                    "diagnostics": getattr(icn_res, "diagnostics", {}),
                 },
             }
             _save_table(out_bank.reset_index(), Path(cfg["out_path"]), metadata=bank_meta)
@@ -1842,7 +1847,7 @@ def _build_cli() -> Any:
     # ---- benchmark, world-benchmark, screen-aq, lag, figure ----
     @_cmd(
         "benchmark",
-        "--family:ch=F1_additive|F2_multiplicative|F3_titration|F4_nonstationary|F5_transport|F6_interaction_dial --interaction-lambda:float --floor-clip-quantile:float --n-days:int --freq --start-date --event-start-day:int --event-duration-days:int --event-reduction-pct:float --trend-pct-per-year:float --noise-sd:float --seed:int --evaluate@evaluate_path:ex --col --shuffle-control:flag",
+        "--family:ch=F1_additive|F2_multiplicative|F3_titration|F4_nonstationary|F5_transport|F6_interaction_dial --interaction-lambda:float --floor-clip-quantile:float --n-days:int --freq --start-date --event-start-day:int --event-duration-days:int --event-duration-hours:int --event-reduction-pct:float --null-control:flag=0 --met-memory-hours:float --missing-frac:float --missing-block-hours:int --nonstationary-weather-drift:float --trend-pct-per-year:float --noise-sd:float --seed:int --evaluate@evaluate_path:ex --col --shuffle-control:flag",
         OPT_OUT_DIR,
         OPT_CFG,
         arg=None,
@@ -1858,7 +1863,13 @@ def _build_cli() -> Any:
             start_date=cfg.get("start_date") or "2023-01-01",
             event_start_day=cfg.get("event_start_day"),
             event_duration_days=cfg.get("event_duration_days"),
+            event_duration_hours=cfg.get("event_duration_hours"),
             event_reduction_pct=_cfg_float(cfg, "event_reduction_pct", -30.0),
+            null_control=bool(cfg.get("null_control")),
+            met_memory_hours=_cfg_float(cfg, "met_memory_hours", 0.0),
+            missing_frac=_cfg_float(cfg, "missing_frac", 0.0),
+            missing_block_hours=_cfg_int(cfg, "missing_block_hours", 12),
+            nonstationary_weather_drift=_cfg_float(cfg, "nonstationary_weather_drift", 0.0),
             trend_pct_per_year=_cfg_float(cfg, "trend_pct_per_year", -5.0),
             noise_sd=_cfg_float(cfg, "noise_sd", 1.5),
             interaction_lambda=_cfg_float(cfg, "interaction_lambda", 0.5),

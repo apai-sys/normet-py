@@ -1039,6 +1039,12 @@ class Tools:
         seed: int | None = None,
         evaluate: str | None = None,
         col: str | None = None,
+        event_duration_hours: int | None = None,
+        null_control: bool = False,
+        met_memory_hours: float | None = None,
+        missing_frac: float | None = None,
+        missing_block_hours: int | None = None,
+        nonstationary_weather_drift: float | None = None,
         label: str = "",
     ) -> str:
         """Generate a synthetic benchmark and optionally score a normalised table."""
@@ -1051,6 +1057,12 @@ class Tools:
             seed=seed,
             evaluate=self.path(evaluate) if evaluate is not None else None,
             col=col,
+            event_duration_hours=event_duration_hours,
+            flags=((null_control, "--null-control"),),
+            met_memory_hours=met_memory_hours,
+            missing_frac=missing_frac,
+            missing_block_hours=missing_block_hours,
+            nonstationary_weather_drift=nonstationary_weather_drift,
             out="benchmark",
         )
 

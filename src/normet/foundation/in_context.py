@@ -1323,7 +1323,10 @@ def _design_hash(design: ICNDesign) -> str:
 
 
 def _resolve_dist_quantiles(pipeline: Any) -> tuple[float, ...]:
-    src = getattr(getattr(pipeline, "estimator", None), "_quantiles", None)
+    est = getattr(pipeline, "estimator", None)
+    src = getattr(est, "_quantiles", None)
+    if src is None and est is not None and hasattr(est, "quantile_levels"):
+        src = est.quantile_levels
     if src is None:
         src = getattr(pipeline, "quantile_levels", None)
     if src is not None:
@@ -3473,6 +3476,7 @@ def debias_icn_residuals(
     *,
     met_cols: Sequence[str] | None = None,
     pool: MetPool | pd.DataFrame | None = None,
+    pool_weights: Sequence[float] | np.ndarray | None = None,
     method: str = "ridge",
     n_splits: int = 3,
     min_rc_score: float = 0.0,
@@ -3540,8 +3544,28 @@ def debias_icn_residuals(
         pool_df = pool[use_cols]
     else:
         raise TypeError(f"pool must be a MetPool or DataFrame, got {type(pool).__name__}")
-    X_pool_df = pool_df.apply(pd.to_numeric, errors="coerce").dropna()
-    X_pool = X_pool_df.to_numpy(dtype=float) if len(X_pool_df) else X_arr[ok]
+    X_pool_raw = pool_df.apply(pd.to_numeric, errors="coerce")
+    pool_valid = X_pool_raw.notna().all(axis=1).to_numpy(dtype=bool)
+    if bool(pool_valid.any()):
+        X_pool = X_pool_raw.loc[pool_valid].to_numpy(dtype=float)
+        if pool_weights is not None:
+            pw_arr = np.asarray(pool_weights, dtype=float).ravel()
+            if pw_arr.size != len(pool_df):
+                raise ValueError(
+                    f"pool_weights length ({pw_arr.size}) does not match pool length ({len(pool_df)})"
+                )
+            pw_sub = pw_arr[pool_valid]
+            if not bool(np.all(np.isfinite(pw_sub))) or bool(np.any(pw_sub < 0.0)):
+                raise ValueError("pool_weights must be finite and non-negative")
+            pw_sum = float(pw_sub.sum())
+            if pw_sum <= 0.0:
+                raise ValueError("pool_weights must have strictly positive sum on finite pool rows")
+            w_pool = pw_sub / pw_sum
+        else:
+            w_pool = np.full(len(X_pool), 1.0 / float(len(X_pool)), dtype=float)
+    else:
+        X_pool = X_arr[ok]
+        w_pool = np.full(len(X_pool), 1.0 / float(len(X_pool)), dtype=float)
 
     X_ok, r_ok = X_arr[ok], obs_arr[ok] - fact_arr[ok]
     eff_splits = min(max(2, int(n_splits)), max(2, n_ok // 5))
@@ -3570,7 +3594,7 @@ def debias_icn_residuals(
                 reg = np.eye(d_tr.shape[1]) * 1e-4
                 reg[0, 0] = 0.0
                 coef = np.linalg.solve(d_tr.T @ d_tr + reg, d_tr.T @ target_r[tr_idx])
-                c_te, c_pl = d_te @ coef, float(np.mean(d_pl @ coef))
+                c_te, c_pl = d_te @ coef, float(np.sum(w_pool * (d_pl @ coef)))
             else:
                 from sklearn.ensemble import ExtraTreesRegressor
 
@@ -3582,14 +3606,17 @@ def debias_icn_residuals(
                     n_jobs=1,
                 )
                 reg_et.fit(X_mat[tr_idx], target_r[tr_idx])
-                c_te, c_pl = reg_et.predict(X_mat[te_idx]), float(np.mean(reg_et.predict(X_p)))
+                c_te, c_pl = (
+                    reg_et.predict(X_mat[te_idx]),
+                    float(np.sum(w_pool * reg_et.predict(X_p))),
+                )
             c_oof_a[te_idx], c_pl_a[te_idx], delta_a[te_idx] = c_te, c_pl, c_pl - c_te
         return c_oof_a, c_pl_a, delta_a
 
     c_oof, c_pl_ok, delta_ok = _fit_predict_folds(X_ok, r_ok, X_pool)
     fin = np.isfinite(c_oof) & np.isfinite(c_pl_ok) & np.isfinite(delta_ok)
     rc_before = _rc_score(r_ok, c_oof, fin)
-    if rc_before < float(min_rc_score) or not np.any(fin):
+    if rc_before <= max(0.0, float(min_rc_score)) or not np.any(fin):
         return replace(
             result,
             diagnostics={
@@ -3629,7 +3656,7 @@ def debias_icn_residuals(
     base_paired_arr = result.paired.reindex(obs_idx).to_numpy(dtype=float)
     add_paired = base_paired_arr + delta_full
     if pmode == "log_ratio":
-        pos_m = ok & np.isfinite(lvl_arr) & (obs_arr > -1.0) & (lvl_arr > -1.0) & (nf_arr > -1.0)
+        pos_m = ok & np.isfinite(lvl_arr) & (obs_arr >= 0.0) & (lvl_arr >= 0.0) & (nf_arr > 0.0)
         paired_vals = np.where(
             pos_m,
             np.expm1(

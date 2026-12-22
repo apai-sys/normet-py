@@ -244,12 +244,19 @@ def test_markov_bridge_block_resampling_reduces_seam_jumps() -> None:
 
 
 def test_icn_surprise_weighting_persistence_and_v1_hash(tmp_path: Path) -> None:
-    # Frozen ICN-v1 hash must not be perturbed by the new default surprise_tau=0.0.
+    # Frozen ICN-v1 hash must not be perturbed by newer optional defaults.
     v1 = ICNDesign.v1()
     v1_no_surp = dict(v1.__dict__)
-    v1_no_surp.pop("surprise_tau")
-    v1_no_surp.pop("paired_mode")
-    v1_no_surp.pop("point_estimate")
+    for key in (
+        "surprise_tau",
+        "paired_mode",
+        "point_estimate",
+        "gap_covariates",
+        "climatology_empty_policy",
+        "task_mode",
+        "freeze_at",
+    ):
+        v1_no_surp.pop(key)
     import hashlib
     import json
 
