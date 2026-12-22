@@ -1630,6 +1630,11 @@ def plot_policy_placebo_audit(
 
     _draw_ci(2.0, float(summary.hac_ci_low), float(summary.hac_ci_high), S.OBSERVED)
     _draw_ci(1.0, float(summary.bootstrap_ci_low), float(summary.bootstrap_ci_high), S.SECONDARY)
+    t_lo = float(getattr(summary, "placebo_t_ci_low", np.nan))
+    t_hi = float(getattr(summary, "placebo_t_ci_high", np.nan))
+    has_t = bool(np.isfinite(t_lo) and np.isfinite(t_hi))
+    if has_t:
+        _draw_ci(-1.0, t_lo, t_hi, S.MODELLED)
     if (
         bool(summary.conformal_valid)
         and np.isfinite(float(summary.conformal_ci_low))
@@ -1658,16 +1663,17 @@ def plot_policy_placebo_audit(
             zorder=5,
         )
 
-    ax_pl.set_yticks([0.0, 1.0, 2.0, 3.0])
-    ax_pl.set_yticklabels(
-        [
-            f"Split-conformal ({conf_pct}%)",
-            f"Block bootstrap ({conf_pct}%)",
-            f"Newey-West HAC ({conf_pct}%)",
-            f"Placebos (n={n_p})",
-        ]
-    )
-    ax_pl.set_ylim(-0.55, 3.55)
+    row_labels = [
+        f"Split-conformal ({conf_pct}%)",
+        f"Block bootstrap ({conf_pct}%)\nwithin window only",
+        f"Newey-West HAC ({conf_pct}%)\nwithin window only",
+        f"Placebos (n={n_p})",
+    ]
+    if has_t:
+        row_labels.insert(0, f"Placebo t ({conf_pct}%)")
+    ax_pl.set_yticks([float(i) for i in range(4 - len(row_labels), 4)])
+    ax_pl.set_yticklabels(row_labels)
+    ax_pl.set_ylim(-1.55 if has_t else -0.55, 3.55)
     ax_pl.set_xlabel(f"Mean effect: obs - baseline{f' ({unit})' if unit else ''}")
     non_ov = bool(getattr(pa, "metadata", {}).get("windows_non_overlapping", True))
     p_str = (

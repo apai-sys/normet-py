@@ -75,6 +75,10 @@ def _infer_step_hours(index: pd.DatetimeIndex) -> float:
     return max(float(np.median(pos)) / 3.6e12, 1e-6)
 
 
+#: Fewest placebo windows for the t interval; its error rate was 6-10% at a nominal 10% with three
+_MIN_PLACEBOS_FOR_T = 3
+
+
 def _split_conformal_rank(n_placebos: int, alpha: float) -> tuple[int, int, bool]:
     """Return ``(min_placebos, rank_k, valid)`` for exact finite-sample split-conformal coverage."""
     min_for_conf = max(1, int(math.ceil(1.0 / alpha - 1e-12)) - 1)
@@ -164,6 +168,22 @@ def _conformal_invalid_reason(
     return None
 
 
+def _placebo_t_halfwidth(effects: np.ndarray, alpha: float) -> float:
+    """Half-width of the ``1 - alpha`` prediction interval for one more zero-effect window.
+
+    The placebo effects are taken as draws around zero, so their mean square carries both
+    the spread and any bias of the baseline, on ``n`` degrees of freedom.
+    """
+    from scipy.stats import t as student_t
+
+    e = effects[np.isfinite(effects)]
+    n = len(e)
+    if n < _MIN_PLACEBOS_FOR_T:
+        return float("nan")
+    rms = math.sqrt(float(np.mean(e * e)))
+    return float(student_t.ppf(1.0 - alpha / 2.0, n) * rms * math.sqrt(1.0 + 1.0 / n))
+
+
 @dataclass(frozen=True)
 class PlaceboAuditResult:
     """Pre-intervention placebo falsification audit for frozen Chronos policy baselines."""
@@ -213,7 +233,15 @@ class PlaceboAuditResult:
 
 @dataclass(frozen=True)
 class PolicyEffectSummary:
-    """Post-intervention policy effect estimate paired with HAC, block-bootstrap, and placebo intervals."""
+    """Post-intervention policy effect estimate paired with HAC, block-bootstrap, and placebo intervals.
+
+    The HAC and block-bootstrap intervals describe hour-to-hour variation inside the post
+    window with the baseline taken as known. An error of the baseline shared by the whole
+    window does not show in them, so excluding zero is not evidence of an effect: with no
+    effect, 90% intervals excluded zero in a third to three quarters of simulated windows.
+    The placebo windows do carry that error. ``placebo_t_ci_*`` needs three of them and the
+    split-conformal interval ``1 / alpha - 1``; prefer the conformal one where available.
+    """
 
     freeze_at: pd.Timestamp
     post_start: pd.Timestamp
@@ -243,6 +271,13 @@ class PolicyEffectSummary:
     horizon_bands: pd.DataFrame
     placebo_audit: PlaceboAuditResult
     conformal_invalid_reason: str | None = None
+    placebo_t_ci_low: float = float("nan")
+    placebo_t_ci_high: float = float("nan")
+
+    @property
+    def effect_exceeds_placebo_t(self) -> bool:
+        """Whether the placebo-based t interval excludes zero (``False`` when unavailable)."""
+        return bool(self.placebo_t_ci_low > 0.0 or self.placebo_t_ci_high < 0.0)
 
     def to_dict(self) -> dict[str, Any]:
         def _opt(val: float) -> float | None:
@@ -297,6 +332,9 @@ class PolicyEffectSummary:
                 "conformal_invalid_reason": self.conformal_invalid_reason,
                 "conformal_ci_low": _opt(self.conformal_ci_low),
                 "conformal_ci_high": _opt(self.conformal_ci_high),
+                "t_ci_low": _opt(self.placebo_t_ci_low),
+                "t_ci_high": _opt(self.placebo_t_ci_high),
+                "t_excludes_zero": self.effect_exceeds_placebo_t,
             },
             "placebo_audit": self.placebo_audit.to_dict(),
         }
@@ -323,10 +361,11 @@ class PolicyEffectSummary:
             f"- **Freeze cutoff**: `{self.freeze_at.isoformat()}`",
             f"- **Evaluation window**: `{self.post_start.isoformat()}` → `{self.post_end.isoformat()}` ({self.n_post_hours} hours)",
             f"- **Mean effect (`obs - baseline`)**: `{self.mean_effect:+.3f}` ({pct}; obs={self.obs_mean:.3f}, baseline={self.baseline_mean:.3f})",
-            f"- **Newey-West HAC {(1 - self.alpha) * 100:.0f}% CI** (lag={self.hac_lag}): `{_fmt_interval(self.hac_ci_low, self.hac_ci_high)}` (excludes 0: `{self.effect_exceeds_hac}`)",
-            f"- **Moving-block bootstrap {(1 - self.alpha) * 100:.0f}% CI**: `{_fmt_interval(self.bootstrap_ci_low, self.bootstrap_ci_high)}` (excludes 0: `{self.effect_exceeds_bootstrap}`)",
+            f"- **Newey-West HAC {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only, lag={self.hac_lag}): `{_fmt_interval(self.hac_ci_low, self.hac_ci_high)}` (excludes 0: `{self.effect_exceeds_hac}`)",
+            f"- **Moving-block bootstrap {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only): `{_fmt_interval(self.bootstrap_ci_low, self.bootstrap_ci_high)}` (excludes 0: `{self.effect_exceeds_bootstrap}`)",
             f"- **Pre-intervention placebo test** (n={len(self.placebo_audit.windows)}, non_overlapping={non_ov}): two-sided p = `{self.placebo_p_value:.4f}`, empirical band = `{bw_str}` (exceeds band: `{self.effect_exceeds_placebo}`)",
-            f"- **Finite-sample split-conformal {(1 - self.alpha) * 100:.0f}% CI**: `{conf_str}`",
+            f"- **Placebo t {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{_fmt_interval(self.placebo_t_ci_low, self.placebo_t_ci_high)}` (excludes 0: `{self.effect_exceeds_placebo_t}`)",
+            f"- **Finite-sample split-conformal {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{conf_str}`",
         ]
         return "\n".join(lines) + "\n"
 
@@ -882,6 +921,12 @@ def frozen_policy_effect_interval(
     )
     # The placebo scores are means over leads [0, horizon): only the same leads are exchangeable
     post_hours = (p_end - p_start).total_seconds() / 3600.0
+    comparable = (
+        bool(placebo_audit.metadata.get("windows_non_overlapping", True))
+        and abs(post_hours - float(placebo_audit.horizon_hours)) <= 1e-6
+        and p_start == freeze_aligned
+    )
+    t_half = _placebo_t_halfwidth(p_effects, a_val) if comparable else float("nan")
     if conf_reason is None and abs(post_hours - float(placebo_audit.horizon_hours)) > 1e-6:
         conf_reason = (
             f"horizon_mismatch (post window is {post_hours:g} h, "
@@ -968,4 +1013,6 @@ def frozen_policy_effect_interval(
         horizon_bands=horizon_bands,
         placebo_audit=placebo_audit,
         conformal_invalid_reason=conf_reason,
+        placebo_t_ci_low=mean_eff - t_half,
+        placebo_t_ci_high=mean_eff + t_half,
     )

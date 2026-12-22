@@ -511,7 +511,8 @@ two-stage **select → lock → holdout** protocol and explicit guardrails:
   `nm.run_pre_intervention_placebo_audit(...)` and
   `nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode pre_intervention_frozen --freeze-at ... --placebo-audit`)
   for rolling pre-intervention placebo falsification, Newey-West HAC / moving-block
-  bootstrap / finite-sample conformal policy intervals, SHA-256-provenanced
+  bootstrap intervals (variation within the window only), placebo t and
+  finite-sample conformal policy intervals, SHA-256-provenanced
   JSON/Markdown falsification certificates, and two-panel publication figures via
   `nm.plot_policy_placebo_audit(...)` / `summary.plot(...)` (walkthrough on real
   2020 London MY1 lockdown data in {doc}`case_study_my1_lockdown`).

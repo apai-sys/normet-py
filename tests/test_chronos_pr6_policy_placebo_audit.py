@@ -749,3 +749,47 @@ def test_conformal_interval_needs_disjoint_windows_over_the_same_leads(tmp_path:
     import matplotlib.pyplot as plt
 
     plt.close(later.plot())
+
+
+def test_placebo_t_interval_covers_a_zero_effect_with_few_windows() -> None:
+    """HAC sees only variation inside the window; the placebo spread also sees a shared error."""
+    from normet.foundation.policy_audit import _placebo_t_halfwidth
+
+    rng = np.random.default_rng(0)
+    for n in (3, 5, 8):
+        draws = rng.normal(0.0, 2.0, (4000, n + 1))
+        missed = [abs(d[-1]) > _placebo_t_halfwidth(d[:-1], 0.10) for d in draws]
+        assert 0.05 < np.mean(missed) < 0.115
+    assert np.isnan(_placebo_t_halfwidth(np.array([1.0, -1.0]), 0.10))
+
+
+def test_placebo_t_interval_is_reported_when_conformal_is_not(tmp_path: Path) -> None:
+    df, met, freeze = _null_record()
+    est = _stub_est()
+    design = ICNDesign(
+        block_h=72,
+        stride=72,
+        context_length=96,
+        n_resamples=2,
+        direction="forward",
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze),
+    )
+    res = normalise_in_context(est, df, "value", design=design, met_features=met)
+    audit = run_pre_intervention_placebo_audit(
+        est, df, "value", freeze_at=freeze, n_placebos=4, horizon_hours=72, met_features=met
+    )
+    out = frozen_policy_effect_interval(res, audit)
+    assert not out.conformal_valid
+    assert out.placebo_t_ci_low < out.mean_effect < out.placebo_t_ci_high
+    assert out.to_dict()["placebo"]["t_ci_low"] == pytest.approx(out.placebo_t_ci_low)
+    assert "variation within the window only" in out.to_markdown()
+
+    # Another length or start is not what the placebo windows measured
+    for kw in (
+        {"post_end": freeze + pd.Timedelta(hours=48)},
+        {"post_start": freeze + pd.Timedelta(hours=24)},
+    ):
+        other = frozen_policy_effect_interval(res, audit, **kw)
+        assert np.isnan(other.placebo_t_ci_low) and not other.effect_exceeds_placebo_t
+        assert other.to_dict()["placebo"]["t_ci_high"] is None

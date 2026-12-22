@@ -117,14 +117,21 @@ post-freeze target mutation invariance verified at `max_diff = 0.0e+00`) alongsi
 site-trained `LightGBM` models fitted strictly on `t < freeze_at` (~54–82 days
 of pre-cutoff hourly records):
 
-| Window & Freeze Cutoff | Observed $\text{NO}_2$ ($\mu\text{g/m}^3$) | Chronos-3 Baseline | Chronos-3 Effect (90% HAC / Conformal / $p$) | Pre-Frozen LightGBM |
+| Window & Freeze Cutoff | Observed $\text{NO}_2$ ($\mu\text{g/m}^3$) | Chronos-3 Baseline | Chronos-3 Effect (90% HAC / Placebo t / Conformal / $p$) | Pre-Frozen LightGBM |
 |---|---|---|---|---|
-| **Pre-lockdown null** `Feb 24–Mar 02` (freeze `Feb 24`, 7d) | `66.76` | `68.65` | `-1.90` (`-2.8%`); HAC `[-8.42, +4.63]`; $p=0.500$ ($n=5$, conf `n/a`) | `-1.23` (`-1.8%`, base `67.98`) |
-| **Pre-lockdown null** `Mar 02–09` (freeze `Mar 02`, 7d) | `67.51` | `68.27` | `-0.76` (`-1.1%`); HAC `[-9.63, +8.10]`; $p=0.857$ ($n=6$, conf `n/a`) | `+3.25` (`+5.1%`, base `64.26`) |
-| **Voluntary WFH week** `Mar 16–23` (freeze `Mar 16`, 7d) | `43.86` | `83.90` | `-40.04` (`-47.7%`); HAC `[-47.30, -32.79]`; $p=0.111$ ($n=8$, conf `n/a`) | `-15.28` (`-25.8%`, base `59.14`) |
-| **Statutory lockdown** `Mar 23–30` (freeze `Mar 16`, lead 7–14d) | `34.69` | `83.86` | `-49.17` (`-58.6%`); HAC `[-60.04, -38.29]`; $p=0.125$ ($n=7$, conf `n/a`) | `-32.33` (`-48.2%`, base `67.03`) |
-| **Full 14-day lockdown** `Mar 16–30` (freeze `Mar 16`, 14d) | `39.26` | `80.65` | `-41.39` (`-51.3%`); HAC `[-48.64, -34.14]`; $p=0.200$ ($n=4$, conf `n/a`) | `-23.83` (`-37.8%`, base `63.10`) |
-| **Statutory freeze** `Mar 23–30` (freeze `Mar 23`, 7d) | `34.69` | `49.65` | **`-14.95` (`-30.1%`)**; HAC `[-23.72, -6.18]`; **Conformal `[-24.68, -5.22]`**; $p=0.100$ ($n=9$, `conformal_valid=True`) | `-16.51` (`-32.2%`, base `51.21`) |
+| **Pre-lockdown null** `Feb 24–Mar 02` (freeze `Feb 24`, 7d) | `66.76` | `68.65` | `-1.90` (`-2.8%`); HAC `[-8.42, +4.63]`; t `[-12.28, +8.48]`; $p=0.500$ ($n=5$, conf `n/a`) | `-1.23` (`-1.8%`, base `67.98`) |
+| **Pre-lockdown null** `Mar 02–09` (freeze `Mar 02`, 7d) | `67.51` | `68.27` | `-0.76` (`-1.1%`); HAC `[-9.63, +8.10]`; t `[-9.78, +8.25]`; $p=0.857$ ($n=6$, conf `n/a`) | `+3.25` (`+5.1%`, base `64.26`) |
+| **Voluntary WFH week** `Mar 16–23` (freeze `Mar 16`, 7d) | `43.86` | `83.90` | `-40.04` (`-47.7%`); HAC `[-47.30, -32.79]`; t `[-50.94, -29.14]`; $p=0.111$ ($n=8$, conf `n/a`) | `-15.28` (`-25.8%`, base `59.14`) |
+| **Statutory lockdown** `Mar 23–30` (freeze `Mar 16`, lead 7–14d) | `34.69` | `83.86` | `-49.17` (`-58.6%`); HAC `[-60.04, -38.29]`; t `n/a` (lead differs); $p=0.125$ ($n=7$, conf `n/a`) | `-32.33` (`-48.2%`, base `67.03`) |
+| **Full 14-day lockdown** `Mar 16–30` (freeze `Mar 16`, 14d) | `39.26` | `80.65` | `-41.39` (`-51.3%`); HAC `[-48.64, -34.14]`; t `[-56.00, -26.78]`; $p=0.200$ ($n=4$, conf `n/a`) | `-23.83` (`-37.8%`, base `63.10`) |
+| **Statutory freeze** `Mar 23–30` (freeze `Mar 23`, 7d) | `34.69` | `49.65` | **`-14.95` (`-30.1%`)**; HAC `[-23.72, -6.18]`; t `[-26.11, -3.79]`; **Conformal `[-24.68, -5.22]`**; $p=0.100$ ($n=9$, `conformal_valid=True`) | `-16.51` (`-32.2%`, base `51.21`) |
+
+The HAC and block-bootstrap intervals describe variation inside the window only. They
+take the baseline as known, so they are too narrow to judge a policy: in simulations with
+no effect, nominal 90% intervals excluded zero in a third to three quarters of windows.
+Judge the effect by the split-conformal interval, or by the placebo t interval when there
+are too few placebo windows for it (it excluded zero in 6–11% of windows with 3 to 19
+placebos).
 
 For longer-term context, the bundled monthly de-weathered series for `MY1` in
 `nm.datasets.load_scm()` (`NO2_dw`) drops from `61.50 µg/m³` in February 2020 to
@@ -144,8 +151,8 @@ For longer-term context, the bundled monthly de-weathered series for `MY1` in
    dynamics and freeze before known anticipation windows.
 2. **Zero false positives on real pre-lockdown null windows**: On both
    `2020-02-24` and `2020-03-02`, Chronos-3 estimates small, statistically
-   indistinguishable effects (`-2.8%`, $p=0.500$; `-1.1%`, $p=0.857$) with HAC and
-   block-bootstrap intervals comfortably spanning zero.
+   indistinguishable effects (`-2.8%`, $p=0.500$; `-1.1%`, $p=0.857$) with placebo t
+   intervals comfortably spanning zero.
 3. **Weather-regime shifts reveal model-extrapolation uncertainty**: Jan–Feb 2020
    brought unusually windy Atlantic storms (Storms Ciara & Dennis: weekly mean
    `ws = 6.2–7.3 m/s`, `blh = 950–1125 m`), whereas late March turned calmer and
@@ -159,7 +166,8 @@ For longer-term context, the bundled monthly de-weathered series for `MY1` in
    $n \ge \lceil 1 / \alpha \rceil - 1 = 9$ non-overlapping pre-intervention
    windows. On `2020-03-16` only $n=8$ disjoint 7-day windows fit after the 14-day
    context, so `normet` explicitly flags `conformal_valid=False` instead of
-   fabricating a degenerate interval; by `2020-03-23`, $n=9$ windows fit and the
+   fabricating a degenerate interval (the placebo t interval, which assumes roughly
+   normal window errors, is reported from three windows on); by `2020-03-23`, $n=9$ windows fit and the
    exact 90% split-conformal interval `[-24.68, -5.22]` activates cleanly.
 5. **Single-station meteorology vs multi-site donor networks**: Single-station
    frozen Chronos-3 + placebo falsification isolates sharp short-to-medium shocks
