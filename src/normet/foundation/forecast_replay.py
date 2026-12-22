@@ -1249,6 +1249,22 @@ def _historical_agg_volatility(
     return max(float(fallback), 1.0)
 
 
+def _check_hourly(index: pd.Index, site: str) -> None:
+    """Reject a record on which history days, lags and lead hours would not mean what they say."""
+    from .estimator import IrregularIndexError
+
+    if not isinstance(index, pd.DatetimeIndex) or len(index) < 2:
+        return
+    steps = np.diff(index.to_numpy("datetime64[ns]").astype("int64"))
+    n_off = int((steps != 3_600_000_000_000).sum())
+    if n_off:
+        raise IrregularIndexError(
+            f"site {site!r}: {n_off} of {len(steps)} time steps are not one hour; "
+            "history_days, lags and lead hours count rows as hours here. Resample to hourly, "
+            "or fill gaps with normet.foundation.estimator.to_regular_index first."
+        )
+
+
 def _index_step_hours(index: pd.Index) -> float:
     if len(index) < 2:
         return 1.0
@@ -1562,6 +1578,9 @@ def evaluate_aggregate_forecast(
 
     if split_mode == "leave_site_out" and len(site_frames) < 2:
         raise ValueError("split_mode='leave_site_out' requires at least 2 sites in data")
+
+    for name, frame in site_frames.items():
+        _check_hourly(frame.index, name)
 
     # Resolve vintage tables per site
     vintage_tables: dict[str, VintageForecastTable] | None = None

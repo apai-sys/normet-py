@@ -786,3 +786,30 @@ def test_icn_draw_bank_decompose_uncertainty_exact_identity():
     for h in np.flatnonzero(finite):
         pooled = np.asarray([v for v, _ in merged.level_draws[int(h)]], dtype=float)
         assert unc.var_total[int(h)] == pytest.approx(float(np.var(pooled)), rel=1e-12, abs=1e-12)
+
+
+def test_trajectory_draws_do_not_cross_a_gap_in_the_pool() -> None:
+    """A summers-only pool puts 31 August next to 1 June of the following year."""
+    idx = pd.date_range("2020-01-01", "2022-12-31 23:00", freq="h")
+    idx = idx[idx.month.isin([6, 7, 8])]
+    pool = MetPool.from_frame(pd.DataFrame({"w": np.arange(len(idx), dtype=float)}, index=idx))
+    rng, length = np.random.default_rng(0), 720
+    span = pd.Timedelta(hours=length - 1)
+    for _ in range(200):
+        for block in (
+            pool.sample_trajectory(length, rng),
+            pool.sample_climatology(pd.Timestamp("2024-07-20"), length, rng),
+        ):
+            assert block.index[-1] - block.index[0] == span
+    # no block starting near 20 August can stay inside the pool
+    late = pd.Timestamp("2024-08-20")
+    assert pool.sample_climatology(late, length, rng, on_empty="skip") is None
+    with pytest.warns(UserWarning, match="no gap-free run"):
+        pool.sample_trajectory(24 * 100, rng)
+
+    whole = pd.date_range("2020-01-01", periods=500, freq="h")
+    regular = MetPool.from_frame(pd.DataFrame({"w": np.arange(500.0)}, index=whole))
+    for p in (regular, regular.reversed()):
+        want = int(np.random.default_rng(3).integers(0, 500 - 48 + 1))
+        got = p.sample_trajectory(48, np.random.default_rng(3))
+        assert got["w"].iloc[0] == p.df["w"].iloc[want]

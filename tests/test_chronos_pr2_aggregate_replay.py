@@ -1102,3 +1102,18 @@ def test_ensemble_calibration_is_applied_to_the_pooled_law_as_in_the_backtest() 
         validated[["q10", "q50", "q90"]].to_numpy(dtype=float),
         rtol=1e-6,
     )
+
+
+@pytest.mark.parametrize("kind", ["three_hourly", "gap"])
+def test_replay_rejects_records_whose_rows_are_not_hours(kind) -> None:
+    from normet.foundation.estimator import IrregularIndexError
+
+    idx = pd.date_range("2024-01-01", periods=24 * 60, freq="3h" if kind == "three_hourly" else "h")
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"y": rng.normal(20, 2, len(idx)), "ws": rng.gamma(2, 2, len(idx))}, idx)
+    if kind == "gap":
+        df = df.drop(df.index[500:700])
+    with pytest.raises(IrregularIndexError, match="not one hour"):
+        evaluate_aggregate_forecast(
+            df, "y", history_days=(7,), models=("persistence",), trace_memory=False
+        )

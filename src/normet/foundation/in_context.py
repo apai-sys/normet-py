@@ -224,6 +224,9 @@ class MetPool:
     _knn_cache: dict[tuple[Any, ...], Any] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _start_cache: dict[int, np.ndarray | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_frame(cls, df: pd.DataFrame, met_cols: Sequence[str] | None = None) -> MetPool:
@@ -262,11 +265,43 @@ class MetPool:
         out.attrs["sample_mode"] = "record_pointwise"
         return out
 
+    def _contiguous_starts(self, length: int) -> np.ndarray | None:
+        """Starts of ``length``-row blocks without a time gap, or ``None`` if every start is one.
+
+        A pool of selected seasons, or one with rows dropped, has neighbouring rows that
+        are months apart; a block across them is not weather that happened.
+        """
+        if length in self._start_cache:
+            return self._start_cache[length]
+        starts: np.ndarray | None = None
+        if length > 1 and isinstance(self.df.index, pd.DatetimeIndex):
+            step = np.diff(self.df.index.to_numpy("datetime64[ns]").astype("int64"))
+            typical = float(np.median(step))
+            # half a step of slack keeps calendar steps (months of 28 to 31 days) contiguous
+            gap = np.abs(step - typical) > 0.5 * abs(typical)
+            if typical != 0.0 and bool(gap.any()):
+                before = np.concatenate([[0], np.cumsum(gap)])
+                starts = np.flatnonzero(before[length - 1 :] == before[: len(before) - length + 1])
+                if starts.size == 0:
+                    warnings.warn(
+                        f"no gap-free run of {length} rows in the weather pool; "
+                        "trajectory draws will join weather across time gaps",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+                    starts = None
+        self._start_cache[length] = starts
+        return starts
+
     def sample_trajectory(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
         """One contiguous block drawn from the record (preserves joint weather)."""
         if length > len(self.df):
             raise ValueError(f"pool length {len(self.df)} < requested {length}")
-        start = int(rng.integers(0, len(self.df) - length + 1))
+        starts = self._contiguous_starts(length)
+        if starts is None:
+            start = int(rng.integers(0, len(self.df) - length + 1))
+        else:
+            start = int(starts[rng.integers(0, len(starts))])
         out = self.df.iloc[start : start + length].copy()
         if len(out):
             out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
@@ -293,6 +328,9 @@ class MetPool:
         diff = np.abs(rec_doy - doy)
         circ = np.minimum(diff, 366 - diff)
         candidates = positions[circ <= int(window_days)]
+        starts = self._contiguous_starts(length)
+        if starts is not None:
+            candidates = np.intersect1d(candidates, starts, assume_unique=True)
         if len(candidates) == 0:
             if on_empty == "raise":
                 raise ValueError(
