@@ -694,7 +694,19 @@ def test_do_all_and_decompose_chronos_icn_integration(monkeypatch) -> None:
         log_transform=True,
     )
     assert isinstance(model, ChronosEstimator)
-    assert list(out.columns) == ["observed", "normalised", "q100", "q500", "q900"]
+    assert {
+        "observed",
+        "normalised",
+        "factual",
+        "paired",
+        "weather_effect",
+        "anchor_spread",
+        "mc_spread",
+        "hour_contrib",
+        "q100",
+        "q500",
+        "q900",
+    } <= set(out.columns)
     assert (out["normalised"].dropna() >= 0.0).all()
 
     dec = nm.decompose(

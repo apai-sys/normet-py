@@ -35,7 +35,13 @@ def _load_table(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported input format: {s}")
 
 
-def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None = None) -> None:
+def _save_table(
+    df: pd.DataFrame,
+    path: Path,
+    *,
+    metadata: dict[str, Any] | None = None,
+    manifest_path: Path | None = None,
+) -> None:
     from ..utils.provenance import manifest_output
 
     s = Path(path).suffix.lower()
@@ -95,10 +101,14 @@ def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None
                     "resample_rows_dropped",
                     "resample_hash",
                     "chronos_run_spec",
+                    "chronos_backtest",
                 )
             }
         )
-        output = manifest_output(path, Path(str(path) + ".provenance.json"), public)
+        sidecar = (
+            manifest_path if manifest_path is not None else Path(str(path) + ".provenance.json")
+        )
+        output = manifest_output(path, sidecar, public)
     with output as p:
         if s in {".csv", ".txt"}:
             df.to_csv(p, index=isinstance(df.index, pd.DatetimeIndex))
@@ -2751,11 +2761,13 @@ def _build_cli() -> Any:
 
     @_cmd(
         "backtest",
-        "--target~ --met-vars --date-col --horizon:int --stride:int --calibrate:flag --calibration-frac:float --predictions-out:out",
+        "--target~ --met-vars --date-col --horizon:int --stride:int --calibrate:flag --calibration-frac:float --predictions-out:out --target-aggregation:ch=max|mean --vintage-data:ex --weather-source:ch=era5_reanalysis|historical_obs|operational_forecast|climatology|synthetic|unknown --thresholds --site --lead-offsets --stratified-out:out --manifest-out:out",
         OPT_CHRONOS,
         OPT_OUT_CFG,
     )
     def backtest_cmd(input: Path, **opts: Any) -> None:
+        from .. import make_run
+
         cfg = _cfg_from_opts(opts)
         target, met = (
             _require_option(cfg, "target", "--target"),
@@ -2764,22 +2776,74 @@ def _build_cli() -> Any:
         df_reg = _prep_chronos(
             _load_table(input), cfg.get("date_col") or "date", [target, *met], "backtest"
         )
-        res = _load_chronos(cfg, met, "backtest").backtest(
-            df_reg,
-            target,
-            covariates=met,
-            horizon=int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
-            stride=int(cfg["stride"]) if cfg.get("stride") is not None else None,
-            calibrate=bool(cfg.get("calibrate")),
-            calibration_frac=_cfg_float(cfg, "calibration_frac", 0.5),
+        vintage_tbl = _load_table(Path(cfg["vintage_data"])) if cfg.get("vintage_data") else None
+        raw_thr = _split_csv(cfg.get("thresholds"))
+        thr_vals = [float(x) for x in raw_thr] if raw_thr else None
+        raw_lo = _split_csv(cfg.get("lead_offsets"))
+        lo_vals = [int(x) for x in raw_lo] if raw_lo else None
+        bt_kwargs: dict[str, Any] = {
+            "covariates": met,
+            "horizon": int(cfg["horizon"]) if cfg.get("horizon") is not None else None,
+            "stride": int(cfg["stride"]) if cfg.get("stride") is not None else None,
+            "calibrate": bool(cfg.get("calibrate")),
+            "calibration_frac": _cfg_float(cfg, "calibration_frac", 0.5),
+        }
+        if cfg.get("target_aggregation") is not None:
+            bt_kwargs["target_aggregation"] = cfg["target_aggregation"]
+        if vintage_tbl is not None:
+            bt_kwargs["vintage_df"] = vintage_tbl
+        if cfg.get("weather_source") is not None:
+            bt_kwargs["weather_source"] = cfg["weather_source"]
+        if thr_vals is not None:
+            bt_kwargs["thresholds"] = thr_vals
+        if cfg.get("site") is not None:
+            bt_kwargs["site"] = str(cfg["site"])
+        if lo_vals is not None:
+            bt_kwargs["lead_offsets"] = lo_vals
+        if cfg.get("stratified_out") or cfg.get("manifest_out"):
+            bt_kwargs["track_resources"] = True
+
+        res = _load_chronos(cfg, met, "backtest").backtest(df_reg, target, **bt_kwargs)
+        out_path = Path(cfg["out_path"])
+        run_meta: dict[str, Any] | None = None
+        if res.get("metadata") is not None or cfg.get("manifest_out"):
+            run_meta = make_run(
+                result=res["by_lead"],
+                df=df_reg,
+                kind="backtest",
+                config={
+                    "target_aggregation": cfg.get("target_aggregation"),
+                    "weather_source": cfg.get("weather_source"),
+                    "horizon": bt_kwargs["horizon"],
+                    "stride": bt_kwargs["stride"],
+                    "calibrate": bt_kwargs["calibrate"],
+                },
+                extra={
+                    "chronos_backtest": {
+                        "summary": res["summary"],
+                        "calibrated_summary": res.get("calibrated_summary"),
+                        "holdout_uncalibrated_summary": res.get("holdout_uncalibrated_summary"),
+                        "resources": res.get("resources"),
+                        "metadata": res.get("metadata"),
+                    }
+                },
+            ).metadata
+        _save_table(
+            res["by_lead"],
+            out_path,
+            metadata=run_meta,
+            manifest_path=Path(cfg["manifest_out"]) if cfg.get("manifest_out") else None,
         )
-        _save_table(res["by_lead"], Path(cfg["out_path"]))
         if cfg.get("predictions_out"):
             _save_table(res["predictions"], Path(cfg["predictions_out"]))
+        if cfg.get("stratified_out") and res.get("stratified") is not None:
+            _save_table(res["stratified"], Path(cfg["stratified_out"]))
         s = res["summary"]
         msg = (
             f"[backtest] CRPS={s['crps']:.3f} (skill {s['crps_skill']:.3f}), MAE={s['mae']:.3f}, PIT KS={s['pit_ks_stat']:.3f}"
             + (f", cov80={s['coverage_80']:.2%}" if "coverage_80" in s else "")
+            + (f", IS80={s['interval_score_80']:.3f}" if "interval_score_80" in s else "")
+            + (f", Brier={s['brier_score']:.4f}" if "brier_score" in s else "")
         )
         if res.get("calibrated_summary") and "coverage_80" in res["calibrated_summary"]:
             msg += f" (calibrated cov80={res['calibrated_summary']['coverage_80']:.2%})"
