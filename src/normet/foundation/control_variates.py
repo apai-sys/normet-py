@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -44,6 +45,7 @@ from ..core.rust_accel import (
     rust_exact_normalise_stratified,
 )
 from ..eval.benchmarks import SyntheticBenchmark, _linear_r2, _r2_score
+from ..utils.featureeng import add_met_physics_features
 from ._quantile_math import quantile_grid_mean
 from .estimator import add_calendar_covariates
 from .forecast_replay import _make_tree_regressor, measure_resources
@@ -54,9 +56,11 @@ __all__ = [
     "UNIFIED_PR3_METHODS",
     "ControlVariateEstimate",
     "LockedExperimentConfig",
+    "allocate_cv_draw_budget",
     "apply_control_variate_mean",
     "estimate_control_variate_beta",
     "exact_surrogate_expectation",
+    "exact_trajectory_surrogate_expectation",
     "normalize_pool_weights",
     "run_control_variate_acceptance_cases",
     "run_unified_icn_experiment",
@@ -139,11 +143,25 @@ class ControlVariateEstimate:
     quantity: str = CONTROL_VARIATE_QUANTITY
 
 
+def _validate_shrinkage(shrinkage: str | float) -> str | float:
+    if isinstance(shrinkage, str):
+        s = shrinkage.strip().lower()
+        if s != "eb":
+            raise ValueError(f"shrinkage string must be 'eb', got {shrinkage!r}")
+        return "eb"
+    val = float(shrinkage)
+    if not np.isfinite(val) or not (0.0 <= val <= 1.0):
+        raise ValueError(f"shrinkage must be 'eb' or a float in [0, 1], got {shrinkage!r}")
+    return val
+
+
 def estimate_control_variate_beta(
     c_pilot: np.ndarray | Sequence[float],
     t_pilot: np.ndarray | Sequence[float],
     *,
     weights: Sequence[float] | np.ndarray | None = None,
+    min_rho: float = 0.0,
+    shrinkage: str | float = 0.0,
     beta_bounds: tuple[float, float] | None = None,
 ) -> float:
     """Estimate variance-minimizing ``beta = Cov_w(C, T) / Var_w(T)`` strictly on pilot draws.
@@ -152,7 +170,19 @@ def estimate_control_variate_beta(
     Means are removed strictly within each ``(origin, hour)`` cell before pooling
     so between-origin emission shifts or diurnal changes never confound within-origin
     weather covariance.
+
+    Optional conservative regularization:
+    * ``min_rho``: if pooled within-origin correlation ``|rho| < min_rho``, gate
+      ``beta`` to ``0.0`` (safe unbiased fallback to plain Monte Carlo).
+    * ``shrinkage``: either ``'eb'`` (empirical-Bayes reliability shrinkage using
+      independent origin-draw degrees of freedom) or a float in ``[0, 1]``
+      shrinking ``beta`` linearly toward ``0.0`` via ``(1 - shrinkage) * beta``.
     """
+    mr = float(min_rho)
+    if not np.isfinite(mr) or not (0.0 <= mr <= 1.0):
+        raise ValueError(f"min_rho must lie in [0, 1], got {min_rho!r}")
+    sh = _validate_shrinkage(shrinkage)
+
     c = np.asarray(c_pilot, dtype=np.float64)
     t = np.asarray(t_pilot, dtype=np.float64)
     if c.shape != t.shape or c.ndim not in (1, 2, 3):
@@ -177,6 +207,9 @@ def estimate_control_variate_beta(
 
     num = 0.0
     denom = 0.0
+    var_c = 0.0
+    n_eff_sum = 0.0
+    h_dim = max(1, c3.shape[2])
     for a in range(c3.shape[0]):
         for h in range(c3.shape[2]):
             ch, th = c3[a, :, h], t3[a, :, h]
@@ -188,15 +221,173 @@ def estimate_control_variate_beta(
             dt = th[fin] - float(np.sum(wf * th[fin]))
             num += float(np.sum(wf * dc * dt))
             denom += float(np.sum(wf * dt * dt))
+            var_c += float(np.sum(wf * dc * dc))
+            w2 = float(np.sum(wf * wf))
+            if w2 < 1.0:
+                n_eff_sum += max(0.0, (1.0 / w2) - 1.0)
     if not np.isfinite(denom) or denom <= 1e-12:
         return 0.0
+    rho = (
+        float(num / np.sqrt(var_c * denom))
+        if (np.isfinite(var_c) and var_c > 1e-12 and denom > 1e-12)
+        else 0.0
+    )
+    if abs(rho) < mr:
+        return 0.0
+
     beta = float(num / denom)
+    if sh == "eb":
+        # Average effective draws across correlated horizon steps so H does not inflate DoF
+        n_eff_draws = max(n_eff_sum / float(h_dim), 1.0)
+        r2 = float(np.clip(rho * rho, 0.0, 1.0))
+        eb_denom = r2 + (1.0 - r2) / n_eff_draws
+        reliability = (r2 / eb_denom) if eb_denom > 1e-12 else 0.0
+        beta *= reliability
+    elif isinstance(sh, float) and sh > 0.0:
+        beta *= 1.0 - sh
+
     if beta_bounds is not None:
         lo, hi = float(beta_bounds[0]), float(beta_bounds[1])
         if lo > hi:
             raise ValueError(f"beta_bounds must satisfy lo <= hi, got {beta_bounds!r}")
         beta = float(np.clip(beta, lo, hi))
-    return beta
+    return float(beta)
+
+
+def allocate_cv_draw_budget(
+    c_pilot: np.ndarray | Sequence[float],
+    t_pilot: np.ndarray | Sequence[float],
+    *,
+    target_se: float,
+    beta: float | None = None,
+    weights: Sequence[float] | np.ndarray | None = None,
+    min_draws: int = 4,
+    max_draws: int = 64,
+    min_rho: float = 0.0,
+    shrinkage: str | float = 0.0,
+    beta_bounds: tuple[float, float] | None = (-2.0, 2.0),
+    safety_factor: float = 1.25,
+) -> dict[str, Any]:
+    """Allocate a deterministic, unbiased CV draw count ``K_cv`` strictly from pilot draws.
+
+    Uses cross-origin leave-one-origin-out (LOO) CV residual variance when
+    ``c_pilot`` has ``>= 2`` origins (or DoF-inflated single-origin variance
+    otherwise) multiplied by ``safety_factor`` so holdout SE is not optimistically
+    under-allocated. Locking ``K_cv`` strictly on pilot data avoids optional-stopping
+    bias on held-out origins.
+    """
+    tse = float(target_se)
+    if not np.isfinite(tse) or tse <= 0.0:
+        raise ValueError(f"target_se must be finite and > 0, got {target_se!r}")
+    lo_k, hi_k = int(min_draws), int(max_draws)
+    if lo_k < 1 or hi_k < lo_k:
+        raise ValueError(f"Require 1 <= min_draws <= max_draws, got ({min_draws}, {max_draws})")
+    sf = float(safety_factor)
+    if not np.isfinite(sf) or sf < 1.0:
+        raise ValueError(f"safety_factor must be finite and >= 1.0, got {safety_factor!r}")
+
+    c = np.asarray(c_pilot, dtype=np.float64)
+    t = np.asarray(t_pilot, dtype=np.float64)
+    if c.shape != t.shape or c.ndim not in (1, 2, 3):
+        raise ValueError(
+            f"c_pilot and t_pilot must share 1-D, 2-D, or 3-D shape, got {c.shape} and {t.shape}"
+        )
+    draw_axis = 1 if c.ndim == 3 else 0
+    if c.shape[draw_axis] < 2:
+        raise ValueError(
+            f"c_pilot and t_pilot require >= 2 draws along axis {draw_axis}, got shape {c.shape}"
+        )
+    w = normalize_pool_weights(c.shape[draw_axis], weights)
+    w2 = float(np.sum(w * w))
+    if 1.0 - w2 <= 1e-12:
+        raise ValueError(
+            "weights are concentrated on a single draw; cannot estimate pilot variance"
+        )
+    if c.ndim == 1:
+        c3, t3 = c[None, :, None], t[None, :, None]
+    elif c.ndim == 2:
+        c3, t3 = c[None, :, :], t[None, :, :]
+    else:
+        c3, t3 = c, t
+
+    def _cell_var(arr_2d: np.ndarray) -> float:
+        # arr_2d: (K, H)
+        vals: list[float] = []
+        for h in range(arr_2d.shape[1]):
+            col = arr_2d[:, h]
+            fin = np.isfinite(col) & (w > 0.0)
+            if int(fin.sum()) < 2:
+                continue
+            wf = normalize_pool_weights(int(fin.sum()), w[fin])
+            wf2 = float(np.sum(wf * wf))
+            if 1.0 - wf2 <= 1e-12:
+                continue
+            mu = float(np.sum(wf * col[fin]))
+            vals.append(float(np.sum(wf * (col[fin] - mu) ** 2) / (1.0 - wf2)))
+        return float(np.mean(vals)) if vals else 0.0
+
+    n_origins = c3.shape[0]
+    mc_vars = [_cell_var(c3[a]) for a in range(n_origins)]
+    pilot_mc_var = float(np.mean(mc_vars))
+
+    used_loo = False
+    if beta is not None:
+        beta_used = float(beta)
+        if not np.isfinite(beta_used):
+            raise ValueError(f"beta must be finite, got {beta!r}")
+        cv_vars = [_cell_var(c3[a] - beta_used * t3[a]) for a in range(n_origins)]
+        pilot_cv_var_oof = float(np.mean(cv_vars))
+    else:
+        beta_used = estimate_control_variate_beta(
+            c3,
+            t3,
+            weights=w,
+            min_rho=min_rho,
+            shrinkage=shrinkage,
+            beta_bounds=beta_bounds,
+        )
+        if n_origins >= 2:
+            used_loo = True
+            loo_vars: list[float] = []
+            idx_all = np.arange(n_origins)
+            for a in range(n_origins):
+                other = idx_all != a
+                b_oof = estimate_control_variate_beta(
+                    c3[other],
+                    t3[other],
+                    weights=w,
+                    min_rho=min_rho,
+                    shrinkage=shrinkage,
+                    beta_bounds=beta_bounds,
+                )
+                loo_vars.append(_cell_var(c3[a] - b_oof * t3[a]))
+            pilot_cv_var_oof = float(np.mean(loo_vars))
+        else:
+            # Single-origin pilot: apply DoF correction for estimating beta on the same K draws
+            k_eff = 1.0 / w2
+            dof_scale = (k_eff - 1.0) / max(k_eff - 2.0, 1.0)
+            pilot_cv_var_oof = float(_cell_var(c3[0] - beta_used * t3[0]) * dof_scale)
+
+    tse2 = tse * tse
+    k_mc_raw = max(1, int(math.ceil(sf * pilot_mc_var / tse2)))
+    k_cv_raw = max(1, int(math.ceil(sf * pilot_cv_var_oof / tse2)))
+    k_mc = int(min(max(k_mc_raw, lo_k), hi_k))
+    k_cv = int(min(max(k_cv_raw, lo_k), hi_k))
+    oof_vr = float(100.0 * (1.0 - pilot_cv_var_oof / pilot_mc_var)) if pilot_mc_var > 1e-12 else 0.0
+    return {
+        "k_cv": k_cv,
+        "k_mc": k_mc,
+        "k_cv_unclamped": k_cv_raw,
+        "k_mc_unclamped": k_mc_raw,
+        "speedup_ratio": float(k_mc / max(k_cv, 1)),
+        "beta_used": float(beta_used),
+        "pilot_mc_var": float(pilot_mc_var),
+        "pilot_cv_var_oof": float(pilot_cv_var_oof),
+        "oof_variance_reduction_pct": oof_vr,
+        "target_se": tse,
+        "safety_factor": sf,
+        "used_loo_origins": used_loo,
+    }
 
 
 def exact_surrogate_expectation(
@@ -342,6 +533,48 @@ def exact_surrogate_expectation(
         for mcol in met_list:
             grid[mcol] = w_met[mcol].iloc[sel].to_numpy()
         out[i] = float(np.sum(ws * predict_fn(grid)))
+    return out
+
+
+def exact_trajectory_surrogate_expectation(
+    surrogate: Any,
+    x_fixed: pd.DataFrame,
+    w_pool: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    feature_cols: Sequence[str] | None = None,
+    traj_weights: Sequence[float] | np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute exact expectation over all contiguous ``len(x_fixed)``-step trajectories in ``w_pool``.
+
+    For horizon length ``H = len(x_fixed)`` and pool length ``N = len(w_pool) >= H``,
+    there are ``M = N - H + 1`` contiguous trajectories ``j = 0 .. M - 1`` weighted
+    by ``traj_weights``. At each step ``h in 0 .. H - 1``, trajectory ``j`` places
+    row ``j + h`` of ``w_pool`` at step ``h``, so the exact trajectory expectation
+    equals the weighted pointwise expectation over ``w_pool.iloc[h : h + M]``.
+    """
+    bh = len(x_fixed)
+    n_pool = len(w_pool)
+    if bh < 1:
+        raise ValueError("x_fixed must be non-empty")
+    if n_pool < bh:
+        raise ValueError(
+            f"w_pool length ({n_pool}) must be >= trajectory horizon ({bh}) for record_trajectory"
+        )
+    m = n_pool - bh + 1
+    tw = normalize_pool_weights(m, traj_weights)
+    out = np.empty(bh, dtype=np.float64)
+    for h in range(bh):
+        out[h] = float(
+            exact_surrogate_expectation(
+                surrogate,
+                x_fixed.iloc[h : h + 1],
+                w_pool.iloc[h : h + m],
+                met_cols,
+                feature_cols=feature_cols,
+                pool_weights=tw,
+            )[0]
+        )
     return out
 
 
@@ -806,6 +1039,11 @@ class LockedExperimentConfig:
     pool_mode: str = "record_pointwise"
     selection_objective: str = "combined"
     selection_provenance: Mapping[str, Any] = field(default_factory=dict)
+    cv_min_rho: float = 0.0
+    cv_shrinkage: str | float = 0.0
+    cv_use_met_memory: bool = False
+    cv_memory_tau_hours: float = 24.0
+    cv_beta_mode: str = "locked"
 
     def __post_init__(self) -> None:
         if self.paired_mode not in ("additive", "log_ratio"):
@@ -823,6 +1061,24 @@ class LockedExperimentConfig:
             )
         if int(self.context_length) < 1 or int(self.n_resamples) < 1:
             raise ValueError("context_length and n_resamples must be >= 1")
+        if self.pool_mode not in ("record_pointwise", "record_trajectory"):
+            raise ValueError(
+                f"pool_mode must be 'record_pointwise' or 'record_trajectory', got {self.pool_mode!r}"
+            )
+        if not np.isfinite(float(self.cv_min_rho)) or not (0.0 <= float(self.cv_min_rho) <= 1.0):
+            raise ValueError(f"cv_min_rho must lie in [0, 1], got {self.cv_min_rho!r}")
+        _validate_shrinkage(self.cv_shrinkage)
+        if (
+            not np.isfinite(float(self.cv_memory_tau_hours))
+            or float(self.cv_memory_tau_hours) <= 0.0
+        ):
+            raise ValueError(
+                f"cv_memory_tau_hours must be finite and > 0, got {self.cv_memory_tau_hours!r}"
+            )
+        if self.cv_beta_mode not in ("locked", "causal_online"):
+            raise ValueError(
+                f"cv_beta_mode must be 'locked' or 'causal_online', got {self.cv_beta_mode!r}"
+            )
         # Recursively freeze provenance so locked configs cannot be mutated in place
         object.__setattr__(
             self,
@@ -831,7 +1087,7 @@ class LockedExperimentConfig:
         )
 
     def _canonical_fields(self) -> dict[str, Any]:
-        return {
+        fields: dict[str, Any] = {
             "paired_mode": str(self.paired_mode),
             "block_h": int(self.block_h),
             "stride": int(self.stride),
@@ -843,6 +1099,21 @@ class LockedExperimentConfig:
             "pool_mode": str(self.pool_mode),
             "selection_objective": str(self.selection_objective),
         }
+        # Preserve v1 config_hash bit-for-bit when PR 4 optional controls are at default values
+        if float(self.cv_min_rho) != 0.0:
+            fields["cv_min_rho"] = float(self.cv_min_rho)
+        if self.cv_shrinkage != 0.0:
+            fields["cv_shrinkage"] = (
+                str(self.cv_shrinkage)
+                if isinstance(self.cv_shrinkage, str)
+                else float(self.cv_shrinkage)
+            )
+        if bool(self.cv_use_met_memory):
+            fields["cv_use_met_memory"] = True
+            fields["cv_memory_tau_hours"] = float(self.cv_memory_tau_hours)
+        if self.cv_beta_mode != "locked":
+            fields["cv_beta_mode"] = str(self.cv_beta_mode)
+        return fields
 
     def config_hash(self) -> str:
         """Return a 12-character SHA-256 fingerprint of the locked experiment parameters."""
@@ -861,6 +1132,8 @@ class LockedExperimentConfig:
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> LockedExperimentConfig:
         """Reconstruct a locked configuration and verify ``config_hash`` integrity when present."""
+        raw_sh = payload.get("cv_shrinkage", 0.0)
+        sh_val: str | float = str(raw_sh) if isinstance(raw_sh, str) else float(raw_sh)
         cfg = cls(
             paired_mode=str(payload["paired_mode"]),
             block_h=int(payload["block_h"]),
@@ -873,6 +1146,11 @@ class LockedExperimentConfig:
             pool_mode=str(payload.get("pool_mode", "record_pointwise")),
             selection_objective=str(payload.get("selection_objective", "combined")),
             selection_provenance=dict(payload.get("selection_provenance") or {}),
+            cv_min_rho=float(payload.get("cv_min_rho", 0.0)),
+            cv_shrinkage=sh_val,
+            cv_use_met_memory=bool(payload.get("cv_use_met_memory", False)),
+            cv_memory_tau_hours=float(payload.get("cv_memory_tau_hours", 24.0)),
+            cv_beta_mode=str(payload.get("cv_beta_mode", "locked")),
         )
         expected_hash = payload.get("config_hash")
         if expected_hash is not None and str(expected_hash) != cfg.config_hash():
@@ -1017,7 +1295,7 @@ def _prepare_weighted_pool(
     met_cols: Sequence[str],
     pool_weights: Sequence[float] | np.ndarray | None,
 ) -> tuple[pd.DataFrame, np.ndarray]:
-    """Filter finite meteorological pool rows while keeping optional ``pool_weights`` aligned."""
+    """Filter finite meteorological pool rows while preserving DatetimeIndex and aligned ``pool_weights``."""
     met_list = list(met_cols)
     missing = [c for c in met_list if c not in raw_pool.columns]
     if missing:
@@ -1025,7 +1303,10 @@ def _prepare_weighted_pool(
     valid = raw_pool[met_list].notna().all(axis=1).to_numpy(dtype=bool)
     if not bool(valid.any()):
         raise DataError("Reference weather pool has zero complete meteorological rows.")
-    filtered = raw_pool.loc[valid, met_list].reset_index(drop=True)
+    if isinstance(raw_pool.index, pd.DatetimeIndex):
+        filtered = raw_pool.loc[valid, met_list].copy()
+    else:
+        filtered = raw_pool.loc[valid, met_list].reset_index(drop=True)
     if pool_weights is None:
         return filtered, normalize_pool_weights(len(filtered), None)
     pw_arr = np.asarray(pool_weights, dtype=np.float64).ravel()
@@ -1079,6 +1360,117 @@ def _compute_paired_from_means(
     raise ValueError(f"paired_mode must be 'additive' or 'log_ratio', got {paired_mode!r}")
 
 
+def _augment_with_met_memory(
+    frame: pd.DataFrame,
+    met_cols: Sequence[str],
+    *,
+    tau_hours: float = 24.0,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Append purely causal meteorological physics & residence-memory columns derived only from ``met_cols``."""
+    met_set = set(met_cols)
+    met_only = frame[list(met_cols)].copy()
+    aug_met = add_met_physics_features(
+        met_only,
+        ws_col="ws" if "ws" in met_set else None,
+        wd_col="wd" if "wd" in met_set else None,
+        blh_col="blh" if "blh" in met_set else None,
+        temp_col="t2m" if "t2m" in met_set else None,
+        rh_col="rh" if "rh" in met_set else None,
+        dewpoint_col="d2m" if "d2m" in met_set else None,
+        ssrd_col="ssrd" if "ssrd" in met_set else None,
+        precip_col="tp" if "tp" in met_set else None,
+        include_memory=True,
+        residence_tau_hours=float(tau_hours),
+    )
+    derived = [
+        c
+        for c in aug_met.columns
+        if c not in met_set and c not in frame.columns and pd.api.types.is_numeric_dtype(aug_met[c])
+    ]
+    out = frame.copy()
+    usable: list[str] = []
+    for c in derived:
+        vals = pd.to_numeric(aug_met[c], errors="coerce").to_numpy(dtype=np.float64)
+        if bool(np.all(np.isfinite(vals))):
+            out[c] = vals
+            usable.append(c)
+    return out, usable
+
+
+def _trajectory_block_weights(
+    pool_weights: np.ndarray,
+    block_h: int,
+    *,
+    pool_index: pd.Index | None = None,
+) -> np.ndarray:
+    """Derive normalized contiguous-block weights of length ``N - block_h + 1`` from row weights.
+
+    When ``pool_index`` is a ``DatetimeIndex`` containing gaps (for example after dropping
+    incomplete meteorological rows), any candidate block spanning a timestamp gap receives
+    weight ``0.0`` so sampled trajectories remain strictly contiguous.
+    """
+    n_pool = len(pool_weights)
+    bh = int(block_h)
+    if n_pool < bh:
+        raise DataError(
+            f"Reference pool length ({n_pool}) is shorter than block_h ({bh}) for record_trajectory."
+        )
+    m = n_pool - bh + 1
+    if bool(np.allclose(pool_weights, 1.0 / float(n_pool), rtol=1e-6, atol=1e-9)):
+        raw = np.full(m, 1.0 / float(m), dtype=np.float64)
+    else:
+        cs = np.concatenate([[0.0], np.cumsum(pool_weights, dtype=np.float64)])
+        raw = np.maximum((cs[bh:] - cs[:-bh]) / float(bh), 0.0)
+
+    if isinstance(pool_index, pd.DatetimeIndex) and bh > 1 and len(pool_index) == n_pool:
+        diffs = np.diff(pool_index.astype("int64").to_numpy())
+        pos_diffs = diffs[diffs > 0]
+        if pos_diffs.size > 0:
+            base_step = int(np.min(pos_diffs))
+            is_gap = diffs != base_step
+            if bool(np.any(is_gap)):
+                gap_cs = np.concatenate([[0], np.cumsum(is_gap.astype(np.int64))])
+                # Block [j, j + bh) spans diffs [j, j + bh - 1)
+                block_gaps = gap_cs[bh - 1 :] - gap_cs[:m]
+                contiguous = block_gaps == 0
+                if not bool(np.any(contiguous)):
+                    raise DataError(
+                        f"Reference pool has no contiguous {bh}-step trajectory without timestamp gaps."
+                    )
+                raw = np.where(contiguous, raw, 0.0)
+    return normalize_pool_weights(m, raw)
+
+
+def _trajectory_marginal_row_weights(
+    traj_weights: np.ndarray, n_pool: int, block_h: int
+) -> np.ndarray:
+    """Compute exact marginal row probability of each pool row across all ``block_h`` steps."""
+    bh = int(block_h)
+    m = len(traj_weights)
+    marg = np.zeros(int(n_pool), dtype=np.float64)
+    for h in range(bh):
+        marg[h : h + m] += traj_weights
+    return normalize_pool_weights(int(n_pool), marg / float(bh))
+
+
+def _sample_trajectory_blocks(
+    pool_df: pd.DataFrame,
+    sample_cols: Sequence[str],
+    block_h: int,
+    n_resamples: int,
+    *,
+    traj_weights: np.ndarray,
+    rng: np.random.Generator,
+) -> list[pd.DataFrame]:
+    """Sample ``n_resamples`` contiguous ``block_h``-hour trajectories from ``(pool_df, traj_weights)``."""
+    bh = int(block_h)
+    m = len(traj_weights)
+    col_list = list(sample_cols)
+    arr = pool_df[col_list].to_numpy(dtype=np.float64)
+    starts = rng.choice(m, size=int(n_resamples), replace=True, p=traj_weights)
+    return [pd.DataFrame(arr[int(s) : int(s) + bh], columns=col_list) for s in starts]
+
+
 def _run_anchor_coupled_methods(
     estimator: Any,
     df: pd.DataFrame,
@@ -1096,10 +1488,46 @@ def _run_anchor_coupled_methods(
     need_chronos: bool,
     need_tree: bool,
     seed: int,
+    pool_mode: str = "record_pointwise",
+    cv_min_rho: float = 0.0,
+    cv_shrinkage: str | float = 0.0,
+    cv_use_met_memory: bool = False,
+    cv_memory_tau_hours: float = 24.0,
+    cv_beta_mode: str = "locked",
+    batch_anchors: bool = True,
 ) -> dict[str, Any]:
     """Run anchor-coupled Chronos ICN + local tree surrogate on IDENTICAL origins, history, and pool."""
-    cols = [*met_cols, *(c for c in _CALENDAR_COLS if c in df.columns)]
-    n = len(df)
+    if pool_mode not in ("record_pointwise", "record_trajectory"):
+        raise ValueError(
+            f"pool_mode must be 'record_pointwise' or 'record_trajectory', got {pool_mode!r}"
+        )
+    if cv_beta_mode not in ("locked", "causal_online"):
+        raise ValueError(f"cv_beta_mode must be 'locked' or 'causal_online', got {cv_beta_mode!r}")
+
+    met_list = list(met_cols)
+    cal_cols = [c for c in _CALENDAR_COLS if c in df.columns]
+    chronos_cols = [*met_list, *cal_cols]
+
+    # Optionally enrich ONLY the surrogate tree & pool with pool-intrinsic causal memory features
+    # (preserving exact E[T_draw] == mu_T for both record_pointwise and record_trajectory).
+    work_df = df
+    work_pool = pool_df
+    tree_met_cols = list(met_list)
+    if need_tree and cv_use_met_memory:
+        df_aug, mem_df_cols = _augment_with_met_memory(
+            df, met_list, tau_hours=float(cv_memory_tau_hours)
+        )
+        pool_aug, mem_pool_cols = _augment_with_met_memory(
+            pool_df, met_list, tau_hours=float(cv_memory_tau_hours)
+        )
+        shared_mem = [c for c in mem_df_cols if c in set(mem_pool_cols)]
+        if shared_mem:
+            work_df = df_aug
+            work_pool = pool_aug
+            tree_met_cols = [*met_list, *shared_mem]
+    tree_cols = [*tree_met_cols, *cal_cols]
+
+    n = len(work_df)
     ctx = int(context_length)
     bh = int(block_h)
     st = int(stride)
@@ -1109,8 +1537,13 @@ def _run_anchor_coupled_methods(
         raise DataError(
             f"Series length {n} leaves no complete anchor blocks for context_length={ctx}, block_h={bh}."
         )
+    traj_w = (
+        _trajectory_block_weights(pool_weights, bh, pool_index=work_pool.index)
+        if pool_mode == "record_trajectory"
+        else None
+    )
 
-    obs_all = df[target].to_numpy(dtype=np.float64)
+    obs_all = work_df[target].to_numpy(dtype=np.float64)
     rng = np.random.default_rng(int(seed))
 
     # Accumulators per timestamp for overlapping anchors
@@ -1129,6 +1562,7 @@ def _run_anchor_coupled_methods(
     pilot_t_list: list[np.ndarray] = []
     cv_vr_list: list[float] = []
     cv_rho_list: list[float] = []
+    anchor_betas: list[float] = []
 
     # Separate per-phase compute accounting (wall-clock latency & tracemalloc peak MB)
     sampling_s = 0.0
@@ -1161,10 +1595,12 @@ def _run_anchor_coupled_methods(
     if estimator is not None:
         estimator.context_length = ctx
 
+    prepared_jobs: list[dict[str, Any]] = []
     try:
+        # Phase A: Chronological weather sampling + local tree fit & exact integration
         for a in anchors:
-            past = df.iloc[a - ctx : a]
-            future_fact = df.iloc[a : a + bh]
+            past = work_df.iloc[a - ctx : a]
+            future_fact = work_df.iloc[a : a + bh]
             hist = past[target].to_numpy(dtype=np.float32)
             fin_frac = float(np.isfinite(hist).mean()) if len(hist) else 0.0
             min_cov = (
@@ -1175,17 +1611,25 @@ def _run_anchor_coupled_methods(
             if fin_frac < min_cov:
                 continue
 
-            # Sample K weather draws from the EXACT reference pool (pool_df, pool_weights)
+            # Sample K weather draws from the EXACT reference pool (pointwise or contiguous blocks)
             t0 = time.perf_counter()
-            w_draws = _sample_pool_block(
-                pool_df, met_cols, bh, k, pool_weights=pool_weights, rng=rng
-            )
-            cf_frames: list[pd.DataFrame] = []
+            if pool_mode == "record_trajectory":
+                assert traj_w is not None
+                w_draws = _sample_trajectory_blocks(
+                    work_pool, tree_met_cols, bh, k, traj_weights=traj_w, rng=rng
+                )
+            else:
+                w_draws = _sample_pool_block(
+                    work_pool, tree_met_cols, bh, k, pool_weights=pool_weights, rng=rng
+                )
+            cf_tree_frames: list[pd.DataFrame] = []
+            cf_chronos_frames: list[pd.DataFrame] = []
             for wd in w_draws:
-                cf = future_fact[cols].copy()
-                for mcol in met_cols:
-                    cf[mcol] = wd[mcol].to_numpy()
-                cf_frames.append(cf)
+                cf_t = future_fact[tree_cols].copy()
+                for mcol in tree_met_cols:
+                    cf_t[mcol] = wd[mcol].to_numpy()
+                cf_tree_frames.append(cf_t)
+                cf_chronos_frames.append(cf_t[chronos_cols])
             sampling_s += time.perf_counter() - t0
 
             # Fit local tree surrogate strictly on the exact same pre-origin history [a-ctx, a)
@@ -1199,17 +1643,30 @@ def _run_anchor_coupled_methods(
                 y_tr = past[target].dropna()
                 if len(y_tr) >= 8:
                     tree_model = _make_tree_regressor(seed=seed)
-                    tree_model.fit(past.loc[y_tr.index, cols], y_tr)
+                    tree_model.fit(past.loc[y_tr.index, tree_cols], y_tr)
                     tree_fits += 1
-                    mu_t = exact_surrogate_expectation(
-                        tree_model,
-                        future_fact[cols],
-                        pool_df,
-                        met_cols,
-                        feature_cols=cols,
-                        pool_weights=pool_weights,
+                    if pool_mode == "record_trajectory":
+                        assert traj_w is not None
+                        mu_t = exact_trajectory_surrogate_expectation(
+                            tree_model,
+                            future_fact[tree_cols],
+                            work_pool,
+                            tree_met_cols,
+                            feature_cols=tree_cols,
+                            traj_weights=traj_w,
+                        )
+                    else:
+                        mu_t = exact_surrogate_expectation(
+                            tree_model,
+                            future_fact[tree_cols],
+                            work_pool,
+                            tree_met_cols,
+                            feature_cols=tree_cols,
+                            pool_weights=pool_weights,
+                        )
+                    t_fact = np.asarray(
+                        tree_model.predict(future_fact[tree_cols]), dtype=np.float64
                     )
-                    t_fact = np.asarray(tree_model.predict(future_fact[cols]), dtype=np.float64)
                     tree_exact_s += time.perf_counter() - t0
                     tree_peak_mb = max(tree_peak_mb, _peak_mb())
 
@@ -1218,8 +1675,8 @@ def _run_anchor_coupled_methods(
                         t1 = time.perf_counter()
                         t_draws = np.stack(
                             [
-                                np.asarray(tree_model.predict(cf[cols]), dtype=np.float64)
-                                for cf in cf_frames
+                                np.asarray(tree_model.predict(cf[tree_cols]), dtype=np.float64)
+                                for cf in cf_tree_frames
                             ],
                             axis=0,
                         )
@@ -1233,28 +1690,64 @@ def _run_anchor_coupled_methods(
                     tree_exact_s += time.perf_counter() - t0
                     tree_peak_mb = max(tree_peak_mb, _peak_mb())
 
-            c_draws = np.zeros((k, bh), dtype=np.float64)
-            c_fact = np.zeros(bh, dtype=np.float64)
-            if need_chronos:
-                assert estimator is not None
+            prepared_jobs.append(
+                {
+                    "a": a,
+                    "hist": hist,
+                    "past_chronos": past[chronos_cols],
+                    "future_chronos": future_fact[chronos_cols],
+                    "cf_chronos": cf_chronos_frames,
+                    "t_draws": t_draws,
+                    "mu_t": mu_t,
+                    "t_fact": t_fact,
+                }
+            )
+
+        # Phase B: Same-horizon cross-anchor batched Chronos forward passes (cross_learning=False strictly)
+        c_fact_list: list[np.ndarray] = []
+        c_draws_list: list[np.ndarray] = []
+        if need_chronos and prepared_jobs:
+            assert estimator is not None
+            items_per_anchor = 1 + k
+            est_bs = max(items_per_anchor, int(getattr(estimator, "batch_size", 32)))
+            anchors_per_chunk = max(1, est_bs // items_per_anchor) if batch_anchors else 1
+            q_levels = np.asarray(estimator.quantile_levels, dtype=np.float64)
+
+            for chunk_start in range(0, len(prepared_jobs), anchors_per_chunk):
+                chunk = prepared_jobs[chunk_start : chunk_start + anchors_per_chunk]
+                flat_items = [
+                    item
+                    for job in chunk
+                    for item in (
+                        (job["hist"], job["past_chronos"], job["future_chronos"]),
+                        *((job["hist"], job["past_chronos"], cf) for cf in job["cf_chronos"]),
+                    )
+                ]
                 _reset_tm()
                 t0 = time.perf_counter()
-                # Single batched call for factual + K resampled counterfactual blocks
-                batch_items = [(hist, past, future_fact[cols])] + [
-                    (hist, past, cf[cols]) for cf in cf_frames
-                ]
-                q_blocks = estimator._forecast_blocks(batch_items, cols, bh, cross_learning=False)
-                chronos_calls += len(batch_items)
-                means = quantile_grid_mean(
-                    np.asarray(q_blocks, dtype=np.float64),
-                    np.asarray(estimator.quantile_levels, dtype=np.float64),
+                q_blocks = estimator._forecast_blocks(
+                    flat_items, chronos_cols, bh, cross_learning=False
                 )
-                c_fact = means[0]
-                c_draws = means[1:]
+                chronos_calls += len(flat_items)
+                means = quantile_grid_mean(np.asarray(q_blocks, dtype=np.float64), q_levels)
                 chronos_s += time.perf_counter() - t0
                 chronos_peak_mb = max(chronos_peak_mb, _peak_mb())
 
+                for j_idx in range(len(chunk)):
+                    base_pos = j_idx * items_per_anchor
+                    c_fact_list.append(means[base_pos])
+                    c_draws_list.append(means[base_pos + 1 : base_pos + items_per_anchor])
+
+        # Phase C: Strict chronological accumulation (causal_online beta uses strictly prior anchors)
+        for idx_j, job in enumerate(prepared_jobs):
+            a = int(job["a"])
+            t_draws = job["t_draws"]
+            mu_t = job["mu_t"]
+            t_fact = job["t_fact"]
+
             if need_chronos:
+                c_fact = c_fact_list[idx_j]
+                c_draws = c_draws_list[idx_j]
                 mc_mean = c_draws.mean(axis=0)
                 sums["icn_level"][a : a + bh] += mc_mean
                 sums["icn_factual"][a : a + bh] += c_fact
@@ -1263,8 +1756,22 @@ def _run_anchor_coupled_methods(
 
                 if need_tree:
                     t1 = time.perf_counter()
+                    if cv_beta_mode == "causal_online":
+                        if len(pilot_c_list) < 2:
+                            beta_eff = 0.0
+                        else:
+                            beta_eff = estimate_control_variate_beta(
+                                np.stack(pilot_c_list, axis=0),
+                                np.stack(pilot_t_list, axis=0),
+                                min_rho=cv_min_rho,
+                                shrinkage=cv_shrinkage,
+                                beta_bounds=(-2.0, 2.0),
+                            )
+                    else:
+                        beta_eff = float(cv_beta)
+                    anchor_betas.append(beta_eff)
                     cv_est = apply_control_variate_mean(
-                        c_draws, t_draws, mu_t, beta=cv_beta, quantity=CONTROL_VARIATE_QUANTITY
+                        c_draws, t_draws, mu_t, beta=beta_eff, quantity=CONTROL_VARIATE_QUANTITY
                     )
                     cv_overhead_s += time.perf_counter() - t1
                     sums["icn_cv"][a : a + bh] += cv_est.cv_mean
@@ -1273,6 +1780,7 @@ def _run_anchor_coupled_methods(
                     cv_vr_list.append(cv_est.variance_reduction_pct)
                     if np.isfinite(cv_est.rho):
                         cv_rho_list.append(cv_est.rho)
+                    # Record AFTER scoring anchor a so causal_online never peeks at anchor a
                     pilot_c_list.append(c_draws)
                     pilot_t_list.append(t_draws)
 
@@ -1295,7 +1803,7 @@ def _run_anchor_coupled_methods(
     def _avg(arr: np.ndarray) -> pd.Series:
         out = np.full(n, np.nan, dtype=np.float64)
         out[valid] = arr[valid] / counts[valid]
-        return pd.Series(out, index=df.index)
+        return pd.Series(out, index=work_df.index)
 
     icn_level = _avg(sums["icn_level"])
     icn_factual = _avg(sums["icn_factual"])
@@ -1311,7 +1819,7 @@ def _run_anchor_coupled_methods(
             icn_factual.to_numpy()[valid],
             paired_mode,
         )
-    icn_paired = pd.Series(icn_paired_arr, index=df.index)
+    icn_paired = pd.Series(icn_paired_arr, index=work_df.index)
 
     mc_se_series = np.full(n, np.nan, dtype=np.float64)
     cv_se_series = np.full(n, np.nan, dtype=np.float64)
@@ -1326,11 +1834,12 @@ def _run_anchor_coupled_methods(
         "icn_control_variate": icn_cv,
         "tree_exact_integration": tree_exact,
         "tree_factual": tree_factual,
-        "hour_contrib": pd.Series(counts, index=df.index, dtype=int),
-        "mc_se": pd.Series(mc_se_series, index=df.index),
-        "cv_se": pd.Series(cv_se_series, index=df.index),
+        "hour_contrib": pd.Series(counts, index=work_df.index, dtype=int),
+        "mc_se": pd.Series(mc_se_series, index=work_df.index),
+        "cv_se": pd.Series(cv_se_series, index=work_df.index),
         "cv_variance_reduction_pct": float(np.mean(cv_vr_list)) if cv_vr_list else float("nan"),
         "cv_rho": float(np.mean(cv_rho_list)) if cv_rho_list else float("nan"),
+        "cv_anchor_betas": anchor_betas,
         "pilot_c": np.stack(pilot_c_list, axis=0) if pilot_c_list else np.empty((0, k, bh)),
         "pilot_t": np.stack(pilot_t_list, axis=0) if pilot_t_list else np.empty((0, k, bh)),
         "n_anchors_used": int(n_anchors_used),
@@ -1489,6 +1998,12 @@ def select_experiment_config(
     context_length: int = 168,
     n_resamples: int = 8,
     debias_method: str = "ridge",
+    pool_mode: str = "record_pointwise",
+    cv_min_rho: float = 0.0,
+    cv_shrinkage: str | float = 0.0,
+    cv_use_met_memory: bool = False,
+    cv_memory_tau_hours: float = 24.0,
+    cv_beta_mode: str = "locked",
     beta_bounds: tuple[float, float] = (-2.0, 2.0),
     reference_pool: pd.DataFrame | None = None,
     pool_weights: Sequence[float] | np.ndarray | None = None,
@@ -1522,6 +2037,17 @@ def select_experiment_config(
             raise ValueError(
                 f"window_candidates require positive (block_h, stride), got {(bh, st)!r}"
             )
+    if pool_mode not in ("record_pointwise", "record_trajectory"):
+        raise ValueError(
+            f"pool_mode must be 'record_pointwise' or 'record_trajectory', got {pool_mode!r}"
+        )
+    if cv_beta_mode not in ("locked", "causal_online"):
+        raise ValueError(f"cv_beta_mode must be 'locked' or 'causal_online', got {cv_beta_mode!r}")
+    if not np.isfinite(float(cv_min_rho)) or not (0.0 <= float(cv_min_rho) <= 1.0):
+        raise ValueError(f"cv_min_rho must lie in [0, 1], got {cv_min_rho!r}")
+    _validate_shrinkage(cv_shrinkage)
+    if not np.isfinite(float(cv_memory_tau_hours)) or float(cv_memory_tau_hours) <= 0.0:
+        raise ValueError(f"cv_memory_tau_hours must be finite and > 0, got {cv_memory_tau_hours!r}")
 
     cand_rows: list[dict[str, Any]] = []
     for bh, st in win_list:
@@ -1550,6 +2076,12 @@ def select_experiment_config(
                 need_chronos=True,
                 need_tree=True,
                 seed=int(seed),
+                pool_mode=pool_mode,
+                cv_min_rho=cv_min_rho,
+                cv_shrinkage=cv_shrinkage,
+                cv_use_met_memory=cv_use_met_memory,
+                cv_memory_tau_hours=cv_memory_tau_hours,
+                cv_beta_mode="locked",
             )
             if coupled["pilot_c"].size > 0:
                 pilot_c_all.append(coupled["pilot_c"])
@@ -1589,7 +2121,13 @@ def select_experiment_config(
         if pilot_c_all:
             c_cat = np.concatenate(pilot_c_all, axis=0)
             t_cat = np.concatenate(pilot_t_all, axis=0)
-            beta_hat = estimate_control_variate_beta(c_cat, t_cat, beta_bounds=beta_bounds)
+            beta_hat = estimate_control_variate_beta(
+                c_cat,
+                t_cat,
+                min_rho=cv_min_rho,
+                shrinkage=cv_shrinkage,
+                beta_bounds=beta_bounds,
+            )
         else:
             beta_hat = 0.0
 
@@ -1630,12 +2168,18 @@ def select_experiment_config(
         debias_method=str(debias_method),
         context_length=int(context_length),
         n_resamples=int(n_resamples),
+        pool_mode=str(pool_mode),
         selection_objective="nrmse_plus_weather_r2_plus_event_absorption",
         selection_provenance={
             "pilot_names": sorted(pilots.keys()),
             "n_candidates": int(len(table)),
             "best_selection_loss": float(best["selection_loss"]),
         },
+        cv_min_rho=float(cv_min_rho),
+        cv_shrinkage=cv_shrinkage,
+        cv_use_met_memory=bool(cv_use_met_memory),
+        cv_memory_tau_hours=float(cv_memory_tau_hours),
+        cv_beta_mode=str(cv_beta_mode),
     )
     return locked, table
 
@@ -1880,6 +2424,15 @@ def run_unified_icn_experiment(
         df_idx, met = _benchmark_indexed_frame(bm)
         raw_pool = reference_pool if reference_pool is not None else df_idx
         pool_df, p_w = _prepare_weighted_pool(raw_pool, met, pool_weights)
+        p_w_marginal = (
+            _trajectory_marginal_row_weights(
+                _trajectory_block_weights(p_w, cfg.block_h, pool_index=pool_df.index),
+                len(pool_df),
+                cfg.block_h,
+            )
+            if cfg.pool_mode == "record_trajectory"
+            else p_w
+        )
         series_map: dict[str, pd.Series] = {}
         method_meta: dict[str, dict[str, Any]] = {}
 
@@ -1904,6 +2457,12 @@ def run_unified_icn_experiment(
                     need_chronos=need_chronos,
                     need_tree=need_tree,
                     seed=int(seed),
+                    pool_mode=cfg.pool_mode,
+                    cv_min_rho=cfg.cv_min_rho,
+                    cv_shrinkage=cfg.cv_shrinkage,
+                    cv_use_met_memory=cfg.cv_use_met_memory,
+                    cv_memory_tau_hours=cfg.cv_memory_tau_hours,
+                    cv_beta_mode=cfg.cv_beta_mode,
                 )
             phase_res = dict(coupled["phase_resources"])
 
@@ -1975,7 +2534,7 @@ def run_unified_icn_experiment(
                     df_idx[met],
                     met_cols=met,
                     pool=pool_df,
-                    pool_weights=p_w,
+                    pool_weights=p_w_marginal,
                     method=cfg.debias_method,
                     n_splits=deb_splits,
                     min_rc_score=0.05,
@@ -2000,7 +2559,7 @@ def run_unified_icn_experiment(
                 # Build DML input on the exact same covariates & weighted reference pool
                 dml_df = bm.df.copy()
                 pool_dml = _systematic_weighted_pool(
-                    pool_df, p_w, start_date=pd.Timestamp(bm.df["date"].iloc[0])
+                    pool_df, p_w_marginal, start_date=pd.Timestamp(bm.df["date"].iloc[0])
                 )
                 # Fast deterministic lightgbm/sklearn backend for DML
                 dml_backend = "lightgbm"
