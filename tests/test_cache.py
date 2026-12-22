@@ -449,3 +449,56 @@ def test_dataframe_hash_is_still_stable_and_column_subset_aware(synthetic_aq):
     df = synthetic_aq.copy()
     assert dataframe_hash(df) == dataframe_hash(df.copy())
     assert dataframe_hash(df, cols=["t2m"]) != dataframe_hash(df, cols=["t2m", "blh"])
+
+
+def _knn_frame(seed: int = 0, n: int = 720) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2024-01-01", periods=n, freq="h")
+    df = pd.DataFrame(
+        {
+            "date": idx,
+            "ws": rng.gamma(2.0, 2.0, n) + np.sin(2 * np.pi * idx.hour / 24),
+            "hour": idx.hour.astype(float),
+            "aux": rng.normal(size=n),
+        }
+    )
+    df["value"] = 20.0 - 2.0 * df["ws"] + 0.3 * df["hour"] + rng.normal(0, 1, n)
+    return df
+
+
+def _knn_model(df: pd.DataFrame):
+    import lightgbm as lgb
+
+    return lgb.LGBMRegressor(n_estimators=30, verbose=-1, n_jobs=1).fit(
+        df[["ws", "hour"]], df["value"]
+    )
+
+
+def test_cache_key_covers_the_columns_nearest_neighbours_match_on(tmp_path):
+    """Other matching columns, or other values in them, are another result, not a cache hit."""
+    df = _knn_frame()
+    model = _knn_model(df)
+    kw = dict(
+        covariates=["ws", "hour"],
+        variables_resample=["ws"],
+        conditional_k=20,
+        n_cores=1,
+        verbose=False,
+    )
+
+    def run(frame, cols, **extra):
+        return normalise(frame, model, conditional_cols=cols, **kw, **extra)["normalised"]
+
+    by_hour = run(df, ["hour"], cache=tmp_path)
+    by_aux = run(df, ["aux"], cache=tmp_path)
+    assert not np.allclose(by_hour, by_aux)
+    pd.testing.assert_series_equal(by_aux, run(df, ["aux"]))
+
+    moved = df.assign(aux=np.random.default_rng(9).normal(size=len(df)))
+    pd.testing.assert_series_equal(run(moved, ["aux"], cache=tmp_path), run(moved, ["aux"]))
+
+    # the same column read from a separate pool
+    pools = [df.assign(aux=np.random.default_rng(s).normal(size=len(df))) for s in (1, 2)]
+    cached = [run(df, ["aux"], cache=tmp_path, resample_df=p) for p in pools]
+    assert not np.allclose(cached[0], cached[1])
+    pd.testing.assert_series_equal(cached[1], run(df, ["aux"], resample_df=pools[1]))

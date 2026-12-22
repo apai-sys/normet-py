@@ -487,6 +487,26 @@ def _standardize_for_knn(
     )
 
 
+def _spread_knn_ties(z_df: np.ndarray, z_pool: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Make equidistant pool rows equally likely to be a query's neighbours.
+
+    Matching on a discrete column (hour, month, weekday) leaves far more than ``k`` pool rows at
+    the same distance. An index-ordered search then returns the first ``k`` of them for every
+    query, which in a time-sorted pool is the start of the record. Two extra coordinates place
+    each row at a random point of a circle too small to reorder distinct distances, so each query
+    takes its tied neighbours from its own arc. A pool without repeated rows is left as it is.
+    """
+    if len(z_pool) == 0 or len(np.unique(z_pool, axis=0)) == len(z_pool):
+        return z_df, z_pool
+    rng = np.random.default_rng(0)
+
+    def _with_circle(z: np.ndarray) -> np.ndarray:
+        angle = rng.uniform(0.0, 2.0 * np.pi, size=len(z))
+        return np.column_stack([z, 1e-6 * np.cos(angle), 1e-6 * np.sin(angle)])
+
+    return _with_circle(z_df), _with_circle(z_pool)
+
+
 def _build_knn_indices(
     df: pd.DataFrame,
     pool: pd.DataFrame,
@@ -513,7 +533,7 @@ def _build_knn_indices(
     valid_pool_idx = (
         np.flatnonzero(pool_valid) if np.any(pool_valid) else np.arange(n_pool, dtype=np.int64)
     )
-    z_df, z_pool = _standardize_for_knn(df, pool, cols)
+    z_df, z_pool = _spread_knn_ties(*_standardize_for_knn(df, pool, cols))
 
     if df_strata is not None and pool_strata is not None:
         width = min(k_target, len(valid_pool_idx))

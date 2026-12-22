@@ -256,19 +256,34 @@ def normalise(
         else _cfg.resample_df
     )
     derived_strata_cols = {"date"} if {"month", "season"} & set(strat_cols) else set()
+    # Nearest-neighbour matching reads its conditioning columns from `df` and from every pool,
+    # whether or not they are covariates or resampled.
+    explicit_knn_cols: list[str] = []
+    if _cfg.conditional_k is not None and _cfg.conditional_cols is not None:
+        explicit_knn_cols = (
+            [_cfg.conditional_cols]
+            if isinstance(_cfg.conditional_cols, str)
+            else [str(c) for c in _cfg.conditional_cols]
+        )
+    knn_cols = (
+        set(_cfg.covariates) | set(explicit_knn_cols) if _cfg.conditional_k is not None else set()
+    )
     resample_key_cols = sorted(
         c
         for c in set(_cfg.variables_resample or key_cols)
         | set(_cfg.conditional_on or {})
         | set(strat_cols)
         | derived_strata_cols
+        | knn_cols
         if c in resample_pool.columns
     )
     pool_key_cols = (
         set(_cfg.covariates)
         | set(_cfg.variables_resample or ())
+        | set(_cfg.conditional_on or {})
         | set(strat_cols)
         | derived_strata_cols
+        | knn_cols
     )
     pool_keys = [
         (str(name), dataframe_hash(pool[sorted(c for c in pool.columns if c in pool_key_cols)]))
@@ -298,7 +313,27 @@ def normalise(
         dependency_versions(),
         *([pool_keys] if pool_keys else []),
         *([list(strat_cols), strata_key] if strat_cols else []),
-        *([("conditional_k", int(_cfg.conditional_k))] if _cfg.conditional_k is not None else []),
+        *(
+            [
+                (
+                    "conditional_k",
+                    int(_cfg.conditional_k),
+                    "random-ties",
+                    list(explicit_knn_cols),
+                    dataframe_hash(
+                        df_dated_key[
+                            [
+                                c
+                                for c in dict.fromkeys(explicit_knn_cols)
+                                if c in df_dated_key.columns
+                            ]
+                        ]
+                    ),
+                )
+            ]
+            if _cfg.conditional_k is not None
+            else []
+        ),
         sorted(_cfg.covariates),
         sorted(_cfg.variables_resample) if _cfg.variables_resample is not None else None,
         _cfg.n_samples,
