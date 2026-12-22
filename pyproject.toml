@@ -47,6 +47,7 @@ dependencies = [
     "scipy>=1.10",
     "scikit-learn>=1.1",
     "joblib>=1.2",
+    "filelock>=3.12",
     "matplotlib>=3.6",
     # tomllib, which normet.agent.plugin uses to read Codex's TOML config, is 3.11+.
     "tomli>=2.0; python_version < '3.11'"

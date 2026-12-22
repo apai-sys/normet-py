@@ -304,6 +304,7 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "exceedance_stats",
         "impute_values",
         "load_run",
+        "inspect_run",
         "make_memory",
         "make_run",
         "model_feature_names",

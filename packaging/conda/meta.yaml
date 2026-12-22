@@ -32,6 +32,7 @@ requirements:
     - scipy >=1.10
     - scikit-learn >=1.1
     - joblib >=1.2
+    - filelock >=3.12
     - matplotlib-base >=3.6
 
 test:

@@ -397,8 +397,7 @@ def _df_markdown(df: pd.DataFrame, *, max_rows: int = 12) -> str:
     is_dt = isinstance(formatted.index, pd.DatetimeIndex)
     header = (["date"] + cols) if is_dt else cols
     rows = [
-        ([str(idx)] if is_dt else []) + [str(v) for v in row]
-        for idx, row in formatted.iterrows()
+        ([str(idx)] if is_dt else []) + [str(v) for v in row] for idx, row in formatted.iterrows()
     ]
     return "\n".join(
         ["| " + " | ".join(header) + " |", "| " + " | ".join(["---"] * len(header)) + " |"]
