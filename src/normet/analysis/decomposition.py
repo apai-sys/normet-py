@@ -22,7 +22,7 @@ from ..foundation.estimator import is_chronos_backend, resolve_n_samples
 from ..model.predict import ml_predict
 from ..model.train import build_model, train_model  # noqa: F401
 from ..utils import progress
-from ..utils.features import extract_features
+from ..utils.features import extract_features, model_feature_names  # noqa: F401
 from ..utils.logging import get_logger
 from ..utils.prepare import log1p_target, process_date
 from ._decompose_adapters import (  # noqa: F401

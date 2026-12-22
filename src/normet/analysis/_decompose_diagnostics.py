@@ -309,11 +309,27 @@ def decom_met_treeshap(
     if "date" not in work.columns or target not in work.columns:
         raise DataError(f"`df` must contain 'date' and target column {target!r}.")
     work = work.loc[work["date"].notna()].sort_values("date").reset_index(drop=True)
+    _dmod = sys.modules.get("normet.analysis.decomposition")
+    _model_feature_names = (
+        getattr(_dmod, "model_feature_names", model_feature_names)
+        if _dmod is not None
+        else model_feature_names
+    )
+    _extract_features = (
+        getattr(_dmod, "extract_features", extract_features)
+        if _dmod is not None
+        else extract_features
+    )
+    _predict_contrib = (
+        getattr(_dmod, "_predict_tree_contrib", _predict_tree_contrib)
+        if _dmod is not None
+        else _predict_tree_contrib
+    )
     try:
-        feat_names = [str(c) for c in model_feature_names(model)]
+        feat_names = [str(c) for c in _model_feature_names(model)]
     except Exception:
         try:
-            feat_names = [str(c) for c in extract_features(model)]
+            feat_names = [str(c) for c in _extract_features(model)]
         except Exception as exc:
             raise ModelError("Could not extract feature names from `model` for TreeSHAP.") from exc
     work = _ensure_time_vars(work, feat_names, False)
@@ -322,7 +338,7 @@ def decom_met_treeshap(
 
     obs_raw = pd.to_numeric(work[target], errors="coerce").to_numpy(dtype=float)
     obs_conc = np.maximum(np.expm1(obs_raw), 0.0) if log_transform else obs_raw
-    arr = _predict_tree_contrib(model, work[feat_names], feat_names, _effective_cores(n_cores))
+    arr = _predict_contrib(model, work[feat_names], feat_names, _effective_cores(n_cores))
     shap_by_feat = {f: arr[:, i] for i, f in enumerate(feat_names)}
     emi_raw = arr[:, -1].copy() + sum(
         (shap_by_feat[t] for t in feat_names if _is_time_feature(t)), np.zeros(len(work))

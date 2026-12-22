@@ -1,6 +1,7 @@
 """Unified paired event-recovery and mean-only control-variates research framework (PR 3).
 
 Provides:
+
 * Strict **mean-only** control-variate variance reduction over an explicit finite
   reference weather pool ``(w_pool, pool_weights)`` using exact tree integration
   (Rust ``exact_tree_normalise`` when available, with exact NumPy fallback).
@@ -172,6 +173,7 @@ def estimate_control_variate_beta(
     weather covariance.
 
     Optional conservative regularization:
+
     * ``min_rho``: if pooled within-origin correlation ``|rho| < min_rho``, gate
       ``beta`` to ``0.0`` (safe unbiased fallback to plain Monte Carlo).
     * ``shrinkage``: either ``'eb'`` (empirical-Bayes reliability shrinkage using

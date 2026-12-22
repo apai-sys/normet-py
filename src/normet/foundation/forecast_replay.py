@@ -234,11 +234,13 @@ class VintageForecastTable:
     """Release-time-aware weather forecast table enforcing ``available_time <= origin``.
 
     Required columns:
+
     * ``issue_time``: NWP cycle initialization / issue timestamp.
     * ``available_time``: Actual arrival / availability timestamp (must be ``>= issue_time``).
     * ``valid_time``: Target valid timestamp (must be ``>= issue_time``).
 
     Optional standard columns:
+
     * ``lead_hours``: Forecast lead time in hours ``(valid_time - issue_time) / 1h``.
       Validated against ``valid_time - issue_time`` when present; computed if omitted.
     * ``member``: Ensemble member identifier (defaults to ``"det"``).
@@ -1466,6 +1468,7 @@ def evaluate_aggregate_forecast(
     """Run PR 2 aggregate forecast acceptance benchmark with common-sample alignment.
 
     Supports:
+
     * Multiple available-history horizons (e.g. ``(7, 14, 30, 90, 365)`` days)
       evaluated on identical common valid origins.
     * Three split protocols: ``"rolling"``, ``"leave_site_out"``, and
