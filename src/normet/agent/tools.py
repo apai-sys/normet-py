@@ -419,6 +419,9 @@ class Tools:
         surprise_tau: float | None = None,
         save_bank: bool = False,
         bank_path: str | None = None,
+        placebo_audit: bool = False,
+        placebo_mode: str | None = None,
+        placebo_horizon: int | None = None,
         seed: int | None = None,
         model_path: str | None = None,
         label: str = "",
@@ -440,6 +443,16 @@ class Tools:
             raise ValueError(
                 "surprise_tau / save_bank / bank_path / direction / gap_h / resample_data need method='icn'"
             )
+        placebo_req = bool(placebo_audit or placebo_mode is not None or placebo_horizon is not None)
+        if placebo_req and (
+            method != "icn" or task_mode != "pre_intervention_frozen" or not freeze_at
+        ):
+            raise ValueError(
+                "placebo_audit/placebo_mode/placebo_horizon require "
+                "method='icn', task_mode='pre_intervention_frozen', and freeze_at"
+            )
+        if placebo_req and bank_path:
+            raise ValueError("placebo_audit cannot be combined with bank_path")
         if save_bank and bank_path:
             raise ValueError("save_bank and bank_path are mutually exclusive")
         mcfg: dict[str, Any] = {
@@ -479,7 +492,11 @@ class Tools:
             data=data,
             example=example,
             label=label,
-            flags=((log_transform, "--log-transform"), (include_factual, "--include-factual")),
+            flags=(
+                (log_transform, "--log-transform"),
+                (include_factual, "--include-factual"),
+                (placebo_req, "--placebo-audit"),
+            ),
             tail=tail,
             target=target,
             met_vars=met_vars,
@@ -494,6 +511,8 @@ class Tools:
             context_length=context_length,
             prediction_length=prediction_length,
             surprise_tau=surprise_tau,
+            placebo_mode=placebo_mode,
+            placebo_horizon=placebo_horizon,
             seed=seed,
             model_path=self.path(model_path) if model_path is not None else None,
         )

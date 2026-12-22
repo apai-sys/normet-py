@@ -505,9 +505,14 @@ on `normet backtest`) and tag the meteorological provenance with
 For policy evaluation and research benchmarking, `normet.foundation` provides a
 two-stage **select → lock → holdout** protocol and explicit guardrails:
 
-- **Pre-intervention freeze invariance**: `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)`
+- **Pre-intervention freeze invariance & placebo falsification**: `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)`
   freezes all target history at `freeze_at`, verifiable bit-for-bit with
-  `nm.verify_pre_intervention_freeze_invariance(...)`.
+  `nm.verify_pre_intervention_freeze_invariance(...)`. Pair with
+  `nm.run_pre_intervention_placebo_audit(...)` and
+  `nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode pre_intervention_frozen --freeze-at ... --placebo-audit`)
+  for rolling pre-intervention placebo falsification, Newey-West HAC / moving-block
+  bootstrap / finite-sample conformal policy intervals, and SHA-256-provenanced
+  JSON/Markdown falsification certificates.
 - **Mean-only control variates**: `nm.apply_control_variate_mean`,
   `nm.exact_surrogate_expectation` (using Safe-Rust exact tree integration when
   available), and `nm.estimate_control_variate_beta` reduce ICN weather-resampling

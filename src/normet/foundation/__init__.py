@@ -104,6 +104,12 @@ from .operators import (
     detect_chronos_events,
     select_donors_by_embedding,
 )
+from .policy_audit import (
+    PlaceboAuditResult,
+    PolicyEffectSummary,
+    frozen_policy_effect_interval,
+    run_pre_intervention_placebo_audit,
+)
 from .run_spec import (
     CHRONOS_ESTIMATES,
     CHRONOS_LEGACY_SPECS,
@@ -214,4 +220,8 @@ __all__ = [
     "normalise_in_context",
     "normalise_in_context_multivariate",
     "normalise_in_context_multisite",
+    "PlaceboAuditResult",
+    "PolicyEffectSummary",
+    "frozen_policy_effect_interval",
+    "run_pre_intervention_placebo_audit",
 ]
