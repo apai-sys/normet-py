@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import warnings
 from collections.abc import Sequence
 from typing import Any
 
@@ -477,6 +478,16 @@ def detect_chronos_events(
         aci_gamma=aci_gamma,
         aci_window=aci_window,
     )
+    q_levels = np.asarray(_resolve_cal_and_base(estimator, None)[0].quantile_levels, dtype=float)
+    floor = 2.0 * min(float(q_levels[0]), 1.0 - float(q_levels[-1]))
+    if float(alpha) < floor * (1.0 - 1e-9):
+        # Beyond the outermost quantile the tail probability is only known to be below `floor`.
+        warnings.warn(
+            f"alpha={float(alpha):g} is finer than the checkpoint's outermost quantiles resolve: "
+            f"about {floor:.2g} of ordinary hours will be flagged, not {float(alpha):g}.",
+            UserWarning,
+            stacklevel=2,
+        )
     tp, pit, surp = (
         scores["tail_p"].to_numpy(dtype=float),
         scores["pit"].to_numpy(dtype=float),

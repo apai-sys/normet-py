@@ -201,10 +201,22 @@ class IrregularIndexError(ValueError):
 
 
 def to_regular_index(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
-    """Reindex onto a gap-free grid, leaving missing rows as NaN."""
+    """Reindex onto a gap-free grid, leaving missing rows as NaN.
+
+    The grid starts at the first timestamp. Rows whose stamps fall between its
+    points are dropped, with a warning that counts them.
+    """
     if not isinstance(df.index, pd.DatetimeIndex):
         raise TypeError("to_regular_index requires a DatetimeIndex")
     out = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq=freq))
+    n_off = int((~df.index.isin(out.index) & ~pd.isna(df.index)).sum())
+    if n_off:
+        warnings.warn(
+            f"{n_off} of {len(df)} rows are not on the {freq!r} grid that starts at "
+            f"{df.index.min()} and were dropped; round or resample the timestamps first.",
+            UserWarning,
+            stacklevel=2,
+        )
     out.index.name = df.index.name
     return out
 
