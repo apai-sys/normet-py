@@ -117,15 +117,23 @@ def did_baseline(
     cutoff_date: str | None = None,
     donors: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Parallel-trends Difference-in-Differences baseline with uniform donor weights."""
+    """Parallel-trends Difference-in-Differences baseline with uniform donor weights.
+
+    The donors' common path is their time effect net of each donor's own level, so a donor
+    missing on some days does not move it by the difference between site levels. With every
+    donor observed it is their mean, and the estimate is the usual one.
+    """
     _, panel, donors, cutoff_ts = _parse_and_pivot(
         df, date_col, unit_col, outcome_col, treated_unit, cutoff_date, donors
     )
     assert treated_unit is not None
-    pre = panel[panel.index < cutoff_ts]
-    syn = float(np.nanmean(pre[treated_unit].to_numpy(dtype=float))) + (
-        panel[donors].mean(axis=1) - float(np.nanmean(pre[donors].to_numpy()))
-    )
+    D = panel[donors].to_numpy(dtype=float)
+    M = np.isfinite(D)
+    _, common, _ = _solve_masked_2fe(D, M, with_unit_fe=True, with_time_fe=True, max_sweeps=1000)
+    common = np.where(M.any(axis=1), common, np.nan)
+    y = panel[treated_unit].to_numpy(dtype=float)
+    pre_mask = np.asarray(panel.index < cutoff_ts)
+    syn = common + float(np.nanmean((y - common)[pre_mask]))
     return {
         "synthetic": _build_synthetic_df(panel.index, panel[treated_unit], syn),
         "weights": pd.Series(1.0 / len(donors), index=donors, name="weight"),

@@ -255,3 +255,35 @@ def test_lowrank_fe_fit_finds_the_rank_and_fills_missing_cells():
     assert rank_m == 2  # the column-mean fill alone suggests 3
     # a fill by the column's observed mean misses by 1.1
     assert np.sqrt(np.mean((filled[180:, -1] - signal[180:, -1]) ** 2)) < 0.2
+
+
+def test_did_is_not_moved_by_the_level_of_a_donor_that_goes_missing():
+    """A 60-unit donor absent for part of the post period used to shift the ATT by several units."""
+    rng = np.random.default_rng(0)
+    dates = pd.date_range("2024-01-01", periods=120, freq="D")
+    common = np.cumsum(rng.normal(0, 0.3, len(dates)))
+    levels = {"T": 30.0, "A": 10.0, "B": 20.0, "C": 60.0}
+    panel = pd.concat(
+        [
+            pd.DataFrame(
+                {"date": dates, "code": u, "poll": lv + common + rng.normal(0, 0.2, len(dates))}
+            )
+            for u, lv in levels.items()
+        ],
+        ignore_index=True,
+    )
+    gap = (panel["code"] == "C") & panel["date"].between(dates[90], dates[104])
+    kw = dict(treated_unit="T", cutoff_date=str(dates[80].date()))
+
+    full = did_baseline(panel, **kw)["synthetic"]
+    gappy = did_baseline(panel.assign(poll=panel["poll"].mask(gap)), **kw)["synthetic"]
+    for out in (full, gappy):
+        post = out["effect"][out.index >= dates[80]]
+        assert post.notna().all() and abs(post.mean()) < 0.1 and post.abs().max() < 1.5
+
+    # with every donor observed it is still the textbook estimate
+    wide = panel.pivot(index="date", columns="code", values="poll")
+    pre = wide.index < dates[80]
+    donor_mean = wide[["A", "B", "C"]].mean(axis=1)
+    expected = wide["T"][pre].mean() + donor_mean - donor_mean[pre].mean()
+    np.testing.assert_allclose(full["synthetic"].to_numpy(), expected.to_numpy(), atol=1e-9)
