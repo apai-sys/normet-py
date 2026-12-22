@@ -26,6 +26,7 @@ from normet.foundation import (
     is_posthoc_weather,
     normalize_weather_source,
 )
+from normet.foundation.calibration import CalibratedEstimator
 
 LEVELS = np.asarray([0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95], dtype=float)
 
@@ -1071,3 +1072,33 @@ def test_replay_imports_without_the_unix_resource_module(monkeypatch) -> None:
     with module.measure_resources() as stats:
         pass
     assert np.isnan(stats["peak_rss_mb"]) and stats["latency_s"] >= 0.0
+
+
+def test_ensemble_calibration_is_applied_to_the_pooled_law_as_in_the_backtest() -> None:
+    """Rescaling each member before pooling left the live band wider than the one validated."""
+    df = _make_synthetic_aq_frame(24 * 30, noise_sd=6.0)
+    vintage = _make_operational_vintage(df, members=("m0", "m1", "m2", "m3"), issue_step_hours=12)
+    vintage["ws"] += vintage["member"].map({"m0": -0.6, "m1": -0.2, "m2": 0.2, "m3": 0.6})
+    est = _attach_pipe(_MockChronos3AggPipe(spread=1.0))
+    covs = ["ws", "hour_sin"]
+    kw = dict(covariates=covs, horizon=24, stride=24, target_aggregation="max", vintage_df=vintage)
+    cal = chronos_backtest(est, df, "no2", calibrate=True, **kw)["calibration"]
+    wrapped = CalibratedEstimator(est, calibration=cal, quantiles=(0.1, 0.5, 0.9))
+    validated = chronos_backtest(wrapped, df, "no2", **kw)["predictions"].iloc[-1]
+
+    live = est.predict_aggregate_quantiles(
+        df,
+        "no2",
+        validated["valid_start"],
+        horizon=24,
+        aggregation="max",
+        covariates=covs,
+        vintage_df=vintage,
+        calibration=cal,
+    ).iloc[0]
+    assert live["member"] == "ensemble_mixture"
+    np.testing.assert_allclose(
+        live[["q0.1", "q0.5", "q0.9"]].to_numpy(dtype=float),
+        validated[["q10", "q50", "q90"]].to_numpy(dtype=float),
+        rtol=1e-6,
+    )

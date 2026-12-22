@@ -259,8 +259,8 @@ class ChronosRunSpec:
                 "hash": _hash_frame_light(pool_frame),
             },
             "sampling": {
-                "n_samples": int(self.n_samples),
-                "seed": int(self.seed),
+                "n_samples": int(getattr(self.design, "n_resamples", self.n_samples)),
+                "seed": int(getattr(self.design, "seed", self.seed)),
                 "cross_learning": bool(self.cross_learning),
             },
             "log_transform": bool(self.log_transform),
@@ -382,18 +382,30 @@ def resolve_chronos_run_spec(
                 _norm_choice(mc_task_mode, CHRONOS_TASK_MODES, "model_config['task_mode']"),
             )
         )
+    design_map = mc_icn_design if isinstance(mc_icn_design, Mapping) else {}
+    if design_map.get("task_mode") is not None:
+        tm_sources.append(
+            (
+                "icn_design['task_mode']",
+                _norm_choice(
+                    design_map["task_mode"], CHRONOS_TASK_MODES, "icn_design['task_mode']"
+                ),
+            )
+        )
     if len({v for _, v in tm_sources}) > 1:
         detail = ", ".join(f"{src}={val!r}" for src, val in tm_sources)
         raise ConfigError(f"Conflicting Chronos task modes specified: {detail}.")
     resolved_task_mode = tm_sources[0][1] if tm_sources else "historical_deweather"
 
-    if (
-        freeze_at is not None
-        and mc_freeze_at is not None
-        and pd.Timestamp(freeze_at) != pd.Timestamp(mc_freeze_at)
-    ):
-        raise ConfigError(f"Conflicting freeze_at timestamps: {freeze_at!r} vs {mc_freeze_at!r}.")
-    raw_freeze = freeze_at if freeze_at is not None else mc_freeze_at
+    design_freeze = (
+        design_map.get("freeze_at") if design_map else getattr(mc_icn_design, "freeze_at", None)
+    )
+    freezes = [f for f in (freeze_at, mc_freeze_at, design_freeze) if f is not None]
+    if len({pd.Timestamp(f) for f in freezes}) > 1:
+        raise ConfigError(
+            f"Conflicting freeze_at timestamps: {' vs '.join(repr(f) for f in freezes)}."
+        )
+    raw_freeze = freezes[0] if freezes else None
     resolved_freeze = pd.Timestamp(raw_freeze).isoformat() if raw_freeze is not None else None
     if resolved_task_mode == "pre_intervention_frozen" and resolved_freeze is None:
         raise ConfigError("task_mode='pre_intervention_frozen' requires `freeze_at` timestamp.")

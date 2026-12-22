@@ -1225,3 +1225,24 @@ def test_audit_regressions_deweather_guards_debias_freeze_operating_window_and_c
     est._quantiles = pipe.quantiles
     with pytest.raises(ValueError, match="cannot be in met_features"):
         est.deweather(df.set_index("date")[["value", "ws"]], "value", met_features=["value"])
+
+
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_a_freeze_date_in_the_design_cannot_silently_replace_the_requested_one(as_mapping):
+    fields = {
+        "task_mode": "pre_intervention_frozen",
+        "freeze_at": "2024-03-01",
+        "direction": "forward",
+    }
+    design = fields if as_mapping else ICNDesign.v1(**fields)
+    kw = dict(method="icn", covariates=["ws"], model_config={"icn_design": design})
+
+    with pytest.raises(ConfigError, match="freeze_at"):
+        resolve_chronos_run_spec(freeze_at="2024-06-01", **kw)
+    # a frozen design is frozen for the guards and the manifest too, however it was passed
+    with pytest.raises(ConfigError, match="debias"):
+        resolve_chronos_run_spec(debias=True, **kw)
+    spec, _ = resolve_chronos_run_spec(freeze_at="2024-03-01", n_samples=50, **kw)
+    assert spec.task_mode == spec.design.task_mode == "pre_intervention_frozen"
+    assert pd.Timestamp(spec.freeze_at) == pd.Timestamp(spec.design.freeze_at)
+    assert spec.to_manifest_dict()["sampling"]["n_samples"] == spec.design.n_resamples
