@@ -26,11 +26,13 @@ def normalise_headline(result: pd.DataFrame, n_samples: int, n_resampled: int) -
 
     It reads the route ``normalise`` recorded on the result, so it does not call a
     deterministic average Monte-Carlo samples; a result without that record (Chronos,
-    the world model) keeps the panel's sample count.
+    for example) keeps the panel's sample count.
     """
     recorded = result.attrs.get("normalise_integration")
     integ: dict[str, Any] = recorded if isinstance(recorded, dict) else {}
     route = integ.get("route")
+    if route == "world_quadrature":
+        return f"{len(result):,} timestamps, quantile quadrature with {integ['n_quad']} nodes, {n_resampled} resampled variables"
     if route == "exact":
         return f"{len(result):,} timestamps, the weather averaged exactly over every row, {n_resampled} resampled variables"
     if route == "quadrature":
@@ -168,6 +170,7 @@ def dml_normalise_frame(
     block_hours: int | None = None,
     method: str = "auto",
     n_strata: int = 160,
+    n_anchors: int = 24,
 ) -> pd.DataFrame:
     from normet import dml_normalise
 
@@ -188,6 +191,7 @@ def dml_normalise_frame(
         block_hours=block_hours,
         method=method,
         n_strata=int(n_strata),
+        n_anchors=int(n_anchors),
         verbose=True,
     ).normalised
 
@@ -204,23 +208,31 @@ def world_model_frame(
     n_samples: int = 100,
     seed: int = 7_654_321,
     method: str = "auto",
-    met_interactions: bool = False,
+    met_interactions: bool | str = "auto",
+    paired: bool = False,
+    return_quantiles: Sequence[float] | None = None,
 ) -> pd.DataFrame:
-    from normet.world_model import WorldModelConfig, fit_world_model
+    from normet import do_all
 
-    cfg = WorldModelConfig(
-        met_head=met_head,
-        backend=model_backend,
-        met_interactions=met_interactions,
-        background=background,
-        bg_quantile=bg_quantile,
+    out, _, _ = do_all(
+        frame,
+        target,
+        covariates=list(met_vars),
+        backend="world_model",
+        model_config=dict(
+            met_head=met_head,
+            backend=model_backend,
+            met_interactions=met_interactions,
+            background=background,
+            bg_quantile=bg_quantile,
+        ),
+        n_samples=n_samples,
         seed=seed,
+        method=method,
+        paired=paired,
+        return_quantiles=tuple(return_quantiles) if return_quantiles else None,
     )
-    return (
-        fit_world_model(frame, [target], list(met_vars), config=cfg)
-        .normalise(frame, n_samples=n_samples, seed=seed, method=method)
-        .to_normet_frame(target)
-    )
+    return out
 
 
 def icn_decompose_frame(
@@ -587,6 +599,12 @@ class AnalyseRunMixin(QMainWindow):
                     key="wm-needs-covariates",
                 )
                 return
+            if set(resample_vars) != set(met_covs):
+                self.notify(
+                    "The world model resamples all meteorological predictors together. Choose Met only.",
+                    key="wm-resample-all",
+                )
+                return
             wm_bg = self.wm_bg_combo.currentText() if hasattr(self, "wm_bg_combo") else "none"
             self.runner.submit(
                 "normalise (world model)",
@@ -600,6 +618,10 @@ class AnalyseRunMixin(QMainWindow):
                 n_samples=self.norm_samples.value(),
                 seed=self.seed_spin.value(),
                 method=self.norm_method.currentText(),
+                paired=self.wm_paired.isChecked(),
+                return_quantiles=(0.05, 0.25, 0.75, 0.95)
+                if self.norm_quantiles.isChecked()
+                else None,
             )
             return
         if self._is_chronos():
@@ -639,6 +661,7 @@ class AnalyseRunMixin(QMainWindow):
             block_hours=block_hours,
             method=self.norm_method.currentText(),
             n_strata=int(self.norm_strata.value()),
+            n_anchors=int(self.norm_anchors.value()),
         )
         if engine == "ox_invariant":
             no_text = self.ox_no_combo.currentText()

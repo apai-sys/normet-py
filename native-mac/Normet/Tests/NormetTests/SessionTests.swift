@@ -20,6 +20,7 @@ struct SessionTests {
         state.normaliseEngine = "ox"
         state.normaliseIntegration = "fast"
         state.normaliseStrata = 64
+        state.normaliseAnchors = 8
         state.crossfitFolds = 3
         state.normaliseAuto = true
         state.normaliseConvergenceMetric = "global"

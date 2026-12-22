@@ -6,7 +6,44 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- **Recoverable outputs.** Run archives and CLI normalisation tables now
+  have checksummed manifests. Use `normet inspect-run` or `nm.inspect_run`
+  to verify them without unpickling. Writers stage files locally, serialize
+  publication and recover interrupted replacements.
+- **Station retries.** A trusted `checkpoint_dir` enables verified per-site
+  reuse and attempt logs for independent `do_all_multisite` fits.
+- **Regression benchmarks.** Compare normalisation routes against analytic
+  expectations and previous source trees with `tools/benchmark_normalise.py`.
+  CI records run time, peak RSS and numerical errors.
+
+### Changed
+
+- **Normalisation interfaces.** CLI, Qt and MCP accept the same integration
+  methods as Python. Qt uses the unpaired pipeline default for world models.
+  Qt and macOS retain the chosen anchor count. DML and cross-fitting now
+  respect explicit `paired=False` while keeping the omitted-option default.
+
 ### Fixed
+
+- **Effect-path inference.** A noiseless zero ATT now has a two-sided p-value
+  of one. When the calibration variance cannot be estimated, the interval
+  and p-value are unavailable. The SCM window reports this explicitly.
+- **World-model normalisation.** Single-call and archived-model paths now
+  apply the same reference-pool conditions as `normalise`. Explicit
+  train/test splits and blocked cross-fitting use training-only weather
+  unless a reference pool is supplied. The default remains a full-record
+  fit. Unsupported resampling options raise `ConfigError`.
+- **Multi-site results.** Strict mode propagates station failures, including
+  Chronos prediction errors and missing ICN outputs. Partial results list
+  successful, failed and empty sites alongside the expected site IDs.
+- **Support diagnostics.** Empty or incomplete references no longer imply
+  full coverage. Marginal and joint checks report when evidence is missing.
+- **Verification.** Rust CI requires the entire exact-engine test module to
+  run without skips. Python-only tests in that module run without the
+  extension. macOS tests use temporary Qt settings instead of rewriting
+  desktop preferences.
 - **Resolved two `mypy` type-check errors in `normet.backends._shared` and
   `normet.analysis.eiv`.** Rewrote the macOS platform branch in
   `auto_train_threads` as an explicit `if`/`else` so `mypy` no longer flags

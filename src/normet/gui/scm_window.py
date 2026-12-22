@@ -167,6 +167,11 @@ def _fmt_signed(v: Any) -> str:
 
 def conformal_banner(out: dict[str, Any]) -> tuple[str, str]:
     p = out["p_value"]
+    if not np.isfinite(p):
+        return (
+            "warn",
+            "Inference unavailable. The effect path does not support a significance test.",
+        )
     kind = "conformal" if out.get("refit") else "HAC"
     return (
         ("ok" if p <= 0.05 else "warn"),
@@ -1248,12 +1253,21 @@ class SCMWindow(Qw.QMainWindow):
         ax.plot(att, 0.5, marker="o", ms=8, color=S.INK)
         S.zero_line(ax)
         ax.set_yticks([])
-        ax.set_title(f"95 % {kind} interval for the average post-cutoff effect (p {_fmt_p(p)})")
+        ax.set_title(
+            f"95 % {kind} interval for the average post-cutoff effect (p {_fmt_p(p)})"
+            if np.isfinite(p)
+            else f"{kind} inference unavailable"
+        )
         S.grid(ax)
         rows = [
             ["Mean effect (ATT)", _fmt_signed(att)],
-            [f"95 % {kind} interval", f"{_fmt_signed(low)} to {_fmt_signed(high)}"],
-            ["p-value (H0: effect = 0)", _fmt_p_val(p)],
+            [
+                f"95 % {kind} interval",
+                f"{_fmt_signed(low)} to {_fmt_signed(high)}"
+                if np.isfinite([low, high]).all()
+                else "Unavailable",
+            ],
+            ["p-value (H0: effect = 0)", _fmt_p_val(p) if np.isfinite(p) else "Unavailable"],
             ["Post-cutoff points", out["n_post"]],
             ["Circular shifts" if out.get("refit") else "p-value floor (draws)", out["n_perm"]],
         ]

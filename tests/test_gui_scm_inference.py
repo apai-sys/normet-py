@@ -184,3 +184,9 @@ def test_the_placebo_space_tab_carries_the_rmspe_ratio(win, qapp):
     win.load_example()
     win.placebo_space_btn.click()
     _wait(qapp, lambda: "RMSPE-ratio test" in _tab_words(win.tab_pspace), timeout=600)
+
+
+def test_unavailable_interval_makes_no_significance_claim():
+    level, text = W.conformal_banner({"p_value": float("nan")})
+    assert level == "warn" and "unavailable" in text
+    assert "significant" not in text

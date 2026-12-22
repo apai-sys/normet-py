@@ -5,7 +5,7 @@ struct SessionState: Codable, Sendable, Equatable {
     var version = 1, panel: String?, tablePath: String?, sourcePath: String?, exclusionText = "", target = ""
     var covariates: [String] = [], timeVariables: [String] = [], backend = "lightgbm"
     var lightgbm = LightGBMSettings(), flaml = FlamlSettings(), split = SplitSettings(), samples = 100
-    var normaliseEngine = "standard", normaliseIntegration = "auto", normaliseStrata = 160, crossfitFolds = 5
+    var normaliseEngine = "standard", normaliseIntegration = "auto", normaliseStrata = 160, normaliseAnchors = 24, crossfitFolds = 5
     var normaliseAuto = false, normaliseConvergenceMetric = "series", normaliseTolerance = "", normaliseStreak = 0
     var normaliseBatchSize = 100, normaliseMaxSamples = 5000, resampleOverrides: [String: Bool] = [:]
     var poolSource = "record", poolPath: String?, oxO3Column = "", oxNO2Column = "", oxNOColumn = ""
@@ -176,6 +176,7 @@ extension SessionState {
         try c.d("lightgbm", &lightgbm); try c.d("flaml", &flaml); try c.d("split", &split)
         try c.d("samples", &samples); try c.d("normaliseEngine", &normaliseEngine)
         try c.d("normaliseIntegration", &normaliseIntegration); try c.d("normaliseStrata", &normaliseStrata)
+        try c.d("normaliseAnchors", &normaliseAnchors)
         try c.d("crossfitFolds", &crossfitFolds); try c.d("normaliseAuto", &normaliseAuto)
         try c.d("normaliseConvergenceMetric", &normaliseConvergenceMetric)
         try c.d("normaliseTolerance", &normaliseTolerance); try c.d("normaliseStreak", &normaliseStreak)
@@ -488,6 +489,7 @@ extension AppModel {
         t(&timeVariables, &s.timeVariables); v(&backend, &s.backend); v(&lightgbm, &s.lightgbm); v(&flaml, &s.flaml)
         v(&split, &s.split); v(&samples, &s.samples); v(&normaliseEngine, &s.normaliseEngine)
         v(&normaliseIntegration, &s.normaliseIntegration); v(&normaliseStrata, &s.normaliseStrata)
+        v(&normaliseAnchors, &s.normaliseAnchors)
         v(&crossfitFolds, &s.crossfitFolds); v(&normaliseAuto, &s.normaliseAuto)
         v(&normaliseConvergenceMetric, &s.normaliseConvergenceMetric); v(&normaliseTolerance, &s.normaliseTolerance)
         v(&normaliseStreak, &s.normaliseStreak); v(&normaliseBatchSize, &s.normaliseBatchSize)

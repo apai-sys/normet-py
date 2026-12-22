@@ -151,6 +151,12 @@ rmt = nm.rmspe_ratio_test(pl, cutoff_date="2020-01-23")
 # treated_ratio, placebo_ratios, p_value, rank
 ```
 
+For `conformal_effect_interval`, a fully noiseless zero effect has a point
+interval at zero and a two-sided p-value of 1. If the calibration variance
+cannot be estimated, the ATT remains available but its bounds and p-value
+are NaN. A short post period can borrow the pre-period long-run variance.
+The effect-path calculation does not refit donor weights.
+
 Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 (phi = 0.7), persistent common factors and 20 donors (100 panels per backend):
 

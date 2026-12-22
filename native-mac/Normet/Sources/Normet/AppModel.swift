@@ -117,7 +117,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var stationDataRows = 0; var stationDataStations = 0; var stationDataPollutants: [String] = []; var tableRevision = 0
     var target = ""; var covariates: Set<String> = []; var timeVariables: Set<String> = Set(AppModel.calendarVariables); var backend = "lightgbm"
     var lightgbm = LightGBMSettings(); var flaml = FlamlSettings(); var split = SplitSettings()
-    var samples = 100; var normaliseEngine = "standard"; var normaliseIntegration = "auto"; var normaliseStrata = 160; var crossfitFolds = 5
+    var samples = 100; var normaliseEngine = "standard"; var normaliseIntegration = "auto"; var normaliseStrata = 160; var normaliseAnchors = 24; var crossfitFolds = 5
     var normaliseAuto = false; var normaliseConvergenceMetric = "series"; var normaliseTolerance = ""; var normaliseStreak = 0
     var normaliseBatchSize = 100; var normaliseMaxSamples = 5000; var normaliseControlVariates = false; var normaliseBlockMode = "independent"
     var normaliseBlockHours = 0; var normaliseDMLCutoffDays: Double = 0; var normaliseDMLHarmonics = 0
@@ -815,14 +815,18 @@ private extension Dictionary where Key == String, Value == JSONValue {
         if !resamplesAllTogether { cmd += ["--resample-vars", resampleList.joined(separator: ",")] }
         if engine == "mc" { cmd += ["--method", "mc"]; if !normaliseAuto { cmd += ["--n-samples", String(samples)] } }
         else if effectiveIntegration != "auto" { cmd += ["--method", effectiveIntegration] }
-        if normaliseStrata != 160, effectiveIntegration != "exact" { cmd += ["--n-strata", String(normaliseStrata)] }
+        let approximate = !fit.isWorldModel && ["standard", "crossfit"].contains(engine) && ["auto", "fast"].contains(effectiveIntegration)
+        let strata = approximate && normaliseStrata != 160 ? normaliseStrata : nil
+        let anchors = approximate && normaliseAnchors != 24 ? normaliseAnchors : nil
+        if let strata { cmd += ["--n-strata", String(strata)] }
+        if let anchors { cmd += ["--n-anchors", String(anchors)] }
         if !selfFitting { cmd += normaliseAutoOptions }
         cmd += ["--out", "normalised.csv", "--run-path", "run"]
         let pool = chosenPool; cmd.add("--resample-data", pool?.path)
         return (cmd,
                 NormaliseRecord(engine: engine, fit: fit, modelRun: selfFitting ? nil : trained?.runPath, samples: samples, variables: resampleList, pool: pool,
                                 integration: (engine == "standard" || engine == "crossfit") && effectiveIntegration != "auto" ? effectiveIntegration : nil,
-                                strata: engine == "standard" && normaliseStrata != 160 ? normaliseStrata : nil))
+                                strata: strata, anchors: anchors))
     }
 
     func runNormalise() async { guard let r = normaliseRequest() else { return }; pendingNormalise = r.record; await start(r.command, label: "normalise") }
@@ -2247,8 +2251,13 @@ private extension Dictionary where Key == String, Value == JSONValue {
         } else {
             let nv = normalisation?.variables ?? (resampleList.isEmpty ? fit.covariates : resampleList)
             step["variables_resample"] = .array(nv.map { .string($0) }); step["args"] = .array([.null, .null]); step.put("method", integration)
-            if let strata = (normalisation == nil ? (normaliseStrata == 160 ? nil : normaliseStrata) : normalisation?.strata) { step["n_strata"] = .int(strata) }
             ran["normalise"] = .object(step)
+        }
+        if !fit.isWorldModel && ["standard", "crossfit"].contains(engine) {
+            let key = engine == "crossfit" ? "crossfit_normalise" : "normalise"
+            if let strata = (normalisation == nil ? (normaliseStrata == 160 ? nil : normaliseStrata) : normalisation?.strata) { step["n_strata"] = .int(strata) }
+            if let anchors = (normalisation == nil ? (normaliseAnchors == 24 ? nil : normaliseAnchors) : normalisation?.anchors) { step["n_anchors"] = .int(anchors) }
+            ran[key] = .object(step)
         }
         var out: [String: JSONValue] = ["version": .string(self.info?.version ?? ""), "target": .string(engine == "ox" ? (normalisation?.oxO3 ?? oxO3Column) : fit.target), "ran": .object(ran)]
         if !chemistry, engine != "dml", engine != "chronos", trained?.settings == fit, let t = statistic("testing"), let r2 = t.r2, let rmse = t.rmse, let rows = t.rows {

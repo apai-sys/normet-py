@@ -1,8 +1,10 @@
 # Weather normalisation
 
 The core idea: hold every other feature fixed and *resample* the meteorology so
-the model averages out weather variability, leaving a series that reflects
-underlying emissions.
+the model averages out weather variability, giving a concentration series under a specified weather
+distribution. Its remaining variation may include emissions, changing
+background, unmodelled chemistry and measurement error. Interpreting it
+as a policy effect requires a separate identification design.
 
 ## One-shot pipeline
 
@@ -46,6 +48,7 @@ out.attrs["normalise_integration"]
 |---|---|---|
 | `exact` | A LightGBM, random-forest or extra-trees model (also as FLAML's choice) with the optional Rust extension, and no quantiles, `return_discretisation_band` or arithmetic log back-transform; or a pool no larger than `n_strata` | Every pool row, at its own weight |
 | `quadrature` | Otherwise, on the default route | The pool is cut into `n_strata` strata (default 160) along the model's response, one representative row each. `n_anchors` rows (default 24, chosen by clustering how the rows respond) are averaged over the whole pool, and each row takes its anchor's exact mean plus the strata's estimate of the difference |
+| `world_quadrature` | Deterministic world-model integration | A quantile rule with `n_quad` nodes in latent space |
 | `monte_carlo` | `method="mc"`, or an option only draws support (`return_mc_se`, `block_hours`, `stratify_by`, ...) | The mean of `n_samples` random draws |
 | `single_pass` | Nothing is resampled | The prediction at the observed values |
 
@@ -172,3 +175,87 @@ Stats(out, mod="normalised", obs="observed",
 FAC2 is scale-free and unchanged. Leave `log_transform=False` (the default)
 for data that doesn't span decades; the linear path is bit-identical to
 before.
+
+
+## Interpreting support checks
+
+`support_audit` reports `status`, requested and usable columns, missing
+columns and complete-row counts. A completed check can still indicate poor
+overlap. A partial check retains available marginal diagnostics. When a
+requested variable has no usable reference, the full support fraction and
+joint extrapolation rate are NaN. Fewer than two complete reference rows
+cannot establish a nearest-neighbour threshold. Never treat an unavailable
+rate as zero.
+
+Wind direction columns such as `wd` and `wind_direction` are in degrees.
+The range check uses the shortest enclosing arc. Joint distances use a
+sine/cosine pair with one shared scale, so 359° and 1° are close.
+Represent undefined direction during still air as missing.
+
+## Reproducing and inspecting a run
+
+For a standard fit, Python, `normet do-all`, `normet normalise`, the Qt panel
+and the MCP do-all tool use the same method names. `quantized` is an alias
+for `fast`. Use `n_anchors=0` to disable the correction. Tree quadrature
+settings do not apply to the world model. Its deterministic integration is
+reported as `world_quadrature` with `n_quad` nodes. The normalisation pipeline
+defaults to an unpaired world-model estimate. Use `paired=True` or
+`--paired` to include the observed latent residual. The dedicated
+`world-model` command follows the low-level model API and defaults to paired
+estimates. Use `--unpaired` there to compare with the pipeline default.
+
+```bash
+normet do-all air.csv --target NO2 --covariates ws,temp,hour --backend lightgbm \
+  --split-method blocked --embargo 24 --method fast --n-anchors 24 \
+  --out normalised.csv --run-path fit
+normet inspect-run fit.joblib
+normet inspect-run normalised.csv
+```
+
+The inspection command and `nm.inspect_run("fit")` read the JSON manifest
+and verify SHA-256 checksums without loading the model. Check the effective
+integration route, seed, data hashes, source fingerprint and dependencies.
+The manifest may include user, host and input paths. Review it before sharing.
+
+The commands `do-all` and `normalise` write a separate portable manifest
+beside each result table, even without `--run-path`. Keep
+`normalised.csv.provenance.json` with `normalised.csv`. The table manifest
+omits host names, user names and local paths. It records supplied settings
+separately from the effective route available on the result.
+
+Keep `fit.joblib` and `fit.meta.json` together. Save to a local filesystem
+that supports file locks and atomic replacement. An interrupted overwrite is
+recovered on the next archive access. CLI tables and summaries are each
+published by a separate atomic replacement. Check the command exit status
+before consuming a group of outputs.
+
+Only load trusted joblib files. Checksums detect accidental changes and do
+not authenticate the author. Legacy files without a manifest remain readable
+and report `integrity_verified=False`. Require a verified pair with
+`nm.load_run("fit", require_verified=True)`.
+
+## Performance regression checks
+
+Run the same script against two source trees on one quiet machine with
+the same Python environment. Replace the first path with the reference
+checkout's source directory.
+
+```bash
+python tools/benchmark_normalise.py --source-root ../reference/src --output base.json
+python tools/benchmark_normalise.py --baseline base.json --output current.json
+```
+
+Each integration route runs in a fresh process with one computational thread,
+one warmup and five timed repetitions. The default panel has 8,760 hours.
+Use the same `--rows 512 8760 87600` in both commands to include larger runs.
+The script records preparation time, median elapsed time, process peak RSS,
+hourly RMSE, tail and maximum absolute errors and maximum monthly bias.
+The synthetic response has an analytical mean over the actual weather pool.
+The small exact case uses 128 reference rows. Quadrature and 300-draw Monte
+Carlo use the whole panel. These are implementation checks for this model.
+
+A route change, nonfinite result or breached RMSE budget fails the check.
+With a compatible baseline, the default maximum ratios are 1.5 for time and
+1.3 for memory. Set `--max-slowdown` and `--max-memory-ratio` before running
+a comparison. Shared CI runners archive measurements and enforce numerical
+checks. Use a stable host for decisions about speed.

@@ -154,7 +154,11 @@ def trend_verdict(res: Any, name: str = "series") -> tuple[str, str]:
             f"{name}: significant {res.test.direction} trend{also}, slope {slope.slope:.4g} {per}{ci}; the corrected p is {_fmt_p(quoted)}, the one to quote.",
         )
     if quoted < 0.05:
-        extra = f", MK p {_fmt_p(res.test.p)}" if res.ar_autocorrelated else f" (MK p {_fmt_p(res.test.p)})"
+        extra = (
+            f", MK p {_fmt_p(res.test.p)}"
+            if res.ar_autocorrelated
+            else f" (MK p {_fmt_p(res.test.p)})"
+        )
         return (
             "ok",
             f"{name}: significant {res.test.direction} trend, slope {slope.slope:.4g} {per}{ci}, p {_fmt_p(quoted)}{extra}.",

@@ -42,6 +42,18 @@ jobs:
           MPLBACKEND: Agg
           PYTENSOR_FLAGS: "cxx="
         run: pytest --cov=normet --cov-report=term-missing --cov-fail-under=70
+      - name: Normalisation accuracy and resource measurements
+        if: matrix.python-version == '3.12'
+        run: |
+          ruff check tools/benchmark_normalise.py
+          ruff format --check tools/benchmark_normalise.py
+          python tools/benchmark_normalise.py --rows 512 8760 --repeats 3 --output normalise-benchmark.json
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.python-version == '3.12'
+        with:
+          name: normalise-benchmark-${{ github.sha }}
+          path: normalise-benchmark.json
+          if-no-files-found: warn
       - name: mypy
         run: mypy src/normet
       - name: Docs build check
@@ -105,6 +117,18 @@ jobs:
           python -c "import normet_rust, normet.normet_rust as p;
           from normet.core.rust_accel import blas_backend;
           print(normet_rust.__file__, p.__file__, 'BLAS backend:', blas_backend())"
+      - name: Exact engine and verification (no skipped tests)
+        env:
+          MPLBACKEND: Agg
+        run: |
+          pytest -p no:cacheprovider tests/test_exact_engine_and_verification.py --junitxml=exact.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("exact.xml").findall(".//testcase")
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          if not cases or skipped:
+              raise SystemExit(f"Missing exact-engine coverage: {len(cases)} collected, skipped {skipped}")
+          PY
       - name: Python <-> Rust parity tests
         env:
           MPLBACKEND: Agg

@@ -830,6 +830,7 @@ struct RunSettingsTests {
         #expect(model.effectiveIntegration == "auto")
         model.normaliseIntegration = "fast"
         model.normaliseStrata = 96
+        model.normaliseAnchors = 0
         let request = try #require(model.normaliseRequest())
         let method = try #require(request.command.firstIndex(of: "--method"))
         #expect(request.command[method + 1] == "fast")
@@ -839,6 +840,9 @@ struct RunSettingsTests {
         let step = model.methodsInfo()["ran"]?["normalise"]
         #expect(step?["method"]?.stringValue == "fast")
         #expect(step?["n_strata"]?.intValue == 96)
+        let anchors = try #require(request.command.firstIndex(of: "--n-anchors"))
+        #expect(request.command[anchors + 1] == "0" && request.record.anchors == 0)
+        #expect(step?["n_anchors"]?.intValue == 0)
 
         // Exact quadrature belongs to a world model, which this tree model is not.
         model.normaliseIntegration = "exact"

@@ -10,6 +10,8 @@ from typing import Any
 
 import pandas as pd
 
+from ..core._choices import INTEGRATION_METHODS, SPLIT_METHODS
+from ..utils._atomic import atomic_output
 from ..utils._lazy import require
 from ..utils.logging import enable_default_logging, get_logger
 
@@ -33,26 +35,88 @@ def _load_table(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported input format: {s}")
 
 
-def _save_table(df: pd.DataFrame, path: Path) -> None:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    s = p.suffix.lower()
-    if s in {".csv", ".txt"}:
-        df.to_csv(p, index=isinstance(df.index, pd.DatetimeIndex))
-    elif s in {".parquet", ".pq"}:
-        df.to_parquet(p)
-    elif s in {".feather", ".ft"}:
-        df.reset_index().to_feather(p)
+def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None = None) -> None:
+    from ..utils.provenance import manifest_output
+
+    s = Path(path).suffix.lower()
+    if metadata is None:
+        output = atomic_output(Path(path))
     else:
-        raise ValueError(f"Unsupported output format: {s}")
+        # A portable sidecar must not copy private host, account or file names.
+        public = {
+            k: v
+            for k, v in metadata.items()
+            if k
+            in (
+                "kind",
+                "timestamp",
+                "dependencies",
+                "source_sha256",
+                "normet_version",
+                "python_version",
+                "seed",
+                "data_hash",
+                "data_shape",
+                "prepared_hash",
+                "result_shape",
+                "normalise_integration",
+            )
+        }
+        public["columns"] = list(df.columns)
+        public["settings"] = {
+            k: v
+            for k, v in metadata.get("config", {}).items()
+            if k
+            in (
+                "backend",
+                "method",
+                "n_strata",
+                "n_anchors",
+                "n_samples",
+                "paired",
+                "cross_fit",
+                "embargo",
+                "cv_folds",
+                "normalise_method",
+                "train_fraction",
+                "split_method",
+            )
+            and v is not None
+        }
+        public.update(
+            {
+                k: v
+                for k, v in metadata.get("extra", {}).items()
+                if k
+                in (
+                    "resample_rows",
+                    "resample_rows_dropped",
+                    "resample_hash",
+                )
+            }
+        )
+        output = manifest_output(path, Path(str(path) + ".provenance.json"), public)
+    with output as p:
+        if s in {".csv", ".txt"}:
+            df.to_csv(p, index=isinstance(df.index, pd.DatetimeIndex))
+        elif s in {".parquet", ".pq"}:
+            df.to_parquet(p)
+        elif s in {".feather", ".ft"}:
+            df.reset_index().to_feather(p)
+        else:
+            raise ValueError(f"Unsupported output format: {s}")
+
+
+def _write_text(path: Path, text: str) -> None:
+    with atomic_output(path) as tmp:
+        tmp.write_text(text, encoding="utf-8")
 
 
 def _write_json(path: Path, data: Any, *, newline: bool = False) -> None:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        json.dumps(data, indent=2, default=str) + ("\n" if newline else ""), encoding="utf-8"
-    )
+    with atomic_output(Path(path)) as p:
+        p.write_text(
+            json.dumps(data, indent=2, default=str) + ("\n" if newline else ""), encoding="utf-8"
+        )
 
 
 def _read_json_dict(path: Path | None) -> dict[str, Any]:
@@ -89,8 +153,8 @@ def _date_indexed_frame(frame: pd.DataFrame) -> pd.DataFrame:
 def _write_interaction_matrices(res: Any, summary_path: Path) -> tuple[Path, Path]:
     std_p, mean_p = _interaction_matrix_paths(summary_path)
     for frame, p in ((res.std_matrix, std_p), (res.mean_matrix, mean_p)):
-        p.parent.mkdir(parents=True, exist_ok=True)
-        frame.rename_axis("feature").to_csv(p)
+        with atomic_output(p) as tmp:
+            frame.rename_axis("feature").to_csv(tmp)
     return std_p, mean_p
 
 
@@ -296,7 +360,7 @@ def _write_audit_output(res: Any, cfg: dict[str, Any], tag: str, click: Any) -> 
     if out_p.suffix.lower() == ".json":
         _write_json(out_p, res.to_dict(), newline=True)
     else:
-        out_p.write_text(res.summary() + "\n", encoding="utf-8")
+        _write_text(out_p, res.summary() + "\n")
     if cfg.get("json_out"):
         _write_json(Path(cfg["json_out"]), res.to_dict(), newline=True)
     click.echo(f"[{tag}] → {out_p}\n{res.summary()}")
@@ -966,12 +1030,35 @@ def _build_cli() -> Any:
         click.echo(f"[{tag}] ready on {est.device}")
         return est
 
+    @_cmd("inspect-run", arg="run")
+    def inspect_run_cmd(run: Path) -> None:
+        """Check a run and print its metadata without loading the model."""
+        from ..core.exceptions import DataError
+        from ..utils.provenance import inspect_run
+
+        try:
+            click.echo(json.dumps(inspect_run(run), indent=2, sort_keys=True))
+        except (DataError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+
     # ---- do-all, train, normalise ----
+    integration_options = (
+        "--paired/--no-paired",
+        opt("--method", type=CH(INTEGRATION_METHODS), default=None),
+        "--n-strata:int --n-anchors:int",
+    )
+    split_options = (
+        opt("--split-method", type=CH(SPLIT_METHODS), default=None),
+        "--embargo:int --train-fraction:float",
+    )
+
     @_cmd(
         "do-all",
         "--target~ --covariates~ --resample-vars~",
         opt("--backend", type=zs_backend_ch, default=None),
-        "--n-samples:int --split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
+        split_options,
+        integration_options,
+        "--n-samples:int --seed:int --n-cores:int --model-config --normalise-method:ch=standard|dml --cross-fit/--no-cross-fit --cv-folds:int --control-variates:flag --block-mode:ch=independent|markov --block-hours:int --dml-cutoff-days:float --dml-n-harmonics:int --resample-data:ex",
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,
@@ -1026,7 +1113,8 @@ def _build_cli() -> Any:
                 pp,
                 drawn,
                 "do-all",
-                need_date=cfg.get("normalise_method") == "dml" or bool(cfg.get("cross_fit")),
+                need_date=cfg.get("normalise_method") == "dml"
+                or (bool(cfg.get("cross_fit")) and cfg.get("backend") != "world_model"),
             )
             forwarded["resample_df"], pool_record = pool, _pool_record(pp, pool, dropped)
         out, model, df_prep = do_all(
@@ -1036,35 +1124,36 @@ def _build_cli() -> Any:
             variables_resample=variables,
             backend=cfg.get("backend") or "flaml",
             n_samples=int(cfg["n_samples"]) if cfg.get("n_samples") is not None else None,
-            split_method=cfg.get("split_method") or "random",
-            train_fraction=_cfg_float(cfg, "train_fraction", 0.75),
+            split_method=cfg.get("split_method"),
+            train_fraction=float(cfg["train_fraction"])
+            if cfg.get("train_fraction") is not None
+            else None,
             seed=_cfg_int(cfg, "seed", _SEED),
             verbose=True,
             **forwarded,
         )
-        _save_table(out.reset_index(), Path(cfg["out_path"]))
+        arc = make_run(
+            result=out,
+            model=model,
+            df_prep=df_prep,
+            df=df,
+            kind="do_all",
+            config=cfg,
+            seed=_cfg_int(cfg, "seed", _SEED),
+            extra=pool_record,
+        )
+        _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=arc.metadata)
         click.echo(f"[do-all] wrote {cfg['out_path']}")
         if cfg.get("run_path"):
-            paths = save_run(
-                make_run(
-                    result=out,
-                    model=model,
-                    df_prep=df_prep,
-                    df=df,
-                    kind="do_all",
-                    config=cfg,
-                    seed=cfg.get("seed"),
-                    extra=pool_record,
-                ),
-                cfg["run_path"],
-            )
+            paths = save_run(arc, cfg["run_path"])
             click.echo(f"[do-all] archived run → {paths['artifact']}")
 
     @_cmd(
         "train",
         "--target~ --covariates~",
         opt("--backend", type=train_backend_ch, default=None),
-        "--split-method:ch=random|ts|month_ts|season_ts --train-fraction:float --seed:int --n-cores:int --model-config --run-path:out --out@out_path:out",
+        split_options,
+        "--seed:int --n-cores:int --model-config --run-path:out --out@out_path:out",
         OPT_CFG,
     )
     def train_cmd(input: Path, **opts: Any) -> None:
@@ -1123,7 +1212,8 @@ def _build_cli() -> Any:
 
     @_cmd(
         "normalise",
-        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out --method:ch=auto|fast|exact|mc --n-strata:int --n-anchors:int",
+        "--resample-vars~ --resample-data:ex --n-samples:int --seed:int --auto@auto_converge:flag --convergence-metric:ch=series|global --convergence-tol --stability-streak:int --batch-size:int --max-samples:int --history-out:out",
+        integration_options,
         OPT_OUT,
         "--run-path:out",
         OPT_CFG,
@@ -1226,21 +1316,21 @@ def _build_cli() -> Any:
                 if world is not None
                 else _normalise_single(loaded.df_prep, loaded.model, single)
             )
-        _save_table(out.reset_index(), Path(cfg["out_path"]))
+        arc = make_run(
+            result=out,
+            model=loaded.model,
+            df_prep=loaded.df_prep,
+            kind="normalise",
+            config=cfg,
+            seed=single.seed,
+            extra={"model_run": str(run), **pool_record},
+        )
+        arc.metadata.update(
+            {k: loaded.metadata[k] for k in ("data_hash", "data_shape") if k in loaded.metadata}
+        )
+        _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=arc.metadata)
         click.echo(f"[normalise] wrote {cfg['out_path']}")
         if cfg.get("run_path"):
-            arc = make_run(
-                result=out,
-                model=loaded.model,
-                df_prep=loaded.df_prep,
-                kind="normalise",
-                config=cfg,
-                seed=single.seed,
-                extra={"model_run": str(run), **pool_record},
-            )
-            arc.metadata.update(
-                {k: loaded.metadata[k] for k in ("data_hash", "data_shape") if k in loaded.metadata}
-            )
             click.echo(f"[normalise] archived run → {save_run(arc, cfg['run_path'])['artifact']}")
 
     # ---- decompose, deweather, finetune, icn-decompose, shapley-interactions ----
@@ -2288,7 +2378,7 @@ def _build_cli() -> Any:
         )
         _save_table(res.df.reset_index(), Path(cfg["out_path"]))
         if cfg.get("summary_out"):
-            Path(cfg["summary_out"]).write_text(res.summary() + "\n", encoding="utf-8")
+            _write_text(Path(cfg["summary_out"]), res.summary() + "\n")
         click.echo(f"[normalise-path] wrote {cfg['out_path']}\n{res.summary()}")
 
     @_cmd(
@@ -2797,6 +2887,7 @@ def _build_cli() -> Any:
             "met_head": config.met_head,
             "backend": config.backend,
             "method": wm_method,
+            "normalise_integration": getattr(res, "integration", None),
             "met_interactions": config.met_interactions,
             "background": config.background,
             "bg_quantile": float(config.bg_quantile),
@@ -3061,7 +3152,7 @@ def _build_cli() -> Any:
             temp_col=cfg.get("temp_col") or None,
             seed=_cfg_int(cfg, "seed", _SEED),
         )
-        Path(cfg["out_path"]).write_text(separability_report(diag) + "\n", encoding="utf-8")
+        _write_text(Path(cfg["out_path"]), separability_report(diag) + "\n")
         click.echo(f"[diagnose] → {cfg['out_path']}")
 
     @_cmd(
@@ -3207,8 +3298,10 @@ def _build_cli() -> Any:
         )
         out_dir = Path(cfg["out_path"])
         out_dir.mkdir(parents=True, exist_ok=True)
-        res["group_weights"].to_csv(out_dir / "attention_groups.csv", index=False)
-        res["time_weights"].to_csv(out_dir / "attention_time.csv", index=False)
+        with atomic_output(out_dir / "attention_groups.csv") as tmp:
+            res["group_weights"].to_csv(tmp, index=False)
+        with atomic_output(out_dir / "attention_time.csv") as tmp:
+            res["time_weights"].to_csv(tmp, index=False)
         ts, cs, nl, cp, op = (
             float(res["target_self_share"]),
             float(res["covariate_share"]),
@@ -3345,8 +3438,10 @@ def _build_cli() -> Any:
             f.insert(0, "site", sites)
             if groups is not None:
                 f.insert(1, "group", groups)
-            f.to_csv(out_dir / fn, index=False)
-        curve.to_csv(out_dir / "silhouette_curve.csv", index=False)
+            with atomic_output(out_dir / fn) as tmp:
+                f.to_csv(tmp, index=False)
+        with atomic_output(out_dir / "silhouette_curve.csv") as tmp:
+            curve.to_csv(tmp, index=False)
         _write_json(
             out_dir / "embedding_summary.json",
             {

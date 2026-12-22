@@ -250,7 +250,11 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
         met, pct = (list(args[3]) if len(args) > 3 else []), info.get("chronos_pct")
         say(
             f"未训练模型，而是以预训练时间序列基础模型 Chronos 零样本使用，气象变量（{_names(met, 'zh')}）经其协变量通道输入"
-            + (f"；打乱未来天气使预测中位数平均偏移预测值的 {_fmt_small_pct(pct)}。" if pct else "。"),
+            + (
+                f"；打乱未来天气使预测中位数平均偏移预测值的 {_fmt_small_pct(pct)}。"
+                if pct
+                else "。"
+            ),
             f"No model was trained: the pretrained Chronos time-series foundation model was used zero-shot, the meteorology ({_names(met, 'en')}) entering through its covariate channel"
             + (
                 f"; shuffling the future weather moved its median forecast by {_fmt_small_pct(pct)} of the prediction."
@@ -351,6 +355,9 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             [str(m) for m in (args[2] if len(args) > 2 else [])],
             call.get("method") == "mc" or call.get("model_backend") == "torch",
         )
+        if integration := call.get("integration"):
+            sampled = integration.get("route") == "monte_carlo"
+            n = integration.get("n_samples", n)
         say(
             f"归一化序列来自可分离潜空间世界模型：气象动作（{_names(met, 'zh')}）在潜空间中拟合并{f'按 {n} 次抽样重采样' if sampled else '以分位数求积确定性地积分'}，模型同时给出事实基线。",
             f"The normalised series came from the separable latent world model: the meteorological action ({_names(met, 'en')}) was fitted in latent space and {f'resampled over {n} draws' if sampled else 'integrated deterministically by quantile quadrature'}, with the factual baseline returned beside it.",

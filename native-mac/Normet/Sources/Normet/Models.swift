@@ -289,7 +289,7 @@ struct PoolRecord: Sendable, Equatable {
 struct NormaliseRecord: Sendable, Equatable {
     var engine: String; var fit: FitSettings; var modelRun: String?; var samples: Int
     var variables: [String]; var pool: PoolRecord?; var oxO3, oxNO2, oxNO, oxUnit: String?
-    var precursors: [String]?; var integration: String?; var strata: Int?; var chronosMethod, chronosEstimate: String?
+    var precursors: [String]?; var integration: String?; var strata: Int?; var anchors: Int?; var chronosMethod, chronosEstimate: String?
 }
 
 struct SeriesPayload: Sendable, Equatable, Codable {

@@ -472,7 +472,10 @@ struct NormaliseSetupCard: View {
                     VStack(alignment: .leading, spacing: 8) {
                         let opts = [("auto", L.text("Auto", "自动")), ("fast", L.text("Fast", "快轨"))] + (model.trained?.settings.isWorldModel == true ? [("exact", L.text("Exact", "解析"))] : [])
                         Segments(label: L.text("Integration", "积分法"), selection: integrationBinding, options: opts)
-                        if model.effectiveIntegration == "fast" { NumberStepper(label: L.text("Strata", "分层数"), value: $model.normaliseStrata, range: 20...400, step: 10) }
+                        if !model.resamplesAllTogether && ["fast", "auto"].contains(model.effectiveIntegration) {
+                            NumberStepper(label: L.text("Strata", "分层数"), value: $model.normaliseStrata, range: 2...400, step: 1)
+                            NumberStepper(label: L.text("Anchors", "锚点数"), value: $model.normaliseAnchors, range: 0...400, step: 1)
+                        }
                     }
                 }
             }

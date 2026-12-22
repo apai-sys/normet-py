@@ -9,6 +9,7 @@ from typing import Any
 
 import pandas as pd
 
+from normet.core._choices import INTEGRATION_METHODS, SPLIT_METHODS
 from normet.viz import style as S
 
 from . import readings
@@ -305,16 +306,32 @@ class Tools:
         dml_cutoff_days: float | None = None,
         seed: int | None = None,
         label: str = "",
+        n_anchors: int | None = None,
+        paired: bool | None = None,
+        cross_fit: bool | None = None,
+        cv_folds: int | None = None,
+        embargo: int | None = None,
+        resample_data: str | None = None,
     ) -> str:
         """Train a model of *target* on *covariates* and normalise it (``normet do-all``)."""
         if not covariates:
             raise ValueError("give the covariates (predictor columns) to train on")
         if normalise_method not in (None, "standard", "dml"):
             raise ValueError("normalise_method is 'standard' or 'dml'")
-        if method not in (None, "auto", "fast", "quantized", "exact", "mc"):
+        if split_method is not None and split_method not in SPLIT_METHODS:
+            raise ValueError(f"split_method must be in {SPLIT_METHODS}")
+        if method is not None and method not in INTEGRATION_METHODS:
             raise ValueError("method is 'auto', 'fast', 'quantized', 'exact', or 'mc'")
         if n_strata is not None and int(n_strata) < 2:
             raise ValueError("n_strata must be >= 2")
+        if n_anchors is not None and n_anchors < 0:
+            raise ValueError("n_anchors must be >= 0")
+        if embargo is not None and embargo < 0:
+            raise ValueError("embargo must be >= 0")
+        if cv_folds is not None and cv_folds < 2:
+            raise ValueError("cv_folds must be >= 2")
+        if cross_fit and normalise_method == "dml":
+            raise ValueError("dml already uses cross-fitting")
         if block_mode not in (None, "independent", "markov"):
             raise ValueError("block_mode is 'independent' or 'markov'")
         if block_mode == "markov" and (block_hours is None or int(block_hours) <= 1):
@@ -325,7 +342,15 @@ class Tools:
             data=data,
             example=example,
             label=label,
-            flags=((control_variates, "--control-variates"),),
+            flags=(
+                (control_variates, "--control-variates"),
+                (paired is not None, "--paired" if paired else "--no-paired"),
+                (cross_fit is not None, "--cross-fit" if cross_fit else "--no-cross-fit"),
+            ),
+            resample_data=self.path(resample_data) if resample_data else None,
+            n_anchors=n_anchors,
+            cv_folds=cv_folds,
+            embargo=embargo,
             tail=["--out", _OUTPUTS["do_all"], "--run-path", "run"],
             target=target,
             covariates=covariates,

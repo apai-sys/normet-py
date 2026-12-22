@@ -93,7 +93,7 @@ pip install "normet[flaml]"     # with the recommended AutoML backend
 ```
 
 `normet` needs at least one model backend; the core package installs only `numpy`,
-`pandas`, `scipy`, `scikit-learn`, `joblib` and `matplotlib`. Other optional features
+`pandas`, `scipy`, `scikit-learn`, `joblib`, `filelock` and `matplotlib`. Other optional features
 come as extras, which combine (`pip install "normet[gui,flaml]"`):
 
 | Extra | For |

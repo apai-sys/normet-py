@@ -7,6 +7,7 @@ from typing import Any
 from PySide6 import QtCore as Qc
 from PySide6 import QtWidgets as Qw
 
+from normet.core._choices import INTEGRATION_METHODS
 from normet.utils.columns import is_met
 
 from ._constants import TIME_VARS
@@ -84,14 +85,20 @@ class AnalysePanelMixin(Qw.QMainWindow):
             on_change=self._norm_engine_changed,
         )
         self.norm_method = make_combo(
-            ("auto", "fast", "exact", "mc"),
-            tip="auto: exact empirical integration on tree ensembles (including stratify_by and\nconditional_k) or deterministic strata quadrature, falling back to MC only for\nstochastic options (aggregate=False, return_mc_se, memory_save, balanced\nsampling, control variates, block resampling).\nfast: response-guided tail-refined weather strata (~8-10x faster than\n300-draw MC, zero MC variance, better P01-P99 accuracy).\nexact: exact empirical distribution integration over the full pool / k-NN\nmanifold (tree ensembles & world model, zero MC variance).\nmc: Monte Carlo resampling, kept for stochastic variance/draw options.",
+            INTEGRATION_METHODS,
+            tip="auto: exact empirical integration on tree ensembles (including stratify_by and\nconditional_k) or deterministic strata quadrature, falling back to MC only for\nstochastic options (aggregate=False, return_mc_se, memory_save, balanced\nsampling, control variates, block resampling).\nfast / quantized: response-guided tail-refined weather strata (~8-10x faster than\n300-draw MC, zero MC variance, better P01-P99 accuracy).\nexact: exact empirical distribution integration over the full pool / k-NN\nmanifold (trees), or quantile quadrature (world model).\nmc: Monte Carlo resampling, kept for stochastic variance/draw options.",
         )
         self.norm_strata = make_spin(
             2,
             400,
             160,
             tip="Strata for the fast/auto track: 35 lower tail, 91 core, 34 upper tail.",
+        )
+        self.norm_anchors = make_spin(
+            0,
+            400,
+            24,
+            tip="Anchor rows for correcting the quadrature approximation. Zero disables correction.",
         )
         self.norm_control_vars = make_check(
             "Control variates (variance reduction)",
@@ -125,6 +132,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
             self.norm_quantiles,
             ("Engine", self.norm_engine),
             ("Method", hbox((self.norm_method, 2), (self.norm_strata, 1), wrap=True)),
+            ("Anchor rows", self.norm_anchors),
             self.norm_control_vars,
             (
                 "Block resampling",
@@ -180,6 +188,8 @@ class AnalysePanelMixin(Qw.QMainWindow):
             tip="Explicit additive background C_bg subtracted before the separable log/power warp:\nnone: legacy zero-background fit.\nauto: pick C_bg in [0, q05] minimizing multiplicative residual interaction.\nquantile: subtract the 5th-percentile background floor.",
         )
         wm_f.addRow("WM background", self.wm_bg_combo)
+        self.wm_paired = make_check("Paired world-model estimate")
+        wm_f.addRow(self.wm_paired)
 
         self._path_box, pf = _subform(nf)
         self.path_thermal_vars = make_checklist(
@@ -401,6 +411,8 @@ class AnalysePanelMixin(Qw.QMainWindow):
         block resampling; otherwise it averages exactly or over strata. The other
         engines and chronos keep Samples: they may draw.
         """
+        if self.norm_engine.currentText() == "world_model":
+            return self.norm_method.currentText() == "mc"
         if self._is_chronos() or self.norm_engine.currentText() != "standard":
             return True
         return (
@@ -417,6 +429,15 @@ class AnalysePanelMixin(Qw.QMainWindow):
         """
         if hasattr(self, "norm_block_hours"):
             draws = self._norm_draws()
+            world = self.norm_engine.currentText() == "world_model"
+            for widget in (self.norm_control_vars, self.norm_block_mode, self.norm_block_hours):
+                widget.setEnabled(not world)
+            approx = self.norm_engine.currentText() in (
+                "standard",
+                "dml",
+            ) and self.norm_method.currentText() in ("auto", "fast", "quantized")
+            self.norm_strata.setEnabled(approx)
+            self.norm_anchors.setEnabled(approx)
             cfg(
                 self.norm_samples,
                 enabled=draws,

@@ -76,6 +76,32 @@ print(dec.site_loadings)                        # station weights on the plume
 print(net.local_anomaly_scores().head())
 ```
 
+
+## Reference weather and held-out predictions
+
+By default, `do_all(backend="world_model")` fits the full record and averages
+over its weather. This is a retrospective estimate. Supply a split explicitly
+(e.g. `split_method="ts", train_fraction=0.75, embargo=24`) to fit only the
+training rows. The prepared table labels training, testing and embargo rows.
+The returned model still predicts all rows. Use the testing rows for evaluation.
+
+For out-of-fold estimates use `cross_fit=True, cv_folds=5` without a separate
+train/test split. Each contiguous block of timestamps is held out once.
+The fit excludes the block and the neighbouring timestamps on both sides
+(24 distinct timestamps by default). The prepared table records the fold.
+The second return value contains the fold models and per-species factual
+prediction metrics. Training can include later blocks, so this estimates
+retrospective generalisation. Use a forward split for forecasting.
+
+Both designs default to the training weather of each fit. Pass a fixed
+`resample_df` to use the same external reference distribution throughout.
+`conditional_on` filters the reference before integration and leaves the
+prediction rows intact. A condition that removes every reference row raises
+an error. Boolean `paired=True` reintroduces the held observation's latent
+residual, so evaluate model skill using the factual prediction instead.
+Tree-only options such as stratification and nearest-neighbour conditioning
+raise a configuration error.
+
 ## Reading the numbers
 
 - `normalise()` returns, per species, `*_observed`, `*_normalised` and

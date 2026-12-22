@@ -1206,7 +1206,7 @@ def test_the_methods_paragraph_names_the_search_that_ran(bridge):
     text = bridge._methods({"info": info})["text"]
     assert "None" not in text
     assert "random search of 50 trials" in text
-    assert "cutoff 30.0 d" in text and "5 contiguous blocks" in text
+    assert "cutoff 30 d" in text and "5 contiguous blocks" in text
     info["ran"]["build_model"]["backend"] = "flaml"
     assert "with 30 trials" in bridge._methods({"info": info})["text"]
 
