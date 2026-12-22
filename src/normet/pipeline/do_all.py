@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,7 +15,11 @@ import pandas as pd
 from ..analysis.normalise import (
     _CROSSFIT_DEFAULT_EMBARGO,
     CrossFitNormaliseResult,
+    NormaliseConfig,
     _back_transform_values,
+    _fold_stat_row,
+    _validate_world_options,
+    _world_frame,
     _world_model_met_cols,
     crossfit_normalise,
     dml_normalise,
@@ -77,7 +81,8 @@ class SingleConfig:
     log_transform: bool = False
     back_transform: str = "geometric"
     smearing_factor: float | None = None
-    paired: bool | str = False
+    # None keeps the engine default. Explicit False disables pairing in every engine.
+    paired: bool | str | None = None
     paired_floor: float = 1e-6
     return_quantiles: Sequence[float] | None = None
     return_mc_se: bool = False
@@ -195,7 +200,7 @@ def _cf_dml_kwargs(
     cfg: SingleConfig, *, seed: int, verbose: bool, include_outputs: bool = True
 ) -> dict[str, Any]:
     paired_opt: bool | str = (
-        ("log_ratio" if cfg.log_transform else "additive") if cfg.paired is False else cfg.paired
+        ("log_ratio" if cfg.log_transform else "additive") if cfg.paired is None else cfg.paired
     )
     return {
         **_common_norm_kwargs(cfg, include_outputs=include_outputs),
@@ -450,25 +455,107 @@ def _fit_world_model(
     return fit_world_model(df, targets, met_cols, config=WorldModelConfig(**settings))
 
 
+def _world_options(cfg: SingleConfig) -> NormaliseConfig:
+    return NormaliseConfig(
+        **_common_norm_kwargs(cfg),
+        aggregate=cfg.aggregate,
+        paired=False if cfg.paired is None else cfg.paired,
+        seed=cfg.seed,
+        smearing_factor=cfg.smearing_factor,
+    )
+
+
 def _normalise_world_model(
     df: pd.DataFrame, model: SeparableWorldModel, cfg: SingleConfig
 ) -> pd.DataFrame:
-    method = str(cfg.method).lower()
-    wm_method = (
-        "mc"
-        if method == "mc"
-        else ("exact" if method in ("exact", "fast", "quantized") else "auto")
+    return _world_frame(df, model, _world_options(cfg))
+
+
+def _world_crossfit(
+    frame: pd.DataFrame, met: list[str], cfg: SingleConfig
+) -> tuple[pd.DataFrame, CrossFitNormaliseResult, pd.DataFrame]:
+    """Fit on the complement of each held block and its embargo, including pool selection."""
+    from ..utils.cv import blocked_time_cv
+
+    gap = _CROSSFIT_DEFAULT_EMBARGO if cfg.embargo is None else cfg.embargo
+    folds = blocked_time_cv(frame, n_splits=cfg.cv_folds, embargo=gap)
+    models: list[object] = []
+    sizes: list[int] = []
+    pieces, metrics = [], []
+    labels = np.full(len(frame), -1, dtype=int)
+    for fold, (tr, te) in enumerate(folds):
+        train, test = frame.iloc[tr], frame.iloc[te]
+        model = _fit_world_model(train, cfg.target_cols, met, cfg)
+        pool = train if cfg.resample_df is None else cfg.resample_df
+        result = _normalise_world_model(test, model, replace(cfg, resample_df=pool))
+        labels[te] = fold
+        models.append(model)
+        sizes.append(int(model.fit_metadata_["n_train"]))
+        pieces.append(result)
+    out = pd.concat(pieces)
+    for target in cfg.target_cols:
+        prefix = "" if len(cfg.target_cols) == 1 else f"{target}_"
+        for i, part in enumerate([*pieces, out]):
+            overall = i == len(pieces)
+            n_train = sum(sizes) if overall else sizes[i]
+            row = _fold_stat_row(
+                part[prefix + "factual"].to_numpy(),
+                part[prefix + "observed"].to_numpy(),
+                "all" if overall else i,
+                n_train,
+                len(part),
+                part.index.min(),
+                part.index.max(),
+            )
+            metrics.append(row.assign(target=target))
+    fit = CrossFitNormaliseResult(
+        normalised=out,
+        oof_metrics=pd.concat(metrics, ignore_index=True),
+        fold_models=models,
+        n_splits=len(models),
+        embargo=gap,
+        paired_mode="latent" if cfg.paired else "none",
+        log_transform=False,
+        back_transform="native",
     )
-    result = model.normalise(
-        df,
-        n_samples=int(cast(int, cfg.n_samples)),
-        paired=bool(cfg.paired),
-        pool_df=cfg.resample_df,
-        quantiles=cfg.return_quantiles,
-        seed=int(cfg.seed),
-        method=wm_method,
-    )
-    return result.to_normet_frame(result.species[0] if len(result.species) == 1 else None)
+    return out, fit, frame.assign(fold=labels)
+
+
+def _world_pipeline(
+    df: pd.DataFrame, cfg: SingleConfig, *, split_requested: bool
+) -> tuple[pd.DataFrame, object, pd.DataFrame]:
+    _validate_world_options(_world_options(cfg))
+    met = _world_model_met_cols(df, cfg.covariates, cfg.variables_resample)
+    if set(met).intersection(cfg.target_cols):
+        raise ConfigError("A target cannot be a meteorological predictor.")
+    if cfg.cross_fit or split_requested:
+        frame = _ensure_datetime_frame(df)
+        frame["date"] = frame.index
+        frame = frame.reset_index(drop=True)
+        if cfg.cross_fit:
+            if split_requested:
+                raise ConfigError(
+                    "cross_fit uses blocked folds, not split_method or train_fraction."
+                )
+            return _world_crossfit(frame, met, cfg)
+        if not 0 < cfg.train_fraction <= 1:
+            raise ConfigError("train_fraction must be in (0, 1].")
+        if frame.date.duplicated().any():
+            raise DataError("A single world-model train/test split needs unique timestamps.")
+        frame = split_into_sets(
+            frame,
+            cfg.split_method,
+            cfg.train_fraction,
+            cfg.seed,
+            embargo=_prepare_embargo(cfg.embargo),
+        )
+        train = frame.loc[frame["set"] == "training"]
+        # Preserve the training-only reference on two-step/archived runs.
+        frame.attrs["world_model_reference"] = "training"
+    else:
+        frame = train = df
+    model = _fit_world_model(train, cfg.target_cols, met, cfg)
+    return _normalise_world_model(frame, model, cfg), model, frame
 
 
 def _train_world_model(
@@ -577,7 +664,7 @@ def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -
         seed=cfg.seed,
         verbose=cfg.verbose,
         smearing_factor=cfg.smearing_factor,
-        paired=cfg.paired,
+        paired=False if cfg.paired is None else cfg.paired,
         **_common_norm_kwargs(cfg, include_outputs=True),
     )
 
@@ -669,15 +756,14 @@ def do_all(
             raise ConfigError(
                 "`normalise_method='dml'` trains its own regression backend; backend='world_model' normalises with the world model itself."
             )
-        met_cols = _world_model_met_cols(df, _cfg.covariates, _cfg.variables_resample)
-        wm = _fit_world_model(df, list(_cfg.target_cols), met_cols, _cfg)
-        out = _normalise_world_model(df, wm, _cfg)
-        log.info(
-            "do_all (world_model) finished: %d timestamps, %d species",
-            len(out),
-            len(_cfg.target_cols),
+        split_requested = (
+            split_method is not None
+            or train_fraction is not None
+            or _cfg.split_method != "random"
+            or _cfg.train_fraction != 0.75
+            or (not _cfg.cross_fit and _cfg.embargo not in (None, 0))
         )
-        return out, wm, df
+        return _world_pipeline(df, _cfg, split_requested=split_requested)
     if _cfg.normalise_method == "dml":
         return _do_all_dml(df, _cfg)
     if _cfg.cross_fit:
@@ -877,7 +963,7 @@ def do_all_unc(
                 seed=int(_cfg.seed),
                 verbose=False,
                 smearing_factor=_cfg.smearing_factor,
-                paired=_cfg.paired,
+                paired=False if _cfg.paired is None else _cfg.paired,
                 **norm_kw,
             )
             _record(out_i, int(s))
@@ -924,6 +1010,11 @@ def do_all_unc(
             "model_config",
             "aggregate",
         }
+        if str(_cfg.backend).lower() == "world_model":
+            if split_method is None and _cfg.split_method == "random":
+                skip_single.add("split_method")
+            if train_fraction is None and _cfg.train_fraction == 0.75:
+                skip_single.add("train_fraction")
         base_single_kw = {
             f.name: getattr(_cfg, f.name) for f in fields(SingleConfig) if f.name not in skip_single
         }

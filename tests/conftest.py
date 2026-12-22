@@ -5,105 +5,22 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
-import plistlib
-import shutil
-import subprocess
 import sys
 import tempfile
-import time
 
 import numpy as np
 import pandas as pd
 import pytest
 
-_MACOS = sys.platform == "darwin"
-
-
-def _kill_cfprefsd() -> None:
-    """Stop macOS's preferences daemon and wait for it to actually go.
-
-    It keeps the settings in memory and flushes them to the file *as it exits*: with
-    only a fixed sleep, a copy made underneath it can be overwritten by the cached
-    values a moment later (which is how tests' scraps survive a restore). Waiting for
-    ``pgrep`` to come back empty closes that race. It restarts by itself when next used.
-    Only ever called on macOS.
-    """
-    try:
-        subprocess.run(["killall", "cfprefsd"], capture_output=True, check=False)
-    except OSError:
-        return
-    # Only this user's daemon: killall (run without sudo here) cannot stop the copies
-    # other accounts keep, and a bare `pgrep cfprefsd` would wait for those forever.
-    for _ in range(100):  # up to 10 s; the flush is a few hundred milliseconds
-        try:
-            gone = subprocess.run(
-                ["pgrep", "-u", str(os.getuid()), "cfprefsd"], capture_output=True
-            )
-            if gone.returncode != 0:
-                return
-        except OSError:
-            return
-        time.sleep(0.1)
-
-
-def _plist_dict(path: str) -> dict | None:
-    """The plist as a dict, or None if there is no file (the file is read directly:
-    ``defaults``/QSettings go through the daemon)."""
-    try:
-        with open(path, "rb") as f:
-            return dict(plistlib.load(f))
-    except (FileNotFoundError, ValueError, OSError):
-        return None
-
-
-def _normet_plist() -> str:
-    return os.path.join(
-        os.path.expanduser("~"), "Library", "Preferences", "com.apai-sys.normet-gui.plist"
-    )
-
-
-def _restore_normet_plist(config) -> None:
-    """Put the user's real normet settings back (macOS only; a no-op elsewhere): the file
-    as it was, or gone again if the run is what made it.
-
-    cfprefsd can still have a cached copy that outlives one kill, so the file is read
-    back after the second kill and, if the daemon overwrote it again, the sequence is
-    retried. This is what keeps a test run from leaving its geometry, panel page or
-    result tab in the settings of the window the user works in.
-    """
-    plist = getattr(config, "_normet_plist_path", None)
-    if not plist:
-        return
-    backup = getattr(config, "_normet_plist_backup", None)
-    want = None
-    if backup and os.path.exists(backup):
-        with open(backup, "rb") as f:
-            want = dict(plistlib.load(f))
-    for _ in range(5):
-        _kill_cfprefsd()
-        if want is not None and backup:
-            shutil.copy(str(backup), plist)
-        elif os.path.exists(plist):
-            os.remove(plist)
-        _kill_cfprefsd()
-        if _plist_dict(plist) == want:
-            return
-
 
 def pytest_configure(config):
-    """Snapshot the user's real normet settings before any test touches them.
+    """Keep tests off native user preferences, even on failure or interruption.
 
-    The GUI persists window geometry, the panel page and the result tab through
-    QSettings, which on macOS writes straight to the user's plist regardless of
-    $HOME or QSettings.setPath. Every test that builds a MainWindow would
-    otherwise leave its scraps there. The snapshot is restored in
-    pytest_sessionfinish, after the windows are closed. Other platforms keep their
-    settings elsewhere (an ini file, the registry) and are left alone.
+    macOS QSettings ignores HOME for native storage. Redirect only the app's
+    organisation/domain pair before test collection, leaving explicit INI
+    settings untouched. No preference daemon or user plist is involved.
 
-    The file's path is worked out here, once: some tests move ``$HOME`` to a folder of
-    their own, and a run interrupted inside one would otherwise look for the file there.
-
-    OpenMP is pinned to one thread here for a different reason. ``torch`` ships
+    OpenMP is pinned to one thread. ``torch`` ships
     its own ``libomp.dylib`` and ``lib_lightgbm.dylib`` links the conda one, so
     a process that imports torch first and lightgbm second loads **two OpenMP
     runtimes**; the second one's setup segfaults the moment it forms a team.
@@ -119,15 +36,25 @@ def pytest_configure(config):
     # Set the OpenMP pin on every platform, ahead of any import below.
     os.environ.setdefault("OMP_NUM_THREADS", "1")
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    if not _MACOS:
+    if sys.platform != "darwin" or importlib.util.find_spec("PySide6") is None:
         return
-    _kill_cfprefsd()
-    plist = config._normet_plist_path = _normet_plist()
-    if os.path.exists(plist):
-        config._normet_plist_backup = os.path.join(
-            tempfile.mkdtemp(prefix="normet_plist_bak_"), "backup.plist"
-        )
-        shutil.copy(plist, config._normet_plist_backup)
+    from PySide6 import QtCore
+
+    folder = tempfile.TemporaryDirectory(prefix="normet-test-settings-")
+    config.add_cleanup(folder.cleanup)
+    original = QtCore.QSettings
+    ini = os.path.join(folder.name, "normet.ini")
+
+    class TestSettings(original):
+        __test__ = False
+
+        def __init__(self, *args, **kwargs):
+            if args[:2] == ("apai-sys", "normet-gui"):
+                args = (ini, original.Format.IniFormat, *args[2:])
+            super().__init__(*args, **kwargs)
+
+    QtCore.QSettings = TestSettings
+    config.add_cleanup(lambda: setattr(QtCore, "QSettings", original))
 
 
 @pytest.fixture(autouse=True)
@@ -322,14 +249,8 @@ def pytest_sessionfinish(session, exitstatus):
     ("shared QObject was deleted directly", "corrupted double-linked list"). Closed
     and deleted here, Qt frees each child before its parent.
 
-    Then, on macOS, the user's real normet settings go back: the windows' closeEvents
-    write them, so it has to be after the windows are closed -- and whether or not
-    there was a QApplication to close them in.
     """
-    try:
-        _close_windows()
-    finally:
-        _restore_normet_plist(session.config)
+    _close_windows()
 
 
 @pytest.fixture(scope="session")

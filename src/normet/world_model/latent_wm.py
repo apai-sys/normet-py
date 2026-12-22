@@ -103,6 +103,16 @@ class WorldModelNormaliseResult:
     separability_gain: dict[str, float]
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def integration(self) -> dict[str, Any]:
+        """Report the effective node or draw count, independent of the requested method."""
+        quadrature = self.metadata["method"] == "exact"
+        return {
+            "route": "world_quadrature" if quadrature else "monte_carlo",
+            "n_quad" if quadrature else "n_samples": self.metadata["n_samples"],
+            "paired": self.metadata["paired"],
+        }
+
     def to_normet_frame(self, species: str | Sequence[str] | None = None) -> pd.DataFrame:
         """Return ``observed/normalised/factual`` frame (unprefixed for 1 species, prefixed for multi-species)."""
         selected = (
@@ -114,7 +124,10 @@ class WorldModelNormaliseResult:
         if missing:
             raise KeyError(f"Species {missing} not found in {self.species}.")
         if len(selected) == 1:
-            return self._one_species_frame(selected[0])
+            single = self._one_species_frame(selected[0])
+            if "method" in self.metadata:
+                single.attrs["normalise_integration"] = self.integration
+            return single
         out = pd.DataFrame(index=self.df.index)
         for sp in selected:
             for c in [
@@ -130,6 +143,8 @@ class WorldModelNormaliseResult:
                 ),
             ]:
                 out[c] = self.df[c]
+        if "method" in self.metadata:
+            out.attrs["normalise_integration"] = self.integration
         return out
 
     def _one_species_frame(self, sp: str) -> pd.DataFrame:

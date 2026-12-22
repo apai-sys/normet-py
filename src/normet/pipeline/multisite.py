@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import sys
+import uuid
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend, resolve_n_samples
+from ..utils._atomic import atomic_output
 from ..utils._config import dispatch_batch_size, resolve_workers
 from ..utils.logging import get_logger
 
@@ -40,6 +46,30 @@ def _validate_site_args(df: pd.DataFrame, site_col: str, on_error: str = "warn")
         raise ValueError(f"`site_col` '{site_col}' not in df.")
     if on_error not in ("warn", "raise"):
         raise ValueError(f"`on_error` must be 'warn' or 'raise', got {on_error!r}.")
+
+
+def _site_result(
+    pieces: list[pd.DataFrame],
+    sites: list[Any],
+    failed: dict[Any, str],
+    empty: list[Any],
+    on_error: str,
+) -> pd.DataFrame:
+    """Account for every requested site, including empty outputs."""
+    if empty and on_error == "raise":
+        raise RuntimeError(f"No output for site(s): {empty}")
+    if empty:
+        log.warning("No output for site(s): %s", empty)
+    if not pieces:
+        raise RuntimeError(f"All per-site runs failed. Errors: {failed}, empty: {empty}")
+    result = pd.concat(pieces, ignore_index=True)
+    result.attrs.update(
+        expected_sites=sites,
+        failed_sites=failed,
+        empty_sites=empty,
+        successful_sites=[s for s in sites if s not in failed and s not in empty],
+    )
+    return result
 
 
 def multisite_apply(
@@ -91,19 +121,18 @@ def multisite_apply(
         delayed(_run)(s, sub) for s, sub in site_slices
     )
     pieces, failed, first_exc = [], {}, None
+    empty = []
     for s_val, out_piece, exc in raw:
         if exc is not None:
             failed[s_val] = str(exc)
             first_exc = first_exc or exc
         elif out_piece is not None:
             pieces.append(out_piece)
+        else:
+            empty.append(s_val)
     if on_error == "raise" and first_exc is not None:
         raise first_exc
-    if not pieces:
-        raise RuntimeError("All per-site runs failed.")
-    result = pd.concat(pieces, ignore_index=True)
-    result.attrs["failed_sites"] = failed
-    return result
+    return _site_result(pieces, [s for s, _ in site_slices], failed, empty, on_error)
 
 
 def _do_all_multisite_chronos(
@@ -171,11 +200,11 @@ def _do_all_multisite_chronos(
         estimator.device,
     )
 
+    failed: dict[Any, str] = {}
+    empty: list[Any] = []
     prepared: list[tuple[Any, pd.DataFrame]] = []
     for site_value in sites:
-        sub = df[df[site_col] == site_value]
-        if sub.empty:
-            continue
+        sub = df[df[site_col].isna() if pd.isna(site_value) else df[site_col] == site_value]
         try:
             df_prep = prepare_data(
                 sub.drop(columns=[site_col]),
@@ -193,6 +222,7 @@ def _do_all_multisite_chronos(
         except Exception as exc:
             if on_error == "raise":
                 raise
+            failed[site_value] = str(exc)
             log.warning("Site %s failed in do_all preparation: %s", site_value, exc)
 
     if not prepared:
@@ -200,6 +230,14 @@ def _do_all_multisite_chronos(
 
     pieces: list[pd.DataFrame] = []
     models: dict[Any, Any] = {}
+
+    def collect(site: Any, output: pd.DataFrame) -> None:
+        if output is None or output.empty:
+            empty.append(site)
+            return
+        pieces.append(_attach_site(output, site_col, site))
+        models[site] = estimator
+
     if method == "icn":
         if isinstance(icn_design, ICNDesign):
             design = icn_design
@@ -224,6 +262,8 @@ def _do_all_multisite_chronos(
         )
         site_frames = {str(sv): add_calendar_covariates(idx) for sv, idx in prepared}
         orig_keys = {str(sv): sv for sv, _ in prepared}
+        if len(orig_keys) != len(prepared):
+            raise ValueError("Chronos ICN requires distinct string representations of site IDs.")
         res_map = estimator.normalise_in_context_multisite(
             site_frames,
             "value",
@@ -233,10 +273,18 @@ def _do_all_multisite_chronos(
             quantiles=(0.1, 0.5, 0.9),
             cross_learning=cross_learning,
         )
-        for key, res in res_map.items():
-            sv = orig_keys[key]
-            pieces.append(_attach_site(res.to_normet_frame(estimate=estimate), site_col, sv))
-            models[sv] = estimator
+        if extra := set(res_map) - set(orig_keys):
+            raise RuntimeError(f"Unexpected ICN site(s): {extra}")
+        for key, sv in orig_keys.items():
+            try:
+                if key not in res_map:
+                    raise RuntimeError(f"Missing ICN prediction for site {sv}")
+                collect(sv, res_map[key].to_normet_frame(estimate=estimate))
+            except Exception as exc:
+                if on_error == "raise":
+                    raise
+                failed[sv] = str(exc)
+                log.warning("Site %s failed in ICN: %s", sv, exc)
     else:
         for sv, indexed in prepared:
             try:
@@ -251,15 +299,22 @@ def _do_all_multisite_chronos(
                 out.index.name = "date"
                 if log_transform:
                     out = expm1_columns(out)
-                pieces.append(_attach_site(out, site_col, sv))
-                models[sv] = estimator
+                collect(sv, out)
             except Exception as exc:
+                if on_error == "raise":
+                    raise
+                failed[sv] = str(exc)
                 log.warning("Site %s failed in do_all: %s", sv, exc)
 
-    if not pieces:
-        raise RuntimeError("All per-site do_all runs failed.")
-    df_norm = pd.concat(pieces, ignore_index=True)
+    df_norm = _site_result(pieces, sites, failed, empty, on_error)
     return (df_norm, models) if return_models else df_norm
+
+
+def _checkpoint_key(*parts: Any) -> str:
+    # Include full index, values, dtypes and model settings, never truncated reprs.
+    from joblib.externals import cloudpickle
+
+    return hashlib.sha256(cloudpickle.dumps(parts)).hexdigest()
 
 
 def do_all_multisite(
@@ -273,10 +328,17 @@ def do_all_multisite(
     return_models: bool = False,
     reference_pool: pd.DataFrame | str | None = None,
     on_error: str = "warn",
+    checkpoint_dir: str | Path | None = None,
     **do_all_kwargs: Any,
 ) -> Any:
-    """Run :func:`normet.do_all` independently per site and concatenate results."""
+    """Run :func:`normet.do_all` independently per site and concatenate results.
+
+    Set ``checkpoint_dir`` to a trusted local directory to reuse verified,
+    non-empty results on retries. Joint Chronos fits cannot resume per site.
+    """
+    from ..utils.cache import dependency_versions, package_version
     from ..utils.prepare import add_date_variables, process_date
+    from ..utils.provenance import load_run, make_run, save_run, source_fingerprint
     from .do_all import do_all
 
     _validate_site_args(df, site_col, on_error)
@@ -300,6 +362,8 @@ def do_all_multisite(
         call_kw["resample_df"] = reference_pool
 
     if is_chronos_backend(backend):
+        if checkpoint_dir is not None:
+            raise ValueError("checkpoint_dir cannot resume a joint Chronos fit per site.")
         return _do_all_multisite_chronos(
             df,
             site_col,
@@ -320,8 +384,43 @@ def do_all_multisite(
         "do_all_multisite: %d sites × workers=%d | backend=%s", len(site_slices), n_workers, backend
     )
 
-    def _run(site_value: Any, sub_df: pd.DataFrame) -> tuple[Any, Any, Any, Exception | None]:
+    context = ""
+    if checkpoint_dir is not None:
+        Path(checkpoint_dir).mkdir(parents=True, exist_ok=True)
+        context = _checkpoint_key(
+            sys.version,
+            package_version(),
+            source_fingerprint(),
+            dependency_versions(),
+            site_col,
+            target,
+            backend,
+            covariates,
+            inner_cores,
+            return_models,
+            call_kw,
+        )
+
+    def _run(site_value: Any, sub_df: pd.DataFrame) -> tuple[Any, Any, Any, Exception | None, bool]:
         try:
+            path = None
+            if checkpoint_dir is not None:
+                key = _checkpoint_key(context, site_value, sub_df)
+                path = Path(checkpoint_dir) / f"{key}.joblib"
+                if path.exists():
+                    try:
+                        saved = load_run(path, require_verified=True)
+                        if (
+                            saved.metadata.get("kind") == "site_checkpoint"
+                            and saved.metadata.get("extra", {}).get("key") == key
+                            and isinstance(saved.result, pd.DataFrame)
+                            and not saved.result.empty
+                        ):
+                            return site_value, saved.result, saved.model, None, True
+                    except Exception as exc:
+                        log.warning(
+                            "Ignoring unreadable checkpoint for site %s: %s", site_value, exc
+                        )
             out, model, _ = do_all(
                 df=sub_df,
                 target=target,
@@ -330,10 +429,19 @@ def do_all_multisite(
                 n_cores=inner_cores,
                 **call_kw,
             )
-            return site_value, out, model, None
+            if path is not None and out is not None and not out.empty:
+                saved = make_run(
+                    out,
+                    kind="site_checkpoint",
+                    df=sub_df,
+                    model=model if return_models else None,
+                    extra={"key": key, "site": site_value},
+                )
+                save_run(saved, path)
+            return site_value, out, model, None, False
         except Exception as e:
             log.warning("Site %s failed in do_all: %s", site_value, e)
-            return site_value, None, None, e
+            return site_value, None, None, e, False
 
     if str(backend).lower() == "world_model":
         raw = [_run(s, sub) for s, sub in site_slices]
@@ -345,22 +453,54 @@ def do_all_multisite(
         )(delayed(_run)(s, sub) for s, sub in site_slices)
 
     pieces, models, failed, first_exc = [], {}, {}, None
-    for site_value, out, model, exc in raw:
+    empty = []
+    reused = []
+    for site_value, out, model, exc, from_checkpoint in raw:
+        if from_checkpoint:
+            reused.append(site_value)
         if exc is not None:
             failed[site_value] = str(exc)
             first_exc = first_exc or exc
-        elif out is not None:
+        elif out is not None and not out.empty:
             df_out = out.reset_index().rename(columns={out.index.name or "index": "date"})
             df_out[site_col] = site_value
             pieces.append(df_out)
             models[site_value] = model
+        else:
+            empty.append(site_value)
+
+    if checkpoint_dir is not None:
+        # Record every completed attempt, including strict batches that raise
+        # before there is a result frame. Never cache failures as successes.
+        audit = Path(checkpoint_dir) / f"attempt-{uuid.uuid4().hex}.json"
+        records = [
+            {
+                "site": str(site),
+                "status": (
+                    "failed"
+                    if exc is not None
+                    else "empty"
+                    if frame is None or frame.empty
+                    else "reused"
+                    if hit
+                    else "computed"
+                ),
+                "error": str(exc) if exc is not None else None,
+                "rows": 0 if frame is None else len(frame),
+            }
+            for site, frame, _, exc, hit in raw
+        ]
+        with atomic_output(audit) as tmp:
+            tmp.write_text(
+                json.dumps({"context": context, "sites": records}, indent=2), encoding="utf-8"
+            )
 
     if on_error == "raise" and first_exc is not None:
         raise first_exc
-    if not pieces:
-        raise RuntimeError("All per-site do_all runs failed.")
-    df_norm = pd.concat(pieces, ignore_index=True)
-    df_norm.attrs["failed_sites"] = failed
+    df_norm = _site_result(pieces, [s for s, _ in site_slices], failed, empty, on_error)
+    if checkpoint_dir is not None:
+        df_norm.attrs["reused_sites"] = reused
+        df_norm.attrs["attempt_log"] = str(audit)
     return (df_norm, models) if return_models else df_norm
 
 
@@ -372,11 +512,12 @@ def _decompose_multisite_chronos(
     method: str,
     covariates: list[str] | None,
     decompose_kwargs: dict[str, Any],
+    on_error: str,
 ) -> pd.DataFrame:
     from ..analysis.decomposition import decompose
     from ..foundation import ChronosEstimator
 
-    _validate_site_args(df, site_col)
+    _validate_site_args(df, site_col, on_error)
     sites = list(pd.unique(df[site_col]))
     if not sites:
         return pd.DataFrame()
@@ -399,10 +540,10 @@ def _decompose_multisite_chronos(
         estimator._load_pipeline()
 
     pieces: list[pd.DataFrame] = []
+    failed: dict[Any, str] = {}
+    empty: list[Any] = []
     for sv in sites:
-        sub = df[df[site_col] == sv]
-        if sub.empty:
-            continue
+        sub = df[df[site_col].isna() if pd.isna(sv) else df[site_col] == sv]
         try:
             res = decompose(
                 method=method,
@@ -415,11 +556,14 @@ def _decompose_multisite_chronos(
             )
             if len(res):
                 pieces.append(_attach_site(res, site_col, sv))
+            else:
+                empty.append(sv)
         except Exception as exc:
+            if on_error == "raise":
+                raise
+            failed[sv] = str(exc)
             log.warning("Site %s failed: %s", sv, exc)
-    if not pieces:
-        raise RuntimeError("All per-site runs failed.")
-    return pd.concat(pieces, ignore_index=True)
+    return _site_result(pieces, sites, failed, empty, on_error)
 
 
 def decompose_multisite(
@@ -431,6 +575,7 @@ def decompose_multisite(
     covariates: list[str] | None = None,
     backend: str = "flaml",
     n_cores: int | None = None,
+    on_error: str | None = None,
     **decompose_kwargs: Any,
 ) -> pd.DataFrame:
     """Run :func:`normet.decompose` independently per site and concatenate results."""
@@ -442,29 +587,17 @@ def decompose_multisite(
             method=method,
             covariates=covariates,
             decompose_kwargs=decompose_kwargs,
+            on_error="warn" if on_error is None else on_error,
         )
 
     from ..analysis.decomposition import decompose
 
     if str(backend).lower() == "world_model":
-        wm_kw = {**decompose_kwargs, "n_cores": decompose_kwargs.get("n_cores", 1)}
-        wm_pieces = []
-        for sv, sub in df.groupby(site_col, sort=False, dropna=False):
-            if sub.empty:
-                continue
-            res = decompose(
-                method=method,
-                df=sub.drop(columns=[site_col]),
-                target=target,
-                covariates=covariates,
-                backend=backend,
-                **wm_kw,
-            )
-            if len(res):
-                wm_pieces.append(_attach_site(res, site_col, sv))
-        if not wm_pieces:
-            raise RuntimeError("All per-site runs failed.")
-        return pd.concat(wm_pieces, ignore_index=True)
+        # Keep the serial execution and fail-fast default of this backend.
+        n_cores = 1
+        decompose_kwargs.setdefault("n_cores", 1)
+        if on_error is None:
+            on_error = "raise"
 
     if site_col in df.columns and df[site_col].nunique() > 1:
         decompose_kwargs.setdefault("n_cores", 1)
@@ -480,6 +613,7 @@ def decompose_multisite(
             **decompose_kwargs,
         ),
         n_cores=n_cores,
+        on_error="warn" if on_error is None else on_error,
     )
 
 

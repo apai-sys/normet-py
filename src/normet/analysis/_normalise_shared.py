@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core._choices import INTEGRATION_METHODS
 from ..core.exceptions import ConfigError
 from ..utils._config import resolve_config
 
@@ -399,7 +400,7 @@ def _validate_normalise_config(_cfg: NormaliseConfig) -> None:
     if _cfg.return_quantiles:
         _quantile_column_names([float(q) for q in _cfg.return_quantiles])
     method_norm = str(_cfg.method).strip().lower()
-    if method_norm not in {"auto", "fast", "quantized", "exact", "mc"}:
+    if method_norm not in INTEGRATION_METHODS:
         raise ConfigError(
             f"`method` must be 'auto', 'fast', 'quantized', 'exact', or 'mc', got {_cfg.method!r}."
         )

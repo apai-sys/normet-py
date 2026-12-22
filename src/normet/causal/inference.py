@@ -70,11 +70,16 @@ def conformal_effect_interval(
       jackknife or bootstrap spread of the ATT (0.88 / 0.91 / 0.92-0.94).
 
     ``n_perm``, ``circular`` and ``random_state`` are kept for compatibility.
-    They no longer change the interval; ``n_perm`` only floors the p-value of
-    a noiseless path.
+    Only a noiseless, nonzero step retains the historical finite p-value
+    floor. A point mass at zero has two-sided tail probability one.
+    Unestimable noise returns NaN bounds and p-value, never a point interval.
     """
+    if not 0 < ci_level < 1:
+        raise ValueError("ci_level must be strictly between zero and one.")
     synth, _ = _extract_synthetic_df(scm_result, require_cols=("effect",))
-    eff = synth["effect"].dropna()
+    eff = synth["effect"].dropna().sort_index()
+    if not np.isfinite(eff.to_numpy(dtype=float)).all():
+        raise ValueError("Effect observations must be finite.")
     post_mask = (eff.index.to_series() >= pd.to_datetime(cutoff_date)).to_numpy()
     n_post = int(post_mask.sum())
     if n_post == 0:
@@ -95,23 +100,23 @@ def conformal_effect_interval(
             pre_vals = held
     att, n_positions = float(post_vals.mean()), max(1, min(int(n_perm), len(all_vals)))
     v1, v0, _lrv0, nu1, nu0 = _att_noise_variance(post_vals, pre_vals)
-    if np.isfinite(v1):
-        v0 = v0 if np.isfinite(v0) else 0.0
-        se = float(np.sqrt(v1 + v0))
-        dof = _welch_dof([(v1, nu1), (v0, nu0)])
-        dof = dof if np.isfinite(dof) else float(max(nu1, 1))
-    else:
-        se = float(np.std(post_vals, ddof=1) / np.sqrt(n_post)) if n_post > 1 else 0.0
-        dof = float(max(n_post - 1, 1))
+    # A short post period can borrow pre-period noise in _att_noise_variance.
+    # Without level calibration or with an unresolved spectral variance,
+    # there is no valid pivot. A zero spectral projection alone does not
+    # establish a constant path.
+    q = p_two_sided = float("nan")
+    if np.isfinite(v1) and np.isfinite(v0):
+        from scipy import stats as _stats
 
-    from scipy import stats as _stats
-
-    alpha = 1.0 - float(ci_level)
-    if se > 0.0 and np.isfinite(se):
-        q = float(_stats.t.ppf(1.0 - alpha / 2.0, dof)) * se
-        p_two_sided = min(max(float(_stats.t.sf(abs(att) / se, dof)) * 2.0, 0.0), 1.0)
-    else:
-        q, p_two_sided = 0.0, 1.0 / (n_positions + 1.0)
+        se = float(np.hypot(np.sqrt(v1), np.sqrt(v0)))
+        if se > 0 and np.isfinite(se):
+            dof = _welch_dof([(v1, nu1), (v0, nu0)])
+            if np.isfinite(dof):
+                q = float(_stats.t.isf((1.0 - ci_level) / 2.0, dof)) * se
+                p_two_sided = float(_stats.t.sf(abs(att) / se, dof)) * 2.0
+        elif se == 0 and n_post >= 4 and np.ptp(pre_vals) == 0 and np.ptp(post_vals) == 0:
+            q = 0.0
+            p_two_sided = 1.0 if att == 0 else 1.0 / (n_positions + 1.0)
     return {
         "att": att,
         "low": att - q,

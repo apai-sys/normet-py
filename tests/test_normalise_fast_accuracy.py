@@ -210,6 +210,7 @@ def test_the_default_is_faster_than_the_mc_it_replaced() -> None:
     would defeat the purpose.
     """
     import time
+    from statistics import median
 
     df, _ = _panel(n=8760, seed=2, pool="gamma")
     kwargs: dict[str, Any] = {
@@ -218,12 +219,14 @@ def test_the_default_is_faster_than_the_mc_it_replaced() -> None:
         "seed": 1,
         "n_cores": 1,
     }
-    t0 = time.perf_counter()
-    normalise(df, _AnalyticModel(["ws"]), **kwargs)
-    fast_ms = (time.perf_counter() - t0) * 1000.0
-    t0 = time.perf_counter()
-    normalise(df, _AnalyticModel(["ws"]), method="mc", n_samples=300, **kwargs)
-    mc_ms = (time.perf_counter() - t0) * 1000.0
+    timings: dict[str, list[float]] = {"auto": [], "mc": []}
+    for i in range(4):
+        for method in ("auto", "mc") if i % 2 == 0 else ("mc", "auto"):
+            t0 = time.perf_counter()
+            normalise(df, _AnalyticModel(["ws"]), method=method, n_samples=300, **kwargs)
+            if i:
+                timings[method].append((time.perf_counter() - t0) * 1000)
+    fast_ms, mc_ms = median(timings["auto"]), median(timings["mc"])
     assert fast_ms < mc_ms, f"default fast track {fast_ms:.1f} ms vs MC(300) {mc_ms:.1f} ms"
 
 

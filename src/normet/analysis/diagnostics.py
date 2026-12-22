@@ -61,6 +61,38 @@ def _prepare_support_frame(
     return work
 
 
+_DIRECTIONS = {
+    "wd",
+    "wd10",
+    "wind_dir",
+    "wind_deg",
+    "wdir",
+    "winddir",
+    "wind_direction",
+    "wind_direction_10m",
+}
+
+
+def _support_coordinates(
+    pool: np.ndarray, target: np.ndarray, columns: list[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Give each feature one variance unit, keeping wind distances rotation invariant."""
+    ref, obs = [], []
+    for j, col in enumerate(columns):
+        p, t = pool[:, j : j + 1], target[:, j : j + 1]
+        if col.lower().removesuffix("_era5") in _DIRECTIONS:
+            p, t = np.deg2rad(p % 360), np.deg2rad(t % 360)
+            p = np.hstack((np.cos(p), np.sin(p)))
+            t = np.hstack((np.cos(t), np.sin(t)))
+        centre = p.mean(axis=0)
+        scale = float(np.sqrt(p.var(axis=0).sum()))
+        if scale < 1e-12:
+            scale = 1.0
+        ref.append((p - centre) / scale)
+        obs.append((t - centre) / scale)
+    return np.hstack(ref), np.hstack(obs)
+
+
 def support_audit(
     df: pd.DataFrame,
     pool: pd.DataFrame,
@@ -70,60 +102,74 @@ def support_audit(
     quantile: float = 0.99,
 ) -> dict[str, Any]:
     """Audit directional A2 range support and multivariate kNN extrapolation of *df* against *pool*."""
+    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
+        raise ValueError("k must be a positive integer.")
+    if not 0 <= quantile <= 1:
+        raise ValueError("quantile must be between zero and one.")
+    requested = list(dict.fromkeys(met_cols))
     use_cols = [
         c
-        for c in met_cols
-        if c in df.columns
-        and c in pool.columns
+        for c in requested
+        if c in df
+        and c in pool
         and pd.api.types.is_numeric_dtype(df[c])
         and pd.api.types.is_numeric_dtype(pool[c])
+        and np.isfinite(pool[c].to_numpy(dtype=float, na_value=np.nan)).any()
     ]
+    missing = [c for c in requested if c not in use_cols]
     n_target, n_pool = len(df), len(pool)
+    # Never promote a lower-dimensional projection to a full support claim.
+    # The marginal checks remain useful when the joint check is unavailable.
+    audit: dict[str, Any] = {
+        "status": "unavailable",
+        "requested_cols": requested,
+        "used_cols": use_cols,
+        "missing_cols": missing,
+        "n_pool_complete": 0,
+        "n_target_complete": 0,
+        "support_fraction": float("nan"),
+        "per_col": {},
+        "extrapolation_rate": float("nan"),
+        "knn_threshold": float("nan"),
+        "n_target": n_target,
+        "n_pool": n_pool,
+    }
     if not use_cols or n_target == 0 or n_pool == 0:
-        return {
-            "support_fraction": 1.0 if n_target else 0.0,
-            "per_col": {},
-            "extrapolation_rate": 0.0,
-            "knn_threshold": float("nan"),
-            "n_target": n_target,
-            "n_pool": n_pool,
-        }
+        return audit
 
     per_col: dict[str, float] = {}
     inside_total = cell_total = 0
     for c in use_cols:
-        p_vals = pd.to_numeric(pool[c], errors="coerce").to_numpy(dtype=float)
-        t_vals = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+        p_vals = pd.to_numeric(pool[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        t_vals = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         p_fin = p_vals[np.isfinite(p_vals)]
-        if p_fin.size == 0:
-            per_col[c] = 0.0
-            cell_total += len(t_vals)
-            continue
-        ok = (
-            np.isfinite(t_vals)
-            & (t_vals >= float(np.min(p_fin)))
-            & (t_vals <= float(np.max(p_fin)))
-        )
+        ok = np.isfinite(t_vals)
+        if c.lower().removesuffix("_era5") in _DIRECTIONS:
+            # The shortest enclosing arc is the complement of the largest gap.
+            angles = np.sort(p_fin % 360)
+            gaps = np.diff(angles, append=angles[0] + 360)
+            cut = int(gaps.argmax())
+            start = angles[(cut + 1) % len(angles)]
+            ok[ok] = (t_vals[ok] - start) % 360 <= 360 - gaps[cut] + 1e-10
+        else:
+            ok &= (t_vals >= np.min(p_fin)) & (t_vals <= np.max(p_fin))
         per_col[c] = float(ok.mean()) if len(ok) else 0.0
         inside_total += int(ok.sum())
         cell_total += len(ok)
 
-    extrap_rate, knn_thresh = 0.0, float("nan")
-    knn_cols = [
-        c
-        for c in use_cols
-        if np.any(np.isfinite(pd.to_numeric(pool[c], errors="coerce").to_numpy(dtype=float)))
-    ]
-    if n_pool >= 2 and knn_cols:
+    audit.update(status="partial", per_col=per_col)
+    if missing:
+        return audit
+    audit["support_fraction"] = float(inside_total / cell_total)
+    x_pool = pool[use_cols].to_numpy(dtype=float, na_value=np.nan)
+    x_tgt = df[use_cols].to_numpy(dtype=float, na_value=np.nan)
+    x_pool = x_pool[np.all(np.isfinite(x_pool), axis=1)]
+    tgt_fin_rows = np.all(np.isfinite(x_tgt), axis=1)
+    audit.update(n_pool_complete=len(x_pool), n_target_complete=int(tgt_fin_rows.sum()))
+    if len(x_pool) >= 2:
         from scipy.spatial import cKDTree
 
-        x_pool = pool[knn_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-        x_tgt = df[knn_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
-        mu = np.where(np.isfinite(m := np.nanmean(x_pool, axis=0)), m, 0.0)
-        sd = np.where(np.isfinite(s := np.nanstd(x_pool, axis=0)) & (s > 1e-12), s, 1.0)
-        z_pool_all = np.where(np.isfinite(x_pool), (x_pool - mu) / sd, 0.0)
-        pool_fin_rows = np.all(np.isfinite(x_pool), axis=1)
-        z_pool = z_pool_all[pool_fin_rows] if int(pool_fin_rows.sum()) >= 2 else z_pool_all
+        z_pool, z_tgt_fin = _support_coordinates(x_pool, x_tgt[tgt_fin_rows], use_cols)
         k_eff = min(max(1, int(k)), len(z_pool) - 1)
         tree = cKDTree(z_pool)
         pool_k = np.asarray(tree.query(z_pool, k=k_eff + 1)[0], dtype=float).reshape(
@@ -131,10 +177,8 @@ def support_audit(
         )[:, -1]
         knn_thresh = float(np.quantile(pool_k, float(quantile)))
 
-        tgt_fin_rows = np.all(np.isfinite(x_tgt), axis=1)
         tgt_extrap = np.ones(n_target, dtype=bool)
         if np.any(tgt_fin_rows):
-            z_tgt_fin = (x_tgt[tgt_fin_rows] - mu) / sd
             k_q = min(len(z_pool), k_eff + 1)
             dists = np.asarray(tree.query(z_tgt_fin, k=k_q)[0], dtype=float).reshape(
                 len(z_tgt_fin), k_q
@@ -144,16 +188,12 @@ def support_audit(
             else:
                 tgt_k_fin = dists[:, -1]
             tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh
-        extrap_rate = float(np.mean(tgt_extrap))
-
-    return {
-        "support_fraction": float((inside_total / cell_total) if cell_total else 1.0),
-        "per_col": per_col,
-        "extrapolation_rate": float(extrap_rate),
-        "knn_threshold": float(knn_thresh),
-        "n_target": int(n_target),
-        "n_pool": int(n_pool),
-    }
+        audit.update(
+            status="completed" if tgt_fin_rows.any() else "partial",
+            extrapolation_rate=float(np.mean(tgt_extrap)),
+            knn_threshold=knn_thresh,
+        )
+    return audit
 
 
 def _oof_ridge_predict(
@@ -884,9 +924,10 @@ def diagnose_normalisation(
         if resample_df is not None
         else met_al
     )
-    sup = support_audit(met_al, pool_al, inferred)
+    requested_met = list(met_cols) if met_cols is not None else inferred
+    sup = support_audit(met_al, pool_al, requested_met)
     sup_pool: dict[str, Any] | None = (
-        support_audit(pool_al, met_al, inferred) if resample_df is not None else None
+        support_audit(pool_al, met_al, requested_met) if resample_df is not None else None
     )
 
     train_ref: pd.DataFrame | None = None
@@ -906,9 +947,9 @@ def diagnose_normalisation(
 
     train_sup_diag: dict[str, Any] | None = None
     if train_ref is not None and train_source is not None:
-        t_vs_tr = support_audit(met_al, train_ref, inferred)
+        t_vs_tr = support_audit(met_al, train_ref, requested_met)
         p_vs_tr = (
-            support_audit(pool_al, train_ref, inferred) if resample_df is not None else t_vs_tr
+            support_audit(pool_al, train_ref, requested_met) if resample_df is not None else t_vs_tr
         )
         train_sup_diag = {
             "source": train_source,
@@ -1122,6 +1163,19 @@ def diagnose_normalisation(
                 audit_status["eiv"] = "completed"
 
     support_warns: list[str] = []
+    support_checks = {"support": sup}
+    if sup_pool is not None:
+        support_checks["pool_support"] = sup_pool
+    if train_sup_diag is not None:
+        support_checks.update(target_vs_train=t_vs_tr, pool_vs_train=p_vs_tr)
+    for name, check in support_checks.items():
+        if check["status"] != "completed":
+            audit_status[name] = check["status"]
+            support_warns.append(
+                f"{name} audit {check['status']}: unavailable columns {check['missing_cols']}, "
+                f"complete reference rows {check['n_pool_complete']}. "
+                "Full joint support cannot be assessed."
+            )
     if train_source == "train_df" and train_sup_diag is not None:
         if train_sup_diag["target_support_fraction"] < 0.9:
             support_warns.append(

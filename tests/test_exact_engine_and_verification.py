@@ -9,7 +9,7 @@ import pytest
 import normet as nm
 from normet.core.rust_accel import load_rust
 
-pytestmark = pytest.mark.skipif(load_rust() is None, reason="needs Safe-Rust extension")
+needs_rust = pytest.mark.skipif(load_rust() is None, reason="needs Safe-Rust extension")
 
 MET = ["ws", "temp", "blh"]
 COVS = [*MET, "hour", "weekday"]
@@ -17,6 +17,7 @@ COVS = [*MET, "hour", "weekday"]
 
 @pytest.fixture(scope="module")
 def fitted():
+    pytest.importorskip("lightgbm")
     rng = np.random.default_rng(0)
     n = 1500
     dates = pd.date_range("2020-01-01", periods=n, freq="h")
@@ -41,6 +42,7 @@ def fitted():
     return prep, mdl
 
 
+@needs_rust
 def test_method_exact_matches_auto(fitted):
     prep, mdl = fitted
     a = nm.normalise(prep, mdl, covariates=COVS, variables_resample=MET, method="exact")
@@ -57,6 +59,7 @@ def test_method_exact_rejects_mc_only_options(fitted):
         )
 
 
+@needs_rust
 def test_stratified_exact_matches_per_stratum_pool(fitted):
     prep, mdl = fitted
     strat = nm.normalise(
@@ -89,20 +92,21 @@ def test_conditional_k_without_match_cols_warns(fitted):
         )
 
 
-def test_crps_rows_vector_matches_mean():
+@pytest.mark.parametrize("backend", ["python", pytest.param("rust", marks=needs_rust)])
+def test_crps_rows_vector_matches_mean(backend):
     rng = np.random.default_rng(1)
     q = np.sort(rng.normal(size=(50, 5)), axis=1)
     y = rng.normal(size=50)
     lev = [0.1, 0.3, 0.5, 0.7, 0.9]
-    for backend in ("python", "rust"):
-        rows = nm.crps_from_quantiles(q, y, lev, backend=backend, return_rows=True)
-        assert rows.shape == (50,)
-        assert abs(rows.mean() - nm.crps_from_quantiles(q, y, lev)) < 1e-12
-    np.testing.assert_allclose(
-        nm.crps_from_quantiles(q, y, lev, backend="rust", return_rows=True),
-        nm.crps_from_quantiles(q, y, lev, backend="python", return_rows=True),
-        atol=1e-12,
-    )
+    rows = nm.crps_from_quantiles(q, y, lev, backend=backend, return_rows=True)
+    assert rows.shape == (50,)
+    assert abs(rows.mean() - nm.crps_from_quantiles(q, y, lev)) < 1e-12
+    if backend == "rust":
+        np.testing.assert_allclose(
+            rows,
+            nm.crps_from_quantiles(q, y, lev, backend="python", return_rows=True),
+            atol=1e-12,
+        )
 
 
 def test_diebold_mariano_detects_better_model():
@@ -152,6 +156,7 @@ def test_trend_breaks_fits_and_boundary_flag():
     assert "ols_slope" in tb.summary().columns and "at_min_segment" in tb.summary().columns
 
 
+@needs_rust
 def test_xgboost_exact_matches_brute_force():
     xgb = pytest.importorskip("xgboost")
     rng = np.random.default_rng(11)
@@ -182,6 +187,7 @@ def test_xgboost_exact_matches_brute_force():
     np.testing.assert_allclose(res["normalised"].to_numpy(), brute, atol=1e-4)
 
 
+@needs_rust
 def test_method_exact_accepts_weather_only_resample_df(fitted):
     prep, mdl = fitted
     pool_met_only = prep[MET].copy()
@@ -202,6 +208,7 @@ def test_method_exact_accepts_weather_only_resample_df(fitted):
     )
 
 
+@needs_rust
 def test_xgboost_exact_honours_early_stopping_best_iteration():
     xgb = pytest.importorskip("xgboost")
     rng = np.random.default_rng(7)
@@ -223,7 +230,9 @@ def test_xgboost_exact_honours_early_stopping_best_iteration():
     np.testing.assert_allclose(res["normalised"].to_numpy(), brute, atol=1e-4)
 
 
+@needs_rust
 def test_deweathered_scm_exact_pre_cutoff_log_transform_and_missing_post_met():
+    pytest.importorskip("lightgbm")
     rng = np.random.default_rng(12)
     dates = pd.date_range("2020-01-01", periods=120, freq="D")
     cutoff = pd.Timestamp("2020-03-01")
@@ -293,6 +302,7 @@ def test_compare_scm_estimators_paired_post_pct_change_with_missing_post_obs():
     assert tbl.loc["did", "post_pct_change"] == pytest.approx(-20.0, abs=1e-9)
 
 
+@needs_rust
 def test_exact_conditional_k_matches_balanced_full_cycle_and_supports_back_transforms(fitted):
     prep, mdl = fitted
     sub = prep.iloc[:240].copy()
@@ -453,6 +463,7 @@ def test_python_exact_knn_handles_non_tree_models_and_quantiles():
     np.testing.assert_allclose(auto_q["q500"], cycle_ref["q500"], atol=1e-11)
 
 
+@needs_rust
 def test_exact_rolling_supports_paired_modes_and_matches_per_window_normalise(fitted, monkeypatch):
     import sys
 
@@ -495,6 +506,7 @@ def test_exact_rolling_supports_paired_modes_and_matches_per_window_normalise(fi
         pd.testing.assert_frame_equal(fast_roll, ref_roll, rtol=1e-9, atol=1e-9)
 
 
+@needs_rust
 def test_rust_resampled_matrix_matches_python_wide_draws(fitted, monkeypatch):
     import sys
 

@@ -112,6 +112,70 @@ __all__ = [
 log = get_logger(__name__)
 
 
+def _validate_world_options(cfg: NormaliseConfig) -> None:
+    """Reject requests that would change the estimand or output on other backends."""
+    _validate_normalise_config(cfg)
+    defaults = NormaliseConfig()
+    unsupported = [
+        name
+        for name in (
+            "stratify_by",
+            "conditional_k",
+            "conditional_cols",
+            "resample_pools",
+            "sampling",
+            "block_hours",
+            "block_mode",
+            "control_variates",
+            "log_transform",
+            "back_transform",
+            "smearing_factor",
+            "return_mc_se",
+            "return_discretisation_band",
+            "aggregate",
+            "replace",
+            "sample_offset",
+            "n_strata",
+            "n_anchors",
+            "paired_floor",
+        )
+        if getattr(cfg, name) != getattr(defaults, name)
+    ]
+    if not isinstance(cfg.paired, bool):
+        unsupported.append("paired (only boolean latent pairing is supported)")
+    if unsupported:
+        raise ConfigError("SeparableWorldModel does not support: " + ", ".join(unsupported))
+
+
+def _world_frame(df: pd.DataFrame, model: Any, cfg: NormaliseConfig) -> pd.DataFrame:
+    """Shared world-model integration for Python, pipelines and archived CLI fits."""
+    _validate_world_options(cfg)
+    _check_world_model_selection(cfg.variables_resample, model._met_cols)
+    pool = cfg.resample_df
+    if pool is None and df.attrs.get("world_model_reference") == "training":
+        if "set" not in df:
+            raise DataError(
+                "The training reference needs the original split or an explicit resample_df."
+            )
+        pool = df.loc[df["set"] == "training"]
+    if cfg.conditional_on:
+        source = df if pool is None else pool
+        pool = _apply_conditional_filter(source, cfg.conditional_on)
+    if pool is not None and pool.empty:
+        raise DataError("The resample pool is empty. Check resample_df and conditional_on.")
+    method = "exact" if cfg.method in ("fast", "quantized") else cfg.method
+    result = model.normalise(
+        df,
+        n_samples=cfg.n_samples,
+        paired=cfg.paired,
+        pool_df=pool,
+        quantiles=cfg.return_quantiles,
+        seed=cfg.seed,
+        method=method,
+    )
+    return result.to_normet_frame()
+
+
 def normalise(
     df: pd.DataFrame,
     model: object,
@@ -124,48 +188,18 @@ def normalise(
     if covariates is not None:
         kwargs.setdefault("covariates", covariates)
     _cfg = _resolve_normalise_config(config=config, **kwargs)
-    _validate_normalise_config(_cfg)
-
     from ..world_model.latent_wm import SeparableWorldModel
 
     if isinstance(model, SeparableWorldModel):
-        if _cfg.return_mc_se:
-            raise ConfigError("`return_mc_se=True` is not supported for SeparableWorldModel.")
-        if not _cfg.aggregate:
-            raise ConfigError("`aggregate=False` is not supported for SeparableWorldModel.")
-        _check_world_model_selection(_cfg.variables_resample, model._met_cols)
-        pool_df = _cfg.resample_df
-        if _cfg.conditional_on:
-            base_pool = df if pool_df is None else pool_df
-            pool_df = base_pool.loc[
-                np.asarray(_conditional_mask(base_pool, _cfg.conditional_on), dtype=bool)
-            ]
-            if pool_df.empty:
-                raise DataError(
-                    f"`conditional_on` filter left no rows in the resample pool (was {len(base_pool)})."
-                )
-        wm_method = (
-            "mc"
-            if _cfg.method == "mc"
-            else ("exact" if _cfg.method in ("exact", "fast", "quantized") else "auto")
-        )
-        wm_res = model.normalise(
-            df,
-            n_samples=int(_cfg.n_samples),
-            paired=bool(_cfg.paired),
-            pool_df=pool_df,
-            quantiles=_cfg.return_quantiles,
-            seed=int(_cfg.seed),
-            method=wm_method,
-        )
-        out = wm_res.to_normet_frame()
-        first = wm_res.species[0]
+        out = _world_frame(df, model, _cfg)
+        first = model._species[0]
         for part in ("observed", "normalised", "factual"):
             if part not in out.columns and (pref := f"{first}_{part}") in out.columns:
                 out[part] = out[pref]
         out.index.name = "date"
         return out
 
+    _validate_normalise_config(_cfg)
     required_features: set[str] | None = None
     if _cfg.covariates is None:
         if model is None:
