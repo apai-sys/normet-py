@@ -1,6 +1,8 @@
 # Step-by-step workflow
 
-{doc}`../getting_started/quickstart` runs the pipeline in one call. This page takes it
+{doc}`../getting_started/quickstart` runs the pipeline in one call. For a quick
+first-principles decision matrix across tree exact integration, DML, world models,
+SCM, and Chronos-3, see {doc}`method_selection`. This page takes it
 apart: each step of `nm.do_all` on its own, then decomposition, synthetic control and
 the options for larger studies. The snippets continue from the quick start's `df`,
 `met_vars` and `predictors`.

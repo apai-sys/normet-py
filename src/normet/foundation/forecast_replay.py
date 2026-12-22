@@ -97,7 +97,17 @@ _CALENDAR_COLS: tuple[str, ...] = (
     "doy_cos",
 )
 _RESERVED_VINTAGE_COLS = frozenset(
-    {"issue_time", "available_time", "valid_time", "lead_hours", "member", "weather_source"}
+    {
+        "issue_time",
+        "available_time",
+        "valid_time",
+        "lead_hours",
+        "member",
+        "weather_source",
+        "site",
+        "lat",
+        "lon",
+    }
 )
 
 
@@ -243,6 +253,7 @@ class VintageForecastTable:
         df: pd.DataFrame,
         *,
         weather_source: str | None = None,
+        site: str | None = None,
         lead_tolerance_hours: float = 1e-3,
     ) -> None:
         if not isinstance(df, pd.DataFrame) or df.empty:
@@ -252,6 +263,18 @@ class VintageForecastTable:
             raise KeyError(f"vintage_df missing required timestamp column(s): {missing}")
 
         work = df.copy()
+        if "site" in work.columns:
+            if site is not None:
+                work = work[work["site"].astype(str) == str(site)].copy()
+                if work.empty:
+                    raise ValueError(f"vintage_df has no rows matching site={site!r}")
+            else:
+                uniq_sites = [str(s) for s in work["site"].dropna().unique()]
+                if len(uniq_sites) > 1:
+                    raise ValueError(
+                        f"vintage_df contains multiple sites ({uniq_sites[:5]}); "
+                        "pass site=... or filter to a single site before constructing VintageForecastTable."
+                    )
         for col in ("issue_time", "available_time", "valid_time"):
             work[col] = pd.to_datetime(work[col])
             if work[col].isna().any():
@@ -338,6 +361,7 @@ class VintageForecastTable:
         vintage: VintageForecastTable | pd.DataFrame,
         *,
         weather_source: str | None = None,
+        site: str | None = None,
     ) -> VintageForecastTable:
         if isinstance(vintage, VintageForecastTable):
             if (
@@ -351,7 +375,7 @@ class VintageForecastTable:
                     f"conflicting with requested weather_source={weather_source!r}"
                 )
             return vintage
-        return cls(vintage, weather_source=weather_source)
+        return cls(vintage, weather_source=weather_source, site=site)
 
     def resolve_window(
         self,

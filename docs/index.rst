@@ -76,6 +76,7 @@ and Chinese (:download:`normet_manual_zh.pdf <manual/normet_manual_zh.pdf>`).
    :hidden:
 
    guide/workflow
+   guide/method_selection
    guide/examples_normalisation
    guide/examples_foundation
    guide/examples_feature_engineering

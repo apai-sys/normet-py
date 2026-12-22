@@ -1150,7 +1150,9 @@ def _chronos_backtest_aggregate(
     cols, past_only_cols = base._resolve_cols(df, target, covariates, past_only_covariates)
     vtab = (
         VintageForecastTable.coerce(
-            vintage_df, weather_source=None if w_src == "unknown" else w_src
+            vintage_df,
+            weather_source=None if w_src == "unknown" else w_src,
+            site=site,
         )
         if vintage_df is not None
         else None
@@ -1629,7 +1631,9 @@ def chronos_backtest(
         else:
             cols, past_only_cols = base._resolve_cols(df, target, covariates, past_only_covariates)
             vtab = VintageForecastTable.coerce(
-                vintage_df, weather_source=None if w_src == "unknown" else w_src
+                vintage_df,
+                weather_source=None if w_src == "unknown" else w_src,
+                site=site,
             )
             if w_src == "unknown":
                 w_src = vtab.weather_source

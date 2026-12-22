@@ -4,7 +4,12 @@ from .eea import EEA_POLLUTANT_CODES, fetch_eea_data
 from .era5 import ERA5_AQ_VARIABLES_DEFAULT, fetch_era5_timeseries
 from .gdas import ARL_GDAS1_BASE_URL, fetch_gdas1, gdas1_filenames
 from .openaq import fetch_openaq_measurements, openaq_locations, openaq_sensors
-from .openmeteo import OPENMETEO_HOURLY_DEFAULT, fetch_openmeteo_timeseries
+from .openmeteo import (
+    OPENMETEO_HOURLY_DEFAULT,
+    OPENMETEO_VINTAGE_DEFAULT,
+    fetch_openmeteo_timeseries,
+    fetch_openmeteo_vintage_forecasts,
+)
 from .tables import (
     TABLE_SUFFIXES,
     clock_to_utc,
@@ -45,7 +50,9 @@ __all__ = [
     "fetch_era5_timeseries",
     "ERA5_AQ_VARIABLES_DEFAULT",
     "fetch_openmeteo_timeseries",
+    "fetch_openmeteo_vintage_forecasts",
     "OPENMETEO_HOURLY_DEFAULT",
+    "OPENMETEO_VINTAGE_DEFAULT",
     "EEA_POLLUTANT_CODES",
     "fetch_eea_data",
     "UKAQ_SOURCES",

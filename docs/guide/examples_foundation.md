@@ -524,6 +524,10 @@ two-stage **select → lock → holdout** protocol and explicit guardrails:
   station missingness, and non-stationary weather drift are built via
   `nm.make_pr3_benchmark_suite`.
 
+For guidance on when to choose Chronos-3 vs Safe-Rust exact tree integration,
+DML, or world models — including real 2025 UK AURN operational NWP vintage
+benchmarks — see {doc}`method_selection`.
+
 ## Limits
 
 `rolling` (and the multi-scale decomposition built on it) has no Chronos
