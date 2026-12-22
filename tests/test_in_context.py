@@ -838,3 +838,40 @@ def test_debias_needs_enough_rows_to_test_the_correction() -> None:
     assert out.diagnostics["residual_debias"]["applied"] is False
     pd.testing.assert_series_equal(out.paired, res.paired)
     pd.testing.assert_series_equal(out.level, res.level)
+
+
+def test_gridded_seasonal_pool_draws_only_hours_with_weather() -> None:
+    """Winters put on one hourly grid leave empty summers, which are not weather to draw."""
+    from normet.foundation import to_indexed_frame
+
+    idx = pd.date_range("2020-01-01", "2021-12-31 23:00", freq="h")
+    rng = np.random.default_rng(0)
+    full = pd.DataFrame({"ws": rng.gamma(2.0, 2.0, len(idx))}, index=idx)
+    winter = full[full.index.month.isin([1, 2])]
+    pool = MetPool.from_frame(to_indexed_frame(winter), ["ws"])
+    assert pool.df["ws"].isna().mean() > 0.6
+    for _ in range(50):
+        assert pool.sample_pointwise(24, rng)["ws"].notna().all()
+        block = pool.sample_trajectory(48, rng)
+        assert block["ws"].isna().mean() <= 0.1
+        clim = pool.sample_climatology(pd.Timestamp("2021-02-10"), 24, rng)
+        assert clim is not None and clim["ws"].isna().mean() <= 0.1
+
+
+def test_complete_pool_draws_are_unchanged_by_the_missing_row_filter() -> None:
+    idx = pd.date_range("2020-01-01", periods=500, freq="h")
+    df = pd.DataFrame({"ws": np.arange(500.0), "blank": np.nan}, index=idx)
+    pool = MetPool.from_frame(df, ["ws", "blank"])
+    want = np.random.default_rng(3).integers(0, 500, size=24)
+    got = pool.sample_pointwise(24, np.random.default_rng(3))["ws"].to_numpy()
+    np.testing.assert_array_equal(got, want)
+    assert pool._contiguous_starts(24) is None
+
+
+def test_pool_without_a_mostly_observed_block_is_announced() -> None:
+    idx = pd.date_range("2020-01-01", periods=400, freq="h")
+    ws = np.arange(400.0)
+    ws[::3] = np.nan
+    pool = MetPool.from_frame(pd.DataFrame({"ws": ws}, index=idx), ["ws"])
+    with pytest.warns(UserWarning, match="lacks weather"):
+        pool.sample_trajectory(48, np.random.default_rng(0))

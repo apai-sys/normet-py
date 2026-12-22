@@ -227,6 +227,9 @@ class MetPool:
     _start_cache: dict[int, np.ndarray | None] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _missing_cache: tuple[np.ndarray, np.ndarray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_frame(cls, df: pd.DataFrame, met_cols: Sequence[str] | None = None) -> MetPool:
@@ -250,11 +253,32 @@ class MetPool:
         """Return a time-reversed copy for reverse-direction ICN passes."""
         return MetPool(df=_reverse_frame(self.df), met_cols=list(self.met_cols))
 
+    def _missing_rows(self) -> tuple[np.ndarray, np.ndarray]:
+        """Row masks ``(some weather missing, all weather missing)``.
+
+        Putting a pool of separate seasons on an hourly grid fills the months between
+        them with empty rows, and a row without weather is not a draw of the weather.
+        Columns that are missing throughout do not count.
+        """
+        if self._missing_cache is None:
+            na = self.df[[c for c in self.met_cols if c in self.df.columns]].isna().to_numpy()
+            na = na[:, ~na.all(axis=0)] if len(na) else na
+            some = np.asarray(na.any(axis=1), dtype=bool)
+            empty = np.asarray(na.all(axis=1), dtype=bool) & some
+            self._missing_cache = (some, empty)
+        return self._missing_cache
+
     def sample_pointwise(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
-        """Independent per-hour draws (breaks temporal joint structure)."""
+        """Independent per-hour draws of complete weather rows (breaks temporal joint structure)."""
         if len(self.df) == 0:
             raise ValueError("MetPool is empty; cannot sample pointwise weather")
-        chosen = rng.integers(0, len(self.df), size=length)
+        some, empty = self._missing_rows()
+        lacking = empty if some.all() else some
+        if lacking.any():
+            usable = np.flatnonzero(~lacking)
+            chosen = usable[rng.integers(0, len(usable), size=length)]
+        else:
+            chosen = rng.integers(0, len(self.df), size=length)
         src_dates = [str(self.df.index[int(i)]) for i in chosen]
         out = (
             self.df.iloc[chosen]
@@ -266,10 +290,11 @@ class MetPool:
         return out
 
     def _contiguous_starts(self, length: int) -> np.ndarray | None:
-        """Starts of ``length``-row blocks without a time gap, or ``None`` if every start is one.
+        """Starts of usable ``length``-row blocks, or ``None`` if every start is one.
 
-        A pool of selected seasons, or one with rows dropped, has neighbouring rows that
-        are months apart; a block across them is not weather that happened.
+        A usable block has no time gap: a pool of selected seasons, or one with rows
+        dropped, has neighbouring rows that are months apart, and a block across them is
+        not weather that happened. It also lacks weather in at most a tenth of its rows.
         """
         if length in self._start_cache:
             return self._start_cache[length]
@@ -290,6 +315,24 @@ class MetPool:
                         stacklevel=3,
                     )
                     starts = None
+        some, empty = self._missing_rows()
+        if some.any():
+            allowed = np.arange(len(self.df) - length + 1) if starts is None else starts
+            # Prefer blocks of complete rows; else blocks whose rows at least hold some weather.
+            for lacking in (some, empty):
+                before = np.concatenate([[0], np.cumsum(lacking)])
+                usable = allowed[before[allowed + length] - before[allowed] <= 0.1 * length]
+                if usable.size:
+                    break
+            if usable.size:
+                starts = None if usable.size == len(self.df) - length + 1 else usable
+            else:
+                warnings.warn(
+                    f"every {length}-row block of the weather pool lacks weather in more than a "
+                    "tenth of its rows; trajectory draws will include hours without weather",
+                    UserWarning,
+                    stacklevel=3,
+                )
         self._start_cache[length] = starts
         return starts
 
