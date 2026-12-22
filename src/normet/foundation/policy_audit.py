@@ -148,6 +148,22 @@ def _moving_block_bootstrap_mean(
     return se, lo, hi
 
 
+def _conformal_invalid_reason(
+    n_placebos: int, alpha: float, *, non_overlapping: bool = True
+) -> str | None:
+    """Why the placebo windows cannot carry a split-conformal interval, or ``None`` if they can."""
+    min_for_conf, _, enough = _split_conformal_rank(n_placebos, alpha)
+    if not enough:
+        return (
+            f"insufficient_placebo_windows (got n={n_placebos}, "
+            f"need >= {min_for_conf} for alpha={alpha:g})"
+        )
+    if not non_overlapping:
+        # Windows sharing hours share errors: n of them carry less than n calibration scores
+        return "overlapping_placebo_windows (space cutoffs at least horizon_hours apart)"
+    return None
+
+
 @dataclass(frozen=True)
 class PlaceboAuditResult:
     """Pre-intervention placebo falsification audit for frozen Chronos policy baselines."""
@@ -226,6 +242,7 @@ class PolicyEffectSummary:
     effect_exceeds_placebo: bool
     horizon_bands: pd.DataFrame
     placebo_audit: PlaceboAuditResult
+    conformal_invalid_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         def _opt(val: float) -> float | None:
@@ -269,11 +286,15 @@ class PolicyEffectSummary:
                     )
                     <= 1e-6
                 ),
+                "starts_at_freeze": bool(
+                    self.post_start
+                    == _align_ts(self.freeze_at, pd.DatetimeIndex([self.post_start]))
+                ),
                 "band_halfwidth": _opt(self.placebo_band_halfwidth),
                 "p_value": _opt(self.placebo_p_value),
                 "exceeds_band": bool(self.effect_exceeds_placebo),
                 "conformal_valid": bool(self.conformal_valid),
-                "conformal_invalid_reason": self.placebo_audit.conformal_invalid_reason,
+                "conformal_invalid_reason": self.conformal_invalid_reason,
                 "conformal_ci_low": _opt(self.conformal_ci_low),
                 "conformal_ci_high": _opt(self.conformal_ci_high),
             },
@@ -288,7 +309,7 @@ class PolicyEffectSummary:
         conf_str = (
             _fmt_interval(self.conformal_ci_low, self.conformal_ci_high)
             if self.conformal_valid
-            else f"n/a ({self.placebo_audit.conformal_invalid_reason})"
+            else f"n/a ({self.conformal_invalid_reason})"
         )
         non_ov = bool(self.placebo_audit.metadata.get("windows_non_overlapping", True))
         bw_str = (
@@ -543,9 +564,11 @@ def run_pre_intervention_placebo_audit(
                 else h_steps
             )
             cands = list(range(min_start, max_start + 1, stride_steps))
-            if len(cands) > 12:
-                # Subsample up to 12 evenly spaced non-overlapping/strided windows
-                pick = np.linspace(0, len(cands) - 1, 12)
+            # Enough windows for a conformal interval at this alpha (19 at 0.05), and at least 12
+            max_windows = max(12, _split_conformal_rank(0, a_val)[0])
+            if len(cands) > max_windows:
+                # Subsample evenly spaced non-overlapping/strided windows
+                pick = np.linspace(0, len(cands) - 1, max_windows)
                 cands = [cands[int(round(i))] for i in pick]
             cutoff_positions = sorted(set(cands))
 
@@ -704,15 +727,6 @@ def run_pre_intervention_placebo_audit(
     effects = windows_df["mean_effect"].to_numpy(dtype=np.float64)
     abs_effects = np.abs(effects)
     n_p = len(effects)
-    min_for_conf, rank_k, conformal_valid = _split_conformal_rank(n_p, a_val)
-    if conformal_valid:
-        sorted_abs = np.sort(abs_effects)
-        conformal_radius = float(sorted_abs[rank_k - 1])
-        conformal_reason: str | None = None
-    else:
-        conformal_radius = float("nan")
-        conformal_reason = f"insufficient_placebo_windows (got n={n_p}, need >= {min_for_conf} for alpha={a_val:g})"
-
     sorted_cutoffs = sorted(windows_df["cutoff"].tolist())
     sorted_ends = [
         pd.Timestamp(r["window_end"]) for _, r in windows_df.sort_values("cutoff").iterrows()
@@ -720,6 +734,11 @@ def run_pre_intervention_placebo_audit(
     non_overlapping = all(
         sorted_cutoffs[i + 1] >= sorted_ends[i] for i in range(len(sorted_cutoffs) - 1)
     )
+
+    min_for_conf, rank_k, _ = _split_conformal_rank(n_p, a_val)
+    conformal_reason = _conformal_invalid_reason(n_p, a_val, non_overlapping=non_overlapping)
+    conformal_valid = conformal_reason is None
+    conformal_radius = float(np.sort(abs_effects)[rank_k - 1]) if conformal_valid else float("nan")
 
     rel_abs = pd.to_numeric(windows_df["rel_effect_pct"], errors="coerce").abs().dropna()
     return PlaceboAuditResult(
@@ -855,7 +874,26 @@ def frozen_policy_effect_interval(
     n_p = len(p_effects)
     placebo_p = float((1 + int(np.sum(p_effects >= abs(mean_eff)))) / float(1 + n_p))
     # Recompute conformal validity/radius cleanly if caller passed a different alpha
-    _, rank_k, conf_valid = _split_conformal_rank(n_p, a_val)
+    _, rank_k, _ = _split_conformal_rank(n_p, a_val)
+    conf_reason = _conformal_invalid_reason(
+        n_p,
+        a_val,
+        non_overlapping=bool(placebo_audit.metadata.get("windows_non_overlapping", True)),
+    )
+    # The placebo scores are means over leads [0, horizon): only the same leads are exchangeable
+    post_hours = (p_end - p_start).total_seconds() / 3600.0
+    if conf_reason is None and abs(post_hours - float(placebo_audit.horizon_hours)) > 1e-6:
+        conf_reason = (
+            f"horizon_mismatch (post window is {post_hours:g} h, "
+            f"placebo windows are {placebo_audit.horizon_hours} h)"
+        )
+    if conf_reason is None and p_start != freeze_aligned:
+        offset_h = (p_start - freeze_aligned).total_seconds() / 3600.0
+        conf_reason = (
+            f"lead_mismatch (post window starts {offset_h:g} h after the freeze, "
+            "placebo windows start at their cutoff)"
+        )
+    conf_valid = conf_reason is None
     if conf_valid:
         conf_rad = float(np.sort(p_effects)[rank_k - 1])
         conf_lo = float(mean_eff - conf_rad)
@@ -866,7 +904,8 @@ def frozen_policy_effect_interval(
     placebo_bw = float(np.quantile(p_effects, 1.0 - a_val)) if n_p > 0 else float("nan")
 
     # 4. Horizon-stratified pointwise prediction band (no silent extrapolation past placebo horizon)
-    lead_hrs = (win_idx - p_start).total_seconds().to_numpy(dtype=np.float64) / 3600.0
+    # Lead counts from the freeze, as in the placebo windows, also when post_start is later
+    lead_hrs = (win_idx - freeze_aligned).total_seconds().to_numpy(dtype=np.float64) / 3600.0
     h_tbl = placebo_audit.horizon_residuals
     pw_lo = np.full(len(win_idx), np.nan, dtype=np.float64)
     pw_hi = np.full(len(win_idx), np.nan, dtype=np.float64)
@@ -928,4 +967,5 @@ def frozen_policy_effect_interval(
         effect_exceeds_placebo=exceeds_placebo,
         horizon_bands=horizon_bands,
         placebo_audit=placebo_audit,
+        conformal_invalid_reason=conf_reason,
     )

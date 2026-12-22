@@ -1638,7 +1638,13 @@ def plot_policy_placebo_audit(
         _draw_ci(0.0, float(summary.conformal_ci_low), float(summary.conformal_ci_high), S.MODELLED)
     else:
         min_p = int(getattr(pa, "min_placebos_for_conformal", 0))
-        note = f"n/a (n={n_p} < {min_p})" if min_p > 0 else "n/a"
+        reason = str(getattr(summary, "conformal_invalid_reason", None) or "")
+        if min_p > 0 and n_p < min_p:
+            note = f"n/a (n={n_p} < {min_p})"
+        elif reason:
+            note = f"n/a ({reason.split(' (')[0].replace('_', ' ')})"
+        else:
+            note = "n/a"
         x_note = eff_val if np.isfinite(eff_val) else 0.0
         ax_pl.text(
             x_note,
