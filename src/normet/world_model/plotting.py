@@ -48,7 +48,7 @@ def plot_separability_landscape(
     Y = pd.to_numeric(df_s[sp], errors="coerce").to_numpy(dtype=float)
     X_met, _ = wm._build_met_features(df_s, fit_state=False)
     X_cal = wm._calendar_basis(pd.DatetimeIndex(df_s.index))
-    fin = np.isfinite(Y) & (np.all(np.isfinite(X_met), axis=1) if X_met.shape[1] > 0 else True)
+    fin = np.isfinite(Y) & wm._met_observed(df_s)
     Yv, Xmv, Xcv = Y[fin], X_met[fin], X_cal[fin]
     folds = _day_interleaved_folds(len(Yv), block_len=24, n_splits=3, embargo=6)
     g_grid = np.asarray(gammas if gammas is not None else np.linspace(0.0, 1.0, 9), dtype=float)

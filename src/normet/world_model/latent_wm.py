@@ -356,6 +356,29 @@ def _season_rc(
     return float(max(0.0, (sse[0] - sse[1]) / sst)) if sst > 1e-12 else 0.0
 
 
+def _record_step(index: pd.DatetimeIndex) -> pd.Timedelta | None:
+    """The record's step (its commonest spacing), or None when it has none."""
+    if len(index) < 2 or not index.is_unique:
+        return None
+    # The mode, not the median: with half the rows dropped the median spacing is two steps.
+    step = pd.Timedelta(pd.Series(index).diff().mode().iloc[0])
+    return step if step > pd.Timedelta(0) else None
+
+
+def _lagged_pairs(index: pd.DatetimeIndex, h: int) -> tuple[np.ndarray, np.ndarray]:
+    """Row positions ``(origin, target)`` whose timestamps lie exactly ``h`` steps apart.
+
+    On a gap-free record these are ``0..n-h-1`` and ``h..n-1``. An index without a
+    usable step (repeated stamps) falls back to those positions.
+    """
+    n, step = len(index), _record_step(index)
+    if step is None:
+        return np.arange(0, max(n - h, 0)), np.arange(h, max(n, h))
+    origin = index.get_indexer(index - h * step)
+    target = np.flatnonzero(origin >= 0)
+    return origin[target], target
+
+
 class SeparableWorldModel:
     """Separable latent atmospheric world model (invertible above background; see :meth:`shortfall`)."""
 
@@ -748,11 +771,31 @@ class SeparableWorldModel:
             t = t[:, None]
         return a + np.cos(t) * b + np.sin(t) * c
 
+    def _met_observed(self, df: pd.DataFrame) -> npt.NDArray[np.bool_]:
+        """Rows on which every met covariate is observed.
+
+        The design matrices fill a missing entry with its training mean (the tree
+        head with zero), so a missing row cannot be recognised from them.
+        """
+        if not self._met_cols:
+            return np.ones(len(df), dtype=bool)
+        W = df[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+        return np.asarray(np.all(np.isfinite(W), axis=1), dtype=bool)
+
+    def _complete_pool(self, pool_df: pd.DataFrame) -> pd.DataFrame:
+        """The pool's rows with every met covariate observed; the others are no weather to draw."""
+        ok = self._met_observed(pool_df)
+        if ok.all():
+            return pool_df
+        if not ok.any():
+            raise ValueError(f"no row of the weather pool has all of {self._met_cols} observed.")
+        return pool_df.loc[ok]
+
     def _pool_parts(self, pool_df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Seasonal met-effect parts for a weather pool, rows with any missing met dropped."""
-        B = self._build_met_features(pool_df, fit_state=False, base_only=True)[0]
-        keep = np.all(np.isfinite(B), axis=1)
-        return self._met_effect_parts(B[keep])
+        """Seasonal met-effect parts for a weather pool (see :meth:`_complete_pool`)."""
+        return self._met_effect_parts(
+            self._build_met_features(pool_df, fit_state=False, base_only=True)[0]
+        )
 
     def _predict_latent_components(
         self, X_cal: np.ndarray, X_met: np.ndarray, X_met_raw: np.ndarray | None = None
@@ -839,9 +882,11 @@ class SeparableWorldModel:
         self._train_resid_centered = R_tr - np.mean(R_tr, axis=0, keepdims=True)
         self._train_shortfall = np.nan_to_num(self.shortfall(Y), nan=0.0)
         phis = np.zeros(m_dim, dtype=float)
-        if self.config.ar_persistence and n >= 16:
+        # Dropped rows leave neighbours in the array that are not one step apart.
+        prev, cur = _lagged_pairs(idx_tr, 1)
+        if self.config.ar_persistence and len(cur) >= 15:
             for j in range(m_dim):
-                a, b = R_tr[:-1, j], R_tr[1:, j]
+                a, b = R_tr[prev, j], R_tr[cur, j]
                 if float(np.std(a)) > 1e-12 and float(np.std(b)) > 1e-12:
                     phis[j] = float(np.clip(np.corrcoef(a, b)[0, 1], 0.0, 0.98))
         self._phi = phis
@@ -1438,17 +1483,7 @@ class SeparableWorldModel:
             *self._build_met_features(df_s, fit_state=False),
         )
         out = np.array(self.decode(base + met), dtype=float)
-        if self._met_cols:
-            out[
-                ~np.all(
-                    np.isfinite(
-                        df_s[self._met_cols]
-                        .apply(pd.to_numeric, errors="coerce")
-                        .to_numpy(dtype=float)
-                    ),
-                    axis=1,
-                )
-            ] = np.nan
+        out[~self._met_observed(df_s)] = np.nan
         return out
 
     def _calendar_terms(self, df_s: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -1654,7 +1689,7 @@ class SeparableWorldModel:
         """Audit predictive accuracy and factual separability across rollout lead horizons."""
         self._require_fitted()
         df_v, Yv = self._finite_subset(_ensure_datetime_frame(df), self._species, self._met_cols)
-        n = len(df_v)
+        n, idx_v = len(df_v), pd.DatetimeIndex(df_v.index)
         X_met, X_met_raw = self._build_met_features(df_v, fit_state=False)
         base_lat, met_lat = self._predict_latent_components(
             self._calendar_basis(pd.DatetimeIndex(df_v.index)), X_met, X_met_raw
@@ -1666,10 +1701,13 @@ class SeparableWorldModel:
             h = int(h_raw)
             if h < 1 or h >= n - 15:
                 continue
+            origin, target = _lagged_pairs(idx_v, h)
+            if len(target) <= 15:
+                continue
             yf, yo, Xm_h = (
-                self.decode(S_fact[h:] + (self._phi**h)[None, :] * R_lat[:-h])[:, 0],
-                Yv[h:, 0],
-                X_met_raw[h:],
+                self.decode(S_fact[target] + (self._phi**h)[None, :] * R_lat[origin])[:, 0],
+                Yv[target, 0],
+                X_met_raw[target],
             )
             mse, var_y = float(np.mean((yo - yf) ** 2)), float(np.var(yo))
             audit_h = (
@@ -1754,7 +1792,14 @@ class SeparableWorldModel:
         method: str = "auto",
         n_quad: int = 64,
     ) -> WorldModelNormaliseResult:
-        """De-weather all modeled species via exact quantile quadrature or Monte Carlo resampling."""
+        """De-weather all modeled species via exact quantile quadrature or Monte Carlo resampling.
+
+        Pool rows with a missing met covariate are not drawn. An hour whose own met is
+        missing gets NaN for ``factual`` and, with ``paired=True``, for ``normalised``:
+        the disturbance that ``paired`` carries over is the observation minus the
+        factual, which needs that hour's weather. ``paired=False`` does not use it and
+        stays defined. ``metadata["missing_met_fraction"]`` gives their share.
+        """
         self._require_fitted()
         method_norm = str(method).strip().lower()
         if method_norm not in {"auto", "mc", "exact"}:
@@ -1770,6 +1815,7 @@ class SeparableWorldModel:
                 else pool_df
             )
         )
+        pool_src = self._complete_pool(pool_src)
 
         Y_arr = df_s[self._species].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
         fin_y = np.all(np.isfinite(Y_arr), axis=1)
@@ -1777,7 +1823,12 @@ class SeparableWorldModel:
             self._calendar_basis(pd.DatetimeIndex(df_s.index)),
             *self._build_met_features(df_s, fit_state=False),
         )
-        S_fact, Y_fact = base_lat + met_fact, self.decode(base_lat + met_fact)
+        S_fact = base_lat + met_fact
+        # An hour whose own weather is missing has no known weather effect to replace:
+        # its factual value and its disturbance (observed minus factual) are unknown.
+        no_met = ~self._met_observed(df_s)
+        S_fact[no_met] = np.nan
+        Y_fact = self.decode(S_fact)
         S_obs = np.full_like(S_fact, np.nan)
         if np.any(fin_y):
             S_obs[fin_y] = self.encode(Y_arr[fin_y])
@@ -1971,6 +2022,7 @@ class SeparableWorldModel:
                 "paired": bool(paired),
                 "method": method_norm,
                 "below_background_fraction": below_bg,
+                "missing_met_fraction": float(np.mean(no_met)) if n else 0.0,
                 "met_season": "on" if season else "off",
             },
         )
@@ -1996,6 +2048,7 @@ class SeparableWorldModel:
                 else pool_df
             )
         )
+        pool_src = self._complete_pool(pool_src)
         base_lat, _ = self._predict_latent_components(
             self._calendar_basis(pd.DatetimeIndex(df_s.index)),
             *self._build_met_features(df_s, fit_state=False),
@@ -2053,6 +2106,11 @@ class SeparableWorldModel:
         ``base + g(W_cf) + disturbance_scale * R``, where ``R`` is the hour's
         realised disturbance.
 
+        A ``weather_scenario`` whose DatetimeIndex shares any hour with the window
+        is aligned by time, and the hours it does not cover give NaN. One that
+        shares none (another year's weather, or no DatetimeIndex) is read row by
+        row from its first row.
+
         ``species_scale`` multiplies a species' *excess over background* in
         physical space, ``bg + f * (Y - bg)``. That is exact for any power
         ``gamma``. A latent shift computed at the fitted values is exact only in
@@ -2085,11 +2143,17 @@ class SeparableWorldModel:
         df_met_cf = df_ep[self._met_cols].copy()
         if weather_scenario is not None:
             ep_dti = pd.DatetimeIndex(df_ep.index)
-            if (
-                isinstance(weather_scenario.index, pd.DatetimeIndex)
-                and len(weather_scenario.index.intersection(ep_dti)) == n_ep
-            ):
-                src = weather_scenario.reindex(ep_dti)
+            w_idx = weather_scenario.index
+            if isinstance(w_idx, pd.DatetimeIndex) and w_idx.isin(ep_dti).any():
+                src = weather_scenario.loc[~w_idx.duplicated()].reindex(ep_dti)
+                n_gap = int((~ep_dti.isin(w_idx)).sum())
+                if n_gap:
+                    warnings.warn(
+                        f"`weather_scenario` does not cover {n_gap} of the window's {n_ep} "
+                        "timestamps; the counterfactual is NaN there.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
             elif len(weather_scenario) >= n_ep:
                 src = weather_scenario.iloc[:n_ep]
             else:
@@ -2113,22 +2177,14 @@ class SeparableWorldModel:
             X_cal_ep, *self._build_met_features(df_ep, fit_state=False)
         )
         S_fact_ep = base_ep + met_fact_ep
+        S_fact_ep[~self._met_observed(df_ep)] = np.nan  # no disturbance without the hour's weather
         R_ep = self.encode(Y_ep) - S_fact_ep
         kappa = float(disturbance_scale)
         short_ep = np.nan_to_num(self.shortfall(Y_ep), nan=0.0)
         _, met_cf_ep = self._predict_latent_components(
             X_cal_ep, *self._build_met_features(df_met_cf, fit_state=False)
         )
-        bad_met_cf = (
-            ~np.all(
-                np.isfinite(
-                    df_met_cf[self._met_cols].apply(pd.to_numeric, errors="coerce").to_numpy(float)
-                ),
-                axis=1,
-            )
-            if self._met_cols
-            else np.zeros(n_ep, dtype=bool)
-        )
+        bad_met_cf = ~self._met_observed(df_met_cf)
         S_cf_ep = (
             (base_ep + met_cf_ep) if abs(kappa) <= 1e-12 else (base_ep + met_cf_ep + kappa * R_ep)
         )
@@ -2140,7 +2196,9 @@ class SeparableWorldModel:
 
         pre_mask = np.asarray(idx < ep_s, dtype=bool)
         if ar_carryover and abs(kappa) < 1e-9 and np.any(pre_mask):
-            df_pre, Y_pre = self._finite_subset(df_s.iloc[pre_mask].tail(24), self._species, ())
+            df_pre, Y_pre = self._finite_subset(
+                df_s.iloc[pre_mask].tail(24), self._species, self._met_cols
+            )
             if len(df_pre) > 0:
                 b_pre, m_pre = self._predict_latent_components(
                     self._calendar_basis(pd.DatetimeIndex(df_pre.index)),
@@ -2151,6 +2209,9 @@ class SeparableWorldModel:
                     np.mean(r_tail[-min(6, len(r_tail)) :], axis=0),
                     np.arange(1, n_ep + 1, dtype=float),
                 )
+                if (step := _record_step(idx)) is not None:
+                    # Steps since the last observed disturbance, gaps counted.
+                    steps = np.asarray((df_ep.index - df_pre.index[-1]) / step, dtype=float)
                 for j, phi_j in enumerate(self._phi):
                     if phi_j >= self.config.carryover_min_phi:
                         carry = r0[j] * (phi_j**steps)
@@ -2296,6 +2357,7 @@ class SeparableWorldModel:
             "season_met": bool(self._season_on),
             "met_inter_on": bool(self._inter_on),
             "met_tensor_on": bool(self._tensor_on),
+            "nonneg_targets": bool(self._nonneg_targets),
             **{k: getattr(self, a).tolist() for k, a in _ARRAY_FIELDS},
         }
         with gzip.open(out_path, "wt", encoding="utf-8") as fh:
@@ -2340,7 +2402,8 @@ class SeparableWorldModel:
             else:
                 raw_v = payload[k]
             setattr(model, a, np.asarray(raw_v, dtype=float))
-        model._nonneg_targets = bool(np.all(model._bg_offset >= 0.0))
+        # Archives written before the flag was stored clamp at zero, as they always have.
+        model._nonneg_targets = bool(payload.get("nonneg_targets", True))
         model._is_fitted = True
         return model
 

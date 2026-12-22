@@ -75,6 +75,9 @@ def _decompose_world_model(
     base, met = wm._predict_latent_components(
         wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
     )
+    # Hours with missing met carry no weather effect: out of the pools, NaN in the split.
+    no_met = ~wm._met_observed(df_s)
+    met[no_met] = np.nan
     # Under a seasonal met response the record's weather is integrated at each
     # row's own phase, so the pools below become functions of the phase.
     season = bool(getattr(wm, "_season_on", False))
@@ -83,6 +86,8 @@ def _decompose_world_model(
         met_parts = wm._met_effect_parts(
             wm._build_met_features(df_s, fit_state=False, base_only=True)[0]
         )
+        for part in met_parts:
+            part[no_met] = np.nan
 
     def _pool(
         fixed: np.ndarray, parts: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -133,9 +138,11 @@ def _decompose_world_model(
                 "This world model's meteorological term is not a sum over single variables; only the weather's total is reported."
             )
             met_terms = {}
+        for part in (*met_terms.values(), *(a for ps in (term_parts or {}).values() for a in ps)):
+            part[no_met] = np.nan
         contributions: dict[str, np.ndarray] = {}
         if met_terms:
-            ranked = sorted(met_terms, key=lambda c: -float(np.std(met_terms[c])))
+            ranked = sorted(met_terms, key=lambda c: -float(np.nanstd(met_terms[c])))
             players, how = _attribution_plan(ranked, cfg, default_order=list)
             observed = paired.df[["observed"]].to_numpy(dtype=float)
             latent = np.full_like(base, np.nan)

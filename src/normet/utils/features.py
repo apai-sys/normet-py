@@ -272,6 +272,10 @@ def permutation_importance(
         from ..world_model._common import _ensure_datetime_frame
 
         wm = wm_model = cast(SeparableWorldModel, model)
+        observed_met = wm._met_observed(work)
+        work, y_true = work.loc[observed_met].reset_index(drop=True), y_true[observed_met]
+        if work.empty:
+            raise ValueError(f"no row has all of the model's met columns {wm._met_cols} observed.")
         wm_frame = _ensure_datetime_frame(work)
         wm_cal = wm._calendar_basis(pd.DatetimeIndex(wm_frame.index))
         X_met0, X_met_raw0 = wm._build_met_features(wm_frame, fit_state=False)
