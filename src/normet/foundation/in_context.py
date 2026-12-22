@@ -3524,7 +3524,13 @@ def debias_icn_residuals(
     min_rc_score: float = 0.0,
     seed: int = 0,
 ) -> ICNResult:
-    """Out-of-fold semiparametric residual debiasing for zero-shot ICN outputs."""
+    """Out-of-fold semiparametric residual debiasing for zero-shot ICN outputs.
+
+    The correction is applied only if it predicts held-out residuals. With fewer than 15
+    complete rows there are no folds to test that on, and the result is returned unchanged.
+    Hourly residuals are autocorrelated: in simulations a week of data was too short for the
+    correction to help, and a month or more with a real weather signal was enough.
+    """
     from ..analysis.diagnostics import _align_by_date
     from ..analysis.normalise import _is_time_feature
     from ..utils.cv import blocked_time_cv
@@ -3564,7 +3570,7 @@ def debias_icn_residuals(
     X_arr = met_al[use_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
     ok = np.isfinite(obs_arr) & np.isfinite(fact_arr) & np.all(np.isfinite(X_arr), axis=1)
     n_ok = int(ok.sum())
-    if n_ok < 10:
+    if n_ok < 15:
         return replace(
             result,
             diagnostics={
@@ -3611,10 +3617,8 @@ def debias_icn_residuals(
 
     X_ok, r_ok = X_arr[ok], obs_arr[ok] - fact_arr[ok]
     eff_splits = min(max(2, int(n_splits)), max(2, n_ok // 5))
-    folds = (
-        list(blocked_time_cv(pd.DataFrame({"date": obs_idx[ok]}), n_splits=eff_splits, embargo=0))
-        if (n_ok >= 15 and eff_splits >= 2)
-        else [(np.arange(n_ok), np.arange(n_ok))]
+    folds = list(
+        blocked_time_cv(pd.DataFrame({"date": obs_idx[ok]}), n_splits=eff_splits, embargo=0)
     )
 
     def _fit_predict_folds(
@@ -3668,7 +3672,6 @@ def debias_icn_residuals(
                     "rc_score_before": rc_before,
                     "rc_score_after": rc_before,
                     "method": method,
-                    "in_sample_fallback": bool(n_ok < 15),
                 },
             },
         )
@@ -3738,7 +3741,6 @@ def debias_icn_residuals(
                 "mean_abs_adjustment": float(np.mean(np.abs(delta_ok[fin]))),
                 "mean_pool_shift": float(np.mean(c_pl_ok[fin])),
                 "method": method,
-                "in_sample_fallback": bool(n_ok < 15),
             },
         },
     )

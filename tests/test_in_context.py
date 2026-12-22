@@ -813,3 +813,28 @@ def test_trajectory_draws_do_not_cross_a_gap_in_the_pool() -> None:
         want = int(np.random.default_rng(3).integers(0, 500 - 48 + 1))
         got = p.sample_trajectory(48, np.random.default_rng(3))
         assert got["w"].iloc[0] == p.df["w"].iloc[want]
+
+
+def test_debias_needs_enough_rows_to_test_the_correction() -> None:
+    """Twelve rows were fitted and scored in sample, so noise always looked like a weather signal."""
+    from normet.foundation import debias_icn_residuals
+    from normet.foundation.in_context import ICNResult
+
+    idx = pd.date_range("2024-01-01", periods=12, freq="h")
+    rng = np.random.default_rng(0)
+    met = pd.DataFrame(rng.normal(size=(12, 4)), index=idx, columns=list("abcd"))
+    flat = pd.Series(40.0, index=idx)
+    noise = pd.Series(rng.normal(size=12), index=idx)
+    res = ICNResult(
+        level=flat,
+        paired=flat + noise,
+        weather_effect=flat * 0.0,
+        spread_by_source=pd.DataFrame(index=idx),
+        hour_contrib=flat * 0.0,
+        observed=flat + noise,
+        factual=flat,
+    )
+    out = debias_icn_residuals(res, met)
+    assert out.diagnostics["residual_debias"]["applied"] is False
+    pd.testing.assert_series_equal(out.paired, res.paired)
+    pd.testing.assert_series_equal(out.level, res.level)
