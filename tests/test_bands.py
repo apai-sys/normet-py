@@ -506,3 +506,34 @@ def test_out_of_sample_error_uses_holdout_without_a_dof_correction():
     level = with_h[0] - float(np.mean(held[pre_rows] ** 2))
     assert level >= 0.0
     assert with_h[0] > 3.0 * without[0]
+
+
+def test_jackknife_att_se_survives_a_missing_post_day(scm_panel):
+    """One unobserved post day used to blank every refit's mean and drop the donor term."""
+    kw = _common(method="jackknife", n_cores=1, out_of_sample=False)
+    full = uncertainty_bands(scm_panel, **kw)
+    dates = pd.to_datetime(scm_panel["date"])
+    day = dates[dates >= pd.Timestamp("2023-05-01")].sort_values().unique()[3]
+    gappy = scm_panel.copy()
+    gappy.loc[(gappy["ID"] == "T") & (dates == day), "value"] = np.nan
+    out = uncertainty_bands(gappy, **kw)
+    assert out["att_se"] == pytest.approx(full["att_se"], rel=0.25)
+    assert out["att_low"] < out["att"] < out["att_high"]
+
+
+def test_att_interval_is_undefined_without_a_spread_estimate(scm_panel, monkeypatch):
+    """A single usable refit gives no variance: the interval is unknown, not zero-width."""
+    bands_mod = sys.modules["normet.causal.bands"]
+    real = bands_mod.run_scm
+
+    def only_one(*, donors, **kwargs):
+        if len(donors) < len(DONORS) and "D1" in donors:
+            raise RuntimeError("fit failed")
+        return real(donors=donors, **kwargs)
+
+    monkeypatch.setattr(bands_mod, "run_scm", only_one)
+    out = uncertainty_bands(
+        scm_panel, **_common(method="jackknife", n_cores=1), out_of_sample=False
+    )
+    assert np.isfinite(out["att"])
+    assert np.isnan(out["att_low"]) and np.isnan(out["att_high"])

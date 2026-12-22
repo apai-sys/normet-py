@@ -504,7 +504,8 @@ def uncertainty_bands(
             q = float(_t.ppf(0.5 + float(ci_level) / 2.0, dof)) * se
             p = float(min(max(2.0 * _t.sf(abs(att) / se, dof), 0.0), 1.0))
         else:
-            q, p = 0.0, float("nan")
+            # no spread was estimated: that is an unknown interval, not a zero-width one
+            q, p = float("nan"), float("nan")
         return {
             "att": att,
             "att_se": se,
@@ -686,7 +687,7 @@ def uncertainty_bands(
         se = pd.Series(oos_sd, index=se.index) if held_oos else np.sqrt(se * se + oos_sd * oos_sd)
         z = norm.ppf(0.5 + ci_level / 2.0)
         # the jackknife variance of a mean is (m - 1)^2 / m times the sample variance
-        jack_post = jack_df.to_numpy(dtype=float)[~pre_rows].mean(axis=0) if m else np.empty(0)
+        jack_post = jack_df.loc[~pre_rows].mean(axis=0, skipna=True).to_numpy(dtype=float)
         return {
             "treated": df_true,
             "low": pd.Series(df_true["effect"] - z * se, index=effect_index, name="low"),
