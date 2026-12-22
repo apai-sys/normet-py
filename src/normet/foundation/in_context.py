@@ -2010,6 +2010,10 @@ def _iter_anchor_windows(
         if design.min_context is None
         else max(1, min(design.min_context, n - 1))
     )
+    if freeze_idx is not None and first < freeze_idx <= n - design.block_h:
+        # Start one window exactly at the freeze. Off the grid, the hours after it would be
+        # forecast from a context that ends up to a stride earlier.
+        first += (freeze_idx - first) % design.stride
     for s in range(first, max(first, n - design.block_h) + 1, design.stride):
         e = min(s + design.block_h, n)
         if (horizon := e - s) <= 0:

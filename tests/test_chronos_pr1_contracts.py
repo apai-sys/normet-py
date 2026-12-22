@@ -329,6 +329,25 @@ def test_pre_intervention_frozen_is_invariant_to_post_freeze_target_mutation() -
     assert res_a.diagnostics["freeze_at"] == freeze_ts.isoformat()
 
 
+def test_a_window_starts_exactly_at_an_off_grid_freeze() -> None:
+    """Off the stride grid, the hours after the freeze lost up to a stride of known history."""
+    from normet.foundation.in_context import _iter_anchor_windows
+
+    idx = pd.date_range("2020-01-01", periods=400, freq="h")
+    df = pd.DataFrame({"value": np.arange(400.0)}, index=idx)
+    design = ICNDesign(context_length=48, block_h=24, stride=24, direction="forward")
+
+    def windows(freeze_idx):
+        rows = _iter_anchor_windows(df, df["value"].to_numpy(), design, freeze_idx=freeze_idx)
+        return [(s, e, len(past), gap) for s, e, _, gap, past, *_ in rows]
+
+    after = [w for w in windows(202) if w[1] > 202]
+    assert after[0] == (202, 226, 48, 0)
+    assert [w[3] for w in after] == [24 * i for i in range(len(after))]
+    # on the grid, without a freeze, or with no room for a block after it: the usual grid
+    assert windows(192)[0][0] == windows(None)[0][0] == windows(390)[0][0] == 48
+
+
 # ------------------------------------------------------------------ Issue 02
 
 
