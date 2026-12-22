@@ -27,7 +27,12 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["quantile_grid_mean", "eval_quantile_function", "mixture_quantiles"]
+__all__ = [
+    "quantile_grid_mean",
+    "eval_quantile_function",
+    "mixture_quantiles",
+    "quantile_grid_std",
+]
 
 
 def _tail_scales(arr: np.ndarray, ql: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -91,23 +96,82 @@ def eval_quantile_function(q_vals: np.ndarray, q_levels: np.ndarray, u: np.ndarr
     return out
 
 
-def mixture_quantiles(
-    q_vals: np.ndarray, q_levels: np.ndarray, targets: np.ndarray, *, n_grid: int = 400
+def quantile_grid_std(q_vals: np.ndarray, q_levels: np.ndarray, *, n_grid: int = 200) -> np.ndarray:
+    """Conditional standard deviation ``sqrt(Var[Y])`` from quantiles on axis -2."""
+    arr, ql = np.asarray(q_vals, dtype=float), np.asarray(q_levels, dtype=float)
+    if arr.shape[-2] != len(ql):
+        raise ValueError(f"Quantile axis size {arr.shape[-2]} does not match q_levels ({len(ql)}).")
+    if len(ql) == 1:
+        return np.zeros(arr.shape[:-2] + (arr.shape[-1],), dtype=float)
+    u = (np.arange(n_grid) + 0.5) / n_grid
+    samples = eval_quantile_function(arr, ql, u)
+    return np.asarray(np.std(samples, axis=-2), dtype=float)
+
+
+def _weighted_quantiles_1d(
+    values: np.ndarray, weights: np.ndarray, targets: np.ndarray
 ) -> np.ndarray:
-    """Quantiles at ``targets`` of the equal-weight mixture of ``q_vals``'s draws.
+    """Compute weighted quantiles using midpoint CDF positions (Hazen-equivalent for equal weights)."""
+    order = np.argsort(values, kind="mergesort")
+    v = values[order]
+    w = weights[order]
+    w_sum = float(w.sum())
+    if not np.isfinite(w_sum) or w_sum <= 0.0:
+        return np.full(len(targets), np.nan, dtype=float)
+    w = w / w_sum
+    cdf = np.cumsum(w) - 0.5 * w
+    return np.asarray(np.interp(targets, cdf, v), dtype=float)
+
+
+def mixture_quantiles(
+    q_vals: np.ndarray,
+    q_levels: np.ndarray,
+    targets: np.ndarray,
+    *,
+    n_grid: int = 400,
+    weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """Quantiles at ``targets`` of the (optionally weighted) mixture of ``q_vals``'s draws.
 
     ``q_vals`` is ``(K, n_levels, horizon)``. The result is ``(len(targets), horizon)``.
     Each draw is discretised at the midpoints ``(i + 1/2) / n_grid``, and the
-    pooled sample is read off at the Hazen plotting positions. For ``K = 1``
-    that returns the draw's own interpolated quantiles.
+    pooled sample is read off at the Hazen plotting positions (or their exact
+    weighted midpoint-CDF generalisation when ``weights`` is supplied). For
+    ``K = 1`` that returns the draw's own interpolated quantiles.
     """
     arr = np.asarray(q_vals, dtype=float)
     if arr.ndim != 3:
         raise ValueError(f"q_vals must be (draws, levels, horizon), got shape {arr.shape}")
     tq = np.asarray(targets, dtype=float)
-    if arr.shape[0] == 1:
+    k_draws, _, horizon = arr.shape
+    if k_draws == 0:
+        return np.full((len(tq), horizon), np.nan, dtype=float)
+    if weights is not None:
+        w = np.asarray(weights, dtype=float).ravel()
+        if len(w) != k_draws:
+            raise ValueError(f"weights length {len(w)} does not match draws {k_draws}")
+        if np.any(~np.isfinite(w)) or np.any(w < 0.0) or float(w.sum()) <= 0.0:
+            raise ValueError("weights must be finite, non-negative, and have positive sum")
+        pos = w > 0.0
+        if not bool(pos.all()):
+            arr = arr[pos]
+            w = w[pos]
+            k_draws = arr.shape[0]
+        w = w / float(w.sum())
+    else:
+        w = None
+
+    if k_draws == 1:
         return eval_quantile_function(arr[0], q_levels, tq)
+
     u = (np.arange(n_grid) + 0.5) / n_grid
     pooled = eval_quantile_function(arr, q_levels, u)  # (K, n_grid, h)
-    pooled = np.moveaxis(pooled, -1, 0).reshape(arr.shape[-1], -1)  # (h, K * n_grid)
-    return np.quantile(pooled, tq, axis=1, method="hazen")
+    pooled = np.moveaxis(pooled, -1, 0).reshape(horizon, -1)  # (h, K * n_grid)
+    if w is None or np.allclose(w, 1.0 / k_draws, rtol=1e-12, atol=1e-12):
+        return np.quantile(pooled, tq, axis=1, method="hazen")
+
+    sample_w = np.repeat(w / float(n_grid), n_grid)
+    out = np.empty((len(tq), horizon), dtype=float)
+    for j in range(horizon):
+        out[:, j] = _weighted_quantiles_1d(pooled[j], sample_w, tq)
+    return out

@@ -187,7 +187,7 @@ def support_audit(
                 tgt_k_fin = np.where(dists[:, 0] <= 1e-12, dists[:, k_eff], dists[:, k_eff - 1])
             else:
                 tgt_k_fin = dists[:, -1]
-            tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh
+            tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh + 1e-12
         audit.update(
             status="completed" if tgt_fin_rows.any() else "partial",
             extrapolation_rate=float(np.mean(tgt_extrap)),

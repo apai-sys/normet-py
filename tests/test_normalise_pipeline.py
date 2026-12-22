@@ -89,7 +89,7 @@ class _FakeICLPipeline:
                 c for c in cols if c in past.columns and pd.api.types.is_numeric_dtype(past[c])
             ]
         Xp = past[num_cols].to_numpy(dtype=float)
-        yp = past[target].to_numpy(dtype=float)
+        yp = np.asarray(target_history, dtype=float)
         good = np.isfinite(yp) & np.all(np.isfinite(Xp), axis=1)
         Xp, yp = Xp[good], yp[good]
         if Xp.shape[0] == 0 or Xp.shape[1] == 0:
@@ -1220,14 +1220,14 @@ def test_do_all_ordinary_split_keeps_embargo_and_impute_settings():
 
 
 def test_icn_spread_columns_follow_level_units_under_log_transform():
-    """anchor_spread/mc_spread must be rescaled with the expm1'd level.
+    """anchor_spread/mc_spread stay in original concentration units under log_transform=True.
 
-    ICN computes its spreads on the frame it receives (log1p here). Returning
-    them unchanged beside original-unit levels left a log-scale SD next to a
-    level in the tens; the delta method for ``y = expm1(z)`` multiplies by
-    ``1 + y``.
+    Under the unified ChronosRunSpec path, log_transform is executed inside ICN
+    so spreads are computed directly on expm1-restored draws rather than via a
+    log-scale delta approximation; the explicit deprecated ``legacy_spec='stack_v0'``
+    opt-in still reproduces the historical delta-method rescaling.
     """
-    from normet.foundation import to_indexed_frame
+    from normet.foundation import add_calendar_covariates, to_indexed_frame
     from normet.foundation.in_context import ICNDesign
 
     rng = np.random.default_rng(31)
@@ -1257,10 +1257,9 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
     )
     out_log, est, prep = do_all(df, log_transform=True, **common)
 
-    # Reproduce the pre-conversion spread from a direct ICN run on the same
-    # log1p frame, so the expected factor is exact, not eyeballed.
-    indexed = to_indexed_frame(prep)
-    design = ICNDesign(n_resamples=4, seed=2, context_length=48, **design_kw)
+    # Canonical path: matches direct ICNDesign.v1(..., log_transform=True) natively in original units.
+    indexed = add_calendar_covariates(to_indexed_frame(prep))
+    design = ICNDesign.v1(n_resamples=4, seed=2, context_length=48, log_transform=True, **design_kw)
     est._check_index(indexed.index)
     icn = est.normalise_in_context(
         indexed,
@@ -1270,23 +1269,46 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
         met_features=["w"],
         schema="normet",
     )
-    factor = 1.0 + out_log["normalised"].to_numpy(dtype=float)
     np.testing.assert_allclose(
         out_log["mc_spread"].to_numpy(dtype=float),
-        factor * icn.spread_by_source["mc"].to_numpy(dtype=float),
+        icn.spread_by_source["mc"].to_numpy(dtype=float),
         rtol=1e-12,
         equal_nan=True,
     )
     np.testing.assert_allclose(
         out_log["anchor_spread"].to_numpy(dtype=float),
-        factor * icn.spread_by_source["anchor"].to_numpy(dtype=float),
+        icn.spread_by_source["anchor"].to_numpy(dtype=float),
         rtol=1e-12,
         equal_nan=True,
     )
-    # The conversion is not cosmetic: the log-scale SD is far below the
-    # original-unit one, and the rescaled spread stays below the level.
-    assert np.nanmedian(out_log["mc_spread"]) > 10.0 * np.nanmedian(icn.spread_by_source["mc"])
+    # Spreads are in original concentration units (not log1p units) and stay below the level.
+    assert np.nanmedian(out_log["mc_spread"]) > 1.0
     assert np.nanmedian(out_log["mc_spread"]) < np.nanmedian(out_log["normalised"])
+
+    # Deprecated stack_v0 opt-in preserves the historical delta-method rescaling with a warning.
+    legacy_cfg = {**common["model_config"], "legacy_spec": "stack_v0"}
+    with pytest.warns(DeprecationWarning, match="stack_v0"):
+        out_legacy, est_leg, prep_leg = do_all(
+            df,
+            log_transform=True,
+            **{**common, "model_config": legacy_cfg},
+        )
+    idx_leg = to_indexed_frame(prep_leg)
+    icn_leg = est_leg.normalise_in_context(
+        idx_leg,
+        "value",
+        design=ICNDesign(n_resamples=4, seed=2, context_length=48, **design_kw),
+        pipeline=_FakeICLPipeline(),
+        met_features=["w"],
+        schema="normet",
+    )
+    factor = 1.0 + out_legacy["normalised"].to_numpy(dtype=float)
+    np.testing.assert_allclose(
+        out_legacy["mc_spread"].to_numpy(dtype=float),
+        factor * icn_leg.spread_by_source["mc"].to_numpy(dtype=float),
+        rtol=1e-12,
+        equal_nan=True,
+    )
 
 
 # ===========================================================================

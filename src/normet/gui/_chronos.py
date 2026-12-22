@@ -104,34 +104,59 @@ def deweather(
     paired_mode: str = "auto",
     point_estimate: str = "median",
     debias: bool = False,
+    resample_df: pd.DataFrame | None = None,
+    task_mode: str = "historical_deweather",
+    freeze_at: str | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """De-weather via Chronos rolling deweathering or In-Context Normalisation (ICN)."""
-    indexed, quantiles, method_norm = (
-        to_indexed_frame(df_prep),
-        (QUANTILES if with_quantiles else (0.5,)),
-        str(method).lower(),
+    from normet.foundation import (
+        MetPool,
+        add_calendar_covariates,
+        resolve_chronos_run_spec,
     )
+
+    indexed, quantiles = to_indexed_frame(df_prep), (QUANTILES if with_quantiles else (0.5,))
+    method_norm = str(method).lower()
     if (save_bank is not None or bank_path is not None) and method_norm != "icn":
         raise ValueError("save_bank/bank_path require method='icn'")
-    if method_norm == "icn":
-        estimate_norm = str(estimate).lower()
-        if estimate_norm not in ("level", "paired"):
-            raise ValueError(f"estimate must be 'level' or 'paired', got {estimate!r}")
-        from normet.foundation import ICNDesign, add_calendar_covariates
+    if method_norm not in ("deweather", "icn"):
+        raise ValueError(f"method must be 'deweather' or 'icn', got {method!r}")
 
+    mcfg: dict[str, Any] = {}
+    if method_norm == "icn":
         bh = int(estimator.prediction_length)
-        design = ICNDesign.v1(
-            context_length=int(estimator.context_length),
-            block_h=bh,
-            stride=max(1, bh // 2),
-            n_resamples=int(n_samples),
-            seed=0,
-            log_transform=bool(log_transform),
-            surprise_tau=float(surprise_tau),
-            paired_mode=str(paired_mode),
-            point_estimate=str(point_estimate),
-        )
+        mcfg = {
+            "context_length": int(estimator.context_length),
+            "block_h": bh,
+            "stride": max(1, bh // 2),
+            "surprise_tau": float(surprise_tau),
+            "paired_mode": str(paired_mode),
+            "point_estimate": str(point_estimate),
+        }
+    spec, _ = resolve_chronos_run_spec(
+        method=method_norm,
+        task_mode=task_mode,
+        estimate=estimate,
+        model_config=mcfg,
+        covariates=met_features,
+        variables_resample=met_features,
+        n_samples=int(n_samples),
+        seed=0,
+        log_transform=bool(log_transform),
+        quantiles=quantiles,
+        resample_df=resample_df,
+        estimator=estimator,
+        freeze_at=freeze_at,
+        debias=debias if method_norm == "icn" else False,
+    )
+
+    if spec.method == "icn":
         df_icn = add_calendar_covariates(indexed)
+        pool_arg = (
+            MetPool.from_frame(to_indexed_frame(resample_df), met_features)
+            if resample_df is not None
+            else None
+        )
         if bank_path is not None and str(bank_path):
             from normet.foundation import ICNDrawBank
 
@@ -146,34 +171,67 @@ def deweather(
                 estimator,
                 df_icn,
                 "value",
-                design=design,
+                design=spec.design,
                 met_features=met_features,
                 schema="normet",
-                quantiles=quantiles,
+                pool=pool_arg,
+                quantiles=spec.quantiles,
             )
-            bank.save(Path(save_bank))
             res = bank.aggregate(schema="normet")
+            bank.save(
+                Path(save_bank),
+                metadata={
+                    "chronos_run_spec": spec.to_manifest_dict(
+                        estimator=estimator,
+                        target="value",
+                        diagnostics=res.diagnostics,
+                        pool_frame=pool_arg.df if pool_arg is not None else None,
+                        calendar_added=True,
+                    )
+                },
+            )
         else:
             res = estimator.normalise_in_context(
-                df_icn, "value", design=design, met_features=met_features, quantiles=quantiles
+                df_icn,
+                "value",
+                design=spec.design,
+                met_features=met_features,
+                pool=pool_arg,
+                quantiles=spec.quantiles,
             )
-        if debias:
+        if spec.debias:
             from normet.foundation import debias_icn_residuals
 
-            res = debias_icn_residuals(res, df_icn, met_cols=list(met_features))
-        out = res.to_normet_frame(estimate=estimate_norm)
-    elif method_norm == "deweather":
+            res = debias_icn_residuals(res, df_icn, met_cols=list(met_features), pool=pool_arg)
+        out = res.to_normet_frame(estimate=spec.estimate)
+        diags = getattr(res, "diagnostics", None)
+        if diags is not None:
+            out.attrs["icn_diagnostics"] = diags
+        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
+            estimator=estimator,
+            target="value",
+            diagnostics=diags,
+            pool_frame=pool_arg.df if pool_arg is not None else None,
+            calendar_added=True,
+        )
+    else:
         out = estimator.deweather(
             indexed,
             "value",
             met_features=met_features,
-            n_samples=n_samples,
-            quantiles=quantiles,
+            n_samples=spec.n_samples,
+            quantiles=spec.quantiles or quantiles,
             random_state=0,
             schema="normet",
+            intervene=spec.intervene,
+            head=spec.head,
+            point_estimate=spec.point_estimate,
+            burn_in=spec.burn_in,
+            min_context=spec.min_context,
         )
-    else:
-        raise ValueError(f"method must be 'deweather' or 'icn', got {method!r}")
+        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
+            estimator=estimator, target="value", calendar_added=False
+        )
     out.index.name = "date"
     return out
 

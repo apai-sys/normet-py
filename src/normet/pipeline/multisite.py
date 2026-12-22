@@ -7,13 +7,13 @@ import hashlib
 import json
 import sys
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend, resolve_n_samples
+from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend
 from ..utils._atomic import atomic_output
 from ..utils._config import dispatch_batch_size, resolve_workers
 from ..utils.logging import get_logger
@@ -148,58 +148,61 @@ def _do_all_multisite_chronos(
     """Single-checkpoint in-process fast path for ``do_all_multisite(..., backend="chronos")``."""
     from ..foundation import (
         ChronosEstimator,
-        ICNDesign,
         MetPool,
         add_calendar_covariates,
+        resolve_chronos_run_spec,
         to_indexed_frame,
     )
     from ..utils.prepare import expm1_columns, log1p_target, prepare_data
+    from .do_all import _icn_result_to_do_all_frame
 
     _validate_site_args(df, site_col, on_error)
     sites = list(pd.unique(df[site_col]))
     if not sites:
         raise RuntimeError("All per-site do_all runs failed.")
 
-    mc = dict(do_all_kwargs.get("model_config") or {})
-    model_path = mc.pop("model_path", None)
-    method = str(mc.pop("method", "deweather")).lower()
-    estimate = str(mc.pop("estimate", "level")).lower()
-    icn_design = mc.pop("icn_design", None)
-    ext_pool = mc.pop("pool", None)
-    cross_learning = bool(mc.pop("cross_learning", True))
-    estimator_arg = mc.pop("estimator", None)
-    if method not in ("deweather", "icn"):
-        raise ValueError(f"model_config['method'] must be 'deweather' or 'icn', got {method!r}")
-    if estimate not in ("level", "paired"):
-        raise ValueError(f"model_config['estimate'] must be 'level' or 'paired', got {estimate!r}")
-
-    cov_list = list(covariates or [])
-    met = list(do_all_kwargs.get("variables_resample") or cov_list)
-    if not met:
-        raise ValueError(
-            "the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)"
-        )
-    kept = cov_list + [c for c in met if c not in cov_list]
-    n_samples = resolve_n_samples(do_all_kwargs.get("n_samples"), CHRONOS_BACKEND)
     seed = int(do_all_kwargs.get("seed", 7_654_321))
     log_transform = bool(do_all_kwargs.get("log_transform", False))
+    spec, runtime = resolve_chronos_run_spec(
+        chronos_mode=do_all_kwargs.get("chronos_mode"),
+        default_method="deweather",
+        model_config=do_all_kwargs.get("model_config"),
+        covariates=covariates,
+        variables_resample=do_all_kwargs.get("variables_resample"),
+        n_samples=do_all_kwargs.get("n_samples"),
+        seed=seed,
+        log_transform=log_transform,
+        quantiles=do_all_kwargs.get("return_quantiles"),
+        default_quantiles=(0.1, 0.5, 0.9),
+        resample_df=do_all_kwargs.get("resample_df"),
+    )
+    estimator_arg = runtime["estimator"]
+    custom_pipeline = runtime["pipeline"]
+    pool_obj = runtime["pool_obj"]
+    model_path = runtime["model_path"]
+    met = list(spec.met_features)
+    kept = list(spec.covariates)
 
     if estimator_arg is not None:
         estimator = estimator_arg
     elif model_path is not None:
-        estimator = ChronosEstimator.load(model_path, device=mc.get("device"))
+        estimator = ChronosEstimator.load(model_path, device=spec.device)
     else:
-        estimator = ChronosEstimator(met_covariates=met, **mc)
+        estimator = ChronosEstimator(met_covariates=met, **spec.estimator_kwargs)
     if estimator.met_covariates is None:
         estimator.met_covariates = list(met)
-    estimator._load_pipeline()
+    if custom_pipeline is None and getattr(estimator, "_pipeline", None) is None:
+        estimator._load_pipeline()
     log.info(
         "do_all_multisite (chronos, %s): %d sites sharing one checkpoint on %s",
-        method,
+        spec.method,
         len(sites),
         estimator.device,
     )
 
+    legacy_log_expm1 = bool(log_transform) and (
+        spec.method == "deweather" or spec.legacy_spec == "stack_v0"
+    )
     failed: dict[Any, str] = {}
     empty: list[Any] = []
     prepared: list[tuple[Any, pd.DataFrame]] = []
@@ -214,7 +217,7 @@ def _do_all_multisite_chronos(
                 train_fraction=float(do_all_kwargs.get("train_fraction", 0.75)),
                 seed=seed,
             )
-            if log_transform and method == "deweather":
+            if legacy_log_expm1:
                 df_prep = log1p_target(df_prep)
             indexed = to_indexed_frame(df_prep)
             estimator._check_index(indexed.index)
@@ -238,40 +241,37 @@ def _do_all_multisite_chronos(
         pieces.append(_attach_site(output, site_col, site))
         models[site] = estimator
 
-    if method == "icn":
-        if isinstance(icn_design, ICNDesign):
-            design = icn_design
-        else:
-            overrides: dict[str, Any] = {
-                "context_length": estimator.context_length,
-                "n_resamples": n_samples,
-                "seed": seed,
-                "log_transform": log_transform,
-            }
-            if "prediction_length" in mc:
-                bh = int(mc["prediction_length"])
-                overrides.update({"block_h": bh, "stride": max(1, bh // 2)})
-            if isinstance(icn_design, Mapping):
-                overrides.update(icn_design)
-            design = ICNDesign.v1(**overrides)
-        resample_df = do_all_kwargs.get("resample_df")
-        pool_arg = (
-            ext_pool
-            if (ext_pool is not None or resample_df is None)
-            else MetPool.from_frame(to_indexed_frame(resample_df), met)
-        )
-        site_frames = {str(sv): add_calendar_covariates(idx) for sv, idx in prepared}
+    pool_frame: pd.DataFrame | None = None
+    calendar_added = False
+    site_diags: dict[str, Any] = {}
+    if spec.method == "icn":
+        calendar_added = bool(spec.use_calendar and spec.legacy_spec != "stack_v0")
+        pool_arg: MetPool | None = None
+        if pool_obj is not None:
+            if isinstance(pool_obj, MetPool):
+                pool_arg = pool_obj
+                pool_frame = pool_obj.df
+            else:
+                pool_arg = MetPool.from_frame(to_indexed_frame(pool_obj), met)
+                pool_frame = pool_arg.df
+        site_frames = {
+            str(sv): (add_calendar_covariates(idx) if calendar_added else idx)
+            for sv, idx in prepared
+        }
         orig_keys = {str(sv): sv for sv, _ in prepared}
         if len(orig_keys) != len(prepared):
             raise ValueError("Chronos ICN requires distinct string representations of site IDs.")
         res_map = estimator.normalise_in_context_multisite(
             site_frames,
             "value",
-            design=design,
+            design=spec.design,
+            pipeline=custom_pipeline,
             met_features=met,
+            schema="normet",
             pool=pool_arg,
-            quantiles=(0.1, 0.5, 0.9),
-            cross_learning=cross_learning,
+            quantiles=spec.quantiles,
+            cross_learning=spec.cross_learning,
+            past_only_covariates=spec.past_only_covariates or None,
         )
         if extra := set(res_map) - set(orig_keys):
             raise RuntimeError(f"Unexpected ICN site(s): {extra}")
@@ -279,7 +279,26 @@ def _do_all_multisite_chronos(
             try:
                 if key not in res_map:
                     raise RuntimeError(f"Missing ICN prediction for site {sv}")
-                collect(sv, res_map[key].to_normet_frame(estimate=estimate))
+                icn_r = res_map[key]
+                if spec.debias:
+                    from ..foundation import debias_icn_residuals
+
+                    icn_r = debias_icn_residuals(
+                        icn_r, site_frames[key], met_cols=met, pool=pool_arg, seed=spec.seed
+                    )
+                if hasattr(icn_r, "diagnostics"):
+                    site_diags[key] = icn_r.diagnostics
+                frame_out = (
+                    _icn_result_to_do_all_frame(
+                        icn_r,
+                        estimate=spec.estimate,
+                        indexed=site_frames[key],
+                        legacy_log_expm1=bool(log_transform and spec.legacy_spec == "stack_v0"),
+                    )
+                    if hasattr(icn_r, "level") and hasattr(icn_r, "spread_by_source")
+                    else icn_r.to_normet_frame(estimate=spec.estimate)
+                )
+                collect(sv, frame_out)
             except Exception as exc:
                 if on_error == "raise":
                     raise
@@ -292,9 +311,15 @@ def _do_all_multisite_chronos(
                     indexed,
                     "value",
                     met_features=met,
-                    n_samples=n_samples,
-                    random_state=seed,
+                    n_samples=spec.n_samples,
+                    quantiles=spec.quantiles or (0.1, 0.5, 0.9),
+                    random_state=spec.seed,
                     schema="normet",
+                    intervene=spec.intervene,
+                    head=spec.head,
+                    point_estimate=spec.point_estimate,
+                    burn_in=spec.burn_in,
+                    min_context=spec.min_context,
                 )
                 out.index.name = "date"
                 if log_transform:
@@ -307,6 +332,14 @@ def _do_all_multisite_chronos(
                 log.warning("Site %s failed in do_all: %s", sv, exc)
 
     df_norm = _site_result(pieces, sites, failed, empty, on_error)
+    df_norm.attrs["chronos_run_spec"] = spec.to_manifest_dict(
+        estimator=estimator,
+        target=target,
+        pool_frame=pool_frame,
+        calendar_added=calendar_added,
+    )
+    if site_diags:
+        df_norm.attrs["icn_diagnostics_by_site"] = site_diags
     return (df_norm, models) if return_models else df_norm
 
 

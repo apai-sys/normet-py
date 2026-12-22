@@ -406,10 +406,16 @@ class Tools:
         example: str | None = None,
         method: str = "icn",
         estimate: str = "level",
+        task_mode: str | None = None,
+        freeze_at: str | None = None,
+        direction: str | None = None,
+        gap_h: int | None = None,
+        resample_data: str | None = None,
         n_samples: int | None = None,
         context_length: int | None = None,
         prediction_length: int | None = None,
         log_transform: bool = False,
+        include_factual: bool = False,
         surprise_tau: float | None = None,
         save_bank: bool = False,
         bank_path: str | None = None,
@@ -418,16 +424,50 @@ class Tools:
         label: str = "",
     ) -> str:
         """Zero-shot Chronos In-Context Normalisation (``normet deweather``)."""
+        from normet.core.exceptions import ConfigError
+        from normet.foundation import resolve_chronos_run_spec
+
         if not met_vars:
             raise ValueError("give the meteorological covariates (met_vars) to condition on")
-        if method not in ("deweather", "icn"):
-            raise ValueError(f"method must be 'deweather' or 'icn', got {method!r}")
-        if estimate not in ("level", "paired"):
-            raise ValueError(f"estimate must be 'level' or 'paired', got {estimate!r}")
-        if (surprise_tau is not None or save_bank or bank_path) and method != "icn":
-            raise ValueError("surprise_tau / save_bank / bank_path need method='icn'")
+        if (
+            surprise_tau is not None
+            or save_bank
+            or bank_path
+            or direction is not None
+            or gap_h is not None
+            or resample_data is not None
+        ) and method != "icn":
+            raise ValueError(
+                "surprise_tau / save_bank / bank_path / direction / gap_h / resample_data need method='icn'"
+            )
         if save_bank and bank_path:
             raise ValueError("save_bank and bank_path are mutually exclusive")
+        mcfg: dict[str, Any] = {
+            **({"context_length": int(context_length)} if context_length is not None else {}),
+            **(
+                {"prediction_length": int(prediction_length)}
+                if prediction_length is not None
+                else {}
+            ),
+            **({"surprise_tau": float(surprise_tau)} if surprise_tau is not None else {}),
+            **({"direction": direction} if direction is not None else {}),
+            **({"gap_h": int(gap_h)} if gap_h is not None else {}),
+        }
+        try:
+            resolve_chronos_run_spec(
+                method=method,
+                task_mode=task_mode,
+                estimate=estimate,
+                model_config=mcfg,
+                covariates=met_vars,
+                variables_resample=met_vars,
+                n_samples=n_samples,
+                seed=seed if seed is not None else 7_654_321,
+                log_transform=bool(log_transform),
+                freeze_at=freeze_at,
+            )
+        except ConfigError as exc:
+            raise ValueError(str(exc)) from exc
         tail = (
             (["--save-bank", "bank"] if save_bank else [])
             + (["--bank", self.path(bank_path)] if bank_path is not None else [])
@@ -439,12 +479,17 @@ class Tools:
             data=data,
             example=example,
             label=label,
-            flags=((log_transform, "--log-transform"),),
+            flags=((log_transform, "--log-transform"), (include_factual, "--include-factual")),
             tail=tail,
             target=target,
             met_vars=met_vars,
             method=method,
             estimate=estimate,
+            task_mode=task_mode,
+            freeze_at=freeze_at,
+            direction=direction,
+            gap_h=gap_h,
+            resample_data=self.path(resample_data) if resample_data is not None else None,
             n_samples=n_samples,
             context_length=context_length,
             prediction_length=prediction_length,

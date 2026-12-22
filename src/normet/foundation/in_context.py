@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Protocol, TypeVar, runtime_checkable
 import numpy as np
 import pandas as pd
 
-from ._quantile_math import quantile_grid_mean
+from ._quantile_math import mixture_quantiles, quantile_grid_mean, quantile_grid_std
 from .estimator import _qname
 
 __all__ = [
@@ -103,6 +103,10 @@ class ICNDesign:
     surprise_tau: float = 0.0
     paired_mode: str = "auto"
     point_estimate: str = "median"
+    gap_covariates: str = "require"
+    climatology_empty_policy: str = "fallback"
+    task_mode: str = "historical_deweather"
+    freeze_at: str | None = None
 
     def __post_init__(self) -> None:
         checks = (
@@ -120,10 +124,23 @@ class ICNDesign:
                 "auto|additive|ratio|log_ratio|rank",
             ),
             ("point_estimate", ("median", "quantile_mean"), "median|quantile_mean"),
+            ("gap_covariates", ("require", "impute_past_mean"), "require|impute_past_mean"),
+            ("climatology_empty_policy", ("fallback", "skip", "raise"), "fallback|skip|raise"),
+            (
+                "task_mode",
+                ("historical_deweather", "origin_forecast", "pre_intervention_frozen"),
+                "historical_deweather|origin_forecast|pre_intervention_frozen",
+            ),
         )
         for attr, allowed, label in checks:
             if (val := getattr(self, attr)) not in allowed:
                 raise ValueError(f"{attr} must be {label}, got {val!r}")
+        if isinstance(self.gap_h, bool) or int(self.gap_h) < 0:
+            raise ValueError(f"gap_h must be a non-negative integer, got {self.gap_h!r}")
+        for pos_attr in ("block_h", "stride", "context_length", "n_resamples"):
+            pos_val = getattr(self, pos_attr)
+            if isinstance(pos_val, bool) or int(pos_val) <= 0:
+                raise ValueError(f"{pos_attr} must be a positive integer, got {pos_val!r}")
         if self.intervene == "past_future":
             warnings.warn(
                 "ICNDesign(intervene='past_future') is deprecated because resampling past context "
@@ -132,6 +149,17 @@ class ICNDesign:
                 DeprecationWarning,
                 stacklevel=2,
             )
+        if self.task_mode in ("origin_forecast", "pre_intervention_frozen"):
+            if self.direction != "forward":
+                raise ValueError(
+                    f"ICNDesign(task_mode={self.task_mode!r}) requires direction='forward', got {self.direction!r}"
+                )
+            if self.intervene == "past_future":
+                raise ValueError(
+                    f"ICNDesign(task_mode={self.task_mode!r}) forbids intervene='past_future'"
+                )
+        if self.task_mode == "pre_intervention_frozen" and self.freeze_at is None:
+            raise ValueError("ICNDesign(task_mode='pre_intervention_frozen') requires freeze_at")
         if self.min_context is not None and self.min_context <= 0:
             raise ValueError(f"min_context must be positive or None, got {self.min_context}")
         if not 0.0 <= self.support_min_frac <= 1.0:
@@ -190,6 +218,12 @@ class MetPool:
 
     df: pd.DataFrame
     met_cols: list[str]
+    _continuity_scales: dict[tuple[int, str], float] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _knn_cache: dict[tuple[Any, ...], Any] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_frame(cls, df: pd.DataFrame, met_cols: Sequence[str] | None = None) -> MetPool:
@@ -215,57 +249,318 @@ class MetPool:
 
     def sample_pointwise(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
         """Independent per-hour draws (breaks temporal joint structure)."""
-        return (
-            self.df.iloc[rng.integers(0, len(self.df), size=length)]
+        if len(self.df) == 0:
+            raise ValueError("MetPool is empty; cannot sample pointwise weather")
+        chosen = rng.integers(0, len(self.df), size=length)
+        src_dates = [str(self.df.index[int(i)]) for i in chosen]
+        out = (
+            self.df.iloc[chosen]
             .reset_index(drop=True)
             .set_index(pd.date_range("2000-01-01", periods=length, freq="h"))
         )
+        out.attrs["source_dates"] = (src_dates[0], src_dates[-1]) if src_dates else None
+        out.attrs["sample_mode"] = "record_pointwise"
+        return out
 
     def sample_trajectory(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
         """One contiguous block drawn from the record (preserves joint weather)."""
         if length > len(self.df):
             raise ValueError(f"pool length {len(self.df)} < requested {length}")
-        start = rng.integers(0, len(self.df) - length + 1)
-        return self.df.iloc[start : start + length].copy()
+        start = int(rng.integers(0, len(self.df) - length + 1))
+        out = self.df.iloc[start : start + length].copy()
+        if len(out):
+            out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
+        out.attrs["sample_mode"] = "record_trajectory"
+        return out
 
     def sample_climatology(
-        self, around: pd.Timestamp, length: int, rng: np.random.Generator, window_days: int = 15
-    ) -> pd.DataFrame:
+        self,
+        around: pd.Timestamp,
+        length: int,
+        rng: np.random.Generator,
+        window_days: int = 15,
+        *,
+        on_empty: str = "fallback",
+    ) -> pd.DataFrame | None:
         """Draw a contiguous block whose start falls within ``window_days`` of ``around``'s day-of-year."""
-        doy = int(around.strftime("%j"))
-        lo, hi = (doy - window_days) % 365, (doy + window_days) % 365
+        if on_empty not in ("fallback", "skip", "raise"):
+            raise ValueError(f"on_empty must be 'fallback', 'skip', or 'raise', got {on_empty!r}")
+        if length > len(self.df):
+            raise ValueError(f"pool length {len(self.df)} < requested {length}")
+        doy = int(pd.Timestamp(around).dayofyear)
         positions = np.arange(len(self.df) - length + 1)
-        rec_doy = self.df.index.to_series().dt.dayofyear.to_numpy()[: len(positions)]
-        candidates = positions[
-            (rec_doy >= lo) & (rec_doy <= hi) if lo <= hi else (rec_doy >= lo) | (rec_doy <= hi)
-        ]
+        rec_doy = pd.DatetimeIndex(self.df.index).dayofyear.to_numpy()[: len(positions)]
+        diff = np.abs(rec_doy - doy)
+        circ = np.minimum(diff, 366 - diff)
+        candidates = positions[circ <= int(window_days)]
         if len(candidates) == 0:
-            return self.sample_trajectory(length, rng)
+            if on_empty == "raise":
+                raise ValueError(
+                    f"No climatology candidates within +/-{window_days} days of {pd.Timestamp(around).isoformat()}"
+                )
+            if on_empty == "skip":
+                return None
+            out = self.sample_trajectory(length, rng)
+            out.attrs["climatology_fallback"] = "no_candidates_in_doy_window"
+            out.attrs["sample_mode"] = "climatology_fallback"
+            return out
         start = int(candidates[rng.integers(0, len(candidates))])
-        return self.df.iloc[start : start + length].copy()
+        out = self.df.iloc[start : start + length].copy()
+        if len(out):
+            out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
+        out.attrs["sample_mode"] = "climatology"
+        return out
+
+    def check_context_continuity(
+        self, context_tail: pd.DataFrame, future_head: pd.DataFrame
+    ) -> dict[str, Any]:
+        """O(d) context-to-future step discontinuity check using cached pool 1-step scales."""
+        from ..analysis.diagnostics import _DIRECTIONS
+
+        if len(context_tail) == 0 or len(future_head) == 0 or len(self.df) == 0:
+            return {"checked": False}
+        num_cols = [
+            c
+            for c in self.met_cols
+            if c in self.df.columns
+            and c in context_tail.columns
+            and c in future_head.columns
+            and pd.api.types.is_numeric_dtype(self.df[c])
+            and pd.api.types.is_numeric_dtype(future_head[c])
+        ]
+        if not num_cols:
+            return {"checked": False}
+        discontinuous: list[str] = []
+        max_z = 0.0
+        n_pool = len(self.df)
+        for c in num_cols:
+            prev_v = float(pd.to_numeric(context_tail[c].iloc[-1], errors="coerce"))
+            next_v = float(pd.to_numeric(future_head[c].iloc[0], errors="coerce"))
+            if not (np.isfinite(prev_v) and np.isfinite(next_v)):
+                continue
+            is_dir = c.lower().removesuffix("_era5") in _DIRECTIONS
+            cache_key = (n_pool, c)
+            if cache_key not in self._continuity_scales:
+                p_series = pd.to_numeric(self.df[c], errors="coerce").to_numpy(dtype=float)
+                p_fin = p_series[np.isfinite(p_series)]
+                if is_dir:
+                    if len(p_fin) >= 2:
+                        step_diffs = np.abs((np.diff(p_fin) + 180.0) % 360.0 - 180.0)
+                        sc = float(np.nanpercentile(step_diffs, 99)) if len(step_diffs) else 45.0
+                    else:
+                        sc = 45.0
+                else:
+                    if len(p_fin) >= 2:
+                        step_diffs = np.abs(np.diff(p_fin))
+                        sc = float(np.nanpercentile(step_diffs, 99)) if len(step_diffs) else 0.0
+                    else:
+                        sc = 0.0
+                self._continuity_scales[cache_key] = sc
+            scale = self._continuity_scales[cache_key]
+            jump = (
+                abs((next_v - prev_v + 180.0) % 360.0 - 180.0) if is_dir else abs(next_v - prev_v)
+            )
+            z_jump = (0.0 if jump <= 1e-12 else float("inf")) if scale <= 1e-12 else (jump / scale)
+            if np.isfinite(z_jump):
+                max_z = max(max_z, z_jump)
+            if z_jump > 1.5:
+                discontinuous.append(c)
+        return {
+            "checked": True,
+            "max_jump_ratio": float(max_z),
+            "discontinuous_cols": discontinuous,
+            "continuous": len(discontinuous) == 0,
+        }
+
+    def _cached_multivariate_knn(
+        self, num_cols: list[str], k_eff: int, quantile: float
+    ) -> tuple[Any, float, list[tuple[bool, np.ndarray, float]]] | None:
+        """Build and cache the standardized cKDTree and threshold once per MetPool configuration."""
+        from scipy.spatial import cKDTree
+
+        from ..analysis.diagnostics import _DIRECTIONS
+
+        key = (len(self.df), tuple(num_cols), k_eff, float(quantile))
+        if key in self._knn_cache:
+            return self._knn_cache[key]
+        x_pool = self.df[num_cols].to_numpy(dtype=float, na_value=np.nan)
+        x_pool = x_pool[np.all(np.isfinite(x_pool), axis=1)]
+        if len(x_pool) < 2:
+            self._knn_cache[key] = None
+            return None
+        stats: list[tuple[bool, np.ndarray, float]] = []
+        ref_parts: list[np.ndarray] = []
+        for j, col in enumerate(num_cols):
+            p = x_pool[:, j : j + 1]
+            is_dir = col.lower().removesuffix("_era5") in _DIRECTIONS
+            if is_dir:
+                rad = np.deg2rad(p % 360.0)
+                p = np.hstack((np.cos(rad), np.sin(rad)))
+            centre = p.mean(axis=0)
+            scale = float(np.sqrt(p.var(axis=0).sum()))
+            if scale < 1e-12:
+                scale = 1.0
+            stats.append((is_dir, centre, scale))
+            ref_parts.append((p - centre) / scale)
+        z_pool = np.hstack(ref_parts)
+        k_use = min(max(1, int(k_eff)), len(z_pool) - 1)
+        tree = cKDTree(z_pool)
+        pool_k = np.asarray(tree.query(z_pool, k=k_use + 1)[0], dtype=float).reshape(
+            len(z_pool), k_use + 1
+        )[:, -1]
+        thresh = float(np.quantile(pool_k, float(quantile)))
+        cached = (tree, thresh, stats)
+        self._knn_cache[key] = cached
+        return cached
+
+    def support_audit(
+        self,
+        future_met: pd.DataFrame,
+        *,
+        k: int | None = None,
+        quantile: float = 0.99,
+        context_tail: pd.DataFrame | None = None,
+    ) -> dict[str, Any]:
+        """Run marginal + multivariate joint support audit (circular-wind aware) against this pool."""
+        from ..analysis.diagnostics import _DIRECTIONS
+
+        num_cols = [
+            c
+            for c in self.met_cols
+            if c in self.df.columns
+            and c in future_met.columns
+            and pd.api.types.is_numeric_dtype(self.df[c])
+            and pd.api.types.is_numeric_dtype(future_met[c])
+            and np.isfinite(
+                pd.to_numeric(self.df[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            ).any()
+        ]
+        missing_cols = [c for c in self.met_cols if c not in num_cols]
+        if not num_cols or len(self.df) == 0 or len(future_met) == 0:
+            return {
+                "status": "unavailable",
+                "marginal_support": float("nan"),
+                "joint_support": float("nan"),
+                "support_score": 0.0,
+                "extrapolation_rate": float("nan"),
+                "knn_threshold": float("nan"),
+                "per_col": {},
+                "missing_cols": missing_cols,
+                "context_continuity": {"checked": False},
+            }
+
+        per_col: dict[str, float] = {}
+        inside_total = cell_total = 0
+        for c in num_cols:
+            p_vals = pd.to_numeric(self.df[c], errors="coerce").to_numpy(
+                dtype=float, na_value=np.nan
+            )
+            t_vals = pd.to_numeric(future_met[c], errors="coerce").to_numpy(
+                dtype=float, na_value=np.nan
+            )
+            p_fin = p_vals[np.isfinite(p_vals)]
+            ok = np.isfinite(t_vals)
+            if c.lower().removesuffix("_era5") in _DIRECTIONS:
+                angles = np.sort(p_fin % 360.0)
+                gaps = np.diff(angles, append=angles[0] + 360.0)
+                cut = int(gaps.argmax())
+                start = angles[(cut + 1) % len(angles)]
+                ok[ok] = (t_vals[ok] - start) % 360.0 <= 360.0 - gaps[cut] + 1e-10
+            else:
+                ok &= (t_vals >= np.min(p_fin)) & (t_vals <= np.max(p_fin))
+            per_col[c] = float(ok.mean()) if len(ok) else 0.0
+            inside_total += int(ok.sum())
+            cell_total += len(ok)
+
+        marginal = float(inside_total / cell_total) if cell_total else float("nan")
+        extrap = float("nan")
+        knn_thresh = float("nan")
+        status = "partial"
+
+        if missing_cols:
+            joint = float("nan")
+            score = 0.0
+        elif len(num_cols) == 1:
+            # In 1-D (including circular wind directions), the marginal interval/arc IS the exact support;
+            # kNN on discrete repeated grids would spuriously reject interior interpolation points.
+            status = "completed"
+            joint = marginal
+            extrap = float(1.0 - marginal) if np.isfinite(marginal) else float("nan")
+            score = marginal if np.isfinite(marginal) else 0.0
+        else:
+            x_pool = self.df[num_cols].to_numpy(dtype=float, na_value=np.nan)
+            n_complete = int(np.all(np.isfinite(x_pool), axis=1).sum())
+            k_eff = (
+                (min(10, max(1, n_complete // 8)) if n_complete >= 2 else 1)
+                if k is None
+                else max(1, int(k))
+            )
+            cached = self._cached_multivariate_knn(num_cols, k_eff, quantile)
+            if cached is not None:
+                tree, knn_thresh, stats = cached
+                x_tgt = future_met[num_cols].to_numpy(dtype=float, na_value=np.nan)
+                tgt_fin_rows = np.all(np.isfinite(x_tgt), axis=1)
+                tgt_extrap = np.ones(len(future_met), dtype=bool)
+                if np.any(tgt_fin_rows):
+                    obs_parts: list[np.ndarray] = []
+                    x_sub = x_tgt[tgt_fin_rows]
+                    for j, (is_dir, centre, scale) in enumerate(stats):
+                        t_col = x_sub[:, j : j + 1]
+                        if is_dir:
+                            rad = np.deg2rad(t_col % 360.0)
+                            t_col = np.hstack((np.cos(rad), np.sin(rad)))
+                        obs_parts.append((t_col - centre) / scale)
+                    z_tgt = np.hstack(obs_parts)
+                    k_use = min(max(1, k_eff), tree.n - 1)
+                    k_q = min(tree.n, k_use + 1)
+                    dists = np.asarray(tree.query(z_tgt, k=k_q)[0], dtype=float).reshape(
+                        len(z_tgt), k_q
+                    )
+                    tgt_k_fin = (
+                        np.where(dists[:, 0] <= 1e-12, dists[:, k_use], dists[:, k_use - 1])
+                        if k_q == k_use + 1
+                        else dists[:, -1]
+                    )
+                    tgt_extrap[tgt_fin_rows] = tgt_k_fin > knn_thresh + 1e-12
+                status = "completed" if tgt_fin_rows.any() else "partial"
+                extrap = float(np.mean(tgt_extrap))
+                joint = float(1.0 - extrap)
+                score = (
+                    min(marginal, joint)
+                    if (status == "completed" and np.isfinite(marginal))
+                    else marginal
+                )
+            else:
+                joint = float("nan")
+                score = marginal if np.isfinite(marginal) else 0.0
+
+        continuity = (
+            self.check_context_continuity(context_tail, future_met)
+            if context_tail is not None
+            else {"checked": False}
+        )
+        return {
+            "status": status,
+            "marginal_support": marginal,
+            "joint_support": joint,
+            "support_score": float(score) if np.isfinite(score) else 0.0,
+            "extrapolation_rate": extrap,
+            "knn_threshold": float(knn_thresh),
+            "per_col": per_col,
+            "missing_cols": missing_cols,
+            "context_continuity": continuity,
+        }
 
     def support_check(
-        self, future_met: pd.DataFrame, k: int = 25
+        self, future_met: pd.DataFrame, k: int | None = None
     ) -> tuple[float, dict[str, float]]:
-        """Fraction of numeric ``(hour, variable)`` cells inside the pool's observed range."""
-        lo, hi = self.df[self.met_cols].min(), self.df[self.met_cols].max()
-        per_col: dict[str, float] = {}
-        total = inside = 0
-        for c in self.met_cols:
-            if not (
-                pd.api.types.is_numeric_dtype(self.df[c])
-                and pd.api.types.is_numeric_dtype(future_met[c])
-            ):
-                continue
-            vals = future_met[c].to_numpy(dtype=float)
-            ok = np.isfinite(vals) & (vals >= lo[c]) & (vals <= hi[c])
-            per_col[c] = float(ok.mean()) if len(ok) else 0.0
-            total += len(ok)
-            inside += int(ok.sum())
-        return (inside / total) if total else 1.0, per_col
+        """Combined marginal and multivariate joint support score in ``[0, 1]`` plus per-column marginal pass rates."""
+        audit = self.support_audit(future_met, k=k)
+        return float(audit["support_score"]), dict(audit["per_col"])
 
 
-class _DirResult(NamedTuple):
+@dataclass
+class _DirResult:
     """Per-orientation raw ICN draw accumulator."""
 
     level_draws: dict[int, list[tuple[float, int]]]
@@ -278,6 +573,13 @@ class _DirResult(NamedTuple):
     paired_quantile_draws: dict[float, dict[int, list[tuple[float, int]]]]
     factual_errors: dict[int, list[float]]
     factual_draws: dict[int, list[tuple[float, int]]]
+    n_anchors_candidate: int = 0
+    n_anchors_used: int = 0
+    n_anchors_skipped: int = 0
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    observed_support_scores: list[dict[str, Any]] = field(default_factory=list)
+    sampled_draws_meta: list[dict[str, Any]] = field(default_factory=list)
+    gap_imputations: int = 0
 
 
 @dataclass
@@ -294,6 +596,8 @@ class ICNResult:
     quantiles: pd.DataFrame | None = None
     paired_quantiles: pd.DataFrame | None = None
     factual: pd.Series | None = None
+    conditional_quantiles: pd.DataFrame | None = None
+    paired_conditional_quantiles: pd.DataFrame | None = None
 
     def to_normet_frame(
         self, estimate: str = "level", *, include_factual: bool = False
@@ -432,9 +736,12 @@ class ICNDrawBank:
             "separable",
         ]
         bh = max(1, int(self.design.block_h))
+        gap_start = max(0, int(self.design.gap_h))
         if lead_bins is None:
             step = max(1, (bh + 3) // 4)
-            edges = sorted({0, *range(step, bh, step), bh})
+            edges = sorted(
+                {gap_start, *range(gap_start + step, gap_start + bh, step), gap_start + bh}
+            )
         else:
             edges = [int(b) for b in lead_bins]
             if len(edges) < 2:
@@ -534,12 +841,14 @@ class ICNDrawBank:
             )
         return pd.DataFrame(rows, columns=cols_out)
 
-    def save(self, path: str | Path) -> Path:
-        """Persist raw :class:`ICNDrawBank` draws to a gzip-compressed JSON file."""
+    def save(self, path: str | Path, *, metadata: Mapping[str, Any] | None = None) -> Path:
+        """Persist raw :class:`ICNDrawBank` draws atomically with a checksummed manifest."""
+        from ..utils.provenance import manifest_output
+
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 1,
+            "version": 2,
             "index_iso": [ts.isoformat() for ts in self.index],
             "index_tz": str(self.index.tz) if self.index.tz is not None else None,
             "index_freq": self.index.freqstr,
@@ -554,15 +863,43 @@ class ICNDrawBank:
             "schema": self.schema,
             "past_only_cols": list(self.past_only_cols),
         }
-        with gzip.open(out_path, "wt", encoding="utf-8") as fh:
+        manifest_meta: dict[str, Any] = {
+            "kind": "icn_draw_bank",
+            "bank_version": 2,
+            "target": self.target,
+            "n_rows": int(len(self.index)),
+            "design": dict(self.design.__dict__),
+            "design_hash": _design_hash(self.design),
+            "quantiles": list(self.quantiles) if self.quantiles is not None else None,
+            "external_pool": bool(self.external_pool),
+            "schema": self.schema,
+            "past_only_cols": list(self.past_only_cols),
+            **(dict(metadata) if metadata else {}),
+        }
+        sidecar = Path(str(out_path) + ".provenance.json")
+        with (
+            manifest_output(out_path, sidecar, manifest_meta) as tmp,
+            gzip.open(tmp, "wt", encoding="utf-8") as fh,
+        ):
             json.dump(payload, fh, allow_nan=False)
         return out_path
 
     @classmethod
-    def load(cls, path: str | Path) -> ICNDrawBank:
+    def load(cls, path: str | Path, *, verify: bool = True) -> ICNDrawBank:
         """Load an :class:`ICNDrawBank` previously written by :meth:`save`."""
-        with gzip.open(Path(path), "rt", encoding="utf-8") as fh:
-            payload = json.load(fh)
+        p = Path(path)
+        sidecar = Path(str(p) + ".provenance.json")
+        if verify and sidecar.exists():
+            from ..utils.provenance import _verified_archive
+
+            with (
+                _verified_archive(p, sidecar) as (raw_fh, _),
+                gzip.open(raw_fh, "rt", encoding="utf-8") as fh,
+            ):
+                payload = json.load(fh)
+        else:
+            with gzip.open(p, "rt", encoding="utf-8") as fh:
+                payload = json.load(fh)
         index_name, index_freq, index_tz = (
             payload.get("index_name"),
             payload.get("index_freq"),
@@ -641,23 +978,52 @@ def _dir_to_json(r: _DirResult) -> dict[str, Any]:
         },
         "factual_errors": _enc_vals(r.factual_errors),
         "factual_draws": _enc_pairs(r.factual_draws),
+        "n_anchors_candidate": int(r.n_anchors_candidate),
+        "n_anchors_used": int(r.n_anchors_used),
+        "n_anchors_skipped": int(r.n_anchors_skipped),
+        "skip_reasons": {str(k): int(v) for k, v in r.skip_reasons.items()},
+        "observed_support_scores": [
+            {k: (_sanitise_float(v) if isinstance(v, float) else v) for k, v in entry.items()}
+            for entry in r.observed_support_scores
+        ],
+        "sampled_draws_meta": list(r.sampled_draws_meta),
+        "gap_imputations": int(r.gap_imputations),
     }
 
 
 def _dir_from_json(d: Mapping[str, Any]) -> _DirResult:
+    low_support = [(int(a), _restore_float(x)) for a, x in d["low_support"]]
+    anchor_count = {int(h): int(c) for h, c in d["anchor_count"].items()}
+    n_used = int(d.get("n_anchors_used", 0))
+    n_skipped = int(d.get("n_anchors_skipped", len(low_support)))
+    n_cand = int(d.get("n_anchors_candidate", n_used + n_skipped))
+    obs_scores = [
+        {
+            k: (_restore_float(v) if k in ("marginal", "joint", "score") else v)
+            for k, v in entry.items()
+        }
+        for entry in d.get("observed_support_scores", [])
+    ]
     return _DirResult(
         level_draws=_dec_pairs(d["level_draws"]),
         paired_draws=_dec_pairs(d["paired_draws"]),
-        anchor_count={int(h): int(c) for h, c in d["anchor_count"].items()},
+        anchor_count=anchor_count,
         anchor_values=_dec_vals(d["anchor_values"]),
         mc_vars=_dec_vals(d["mc_vars"]),
-        low_support=[(int(a), _restore_float(x)) for a, x in d["low_support"]],
+        low_support=low_support,
         quantile_draws={float(q): _dec_pairs(hm) for q, hm in d["quantile_draws"].items()},
         paired_quantile_draws={
             float(q): _dec_pairs(hm) for q, hm in d["paired_quantile_draws"].items()
         },
         factual_errors=_dec_vals(d.get("factual_errors", {})),
         factual_draws=_dec_pairs(d.get("factual_draws", {})),
+        n_anchors_candidate=n_cand,
+        n_anchors_used=n_used,
+        n_anchors_skipped=n_skipped,
+        skip_reasons={str(k): int(v) for k, v in d.get("skip_reasons", {}).items()},
+        observed_support_scores=obs_scores,
+        sampled_draws_meta=list(d.get("sampled_draws_meta", [])),
+        gap_imputations=int(d.get("gap_imputations", 0)),
     )
 
 
@@ -851,6 +1217,37 @@ Chronos2ICLPipeline = ChronosICLPipeline
 Chronos2MultivariateICLPipeline = ChronosMultivariateICLPipeline
 
 
+def _draw_weights(
+    leads: Sequence[int],
+    lead_tau: float,
+    *,
+    surprise_errors: Sequence[float] | None = None,
+    surprise_tau: float = 0.0,
+) -> np.ndarray:
+    """Compute normalised non-negative draw weights from lead-time and surprise gating."""
+    n = len(leads)
+    if n == 0:
+        return np.empty(0, dtype=float)
+    log_w = np.zeros(n, dtype=float)
+    if lead_tau and lead_tau > 0:
+        log_w = log_w - np.asarray([float(lead) for lead in leads], dtype=float) / float(lead_tau)
+    if surprise_tau and surprise_tau > 0.0 and surprise_errors and n % len(surprise_errors) == 0:
+        err_arr = np.repeat(np.asarray(surprise_errors, dtype=float), n // len(surprise_errors))
+        log_w = log_w + np.where(np.isfinite(err_arr), -((err_arr / float(surprise_tau)) ** 2), 0.0)
+    finite_lw = np.isfinite(log_w)
+    w = (
+        np.exp(np.where(finite_lw, log_w - float(np.max(log_w[finite_lw])), -np.inf))
+        if bool(finite_lw.any())
+        else np.ones(n, dtype=float)
+    )
+    w_sum = float(w.sum())
+    return (
+        (np.ones(n, dtype=float) / float(n))
+        if (not np.isfinite(w_sum) or w_sum <= 0.0)
+        else (w / w_sum)
+    )
+
+
 def _aggregate(
     items: list[tuple[float, int]],
     mode: str,
@@ -865,32 +1262,11 @@ def _aggregate(
     vals = np.asarray([v for v, _ in items], dtype=float)
     if not np.all(np.isfinite(vals)):
         return float("nan")
-    log_w = np.zeros_like(vals)
-    if lead_tau and lead_tau > 0:
-        log_w = log_w - np.asarray([float(lead) for _, lead in items], dtype=float) / float(
-            lead_tau
-        )
-    if (
-        surprise_tau
-        and surprise_tau > 0.0
-        and surprise_errors
-        and len(items) % len(surprise_errors) == 0
-    ):
-        err_arr = np.repeat(
-            np.asarray(surprise_errors, dtype=float), len(items) // len(surprise_errors)
-        )
-        log_w = log_w + np.where(np.isfinite(err_arr), -((err_arr / float(surprise_tau)) ** 2), 0.0)
-    finite_lw = np.isfinite(log_w)
-    w = (
-        np.exp(np.where(finite_lw, log_w - float(np.max(log_w[finite_lw])), -np.inf))
-        if bool(finite_lw.any())
-        else np.ones_like(vals)
-    )
-    w_sum = float(w.sum())
-    w = (
-        (np.ones_like(vals) / float(len(vals)))
-        if (not np.isfinite(w_sum) or w_sum <= 0.0)
-        else (w / w_sum)
+    w = _draw_weights(
+        [lead for _, lead in items],
+        lead_tau,
+        surprise_errors=surprise_errors,
+        surprise_tau=surprise_tau,
     )
     if mode == "mean":
         return float(np.sum(w * vals))
@@ -909,6 +1285,7 @@ def _aggregate(
 class _PendingAnchor(NamedTuple):
     start: int
     end: int
+    gap_eff: int
     factual_item: tuple[np.ndarray, pd.DataFrame, pd.DataFrame]
     cf_items: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]]
 
@@ -917,6 +1294,7 @@ class _PreparedSiteAnchor(NamedTuple):
     site: str
     start: int
     end: int
+    gap_eff: int
     obs_seg: np.ndarray
     z_obs_seg: np.ndarray
     factual_item: tuple[np.ndarray, pd.DataFrame, pd.DataFrame]
@@ -931,6 +1309,14 @@ def _design_hash(design: ICNDesign) -> str:
         d.pop("paired_mode", None)
     if d.get("point_estimate", "median") == "median":
         d.pop("point_estimate", None)
+    if d.get("gap_covariates", "require") == "require":
+        d.pop("gap_covariates", None)
+    if d.get("climatology_empty_policy", "fallback") == "fallback":
+        d.pop("climatology_empty_policy", None)
+    if d.get("task_mode", "historical_deweather") == "historical_deweather":
+        d.pop("task_mode", None)
+    if d.get("freeze_at") is None:
+        d.pop("freeze_at", None)
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode("utf-8")).hexdigest()[
         :12
     ]
@@ -1029,7 +1415,18 @@ def _rank_transport_anchor(
 
 def _empty_dir_result(quantiles: tuple[float, ...] | None) -> _DirResult:
     qs = quantiles or ()
-    return _DirResult({}, {}, {}, {}, {}, [], {q: {} for q in qs}, {q: {} for q in qs}, {}, {})
+    return _DirResult(
+        level_draws={},
+        paired_draws={},
+        anchor_count={},
+        anchor_values={},
+        mc_vars={},
+        low_support=[],
+        quantile_draws={q: {} for q in qs},
+        paired_quantile_draws={q: {} for q in qs},
+        factual_errors={},
+        factual_draws={},
+    )
 
 
 def _mirror_map(m: Mapping[int, _T], n: int) -> dict[int, _T]:
@@ -1039,16 +1436,26 @@ def _mirror_map(m: Mapping[int, _T], n: int) -> dict[int, _T]:
 def _mirror_dir_result(r: _DirResult, n: int) -> _DirResult:
     """Mirror reversed-frame hour indices back onto the original orientation."""
     return _DirResult(
-        _mirror_map(r.level_draws, n),
-        _mirror_map(r.paired_draws, n),
-        _mirror_map(r.anchor_count, n),
-        _mirror_map(r.anchor_values, n),
-        _mirror_map(r.mc_vars, n),
-        [(n - 1 - a, x) for a, x in r.low_support],
-        {q: _mirror_map(hm, n) for q, hm in r.quantile_draws.items()},
-        {q: _mirror_map(hm, n) for q, hm in r.paired_quantile_draws.items()},
-        _mirror_map(r.factual_errors, n),
-        _mirror_map(r.factual_draws, n),
+        level_draws=_mirror_map(r.level_draws, n),
+        paired_draws=_mirror_map(r.paired_draws, n),
+        anchor_count=_mirror_map(r.anchor_count, n),
+        anchor_values=_mirror_map(r.anchor_values, n),
+        mc_vars=_mirror_map(r.mc_vars, n),
+        low_support=[(n - 1 - a, x) for a, x in r.low_support],
+        quantile_draws={q: _mirror_map(hm, n) for q, hm in r.quantile_draws.items()},
+        paired_quantile_draws={q: _mirror_map(hm, n) for q, hm in r.paired_quantile_draws.items()},
+        factual_errors=_mirror_map(r.factual_errors, n),
+        factual_draws=_mirror_map(r.factual_draws, n),
+        n_anchors_candidate=r.n_anchors_candidate,
+        n_anchors_used=r.n_anchors_used,
+        n_anchors_skipped=r.n_anchors_skipped,
+        skip_reasons=dict(r.skip_reasons),
+        observed_support_scores=[
+            {**entry, "anchor": n - 1 - int(entry["anchor"])} if "anchor" in entry else dict(entry)
+            for entry in r.observed_support_scores
+        ],
+        sampled_draws_meta=list(r.sampled_draws_meta),
+        gap_imputations=r.gap_imputations,
     )
 
 
@@ -1071,22 +1478,130 @@ def _merge_nested_map(
     return out
 
 
+def _merge_counts(a: Mapping[str, int], b: Mapping[str, int]) -> dict[str, int]:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = out.get(k, 0) + int(v)
+    return out
+
+
 def _merge_dir_results(fwd: _DirResult, revr: _DirResult, n: int) -> _DirResult:
     """Combine forward and reversed orientation results onto original hour indices."""
     rev = _mirror_dir_result(revr, n)
     keys = set(fwd.anchor_count) | set(rev.anchor_count)
     return _DirResult(
-        _merge_list_map(fwd.level_draws, rev.level_draws),
-        _merge_list_map(fwd.paired_draws, rev.paired_draws),
-        {h: fwd.anchor_count.get(h, 0) + rev.anchor_count.get(h, 0) for h in keys},
-        _merge_list_map(fwd.anchor_values, rev.anchor_values),
-        _merge_list_map(fwd.mc_vars, rev.mc_vars),
-        [*fwd.low_support, *rev.low_support],
-        _merge_nested_map(fwd.quantile_draws, rev.quantile_draws),
-        _merge_nested_map(fwd.paired_quantile_draws, rev.paired_quantile_draws),
-        _merge_list_map(fwd.factual_errors, rev.factual_errors),
-        _merge_list_map(fwd.factual_draws, rev.factual_draws),
+        level_draws=_merge_list_map(fwd.level_draws, rev.level_draws),
+        paired_draws=_merge_list_map(fwd.paired_draws, rev.paired_draws),
+        anchor_count={h: fwd.anchor_count.get(h, 0) + rev.anchor_count.get(h, 0) for h in keys},
+        anchor_values=_merge_list_map(fwd.anchor_values, rev.anchor_values),
+        mc_vars=_merge_list_map(fwd.mc_vars, rev.mc_vars),
+        low_support=[*fwd.low_support, *rev.low_support],
+        quantile_draws=_merge_nested_map(fwd.quantile_draws, rev.quantile_draws),
+        paired_quantile_draws=_merge_nested_map(
+            fwd.paired_quantile_draws, rev.paired_quantile_draws
+        ),
+        factual_errors=_merge_list_map(fwd.factual_errors, rev.factual_errors),
+        factual_draws=_merge_list_map(fwd.factual_draws, rev.factual_draws),
+        n_anchors_candidate=fwd.n_anchors_candidate + rev.n_anchors_candidate,
+        n_anchors_used=fwd.n_anchors_used + rev.n_anchors_used,
+        n_anchors_skipped=fwd.n_anchors_skipped + rev.n_anchors_skipped,
+        skip_reasons=_merge_counts(fwd.skip_reasons, rev.skip_reasons),
+        observed_support_scores=[*fwd.observed_support_scores, *rev.observed_support_scores],
+        sampled_draws_meta=[*fwd.sampled_draws_meta, *rev.sampled_draws_meta],
+        gap_imputations=fwd.gap_imputations + rev.gap_imputations,
     )
+
+
+def _mixture_quantile_map(
+    q_map: dict[float, dict[int, list[tuple[float, int]]]],
+    req_qs: tuple[float, ...],
+    n: int,
+    index: pd.DatetimeIndex,
+    lead_tau: float,
+    *,
+    factual_errors: dict[int, list[float]] | None = None,
+    surprise_tau: float = 0.0,
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Compute predictive mixture quantiles across weather draws & anchors plus conditional model SD."""
+    sorted_qs = tuple(sorted(req_qs))
+    ql_arr = np.asarray(sorted_qs, dtype=float)
+    tq_arr = np.asarray(req_qs, dtype=float)
+    out = np.full((len(req_qs), n), np.nan, dtype=float)
+    model_sd = np.full(n, np.nan, dtype=float)
+
+    first_q = sorted_qs[0]
+    for h, first_draws in q_map.get(first_q, {}).items():
+        if not first_draws:
+            continue
+        m = len(first_draws)
+        # Assemble (M, len(sorted_qs), 1)
+        mat = np.empty((m, len(sorted_qs), 1), dtype=float)
+        ok_shape = True
+        for qi, q in enumerate(sorted_qs):
+            draws_q = q_map.get(q, {}).get(h)
+            if draws_q is None or len(draws_q) != m:
+                ok_shape = False
+                break
+            mat[:, qi, 0] = [v for v, _ in draws_q]
+        if not ok_shape:
+            continue
+        leads = [lead for _, lead in first_draws]
+        w = _draw_weights(
+            leads,
+            lead_tau,
+            surprise_errors=factual_errors.get(h) if factual_errors is not None else None,
+            surprise_tau=surprise_tau,
+        )
+        fin_draw = np.all(np.isfinite(mat[:, :, 0]), axis=1) & np.isfinite(w) & (w > 0.0)
+        if not bool(fin_draw.any()):
+            continue
+        mat_f = mat[fin_draw]
+        w_f = w[fin_draw]
+        w_f = w_f / float(w_f.sum())
+        if len(sorted_qs) >= 2:
+            mat_f = _enforce_monotone_quantiles(mat_f, ql_arr)
+            cond_sd = quantile_grid_std(mat_f, ql_arr, n_grid=128)[:, 0]
+            model_sd[h] = float(np.sqrt(np.sum(w_f * (cond_sd**2))))
+        mix = mixture_quantiles(mat_f, ql_arr, tq_arr, weights=w_f)[:, 0]
+        out[:, h] = mix
+
+    frame = pd.DataFrame({_qname(q): out[i] for i, q in enumerate(req_qs)}, index=index)
+    return frame, model_sd
+
+
+def _summarize_support(merged: _DirResult) -> dict[str, Any]:
+    obs_entries = merged.observed_support_scores
+    marginals = [
+        float(e["marginal"]) for e in obs_entries if np.isfinite(e.get("marginal", np.nan))
+    ]
+    joints = [float(e["joint"]) for e in obs_entries if np.isfinite(e.get("joint", np.nan))]
+    scores = [float(e["score"]) for e in obs_entries if np.isfinite(e.get("score", np.nan))]
+
+    fallback_reasons: dict[str, int] = {}
+    discontinuities = 0
+    source_dates: list[Any] = []
+    for rec in merged.sampled_draws_meta:
+        for reason in rec.get("fallback_reasons", ()):
+            fallback_reasons[reason] = fallback_reasons.get(reason, 0) + 1
+        discontinuities += int(rec.get("n_discontinuous_draws", 0))
+        if rec.get("source_dates"):
+            source_dates.append({"anchor": rec.get("anchor"), "dates": list(rec["source_dates"])})
+    return {
+        "observed_in_pool": {
+            "n_checked": len(obs_entries),
+            "mean_marginal": float(np.mean(marginals)) if marginals else float("nan"),
+            "mean_joint": float(np.mean(joints)) if joints else float("nan"),
+            "mean_score": float(np.mean(scores)) if scores else float("nan"),
+            "n_low_support": len(merged.low_support),
+        },
+        "sampled_draws": {
+            "n_records": len(merged.sampled_draws_meta),
+            "climatology_fallbacks": int(sum(fallback_reasons.values())),
+            "fallback_reasons": fallback_reasons,
+            "context_discontinuities": int(discontinuities),
+            "source_dates": source_dates,
+        },
+    }
 
 
 def _aggregate_quantile_map(
@@ -1128,8 +1643,11 @@ def _assemble_icn_result(
     past_only_cols: Sequence[str] = (),
 ) -> ICNResult:
     n = len(index)
-    level_vals, paired_vals, factual_vals, mc_spread = (np.full(n, np.nan) for _ in range(4))
+    level_vals, paired_vals, factual_vals, weather_sd, mc_se = (
+        np.full(n, np.nan) for _ in range(5)
+    )
     contrib_arr = np.zeros(n, dtype=int)
+    k_draws = max(1, int(design.n_resamples))
     for h in range(n):
         errs_h = merged.factual_errors.get(h)
         if merged.level_draws.get(h):
@@ -1141,7 +1659,15 @@ def _assemble_icn_result(
                 surprise_tau=design.surprise_tau,
             )
             if merged.mc_vars.get(h):
-                mc_spread[h] = float(np.sqrt(np.mean(merged.mc_vars[h])))
+                vars_h = np.asarray(merged.mc_vars[h], dtype=float)
+                mean_var = float(np.mean(vars_h))
+                weather_sd[h] = float(np.sqrt(max(mean_var, 0.0)))
+                if k_draws >= 2:
+                    n_a = max(1, len(vars_h))
+                    # Bessel-corrected sample variance s^2 = var_ddof0 * K / (K - 1),
+                    # so Var(mean across A anchors x K draws) = mean(s^2) / (A * K).
+                    unbiased_var = max(mean_var, 0.0) * (float(k_draws) / float(k_draws - 1))
+                    mc_se[h] = float(np.sqrt(unbiased_var / float(k_draws * n_a)))
         if merged.paired_draws.get(h):
             paired_vals[h] = _aggregate(
                 merged.paired_draws[h],
@@ -1161,8 +1687,22 @@ def _assemble_icn_result(
         if h in merged.anchor_count:
             contrib_arr[h] = merged.anchor_count[h]
 
-    q_frame = (
-        _aggregate_quantile_map(
+    model_sd = np.full(n, np.nan)
+    q_frame: pd.DataFrame | None = None
+    cond_q_frame: pd.DataFrame | None = None
+    pq_frame: pd.DataFrame | None = None
+    cond_pq_frame: pd.DataFrame | None = None
+    if req_qs is not None:
+        q_frame, model_sd = _mixture_quantile_map(
+            merged.quantile_draws,
+            req_qs,
+            n,
+            index,
+            design.lead_tau,
+            factual_errors=merged.factual_errors,
+            surprise_tau=design.surprise_tau,
+        )
+        cond_q_frame = _aggregate_quantile_map(
             merged.quantile_draws,
             req_qs,
             n,
@@ -1172,11 +1712,16 @@ def _assemble_icn_result(
             factual_errors=merged.factual_errors,
             surprise_tau=design.surprise_tau,
         )
-        if req_qs is not None
-        else None
-    )
-    pq_frame = (
-        _aggregate_quantile_map(
+        pq_frame, _ = _mixture_quantile_map(
+            merged.paired_quantile_draws,
+            req_qs,
+            n,
+            index,
+            design.lead_tau,
+            factual_errors=merged.factual_errors,
+            surprise_tau=design.surprise_tau,
+        )
+        cond_pq_frame = _aggregate_quantile_map(
             merged.paired_quantile_draws,
             req_qs,
             n,
@@ -1186,18 +1731,51 @@ def _assemble_icn_result(
             factual_errors=merged.factual_errors,
             surprise_tau=design.surprise_tau,
         )
-        if req_qs is not None
-        else None
-    )
+
+    covered_mask = contrib_arr > 0
+    covered_hours = int(np.count_nonzero(covered_mask))
+    valid_mask = np.isfinite(level_vals)
+    valid_idx = index[valid_mask]
+    valid_ts = {
+        "start": valid_idx[0].isoformat() if len(valid_idx) else None,
+        "end": valid_idx[-1].isoformat() if len(valid_idx) else None,
+        "n_valid": int(len(valid_idx)),
+    }
     diagnostics: dict[str, Any] = {
         "design": dict(design.__dict__),
         "design_hash": _design_hash(design),
-        "n_anchors": int(np.count_nonzero(contrib_arr)),
-        "uncovered_hours": int(np.count_nonzero(contrib_arr == 0)),
+        "n_anchors": int(merged.n_anchors_used),
+        "n_anchors_candidate": int(merged.n_anchors_candidate),
+        "n_anchors_used": int(merged.n_anchors_used),
+        "n_anchors_skipped": int(merged.n_anchors_skipped),
+        "anchor_skip_reasons": dict(merged.skip_reasons),
+        "covered_hours": covered_hours,
+        "uncovered_hours": int(n - covered_hours),
+        "total_hours": int(n),
+        "overlap_summary": {
+            "mean_contrib_covered": float(contrib_arr[covered_mask].mean())
+            if covered_hours
+            else 0.0,
+            "max_contrib": int(contrib_arr.max()) if n else 0,
+            "multi_anchor_hours": int(np.count_nonzero(contrib_arr > 1)),
+        },
+        "valid_timestamps": valid_ts,
         "schema": schema,
         "min_context": design.min_context,
         "low_support": list(merged.low_support),
+        "support": _summarize_support(merged),
         "external_pool": ext_pool,
+        "task_mode": design.task_mode,
+        "freeze_at": design.freeze_at,
+        "gap_imputations": int(merged.gap_imputations),
+        "quantile_semantics": {
+            "quantiles": "predictive_mixture",
+            "conditional_quantiles": "conditional_summary",
+            "note": (
+                "Repeated runs with identical model weights and different weather seeds "
+                "reflect finite weather-resampling variability (mc_se), not model uncertainty."
+            ),
+        },
     }
     if past_only_cols:
         diagnostics["past_only_covariates"] = list(past_only_cols)
@@ -1208,7 +1786,14 @@ def _assemble_icn_result(
         paired=pd.Series(paired_vals, index=index, name="paired"),
         weather_effect=pd.Series(observed_arr - level_vals, index=index, name="weather_effect"),
         spread_by_source=pd.DataFrame(
-            {"anchor": _anchor_spread(merged.anchor_values, n), "mc": mc_spread}, index=index
+            {
+                "anchor": _anchor_spread(merged.anchor_values, n),
+                "mc": weather_sd,
+                "weather": weather_sd,
+                "model": model_sd,
+                "mc_se": mc_se,
+            },
+            index=index,
         ),
         hour_contrib=pd.Series(contrib_arr, index=index, name="hour_contrib"),
         diagnostics=diagnostics,
@@ -1216,6 +1801,8 @@ def _assemble_icn_result(
         quantiles=q_frame,
         paired_quantiles=pq_frame,
         factual=pd.Series(factual_vals, index=index, name="factual"),
+        conditional_quantiles=cond_q_frame,
+        paired_conditional_quantiles=cond_pq_frame,
     )
 
 
@@ -1303,7 +1890,11 @@ def _resolve_met_cols(
         cols_all = estimator._resolve_covariates(df, target)
     past_set = set(raw_past)
     cols = [c for c in cols_all if c not in past_set]
+    targets = {target} if isinstance(target, str) else set(target)
     if met_features is not None:
+        bad_met = [c for c in met_features if c in targets]
+        if bad_met:
+            raise ValueError(f"target column(s) cannot be met_features: {bad_met}")
         overlap = [c for c in met_features if c in past_set]
         if overlap:
             raise ValueError(f"covariate(s) cannot be both met_features and past-only: {overlap}")
@@ -1340,11 +1931,76 @@ def _transform_target_values(arr: np.ndarray, log_transform: bool) -> np.ndarray
     return np.where(np.isfinite(arr), np.log1p(np.maximum(arr, 0.0)), np.nan)
 
 
+def _resolve_freeze_idx(df: pd.DataFrame, design: ICNDesign) -> int | None:
+    if design.task_mode != "pre_intervention_frozen" or design.freeze_at is None:
+        return None
+    ts = pd.Timestamp(design.freeze_at)
+    if isinstance(df.index, pd.DatetimeIndex):
+        if df.index.tz is not None and ts.tz is None:
+            ts = ts.tz_localize(df.index.tz)
+        elif df.index.tz is None and ts.tz is not None:
+            ts = ts.tz_convert("UTC").tz_localize(None)
+    return int(df.index.searchsorted(ts, side="left"))
+
+
+def _prepare_gap_covariates(
+    factual_full: pd.DataFrame,
+    past: pd.DataFrame,
+    cols: list[str],
+    gap_eff: int,
+    design: ICNDesign,
+) -> tuple[pd.DataFrame, int]:
+    """Validate or explicitly impute missing future covariates inside the gap interval."""
+    if gap_eff <= 0 or not cols:
+        return factual_full, 0
+    gap_slice = factual_full.iloc[:gap_eff]
+    bad_cols: list[str] = []
+    missing_masks: dict[str, np.ndarray] = {}
+    for c in cols:
+        if c not in gap_slice.columns:
+            bad_cols.append(c)
+            continue
+        col_s = gap_slice[c]
+        if pd.api.types.is_numeric_dtype(col_s):
+            vals = pd.to_numeric(col_s, errors="coerce").to_numpy(dtype=float)
+            mask = ~np.isfinite(vals)
+        else:
+            mask = col_s.isna().to_numpy(dtype=bool)
+        if bool(mask.any()):
+            bad_cols.append(c)
+            missing_masks[c] = mask
+    if not bad_cols:
+        return factual_full, 0
+    if design.gap_covariates == "require":
+        raise ValueError(
+            f"Gap interval ({gap_eff} step(s)) is missing future covariate values in {bad_cols}; "
+            "provide complete gap covariates or set ICNDesign(gap_covariates='impute_past_mean')."
+        )
+    filled = factual_full.copy()
+    n_imputed = 0
+    for c, mask in missing_masks.items():
+        idx_rows = filled.index[:gap_eff][mask]
+        n_imputed += int(mask.sum())
+        if pd.api.types.is_numeric_dtype(filled[c]):
+            past_vals = pd.to_numeric(past[c], errors="coerce").to_numpy(dtype=float)
+            fin = past_vals[np.isfinite(past_vals)]
+            fill_val: Any = float(np.mean(fin)) if fin.size else 0.0
+        else:
+            past_non_na = past[c].dropna()
+            fill_val = past_non_na.mode().iloc[0] if len(past_non_na) else ""
+        filled.loc[idx_rows, c] = fill_val
+    return filled, n_imputed
+
+
 def _iter_anchor_windows(
     df: pd.DataFrame,
     work: np.ndarray,
     design: ICNDesign,
-) -> Iterator[tuple[int, int, int, pd.DataFrame, np.ndarray, pd.DataFrame]]:
+    *,
+    skip_reasons: dict[str, int] | None = None,
+    candidate_counter: list[int] | None = None,
+    freeze_idx: int | None = None,
+) -> Iterator[tuple[int, int, int, int, pd.DataFrame, np.ndarray, pd.DataFrame, pd.DataFrame]]:
     n = len(df)
     first = (
         design.context_length
@@ -1355,14 +2011,29 @@ def _iter_anchor_windows(
         e = min(s + design.block_h, n)
         if (horizon := e - s) <= 0:
             continue
-        past_end = max(s - design.gap_h, 0)
+        if candidate_counter is not None:
+            candidate_counter[0] += 1
+        raw_past_end = s - int(design.gap_h)
+        past_end = min(raw_past_end, freeze_idx) if freeze_idx is not None else raw_past_end
+        if past_end <= 0:
+            if skip_reasons is not None:
+                reason = (
+                    "insufficient_context_before_freeze"
+                    if (freeze_idx is not None and raw_past_end > 0)
+                    else "insufficient_context_after_gap"
+                )
+                skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+            continue
+        gap_eff = s - past_end
         ctx_start = max(0, past_end - design.context_length)
         yield (
             s,
             e,
             horizon,
+            gap_eff,
             df.iloc[ctx_start:past_end],
             work[..., ctx_start:past_end],
+            df.iloc[past_end:e],
             df.iloc[s:e],
         )
 
@@ -1384,25 +2055,33 @@ def _apply_past_intervention(
 
 def _draw_pool_futures(
     pool: MetPool, future_index: pd.Index, horizon: int, design: ICNDesign, rng: np.random.Generator
-) -> list[pd.DataFrame]:
-    return [
-        pool.sample_pointwise(horizon, rng)
-        if design.pool == "record_pointwise"
-        else (
-            pool.sample_trajectory(horizon, rng)
-            if design.pool == "record_trajectory"
-            else pool.sample_climatology(future_index[0], horizon, rng)
-        )
-        for _ in range(design.n_resamples)
-    ]
+) -> list[pd.DataFrame] | None:
+    draws: list[pd.DataFrame] = []
+    for _ in range(design.n_resamples):
+        if design.pool == "record_pointwise":
+            fm: pd.DataFrame | None = pool.sample_pointwise(horizon, rng)
+        elif design.pool == "record_trajectory":
+            fm = pool.sample_trajectory(horizon, rng)
+        else:
+            fm = pool.sample_climatology(
+                future_index[0],
+                horizon,
+                rng,
+                on_empty=design.climatology_empty_policy,
+            )
+        if fm is None:
+            return None
+        draws.append(fm)
+    return draws
 
 
 def _sample_cf_futures(
     hist: np.ndarray,
     past: pd.DataFrame,
-    factual_met: pd.DataFrame,
+    factual_full: pd.DataFrame,
+    factual_target: pd.DataFrame,
     future_index: pd.Index,
-    horizon: int,
+    full_horizon: int,
     pool: MetPool,
     met_cols: list[str],
     cols: list[str],
@@ -1410,21 +2089,66 @@ def _sample_cf_futures(
     rng: np.random.Generator,
     low_support: list[tuple[int, float]],
     anchor_start: int,
+    *,
+    skip_reasons: dict[str, int] | None = None,
+    observed_support_scores: list[dict[str, Any]] | None = None,
+    sampled_draws_meta: list[dict[str, Any]] | None = None,
 ) -> list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] | None:
-    """Apply past intervention + A2 gate and sample counterfactual futures."""
+    """Apply past intervention + joint A2 gate and sample counterfactual futures."""
     past_cf = _apply_past_intervention(past, pool, met_cols, design, rng)
-    if design.support_min_frac > 0 and met_cols:
-        support, _ = pool.support_check(factual_met[met_cols])
-        if support < design.support_min_frac:
-            low_support.append((int(anchor_start), float(support)))
+    if met_cols:
+        audit = pool.support_audit(factual_target[met_cols])
+        support = float(audit["support_score"])
+        if observed_support_scores is not None:
+            observed_support_scores.append(
+                {
+                    "anchor": int(anchor_start),
+                    "marginal": float(audit["marginal_support"]),
+                    "joint": float(audit["joint_support"]),
+                    "score": support,
+                    "status": str(audit["status"]),
+                }
+            )
+        if design.support_min_frac > 0 and support < design.support_min_frac:
+            low_support.append((int(anchor_start), support))
+            if skip_reasons is not None:
+                skip_reasons["low_support"] = skip_reasons.get("low_support", 0) + 1
             return None
     if not met_cols:
         return []
+    sampled = _draw_pool_futures(pool, future_index, full_horizon, design, rng)
+    if sampled is None:
+        if skip_reasons is not None:
+            skip_reasons["empty_climatology_window"] = (
+                skip_reasons.get("empty_climatology_window", 0) + 1
+            )
+        return None
     cf_items: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] = []
-    for fm in _draw_pool_futures(pool, future_index, horizon, design, rng):
-        ff = factual_met.copy()
+    draw_dates: list[Any] = []
+    fallbacks: list[str] = []
+    n_disc = 0
+    ctx_tail = past_cf.iloc[-1:] if len(past_cf) > 0 else None
+    for fm in sampled:
+        ff = factual_full.copy()
         ff[met_cols] = fm[met_cols].to_numpy()
         cf_items.append((hist, past_cf, ff[cols]))
+        if fm.attrs.get("source_dates") is not None:
+            draw_dates.append(fm.attrs["source_dates"])
+        if fm.attrs.get("climatology_fallback"):
+            fallbacks.append(str(fm.attrs["climatology_fallback"]))
+        if ctx_tail is not None and len(fm) > 0:
+            cont = pool.check_context_continuity(ctx_tail, fm.iloc[:1][met_cols])
+            if cont.get("checked") and not cont.get("continuous", True):
+                n_disc += 1
+    if sampled_draws_meta is not None:
+        sampled_draws_meta.append(
+            {
+                "anchor": int(anchor_start),
+                "source_dates": draw_dates,
+                "fallback_reasons": fallbacks,
+                "n_discontinuous_draws": n_disc,
+            }
+        )
     return cf_items
 
 
@@ -1534,6 +2258,7 @@ def _record_anchor_draws(
     pred_fact_dist_q: np.ndarray | None = None,
     preds_dist_q_cf: np.ndarray | None = None,
     dist_q_arr: np.ndarray | None = None,
+    lead_offset: int = 0,
 ) -> None:
     """Record one anchor's factual/counterfactual level, paired, and quantile draws."""
     pmode, fact_level, cf_levels, cf_level_mean, paired = _compute_anchor_paired(
@@ -1549,9 +2274,10 @@ def _record_anchor_draws(
     )
     err_seg = _factual_error_seg(obs_seg, z_obs_seg, pred_fact, design.log_transform)
     for offset, h in enumerate(range(s, e)):
-        acc.level_draws.setdefault(h, []).extend((float(v), offset) for v in cf_levels[:, offset])
-        acc.paired_draws.setdefault(h, []).append((float(paired[offset]), offset))
-        acc.factual_draws.setdefault(h, []).append((float(fact_level[offset]), offset))
+        lead = lead_offset + offset
+        acc.level_draws.setdefault(h, []).extend((float(v), lead) for v in cf_levels[:, offset])
+        acc.paired_draws.setdefault(h, []).append((float(paired[offset]), lead))
+        acc.factual_draws.setdefault(h, []).append((float(fact_level[offset]), lead))
         acc.anchor_values.setdefault(h, []).append(float(cf_levels[:, offset].mean()))
         acc.mc_vars.setdefault(h, []).append(float(cf_levels[:, offset].var()))
         acc.factual_errors.setdefault(h, []).append(float(err_seg[offset]))
@@ -1583,11 +2309,13 @@ def _record_anchor_draws(
                     )
             qd, pqd = acc.quantile_draws[q], acc.paired_quantile_draws[q]
             for offset, h in enumerate(range(s, e)):
-                qd.setdefault(h, []).extend((float(v), offset) for v in cf_q[:, offset])
-                pqd.setdefault(h, []).extend((float(v), offset) for v in p_q[:, offset])
+                lead = lead_offset + offset
+                qd.setdefault(h, []).extend((float(v), lead) for v in cf_q[:, offset])
+                pqd.setdefault(h, []).extend((float(v), lead) for v in p_q[:, offset])
 
     for h in range(s, e):
         acc.anchor_count[h] = acc.anchor_count.get(h, 0) + 1
+    acc.n_anchors_used += 1
 
 
 def _run_univariate_batch(
@@ -1710,6 +2438,13 @@ def _one_direction(
             pred_fact, pred_cf, preds_q_cf, fact_dq, cf_dq = _unpack_anchor_preds(
                 preds_med, preds_q, cursor, n_cf, has_met, design.n_resamples, qplan
             )
+            if entry.gap_eff > 0:
+                g = entry.gap_eff
+                pred_fact = pred_fact[..., g:]
+                pred_cf = pred_cf[..., g:]
+                preds_q_cf = preds_q_cf[..., g:] if preds_q_cf is not None else None
+                fact_dq = fact_dq[..., g:] if fact_dq is not None else None
+                cf_dq = cf_dq[..., g:] if cf_dq is not None else None
             _record_anchor_draws(
                 acc,
                 entry.start,
@@ -1726,17 +2461,40 @@ def _one_direction(
                 pred_fact_dist_q=fact_dq,
                 preds_dist_q_cf=cf_dq,
                 dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
+                lead_offset=entry.gap_eff,
             )
             cursor += 1 + n_cf
         pending, pending_items, pending_horizon = [], 0, None
 
-    for s, e, horizon, past, hist, factual_met in _iter_anchor_windows(df, work_target, design):
+    cand_counter = [0]
+    freeze_idx = _resolve_freeze_idx(df, design)
+    for (
+        s,
+        e,
+        horizon,
+        gap_eff,
+        past,
+        hist,
+        factual_full,
+        factual_target,
+    ) in _iter_anchor_windows(
+        df,
+        work_target,
+        design,
+        skip_reasons=acc.skip_reasons,
+        candidate_counter=cand_counter,
+        freeze_idx=freeze_idx,
+    ):
+        factual_full, n_imp = _prepare_gap_covariates(factual_full, past, cols, gap_eff, design)
+        acc.gap_imputations += n_imp
+        full_horizon = gap_eff + horizon
         cf_items = _sample_cf_futures(
             hist,
             past,
-            factual_met,
-            df.index[s:e],
-            horizon,
+            factual_full,
+            factual_target,
+            df.index[s - gap_eff : e],
+            full_horizon,
             pool,
             met_cols,
             cols,
@@ -1744,19 +2502,26 @@ def _one_direction(
             rng,
             acc.low_support,
             s,
+            skip_reasons=acc.skip_reasons,
+            observed_support_scores=acc.observed_support_scores,
+            sampled_draws_meta=acc.sampled_draws_meta,
         )
         if cf_items is None:
             continue
-        entry = _PendingAnchor(s, e, (hist, past, factual_met[cols]), cf_items)
+        entry = _PendingAnchor(s, e, gap_eff, (hist, past, factual_full[cols]), cf_items)
         entry_items = 1 + len(cf_items)
-        if pending and (pending_horizon != horizon or pending_items + entry_items > batch_limit):
+        if pending and (
+            pending_horizon != full_horizon or pending_items + entry_items > batch_limit
+        ):
             _flush()
         pending.append(entry)
         pending_items += entry_items
-        pending_horizon = horizon
+        pending_horizon = full_horizon
         if not can_batch:
             _flush()
     _flush()
+    acc.n_anchors_candidate = cand_counter[0]
+    acc.n_anchors_skipped = int(sum(acc.skip_reasons.values()))
     return acc
 
 
@@ -1890,6 +2655,13 @@ def _one_direction_multivariate(
                 pred_fact, pred_cf, preds_q_cf, fact_dq, cf_dq = _unpack_anchor_preds(
                     preds_med, preds_q, cursor, n_cf, has_met, design.n_resamples, qplan, var_idx=vi
                 )
+                if entry.gap_eff > 0:
+                    g = entry.gap_eff
+                    pred_fact = pred_fact[..., g:]
+                    pred_cf = pred_cf[..., g:]
+                    preds_q_cf = preds_q_cf[..., g:] if preds_q_cf is not None else None
+                    fact_dq = fact_dq[..., g:] if fact_dq is not None else None
+                    cf_dq = cf_dq[..., g:] if cf_dq is not None else None
                 _record_anchor_draws(
                     accs[tgt],
                     entry.start,
@@ -1906,17 +2678,44 @@ def _one_direction_multivariate(
                     pred_fact_dist_q=fact_dq,
                     preds_dist_q_cf=cf_dq,
                     dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
+                    lead_offset=entry.gap_eff,
                 )
             cursor += 1 + n_cf
         pending, pending_items, pending_horizon = [], 0, None
 
-    for s, e, horizon, past, hist, factual_met in _iter_anchor_windows(df, work_mat, design):
+    cand_counter = [0]
+    skip_reasons_mv: dict[str, int] = {}
+    obs_support_mv: list[dict[str, Any]] = []
+    draw_meta_mv: list[dict[str, Any]] = []
+    gap_imp_mv = 0
+    freeze_idx = _resolve_freeze_idx(df, design)
+    for (
+        s,
+        e,
+        horizon,
+        gap_eff,
+        past,
+        hist,
+        factual_full,
+        factual_target,
+    ) in _iter_anchor_windows(
+        df,
+        work_mat,
+        design,
+        skip_reasons=skip_reasons_mv,
+        candidate_counter=cand_counter,
+        freeze_idx=freeze_idx,
+    ):
+        factual_full, n_imp = _prepare_gap_covariates(factual_full, past, cols, gap_eff, design)
+        gap_imp_mv += n_imp
+        full_horizon = gap_eff + horizon
         cf_items = _sample_cf_futures(
             hist,
             past,
-            factual_met,
-            df.index[s:e],
-            horizon,
+            factual_full,
+            factual_target,
+            df.index[s - gap_eff : e],
+            full_horizon,
             pool,
             met_cols,
             cols,
@@ -1924,19 +2723,30 @@ def _one_direction_multivariate(
             rng,
             low_support,
             s,
+            skip_reasons=skip_reasons_mv,
+            observed_support_scores=obs_support_mv,
+            sampled_draws_meta=draw_meta_mv,
         )
         if cf_items is None:
             continue
-        entry = _PendingAnchor(s, e, (hist, past, factual_met[cols]), cf_items)
+        entry = _PendingAnchor(s, e, gap_eff, (hist, past, factual_full[cols]), cf_items)
         entry_items = 1 + len(cf_items)
-        if pending and (pending_horizon != horizon or pending_items + entry_items > batch_limit):
+        if pending and (
+            pending_horizon != full_horizon or pending_items + entry_items > batch_limit
+        ):
             _flush()
         pending.append(entry)
         pending_items += entry_items
-        pending_horizon = horizon
+        pending_horizon = full_horizon
     _flush()
     for tgt in targets:
         accs[tgt].low_support.extend(low_support)
+        accs[tgt].n_anchors_candidate = cand_counter[0]
+        accs[tgt].n_anchors_skipped = int(sum(skip_reasons_mv.values()))
+        accs[tgt].skip_reasons = dict(skip_reasons_mv)
+        accs[tgt].observed_support_scores = list(obs_support_mv)
+        accs[tgt].sampled_draws_meta = list(draw_meta_mv)
+        accs[tgt].gap_imputations = gap_imp_mv
     return accs
 
 
@@ -2022,13 +2832,35 @@ def _one_direction_multisite(
         obs_arr = df_st[target].to_numpy(dtype=float)
         work_arr = _transform_target_values(obs_arr, design.log_transform)
         pool = external_pool if external_pool is not None else MetPool(df_st[met_cols], met_cols)
-        for s, e, horizon, past, hist, factual_met in _iter_anchor_windows(df_st, work_arr, design):
+        cand_counter = [0]
+        freeze_idx = _resolve_freeze_idx(df_st, design)
+        for (
+            s,
+            e,
+            horizon,
+            gap_eff,
+            past,
+            hist,
+            factual_full,
+            factual_target,
+        ) in _iter_anchor_windows(
+            df_st,
+            work_arr,
+            design,
+            skip_reasons=accs[st].skip_reasons,
+            candidate_counter=cand_counter,
+            freeze_idx=freeze_idx,
+        ):
+            factual_full, n_imp = _prepare_gap_covariates(factual_full, past, cols, gap_eff, design)
+            accs[st].gap_imputations += n_imp
+            full_horizon = gap_eff + horizon
             cf_items = _sample_cf_futures(
                 hist,
                 past,
-                factual_met,
-                df_st.index[s:e],
-                horizon,
+                factual_full,
+                factual_target,
+                df_st.index[s - gap_eff : e],
+                full_horizon,
                 pool,
                 met_cols,
                 cols,
@@ -2036,19 +2868,25 @@ def _one_direction_multisite(
                 rng,
                 accs[st].low_support,
                 s,
+                skip_reasons=accs[st].skip_reasons,
+                observed_support_scores=accs[st].observed_support_scores,
+                sampled_draws_meta=accs[st].sampled_draws_meta,
             )
             if cf_items is not None:
-                grouped.setdefault((pd.Timestamp(df_st.index[s]), horizon), []).append(
+                grouped.setdefault((pd.Timestamp(df_st.index[s]), full_horizon), []).append(
                     _PreparedSiteAnchor(
                         st,
                         s,
                         e,
+                        gap_eff,
                         obs_arr[s:e],
                         work_arr[s:e],
-                        (hist, past, factual_met[cols]),
+                        (hist, past, factual_full[cols]),
                         cf_items,
                     )
                 )
+        accs[st].n_anchors_candidate = cand_counter[0]
+        accs[st].n_anchors_skipped = int(sum(accs[st].skip_reasons.values()))
     for group in grouped.values():
         fact_med, fact_q = _run_univariate_batch(
             pipeline,
@@ -2087,6 +2925,21 @@ def _one_direction_multisite(
                     if fact_q is not None
                     else None
                 )
+            fact_dq = (
+                fact_q[gi, qplan.dist_idx, :] if (fact_q is not None and qplan.dist_idx) else None
+            )
+            cf_dq = (
+                preds_q_cf[:, qplan.dist_idx, :]
+                if (preds_q_cf is not None and qplan.dist_idx)
+                else None
+            )
+            if g.gap_eff > 0:
+                ge = g.gap_eff
+                pred_fact = pred_fact[..., ge:]
+                pred_cf = pred_cf[..., ge:]
+                preds_q_cf = preds_q_cf[..., ge:] if preds_q_cf is not None else None
+                fact_dq = fact_dq[..., ge:] if fact_dq is not None else None
+                cf_dq = cf_dq[..., ge:] if cf_dq is not None else None
             _record_anchor_draws(
                 accs[g.site],
                 g.start,
@@ -2100,13 +2953,10 @@ def _one_direction_multisite(
                 has_met,
                 quantiles,
                 qplan.ask_qs,
-                pred_fact_dist_q=fact_q[gi, qplan.dist_idx, :]
-                if (fact_q is not None and qplan.dist_idx)
-                else None,
-                preds_dist_q_cf=preds_q_cf[:, qplan.dist_idx, :]
-                if (preds_q_cf is not None and qplan.dist_idx)
-                else None,
+                pred_fact_dist_q=fact_dq,
+                preds_dist_q_cf=cf_dq,
                 dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
+                lead_offset=g.gap_eff,
             )
     return accs
 
@@ -2240,6 +3090,7 @@ def _eval_icn_coalitions_dir(
         tuple[
             int,
             int,
+            int,
             tuple[np.ndarray, pd.DataFrame, pd.DataFrame],
             list[tuple[frozenset[int], list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]]]],
         ]
@@ -2252,17 +3103,22 @@ def _eval_icn_coalitions_dir(
             return
         flat_items = [
             item
-            for _, _, fi, cbs in pending
+            for _, _, _, fi, cbs in pending
             for item in (fi, *(ci for _, cis in cbs for ci in cis))
         ]
         preds_med, preds_q = _run_univariate_batch(
             pipeline, flat_items, cols, target, qplan, point_estimate=design.point_estimate
         )
         cursor = 0
-        for s, e, _, coal_blocks in pending:
-            fact_cursor, pred_fact = cursor, preds_med[cursor]
+        for s, e, gap_eff, _, coal_blocks in pending:
+            fact_cursor = cursor
+            pred_fact = preds_med[cursor][..., gap_eff:] if gap_eff > 0 else preds_med[cursor]
             fact_dq = (
-                preds_q[cursor, qplan.dist_idx, :]
+                (
+                    preds_q[cursor, qplan.dist_idx, gap_eff:]
+                    if gap_eff > 0
+                    else preds_q[cursor, qplan.dist_idx, :]
+                )
                 if (preds_q is not None and qplan.dist_idx)
                 else None
             )
@@ -2277,7 +3133,9 @@ def _eval_icn_coalitions_dir(
                     else (obs_seg.copy() if estimate == "paired" else fact_level)
                 )
                 for offset, h in enumerate(range(s, e)):
-                    draws_by_c[all_fixed].setdefault(h, []).append((float(vals_f[offset]), offset))
+                    draws_by_c[all_fixed].setdefault(h, []).append(
+                        (float(vals_f[offset]), gap_eff + offset)
+                    )
                     errs_by_c[all_fixed].setdefault(h, []).append(float(err_seg[offset]))
             for c, c_items in coal_blocks:
                 n_cf = len(c_items)
@@ -2286,12 +3144,15 @@ def _eval_icn_coalitions_dir(
                     preds_q_cf = preds_q[cursor : cursor + n_cf] if preds_q is not None else None
                     cursor += n_cf
                 else:
-                    pred_cf = np.repeat(pred_fact[None, :], design.n_resamples, axis=0)
+                    pred_cf = np.repeat(preds_med[fact_cursor][None, :], design.n_resamples, axis=0)
                     preds_q_cf = (
                         np.repeat(preds_q[fact_cursor][None, :, :], design.n_resamples, axis=0)
                         if preds_q is not None
                         else None
                     )
+                if gap_eff > 0:
+                    pred_cf = pred_cf[..., gap_eff:]
+                    preds_q_cf = preds_q_cf[..., gap_eff:] if preds_q_cf is not None else None
                 _, _, cf_levels, _, paired = _compute_anchor_paired(
                     obs_seg,
                     z_obs_seg,
@@ -2306,45 +3167,64 @@ def _eval_icn_coalitions_dir(
                     dist_q_arr=qplan.dist_q_arr if qplan.dist_idx else None,
                 )
                 for offset, h in enumerate(range(s, e)):
+                    lead = gap_eff + offset
                     if estimate == "paired":
-                        draws_by_c[c].setdefault(h, []).append((float(paired[offset]), offset))
+                        draws_by_c[c].setdefault(h, []).append((float(paired[offset]), lead))
                     else:
                         draws_by_c[c].setdefault(h, []).extend(
-                            (float(v), offset) for v in cf_levels[:, offset]
+                            (float(v), lead) for v in cf_levels[:, offset]
                         )
                     errs_by_c[c].setdefault(h, []).append(float(err_seg[offset]))
         pending, pending_items, pending_horizon = [], 0, None
 
-    for s, e, horizon, past, hist, factual_met in _iter_anchor_windows(df, work_target, design):
+    freeze_idx = _resolve_freeze_idx(df, design)
+    for (
+        s,
+        e,
+        horizon,
+        gap_eff,
+        past,
+        hist,
+        factual_full,
+        factual_target,
+    ) in _iter_anchor_windows(df, work_target, design, freeze_idx=freeze_idx):
+        factual_full, _ = _prepare_gap_covariates(factual_full, past, cols, gap_eff, design)
+        full_horizon = gap_eff + horizon
         if (
             design.support_min_frac > 0
             and met_cols
-            and pool.support_check(factual_met[met_cols])[0] < design.support_min_frac
+            and pool.support_check(factual_target[met_cols])[0] < design.support_min_frac
         ):
             continue
         past_cf = _apply_past_intervention(past, pool, met_cols, design, rng)
         cf_future_mets = (
-            _draw_pool_futures(pool, df.index[s:e], horizon, design, rng) if met_cols else []
+            _draw_pool_futures(pool, df.index[s - gap_eff : e], full_horizon, design, rng)
+            if met_cols
+            else []
         )
+        if cf_future_mets is None:
+            continue
         coal_blocks, entry_items = [], 1
         for c, res_c in coal_res_cols:
             if not met_cols or not res_c:
                 c_items = (
-                    [(hist, past_cf, factual_met[cols])] * design.n_resamples if met_cols else []
+                    [(hist, past_cf, factual_full[cols])] * design.n_resamples if met_cols else []
                 )
             else:
                 c_items = []
                 for fm in cf_future_mets:
-                    ff = factual_met.copy()
+                    ff = factual_full.copy()
                     ff[res_c] = fm[res_c].to_numpy()
                     c_items.append((hist, past_cf, ff[cols]))
             coal_blocks.append((c, c_items))
             entry_items += len(c_items)
-        if pending and (pending_horizon != horizon or pending_items + entry_items > batch_limit):
+        if pending and (
+            pending_horizon != full_horizon or pending_items + entry_items > batch_limit
+        ):
             _flush()
-        pending.append((s, e, (hist, past, factual_met[cols]), coal_blocks))
+        pending.append((s, e, gap_eff, (hist, past, factual_full[cols]), coal_blocks))
         pending_items += entry_items
-        pending_horizon = horizon
+        pending_horizon = full_horizon
         if not can_batch:
             _flush()
     _flush()

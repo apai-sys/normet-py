@@ -473,7 +473,16 @@ def test_icn_quantiles_and_to_normet_frame() -> None:
     valid = res.quantiles.dropna()
     assert (valid["q100"] < valid["q500"]).all()
     assert (valid["q500"] < valid["q900"]).all()
-    np.testing.assert_allclose(valid["q500"].to_numpy(), res.level.loc[valid.index].to_numpy())
+    assert res.conditional_quantiles is not None
+    valid_cond = res.conditional_quantiles.dropna()
+    np.testing.assert_allclose(
+        valid_cond["q500"].to_numpy(), res.level.loc[valid_cond.index].to_numpy()
+    )
+    # Predictive mixture intervals include between-scenario weather variance, so they are at least as wide
+    # as the conditional-quantile summary.
+    mix_width = (valid["q900"] - valid["q100"]).to_numpy()
+    cond_width = (valid_cond["q900"] - valid_cond["q100"]).to_numpy()
+    assert float(np.median(mix_width)) >= float(np.median(cond_width))
 
     lvl_frame = res.to_normet_frame("level")
     assert list(lvl_frame.columns) == ["observed", "normalised", "q100", "q500", "q900"]

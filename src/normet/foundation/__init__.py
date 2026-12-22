@@ -62,11 +62,29 @@ from .operators import (
     detect_chronos_events,
     select_donors_by_embedding,
 )
+from .run_spec import (
+    CHRONOS_ESTIMATES,
+    CHRONOS_LEGACY_SPECS,
+    CHRONOS_METHODS,
+    CHRONOS_TASK_MODES,
+    ChronosRunSpec,
+    chronos_manifest_metadata,
+    resolve_chronos_run_spec,
+    resolve_model_revision,
+)
 
 __all__ = [
     "CHRONOS_BACKEND",
     "CHRONOS_BACKEND_ALIASES",
     "CHRONOS_DEFAULT_SAMPLES",
+    "CHRONOS_ESTIMATES",
+    "CHRONOS_LEGACY_SPECS",
+    "CHRONOS_METHODS",
+    "CHRONOS_TASK_MODES",
+    "ChronosRunSpec",
+    "chronos_manifest_metadata",
+    "resolve_chronos_run_spec",
+    "resolve_model_revision",
     "DEFAULT_MODEL",
     "FINETUNE_MODEL",
     "AdaptiveConformalCalibrator",

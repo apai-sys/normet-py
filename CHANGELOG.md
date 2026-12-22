@@ -8,6 +8,18 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- **Unified Chronos run specification (`ChronosRunSpec`).** Python (`do_all`,
+  `do_all_multisite`, `decompose`), CLI (`normet deweather`, `normet do-all`),
+  Qt GUI, and MCP (`start_deweather`) now resolve Chronos/ICN settings through
+  `normet.foundation.resolve_chronos_run_spec`, enforcing explicit task regimes
+  (`historical_deweather`, `origin_forecast`, `pre_intervention_frozen` with
+  `freeze_at`) and rejecting conflicting method, pool, estimate, or transform
+  options with `ConfigError`.
+- **Chronos & draw-bank provenance manifests.** `normet deweather`, Chronos
+  `normet do-all`, and `ICNDrawBank.save` now publish atomic, SHA-256
+  checksummed `.provenance.json` manifests (recording model identity/revision,
+  input roles, pool metadata, design, and anchor/support diagnostics) verified
+  by `ICNDrawBank.load` and `normet inspect-run`.
 - **Recoverable outputs.** Run archives and CLI normalisation tables now
   have checksummed manifests. Use `normet inspect-run` or `nm.inspect_run`
   to verify them without unpickling. Writers stage files locally, serialize
@@ -27,6 +39,30 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- **Chronos/ICN contract and scientific correctness (PR 1).**
+  - Unified `do_all(..., chronos_mode="icn")` and `model_config={"method": "icn"}`
+    (and `do_all_multisite`) onto a single ICN path honouring `resample_df`,
+    `estimate` (`level` vs `paired`), `log_transform`, and `factual` output
+    (retaining `legacy_spec="stack_v0"` as an explicit deprecated opt-in).
+  - Rejected target columns passed as explicit known-future covariates or
+    `met_features` across `predict_quantiles`, `predict_quantiles_multivariate`,
+    `counterfactual`, and ICN.
+  - Aligned `ICNDesign(gap_h>0)` across univariate, multivariate, multisite, and
+    `icn_decompose` by forecasting `gap_h + block_h` steps on the continuous time
+    axis and slicing the target block, with explicit `gap_covariates` policy
+    (`"require"` vs `"impute_past_mean"`).
+  - Separated `diagnostics["n_anchors"]` (anchor origins actually used) from
+    `covered_hours`, adding `n_anchors_candidate`, `n_anchors_skipped`,
+    `anchor_skip_reasons`, `overlap_summary`, and `valid_timestamps`.
+  - Upgraded `MetPool.support_check` / `MetPool.support_audit` to evaluate both
+    marginal (circular-wind aware) and multivariate joint support, never report
+    100% support on empty pools, record sampled draw source dates and context
+    continuity, and support `climatology_empty_policy` (`fallback`/`skip`/`raise`).
+  - Computed `ICNResult.quantiles` and `paired_quantiles` as weighted predictive
+    mixture quantiles via `mixture_quantiles(..., weights=...)`, while exposing
+    the conditional-quantile summary separately (`conditional_quantiles`,
+    `paired_conditional_quantiles`) and separating `anchor`, `weather`, `model`,
+    and finite-resample `mc_se` spreads.
 - **Effect-path inference.** A noiseless zero ATT now has a two-sided p-value
   of one. When the calibration variance cannot be estimated, the interval
   and p-value are unavailable. The SCM window reports this explicitly.

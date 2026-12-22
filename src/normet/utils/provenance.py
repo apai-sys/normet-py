@@ -92,6 +92,7 @@ def make_run(
         meta["result_shape"] = list(result.shape)
         for key in (
             "normalise_integration",
+            "chronos_run_spec",
             "expected_sites",
             "failed_sites",
             "empty_sites",
@@ -271,10 +272,12 @@ def inspect_run(path: str | Path) -> dict[str, Any]:
     A matching checksum detects accidental corruption, not malicious edits.
     """
     p = Path(path)
+    sidecar = Path(str(p) + ".provenance.json")
     table = (
         p.suffix.lower() in {".csv", ".txt", ".parquet", ".pq", ".feather", ".ft"} and p.is_file()
     )
-    pair = (p, Path(str(p) + ".provenance.json")) if table else _paths(p)
+    has_sidecar_file = p.is_file() and (table or sidecar.exists())
+    pair = (p, sidecar) if has_sidecar_file else _paths(p)
     with _verified_archive(*pair) as (_, record):
         if table and "archive_schema" not in record:
             raise DataError("Missing table integrity manifest")

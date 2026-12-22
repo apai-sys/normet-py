@@ -401,10 +401,15 @@ class ChronosEstimator:
         targets = {target} if isinstance(target, str) else set(target)
         excluded = set(self.past_only_covariates or ()) | set(exclude)
         if self.met_covariates is not None:
-            missing = [c for c in self.met_covariates if c not in df.columns]
+            cols = list(dict.fromkeys(self.met_covariates))
+            missing = [c for c in cols if c not in df.columns]
             if missing:
                 raise KeyError(f"covariate columns absent from frame: {missing}")
-            cols = list(self.met_covariates)
+            bad_targets = [c for c in cols if c in targets]
+            if bad_targets:
+                raise ValueError(
+                    f"target column(s) cannot be known-future covariates: {bad_targets}"
+                )
         else:
             cols = [
                 c
@@ -415,7 +420,14 @@ class ChronosEstimator:
                 and (pd.api.types.is_numeric_dtype(df[c]) or _is_categorical(df[c]))
             ]
         return (
-            cols + [c for c in _CALENDAR_ENCODERS if c in df.columns] if self.use_calendar else cols
+            cols
+            + [
+                c
+                for c in _CALENDAR_ENCODERS
+                if c in df.columns and c not in cols and c not in targets
+            ]
+            if self.use_calendar
+            else cols
         )
 
     def _resolve_past_only_covariates(
@@ -448,11 +460,19 @@ class ChronosEstimator:
         covariates: Sequence[str] | None = None,
         past_only_covariates: Sequence[str] | None = None,
     ) -> tuple[list[str], list[str]]:
-        cols = (
-            list(covariates)
-            if covariates is not None
-            else self._resolve_covariates(df, target, exclude=past_only_covariates or ())
-        )
+        if covariates is not None:
+            cols = list(dict.fromkeys(covariates))
+            missing = [c for c in cols if c not in df.columns]
+            if missing:
+                raise KeyError(f"covariate columns absent from frame: {missing}")
+            targets = {target} if isinstance(target, str) else set(target)
+            bad_targets = [c for c in cols if c in targets]
+            if bad_targets:
+                raise ValueError(
+                    f"target column(s) cannot be known-future covariates: {bad_targets}"
+                )
+        else:
+            cols = self._resolve_covariates(df, target, exclude=past_only_covariates or ())
         return cols, self._resolve_past_only_covariates(df, target, cols, past_only_covariates)
 
     @staticmethod
@@ -1233,11 +1253,15 @@ class ChronosEstimator:
         self._check_index(df.index)
         rng = np.random.default_rng(random_state)
         cols = self._resolve_covariates(df, target)
-        met = (
-            list(met_features)
-            if met_features is not None
-            else [c for c in cols if c not in _CALENDAR_ENCODERS]
-        )
+        if met_features is not None:
+            met = list(dict.fromkeys(met_features))
+            if target in met:
+                raise ValueError(f"target column {target!r} cannot be in met_features")
+            missing_met = [c for c in met if c not in df.columns]
+            if missing_met:
+                raise KeyError(f"met_features absent from frame: {missing_met}")
+        else:
+            met = [c for c in cols if c not in _CALENDAR_ENCODERS]
         n, ctx, step = len(df), self.context_length, self.prediction_length
         levels = np.asarray(self.quantile_levels, dtype=float)
         q_arr = np.asarray([float(q) for q in quantiles], dtype=float)
@@ -1376,11 +1400,15 @@ class ChronosEstimator:
         """Diagnose whether the forecast responds to future meteorology perturbations."""
         rng = np.random.default_rng(random_state)
         cols = self._resolve_covariates(df, target)
-        met = (
-            list(met_features)
-            if met_features is not None
-            else [c for c in cols if c not in _CALENDAR_ENCODERS]
-        )
+        if met_features is not None:
+            met = list(dict.fromkeys(met_features))
+            if target in met:
+                raise ValueError(f"target column {target!r} cannot be in met_features")
+            missing_met = [c for c in met if c not in df.columns]
+            if missing_met:
+                raise KeyError(f"met_features absent from frame: {missing_met}")
+        else:
+            met = [c for c in cols if c not in _CALENDAR_ENCODERS]
         at, h = pd.Timestamp(anchor), int(horizon or self.prediction_length)
         past, future = (
             df.loc[df.index < at].iloc[-self.context_length :],

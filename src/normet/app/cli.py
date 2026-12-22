@@ -60,6 +60,7 @@ def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None
                 "prepared_hash",
                 "result_shape",
                 "normalise_integration",
+                "chronos_run_spec",
             )
         }
         public["columns"] = list(df.columns)
@@ -80,6 +81,7 @@ def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None
                 "normalise_method",
                 "train_fraction",
                 "split_method",
+                "chronos_mode",
             )
             and v is not None
         }
@@ -92,6 +94,7 @@ def _save_table(df: pd.DataFrame, path: Path, *, metadata: dict[str, Any] | None
                     "resample_rows",
                     "resample_rows_dropped",
                     "resample_hash",
+                    "chronos_run_spec",
                 )
             }
         )
@@ -1109,11 +1112,14 @@ def _build_cli() -> Any:
                 c for c in _split_csv(cfg.get("covariates")) or [] if c not in _CALENDAR
             ]
             pp = Path(cfg["resample_data"])
+            from ..foundation.estimator import is_chronos_backend as _is_ch_be
+
             pool, dropped = _load_pool(
                 pp,
                 drawn,
                 "do-all",
                 need_date=cfg.get("normalise_method") == "dml"
+                or _is_ch_be(cfg.get("backend"))
                 or (bool(cfg.get("cross_fit")) and cfg.get("backend") != "world_model"),
             )
             forwarded["resample_df"], pool_record = pool, _pool_record(pp, pool, dropped)
@@ -1132,6 +1138,9 @@ def _build_cli() -> Any:
             verbose=True,
             **forwarded,
         )
+        run_extra = dict(pool_record or {})
+        if "chronos_run_spec" in out.attrs:
+            run_extra["chronos_run_spec"] = out.attrs["chronos_run_spec"]
         arc = make_run(
             result=out,
             model=model,
@@ -1140,7 +1149,7 @@ def _build_cli() -> Any:
             kind="do_all",
             config=cfg,
             seed=_cfg_int(cfg, "seed", _SEED),
-            extra=pool_record,
+            extra=run_extra or None,
         )
         _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=arc.metadata)
         click.echo(f"[do-all] wrote {cfg['out_path']}")
@@ -1424,15 +1433,21 @@ def _build_cli() -> Any:
 
     @_cmd(
         "deweather",
-        "--target~ --met-vars~ --date-col --n-samples:int --quantiles",
+        "--target~ --met-vars~ --date-col --n-samples:int --quantiles --resample-data:ex",
         OPT_CHRONOS,
-        "--method:ch=deweather|icn --estimate:ch=level|paired --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --seed:int",
+        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --seed:int",
         OPT_OUT_CFG,
     )
     def deweather_cmd(input: Path, **opts: Any) -> None:
         import numpy as np
 
-        from ..foundation import ICNDesign, add_calendar_covariates
+        from ..core.exceptions import ConfigError
+        from ..foundation import (
+            MetPool,
+            add_calendar_covariates,
+            chronos_manifest_metadata,
+            resolve_chronos_run_spec,
+        )
 
         cfg = _cfg_from_opts(opts)
         df, method, estimate, log_tf = (
@@ -1441,6 +1456,7 @@ def _build_cli() -> Any:
             cfg.get("estimate") or "level",
             bool(cfg.get("log_transform")),
         )
+        include_factual = bool(cfg.get("include_factual"))
         if method not in ("deweather", "icn"):
             raise click.BadParameter(f"method must be 'deweather' or 'icn', got {method!r}")
         if estimate not in ("level", "paired"):
@@ -1457,10 +1473,19 @@ def _build_cli() -> Any:
             cfg.get("save_bank"),
             cfg.get("bank_path"),
         )
+        direction, gap_h = cfg.get("direction"), cfg.get("gap_h")
         if (pairing, point_est, debias) != (None, None, None) and method != "icn":
             raise click.BadParameter("--pairing/--point-estimate/--debias require --method icn")
-        if (tau, save_bank, bank_path) != (None, None, None) and method != "icn":
-            raise click.BadParameter("--surprise-tau/--save-bank/--bank require --method icn")
+        if (tau, save_bank, bank_path, direction, gap_h) != (
+            None,
+            None,
+            None,
+            None,
+            None,
+        ) and method != "icn":
+            raise click.BadParameter(
+                "--surprise-tau/--save-bank/--bank/--direction/--gap-h require --method icn"
+            )
         if save_bank and bank_path:
             raise click.BadParameter("--save-bank and --bank are mutually exclusive")
         if bank_path:
@@ -1470,7 +1495,8 @@ def _build_cli() -> Any:
                 raise click.BadParameter(
                     "--pairing/--point-estimate are fixed when the draw bank is built; re-build the bank to change them"
                 )
-            icn_res = ICNDrawBank.load(bank_path).aggregate(
+            bank_loaded = ICNDrawBank.load(bank_path)
+            icn_res = bank_loaded.aggregate(
                 schema="normet", surprise_tau=float(tau) if tau is not None else None
             )
             if debias:
@@ -1484,9 +1510,31 @@ def _build_cli() -> Any:
                     met_cols=met,
                     seed=_cfg_int(cfg, "seed", _SEED),
                 )
-            _save_table(
-                icn_res.to_normet_frame(estimate=estimate).reset_index(), Path(cfg["out_path"])
-            )
+            out_bank = icn_res.to_normet_frame(estimate=estimate, include_factual=include_factual)
+            import datetime as _dt
+
+            from ..utils.cache import dependency_versions
+            from ..utils.provenance import _normet_version, source_fingerprint
+
+            bank_meta = {
+                "kind": "chronos_deweather_bank",
+                "timestamp": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                "normet_version": _normet_version(),
+                "source_sha256": source_fingerprint(),
+                "python_version": sys.version.split()[0],
+                "dependencies": dict(dependency_versions()),
+                "seed": int(bank_loaded.design.seed),
+                "result_shape": list(out_bank.shape),
+                "chronos_run_spec": {
+                    "spec_version": 1,
+                    "method": "icn",
+                    "estimate": estimate,
+                    "from_draw_bank": True,
+                    "design": dict(bank_loaded.design.__dict__),
+                    "diagnostics": icn_res.diagnostics,
+                },
+            }
+            _save_table(out_bank.reset_index(), Path(cfg["out_path"]), metadata=bank_meta)
             click.echo(
                 f"[deweather] re-aggregated bank {bank_path} ({estimate}); wrote {cfg['out_path']}"
             )
@@ -1503,6 +1551,51 @@ def _build_cli() -> Any:
             else (0.1, 0.5, 0.9)
         )
         est, seed = _load_chronos(cfg, met, "deweather"), _cfg_int(cfg, "seed", _SEED)
+
+        pool_frame: pd.DataFrame | None = None
+        if cfg.get("resample_data"):
+            pp = Path(cfg["resample_data"])
+            pool_frame, _ = _load_pool(pp, met, "deweather", need_date=True)
+
+        mcfg: dict[str, Any] = {
+            "context_length": est.context_length,
+            **(
+                {"prediction_length": int(cfg["prediction_length"])}
+                if cfg.get("prediction_length") is not None
+                else {}
+            ),
+            **({"surprise_tau": float(tau)} if tau is not None else {}),
+            **({"paired_mode": pairing} if pairing is not None else {}),
+            **({"point_estimate": point_est} if point_est is not None else {}),
+            **({"direction": direction} if direction is not None else {}),
+            **({"gap_h": int(gap_h)} if gap_h is not None else {}),
+        }
+        # For ICN, omit n_samples when unset so ICNDesign.v1 keeps its default (5), matching prior CLI behaviour.
+        n_samp_arg = (
+            int(cfg["n_samples"])
+            if cfg.get("n_samples") is not None
+            else (5 if method == "icn" else 8)
+        )
+        try:
+            spec, _ = resolve_chronos_run_spec(
+                method=method,
+                task_mode=cfg.get("task_mode"),
+                estimate=estimate,
+                model_config=mcfg,
+                covariates=met,
+                variables_resample=met,
+                n_samples=n_samp_arg,
+                seed=seed,
+                log_transform=log_tf,
+                quantiles=quantiles,
+                resample_df=pool_frame,
+                estimator=est,
+                freeze_at=cfg.get("freeze_at"),
+                debias=debias,
+            )
+        except (ConfigError, ValueError) as exc:
+            raise click.BadParameter(str(exc)) from exc
+
         if len(df) > est.context_length + est.prediction_length:
             sh = est.covariate_sensitivity(
                 df,
@@ -1525,24 +1618,10 @@ def _build_cli() -> Any:
                 f"[deweather] WARNING: only {len(df)} rows; need more than {est.context_length + est.prediction_length} to run the sensitivity check",
                 err=True,
             )
-        if method == "icn":
+        icn_diags: dict[str, Any] | None = None
+        if spec.method == "icn":
             df_icn = add_calendar_covariates(df)
-            bh = int(cfg["prediction_length"]) if cfg.get("prediction_length") is not None else None
-            dov = {
-                "context_length": est.context_length,
-                "seed": seed,
-                **(
-                    {"n_resamples": int(cfg["n_samples"])}
-                    if cfg.get("n_samples") is not None
-                    else {}
-                ),
-                **({"block_h": bh, "stride": max(1, bh // 2)} if bh is not None else {}),
-                **({"log_transform": True} if log_tf else {}),
-                **({"surprise_tau": float(tau)} if tau is not None else {}),
-                **({"paired_mode": pairing} if pairing is not None else {}),
-                **({"point_estimate": point_est} if point_est is not None else {}),
-            }
-            design = ICNDesign.v1(**dov)
+            pool_arg = MetPool.from_frame(pool_frame, met) if pool_frame is not None else None
             if save_bank:
                 from ..foundation import build_icn_draw_bank
 
@@ -1550,25 +1629,43 @@ def _build_cli() -> Any:
                     est,
                     df_icn,
                     target,
-                    design=design,
+                    design=spec.design,
                     met_features=met,
                     schema="normet",
-                    quantiles=quantiles,
+                    pool=pool_arg,
+                    quantiles=spec.quantiles,
                 )
-                bank.save(Path(save_bank))
-                click.echo(f"[deweather] saved ICN draw bank → {save_bank}")
                 icn_res = bank.aggregate(schema="normet")
+                bank_meta_save = chronos_manifest_metadata(
+                    spec,
+                    estimator=est,
+                    target=target,
+                    diagnostics=icn_res.diagnostics,
+                    pool_frame=pool_arg.df if pool_arg is not None else None,
+                    calendar_added=True,
+                    kind="icn_draw_bank",
+                )
+                bank.save(Path(save_bank), metadata=bank_meta_save)
+                click.echo(f"[deweather] saved ICN draw bank → {save_bank}")
             else:
                 icn_res = est.normalise_in_context(
-                    df_icn, target, design=design, met_features=met, quantiles=quantiles
+                    df_icn,
+                    target,
+                    design=spec.design,
+                    met_features=met,
+                    pool=pool_arg,
+                    quantiles=spec.quantiles,
                 )
-            if debias:
+            if spec.debias:
                 from ..foundation import debias_icn_residuals
 
-                icn_res = debias_icn_residuals(icn_res, df_icn, met_cols=met, seed=seed)
-            out = icn_res.to_normet_frame(estimate=estimate)
+                icn_res = debias_icn_residuals(
+                    icn_res, df_icn, met_cols=met, pool=pool_arg, seed=seed
+                )
+            icn_diags = icn_res.diagnostics
+            out = icn_res.to_normet_frame(estimate=spec.estimate, include_factual=include_factual)
             click.echo(
-                f"[deweather] ICN ({estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
+                f"[deweather] ICN ({spec.estimate}): {len(out):,} rows, {int(icn_res.diagnostics['uncovered_hours']):,} uncovered hours"
             )
             if len(tail := out.dropna(subset=["normalised", "observed"])):
                 click.echo(
@@ -1579,10 +1676,15 @@ def _build_cli() -> Any:
                 df,
                 target,
                 met_features=met,
-                n_samples=cfg.get("n_samples") or 8,
-                quantiles=quantiles,
+                n_samples=spec.n_samples,
+                quantiles=spec.quantiles or (0.1, 0.5, 0.9),
                 random_state=seed,
                 schema="normet",
+                intervene=spec.intervene,
+                head=spec.head,
+                point_estimate=spec.point_estimate,
+                burn_in=spec.burn_in,
+                min_context=spec.min_context,
             )
             out.index.name = "date"
             seeded = int(out.attrs.get("seeded_rows", 0))
@@ -1594,7 +1696,24 @@ def _build_cli() -> Any:
                 click.echo(
                     f"[deweather] mean(normalised - observed){' over the rest' if seeded else ''} = {float(np.mean(tail['normalised'] - tail['observed'])):+.3f}"
                 )
-        _save_table(out.reset_index(), Path(cfg["out_path"]))
+        valid_mask = np.isfinite(out["normalised"].to_numpy(dtype=float))
+        valid_idx = out.index[valid_mask]
+        manifest_meta = chronos_manifest_metadata(
+            spec,
+            estimator=est,
+            target=target,
+            diagnostics=icn_diags,
+            pool_frame=pool_frame,
+            calendar_added=(spec.method == "icn"),
+            valid_timestamps={
+                "start": valid_idx[0].isoformat() if len(valid_idx) else None,
+                "end": valid_idx[-1].isoformat() if len(valid_idx) else None,
+                "n_valid": int(len(valid_idx)),
+            },
+            data_shape=df.shape,
+            result_shape=out.shape,
+        )
+        _save_table(out.reset_index(), Path(cfg["out_path"]), metadata=manifest_meta)
         click.echo(f"[deweather] wrote {cfg['out_path']}")
 
     @_cmd(

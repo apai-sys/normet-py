@@ -98,7 +98,7 @@ class SingleConfig:
     embargo: int | None = None
     cross_fit: bool = False
     cv_folds: int = 5
-    chronos_mode: str = "deweather"
+    chronos_mode: str | None = None
     normalise_method: str = "standard"
     control_variates: bool = False
     block_mode: str = "independent"
@@ -122,22 +122,6 @@ class UncConfig(SingleConfig):
     unc_method: str = "legacy"
     ci_method: str = "quantile"
     block_length: int | None = None
-
-
-_ICN_DESIGN_KEYS = frozenset(
-    {
-        "intervene",
-        "pool",
-        "gap_h",
-        "block_h",
-        "stride",
-        "direction",
-        "aggregate",
-        "lead_tau",
-        "min_context",
-        "support_min_frac",
-    }
-)
 
 
 def _prepare_embargo(embargo: int | None) -> int:
@@ -218,52 +202,104 @@ def _cf_dml_kwargs(
     }
 
 
+def _icn_result_to_do_all_frame(
+    icn_res: Any,
+    *,
+    estimate: str,
+    indexed: pd.DataFrame,
+    legacy_log_expm1: bool = False,
+) -> pd.DataFrame:
+    """Build the unified do_all output frame preserving primary estimate, factual, and spreads."""
+    idx = pd.Index(icn_res.level.index, name="date")
+    if legacy_log_expm1:
+        obs = indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
+        level_v = icn_res.level.to_numpy(dtype=float)
+        pair_v = icn_res.paired.to_numpy(dtype=float)
+        fact_v = (
+            icn_res.factual.reindex(icn_res.level.index).to_numpy(dtype=float)
+            if icn_res.factual is not None
+            else np.full(len(idx), np.nan, dtype=float)
+        )
+        anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
+        mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
+        obs, level_v, pair_v, fact_v = (
+            np.expm1(obs),
+            np.expm1(level_v),
+            np.expm1(pair_v),
+            np.expm1(fact_v),
+        )
+        anchor_sp, mc_sp = anchor_sp * (1.0 + level_v), mc_sp * (1.0 + level_v)
+        primary = level_v if estimate == "level" else pair_v
+        q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
+    else:
+        obs = (
+            icn_res.observed.reindex(icn_res.level.index).to_numpy(dtype=float)
+            if icn_res.observed is not None
+            else indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
+        )
+        level_v = icn_res.level.to_numpy(dtype=float)
+        pair_v = icn_res.paired.to_numpy(dtype=float)
+        fact_v = (
+            icn_res.factual.reindex(icn_res.level.index).to_numpy(dtype=float)
+            if icn_res.factual is not None
+            else np.full(len(idx), np.nan, dtype=float)
+        )
+        anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
+        mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
+        primary = level_v if estimate == "level" else pair_v
+        q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
+
+    out = pd.DataFrame(
+        {
+            "observed": obs,
+            "normalised": primary,
+            "factual": fact_v,
+            "paired": pair_v,
+            "weather_effect": obs - level_v,
+            "anchor_spread": anchor_sp,
+            "mc_spread": mc_sp,
+            "hour_contrib": icn_res.hour_contrib.to_numpy(dtype=int),
+        },
+        index=idx,
+    )
+    if q_src is not None:
+        for col in q_src.columns:
+            vals = q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
+            out[col] = np.expm1(vals) if legacy_log_expm1 else vals
+    return out
+
+
 def _do_all_zero_shot(
     df: pd.DataFrame, cfg: SingleConfig
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
-    """Chronos branch of :func:`do_all`: prepare -> load -> deweather / ICN."""
+    """Chronos branch of :func:`do_all`: resolve ChronosRunSpec -> prepare -> load -> deweather / ICN."""
     from ..foundation import (
         ChronosEstimator,
-        ICNDesign,
         MetPool,
         add_calendar_covariates,
+        resolve_chronos_run_spec,
         to_indexed_frame,
     )
 
-    raw_mcfg = dict(cfg.model_config or {})
-    explicit_method = raw_mcfg.pop("method", None)
-    method = str(
-        explicit_method if explicit_method is not None else (cfg.chronos_mode or "deweather")
-    ).lower()
-    estimate = str(raw_mcfg.pop("estimate", "level")).lower()
-    model_path = raw_mcfg.pop("model_path", None)
-    estimator_arg = raw_mcfg.pop("estimator", None)
-    icn_design = raw_mcfg.pop("icn_design", None)
-    ext_pool = raw_mcfg.pop("pool", None)
-    custom_pipeline = raw_mcfg.pop("pipeline", None)
-    if method not in ("deweather", "icn"):
-        raise ValueError(f"model_config['method'] must be 'deweather' or 'icn', got {method!r}")
-    if estimate not in ("level", "paired"):
-        raise ValueError(f"model_config['estimate'] must be 'level' or 'paired', got {estimate!r}")
-    if str(cfg.chronos_mode or "deweather").lower() not in ("deweather", "icn"):
-        raise ConfigError(f"`chronos_mode` must be 'deweather' or 'icn', got {cfg.chronos_mode!r}.")
-
-    stack_dialect = explicit_method is None
-    design_kw: dict[str, Any] = {}
-    if method == "icn":
-        design_kw = {
-            k: raw_mcfg.pop(k) for k in list(raw_mcfg) if k in _ICN_DESIGN_KEYS and k != "pool"
-        }
-        if isinstance(ext_pool, str):
-            design_kw["pool"], ext_pool = ext_pool, None
-
-    covariates = list(cfg.covariates or [])
-    met = list(cfg.variables_resample) if cfg.variables_resample else covariates
-    if not met:
-        raise ValueError(
-            "the chronos backend needs meteorological covariates to condition on: pass variables_resample (or covariates)"
-        )
-    kept = covariates + [c for c in met if c not in covariates]
+    spec, runtime = resolve_chronos_run_spec(
+        chronos_mode=cfg.chronos_mode,
+        default_method="deweather",
+        model_config=cfg.model_config,
+        covariates=cfg.covariates,
+        variables_resample=cfg.variables_resample,
+        n_samples=cfg.n_samples,
+        seed=cfg.seed,
+        log_transform=bool(cfg.log_transform),
+        quantiles=cfg.return_quantiles,
+        default_quantiles=(0.1, 0.5, 0.9),
+        resample_df=cfg.resample_df,
+    )
+    estimator_arg = runtime["estimator"]
+    custom_pipeline = runtime["pipeline"]
+    pool_obj = runtime["pool_obj"]
+    model_path = runtime["model_path"]
+    met = list(spec.met_features)
+    kept = list(spec.covariates)
 
     df_prep = prepare_data(
         df,
@@ -276,7 +312,10 @@ def _do_all_zero_shot(
         max_gap=cfg.max_gap,
         embargo=_prepare_embargo(cfg.embargo),
     )
-    if cfg.log_transform and (method == "deweather" or stack_dialect):
+    legacy_log_expm1 = bool(cfg.log_transform) and (
+        spec.method == "deweather" or spec.legacy_spec == "stack_v0"
+    )
+    if legacy_log_expm1:
         df_prep = log1p_target(df_prep)
     indexed = to_indexed_frame(df_prep)
 
@@ -287,11 +326,11 @@ def _do_all_zero_shot(
         if custom_pipeline is None and getattr(estimator, "_pipeline", None) is None:
             estimator._load_pipeline()
     elif model_path is not None:
-        estimator = ChronosEstimator.load(model_path, device=raw_mcfg.get("device"))
+        estimator = ChronosEstimator.load(model_path, device=spec.device)
         if estimator.met_covariates is None:
             estimator.met_covariates = list(met)
     else:
-        estimator = ChronosEstimator(met_covariates=met, **raw_mcfg)
+        estimator = ChronosEstimator(met_covariates=met, **spec.estimator_kwargs)
         if custom_pipeline is None:
             estimator._load_pipeline()
     log.info(
@@ -302,98 +341,55 @@ def _do_all_zero_shot(
     )
     estimator._check_index(indexed.index)
 
-    if method == "icn" and not stack_dialect:
-        indexed_icn = add_calendar_covariates(indexed)
-        if isinstance(icn_design, ICNDesign):
-            design = icn_design
-        else:
-            overrides: dict[str, Any] = {
-                "context_length": estimator.context_length,
-                "n_resamples": cast(int, cfg.n_samples),
-                "seed": cfg.seed,
-                "log_transform": bool(cfg.log_transform),
-            }
-            if "prediction_length" in raw_mcfg:
-                bh = int(raw_mcfg["prediction_length"])
-                overrides.update({"block_h": bh, "stride": max(1, bh // 2)})
-            overrides.update(design_kw)
-            if isinstance(icn_design, Mapping):
-                overrides.update(icn_design)
-            design = ICNDesign.v1(**overrides)
-        pool_arg = (
-            ext_pool
-            if (ext_pool is not None or cfg.resample_df is None)
-            else MetPool.from_frame(to_indexed_frame(cfg.resample_df), met)
-        )
+    if spec.method == "icn":
+        calendar_added = bool(spec.use_calendar and spec.legacy_spec != "stack_v0")
+        indexed_icn = add_calendar_covariates(indexed) if calendar_added else indexed
+        pool_arg: MetPool | None = None
+        pool_frame: pd.DataFrame | None = None
+        if pool_obj is not None:
+            if isinstance(pool_obj, MetPool):
+                pool_arg = pool_obj
+                pool_frame = pool_obj.df
+            else:
+                pool_indexed = to_indexed_frame(pool_obj)
+                pool_arg = MetPool.from_frame(pool_indexed, met)
+                pool_frame = pool_arg.df
         icn_res = estimator.normalise_in_context(
             indexed_icn,
             "value",
-            design=design,
-            pipeline=custom_pipeline,
-            met_features=met,
-            pool=pool_arg,
-            quantiles=(0.1, 0.5, 0.9),
-        )
-        out = icn_res.to_normet_frame(estimate=estimate)
-        log.info(
-            "do_all (ICN, %s) finished: %d timestamps, %d uncovered hours",
-            estimate,
-            len(out),
-            int(icn_res.diagnostics["uncovered_hours"]),
-        )
-        return out, estimator, df_prep
-
-    if method == "icn":
-        if isinstance(icn_design, ICNDesign):
-            design = icn_design
-        else:
-            if isinstance(icn_design, Mapping):
-                design_kw.update(icn_design)
-            design = ICNDesign(
-                n_resamples=cast(int, cfg.n_samples),
-                seed=cfg.seed,
-                context_length=estimator.context_length,
-                **design_kw,
-            )
-        icn_res = estimator.normalise_in_context(
-            indexed,
-            "value",
-            design=design,
+            design=spec.design,
             pipeline=custom_pipeline,
             met_features=met,
             schema="normet",
-            pool=ext_pool,
-            quantiles=tuple(cfg.return_quantiles) if cfg.return_quantiles is not None else None,
+            pool=pool_arg,
+            quantiles=spec.quantiles,
+            past_only_covariates=spec.past_only_covariates or None,
         )
-        obs = indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
-        norm, pair = icn_res.level.to_numpy(dtype=float), icn_res.paired.to_numpy(dtype=float)
-        anchor_sp, mc_sp = (
-            icn_res.spread_by_source["anchor"].to_numpy(dtype=float),
-            icn_res.spread_by_source["mc"].to_numpy(dtype=float),
+        if spec.debias:
+            from ..foundation import debias_icn_residuals
+
+            icn_res = debias_icn_residuals(
+                icn_res, indexed_icn, met_cols=met, pool=pool_arg, seed=spec.seed
+            )
+        out = _icn_result_to_do_all_frame(
+            icn_res,
+            estimate=spec.estimate,
+            indexed=indexed_icn,
+            legacy_log_expm1=bool(cfg.log_transform and spec.legacy_spec == "stack_v0"),
         )
-        if cfg.log_transform:
-            obs, norm, pair = np.expm1(obs), np.expm1(norm), np.expm1(pair)
-            anchor_sp, mc_sp = anchor_sp * (1.0 + norm), mc_sp * (1.0 + norm)
-        out = pd.DataFrame(
-            {
-                "observed": obs,
-                "normalised": norm,
-                "paired": pair,
-                "weather_effect": obs - norm,
-                "anchor_spread": anchor_sp,
-                "mc_spread": mc_sp,
-                "hour_contrib": icn_res.hour_contrib.to_numpy(dtype=int),
-            },
-            index=pd.Index(icn_res.level.index, name="date"),
+        out.attrs["icn_diagnostics"] = icn_res.diagnostics
+        out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
+            estimator=estimator,
+            target=cfg.target_cols[0],
+            diagnostics=icn_res.diagnostics,
+            pool_frame=pool_frame,
+            calendar_added=calendar_added,
         )
-        if icn_res.quantiles is not None:
-            for col in icn_res.quantiles.columns:
-                vals = icn_res.quantiles[col].reindex(icn_res.level.index).to_numpy(dtype=float)
-                out[col] = np.expm1(vals) if cfg.log_transform else vals
         log.info(
-            "do_all (ICN, %s) finished: %d timestamps, %d uncovered hours",
-            estimate,
+            "do_all (ICN, %s) finished: %d timestamps, %d anchors, %d uncovered hours",
+            spec.estimate,
             len(out),
+            int(icn_res.diagnostics["n_anchors"]),
             int(icn_res.diagnostics["uncovered_hours"]),
         )
         return out, estimator, df_prep
@@ -402,14 +398,32 @@ def _do_all_zero_shot(
         indexed,
         "value",
         met_features=met,
-        n_samples=cast(int, cfg.n_samples),
-        random_state=cfg.seed,
+        n_samples=spec.n_samples,
+        quantiles=spec.quantiles or (0.1, 0.5, 0.9),
+        random_state=spec.seed,
         schema="normet",
+        intervene=spec.intervene,
+        head=spec.head,
+        point_estimate=spec.point_estimate,
+        burn_in=spec.burn_in,
+        min_context=spec.min_context,
     )
     out.index.name = "date"
     seeded = int(out.attrs.get("seeded_rows", 0))
     if cfg.log_transform:
         out = expm1_columns(out)
+    valid_mask = np.isfinite(out["normalised"].to_numpy(dtype=float))
+    valid_idx = out.index[valid_mask]
+    out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
+        estimator=estimator,
+        target=cfg.target_cols[0],
+        calendar_added=False,
+        valid_timestamps={
+            "start": valid_idx[0].isoformat() if len(valid_idx) else None,
+            "end": valid_idx[-1].isoformat() if len(valid_idx) else None,
+            "n_valid": int(len(valid_idx)),
+        },
+    )
     log.info(
         "do_all finished: %d timestamps, first %d seeded with observed values",
         len(out),
