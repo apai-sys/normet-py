@@ -976,3 +976,98 @@ def test_audit_a1_a7_calibration_scale_stability_and_uncertifiable_warning() -> 
         cal_is = float(s[(s["model"] == m) & (s["calibrated"])]["interval_score_80"].iloc[0])
         assert np.isfinite(cal_is)
         assert cal_is < 2.5 * raw_is
+
+
+def test_a_blank_newer_cycle_falls_back_to_the_complete_older_one() -> None:
+    df = _make_synthetic_aq_frame(24 * 6, seed=5)
+    vdf = _make_operational_vintage(df, issue_step_hours=6, arrival_delay_hours=3.0)
+    origin = df.index[72]
+    window = df.index[72:96]
+    newest = vdf["issue_time"] == origin - pd.Timedelta(hours=6)
+    blank = vdf.copy()
+    blank.loc[newest, "ws"] = np.nan
+    got = VintageForecastTable(blank).resolve_window(origin, window, ["ws"])
+    want = VintageForecastTable(vdf[~newest]).resolve_window(origin, window, ["ws"])
+    assert got is not None and want is not None
+    assert got.met_issue_time == origin - pd.Timedelta(hours=12)
+    pd.testing.assert_frame_equal(got.member_frames["m0"], want.member_frames["m0"])
+
+
+def test_vintage_weather_is_matched_to_sites_by_name() -> None:
+    sites = {k: _make_synthetic_aq_frame(24 * 20, seed=i) for i, k in enumerate(("A", "B"))}
+    tables = {k: _make_operational_vintage(v) for k, v in sites.items()}
+    kw = dict(covariates=["ws", "t2m"], models=("persistence", "tree_lagged"), history_days=(7,))
+    named = pd.concat([t.assign(site=k) for k, t in tables.items()], ignore_index=True)
+    one_frame = evaluate_aggregate_forecast(sites, "no2", vintage_df=named, **kw)
+    by_site = evaluate_aggregate_forecast(sites, "no2", vintage_df=tables, **kw)
+    pd.testing.assert_series_equal(one_frame["predictions"]["q50"], by_site["predictions"]["q50"])
+    with pytest.raises(ValueError, match="no forecasts for site"):
+        evaluate_aggregate_forecast(sites, "no2", vintage_df=named[named["site"] == "A"], **kw)
+
+
+def test_calibration_rows_are_never_scored_as_test_rows() -> None:
+    from normet.core.exceptions import DataError
+    from normet.foundation.forecast_replay import _calibrate_and_package_origin_records
+
+    records = [{"observed": float(v)} for v in range(4)]
+    raw_q = [np.array([v - 1.0, v, v + 1.0]) for v in range(4)]
+    kw = dict(intervals=(0.8,), thresholds=None, resources={})
+    levels = np.array([0.1, 0.5, 0.9])
+    none = np.zeros(4, dtype=bool)
+    cal = np.array([True, True, False, False])
+    preds = _calibrate_and_package_origin_records(
+        records, raw_q, levels, cal_mask=cal, test_mask=none, **kw
+    )[0]
+    assert list(preds["is_test"]) == [False, False, True, True]
+    with pytest.raises(DataError, match="No test origins"):
+        _calibrate_and_package_origin_records(
+            records, raw_q, levels, cal_mask=~none, test_mask=none, **kw
+        )
+
+
+def test_untraced_replay_and_shared_training_rows_leave_the_forecasts_alone(monkeypatch) -> None:
+    import normet.foundation.forecast_replay as replay
+
+    df = _make_synthetic_aq_frame(24 * 40, seed=2)
+    kw = dict(covariates=["ws", "t2m"], models=("tree_direct_aggregate",), history_days=(7, 21))
+    fast = evaluate_aggregate_forecast(df, "no2", trace_memory=False, **kw)
+    assert fast["resources"]["peak_tracemalloc_mb"].isna().all()
+    assert (fast["resources"]["latency_s"] > 0).all()
+
+    real = replay._collect_window_training_rows
+    monkeypatch.setattr(
+        replay,
+        "_collect_window_training_rows",
+        lambda *a, row_cache=None, **k: real(*a, **k),
+    )
+    plain = evaluate_aggregate_forecast(df, "no2", **kw)
+    assert (plain["resources"]["peak_tracemalloc_mb"] > 0).all()
+    pd.testing.assert_frame_equal(fast["predictions"], plain["predictions"])
+
+
+def test_replay_imports_without_the_unix_resource_module(monkeypatch) -> None:
+    """Windows has no `resource`; importing the package must not need it."""
+    import builtins
+    import importlib.util
+    import sys
+
+    import normet.foundation.forecast_replay as replay
+
+    real_import = builtins.__import__
+
+    def no_resource(name, *args, **kwargs):
+        if name == "resource":
+            raise ModuleNotFoundError("No module named 'resource'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "resource", raising=False)
+    monkeypatch.setattr(builtins, "__import__", no_resource)
+    spec = importlib.util.spec_from_file_location(
+        "normet.foundation._replay_no_resource", replay.__file__
+    )
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    with module.measure_resources() as stats:
+        pass
+    assert np.isnan(stats["peak_rss_mb"]) and stats["latency_s"] >= 0.0
