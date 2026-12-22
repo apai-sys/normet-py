@@ -81,7 +81,8 @@ def test_fetch_openmeteo_vintage_forecasts_schema_units_and_missing_blh(
 
     # Exact vintage timestamp invariants
     assert (df["available_time"] == df["issue_time"] + pd.Timedelta(hours=6)).all()
-    assert (df["valid_time"] >= df["issue_time"] + pd.Timedelta(hours=24)).all()
+    # `previous_day{d}` is the forecast made 24*d hours before each valid hour, not at 00:00 UTC
+    assert sorted(df["lead_hours"].unique()) == [24.0, 48.0]
     assert np.allclose(
         df["lead_hours"].to_numpy(),
         (df["valid_time"] - df["issue_time"]).dt.total_seconds().to_numpy() / 3600.0,
@@ -123,14 +124,14 @@ def test_openmeteo_vintage_validation_and_backtest_roundtrip(
         om,
         "request_with_retry",
         lambda url, *, params, timeout=60.0: SimpleNamespace(
-            json=lambda: _make_mock_payload("2025-01-01", n_hours, leads=(1,))
+            json=lambda: _make_mock_payload("2025-01-01", n_hours, leads=(1, 2))
         ),
     )
     vdf = fetch_openmeteo_vintage_forecasts(
         sites={"MY1": (51.5225, -0.1546)},
         date_from="2025-01-01",
         date_to="2025-01-10",
-        lead_days=(1,),
+        lead_days=(1, 2),
         availability_lag_hours=6.0,
     )
 
@@ -200,7 +201,7 @@ def test_openmeteo_vintage_validation_and_backtest_roundtrip(
         sites={"MY1": (51.5225, -0.1546), "KC1": (51.5210, -0.2135)},
         date_from="2025-01-01",
         date_to="2025-01-10",
-        lead_days=(1,),
+        lead_days=(1, 2),
         availability_lag_hours=6.0,
     )
     bt_site = chronos_backtest(
@@ -217,3 +218,32 @@ def test_openmeteo_vintage_validation_and_backtest_roundtrip(
     )
     assert bt_site["metadata"]["weather_source"] == "operational_forecast"
     assert len(bt_site["predictions"]) == len(bt["predictions"])
+
+
+def test_openmeteo_vintage_never_offers_a_forecast_before_it_was_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At 00:00 the afternoon's day-1 forecast is still to come: day 2 has to serve those hours."""
+    import normet.io.openmeteo as om
+
+    payload = _make_mock_payload("2025-01-01", 24 * 6, leads=(1, 2))
+    monkeypatch.setattr(
+        om,
+        "request_with_retry",
+        lambda url, *, params, timeout=60.0: SimpleNamespace(json=lambda: payload),
+    )
+    kw = dict(sites={"MY1": (51.5, -0.15)}, date_from="2025-01-01", date_to="2025-01-06")
+    origin = pd.Timestamp("2025-01-04")
+    window = pd.date_range(origin, periods=24, freq="h")
+
+    both = VintageForecastTable(fetch_openmeteo_vintage_forecasts(**kw, lead_days=(1, 2)))
+    got = both.resolve_window(origin, window, ["ws"])
+    assert got is not None
+    assert got.met_available_time <= origin
+    # the mock wind is 3.5 + 0.3 d
+    wind = got.member_frames["det"]["ws"].to_numpy()
+    np.testing.assert_allclose(wind[:19], 3.8)
+    np.testing.assert_allclose(wind[19:], 4.1)
+
+    day_one = VintageForecastTable(fetch_openmeteo_vintage_forecasts(**kw, lead_days=(1,)))
+    assert day_one.resolve_window(origin, window, ["ws"]) is None

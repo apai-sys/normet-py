@@ -162,8 +162,14 @@ def fetch_openmeteo_vintage_forecasts(
     in early 2024 (it cannot be paired with earlier years such as 2020 ``my1.csv.gz``).
     Because Previous-Runs indexes daily run offsets (``*_previous_day{d}``) rather
     than exact bulletin dissemination seconds, ``issue_time`` is reconstructed as
-    ``floor(valid_time, 'D') - d days`` (00:00 UTC) and ``available_time`` adds a
-    conservative ``availability_lag_hours`` delay (default ``6.0`` h).
+    ``valid_time - 24 h * d``, the offset at which Open-Meteo defines
+    ``*_previous_day{d}``, and ``available_time`` adds a conservative
+    ``availability_lag_hours`` delay (default ``6.0`` h).
+
+    With the default delay, ``lead_days=1`` is known at an origin only for the first
+    18 h after it. A complete 24 h window therefore also needs ``lead_days=2``: keep
+    both (the default) and :class:`~normet.foundation.VintageForecastTable` takes the
+    freshest forecast that had arrived for each hour.
     """
     leads = sorted({int(d) for d in lead_days})
     if not leads or any(d < 1 or d > 5 for d in leads):
@@ -222,7 +228,7 @@ def fetch_openmeteo_vintage_forecasts(
         valid_times = pd.to_datetime(raw_times)
         n_t = len(valid_times)
         for d in leads:
-            issue_times = valid_times.floor("D") - pd.Timedelta(days=int(d))
+            issue_times = valid_times - pd.Timedelta(hours=24 * int(d))
             avail_times = issue_times + pd.Timedelta(hours=lag_h)
             lead_hrs = (valid_times - issue_times).total_seconds().to_numpy(dtype=float) / 3600.0
             met_data: dict[str, np.ndarray] = {}
