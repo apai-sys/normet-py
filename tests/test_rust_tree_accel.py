@@ -177,3 +177,73 @@ def test_rust_and_python_mc_agree_where_the_model_dips_below_zero(back_transform
     monkeypatch.setattr(rust_accel, "rust_batch_predict_resampled", lambda *a, **k: None)
     python_only = normet.normalise(df_prep, model, **kw)["normalised"].to_numpy()
     np.testing.assert_allclose(python_only, with_rust, rtol=0.0, atol=1e-12)
+
+
+def _kernel_predict(ens, X: np.ndarray) -> np.ndarray:
+    return np.asarray(
+        load_rust().batch_tree_predict(
+            ens.left,
+            ens.right,
+            ens.feature,
+            ens.threshold,
+            ens.default_left,
+            ens.cat_mask,
+            ens.value,
+            ens.tree_roots,
+            ens.tree_ends,
+            ens.base_offset,
+            np.ascontiguousarray(X, dtype=np.float64),
+        )
+    )
+
+
+@pytest.mark.skipif(load_rust() is None, reason="normet_rust extension not built")
+def test_a_model_refitted_in_place_is_compiled_again() -> None:
+    """The compiled trees were cached by identity, so a second ``fit`` kept the first result."""
+    lgb = pytest.importorskip("lightgbm")
+    ensemble = pytest.importorskip("sklearn.ensemble")
+    df = _hourly_frame(n_days=8, seed=3)
+    X = df[["ws", "t2m"]]
+    kw = dict(covariates=["ws", "t2m"], variables_resample=["ws"], n_samples=10, n_cores=1)
+    for model in (
+        ensemble.RandomForestRegressor(10, random_state=0, n_jobs=1),
+        lgb.LGBMRegressor(n_estimators=10, verbose=-1, n_jobs=1),
+    ):
+        first = normet.normalise(df, model.fit(X, df["value"]), **kw)["normalised"].mean()
+        shifted = df.assign(value=df["value"] + 100.0)
+        model.fit(X, shifted["value"])
+        again = normet.normalise(shifted, model, **kw)["normalised"].mean()
+        assert again - first == pytest.approx(100.0, abs=1.0), type(model).__name__
+        assert extract_tree_ensemble(model) is extract_tree_ensemble(model)
+
+    booster = lgb.train(
+        {"verbose": -1, "num_threads": 1},
+        lgb.Dataset(X, df["value"], free_raw_data=False),
+        5,
+        keep_training_booster=True,
+    )
+    assert len(extract_tree_ensemble(booster).tree_roots) == 5
+    booster.update()
+    assert len(extract_tree_ensemble(booster).tree_roots) == 6
+
+
+@pytest.mark.skipif(load_rust() is None, reason="normet_rust extension not built")
+@pytest.mark.parametrize("missing_in_training", [False, True])
+def test_native_nan_follows_the_branch_lightgbm_takes(missing_in_training) -> None:
+    lgb = pytest.importorskip("lightgbm")
+    from normet.backends.lgb_backend import LgbModel
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"ws": rng.normal(0, 3, 500), "t2m": rng.normal(0, 10, 500)})
+    y = 20 - 2 * X["ws"] + 0.5 * X["t2m"].abs()
+    gappy = X.mask(rng.random(X.shape) < 0.2)
+    params = {"verbose": -1, "num_threads": 1}
+    booster = lgb.train(params, lgb.Dataset(gappy if missing_in_training else X, y), 20)
+    model = LgbModel(booster, ["ws", "t2m"], native_nan=True)
+    ens = extract_tree_ensemble(model)
+    np.testing.assert_array_equal(
+        _kernel_predict(ens, ens.prepare_matrix(gappy)), model.predict(gappy)
+    )
+
+    zero = lgb.train({**params, "zero_as_missing": True}, lgb.Dataset(X, y), 5)
+    assert extract_tree_ensemble(LgbModel(zero, ["ws", "t2m"], native_nan=True)) is None
