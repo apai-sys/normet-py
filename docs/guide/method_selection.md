@@ -42,6 +42,9 @@ Evaluated across 3 diverse UK AURN stations (`MY1` London Marylebone Road Urban 
 - **Atmospheric memory / regime shift protection**: Transferring an ungated zero-memory $\beta = 0.86$ onto `memory_72h` inflated variance by `-76.5%`. Enabling PR 4's `record_trajectory` + pool-intrinsic causal memory + `cv_beta_mode="causal_online"` with `cv_min_rho=0.30, cv_shrinkage="eb"` eliminated inflation (`0.0%` safe fallback on `memory_72h`) while preserving `+63.0%` (`pulse_72h`) and `+71.4%` (`null_control`) variance reduction.
 - **Compute asymmetry**: On `amazon/chronos-3-small` (MPS), exact Safe-Rust tree integration runs in `0.5–4.5 s` with zero sampling variance vs `9.5–21 s` for Chronos ICN.
 
+### C. Single-Station Policy Falsification on Real 2020 UK Lockdown (PR 6 + Case Study)
+- Evaluated on bundled London Marylebone Road `NO2` (`nm.datasets.load_my1()`, Jan–Aug 2020) with `amazon/chronos-3-small`: statutory lockdown week (`2020-03-23..30`, frozen at `2020-03-23`) yields `-14.95 µg/m³ (-30.1%)` with exact `0.0` freeze invariance and all three 90% intervals excluding zero (`HAC [-23.72, -6.18]`, `Bootstrap [-23.34, -7.64]`, `Split-conformal [-24.68, -5.22]`, `p = 0.100`, `n = 9`), while two pre-lockdown null cutoffs (`2020-02-24`, `2020-03-02`) yield zero false positives (`-2.8%`, `p = 0.500`; `-1.1%`, `p = 0.857`). See {doc}`case_study_my1_lockdown` for the full Chronos-3 vs pre-frozen LightGBM comparison and two-panel falsification plot (`nm.plot_policy_placebo_audit`).
+
 ---
 
 ## 3. Hard Guardrails (What NOT to Do)

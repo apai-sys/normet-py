@@ -79,6 +79,7 @@ and Chinese (:download:`normet_manual_zh.pdf <manual/normet_manual_zh.pdf>`).
    guide/method_selection
    guide/examples_normalisation
    guide/examples_foundation
+   guide/case_study_my1_lockdown
    guide/examples_feature_engineering
    guide/examples_decomposition
    guide/examples_trend

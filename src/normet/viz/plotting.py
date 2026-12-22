@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -33,6 +33,7 @@ __all__ = [
     "plot_footprint_inversion",
     "plot_shapley_interactions",
     "plot_honest_did",
+    "plot_policy_placebo_audit",
 ]
 
 CYCLES: dict[str, tuple[str, list[int], list[str] | None, str]] = {
@@ -1424,3 +1425,256 @@ def plot_honest_did(res: Any, *, title: str | None = None, ax: Any | None = None
     S.grid(ax)
     S.legend(ax)
     return ax
+
+
+@styled
+def plot_policy_placebo_audit(
+    summary: Any,
+    *,
+    pre_observed: pd.Series | None = None,
+    title: str | None = None,
+    ylabel: str | None = None,
+    unit: str | None = None,
+    figsize: tuple[float, float] | None = None,
+    axes: Sequence[Any] | None = None,
+) -> Any:
+    """Visualise a frozen policy baseline against pre-intervention placebo falsification.
+
+    Produces a two-panel publication figure from a
+    :class:`~normet.foundation.PolicyEffectSummary`:
+
+    * **Left panel**: Observed post-intervention series vs frozen counterfactual baseline,
+      horizon-stratified placebo prediction band (shown strictly within the calibrated
+      placebo horizon), freeze cutoff line, and optional pre-freeze observed context.
+    * **Right panel**: Individual pre-intervention placebo window effects alongside the
+      post-intervention mean effect with Newey-West HAC, moving-block bootstrap, and
+      finite-sample split-conformal intervals (annotating ``n/a`` explicitly whenever
+      ``conformal_valid`` is ``False``).
+    """
+    required_attrs = (
+        "horizon_bands",
+        "placebo_audit",
+        "freeze_at",
+        "post_start",
+        "mean_effect",
+        "rel_effect_pct",
+        "alpha",
+        "mode",
+        "hac_ci_low",
+        "hac_ci_high",
+        "bootstrap_ci_low",
+        "bootstrap_ci_high",
+        "conformal_valid",
+        "conformal_ci_low",
+        "conformal_ci_high",
+        "placebo_band_halfwidth",
+        "placebo_p_value",
+    )
+    missing = [a for a in required_attrs if not hasattr(summary, a)]
+    if missing:
+        raise TypeError(
+            f"Expected a PolicyEffectSummary-like object; missing attribute(s): {missing}"
+        )
+    hb = summary.horizon_bands
+    if not isinstance(hb, pd.DataFrame) or hb.empty:
+        raise ValueError("summary.horizon_bands must be a non-empty DataFrame")
+    pa = summary.placebo_audit
+    if not hasattr(pa, "windows") or not isinstance(pa.windows, pd.DataFrame) or pa.windows.empty:
+        raise ValueError("summary.placebo_audit.windows must be a non-empty DataFrame")
+
+    import matplotlib.pyplot as plt
+
+    if axes is not None:
+        if len(axes) != 2:
+            raise ValueError(f"axes must be a 2-tuple (ax_ts, ax_pl), got length {len(axes)}")
+        ax_ts, ax_pl = axes
+        fig = ax_ts.figure
+    else:
+        fig, (ax_ts, ax_pl) = plt.subplots(
+            1,
+            2,
+            figsize=figsize or (10.4, 3.8),
+            gridspec_kw={"width_ratios": [1.38, 1.0]},
+            layout="constrained",
+        )
+
+    conf_pct = int(round((1.0 - float(summary.alpha)) * 100.0))
+    unit_sfx = f" {unit}" if unit else ""
+
+    # --- Left panel: trajectory, frozen baseline, and horizon-calibrated band ---
+    idx = pd.DatetimeIndex(hb.index)
+    freeze_ts = pd.Timestamp(summary.freeze_at)
+    post_start_ts = pd.Timestamp(summary.post_start)
+    if idx.tz is not None:
+        if freeze_ts.tz is None:
+            freeze_ts = freeze_ts.tz_localize(idx.tz)
+        if post_start_ts.tz is None:
+            post_start_ts = post_start_ts.tz_localize(idx.tz)
+    else:
+        if freeze_ts.tz is not None:
+            freeze_ts = freeze_ts.tz_convert("UTC").tz_localize(None)
+        if post_start_ts.tz is not None:
+            post_start_ts = post_start_ts.tz_convert("UTC").tz_localize(None)
+
+    if pre_observed is not None and len(pre_observed) > 0:
+        pre_s = pre_observed.dropna()
+        if isinstance(pre_s.index, pd.DatetimeIndex):
+            pre_idx = pre_s.index
+            f_cmp = (
+                freeze_ts.tz_localize(pre_idx.tz)
+                if (pre_idx.tz is not None and freeze_ts.tz is None)
+                else (
+                    freeze_ts.tz_convert("UTC").tz_localize(None)
+                    if (pre_idx.tz is None and freeze_ts.tz is not None)
+                    else freeze_ts
+                )
+            )
+            pre_s = pre_s.loc[pre_idx < f_cmp]
+        if len(pre_s) > 0:
+            ax_ts.plot(
+                pre_s.index,
+                pre_s.to_numpy(dtype=float),
+                color=S.NEUTRAL,
+                lw=0.95,
+                alpha=0.8,
+                label="Pre-freeze observed",
+            )
+
+    pw_lo = pd.to_numeric(hb["pointwise_low"], errors="coerce").to_numpy(dtype=float)
+    pw_hi = pd.to_numeric(hb["pointwise_high"], errors="coerce").to_numpy(dtype=float)
+    band_ok = np.isfinite(pw_lo) & np.isfinite(pw_hi)
+    if bool(band_ok.any()):
+        ax_ts.fill_between(
+            idx,
+            pw_lo,
+            pw_hi,
+            where=band_ok,
+            color=S.MODELLED,
+            alpha=0.16,
+            lw=0.0,
+            label=f"{conf_pct}% placebo band",
+        )
+    ax_ts.plot(
+        idx,
+        pd.to_numeric(hb["observed"], errors="coerce").to_numpy(dtype=float),
+        color=S.OBSERVED,
+        lw=1.25,
+        label="Observed",
+    )
+    ax_ts.plot(
+        idx,
+        pd.to_numeric(hb["baseline"], errors="coerce").to_numpy(dtype=float),
+        color=S.MODELLED,
+        lw=1.25,
+        ls="--",
+        label=f"Frozen baseline ({summary.mode})",
+    )
+    S.cutoff_line(ax_ts, freeze_ts)
+    if post_start_ts > freeze_ts:
+        ax_ts.axvline(post_start_ts, color=S.NEUTRAL, lw=0.85, ls=":", zorder=2)
+
+    pct_str = (
+        f"{float(summary.rel_effect_pct):+.1f}%"
+        if np.isfinite(float(summary.rel_effect_pct))
+        else "n/a"
+    )
+    eff_val = float(summary.mean_effect)
+    _finish_ts(
+        ax_ts,
+        idx,
+        title=f"Frozen baseline vs observed (effect = {eff_val:+.2f}{unit_sfx}, {pct_str})",
+        ylabel=ylabel or (f"Concentration ({unit})" if unit else "Target"),
+        loc="best",
+    )
+
+    # --- Right panel: placebo null distribution vs post-intervention intervals ---
+    p_vals = (
+        pd.to_numeric(pa.windows["mean_effect"], errors="coerce").dropna().to_numpy(dtype=float)
+    )
+    n_p = int(len(p_vals))
+    bw = float(summary.placebo_band_halfwidth)
+    if np.isfinite(bw) and bw > 0.0:
+        ax_pl.axvspan(
+            -bw,
+            bw,
+            color=S.NEUTRAL,
+            alpha=0.15,
+            lw=0.0,
+            label=f"Placebo {conf_pct}% band (±{bw:.2f})",
+        )
+    ax_pl.axvline(0.0, color=S.INK, lw=0.85, ls=":", zorder=2)
+
+    # Deterministic alternating vertical offsets so close placebo effects stay legible without a false slope
+    order = np.argsort(p_vals)
+    y_pts = np.full(n_p, 3.0, dtype=float)
+    if n_p > 1:
+        pattern = np.array([0.0, 0.11, -0.11, 0.055, -0.055], dtype=float)
+        y_pts[order] = 3.0 + np.array([pattern[i % len(pattern)] for i in range(n_p)], dtype=float)
+    ax_pl.scatter(
+        p_vals,
+        y_pts,
+        s=24,
+        facecolor="white",
+        edgecolor=S.INK,
+        linewidth=0.85,
+        alpha=0.9,
+        zorder=4,
+        label=f"Placebos (n={n_p})",
+    )
+
+    def _draw_ci(y_row: float, lo: float, hi: float, color: str) -> None:
+        if np.isfinite(lo) and np.isfinite(hi):
+            ax_pl.hlines(y_row, lo, hi, color=color, lw=2.0, zorder=4)
+            ax_pl.vlines([lo, hi], y_row - 0.12, y_row + 0.12, color=color, lw=1.2, zorder=4)
+        ax_pl.scatter([eff_val], [y_row], s=32, color=color, edgecolor="white", lw=0.5, zorder=5)
+
+    _draw_ci(2.0, float(summary.hac_ci_low), float(summary.hac_ci_high), S.OBSERVED)
+    _draw_ci(1.0, float(summary.bootstrap_ci_low), float(summary.bootstrap_ci_high), S.SECONDARY)
+    if (
+        bool(summary.conformal_valid)
+        and np.isfinite(float(summary.conformal_ci_low))
+        and np.isfinite(float(summary.conformal_ci_high))
+    ):
+        _draw_ci(0.0, float(summary.conformal_ci_low), float(summary.conformal_ci_high), S.MODELLED)
+    else:
+        min_p = int(getattr(pa, "min_placebos_for_conformal", 0))
+        note = f"n/a (n={n_p} < {min_p})" if min_p > 0 else "n/a"
+        x_note = eff_val if np.isfinite(eff_val) else 0.0
+        ax_pl.text(
+            x_note,
+            0.0,
+            note,
+            ha="center",
+            va="center",
+            fontsize=S.SMALL_SIZE,
+            color=S.NEUTRAL,
+            bbox={"facecolor": "white", "edgecolor": S.NEUTRAL, "alpha": 0.9, "pad": 1.8},
+            zorder=5,
+        )
+
+    ax_pl.set_yticks([0.0, 1.0, 2.0, 3.0])
+    ax_pl.set_yticklabels(
+        [
+            f"Split-conformal ({conf_pct}%)",
+            f"Block bootstrap ({conf_pct}%)",
+            f"Newey-West HAC ({conf_pct}%)",
+            f"Placebos (n={n_p})",
+        ]
+    )
+    ax_pl.set_ylim(-0.55, 3.55)
+    ax_pl.set_xlabel(f"Mean effect: obs - baseline{f' ({unit})' if unit else ''}")
+    non_ov = bool(getattr(pa, "metadata", {}).get("windows_non_overlapping", True))
+    p_str = (
+        f"{float(summary.placebo_p_value):.3f}"
+        if np.isfinite(float(summary.placebo_p_value))
+        else "n/a"
+    )
+    ov_tag = "" if non_ov else " [overlapping]"
+    ax_pl.set_title(f"Pre-intervention placebo test (p = {p_str}{ov_tag})")
+    ax_pl.margins(x=0.10)
+    S.grid(ax_pl, axis="x")
+    S.legend(ax_pl, loc="best")
+
+    if title:
+        fig.suptitle(title)
+    return fig

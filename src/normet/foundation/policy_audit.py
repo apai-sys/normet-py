@@ -333,6 +333,29 @@ class PolicyEffectSummary:
                 )
         return out_path
 
+    def plot(
+        self,
+        *,
+        pre_observed: pd.Series | None = None,
+        title: str | None = None,
+        ylabel: str | None = None,
+        unit: str | None = None,
+        figsize: tuple[float, float] | None = None,
+        axes: Sequence[Any] | None = None,
+    ) -> Any:
+        """Render the two-panel policy falsification figure via :func:`plot_policy_placebo_audit`."""
+        from ..viz.plotting import plot_policy_placebo_audit
+
+        return plot_policy_placebo_audit(
+            self,
+            pre_observed=pre_observed,
+            title=title,
+            ylabel=ylabel,
+            unit=unit,
+            figsize=figsize,
+            axes=axes,
+        )
+
 
 def _summarize_horizon_residuals(
     res_df: pd.DataFrame, *, horizon_hours: int, alpha: float

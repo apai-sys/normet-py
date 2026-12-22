@@ -402,6 +402,7 @@ def test_pr6_level_mode_and_cli_agent_wiring(
     """Verify mode='level' placebo path + CLI/Agent --placebo-audit validation, guards & execution."""
     from click.testing import CliRunner
 
+    from normet.agent.jobs import JobStore
     from normet.agent.tools import Tools
     from normet.app.cli import _build_cli
 
@@ -441,7 +442,11 @@ def test_pr6_level_mode_and_cli_agent_wiring(
     data_csv = tmp_path / "site.csv"
     bm.df[["date", "value", *met]].to_csv(data_csv, index=False)
     runner = CliRunner()
-    for extra in (["--placebo-audit"], ["--placebo-mode", "level"]):
+    for extra in (
+        ["--placebo-audit"],
+        ["--placebo-mode", "level"],
+        ["--placebo-plot", str(tmp_path / "bad.png")],
+    ):
         bad_res = runner.invoke(
             _build_cli(),
             [
@@ -499,6 +504,7 @@ def test_pr6_level_mode_and_cli_agent_wiring(
     monkeypatch.setattr(ChronosEstimator, "_load_pipeline", _fake_load_pipe)
     cli_out = tmp_path / "deweather_out.csv"
     cert_out = tmp_path / "policy_cert.json"
+    plot_out = tmp_path / "policy_cert.png"
     ok_res = runner.invoke(
         _build_cli(),
         [
@@ -525,6 +531,8 @@ def test_pr6_level_mode_and_cli_agent_wiring(
             "48",
             "--placebo-out",
             str(cert_out),
+            "--placebo-plot",
+            str(plot_out),
             "--out",
             str(cli_out),
         ],
@@ -532,14 +540,15 @@ def test_pr6_level_mode_and_cli_agent_wiring(
     assert ok_res.exit_code == 0, ok_res.output
     assert cli_out.is_file()
     assert cert_out.is_file()
+    assert plot_out.is_file() and plot_out.stat().st_size > 1000
     assert Path(str(cert_out) + ".provenance.json").is_file()
     cert_payload = json.loads(cert_out.read_text(encoding="utf-8"))
     assert cert_payload["kind"] == "chronos_policy_placebo_certificate"
     assert cert_payload["mode"] == "factual"
     assert len(cert_payload["certificate_hash"]) == 12
 
-    # Agent Tools.start_deweather validates & forwards placebo flags
-    tools = Tools(tmp_path)
+    # Agent Tools.start_deweather validates & forwards placebo flags (including non-existent output plot path)
+    tools = Tools(JobStore(str(tmp_path / "jobs")), roots=[str(tmp_path)])
     with pytest.raises(ValueError, match="pre_intervention_frozen"):
         tools.start_deweather(
             target="value",
@@ -566,6 +575,8 @@ def test_pr6_level_mode_and_cli_agent_wiring(
         return "job-pr6"
 
     tools._start_cli = _cap.__get__(tools, Tools)  # type: ignore[method-assign]
+    new_plot_out = tmp_path / "future_policy_plot.png"
+    assert not new_plot_out.exists()
     tools.start_deweather(
         target="value",
         met_vars=["ws", "blh", "t2m"],
@@ -575,8 +586,100 @@ def test_pr6_level_mode_and_cli_agent_wiring(
         placebo_audit=True,
         placebo_mode="factual",
         placebo_horizon=48,
+        placebo_plot=str(new_plot_out),
     )
     joined = " ".join(captured)
     assert "--placebo-audit" in joined
     assert "placebo_mode=factual" in joined
     assert "placebo_horizon=48" in joined
+    assert "placebo_plot=" in joined
+
+
+def test_pr6_plot_policy_placebo_audit_contracts(tmp_path: Path) -> None:
+    """Verify two-panel plot_policy_placebo_audit / PolicyEffectSummary.plot() contracts."""
+    import matplotlib.pyplot as plt
+
+    bm = make_synthetic_benchmark(
+        "F1_additive",
+        n_days=45,
+        event_start_day=37,
+        event_duration_hours=72,
+        event_reduction_pct=-35.0,
+        seed=405,
+    )
+    met = ["ws", "blh", "t2m"]
+    df = add_calendar_covariates(bm.df.set_index("date")[["value", *met]])
+    freeze_ts = bm.event_start
+    est = _stub_est(context_length=96)
+
+    pa_valid = run_pre_intervention_placebo_audit(
+        est, df, "value", freeze_at=freeze_ts, n_placebos=10, horizon_hours=72, met_features=met
+    )
+    pa_small = run_pre_intervention_placebo_audit(
+        est, df, "value", freeze_at=freeze_ts, n_placebos=4, horizon_hours=72, met_features=met
+    )
+    design = ICNDesign(
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze_ts),
+        direction="forward",
+        block_h=72,
+        stride=72,
+        context_length=96,
+        n_resamples=3,
+        pool="record_pointwise",
+        aggregate="mean",
+        point_estimate="quantile_mean",
+        seed=405,
+    )
+    res_ev = normalise_in_context(est, df, "value", design=design, met_features=met)
+    eff_valid = frozen_policy_effect_interval(res_ev, pa_valid, mode="factual", seed=405)
+
+    # 1. Valid conformal + passing full df["value"] as pre_observed must clip strictly < freeze_at
+    fig1 = nm.plot_policy_placebo_audit(
+        eff_valid,
+        pre_observed=df["value"],
+        title="Test audit",
+        ylabel="NO₂",
+        unit="µg/m³",
+    )
+    try:
+        assert len(fig1.axes) == 2
+        pre_lines = [ln for ln in fig1.axes[0].lines if ln.get_label() == "Pre-freeze observed"]
+        assert len(pre_lines) == 1
+        x_pre = pd.to_datetime(pre_lines[0].get_xdata())
+        assert (x_pre < freeze_ts).all()
+        png_path = tmp_path / "audit.png"
+        fig1.savefig(png_path, dpi=120)
+        assert png_path.is_file() and png_path.stat().st_size > 1000
+    finally:
+        plt.close(fig1)
+
+    # 2. Invalid conformal (n=4 < 9) renders explicit n/a annotation + custom axes + lagged post_start
+    eff_lag = frozen_policy_effect_interval(
+        res_ev,
+        pa_small,
+        post_start=freeze_ts + pd.Timedelta(hours=24),
+        post_end=freeze_ts + pd.Timedelta(hours=72),
+        mode="factual",
+        seed=405,
+    )
+    fig2, (ax1, ax2) = plt.subplots(1, 2)
+    try:
+        ret = eff_lag.plot(axes=(ax1, ax2))
+        assert ret is fig2
+        texts = [t.get_text() for t in ax2.texts]
+        assert any("n/a (n=4 < 9)" in t for t in texts)
+        na_text = next(t for t in ax2.texts if "n/a (n=4 < 9)" in t.get_text())
+        assert np.isclose(float(na_text.get_position()[0]), eff_lag.mean_effect)
+    finally:
+        plt.close(fig2)
+
+    # 3. Clean validation on bad summary or bad axes tuple
+    with pytest.raises(TypeError, match="PolicyEffectSummary"):
+        nm.plot_policy_placebo_audit(object())
+    fig3, ax_single = plt.subplots()
+    try:
+        with pytest.raises(ValueError, match="2-tuple"):
+            eff_valid.plot(axes=(ax_single,))  # type: ignore[arg-type]
+    finally:
+        plt.close(fig3)

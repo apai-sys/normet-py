@@ -1445,7 +1445,7 @@ def _build_cli() -> Any:
         "deweather",
         "--target~ --met-vars~ --date-col --n-samples:int --quantiles --resample-data:ex",
         OPT_CHRONOS,
-        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-mode:ch=factual|level --placebo-horizon:int --placebo-out:out --seed:int",
+        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-mode:ch=factual|level --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
         OPT_OUT_CFG,
     )
     def deweather_cmd(input: Path, **opts: Any) -> None:
@@ -1489,9 +1489,11 @@ def _build_cli() -> Any:
         placebo_mode = placebo_mode_raw or "factual"
         placebo_horizon = cfg.get("placebo_horizon")
         placebo_out = cfg.get("placebo_out")
+        placebo_plot = cfg.get("placebo_plot")
         placebo_requested = bool(
             placebo_audit_flag
             or placebo_out is not None
+            or placebo_plot is not None
             or placebo_horizon is not None
             or placebo_mode_raw is not None
         )
@@ -1501,8 +1503,8 @@ def _build_cli() -> Any:
             or not cfg.get("freeze_at")
         ):
             raise click.BadParameter(
-                "--placebo-audit/--placebo-mode/--placebo-horizon/--placebo-out require "
-                "--method icn --task-mode pre_intervention_frozen --freeze-at"
+                "--placebo-audit/--placebo-mode/--placebo-horizon/--placebo-out/--placebo-plot "
+                "require --method icn --task-mode pre_intervention_frozen --freeze-at"
             )
         if placebo_requested and bank_path:
             raise click.BadParameter(
@@ -1737,6 +1739,21 @@ def _build_cli() -> Any:
                     )
                 )
                 eff_summary.save(cert_path)
+                if placebo_plot is not None:
+                    import matplotlib.pyplot as plt
+
+                    plot_path = Path(placebo_plot)
+                    plot_path.parent.mkdir(parents=True, exist_ok=True)
+                    pre_win = df_icn[target].loc[
+                        (df_icn.index >= eff_summary.freeze_at - pd.Timedelta(hours=p_h))
+                        & (df_icn.index < eff_summary.freeze_at)
+                    ]
+                    fig = eff_summary.plot(pre_observed=pre_win, ylabel=target)
+                    try:
+                        fig.savefig(plot_path, dpi=300, bbox_inches="tight")
+                    finally:
+                        plt.close(fig)
+                    click.echo(f"[deweather] wrote placebo audit plot → {plot_path}")
                 click.echo(
                     f"[deweather] placebo audit ({placebo_mode}, n={len(pa.windows)}, "
                     f"conformal_valid={eff_summary.conformal_valid}): "

@@ -352,6 +352,7 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "plot_footprint_inversion",
         "plot_honest_did",
         "plot_imputation",
+        "plot_policy_placebo_audit",
         "plot_receptor_grid",
         "plot_shapley_interactions",
         "plot_trajectory_clusters",

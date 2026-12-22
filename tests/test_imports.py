@@ -90,6 +90,7 @@ def test_top_level_symbols_present():
         "screen_donors",
         "donut_hole_sensitivity",
         "plot_honest_did",
+        "plot_policy_placebo_audit",
         "blocked_time_cv",
         "compute_duan_smearing",
         "CrossFitNormaliseResult",
