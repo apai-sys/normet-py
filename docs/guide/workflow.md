@@ -301,7 +301,7 @@ out, stats = nm.do_all_unc(
 
 `do_all_unc` returns a 2-tuple: `(normalised_df_with_bands, model_stats_df)`. The bands are
 Student-t intervals over the members. In simulations with a known level, 95% bands covered
-80–93% of hourly values. The former default (`unc_method="legacy", ci_method="quantile"`,
+80–93% of hourly values (LightGBM; about 90% with FLAML). The former default (`unc_method="legacy", ci_method="quantile"`,
 repeated seeds) covered 23–49%; pass both options to reproduce earlier results.
 Disturbances the predictors do not explain and that last for days lower the coverage.
 {doc}`examples_uncertainty` attributes the spread to weather and model form.

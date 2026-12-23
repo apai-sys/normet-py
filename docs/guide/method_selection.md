@@ -15,29 +15,32 @@
 | **Mean-level ICN variance reduction** | Short/medium record where weather resampling noise matters | `nm.apply_control_variate_mean` + `nm.estimate_control_variate_beta(..., min_rho=0.25, shrinkage="eb")` + `nm.allocate_cv_draw_budget` | Strictly unbiased for **conditional means only** (`quantity="mean"`). Reduces MC variance by `54–87%` on matched regimes (cutting draws ~2.4× on MY1 at target SE) while gating $\hat{\beta} \to 0$ under memory/regime mismatch. |
 | **Policy / intervention no-policy counterfactual** (single station, before/after cutoff $t_0$) | Single site with cutoff $t_0$ | `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=t0, direction="forward")` + `nm.run_pre_intervention_placebo_audit` + `nm.frozen_policy_effect_interval` | Strictly freezes target history at $t_0$ (bit-identical `0.0` invariance to post-cutoff mutations), runs pre-intervention rolling placebo falsification, and emits HAC + block-bootstrap + finite-sample conformal policy intervals (flagging `conformal_valid=False` when $n < \lceil 1/\alpha \rceil - 1$). Never apply `debias_icn_residuals` to frozen baselines. |
 | **Policy causal inference with donor network** (panel of treated + untreated sites) | Multi-site panel | `nm.run_scm` / `nm.run_scm_staggered` + `nm.honest_did_bounds` | Uses untreated donor stations to absorb unobserved regional shocks that single-site meteorology cannot observe. |
-| **Operational next-day peak / exceedance alert** (cold-start or new stations, $\le 90$ d) | Archived operational NWP vintages (`VintageForecastTable`) | `nm.chronos_backtest(..., target_aggregation="max", vintage_df=..., weather_source="operational_forecast")` | Chronos-3's native aggregation head predicts daily max quantiles directly, outperforming post-hoc hourly quantile max (`-24%` to `-27%` RMSE, 2.4–6× faster) and LightGBM in cold-start (`7–30 d`) regimes. |
-| **Operational next-day peak alert** (mature station, $\ge 1$ yr local training data) | Multi-year record + operational NWP vintages | Benchmark `tree_direct_aggregate` (LightGBM) alongside `chronos_aggregate` via `nm.evaluate_aggregate_forecast` | Tree models improve monotonically as local history grows (closing the gap by 90 d and catching/exceeding Chronos on threshold Brier score once sufficient seasonal cycles exist). |
+| **Operational next-day peak / exceedance alert** (cold-start or new stations, $\le 90$ d) | Archived operational NWP vintages (`VintageForecastTable`) | `nm.chronos_backtest(..., target_aggregation="max", vintage_df=..., weather_source="operational_forecast")` | Chronos-3's native aggregation head predicts daily max quantiles directly, with 19% lower RMSE than the post-hoc hourly quantile max (5–7× faster) and 16–26% lower than LightGBM given 7–30 days of history (section 2A). |
+| **Operational next-day peak alert** (mature station, $\ge 1$ yr local training data) | Multi-year record + operational NWP vintages | Benchmark `tree_direct_aggregate` (LightGBM) alongside `chronos_aggregate` via `nm.evaluate_aggregate_forecast` | Tree models improve with local history: the RMSE gap to Chronos-3 fell from 26% at 7 days to 8% at 90. Whether they overtake it with a year or more was not tested, so measure it on your record. |
 
 ---
 
 ## 2. Empirical Boundaries (Measured on Real Data & `amazon/chronos-3-small`)
 
-### A. Real 2025 UK AURN Operational NWP Vintage Replay (PR 2 + PR 5)
-> **Needs re-running.** These figures predate a correction to `fetch_openmeteo_vintage_forecasts`, which dated each `previous_day1` value to 00:00 UTC of the day before instead of 24 h before its valid hour. Models that use forecast weather saw values up to 17 h before they existed, so treat their scores below as optimistic. `persistence` uses no weather and is unaffected. A 24 h window now needs `lead_days=(1, 2)`.
-
-Evaluated across 3 diverse UK AURN stations (`MY1` London Marylebone Road Urban Traffic, `KC1` London N. Kensington Urban Background, `BRS8` Bristol St Paul's Urban Background; Jan–May 2025; next-day daily max $\text{NO}_2$, `stride=48 h`) using real **ECMWF IFS025 operational forecasts** fetched via `nm.fetch_openmeteo_vintage_forecasts(..., lead_days=(1,), model="ecmwf_ifs025", availability_lag_hours=6.0)` (`weather_source="operational_forecast"`, Chronos-3 `context_length=336 h`):
+### A. Real 2025 UK AURN Operational NWP Vintage Replay
+Next-day daily maximum $\text{NO}_2$ at three UK AURN stations (`MY1` London Marylebone Road, urban traffic; `KC1` London N. Kensington and `BRS8` Bristol St Paul's, urban background), January–December 2025, `stride=48 h`. Weather is archived **ECMWF IFS025 operational forecasts** from `nm.fetch_openmeteo_vintage_forecasts(..., lead_days=(1, 2), model="ecmwf_ifs025", availability_lag_hours=6.0)`; the station records carry the day-1 forecasts as their weather. Chronos-3-small uses `context_length=336 h`, so its results stop changing at 14 days. Scores cover the 221 test origins (83 dates, 20 July–31 December) after the calibration period.
 
 | History Window | `chronos_aggregate` (RMSE / MAE / Brier > 40) | `hourly_proxy` (RMSE / MAE) | `tree_direct_aggregate` LightGBM (RMSE / MAE / Brier > 40) | `persistence` (RMSE / MAE) |
 |---|---|---|---|---|
-| **7 days** | **16.34 / 11.37** / 0.234 | 21.54 / 16.01 | 25.83 / 19.31 / 0.296 | 20.79 / 14.42 |
-| **14 days** | **14.30 / 10.22 / 0.189** | 19.51 / 14.39 | 20.90 / 15.88 / 0.274 | 20.79 / 14.42 |
-| **30 days** | **14.30 / 10.22 / 0.189** | 19.51 / 14.39 | 17.74 / 13.86 / 0.230 | 20.79 / 14.42 |
-| **90 days** | **14.30 / 10.22** / 0.189 | 19.51 / 14.39 | 16.45 / 13.36 / **0.187** (0.177 cal) | 20.79 / 14.42 |
+| **7 days** | **12.18 / 9.03 / 0.149** | 15.01 / 11.10 | 16.36 / 12.92 / 0.211 | 16.89 / 12.47 |
+| **14 days** | **11.72 / 8.65 / 0.141** | 14.53 / 10.59 | 15.32 / 12.13 / 0.218 | 16.89 / 12.47 |
+| **30 days** | **11.72 / 8.65 / 0.141** | 14.53 / 10.59 | 13.90 / 11.03 / 0.182 | 16.89 / 12.47 |
+| **90 days** | **11.72 / 8.65 / 0.141** | 14.53 / 10.59 | 12.71 / 9.73 / 0.176 (0.166 cal) | 16.89 / 12.47 |
+
+RMSE of `chronos_aggregate` minus `tree_direct_aggregate`, with a 95% interval from resampling runs of five consecutive dates (all stations together): −4.2 [−6.0, −2.7] at 7 days, −3.6 [−5.2, −2.1] at 14, −2.2 [−3.4, −1.1] at 30, and −1.0 [−2.1, −0.0] at 90.
 
 **Takeaways**:
-- **Always prefer `chronos_aggregate` over `hourly_proxy`**: Taking the max of marginal hourly quantiles systematically overestimates/distorts peak distributions (`+32–36%` higher RMSE) and runs 2.4–6× slower than the native aggregation head.
-- **Cold-start advantage (`7–30 d`)**: Chronos-3 native aggregation outperforms site-trained LightGBM by `19–37%` RMSE when local history is limited.
-- **Data-rich convergence (`>= 90 d`)**: Direct tree quantile models improve rapidly with history length, already matching/beating Chronos-3 on calibrated `Brier(>40)` at 90 days (`0.177` vs `0.200`).
+- **Prefer `chronos_aggregate` over `hourly_proxy`**: Taking the max of marginal hourly quantiles distorts the peak distribution (23–24% higher RMSE) and runs 5–7× slower than the native aggregation head.
+- **Short histories (`7–30 d`)**: Chronos-3 native aggregation has 16–26% lower RMSE than a site-trained LightGBM.
+- **At 90 days the gap is small**: 8% in RMSE, with an interval that only just excludes zero. Longer histories were not tested, so compare both on your own record.
+- **ERA5 as the station weather gives the same ranking**, with RMSE within 0.5 µg/m³ of the table for every model.
+
+The table published here before used January–May only and scored 44 origins on 19 dates, too few to separate Chronos-3 from LightGBM at 30 days or more. It also dated some forecasts up to 17 h before they existed; on that period, correcting this changed RMSE by at most 0.6 µg/m³.
 
 ### B. Control-Variate De-Weathering & Regime Guardrails (PR 3 + PR 4)
 - **Matched real MY1 NO₂ population** (6 held-out origins, 16-day exhaustive weather pool): Pilot $\hat{\beta} = 0.8403$ delivers `27.8%–70.7%` variance reduction (`max_abs_expectation_bias <= 2.13e-14`), cutting required Chronos draws at `target_se = 2.0` from `31` down to `13` (`2.38×` speedup via `allocate_cv_draw_budget`).

@@ -45,6 +45,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   time. Pass `unc_method="legacy", ci_method="quantile"` for the former bands. Chronos,
   world-model, DML and cross-fitted runs still repeat `do_all`, now with Student-t bands;
   a single member has no band (NaN) instead of a zero-width one.
+- **AURN replay table in the method guide** re-run with the corrected forecast issue times
+  and all of 2025 (221 test origins instead of 44). Chronos-3 has 16-26% lower RMSE than
+  LightGBM with 7-30 days of history and 8% lower with 90; the guide no longer says that
+  LightGBM draws level at 90 days.
 - **Deprecated entry points now name the release that removes them: 1.0.0.** Their
   warnings first ship in this release. `docs/roadmap.md` lists each with its replacement.
 - **`effect_exceeds_placebo` is now a rank test at level `alpha`.** It is `True` when
