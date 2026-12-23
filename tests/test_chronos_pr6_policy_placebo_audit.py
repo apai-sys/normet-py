@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -784,6 +785,8 @@ def test_placebo_t_interval_is_reported_when_conformal_is_not(tmp_path: Path) ->
     assert out.placebo_t_ci_low < out.mean_effect < out.placebo_t_ci_high
     assert out.to_dict()["placebo"]["t_ci_low"] == pytest.approx(out.placebo_t_ci_low)
     assert "variation within the window only" in out.to_markdown()
+    assert "includes the weather of this window" not in out.to_markdown()
+    assert "includes the weather of this window" in replace(out, mode="level").to_markdown()
 
     # Another length or start is not what the placebo windows measured
     for kw in (

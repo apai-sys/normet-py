@@ -367,6 +367,11 @@ class PolicyEffectSummary:
             f"- **Placebo t {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{_fmt_interval(self.placebo_t_ci_low, self.placebo_t_ci_high)}` (excludes 0: `{self.effect_exceeds_placebo_t}`)",
             f"- **Finite-sample split-conformal {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{conf_str}`",
         ]
+        if self.mode == "level":
+            lines.append(
+                "- **Weather**: the baseline is the level under pooled weather, so the effect "
+                "includes the weather of this window. Use `mode=factual` for an effect net of weather."
+            )
         return "\n".join(lines) + "\n"
 
     def save(self, path: str | Path) -> Path:
@@ -500,6 +505,9 @@ def run_pre_intervention_placebo_audit(
         ``"factual"`` (default; 1 forward pass per placebo cutoff under realized
         meteorology, batched with ``cross_learning=False``) or ``"level"``
         (weather-normalised frozen baseline via :func:`normalise_in_context`).
+        The effect is the observation minus that baseline, so in ``"level"`` mode it
+        includes how far the window's own weather is from the pool's; use
+        ``"factual"`` for an effect net of weather.
     alpha
         Nominal miscoverage level in ``(0, 1)`` (default ``0.10`` for 90% intervals).
     """
