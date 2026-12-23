@@ -500,10 +500,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
 
     # 1. Single-pass identity when nothing is resampled.
     if not variables_resample:
-        preds, obs_raw = (
-            ml_predict(model, df, num_threads=n_cores_eff),
-            df["value"].to_numpy(dtype=float),
-        )
+        preds = ml_predict(model, df, num_threads=n_cores_eff)
+        obs_raw: np.ndarray = df["value"].to_numpy(dtype=float)
         dates_one = df["date"].to_numpy()
         by_date_kw = {"log_scale": bool(_cfg.log_transform), "geometric": is_log_geom}
         observed = _by_date(obs_raw, dates_one, **by_date_kw).rename("observed").to_frame()

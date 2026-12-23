@@ -147,7 +147,7 @@ def mixture_quantiles(
     if k_draws == 0:
         return np.full((len(tq), horizon), np.nan, dtype=float)
     if weights is not None:
-        w = np.asarray(weights, dtype=float).ravel()
+        w: np.ndarray = np.asarray(weights, dtype=float).ravel()
         if len(w) != k_draws:
             raise ValueError(f"weights length {len(w)} does not match draws {k_draws}")
         if np.any(~np.isfinite(w)) or np.any(w < 0.0) or float(w.sum()) <= 0.0:

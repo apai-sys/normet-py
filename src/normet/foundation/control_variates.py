@@ -1423,7 +1423,7 @@ def _trajectory_block_weights(
         )
     m = n_pool - bh + 1
     if bool(np.allclose(pool_weights, 1.0 / float(n_pool), rtol=1e-6, atol=1e-9)):
-        raw = np.full(m, 1.0 / float(m), dtype=np.float64)
+        raw: np.ndarray = np.full(m, 1.0 / float(m), dtype=np.float64)
     else:
         cs = np.concatenate([[0.0], np.cumsum(pool_weights, dtype=np.float64)])
         raw = np.maximum((cs[bh:] - cs[:-bh]) / float(bh), 0.0)
@@ -1640,9 +1640,9 @@ def _run_anchor_coupled_methods(
 
             # Fit local tree surrogate strictly on the exact same pre-origin history [a-ctx, a)
             tree_model: Any | None = None
-            t_draws = np.zeros((k, bh), dtype=np.float64)
+            t_draws: np.ndarray = np.zeros((k, bh), dtype=np.float64)
             mu_t = np.zeros(bh, dtype=np.float64)
-            t_fact = np.zeros(bh, dtype=np.float64)
+            t_fact: np.ndarray = np.zeros(bh, dtype=np.float64)
             if need_tree:
                 _reset_tm()
                 t0 = time.perf_counter()
