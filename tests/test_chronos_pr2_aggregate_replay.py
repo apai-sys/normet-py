@@ -1031,7 +1031,7 @@ def test_untraced_replay_and_shared_training_rows_leave_the_forecasts_alone(monk
 
     df = _make_synthetic_aq_frame(24 * 40, seed=2)
     kw = dict(covariates=["ws", "t2m"], models=("tree_direct_aggregate",), history_days=(7, 21))
-    fast = evaluate_aggregate_forecast(df, "no2", trace_memory=False, **kw)
+    fast = evaluate_aggregate_forecast(df, "no2", **kw)  # tracing is off by default
     assert fast["resources"]["peak_tracemalloc_mb"].isna().all()
     assert (fast["resources"]["latency_s"] > 0).all()
 
@@ -1041,7 +1041,7 @@ def test_untraced_replay_and_shared_training_rows_leave_the_forecasts_alone(monk
         "_collect_window_training_rows",
         lambda *a, row_cache=None, **k: real(*a, **k),
     )
-    plain = evaluate_aggregate_forecast(df, "no2", **kw)
+    plain = evaluate_aggregate_forecast(df, "no2", trace_memory=True, **kw)
     assert (plain["resources"]["peak_tracemalloc_mb"] > 0).all()
     pd.testing.assert_frame_equal(fast["predictions"], plain["predictions"])
 

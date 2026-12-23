@@ -1521,7 +1521,7 @@ def evaluate_aggregate_forecast(
     stratify_by: Sequence[str] = ("site", "season", "lead", "pollution_level"),
     pollution_bins: Sequence[float] | None = None,
     seed: int = 42,
-    trace_memory: bool = True,
+    trace_memory: bool = False,
 ) -> dict[str, Any]:
     """Run PR 2 aggregate forecast acceptance benchmark with common-sample alignment.
 
@@ -1538,8 +1538,9 @@ def evaluate_aggregate_forecast(
       memory, and an explicit ``promotion_readiness`` gate.
 
     ``vintage_df`` with a ``site`` column is matched to the sites of ``data`` by name when
-    ``data`` holds several. ``trace_memory=False`` skips Python allocation tracing, which about
-    halves the tree models' run time and otherwise counts towards their reported latency.
+    ``data`` holds several. ``trace_memory=True`` also traces Python allocations for
+    ``peak_tracemalloc_mb`` (NaN otherwise); it can more than double the tree models' run time,
+    and that time counts towards their reported latency.
     """
     agg = validate_aggregate_target(target_aggregation, require_complete_window=True)
     w_source = normalize_weather_source(weather_source)
