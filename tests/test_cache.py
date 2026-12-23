@@ -469,9 +469,10 @@ def _knn_frame(seed: int = 0, n: int = 720) -> pd.DataFrame:
 def _knn_model(df: pd.DataFrame):
     import lightgbm as lgb
 
-    model = lgb.LGBMRegressor(n_estimators=30, verbose=-1, n_jobs=1)
-    model.fit(df[["ws", "hour"]], df["value"])
-    model.backend = "lightgbm"  # needed where the Rust extension is not built
+    # a native booster, as train_model returns: without the Rust extension nothing else predicts
+    data = lgb.Dataset(df[["ws", "hour"]], df["value"])
+    model = lgb.train({"objective": "regression", "verbose": -1, "num_threads": 1}, data, 30)
+    model.backend = "lightgbm"
     return model
 
 
