@@ -875,3 +875,23 @@ def test_pool_without_a_mostly_observed_block_is_announced() -> None:
     pool = MetPool.from_frame(pd.DataFrame({"ws": ws}, index=idx), ["ws"])
     with pytest.warns(UserWarning, match="lacks weather"):
         pool.sample_trajectory(48, np.random.default_rng(0))
+
+
+def test_options_without_effect_are_announced() -> None:
+    from normet.foundation.run_spec import resolve_chronos_run_spec
+
+    with pytest.warns(UserWarning, match="freeze_at.*no effect"):
+        ICNDesign(freeze_at="2021-01-01")
+    with pytest.warns(UserWarning, match="n_samples=7 is ignored"):
+        resolve_chronos_run_spec(
+            default_method="icn",
+            model_config={"icn_design": ICNDesign(n_resamples=3)},
+            covariates=["ws"],
+            n_samples=7,
+        )
+    with pytest.warns(UserWarning, match="no effect with method='deweather'"):
+        resolve_chronos_run_spec(
+            default_method="deweather",
+            model_config={"freeze_at": "2021-01-01"},
+            covariates=["ws"],
+        )

@@ -160,6 +160,14 @@ class ICNDesign:
                 )
         if self.task_mode == "pre_intervention_frozen" and self.freeze_at is None:
             raise ValueError("ICNDesign(task_mode='pre_intervention_frozen') requires freeze_at")
+        if self.freeze_at is not None and self.task_mode != "pre_intervention_frozen":
+            warnings.warn(
+                f"freeze_at={self.freeze_at!r} has no effect with task_mode={self.task_mode!r}: "
+                "contexts still include observations after it. Set "
+                "task_mode='pre_intervention_frozen' to stop them at freeze_at.",
+                UserWarning,
+                stacklevel=3,
+            )
         if self.min_context is not None and self.min_context <= 0:
             raise ValueError(f"min_context must be positive or None, got {self.min_context}")
         if not 0.0 <= self.support_min_frac <= 1.0:

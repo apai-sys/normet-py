@@ -550,6 +550,13 @@ def resolve_chronos_run_spec(
                 "External reference pool (resample_df/pool) is only supported with method='icn', "
                 "not method='deweather'."
             )
+        if resolved_freeze is not None and resolved_task_mode != "pre_intervention_frozen":
+            warnings.warn(
+                "freeze_at has no effect with method='deweather'; use method='icn' with "
+                "task_mode='pre_intervention_frozen'.",
+                UserWarning,
+                stacklevel=3,
+            )
         if resolved_task_mode == "pre_intervention_frozen":
             raise ConfigError(
                 "task_mode='pre_intervention_frozen' requires method='icn'; "
@@ -606,6 +613,13 @@ def resolve_chronos_run_spec(
                 resolved_task_mode = mc_icn_design.task_mode
                 resolved_freeze = mc_icn_design.freeze_at
             resolved_design = mc_icn_design
+            if n_samples is not None and eff_samples != resolved_design.n_resamples:
+                warnings.warn(
+                    f"n_samples={eff_samples} is ignored: the given ICNDesign sets "
+                    f"n_resamples={resolved_design.n_resamples}.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             log_transform = bool(resolved_design.log_transform)
         else:
             if resolved_legacy == "stack_v0":
