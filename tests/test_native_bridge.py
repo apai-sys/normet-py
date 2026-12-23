@@ -43,7 +43,7 @@ def test_info_names_the_engine_and_its_commands(bridge):
     reply = bridge.handle({"id": 1, "method": "info", "params": {}})
     assert reply["ok"], reply
     result = reply["result"]
-    assert result["version"] and result["repo"].endswith("normet-py")
+    assert result["version"] and Path(result["repo"]) == Path(__file__).resolve().parents[1]
     # The whole command surface is advertised, including the newest jobs.
     for command in (
         "do-all",
