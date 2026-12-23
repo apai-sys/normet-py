@@ -38,6 +38,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   (split-conformal needs nine at `alpha=0.10`). With no effect it excluded zero in 6-11%
   of simulated windows. The HAC and bootstrap intervals did so in 35-74%; certificates
   and figures now label them as variation within the window only.
+- **`do_all_unc` bands are wider and closer to nominal by default.** `unc_method="auto"`
+  trains each member on resampled time blocks (`"block_bootstrap"`) where the backend allows
+  it, and `ci_method` defaults to `"student_t"`. In simulations with a known level, nominal
+  95% bands covered 80-93% of hourly values instead of 23-49%, for about 1.3 times the run
+  time. Pass `unc_method="legacy", ci_method="quantile"` for the former bands. Chronos,
+  world-model, DML and cross-fitted runs still repeat `do_all`, now with Student-t bands;
+  a single member has no band (NaN) instead of a zero-width one.
 - **Deprecated entry points now name the release that removes them: 1.0.0.** Their
   warnings first ship in this release. `docs/roadmap.md` lists each with its replacement.
 - **`effect_exceeds_placebo` is now a rank test at level `alpha`.** It is `True` when

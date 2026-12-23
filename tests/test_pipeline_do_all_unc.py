@@ -369,3 +369,61 @@ def test_do_all_unc_chronos_shares_single_checkpoint(monkeypatch):
     assert len([c for c in out.columns if c.startswith("normalised_")]) == 3
     assert set(mod_stats["backend"]) == {"chronos"}
     np.testing.assert_allclose(mod_stats["weight"].to_numpy(), [1 / 3, 1 / 3, 1 / 3], atol=1e-6)
+
+
+@needs_lgb
+def test_do_all_unc_defaults_to_the_block_bootstrap_with_t_bands(synthetic_aq):
+    from scipy.stats import t as student_t
+
+    from normet.pipeline.do_all import do_all_unc
+
+    kw = dict(
+        df=synthetic_aq.iloc[:400].copy(),
+        target="PM2.5",
+        backend="lightgbm",
+        covariates=FEATURES,
+        model_config={**FAST_LGB, "deterministic": True},
+        n_samples=5,
+        n_models=4,
+        confidence_level=0.9,
+        n_cores=1,
+    )
+    out, _ = do_all_unc(**kw)
+    explicit, _ = do_all_unc(**kw, unc_method="block_bootstrap", ci_method="student_t")
+    pd.testing.assert_frame_equal(out, explicit)
+    half = student_t.ppf(0.95, df=3) * out["std"]
+    np.testing.assert_allclose(out["upper_bound"] - out["mean"], half)
+
+    former, _ = do_all_unc(**kw, unc_method="legacy", ci_method="quantile")
+    pred = former[[c for c in former if c.startswith("normalised_")]]
+    np.testing.assert_allclose(former["lower_bound"], pred.quantile(0.05, axis=1))
+    width = out["upper_bound"] - out["lower_bound"]
+    assert width.mean() > (former["upper_bound"] - former["lower_bound"]).mean()
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"backend": "chronos-2"},
+        {"backend": "world_model"},
+        {"normalise_method": "dml"},
+        {"cross_fit": True},
+        {"covariates": None},
+    ],
+)
+def test_do_all_unc_repeats_do_all_where_blocks_cannot_be_resampled(monkeypatch, option):
+    d = importlib.import_module("normet.pipeline.do_all")
+    calls = []
+
+    def fake_do_all(df, **kw):
+        calls.append(kw["seed"])
+        out = pd.DataFrame({"observed": df["y"], "normalised": df["y"] + len(calls)})
+        return out, object(), df
+
+    monkeypatch.setattr(d, "do_all", fake_do_all)
+    monkeypatch.setattr(d, "_stats_for_member", lambda *a, **k: None)
+    df = pd.DataFrame({"y": np.arange(5.0), "w": 1.0})
+    d.do_all_unc(df, target="y", n_models=2, n_samples=2, **{"covariates": ["w"], **option})
+    assert len(calls) == 2
+    with pytest.raises(ValueError, match="unc_method"):
+        d.do_all_unc(df, target="y", covariates=["w"], n_models=2, unc_method="bogus")
