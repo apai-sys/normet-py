@@ -39,6 +39,50 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- **Normalisation cache.** With `conditional_k`, the cache key now covers
+  `conditional_cols` and the data in them. Another matching column, or other
+  values in it, used to return the earlier result.
+- **World-model weather with missing values.** `SeparableWorldModel.normalise`,
+  `sample_normalised_draws`, `decompose`, PDP/ALE and permutation importance no longer
+  draw from rows whose weather is missing. Those rows were filled with the training mean
+  (with zero for `met_head="tree"`). An hour whose own weather is missing now gets NaN
+  from paired normalisation instead of a level that kept its weather effect; the share is
+  in `metadata["missing_met_fraction"]`.
+- **World-model archives.** `SeparableWorldModel.load` restores whether targets may be
+  negative. A model of a signed target was clamped at zero after reloading. Archives
+  written by earlier versions still load as non-negative; refit them if the target is signed.
+- **World-model persistence.** The disturbance persistence is estimated from hours one step
+  apart. Pairs across dropped rows biased it low (0.65 instead of 0.78 with half the rows
+  missing). `operating_window` and the rollout carry-over also count elapsed time.
+- **Weather scenarios.** A `weather_scenario` that overlaps the window but misses an hour
+  stays aligned by time, with NaN and a warning for that hour. It was read from its first
+  row, so a full-year scenario supplied January weather.
+- **Integer station ids.** `MultisiteWorldModel.fit`, `jepa_select_donors` and `jepa_scm`
+  accept them; they reported too few observations. `MultisiteWorldModel(config=..., **kwargs)`
+  applies the keyword overrides it used to ignore.
+- **JEPA scores of unsorted frames.** `jepa_anomaly_scores` returns each score on its own
+  row, and `detect_jepa_events` works in time order.
+- **`normalise` and `decompose` with gaps in `resample_df` or `resample_pools`.** Pool rows
+  that lack a variable which `df` always has are no longer drawn. A tree model fitted to
+  complete (or imputed) weather sends a missing value down a default branch, so a pool with
+  40% of its wind missing gave 43.8 instead of 35.8 (truth 35.7). The default pool (the
+  record itself) is unchanged: where `df` has gaps the model may have learnt them. With
+  `replace=False` the rows stay if the pool would otherwise be too small, with a warning.
+- **Nearest-neighbour ties.** `conditional_k` on a discrete column such as hour
+  now draws its tied neighbours from the whole pool. They were the first rows
+  of the pool, so a year matched on hour used only January weather. Results
+  with tied neighbours change; others do not.
+- **Open-Meteo forecast vintages.** `issue_time` is `valid_time - 24 h * d`, as
+  Open-Meteo defines `previous_day{d}`. It was 00:00 UTC, which offered values
+  up to 17 h before they existed. A 24 h window needs `lead_days=(1, 2)`.
+- **Refitted models.** A scikit-learn, LightGBM or XGBoost estimator fitted again in
+  place is recompiled for the Rust kernels. The compiled trees were cached by object
+  identity, so `normalise` with a refitted random forest silently returned the result of
+  the first fit.
+- **Missing weather with `native_nan=True`.** Where the training data had no missing
+  value in a feature, the Rust kernels now send a missing one down the branch LightGBM
+  uses (it reads it as 0). Models trained with `zero_as_missing` use LightGBM's own
+  predictions.
 - **Chronos/ICN contract and scientific correctness (PR 1).**
   - Unified `do_all(..., chronos_mode="icn")` and `model_config={"method": "icn"}`
     (and `do_all_multisite`) onto a single ICN path honouring `resample_df`,
