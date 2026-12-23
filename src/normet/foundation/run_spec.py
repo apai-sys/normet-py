@@ -419,7 +419,7 @@ def resolve_chronos_run_spec(
         resolved_legacy = _norm_choice(raw_legacy, CHRONOS_LEGACY_SPECS, "legacy_spec")
         warnings.warn(
             f"ChronosRunSpec(legacy_spec={resolved_legacy!r}) selects deprecated pre-unification "
-            "stack_dialect behaviour and will be removed in a future release.",
+            "stack_dialect behaviour and will be removed in 1.0.0.",
             DeprecationWarning,
             stacklevel=3,
         )

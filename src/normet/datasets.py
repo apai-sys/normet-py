@@ -12,7 +12,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing submodule 'normet.datasets' directly is deprecated; "
+    "Importing submodule 'normet.datasets' directly is deprecated and will be removed in 1.0.0; "
     "use 'normet.data.datasets' or attribute 'normet.datasets' after 'import normet'.",
     DeprecationWarning,
     stacklevel=2,

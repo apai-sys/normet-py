@@ -90,7 +90,23 @@ anything exported from the top-level `normet` package -- and nothing else.
   fixing it. `cluster_multisite` was withdrawn on those grounds before it ever
   reached a release.
 
-Nothing has been deprecated under this policy so far, so no removal is due.
+The first deprecations ship in the release after 0.3.0 and are removed in **1.0.0**,
+so every one of them warns for at least one minor release:
+
+| Deprecated | Use instead |
+|---|---|
+| `normet.plotting`, `normet.style`, `normet.figstyle` | the same module under `normet.viz` |
+| `normet.exceptions`, `normet.i18n` | the same module under `normet.core` |
+| `normet.report`, `normet.benchmarks` | `normet.reporting.report`, `normet.eval.benchmarks` |
+| `import normet.datasets` as a submodule | `normet.data.datasets`, or `nm.datasets` after `import normet as nm` |
+| `normet.counterfactual` | `normet.causal.harmonic` |
+| `scm`, `scm_abadie` | `scm_ascm` (`ridge_lambda=np.inf, demean=False` for the simplex case) |
+| `mlscm` | `deweathered_scm`, `scm_ascm`, `sdid` or `scm_mcnnm` |
+| `ml_predict_dask` | `ml_predict` or `multisite_apply` |
+| `dml_normalise(partialling="time")` | `partialling="robinson"` |
+| `intervene="past_future"` (Chronos) | `intervene="future_only"` |
+| `ChronosRunSpec(legacy_spec=...)` | the unified defaults |
+| `variables=` in the training backends | `covariates=` |
 
 ## Out of scope
 

@@ -7,7 +7,8 @@ import warnings as _warnings
 from importlib import import_module as _import_module
 
 _warnings.warn(
-    "Importing 'normet.counterfactual.harmonic' is deprecated; use 'normet.causal.harmonic' instead.",
+    "Importing 'normet.counterfactual.harmonic' is deprecated and will be removed in 1.0.0; "
+    "use 'normet.causal.harmonic' instead.",
     DeprecationWarning,
     stacklevel=2,
 )

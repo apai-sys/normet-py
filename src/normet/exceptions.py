@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.exceptions' is deprecated and will be removed in a future release; "
+    "Importing 'normet.exceptions' is deprecated and will be removed in 1.0.0; "
     "use 'normet.core.exceptions' (or top-level 'normet') instead.",
     DeprecationWarning,
     stacklevel=2,

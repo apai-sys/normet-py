@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.style' is deprecated and will be removed in a future release; "
+    "Importing 'normet.style' is deprecated and will be removed in 1.0.0; "
     "use 'normet.viz.style' instead.",
     DeprecationWarning,
     stacklevel=2,

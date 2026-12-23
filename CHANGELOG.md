@@ -38,6 +38,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   (split-conformal needs nine at `alpha=0.10`). With no effect it excluded zero in 6-11%
   of simulated windows. The HAC and bootstrap intervals did so in 35-74%; certificates
   and figures now label them as variation within the window only.
+- **Deprecated entry points now name the release that removes them: 1.0.0.** Their
+  warnings first ship in this release. `docs/roadmap.md` lists each with its replacement.
 - **`effect_exceeds_placebo` is now a rank test at level `alpha`.** It is `True` when
   `placebo_p_value <= alpha` and the placebo windows are disjoint and match the policy
   window's length and start. `placebo_band_halfwidth` is the matching critical value, and

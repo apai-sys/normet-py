@@ -145,7 +145,7 @@ def ml_predict_dask(
 ) -> Any:
     """Predict lazily over a Dask DataFrame by forwarding each partition to :func:`ml_predict`.
 
-    .. deprecated:: 0.3
+    .. deprecated:: 0.4
         Use :func:`ml_predict` (which already performs memory-bounded chunked inference
         and Safe-Rust batch tree evaluation) or :func:`~normet.multisite_apply`.
 
@@ -153,7 +153,7 @@ def ml_predict_dask(
     :class:`~normet.core.exceptions.DataError` (see :func:`ml_predict`).
     """
     warnings.warn(
-        "ml_predict_dask() is deprecated and scheduled for removal in a future release; "
+        "ml_predict_dask() is deprecated and will be removed in 1.0.0; "
         "use ml_predict() (chunked + Safe-Rust accelerated) or multisite_apply() instead.",
         DeprecationWarning,
         stacklevel=2,

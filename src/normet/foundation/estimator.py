@@ -1666,7 +1666,8 @@ class ChronosEstimator:
             raise ValueError(f"intervene must be 'future_only' or 'past_future', got {intervene!r}")
         if intervene == "past_future":
             warnings.warn(
-                "intervene='past_future' in ChronosEstimator.deweather() is deprecated because "
+                "intervene='past_future' in ChronosEstimator.deweather() is deprecated and will "
+                "be removed in 1.0.0 because "
                 "resampling historical context meteorology destroys in-context weather conditioning; "
                 "use intervene='future_only' (the default) or normalise_in_context().",
                 DeprecationWarning,

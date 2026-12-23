@@ -168,11 +168,11 @@ def scm(
     test needs a fit that treats every period alike, and contiguous blocks
     depend on the order of time.
 
-    .. deprecated:: 0.3
+    .. deprecated:: 0.4
         Use :func:`normet.causal.scm_ascm` (``scm_backend="ascm"``) instead.
     """
     warnings.warn(
-        "scm() (scm_backend='scm') is deprecated; use scm_ascm() / scm_backend='ascm' "
+        "scm() (scm_backend='scm') is deprecated and will be removed in 1.0.0; use scm_ascm() / scm_backend='ascm' "
         "(Ben-Michael et al., 2021 de-meaned Ridge ASCM) instead.",
         DeprecationWarning,
         stacklevel=2,

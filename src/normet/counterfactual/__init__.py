@@ -7,8 +7,8 @@ import warnings
 from ..causal.harmonic import HarmonicCounterfactual, HarmonicCounterfactualResult
 
 warnings.warn(
-    "Importing from 'normet.counterfactual' is deprecated; import HarmonicCounterfactual and "
-    "HarmonicCounterfactualResult from 'normet.causal' or 'normet.causal.harmonic' instead.",
+    "Importing from 'normet.counterfactual' is deprecated and will be removed in 1.0.0; import "
+    "HarmonicCounterfactual and HarmonicCounterfactualResult from 'normet.causal' or 'normet.causal.harmonic' instead.",
     DeprecationWarning,
     stacklevel=2,
 )

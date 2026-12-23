@@ -61,12 +61,13 @@ def scm_abadie(
 ) -> dict[str, Any]:
     """Classic / Demeaned / Elastic-Net Abadie SCM returning ``synthetic``, ``weights``, and ``intercept``.
 
-    .. deprecated:: 0.3
+    .. deprecated:: 0.4
         Classical simplex SCM is the ``ridge_lambda=np.inf, demean=False`` boundary case
         of :func:`normet.causal.scm_ascm` (``scm_backend="ascm"``).
     """
     warnings.warn(
-        "scm_abadie() (scm_backend='abadie') is deprecated; classical simplex SCM is the "
+        "scm_abadie() (scm_backend='abadie') is deprecated and will be removed in 1.0.0; "
+        "classical simplex SCM is the "
         "exact ridge_lambda=np.inf, demean=False limit of scm_ascm() (scm_backend='ascm').",
         DeprecationWarning,
         stacklevel=2,
