@@ -353,6 +353,13 @@ def placebo_in_time(
     if not jobs:
         log.warning("All placebo-in-time runs failed.")
         return empty_time
+    if n_fail := len(placebo_candidates) - len(jobs):
+        log.warning(
+            "%d/%d placebo cutoffs failed; the p-value rests on the other %d.",
+            n_fail,
+            len(placebo_candidates),
+            len(jobs),
+        )
 
     placebo_dict = {_format_cutoff_timestamp(pc): seg for pc, seg, _ in jobs}
     placebo_stats = pd.Series(
@@ -378,7 +385,7 @@ def placebo_in_time(
         scm_backend,
         treated_unit,
         len(donors),
-        len(placebo_candidates),
+        len(jobs),
         post_agg,
     )
     return {

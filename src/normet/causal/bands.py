@@ -636,9 +636,7 @@ def uncertainty_bands(
             if r is not None
         ]
         if n_fail := int(B) - len(eff_paths):
-            (log.warning if n_fail > int(B) // 2 else log.debug)(
-                "%d/%d bootstrap replicates failed and were skipped.", n_fail, int(B)
-            )
+            log.warning("%d/%d bootstrap replicates failed and were skipped.", n_fail, int(B))
         if not eff_paths:
             return {"treated": df_true, "low": None, "high": None}
 
@@ -676,8 +674,11 @@ def uncertainty_bands(
             r for r in _parallel_map(_one_jackknife, base_donors, n_cores) if r is not None
         ]
         if n_fail := len(base_donors) - len(jackknife_paths):
-            (log.warning if n_fail > len(base_donors) // 2 else log.debug)(
-                "%d/%d jackknife fits failed and were skipped.", n_fail, len(base_donors)
+            log.warning(
+                "%d/%d jackknife fits failed and were skipped; the interval leaves out the "
+                "influence of those donors.",
+                n_fail,
+                len(base_donors),
             )
         if not jackknife_paths:
             return {"treated": df_true, "low": None, "high": None}
