@@ -469,9 +469,10 @@ def _knn_frame(seed: int = 0, n: int = 720) -> pd.DataFrame:
 def _knn_model(df: pd.DataFrame):
     import lightgbm as lgb
 
-    return lgb.LGBMRegressor(n_estimators=30, verbose=-1, n_jobs=1).fit(
-        df[["ws", "hour"]], df["value"]
-    )
+    model = lgb.LGBMRegressor(n_estimators=30, verbose=-1, n_jobs=1)
+    model.fit(df[["ws", "hour"]], df["value"])
+    model.backend = "lightgbm"  # needed where the Rust extension is not built
+    return model
 
 
 def test_cache_key_covers_the_columns_nearest_neighbours_match_on(tmp_path):

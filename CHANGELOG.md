@@ -39,6 +39,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- **Resumable `do_all_multisite` works with joblib 1.6**, which no longer carries its own copy
+  of cloudpickle. Checkpoint keys may change, in which case finished sites are run once more.
 - **Normalisation cache.** With `conditional_k`, the cache key now covers
   `conditional_cols` and the data in them. Another matching column, or other
   values in it, used to return the earlier result.
