@@ -154,6 +154,39 @@ def _extract_strata(frame: pd.DataFrame, strat_cols: tuple[str, ...], *, label: 
     )
 
 
+def _drop_unseen_gaps(
+    pool: pd.DataFrame, cols: Sequence[str], df: pd.DataFrame, *, replace: bool, label: str
+) -> pd.DataFrame:
+    """Drop pool rows that lack a drawn variable which ``df`` always has.
+
+    A model fitted to a complete (or imputed) variable never learnt what a missing one
+    means: a tree sends it down a default branch, which is not the effect of any weather.
+    Where ``df`` has gaps of its own the model has met them, and the rows stay.
+    """
+    complete = [c for c in cols if c in pool.columns and c in df.columns and not df[c].isna().any()]
+    lacking = pool[complete].isna().any(axis=1).to_numpy(dtype=bool)
+    n_lacking = int(lacking.sum())
+    if n_lacking == 0:
+        return pool
+    if n_lacking == len(pool):
+        raise DataError(f"no row of {label} has all of the resampled variables {complete}.")
+    if not replace and len(pool) - n_lacking < len(df) <= len(pool):
+        warnings.warn(
+            f"{n_lacking} of {len(pool)} rows of {label} lack weather that `df` always has, and "
+            "`replace=False` needs them; use replace=True to leave them out.",
+            UserWarning,
+            stacklevel=4,
+        )
+        return pool
+    log.warning(
+        "%d of %d rows of %s lack a resampled variable and are not drawn.",
+        n_lacking,
+        len(pool),
+        label,
+    )
+    return pool.loc[~lacking]
+
+
 def _prepare_resample_context(
     df: pd.DataFrame,
     covariates: list[str],
@@ -164,6 +197,7 @@ def _prepare_resample_context(
     conditional_on: Mapping[str, Any] | None,
     stratify_by: str | Sequence[str] | None,
     conditional_cols: str | Sequence[str] | None = None,
+    replace: bool = True,
     verbose: bool = False,
 ) -> tuple[
     pd.DataFrame,
@@ -231,13 +265,25 @@ def _prepare_resample_context(
     base_cols = draws[0][1] if draws and draws[0][0] == 0 else []
     if missing := [c for c in base_cols if c not in res_df.columns]:
         raise DataError(f"`resample_df` is missing columns required for resampling: {missing}")
+    names = {zlib.crc32(str(k).encode("utf-8")) or 1: k for k in (resample_pools or {})}
+    kept: dict[Any, pd.DataFrame] = {}
+    for i, (stream, cols, pool) in enumerate(draws):
+        if stream == 0 and resample_df is None:
+            continue  # the record itself
+        label = f"resample_pools[{names[stream]!r}]" if stream else "`resample_df`"
+        pool = _drop_unseen_gaps(pool, cols, df_checked, replace=replace, label=label)
+        draws[i] = (stream, cols, pool)
+        if stream:
+            kept[names[stream]] = pool
+        else:
+            res_df = base_strata_source = pool
     pool_strata_map: dict[int, np.ndarray] = {}
     if strat_cols:
         pool_strata_map[0] = _extract_strata(base_strata_source, strat_cols, label="resample_df")
         for name, pool in (resample_pools or {}).items():
             if isinstance(pool, pd.DataFrame):
                 pool_strata_map[zlib.crc32(str(name).encode("utf-8")) or 1] = _extract_strata(
-                    pool, strat_cols, label=f"resample_pools[{name!r}]"
+                    kept.get(name, pool), strat_cols, label=f"resample_pools[{name!r}]"
                 )
     return df_dated, df_checked, res_df, vars_res, strat_cols, df_strata, pool_strata_map, draws
 

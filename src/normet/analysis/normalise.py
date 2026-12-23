@@ -307,7 +307,7 @@ def normalise(
         else None
     )
     cache_key = config_hash(
-        "mc-position-v2",
+        "mc-position-v3",
         _cfg._auto_batch,
         package_version(),
         dependency_versions(),
@@ -415,6 +415,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             conditional_on=_cfg.conditional_on,
             stratify_by=_cfg.stratify_by,
             conditional_cols=_cfg.conditional_cols,
+            replace=_cfg.replace,
             verbose=_cfg.verbose,
         )
     )
