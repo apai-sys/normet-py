@@ -477,7 +477,11 @@ def exact_surrogate_expectation(
             elif pool_weights is None:
                 r_st = np.asarray(row_strata, dtype=np.int32).ravel()
                 p_st = np.asarray(pool_strata, dtype=np.int32).ravel()
-                ns = int(n_strata) if n_strata is not None else int(max(r_st.max(), p_st.max()) + 1)
+                ns = (
+                    int(n_strata)
+                    if n_strata is not None
+                    else int(max(np.max(r_st), np.max(p_st)) + 1)
+                )
                 exact = rust_exact_normalise_stratified(
                     ens,
                     x_mat_r,

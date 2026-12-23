@@ -22,7 +22,8 @@ from ..utils._lazy import require
 @lru_cache(maxsize=1)
 def _apple_silicon_p_cores() -> int | None:
     """Return physical performance-core (P-core) count on Apple Silicon macOS, or ``None``."""
-    if sys.platform != "darwin":
+    platform: str = sys.platform  # a plain str: mypy on Linux calls the rest unreachable
+    if platform != "darwin":
         return None
     for key in ("hw.perflevel0.physicalcpu", "hw.physicalcpu"):
         try:
