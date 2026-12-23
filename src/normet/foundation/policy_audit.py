@@ -241,6 +241,13 @@ class PolicyEffectSummary:
     effect, 90% intervals excluded zero in a third to three quarters of simulated windows.
     The placebo windows do carry that error. ``placebo_t_ci_*`` needs three of them and the
     split-conformal interval ``1 / alpha - 1``; prefer the conformal one where available.
+
+    ``effect_exceeds_placebo`` is the rank test of the same windows: ``True`` when they match
+    the policy window (disjoint, same length, starting at their cutoff) and
+    ``placebo_p_value <= alpha``, which is also when the conformal interval excludes zero.
+    ``placebo_band_halfwidth`` is its critical value. Where the test cannot be made
+    (``conformal_valid`` is ``False``) the band is NaN and the flag ``False``, which then says
+    nothing about the effect.
     """
 
     freeze_at: pd.Timestamp
@@ -350,10 +357,10 @@ class PolicyEffectSummary:
             else f"n/a ({self.conformal_invalid_reason})"
         )
         non_ov = bool(self.placebo_audit.metadata.get("windows_non_overlapping", True))
-        bw_str = (
-            f"±{self.placebo_band_halfwidth:.3f}"
-            if np.isfinite(self.placebo_band_halfwidth)
-            else "n/a"
+        band_str = (
+            f"band = `±{self.placebo_band_halfwidth:.3f}` (exceeds band: `{self.effect_exceeds_placebo}`)"
+            if self.conformal_valid
+            else "band = `n/a` (not testable, see the split-conformal line)"
         )
         lines = [
             f"# Policy Falsification Certificate (`mode={self.mode}`)",
@@ -363,7 +370,7 @@ class PolicyEffectSummary:
             f"- **Mean effect (`obs - baseline`)**: `{self.mean_effect:+.3f}` ({pct}; obs={self.obs_mean:.3f}, baseline={self.baseline_mean:.3f})",
             f"- **Newey-West HAC {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only, lag={self.hac_lag}): `{_fmt_interval(self.hac_ci_low, self.hac_ci_high)}` (excludes 0: `{self.effect_exceeds_hac}`)",
             f"- **Moving-block bootstrap {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only): `{_fmt_interval(self.bootstrap_ci_low, self.bootstrap_ci_high)}` (excludes 0: `{self.effect_exceeds_bootstrap}`)",
-            f"- **Pre-intervention placebo test** (n={len(self.placebo_audit.windows)}, non_overlapping={non_ov}): two-sided p = `{self.placebo_p_value:.4f}`, empirical band = `{bw_str}` (exceeds band: `{self.effect_exceeds_placebo}`)",
+            f"- **Pre-intervention placebo test** (n={len(self.placebo_audit.windows)}, non_overlapping={non_ov}): two-sided p = `{self.placebo_p_value:.4f}`, {band_str}",
             f"- **Placebo t {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{_fmt_interval(self.placebo_t_ci_low, self.placebo_t_ci_high)}` (excludes 0: `{self.effect_exceeds_placebo_t}`)",
             f"- **Finite-sample split-conformal {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{conf_str}`",
         ]
@@ -954,7 +961,8 @@ def frozen_policy_effect_interval(
     else:
         conf_lo = float("nan")
         conf_hi = float("nan")
-    placebo_bw = float(np.quantile(p_effects, 1.0 - a_val)) if n_p > 0 else float("nan")
+    # The band is the critical value of the rank test: |effect| > band exactly when p <= alpha
+    placebo_bw = conf_rad if conf_valid else float("nan")
 
     # 4. Horizon-stratified pointwise prediction band (no silent extrapolation past placebo horizon)
     # Lead counts from the freeze, as in the placebo windows, also when post_start is later
@@ -990,7 +998,7 @@ def frozen_policy_effect_interval(
     exceeds_boot = bool(
         np.isfinite(boot_lo) and np.isfinite(boot_hi) and (boot_lo > 0.0 or boot_hi < 0.0)
     )
-    exceeds_placebo = bool(np.isfinite(placebo_bw) and abs(mean_eff) > placebo_bw)
+    exceeds_placebo = bool(conf_valid and abs(mean_eff) > placebo_bw)
 
     return PolicyEffectSummary(
         freeze_at=placebo_audit.freeze_at,

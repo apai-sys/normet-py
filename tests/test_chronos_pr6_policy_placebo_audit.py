@@ -764,6 +764,52 @@ def test_placebo_t_interval_covers_a_zero_effect_with_few_windows() -> None:
     assert np.isnan(_placebo_t_halfwidth(np.array([1.0, -1.0]), 0.10))
 
 
+def test_placebo_flag_is_the_rank_test_of_comparable_windows() -> None:
+    df, met, freeze = _null_record()
+    est = _stub_est()
+    design = ICNDesign(
+        block_h=72,
+        stride=72,
+        context_length=96,
+        n_resamples=2,
+        direction="forward",
+        task_mode="pre_intervention_frozen",
+        freeze_at=str(freeze),
+    )
+    res = normalise_in_context(est, df, "value", design=design, met_features=met)
+
+    def audit_with(n: int):
+        return run_pre_intervention_placebo_audit(
+            est, df, "value", freeze_at=freeze, n_placebos=n, horizon_hours=72, met_features=met
+        )
+
+    full = audit_with(12)
+    ranked = np.sort(np.abs(full.windows["mean_effect"].to_numpy()))
+    base = frozen_policy_effect_interval(res, full)
+    assert base.conformal_valid
+    # ceil(0.9 * 13) = 12: the largest of twelve, not the interpolated 90% quantile
+    assert base.placebo_band_halfwidth == pytest.approx(ranked[-1])
+    assert base.placebo_band_halfwidth > np.quantile(ranked, 0.9)
+
+    # Shift the observations so that the effect falls on either side of the critical value
+    for target, expected in ((0.5 * (ranked[-2] + ranked[-1]), False), (1.01 * ranked[-1], True)):
+        shifted = replace(res, observed=res.observed + (target - base.mean_effect))
+        out = frozen_policy_effect_interval(shifted, full)
+        assert out.effect_exceeds_placebo is expected
+        assert (out.placebo_p_value <= out.alpha) is expected
+        assert (out.conformal_ci_low > 0.0 or out.conformal_ci_high < 0.0) is expected
+
+    # Too few windows, or a window of another length: no test, however large the effect
+    huge = replace(res, observed=res.observed + 1000.0)
+    for out in (
+        frozen_policy_effect_interval(huge, audit_with(4)),
+        frozen_policy_effect_interval(huge, full, post_end=freeze + pd.Timedelta(hours=48)),
+    ):
+        assert out.effect_exceeds_placebo is False and np.isnan(out.placebo_band_halfwidth)
+        assert "not testable" in out.to_markdown()
+        assert out.to_dict()["placebo"]["band_halfwidth"] is None
+
+
 def test_placebo_t_interval_is_reported_when_conformal_is_not(tmp_path: Path) -> None:
     df, met, freeze = _null_record()
     est = _stub_est()
