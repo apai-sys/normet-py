@@ -3,9 +3,9 @@ that says it with the time so far and the time left."""
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
-import sys
 import threading
 import time
 
@@ -36,7 +36,8 @@ def test_a_part_reports_within_its_share_of_the_whole():
 
 
 def test_rolling_reports_its_windows_and_keeps_a_window_inside_its_share(monkeypatch):
-    rolling_mod = sys.modules["normet.analysis.rolling"]
+    # `normet.analysis.rolling` the attribute is the function; the module needs importing by name
+    rolling_mod = importlib.import_module("normet.analysis.rolling")
 
     def normalise(df, **kwargs):
         progress.report(1, 1)  # a call inside a window says it is done

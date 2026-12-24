@@ -79,6 +79,8 @@ def _prepare_panel(
             raise KeyError(f"`{name}` {col!r} not found in DataFrame.")
     work = df.copy()
     work[date_col] = pd.to_datetime(work[date_col])
+    work = work[work[unit_col].notna()]
+    work[unit_col] = work[unit_col].astype(str)  # units are named by string throughout
     return work, _align_timestamp(cutoff_date, work[date_col])
 
 
@@ -108,6 +110,7 @@ def jepa_select_donors(
     pre = work.loc[work[date_col] < cutoff_ts].copy()
     if pre.empty:
         raise ValueError("No pre-cutoff observations available before `cutoff_date`.")
+    treated_unit = str(treated_unit)
     units_all = [str(u) for u in pre[unit_col].unique()]
     if treated_unit not in units_all:
         raise ValueError(f"Treated unit {treated_unit!r} absent in pre-cutoff period.")
@@ -411,6 +414,7 @@ def jepa_scm(
         raise ValueError(f"weights must be 'outcome' or 'latent', got {weights!r}")
     if inference not in ("conformal", "hac"):
         raise ValueError(f"inference must be 'conformal' or 'hac', got {inference!r}")
+    treated_unit = str(treated_unit)
     donor_tbl = jepa_select_donors(
         df,
         date_col=date_col,
@@ -582,7 +586,7 @@ def jepa_scm(
         from .inference import conformal_inference
 
         conf = conformal_inference(
-            df,
+            work,
             date_col=date_col,
             unit_col=unit_col,
             outcome_col=outcome_col,

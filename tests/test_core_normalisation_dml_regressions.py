@@ -682,3 +682,34 @@ def test_n9_rolling_rust_geometric_nonneg_clamp_and_prelogged_contract() -> None
     np.testing.assert_allclose(
         r_res["observed"].to_numpy(), n_res["observed"].to_numpy(), rtol=1e-12
     )
+
+
+@pytest.mark.parametrize("use_rust", [True, False])
+def test_knn_ties_draw_on_the_whole_pool(use_rust: bool, monkeypatch) -> None:
+    """Matching on hour leaves ~120 tied rows per query; k=12 must not take only the earliest."""
+    import normet.core.rust_accel as rust_accel
+    from normet.analysis._resampling import _build_knn_indices
+
+    if use_rust and rust_accel.load_rust() is None:
+        pytest.skip("native kernels are not built")
+    if not use_rust:
+        monkeypatch.setattr(rust_accel, "load_rust", lambda: None)
+    idx = pd.date_range("2024-01-01", periods=24 * 120, freq="h")
+    df = pd.DataFrame({"hour": idx.hour.astype(float)}, index=idx)
+    nbr, counts = _build_knn_indices(df, df, ["hour"], 12)
+    assert counts is None and nbr.shape == (len(df), 12)
+    # still exact matches, still distinct rows, and the same answer each time
+    assert (df["hour"].to_numpy()[nbr] == df["hour"].to_numpy()[:, None]).all()
+    assert all(len(set(row)) == 12 for row in nbr[:200])
+    np.testing.assert_array_equal(nbr, _build_knn_indices(df, df, ["hour"], 12)[0])
+    # every part of the record is used about equally
+    share = np.bincount(nbr.ravel() * 4 // len(df), minlength=4) / nbr.size
+    np.testing.assert_allclose(share, 0.25, atol=0.05)
+
+
+def test_knn_without_repeated_rows_is_unchanged() -> None:
+    from normet.analysis._resampling import _spread_knn_ties
+
+    z = np.random.default_rng(0).normal(size=(50, 2))
+    out_df, out_pool = _spread_knn_ties(z[:10], z)
+    assert out_df.shape == (10, 2) and out_pool is z

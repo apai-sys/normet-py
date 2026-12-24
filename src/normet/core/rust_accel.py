@@ -36,7 +36,7 @@ import pandas as pd
 
 _RUST_MOD: Any = None
 _RUST_CHECKED: bool = False
-_TREE_CACHE: dict[int, tuple[object, CompiledTreeEnsemble | None]] = {}
+_TREE_CACHE: dict[int, tuple[object, tuple[Any, ...], CompiledTreeEnsemble | None]] = {}
 _TREE_CACHE_MAX = 32
 
 
@@ -256,7 +256,11 @@ def _extract_lgb_booster(
             thr_f = float(node["threshold"])
             cm = 0
             mtype = str(node.get("missing_type", "None"))
-            if mtype not in ("None", "NaN") and native_nan:
+            if mtype == "Zero":
+                # zeros themselves follow the default branch, which ``<=`` cannot express
+                return None
+            if mtype == "None":
+                # no missing value was seen in training: LightGBM reads one as 0.0
                 def_l = 1 if thr_f >= 0.0 else 0
             else:
                 def_l = 1 if bool(node.get("default_left", True)) else 0
@@ -506,14 +510,54 @@ def _extract_xgb_booster(
     )
 
 
+def _fit_state(model: Any) -> tuple[Any, ...]:
+    """The fitted parts of *model*, which ``fit`` or a further boosting round replaces.
+
+    An estimator refitted in place is the same object with other trees, so identity
+    alone does not say that a compiled copy is still current.
+    """
+    state: list[Any] = []
+    inner = getattr(model, "model", None)
+    for obj in (model, inner, getattr(inner, "estimator", None)):
+        if obj is None:
+            continue
+        for name in ("_booster", "_Booster", "estimators_"):
+            part = getattr(obj, name, None)
+            state.append(part)
+            state.append(len(part) if name == "estimators_" and part is not None else None)
+        for booster in (obj, getattr(obj, "_booster", None), getattr(obj, "_Booster", None)):
+            for name in ("num_trees", "num_boosted_rounds"):
+                count = getattr(booster, name, None)
+                state.append(count() if callable(count) else None)
+            state.append(getattr(booster, "best_iteration", None))
+        state.append(getattr(obj, "native_nan", None))
+    return tuple(state)
+
+
+def _same_state(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+    return len(a) == len(b) and all(
+        x is y or (isinstance(x, int) and isinstance(y, int) and x == y)
+        for x, y in zip(a, b, strict=True)
+    )
+
+
 def extract_tree_ensemble(model: Any) -> CompiledTreeEnsemble | None:
-    """Compile a supported tree model into flat Safe-Rust arrays (cached per model)."""
+    """Compile a supported tree model into flat Safe-Rust arrays (cached per fitted model)."""
     if model is None or isinstance(model, (str, bytes, int, float)):
         return None
     key = id(model)
     cached = _TREE_CACHE.get(key)
-    if cached is not None and cached[0] is model:
-        return cached[1]
+    try:
+        state: tuple[Any, ...] | None = _fit_state(model)
+    except Exception:
+        state = None
+    if (
+        cached is not None
+        and state is not None
+        and cached[0] is model
+        and _same_state(cached[1], state)
+    ):
+        return cached[2]
 
     compiled: CompiledTreeEnsemble | None = None
     try:
@@ -601,7 +645,10 @@ def extract_tree_ensemble(model: Any) -> CompiledTreeEnsemble | None:
 
     if len(_TREE_CACHE) >= _TREE_CACHE_MAX:
         _TREE_CACHE.clear()
-    _TREE_CACHE[key] = (model, compiled)
+    if state is None:
+        _TREE_CACHE.pop(key, None)
+    else:
+        _TREE_CACHE[key] = (model, state, compiled)
     return compiled
 
 

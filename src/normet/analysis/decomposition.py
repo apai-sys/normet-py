@@ -75,6 +75,7 @@ from ._decompose_diagnostics import (  # noqa: F401
     decom_met_treeshap,
     summarize_attribution,
 )
+from ._resampling import _drop_unseen_gaps
 from .normalise import (
     _apply_conditional_filter,
     _cycle_factor,
@@ -244,6 +245,15 @@ def _prepare_decomposition_frame(
     work = _ensure_time_vars(work, feats, cfg.verbose)
     if not (feats := [f for f in feats if f in work.columns]):
         raise DataError("No valid model features found in `df`.")
+    if cfg.resample_df is not None:
+        # Once here, so the closed-form, Rust and sampled paths all read the same pool.
+        cfg.resample_df = _drop_unseen_gaps(
+            cfg.resample_df,
+            [f for f in feats if f != "value"],
+            work,
+            replace=True,
+            label="`resample_df`",
+        )
     return work, model, feats, observed_conc, is_log_space
 
 

@@ -53,7 +53,9 @@ class MultisiteWorldModel:
         self, *, n_regional_factors: int = 1, config: WorldModelConfig | None = None, **kwargs: Any
     ) -> None:
         self.n_regional_factors = max(1, int(n_regional_factors))
-        self.config = config if config is not None else WorldModelConfig(**kwargs)
+        self.config = WorldModelConfig(
+            **{**(config.__dict__ if config is not None else {}), **kwargs}
+        )
         self._sites: list[str] = []
         self._site_models: dict[str, SeparableWorldModel] = {}
         self._decomp: MultisiteDecompositionResult | None = None
@@ -82,6 +84,8 @@ class MultisiteWorldModel:
                 raise KeyError(f"Column {col!r} not found in DataFrame.")
         work = df.copy()
         work[date_col] = pd.to_datetime(work[date_col])
+        work = work[work[unit_col].notna()]
+        work[unit_col] = work[unit_col].astype(str)  # sites are named by string throughout
         sites = [str(u) for u in work[unit_col].unique()]
         if len(sites) < 2:
             raise ValueError("MultisiteWorldModel requires at least 2 stations.")
@@ -202,6 +206,7 @@ class MultisiteWorldModel:
             variance_explained=ev_df,
             diagnostics={
                 "n_sites": len(valid_sites),
+                "skipped_sites": [s for s in sites if s not in models],
                 "n_timestamps": len(common_idx),
                 "n_regional_factors": int(k),
                 "total_regional_variance_ratio": float(ev_df["variance_ratio"].sum()),

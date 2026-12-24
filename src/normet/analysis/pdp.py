@@ -153,6 +153,8 @@ def _wm_setup(
     )
     if not vars_eval or df_s.empty:
         return df_s, all_met, [], sp_idx, np.empty((0, 0)), np.empty((0, 0))
+    # The design fills a missing met value with a constant; such rows are no weather to average over.
+    df_s = model._complete_pool(df_s)
     X_cal = model._calendar_basis(pd.DatetimeIndex(df_s.index))
     X_met, X_met_raw = model._build_met_features(df_s, fit_state=False)
     base_lat, _ = model._predict_latent_components(X_cal, X_met, X_met_raw)

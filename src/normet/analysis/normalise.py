@@ -256,19 +256,34 @@ def normalise(
         else _cfg.resample_df
     )
     derived_strata_cols = {"date"} if {"month", "season"} & set(strat_cols) else set()
+    # Nearest-neighbour matching reads its conditioning columns from `df` and from every pool,
+    # whether or not they are covariates or resampled.
+    explicit_knn_cols: list[str] = []
+    if _cfg.conditional_k is not None and _cfg.conditional_cols is not None:
+        explicit_knn_cols = (
+            [_cfg.conditional_cols]
+            if isinstance(_cfg.conditional_cols, str)
+            else [str(c) for c in _cfg.conditional_cols]
+        )
+    knn_cols = (
+        set(_cfg.covariates) | set(explicit_knn_cols) if _cfg.conditional_k is not None else set()
+    )
     resample_key_cols = sorted(
         c
         for c in set(_cfg.variables_resample or key_cols)
         | set(_cfg.conditional_on or {})
         | set(strat_cols)
         | derived_strata_cols
+        | knn_cols
         if c in resample_pool.columns
     )
     pool_key_cols = (
         set(_cfg.covariates)
         | set(_cfg.variables_resample or ())
+        | set(_cfg.conditional_on or {})
         | set(strat_cols)
         | derived_strata_cols
+        | knn_cols
     )
     pool_keys = [
         (str(name), dataframe_hash(pool[sorted(c for c in pool.columns if c in pool_key_cols)]))
@@ -292,13 +307,33 @@ def normalise(
         else None
     )
     cache_key = config_hash(
-        "mc-position-v2",
+        "mc-position-v3",
         _cfg._auto_batch,
         package_version(),
         dependency_versions(),
         *([pool_keys] if pool_keys else []),
         *([list(strat_cols), strata_key] if strat_cols else []),
-        *([("conditional_k", int(_cfg.conditional_k))] if _cfg.conditional_k is not None else []),
+        *(
+            [
+                (
+                    "conditional_k",
+                    int(_cfg.conditional_k),
+                    "random-ties",
+                    list(explicit_knn_cols),
+                    dataframe_hash(
+                        df_dated_key[
+                            [
+                                c
+                                for c in dict.fromkeys(explicit_knn_cols)
+                                if c in df_dated_key.columns
+                            ]
+                        ]
+                    ),
+                )
+            ]
+            if _cfg.conditional_k is not None
+            else []
+        ),
         sorted(_cfg.covariates),
         sorted(_cfg.variables_resample) if _cfg.variables_resample is not None else None,
         _cfg.n_samples,
@@ -380,6 +415,7 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
             conditional_on=_cfg.conditional_on,
             stratify_by=_cfg.stratify_by,
             conditional_cols=_cfg.conditional_cols,
+            replace=_cfg.replace,
             verbose=_cfg.verbose,
         )
     )
@@ -464,10 +500,8 @@ def _normalise_uncached(df: pd.DataFrame, model: object, _cfg: NormaliseConfig) 
 
     # 1. Single-pass identity when nothing is resampled.
     if not variables_resample:
-        preds, obs_raw = (
-            ml_predict(model, df, num_threads=n_cores_eff),
-            df["value"].to_numpy(dtype=float),
-        )
+        preds = ml_predict(model, df, num_threads=n_cores_eff)
+        obs_raw: np.ndarray = df["value"].to_numpy(dtype=float)
         dates_one = df["date"].to_numpy()
         by_date_kw = {"log_scale": bool(_cfg.log_transform), "geometric": is_log_geom}
         observed = _by_date(obs_raw, dates_one, **by_date_kw).rename("observed").to_frame()

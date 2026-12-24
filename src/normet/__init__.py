@@ -421,9 +421,12 @@ __all__ = ["__version__", *_PRIMARY_EXPORTS]
 def __getattr__(name: str) -> _Any:
     val: _Any
     if name == "__version__":
-        from importlib.metadata import version
+        from importlib.metadata import PackageNotFoundError, version
 
-        val = version("normet")
+        try:
+            val = version("normet")
+        except PackageNotFoundError:  # running from a source tree
+            val = "0.0.0+unknown"
         globals()["__version__"] = val
         return val
     if name == "_HAS_IO":

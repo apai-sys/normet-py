@@ -313,8 +313,10 @@ class LatentJEPA:
         )
 
     def anomaly_scores(self, df: pd.DataFrame) -> pd.Series:
-        """Return per-timestamp whitened AC-JEPA innovation z-scores aligned to ``df.index``."""
-        df_s = _ensure_datetime_frame(df)
+        """Return per-timestamp whitened AC-JEPA innovation z-scores aligned to ``df``'s rows."""
+        stamps = df.index if isinstance(df.index, pd.DatetimeIndex) else pd.to_datetime(df["date"])
+        order = np.argsort(pd.DatetimeIndex(stamps).to_numpy(), kind="stable")
+        df_s = _ensure_datetime_frame(df.iloc[order])
         res = self.predict_latents(df_s)
         raw_norms = _mahalanobis_norms(res.latent_residuals.to_numpy(dtype=float), self._prec)
         if len(raw_norms) > 0:
@@ -330,11 +332,9 @@ class LatentJEPA:
             .bfill()
             .fillna(0.0)
         )
-        return (
-            pd.Series(ser.to_numpy(dtype=float), index=df.index, name="jepa_anomaly_score")
-            if not isinstance(df.index, pd.DatetimeIndex)
-            else ser.reindex(df.index)
-        )
+        out = np.empty(len(df), dtype=float)
+        out[order] = ser.to_numpy(dtype=float)
+        return pd.Series(out, index=df.index, name="jepa_anomaly_score")
 
     def deweathered_state_summary(self, df: pd.DataFrame) -> np.ndarray:
         """Project out estimated meteorological action effects from patch embeddings."""
@@ -384,15 +384,11 @@ def detect_jepa_events(
     **kwargs: Any,
 ) -> pd.DataFrame:
     """Detect consecutive deweathered anomaly episodes from AC-JEPA innovations."""
-    score = jepa_anomaly_scores(df, target_cols, met_cols, jepa=jepa, **kwargs)
+    df_s = _ensure_datetime_frame(df)  # episodes are runs of consecutive times
+    score = jepa_anomaly_scores(df_s, target_cols, met_cols, jepa=jepa, **kwargs)
     arr = score.to_numpy(dtype=float)
-    idx = (
-        score.index
-        if isinstance(score.index, pd.DatetimeIndex)
-        else pd.to_datetime(_ensure_datetime_frame(df).index)
-    )
     events = _intervals_from_mask(
-        pd.DatetimeIndex(idx), (arr > float(threshold)) & np.isfinite(arr), arr
+        pd.DatetimeIndex(score.index), (arr > float(threshold)) & np.isfinite(arr), arr
     )
     return events if events.empty else events[events["n"] >= int(min_length)].reset_index(drop=True)
 

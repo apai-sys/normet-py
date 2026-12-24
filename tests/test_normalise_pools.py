@@ -345,3 +345,88 @@ def test_log_transform_aggregate_false_wide_table_inverts():
     assert set(seed_cols) == {c for c in log.columns if c != "observed"}
     for c in seed_cols:
         assert np.allclose(np.expm1(lin[c]), log[c])
+
+
+def _gap_frames() -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
+    rng = np.random.default_rng(0)
+    n = 600
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2021-01-01", periods=n, freq="h"),
+            "ws": rng.gamma(4.0, 1.2, n),
+            "hour": np.arange(n) % 24,
+        }
+    )
+    df["value"] = 60.0 - 5.0 * df["ws"] + rng.normal(0.0, 0.5, n)
+    pool = df[["date", "ws"]].copy()
+    lacking = rng.random(n) < 0.4
+    pool.loc[lacking, "ws"] = np.nan
+    return df, pool, lacking
+
+
+def _gap_model(df: pd.DataFrame) -> object:
+    pytest.importorskip("lightgbm")
+    from normet.backends.lgb_backend import train_lgb
+
+    return train_lgb(
+        df,
+        target="value",
+        covariates=["ws", "hour"],
+        model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 40, "early_stopping_rounds": 8},
+        seed=0,
+        n_cores=1,
+        native_nan=True,
+    )
+
+
+@pytest.mark.parametrize("own_pool", [False, True])
+@pytest.mark.parametrize("extra", [{}, {"method": "mc"}, {"stratify_by": "month"}])
+def test_pool_rows_with_gaps_the_model_never_met_are_not_drawn(own_pool: bool, extra: dict) -> None:
+    df, pool, lacking = _gap_frames()
+    model = _gap_model(df)
+    kw = dict(covariates=["ws", "hour"], variables_resample=["ws"], n_samples=40, n_cores=1)
+
+    def run(p: pd.DataFrame) -> np.ndarray:
+        if own_pool:
+            where: dict = {"resample_pools": {"met": p}}
+        else:
+            where = {"resample_df": p}
+        return normalise(df, model, **where, **kw, **extra)["normalised"].to_numpy()
+
+    np.testing.assert_allclose(run(pool), run(pool.loc[~lacking]), rtol=1e-12)
+
+
+def test_gaps_that_the_record_shares_stay_in_the_pool() -> None:
+    from normet.analysis._resampling import _drop_unseen_gaps
+
+    df, pool, lacking = _gap_frames()
+    gappy = df.copy()
+    gappy.loc[3, "ws"] = np.nan
+    assert _drop_unseen_gaps(pool, ["ws"], gappy, replace=True, label="p") is pool
+    assert len(_drop_unseen_gaps(pool, ["ws"], df, replace=True, label="p")) == (~lacking).sum()
+    with pytest.warns(UserWarning, match="replace=False"):
+        assert _drop_unseen_gaps(pool, ["ws"], df, replace=False, label="p") is pool
+    with pytest.raises(DataError, match="no row"):
+        _drop_unseen_gaps(pool.assign(ws=np.nan), ["ws"], df, replace=True, label="p")
+
+
+@pytest.mark.parametrize("fn", ["decom_met", "decom_emi"])
+def test_decompose_leaves_out_pool_rows_with_gaps_the_model_never_met(fn: str) -> None:
+    import normet.analysis.decomposition as dec
+
+    df, pool, lacking = _gap_frames()
+    pool["hour"] = df["hour"]
+    model = _gap_model(df)
+
+    def run(p: pd.DataFrame) -> pd.DataFrame:
+        return getattr(dec, fn)(
+            df,
+            model=model,
+            target="value",
+            covariates=["ws", "hour"],
+            resample_df=p,
+            n_samples=40,
+            n_cores=1,
+        )
+
+    pd.testing.assert_frame_equal(run(pool), run(pool.loc[~lacking]))

@@ -154,6 +154,39 @@ def _extract_strata(frame: pd.DataFrame, strat_cols: tuple[str, ...], *, label: 
     )
 
 
+def _drop_unseen_gaps(
+    pool: pd.DataFrame, cols: Sequence[str], df: pd.DataFrame, *, replace: bool, label: str
+) -> pd.DataFrame:
+    """Drop pool rows that lack a drawn variable which ``df`` always has.
+
+    A model fitted to a complete (or imputed) variable never learnt what a missing one
+    means: a tree sends it down a default branch, which is not the effect of any weather.
+    Where ``df`` has gaps of its own the model has met them, and the rows stay.
+    """
+    complete = [c for c in cols if c in pool.columns and c in df.columns and not df[c].isna().any()]
+    lacking = pool[complete].isna().any(axis=1).to_numpy(dtype=bool)
+    n_lacking = int(lacking.sum())
+    if n_lacking == 0:
+        return pool
+    if n_lacking == len(pool):
+        raise DataError(f"no row of {label} has all of the resampled variables {complete}.")
+    if not replace and len(pool) - n_lacking < len(df) <= len(pool):
+        warnings.warn(
+            f"{n_lacking} of {len(pool)} rows of {label} lack weather that `df` always has, and "
+            "`replace=False` needs them; use replace=True to leave them out.",
+            UserWarning,
+            stacklevel=4,
+        )
+        return pool
+    log.warning(
+        "%d of %d rows of %s lack a resampled variable and are not drawn.",
+        n_lacking,
+        len(pool),
+        label,
+    )
+    return pool.loc[~lacking]
+
+
 def _prepare_resample_context(
     df: pd.DataFrame,
     covariates: list[str],
@@ -164,6 +197,7 @@ def _prepare_resample_context(
     conditional_on: Mapping[str, Any] | None,
     stratify_by: str | Sequence[str] | None,
     conditional_cols: str | Sequence[str] | None = None,
+    replace: bool = True,
     verbose: bool = False,
 ) -> tuple[
     pd.DataFrame,
@@ -231,13 +265,25 @@ def _prepare_resample_context(
     base_cols = draws[0][1] if draws and draws[0][0] == 0 else []
     if missing := [c for c in base_cols if c not in res_df.columns]:
         raise DataError(f"`resample_df` is missing columns required for resampling: {missing}")
+    names = {zlib.crc32(str(k).encode("utf-8")) or 1: k for k in (resample_pools or {})}
+    kept: dict[Any, pd.DataFrame] = {}
+    for i, (stream, cols, pool) in enumerate(draws):
+        if stream == 0 and resample_df is None:
+            continue  # the record itself
+        label = f"resample_pools[{names[stream]!r}]" if stream else "`resample_df`"
+        pool = _drop_unseen_gaps(pool, cols, df_checked, replace=replace, label=label)
+        draws[i] = (stream, cols, pool)
+        if stream:
+            kept[names[stream]] = pool
+        else:
+            res_df = base_strata_source = pool
     pool_strata_map: dict[int, np.ndarray] = {}
     if strat_cols:
         pool_strata_map[0] = _extract_strata(base_strata_source, strat_cols, label="resample_df")
         for name, pool in (resample_pools or {}).items():
             if isinstance(pool, pd.DataFrame):
                 pool_strata_map[zlib.crc32(str(name).encode("utf-8")) or 1] = _extract_strata(
-                    pool, strat_cols, label=f"resample_pools[{name!r}]"
+                    kept.get(name, pool), strat_cols, label=f"resample_pools[{name!r}]"
                 )
     return df_dated, df_checked, res_df, vars_res, strat_cols, df_strata, pool_strata_map, draws
 
@@ -487,6 +533,26 @@ def _standardize_for_knn(
     )
 
 
+def _spread_knn_ties(z_df: np.ndarray, z_pool: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Make equidistant pool rows equally likely to be a query's neighbours.
+
+    Matching on a discrete column (hour, month, weekday) leaves far more than ``k`` pool rows at
+    the same distance. An index-ordered search then returns the first ``k`` of them for every
+    query, which in a time-sorted pool is the start of the record. Two extra coordinates place
+    each row at a random point of a circle too small to reorder distinct distances, so each query
+    takes its tied neighbours from its own arc. A pool without repeated rows is left as it is.
+    """
+    if len(z_pool) == 0 or len(np.unique(z_pool, axis=0)) == len(z_pool):
+        return z_df, z_pool
+    rng = np.random.default_rng(0)
+
+    def _with_circle(z: np.ndarray) -> np.ndarray:
+        angle = rng.uniform(0.0, 2.0 * np.pi, size=len(z))
+        return np.column_stack([z, 1e-6 * np.cos(angle), 1e-6 * np.sin(angle)])
+
+    return _with_circle(z_df), _with_circle(z_pool)
+
+
 def _build_knn_indices(
     df: pd.DataFrame,
     pool: pd.DataFrame,
@@ -513,7 +579,7 @@ def _build_knn_indices(
     valid_pool_idx = (
         np.flatnonzero(pool_valid) if np.any(pool_valid) else np.arange(n_pool, dtype=np.int64)
     )
-    z_df, z_pool = _standardize_for_knn(df, pool, cols)
+    z_df, z_pool = _spread_knn_ties(*_standardize_for_knn(df, pool, cols))
 
     if df_strata is not None and pool_strata is not None:
         width = min(k_target, len(valid_pool_idx))

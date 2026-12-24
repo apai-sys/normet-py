@@ -23,6 +23,8 @@
 ## 2. Empirical Boundaries (Measured on Real Data & `amazon/chronos-3-small`)
 
 ### A. Real 2025 UK AURN Operational NWP Vintage Replay (PR 2 + PR 5)
+> **Needs re-running.** These figures predate a correction to `fetch_openmeteo_vintage_forecasts`, which dated each `previous_day1` value to 00:00 UTC of the day before instead of 24 h before its valid hour. Models that use forecast weather saw values up to 17 h before they existed, so treat their scores below as optimistic. `persistence` uses no weather and is unaffected. A 24 h window now needs `lead_days=(1, 2)`.
+
 Evaluated across 3 diverse UK AURN stations (`MY1` London Marylebone Road Urban Traffic, `KC1` London N. Kensington Urban Background, `BRS8` Bristol St Paul's Urban Background; Jan–May 2025; next-day daily max $\text{NO}_2$, `stride=48 h`) using real **ECMWF IFS025 operational forecasts** fetched via `nm.fetch_openmeteo_vintage_forecasts(..., lead_days=(1,), model="ecmwf_ifs025", availability_lag_hours=6.0)` (`weather_source="operational_forecast"`, Chronos-3 `context_length=336 h`):
 
 | History Window | `chronos_aggregate` (RMSE / MAE / Brier > 40) | `hourly_proxy` (RMSE / MAE) | `tree_direct_aggregate` LightGBM (RMSE / MAE / Brier > 40) | `persistence` (RMSE / MAE) |
