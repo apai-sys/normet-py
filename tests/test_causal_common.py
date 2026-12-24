@@ -68,16 +68,3 @@ def test_solve_simplex_weights_recovers_convex_combo():
     assert abs(float(w.sum()) - 1.0) < 1e-6
     assert (w >= -1e-9).all()
     assert np.allclose(w, true_w, atol=5e-3)
-
-
-def test_solve_simplex_weights_allow_negative():
-    rng = np.random.default_rng(1)
-    X = rng.normal(size=(40, 3))
-    true_w = np.array([1.5, -0.8, 0.3])  # sums to 1 but leaves the simplex
-    y = X @ true_w
-    w = solve_simplex_weights(X, y, allow_negative=True)
-    assert abs(float(w.sum()) - 1.0) < 1e-6
-    assert np.allclose(w, true_w, atol=1e-2)
-    # The simplex-constrained solver cannot reproduce a negative weight.
-    w_simplex = solve_simplex_weights(X, y, allow_negative=False)
-    assert (w_simplex >= -1e-9).all()

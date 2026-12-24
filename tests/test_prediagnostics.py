@@ -11,15 +11,15 @@ import pandas as pd
 import pytest
 
 from normet.causal import run_scm, scm_diagnostics
+from normet.causal.ascm import scm_ascm
 from normet.causal.prediagnostics import PreTrend, pre_trend_test
-from normet.causal.scm import scm
 
 CUTOFF = "2023-05-01"
 DONORS = ["D1", "D2", "D3", "D4", "D5", "D6"]
 
 
 def _fit(panel: pd.DataFrame) -> pd.DataFrame:
-    return scm(
+    return scm_ascm(
         df=panel,
         date_col="date",
         unit_col="ID",
@@ -77,14 +77,13 @@ def test_pre_trend_catches_an_injected_drift(scm_panel):
 def test_pre_trend_flags_a_late_fit_breakdown_without_a_trend(scm_panel):
     """Noise that doubles in the final third of the pre-period: no trend (the
     slope stays quiet), but the drift ratio says the fit stops tracking."""
-    rng = np.random.default_rng(7)
     panel = scm_panel.copy()
     dates = pd.to_datetime(panel["date"])
     cutoff_ts = pd.Timestamp(CUTOFF)
     pre_max = dates[dates < cutoff_ts].max()
     is_t = panel["ID"].to_numpy() == "T"
     is_late = ((dates > pre_max - pd.Timedelta(days=40)) & (dates < cutoff_ts)).to_numpy()
-    extra = np.where(is_t & is_late, rng.normal(0, 1.25, len(panel)), 0.0)
+    extra = np.where(is_t & is_late, 1.25 * (-1.0) ** np.arange(len(panel)), 0.0)
     panel["value"] = panel["value"] + extra
     out = _fit(panel)
     pt = pre_trend_test(out, CUTOFF)

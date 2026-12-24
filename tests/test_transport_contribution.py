@@ -261,8 +261,8 @@ def test_constant_sum_footprints_flag_unidentifiable_and_warn() -> None:
 
 
 def test_spillover_slope_change_rank_deficiency_scale_invariance_and_donor_cleaning() -> None:
+    from normet.causal.ascm import scm_ascm
     from normet.causal.run_scm import run_scm
-    from normet.causal.scm import scm
 
     n = 120
     idx = pd.date_range("2022-01-01", periods=n, freq="D")
@@ -284,7 +284,9 @@ def test_spillover_slope_change_rank_deficiency_scale_invariance_and_donor_clean
             treated_unit="T",
             cutoff_date=idx[n // 2],
             spillover_exposure="expo",
-            scm_backend="scm",
+            scm_backend="ascm",
+            # De-meaned, the donors share one pre-period path and only the level tells them apart.
+            scm_kwargs={"demean": False},
         )
     assert res_prop.gamma == 0.0
     assert abs(res_prop.att_debiased) < 1e-3
@@ -360,11 +362,11 @@ def test_spillover_slope_change_rank_deficiency_scale_invariance_and_donor_clean
         hull_panel,
         **kw_hull,
         spillover_exposure="expo",
-        scm_backend="scm",
-        scm_kwargs={"alphas": [1.0]},
+        scm_backend="ascm",
+        scm_kwargs={"ridge_lambda": 1.0},
     )
-    ref_clean = scm(
-        hull_panel.assign(value=hull_panel["value"] - hull_panel["s"]), **kw_hull, alphas=[1.0]
+    ref_clean = scm_ascm(
+        hull_panel.assign(value=hull_panel["value"] - hull_panel["s"]), **kw_hull, ridge_lambda=1.0
     )["synthetic"]
     assert fit_hull.gamma == pytest.approx(-3.0, abs=1e-9)
     assert fit_hull.att_naive > 10.0

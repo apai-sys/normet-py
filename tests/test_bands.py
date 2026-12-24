@@ -25,7 +25,7 @@ def _common(**kw):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        scm_backend="scm",
+        scm_backend="ascm",
         **kw,
     )
 
@@ -276,8 +276,7 @@ def test_bootstrap_bands_add_the_out_of_sample_half_width(scm_panel):
 
 
 def _overfit_panel() -> tuple[pd.DataFrame, str]:
-    # A factor panel on which MC-NNM's CV lambda lets the low-rank term, and mlscm's
-    # learner, pass close to the treated unit's observed pre-period cells.
+    # A factor panel on which MC-NNM's CV lambda lets the low-rank term pass close to the treated unit's observed pre-period cells.
     rng = np.random.default_rng(6)
     T, J = 320, 12
     t = np.arange(T)
@@ -342,63 +341,6 @@ def test_mcnnm_bands_take_the_out_of_sample_term_from_the_holdout():
     in_sample = _out_of_sample_error(eff, pre_rows, 12)
     assert in_sample is not None
     assert out["out_of_sample_sd"] > 1.15 * np.sqrt(in_sample[0])
-
-
-def test_mlscm_pre_holdout_measures_the_post_period_error():
-    pytest.importorskip("flaml.automl")
-    from normet.causal.mlscm import mlscm
-
-    df, cut = _overfit_panel()
-    with pytest.warns(Warning):
-        syn = mlscm(
-            df,
-            date_col="date",
-            unit_col="ID",
-            outcome_col="value",
-            treated_unit="T",
-            donors=[f"D{j}" for j in range(12)],
-            cutoff_date=cut,
-            model_config={"max_iter": 4},
-            pre_holdout=True,
-            base=None,  # the learner alone, which fits the pre period closely
-        )
-    pre = syn.index < pd.Timestamp(cut)
-    rms = lambda v: float(np.sqrt(np.mean(np.square(v))))  # noqa: E731
-    in_sample, held, post = (
-        rms(syn.loc[pre, "effect"]),
-        rms(syn.loc[pre, "effect_holdout"]),
-        rms(syn.loc[~pre, "effect"]),
-    )
-    assert syn.loc[~pre, "effect_holdout"].isna().all()
-    assert syn.loc[pre, "effect_holdout"].notna().all()
-    assert held > 1.5 * in_sample  # the learner fits the pre-period outcomes it trains on
-    # out of sample, as the post period is; a third of the training data is left out
-    # per block, so it errs on the high side
-    assert 0.8 < held / post < 1.5
-
-
-def test_mlscm_bands_take_the_out_of_sample_term_from_the_holdout():
-    pytest.importorskip("flaml.automl")
-    from normet.causal import run_scm
-    from normet.causal.bands import _out_of_sample_error
-
-    df, cut = _overfit_panel()
-    kw = dict(
-        date_col="date",
-        unit_col="ID",
-        outcome_col="value",
-        treated_unit="T",
-        model_config={"max_iter": 4},
-        base=None,  # the learner alone, which fits the pre period closely
-    )
-    out = uncertainty_bands(
-        df, cutoff_date=cut, scm_backend="mlscm", method="jackknife", n_cores=1, **kw
-    )
-    base = run_scm(df=df, cutoff_date=cut, donors=None, scm_backend="mlscm", **kw)
-    eff = base["effect"].to_numpy(dtype=float)
-    in_sample = _out_of_sample_error(eff, np.asarray(base.index < pd.Timestamp(cut)), 12)
-    assert in_sample is not None
-    assert out["out_of_sample_sd"] > 1.5 * np.sqrt(in_sample[0])
 
 
 def test_bands_compute_the_holdout_for_the_base_fit_only(monkeypatch):

@@ -7,10 +7,8 @@
 //! - [`soft_threshold_gram`] / [`mcnnm_core`]: singular-value soft-thresholding
 //!   of a tall-skinny `T x N` panel through its `N x N` Gram matrix
 //!   (`variants._soft_threshold_svd`, `variants._mcnnm_core`).
-//! - [`ridge_loo_augment`]: exact leave-one-out alpha selection and augmented
-//!   ridge predictions for every timestamp at once (`scm._ridge_augment`).
 //! - [`simplex_weights_fista`]: FISTA with adaptive restart on the probability
-//!   simplex (`_common.solve_simplex_weights_fast`).
+//!   simplex (`_common.solve_simplex_weights`).
 
 use rayon::prelude::*;
 
@@ -379,172 +377,6 @@ pub fn mcnnm_core(
     })
 }
 
-/// Outcome of [`ridge_loo_augment`], each indexed by timestamp.
-#[derive(Clone, Debug)]
-pub struct RidgeAugment {
-    pub alpha_sel: Vec<f64>,
-    pub m_treated: Vec<f64>,
-    /// `T x J` row-major.
-    pub m_donors: Vec<f64>,
-}
-
-/// Batched augmented-ridge predictions with exact LOO alpha selection per timestamp.
-///
-/// Port of `normet.causal.scm._ridge_augment` after its SVD: `y` is the
-/// `T x J` donor panel, `u` (`J x r`) and `s` (`r`) come from the SVD of the
-/// donor-centred pre-period design, and `g = (x_treated - x_mean) V` (`r`).
-/// For each timestamp `t` and alpha `a` the LOO score is
-/// `mean_j ((yc_tj - [U diag(d_a) U^T yc_t]_j) / den_aj)^2` with
-/// `d_a = s^2 / (s^2 + a)` and `den_aj = max(1 - 1/J - sum_k U_jk^2 d_ak, eps)`.
-/// The fits for every alpha come from one `(A * rows) x r x J` DGEMM per
-/// block of timestamps.
-pub fn ridge_loo_augment(
-    y: &[f64],
-    t_len: usize,
-    n_donors: usize,
-    u: &[f64],
-    rank: usize,
-    s: &[f64],
-    g: &[f64],
-    alphas: &[f64],
-) -> Result<RidgeAugment, String> {
-    let j_n = n_donors;
-    let n_alpha = alphas.len();
-    if y.len() != t_len * j_n || u.len() != j_n * rank || s.len() != rank || g.len() != rank {
-        return Err("ridge_loo_augment: input shapes do not agree".to_string());
-    }
-    if n_alpha == 0 {
-        return Err("ridge_loo_augment: alphas must be non-empty".to_string());
-    }
-    if j_n == 0 {
-        return Err("ridge_loo_augment: need at least one donor".to_string());
-    }
-    let eps = f64::EPSILON;
-    let s2: Vec<f64> = s.iter().map(|v| v * v).collect();
-    // d[a * r + k] and den[a * J + j].
-    let mut d = vec![0.0f64; n_alpha * rank];
-    let mut den = vec![0.0f64; n_alpha * j_n];
-    let base = 1.0 - 1.0 / (j_n as f64);
-    for (a, &alpha) in alphas.iter().enumerate() {
-        for k in 0..rank {
-            d[a * rank + k] = s2[k] / (s2[k] + alpha);
-        }
-        for j in 0..j_n {
-            let mut lev = 0.0f64;
-            for k in 0..rank {
-                let ujk = u[j * rank + k];
-                lev += ujk * ujk * d[a * rank + k];
-            }
-            den[a * j_n + j] = (base - lev).max(eps);
-        }
-    }
-
-    let mut alpha_sel = vec![0.0f64; t_len];
-    let mut m_treated = vec![0.0f64; t_len];
-    let mut m_donors = vec![0.0f64; t_len * j_n];
-    if t_len == 0 {
-        return Ok(RidgeAugment {
-            alpha_sel,
-            m_treated,
-            m_donors,
-        });
-    }
-    // About 4096 stacked (alpha, t) rows per DGEMM keeps each block's buffers in L2.
-    let block = (4096 / n_alpha).clamp(8, 512);
-    let inv_j = 1.0 / (j_n as f64);
-
-    alpha_sel
-        .par_chunks_mut(block)
-        .zip(m_treated.par_chunks_mut(block))
-        .zip(m_donors.par_chunks_mut(block * j_n))
-        .enumerate()
-        .for_each(|(bi, ((a_out, mt_out), md_out))| {
-            let t0 = bi * block;
-            let rows = a_out.len();
-            let yb = &y[t0 * j_n..(t0 + rows) * j_n];
-            let mut ymean = vec![0.0f64; rows];
-            let mut yc = vec![0.0f64; rows * j_n];
-            for i in 0..rows {
-                let yr = &yb[i * j_n..(i + 1) * j_n];
-                let mu = yr.iter().sum::<f64>() * inv_j;
-                ymean[i] = mu;
-                for j in 0..j_n {
-                    yc[i * j_n + j] = yr[j] - mu;
-                }
-            }
-            // C = Yc U : rows x r  (C^T is numpy's U^T Bc for this block).
-            let mut c = vec![0.0f64; rows * rank];
-            dgemm(false, false, rows, rank, j_n, 1.0, &yc, u, 0.0, &mut c);
-            // E[a, i, k] = C[i, k] d[a, k]; F = E U^T : (A rows) x J.
-            let mut e = vec![0.0f64; n_alpha * rows * rank];
-            for a in 0..n_alpha {
-                let da = &d[a * rank..(a + 1) * rank];
-                for i in 0..rows {
-                    let dst = &mut e[(a * rows + i) * rank..(a * rows + i + 1) * rank];
-                    let src = &c[i * rank..(i + 1) * rank];
-                    for k in 0..rank {
-                        dst[k] = src[k] * da[k];
-                    }
-                }
-            }
-            let mut f = vec![0.0f64; n_alpha * rows * j_n];
-            dgemm(
-                false,
-                true,
-                n_alpha * rows,
-                j_n,
-                rank,
-                1.0,
-                &e,
-                u,
-                0.0,
-                &mut f,
-            );
-
-            for i in 0..rows {
-                let yci = &yc[i * j_n..(i + 1) * j_n];
-                // numpy argmin: first minimum, and the first NaN wins outright.
-                let mut best_a = 0usize;
-                let mut best = f64::INFINITY;
-                for a in 0..n_alpha {
-                    let fi = &f[(a * rows + i) * j_n..(a * rows + i + 1) * j_n];
-                    let dn = &den[a * j_n..(a + 1) * j_n];
-                    let mut acc = 0.0f64;
-                    for j in 0..j_n {
-                        let q = (yci[j] - fi[j]) / dn[j];
-                        acc += q * q;
-                    }
-                    let score = acc * inv_j;
-                    if score.is_nan() {
-                        best_a = a;
-                        break;
-                    }
-                    if a == 0 || score < best {
-                        best = score;
-                        best_a = a;
-                    }
-                }
-                let alpha = alphas[best_a];
-                a_out[i] = alpha;
-                let fi = &f[(best_a * rows + i) * j_n..(best_a * rows + i + 1) * j_n];
-                for j in 0..j_n {
-                    md_out[i * j_n + j] = fi[j] + ymean[i];
-                }
-                let ci = &c[i * rank..(i + 1) * rank];
-                let mut acc = 0.0f64;
-                for k in 0..rank {
-                    acc += g[k] * (s[k] / (s2[k] + alpha)) * ci[k];
-                }
-                mt_out[i] = ymean[i] + acc;
-            }
-        });
-    Ok(RidgeAugment {
-        alpha_sel,
-        m_treated,
-        m_donors,
-    })
-}
-
 /// Euclidean projection onto the probability simplex.
 ///
 /// Same projection as `normet.causal._common.project_simplex` (Duchi et al.
@@ -635,7 +467,7 @@ pub const FISTA_MAX_GRAM_DIM: usize = 1024;
 
 /// FISTA with adaptive restart for `min ||y - X w||^2 + l2 ||w||^2` on the simplex.
 ///
-/// Port of `normet.causal._common.solve_simplex_weights_fast` (`X: n x J`,
+/// Port of `normet.causal._common.solve_simplex_weights` (`X: n x J`,
 /// row-major). The Lipschitz constant comes from the largest eigenvalue of
 /// the smaller Gram matrix, and when `n >= J` the iterations run on
 /// `X^T X` / `X^T y` formed once by DGEMM, as the numpy version does. Errors
@@ -920,57 +752,6 @@ mod tests {
         let mut mask2 = mask.clone();
         mask2[3] = false;
         assert!(mcnnm_core(&bad, &mask2, t, n, 0.1, 10, 1e-6, true, true, 1e-3).is_ok());
-    }
-
-    /// Plain numpy-style reference for `ridge_loo_augment` on a tiny panel.
-    #[test]
-    fn ridge_loo_matches_direct_formula() {
-        let (t, j, r) = (17usize, 5usize, 3usize);
-        let y = stream(21, t * j);
-        // Orthonormal columns: u_k = e_k (r <= J).
-        let mut u = vec![0.0; j * r];
-        for k in 0..r {
-            u[k * r + k] = 1.0;
-        }
-        let s = vec![3.0, 1.5, 0.4];
-        let g = vec![0.2, -0.7, 1.1];
-        let alphas = vec![0.1, 1.0, 10.0];
-        let out = ridge_loo_augment(&y, t, j, &u, r, &s, &g, &alphas).unwrap();
-        for ti in 0..t {
-            let row = &y[ti * j..(ti + 1) * j];
-            let mu = row.iter().sum::<f64>() / j as f64;
-            let yc: Vec<f64> = row.iter().map(|v| v - mu).collect();
-            let c: Vec<f64> = (0..r)
-                .map(|k| (0..j).map(|jj| u[jj * r + k] * yc[jj]).sum())
-                .collect();
-            let mut best = (f64::INFINITY, 0usize);
-            for (ai, &a) in alphas.iter().enumerate() {
-                let d: Vec<f64> = s.iter().map(|sv| sv * sv / (sv * sv + a)).collect();
-                let mut loo = 0.0;
-                for jj in 0..j {
-                    let fit: f64 = (0..r).map(|k| u[jj * r + k] * d[k] * c[k]).sum();
-                    let lev: f64 = (0..r).map(|k| u[jj * r + k].powi(2) * d[k]).sum();
-                    let den = (1.0 - 1.0 / j as f64 - lev).max(f64::EPSILON);
-                    loo += ((yc[jj] - fit) / den).powi(2);
-                }
-                loo /= j as f64;
-                if loo < best.0 {
-                    best = (loo, ai);
-                }
-            }
-            let a = alphas[best.1];
-            assert_eq!(out.alpha_sel[ti], a);
-            let d: Vec<f64> = s.iter().map(|sv| sv * sv / (sv * sv + a)).collect();
-            for jj in 0..j {
-                let fit: f64 = (0..r).map(|k| u[jj * r + k] * d[k] * c[k]).sum::<f64>() + mu;
-                assert!((out.m_donors[ti * j + jj] - fit).abs() < 1e-12);
-            }
-            let mt: f64 = mu
-                + (0..r)
-                    .map(|k| g[k] * s[k] / (s[k] * s[k] + a) * c[k])
-                    .sum::<f64>();
-            assert!((out.m_treated[ti] - mt).abs() < 1e-12);
-        }
     }
 
     #[test]

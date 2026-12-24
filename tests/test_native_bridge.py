@@ -1360,7 +1360,7 @@ def test_the_placebo_refits_each_donor_and_returns_its_band(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-04-01",
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1390,7 +1390,7 @@ def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-09-01",
-            "backend": "scm",
+            "backend": "ascm",
             "place": "time",
             "placebo_every": 14,
             "n_cores": 1,
@@ -1419,7 +1419,7 @@ def test_all_units_fits_every_unit_and_ranks_the_true_one(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-08-01",
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1448,37 +1448,10 @@ def test_the_deweathered_checks_adjust_for_the_pages_weather_columns(bridge):
     assert "covariates" not in bridge._scm_common_kw(params, "ascm")
 
 
-def test_the_mlscm_refits_reuse_the_pages_automl_settings(bridge):
-    """The mlscm backend and budget become build_model's own keywords."""
-    assert bridge._scm_ml_kwargs({}) == {}
-    assert bridge._scm_ml_kwargs({"ml_backend": "lightgbm"}) == {"backend": "lightgbm"}
+def test_the_placebo_opens_the_band(bridge, monkeypatch, tmp_path):
+    """The placebo table carries the pivotal-inversion band.
 
-    budgeted = bridge._scm_ml_kwargs({"ml_backend": "flaml", "ml_budget": 50})
-    assert budgeted["backend"] == "flaml"
-    config = budgeted["model_config"]
-    # Qt's budget row pairs the iteration cap with the estimator and task
-    # build_model expects; the refits must not invent a different search.
-    assert config == {
-        "max_iter": 50,
-        "metric": "r2",
-        "estimator_list": ["lgbm"],
-        "task": "regression",
-    }
-
-    override = bridge._scm_ml_kwargs({"ml_model_config": '{"max_iter": 9}', "ml_budget": 50})
-    assert override["model_config"]["max_iter"] == 9
-    assert override["model_config"]["metric"] == "r2"
-    with pytest.raises(ValueError, match="JSON"):
-        bridge._scm_ml_kwargs({"ml_model_config": "{"})
-
-
-def test_the_placebo_carries_the_automl_settings_and_the_bands(bridge, monkeypatch, tmp_path):
-    """An mlscm placebo refit takes the page's AutoML keys and opens the band.
-
-    The handler imports the engine functions at call time, so patching the
-    module attribute is what an mlscm refit receives. The returned table also
-    carries the pivotal-inversion band; with no surviving placebos it is NaN,
-    which the series encodes as missing values.
+    With no surviving placebos it is NaN, which the series encodes as missing values.
     """
     from normet.causal import placebo as placebo_module
 
@@ -1511,14 +1484,10 @@ def test_the_placebo_carries_the_automl_settings_and_the_bands(bridge, monkeypat
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2024-01-02",
-            "backend": "mlscm",
-            "ml_backend": "lightgbm",
-            "ml_budget": 25,
+            "backend": "sdid",
         }
     )
-    assert seen["scm_backend"] == "mlscm"
-    assert seen["backend"] == "lightgbm"
-    assert seen["model_config"]["max_iter"] == 25
+    assert seen["scm_backend"] == "sdid"
     columns = reply["series"]["columns"]
     assert "lower" in columns and "upper" in columns
     assert columns["lower"] == [None, None]
@@ -1551,7 +1520,7 @@ def test_the_time_placebo_sends_its_minimum_pre_period(bridge, monkeypatch, tmp_
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2024-01-02",
-            "backend": "scm",
+            "backend": "ascm",
             "place": "time",
             "placebo_every": 7,
             "min_pre_period": 45,
@@ -1612,7 +1581,7 @@ def test_the_conformal_interval_can_refit_at_each_null(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-08-01",
-            "backend": "scm",
+            "backend": "ascm",
             "refit": True,
             "n_perm": 50,
         }
@@ -1896,7 +1865,7 @@ def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
             "treated": "A",
             "cutoff": "2023-08-01",
             "donors": ["B", "C", "D"],
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1918,7 +1887,7 @@ def test_the_uncertainty_bands_come_from_donor_refits(bridge, tmp_path):
             "treated": "A",
             "cutoff": "2023-08-01",
             "donors": ["B", "C", "D"],
-            "backend": "scm",
+            "backend": "ascm",
             "method": "jackknife",
             "n_cores": 1,
         }

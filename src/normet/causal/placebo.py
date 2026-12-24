@@ -82,9 +82,8 @@ def placebo_in_space(
     cutoff_str = _format_cutoff_timestamp(cutoff_ts)
     post_agg = _coerce_post_agg(post_agg, log)
     log.info(
-        "Placebo-in-space: scm_backend=%s | backend=%s | treated=%s | cutoff=%s",
+        "Placebo-in-space: scm_backend=%s | treated=%s | cutoff=%s",
         scm_backend,
-        kwargs.get("backend") if scm_backend == "mlscm" else None,
         treated_unit,
         cutoff_date,
     )

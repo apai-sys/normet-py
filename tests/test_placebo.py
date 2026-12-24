@@ -23,7 +23,7 @@ def test_placebo_in_space_structure_and_significance(scm_panel):
         outcome_col="value",
         treated_unit="T",
         cutoff_date=CUTOFF,
-        scm_backend="scm",
+        scm_backend="ascm",
         n_cores=1,
     )
 
@@ -61,7 +61,7 @@ def test_placebo_in_space_post_agg_sum_matches_mean_ranking(scm_panel):
         outcome_col="value",
         treated_unit="T",
         cutoff_date=CUTOFF,
-        scm_backend="scm",
+        scm_backend="ascm",
         post_agg="sum",
         n_cores=1,
     )
@@ -78,7 +78,7 @@ def test_placebo_in_time_structure(scm_panel):
         outcome_col="value",
         treated_unit="T",
         cutoff_date=CUTOFF,
-        scm_backend="scm",
+        scm_backend="ascm",
         min_pre_period=30,
         placebo_every=7,
         n_cores=1,
@@ -122,7 +122,7 @@ def test_placebo_in_time_rejects_bad_dates(scm_panel):
             outcome_col="value",
             treated_unit="T",
             cutoff_date=CUTOFF,
-            scm_backend="scm",
+            scm_backend="ascm",
             n_cores=1,
         )
     except ValueError as e:
@@ -223,7 +223,7 @@ def test_failed_placebo_cutoffs_are_reported(scm_panel, monkeypatch, caplog):
             outcome_col="value",
             treated_unit="T",
             cutoff_date=CUTOFF,
-            scm_backend="scm",
+            scm_backend="ascm",
             n_cores=1,
         )
     assert len(out["placebo_stats"]) == len(calls) - 2

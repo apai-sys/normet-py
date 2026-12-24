@@ -9,7 +9,6 @@ from normet.causal import (
     placebo_in_space,
     rmspe_ratio_test,
     run_scm,
-    scm,
 )
 
 
@@ -22,7 +21,7 @@ def test_conformal_effect_interval_recovers_shock(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=["D1", "D2", "D3", "D4", "D5", "D6"],
-        scm_backend="scm",
+        scm_backend="ascm",
     )
     ci = conformal_effect_interval(out, cutoff_date="2023-05-01", n_perm=400, ci_level=0.95)
     # Observed shock is +10; the CI should bracket something near it.
@@ -62,7 +61,7 @@ def test_rmspe_ratio_with_placebos(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=["D1", "D2", "D3", "D4", "D5", "D6"],
-        scm_backend="scm",
+        scm_backend="ascm",
     )
     out = rmspe_ratio_test(pl, cutoff_date="2023-05-01")
     assert "treated_ratio" in out and "placebo_ratios" in out

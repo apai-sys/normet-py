@@ -1097,7 +1097,7 @@ def test_scm_fit_verdict_reads_the_pre_fit_only_when_a_shuffled_series_cannot_ma
     assert level == "warn"
     assert "Good" not in text and "Placebo in space" in text and "-18.14" in text
     assert fit_verdict(near_perfect, shuffled_r2=0.1)[0] == "ok"
-    assert fit_verdict(near_perfect)[0] == "ok"  # mlscm / bayesian: no baseline
+    assert fit_verdict(near_perfect)[0] == "ok"  # bayesian: no baseline
     assert fit_verdict({"pre_r2": 0.6, "att": -9.5}, shuffled_r2=0.2)[0] == "warn"
     assert fit_verdict({"pre_r2": -0.2, "att": -20.7}, shuffled_r2=-0.2)[0] == "error"
 
@@ -1534,13 +1534,13 @@ def test_scm_studio_enables_the_deweathering_covariates(qapp):
     win = MainWindow()
     try:
         assert "deweathered" in BACKEND_TIPS
-        assert "mlscm" not in BACKEND_TIPS and "robust" not in BACKEND_TIPS
+        assert "robust" not in BACKEND_TIPS
         win.open_scm_example()
         studio = win._scm_window
         try:
             names = [studio.backend_combo.itemText(i) for i in range(studio.backend_combo.count())]
             assert names[0] == "ascm"
-            assert "mlscm" not in names and "robust" not in names
+            assert "robust" not in names
             studio.backend_combo.setCurrentText("ascm")
             studio._backend_changed("ascm")
             assert not studio.scm_covariates.isEnabled()

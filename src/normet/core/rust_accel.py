@@ -12,8 +12,7 @@ Provides a single unified entry point for all Safe-Rust kernels built from
   exact Euclidean kNN, and 1D RTS Kalman smoothing;
 - Synthetic-control kernels whose dense products run on Apple Accelerate (the AMX
   matrix coprocessor on Apple Silicon; ``matrixmultiply`` elsewhere): the MC-NNM
-  Soft-Impute loop (``mcnnm_core``), augmented-ridge LOO selection
-  (``ridge_loo_augment``) and FISTA simplex weights (``simplex_weights_fista``);
+  Soft-Impute loop (``mcnnm_core``) and FISTA simplex weights (``simplex_weights_fista``);
 - Batched (non-negative) ridge solves for the footprint inversions' CV,
   bootstrap and rolling windows (``ridge_batch``), and conformal inference's
   circular-shift / permutation statistics (``perm_stats``);
@@ -898,26 +897,6 @@ def blas_backend() -> str | None:
     """Matrix-multiply backend of the compiled extension, or ``None`` without one."""
     fn = _kernel("blas_backend")
     return str(fn()) if fn is not None else None
-
-
-def rust_ridge_loo_augment(
-    Y: np.ndarray, U: np.ndarray, s: np.ndarray, g: np.ndarray, alphas: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Augmented-ridge LOO selection for every timestamp, or ``None`` to use numpy."""
-    fn = _kernel("ridge_loo_augment")
-    if fn is None:
-        return None
-    try:
-        a_sel, m_treated, m_donors = fn(
-            np.ascontiguousarray(Y, dtype=np.float64),
-            np.ascontiguousarray(U, dtype=np.float64),
-            np.ascontiguousarray(s, dtype=np.float64),
-            np.ascontiguousarray(g, dtype=np.float64),
-            np.ascontiguousarray(alphas, dtype=np.float64),
-        )
-    except ValueError:
-        return None
-    return np.asarray(a_sel), np.asarray(m_treated), np.asarray(m_donors)
 
 
 def rust_mcnnm_core(

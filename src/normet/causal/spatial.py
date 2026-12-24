@@ -317,7 +317,6 @@ def donut_hole_sensitivity(
 ) -> pd.DataFrame:
     """Assess ATT sensitivity across spatial donut-hole exclusion radii and optional trajectory screening."""
     from .diagnostics import scm_diagnostics
-    from .run_scm import run_scm
 
     all_units = sorted(pd.unique(df[unit_col]))
     base_donors = [u for u in (donors if donors is not None else all_units) if u != treated_unit]
@@ -326,7 +325,7 @@ def donut_hole_sensitivity(
 
     backend_eff = (scm_backend or "ascm").lower()
     fit_fn = _resolve_std_backend(backend_eff)
-    if fit_fn is None and backend_eff != "mlscm":
+    if fit_fn is None:
         raise ValueError(f"Unsupported scm_backend: {scm_backend}")
 
     specs: list[tuple[str, float | None, bool]] = []
@@ -398,7 +397,7 @@ def donut_hole_sensitivity(
             "donors": kept,
             **scm_kwargs,
         }
-        fit_res = fit_fn(**common) if fit_fn is not None else run_scm(scm_backend="mlscm", **common)
+        fit_res = fit_fn(**common)
         diag = scm_diagnostics(fit_res, cutoff_date)
         fits[spec_name] = fit_res
         row.update(

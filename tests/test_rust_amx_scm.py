@@ -87,28 +87,6 @@ def test_soft_threshold_gram_matches_lapack(shape, rel_lam):
     assert rank == int(np.sum(np.linalg.svd(M, compute_uv=False) > lam))
 
 
-def test_ridge_augment_matches_numpy(numpy_only):
-    from normet.causal.scm import _ridge_augment
-
-    rng = np.random.default_rng(5)
-    J, n_pre, T = 14, 600, 1500
-    Xd = rng.normal(size=(J, n_pre)).cumsum(axis=1) * 0.1
-    Xt = Xd.mean(axis=0, keepdims=True) + rng.normal(size=(1, n_pre)) * 0.1
-    Y = rng.normal(size=(T, J)) + np.linspace(0, 3, J)
-    alphas = np.arange(1, 101) / 10.0
-
-    a_rs, mt_rs, md_rs = _ridge_augment(Xd, Xt, Y, alphas)
-    with numpy_only:
-        a_np, mt_np, md_np = _ridge_augment(Xd, Xt, Y, alphas)
-
-    same = a_rs == a_np
-    # Different summation orders may break an exact LOO tie the other way.
-    assert same.mean() >= 0.999
-    np.testing.assert_allclose(mt_rs[same], mt_np[same], rtol=1e-10, atol=1e-10)
-    np.testing.assert_allclose(md_rs[same], md_np[same], rtol=1e-10, atol=1e-10)
-    assert md_rs.shape == (T, J) and mt_rs.shape == (T,)
-
-
 @pytest.mark.parametrize(
     "unit_fe,time_fe", [(True, True), (True, False), (False, True), (False, False)]
 )
@@ -151,14 +129,14 @@ def test_mcnnm_core_declines_below_accuracy_floor():
 
 @pytest.mark.parametrize("n,J,l2", [(900, 12, 0.0), (900, 12, 25.0), (12, 900, 1e-6)])
 def test_simplex_weights_match_numpy(numpy_only, n, J, l2):
-    from normet.causal._common import solve_simplex_weights_fast
+    from normet.causal._common import solve_simplex_weights
 
     rng = np.random.default_rng(n + J)
     X = rng.normal(size=(n, J))
     y = X @ rng.dirichlet(np.ones(J)) + rng.normal(0, 0.1, n)
-    w_rs = solve_simplex_weights_fast(X, y, l2_penalty=l2)
+    w_rs = solve_simplex_weights(X, y, l2_penalty=l2)
     with numpy_only:
-        w_np = solve_simplex_weights_fast(X, y, l2_penalty=l2)
+        w_np = solve_simplex_weights(X, y, l2_penalty=l2)
     assert w_rs.sum() == pytest.approx(1.0, abs=1e-12) and (w_rs >= 0).all()
 
     def obj(w):
@@ -170,15 +148,15 @@ def test_simplex_weights_match_numpy(numpy_only, n, J, l2):
 
 
 def test_simplex_weights_fall_back_on_bad_input():
-    from normet.causal._common import solve_simplex_weights_fast
+    from normet.causal._common import solve_simplex_weights
 
     X = np.ones((5, 3))
     X[0, 0] = np.nan
     with pytest.raises(np.linalg.LinAlgError):
-        solve_simplex_weights_fast(X, np.ones(5))
+        solve_simplex_weights(X, np.ones(5))
 
 
-@pytest.mark.parametrize("backend", ["scm", "mcnnm", "sdid", "ascm"])
+@pytest.mark.parametrize("backend", ["mcnnm", "sdid", "ascm"])
 def test_backends_match_numpy_end_to_end(numpy_only, backend):
     from normet.causal import run_scm
 

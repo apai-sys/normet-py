@@ -13,7 +13,7 @@ import pandas as pd
 
 from normet import bearing, donor_spatial_summary, haversine, screen_donors, spatial_summary
 from normet.causal import scm_diagnostics
-from normet.causal.scm import scm
+from normet.causal.ascm import scm_ascm
 
 # A degree of meridian and, at 51.5 degrees north, a degree of parallel, on
 # the R = 6371 km sphere the primitives use.
@@ -266,7 +266,7 @@ def _fit_with_coordinates() -> tuple[dict, pd.DataFrame]:
             v = 10.0 + 0.1 * i + (10.0 if (unit == "T" and date >= pd.Timestamp(CUTOFF)) else 0.0)
             rows.append({"date": date, "ID": unit, "value": v, "lat": lat, "lon": lon})
     panel = pd.DataFrame(rows)
-    result = scm(
+    result = scm_ascm(
         df=panel,
         date_col="date",
         unit_col="ID",

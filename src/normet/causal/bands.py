@@ -261,9 +261,9 @@ def _out_of_sample_error(
 
 
 # Backends that fit a treated unit with a gap in its record, so a refit without one of
-# its pre-period blocks predicts that block. mcnnm and mlscm hold out natively.
-_NATIVE_HOLDOUT = frozenset({"mcnnm", "mlscm"})
-_REFIT_HOLDOUT = frozenset({"scm", "ascm", "sdid", "abadie", "did", "robust"})
+# its pre-period blocks predicts that block. mcnnm holds out natively.
+_NATIVE_HOLDOUT = frozenset({"mcnnm"})
+_REFIT_HOLDOUT = frozenset({"ascm", "sdid", "did", "robust"})
 
 
 def _refit_held_out_effects(
@@ -341,26 +341,23 @@ def uncertainty_bands(
     The test panels are null panels with AR(1) noise (phi = 0.7), persistent
     common factors and 20 donors, 100 per backend. On them the 95 %
     pointwise bands covered 0.95-0.97 of the post-cutoff points for
-    ``scm``, ``ascm`` and ``sdid``, by jackknife and by bootstrap. Without the
+    ``ascm`` and ``sdid``, by jackknife and by bootstrap. Without the
     out-of-sample term they covered 0.42-0.61: a measure of the sensitivity
     to the donor pool, not of the effect's uncertainty. ``out_of_sample=False`` gives that former
     band.
 
-    ``mcnnm`` and ``mlscm`` fit the treated unit's observed pre-period outcomes:
-    MC-NNM through its low-rank term, ``mlscm`` through a learner trained on
-    what its linear base leaves. Their in-sample residuals had an RMSE of 0.71
-    and 0.63 against 1.12 and 1.16 after the cutoff, and no degrees-of-freedom
-    count repairs that.
-    For these two the out-of-sample term is therefore taken from held-out
-    pre-period effects (``pre_holdout=True``). Each block of the pre period,
-    as long as the post period, is predicted with that block hidden. Those
-    errors are out of sample as the post period's are, so they hold the fit's
-    own error at a new time as well as the treated unit's shock. The pointwise
-    half-width is then the out-of-sample term alone: adding the refits' spread
-    would count the fit's error twice. The pointwise bands covered 0.97 on
-    ``mcnnm`` (120 panels) and 0.944 on ``mlscm`` (60 panels), by either
-    method. With the refits' spread and the in-sample term they covered 0.82
-    and 0.926 by jackknife.
+    ``mcnnm`` fits the treated unit's observed pre-period outcomes through its
+    low-rank term. Its in-sample residuals had an RMSE of 0.71 against 1.12 after
+    the cutoff, and no degrees-of-freedom count repairs that. The out-of-sample
+    term is therefore taken from held-out pre-period effects
+    (``pre_holdout=True``). Each block of the pre period, as long as the post
+    period, is predicted with that block hidden. Those errors are out of sample
+    as the post period's are, so they hold the fit's own error at a new time as
+    well as the treated unit's shock. The pointwise half-width is then the
+    out-of-sample term alone: adding the refits' spread would count the fit's
+    error twice. The pointwise bands covered 0.97 (120 panels) by either method.
+    With the refits' spread and the in-sample term they covered 0.82 by
+    jackknife.
 
     The ATT (post-period mean effect) is returned with ``att_se``,
     ``att_low``, ``att_high`` and ``att_p_value``. Its variance is the spread
@@ -368,39 +365,33 @@ def uncertainty_bands(
     :func:`conformal_effect_interval`: the post-period noise and the level
     calibration. It is referred to Student t with Welch-Satterthwaite degrees
     of freedom. The level-calibration part comes from held-out pre-period
-    effects on every backend that has them. On ``scm``, ``ascm``, ``sdid``,
-    ``abadie``, ``did`` and ``robust`` each block is dropped from the treated
+    effects on every backend that has them. On ``ascm``, ``sdid``,
+    ``did`` and ``robust`` each block is dropped from the treated
     unit's record and the backend is refitted without it: one refit per
     block, about ``n_pre / n_post`` blocks and at least two.
     ``pre_holdout=False`` skips them. An in-sample fit absorbs
     the persistent part of the error, the weights' error times the donors'
     drift, and the jackknife misses it where the weights are sparse: dropping a
     donor whose weight is zero changes nothing. With the held-out level term
-    the jackknife ATT interval covered (200 panels per backend, 60 for
-    ``abadie``):
+    the jackknife ATT interval covered (200 panels per backend):
 
-    * ``scm`` 0.945 (0.925 with the in-sample term);
-    * ``ascm`` 0.965 (0.94);
+    * ``ascm`` 0.965 (0.94 with the in-sample term);
     * ``sdid`` 0.96 (0.95);
     * ``robust`` 0.94 (0.92);
-    * ``abadie`` 0.967 (0.933);
     * ``did`` 0.84 (0.77). ``did`` assumes parallel trends, which do not hold
       on these panels.
 
-    By bootstrap (``B = 60``, 100 panels) it covered 0.94 / 0.93 / 0.97 on
-    ``scm`` / ``ascm`` / ``sdid``. On those backends the pointwise bands keep
+    By bootstrap (``B = 60``, 100 panels) it covered 0.93 / 0.97 on
+    ``ascm`` / ``sdid``. On those backends the pointwise bands keep
     the in-sample term: the refits' spread carries the error's profile over
-    time, which a flat held-out term would lose. On ``abadie``, held-out
-    effects alone covered 0.935 pointwise, against 0.961.
+    time, which a flat held-out term would lose.
 
     ``mcnnm``'s ATT error is mostly a persistent prediction error, the
     loadings' error times the factors over the post period. Bootstrap subsets
     of 80 % of the donors move the loadings enough to see it: the ATT interval
     covered 0.97 (60 panels). Leaving out one donor at a time barely moves
     them, so the jackknife ATT interval covered 0.78 (0.68 before the held-out
-    term). ``mlscm``'s learner moves a lot when a donor is dropped: its
-    jackknife ATT interval covered 0.967, its bootstrap one 0.933 (60 panels,
-    ``B = 40``).
+    term).
     :func:`conformal_inference` stays the reference for the ATT on every
     backend but ``did`` (0.95-0.97).
     ``treated`` carries the held-out effects as ``effect_holdout``; passed to
@@ -461,7 +452,7 @@ def uncertainty_bands(
         if "effect_holdout" in df_true.columns
         else None
     )
-    # mcnnm and mlscm fit the treated unit's pre-period outcomes, so only held-out
+    # mcnnm fits the treated unit's pre-period outcomes, so only held-out
     # effects measure their per-period error. The other backends' in-sample residuals
     # do, after the degrees-of-freedom correction, and their refits' spread carries
     # the error's profile over time; there the held-out effects set the ATT's level
@@ -475,7 +466,7 @@ def uncertainty_bands(
         else None
     )
     oos_sd = float(np.sqrt(oos[0])) if oos is not None else 0.0
-    # Where held-out effects set the per-period term (mcnnm, mlscm), they are out of
+    # Where held-out effects set the per-period term (mcnnm), they are out of
     # sample as the post period is: their error holds the fit's own error at a new time
     # as well as the treated unit's shock. The refits' pointwise spread is part of the
     # former, so adding it would count it twice. The ATT still takes the refits'

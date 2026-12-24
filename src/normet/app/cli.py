@@ -963,8 +963,8 @@ def _build_cli() -> Any:
     OPT_OUT_CFG = f"{OPT_OUT} {OPT_CFG}"
     OPT_CHRONOS = "--device --context-length:int --prediction-length:int --model-path:ex"
     OPT_SCM_COLS = "--date-col --unit-col --outcome-col"
-    SCM_ALL = "scm|mlscm|abadie|did|mcnnm|robust|ascm|sdid|deweathered|transport|bayes|chronos"
-    SCM_STAG = "scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust|deweathered|transport|bayes|chronos"
+    SCM_PANEL = "ascm|sdid|mcnnm|did|robust"
+    SCM_ALL = f"{SCM_PANEL}|deweathered|transport|bayes|chronos"
     CHEM_TAIL = "--method:ch=dml|crossfit|standard --backend --model-config --cutoff-days:float --n-splits:int --n-samples:int --log-transform:flag --unpaired:flag --seed:int"
 
     @click.group()
@@ -3755,7 +3755,7 @@ def _build_cli() -> Any:
         "scm",
         "--treated~ --donors~ --cutoff~",
         OPT_SCM_COLS,
-        f"--backend@scm_backend:ch={SCM_ALL} --covariates~ --resample-vars~ --deweather-method:ch=dml|crossfit|standard --spillover-exposure --model-path:ex --ml-backend:ch=flaml|lightgbm --model-config --draws:int",
+        f"--backend@scm_backend:ch={SCM_ALL} --covariates~ --resample-vars~ --deweather-method:ch=dml|crossfit|standard --spillover-exposure --model-path:ex --draws:int",
         OPT_OUT_CFG,
     )
     def scm_cmd(input: Path, **opts: Any) -> None:
@@ -3794,15 +3794,6 @@ def _build_cli() -> Any:
             if sb != "chronos":
                 raise click.BadParameter("--model-path is only supported with --backend chronos")
             kw["model_config"] = {"model_path": str(cfg["model_path"])}
-        if sb == "mlscm":
-            if cfg.get("ml_backend"):
-                kw["backend"] = cfg["ml_backend"]
-            if (mc_cfg := _parse_model_config(cfg.get("model_config"))) is not None:
-                kw["model_config"] = mc_cfg
-        elif cfg.get("ml_backend") or cfg.get("model_config") is not None:
-            raise click.BadParameter(
-                "--ml-backend/--model-config are only supported with --backend mlscm"
-            )
         out = run_scm(
             df=df,
             date_col=cfg.get("date_col") or "date",
@@ -3870,7 +3861,7 @@ def _build_cli() -> Any:
         "scm-donut",
         "--treated~ --cutoff~ --donors~",
         OPT_SCM_COLS,
-        "--backend@scm_backend:ch=scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust --radii --lat-col --lon-col --min-donors:int",
+        f"--backend@scm_backend:ch={SCM_PANEL} --radii --lat-col --lon-col --min-donors:int",
         OPT_OUT_CFG,
     )
     def scm_donut_cmd(input: Path, **opts: Any) -> None:
@@ -3942,7 +3933,7 @@ def _build_cli() -> Any:
         "scm-staggered",
         "--treated! --cutoffs! --donors~",
         OPT_SCM_COLS,
-        f"--backend@scm_backend:ch={SCM_STAG} --post-agg:ch=mean|sum --include-not-yet-treated:flag=0 --horizon:int --max-permutations:int --seed:int --cores@n_cores:int --met-vars --ml-backend --events-out:out",
+        f"--backend@scm_backend:ch={SCM_ALL} --post-agg:ch=mean|sum --include-not-yet-treated:flag=0 --horizon:int --max-permutations:int --seed:int --cores@n_cores:int --met-vars --events-out:out",
         OPT_OUT_CFG,
     )
     def scm_staggered_cmd(input: Path, **opts: Any) -> None:
@@ -3964,8 +3955,6 @@ def _build_cli() -> Any:
             if sb != "deweathered":
                 raise click.UsageError("--met-vars is only supported with --backend deweathered")
             kw["covariates"] = mv
-        if sb == "mlscm" and cfg.get("ml_backend"):
-            kw["backend"] = cfg["ml_backend"]
         summary = run_scm_staggered(
             _load_table(input),
             treated_units=treated,

@@ -16,7 +16,7 @@ from ..world_model._common import (
     _ridge_cv_fit,
     _standardize_apply,
 )
-from ._common import solve_simplex_weights_fast
+from ._common import solve_simplex_weights
 
 __all__ = ["select_donors"]
 
@@ -183,7 +183,7 @@ def select_donors(
         x = panel[picked].to_numpy(dtype=float)
         ok = np.isfinite(yt) & np.isfinite(x).all(axis=1)
         if int(ok.sum()) >= 3:
-            table.loc[chosen, "weight"] = solve_simplex_weights_fast(
+            table.loc[chosen, "weight"] = solve_simplex_weights(
                 x[ok] - x[ok].mean(axis=0), yt[ok] - yt[ok].mean(), l2_penalty=l2_penalty
             )
     return table

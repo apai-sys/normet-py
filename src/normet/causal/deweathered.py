@@ -395,7 +395,7 @@ def deweathered_scm(
     df_dew, scm_kw = pd.concat(dew_frames, ignore_index=True), dict(scm_kwargs or {})
     backend_l = (scm_backend or "ascm").lower()
     scm_fit_kw = dict(scm_kw)
-    if backend_l in {"mcnnm", "mlscm"} and "pre_holdout" not in scm_fit_kw:
+    if backend_l == "mcnnm" and "pre_holdout" not in scm_fit_kw:
         scm_fit_kw["pre_holdout"] = True
     syn_df, weights_s, ridge_lam = _fit_scm_with_weights(
         df_dew,
@@ -443,7 +443,7 @@ def deweathered_scm(
         base_mat = panel_wide.reindex(idx_all)[unit_list_p].to_numpy(dtype=np.float64)
         # Only fixed-weight linear estimators without per-period cross-donor ridge re-estimation
         # use the closed-form perturbation; demeaned backends also perturb the pre-period intercept.
-        use_linear = weights_s is not None and backend_l in {"ascm", "abadie", "did"}
+        use_linear = weights_s is not None and backend_l in {"ascm", "did"}
         is_demeaned = (
             True if backend_l == "did" else bool(scm_kw.get("demean", backend_l == "ascm"))
         )

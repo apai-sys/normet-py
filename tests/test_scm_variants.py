@@ -5,10 +5,10 @@ import pandas as pd
 import pytest
 
 from normet.causal import run_scm
-from normet.causal.variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
+from normet.causal.variants import did_baseline, scm_mcnnm, scm_robust
 
 
-@pytest.mark.parametrize("backend", ["scm", "abadie", "did", "mcnnm", "robust"])
+@pytest.mark.parametrize("backend", ["ascm", "sdid", "did", "mcnnm", "robust"])
 def test_run_scm_recovers_shock(scm_panel, backend):
     out = run_scm(
         df=scm_panel,
@@ -21,23 +21,8 @@ def test_run_scm_recovers_shock(scm_panel, backend):
         scm_backend=backend,
     )
     post = out.loc[out.index >= pd.Timestamp("2023-05-01"), "effect"]
-    # All four backends should land near the +10 toy shock
+    # Every backend should land near the +10 toy shock
     assert 7.0 < post.mean() < 13.0, f"{backend}: ATT={post.mean():.2f}"
-
-
-def test_abadie_simplex_weights(scm_panel):
-    out = scm_abadie(
-        df=scm_panel,
-        date_col="date",
-        unit_col="ID",
-        outcome_col="value",
-        treated_unit="T",
-        cutoff_date="2023-05-01",
-        donors=["D1", "D2", "D3", "D4", "D5", "D6"],
-    )
-    w = out["weights"]
-    assert (w >= -1e-9).all()
-    assert abs(float(w.sum()) - 1.0) < 1e-6
 
 
 def test_did_synthetic_matches_pre_mean(scm_panel):

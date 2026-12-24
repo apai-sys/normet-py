@@ -16,7 +16,7 @@ from ._common import (
     _welch_dof,
     newey_west_se_mean,
     pivot_panel,
-    solve_simplex_weights_fast,
+    solve_simplex_weights,
 )
 
 log = get_logger(__name__)
@@ -50,24 +50,23 @@ def conformal_effect_interval(
     whose ``t_nu`` reference distribution keeps the size on persistent
     residuals. They are combined with Welch-Satterthwaite degrees of freedom.
 
-    ``mcnnm`` and ``mlscm`` fit the treated unit's pre-period outcomes, so their
+    ``mcnnm`` fits the treated unit's pre-period outcomes, so its
     in-sample pre-period effects understate the error. Where the result has an
     ``effect_holdout`` column (``pre_holdout=True``), the pre-period part is
     taken from those held-out effects instead.
 
     The test panels are null panels with AR(1) noise (phi = 0.7) and
     persistent common factors, 100 per backend. On them the nominal 95 %
-    interval covered 0.87 / 0.86 / 0.83 for ``scm`` / ``ascm`` / ``sdid``. The
-    former Newey-West interval on the post period alone covered 0.68 / 0.62 /
-    0.59.
+    interval covered 0.86 / 0.83 for ``ascm`` / ``sdid``. The former Newey-West
+    interval on the post period alone covered 0.62 / 0.59.
 
     The rest of the gap is the weight-estimation error, which needs the panel.
     Two intervals can see it:
 
-    * the refitting :func:`conformal_inference` (0.97 / 0.96 / 0.95, on 300
+    * the refitting :func:`conformal_inference` (0.96 / 0.95, on 300
       panels per backend);
     * :func:`uncertainty_bands` (``att_low`` / ``att_high``), which adds the
-      jackknife or bootstrap spread of the ATT (0.88 / 0.91 / 0.92-0.94).
+      jackknife or bootstrap spread of the ATT (0.91 / 0.92-0.94).
 
     ``n_perm``, ``circular`` and ``random_state`` are kept for compatibility.
     Only a noiseless, nonzero step retains the historical finite p-value
@@ -90,8 +89,8 @@ def conformal_effect_interval(
 
     post_vals, pre_vals = all_vals[post_mask], all_vals[~post_mask]
     if "effect_holdout" in synth.columns:
-        # Pre-period effects predicted with their own block hidden (``mcnnm`` or
-        # ``mlscm`` with ``pre_holdout=True``) measure the error the post period has;
+        # Pre-period effects predicted with their own block hidden (``mcnnm`` with
+        # ``pre_holdout=True``) measure the error the post period has;
         # the in-sample ones of a fit that passes through the treated unit's pre cells
         # do not.
         held = synth["effect_holdout"].reindex(eff.index).to_numpy(dtype=float)[~post_mask]
@@ -394,22 +393,22 @@ def conformal_inference(
 
     Tested on null panels: AR(1) noise (phi = 0.7), persistent common factors,
     20 donors, 300 panels per backend. There the nominal 95 % interval covered,
-    before calibration (calibrated: ``scm`` 0.97, ``ascm`` 0.96, ``sdid`` 0.95,
+    before calibration (calibrated: ``ascm`` 0.96, ``sdid`` 0.95,
     ``mcnnm`` 0.95):
 
-    * ``scm`` 0.97, ``ascm`` 0.96;
+    * ``ascm`` 0.96;
     * ``sdid`` 0.95. With the ridge in the refit it covered 0.91 (0.89 at
       phi = 0.3), and its interval was 7 % wider (41 % at phi = 0.3);
-    * ``mcnnm`` 0.96, against 0.91 with the CV-``lam`` refit. Its interval was
-      as wide as ``scm``'s.
+    * ``mcnnm`` 0.96, against 0.91 with the CV-``lam`` refit.
 
     The ``ascm`` figures are for its raw fit (``demean=False``). With
     ``demean=True``, now its default, the test rejected the truth at 0.050 and
     covered 0.950 on 60 null factor panels with unit levels (raw: 0.033 and
     0.967) at the same width.
 
-    At the truth, the test rejected at a rate of 0.037 for ``robust``, 0.05 for
-    ``mlscm`` (60 panels), 0.048 for ``abadie`` (400 panels) and 0.11 for ``did``.
+    At the truth, the test rejected at a rate of 0.037 for ``robust``, 0.048 for
+    simplex SCM (``ascm`` with ``ridge_lambda=np.inf, demean=False``; 400 panels)
+    and 0.11 for ``did``.
     """
     from .run_scm import run_scm
 
@@ -440,9 +439,6 @@ def conformal_inference(
         else cutoff_ts.isoformat()
     )
     base_kw = dict(scm_kwargs)
-    # The test needs a refit that treats every period alike. scm's held-out
-    # pre-period blocks depend on the order of time, so its refit is in sample.
-    null_kw = {"pre_fit": "in_sample", **base_kw} if backend_eff == "scm" else base_kw
 
     if backend_eff == "sdid":
         from .sdid import sdid
@@ -565,7 +561,7 @@ def conformal_inference(
             # docstring that took the test's size from 0.05 to 0.09.
             y_null = y_tr_all_orig.copy()
             y_null[post_mask] -= float(tau_0)
-            omega = solve_simplex_weights_fast(
+            omega = solve_simplex_weights(
                 Y_co_c_all,
                 y_null[finite_all] - float(np.mean(y_null[finite_all])),
             )
@@ -595,7 +591,7 @@ def conformal_inference(
             cutoff_date=sym_cutoff_str,
             donors=donors,
             scm_backend=backend_eff,
-            **null_kw,
+            **base_kw,
         )
         return syn_null["effect"].reindex(dates_all).to_numpy(dtype=float)
 
@@ -759,7 +755,7 @@ def conformal_inference(
             if int(pre_fin_sd.sum()) >= 3:
                 Y_co_pre_c = Y_co_all[pre_fin_sd] - Y_co_all[pre_fin_sd].mean(axis=0, keepdims=True)
                 y_pre_c = y_tr_all_orig[pre_fin_sd] - float(np.mean(y_tr_all_orig[pre_fin_sd]))
-                omega_pt = solve_simplex_weights_fast(Y_co_pre_c, y_pre_c)
+                omega_pt = solve_simplex_weights(Y_co_pre_c, y_pre_c)
                 u_pt = y_pre_c - (Y_co_pre_c @ omega_pt)
             else:
                 u_pt = eff_pre

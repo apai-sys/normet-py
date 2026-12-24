@@ -17,9 +17,5 @@ class ConfigError(NormetError):
     """Invalid configuration or missing required parameters."""
 
 
-class ExperimentalWarning(UserWarning):
-    """Raised when an experimental feature is used."""
-
-
 class CalibrationWarning(UserWarning):
     """Emitted when a calibrated band's CV coverage still deviates from nominal."""

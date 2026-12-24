@@ -1029,17 +1029,6 @@ def _scm_latlon(params: dict[str, Any], msg: str) -> tuple[str, str]:
     return lat_col, lon_col
 
 
-def _scm_ml_kwargs(params: dict[str, Any]) -> dict[str, Any]:
-    """Extract AutoML backend and model_config kwargs for mlscm refits."""
-    out: dict[str, Any] = {"backend": b} if (b := _opt_str(params, "ml_backend")) else {}
-    config = _parse_json_param(params.get("ml_model_config"), "ml_model_config")
-    if (budget := params.get("ml_budget")) is not None and int(budget) > 0:
-        config = {"max_iter": int(budget), "metric": "r2", "estimator_list": ["lgbm"], "task": "regression", **(config if isinstance(config, dict) else {})}
-    if isinstance(config, dict) and config:
-        out["model_config"] = config
-    return out
-
-
 def _scm_panel(params: dict[str, Any]) -> tuple[str, Any, str, str, str, list[str], str, str]:
     path, frame = str(params["path"]), _read_table(str(params["path"]))
     dc, uc, oc, treated = str(params.get("date_col") or "date"), str(params.get("unit_col") or "ID"), str(params.get("outcome_col") or "value"), str(params.get("treated") or "")
@@ -1053,7 +1042,7 @@ def _scm_common_kw(params: dict[str, Any], backend: str, *, donors: list[str] | 
         "outcome_col": str(params.get("outcome_col") or "value"), "cutoff_date": str(params["cutoff"]),
         "donors": donors if donors is not None else (_opt_csv(params.get("donors")) or None),
         "scm_backend": backend, **({"treated_unit": str(params["treated"])} if include_treated else {}),
-        **_scm_met_kwargs(params, backend), **_scm_ml_kwargs(params),
+        **_scm_met_kwargs(params, backend),
     }
 
 
@@ -1125,7 +1114,7 @@ def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
     if not cutoffs:
         raise ValueError("name each treated unit's cutoff first")
     backend = str(params.get("backend") or "ascm")
-    kw = {**_scm_met_kwargs(params, backend), **({"backend": str(params["ml_backend"])} if backend == "mlscm" and params.get("ml_backend") else {})}
+    kw = _scm_met_kwargs(params, backend)
     summary = causal.run_scm_staggered(
         _read_table(path), treated_units=treated, cutoff_dates=cutoffs,
         date_col=str(params.get("date_col") or "date"), unit_col=str(params.get("unit_col") or "ID"),
@@ -1231,7 +1220,7 @@ def _scm_donut(params: dict[str, Any]) -> dict[str, Any]:
     pd, (path, frame, dc, uc, oc, donors, cutoff, backend) = _mod("pandas"), _scm_panel(params)
     lat_col, lon_col = _scm_latlon(params, "the donut-hole refits need the panel's latitude and longitude columns")
     radii = [float(r) for r in (params.get("radii_km") or params.get("radii") or [0.0, 25.0, 50.0, 100.0])]
-    table = _mod("normet").donut_hole_sensitivity(frame, date_col=dc, unit_col=uc, outcome_col=oc, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors, lat_col=lat_col, lon_col=lon_col, radii_km=radii, min_donors=int(params.get("min_donors") or 3), scm_backend=backend or "ascm", **_scm_ml_kwargs(params))
+    table = _mod("normet").donut_hole_sensitivity(frame, date_col=dc, unit_col=uc, outcome_col=oc, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors, lat_col=lat_col, lon_col=lon_col, radii_km=radii, min_donors=int(params.get("min_donors") or 3), scm_backend=backend or "ascm")
     points = [{"spec": str(r.get("spec", "")), "radius_km": float(r.get("radius_km", 0.0)), "att": None if (att := r.get("att")) is None or pd.isna(att) else float(att), "n_donors": int(r.get("n_donors", 0)), "n_dropped": int(r.get("n_dropped", 0))} for _, r in table.iterrows()]
     return _csv_table(path, "scm_donut_sensitivity.csv", table, points=points, n_specs=int(len(points)))
 

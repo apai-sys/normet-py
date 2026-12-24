@@ -51,8 +51,7 @@ pub use fast_ops::{
 pub use perm::{circular_perm_stats, gathered_perm_stats};
 pub use ridge::{ridge_batch, RidgeBatch};
 pub use scm::{
-    mcnnm_core, ridge_loo_augment, simplex_weights_fista, soft_threshold_gram, McnnmResult,
-    RidgeAugment, SvtInfo,
+    mcnnm_core, simplex_weights_fista, soft_threshold_gram, McnnmResult, SvtInfo,
 };
 pub use symeig::{gram_eigh, sym_eigh};
 pub use tree_marginal::{

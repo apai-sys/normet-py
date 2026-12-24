@@ -3,12 +3,10 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import Any
 
 import pandas as pd
 
-from ..core.exceptions import ExperimentalWarning
 from ..utils.logging import get_logger
 from ._common import _resolve_std_backend
 
@@ -36,8 +34,8 @@ def run_scm(
     (Synthetic DiD, Arkhangelsky et al. 2021), ``"mcnnm"`` (Nuclear-Norm Matrix
     Completion, Athey et al. 2021), and ``"did"`` (parallel-trends benchmark).
     Also accepts two-stage wrappers (``"deweathered"``, ``"transport"``) and
-    optional/experimental backends (``"chronos"``, ``"bayes"``,
-    ``"robust"``); ``"scm"``, ``"abadie"``, and ``"mlscm"`` are deprecated.
+    optional backends (``"chronos"``, ``"bayes"``, ``"robust"``). Classical simplex
+    SCM is ``"ascm"`` with ``ridge_lambda=np.inf, demean=False``.
     """
     missing_cols = [c for c in (date_col, unit_col, outcome_col) if c not in df.columns]
     if missing_cols:
@@ -86,23 +84,6 @@ def run_scm(
             cutoff_str,
         )
         return std_fn(**common, **kwargs)["synthetic"]
-
-    if scm_backend == "mlscm":
-        from ..causal.mlscm import mlscm
-
-        kw = dict(kwargs)
-        ml_backend = (kw.pop("backend", "flaml") or "flaml").lower()
-        log.info(
-            "Running synthetic control | scm_backend=%s (backend=%s) | treated=%s | donors=%d | cutoff=%s",
-            scm_backend,
-            ml_backend,
-            treated_unit,
-            len(donor_pool),
-            cutoff_str,
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=ExperimentalWarning)
-            return mlscm(**common, backend=ml_backend, **kw)
 
     if scm_backend == "bayes":
         from ..causal.bayesian_scm import bayesian_scm

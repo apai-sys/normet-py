@@ -14,7 +14,7 @@ from ._common import (
     _build_synthetic_df,
     _filter_pre_covariates,
     _parse_and_pivot,
-    solve_simplex_weights_fast,
+    solve_simplex_weights,
 )
 
 log = get_logger(__name__)
@@ -174,7 +174,7 @@ def scm_ascm(
         return Y0_c, y1_c, Y0_c.T, y1_c, y1_mu, Y0_mu
 
     scm_X_full, scm_y_full, X0_full, x1_full, y1_mu_full, Y0_mu_full = _build_design(Y0_pre, y1_pre)
-    w_scm = solve_simplex_weights_fast(scm_X_full, scm_y_full, l2_penalty=float(scm_l2_penalty))
+    w_scm = solve_simplex_weights(scm_X_full, scm_y_full, l2_penalty=float(scm_l2_penalty))
 
     if ridge_lambda is not None:
         lam_sel, cv_series = float(ridge_lambda), pd.Series(dtype=float, name="cv_mse")
@@ -219,7 +219,7 @@ def scm_ascm(
                 sX_k, sy_k, X0_k, x1_k, y1_mu_k, Y0_mu_k = _build_design(
                     Y0_pre[all_idx[tr_mask]], y1_pre[all_idx[tr_mask]]
                 )
-                w_base_k = solve_simplex_weights_fast(sX_k, sy_k, l2_penalty=float(scm_l2_penalty))
+                w_base_k = solve_simplex_weights(sX_k, sy_k, l2_penalty=float(scm_l2_penalty))
                 X0_k_mean = X0_k.mean(axis=0)
                 Xc_k = X0_k - X0_k_mean
                 imb_k = (x1_k - X0_k_mean) - Xc_k.T @ w_base_k

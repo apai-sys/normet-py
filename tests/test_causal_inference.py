@@ -33,8 +33,6 @@ from normet import (
     prepare_panel,
     run_scm,
     run_scm_staggered,
-    scm,
-    scm_abadie,
     scm_ascm,
     scm_diagnostics,
     scm_mcnnm,
@@ -181,7 +179,7 @@ def test_placebo_in_space_pre_mspe_ratio_filtering(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        scm_backend="abadie",
+        scm_backend="ascm",
         n_cores=1,
     )
     assert set(base_out.keys()) == {"treated", "placebos", "p_value", "ref_band"}
@@ -194,7 +192,7 @@ def test_placebo_in_space_pre_mspe_ratio_filtering(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        scm_backend="abadie",
+        scm_backend="ascm",
         max_pre_mspe_ratio=5.0,
         n_cores=1,
     )
@@ -293,7 +291,7 @@ def test_uncertainty_bands_bootstrap_rescaling_replace_and_mbb(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS[:3],
-        scm_backend="abadie",
+        scm_backend="ascm",
         method="bootstrap",
         bootstrap_mode="replace",
         B=15,
@@ -313,7 +311,7 @@ def test_uncertainty_bands_bootstrap_rescaling_replace_and_mbb(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        scm_backend="abadie",
+        scm_backend="ascm",
         method="bootstrap",
         donor_frac=1.0,
         time_block_days=10,
@@ -337,7 +335,7 @@ def test_uncertainty_bands_three_donor_auto_time_block_is_not_degenerate(scm_pan
         "treated_unit": "T",
         "cutoff_date": "2023-05-01",
         "donors": DONORS[:3],
-        "scm_backend": "abadie",
+        "scm_backend": "ascm",
         "method": "bootstrap",
         "B": 12,
         "random_state": 7,
@@ -366,7 +364,7 @@ def test_uncertainty_bands_subsample_scale_applies_with_time_blocks(scm_panel):
         "treated_unit": "T",
         "cutoff_date": "2023-05-01",
         "donors": DONORS,
-        "scm_backend": "abadie",
+        "scm_backend": "ascm",
         "method": "bootstrap",
         "time_block_days": 10,
         "B": 15,
@@ -410,7 +408,7 @@ def test_run_scm_staggered_not_yet_treated_horizon_and_event_study():
         date_col="date",
         unit_col="ID",
         outcome_col="value",
-        scm_backend="abadie",
+        scm_backend="ascm",
         include_not_yet_treated=True,
         horizon=20,
         max_permutations=200,
@@ -480,7 +478,7 @@ def test_run_scm_staggered_placebo_uses_the_real_slot_donor_pool(monkeypatch):
         date_col="date",
         unit_col="ID",
         outcome_col="value",
-        scm_backend="abadie",
+        scm_backend="ascm",
         include_not_yet_treated=True,
         horizon=20,
         max_permutations=50,
@@ -538,7 +536,7 @@ def test_staggered_event_time_uses_calendar_periods_across_shared_gap():
         "unit_col": "ID",
         "outcome_col": "value",
         "donors": donors,
-        "scm_backend": "abadie",
+        "scm_backend": "ascm",
         "max_permutations": 20,
         "n_cores": 1,
     }
@@ -606,7 +604,7 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
 
     def scm_r2(**kw):
         return scm_diagnostics(
-            scm(
+            scm_ascm(
                 noise_df,
                 date_col="date",
                 unit_col="ID",
@@ -619,24 +617,9 @@ def test_scm_ascm_recovers_effect_avoids_noise_leakage_and_demean(scm_panel):
             cutoff_date="2021-01-01",
         )["pre_r2"]
 
-    # In sample, scm's ridge copies each pre-period period from its own feature column;
-    # its default held-out blocks predict each from the other blocks' columns.
-    legacy_r2, scm_r2_held_out = scm_r2(pre_fit="in_sample"), scm_r2()
-    ascm_r2 = scm_diagnostics(
-        scm_ascm(
-            noise_df,
-            date_col="date",
-            unit_col="ID",
-            outcome_col="value",
-            treated_unit="T",
-            cutoff_date="2021-01-01",
-            donors=noise_donors,
-        ),
-        cutoff_date="2021-01-01",
-    )["pre_r2"]
-    assert legacy_r2 > 0.9
-    assert scm_r2_held_out < 0.7
-    assert ascm_r2 < 0.7
+    # Next to no penalty copies the noise; the cross-validated one does not.
+    assert scm_r2(ridge_lambda=1e-6) > 0.9
+    assert scm_r2() < 0.7
 
     # Level-shifted treated unit outside convex hull (+50) -> demean=True recovers +10 shock
     shifted = scm_panel.copy()
@@ -708,11 +691,11 @@ def test_sdid_exact_identities_level_shift_and_placebo_se(scm_panel):
     )
 
 
-def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
-    # Demeaned Abadie handles +50 level shift cleanly
+def test_simplex_scm_demean_ridge_and_mcnnm_block_cv(scm_panel):
+    # Demeaned simplex SCM handles +50 level shift cleanly
     shifted = scm_panel.copy()
     shifted.loc[shifted["ID"] == "T", "value"] += 50.0
-    out_dm = scm_abadie(
+    out_dm = scm_ascm(
         shifted,
         date_col="date",
         unit_col="ID",
@@ -720,7 +703,7 @@ def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        demean=True,
+        ridge_lambda=np.inf,
     )
     assert out_dm["intercept"] == pytest.approx(50.0, abs=2.0)
     post_dm = out_dm["synthetic"].loc[
@@ -729,7 +712,7 @@ def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
     assert 8.5 < float(post_dm.mean()) < 11.5
 
     # L2 penalty spreads weights over collinear donors (lowers HHI)
-    w_unreg = scm_abadie(
+    w_unreg = scm_ascm(
         scm_panel,
         date_col="date",
         unit_col="ID",
@@ -737,8 +720,10 @@ def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
+        ridge_lambda=np.inf,
+        demean=False,
     )["weights"]
-    w_reg = scm_abadie(
+    w_reg = scm_ascm(
         scm_panel,
         date_col="date",
         unit_col="ID",
@@ -746,28 +731,11 @@ def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        l2_penalty=1e4,
+        ridge_lambda=np.inf,
+        demean=False,
+        scm_l2_penalty=1e4,
     )["weights"]
     assert float(np.sum(w_reg**2)) < float(np.sum(w_unreg**2))
-
-    # Elastic Net (allow_negative + l1 + l2, unconstrained intercept) recovers shock
-    out_en = scm_abadie(
-        scm_panel,
-        date_col="date",
-        unit_col="ID",
-        outcome_col="value",
-        treated_unit="T",
-        cutoff_date="2023-05-01",
-        donors=DONORS,
-        allow_negative_weights=True,
-        l1_penalty=1.0,
-        l2_penalty=0.5,
-        sum_to_one=False,
-    )
-    post_en = out_en["synthetic"].loc[
-        out_en["synthetic"].index >= pd.Timestamp("2023-05-01"), "effect"
-    ]
-    assert 7.0 < float(post_en.mean()) < 13.0
 
     # MC-NNM block CV selects valid lambda and recovers +10 shock
     out_mc = scm_mcnnm(
@@ -791,7 +759,7 @@ def test_scm_abadie_demean_ridge_elastic_net_and_mcnnm_block_cv(scm_panel):
     assert 7.0 < float(post_mc.mean()) < 13.0
 
 
-@pytest.mark.parametrize("backend", ["ascm", "abadie", "sdid"])
+@pytest.mark.parametrize("backend", ["ascm", "sdid"])
 def test_conformal_inference_cwz_refitting_across_backends(scm_panel, backend):
     ci = conformal_inference(
         scm_panel,
@@ -863,7 +831,7 @@ def test_conformal_inference_refits_with_tau_shifted_outcomes(scm_panel, monkeyp
         treated_unit="T",
         cutoff_date="2023-05-01",
         donors=DONORS,
-        scm_backend="scm",
+        scm_backend="ascm",
         n_perm=12,
         grid_points=11,
     )
@@ -1405,7 +1373,7 @@ def test_conformal_effect_interval_width_does_not_depend_on_the_effect_tested():
 
 
 # ---------------------------------------------------------------------------
-# scm() with one or two donors
+# scm_ascm() with one or two donors
 # ---------------------------------------------------------------------------
 def _three_unit_panel(n_periods: int = 60, seed: int = 0) -> pd.DataFrame:
     dates = pd.date_range("2020-01-01", periods=n_periods, freq="D")
@@ -1433,7 +1401,7 @@ def test_scm_fits_with_one_or_two_donors(donors):
     cutoff = pd.Timestamp("2020-02-01")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        out = scm(
+        out = scm_ascm(
             df,
             "date",
             "code",
@@ -1441,26 +1409,24 @@ def test_scm_fits_with_one_or_two_donors(donors):
             treated_unit="T",
             cutoff_date="2020-02-01",
             donors=donors,
+            demean=False,
         )
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
     weights = out["weights"]
     assert list(weights.index) == donors
     assert float(weights.sum()) == pytest.approx(1.0)
-    assert (weights.to_numpy() >= -1e-12).all()
     synthetic = out["synthetic"]
     assert np.isfinite(synthetic.to_numpy()).all()
 
     if len(donors) == 1:
         # a single donor must get all the weight, so the counterfactual is that
-        # donor: the same answer scm_ascm / scm_abadie / sdid give
+        # donor: the same answer sdid gives
         assert float(weights.iloc[0]) == pytest.approx(1.0)
         panel = df.pivot_table(index="date", columns="code", values="poll")
         direct = (panel["T"] - panel["D1"]).loc[panel.index >= cutoff]
         effect = synthetic.loc[synthetic.index >= cutoff, "effect"]
         assert np.allclose(effect.to_numpy(), direct.to_numpy(), atol=1e-9)
-        # no alpha can be selected from one sample
-        assert all(np.isnan(a) for a in out["alpha"].values())
 
 
 def test_scm_names_the_pre_period_when_it_is_short_not_the_donor_count():
@@ -1473,7 +1439,7 @@ def test_scm_names_the_pre_period_when_it_is_short_not_the_donor_count():
                 continue
             rows.append({"date": d, "code": unit, "poll": v})
     with pytest.raises(ValueError, match="pre-treatment rows"):
-        scm(
+        scm_ascm(
             pd.DataFrame(rows),
             "date",
             "code",

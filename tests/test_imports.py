@@ -11,8 +11,7 @@ def test_top_level_symbols_present():
         "plot_attention_attribution",
         "plot_imputation",
         "decompose",
-        "scm",
-        "mlscm",
+        "scm_ascm",
         "run_scm",
         "placebo_in_space",
         "placebo_in_time",
@@ -81,7 +80,6 @@ def test_top_level_symbols_present():
         "cross_fit_decompose",
         "compare_attributions",
         "plot_shapley_interactions",
-        "scm_ascm",
         "sdid",
         "conformal_inference",
         "HonestDiDResult",
@@ -152,7 +150,6 @@ def test_top_level_symbols_present():
     primary = set(nm.__all__)
     assert 50 <= len(primary) <= 95, f"Expected curated __all__ (50..95), got {len(primary)}"
     demoted_or_deprecated = {
-        "mlscm",
         "ml_predict_dask",
         "normalise_auto",
         "Chronos2Estimator",
