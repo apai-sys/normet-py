@@ -70,7 +70,7 @@ def _decompose_world_model(
 
     paired = wm.normalise(df_s, paired=True, method="exact")
     result = pd.DataFrame({"observed": paired.df["observed"].to_numpy(float)}, index=df_s.index)
-    emi_total = paired.df["normalised"].to_numpy(dtype=float)
+    emi_total = paired.df["paired"].to_numpy(dtype=float)
     X_met, X_met_raw = wm._build_met_features(df_s, fit_state=False)
     base, met = wm._predict_latent_components(
         wm._calendar_basis(pd.DatetimeIndex(df_s.index)), X_met, X_met_raw
@@ -99,9 +99,7 @@ def _decompose_world_model(
         return lambda tau, f=fixed, u=use: wm._at_phase(u, tau) + f
 
     if cfg.method == "emission":
-        calendar_only = (
-            wm.normalise(df_s, paired=False, method="exact").df["normalised"].to_numpy(dtype=float)
-        )
+        calendar_only = paired.df["normalised"].to_numpy(dtype=float)
         terms = wm._calendar_terms(df_s)
         span_days = float((wm._cal_basis or {}).get("span_days", np.inf))
         if "day_julian" in terms and span_days < 360.0:

@@ -46,7 +46,7 @@ def _fit(df: pd.DataFrame, **kw) -> SeparableWorldModel:
 
 
 def _rmse(wm: SeparableWorldModel, df: pd.DataFrame, truth: np.ndarray) -> float:
-    dw = wm.normalise(df, method="exact").df["normalised"].to_numpy()
+    dw = wm.normalise(df, method="exact").df["paired"].to_numpy()
     return float(np.sqrt(np.mean((dw - truth) ** 2)))
 
 

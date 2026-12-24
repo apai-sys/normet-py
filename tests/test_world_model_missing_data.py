@@ -61,13 +61,17 @@ def test_missing_met_rows_are_neither_drawn_nor_normalised(head: str) -> None:
 
     res = wm.normalise(gappy)
     clean = wm.normalise(gappy, pool_df=gappy.loc[~lost])
-    level = res.df["normalised"]
-    np.testing.assert_allclose(level, clean.df["normalised"], atol=1e-9)
-    assert level[lost].isna().all() and level[~lost].notna().all()
+    for col in ("normalised", "paired"):
+        np.testing.assert_allclose(res.df[col], clean.df[col], atol=1e-9)
+    # The residual needs the hour's own weather; the level does not.
+    paired = res.df["paired"]
+    assert paired[lost].isna().all() and paired[~lost].notna().all()
+    assert res.df["normalised"].notna().all()
     assert res.metadata["missing_met_fraction"] == pytest.approx(lost.mean())
 
     unpaired = wm.normalise(gappy, paired=False)
-    assert unpaired.df["normalised"].notna().all()
+    assert "paired" not in unpaired.df
+    pd.testing.assert_series_equal(unpaired.df["normalised"], res.df["normalised"])
 
 
 def test_a_pool_without_complete_weather_is_refused() -> None:

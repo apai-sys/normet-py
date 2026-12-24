@@ -180,12 +180,16 @@ def _common_norm_kwargs(cfg: SingleConfig, *, include_outputs: bool = True) -> d
     return kw
 
 
+def _paired_option(cfg: SingleConfig) -> bool | str:
+    """``cfg.paired``, or the residual scale that fits the model when it is not set."""
+    if cfg.paired is not None:
+        return cfg.paired
+    return "log_ratio" if cfg.log_transform else "additive"
+
+
 def _cf_dml_kwargs(
     cfg: SingleConfig, *, seed: int, verbose: bool, include_outputs: bool = True
 ) -> dict[str, Any]:
-    paired_opt: bool | str = (
-        ("log_ratio" if cfg.log_transform else "additive") if cfg.paired is None else cfg.paired
-    )
     return {
         **_common_norm_kwargs(cfg, include_outputs=include_outputs),
         "target": cfg.target_cols[0],
@@ -194,7 +198,7 @@ def _cf_dml_kwargs(
         "model_config": cfg.model_config,
         "n_splits": int(cfg.cv_folds),
         "embargo": _CROSSFIT_DEFAULT_EMBARGO if cfg.embargo is None else int(cfg.embargo),
-        "paired": paired_opt,
+        "paired": _paired_option(cfg),
         "seed": seed,
         "impute": cfg.impute,
         "max_gap": cfg.max_gap,
@@ -445,7 +449,7 @@ def _world_options(cfg: SingleConfig) -> NormaliseConfig:
     return NormaliseConfig(
         **_common_norm_kwargs(cfg),
         aggregate=cfg.aggregate,
-        paired=False if cfg.paired is None else cfg.paired,
+        paired=True if cfg.paired is None else cfg.paired,
         seed=cfg.seed,
         smearing_factor=cfg.smearing_factor,
     )
@@ -500,7 +504,7 @@ def _world_crossfit(
         fold_models=models,
         n_splits=len(models),
         embargo=gap,
-        paired_mode="latent" if cfg.paired else "none",
+        paired_mode="none" if cfg.paired is False else "latent",
         log_transform=False,
         back_transform="native",
     )
@@ -650,7 +654,7 @@ def _normalise_single(df_prep: pd.DataFrame, model: object, cfg: SingleConfig) -
         seed=cfg.seed,
         verbose=cfg.verbose,
         smearing_factor=cfg.smearing_factor,
-        paired=False if cfg.paired is None else cfg.paired,
+        paired=_paired_option(cfg),
         **_common_norm_kwargs(cfg, include_outputs=True),
     )
 
@@ -703,7 +707,15 @@ def do_all(
     n_anchors: int | None = None,
     **kwargs: Any,
 ) -> tuple[pd.DataFrame, object, pd.DataFrame]:
-    """Run the standard single-call pipeline: prepare -> train -> normalise."""
+    """Run the standard single-call pipeline: prepare -> train -> normalise.
+
+    The first frame returned holds ``normalised``, the model's level with the weather
+    averaged out, and ``paired``, that level with each hour's own residual put back. Read a
+    trend or a cycle from ``normalised``. Read an event from ``paired``: a model follows a
+    sudden change only as far as its time features let it, and under ``cross_fit`` it never
+    saw the held-out block at all, so ``normalised`` understates the change.
+    ``paired=False`` leaves the column out.
+    """
     if target is None and config is None:
         raise ValueError("`target` must be provided either directly or via config.")
     loc = locals()

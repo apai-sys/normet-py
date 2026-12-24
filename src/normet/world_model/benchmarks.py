@@ -73,7 +73,11 @@ def _eval_one_run(
         bm.df, n_samples=n_samples, paired=True, seed=seed, method=normalise_method
     )
     scores = evaluate_benchmark(
-        bm, norm_res.to_normet_frame(species=bm.target), shuffle_control=True, seed=seed
+        bm,
+        norm_res.to_normet_frame(species=bm.target),
+        col="paired",
+        shuffle_control=True,
+        seed=seed,
     )
     sim_diag = benchmark_interaction_diagnostics(
         bm, n_draws=min(128, max(32, n_samples)), seed=seed

@@ -379,7 +379,7 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
                 "world_model_frame",
                 "Normalise (world model)",
                 "normalised",
-                "around normet.world_model.fit_world_model and SeparableWorldModel.normalise; the returned observed/normalised/factual frame is what the tab plots.",
+                "around normet.world_model.fit_world_model and SeparableWorldModel.normalise; the tab plots the paired column of the returned frame, or normalised when paired is off.",
             ),
             (
                 "separability_call",

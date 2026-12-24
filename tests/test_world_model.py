@@ -128,7 +128,7 @@ def test_separable_world_model_discovers_ox_coupling_on_f3_titration() -> None:
     res = wm.normalise(bm.df, n_samples=80, paired=True, seed=19)
     assert res.separability_gain["rho_lb_reduction"] >= 0.0
     o3_frame = res.to_normet_frame("O3")
-    scores = evaluate_benchmark(bm, o3_frame, shuffle_control=True, seed=19)
+    scores = evaluate_benchmark(bm, o3_frame, col="paired", shuffle_control=True, seed=19)
     assert scores["mrf_linear"] > 0.70
     assert scores["cf_r2"] > scores["shuffle_control_r2"]
 
@@ -216,7 +216,9 @@ def test_separable_world_model_torch_backend() -> None:
 
     res = wm.normalise(bm.df, n_samples=40, paired=True, quantiles=(0.1, 0.9), seed=11)
     assert res.separability_gain["mean_rho_lb_latent"] < res.separability_gain["mean_rho_lb_raw"]
-    assert {"observed", "normalised", "factual", "q100", "q900"} <= set(res.df.columns)
+    assert {"observed", "normalised", "factual", "paired", "q100", "paired_q900"} <= set(
+        res.df.columns
+    )
 
     roll = wm.counterfactual_rollout(
         bm.df, start=bm.event_start, end=bm.event_end, disturbance_scale=0.0
@@ -288,10 +290,10 @@ def test_gam_head_accuracy_gains_and_tree_head() -> None:
         WorldModelConfig(met_head="gam", n_knots=6, seed=11, met_interactions=False)
     ).fit(bm_f1.df, bm_f1.target, bm_f1.met_covariates)
     s_lin = evaluate_benchmark(
-        bm_f1, wm_lin.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame()
+        bm_f1, wm_lin.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame(), col="paired"
     )
     s_gam = evaluate_benchmark(
-        bm_f1, wm_gam.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame()
+        bm_f1, wm_gam.normalise(bm_f1.df, n_samples=60, seed=11).to_normet_frame(), col="paired"
     )
     assert s_gam["mrf_linear"] > 0.78
     assert s_gam["cf_r2"] > 0.75
@@ -303,7 +305,7 @@ def test_gam_head_accuracy_gains_and_tree_head() -> None:
         bm_f2.df, bm_f2.target, bm_f2.met_covariates
     )
     s_f2 = evaluate_benchmark(
-        bm_f2, wm_f2.normalise(bm_f2.df, n_samples=60, seed=11).to_normet_frame()
+        bm_f2, wm_f2.normalise(bm_f2.df, n_samples=60, seed=11).to_normet_frame(), col="paired"
     )
     assert s_f2["mrf_linear"] > 0.90
     assert s_f2["cf_r2"] > 0.62
@@ -327,7 +329,7 @@ def test_mix_then_warp_conservation_on_f3_titration() -> None:
     assert np.allclose(wm3.decode(wm3.encode(Y)), Y, atol=1e-7)
 
     res = wm3.normalise(bm3.df, n_samples=60, paired=True, seed=19)
-    sc = evaluate_benchmark(bm3, res.to_normet_frame("O3"))
+    sc = evaluate_benchmark(bm3, res.to_normet_frame("O3"), col="paired")
     assert sc["mrf_linear"] > 0.90
     assert sc["nrmse_pct"] < 8.0
     assert sc["cf_r2"] > 0.35

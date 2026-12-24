@@ -198,11 +198,14 @@ For a standard fit, Python, `normet do-all`, `normet normalise`, the Qt panel
 and the MCP do-all tool use the same method names. `quantized` is an alias
 for `fast`. Use `n_anchors=0` to disable the correction. Tree quadrature
 settings do not apply to the world model. Its deterministic integration is
-reported as `world_quadrature` with `n_quad` nodes. The normalisation pipeline
-defaults to an unpaired world-model estimate. Use `paired=True` or
-`--paired` to include the observed latent residual. The dedicated
-`world-model` command follows the low-level model API and defaults to paired
-estimates. Use `--unpaired` there to compare with the pipeline default.
+reported as `world_quadrature` with `n_quad` nodes. For tree
+and world models alike, `do_all` returns two series. `normalised` is the
+model's level with the weather averaged out: read trends and cycles from it.
+`paired` puts each hour's own residual back: read events from it, because a
+model follows a sudden change only as far as its time features let it. Pass
+`paired=False` or `--no-paired` (`--unpaired` in the `world-model` command)
+to leave the column out. `nm.normalise` adds it to a fitted model's output
+with `paired=True`.
 
 ```bash
 normet do-all air.csv --target NO2 --covariates ws,temp,hour --backend lightgbm \

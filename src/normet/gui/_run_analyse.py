@@ -217,7 +217,7 @@ def world_model_frame(
     seed: int = 7_654_321,
     method: str = "auto",
     met_interactions: bool | str = "auto",
-    paired: bool = False,
+    paired: bool = True,
     return_quantiles: Sequence[float] | None = None,
 ) -> pd.DataFrame:
     from normet import do_all
@@ -920,6 +920,10 @@ class AnalyseRunMixin(QMainWindow):
         # Only the rolling Chronos route seeds rows, and it says so on the result.
         seeded = min(int(result.attrs.get("seeded_rows", 0)), len(result))
         projected = result.iloc[seeded:]
+        # "Paired world-model estimate" adds the column, and then it is the one to look at.
+        series = "paired" if "paired" in result.columns else "normalised"
+        if all(f"paired_{c}" in result.columns for c in qcols) and series == "paired":
+            qcols = [f"paired_{c}" for c in qcols]
         cycles = usable_cycles(projected.index) if len(projected) > 2 else []
 
         def render(d: pd.DataFrame):
@@ -932,6 +936,7 @@ class AnalyseRunMixin(QMainWindow):
             ax = fig.add_subplot(gs[0, :])
             normalise_plot(
                 d,
+                normalised_col=series,
                 ci_low=qcols[0] if len(qcols) >= 2 else None,
                 ci_high=qcols[-1] if len(qcols) >= 2 else None,
                 ylabel=S.formula(target),
@@ -943,7 +948,7 @@ class AnalyseRunMixin(QMainWindow):
                 profile_axes(axc, projected["observed"], cycle, color=S.OBSERVED, label="Observed")
                 profile_axes(
                     axc,
-                    projected["normalised"],
+                    projected[series],
                     cycle,
                     color=S.MODELLED,
                     label="Normalised",
@@ -966,7 +971,7 @@ class AnalyseRunMixin(QMainWindow):
         lines = [
             normalise_headline(result, n_samples, len(asked.get("norm_vars") or []))
             + (
-                f"   |   mean(normalised − observed) = {projected['normalised'].mean() - projected['observed'].mean():+.2f}"
+                f"   |   mean(normalised − observed) = {projected[series].mean() - projected['observed'].mean():+.2f}"
                 if len(projected)
                 else ""
             )

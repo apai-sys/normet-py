@@ -54,12 +54,16 @@ def test_exact_single_species_matches_full_pool_to_machine_precision() -> None:
 
     res_exact = wm.normalise(df, paired=True, quantiles=qs, method="exact", n_quad=64)
     bf_qs = _brute_force_full_pool_quantiles(wm, df, qs, paired=True)
+    level_qs = _brute_force_full_pool_quantiles(wm, df, qs, paired=False)
 
     assert res_exact.metadata["method"] == "exact"
     for qi, q in enumerate(qs):
         col = f"q{int(round(1000 * q)):03d}"
         np.testing.assert_allclose(
-            res_exact.df[col].to_numpy(), bf_qs[qi, :, 0], rtol=1e-10, atol=1e-10
+            res_exact.df[f"paired_{col}"].to_numpy(), bf_qs[qi, :, 0], rtol=1e-10, atol=1e-10
+        )
+        np.testing.assert_allclose(
+            res_exact.df[col].to_numpy(), level_qs[qi, :, 0], rtol=1e-10, atol=1e-10
         )
 
     # Determinism regardless of seed
@@ -192,10 +196,9 @@ def test_world_model_decompositions_close_like_the_tree_ones(order: str) -> None
     emi = decompose(df, wm, target="pm25", method="emission")
     calendar = ["date_unix", "day_julian", "weekday", "hour"]
     assert list(emi.columns) == ["observed", *calendar, "emi_total", "emi_noise", "emi_base"]
-    np.testing.assert_array_equal(emi["emi_total"], paired["normalised"])
-    np.testing.assert_array_equal(
-        emi["emi_noise"], paired["normalised"] - no_residual["normalised"]
-    )
+    np.testing.assert_array_equal(paired["normalised"], no_residual["normalised"])
+    np.testing.assert_array_equal(emi["emi_total"], paired["paired"])
+    np.testing.assert_array_equal(emi["emi_noise"], paired["paired"] - paired["normalised"])
     assert emi["emi_base"].nunique() == 1
     parts = emi["emi_base"] + emi[calendar].sum(axis=1, skipna=False) + emi["emi_noise"]
     np.testing.assert_allclose(parts, emi["emi_total"], rtol=1e-10, atol=1e-10)
@@ -204,8 +207,8 @@ def test_world_model_decompositions_close_like_the_tree_ones(order: str) -> None
     assert emi["weekday"][~weekend].mean() > emi["weekday"][weekend].mean()
 
     dec = decompose(df, wm, target="pm25", method="meteorology")
-    np.testing.assert_array_equal(dec["emi_total"], paired["normalised"])
-    np.testing.assert_array_equal(dec["met_total"], dec["observed"] - paired["normalised"])
+    np.testing.assert_array_equal(dec["emi_total"], paired["paired"])
+    np.testing.assert_array_equal(dec["met_total"], dec["observed"] - paired["paired"])
     ok = np.isfinite(dec["observed"].to_numpy())
     np.testing.assert_allclose(
         dec[met].to_numpy()[ok].sum(axis=1), dec["met_total"][ok], rtol=1e-8, atol=1e-8

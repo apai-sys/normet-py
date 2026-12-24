@@ -107,7 +107,7 @@ class MultisiteWorldModel:
                 name=s,
             )
             dew_map[s] = pd.Series(
-                norm.df["normalised"].to_numpy(dtype=float),
+                norm.df["paired"].to_numpy(dtype=float),
                 index=pd.DatetimeIndex(norm.df.index),
                 name=s,
             )

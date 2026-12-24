@@ -32,6 +32,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Breaking: one meaning for `normalised` and `paired` in every backend.** A world model's
+  `normalised` used to hold the paired estimate when `paired=True` and the level otherwise. It
+  is now always the level with the weather averaged out, as for trees, and `paired=True` adds a
+  `paired` column with each hour's own residual put back. `qNNN` belong to `normalised` and
+  `paired_qNNN` to `paired`. An hour without its own weather keeps `normalised`.
+- **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and DML
+  routes already did (`paired=False` leaves it out). Read an event from it: on twelve simulated
+  records with a 45-day event of -30%, the mean absolute error of the estimated change was 0.20
+  in `normalised` against 0.04 in `paired` for the world model, and 0.11 against 0.07 for
+  LightGBM on blocked folds. The GUI's paired world-model option is now on by default.
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
   nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after

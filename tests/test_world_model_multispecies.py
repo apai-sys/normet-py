@@ -53,9 +53,11 @@ def test_default_frame_carries_every_species(joint) -> None:
         "O3_observed",
         "O3_normalised",
         "O3_factual",
+        "O3_paired",
         "NO2_observed",
         "NO2_normalised",
         "NO2_factual",
+        "NO2_paired",
     ]
     assert len(wide) == len(df)
     # The joint result really is two species, not one copied twice.
@@ -63,12 +65,12 @@ def test_default_frame_carries_every_species(joint) -> None:
 
 
 def test_one_species_keeps_the_unprefixed_schema(joint) -> None:
-    """Asking for a single species must stay backward compatible."""
+    """A single species comes back without the species prefix."""
     wm, df = joint
     res = wm.normalise(df, seed=13, method="auto")
     for spec in ("O3", ["NO2"]):
         frame = res.to_normet_frame(spec)
-        assert list(frame.columns) == ["observed", "normalised", "factual"]
+        assert list(frame.columns) == ["observed", "normalised", "factual", "paired"]
 
 
 def test_a_subset_of_species_is_honoured(joint) -> None:
@@ -99,9 +101,7 @@ def test_joint_fit_keeps_more_of_the_observed_correlation_than_separate_fits(joi
     for sp in ("O3", "NO2"):
         m = fit_world_model(df, sp, ["ws", "blh"], config=WorldModelConfig(met_head="gam", seed=13))
         separate[sp] = (
-            m.normalise(df, seed=13, method="auto")
-            .to_normet_frame(sp)["normalised"]
-            .to_numpy(float)
+            m.normalise(df, seed=13, method="auto").to_normet_frame(sp)["paired"].to_numpy(float)
         )
 
     def _r(a: np.ndarray, b: np.ndarray) -> float:
@@ -109,8 +109,8 @@ def test_joint_fit_keeps_more_of_the_observed_correlation_than_separate_fits(joi
 
     observed = _r(df["O3"].to_numpy(float), df["NO2"].to_numpy(float))
     r_joint = _r(
-        joint_frame["O3_normalised"].to_numpy(float),
-        joint_frame["NO2_normalised"].to_numpy(float),
+        joint_frame["O3_paired"].to_numpy(float),
+        joint_frame["NO2_paired"].to_numpy(float),
     )
     r_sep = _r(separate["O3"], separate["NO2"])
     # Both understate the raw correlation (de-weathering removes the shared met
@@ -127,8 +127,8 @@ def test_exact_keeps_the_joint_tail_dependence(joint) -> None:
     """
     wm, df = joint
     frame = wm.normalise(df, seed=13, method="exact").to_normet_frame()
-    a = frame["O3_normalised"].to_numpy(float)
-    b = frame["NO2_normalised"].to_numpy(float)
+    a = frame["O3_paired"].to_numpy(float)
+    b = frame["NO2_paired"].to_numpy(float)
     both_hi = float(np.mean((a > np.quantile(a, 0.75)) & (b > np.quantile(b, 0.75))))
     assert abs(both_hi - 0.0625) > 0.005, f"looks independent: {both_hi:.4f}"
     # The panel's two pollutants share a positive latent emission, so the
@@ -156,7 +156,7 @@ def test_do_all_accepts_a_target_list(joint) -> None:
     assert len(out) == len(prep)
 
 
-def test_do_all_single_target_keeps_the_old_frame(joint) -> None:
+def test_do_all_single_target_is_unprefixed(joint) -> None:
     from normet import do_all
 
     _, df = joint
@@ -168,7 +168,7 @@ def test_do_all_single_target_keeps_the_old_frame(joint) -> None:
         split_method="ts",
         method="auto",
     )
-    assert list(out.columns) == ["observed", "normalised", "factual"]
+    assert list(out.columns) == ["observed", "normalised", "factual", "paired"]
 
 
 def test_do_all_rejects_several_targets_on_other_backends(joint) -> None:

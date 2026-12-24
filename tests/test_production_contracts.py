@@ -193,6 +193,7 @@ def test_mcp_cli_python_agree_on_world_integration(tmp_path, monkeypatch):
         split_method="blocked",
         embargo=2,
         train_fraction=0.8,
+        paired=False,
     )
     pd.testing.assert_frame_equal(actual, expected)
     meta = nm.inspect_run("run")
@@ -223,7 +224,9 @@ def test_qt_and_python_world_defaults():
     expected, _, _ = nm.do_all(df, "value", covariates=["ws"], backend="world_model")
     pd.testing.assert_frame_equal(actual, expected)
     assert "quadrature" in normalise_headline(actual, 100, 1)
-    assert not actual.attrs["normalise_integration"]["paired"]
+    assert actual.attrs["normalise_integration"]["paired"]
+    level = world_model_frame(df, "value", ["ws"], paired=False)
+    pd.testing.assert_frame_equal(level, actual.drop(columns="paired"))
     paired = world_model_frame(df, "value", ["ws"], method="mc", n_samples=8, paired=True)
     assert paired.attrs["normalise_integration"] == {
         "route": "monte_carlo",
