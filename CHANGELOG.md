@@ -36,11 +36,12 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   blocked folds one day apart where the rows carry dates, random ones otherwise. Neighbouring
   hours used to sit on both sides of a fold, so the search favoured trees that memorise the
   hour. On twelve simulated records with known emissions (50 trials) the weekly RMSE of
-  `normalised` fell from 3.87 to 3.31 and the mean run time from 417 to 62 s. The error of a 45-day
-  event did not change in `paired` (0.08) and rose from 0.08 to 0.12 in `normalised`; hourly
-  RMSE of `paired` rose from 6.3 to 9.0. Cross-fitted and DML runs took 240 and 592 s instead
-  of 1595 and 2676 s with event errors within 0.01 of the former ones. `cv_embargo` defaults to one day, at most a quarter of
-  a fold (was 0). Pass `model_config={"cv_strategy": "random"}` for the former folds.
+  `normalised` fell from 3.87 to 3.31 and the mean run time from 417 to 62 s. The error of a
+  45-day event did not change in `paired` (0.08) and rose from 0.08 to 0.12 in `normalised`;
+  hourly RMSE of `paired` rose from 6.3 to 9.0. Cross-fitted and DML runs took 240 and 592 s
+  instead of 1595 and 2676 s and their event errors moved by about 0.01 or less. `cv_embargo`
+  defaults to one day, at most a quarter of a fold (was 0). For the former folds pass
+  `model_config={"cv_strategy": "random"}`.
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
   nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after
