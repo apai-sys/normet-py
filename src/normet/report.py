@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.report' is deprecated and will be removed in a future release; "
+    "Importing 'normet.report' is deprecated and will be removed in 1.0.0; "
     "use 'normet.reporting.report' (or top-level 'normet') instead.",
     DeprecationWarning,
     stacklevel=2,

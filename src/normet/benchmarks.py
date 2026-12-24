@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.benchmarks' is deprecated and will be removed in a future release; "
+    "Importing 'normet.benchmarks' is deprecated and will be removed in 1.0.0; "
     "use 'normet.eval.benchmarks' instead.",
     DeprecationWarning,
     stacklevel=2,

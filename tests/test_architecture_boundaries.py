@@ -203,6 +203,19 @@ def test_every_call_to_a_normet_function_binds_to_its_signature() -> None:
     assert not problems, "\n".join(problems)
 
 
+def test_every_deprecation_warning_names_its_removal_release() -> None:
+    found = 0
+    for path in Path(normet.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args[1:]):
+                continue
+            category = node.args[1]
+            if isinstance(category, ast.Name) and category.id == "DeprecationWarning":
+                found += 1
+                assert "removed in 1.0.0" in ast.unparse(node.args[0]), f"{path}:{node.lineno}"
+    assert found >= 15
+
+
 def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
     """Tier-1 retired scientific paths emit formal DeprecationWarning pointing to first-principles replacements."""
     import pandas as pd

@@ -108,7 +108,7 @@ def mlscm(
     with either base (120 panels).
     """
     warnings.warn(
-        "mlscm() is deprecated and lacks the causal factor-exchangeability and out-of-support "
+        "mlscm() is deprecated and will be removed in 1.0.0; it lacks the causal factor-exchangeability and out-of-support "
         "extrapolation guarantees of synthetic control. Prefer deweathered_scm() for weather-"
         "confounded panels, or scm_ascm() / sdid() / scm_mcnnm() for causal inference.",
         DeprecationWarning,

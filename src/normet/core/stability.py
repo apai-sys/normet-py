@@ -89,6 +89,7 @@ API_GROUPS: dict[str, tuple[str, ...]] = {
     ),
 }
 #: Tier-1 deprecated APIs and parameter modes mapped to their first-principles replacements.
+#: All are removed in 1.0.0; the warnings first ship in the release after 0.3.0.
 DEPRECATED_APIS: dict[str, str] = {
     "scm": "scm_ascm (scm_backend='ascm')",
     "scm_abadie": "scm_ascm(..., ridge_lambda=np.inf, demean=False)",

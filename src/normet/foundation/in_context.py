@@ -143,7 +143,8 @@ class ICNDesign:
                 raise ValueError(f"{pos_attr} must be a positive integer, got {pos_val!r}")
         if self.intervene == "past_future":
             warnings.warn(
-                "ICNDesign(intervene='past_future') is deprecated because resampling past context "
+                "ICNDesign(intervene='past_future') is deprecated and will be removed in 1.0.0 "
+                "because resampling past context "
                 "meteorology destroys in-context weather conditioning; use intervene='future_only' "
                 "(the default).",
                 DeprecationWarning,

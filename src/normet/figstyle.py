@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.figstyle' is deprecated and will be removed in a future release; "
+    "Importing 'normet.figstyle' is deprecated and will be removed in 1.0.0; "
     "use 'normet.viz.figstyle' instead.",
     DeprecationWarning,
     stacklevel=2,

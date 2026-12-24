@@ -535,7 +535,8 @@ def dml_normalise(
         raise ConfigError(f"`partialling` must be 'robinson' or 'time', got {partialling!r}.")
     if partialling == "time":
         warnings.warn(
-            "partialling='time' in dml_normalise() is deprecated because single-pass time "
+            "partialling='time' in dml_normalise() is deprecated and will be removed in 1.0.0 because "
+            "single-pass time "
             "regression absorbs seasonal weather confounding (violating Robinson 1988 "
             "orthogonalization); use partialling='robinson' (the default).",
             DeprecationWarning,

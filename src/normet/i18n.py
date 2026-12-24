@@ -7,7 +7,7 @@ import sys
 import warnings
 
 warnings.warn(
-    "Importing 'normet.i18n' is deprecated and will be removed in a future release; "
+    "Importing 'normet.i18n' is deprecated and will be removed in 1.0.0; "
     "use 'normet.core.i18n' instead.",
     DeprecationWarning,
     stacklevel=2,

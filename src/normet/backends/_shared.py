@@ -157,7 +157,9 @@ def prepare_training_frame(
     """Validate covariates/target and extract the training subset and boolean mask."""
     if variables is not None:
         warnings.warn(
-            "`variables` is deprecated, use `covariates` instead.", DeprecationWarning, stacklevel=3
+            "`variables` is deprecated and will be removed in 1.0.0; use `covariates` instead.",
+            DeprecationWarning,
+            stacklevel=3,
         )
         if covariates is None:
             covariates = variables
