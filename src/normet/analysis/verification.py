@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, overload
 
@@ -121,110 +121,51 @@ def _levels_and_values(
     return p, levels
 
 
-def _row_crps(vs: np.ndarray, tv: np.ndarray, y: float) -> float:
-    """Exact piecewise-linear quantile CDF integral ``int (F(x) - 1{x >= y})^2 dx`` for one row."""
-    order = np.argsort(vs, kind="stable")
-    vs, tv = vs[order], tv[order].astype(float)
-    v, inv = np.unique(vs, return_inverse=True)
-    m = v.size
-    lo, hi = np.full(m, np.inf), np.zeros(m)
-    np.minimum.at(lo, inv, tv)
-    np.maximum.at(hi, inv, tv)
-    grid = np.unique(np.concatenate([v, [y]]))
-    pos = np.searchsorted(v, grid, side="right") - 1
-
-    left, right = np.zeros(grid.size), np.zeros(grid.size)
-    below, above, at_min, at_max = grid < v[0], grid > v[-1], grid == v[0], grid == v[-1]
-    between = ~(below | above | at_min | at_max)
-    k = np.clip(pos, 0, max(m - 2, 0))
-    denom = v[k + 1] - v[k] if m >= 2 else np.zeros(k.size)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        t = np.where(denom > 0, (grid - v[k]) / np.where(denom > 0, denom, 1.0), 0.0)
-    line = hi[k] + t * (lo[k + 1] - hi[k]) if m >= 2 else np.zeros(grid.size)
-    at_value, idx = np.isin(grid, v), np.clip(pos, 0, m - 1)
-    left[between] = np.where(at_value[between], lo[idx[between]], line[between])
-    right[between] = np.where(at_value[between], hi[idx[between]], line[between])
-    if m == 1:
-        left[at_min], right[at_min] = 0.0, 1.0
-    else:
-        right[at_min], left[at_max], right[at_max] = hi[0], lo[-1], 1.0
-    left[above] = right[above] = 1.0
-
-    a, b, d = right[:-1], left[1:], np.diff(grid)
-    c = a - (grid[:-1] >= y).astype(float)
-    slope = np.where(d > 0, (b - a) / np.where(d > 0, d, 1.0), 0.0)
-    return float((c * c * d + c * slope * d * d + (slope * slope * d * d * d) / 3.0).sum())
+_CRPS_BLOCK_CELLS = 1 << 20
 
 
-def _neumaier_sum(values: Iterable[float]) -> float:
-    """Neumaier-compensated float sum in iteration order, as CPython 3.12+'s ``sum``.
+def _crps_rows(q: np.ndarray, levels: Sequence[float], y: np.ndarray) -> np.ndarray:
+    """Exact ``int (F(x) - 1{x >= y})^2 dx`` per row, ``F`` being piecewise linear in the quantiles.
 
-    Spelled out rather than calling ``sum``: Python 3.12 made the built-in
-    compensate (gh-100425) where 3.10/3.11 add sequentially, so the same rows
-    scored a last-bit different mean depending on the interpreter. The first
-    term enters as ``0 + x``, later terms carry Neumaier's correction, and the
-    correction is added at the end only when it is non-zero and finite, which
-    is CPython's rule; ``crps_rows`` in the Rust kernel follows the same steps.
+    Between neighbouring values ``F`` runs in a straight line, and the integral of the
+    square of a line that goes from ``a`` to ``b`` over a width ``w`` is
+    ``w (a^2 + ab + b^2) / 3``. The interval that holds the observation is split there.
+    Below the lowest value ``F`` is 0 and above the highest it is 1, so an observation
+    outside the range adds its distance to it. Tied values are intervals of no width: the
+    levels are sorted first, so a tie's lowest level ends the interval before it and its
+    highest starts the one after.
     """
-    it = iter(values)
-    first = next(it, None)
-    if first is None:
-        return 0.0
-    total, comp = 0.0 + float(first), 0.0
-    for x in it:
-        t = total + x
-        comp += (total - t) + x if abs(total) >= abs(x) else (x - t) + total
-        total = t
-    if comp != 0.0 and np.isfinite(comp):
-        total += comp
-    return total
-
-
-def _crps_rows_vec(q: np.ndarray, levels: list[float], y: np.ndarray) -> np.ndarray:
     tau = np.asarray(levels, dtype=float)
-    return np.fromiter(
-        (_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])), dtype=float, count=q.shape[0]
-    )
-
-
-def _crps_rows(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
-    tau = np.asarray(levels, dtype=float)
-    return _neumaier_sum(_row_crps(q[i], tau, y[i]) for i in range(q.shape[0])) / q.shape[0]
-
-
-def _crps_rows_rust(q: np.ndarray, levels: list[float], y: np.ndarray) -> float:
-    from ..utils._rust import call_reducing, rust_core
-
-    return float(
-        call_reducing(
-            rust_core().crps_rows,
-            np.ascontiguousarray(q, dtype=float),
-            np.ascontiguousarray(levels, dtype=float),
-            np.ascontiguousarray(y, dtype=float),
+    by_level = np.argsort(tau, kind="stable")
+    tau, out = tau[by_level], np.empty(len(q))
+    step = max(1, _CRPS_BLOCK_CELLS // max(1, tau.size))
+    for start in range(0, len(q), step):
+        obs = y[start : start + step]
+        v = q[start : start + step][:, by_level]
+        order = np.argsort(v, axis=1, kind="stable")
+        v, f = np.take_along_axis(v, order, axis=1), tau[order]
+        lo, hi, f_lo, f_hi = v[:, :-1], v[:, 1:], f[:, :-1], f[:, 1:]
+        width, cut = hi - lo, np.clip(obs[:, None], lo, hi)
+        share = np.divide(cut - lo, width, out=np.zeros_like(width), where=width > 0)
+        f_cut = f_lo + (f_hi - f_lo) * share
+        below = (cut - lo) * (f_lo * f_lo + f_lo * f_cut + f_cut * f_cut)
+        a, b = f_cut - 1.0, f_hi - 1.0
+        above = (hi - cut) * (a * a + a * b + b * b)
+        out[start : start + step] = (
+            (below + above).sum(axis=1) / 3.0
+            + np.maximum(v[:, 0] - obs, 0.0)
+            + np.maximum(obs - v[:, -1], 0.0)
         )
-    )
+    return out
 
 
-def _crps_rows_vec_rust(q: np.ndarray, levels: list[float], y: np.ndarray) -> np.ndarray:
-    from ..utils._rust import call_reducing, rust_core
-
-    core = rust_core()
-    if hasattr(core, "crps_rows_vec"):
-        return np.asarray(
-            call_reducing(
-                core.crps_rows_vec,
-                np.ascontiguousarray(q, dtype=float),
-                np.ascontiguousarray(levels, dtype=float),
-                np.ascontiguousarray(y, dtype=float),
-            ),
-            dtype=float,
-        )
-    return _crps_rows_vec(q, levels, y)
-
-
-def _check_backend(backend: str) -> None:
-    if backend not in ("python", "rust"):
-        raise ConfigError(f"`backend` must be 'python' or 'rust', got {backend!r}.")
+def _scores(rows: np.ndarray, mask: np.ndarray, return_rows: bool) -> float | np.ndarray:
+    """The mean score, or one score per input row with ``NaN`` where ``mask`` dropped it."""
+    if not return_rows:
+        return float(np.mean(rows))
+    out = np.full(len(mask), np.nan)
+    out[mask] = rows
+    return out
 
 
 def _sample_matrix_and_obs(
@@ -269,7 +210,6 @@ def crps_from_quantiles(
     obs: Any,
     quantiles: None | list[float] = None,
     *,
-    backend: str = "python",
     rearrange: bool = False,
     return_rows: Literal[False] = False,
 ) -> float: ...
@@ -281,7 +221,6 @@ def crps_from_quantiles(
     obs: Any,
     quantiles: None | list[float] = None,
     *,
-    backend: str = "python",
     rearrange: bool = False,
     return_rows: Literal[True],
 ) -> np.ndarray: ...
@@ -292,7 +231,6 @@ def crps_from_quantiles(
     obs: Any,
     quantiles: None | list[float] = None,
     *,
-    backend: str = "python",
     rearrange: bool = False,
     return_rows: bool = False,
 ) -> float | np.ndarray:
@@ -302,7 +240,6 @@ def crps_from_quantiles(
     where any quantile or the observation is non-finite) for per-timestamp loss
     comparisons such as :func:`diebold_mariano_test`.
     """
-    _check_backend(backend)
     p, lev = _levels_and_values(preds, quantiles)
     o = _obs_array(obs)
     if p.shape[0] != len(o):
@@ -315,13 +252,7 @@ def crps_from_quantiles(
         lev_order = np.argsort(np.asarray(lev, dtype=float), kind="stable")
         lev = [lev[int(i)] for i in lev_order]
         p_clean = np.sort(p_clean[:, lev_order], axis=1, kind="stable")
-    if return_rows:
-        out = np.full(len(o), np.nan, dtype=float)
-        out[mask] = (_crps_rows_vec_rust if backend == "rust" else _crps_rows_vec)(
-            p_clean, lev, o[mask]
-        )
-        return out
-    return (_crps_rows_rust if backend == "rust" else _crps_rows)(p_clean, lev, o[mask])
+    return _scores(_crps_rows(p_clean, lev, o[mask]), mask, return_rows)
 
 
 @overload
@@ -329,7 +260,6 @@ def crps_from_samples(
     samples: pd.DataFrame | np.ndarray[Any, Any] | list,
     obs: Any,
     *,
-    backend: str = "python",
     return_rows: Literal[False] = False,
 ) -> float: ...
 
@@ -339,7 +269,6 @@ def crps_from_samples(
     samples: pd.DataFrame | np.ndarray[Any, Any] | list,
     obs: Any,
     *,
-    backend: str = "python",
     return_rows: Literal[True],
 ) -> np.ndarray: ...
 
@@ -348,11 +277,9 @@ def crps_from_samples(
     samples: pd.DataFrame | np.ndarray[Any, Any] | list,
     obs: Any,
     *,
-    backend: str = "python",
     return_rows: bool = False,
 ) -> float | np.ndarray:
     """CRPS of ensemble samples against ``obs`` using rank levels ``1/(K+1)..K/(K+1)``."""
-    _check_backend(backend)
     s = (
         samples.to_numpy(dtype=float)
         if isinstance(samples, pd.DataFrame)
@@ -370,17 +297,10 @@ def crps_from_samples(
     mask = np.isfinite(s).all(axis=1) & np.isfinite(o)
     if not mask.any():
         raise DataError("Nothing to score: no finite sample-observation row.")
-    s_clean, o_clean = s[mask], o[mask]
-    k = s_clean.shape[1]
+    k = s.shape[1]
     levels = [i / (k + 1) for i in range(1, k + 1)]
-    s_sorted = np.sort(s_clean, axis=1, kind="stable")
-    if return_rows:
-        out = np.full(len(o), np.nan, dtype=float)
-        out[mask] = (_crps_rows_vec_rust if backend == "rust" else _crps_rows_vec)(
-            s_sorted, levels, o_clean
-        )
-        return out
-    return (_crps_rows_rust if backend == "rust" else _crps_rows)(s_sorted, levels, o_clean)
+    ranked = np.sort(s[mask], axis=1, kind="stable")
+    return _scores(_crps_rows(ranked, levels, o[mask]), mask, return_rows)
 
 
 def crps_observed(y_pred: Any, y_true: Any) -> float:

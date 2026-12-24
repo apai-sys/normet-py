@@ -32,6 +32,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **CRPS scores are computed on whole arrays.** `crps_from_quantiles` and `crps_from_samples`
+  scored row by row; 20,000 rows of 11 quantiles took 1.24 s and now take about 0.02 s. The
+  integral is unchanged: scores agree with the former ones to rounding (about 1e-15).
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
   nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after
@@ -82,6 +85,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Removed
 
+- **The `backend` argument of `crps_from_quantiles` and `crps_from_samples`**, and the Rust
+  kernel behind `backend="rust"`. The array version is faster than the kernel was.
 These have no deprecation period: before 1.0 the public API may change in any release.
 
 - **SCM backends `scm`, `abadie` and `mlscm`**, with `scm_abadie` and `mlscm()`. The default
