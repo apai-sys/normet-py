@@ -34,11 +34,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
-  nearby days worse than none: their variance grew 28% after a week, 8% after two and 4% after
+  nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after
   30 days. Records shorter than `min_days=45` are now returned unchanged, with a warning and a
   `reason` in the diagnostics. The ridge penalty is chosen on the folds, and the gate counts
-  what weather explains beyond the mean residual (`min_rc_score` is 0.02, was 0). On 60 to 180
-  days the variance falls 2-4% on average, and mostly at the shortest context (168 h).
+  what weather explains beyond the mean residual (`min_rc_score` is 0.02, was 0). On 45 to 180
+  days the variance falls 1.5-4% on average, nearly all of it at the shortest context (168 h).
 - **Placebo t interval.** `frozen_policy_effect_interval` reports
   `placebo_t_ci_low`/`placebo_t_ci_high` and `effect_exceeds_placebo_t`, a policy
   interval that includes the baseline's own error and needs three placebo windows

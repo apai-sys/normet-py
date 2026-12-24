@@ -3563,7 +3563,7 @@ def debias_icn_residuals(
     Hourly residuals are autocorrelated, so a short record holds few independent hours. On a
     year of Chronos residuals at three UK stations, corrections fitted on less than about 45
     days predicted the residuals of nearby days worse than no correction. ``method="ridge"``
-    chooses its penalty on the same folds; ``"extratrees"`` needed about 60 days.
+    chooses its penalty on the same folds; ``"extratrees"`` gained little under 60 days.
     """
     from ..analysis.diagnostics import _align_by_date
     from ..analysis.normalise import _is_time_feature
