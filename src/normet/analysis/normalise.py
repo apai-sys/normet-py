@@ -193,7 +193,7 @@ def normalise(
     if isinstance(model, SeparableWorldModel):
         out = _world_frame(df, model, _cfg)
         first = model._species[0]
-        for part in ("observed", "normalised", "factual"):
+        for part in ("observed", "normalised", "factual", "paired"):
             if part not in out.columns and (pref := f"{first}_{part}") in out.columns:
                 out[part] = out[pref]
         out.index.name = "date"

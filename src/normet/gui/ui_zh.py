@@ -1494,6 +1494,7 @@ TEXTS = {
     "Heating base": "供暖基准温度",
     "Anchor rows": "锚点数",
     "Paired world-model estimate": "世界模型配对估计",
+    "Adds the paired column and plots it: the level with each hour's own residual put back.\nRead an event from it. Trends and cycles are read from the normalised column either way.": "增加 paired 列并绘制它：在水平上加回每小时自身的残差。\n事件看这一列；趋势和周期始终读取 normalised 列。",
     "The world model resamples all meteorological predictors together. Choose Met only.": "世界模型需要同时重采样所有气象预测变量。请选择仅气象变量。",
     "{n0} timestamps, quantile quadrature with {s0} nodes, {s1} resampled variables": "{n0} 个时间点，{s0} 点分位数求积，{s1} 个重采样变量",
     "WM background": "世界模型本底",

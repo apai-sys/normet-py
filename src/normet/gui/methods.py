@@ -387,8 +387,8 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             sampled = integration.get("route") == "monte_carlo"
             n = integration.get("n_samples", n)
         say(
-            f"归一化序列来自可分离潜空间世界模型：气象动作（{_names(met, 'zh')}）在潜空间中拟合并{f'按 {n} 次抽样重采样' if sampled else '以分位数求积确定性地积分'}，模型同时给出事实基线。",
-            f"The normalised series came from the separable latent world model: the meteorological action ({_names(met, 'en')}) was fitted in latent space and {f'resampled over {n} draws' if sampled else 'integrated deterministically by quantile quadrature'}, with the factual baseline returned beside it.",
+            f"归一化序列来自可分离潜空间世界模型：气象动作（{_names(met, 'zh')}）在潜空间中拟合并{f'按 {n} 次抽样重采样' if sampled else '以分位数求积确定性地积分'}，模型同时给出事实基线{'；paired 列另加回每小时自身的残差' if call.get('paired') else ''}。",
+            f"The normalised series came from the separable latent world model: the meteorological action ({_names(met, 'en')}) was fitted in latent space and {f'resampled over {n} draws' if sampled else 'integrated deterministically by quantile quadrature'}, with the factual baseline returned beside it{'; the paired series puts each hour’s own residual back' if call.get('paired') else ''}.",
         )
     elif "normalise_ox_frame" in ran:
         n = ran["normalise_ox_frame"].get("n_samples")
