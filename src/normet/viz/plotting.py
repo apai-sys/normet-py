@@ -1508,9 +1508,8 @@ def plot_policy_placebo_audit(
       horizon-stratified placebo prediction band (shown strictly within the calibrated
       placebo horizon), freeze cutoff line, and optional pre-freeze observed context.
     * **Right panel**: Individual pre-intervention placebo window effects alongside the
-      post-intervention mean effect with Newey-West HAC, moving-block bootstrap, and
-      finite-sample split-conformal intervals (annotating ``n/a`` explicitly whenever
-      ``conformal_valid`` is ``False``).
+      post-intervention mean effect with its Student-t and split-conformal intervals
+      (annotating ``n/a`` explicitly whenever ``conformal_valid`` is ``False``).
     """
     required_attrs = (
         "horizon_bands",
@@ -1520,11 +1519,6 @@ def plot_policy_placebo_audit(
         "mean_effect",
         "rel_effect_pct",
         "alpha",
-        "mode",
-        "hac_ci_low",
-        "hac_ci_high",
-        "bootstrap_ci_low",
-        "bootstrap_ci_high",
         "conformal_valid",
         "conformal_ci_low",
         "conformal_ci_high",
@@ -1628,7 +1622,7 @@ def plot_policy_placebo_audit(
         color=S.MODELLED,
         lw=1.25,
         ls="--",
-        label=f"Frozen baseline ({summary.mode})",
+        label="Frozen baseline",
     )
     S.cutoff_line(ax_ts, freeze_ts)
     if post_start_ts > freeze_ts:
@@ -1667,10 +1661,10 @@ def plot_policy_placebo_audit(
 
     # Deterministic alternating vertical offsets so close placebo effects stay legible without a false slope
     order = np.argsort(p_vals)
-    y_pts = np.full(n_p, 3.0, dtype=float)
+    y_pts = np.full(n_p, 1.0, dtype=float)
     if n_p > 1:
         pattern = np.array([0.0, 0.11, -0.11, 0.055, -0.055], dtype=float)
-        y_pts[order] = 3.0 + np.array([pattern[i % len(pattern)] for i in range(n_p)], dtype=float)
+        y_pts[order] = 1.0 + np.array([pattern[i % len(pattern)] for i in range(n_p)], dtype=float)
     ax_pl.scatter(
         p_vals,
         y_pts,
@@ -1689,8 +1683,6 @@ def plot_policy_placebo_audit(
             ax_pl.vlines([lo, hi], y_row - 0.12, y_row + 0.12, color=color, lw=1.2, zorder=4)
         ax_pl.scatter([eff_val], [y_row], s=32, color=color, edgecolor="white", lw=0.5, zorder=5)
 
-    _draw_ci(2.0, float(summary.hac_ci_low), float(summary.hac_ci_high), S.OBSERVED)
-    _draw_ci(1.0, float(summary.bootstrap_ci_low), float(summary.bootstrap_ci_high), S.SECONDARY)
     t_lo = float(getattr(summary, "placebo_t_ci_low", np.nan))
     t_hi = float(getattr(summary, "placebo_t_ci_high", np.nan))
     has_t = bool(np.isfinite(t_lo) and np.isfinite(t_hi))
@@ -1726,15 +1718,13 @@ def plot_policy_placebo_audit(
 
     row_labels = [
         f"Split-conformal ({conf_pct}%)",
-        f"Block bootstrap ({conf_pct}%)\nwithin window only",
-        f"Newey-West HAC ({conf_pct}%)\nwithin window only",
         f"Placebos (n={n_p})",
     ]
     if has_t:
         row_labels.insert(0, f"Placebo t ({conf_pct}%)")
-    ax_pl.set_yticks([float(i) for i in range(4 - len(row_labels), 4)])
+    ax_pl.set_yticks([float(i) for i in range(2 - len(row_labels), 2)])
     ax_pl.set_yticklabels(row_labels)
-    ax_pl.set_ylim(-1.55 if has_t else -0.55, 3.55)
+    ax_pl.set_ylim(-1.55 if has_t else -0.55, 1.55)
     ax_pl.set_xlabel(f"Mean effect: obs - baseline{f' ({unit})' if unit else ''}")
     non_ov = bool(getattr(pa, "metadata", {}).get("windows_non_overlapping", True))
     p_str = (

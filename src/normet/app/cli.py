@@ -1443,7 +1443,7 @@ def _build_cli() -> Any:
         "deweather",
         "--target~ --met-vars~ --date-col --n-samples:int --quantiles --resample-data:ex",
         OPT_CHRONOS,
-        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-mode:ch=factual|level --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
+        "--method:ch=deweather|icn --estimate:ch=level|paired --task-mode:ch=historical_deweather|origin_forecast|pre_intervention_frozen --freeze-at --direction:ch=forward|reverse|bidirectional --gap-h:int --pairing:ch=auto|additive|ratio|log_ratio|rank --point-estimate:ch=median|quantile_mean --debias/--no-debias --log-transform:flag=0 --include-factual:flag=0 --surprise-tau:float --save-bank:out --bank@bank_path:ex --placebo-audit:flag=0 --placebo-horizon:int --placebo-out:out --placebo-plot:out --seed:int",
         OPT_OUT_CFG,
     )
     def deweather_cmd(input: Path, **opts: Any) -> None:
@@ -1483,8 +1483,6 @@ def _build_cli() -> Any:
         )
         direction, gap_h = cfg.get("direction"), cfg.get("gap_h")
         placebo_audit_flag = bool(cfg.get("placebo_audit"))
-        placebo_mode_raw = cfg.get("placebo_mode")
-        placebo_mode = placebo_mode_raw or "factual"
         placebo_horizon = cfg.get("placebo_horizon")
         placebo_out = cfg.get("placebo_out")
         placebo_plot = cfg.get("placebo_plot")
@@ -1493,7 +1491,6 @@ def _build_cli() -> Any:
             or placebo_out is not None
             or placebo_plot is not None
             or placebo_horizon is not None
-            or placebo_mode_raw is not None
         )
         if placebo_requested and (
             method != "icn"
@@ -1501,7 +1498,7 @@ def _build_cli() -> Any:
             or not cfg.get("freeze_at")
         ):
             raise click.BadParameter(
-                "--placebo-audit/--placebo-mode/--placebo-horizon/--placebo-out/--placebo-plot "
+                "--placebo-audit/--placebo-horizon/--placebo-out/--placebo-plot "
                 "require --method icn --task-mode pre_intervention_frozen --freeze-at"
             )
         if placebo_requested and bank_path:
@@ -1720,15 +1717,10 @@ def _build_cli() -> Any:
                     target,
                     freeze_at=str(spec.freeze_at),
                     horizon_hours=p_h,
-                    mode=str(placebo_mode),
                     met_features=met,
                     design=spec.design,
-                    pool=pool_frame,
-                    seed=seed,
                 )
-                eff_summary = frozen_policy_effect_interval(
-                    icn_res, pa, mode=str(placebo_mode), seed=seed
-                )
+                eff_summary = frozen_policy_effect_interval(icn_res, pa)
                 cert_path = (
                     Path(placebo_out)
                     if placebo_out is not None
@@ -1752,10 +1744,12 @@ def _build_cli() -> Any:
                     finally:
                         plt.close(fig)
                     click.echo(f"[deweather] wrote placebo audit plot → {plot_path}")
+                placebo_p = eff_summary.placebo_p_value
                 click.echo(
-                    f"[deweather] placebo audit ({placebo_mode}, n={len(pa.windows)}, "
+                    f"[deweather] placebo audit (n={len(pa.windows)}, "
                     f"conformal_valid={eff_summary.conformal_valid}): "
-                    f"effect={eff_summary.mean_effect:+.3f}, placebo_p={eff_summary.placebo_p_value:.4f}; "
+                    f"effect={eff_summary.mean_effect:+.3f}, "
+                    f"placebo_p={f'{placebo_p:.4f}' if placebo_p == placebo_p else 'n/a'}; "
                     f"wrote {cert_path}"
                 )
             out = icn_res.to_normet_frame(estimate=spec.estimate, include_factual=include_factual)
@@ -2930,7 +2924,7 @@ def _build_cli() -> Any:
             _save_table(res["stratified"], Path(cfg["stratified_out"]))
         s = res["summary"]
         msg = (
-            f"[backtest] CRPS={s['crps']:.3f} (skill {s['crps_skill']:.3f}), MAE={s['mae']:.3f}, PIT KS={s['pit_ks_stat']:.3f}"
+            f"[backtest] CRPS={s['crps']:.3f} (skill against climatology {s['crps_skill']:.3f}), MAE={s['mae']:.3f}, PIT KS={s['pit_ks_stat']:.3f}"
             + (f", cov80={s['coverage_80']:.2%}" if "coverage_80" in s else "")
             + (f", IS80={s['interval_score_80']:.3f}" if "interval_score_80" in s else "")
             + (f", Brier={s['brier_score']:.4f}" if "brier_score" in s else "")

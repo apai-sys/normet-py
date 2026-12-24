@@ -1,4 +1,4 @@
-"""Pre-intervention placebo falsification and calibrated policy effect intervals (PR 6).
+"""Pre-intervention placebo falsification and policy effect intervals.
 
 Provides statistically grounded causal falsification and uncertainty quantification
 for single-station ``ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)``
@@ -7,17 +7,17 @@ policy evaluations:
 * Strictly slices ``pre_df = df[df.index < freeze_at]`` before any placebo cutoff
   selection or model pass so post-intervention target/meteorology mutations leave
   the placebo audit bit-identical (``0.0`` difference).
-* Supports fast ``mode="factual"`` (1 forward pass per placebo window under
-  realized meteorology, batched with ``cross_learning=False``) and full
-  ``mode="level"`` (weather-normalised frozen baseline).
+* Forecasts every placebo window under the weather that occurred, in one batched pass
+  with ``cross_learning=False``, so the effect is net of weather.
 * Enforces the exact finite-sample split-conformal floor
   ``n_placebos >= ceil(1 / alpha) - 1``: when pre-intervention span provides too
   few placebo windows, marks ``conformal_valid=False`` explicitly instead of
   emitting degenerate or misleading coverage claims.
-* Computes autocorrelation-aware Newey-West (HAC) intervals, moving-block
-  bootstrap intervals, exact two-sided finite-sample placebo p-values,
-  horizon-stratified pointwise prediction bands, and checksummed JSON/Markdown
-  falsification certificates.
+* Judges the effect against the placebo windows only: a two-sided rank p-value, a Student-t
+  and a split-conformal interval, and horizon-stratified pointwise bands. Variation inside
+  the post window says nothing about an error of the baseline that the whole window shares,
+  so no interval is built from it.
+* Writes checksummed JSON/Markdown certificates.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from ..core.exceptions import DataError
 from ..utils.provenance import manifest_output
 from ._quantile_math import quantile_grid_mean
 from .estimator import add_calendar_covariates
-from .in_context import ICNDesign, ICNResult, MetPool, normalise_in_context
+from .in_context import ICNDesign, ICNResult
 
 __all__ = [
     "PlaceboAuditResult",
@@ -87,69 +87,10 @@ def _split_conformal_rank(n_placebos: int, alpha: float) -> tuple[int, int, bool
     return min_for_conf, rank_k, valid
 
 
-def _norm_ppf(p: float) -> float:
-    """Two-sided standard normal quantile without requiring SciPy at import time."""
-    from statistics import NormalDist
-
-    return float(NormalDist(0.0, 1.0).inv_cdf(float(p)))
-
-
 def _fmt_interval(lo: float, hi: float) -> str:
     if np.isfinite(lo) and np.isfinite(hi):
         return f"[{lo:+.3f}, {hi:+.3f}]"
     return "n/a"
-
-
-def _newey_west_se(residuals: np.ndarray, *, max_lag: int | None = None) -> tuple[float, int]:
-    """Bartlett-kernel Newey-West HAC standard error of the sample mean."""
-    r = np.asarray(residuals, dtype=np.float64)
-    r = r[np.isfinite(r)]
-    t = len(r)
-    if t < 2:
-        return float("nan"), 0
-    centered = r - float(np.mean(r))
-    gamma0 = float(np.dot(centered, centered) / float(t))
-    if gamma0 <= 0.0:
-        return 0.0, 0
-    auto_lag = int(math.floor(4.0 * ((t / 100.0) ** (2.0 / 9.0))))
-    lag = min(max(1, auto_lag if max_lag is None else int(max_lag)), t - 1)
-    long_run_var = gamma0
-    for ell in range(1, lag + 1):
-        w = 1.0 - float(ell) / float(lag + 1)
-        gamma_ell = float(np.dot(centered[ell:], centered[:-ell]) / float(t))
-        long_run_var += 2.0 * w * gamma_ell
-    # Clamp below at i.i.d. variance so finite-sample negative lags never shrink SE below i.i.d.
-    var_mean = max(long_run_var, gamma0) / float(t)
-    return float(math.sqrt(max(var_mean, 0.0))), lag
-
-
-def _moving_block_bootstrap_mean(
-    residuals: np.ndarray,
-    *,
-    block_len: int,
-    n_boot: int,
-    alpha: float,
-    seed: int,
-) -> tuple[float, float, float]:
-    """Moving-block bootstrap SE and equal-tailed ``(1 - alpha)`` CI for the sample mean."""
-    r = np.asarray(residuals, dtype=np.float64)
-    r = r[np.isfinite(r)]
-    t = len(r)
-    if t < 2 or int(n_boot) < 10:
-        return float("nan"), float("nan"), float("nan")
-    blk = max(1, min(int(block_len), max(1, t // 2)))
-    n_starts = t - blk + 1
-    n_blocks = int(math.ceil(t / float(blk)))
-    rng = np.random.default_rng(int(seed))
-    boot_means = np.empty(int(n_boot), dtype=np.float64)
-    for b in range(int(n_boot)):
-        starts = rng.integers(0, n_starts, size=n_blocks)
-        idx = np.concatenate([np.arange(int(s), int(s) + blk) for s in starts])[:t]
-        boot_means[b] = float(np.mean(r[idx]))
-    se = float(np.std(boot_means, ddof=1))
-    lo = float(np.quantile(boot_means, alpha / 2.0))
-    hi = float(np.quantile(boot_means, 1.0 - alpha / 2.0))
-    return se, lo, hi
 
 
 def _conformal_invalid_reason(
@@ -189,7 +130,6 @@ class PlaceboAuditResult:
     """Pre-intervention placebo falsification audit for frozen Chronos policy baselines."""
 
     freeze_at: pd.Timestamp
-    mode: str
     horizon_hours: int
     alpha: float
     windows: pd.DataFrame
@@ -208,7 +148,6 @@ class PlaceboAuditResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "freeze_at": self.freeze_at.isoformat(),
-            "mode": self.mode,
             "horizon_hours": int(self.horizon_hours),
             "alpha": float(self.alpha),
             "n_placebos": int(len(self.windows)),
@@ -233,17 +172,16 @@ class PlaceboAuditResult:
 
 @dataclass(frozen=True)
 class PolicyEffectSummary:
-    """Post-intervention policy effect estimate paired with HAC, block-bootstrap, and placebo intervals.
+    """Post-intervention policy effect judged against pre-intervention placebo windows.
 
-    The HAC and block-bootstrap intervals describe hour-to-hour variation inside the post
-    window with the baseline taken as known. An error of the baseline shared by the whole
-    window does not show in them, so excluding zero is not evidence of an effect: with no
-    effect, 90% intervals excluded zero in a third to three quarters of simulated windows.
-    The placebo windows do carry that error. ``placebo_t_ci_*`` needs three of them and the
-    split-conformal interval ``1 / alpha - 1``; prefer the conformal one where available.
+    The effect is the observation minus the frozen baseline under the weather that occurred.
+    The placebo windows carry the baseline's own error, which variation inside the post window
+    does not show. ``placebo_t_ci_*`` needs three of them and the split-conformal interval
+    ``1 / alpha - 1``; prefer the conformal one where available. ``placebo_p_value`` is NaN,
+    like the intervals, when the windows are not comparable with the policy window
+    (disjoint, same length, starting at their cutoff).
 
-    ``effect_exceeds_placebo`` is the rank test of the same windows: ``True`` when they match
-    the policy window (disjoint, same length, starting at their cutoff) and
+    ``effect_exceeds_placebo`` is the rank test of the same windows: ``True`` when
     ``placebo_p_value <= alpha``, which is also when the conformal interval excludes zero.
     ``placebo_band_halfwidth`` is its critical value. Where the test cannot be made
     (``conformal_valid`` is ``False``) the band is NaN and the flag ``False``, which then says
@@ -253,27 +191,17 @@ class PolicyEffectSummary:
     freeze_at: pd.Timestamp
     post_start: pd.Timestamp
     post_end: pd.Timestamp
-    mode: str
     alpha: float
     n_post_hours: int
     obs_mean: float
     baseline_mean: float
     mean_effect: float
     rel_effect_pct: float
-    hac_se: float
-    hac_lag: int
-    hac_ci_low: float
-    hac_ci_high: float
-    bootstrap_se: float
-    bootstrap_ci_low: float
-    bootstrap_ci_high: float
     placebo_band_halfwidth: float
     placebo_p_value: float
     conformal_valid: bool
     conformal_ci_low: float
     conformal_ci_high: float
-    effect_exceeds_hac: bool
-    effect_exceeds_bootstrap: bool
     effect_exceeds_placebo: bool
     horizon_bands: pd.DataFrame
     placebo_audit: PlaceboAuditResult
@@ -291,31 +219,17 @@ class PolicyEffectSummary:
             return None if not np.isfinite(val) else float(val)
 
         payload: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "kind": "chronos_policy_placebo_certificate",
             "freeze_at": self.freeze_at.isoformat(),
             "post_start": self.post_start.isoformat(),
             "post_end": self.post_end.isoformat(),
-            "mode": self.mode,
             "alpha": float(self.alpha),
             "n_post_hours": int(self.n_post_hours),
             "obs_mean": float(self.obs_mean),
             "baseline_mean": float(self.baseline_mean),
             "mean_effect": float(self.mean_effect),
             "rel_effect_pct": _opt(self.rel_effect_pct),
-            "hac": {
-                "se": _opt(self.hac_se),
-                "lag": int(self.hac_lag),
-                "ci_low": _opt(self.hac_ci_low),
-                "ci_high": _opt(self.hac_ci_high),
-                "excludes_zero": bool(self.effect_exceeds_hac),
-            },
-            "block_bootstrap": {
-                "se": _opt(self.bootstrap_se),
-                "ci_low": _opt(self.bootstrap_ci_low),
-                "ci_high": _opt(self.bootstrap_ci_high),
-                "excludes_zero": bool(self.effect_exceeds_bootstrap),
-            },
             "placebo": {
                 "n_placebos": int(len(self.placebo_audit.windows)),
                 "windows_non_overlapping": bool(
@@ -362,23 +276,17 @@ class PolicyEffectSummary:
             if self.conformal_valid
             else "band = `n/a` (not testable, see the split-conformal line)"
         )
+        p_str = f"{self.placebo_p_value:.4f}" if np.isfinite(self.placebo_p_value) else "n/a"
         lines = [
-            f"# Policy Falsification Certificate (`mode={self.mode}`)",
+            "# Policy Falsification Certificate",
             "",
             f"- **Freeze cutoff**: `{self.freeze_at.isoformat()}`",
             f"- **Evaluation window**: `{self.post_start.isoformat()}` → `{self.post_end.isoformat()}` ({self.n_post_hours} hours)",
             f"- **Mean effect (`obs - baseline`)**: `{self.mean_effect:+.3f}` ({pct}; obs={self.obs_mean:.3f}, baseline={self.baseline_mean:.3f})",
-            f"- **Newey-West HAC {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only, lag={self.hac_lag}): `{_fmt_interval(self.hac_ci_low, self.hac_ci_high)}` (excludes 0: `{self.effect_exceeds_hac}`)",
-            f"- **Moving-block bootstrap {(1 - self.alpha) * 100:.0f}% CI** (variation within the window only): `{_fmt_interval(self.bootstrap_ci_low, self.bootstrap_ci_high)}` (excludes 0: `{self.effect_exceeds_bootstrap}`)",
-            f"- **Pre-intervention placebo test** (n={len(self.placebo_audit.windows)}, non_overlapping={non_ov}): two-sided p = `{self.placebo_p_value:.4f}`, {band_str}",
+            f"- **Pre-intervention placebo test** (n={len(self.placebo_audit.windows)}, non_overlapping={non_ov}): two-sided p = `{p_str}`, {band_str}",
             f"- **Placebo t {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{_fmt_interval(self.placebo_t_ci_low, self.placebo_t_ci_high)}` (excludes 0: `{self.effect_exceeds_placebo_t}`)",
             f"- **Finite-sample split-conformal {(1 - self.alpha) * 100:.0f}% CI** (includes baseline error): `{conf_str}`",
         ]
-        if self.mode == "level":
-            lines.append(
-                "- **Weather**: the baseline is the level under pooled weather, so the effect "
-                "includes the weather of this window. Use `mode=factual` for an effect net of weather."
-            )
         return "\n".join(lines) + "\n"
 
     def save(self, path: str | Path) -> Path:
@@ -390,7 +298,6 @@ class PolicyEffectSummary:
         meta: dict[str, Any] = {
             "kind": "chronos_policy_placebo_certificate",
             "freeze_at": self.freeze_at.isoformat(),
-            "mode": self.mode,
             "n_placebos": int(len(self.placebo_audit.windows)),
             "conformal_valid": bool(self.conformal_valid),
             "certificate_hash": payload["certificate_hash"],
@@ -478,13 +385,10 @@ def run_pre_intervention_placebo_audit(
     placebo_cutoffs: Sequence[pd.Timestamp | str] | None = None,
     n_placebos: int | None = None,
     horizon_hours: int = 72,
-    mode: str = "factual",
     met_features: Sequence[str] | None = None,
     design: ICNDesign | None = None,
-    pool: MetPool | pd.DataFrame | None = None,
     alpha: float = 0.10,
     step_hours: int | None = None,
-    seed: int = 42,
 ) -> PlaceboAuditResult:
     """Run rolling pre-intervention placebo freeze checks strictly inside ``t < freeze_at``.
 
@@ -508,13 +412,6 @@ def run_pre_intervention_placebo_audit(
     horizon_hours
         Duration of each placebo evaluation window in hours (must match the post
         horizon of interest; default ``72``).
-    mode
-        ``"factual"`` (default; 1 forward pass per placebo cutoff under realized
-        meteorology, batched with ``cross_learning=False``) or ``"level"``
-        (weather-normalised frozen baseline via :func:`normalise_in_context`).
-        The effect is the observation minus that baseline, so in ``"level"`` mode it
-        includes how far the window's own weather is from the pool's; use
-        ``"factual"`` for an effect net of weather.
     alpha
         Nominal miscoverage level in ``(0, 1)`` (default ``0.10`` for 90% intervals).
     """
@@ -522,8 +419,6 @@ def run_pre_intervention_placebo_audit(
         raise TypeError("df must have a DatetimeIndex")
     if target not in df.columns:
         raise KeyError(f"target {target!r} absent from frame")
-    if mode not in ("factual", "level"):
-        raise ValueError(f"mode must be 'factual' or 'level', got {mode!r}")
     a_val = float(alpha)
     if not np.isfinite(a_val) or not (0.0 < a_val < 1.0):
         raise ValueError(f"alpha must lie in (0, 1), got {alpha!r}")
@@ -655,79 +550,35 @@ def run_pre_intervention_placebo_audit(
 
     # Evaluate baselines on each pre-intervention placebo window
     preds_by_pos: dict[int, np.ndarray] = {}
-    if mode == "factual":
-        orig_ctx = int(getattr(estimator, "context_length", ctx))
-        estimator.context_length = ctx
-        try:
-            items: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] = []
-            full_h = gap_h + h_steps
-            for pos in active_pos:
-                past_end = pos - gap_h
-                ctx_start = max(0, past_end - ctx)
-                hist_f32 = work_all[ctx_start:past_end].astype(np.float32)
-                past_df = pre_df.iloc[ctx_start:past_end][cols]
-                fut_df = pre_df.iloc[past_end : pos + h_steps][cols]
-                items.append((hist_f32, past_df, fut_df))
-            # Single batched forward pass with strict causal isolation (cross_learning=False)
-            q_blocks = np.asarray(
-                estimator._forecast_blocks(items, cols, full_h, cross_learning=False),
-                dtype=np.float64,
-            )
-            q_levels = np.asarray(estimator.quantile_levels, dtype=np.float64)
-            if point_est == "median":
-                med_idx = int(np.argmin(np.abs(q_levels - 0.5)))
-                point_mat = q_blocks[:, med_idx, -h_steps:]
-            else:
-                point_mat = quantile_grid_mean(q_blocks, q_levels)[:, -h_steps:]
-            if log_tf:
-                point_mat = np.maximum(np.expm1(point_mat), 0.0)
-            for idx_p, pos in enumerate(active_pos):
-                preds_by_pos[pos] = np.asarray(point_mat[idx_p], dtype=np.float64)
-        finally:
-            estimator.context_length = orig_ctx
-    else:
-        # Weather-normalised frozen baseline strictly on pre_df (using pre-freeze pool only)
-        if pool is not None:
-            raw_pool_df = pool.df.copy() if isinstance(pool, MetPool) else pool.copy()
-            if isinstance(raw_pool_df.index, pd.DatetimeIndex):
-                raw_pool_df = raw_pool_df.loc[
-                    raw_pool_df.index < _align_ts(freeze_ts, raw_pool_df.index)
-                ].copy()
-            pool_pre: MetPool = MetPool.from_frame(raw_pool_df, met)
+    orig_ctx = int(getattr(estimator, "context_length", ctx))
+    estimator.context_length = ctx
+    try:
+        items: list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] = []
+        full_h = gap_h + h_steps
+        for pos in active_pos:
+            past_end = pos - gap_h
+            ctx_start = max(0, past_end - ctx)
+            hist_f32 = work_all[ctx_start:past_end].astype(np.float32)
+            past_df = pre_df.iloc[ctx_start:past_end][cols]
+            fut_df = pre_df.iloc[past_end : pos + h_steps][cols]
+            items.append((hist_f32, past_df, fut_df))
+        # Single batched forward pass with strict causal isolation (cross_learning=False)
+        q_blocks = np.asarray(
+            estimator._forecast_blocks(items, cols, full_h, cross_learning=False),
+            dtype=np.float64,
+        )
+        q_levels = np.asarray(estimator.quantile_levels, dtype=np.float64)
+        if point_est == "median":
+            med_idx = int(np.argmin(np.abs(q_levels - 0.5)))
+            point_mat = q_blocks[:, med_idx, -h_steps:]
         else:
-            pool_pre = MetPool.from_frame(pre_df, met)
-        n_resamp = int(design.n_resamples) if design is not None else 8
-        pool_mode = design.pool if design is not None else "record_pointwise"
-        agg_mode = design.aggregate if design is not None else "mean"
-        clim_pol = design.climatology_empty_policy if design is not None else "fallback"
-        surp_tau = float(design.surprise_tau) if design is not None else 0.0
-        for j_idx, pos in enumerate(active_pos):
-            cutoff_ts = pd.Timestamp(pre_df.index[pos])
-            sub_df = pre_df.iloc[: pos + h_steps].copy()
-            # min_context=pos on length pos+h_steps pins _iter_anchor_windows to the single exact anchor s=pos
-            d_loc = ICNDesign(
-                block_h=h_steps,
-                stride=h_steps,
-                context_length=ctx,
-                min_context=pos,
-                gap_h=gap_h,
-                n_resamples=n_resamp,
-                direction="forward",
-                task_mode="pre_intervention_frozen",
-                freeze_at=str(cutoff_ts),
-                pool=pool_mode,
-                aggregate=agg_mode,
-                point_estimate=point_est,
-                log_transform=log_tf,
-                climatology_empty_policy=clim_pol,
-                surprise_tau=surp_tau,
-                seed=int(seed) + j_idx,
-            )
-            res_loc = normalise_in_context(
-                estimator, sub_df, target, design=d_loc, met_features=met, pool=pool_pre
-            )
-            win_idx = pre_df.index[pos : pos + h_steps]
-            preds_by_pos[pos] = res_loc.level.reindex(win_idx).to_numpy(dtype=np.float64)
+            point_mat = quantile_grid_mean(q_blocks, q_levels)[:, -h_steps:]
+        if log_tf:
+            point_mat = np.maximum(np.expm1(point_mat), 0.0)
+        for idx_p, pos in enumerate(active_pos):
+            preds_by_pos[pos] = np.asarray(point_mat[idx_p], dtype=np.float64)
+    finally:
+        estimator.context_length = orig_ctx
 
     win_rows: list[dict[str, Any]] = []
     res_rows: list[dict[str, Any]] = []
@@ -797,7 +648,6 @@ def run_pre_intervention_placebo_audit(
     rel_abs = pd.to_numeric(windows_df["rel_effect_pct"], errors="coerce").abs().dropna()
     return PlaceboAuditResult(
         freeze_at=freeze_ts,
-        mode=mode,
         horizon_hours=h_hrs,
         alpha=a_val,
         windows=windows_df,
@@ -820,7 +670,6 @@ def run_pre_intervention_placebo_audit(
             "point_estimate": point_est,
             "n_pre_rows": n_pre,
             "windows_non_overlapping": bool(non_overlapping),
-            "seed": int(seed),
         },
     )
 
@@ -831,30 +680,14 @@ def frozen_policy_effect_interval(
     *,
     post_start: pd.Timestamp | str | None = None,
     post_end: pd.Timestamp | str | None = None,
-    mode: str | None = None,
     alpha: float | None = None,
-    block_hours: int = 24,
-    n_boot: int = 500,
-    seed: int = 42,
 ) -> PolicyEffectSummary:
-    """Compute post-intervention policy effect with HAC, moving-block bootstrap, and placebo intervals."""
+    """Compare the post-intervention effect with those of the pre-intervention placebo windows."""
     if res_frozen.observed is None:
         raise ValueError("res_frozen must carry an `observed` series")
-    eff_mode = placebo_audit.mode if mode is None else str(mode)
-    if eff_mode not in ("factual", "level"):
-        raise ValueError(f"mode must be 'factual' or 'level', got {eff_mode!r}")
-    if eff_mode != placebo_audit.mode:
-        raise ValueError(
-            f"mode={eff_mode!r} does not match placebo_audit.mode={placebo_audit.mode!r}; "
-            "compare post-intervention effects against a placebo audit run in the same mode."
-        )
     a_val = placebo_audit.alpha if alpha is None else float(alpha)
     if not np.isfinite(a_val) or not (0.0 < a_val < 1.0):
         raise ValueError(f"alpha must lie in (0, 1), got {alpha!r}")
-    if int(block_hours) < 1:
-        raise ValueError(f"block_hours must be >= 1, got {block_hours!r}")
-    if int(n_boot) < 10:
-        raise ValueError(f"n_boot must be >= 10, got {n_boot!r}")
 
     diags = getattr(res_frozen, "diagnostics", None) or {}
     if "task_mode" in diags and diags["task_mode"] != "pre_intervention_frozen":
@@ -864,9 +697,9 @@ def frozen_policy_effect_interval(
         )
 
     obs_s = res_frozen.observed
-    base_s = res_frozen.factual if eff_mode == "factual" else res_frozen.level
+    base_s = res_frozen.factual
     if base_s is None:
-        raise ValueError(f"res_frozen has no {eff_mode!r} series")
+        raise ValueError("res_frozen has no `factual` series")
     idx = pd.DatetimeIndex(obs_s.index)
     freeze_aligned = _align_ts(placebo_audit.freeze_at, idx)
     if diags.get("freeze_at") is not None:
@@ -908,25 +741,9 @@ def frozen_policy_effect_interval(
     mean_eff = float(np.mean(eff_arr))
     rel_pct = float(100.0 * mean_eff / base_m) if abs(base_m) > 1e-9 else float("nan")
 
-    # Convert block_hours into data steps so both HAC max_lag and block-bootstrap respect cadence
-    step_h = _infer_step_hours(win_idx)
-    blk_steps = max(1, int(round(float(block_hours) / step_h)))
-
-    # 1. Newey-West HAC SE & CI
-    hac_se, hac_lag = _newey_west_se(eff_arr, max_lag=blk_steps)
-    z_crit = _norm_ppf(1.0 - a_val / 2.0)
-    hac_lo = float(mean_eff - z_crit * hac_se) if np.isfinite(hac_se) else float("nan")
-    hac_hi = float(mean_eff + z_crit * hac_se) if np.isfinite(hac_se) else float("nan")
-
-    # 2. Moving-block bootstrap SE & CI
-    boot_se, boot_lo, boot_hi = _moving_block_bootstrap_mean(
-        eff_arr, block_len=blk_steps, n_boot=int(n_boot), alpha=a_val, seed=int(seed)
-    )
-
-    # 3. Exact finite-sample two-sided placebo p-value & band
+    # Placebo p-value & band
     p_effects = np.abs(placebo_audit.windows["mean_effect"].to_numpy(dtype=np.float64))
     n_p = len(p_effects)
-    placebo_p = float((1 + int(np.sum(p_effects >= abs(mean_eff)))) / float(1 + n_p))
     # Recompute conformal validity/radius cleanly if caller passed a different alpha
     _, rank_k, _ = _split_conformal_rank(n_p, a_val)
     conf_reason = _conformal_invalid_reason(
@@ -940,6 +757,11 @@ def frozen_policy_effect_interval(
         bool(placebo_audit.metadata.get("windows_non_overlapping", True))
         and abs(post_hours - float(placebo_audit.horizon_hours)) <= 1e-6
         and p_start == freeze_aligned
+    )
+    placebo_p = (
+        float((1 + int(np.sum(p_effects >= abs(mean_eff)))) / float(1 + n_p))
+        if comparable
+        else float("nan")
     )
     t_half = _placebo_t_halfwidth(p_effects, a_val) if comparable else float("nan")
     if conf_reason is None and abs(post_hours - float(placebo_audit.horizon_hours)) > 1e-6:
@@ -964,7 +786,7 @@ def frozen_policy_effect_interval(
     # The band is the critical value of the rank test: |effect| > band exactly when p <= alpha
     placebo_bw = conf_rad if conf_valid else float("nan")
 
-    # 4. Horizon-stratified pointwise prediction band (no silent extrapolation past placebo horizon)
+    # Horizon-stratified pointwise prediction band (no silent extrapolation past placebo horizon)
     # Lead counts from the freeze, as in the placebo windows, also when post_start is later
     lead_hrs = (win_idx - freeze_aligned).total_seconds().to_numpy(dtype=np.float64) / 3600.0
     h_tbl = placebo_audit.horizon_residuals
@@ -992,39 +814,23 @@ def frozen_policy_effect_interval(
         index=win_idx,
     )
 
-    exceeds_hac = bool(
-        np.isfinite(hac_lo) and np.isfinite(hac_hi) and (hac_lo > 0.0 or hac_hi < 0.0)
-    )
-    exceeds_boot = bool(
-        np.isfinite(boot_lo) and np.isfinite(boot_hi) and (boot_lo > 0.0 or boot_hi < 0.0)
-    )
     exceeds_placebo = bool(conf_valid and abs(mean_eff) > placebo_bw)
 
     return PolicyEffectSummary(
         freeze_at=placebo_audit.freeze_at,
         post_start=p_start,
         post_end=p_end,
-        mode=eff_mode,
         alpha=a_val,
         n_post_hours=int(fin.sum()),
         obs_mean=obs_m,
         baseline_mean=base_m,
         mean_effect=mean_eff,
         rel_effect_pct=rel_pct,
-        hac_se=hac_se,
-        hac_lag=hac_lag,
-        hac_ci_low=hac_lo,
-        hac_ci_high=hac_hi,
-        bootstrap_se=boot_se,
-        bootstrap_ci_low=boot_lo,
-        bootstrap_ci_high=boot_hi,
         placebo_band_halfwidth=placebo_bw,
         placebo_p_value=placebo_p,
         conformal_valid=conf_valid,
         conformal_ci_low=conf_lo,
         conformal_ci_high=conf_hi,
-        effect_exceeds_hac=exceeds_hac,
-        effect_exceeds_bootstrap=exceeds_boot,
         effect_exceeds_placebo=exceeds_placebo,
         horizon_bands=horizon_bands,
         placebo_audit=placebo_audit,

@@ -52,10 +52,8 @@ placebo = run_pre_intervention_placebo_audit(
     "NO2",
     freeze_at=freeze_ts,
     horizon_hours=168,
-    mode="factual",
     met_features=met,
     alpha=0.10,
-    seed=2020,
 )
 
 # 2) Frozen counterfactual baseline starting at freeze_at
@@ -79,7 +77,7 @@ res_frozen = normalise_in_context(
 )
 
 # 3) Calibrated policy effect summary, certificate, and two-panel figure
-summary = frozen_policy_effect_interval(res_frozen, placebo, mode="factual", seed=2020)
+summary = frozen_policy_effect_interval(res_frozen, placebo)
 summary.save("my1_lockdown_certificate.json")
 
 pre_obs = df["NO2"].loc[(df.index >= freeze_ts - pd.Timedelta(days=10)) & (df.index < freeze_ts)]
@@ -117,21 +115,22 @@ post-freeze target mutation invariance verified at `max_diff = 0.0e+00`) alongsi
 site-trained `LightGBM` models fitted strictly on `t < freeze_at` (~54–82 days
 of pre-cutoff hourly records):
 
-| Window & Freeze Cutoff | Observed $\text{NO}_2$ ($\mu\text{g/m}^3$) | Chronos-3 Baseline | Chronos-3 Effect (90% HAC / Placebo t / Conformal / $p$) | Pre-Frozen LightGBM |
+| Window & Freeze Cutoff | Observed $\text{NO}_2$ ($\mu\text{g/m}^3$) | Chronos-3 Baseline | Chronos-3 Effect (90% Placebo t / Conformal / $p$) | Pre-Frozen LightGBM |
 |---|---|---|---|---|
-| **Pre-lockdown null** `Feb 24–Mar 02` (freeze `Feb 24`, 7d) | `66.76` | `68.65` | `-1.90` (`-2.8%`); HAC `[-8.42, +4.63]`; t `[-12.28, +8.48]`; $p=0.500$ ($n=5$, conf `n/a`) | `-1.23` (`-1.8%`, base `67.98`) |
-| **Pre-lockdown null** `Mar 02–09` (freeze `Mar 02`, 7d) | `67.51` | `68.27` | `-0.76` (`-1.1%`); HAC `[-9.63, +8.10]`; t `[-9.78, +8.25]`; $p=0.857$ ($n=6$, conf `n/a`) | `+3.25` (`+5.1%`, base `64.26`) |
-| **Voluntary WFH week** `Mar 16–23` (freeze `Mar 16`, 7d) | `43.86` | `83.90` | `-40.04` (`-47.7%`); HAC `[-47.30, -32.79]`; t `[-50.94, -29.14]`; $p=0.111$ ($n=8$, conf `n/a`) | `-15.28` (`-25.8%`, base `59.14`) |
-| **Statutory lockdown** `Mar 23–30` (freeze `Mar 16`, lead 7–14d) | `34.69` | `83.86` | `-49.17` (`-58.6%`); HAC `[-60.04, -38.29]`; t `n/a` (lead differs); $p=0.125$ ($n=7$, conf `n/a`) | `-32.33` (`-48.2%`, base `67.03`) |
-| **Full 14-day lockdown** `Mar 16–30` (freeze `Mar 16`, 14d) | `39.26` | `80.65` | `-41.39` (`-51.3%`); HAC `[-48.64, -34.14]`; t `[-56.00, -26.78]`; $p=0.200$ ($n=4$, conf `n/a`) | `-23.83` (`-37.8%`, base `63.10`) |
-| **Statutory freeze** `Mar 23–30` (freeze `Mar 23`, 7d) | `34.69` | `49.65` | **`-14.95` (`-30.1%`)**; HAC `[-23.72, -6.18]`; t `[-26.11, -3.79]`; **Conformal `[-24.68, -5.22]`**; $p=0.100$ ($n=9$, `conformal_valid=True`) | `-16.51` (`-32.2%`, base `51.21`) |
+| **Pre-lockdown null** `Feb 24–Mar 02` (freeze `Feb 24`, 7d) | `66.76` | `68.65` | `-1.90` (`-2.8%`); t `[-12.28, +8.48]`; $p=0.500$ ($n=5$, conf `n/a`) | `-1.23` (`-1.8%`, base `67.98`) |
+| **Pre-lockdown null** `Mar 02–09` (freeze `Mar 02`, 7d) | `67.51` | `68.27` | `-0.76` (`-1.1%`); t `[-9.78, +8.25]`; $p=0.857$ ($n=6$, conf `n/a`) | `+3.25` (`+5.1%`, base `64.26`) |
+| **Voluntary WFH week** `Mar 16–23` (freeze `Mar 16`, 7d) | `43.86` | `83.90` | `-40.04` (`-47.7%`); t `[-50.94, -29.14]`; $p=0.111$ ($n=8$, conf `n/a`) | `-15.28` (`-25.8%`, base `59.14`) |
+| **Statutory lockdown** `Mar 23–30` (freeze `Mar 16`, lead 7–14d) | `34.69` | `83.86` | `-49.17` (`-58.6%`); t, conformal and $p$ `n/a` (the placebo windows start at their cutoff, this one a week later) | `-32.33` (`-48.2%`, base `67.03`) |
+| **Full 14-day lockdown** `Mar 16–30` (freeze `Mar 16`, 14d) | `39.26` | `80.65` | `-41.39` (`-51.3%`); t `[-56.00, -26.78]`; $p=0.200$ ($n=4$, conf `n/a`) | `-23.83` (`-37.8%`, base `63.10`) |
+| **Statutory freeze** `Mar 23–30` (freeze `Mar 23`, 7d) | `34.69` | `49.65` | **`-14.95` (`-30.1%`)**; t `[-26.11, -3.79]`; **Conformal `[-24.68, -5.22]`**; $p=0.100$ ($n=9$, `conformal_valid=True`) | `-16.51` (`-32.2%`, base `51.21`) |
 
-The HAC and block-bootstrap intervals describe variation inside the window only. They
-take the baseline as known, so they are too narrow to judge a policy: in simulations with
-no effect, nominal 90% intervals excluded zero in a third to three quarters of windows.
-Judge the effect by the split-conformal interval, or by the placebo t interval when there
-are too few placebo windows for it (it excluded zero in 6–11% of windows with 3 to 19
-placebos).
+All three measures compare the effect with those of placebo windows before the policy, so
+they include the error of the baseline itself. Variation inside the post window (a HAC or
+block-bootstrap interval) does not show that error: in simulations with no effect, nominal
+90% intervals built from it excluded zero in a third to three quarters of windows, and
+`normet` does not report them. Use the split-conformal interval, or the placebo t interval
+when there are too few placebo windows for it (it excluded zero in 6–11% of windows with 3
+to 19 placebos).
 
 For longer-term context, the bundled monthly de-weathered series for `MY1` in
 `nm.datasets.load_scm()` (`NO2_dw`) drops from `61.50 µg/m³` in February 2020 to

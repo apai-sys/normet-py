@@ -779,7 +779,7 @@ def backtest_reading(df: pd.DataFrame) -> str:
         ["mean CRPS", num(bt["crps"].mean(), 4)],
     ]
     for col, lbl in (
-        ("crps_skill", "mean CRPS skill"),
+        ("crps_skill", "mean CRPS skill against climatology"),
         ("pinball_50", "mean pinball (q50)"),
         ("mae", "mean MAE"),
         ("rmse", "mean RMSE"),

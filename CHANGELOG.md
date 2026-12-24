@@ -36,8 +36,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   `placebo_t_ci_low`/`placebo_t_ci_high` and `effect_exceeds_placebo_t`, a policy
   interval that includes the baseline's own error and needs three placebo windows
   (split-conformal needs nine at `alpha=0.10`). With no effect it excluded zero in 6-11%
-  of simulated windows. The HAC and bootstrap intervals did so in 35-74%; certificates
-  and figures now label them as variation within the window only.
+  of simulated windows. It replaces the HAC and bootstrap intervals (see Removed).
+- **`placebo_p_value` is NaN when the placebo windows are not comparable** with the policy
+  window (overlapping, of another length, or starting later than the freeze), as the
+  intervals already were. `None` in certificates, `n/a` in the CLI and figures.
+- **`crps_skill` in the Chronos backtest and aggregate replay is measured against
+  climatology**: the quantiles of what had been observed before each origin (in the replay,
+  the same reference for every model). `crps_reference` is the CRPS of that reference. The
+  former reference was the absolute error of the forecast's own median, so a forecast 15
+  units too high scored +0.30; it now scores -0.86. Values are not comparable with earlier
+  ones.
 - **`do_all_unc` bands are wider and closer to nominal by default.** `unc_method="auto"`
   trains each member on resampled time blocks (`"block_bootstrap"`) where the backend allows
   it, and `ci_method` defaults to `"student_t"`. In simulations with a known level, nominal
@@ -89,6 +97,15 @@ These have no deprecation period: before 1.0 the public API may change in any re
   in `ICNDesign` (use `"trimmed"`), and `n_perm`, `circular` and `random_state` of
   `conformal_effect_interval`, which did not affect its interval. A saved draw bank built
   with the default `intervene="future_only"` still loads.
+- **HAC and block-bootstrap intervals of policy effects** (`hac_*`, `bootstrap_*`,
+  `effect_exceeds_hac`, `effect_exceeds_bootstrap`; `block_hours`, `n_boot` and `seed` of
+  `frozen_policy_effect_interval`). They measure variation inside the window and take the
+  baseline as known: with no effect, nominal 90% intervals excluded zero in 35-74% of
+  simulated windows. Certificates have `schema_version` 2.
+- **`mode="level"` in the policy placebo audit** (`mode`, `pool` and `seed` of
+  `run_pre_intervention_placebo_audit`, `--placebo-mode`, `placebo_mode`). Its effect
+  included the weather of the evaluation window: without any policy it differed from the
+  factual effect by the window's weather anomaly (r = 0.97).
 
 ### Fixed
 
@@ -127,10 +144,6 @@ These have no deprecation period: before 1.0 the public API may change in any re
 - **Failed refits in `uncertainty_bands` and `placebo_in_time`** are now always reported.
   They were logged only at debug level unless more than half failed (bands), or not counted
   at all (placebo cutoffs), although the interval or p-value rested on fewer runs.
-- **Policy effects with `mode="level"`** are now described as including the weather of the
-  evaluation window (docstring and certificate). In a simulation without any policy, the level
-  and factual effects differed by the window's weather anomaly (r = 0.97). Values are unchanged,
-  and the default `mode="factual"` is net of weather.
 - **Chronos weather pools with gaps.** Draws come from hours that have weather, and
   trajectories lack it in at most a tenth of their hours. `do_all`, `do_all_multisite`,
   `decompose` and the GUI put `resample_df` on an hourly grid, so a pool of three winters was

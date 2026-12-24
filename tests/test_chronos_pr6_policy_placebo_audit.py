@@ -116,10 +116,8 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
         freeze_at=freeze_ts,
         n_placebos=10,
         horizon_hours=72,
-        mode="factual",
         met_features=met,
         alpha=0.10,
-        seed=401,
     )
     pa_mut = run_pre_intervention_placebo_audit(
         est,
@@ -128,10 +126,8 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
         freeze_at=freeze_ts,
         n_placebos=10,
         horizon_hours=72,
-        mode="factual",
         met_features=met,
         alpha=0.10,
-        seed=401,
     )
     assert isinstance(pa_orig, PlaceboAuditResult)
     pd.testing.assert_frame_equal(pa_orig.windows, pa_mut.windows)
@@ -148,10 +144,8 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
         freeze_at=freeze_ts,
         n_placebos=4,
         horizon_hours=72,
-        mode="factual",
         met_features=met,
         alpha=0.10,
-        seed=401,
     )
     assert pa_small.conformal_valid is False
     assert pa_small.min_placebos_for_conformal == 9
@@ -183,14 +177,11 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
         pool="record_pointwise",
         aggregate="mean",
         point_estimate="quantile_mean",
-        seed=401,
     )
     res_ev = normalise_in_context(est, df, "value", design=design, met_features=met)
-    eff_ev = frozen_policy_effect_interval(res_ev, pa_orig, mode="factual", seed=401)
+    eff_ev = frozen_policy_effect_interval(res_ev, pa_orig)
     assert isinstance(eff_ev, PolicyEffectSummary)
     assert eff_ev.mean_effect < -8.0
-    assert eff_ev.effect_exceeds_hac is True
-    assert eff_ev.effect_exceeds_bootstrap is True
     assert eff_ev.effect_exceeds_placebo is True
     assert eff_ev.conformal_valid is True
     assert eff_ev.conformal_ci_high < 0.0
@@ -208,7 +199,7 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
     )
     df_null = add_calendar_covariates(bm_null.df.set_index("date")[["value", *met]])
     res_null = normalise_in_context(est, df_null, "value", design=design, met_features=met)
-    eff_null = frozen_policy_effect_interval(res_null, pa_orig, mode="factual", seed=401)
+    eff_null = frozen_policy_effect_interval(res_null, pa_orig)
     assert eff_null.effect_exceeds_placebo is False
     assert eff_null.conformal_ci_low <= 0.0 <= eff_null.conformal_ci_high
     assert eff_null.placebo_p_value > 0.10
@@ -229,7 +220,7 @@ def test_pr6_placebo_freeze_invariance_and_conformal_sample_size_guard(tmp_path:
 
 
 def test_pr6_audit_regressions_alignment_causality_and_guards() -> None:
-    """Lock PR 6 line-by-line audit fixes: level anchor alignment, pool isolation, log/gap parity, guards."""
+    """Lock PR 6 line-by-line audit fixes: conformal rank, log/gap parity, guards."""
     from normet.foundation.policy_audit import _split_conformal_rank
 
     # 1. Exact finite-sample split-conformal boundary + float precision hygiene
@@ -246,50 +237,7 @@ def test_pr6_audit_regressions_alignment_causality_and_guards() -> None:
     freeze_ts = bm.event_start
     est = _stub_est(context_length=96)
 
-    # 2. mode="level": non-multiple cutoff pos must produce FULL h_steps coverage (zero NaN tail)
-    #    AND external pool containing post-freeze mutations must yield 0.0 difference
-    df_mut = df.copy()
-    df_mut.loc[df_mut.index >= freeze_ts, ["value", *met]] = 999.0
-    non_multiple_cutoff = df.index[131]  # 131 - 96 = 35, not a multiple of 48
-    lvl_design = ICNDesign(
-        block_h=48,
-        stride=48,
-        context_length=96,
-        n_resamples=3,
-        pool="record_trajectory",
-        point_estimate="quantile_mean",
-        seed=403,
-    )
-    pa_lvl_a = run_pre_intervention_placebo_audit(
-        est,
-        df,
-        "value",
-        freeze_at=freeze_ts,
-        placebo_cutoffs=[non_multiple_cutoff],
-        horizon_hours=48,
-        mode="level",
-        met_features=met,
-        design=lvl_design,
-        pool=df,
-        seed=403,
-    )
-    pa_lvl_b = run_pre_intervention_placebo_audit(
-        est,
-        df_mut,
-        "value",
-        freeze_at=freeze_ts,
-        placebo_cutoffs=[non_multiple_cutoff],
-        horizon_hours=48,
-        mode="level",
-        met_features=met,
-        design=lvl_design,
-        pool=df_mut,
-        seed=403,
-    )
-    assert int(pa_lvl_a.windows["n_hours"].iloc[0]) == 48
-    pd.testing.assert_frame_equal(pa_lvl_a.windows, pa_lvl_b.windows)
-
-    # 3. mode="factual": log_transform=True + gap_h=12 parity with normalise_in_context
+    # 2. log_transform=True + gap_h=12 parity with normalise_in_context
     cut_ts = df.index[160]
     d_lg = ICNDesign(
         task_mode="pre_intervention_frozen",
@@ -326,17 +274,15 @@ def test_pr6_audit_regressions_alignment_causality_and_guards() -> None:
         freeze_at=freeze_ts,
         placebo_cutoffs=[cut_ts],
         horizon_hours=48,
-        mode="factual",
         met_features=met,
         design=d_lg_pa,
-        seed=403,
     )
     assert res_lg.factual is not None
     expected_fact = res_lg.factual.iloc[160 : 160 + 48].to_numpy(dtype=float)
     got_fact = pa_lg.residuals_by_hour["baseline"].to_numpy(dtype=float)
     assert np.allclose(got_fact, expected_fact, atol=1e-6, rtol=1e-6)
 
-    # 4. frozen_policy_effect_interval guards: non-frozen ICNResult, freeze_at mismatch,
+    # 3. frozen_policy_effect_interval guards: non-frozen ICNResult, freeze_at mismatch,
     #    post_start < freeze_at, and no silent extrapolation beyond placebo_audit.horizon_hours
     d_nonfrozen = ICNDesign(
         task_mode="historical_deweather",
@@ -397,10 +343,8 @@ def test_pr6_audit_regressions_alignment_causality_and_guards() -> None:
     assert eff_long.horizon_bands["pointwise_high"].iloc[48:].isna().all()
 
 
-def test_pr6_level_mode_and_cli_agent_wiring(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify mode='level' placebo path + CLI/Agent --placebo-audit validation, guards & execution."""
+def test_pr6_cli_agent_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify CLI/Agent --placebo-audit validation, guards & execution."""
     from click.testing import CliRunner
 
     from normet.agent.jobs import JobStore
@@ -411,41 +355,14 @@ def test_pr6_level_mode_and_cli_agent_wiring(
         "F1_additive", n_days=22, event_start_day=16, event_duration_hours=48, seed=402
     )
     met = ["ws", "blh", "t2m"]
-    df = add_calendar_covariates(bm.df.set_index("date")[["value", *met]])
-    est = _stub_est(context_length=96)
 
-    pa_lvl = run_pre_intervention_placebo_audit(
-        est,
-        df,
-        "value",
-        freeze_at=bm.event_start,
-        n_placebos=3,
-        horizon_hours=48,
-        mode="level",
-        met_features=met,
-        design=ICNDesign(
-            block_h=48,
-            stride=48,
-            context_length=96,
-            n_resamples=3,
-            pool="record_pointwise",
-            point_estimate="quantile_mean",
-            seed=402,
-        ),
-        seed=402,
-    )
-    assert pa_lvl.mode == "level"
-    assert len(pa_lvl.windows) == 3
-    assert (pa_lvl.windows["n_hours"] == 48).all()
-    assert pa_lvl.conformal_valid is False
-
-    # CLI validation: --placebo-audit / --placebo-mode without pre_intervention_frozen must fail
+    # CLI validation: --placebo-audit / --placebo-plot without pre_intervention_frozen must fail
     data_csv = tmp_path / "site.csv"
     bm.df[["date", "value", *met]].to_csv(data_csv, index=False)
     runner = CliRunner()
     for extra in (
         ["--placebo-audit"],
-        ["--placebo-mode", "level"],
+        ["--placebo-horizon", "48"],
         ["--placebo-plot", str(tmp_path / "bad.png")],
     ):
         bad_res = runner.invoke(
@@ -545,7 +462,7 @@ def test_pr6_level_mode_and_cli_agent_wiring(
     assert Path(str(cert_out) + ".provenance.json").is_file()
     cert_payload = json.loads(cert_out.read_text(encoding="utf-8"))
     assert cert_payload["kind"] == "chronos_policy_placebo_certificate"
-    assert cert_payload["mode"] == "factual"
+    assert not {"mode", "hac", "block_bootstrap"} & set(cert_payload)
     assert len(cert_payload["certificate_hash"]) == 12
 
     # Agent Tools.start_deweather validates & forwards placebo flags (including non-existent output plot path)
@@ -585,13 +502,11 @@ def test_pr6_level_mode_and_cli_agent_wiring(
         task_mode="pre_intervention_frozen",
         freeze_at=str(bm.event_start),
         placebo_audit=True,
-        placebo_mode="factual",
         placebo_horizon=48,
         placebo_plot=str(new_plot_out),
     )
     joined = " ".join(captured)
     assert "--placebo-audit" in joined
-    assert "placebo_mode=factual" in joined
     assert "placebo_horizon=48" in joined
     assert "placebo_plot=" in joined
 
@@ -633,7 +548,7 @@ def test_pr6_plot_policy_placebo_audit_contracts(tmp_path: Path) -> None:
         seed=405,
     )
     res_ev = normalise_in_context(est, df, "value", design=design, met_features=met)
-    eff_valid = frozen_policy_effect_interval(res_ev, pa_valid, mode="factual", seed=405)
+    eff_valid = frozen_policy_effect_interval(res_ev, pa_valid)
 
     # 1. Valid conformal + passing full df["value"] as pre_observed must clip strictly < freeze_at
     fig1 = nm.plot_policy_placebo_audit(
@@ -661,8 +576,6 @@ def test_pr6_plot_policy_placebo_audit_contracts(tmp_path: Path) -> None:
         pa_small,
         post_start=freeze_ts + pd.Timedelta(hours=24),
         post_end=freeze_ts + pd.Timedelta(hours=72),
-        mode="factual",
-        seed=405,
     )
     fig2, (ax1, ax2) = plt.subplots(1, 2)
     try:
@@ -734,14 +647,18 @@ def test_conformal_interval_needs_disjoint_windows_over_the_same_leads(tmp_path:
 
     matched = frozen_policy_effect_interval(res, disjoint)
     assert matched.conformal_valid and matched.conformal_invalid_reason is None
-    assert not frozen_policy_effect_interval(res, overlapping).conformal_valid
+    shared = frozen_policy_effect_interval(res, overlapping)
+    assert not shared.conformal_valid and np.isnan(shared.placebo_p_value)
+    assert np.isfinite(matched.placebo_p_value)
 
     longer = frozen_policy_effect_interval(res, disjoint, post_end=freeze + pd.Timedelta(hours=144))
     assert not longer.conformal_valid and np.isnan(longer.conformal_ci_low)
+    assert np.isnan(longer.placebo_p_value) and "p = `n/a`" in longer.to_markdown()
+    assert longer.to_dict()["placebo"]["p_value"] is None
     assert "horizon_mismatch" in longer.to_markdown()
 
     later = frozen_policy_effect_interval(res, disjoint, post_start=freeze + pd.Timedelta(hours=24))
-    assert "lead_mismatch" in later.conformal_invalid_reason
+    assert "lead_mismatch" in later.conformal_invalid_reason and np.isnan(later.placebo_p_value)
     assert later.to_dict()["placebo"]["starts_at_freeze"] is False
     # leads run from the freeze, so the last day lies past the placebo horizon
     assert later.horizon_bands["lead_hour"].iloc[0] == 24.0
@@ -753,7 +670,7 @@ def test_conformal_interval_needs_disjoint_windows_over_the_same_leads(tmp_path:
 
 
 def test_placebo_t_interval_covers_a_zero_effect_with_few_windows() -> None:
-    """HAC sees only variation inside the window; the placebo spread also sees a shared error."""
+    """With three to eight windows, a zero effect falls outside at about the nominal rate."""
     from normet.foundation.policy_audit import _placebo_t_halfwidth
 
     rng = np.random.default_rng(0)
@@ -830,9 +747,7 @@ def test_placebo_t_interval_is_reported_when_conformal_is_not(tmp_path: Path) ->
     assert not out.conformal_valid
     assert out.placebo_t_ci_low < out.mean_effect < out.placebo_t_ci_high
     assert out.to_dict()["placebo"]["t_ci_low"] == pytest.approx(out.placebo_t_ci_low)
-    assert "variation within the window only" in out.to_markdown()
-    assert "includes the weather of this window" not in out.to_markdown()
-    assert "includes the weather of this window" in replace(out, mode="level").to_markdown()
+    assert "Placebo t 90% CI" in out.to_markdown() and "HAC" not in out.to_markdown()
 
     # Another length or start is not what the placebo windows measured
     for kw in (

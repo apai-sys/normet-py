@@ -1023,84 +1023,6 @@ def chronos_impute(
     )
 
 
-def _summary_from_rows(
-    y: np.ndarray,
-    q_mat: np.ndarray,
-    pits: np.ndarray,
-    q_levels: np.ndarray,
-    intervals: tuple[float, ...],
-    crps_fn: Any,
-    crps_obs_fn: Any,
-    pinball_fn: Any,
-    *,
-    thresholds: Sequence[float] | None = None,
-) -> dict[str, Any]:
-    from ..analysis.verification import interval_score
-    from ..core.exceptions import DataError
-    from .forecast_replay import brier_score, exceedance_probabilities, format_threshold_tag
-
-    mid_i = int(np.argmin(np.abs(q_levels - 0.5)))
-    finite = np.isfinite(y) & np.isfinite(q_mat).all(axis=1)
-    if not finite.any():
-        raise DataError("No finite forecast-observation pairs in chronos_backtest")
-    yf, qf = y[finite], q_mat[finite]
-    med, pf = qf[:, mid_i], pits[finite & np.isfinite(pits)]
-    crps_val, crps_ref = (
-        float(crps_fn(qf, yf, quantiles=list(q_levels))),
-        float(crps_obs_fn(med, yf)),
-    )
-    err, ss_tot = med - yf, float(np.sum((yf - np.mean(yf)) ** 2))
-    if pf.size > 0:
-        ps, m = np.sort(pf), pf.size
-        ks = float(
-            max(
-                float(np.max(np.abs(np.arange(1, m + 1) / m - ps))),
-                float(np.max(np.abs(np.arange(0, m) / m - ps))),
-            )
-        )
-        pit_mean, pit_std = float(np.mean(pf)), float(np.std(pf))
-    else:
-        ks = pit_mean = pit_std = float("nan")
-
-    out: dict[str, Any] = {
-        "n_obs": int(yf.size),
-        "crps": crps_val,
-        "crps_reference": crps_ref,
-        "crps_skill": float(1.0 - crps_val / crps_ref) if crps_ref > 0.0 else float("nan"),
-        "pinball_50": float(pinball_fn(med, yf, float(q_levels[mid_i]))),
-        "mae": float(np.mean(np.abs(err))),
-        "rmse": float(np.sqrt(np.mean(err * err))),
-        "bias": float(np.mean(err)),
-        "r2": float(1.0 - float(np.sum(err * err)) / ss_tot) if ss_tot > 0.0 else float("nan"),
-        "pit_mean": pit_mean,
-        "pit_std": pit_std,
-        "pit_ks_stat": ks,
-    }
-    for iv in intervals:
-        lo_lvl = 0.5 * (1.0 - iv)
-        lo_v = np.array([float(np.interp(lo_lvl, q_levels, r)) for r in qf], dtype=float)
-        hi_v = np.array([float(np.interp(1.0 - lo_lvl, q_levels, r)) for r in qf], dtype=float)
-        pct = int(round(100.0 * iv))
-        out[f"coverage_{pct}"] = float(np.mean((yf >= lo_v) & (yf <= hi_v)))
-        out[f"interval_score_{pct}"] = float(
-            interval_score(lo_v, hi_v, yf, alpha=1.0 - iv, rearrange=True)
-        )
-    if thresholds:
-        brier_vals: list[float] = []
-        for thr in thresholds:
-            t_val = float(thr)
-            tag = format_threshold_tag(t_val)
-            probs = exceedance_probabilities(qf, q_levels, t_val)
-            bs = brier_score(yf, probs, t_val)
-            out[f"brier_{tag}"] = bs["brier_score"]
-            out[f"brier_skill_{tag}"] = bs["brier_skill_score"]
-            out[f"exceedance_rate_{tag}"] = bs["exceedance_rate"]
-            if np.isfinite(bs["brier_score"]):
-                brier_vals.append(bs["brier_score"])
-        out["brier_score"] = float(np.mean(brier_vals)) if brier_vals else float("nan")
-    return out
-
-
 def _chronos_backtest_aggregate(
     base: Any,
     existing_cal: QuantileCalibration | None,
@@ -1126,20 +1048,22 @@ def _chronos_backtest_aggregate(
     pollution_bins: Sequence[float] | None,
 ) -> dict[str, Any]:
     """Rolling complete-window aggregate backtest with vintage replay and conformal calibration."""
-    from ..analysis.verification import crps_from_quantiles, crps_observed, pinball_loss
     from ..core.exceptions import DataError
     from ._quantile_math import mixture_quantiles
     from .forecast_replay import (
         VintageForecastTable,
         _index_step_hours,
+        climatology_quantiles,
         exceedance_probabilities,
         fit_aggregate_conformal_calibration,
         format_threshold_tag,
         is_posthoc_weather,
         measure_resources,
         normalize_weather_source,
+        score_quantile_predictions,
         stratified_forecast_metrics,
         validate_aggregate_target,
+        window_aggregates,
     )
     from .run_spec import resolve_model_revision
 
@@ -1205,6 +1129,9 @@ def _chronos_backtest_aggregate(
                 continue
             origin_ts = pd.Timestamp(df.index[s])
             past_df = df.iloc[max(0, s - ctx) : s]
+            climatology = climatology_quantiles(
+                window_aggregates(obs[max(0, s - ctx) : s], h, agg), q_levels
+            )
 
             for lo_int in lo_tuple:
                 v_start_i = s + lo_int
@@ -1277,6 +1204,7 @@ def _chronos_backtest_aggregate(
                             (df.index[v_start_i] - origin_ts).total_seconds() / 3600.0 + h * step_h
                         ),
                         "observed": y_agg,
+                        "climatology": climatology,
                         "weather_source": row_source,
                         "hist": hist,
                         "past_df": past_df,
@@ -1329,9 +1257,10 @@ def _chronos_backtest_aggregate(
 
         def _score_agg_subset(
             items_sub: Sequence[dict[str, Any]], cal_obj: QuantileCalibration | None
-        ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], np.ndarray]:
+        ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], np.ndarray, np.ndarray]:
             pred_rows: list[dict[str, Any]] = []
             q_rows: list[np.ndarray] = []
+            ref_rows: list[np.ndarray] = []
             y_rows: list[float] = []
             pits: list[float] = []
             leads: list[int] = []
@@ -1382,13 +1311,14 @@ def _chronos_backtest_aggregate(
                 }
                 pred_rows.append(row)
                 q_rows.append(qv)
+                ref_rows.append(it["climatology"])
                 y_rows.append(y_val)
                 pits.append(p)
                 leads.append(ld_int)
 
             preds_df_sub = pd.DataFrame(pred_rows)
             y_arr = np.asarray(y_rows, dtype=float)
-            q_mat = np.vstack(q_rows)
+            q_mat, ref_mat = np.vstack(q_rows), np.vstack(ref_rows)
             pit_arr = np.asarray(pits, dtype=float)
             lead_arr = np.asarray(leads, dtype=int)
             if thresholds:
@@ -1397,30 +1327,26 @@ def _chronos_backtest_aggregate(
                     preds_df_sub[f"p_exceed_{tag}"] = exceedance_probabilities(
                         q_mat, q_levels, float(thr)
                     )
-            summ = _summary_from_rows(
+            summ = score_quantile_predictions(
                 y_arr,
                 q_mat,
-                pit_arr,
                 q_levels,
-                iv_tuple,
-                crps_from_quantiles,
-                crps_observed,
-                pinball_loss,
+                pits=pit_arr,
+                q_reference=ref_mat,
+                intervals=iv_tuple,
                 thresholds=thresholds,
             )
             by_lead_sub = pd.DataFrame(
                 [
                     {
                         "lead": int(ld),
-                        **_summary_from_rows(
+                        **score_quantile_predictions(
                             y_arr[lead_arr == ld],
                             q_mat[lead_arr == ld],
-                            pit_arr[lead_arr == ld],
                             q_levels,
-                            iv_tuple,
-                            crps_from_quantiles,
-                            crps_observed,
-                            pinball_loss,
+                            pits=pit_arr[lead_arr == ld],
+                            q_reference=ref_mat[lead_arr == ld],
+                            intervals=iv_tuple,
                             thresholds=thresholds,
                         ),
                     }
@@ -1432,9 +1358,12 @@ def _chronos_backtest_aggregate(
                 by_lead_sub[["lead", *(c for c in by_lead_sub.columns if c != "lead")]],
                 summ,
                 q_mat,
+                ref_mat,
             )
 
-        preds_df, by_lead_df, summary, q_mat_all = _score_agg_subset(active_items, existing_cal)
+        preds_df, by_lead_df, summary, q_mat_all, ref_mat_all = _score_agg_subset(
+            active_items, existing_cal
+        )
         fitted_cal, cal_summary, holdout_raw_summary = existing_cal, None, None
 
         if calibrate:
@@ -1471,8 +1400,8 @@ def _chronos_backtest_aggregate(
                 native_levels,
                 intervals=iv_tuple,
             )
-            _, _, holdout_raw_summary, _ = _score_agg_subset(test_items, None)
-            _, _, cal_summary, _ = _score_agg_subset(test_items, fitted_cal)
+            _, _, holdout_raw_summary, _, _ = _score_agg_subset(test_items, None)
+            _, _, cal_summary, _, _ = _score_agg_subset(test_items, fitted_cal)
 
         strat_dims = (
             tuple(stratify_by)
@@ -1483,6 +1412,7 @@ def _chronos_backtest_aggregate(
             preds_df,
             q_mat_all,
             q_levels,
+            q_reference=ref_mat_all,
             intervals=iv_tuple,
             thresholds=thresholds,
             stratify_by=strat_dims,
@@ -1552,18 +1482,19 @@ def chronos_backtest(
     track_resources: bool = False,
 ) -> dict[str, Any]:
     """Rolling multi-horizon probabilistic verification and conformal calibration closure."""
-    from ..analysis.verification import crps_from_quantiles, crps_observed, pinball_loss
     from ..core.exceptions import DataError
     from ._quantile_math import mixture_quantiles
     from .forecast_replay import (
         VintageForecastTable,
         _index_step_hours,
+        climatology_quantiles,
         exceedance_probabilities,
         fit_aggregate_conformal_calibration,
         format_threshold_tag,
         is_posthoc_weather,
         measure_resources,
         normalize_weather_source,
+        score_quantile_predictions,
         stratified_forecast_metrics,
     )
     from .run_spec import resolve_model_revision
@@ -1735,8 +1666,8 @@ def chronos_backtest(
 
         def _score_subset(
             subset_spans: Sequence[tuple[int, int]], cal_obj: QuantileCalibration | None
-        ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], np.ndarray]:
-            pred_rows, q_rows, y_rows, pits, leads = [], [], [], [], []
+        ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any], np.ndarray, np.ndarray]:
+            pred_rows, q_rows, ref_rows, y_rows, pits, leads = [], [], [], [], [], []
             for anchor_idx, (s, e) in enumerate(subset_spans):
                 blk = (
                     cal_obj.rescale_block(raw_by_span[(s, e)], base._q_index)
@@ -1744,6 +1675,9 @@ def chronos_backtest(
                     else raw_by_span[(s, e)]
                 )
                 q_sub, anchor_ts = blk[q_indices], df.index[s]
+                climatology = climatology_quantiles(
+                    obs[max(0, s - int(base.context_length)) : s], q_levels
+                )
                 sm = span_meta.get((s, e))
                 for offset in range(e - s):
                     t_idx = s + offset
@@ -1783,6 +1717,7 @@ def chronos_backtest(
                         row_d["weather_source"] = sm["weather_source"] if sm is not None else w_src
                     pred_rows.append(row_d)
                     q_rows.append(qv)
+                    ref_rows.append(climatology)
                     y_rows.append(y_val)
                     pits.append(p)
                     leads.append(offset + 1)
@@ -1800,9 +1735,10 @@ def chronos_backtest(
             preds_df_sub = pd.DataFrame(pred_rows)
             if not extended_mode:
                 preds_df_sub = preds_df_sub[base_cols]
-            y_arr, q_mat, pit_arr, lead_arr = (
+            y_arr, q_mat, ref_mat, pit_arr, lead_arr = (
                 np.asarray(y_rows, dtype=float),
                 np.vstack(q_rows),
+                np.vstack(ref_rows),
                 np.asarray(pits, dtype=float),
                 np.asarray(leads, dtype=int),
             )
@@ -1812,30 +1748,26 @@ def chronos_backtest(
                     preds_df_sub[f"p_exceed_{tag}"] = exceedance_probabilities(
                         q_mat, q_levels, float(thr)
                     )
-            summary_sub = _summary_from_rows(
+            summary_sub = score_quantile_predictions(
                 y_arr,
                 q_mat,
-                pit_arr,
                 q_levels,
-                iv_tuple,
-                crps_from_quantiles,
-                crps_observed,
-                pinball_loss,
+                pits=pit_arr,
+                q_reference=ref_mat,
+                intervals=iv_tuple,
                 thresholds=thresholds,
             )
             by_lead_sub = pd.DataFrame(
                 [
                     {
                         "lead": int(ld),
-                        **_summary_from_rows(
+                        **score_quantile_predictions(
                             y_arr[lead_arr == ld],
                             q_mat[lead_arr == ld],
-                            pit_arr[lead_arr == ld],
                             q_levels,
-                            iv_tuple,
-                            crps_from_quantiles,
-                            crps_observed,
-                            pinball_loss,
+                            pits=pit_arr[lead_arr == ld],
+                            q_reference=ref_mat[lead_arr == ld],
+                            intervals=iv_tuple,
                             thresholds=thresholds,
                         ),
                     }
@@ -1847,9 +1779,10 @@ def chronos_backtest(
                 by_lead_sub[["lead", *(c for c in by_lead_sub.columns if c != "lead")]],
                 summary_sub,
                 q_mat,
+                ref_mat,
             )
 
-        preds_df, by_lead_df, summary, q_mat_all = _score_subset(active, existing_cal)
+        preds_df, by_lead_df, summary, q_mat_all, ref_mat_all = _score_subset(active, existing_cal)
         fitted_cal, cal_summary, holdout_raw_summary = existing_cal, None, None
 
         if calibrate:
@@ -1881,8 +1814,8 @@ def chronos_backtest(
                 fitted_cal = fit_aggregate_conformal_calibration(
                     cal_blocks, cal_obs, native_levels, intervals=iv_tuple
                 )
-                _, _, holdout_raw_summary, _ = _score_subset(test_spans, None)
-                _, _, cal_summary, _ = _score_subset(test_spans, fitted_cal)
+                _, _, holdout_raw_summary, _, _ = _score_subset(test_spans, None)
+                _, _, cal_summary, _, _ = _score_subset(test_spans, fitted_cal)
             else:
                 cached_blocks = {
                     (pd.Timestamp(df.index[s]), e - s): raw_by_span[(s, e)]
@@ -1933,14 +1866,15 @@ def chronos_backtest(
                     n_blocks=n_cal,
                     covariates=cols,
                 ).calibration
-                _, _, holdout_raw_summary, _ = _score_subset(active[n_cal:], None)
-                _, _, cal_summary, _ = _score_subset(active[n_cal:], fitted_cal)
+                _, _, holdout_raw_summary, _, _ = _score_subset(active[n_cal:], None)
+                _, _, cal_summary, _, _ = _score_subset(active[n_cal:], fitted_cal)
 
         stratified_df = (
             stratified_forecast_metrics(
                 preds_df,
                 q_mat_all,
                 q_levels,
+                q_reference=ref_mat_all,
                 intervals=iv_tuple,
                 thresholds=thresholds,
                 stratify_by=tuple(stratify_by)
