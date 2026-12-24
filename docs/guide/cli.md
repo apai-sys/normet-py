@@ -74,7 +74,7 @@ normet do-all my_site.csv --target PM2.5 \
 # The same in two steps: train once, then normalise as often as needed
 normet train my_site.csv --target PM2.5 \
   --covariates ws,wd,temp,RH,blh,date_unix,day_julian,weekday,hour \
-  --backend lightgbm --model-config '{"n_trials": 20, "cv_strategy": "blocked"}' \
+  --backend lightgbm --model-config '{"n_trials": 20, "num_leaves_max": 63}' \
   --run-path runs/my_site_model --out model_statistics.csv
 normet normalise runs/my_site_model.joblib \
   --resample-vars ws,wd,temp,RH,blh --n-samples 300 --out normalised.csv
@@ -146,9 +146,10 @@ normet info
 `do-all`, `train` and `decompose` take the backend's settings as a JSON object in
 `--model-config`, with the keys of the library's `model_config` (LightGBM:
 `n_trials`, `cv_folds`, `nrounds`, `early_stopping_rounds`, `learning_rate_min`,
-`learning_rate_max`, `num_leaves_min`, `num_leaves_max`, `cv_strategy`; FLAML:
+`learning_rate_max`, `num_leaves_min`, `num_leaves_max`, `cv_strategy`, `cv_embargo`; FLAML:
 `max_iter`, `time_budget`, `estimator_list`, `metric`, `cv_strategy`). A key left out
-keeps its default.
+keeps its default. LightGBM scores its trials on folds that are contiguous in time and one
+day apart (`"cv_strategy": "random"` for random ones).
 
 `do-all` and `normalise` draw the resampled variables from the record itself, or from
 the table given by `--resample-data`. That table needs a column for each resampled

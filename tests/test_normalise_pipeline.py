@@ -665,6 +665,50 @@ def test_lgb_preserves_nan_and_replaces_inf_plus_blocked_cv():
     assert preds.shape == (4,) and np.isfinite(preds).all()
 
 
+def test_lightgbm_tunes_on_blocks_a_day_apart_by_default(monkeypatch):
+    import lightgbm
+
+    from normet.backends.lgb_backend import _tuning_folds
+
+    def gaps(folds):
+        """Steps left out between each fold and the training rows before and after it."""
+        before = [te[0] - tr[tr < te[0]].max() - 1 for tr, te in folds[1:]]
+        after = [tr[tr > te[-1]].min() - te[-1] - 1 for tr, te in folds[:-1]]
+        return {int(g) for g in before + after}
+
+    hourly = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=1000, freq="h")})
+    folds = _tuning_folds(hourly, "auto", 5, None)
+    assert all(np.array_equal(te, np.arange(te[0], te[-1] + 1)) for _, te in folds)
+    np.testing.assert_array_equal(np.concatenate([te for _, te in folds]), np.arange(1000))
+    assert gaps(folds) == {24}
+    # A day is one step of a daily record, and a short record keeps most of its rows.
+    daily = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=400, freq="D")})
+    assert gaps(_tuning_folds(daily, "auto", 5, None)) == {1}
+    assert gaps(_tuning_folds(hourly.iloc[:100], "auto", 5, None)) == {5}
+    assert gaps(_tuning_folds(hourly, "blocked", 5, 3)) == {3}
+    # Rows that share a time stamp stay on one side, whatever their order.
+    pooled = pd.concat([hourly, hourly]).sample(frac=1.0, random_state=0).reset_index(drop=True)
+    for tr, te in _tuning_folds(pooled, "auto", 5, None):
+        assert set(pooled.date[tr]).isdisjoint(pooled.date[te])
+    # Time-zone-aware dates and a date index count; rows without dates fall back to random.
+    assert _tuning_folds(hourly.assign(date=hourly.date.dt.tz_localize("UTC")), "auto", 5, None)
+    assert _tuning_folds(hourly.assign(x=1.0).set_index("date"), "auto", 5, None)
+    assert _tuning_folds(pd.DataFrame({"x": np.arange(100.0)}), "auto", 5, None) is None
+    assert _tuning_folds(hourly, "random", 5, None) is None
+
+    seen = []
+    real = lightgbm.cv
+    monkeypatch.setattr(lightgbm, "cv", lambda **kw: seen.append(kw.get("folds")) or real(**kw))
+    rng = np.random.default_rng(0)
+    df = hourly.assign(ws=rng.uniform(1, 8, 1000), value=rng.normal(10, 1, 1000))
+    for config, blocked in ((FAST_LGB, True), ({**FAST_LGB, "cv_strategy": "random"}, False)):
+        seen.clear()
+        train_lgb(df, target="value", covariates=["ws"], model_config=config, n_cores=1)
+        assert seen and all((f is not None) == blocked for f in seen)
+    with pytest.raises(ValueError, match="cv_strategy"):
+        train_lgb(df, covariates=["ws"], model_config={**FAST_LGB, "cv_strategy": "time"})
+
+
 def test_unc_decomposition_estimator_scale_ems_and_mc_scaling():
     """Verify unbiased EMS properties, 1/J scaling, and scale='estimator' frame/summary/plot."""
     import matplotlib
