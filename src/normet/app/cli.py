@@ -774,13 +774,13 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             "figure",
             d,
         )
-    if kind == "jepa-anomalies":
-        from ..world_model.plotting import plot_jepa_anomalies
+    if kind == "anomalies":
+        from ..viz.plotting import plot_anomaly_scores
 
         sp, ep = cfg.get("score_path"), cfg.get("events_path")
         if not sp or not ep:
             raise click.UsageError(
-                "--kind jepa-anomalies needs --score (the run's <stem>_scores.csv) and --events (its episodes table)"
+                "--kind anomalies needs --score (the run's <stem>_scores.csv) and --events (its episodes table)"
             )
         sf = _load_table(Path(sp))
         dc = "date" if "date" in sf.columns else sf.columns[0]
@@ -804,7 +804,7 @@ def _render_figure(df: pd.DataFrame, cfg: dict[str, Any], click: Any) -> Any:
             cfg.get("value_col") or _read_json_dict(Path(f"{sp}.json")).get("column") or "value"
         )
         _need_cols([vc], "--value-col")
-        return plot_jepa_anomalies(df, scores, value_col=vc, events=ef, threshold=float(thresh))[0]
+        return plot_anomaly_scores(df, scores, value_col=vc, events=ef, threshold=float(thresh))[0]
     if kind in ("polar", "roses"):
         vc, ws, wd = (
             str(cfg.get("value_col") or "value"),
@@ -963,10 +963,8 @@ def _build_cli() -> Any:
     OPT_OUT_CFG = f"{OPT_OUT} {OPT_CFG}"
     OPT_CHRONOS = "--device --context-length:int --prediction-length:int --model-path:ex"
     OPT_SCM_COLS = "--date-col --unit-col --outcome-col"
-    SCM_ALL = "scm|mlscm|abadie|did|mcnnm|robust|ascm|sdid|deweathered|transport|jepa|bayes|chronos"
-    SCM_STAG = (
-        "scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust|deweathered|transport|jepa|bayes|chronos"
-    )
+    SCM_ALL = "scm|mlscm|abadie|did|mcnnm|robust|ascm|sdid|deweathered|transport|bayes|chronos"
+    SCM_STAG = "scm|ascm|sdid|mlscm|abadie|did|mcnnm|robust|deweathered|transport|bayes|chronos"
     CHEM_TAIL = "--method:ch=dml|crossfit|standard --backend --model-config --cutoff-days:float --n-splits:int --n-samples:int --log-transform:flag --unpaired:flag --seed:int"
 
     @click.group()
@@ -2186,7 +2184,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "figure",
-        "--kind:ch=normalise|decomposition|imputation|clusters|embedding|attention|pdp|chronos-pdp|scm|honest-did|receptor-grid|footprints|world-rollout|separability-landscape|shapley|scm-event-study|scm-placebo|scm-uncertainty|jepa-anomalies|polar|roses|cycles|series=normalise --summary@summary_path:ex --labels@labels_path:ex --time@time_path:ex --tsv@tsv_path:ex --show-tsv:flag=0 --cutoff --method@did_method:ch=relative_magnitude|level_magnitude|smoothness --ci-level:float --breakdown-m:float --grid-method:ch=wcwt|wpscf --grid-res:float --receptor-lat:float --receptor-lon:float --n-matched:int --region-file@region_files:multi_ex --contributions@contributions_path:ex --rolling@rolling_path:ex --r2:float --rmse:float --model@model_path:ex --species --gammas --stat:ch=std|mean --std-matrix@std_matrix_path:ex --mean-matrix@mean_matrix_path:ex --band@band_path:ex --score@score_path:ex --events@events_path:ex --value-col --wd-col --ws-col --statistic --columns --cycles --ci-low --ci-high --resample --threshold:float --panel-letters:ch=none|a|(a)|A|(A)=none --panel-start=a --panel-bold/--panel-plain=1 --panel-size:float=8.0 --preset:ch=elsevier|nature|copernicus|acs=elsevier --width-mm:float --height-mm:float --titles/--no-titles --formulas/--no-formulas=1",
+        "--kind:ch=normalise|decomposition|imputation|clusters|embedding|attention|pdp|chronos-pdp|scm|honest-did|receptor-grid|footprints|world-rollout|separability-landscape|shapley|scm-event-study|scm-placebo|scm-uncertainty|anomalies|polar|roses|cycles|series=normalise --summary@summary_path:ex --labels@labels_path:ex --time@time_path:ex --tsv@tsv_path:ex --show-tsv:flag=0 --cutoff --method@did_method:ch=relative_magnitude|level_magnitude|smoothness --ci-level:float --breakdown-m:float --grid-method:ch=wcwt|wpscf --grid-res:float --receptor-lat:float --receptor-lon:float --n-matched:int --region-file@region_files:multi_ex --contributions@contributions_path:ex --rolling@rolling_path:ex --r2:float --rmse:float --model@model_path:ex --species --gammas --stat:ch=std|mean --std-matrix@std_matrix_path:ex --mean-matrix@mean_matrix_path:ex --band@band_path:ex --score@score_path:ex --events@events_path:ex --value-col --wd-col --ws-col --statistic --columns --cycles --ci-low --ci-high --resample --threshold:float --panel-letters:ch=none|a|(a)|A|(A)=none --panel-start=a --panel-bold/--panel-plain=1 --panel-size:float=8.0 --preset:ch=elsevier|nature|copernicus|acs=elsevier --width-mm:float --height-mm:float --titles/--no-titles --formulas/--no-formulas=1",
         opt(
             "--legend-loc",
             "legend_loc",
@@ -2974,7 +2972,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "events",
-        "--value-col,--target@value_col~ --date-col --method:ch=iqr|isolation|stl_residual|chronos|jepa --covariates --k:float --alpha:float --min-length:int --direction:ch=both|high|low --adaptive:flag --seed:int",
+        "--value-col,--target@value_col~ --date-col --method:ch=iqr|isolation|stl_residual|chronos --covariates --k:float --alpha:float --min-length:int --direction:ch=both|high|low --adaptive:flag --seed:int",
         OPT_CHRONOS,
         OPT_OUT_CFG,
     )
@@ -3017,64 +3015,24 @@ def _build_cli() -> Any:
                     raise click.BadParameter(f"{fl} is only supported with --method chronos")
             work = df.copy()
             if dc in work.columns:
-                work[dc] = pd.to_datetime(
-                    work[dc], errors="coerce" if method == "jepa" else "raise"
-                )
-                work = (
-                    work.loc[work[dc].notna()].set_index(dc)
-                    if method == "jepa"
-                    else work.set_index(dc)
-                ).sort_index()
+                work[dc] = pd.to_datetime(work[dc])
+                work = work.set_index(dc).sort_index()
             elif isinstance(work.index, pd.DatetimeIndex):
                 work = work.sort_index()
             else:
                 raise click.UsageError(
                     f"no {dc!r} column and the index is not datetime; pass --date-col"
                 )
-            if method == "jepa":
-                if not (met_cols := _split_csv(cfg.get("covariates")) or []):
-                    raise click.BadParameter("--covariates is required with --method jepa")
-                if absent := [c for c in [vc, *met_cols] if c not in df.columns]:
-                    raise click.BadParameter(
-                        f"missing column(s) in {input.name}: {', '.join(absent)}"
-                    )
-                work = work[[vc, *met_cols]].dropna()
-                if len(work) < 36:
-                    raise click.UsageError(
-                        f"the latent model needs at least six 6-row patches (36 rows); the record has {len(work):,} after dropna"
-                    )
-                from ..world_model import LatentJEPA, detect_jepa_events
-
-                model, thresh = (
-                    LatentJEPA(seed=_cfg_int(cfg, "seed", _SEED)),
-                    _cfg_float(cfg, "k", 3.0),
-                )
-                model.fit(work, [vc], met_cols)
-                scores = model.anomaly_scores(work)
-                out = detect_jepa_events(
-                    work, [vc], met_cols, threshold=thresh, min_length=min_len, jepa=model
-                )
-                _save_table(
-                    pd.DataFrame(
-                        {
-                            "date": pd.to_datetime(scores.index),
-                            "score": scores.to_numpy(dtype=float),
-                            "threshold": float(thresh),
-                        }
-                    ),
-                    Path(cfg["out_path"]).with_name(Path(cfg["out_path"]).stem + "_scores.csv"),
-                )
-            else:
-                if vc not in work.columns:
-                    raise click.UsageError(f"missing required column: {vc!r}")
-                out = detect_events(
-                    work,
-                    value_col=vc,
-                    method=method,
-                    k=_cfg_float(cfg, "k", 3.0),
-                    min_length=min_len,
-                    seed=_cfg_int(cfg, "seed", _SEED),
-                )
+            if vc not in work.columns:
+                raise click.UsageError(f"missing required column: {vc!r}")
+            out = detect_events(
+                work,
+                value_col=vc,
+                method=method,
+                k=_cfg_float(cfg, "k", 3.0),
+                min_length=min_len,
+                seed=_cfg_int(cfg, "seed", _SEED),
+            )
         _save_table(out, Path(cfg["out_path"]))
         click.echo(f"[events] detected {len(out):,} event(s) ({method}) → {cfg['out_path']}")
 
@@ -3827,12 +3785,6 @@ def _build_cli() -> Any:
                     "--spillover-exposure is required with --backend transport"
                 )
             kw["spillover_exposure"] = cfg["spillover_exposure"]
-        elif sb == "jepa":
-            if not (mc := _split_csv(cfg.get("covariates"))):
-                raise click.BadParameter("--covariates is required with --backend jepa")
-            if absent := [c for c in mc if c not in df.columns]:
-                raise click.BadParameter(f"--covariates not in {input.name}: {', '.join(absent)}")
-            kw["met_cols"] = mc
         if sb == "bayes":
             if cfg.get("draws") is not None:
                 kw["draws"] = int(cfg["draws"])
@@ -3872,7 +3824,7 @@ def _build_cli() -> Any:
 
     @_cmd(
         "select-donors",
-        "--treated~ --cutoff~ --method@donor_method:ch=embedding|jepa|correlation --met-vars --donors~",
+        "--treated~ --cutoff~ --method@donor_method:ch=correlation|embedding --met-vars --donors~",
         OPT_SCM_COLS,
         "--device",
         OPT_OUT_CFG,
@@ -3889,15 +3841,13 @@ def _build_cli() -> Any:
             cfg.get("unit_col") or "ID",
             cfg.get("outcome_col") or "value",
         )
-        dmethod = cfg.get("donor_method") or "embedding"
-        if dmethod == "jepa":
-            from .. import jepa_select_donors
+        dmethod, mc = cfg.get("donor_method") or "correlation", _split_csv(cfg.get("met_vars"))
+        if dmethod == "correlation":
+            from .. import select_donors
 
-            if not (mc := _split_csv(cfg.get("met_vars"))):
-                raise click.BadParameter("--met-vars is required with --method jepa")
-            if absent := [c for c in mc if c not in df.columns]:
+            if absent := [c for c in mc or [] if c not in df.columns]:
                 raise click.BadParameter(f"--met-vars not in {input.name}: {', '.join(absent)}")
-            table = jepa_select_donors(
+            table = select_donors(
                 df,
                 date_col=dc,
                 unit_col=uc,
@@ -3907,20 +3857,9 @@ def _build_cli() -> Any:
                 cutoff_date=cutoff,
                 donors=_split_csv(cfg.get("donors")),
             )
-        elif dmethod == "correlation":
-            from .. import select_donors
-
-            table = select_donors(
-                df,
-                method="correlation",
-                date_col=dc,
-                unit_col=uc,
-                outcome_col=oc,
-                treated_unit=treated,
-                cutoff_date=cutoff,
-                donors=_split_csv(cfg.get("donors")),
-            )
         else:
+            if mc:
+                raise click.BadParameter("--met-vars is only supported with --method correlation")
             from ..gui._chronos import donor_similarity
 
             table = donor_similarity(df, dc, uc, oc, treated, cutoff, device=cfg.get("device"))
@@ -4021,10 +3960,10 @@ def _build_cli() -> Any:
             else entries
         )
         sb, kw = cfg.get("scm_backend") or "ascm", {}
-        if sb == "jepa":
-            if not (mc := _split_csv(cfg.get("met_vars"))):
-                raise click.UsageError("--backend jepa needs --met-vars")
-            kw["met_cols"] = mc
+        if mv := _split_csv(cfg.get("met_vars")):
+            if sb != "deweathered":
+                raise click.UsageError("--met-vars is only supported with --backend deweathered")
+            kw["covariates"] = mv
         if sb == "mlscm" and cfg.get("ml_backend"):
             kw["backend"] = cfg["ml_backend"]
         summary = run_scm_staggered(

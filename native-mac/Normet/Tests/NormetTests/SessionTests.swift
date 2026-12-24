@@ -289,7 +289,7 @@ struct SessionTests {
         state.scmUncertaintyMethod = "bootstrap"
         state.scmUncertaintyB = 300
         state.scmSimilarityKeep = 5
-        state.scmSimilarityMethod = "jepa"
+        state.scmSimilarityMethod = "embedding"
         state.scmDonutRadii = "0,30"
         state.scmDonutMinDonors = 4
         state.scmScreenMinKm = "5"
@@ -307,8 +307,6 @@ struct SessionTests {
         state.scmStaggeredIncludeNYT = true
         state.scmStaggeredHorizon = 20
         state.scmStaggeredBackend = "sdid"
-        state.scmMLBackend = "lightgbm"
-        state.scmMLBudget = 50
         state.scmBayesDraws = 400
         state.scmPlaceboMinPre = 45
         state.scmConformalRefit = true
@@ -647,7 +645,7 @@ struct SessionTests {
         #expect(json["scmPretrendAlpha"] as? Double == 0.01)
         #expect(json["scmUncertaintyMethod"] as? String == "bootstrap")
         #expect(json["scmSimilarityKeep"] as? Int == 5)
-        #expect(json["scmSimilarityMethod"] as? String == "jepa")
+        #expect(json["scmSimilarityMethod"] as? String == "embedding")
         #expect(json["scmDonutRadii"] as? String == "0,30")
         #expect(json["scmDonutMinDonors"] as? Int == 4)
         #expect(json["scmScreenMinKm"] as? String == "5")
@@ -656,8 +654,6 @@ struct SessionTests {
         #expect(json["scmScreenNSectors"] as? Int == 6)
         #expect(json["scmPrepareMinCoverage"] as? Double == 0.8)
         #expect(json["scmPrepareFreq"] as? String == "W")
-        #expect(json["scmMLBackend"] as? String == "lightgbm")
-        #expect(json["scmMLBudget"] as? Int == 50)
         #expect(json["scmBayesDraws"] as? Int == 400)
         #expect(json["scmPlaceboMinPre"] as? Int == 45)
         #expect(json["scmConformalRefit"] as? Bool == true)
@@ -886,7 +882,7 @@ struct SessionTests {
         #expect(state.scmUncertaintyMethod == "jackknife" && state.scmUncertaintyB == 200)
         #expect(state.scmSimilarityKeep == 10 && state.scmSimilarityUnits == [])
         #expect(
-            state.scmSimilarityMethod == "embedding" && state.scmDonutRadii == "0,25,50,100")
+            state.scmSimilarityMethod == "correlation" && state.scmDonutRadii == "0,25,50,100")
         #expect(state.scmDonutMinDonors == 3 && state.scmDonutPath == nil)
         #expect(
             state.worldRolloutScale == 1.0 && state.worldRolloutCarryover
@@ -917,7 +913,6 @@ struct SessionTests {
         #expect(state.scmStaggeredPath == nil && state.scmStaggeredUnits == 0)
         #expect(state.scmStaggeredPoints.isEmpty)
         #expect(state.scmStaggeredEffect == nil && state.scmStaggeredEventsPath == nil)
-        #expect(state.scmMLBackend == "flaml" && state.scmMLBudget == 0)
         #expect(state.scmBayesDraws == 1000)
         #expect(state.scmPlaceboMinPre == 30 && !state.scmConformalRefit)
         #expect(state.trendSeed == 0 && state.polarStatistic == "mean")

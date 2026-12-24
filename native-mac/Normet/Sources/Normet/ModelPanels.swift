@@ -653,7 +653,6 @@ struct StaggeredEventChart: View {
 struct SCMPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
-    private static let estimators = ["ascm", "sdid", "mcnnm", "did", "deweathered", "transport", "chronos", "jepa", "bayes"]
     var body: some View {
         Page {
             setupCard; preparePanelCard
@@ -680,8 +679,8 @@ struct SCMPanel: View {
             TextRow(label: L.text("Treated unit", "处理单元"), placeholder: L.text("Unit name as in the table", "表中的单元名"), text: $model.treatedUnit, width: 260)
             FormRow(L.text("Cutoff date", "断点日期")) { TextField("YYYY-MM-DD", text: $model.cutoff).textFieldStyle(.roundedBorder).monospacedDigit().frame(maxWidth: 160) }
             ColumnMenuRow(label: L.text("Estimator", "估计量"),
-                          help: L.text("The counterfactual engine: the four canonical panel estimators (ascm, sdid, mcnnm, did), the two-stage deweathered and transport-adjusted pipelines, Chronos, the JEPA latent-space variant, or the Bayesian simplex fit (posterior credible bands, needs pymc).", "反事实引擎：四个核心面板估计器（ascm、sdid、mcnnm、did）、两阶段去气象化与输运调整流水线、Chronos、JEPA 潜空间变体，或贝叶斯单纯形拟合（后验可信区间，需要 pymc）。"),
-                          selection: $model.scmBackend, columns: Self.estimators, width: 200)
+                          help: L.text("The counterfactual engine: the four canonical panel estimators (ascm, sdid, mcnnm, did), the two-stage deweathered and transport-adjusted pipelines, Chronos, or the Bayesian simplex fit (posterior credible bands, needs pymc).", "反事实引擎：四个核心面板估计器（ascm、sdid、mcnnm、did）、两阶段去气象化与输运调整流水线、Chronos，或贝叶斯单纯形拟合（后验可信区间，需要 pymc）。"),
+                          selection: $model.scmBackend, columns: AppModel.scmBackends, width: 200)
             if model.scmBackend == "bayes" {
                 StepperRow(label: L.text("Posterior draws", "后验抽样"), value: $model.scmBayesDraws, range: 100...10_000, step: 100, unit: L.text("per chain", "每条链"),
                            help: L.text("Draws per chain for the simplex fit. Each refit of the checks re-runs the sampler, which is why the placebo and batch cards stay off under this engine.", "单纯形拟合每条链的抽样数。各检查的重拟合都会重跑采样器，因此该引擎下安慰剂与批量卡片关闭。"))
@@ -694,8 +693,8 @@ struct SCMPanel: View {
                     TextField(L.text("lon", "经度"), text: $model.scmLonCol).help(L.text("The panel's longitude column — the donor layout reads it.", "面板的经度列——供体布局读取它。"))
                 }.textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 470)
             }
-            if ["deweathered", "transport", "jepa"].contains(model.scmBackend) {
-                TextRow(label: L.text("Covariates", "协变量"), placeholder: "ws, wd, temp, blh", text: $model.scmCovariates, help: L.text("The meteorological columns the staged deweathering or the JEPA donor ranking reads.", "分阶段去气象化或 JEPA 供体排序所用的气象列。"), width: 320)
+            if model.scmBackend == "deweathered" {
+                TextRow(label: L.text("Covariates", "协变量"), placeholder: "ws, wd, temp, blh", text: $model.scmCovariates, help: L.text("The meteorological columns the staged deweathering reads.", "分阶段去气象化所用的气象列。"), width: 320)
             }
             if model.scmBackend == "deweathered" {
                 FormRow(L.text("Stage 1", "第一阶段")) {
@@ -707,15 +706,6 @@ struct SCMPanel: View {
             }
             if model.scmBackend == "transport" {
                 TextRow(label: L.text("Exposure column", "暴露列"), placeholder: "exposure", text: $model.scmSpilloverColumn, help: L.text("The column carrying each donor's transport exposure F_j(t).", "携带各供体输运暴露 F_j(t) 的列。"), width: 240)
-            }
-            if model.scmBackend == "mlscm" {
-                FormRow(L.text("AutoML", "AutoML"), help: L.text("ML-SCM learns the donor mapping with AutoML. FLAML searches LightGBM configurations; a zero budget keeps the engine's own. The placebo, All Units and uncertainty refits reuse these settings.", "ML-SCM 用 AutoML 学习供体映射。FLAML 搜索 LightGBM 配置；预算为零时沿用引擎默认。安慰剂、全部单元与不确定性重拟合共用这些设置。")) {
-                    HStack(spacing: 10) {
-                        Segments(label: L.text("AutoML backend", "AutoML 后端"), selection: $model.scmMLBackend, options: [("flaml", "FLAML"), ("lightgbm", "LightGBM")])
-                        NumberStepper(label: L.text("Budget, iterations", "预算，迭代"), value: $model.scmMLBudget, range: 0...10_000, step: 50)
-                        Caption(L.text(model.scmMLBudget > 0 ? "iterations" : "engine default", model.scmMLBudget > 0 ? "次迭代" : "引擎默认"))
-                    }
-                }
             }
             Rule()
             ActionRow(title: L.text("Fit the counterfactual", "拟合反事实"), symbol: Panel.scm.symbol, hint: missing, running: model.busy, disabled: !missing.isEmpty || model.busy, task: model.runSCM)
@@ -907,11 +897,13 @@ struct SCMPanel: View {
     }
 
     private var similarityCard: some View {
-        Card(L.text("Donor similarity", "供体相似度"), subtitle: L.text("Units ranked by how their pre-cutoff dynamics resemble the treated unit's — Chronos embeddings, or the deweathered JEPA latent dynamics read off the meteorological covariates.", "按截断前动态与处理单元的相似度排序——Chronos 嵌入，或从气象协变量读取的去气象化 JEPA 潜动态。")) {
-            SegmentRow(label: L.text("Rank by", "排序依据"), help: L.text("Embeddings compare the pre-period series directly; the JEPA ranking fits latent dynamics on the meteorological covariates, so it needs the covariates field below the donor pool.", "嵌入直接比较截断前序列；JEPA 排序在气象协变量上拟合潜动态，因此需要供体池下方的协变量字段。"),
-                       selection: $model.scmSimilarityMethod, options: [("embedding", L.text("Embeddings", "嵌入")), ("jepa", "JEPA")])
-            let simHint = model.scmSimilarityMethod == "jepa" && model.scmCovariates.trimmingCharacters(in: .whitespaces).isEmpty ? L.text("Name the meteorological covariates first", "请先填写气象协变量") : placeboMissing
-            ActionRow(title: L.text("Rank the units", "排序所有单元"), symbol: "square.stack.3d.up", hint: simHint, running: model.busy, disabled: model.scmSimilarityParams() == nil || model.busy, task: model.runSCMSimilarity)
+        Card(L.text("Donor similarity", "供体相似度"), subtitle: L.text("Units ranked by how closely their pre-cutoff series follows the treated unit's — by correlation, or by Chronos embeddings.", "按截断前序列与处理单元的接近程度排序——用相关系数，或用 Chronos 嵌入。")) {
+            SegmentRow(label: L.text("Rank by", "排序依据"), help: L.text("With covariates named, correlation first removes each unit's own weather response, so a site that only shares the weather does not rank high. Embeddings compare the raw series.", "填写协变量后，相关系数会先去掉各单元自身的气象响应，只是共享天气的站点就不会排到前面。嵌入直接比较原始序列。"),
+                       selection: $model.scmSimilarityMethod, options: [("correlation", L.text("Correlation", "相关")), ("embedding", L.text("Embeddings", "嵌入"))])
+            if model.scmSimilarityMethod == "correlation" {
+                TextRow(label: L.text("Covariates", "协变量"), placeholder: "ws, wd, temp, blh", text: $model.scmCovariates, help: L.text("The panel's meteorological columns; empty ranks on the raw series.", "面板的气象列；留空则按原始序列排序。"), width: 320)
+            }
+            ActionRow(title: L.text("Rank the units", "排序所有单元"), symbol: "square.stack.3d.up", hint: placeboMissing, running: model.busy, disabled: model.scmSimilarityParams() == nil || model.busy, task: model.runSCMSimilarity)
             if let t = model.scmSimilarityTable {
                 HStack(spacing: 10) {
                     NumberStepper(label: L.text("Keep the top", "保留前"), value: $model.scmSimilarityKeep, range: 1...500); Caption(L.text("most similar", "个最相似"))

@@ -1082,13 +1082,12 @@ struct TrendPanel: View {
 struct EventsPanel: View {
     @Bindable var model: AppModel
     private var L: Language { model.language }
-    private var jepaReady: Bool { model.tablePath != nil && !model.target.isEmpty && !model.covariateList.isEmpty }
     var body: some View {
         WorkbenchSplit(model: model) {
             Card(L.text("Anomalous episodes", "异常时段"), subtitle: L.text("Flag episodes in the normalised series; written to events.csv.", "在归一化序列上标记异常时段，写入 events.csv。")) {
                 if let series = model.series { SeriesColumnRow(model: model, series: series) }
                 MenuRow(label: L.text("Method", "方法"), selection: $model.eventsMethod,
-                        options: [("iqr", "IQR"), ("isolation", L.text("Isolation forest", "孤立森林")), ("stl_residual", L.text("STL residual", "STL 残差")), ("chronos", "Chronos"), ("jepa", "JEPA")], width: 260)
+                        options: [("iqr", "IQR"), ("isolation", L.text("Isolation forest", "孤立森林")), ("stl_residual", L.text("STL residual", "STL 残差")), ("chronos", "Chronos")], width: 260)
                 Caption(methodHelp, muted: true)
                 Rule()
                 if model.eventsMethod == "chronos" {
@@ -1104,31 +1103,28 @@ struct EventsPanel: View {
                     FormRow(L.text("Conformal", "保形校正"), help: L.text("Adaptive Conformal Inference widens the interval as the record drifts, so a regime change does not flag every hour.", "自适应保形推断会随记录漂移放宽区间，避免体制变化后每小时都被标记。")) {
                         ToggleChip("--adaptive", isOn: $model.eventsAdaptive, help: L.text("Enable causal adaptive conformal inference", "启用因果自适应保形推断"))
                     }
-                } else if model.eventsMethod == "jepa" {
-                    covSummary(L.text("None: tick the weather on the Model page", "无：请在“模型”页勾选气象变量"))
-                    DecimalRow(label: L.text("Threshold k", "阈值 k"), value: $model.eventsK, unit: L.text("z-score of the latent innovation", "潜空间新息的 z 分数"))
                 } else {
                     DecimalRow(label: L.text("Threshold k", "阈值 k"), value: $model.eventsK, unit: L.text("median ± k × the method's spread", "中位数 ± k × 该方法的离散度"))
                 }
                 StepperRow(label: L.text("Minimum length", "最短长度"), value: $model.eventsMinLength, range: 1...168, unit: L.text("rows", "行"))
-                ValueRow(label: L.text("Input", "输入"), value: (model.eventsMethod == "jepa" ? model.tablePath : model.normalisedPath).map { ($0 as NSString).lastPathComponent } ?? "—", mono: true)
+                ValueRow(label: L.text("Input", "输入"), value: model.normalisedPath.map { ($0 as NSString).lastPathComponent } ?? "—", mono: true)
                 Rule()
-                let ready = model.eventsMethod == "jepa" ? jepaReady : model.normalisedPath != nil
+                let ready = model.normalisedPath != nil
                 ActionRow(title: L.text("Find events", "查找事件"), symbol: "exclamationmark.magnifyingglass",
-                          hint: ready ? "" : (model.eventsMethod == "jepa" ? L.text("Open a table and tick a target and weather covariates first", "请先打开表格，并在“模型”页选择目标和气象协变量") : L.text("Normalise or open a result CSV first", "请先运行归一化或打开结果 CSV")),
+                          hint: ready ? "" : L.text("Normalise or open a result CSV first", "请先运行归一化或打开结果 CSV"),
                           running: model.busy, disabled: !ready || model.busy, task: model.runEvents)
             }
         } results: {
             if let scores = model.eventScoreSeries {
                 SeriesCard(title: L.text("Score strip", "分数条"), payload: scores, names: scores.columns["threshold"] != nil ? ["score", "threshold"] : ["score"],
                            language: L, context: [], dashed: ["threshold"], detail: L.text("Per-timestamp anomaly score · the dashed line is the threshold k", "每个时刻的异常分数 · 虚线为阈值 k"),
-                           onPrintFigure: model.availableFigureKinds.contains("jepa-anomalies") ? { model.openPrintFigure(kind: "jepa-anomalies") } : nil)
+                           onPrintFigure: model.availableFigureKinds.contains("anomalies") ? { model.openPrintFigure(kind: "anomalies") } : nil)
             }
             if let ev = model.eventsTable {
                 Card(L.text("Episodes", "事件列表"), subtitle: ev.rows > ev.preview.count ? L.text("\(ev.rows.formatted()) found · first \(ev.preview.count) shown", "共 \(ev.rows.formatted()) 个，显示前 \(ev.preview.count) 个") : L.text("\(ev.rows.formatted()) found", "共 \(ev.rows.formatted()) 个")) {
                     if ev.preview.isEmpty { Text(L.text("No episode crossed the threshold.", "没有时段超过阈值。")).foregroundStyle(.secondary) } else { PreviewGrid(columns: ev.columns, rows: ev.preview, language: L) }
                 } accessory: { finderIcon(ev.source, L.text("Show events.csv in Finder", "在访达中显示 events.csv")) }
-            } else if (model.eventsMethod == "jepa" ? model.tablePath : model.normalisedPath) == nil {
+            } else if model.normalisedPath == nil {
                 NeedsSeriesCard(model: model)
             } else if model.eventScoreSeries == nil {
                 EmptyCard(L.text("No events run yet", "尚未运行事件识别"), symbol: Panel.events.symbol,
@@ -1149,7 +1145,6 @@ struct EventsPanel: View {
         case "isolation": L.text("A random forest isolates short runs that differ from the rest; k scales the score threshold.", "随机森林隔离与整体不同的短时段；k 缩放得分阈值。")
         case "stl_residual": L.text("Removes the seasonal and trend components, then flags rows whose residual exceeds k robust standard deviations.", "去除季节与趋势分量，标记残差超过 k 倍稳健标准差的时刻。")
         case "chronos": L.text("Chronos forecasts each hour from the past with the ticked covariates, and flags where the series falls outside the alpha interval — a conditional, not a raw, anomaly.", "Chronos 结合所选协变量由过去预测每一小时，序列落在 alpha 区间之外时标记——这是条件异常，而非原始异常。")
-        case "jepa": L.text("An action-conditioned latent model of the target and its weather; a row scores high where the meteorology does not explain the outcome. Scored in-sample on the working table, so it needs the table, a target and ticked covariates.", "目标与气象的动作条件潜模型；气象解释不了结果的行得分高。在工作表格上做样本内打分，因此需要表格、目标与勾选的气象协变量。")
         default: L.text("Rows farther than k interquartile ranges from the median; the simplest rule, and blind to weather.", "距中位数超过 k 倍四分位距的时刻；最简单的规则，不考虑天气。")
         }
     }

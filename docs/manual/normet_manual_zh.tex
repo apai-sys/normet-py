@@ -872,22 +872,8 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 
 \section{世界模型}\label{sec:worldmodeltheory}
 \code{normet.world\_model} 里的模型把去气象化当作潜状态问题，而不是对观测浓度的回归。
-对外是三块，共同的前提只有一条：拟合只看干预前的记录，干预后的气象差异因此不会被当成
+对外是两块：可分离模型和它的多站点形式，共同的前提只有一条：拟合只看干预前的记录，干预后的气象差异因此不会被当成
 气象响应的一部分吸收掉。
-
-\paragraph{动作条件 JEPA。}\code{LatentJEPA} 是一个线性潜状态空间模型，名字取自联合嵌入
-预测的思路，但其中没有端到端学习的部分。它把目标序列切成 patch，用固定的谱/滞后统计量
-（或 Chronos 的 \code{embed\_patches}）概括每个 patch，投影到主成分上，再用岭回归 VARX
-由上一个潜状态和气象 patch 预测下一个 patch 的潜状态。气象解释不掉的部分留在新息里，\code{detect\_jepa\_events} 把新息的阈值变成事件段。
-静稳窗口会被模型复现、得分低；普通气象下的排放突增得分高——两者是在潜空间里分开的，
-不是在浓度空间里。\code{jepa\_select\_donors} 用同一套潜表示在断点之前给合成控制的供体
-排序。\code{jepa\_scm} 只在断点前拟合逐站 GAM 气象响应，再让供体权重（带截距）去拟合处理
-站点去气象后的断点前结果：潜表示负责挑供体，结果变量负责定权重。缺测保持缺测，
-\code{placebo\_p\_value} 给出处理站点的前后 RMSPE 比在各供体轮流当处理单元时的排位。
-应当引用的区间是重新拟合的共形区间（\code{att\_ci\_low}、\code{att\_ci\_high}、
-\code{att\_p\_value}；Chernozhukov、W\"uthrich 与 Zhu 2021），它在每个原假设效应下重估整条
-流程；\code{att\_hac\_se} 把权重和去气象回归当作已知，在误差持续性强的零效应面板上，其 95\,\%
-区间只覆盖了 80\,\%，共形区间为 87\,\%。
 
 \paragraph{可分离潜空间世界模型。}\code{SeparableWorldModel} 把潜状态拆成缓变的排放坐标和
 气象动作，经单调分位样条 GAM（\code{met\_head="gam"}，也可 \code{"linear"}、
@@ -925,10 +911,8 @@ RC 得分高只说明残差修正可能有帮助，不说明这个修正无偏�
 \code{audit(..., nonlinear=True)} 检验滴定等非线性依赖）均使用带 6 小时禁带的 24 小时
 分块交叉验证，防止邻接折泄漏；\code{fit\_metadata\_} 额外记录基线与气象的共线性
 \code{base\_met\_collinearity\_r2}，\code{counterfactual\_rollout} 记录解码截断比例
-\code{decode\_clamp\_fraction}；病态混合矩阵（$\kappa > 10^6$）会自动警告并回退单位阵，
-\code{jepa\_select\_donors} 则按重叠日历 patch 对齐供体相似度与权重。归约值为负，说明在
+\code{decode\_clamp\_fraction}；病态混合矩阵（$\kappa > 10^6$）会自动警告并回退单位阵。归约值为负，说明在
 这条记录上潜空间拆分并不比原始化学组分更好地分开排放与气象，从它读出的趋势继承这一点。
-\code{jepa\_scm} 同理：\code{pre\_rmspe} 大，说明供体池跟不住处理站点，ATT 不该引用。
 
 % ============================ 4. GETTING STARTED ==============================
 \chapter{入门}\label{ch:start}

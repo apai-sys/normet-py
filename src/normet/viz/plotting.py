@@ -19,6 +19,7 @@ __all__ = [
     "wind_rose",
     "pollution_rose",
     "pdp_grid",
+    "plot_anomaly_scores",
     "plot_attention_attribution",
     "plot_imputation",
     "decomposition_stack",
@@ -795,6 +796,66 @@ def plot_bayesian_scm(
         band_lbl=f"{int(ci_level * 100)}% credible band",
     )
     return fig
+
+
+@styled
+def plot_anomaly_scores(
+    df: pd.DataFrame,
+    scores: pd.Series,
+    *,
+    value_col: str = "value",
+    events: pd.DataFrame | None = None,
+    threshold: float = 3.0,
+    axes: Sequence[Any] | None = None,
+) -> tuple[Any, Any]:
+    """Plot a series above its anomaly scores, shading the detected ``events``."""
+    import matplotlib.pyplot as plt
+
+    from ..world_model._common import _ensure_datetime_frame
+
+    df_s = _ensure_datetime_frame(df)
+    if value_col not in df_s.columns:
+        raise KeyError(f"Column {value_col!r} not found in `df`.")
+    sc = (
+        scores.reindex(df_s.index)
+        if isinstance(scores.index, pd.DatetimeIndex)
+        else pd.Series(scores.to_numpy(dtype=float), index=df_s.index)
+    )
+    if axes is None:
+        fig, ax_arr = plt.subplots(2, 1, figsize=(8.0, 4.8), sharex=True)
+    else:
+        if len(axes) != 2:
+            raise ValueError("`axes` must be a pair of (top_ax, bottom_ax).")
+        ax_arr, fig = list(axes), axes[0].figure
+
+    ax_top, ax_bot = ax_arr[0], ax_arr[1]
+    ax_top.plot(
+        df_s.index, pd.to_numeric(df_s[value_col], errors="coerce"), color=S.OBSERVED, linewidth=1.2
+    )
+    ax_top.set(ylabel=S.formula(value_col), title="Anomaly detection")
+    ax_bot.plot(
+        sc.index,
+        sc.to_numpy(dtype=float),
+        color=S.MODELLED,
+        linewidth=1.2,
+        label="Anomaly score",
+    )
+    ax_bot.axhline(
+        float(threshold),
+        color=S.REFERENCE,
+        linestyle=":",
+        linewidth=1.1,
+        label=f"Threshold ({threshold:.1f})",
+    )
+    ax_bot.set_ylabel("Score")
+    ax_bot.legend(frameon=False)
+    if events is not None and not events.empty:
+        for _, row in events.iterrows():
+            ax_top.axvspan(row["start"], row["end"], color=S.MODELLED, alpha=0.14)
+            ax_bot.axvspan(row["start"], row["end"], color=S.MODELLED, alpha=0.14)
+    S.outer_ticks(ax_arr)
+    S.format_time_axis(ax_bot)
+    return fig, ax_arr
 
 
 @styled

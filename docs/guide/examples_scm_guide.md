@@ -9,7 +9,7 @@
 | `mcnnm`  | Matrix Completion (Athey et al. 2021)             | Highly unbalanced panels; missing observations; staggered adoption |
 | `did`    | Difference-in-differences baseline                | Zero-DOF sanity check against parallel-trends assumption           |
 
-Two-stage atmospheric wrappers (`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `jepa`, `bayes`, `robust`) are also available through `run_scm`; legacy `scm`, `abadie`, and `mlscm` are deprecated.
+Two-stage atmospheric wrappers (`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `bayes`, `robust`) are also available through `run_scm`; legacy `scm`, `abadie`, and `mlscm` are deprecated.
 
 ```python
 out = nm.run_scm(

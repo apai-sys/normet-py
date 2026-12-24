@@ -227,7 +227,7 @@ def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
     with pytest.warns(DeprecationWarning, match="past_future"):
         ICNDesign(intervene="past_future")
 
-    # 4. Unified normet.causal.select_donors dispatches jepa & correlation cleanly.
+    # 4. Unified normet.causal.select_donors ranks with and without weather removal.
     panel_rows = []
     for unit, scale, offset in (("T", 1.0, 20.0), ("D1", 1.0, 19.5), ("D2", -0.8, 30.0)):
         ws_u = rng.uniform(1.0, 6.0, 96)
@@ -245,13 +245,12 @@ def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
     assert list(corr_tbl["unit"]) == ["D1", "D2"]
     assert float(corr_tbl.loc[0, "similarity"]) > float(corr_tbl.loc[1, "similarity"])
 
-    jepa_tbl = normet.select_donors(
+    dew_tbl = normet.select_donors(
         panel,
-        method="jepa",
         outcome_col="pm",
         met_cols=["ws"],
         treated_unit="T",
         cutoff_date="2024-01-04",
     )
-    assert set(jepa_tbl["unit"]) == {"D1", "D2"}
-    assert jepa_tbl.loc[0, "unit"] == "D1"
+    assert set(dew_tbl["unit"]) == {"D1", "D2"}
+    assert dew_tbl.loc[0, "unit"] == "D1"

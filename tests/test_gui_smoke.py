@@ -1467,42 +1467,6 @@ def _dated_frame(n: int = 24 * 20):
     return pd.DataFrame({"date": idx, "value": value, "ws": ws, "blh": blh})
 
 
-def test_events_offers_the_latent_method_and_dispatches_it(qapp, monkeypatch):
-    """`jepa` is a method of the Events tab, and it is given the meteorology."""
-    from normet.gui._run_analyse import jepa_events_call
-    from normet.gui.main_window import MainWindow
-
-    win = MainWindow()
-    try:
-        assert win.events_method.findText("jepa") >= 0
-        frame = _dated_frame()
-        win.df_prep = frame
-        win.model = object()
-        win.trained_features = ["ws", "blh"]
-        win.events_series.setCurrentText("observed target")
-        win.events_method.setCurrentText("jepa")
-
-        captured = {}
-
-        def fake_submit(label, fn, on_done, on_err, *args, **kwargs):
-            captured.update(label=label, fn=fn, args=args, kwargs=kwargs)
-            return True
-
-        monkeypatch.setattr(win.runner, "submit", fake_submit)
-        win._run_events()
-        assert captured["label"] == "events (jepa)"
-        assert captured["fn"] is jepa_events_call
-        assert list(captured["args"][2]) == ["ws", "blh"]
-
-        # Without the covariates the run is refused, not started on nothing.
-        win.trained_features = []
-        captured.clear()
-        win._run_events()
-        assert captured == {}
-    finally:
-        win.close()
-
-
 def test_file_menu_checks_the_separability_certificate(qapp, monkeypatch):
     """File → Check separability runs the audit on the normalised series."""
     import numpy as np
@@ -1562,24 +1526,24 @@ def test_file_menu_checks_the_separability_certificate(qapp, monkeypatch):
         win.close()
 
 
-def test_scm_studio_offers_the_latent_backend(qapp):
-    """`jepa` is a backend of SCM Studio, and it is the covariates it needs."""
+def test_scm_studio_enables_the_deweathering_covariates(qapp):
+    """The deweathered backend is the one that reads the covariates."""
     from normet.gui.main_window import MainWindow
     from normet.gui.scm_window import BACKEND_TIPS
 
     win = MainWindow()
     try:
-        assert "jepa" in BACKEND_TIPS
+        assert "deweathered" in BACKEND_TIPS
         assert "mlscm" not in BACKEND_TIPS and "robust" not in BACKEND_TIPS
         win.open_scm_example()
         studio = win._scm_window
         try:
             names = [studio.backend_combo.itemText(i) for i in range(studio.backend_combo.count())]
             assert names[0] == "ascm"
-            assert "jepa" in names and "mlscm" not in names and "robust" not in names
-            studio.backend_combo.setCurrentText("jepa")
-            studio._backend_changed("jepa")
-            assert studio.scm_covariates.isEnabled()
+            assert "mlscm" not in names and "robust" not in names
+            studio.backend_combo.setCurrentText("ascm")
+            studio._backend_changed("ascm")
+            assert not studio.scm_covariates.isEnabled()
             assert not studio.deweather_method_combo.isEnabled()
             studio.backend_combo.setCurrentText("deweathered")
             studio._backend_changed("deweathered")

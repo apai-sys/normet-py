@@ -1130,32 +1130,10 @@ that its correction is unbiased.
 
 \section{The world model}\label{sec:worldmodeltheory}
 The models in \code{normet.world\_model} treat de-weathering as a latent state
-problem rather than a regression on observed concentrations. Three pieces are
-exposed, and they share one requirement: the fit sees only the pre-intervention
+problem rather than a regression on observed concentrations. Two pieces are
+exposed, the separable model and its multi-station form, and they share one requirement: the fit sees only the pre-intervention
 record, so a post-intervention weather difference cannot be absorbed as if it
 were part of the weather response.
-
-\paragraph{Action-conditioned JEPA.} \code{LatentJEPA} is a linear latent
-state-space model named after the joint-embedding predictive idea; nothing in it is
-learned end to end. It cuts a target series into patches and summarises each with
-fixed spectral and lag statistics (or a Chronos \code{embed\_patches} encoder),
-projects the summaries onto principal components, and predicts the next patch's
-latent from the last one and the meteorological patch with a ridge VARX. What the weather does not explain remains
-in the innovation; \code{detect\_jepa\_events} turns a threshold on that
-innovation into episodes. A stagnation window is reproduced by the model and
-therefore scores low, while an emission burst under ordinary weather scores
-high --- the two are separated in latent space, not in concentration space.
-\code{jepa\_select\_donors} uses the same latents to rank synthetic-control
-donors before the cutoff. \code{jepa\_scm} fits a per-station GAM weather response on
-the pre-cutoff window only, then fits the donor weights, with an intercept, to the
-treated site's de-weathered pre-cutoff outcome: the latents choose the donors, the
-outcome weighs them. Missing hours stay missing, and \code{placebo\_p\_value} ranks the
-treated site's post/pre RMSPE ratio among the donors run as if treated. The interval to
-quote is the refitting conformal one (\code{att\_ci\_low}, \code{att\_ci\_high},
-\code{att\_p\_value}; Chernozhukov, W\"uthrich and Zhu 2021), which re-estimates the whole
-pipeline under each null effect. \code{att\_hac\_se} treats the weights and the
-de-weathering as known, and on a null panel with persistent errors its 95\,\% interval
-covered 80\,\%, against 87\,\% for the conformal one.
 
 \paragraph{Separable latent world model.} \code{SeparableWorldModel} splits the
 latent state into a slowly varying emission coordinate and a meteorological
@@ -1214,13 +1192,9 @@ fitting and \code{audit(..., nonlinear=True)} uses 24\,h block folds with a 6-ho
 embargo gap to prevent autoregressive leakage across fold edges, while
 \code{fit\_metadata\_} records \code{base\_met\_collinearity\_r2} and
 \code{counterfactual\_rollout} tracks \code{decode\_clamp\_fraction}; ill-conditioned
-mixing matrices ($\kappa > 10^6$) fall back to the identity with a warning, and
-\code{jepa\_select\_donors} matches candidate donors on overlapping calendar patch
-timestamps before computing similarity and weights. A negative reduction means the split
+mixing matrices ($\kappa > 10^6$) fall back to the identity with a warning. A negative reduction means the split
 did not separate emission from weather better than raw chemistry on that record, and a
-trend read from it inherits that. The same caution applies to \code{jepa\_scm}: a large
-\code{pre\_rmspe} says the donor pool does not track the treated site, and the ATT
-should not be quoted.
+trend read from it inherits that.
 
 % ============================ 4. GETTING STARTED ==============================
 \chapter{Getting started}\label{ch:start}

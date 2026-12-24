@@ -1,4 +1,4 @@
-"""Separable Latent Atmospheric World Model (JEPA-inspired counterfactual engine)."""
+"""Separable latent atmospheric world model for counterfactual de-weathering."""
 
 from __future__ import annotations
 

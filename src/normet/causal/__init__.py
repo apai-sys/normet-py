@@ -3,8 +3,8 @@
 
 First-principles three-stage architecture
 -----------------------------------------
-1. **Donor screening & spatial diagnostics**: :func:`select_donors` (``method="correlation"``,
-   ``"jepa"``, or ``"chronos"``), :func:`screen_donors`, :func:`donut_hole_sensitivity`.
+1. **Donor screening & spatial diagnostics**: :func:`select_donors` (``method="correlation"``
+   or ``"chronos"``), :func:`screen_donors`, :func:`donut_hole_sensitivity`.
 2. **Core panel estimators** (:data:`PRIMARY_BACKENDS`, dispatched by :func:`run_scm` and
    tabulated by :func:`compare_scm_estimators`):
 
@@ -22,7 +22,7 @@ First-principles three-stage architecture
    (downwind plume spillover debiasing), :func:`conformal_inference`, :func:`placebo_in_space`,
    and :func:`honest_did_bounds`.
 
-Secondary / experimental backends (``"robust"``, ``"bayes"``, ``"jepa"``, ``"chronos"``) remain
+Secondary / experimental backends (``"robust"``, ``"bayes"``, ``"chronos"``) remain
 available via :data:`SECONDARY_BACKENDS` and :func:`run_scm`; ``scm``, ``scm_abadie``, and
 ``mlscm`` are deprecated.
 """
@@ -47,9 +47,9 @@ from .deweathered import (
     transport_adjusted_scm,
 )
 from .diagnostics import loo_weight_stability, scm_diagnostics
+from .donors import select_donors
 from .harmonic import HarmonicCounterfactual, HarmonicCounterfactualResult
 from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
-from .latent_scm import JEPASCMResult, jepa_scm, jepa_select_donors, select_donors
 from .panel import prepare_panel
 from .placebo import placebo_in_space, placebo_in_time
 from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
@@ -111,7 +111,6 @@ PRIMARY_BACKENDS = {
 SECONDARY_BACKENDS = {
     "robust": scm_robust,
     "bayesian": bayesian_scm,
-    "jepa": jepa_scm,
 }
 
 #: Active dict-returning panel backends (excludes deprecated ``scm``, ``abadie``, and ``mlscm``).
@@ -166,9 +165,6 @@ __all__ = [
     "transport_adjusted_scm",
     "HarmonicCounterfactual",
     "HarmonicCounterfactualResult",
-    "JEPASCMResult",
-    "jepa_scm",
-    "jepa_select_donors",
     "select_donors",
     "BACKENDS",
 ]

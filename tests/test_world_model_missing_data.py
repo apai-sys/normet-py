@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -10,13 +11,11 @@ import pytest
 
 import normet as nm
 from normet.analysis.pdp import pdp
-from normet.causal.latent_scm import jepa_scm, jepa_select_donors
+from normet.causal import select_donors
 from normet.world_model import (
     MultisiteWorldModel,
     SeparableWorldModel,
     WorldModelConfig,
-    detect_jepa_events,
-    jepa_anomaly_scores,
 )
 
 MET = ["ws", "t2m"]
@@ -138,11 +137,26 @@ def _panel() -> pd.DataFrame:
 def test_integer_station_ids_match_string_ids() -> None:
     ints = _panel()
     strs = ints.assign(site=ints["site"].astype(str))
-    kw = {"unit_col": "site", "outcome_col": "value", "met_cols": MET}
-    a = jepa_select_donors(ints, treated_unit=1, cutoff_date="2022-02-15", **kw)  # type: ignore[arg-type]
-    b = jepa_select_donors(strs, treated_unit="1", cutoff_date="2022-02-15", **kw)
+    kw: dict[str, Any] = {"unit_col": "site", "cutoff_date": "2022-02-15", "met_cols": MET}
+    a = select_donors(ints, treated_unit=1, **kw)  # type: ignore[arg-type]
+    b = select_donors(strs, treated_unit="1", **kw)
     pd.testing.assert_frame_equal(a, b)
-    assert jepa_scm(ints, treated_unit=1, cutoff_date="2022-02-15", **kw) is not None  # type: ignore[arg-type]
+
+
+def test_select_donors_leaves_a_unit_without_weather_out() -> None:
+    """A donor whose weather is missing cannot be compared, so it is never selected."""
+    panel = _panel()
+    panel.loc[panel["site"] == 3, MET[0]] = np.nan
+    kw: dict[str, Any] = {"unit_col": "site", "cutoff_date": "2022-02-15"}
+    table = select_donors(panel, treated_unit="1", met_cols=MET, **kw).set_index("unit")
+    assert np.isnan(table.loc["3", "similarity"]) and np.isfinite(table.loc["3", "raw_similarity"])
+    assert table.loc["3", "rank"] == 3
+    assert not table.loc["3", "selected"] and table.loc["3", "weight"] == 0.0
+    assert table["weight"].sum() == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="met_cols"):
+        select_donors(panel, treated_unit="3", met_cols=MET, **kw)
+    with pytest.raises(KeyError, match="humidity"):
+        select_donors(panel, treated_unit="1", met_cols=["humidity"], **kw)
 
 
 def test_multisite_fit_accepts_integer_ids_and_config_overrides() -> None:
@@ -153,18 +167,6 @@ def test_multisite_fit_accepts_integer_ids_and_config_overrides() -> None:
     model.fit(panel, unit_col="site", met_cols=MET)
     assert list(model.decompose().deweathered.columns) == ["1", "2", "3", "4"]
     assert model.decompose().diagnostics["skipped_sites"] == ["99"]
-
-
-def test_jepa_scores_follow_the_rows_they_were_given() -> None:
-    df = _record().rename_axis("date").reset_index()
-    df.loc[1500:1510, "value"] += 40.0
-    shuffled = df.sample(frac=1.0, random_state=0)
-    want = jepa_anomaly_scores(df, ["value"], MET)
-    got = jepa_anomaly_scores(shuffled, ["value"], MET)
-    pd.testing.assert_series_equal(got.sort_index(), want, check_freq=False)
-    pd.testing.assert_frame_equal(
-        detect_jepa_events(shuffled, ["value"], MET), detect_jepa_events(df, ["value"], MET)
-    )
 
 
 @pytest.mark.parametrize("method", ["emission", "meteorology"])

@@ -1,22 +1,18 @@
-# The world model: JEPA latents, separable de-weathering, station networks
+# The world model: separable de-weathering, station networks
 
-`normet.world_model` carries three models that sit above `normalise`:
+`normet.world_model` carries two models that sit above `normalise`:
 
 | Entry point | What it adds |
 |---|---|
-| `nm.LatentJEPA` / `nm.fit_latent_jepa` | A linear latent state-space model, named after the joint-embedding predictive idea but with no learned encoder. Each patch is summarised by fixed spectral and lag statistics. The summaries are projected onto principal components. A ridge VARX predicts the next latent from the last one and the meteorology. The innovation, the part the weather does not explain, is the anomaly score. `nm.detect_jepa_events` turns a score threshold into episodes. |
 | `nm.SeparableWorldModel` / `nm.fit_world_model` | A de-weathering model whose latent state is split into a slowly varying emission coordinate and a meteorological action, with a monotone quantile-spline GAM mapping meteorology into that coordinate. `normalise` resamples weather in that space; `counterfactual_rollout` runs a trajectory-level what-if. |
 | `nm.MultisiteWorldModel` / `nm.fit_multisite_world_model` | Fits one `SeparableWorldModel` per station, then splits the de-weathered panel into a shared regional component and station-local residuals (`decompose`, `local_anomaly_scores`, `regional_what_if`). |
-| `nm.jepa_scm` | Synthetic control on de-weathered outcomes. Donors are ranked in weather-invariant latent space strictly before the cutoff, so a post-cutoff weather difference cannot pick the donor set. The weights are then fitted to the treated site's de-weathered pre-cutoff outcome. |
 
-All three take a DatetimeIndex-ed frame and named meteorology columns; none of
-them trains on the post-intervention period.
+Both take a DatetimeIndex-ed frame and named meteorology columns.
 
 ```python
 import numpy as np
 import pandas as pd
 import normet as nm
-from normet.world_model import detect_jepa_events
 
 rng = np.random.default_rng(7)
 n = 24 * 90                                    # 90 days hourly
@@ -47,12 +43,11 @@ roll = wm.counterfactual_rollout(
 print(roll.summary_metrics)                     # mean/pct change, peak
 print(roll.counterfactual_p10.head())
 
-# 3. Weather-invariant anomaly episodes.
-episodes = detect_jepa_events(df, ["no2", "pm25"], ["ws", "blh", "t2m"], threshold=3.0)
-print(episodes[["start", "end", "n", "max_score"]])
+# 3. Anomalous episodes, on the de-weathered series.
+episodes = nm.detect_events(frame, value_col="normalised", method="stl_residual", k=3.0)
+print(episodes)
 
-# 4. A station network with a treated site: JEPA-dewathered synthetic control
-#    on the pre-cutoff window only.
+# 4. A station network with a treated site.
 sites = ["A", "B", "C", "D"]
 rows = []
 for i, s in enumerate(sites):
@@ -62,11 +57,11 @@ for i, s in enumerate(sites):
     rows.append(pd.DataFrame({"date": idx, "ID": s, "value": y, "ws": ws, "blh": blh, "t2m": t2m}))
 panel = pd.concat(rows, ignore_index=True)
 
-scm = nm.jepa_scm(
+ranked = nm.select_donors(
     panel, met_cols=["ws", "blh", "t2m"],
     treated_unit="A", cutoff_date=idx[-24 * 20],
 )
-print(scm.att, scm.att_pct, scm.att_hac_se, scm.pre_rmspe)
+print(ranked[["unit", "similarity", "raw_similarity"]])
 
 net = nm.MultisiteWorldModel(n_regional_factors=1)
 net.fit(panel, met_cols=["ws", "blh", "t2m"], n_samples=8)
@@ -157,25 +152,11 @@ raise a configuration error.
   `wm.shortfall(y)`, is carried back additively, so the no-change scenario
   returns the record itself. `normalise(...).metadata["below_background_fraction"]`
   says how many hours that concerns.
-- `jepa_scm` fits each station's meteorological response **before the
-  cutoff only**. The latent ranking chooses the donors (`top_k`,
-  `min_similarity`), and the weights are then fitted, with an intercept, to
-  the treated site's de-weathered pre-cutoff outcome.
-  `weights="latent"` keeps the older fit to the latent features.
-
-  Missing hours stay missing instead of being filled forward.
-
-  For inference, `att_ci_low` / `att_ci_high` / `att_p_value` come from
-  refitting conformal inference (Chernozhukov, Wuethrich & Zhu 2021): the
-  whole pipeline is refitted under each null effect. Quote those rather than
-  `att_hac_se`. The HAC error treats the weights and the de-weathering as
-  known. On a null panel with persistent errors its 95% interval covered 80%,
-  against 87% for the conformal one. `inference="hac"` skips the refits.
-
-  `placebo_p_value` ranks the treated site's post/pre RMSPE ratio among each
-  donor run as if it had been treated. `pre_rmspe` is the pre-period fit; a
-  large value means the donor pool does not track the treated site, and the
-  ATT should not be read.
+- `select_donors(met_cols=...)` fits each station's meteorological response
+  **before the cutoff only**, removes it, and ranks the donors by their
+  correlation with the treated site. Without `met_cols`, a donor that merely
+  shares the treated site's weather can outrank one that shares its emissions.
+  For the effect itself use `run_scm(scm_backend="deweathered")`.
 - `MultisiteWorldModel.decompose()` returns frames in the wide
   station-by-time layout, plus `regional_factors` (the shared plume series),
   `site_loadings`, and `variance_explained` (the singular value of each
@@ -212,17 +193,3 @@ raise a configuration error.
   from footprints, the default removed 0 of a true regional mean of 3.5, and
   `"network_floor"` removed 8.3. The inversion removed 3.5, and its
   counterfactual came within 0.01 RMSE of the true one.
-
-The patch encoder is a choice: `"spectral_lag"` (the default, pure NumPy) or
-any object exposing `embed_patches(Y, context_length=...)` — for example a
-`nm.ChronosEmbedder` when `normet[foundation]` is installed:
-
-```python
-jepa = nm.fit_latent_jepa(
-    df, ["no2", "pm25"], ["ws", "blh", "t2m"],
-    encoder=nm.ChronosEmbedder(),          # loads amazon/chronos-3-small on first use
-)
-```
-
-The rest of the JEPA code path (scores, episodes, donor selection) is the same
-either way.

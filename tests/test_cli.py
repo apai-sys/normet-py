@@ -1110,108 +1110,6 @@ def test_cli_scm_chronos_backend(monkeypatch, tmp_path):
 
 
 @needs_click
-def test_cli_scm_jepa_backend_forwards_covariates_and_validates_them(monkeypatch, tmp_path):
-    """`scm --backend jepa` names jepa and sends --covariates as met_cols.
-
-    The JEPA fit has no default met columns, and its own donor ranking keeps
-    only names present in the panel -- so the command refuses a missing or
-    misspelt covariate rather than running a raw-outcome SCM.
-    """
-    import pandas as pd
-    from click.testing import CliRunner
-
-    import normet
-    from normet.app.cli import _build_cli
-
-    runner = CliRunner()
-    assert "jepa" in runner.invoke(_build_cli(), ["scm", "--help"]).output
-
-    panel = tmp_path / "panel.csv"
-    dates = pd.date_range("2024-01-01", periods=10, freq="D")
-    pd.DataFrame(
-        {
-            "date": list(dates) * 2,
-            "ID": ["T"] * 10 + ["D1"] * 10,
-            "value": list(range(10)) * 2,
-            "temp": [1.0] * 20,
-            "ws": [2.0] * 20,
-        }
-    ).to_csv(panel, index=False)
-
-    seen: dict[str, object] = {}
-
-    def _fake_run_scm(**kw):
-        seen.update(kw)
-        out = pd.DataFrame(
-            {"observed": [1.0], "synthetic": [1.0], "effect": [0.0]},
-            index=dates[:1],
-        )
-        out.index.name = "date"
-        return out
-
-    monkeypatch.setattr(normet, "run_scm", _fake_run_scm)
-    out_csv = tmp_path / "scm_jepa.csv"
-    r = runner.invoke(
-        _build_cli(),
-        [
-            "scm",
-            str(panel),
-            "--treated",
-            "T",
-            "--cutoff",
-            "2024-01-06",
-            "--backend",
-            "jepa",
-            "--covariates",
-            "temp,ws",
-            "--out",
-            str(out_csv),
-        ],
-    )
-    assert r.exit_code == 0, r.output
-    assert seen["scm_backend"] == "jepa"
-    assert seen["met_cols"] == ["temp", "ws"]
-
-    missing = runner.invoke(
-        _build_cli(),
-        [
-            "scm",
-            str(panel),
-            "--treated",
-            "T",
-            "--cutoff",
-            "2024-01-06",
-            "--backend",
-            "jepa",
-            "--out",
-            str(out_csv),
-        ],
-    )
-    assert missing.exit_code != 0
-    assert "covariates" in missing.output.lower()
-
-    absent = runner.invoke(
-        _build_cli(),
-        [
-            "scm",
-            str(panel),
-            "--treated",
-            "T",
-            "--cutoff",
-            "2024-01-06",
-            "--backend",
-            "jepa",
-            "--covariates",
-            "temp,humidity",
-            "--out",
-            str(out_csv),
-        ],
-    )
-    assert absent.exit_code != 0
-    assert "humidity" in absent.output
-
-
-@needs_click
 def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_path):
     """`scm --backend bayes` forwards the draws and echoes the convergence check.
 
@@ -1310,12 +1208,11 @@ def test_cli_scm_bayes_forwards_draws_and_quotes_convergence(monkeypatch, tmp_pa
 
 
 @needs_click
-def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
-    """`select-donors --method jepa` forwards the meteorological columns.
+def test_cli_select_donors_removes_the_named_weather(monkeypatch, tmp_path):
+    """`select-donors` correlates by default and forwards the weather columns.
 
-    The JEPA ranking has no default meteorology and keeps only names present
-    in the panel, so a missing or misspelt column is refused rather than
-    silently ranking on the raw outcome.
+    A misspelt column is refused rather than silently ranking on the raw outcome,
+    and the embedding ranking refuses weather columns it would not use.
     """
     import pandas as pd
     from click.testing import CliRunner
@@ -1349,7 +1246,7 @@ def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
             }
         )
 
-    monkeypatch.setattr(normet, "jepa_select_donors", fake_select)
+    monkeypatch.setattr(normet, "select_donors", fake_select)
     out_csv = tmp_path / "donors.csv"
     runner = CliRunner()
     r = runner.invoke(
@@ -1361,8 +1258,6 @@ def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
             "T",
             "--cutoff",
             "2023-06-01",
-            "--method",
-            "jepa",
             "--met-vars",
             "temp,ws",
             "--out",
@@ -1381,7 +1276,7 @@ def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
         "weight",
     ]
 
-    missing = runner.invoke(
+    unused = runner.invoke(
         _build_cli(),
         [
             "select-donors",
@@ -1391,13 +1286,15 @@ def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
             "--cutoff",
             "2023-06-01",
             "--method",
-            "jepa",
+            "embedding",
+            "--met-vars",
+            "temp,ws",
             "--out",
             str(out_csv),
         ],
     )
-    assert missing.exit_code != 0
-    assert "--met-vars is required" in missing.output
+    assert unused.exit_code != 0
+    assert "only supported with --method correlation" in unused.output
 
     absent = runner.invoke(
         _build_cli(),
@@ -1408,8 +1305,6 @@ def test_cli_select_donors_ranks_by_jepa_latent_dynamics(monkeypatch, tmp_path):
             "T",
             "--cutoff",
             "2023-06-01",
-            "--method",
-            "jepa",
             "--met-vars",
             "temp,humidity",
             "--out",
@@ -2093,87 +1988,6 @@ def test_cli_scm_mlscm_forwards_the_automl_dials(monkeypatch, tmp_path):
     )
     assert bad.exit_code != 0
     assert "mlscm" in bad.output
-
-
-@needs_click
-def test_cli_events_jepa_scores_the_table_and_writes_the_strip(tmp_path):
-    """`events --method jepa` fits the latent model and writes its strip.
-
-    The strip goes beside events.csv from the same fit, carrying the sorted
-    dates, the innovation z-scores and the threshold constant -- the app's
-    score strip reads it back instead of refitting JEPA in the bridge.
-    """
-    import numpy as np
-    import pandas as pd
-    from click.testing import CliRunner
-
-    from normet.app.cli import _build_cli
-
-    rng = np.random.default_rng(77)
-    n = 400
-    dates = pd.date_range("2022-01-01", periods=n, freq="D")
-    t = np.arange(n)
-    temp = 2.0 * np.sin(2 * np.pi * t / 365.0)
-    value = 10.0 + 0.5 * temp + rng.normal(0.0, 0.2, n)
-    value[300:] += 6.0
-    # Written out of order to prove the command sorts before scoring.
-    frame = pd.DataFrame({"date": dates, "value": value, "temp": temp}).sample(
-        frac=1.0, random_state=3
-    )
-    panel = tmp_path / "record.csv"
-    frame.to_csv(panel, index=False)
-    out_csv = tmp_path / "events.csv"
-    runner = CliRunner()
-    r = runner.invoke(
-        _build_cli(),
-        [
-            "events",
-            str(panel),
-            "--value-col",
-            "value",
-            "--method",
-            "jepa",
-            "--covariates",
-            "temp",
-            "--k",
-            "3",
-            "--out",
-            str(out_csv),
-        ],
-    )
-    assert r.exit_code == 0, r.output
-    events = pd.read_csv(out_csv)
-    assert list(events.columns) == ["start", "end", "n", "max_score", "mean_score"]
-    strip = pd.read_csv(tmp_path / "events_scores.csv")
-    assert list(strip.columns) == ["date", "score", "threshold"]
-    assert strip["date"].is_monotonic_increasing
-    assert len(strip) == n
-    assert (strip["threshold"] == 3.0).all()
-
-    missing = runner.invoke(
-        _build_cli(),
-        ["events", str(panel), "--value-col", "value", "--method", "jepa", "--out", str(out_csv)],
-    )
-    assert missing.exit_code != 0
-    assert "covariates" in missing.output.lower()
-
-    unknown = runner.invoke(
-        _build_cli(),
-        [
-            "events",
-            str(panel),
-            "--value-col",
-            "value",
-            "--method",
-            "jepa",
-            "--covariates",
-            "temp,humidity",
-            "--out",
-            str(out_csv),
-        ],
-    )
-    assert unknown.exit_code != 0
-    assert "humidity" in unknown.output
 
 
 @needs_click
@@ -4638,12 +4452,12 @@ def test_cli_figure_scm_uncertainty_rebuilds_the_resampling_table(monkeypatch, t
     assert "high" in res.output
 
 
-def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatch, tmp_path):
-    """`--kind jepa-anomalies` draws the series against the run's innovation strip."""
+def test_cli_figure_anomalies_reads_the_score_strip_and_episodes(monkeypatch, tmp_path):
+    """`--kind anomalies` draws the series against the run's score strip."""
     import pandas as pd
     from click.testing import CliRunner
 
-    import normet.world_model.plotting
+    import normet.viz.plotting
     from normet.app.cli import _build_cli
 
     dates = pd.date_range("2023-01-01", periods=20, freq="D")
@@ -4670,14 +4484,14 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
         seen.update({"df": df, "scores": score_values, **kwargs})
         return matplotlib.figure.Figure(), None
 
-    monkeypatch.setattr(normet.world_model.plotting, "plot_jepa_anomalies", fake_plot)
+    monkeypatch.setattr(normet.viz.plotting, "plot_anomaly_scores", fake_plot)
     res = CliRunner().invoke(
         _build_cli(),
         [
             "figure",
             str(record),
             "--kind",
-            "jepa-anomalies",
+            "anomalies",
             "--score",
             str(scores),
             "--events",
@@ -4700,7 +4514,7 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
             "figure",
             str(record),
             "--kind",
-            "jepa-anomalies",
+            "anomalies",
             "--score",
             str(scores),
             "--events",
@@ -4730,7 +4544,7 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
             "figure",
             str(scored),
             "--kind",
-            "jepa-anomalies",
+            "anomalies",
             "--score",
             str(scores),
             "--events",
@@ -4748,7 +4562,7 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
             "figure",
             str(record),
             "--kind",
-            "jepa-anomalies",
+            "anomalies",
             "--score",
             str(scores),
             "--events",
@@ -4768,7 +4582,7 @@ def test_cli_figure_jepa_anomalies_reads_the_score_strip_and_episodes(monkeypatc
             "figure",
             str(record),
             "--kind",
-            "jepa-anomalies",
+            "anomalies",
             "--events",
             str(events),
             "--out",

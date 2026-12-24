@@ -81,12 +81,12 @@ struct SessionState: Codable, Sendable, Equatable {
     var benchFrequency = "h", scmPlaceboPlace = "space", scmPlaceboEvery = 7, scmPlaceboPath: String?
     var scmLatCol = "", scmLonCol = "", scmConformalPerm = 1000, scmPretrendAlpha = 0.05
     var scmUncertaintyMethod = "jackknife", scmUncertaintyB = 200, scmSimilarityKeep = 10
-    var scmSimilarityMethod = "embedding", scmDonutRadii = "0,25,50,100", scmDonutMinDonors = 3
+    var scmSimilarityMethod = "correlation", scmDonutRadii = "0,25,50,100", scmDonutMinDonors = 3
     var scmScreenMinKm = "", scmScreenMaxKm = "", scmScreenSectors = "", scmScreenNSectors = 8
     var scmPrepareMinCoverage = 0.65, scmPrepareFreq = "D", scmHonestMethod = "relative_magnitude"
     var scmHonestCI = 0.95, scmHonestHorizon = 0, scmHonestGrid = "", scmStaggeredTreated = ""
     var scmStaggeredCutoffs = "", scmStaggeredIncludeNYT = false, scmStaggeredHorizon = 0
-    var scmStaggeredBackend = "ascm", scmMLBackend = "flaml", scmMLBudget = 0, scmBayesDraws = 1000
+    var scmStaggeredBackend = "ascm", scmBayesDraws = 1000
     var scmPlaceboMinPre = 30, scmConformalRefit = false, trajPrefix = "traj_", trajPhysics = true
     var trajMinHours = 0, trajRegionFile: String?, trajRegionFiles = "", footprintBLHCoupled = true
     var footprintDecayHours = "", footprintScavenging = "", physicsBLHFactor = "", physicsMinBLH = ""
@@ -344,7 +344,6 @@ extension SessionState {
         try c.d("scmStaggeredTreated", &scmStaggeredTreated); try c.d("scmStaggeredCutoffs", &scmStaggeredCutoffs)
         try c.d("scmStaggeredIncludeNYT", &scmStaggeredIncludeNYT)
         try c.d("scmStaggeredHorizon", &scmStaggeredHorizon); try c.d("scmStaggeredBackend", &scmStaggeredBackend)
-        try c.d("scmMLBackend", &scmMLBackend); try c.d("scmMLBudget", &scmMLBudget)
         try c.d("scmBayesDraws", &scmBayesDraws); try c.d("scmPlaceboMinPre", &scmPlaceboMinPre)
         try c.d("scmConformalRefit", &scmConformalRefit); try c.d("trajPrefix", &trajPrefix)
         try c.d("trajPhysics", &trajPhysics); try c.d("trajMinHours", &trajMinHours)
@@ -638,7 +637,7 @@ extension AppModel {
         v(&scmHonestGrid, &s.scmHonestGrid); v(&scmStaggeredTreated, &s.scmStaggeredTreated)
         v(&scmStaggeredCutoffs, &s.scmStaggeredCutoffs); v(&scmStaggeredIncludeNYT, &s.scmStaggeredIncludeNYT)
         v(&scmStaggeredHorizon, &s.scmStaggeredHorizon); v(&scmStaggeredBackend, &s.scmStaggeredBackend)
-        v(&scmMLBackend, &s.scmMLBackend); v(&scmMLBudget, &s.scmMLBudget); v(&scmBayesDraws, &s.scmBayesDraws)
+        v(&scmBayesDraws, &s.scmBayesDraws)
         v(&scmPlaceboMinPre, &s.scmPlaceboMinPre); v(&scmConformalRefit, &s.scmConformalRefit)
         v(&trajPrefix, &s.trajPrefix); v(&trajPhysics, &s.trajPhysics); v(&trajMinHours, &s.trajMinHours)
         v(&trajRegionFile, &s.trajRegionFile); v(&trajRegionFiles, &s.trajRegionFiles)
@@ -801,6 +800,10 @@ extension AppModel {
         }
         await load(path: path)
         var copy = state; sync(&copy, toModel: true)
+        // A session saved by an older version can name a method that no longer exists.
+        if !Self.eventsMethods.contains(eventsMethod) { eventsMethod = "iqr" }
+        if !Self.scmBackends.contains(scmBackend) { scmBackend = "ascm" }
+        if !["correlation", "embedding"].contains(scmSimilarityMethod) { scmSimilarityMethod = "correlation" }
         sourcePath = state.sourcePath ?? path
         if state.poolSource == "custom", let savedPool = state.poolPath, exists(savedPool) {
             await choosePool(savedPool)

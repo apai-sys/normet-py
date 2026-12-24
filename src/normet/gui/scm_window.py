@@ -46,7 +46,6 @@ BACKEND_TIPS = {
     "transport": "Downwind spillover-adjusted SCM pipeline (needs a plume exposure column).",
     # 3. Optional / experimental extensions
     "chronos": "Zero-shot Chronos SCM (covariate-conditioned foundation model) — needs foundation extra.",
-    "jepa": "Experimental AC-JEPA latent donor ranking + pre-cutoff deweathered SCM (needs covariates).",
     "bayesian": "Optional Bayesian Dirichlet simplex SCM — needs pymc, gives posterior credible bands.",
 }
 SCM_EXAMPLES = {
@@ -365,7 +364,7 @@ class SCMWindow(Qw.QMainWindow):
                 )
         self.scm_covariates = make_checklist(
             max_h=110,
-            tip="Predictors used by the stage-1 deweathering of every unit.\nUsed by the deweathered and jepa backends.",
+            tip="Predictors used by the stage-1 deweathering of every unit.\nUsed by the deweathered backend.",
         )
         self.deweather_method_combo = make_combo(
             ("dml", "crossfit", "standard"),
@@ -738,7 +737,7 @@ class SCMWindow(Qw.QMainWindow):
         is_bayes = backend == "bayesian"
         for w, on in (
             (self.bayes_draws, is_bayes),
-            (self.scm_covariates, backend in ("deweathered", "jepa")),
+            (self.scm_covariates, backend == "deweathered"),
             (self.deweather_method_combo, backend == "deweathered"),
             (self.spillover_combo, backend == "transport"),
         ):
@@ -969,20 +968,6 @@ class SCMWindow(Qw.QMainWindow):
                     "weights": None,
                     "att": r.att,
                     "att_se_total": r.att_se_total,
-                }, None
-            if backend == "jepa":
-                from normet.causal import jepa_scm
-
-                if not covs:
-                    raise ValueError("the jepa backend needs the covariates ticked")
-                r = jepa_scm(design["df"], **kw, met_cols=covs, inference="hac")
-                return {
-                    "synthetic": r.synthetic,
-                    "weights": r.weights,
-                    "att": r.att,
-                    "att_se_total": r.att_hac_se,
-                    "att_pct": r.att_pct,
-                    "pre_rmspe": r.pre_rmspe,
                 }, None
             if backend == "transport":
                 from normet.causal import transport_adjusted_scm
