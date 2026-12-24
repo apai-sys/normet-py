@@ -42,6 +42,16 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   instead of 1595 and 2676 s and their event errors moved by about 0.01 or less. `cv_embargo`
   defaults to one day, at most a quarter of a fold (was 0). For the former folds pass
   `model_config={"cv_strategy": "random"}`.
+- **Breaking: one meaning for `normalised` and `paired` in every backend.** A world model's
+  `normalised` used to hold the paired estimate when `paired=True` and the level otherwise. It
+  is now always the level with the weather averaged out, as for trees, and `paired=True` adds a
+  `paired` column with each hour's own residual put back. `qNNN` belong to `normalised` and
+  `paired_qNNN` to `paired`. An hour without its own weather keeps `normalised`.
+- **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and
+  DML routes already did (`paired=False` leaves it out). Read an event from it: on twelve
+  simulated records with a 45-day event of -30%, the mean absolute error of the estimated change
+  was 0.20 in `normalised` against 0.04 in `paired` for the world model. For LightGBM it was
+  0.12 against 0.08. The GUI's paired world-model option is now on by default.
 - **CRPS scores are computed on whole arrays.** `crps_from_quantiles` and `crps_from_samples`
   scored row by row; 20,000 rows of 11 quantiles took 1.24 s and now take about 0.02 s. The
   integral is unchanged: scores agree with the former ones to rounding (about 1e-15).

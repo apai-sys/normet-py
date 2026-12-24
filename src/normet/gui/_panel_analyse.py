@@ -188,7 +188,11 @@ class AnalysePanelMixin(Qw.QMainWindow):
             tip="Explicit additive background C_bg subtracted before the separable log/power warp:\nnone: legacy zero-background fit.\nauto: pick C_bg in [0, q05] minimizing multiplicative residual interaction.\nquantile: subtract the 5th-percentile background floor.",
         )
         wm_f.addRow("WM background", self.wm_bg_combo)
-        self.wm_paired = make_check("Paired world-model estimate")
+        self.wm_paired = make_check(
+            "Paired world-model estimate",
+            checked=True,
+            tip="Adds the paired column and plots it: the level with each hour's own residual put back.\nRead an event from it. Trends and cycles are read from the normalised column either way.",
+        )
         wm_f.addRow(self.wm_paired)
 
         self._path_box, pf = _subform(nf)

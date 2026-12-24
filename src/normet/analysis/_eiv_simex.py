@@ -622,7 +622,7 @@ def simex_deweather(
             return pd.to_numeric(
                 wm.normalise(df_in, paired=bool(paired), method="auto")
                 .to_normet_frame(target)
-                .reindex(dates)["normalised"],
+                .reindex(dates)["paired" if paired else "normalised"],
                 errors="coerce",
             ).to_numpy(dtype=np.float64)
         if method == "dml":

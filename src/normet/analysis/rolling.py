@@ -294,7 +294,7 @@ def rolling(
                 )
                 result[name] = win_wm.normalise(
                     dfa_idx, paired=bool(_cfg.paired), method="exact"
-                ).df["normalised"]
+                ).df["paired" if _cfg.paired else "normalised"]
             except (TypeError, ConfigError):
                 raise
             except Exception as e:

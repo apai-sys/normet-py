@@ -147,7 +147,7 @@ def test_a_seasonal_model_decomposes_and_closes(seasonal):
     paired = auto.normalise(frame, paired=True, method="exact").df
     emi = decompose(frame, auto, target="pm", method="emission")
     calendar = [c for c in ("date_unix", "day_julian", "weekday", "hour") if c in emi.columns]
-    np.testing.assert_array_equal(emi["emi_total"], paired["normalised"])
+    np.testing.assert_array_equal(emi["emi_total"], paired["paired"])
     parts = emi["emi_base"] + emi[calendar].sum(axis=1, skipna=False) + emi["emi_noise"]
     np.testing.assert_allclose(parts, emi["emi_total"], rtol=1e-10, atol=1e-10)
 

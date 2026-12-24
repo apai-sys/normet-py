@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -92,6 +93,10 @@ class WorldModelConfig:
     seed: int = DEFAULT_SEED
 
 
+_FRAME_PARTS = ("observed", "normalised", "factual", "paired")
+_QUANTILE_COLUMN = re.compile(r"(paired_)?q\d+")
+
+
 @dataclass
 class WorldModelNormaliseResult:
     """De-weathered outputs and counterfactual separability certificates."""
@@ -114,7 +119,7 @@ class WorldModelNormaliseResult:
         }
 
     def to_normet_frame(self, species: str | Sequence[str] | None = None) -> pd.DataFrame:
-        """Return ``observed/normalised/factual`` frame (unprefixed for 1 species, prefixed for multi-species)."""
+        """Return the ``observed/normalised/factual`` frame, with ``paired`` if computed (prefixed for several species)."""
         selected = (
             list(self.species)
             if species is None
@@ -131,15 +136,11 @@ class WorldModelNormaliseResult:
         out = pd.DataFrame(index=self.df.index)
         for sp in selected:
             for c in [
-                *(
-                    f"{sp}_{p}"
-                    for p in ("observed", "normalised", "factual")
-                    if f"{sp}_{p}" in self.df.columns
-                ),
+                *(f"{sp}_{p}" for p in _FRAME_PARTS if f"{sp}_{p}" in self.df.columns),
                 *(
                     c
                     for c in self.df.columns
-                    if c.startswith(f"{sp}_q") and c[len(sp) + 2 :].isdigit()
+                    if c.startswith(f"{sp}_") and _QUANTILE_COLUMN.fullmatch(c[len(sp) + 1 :])
                 ),
             ]:
                 out[c] = self.df[c]
@@ -149,16 +150,16 @@ class WorldModelNormaliseResult:
 
     def _one_species_frame(self, sp: str) -> pd.DataFrame:
         if len(self.species) == 1 and "normalised" in self.df.columns:
-            cols = [c for c in ("observed", "normalised", "factual") if c in self.df.columns]
+            cols = [c for c in _FRAME_PARTS if c in self.df.columns]
             return self.df[
-                [*cols, *(c for c in self.df.columns if c.startswith("q") and c[1:].isdigit())]
+                [*cols, *(c for c in self.df.columns if _QUANTILE_COLUMN.fullmatch(c))]
             ].copy()
         out = pd.DataFrame(
-            {p: self.df[f"{sp}_{p}"] for p in ("observed", "normalised", "factual")},
+            {p: self.df[f"{sp}_{p}"] for p in _FRAME_PARTS if f"{sp}_{p}" in self.df.columns},
             index=self.df.index,
         )
         for c in self.df.columns:
-            if c.startswith(f"{sp}_q"):
+            if c.startswith(f"{sp}_") and _QUANTILE_COLUMN.fullmatch(c[len(sp) + 1 :]):
                 out[c[len(sp) + 1 :]] = self.df[c]
         return out
 
@@ -1794,11 +1795,16 @@ class SeparableWorldModel:
     ) -> WorldModelNormaliseResult:
         """De-weather all modeled species via exact quantile quadrature or Monte Carlo resampling.
 
+        ``normalised`` is the fitted calendar level with the weather averaged out, and the
+        ``qNNN`` columns are the weather's spread around it. ``paired=True`` (the default)
+        adds ``paired`` and ``paired_qNNN``: the same average with the hour's own residual,
+        observation minus factual, put back. A change the calendar terms cannot follow, such
+        as a lockdown, is in that residual, so read an event from ``paired``.
+
         Pool rows with a missing met covariate are not drawn. An hour whose own met is
-        missing gets NaN for ``factual`` and, with ``paired=True``, for ``normalised``:
-        the disturbance that ``paired`` carries over is the observation minus the
-        factual, which needs that hour's weather. ``paired=False`` does not use it and
-        stays defined. ``metadata["missing_met_fraction"]`` gives their share.
+        missing gets NaN for ``factual`` and ``paired``, which both need that hour's
+        weather; ``normalised`` stays defined. ``metadata["missing_met_fraction"]`` gives
+        their share.
         """
         self._require_fitted()
         method_norm = str(method).strip().lower()
@@ -1845,7 +1851,6 @@ class SeparableWorldModel:
                 *self._build_met_features(pool_src, fit_state=False),
             )
         resid_lat = S_obs - S_fact
-        anchor_lat = (base_lat + resid_lat) if paired else base_lat
 
         # Decoding is linear in the warped coordinates under mix_then_warp, so the
         # mean only needs each coordinate's marginal and is exact. Quantiles of a
@@ -1855,161 +1860,183 @@ class SeparableWorldModel:
         if method_norm == "auto":
             method_norm = "exact" if can_exact else "mc"
 
-        q_arrays: dict[float, np.ndarray] = {}
-        mean_phys: np.ndarray
-        if method_norm == "exact":
-            if self.config.backend == "torch":
-                raise ValueError(
-                    "`method='exact'` is not supported for backend='torch'; use method='mc'."
-                )
-            if mixed_q:
-                raise ValueError(
-                    "`method='exact'` gives quantiles only for one species or coord_order='warp_then_mix': "
-                    "under mix_then_warp a species' quantile needs the joint law of the mixed coordinates. "
-                    "Use method='mc', or drop `quantiles` (the mean is exact)."
-                )
-            nq = ns_meta = max(4, int(n_quad))
-            valid_a, quad_u = (
-                np.all(np.isfinite(anchor_lat), axis=1),
-                (np.arange(nq, dtype=float) + 0.5) / float(nq),
+        if method_norm == "exact" and self.config.backend == "torch":
+            raise ValueError(
+                "`method='exact'` is not supported for backend='torch'; use method='mc'."
             )
-            mean_phys = np.full((n, m_dim), np.nan, dtype=float)
-            for q in quantiles or ():
-                q_arrays[float(q)] = np.full((n, m_dim), np.nan, dtype=float)
-            bg_vec = (
-                self._bg_offset if self._bg_offset.size == m_dim else np.zeros(m_dim, dtype=float)
+        if method_norm == "exact" and mixed_q:
+            raise ValueError(
+                "`method='exact'` gives quantiles only for one species or coord_order='warp_then_mix': "
+                "under mix_then_warp a species' quantile needs the joint law of the mixed coordinates. "
+                "Use method='mc', or drop `quantiles` (the mean is exact)."
             )
+        ns_meta = max(4, int(n_quad)) if method_norm == "exact" else max(2, int(n_samples))
 
-            def _exact(sel: np.ndarray, met_pool: np.ndarray) -> None:
-                if self._coord_order == "mix_then_warp":
-                    w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
-                    z_a, z_pool = (
-                        anchor_lat * self._z_sd[None, :] + self._z_mu[None, :],
-                        met_pool * self._z_sd[None, :],
-                    )
-                    z_p = z_pool[:, 0]
-                    # E[Y_j] = sum_k Winv[j, k] * E[psi_k^-1(z_a,k + g_k(W'))] + bg_j:
-                    # one-dimensional quadrature per coordinate, then the linear unmixing.
-                    warped_cols = []
-                    for k in range(m_dim):
-                        nodes_k = _empirical_quad_nodes(z_pool[:, k], quad_u)
-                        dec_k, _ = _inv_shifted_power_checked(
-                            (z_a[sel, k : k + 1] + nodes_k[None, :]).ravel(),
-                            float(self._gammas[k]),
+        def integrate(paired: bool) -> tuple[np.ndarray, dict[float, np.ndarray], float]:
+            """Mean, quantiles and below-background share, with or without the hour's residual."""
+            anchor_lat = (base_lat + resid_lat) if paired else base_lat
+            q_arrays: dict[float, np.ndarray] = {}
+            mean_phys: np.ndarray
+            if method_norm == "exact":
+                nq = max(4, int(n_quad))
+                valid_a, quad_u = (
+                    np.all(np.isfinite(anchor_lat), axis=1),
+                    (np.arange(nq, dtype=float) + 0.5) / float(nq),
+                )
+                mean_phys = np.full((n, m_dim), np.nan, dtype=float)
+                for q in quantiles or ():
+                    q_arrays[float(q)] = np.full((n, m_dim), np.nan, dtype=float)
+                bg_vec = (
+                    self._bg_offset
+                    if self._bg_offset.size == m_dim
+                    else np.zeros(m_dim, dtype=float)
+                )
+
+                def _exact(sel: np.ndarray, met_pool: np.ndarray) -> None:
+                    if self._coord_order == "mix_then_warp":
+                        w_sign, bg0 = float(self._W_inv[0, 0]), float(bg_vec[0])
+                        z_a, z_pool = (
+                            anchor_lat * self._z_sd[None, :] + self._z_mu[None, :],
+                            met_pool * self._z_sd[None, :],
                         )
-                        warped_cols.append(np.mean(dec_k.reshape(-1, len(nodes_k)), axis=1))
-                    warped_mean = np.column_stack(warped_cols)
-                    mean_phys[sel] = warped_mean @ self._W_inv.T + bg_vec[None, :]
-                    if quantiles:
-                        z_sorted = np.sort(z_p[np.isfinite(z_p)])
-                        for q in quantiles:
-                            qf = float(q)
-                            lo_v, hi_v, alpha = _interp_sorted_q(
-                                z_sorted, qf if w_sign >= 0 else 1.0 - qf
+                        z_p = z_pool[:, 0]
+                        # E[Y_j] = sum_k Winv[j, k] * E[psi_k^-1(z_a,k + g_k(W'))] + bg_j:
+                        # one-dimensional quadrature per coordinate, then the linear unmixing.
+                        warped_cols = []
+                        for k in range(m_dim):
+                            nodes_k = _empirical_quad_nodes(z_pool[:, k], quad_u)
+                            dec_k, _ = _inv_shifted_power_checked(
+                                (z_a[sel, k : k + 1] + nodes_k[None, :]).ravel(),
+                                float(self._gammas[k]),
                             )
-                            c_lo = self._apply_power_decode(z_a[sel, 0:1] + lo_v)[:, 0]
-                            c_hi = (
-                                c_lo
-                                if hi_v == lo_v
-                                else self._apply_power_decode(z_a[sel, 0:1] + hi_v)[:, 0]
-                            )
-                            q_arrays[qf][sel, 0] = (
-                                (1.0 - alpha) * c_lo + alpha * c_hi
-                            ) * w_sign + bg0
-                else:
-                    zn_a, zn_p = anchor_lat @ self._W_inv.T, met_pool @ self._W_inv.T
-                    mean_cols = []
-                    for j in range(m_dim):
-                        nodes_j = _empirical_quad_nodes(zn_p[:, j], quad_u)
-                        z_j = (zn_a[sel, j : j + 1] + nodes_j[None, :]) * float(
-                            self._z_sd[j]
-                        ) + float(self._z_mu[j])
-                        dec_j, _ = _inv_shifted_power_checked(z_j.ravel(), float(self._gammas[j]))
-                        mean_cols.append(
-                            np.mean(dec_j.reshape(-1, len(nodes_j)), axis=1) + float(bg_vec[j])
-                        )
-                    mean_phys[sel] = np.column_stack(mean_cols)
-                    if quantiles:
-                        zn_sorted = [
-                            np.sort(zn_p[np.isfinite(zn_p[:, j]), j]) for j in range(m_dim)
-                        ]
-                        for q in quantiles:
-                            qf = float(q)
-                            lo_d, hi_d, al = (
-                                np.array(x)
-                                for x in zip(
-                                    *(_interp_sorted_q(zn_sorted[j], qf) for j in range(m_dim)),
-                                    strict=True,
+                            warped_cols.append(np.mean(dec_k.reshape(-1, len(nodes_k)), axis=1))
+                        warped_mean = np.column_stack(warped_cols)
+                        mean_phys[sel] = warped_mean @ self._W_inv.T + bg_vec[None, :]
+                        if quantiles:
+                            z_sorted = np.sort(z_p[np.isfinite(z_p)])
+                            for q in quantiles:
+                                qf = float(q)
+                                lo_v, hi_v, alpha = _interp_sorted_q(
+                                    z_sorted, qf if w_sign >= 0 else 1.0 - qf
                                 )
+                                c_lo = self._apply_power_decode(z_a[sel, 0:1] + lo_v)[:, 0]
+                                c_hi = (
+                                    c_lo
+                                    if hi_v == lo_v
+                                    else self._apply_power_decode(z_a[sel, 0:1] + hi_v)[:, 0]
+                                )
+                                q_arrays[qf][sel, 0] = (
+                                    (1.0 - alpha) * c_lo + alpha * c_hi
+                                ) * w_sign + bg0
+                    else:
+                        zn_a, zn_p = anchor_lat @ self._W_inv.T, met_pool @ self._W_inv.T
+                        mean_cols = []
+                        for j in range(m_dim):
+                            nodes_j = _empirical_quad_nodes(zn_p[:, j], quad_u)
+                            z_j = (zn_a[sel, j : j + 1] + nodes_j[None, :]) * float(
+                                self._z_sd[j]
+                            ) + float(self._z_mu[j])
+                            dec_j, _ = _inv_shifted_power_checked(
+                                z_j.ravel(), float(self._gammas[j])
                             )
-                            y_lo = self._apply_power_decode(
-                                (zn_a[sel] + lo_d[None, :]) * self._z_sd[None, :]
-                                + self._z_mu[None, :]
+                            mean_cols.append(
+                                np.mean(dec_j.reshape(-1, len(nodes_j)), axis=1) + float(bg_vec[j])
                             )
-                            y_hi = self._apply_power_decode(
-                                (zn_a[sel] + hi_d[None, :]) * self._z_sd[None, :]
-                                + self._z_mu[None, :]
-                            )
-                            q_arrays[qf][sel] = (
-                                (1.0 - al[None, :]) * y_lo + al[None, :] * y_hi + bg_vec[None, :]
-                            )
+                        mean_phys[sel] = np.column_stack(mean_cols)
+                        if quantiles:
+                            zn_sorted = [
+                                np.sort(zn_p[np.isfinite(zn_p[:, j]), j]) for j in range(m_dim)
+                            ]
+                            for q in quantiles:
+                                qf = float(q)
+                                lo_d, hi_d, al = (
+                                    np.array(x)
+                                    for x in zip(
+                                        *(_interp_sorted_q(zn_sorted[j], qf) for j in range(m_dim)),
+                                        strict=True,
+                                    )
+                                )
+                                y_lo = self._apply_power_decode(
+                                    (zn_a[sel] + lo_d[None, :]) * self._z_sd[None, :]
+                                    + self._z_mu[None, :]
+                                )
+                                y_hi = self._apply_power_decode(
+                                    (zn_a[sel] + hi_d[None, :]) * self._z_sd[None, :]
+                                    + self._z_mu[None, :]
+                                )
+                                q_arrays[qf][sel] = (
+                                    (1.0 - al[None, :]) * y_lo
+                                    + al[None, :] * y_hi
+                                    + bg_vec[None, :]
+                                )
 
-            if season:
-                bin_idx, centres = _phase_bins(tau_rows)
-                for b_i in np.unique(bin_idx[valid_a]):
-                    _exact(
-                        valid_a & (bin_idx == b_i),
-                        self._at_phase(pool_parts, float(centres[b_i])),
-                    )
-            elif np.any(valid_a):
-                _exact(valid_a, met_pool)
-        else:
-            rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
-            ns = ns_meta = max(2, int(n_samples))
-            draws = np.full((ns, n, m_dim), np.nan, dtype=float)
-            for k in range(ns):
                 if season:
-                    ids = rng.integers(0, len(pool_parts[0]), size=n)
-                    S_cf = base_lat + self._at_phase(
-                        (pool_parts[0][ids], pool_parts[1][ids], pool_parts[2][ids]), tau_rows
+                    bin_idx, centres = _phase_bins(tau_rows)
+                    for b_i in np.unique(bin_idx[valid_a]):
+                        _exact(
+                            valid_a & (bin_idx == b_i),
+                            self._at_phase(pool_parts, float(centres[b_i])),
+                        )
+                elif np.any(valid_a):
+                    _exact(valid_a, met_pool)
+            else:
+                rng = np.random.default_rng(self.config.seed if seed is None else int(seed))
+                ns = max(2, int(n_samples))
+                draws = np.full((ns, n, m_dim), np.nan, dtype=float)
+                for k in range(ns):
+                    if season:
+                        ids = rng.integers(0, len(pool_parts[0]), size=n)
+                        S_cf = base_lat + self._at_phase(
+                            (pool_parts[0][ids], pool_parts[1][ids], pool_parts[2][ids]), tau_rows
+                        )
+                    else:
+                        S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
+                    if paired:
+                        S_k = S_cf + resid_lat
+                        vk = np.all(np.isfinite(S_k), axis=1)
+                        if np.any(vk):
+                            draws[k, vk] = self.decode(S_k[vk])
+                    else:
+                        draws[k] = self.decode(S_cf)
+                mean_phys = np.nanmean(draws, axis=0)
+                for q in quantiles or ():
+                    qf = float(q)
+                    q_arrays[qf] = np.column_stack(
+                        [np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)]
                     )
-                else:
-                    S_cf = base_lat + met_pool[rng.integers(0, len(pool_src), size=n)]
-                if paired:
-                    S_k = S_cf + resid_lat
-                    vk = np.all(np.isfinite(S_k), axis=1)
-                    if np.any(vk):
-                        draws[k, vk] = self.decode(S_k[vk])
-                else:
-                    draws[k] = self.decode(S_cf)
-            mean_phys = np.nanmean(draws, axis=0)
-            for q in quantiles or ():
-                qf = float(q)
-                q_arrays[qf] = np.column_stack(
-                    [np.nanquantile(draws[:, :, j], qf, axis=0) for j in range(m_dim)]
-                )
 
-        below_bg = 0.0
-        if paired:
-            short = self.shortfall(Y_arr)
-            carried = np.where(np.isfinite(short), short, 0.0)
-            mean_phys = mean_phys + carried
-            if self._has_bg() or self._nonneg_targets:
-                mean_phys = np.where(np.isnan(mean_phys), np.nan, np.maximum(0.0, mean_phys))
-            for qf in q_arrays:
-                q_arrays[qf] = q_arrays[qf] + carried
+            below_bg = 0.0
+            if paired:
+                short = self.shortfall(Y_arr)
+                carried = np.where(np.isfinite(short), short, 0.0)
+                mean_phys = mean_phys + carried
                 if self._has_bg() or self._nonneg_targets:
-                    q_arrays[qf] = np.where(
-                        np.isnan(q_arrays[qf]), np.nan, np.maximum(0.0, q_arrays[qf])
-                    )
-            below_bg = (
-                float(np.mean(np.any(carried < 0.0, axis=1)[fin_y])) if np.any(fin_y) else 0.0
-            )
+                    mean_phys = np.where(np.isnan(mean_phys), np.nan, np.maximum(0.0, mean_phys))
+                for qf in q_arrays:
+                    q_arrays[qf] = q_arrays[qf] + carried
+                    if self._has_bg() or self._nonneg_targets:
+                        q_arrays[qf] = np.where(
+                            np.isnan(q_arrays[qf]), np.nan, np.maximum(0.0, q_arrays[qf])
+                        )
+                below_bg = (
+                    float(np.mean(np.any(carried < 0.0, axis=1)[fin_y])) if np.any(fin_y) else 0.0
+                )
+            return mean_phys, q_arrays, below_bg
+
+        mean_phys, q_arrays, below_bg = integrate(False)
+        columns = self._format_norm_cols(Y_arr, mean_phys, Y_fact, q_arrays, quantiles)
+        if paired:
+            pair_phys, pair_q, below_bg = integrate(True)
+            for j, sp in enumerate(self._species):
+                pref = "" if m_dim == 1 else f"{sp}_"
+                columns[f"{pref}paired"] = pair_phys[:, j]
+                for qf, arr in pair_q.items():
+                    columns[f"{pref}paired_q{int(round(1000 * qf)):03d}"] = arr[:, j]
 
         audit_res = self.audit(df_s)
         return WorldModelNormaliseResult(
             df=pd.DataFrame(
-                self._format_norm_cols(Y_arr, mean_phys, Y_fact, q_arrays, quantiles),
+                columns,
                 index=df_s.index,
             ),
             species=list(self._species),

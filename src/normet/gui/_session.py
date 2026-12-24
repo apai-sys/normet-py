@@ -54,7 +54,7 @@ _CONFIG_FIELDS: tuple[tuple[str, str, str, Any], ...] = (
     ("norm_method", "norm_method", "combo", "auto"),
     ("norm_strata", "norm_strata", "int", 160),
     ("norm_anchors", "norm_anchors", "int", 24),
-    ("wm_paired", "wm_paired", "check", False),
+    ("wm_paired", "wm_paired", "check", True),
     ("norm_cores", "norm_cores", "int", 0),
     ("norm_quantiles", "norm_quantiles", "check", False),
     ("norm_engine", "norm_engine", "combo", "standard"),

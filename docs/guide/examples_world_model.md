@@ -31,7 +31,7 @@ df = pd.DataFrame({"no2": no2, "pm25": pm25, "ws": ws, "blh": blh, "t2m": t2m}, 
 #    mix_then_warp is chosen from the data).
 wm = nm.fit_world_model(df, ["no2", "pm25"], ["ws", "blh", "t2m"])
 norm = wm.normalise(df, n_samples=25, paired=True, seed=1)
-frame = norm.to_normet_frame("no2")            # observed / normalised / factual
+frame = norm.to_normet_frame("no2")            # observed / normalised / factual / paired
 print(norm.separability_gain)                   # rho_lb / RC / W2, raw vs latent
 
 # 2. A what-if over the last 14 days: boundary layer 30% higher, 20 bootstrap
@@ -44,7 +44,7 @@ print(roll.summary_metrics)                     # mean/pct change, peak
 print(roll.counterfactual_p10.head())
 
 # 3. Anomalous episodes, on the de-weathered series.
-episodes = nm.detect_events(frame, value_col="normalised", method="stl_residual", k=3.0)
+episodes = nm.detect_events(frame, value_col="paired", method="stl_residual", k=3.0)
 print(episodes)
 
 # 4. A station network with a treated site.
@@ -92,16 +92,22 @@ Both designs default to the training weather of each fit. Pass a fixed
 `resample_df` to use the same external reference distribution throughout.
 `conditional_on` filters the reference before integration and leaves the
 prediction rows intact. A condition that removes every reference row raises
-an error. Boolean `paired=True` reintroduces the held observation's latent
+an error. The `paired` column carries the held observation's latent
 residual, so evaluate model skill using the factual prediction instead.
 Tree-only options such as stratification and nearest-neighbour conditioning
 raise a configuration error.
 
 ## Reading the numbers
 
-- `normalise()` returns, per species, `*_observed`, `*_normalised` and
-  `*_factual`; `to_normet_frame(species)` renames them to the
-  `observed` / `normalised` / `factual` columns the rest of `normet` expects.
+- `normalise()` returns, per species, `*_observed`, `*_normalised`,
+  `*_factual` and `*_paired`; `to_normet_frame(species)` drops the prefix, which
+  gives the columns the rest of `normet` expects.
+- `normalised` is the fitted calendar level with the weather averaged out: read
+  trends and cycles from it. `paired` adds each hour's own residual, so a change
+  the calendar terms cannot follow stays in it: read events from it. The
+  `q050`-style columns are the weather's spread around `normalised`, and
+  `paired_q050` the same around `paired`. `paired=False` leaves the paired
+  columns out.
 - `separability_gain` is the diagnostic, not the fit: `mean_rho_lb_latent`
   is the interaction lower bound in latent space and `rho_lb_reduction` its
   improvement over the raw series. A **negative** reduction means the latent
