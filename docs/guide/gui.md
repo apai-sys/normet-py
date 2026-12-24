@@ -131,7 +131,7 @@ can be saved as CSV or sent straight into Step 1.
 **Analysis → Synthetic Control, or the 🧪 toolbar button** — the
 counterfactual workflow on panel data: map date/unit/outcome columns, pick the
 treated unit, cutoff and donor pool, choose an estimator
-(`scm`, `mlscm`, `abadie`, `did`, `mcnnm`, `robust`, `bayesian`, plus the
+(`ascm`, `sdid`, `did`, `mcnnm`, `robust`, `bayesian`, `chronos`, plus the
 staged `deweathered` — de-weather treated and donors first — and the
 spillover-adjusted `transport`), then run
 fit + diagnostics, placebo-in-space/time, jackknife/bootstrap uncertainty
