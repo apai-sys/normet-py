@@ -508,8 +508,7 @@ Pair it with `nm.run_pre_intervention_placebo_audit(...)` and
 `nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode
 pre_intervention_frozen --freeze-at ... --placebo-audit`) for rolling
 pre-intervention placebo falsification, placebo t and finite-sample conformal
-intervals, Newey-West HAC / moving-block bootstrap intervals (variation within the
-window only), JSON/Markdown certificates, and two-panel figures via
+intervals, JSON/Markdown certificates, and two-panel figures via
 `nm.plot_policy_placebo_audit(...)` / `summary.plot(...)` (walkthrough on the 2020
 London MY1 lockdown in {doc}`case_study_my1_lockdown`).
 

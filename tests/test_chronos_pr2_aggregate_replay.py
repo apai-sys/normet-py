@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 import normet as nm
-from normet.analysis.verification import interval_score
+from normet.analysis.verification import crps_from_quantiles, interval_score
 from normet.foundation import (
     ChronosEstimator,
     VintageForecastTable,
@@ -1117,3 +1117,29 @@ def test_replay_rejects_records_whose_rows_are_not_hours(kind) -> None:
         evaluate_aggregate_forecast(
             df, "y", history_days=(7,), models=("persistence",), trace_memory=False
         )
+
+
+def test_every_model_of_a_replay_is_scored_against_the_same_climatology() -> None:
+    df = _make_synthetic_aq_frame(24 * 40, seed=2)
+    out = evaluate_aggregate_forecast(
+        df,
+        "no2",
+        covariates=["ws", "t2m"],
+        models=("tree_direct_aggregate", "persistence"),
+        history_days=(7, 21),
+    )
+    summ = out["summary"]
+    assert len(summ) == 8 and summ["crps_reference"].nunique() == 1
+    np.testing.assert_allclose(summ["crps_skill"], 1.0 - summ["crps"] / summ["crps_reference"])
+
+    # The reference of the test origins, rebuilt from the hours before each of them
+    preds = out["predictions"]
+    one = preds[preds["is_test"] & (preds["model"] == "persistence") & (preds["history_days"] == 7)]
+    ref = [
+        df.loc[df.index < issue, "no2"].iloc[-21 * 24 :].rolling(24).max().dropna().quantile(LEVELS)
+        for issue in one["issue_time"]
+    ]
+    expected = crps_from_quantiles(
+        np.vstack(ref), one["observed"].to_numpy(), quantiles=list(LEVELS)
+    )
+    assert summ["crps_reference"].iloc[0] == pytest.approx(expected)

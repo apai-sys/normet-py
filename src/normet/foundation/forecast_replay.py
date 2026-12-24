@@ -33,7 +33,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..analysis.verification import crps_from_quantiles, crps_observed, interval_score, pinball_loss
+from ..analysis.verification import crps_from_quantiles, interval_score, pinball_loss
 from ..core.exceptions import DataError
 from ._quantile_math import mixture_quantiles
 from .calibration import (
@@ -760,16 +760,42 @@ def pollution_level_strata(
     return out
 
 
+def window_aggregates(values: np.ndarray, window: int, aggregation: str) -> np.ndarray:
+    """Maximum or mean of every run of ``window`` values; NaN where a value is missing."""
+    v = np.asarray(values, dtype=float).ravel()
+    if v.size < int(window):
+        return np.empty(0, dtype=float)
+    runs = np.lib.stride_tricks.sliding_window_view(v, int(window))
+    return np.asarray(runs.max(axis=1) if aggregation == "max" else runs.mean(axis=1), dtype=float)
+
+
+def climatology_quantiles(
+    history: np.ndarray, q_levels: Sequence[float] | np.ndarray
+) -> np.ndarray:
+    """Quantiles of the values observed before a forecast's origin, as a reference forecast."""
+    h = np.asarray(history, dtype=float).ravel()
+    h = h[np.isfinite(h)]
+    levels = np.asarray(q_levels, dtype=float)
+    return np.quantile(h, levels) if h.size >= 2 else np.full(levels.shape, np.nan)
+
+
 def score_quantile_predictions(
     y: np.ndarray,
     q_mat: np.ndarray,
     q_levels: np.ndarray,
     *,
     pits: np.ndarray | None = None,
+    q_reference: np.ndarray | None = None,
     intervals: Sequence[float] = (0.5, 0.8, 0.9),
     thresholds: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Compute point, interval, CRPS, PIT, and exceedance-Brier verification metrics."""
+    """Compute point, interval, CRPS, PIT, and exceedance-Brier verification metrics.
+
+    ``q_reference`` holds a second forecast at the same levels, one row per observation,
+    that does not depend on the scored one (see :func:`climatology_quantiles`).
+    ``crps_skill`` is ``1 - CRPS / CRPS_reference`` over the rows both cover, and NaN without
+    a reference.
+    """
     y_arr = np.asarray(y, dtype=float).ravel()
     qm = np.asarray(q_mat, dtype=float)
     ql = np.asarray(q_levels, dtype=float).ravel()
@@ -784,7 +810,18 @@ def score_quantile_predictions(
     qf = np.maximum.accumulate(qm[finite], axis=1)
     med = qf[:, mid_i]
     crps_val = float(crps_from_quantiles(qf, yf, quantiles=list(ql)))
-    crps_ref = float(crps_observed(med, yf))
+    crps_ref = crps_skill = float("nan")
+    if q_reference is not None:
+        ref = np.asarray(q_reference, dtype=float)[finite]
+        both = np.isfinite(ref).all(axis=1)
+        if bool(both.any()):
+            crps_ref = float(crps_from_quantiles(ref[both], yf[both], quantiles=list(ql)))
+            crps_own = (
+                crps_val
+                if bool(both.all())
+                else float(crps_from_quantiles(qf[both], yf[both], quantiles=list(ql)))
+            )
+            crps_skill = float(1.0 - crps_own / crps_ref) if crps_ref > 0.0 else float("nan")
     err = med - yf
     ss_tot = float(np.sum((yf - np.mean(yf)) ** 2))
 
@@ -809,7 +846,7 @@ def score_quantile_predictions(
         "n_obs": int(yf.size),
         "crps": crps_val,
         "crps_reference": crps_ref,
-        "crps_skill": float(1.0 - crps_val / crps_ref) if crps_ref > 0.0 else float("nan"),
+        "crps_skill": crps_skill,
         "pinball_50": float(pinball_loss(med, yf, float(ql[mid_i]))),
         "mae": float(np.mean(np.abs(err))),
         "rmse": float(np.sqrt(np.mean(err * err))),
@@ -856,6 +893,7 @@ def stratified_forecast_metrics(
     stratify_by: Sequence[str] = ("site", "season", "lead", "pollution_level"),
     pollution_bins: Sequence[float] | None = None,
     time_col: str | None = None,
+    q_reference: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Stratify probabilistic verification metrics by site, season, lead, and pollution level."""
     if preds_df.empty:
@@ -881,7 +919,13 @@ def stratified_forecast_metrics(
     rows: list[dict[str, Any]] = []
     # Overall row first
     overall = score_quantile_predictions(
-        y_arr, qm, ql, pits=pits, intervals=intervals, thresholds=thresholds
+        y_arr,
+        qm,
+        ql,
+        pits=pits,
+        q_reference=q_reference,
+        intervals=intervals,
+        thresholds=thresholds,
     )
     rows.append({"dimension": "overall", "stratum": "all", **overall})
 
@@ -924,6 +968,7 @@ def stratified_forecast_metrics(
                 qm[fin],
                 ql,
                 pits=pits[fin] if pits is not None else None,
+                q_reference=q_reference[fin] if q_reference is not None else None,
                 intervals=intervals,
                 thresholds=thresholds,
             )
@@ -1296,6 +1341,7 @@ def _calibrate_and_package_origin_records(
     intervals: Sequence[float],
     thresholds: Sequence[float] | None,
     resources: dict[str, float],
+    q_reference: np.ndarray | None = None,
 ) -> tuple[
     pd.DataFrame, dict[str, Any], dict[str, Any], QuantileCalibration | None, np.ndarray, np.ndarray
 ]:
@@ -1325,11 +1371,22 @@ def _calibrate_and_package_origin_records(
     eval_mask = test_mask if bool(test_mask.any()) else ~cal_mask
     if not bool(eval_mask.any()):
         raise DataError("No test origins are left to score after the calibration split.")
+    ref = q_reference[eval_mask] if q_reference is not None else None
     raw_summary = score_quantile_predictions(
-        obs[eval_mask], raw_q[eval_mask], q_levels, intervals=intervals, thresholds=thresholds
+        obs[eval_mask],
+        raw_q[eval_mask],
+        q_levels,
+        q_reference=ref,
+        intervals=intervals,
+        thresholds=thresholds,
     )
     cal_summary = score_quantile_predictions(
-        obs[eval_mask], cal_q[eval_mask], q_levels, intervals=intervals, thresholds=thresholds
+        obs[eval_mask],
+        cal_q[eval_mask],
+        q_levels,
+        q_reference=ref,
+        intervals=intervals,
+        thresholds=thresholds,
     )
     for summ in (raw_summary, cal_summary):
         summ["latency_s"] = float(resources.get("latency_s", float("nan")))
@@ -1829,6 +1886,25 @@ def evaluate_aggregate_forecast(
                     ext_win_x.append(wx)
                     ext_win_y.append(wy)
 
+        # One reference for every model and history length: the windows of the longest history
+        site_windows = {
+            name: window_aggregates(frame[target].to_numpy(dtype=float), int(horizon), agg)
+            for name, frame in eval_map.items()
+        }
+
+        def _reference_rows(
+            origins: Sequence[Mapping[str, Any]],
+            levels: np.ndarray,
+            windows: Mapping[str, np.ndarray] = site_windows,
+        ) -> np.ndarray:
+            rows = []
+            for o in origins:
+                end = int(o["origin_idx"])
+                start = max(0, end - max(h_days) * 24)
+                past = windows[o["site"]][start : max(start, end - int(horizon) + 1)]
+                rows.append(climatology_quantiles(past, levels))
+            return np.vstack(rows)
+
         # Evaluate each (model, history_days) combination on the exact same origins
         for hist_d in h_days:
             hist_hours = int(hist_d) * 24
@@ -2312,6 +2388,7 @@ def evaluate_aggregate_forecast(
                             )
                             raw_q_rows.append(q_row)
 
+                q_ref = _reference_rows(run_origins, q_levels_used)
                 preds_df, raw_sum, cal_sum, _cal_obj, _raw_q, cal_q = (
                     _calibrate_and_package_origin_records(
                         records,
@@ -2322,6 +2399,7 @@ def evaluate_aggregate_forecast(
                         intervals=intervals,
                         thresholds=thresholds,
                         resources=res_stats,
+                        q_reference=q_ref,
                     )
                 )
                 pred_frames.append(preds_df)
@@ -2363,6 +2441,7 @@ def evaluate_aggregate_forecast(
                     thresholds=thresholds,
                     stratify_by=stratify_by,
                     pollution_bins=pollution_bins,
+                    q_reference=q_ref[eval_mask],
                 )
                 st_df.insert(0, "history_days", hist_d)
                 st_df.insert(0, "model", model_name)

@@ -978,7 +978,12 @@ def test_chronos_backtest_metrics_and_calibration_closure() -> None:
     )
     assert len(bt["by_lead"]) == 16
     assert 0.0 <= bt["summary"]["pit_ks_stat"] <= 1.0
-    assert bt["summary"]["crps"] < bt["summary"]["crps_reference"]
+    # A spread of 0.2 against noise of 3 loses to the quantiles of the preceding hours
+    assert bt["summary"]["crps_skill"] < 0.0
+    assert (
+        bt["calibrated_summary"]["crps_skill"]
+        > bt["holdout_uncalibrated_summary"]["crps_skill"] + 0.1
+    )
     # Prefix calibration hits cache (zero extra calls beyond initial active blocks!)
     n_active_blocks = len(range(48, n, 16))
     assert n_calls == n_active_blocks
@@ -990,6 +995,40 @@ def test_chronos_backtest_metrics_and_calibration_closure() -> None:
         bt["calibrated_summary"]["coverage_90"] > bt["holdout_uncalibrated_summary"]["coverage_90"]
     )
     assert nm.chronos_backtest is chronos_backtest
+
+
+def test_crps_skill_is_measured_against_a_forecast_independent_reference() -> None:
+    """The former reference was the forecast's own median, which a biased forecast beats."""
+    from normet.foundation.forecast_replay import (
+        climatology_quantiles,
+        score_quantile_predictions,
+        window_aggregates,
+    )
+
+    rng = np.random.default_rng(5)
+    levels = np.linspace(0.05, 0.95, 19)
+    history, y = rng.normal(40.0, 10.0, 4000), rng.normal(40.0, 10.0, 2000)
+    clim = np.tile(climatology_quantiles(history, levels), (y.size, 1))
+
+    def skill(q: np.ndarray, ref: np.ndarray | None = clim) -> float:
+        return score_quantile_predictions(y, q, levels, q_reference=ref)["crps_skill"]
+
+    assert skill(clim) == pytest.approx(0.0, abs=1e-12)
+    assert skill(clim + 15.0) < -0.5
+    assert skill(0.8 * y[:, None] + 0.2 * clim) > 0.5
+    assert np.isnan(skill(clim, None))
+
+    # Rows without a reference leave both scores, not only one
+    partial = clim.copy()
+    partial[:500] = np.nan
+    assert skill(clim, partial) == pytest.approx(0.0, abs=1e-12)
+
+    # A window with a missing hour has no aggregate, and too little history no climatology
+    np.testing.assert_array_equal(
+        window_aggregates(np.array([1.0, 3.0, np.nan, 2.0, 5.0]), 2, "max"),
+        [3.0, np.nan, np.nan, 5.0],
+    )
+    assert np.isnan(climatology_quantiles(np.array([1.0, np.nan]), levels)).all()
 
 
 def test_chronos_impute_with_calibration() -> None:
