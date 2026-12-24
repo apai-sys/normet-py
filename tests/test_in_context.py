@@ -21,8 +21,6 @@ import pandas as pd
 import pytest
 
 from normet.foundation import (
-    Chronos2ICLPipeline,
-    Chronos2MultivariateICLPipeline,
     ChronosEstimator,
     ChronosICLPipeline,
     ChronosMultivariateICLPipeline,
@@ -101,8 +99,6 @@ def _estimator() -> ChronosEstimator:
 
 def test_icn_design_validation() -> None:
     with pytest.raises(ValueError):
-        ICNDesign(intervene="bogus")
-    with pytest.raises(ValueError):
         ICNDesign(pool="bogus")
     with pytest.raises(ValueError):
         ICNDesign(direction="bogus")
@@ -152,7 +148,6 @@ def test_a_categorical_covariate_is_not_resampled_as_weather() -> None:
     est = ChronosEstimator()
     est.fit(df[["w", "site"]], df["y"])
     design = ICNDesign(
-        intervene="future_only",
         pool="record_trajectory",
         block_h=96,
         stride=96,
@@ -168,7 +163,6 @@ def test_future_only_recovers_truth() -> None:
     df = _synthetic()
     est = _estimator()
     design = ICNDesign(
-        intervene="future_only",
         pool="record_trajectory",
         block_h=168,
         stride=168,
@@ -186,26 +180,6 @@ def test_future_only_recovers_truth() -> None:
     # the event is preserved: observed - level shows the +10 bump
     weather_effect = res.weather_effect.to_numpy()
     assert weather_effect[1110] > 5.0, "event must survive future-only intervention"
-
-
-def test_past_future_does_not_recover() -> None:
-    df = _synthetic()
-    est = _estimator()
-    design = ICNDesign(
-        intervene="past_future",
-        pool="record_trajectory",
-        block_h=168,
-        stride=168,
-        context_length=1000,
-        n_resamples=5,
-        seed=3,
-    )
-    res = normalise_in_context(est, df, "y", design=design, pipeline=FakeICLPipeline())
-    level = res.level.to_numpy()
-    covered = np.isfinite(level)
-    # swapping the past meteorology for random pool draws destroys the fit, so the
-    # level collapses to a constant and loses the weather amplitude.
-    assert np.std(level[covered]) < 0.3, "past+future level should collapse to a constant"
 
 
 def test_result_shapes_and_uncovered() -> None:
@@ -235,8 +209,6 @@ def test_deweather_untouched() -> None:
     # the new method is additive; the existing de-weathering entry point remains
     assert hasattr(ChronosEstimator, "deweather")
     assert hasattr(ChronosEstimator, "normalise_in_context")
-    assert Chronos2ICLPipeline is ChronosICLPipeline
-    assert Chronos2MultivariateICLPipeline is ChronosMultivariateICLPipeline
 
 
 def test_d4_multi_anchor_overlap() -> None:
@@ -327,8 +299,6 @@ def test_aggregate_names_are_three_estimators() -> None:
     assert mean == pytest.approx(21.6)
     assert median == pytest.approx(2.0)
     assert trimmed < mean
-    # the deprecated alias is the trimmed mean
-    assert _aggregate(items, "quantile_mean", 0.0) == pytest.approx(trimmed)
     # lead weighting moves the mean towards the early draw
     assert _aggregate(items, "mean", 1.0) < mean
 
@@ -411,7 +381,6 @@ def test_batched_pipeline_matches_scalar_bit_for_bit() -> None:
 
 def test_icn_design_v1_preset_and_overrides() -> None:
     v1 = ICNDesign.v1()
-    assert v1.intervene == "future_only"
     assert v1.pool == "record_trajectory"
     assert v1.gap_h == 0
     assert v1.block_h == 336

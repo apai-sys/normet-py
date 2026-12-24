@@ -3,8 +3,8 @@
 
 First-principles three-stage architecture
 -----------------------------------------
-1. **Donor screening & spatial diagnostics**: :func:`select_donors` (``method="correlation"``,
-   ``"jepa"``, or ``"chronos"``), :func:`screen_donors`, :func:`donut_hole_sensitivity`.
+1. **Donor screening & spatial diagnostics**: :func:`select_donors` (``method="correlation"``
+   or ``"chronos"``), :func:`screen_donors`, :func:`donut_hole_sensitivity`.
 2. **Core panel estimators** (:data:`PRIMARY_BACKENDS`, dispatched by :func:`run_scm` and
    tabulated by :func:`compare_scm_estimators`):
 
@@ -22,9 +22,8 @@ First-principles three-stage architecture
    (downwind plume spillover debiasing), :func:`conformal_inference`, :func:`placebo_in_space`,
    and :func:`honest_did_bounds`.
 
-Secondary / experimental backends (``"robust"``, ``"bayes"``, ``"jepa"``, ``"chronos"``) remain
-available via :data:`SECONDARY_BACKENDS` and :func:`run_scm`; ``scm``, ``scm_abadie``, and
-``mlscm`` are deprecated.
+Secondary backends (``"robust"``, ``"bayes"``, ``"chronos"``) remain
+available via :data:`SECONDARY_BACKENDS` and :func:`run_scm`.
 """
 
 from typing import Any
@@ -47,14 +46,13 @@ from .deweathered import (
     transport_adjusted_scm,
 )
 from .diagnostics import loo_weight_stability, scm_diagnostics
+from .donors import select_donors
 from .harmonic import HarmonicCounterfactual, HarmonicCounterfactualResult
 from .inference import conformal_effect_interval, conformal_inference, rmspe_ratio_test
-from .latent_scm import JEPASCMResult, jepa_scm, jepa_select_donors, select_donors
 from .panel import prepare_panel
 from .placebo import placebo_in_space, placebo_in_time
 from .prediagnostics import HonestDiDResult, PreTrend, honest_did_bounds, pre_trend_test
 from .run_scm import run_scm
-from .scm import scm
 from .sdid import sdid
 from .spatial import (
     bearing,
@@ -64,24 +62,7 @@ from .spatial import (
     screen_donors,
     spatial_summary,
 )
-from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
-
-try:
-    from .mlscm import mlscm
-
-    _HAS_MLSCM = True
-except Exception as _e:
-    _HAS_MLSCM = False
-    _MLSCM_IMPORT_ERR = _e
-
-    def mlscm(*args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
-        """Raise ``ImportError`` because mlscm's optional dependencies are unavailable."""
-        raise ImportError(
-            "mlscm is unavailable because its optional dependencies failed to import. "
-            f"Original error: {_MLSCM_IMPORT_ERR}\n"
-            "Install an AutoML backend (e.g., flaml) and ensure it's importable."
-        )
-
+from .variants import did_baseline, scm_mcnnm, scm_robust
 
 try:
     from .bayesian_scm import bayesian_scm  # noqa: F401
@@ -111,10 +92,9 @@ PRIMARY_BACKENDS = {
 SECONDARY_BACKENDS = {
     "robust": scm_robust,
     "bayesian": bayesian_scm,
-    "jepa": jepa_scm,
 }
 
-#: Active dict-returning panel backends (excludes deprecated ``scm``, ``abadie``, and ``mlscm``).
+#: Active dict-returning panel backends.
 BACKENDS = {
     **PRIMARY_BACKENDS,
     "robust": scm_robust,
@@ -123,10 +103,8 @@ BACKENDS = {
 __all__ = [
     "PRIMARY_BACKENDS",
     "SECONDARY_BACKENDS",
-    "scm",
     "scm_ascm",
     "sdid",
-    "mlscm",
     "run_scm",
     "placebo_in_space",
     "placebo_in_time",
@@ -152,7 +130,6 @@ __all__ = [
     "haversine",
     "screen_donors",
     "spatial_summary",
-    "scm_abadie",
     "did_baseline",
     "scm_mcnnm",
     "scm_robust",
@@ -166,9 +143,6 @@ __all__ = [
     "transport_adjusted_scm",
     "HarmonicCounterfactual",
     "HarmonicCounterfactualResult",
-    "JEPASCMResult",
-    "jepa_scm",
-    "jepa_select_donors",
     "select_donors",
     "BACKENDS",
 ]

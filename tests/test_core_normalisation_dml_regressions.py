@@ -262,29 +262,25 @@ def test_n4_dml_oof_unbiased_annual_calendar_invariance_band_and_harmonics() -> 
             "ws": rng.normal(4.0, 1.2, n_wn),
         }
     )
-    for part in ("robinson", "time"):
-        res_wn = dml_normalise(
-            df_wn,
-            target="value",
-            covariates=["ws"],
-            backend="lightgbm",
-            model_config=_fast_lgb(),
-            partialling=part,
-            cutoff_days=14.0,
-            n_splits=4,
-            embargo=3,
-            return_discretisation_band=True,
-            method="quantized",
-            n_strata=20,
-            seed=11,
-            n_cores=1,
-        )
-        r2_all = float(res_wn.oof_metrics.loc[res_wn.oof_metrics["fold"] == "all", "R2"].iloc[0])
-        assert r2_all < 0.12, (
-            f"partialling={part} leaked in-sample basis into oof_metrics: R2={r2_all}"
-        )
-        # N4c: discretisation_band forwarded into output frame
-        assert "discretisation_band" in res_wn.normalised.columns
+    res_wn = dml_normalise(
+        df_wn,
+        target="value",
+        covariates=["ws"],
+        backend="lightgbm",
+        model_config=_fast_lgb(),
+        cutoff_days=14.0,
+        n_splits=4,
+        embargo=3,
+        return_discretisation_band=True,
+        method="quantized",
+        n_strata=20,
+        seed=11,
+        n_cores=1,
+    )
+    r2_all = float(res_wn.oof_metrics.loc[res_wn.oof_metrics["fold"] == "all", "R2"].iloc[0])
+    assert r2_all < 0.12, f"leaked in-sample basis into oof_metrics: R2={r2_all}"
+    # N4c: discretisation_band forwarded into output frame
+    assert "discretisation_band" in res_wn.normalised.columns
 
     # N4b: 1-year record invariance to redundant annual cyclical calendar covariates + string _numeric_matrix
     n_1y = 365

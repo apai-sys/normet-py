@@ -214,14 +214,14 @@ private extension Dictionary where Key == String, Value == JSONValue {
     var benchWMLambdas = "0, 0.25, 0.5, 0.75, 1"; var benchWMMethods = "raw_linear, log1p_linear, separable_wm"; var benchWMDays = 45; var benchWMSamples = 80
     var benchWMNoise = 1.2; var benchWMSeed = 0; var benchWMPath: String?; var benchWMSummaryPath: String?; var benchWMTable: TableSummary?
     var benchWMRows = 0; var benchWMFamiliesDone: [String] = []; var benchWMMethodsDone: [String] = []; var benchWMSweep = false; var benchWMBest: [WorldBenchBest] = []
-    var panelPath: String?; var treatedUnit = ""; var cutoff = ""; var scmBackend = "ascm"; var scmBayesDraws = 1000; var scmMLBackend = "flaml"; var scmMLBudget = 0
+    var panelPath: String?; var treatedUnit = ""; var cutoff = ""; var scmBackend = "ascm"; var scmBayesDraws = 1000;
     var scmDonors = ""; var scmDateCol = ""; var scmUnitCol = ""; var scmOutcomeCol = ""; var scmCovariates = ""; var scmResampleVars = ""
     var scmDeweatherMethod = "dml"; var scmSpilloverColumn = ""; var scmSeries: SeriesPayload?; var scmPath: String?; var scmReadingText = ""
     var scmPlaceboSeries: SeriesPayload?; var scmPlaceboPath: String?; var scmPlaceboP: Double?; var scmPlaceboCount = 0; var scmRmspeRatio: Double?
     var scmRmspeP: Double?; var scmRmspeRank: Int?; var scmRmspeN = 0; var scmPlaceboPlace = "space"; var scmPlaceboEvery = 7; var scmPlaceboMinPre = 30
     var scmAllTable: TableSummary?; var scmAllPath: String?; var scmAllSummaryPath: String?; var scmAllPseudoP: Double?; var scmAllRank: Int?; var scmAllUnits = 0
     var scmLatCol = ""; var scmLonCol = ""; var scmConformalPerm = 1000; var scmConformalRefit = false; var scmPretrendAlpha = 0.05
-    var scmUncertaintyMethod = "jackknife"; var scmUncertaintyB = 200; var scmSimilarityKeep = 10; var scmSimilarityMethod = "embedding"
+    var scmUncertaintyMethod = "jackknife"; var scmUncertaintyB = 200; var scmSimilarityKeep = 10; var scmSimilarityMethod = "correlation"
     var scmDonutRadii = "0,25,50,100"; var scmDonutMinDonors = 3; var scmScreenMinKm = ""; var scmScreenMaxKm = ""; var scmScreenSectors = ""; var scmScreenNSectors = 8
     var scmPrepareMinCoverage = 0.65; var scmPrepareFreq = "D"; var scmHonestMethod = "relative_magnitude"; var scmHonestCI = 0.95; var scmHonestHorizon = 0; var scmHonestGrid = ""
     var scmStaggeredTreated = ""; var scmStaggeredCutoffs = ""; var scmStaggeredIncludeNYT = false; var scmStaggeredHorizon = 0; var scmStaggeredBackend = "ascm"
@@ -890,12 +890,8 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func runDecompose() async { await runJob("decompose", decomposeRequest()) }
 
+    static let eventsMethods = ["iqr", "isolation", "stl_residual", "chronos"]
     func eventsRequest() -> [String]? {
-        if eventsMethod == "jepa" {
-            guard let input = tablePath, !target.isEmpty, !covariateList.isEmpty else { return nil }
-            return ["events", input, "--value-col", target, "--method", "jepa", "--covariates", covariateList.joined(separator: ","),
-                    "--k", String(eventsK)] + tableDateOptions + ["--min-length", String(eventsMinLength), "--seed", String(fitSettings.split.seed), "--out", "events.csv"]
-        }
         guard let input = normalisedPath else { return nil }
         ensureSeriesColumn()
         var cmd = ["events", input, "--value-col", seriesColumn, "--method", eventsMethod]
@@ -910,8 +906,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func runEvents() async {
         guard let cmd = eventsRequest() else { return }
-        if eventsMethod == "jepa", let input = tablePath { pendingEvents = PendingEvents(path: input, column: target, method: eventsMethod, k: eventsK) }
-        else if let input = normalisedPath { pendingEvents = PendingEvents(path: input, column: seriesColumn, method: eventsMethod, k: eventsK) }
+        if let input = normalisedPath { pendingEvents = PendingEvents(path: input, column: seriesColumn, method: eventsMethod, k: eventsK) }
         await start(cmd, label: "events")
     }
 
@@ -1167,10 +1162,6 @@ private extension Dictionary where Key == String, Value == JSONValue {
         }
     }
     private func readEventScores(_ pending: PendingEvents, eventsPath: String) async {
-        if pending.method == "jepa" {
-            let p = (eventsPath as NSString).deletingPathExtension + "_scores.csv"
-            if FileManager.default.fileExists(atPath: p) { await readEventScoreSeries(p) }; return
-        }
         guard pending.method != "chronos" else { return }
         await rpc("anomaly_scores", ["path": .string(pending.path), "column": .string(pending.column), "method": .string(pending.method), "threshold": .double(pending.k)]) {
             self.eventScorePath = $0.s("path"); self.eventScoreSeries = $0.series()
@@ -1583,7 +1574,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             ("shapley", decompositionInteractionsPath != nil, decompositionInteractionsPath),
             ("scm-event-study", scmPath != nil, scmPath), ("scm-placebo", scmPlaceboPath != nil, scmPlaceboPath),
             ("scm-uncertainty", scmUncertaintyPath != nil, scmUncertaintyPath),
-            ("jepa-anomalies", eventsPath != nil && eventScorePath != nil, eventScoreSource?.path),
+            ("anomalies", eventsPath != nil && eventScorePath != nil, eventScoreSource?.path),
             ("polar", tablePath != nil, tablePath), ("roses", tablePath != nil, tablePath),
             ("cycles", tablePath != nil && !cycleColumn.isEmpty, tablePath),
             ("series", tablePath != nil && !target.isEmpty, tablePath),
@@ -1609,7 +1600,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         case "receptor-grid": return receptorGridPath.map { exists(($0 as NSString).deletingPathExtension + ".json") } ?? true
         case "footprints": return sourceInversionPath.map { exists((($0 as NSString).deletingLastPathComponent as NSString).appendingPathComponent("source_inversion_contributions.csv")) } ?? true
         case "shapley": return decompositionInteractionsPath.map { let s = ($0 as NSString).deletingPathExtension; return exists(s + "_std_matrix.csv") && exists(s + "_mean_matrix.csv") } ?? true
-        case "jepa-anomalies": guard let sc = eventScorePath, let ev = eventsPath else { return true }; return eventScoreSource != nil && exists(sc) && exists(ev)
+        case "anomalies": guard let sc = eventScorePath, let ev = eventsPath else { return true }; return eventScoreSource != nil && exists(sc) && exists(ev)
         default: return true
         }
     }
@@ -1643,7 +1634,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         }
         if ["scm-event-study", "scm-placebo", "scm-uncertainty"].contains(effectiveFigureKind) { cmd += ["--cutoff", cutoff.trimmed] }
         if effectiveFigureKind == "scm-event-study", let band = scmPlaceboPath, exists(band) { cmd += ["--band", band] }
-        if effectiveFigureKind == "jepa-anomalies" { cmd.add("--score", eventScorePath); cmd.add("--events", eventsPath); cmd.add("--value-col", eventScoreSource?.column) }
+        if effectiveFigureKind == "anomalies" { cmd.add("--score", eventScorePath); cmd.add("--events", eventsPath); cmd.add("--value-col", eventScoreSource?.column) }
         if effectiveFigureKind == "polar" || effectiveFigureKind == "roses" {
             cmd += ["--value-col", polarValue, "--wd-col", polarWindDirection, "--ws-col", polarWindSpeed]
             if effectiveFigureKind == "polar" { cmd += ["--statistic", polarStatistic] }
@@ -1670,7 +1661,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             }
         case .normalise: "normalise"
         case .decompose: "decomposition"
-        case .events: "jepa-anomalies"
+        case .events: "anomalies"
         case .worldModel: worldRolloutPath != nil ? "world-rollout" : (worldModelPath != nil ? "separability-landscape" : "normalise")
         case .pdp: pdpPath != nil ? "pdp" : (chronosPDPPath != nil ? "chronos-pdp" : (attentionPath != nil ? "attention" : nil))
         case .polar: "polar"
@@ -1714,7 +1705,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         case "scm-event-study": return L.text("SCM event study", "合成控制事件研究")
         case "scm-placebo": return L.text("SCM placebo bands", "合成控制安慰剂带")
         case "scm-uncertainty": return L.text("SCM uncertainty bands", "合成控制不确定性带")
-        case "jepa-anomalies": return L.text("JEPA anomaly strip", "JEPA 异常带")
+        case "anomalies": return L.text("Anomaly score strip", "异常分数带")
         case "polar": return L.text("Polar plot", "极坐标图")
         case "roses": return L.text("Wind and pollution roses", "风玫瑰与污染玫瑰")
         case "cycles": return L.text("Cycle profiles", "周期曲线")
@@ -1749,7 +1740,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
             p.put("model", worldModelPath)
         case "shapley":
             if figureShapleyMean { p["stat"] = .string("mean") }
-        case "jepa-anomalies":
+        case "anomalies":
             p.put("score", eventScorePath)
             p.put("events", eventsPath)
             p.put("value_col", eventScoreSource?.column)
@@ -1820,15 +1811,11 @@ private extension Dictionary where Key == String, Value == JSONValue {
         guard let panel = panelPath, !treatedUnit.isEmpty, !cutoff.isEmpty else { return nil }
         var cmd = ["scm", panel, "--treated", treatedUnit, "--cutoff", cutoff, "--backend", scmBackend]
         cmd.add("--donors", scmDonors); cmd.add("--date-col", scmDateCol); cmd.add("--unit-col", scmUnitCol); cmd.add("--outcome-col", scmOutcomeCol)
-        if ["deweathered", "transport", "jepa"].contains(scmBackend) { cmd.add("--covariates", scmCovariates) }
+        if scmBackend == "deweathered" { cmd.add("--covariates", scmCovariates) }
         if scmBackend == "deweathered" { cmd.add("--resample-vars", scmResampleVars); cmd.add("--deweather-method", scmDeweatherMethod, unless: "dml") }
         if scmBackend == "transport" { cmd.add("--spillover-exposure", scmSpilloverColumn) }
         if scmBackend == "bayes", scmBayesDraws != 1000 { cmd += ["--draws", String(scmBayesDraws)] }
         if scmBackend == "chronos" { cmd.add("--model-path", chronosModelPath) }
-        if scmBackend == "mlscm" {
-            cmd.add("--ml-backend", scmMLBackend, unless: "flaml")
-            if scmMLBudget > 0, scmMLBackend == "flaml" { cmd += ["--model-config", "{\"max_iter\": \(scmMLBudget), \"metric\": \"r2\", \"estimator_list\": [\"lgbm\"], \"task\": \"regression\"}"] }
-        }
         return cmd + ["--out", "scm.csv"]
     }
     func runSCM() async { await runJob("scm", scmRequest()) }
@@ -1839,8 +1826,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
                                       "unit_col": .string(scmUnitCol.isEmpty ? "ID" : scmUnitCol), "outcome_col": .string(scmOutcomeCol.isEmpty ? "value" : scmOutcomeCol),
                                       "treated": .string(treatedUnit), "cutoff": .string(cutoff), "backend": .string(scmBackend)]
         p.put("donors", scmDonors.csvList)
-        if scmBackend == "jepa" { let met = scmCovariates.csvList; if met.isEmpty { return nil }; p["met_cols"] = .array(met.map { .string($0) }) }
-        if scmBackend == "mlscm" { p["ml_backend"] = .string(scmMLBackend); if scmMLBudget > 0, scmMLBackend == "flaml" { p["ml_budget"] = .int(scmMLBudget) } }
+        if scmBackend == "deweathered" { p.put("met_cols", scmCovariates.csvList) }
         return p
     }
     private func scmFitBaseParams() -> [String: JSONValue]? {
@@ -1853,12 +1839,12 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func scmAllParams() -> [String: JSONValue]? { scmBackend == "bayes" ? nil : scmCheckParams() }
     func scmConformalParams() -> [String: JSONValue]? {
-        guard var base = scmFitBaseParams() else { return nil }
+        guard let base = scmFitBaseParams() else { return nil }
         if scmConformalRefit {
             guard scmBackend != "bayes", var p = scmCheckParams(), let panel = panelPath else { return nil }
             p["panel"] = .string(panel); p["refit"] = .bool(true); p["n_perm"] = .int(scmConformalPerm); return p
         }
-        base["n_perm"] = .int(scmConformalPerm); return base
+        return base
     }
     func scmEventStudyParams() -> [String: JSONValue]? { scmFitBaseParams() }
     func scmPretrendParams() -> [String: JSONValue]? { scmFitBaseParams().map { var p = $0; p["alpha"] = .double(min(max(scmPretrendAlpha, 0.001), 0.5)); return p } }
@@ -1867,6 +1853,7 @@ private extension Dictionary where Key == String, Value == JSONValue {
         p["method"] = .string(scmHonestMethod); p["ci_level"] = .double(min(max(scmHonestCI, 0.5), 0.999)); p.put("horizon", scmHonestHorizon)
         let grid = scmHonestGrid.csvList.compactMap(Double.init); if !grid.isEmpty { p["m_grid"] = .array(grid.map { .double($0) }) }; return p
     }
+    static let scmBackends = ["ascm", "sdid", "mcnnm", "did", "deweathered", "transport", "chronos", "bayes"]
     static let scmStaggeredBackends = ["ascm", "sdid", "mcnnm", "did"]
     func scmStaggeredParams() -> [String: JSONValue]? {
         let treated = scmStaggeredTreated.csvList, cutoffs = scmStaggeredCutoffs.csvList, named = cutoffs.contains { $0.contains("=") }
@@ -1889,10 +1876,10 @@ private extension Dictionary where Key == String, Value == JSONValue {
     func scmSimilarityParams() -> [String: JSONValue]? {
         guard var p = scmCheckParams() else { return nil }
         p["method"] = .string(scmSimilarityMethod)
-        if scmSimilarityMethod == "jepa" { let met = scmCovariates.csvList; if met.isEmpty { return nil }; p["met_cols"] = .array(met.map { .string($0) }) }
+        if scmSimilarityMethod == "correlation" { p.put("met_cols", scmCovariates.csvList) }
         return p
     }
-    static let scmDonutBackends: Set<String> = ["ascm", "sdid", "mcnnm", "did", "scm", "abadie", "robust", "mlscm"]
+    static let scmDonutBackends: Set<String> = ["ascm", "sdid", "mcnnm", "did", "robust"]
     func scmDonutParams() -> [String: JSONValue]? {
         guard Self.scmDonutBackends.contains(scmBackend), !scmLatCol.isEmpty, !scmLonCol.isEmpty, var p = scmCheckParams() else { return nil }
         let radii = scmDonutRadii.csvList.compactMap(Double.init)
@@ -2457,7 +2444,7 @@ extension AppModel {
         case .decompose: return (L.text("Decompose", "开始分解"), canDecompose)
         case .trend: return (L.text("Run trend test", "运行趋势检验"), series != nil && !busy)
         case .events:
-            let ready = eventsMethod == "jepa" ? (tablePath != nil && !target.isEmpty && !covariateList.isEmpty) : normalisedPath != nil
+            let ready = normalisedPath != nil
             return (L.text("Find events", "查找事件"), ready && !busy)
         case .worldModel: return (L.text("Fit world model", "拟合世界模型"), canFit)
         case .rolling: return (L.text("Run rolling", "运行滚动归一化"), runArchive != nil && !busy)
@@ -2476,7 +2463,7 @@ extension AppModel {
         case .decompose: if canDecompose { await runDecompose() }
         case .trend: if series != nil && !busy { await runTrend() }
         case .events:
-            let ready = eventsMethod == "jepa" ? (tablePath != nil && !target.isEmpty && !covariateList.isEmpty) : normalisedPath != nil
+            let ready = normalisedPath != nil
             if ready && !busy { await runEvents() }
         case .worldModel: if canFit { await runWorldModel() }
         case .rolling: if runArchive != nil && !busy { await runRolling() }

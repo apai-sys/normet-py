@@ -34,7 +34,6 @@ the matching conda-forge packages for an extra:
 |-------|----------------------|
 | `flaml` | `flaml xgboost` |
 | `lgb` | `lightgbm` |
-| `dask` | `dask` |
 | `data` | `requests cdsapi rdata pyarrow` |
 | `cli` | `click pyyaml` |
 | `gui` | `pyside6 pyarrow openpyxl xlrd` |

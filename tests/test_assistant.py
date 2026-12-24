@@ -1440,29 +1440,6 @@ def test_the_scm_studio_through_the_tools(win, qapp):
     win._scm_window.close()
 
 
-def test_deprecated_scm_and_abadie_emit_deprecation_warnings(scm_panel):
-    from normet.causal import run_scm, scm, scm_abadie
-
-    kw = dict(
-        df=scm_panel,
-        date_col="date",
-        unit_col="ID",
-        outcome_col="value",
-        treated_unit="T",
-        cutoff_date="2023-05-01",
-        donors=["D1", "D2", "D3", "D4"],
-    )
-    with pytest.deprecated_call(match="scm_ascm"):
-        scm(**kw)
-    with pytest.deprecated_call(match="ridge_lambda=np.inf"):
-        scm_abadie(**kw)
-    with pytest.deprecated_call(match="scm_ascm"):
-        run_scm(**kw, scm_backend="scm")
-    with pytest.deprecated_call(match="ridge_lambda=np.inf"):
-        run_scm(**kw, scm_backend="abadie")
-
-
-# -- cume's harness: the payload folded, readings once, arguments checked ---------------------
 def test_older_rounds_fold_to_their_head_and_pinned_readings_stay(monkeypatch):
     from normet.gui import assistant as A
 

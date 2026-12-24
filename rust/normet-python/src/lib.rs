@@ -36,7 +36,6 @@ use normet_core::{
     gathered_perm_stats as core_gathered_perm_stats, gram_eigh as core_gram_eigh,
     mcnnm_core as core_mcnnm_core,
     ridge_batch as core_ridge_batch,
-    ridge_loo_augment as core_ridge_loo_augment,
     simplex_weights_fista as core_simplex_weights_fista,
     soft_threshold_gram as core_soft_threshold_gram,
 };
@@ -47,11 +46,6 @@ type RidgeBatchOut<'py> = (
     Bound<'py, PyArray2<f64>>,
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<bool>>,
-);
-type RidgeAugmentOut<'py> = (
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray2<f64>>,
 );
 
 fn contiguous<'a, T: numpy::Element, D: numpy::ndarray::Dimension>(
@@ -1022,42 +1016,7 @@ fn mcnnm_core<'py>(
     ))
 }
 
-/// Augmented-ridge LOO alpha selection for every timestamp (`scm._ridge_augment`).
-///
-/// `y` is the `T x J` donor panel, `u`/`s` the SVD factors of the centred
-/// design, `g` the treated unit's coordinates. Returns
-/// `(alpha_sel, m_treated, m_donors)`.
-#[pyfunction]
-#[pyo3(signature = (y, u, s, g, alphas))]
-fn ridge_loo_augment<'py>(
-    py: Python<'py>,
-    y: PyReadonlyArray2<'py, f64>,
-    u: PyReadonlyArray2<'py, f64>,
-    s: PyReadonlyArray1<'py, f64>,
-    g: PyReadonlyArray1<'py, f64>,
-    alphas: PyReadonlyArray1<'py, f64>,
-) -> PyResult<RidgeAugmentOut<'py>> {
-    let (t_len, j_n) = (y.shape()[0], y.shape()[1]);
-    if u.shape()[0] != j_n {
-        return Err(PyValueError::new_err("u must have one row per donor"));
-    }
-    let rank = u.shape()[1];
-    let ys = contiguous(&y, "y")?;
-    let us = contiguous(&u, "u")?;
-    let ss = contiguous(&s, "s")?;
-    let gs = contiguous(&g, "g")?;
-    let al = contiguous(&alphas, "alphas")?;
-    let res = py
-        .detach(|| core_ridge_loo_augment(ys, t_len, j_n, us, rank, ss, gs, al))
-        .map_err(PyValueError::new_err)?;
-    Ok((
-        PyArray1::from_vec(py, res.alpha_sel),
-        PyArray1::from_vec(py, res.m_treated),
-        into_2d(py, res.m_donors, t_len, j_n)?,
-    ))
-}
-
-/// FISTA simplex least squares (`_common.solve_simplex_weights_fast`).
+/// FISTA simplex least squares (`_common.solve_simplex_weights`).
 #[pyfunction]
 #[pyo3(signature = (x, y, l2_penalty=0.0, max_iter=2000, tol=1e-9))]
 fn simplex_weights_fista<'py>(
@@ -1212,7 +1171,6 @@ fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(blas_backend, m)?)?;
     m.add_function(wrap_pyfunction!(soft_threshold_gram, m)?)?;
     m.add_function(wrap_pyfunction!(mcnnm_core, m)?)?;
-    m.add_function(wrap_pyfunction!(ridge_loo_augment, m)?)?;
     m.add_function(wrap_pyfunction!(simplex_weights_fista, m)?)?;
     m.add_function(wrap_pyfunction!(ridge_batch, m)?)?;
     m.add_function(wrap_pyfunction!(perm_stats, m)?)?;

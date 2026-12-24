@@ -207,47 +207,25 @@ def _icn_result_to_do_all_frame(
     *,
     estimate: str,
     indexed: pd.DataFrame,
-    legacy_log_expm1: bool = False,
 ) -> pd.DataFrame:
     """Build the unified do_all output frame preserving primary estimate, factual, and spreads."""
     idx = pd.Index(icn_res.level.index, name="date")
-    if legacy_log_expm1:
-        obs = indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
-        level_v = icn_res.level.to_numpy(dtype=float)
-        pair_v = icn_res.paired.to_numpy(dtype=float)
-        fact_v = (
-            icn_res.factual.reindex(icn_res.level.index).to_numpy(dtype=float)
-            if icn_res.factual is not None
-            else np.full(len(idx), np.nan, dtype=float)
-        )
-        anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
-        mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
-        obs, level_v, pair_v, fact_v = (
-            np.expm1(obs),
-            np.expm1(level_v),
-            np.expm1(pair_v),
-            np.expm1(fact_v),
-        )
-        anchor_sp, mc_sp = anchor_sp * (1.0 + level_v), mc_sp * (1.0 + level_v)
-        primary = level_v if estimate == "level" else pair_v
-        q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
-    else:
-        obs = (
-            icn_res.observed.reindex(icn_res.level.index).to_numpy(dtype=float)
-            if icn_res.observed is not None
-            else indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
-        )
-        level_v = icn_res.level.to_numpy(dtype=float)
-        pair_v = icn_res.paired.to_numpy(dtype=float)
-        fact_v = (
-            icn_res.factual.reindex(icn_res.level.index).to_numpy(dtype=float)
-            if icn_res.factual is not None
-            else np.full(len(idx), np.nan, dtype=float)
-        )
-        anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
-        mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
-        primary = level_v if estimate == "level" else pair_v
-        q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
+    obs = (
+        icn_res.observed.reindex(icn_res.level.index).to_numpy(dtype=float)
+        if icn_res.observed is not None
+        else indexed["value"].reindex(icn_res.level.index).to_numpy(dtype=float)
+    )
+    level_v = icn_res.level.to_numpy(dtype=float)
+    pair_v = icn_res.paired.to_numpy(dtype=float)
+    fact_v = (
+        icn_res.factual.reindex(icn_res.level.index).to_numpy(dtype=float)
+        if icn_res.factual is not None
+        else np.full(len(idx), np.nan, dtype=float)
+    )
+    anchor_sp = icn_res.spread_by_source["anchor"].to_numpy(dtype=float)
+    mc_sp = icn_res.spread_by_source["mc"].to_numpy(dtype=float)
+    primary = level_v if estimate == "level" else pair_v
+    q_src = icn_res.quantiles if estimate == "level" else icn_res.paired_quantiles
 
     out = pd.DataFrame(
         {
@@ -264,8 +242,7 @@ def _icn_result_to_do_all_frame(
     )
     if q_src is not None:
         for col in q_src.columns:
-            vals = q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
-            out[col] = np.expm1(vals) if legacy_log_expm1 else vals
+            out[col] = q_src[col].reindex(icn_res.level.index).to_numpy(dtype=float)
     return out
 
 
@@ -312,10 +289,7 @@ def _do_all_zero_shot(
         max_gap=cfg.max_gap,
         embargo=_prepare_embargo(cfg.embargo),
     )
-    legacy_log_expm1 = bool(cfg.log_transform) and (
-        spec.method == "deweather" or spec.legacy_spec == "stack_v0"
-    )
-    if legacy_log_expm1:
+    if cfg.log_transform and spec.method == "deweather":  # ICN transforms inside its design
         df_prep = log1p_target(df_prep)
     indexed = to_indexed_frame(df_prep)
 
@@ -342,7 +316,7 @@ def _do_all_zero_shot(
     estimator._check_index(indexed.index)
 
     if spec.method == "icn":
-        calendar_added = bool(spec.use_calendar and spec.legacy_spec != "stack_v0")
+        calendar_added = bool(spec.use_calendar)
         indexed_icn = add_calendar_covariates(indexed) if calendar_added else indexed
         pool_arg: MetPool | None = None
         pool_frame: pd.DataFrame | None = None
@@ -375,7 +349,6 @@ def _do_all_zero_shot(
             icn_res,
             estimate=spec.estimate,
             indexed=indexed_icn,
-            legacy_log_expm1=bool(cfg.log_transform and spec.legacy_spec == "stack_v0"),
         )
         out.attrs["icn_diagnostics"] = icn_res.diagnostics
         out.attrs["chronos_run_spec"] = spec.to_manifest_dict(
@@ -402,7 +375,6 @@ def _do_all_zero_shot(
         quantiles=spec.quantiles or (0.1, 0.5, 0.9),
         random_state=spec.seed,
         schema="normet",
-        intervene=spec.intervene,
         head=spec.head,
         point_estimate=spec.point_estimate,
         burn_in=spec.burn_in,
@@ -864,7 +836,6 @@ def do_all_unc(
       not apply.
     * ``"legacy"``: each repeats :func:`do_all` with another seed. The members share most of
       their rows, so the band shows little more than tuning and split noise.
-    * ``"crossfit_ensemble"``: each is a cross-fitted normalisation.
     * ``"auto"`` (default): ``"block_bootstrap"``, or ``"legacy"`` where that is unavailable
       (Chronos and world-model backends, ``normalise_method="dml"``, ``cross_fit=True``,
       several targets, or no ``covariates``).
@@ -887,10 +858,8 @@ def do_all_unc(
     if weighted_method not in {"r2", "rmse", "inv_mse", "uniform"}:
         raise ValueError("`weighted_method` must be 'r2', 'rmse', 'inv_mse', or 'uniform'.")
     unc_mode = str(_cfg.unc_method or "auto").lower()
-    if unc_mode not in {"auto", "legacy", "block_bootstrap", "crossfit_ensemble"}:
-        raise ValueError(
-            "`unc_method` must be 'auto', 'block_bootstrap', 'legacy', or 'crossfit_ensemble'."
-        )
+    if unc_mode not in {"auto", "legacy", "block_bootstrap"}:
+        raise ValueError("`unc_method` must be 'auto', 'block_bootstrap', or 'legacy'.")
     if unc_mode == "auto":
         can_bootstrap = (
             bool(_cfg.covariates)
@@ -1026,25 +995,6 @@ def do_all_unc(
             except Exception as e:
                 log.warning("Failed to compute OOB metrics for seed %d: %s", s, e)
 
-    elif unc_mode == "crossfit_ensemble":
-        if not _cfg.covariates:
-            raise ValueError("covariates must be provided for `unc_method='crossfit_ensemble'`.")
-        for i, s in enumerate(seeds, start=1):
-            (log.info if _cfg.verbose else log.debug)(
-                "do_all_unc [crossfit_ensemble]: member %d/%d (seed=%d) %s",
-                i,
-                _cfg.n_models,
-                s,
-                _progress_str(i, _cfg.n_models, t0),
-            )
-            cf_i = crossfit_normalise(
-                df,
-                **_cf_dml_kwargs(
-                    _cfg, seed=int(s), verbose=_cfg.verbose and i == 1, include_outputs=False
-                ),
-            )
-            _record(cf_i.normalised, int(s))
-            _append_cf_stats(cf_i, int(s))
     else:
         is_chronos = is_chronos_backend(_cfg.backend)
         shared_chronos: object | None = None

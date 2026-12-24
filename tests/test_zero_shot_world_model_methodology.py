@@ -9,8 +9,7 @@ Each test pins one property the estimator's estimand requires:
 * rollout bands replace the disturbance rather than add to it;
 * emission scaling is exact for any power;
 * the mixed-coordinate mean is exact;
-* the regional what-if is told the regional level;
-* the JEPA synthetic control fits its weights to the outcome.
+* the regional what-if is told the regional level.
 
 Every test here runs without model weights.
 """
@@ -30,7 +29,7 @@ from normet.foundation._quantile_math import (
     quantile_grid_mean,
 )
 from normet.foundation.in_context import _compute_anchor_paired
-from normet.world_model import SeparableWorldModel, fit_multisite_world_model, jepa_scm
+from normet.world_model import SeparableWorldModel, fit_multisite_world_model
 
 # ---------------------------------------------------------------- quantile math
 
@@ -282,7 +281,7 @@ def test_regional_what_if_removes_the_level_only_when_told_it():
         ms.regional_what_if("S0", regional_level="floor")
 
 
-# ---------------------------------------------------------------- J1/J2 JEPA SCM
+# ---------------------------------------------------------------- conformal cutoff
 
 
 def _scm_panel(missing_post: bool = True) -> tuple[pd.DataFrame, pd.Timestamp]:
@@ -315,63 +314,6 @@ def _scm_panel(missing_post: bool = True) -> tuple[pd.DataFrame, pd.Timestamp]:
     return panel, idx[n_pre]
 
 
-def test_jepa_scm_fits_its_weights_to_the_deweathered_outcome():
-    panel, cutoff = _scm_panel()
-    kw = {"met_cols": ["ws"], "treated_unit": "T", "cutoff_date": cutoff, "met_head": "gam"}
-    res = jepa_scm(panel, **kw)
-    latent = jepa_scm(panel, weights="latent", **kw)
-    assert res.weights.sum() == pytest.approx(1.0)
-    assert res.weights.get("A", 0) == pytest.approx(0.5, abs=0.1)
-    assert res.weights.get("B", 0) == pytest.approx(0.5, abs=0.1)
-    assert res.pre_rmspe < 1.0
-    assert res.pre_rmspe <= latent.pre_rmspe + 1e-9
-    assert res.att == pytest.approx(-10.0, abs=1.0)
-    assert "latent_weight" in res.donor_table.columns
-    assert res.diagnostics["weights"] == "outcome"
-    with pytest.raises(ValueError, match="weights"):
-        jepa_scm(panel, weights="pca", **kw)
-
-
-def test_jepa_scm_leaves_missing_hours_out_and_reports_a_placebo_p_value():
-    panel, cutoff = _scm_panel()
-    res = jepa_scm(panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff)
-    gap = res.synthetic.index[(res.synthetic.index >= cutoff)][100:160]
-    assert res.synthetic.loc[gap, "effect"].isna().all()  # not a filled constant run
-    assert res.diagnostics["n_post_missing"] == 60
-    assert np.isfinite(res.att_hac_se)
-    tbl = res.diagnostics["placebo"]
-    assert set(tbl["unit"]) == {"A", "B", "C"}
-    # the treated unit's -10 dominates every placebo: the smallest p a 3-donor pool allows
-    assert res.placebo_p_value == pytest.approx(0.25)
-
-
-def test_jepa_scm_reports_a_conformal_interval_and_a_wider_hac_error():
-    """The ATT is a post-minus-pre mean, so its HAC error includes the pre-cutoff shift.
-
-    The refitting conformal interval re-estimates everything under each null.
-    """
-    from normet.core.hac import newey_west_se_mean
-
-    panel, cutoff = _scm_panel(missing_post=False)
-    res = jepa_scm(panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, placebo=False)
-    assert res.att_ci_high < 0.0  # the -10 effect is excluded from zero
-    assert res.att_ci_low < res.att < res.att_ci_high
-    assert res.att_p_value < 0.05
-    assert res.diagnostics["inference"] == "conformal"
-    post = res.synthetic.loc[res.synthetic.index >= cutoff, "effect"].to_numpy()
-    assert res.att_hac_se >= newey_west_se_mean(post, bandwidth="andrews")[0]
-
-    fast = jepa_scm(
-        panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, placebo=False, inference="hac"
-    )
-    assert np.isnan(fast.att_ci_low) and np.isnan(fast.att_p_value)
-    assert fast.att == pytest.approx(res.att)
-    with pytest.raises(ValueError, match="inference"):
-        jepa_scm(
-            panel, met_cols=["ws"], treated_unit="T", cutoff_date=cutoff, inference="bootstrap"
-        )
-
-
 def test_conformal_inference_keeps_an_intraday_cutoff():
     from normet.causal.inference import conformal_inference
 
@@ -384,10 +326,7 @@ def test_conformal_inference_keeps_an_intraday_cutoff():
         outcome_col="value",
         treated_unit="T",
         cutoff_date=str(intraday),
-        scm_backend="jepa",
-        met_cols=["ws"],
-        placebo=False,
-        inference="hac",
+        scm_backend="ascm",
         grid_points=5,
     )
     n_pre_expected = int((pd.DatetimeIndex(panel.loc[panel["ID"] == "T", "date"]) < intraday).sum())
@@ -562,7 +501,7 @@ def test_world_model_exact_discrete_pool_rollout_and_met_decomposition_closure()
     )
 
 
-def test_multisite_incomplete_row_and_jepa_scm_validation():
+def test_multisite_incomplete_row_keeps_the_observed_stations():
     rng = np.random.default_rng(12)
     n = 240
     ix = pd.date_range("2022-01-01", periods=n, freq="h")
@@ -582,21 +521,3 @@ def test_multisite_incomplete_row_and_jepa_scm_validation():
     assert abs(float(dec.regional_component.loc[ix[1], "0"])) > 5.0
     assert np.isnan(dec.local_component.loc[ix[1], "1"])
     assert abs(float(ms.regional_what_if("0").loc[ix[1], "difference"])) > 5.0
-
-    # J1: impossible min_similarity raises instead of silently picking an unselected donor
-    with pytest.raises(ValueError, match="min_similarity"):
-        jepa_scm(
-            panel.assign(x=np.tile(rng.uniform(-1, 1, n), 4)),
-            met_cols=["x"],
-            treated_unit="0",
-            cutoff_date=ix[180],
-            min_similarity=1.01,
-            inference="hac",
-        )
-
-    # J2: met_cols=[] works under default conformal inference
-    res_nomet = jepa_scm(
-        panel, met_cols=[], treated_unit="0", cutoff_date=ix[180], conformal_grid_points=7
-    )
-    assert np.isfinite(res_nomet.att)
-    assert np.isfinite(res_nomet.att_ci_low) and np.isfinite(res_nomet.att_ci_high)

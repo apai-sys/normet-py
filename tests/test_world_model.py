@@ -1,4 +1,4 @@
-"""Tests for normet.world_model (AC-JEPA, SeparableWorldModel, and benchmark harness)."""
+"""Tests for normet.world_model (SeparableWorldModel and benchmark harness)."""
 
 from __future__ import annotations
 
@@ -12,92 +12,15 @@ import pytest
 import normet as nm
 from normet.eval.benchmarks import evaluate_benchmark, make_synthetic_benchmark
 from normet.world_model import (
-    LatentJEPA,
     SeparableWorldModel,
     WorldModelConfig,
     benchmark_interaction_sweep,
     benchmark_world_models,
-    detect_jepa_events,
-    jepa_select_donors,
 )
 
 
-def test_jepa_anomaly_detection_ignores_weather_and_catches_emission_burst() -> None:
-    """AC-JEPA stays quiet under extreme meteorological stagnation and flags true emission bursts."""
-    rng = np.random.default_rng(101)
-    n_train = 24 * 35
-    n_test = 24 * 25
-    n_tot = n_train + n_test
-    idx = pd.date_range("2024-01-01", periods=n_tot, freq="h")
-    t_h = np.arange(n_tot, dtype=float)
-
-    ws = np.clip(
-        4.0 + 1.2 * np.sin(2.0 * np.pi * t_h / 24.0) + rng.normal(0.0, 0.5, n_tot), 0.4, 14.0
-    )
-    blh = np.clip(
-        500.0 + 250.0 * np.sin(2.0 * np.pi * (t_h - 6.0) / 24.0) + rng.normal(0.0, 35.0, n_tot),
-        90.0,
-        1800.0,
-    )
-    t2m = 12.0 + 5.0 * np.sin(2.0 * np.pi * t_h / (24.0 * 30.0)) + rng.normal(0.0, 1.0, n_tot)
-
-    # Meteorological stagnation window in test split (predictable weather spike, zero emission anomaly)
-    ws[n_train + 72 : n_train + 108] = 1.4
-    blh[n_train + 72 : n_train + 108] = 180.0
-
-    met_effect = 22.0 * np.exp(-ws / 2.8) + 10.0 * (300.0 / blh) - 0.15 * t2m
-    emi = 30.0 + 5.0 * np.sin(2.0 * np.pi * (t_h - 6.0) / 24.0)
-    # True unmodeled emission burst later in test split under ordinary weather
-    burst_sl = slice(n_train + 260, n_train + 310)
-    emi_obs = emi.copy()
-    emi_obs[burst_sl] += 38.0
-
-    y = np.maximum(1.0, emi_obs + met_effect + rng.normal(0.0, 0.6, n_tot))
-    df = pd.DataFrame({"value": y, "ws": ws, "blh": blh, "t2m": t2m}, index=idx)
-
-    df_train = df.iloc[:n_train]
-    df_test = df.iloc[n_train:]
-
-    jepa = LatentJEPA(patch_length=6, stride=6, latent_dim=6, met_degree=2, seed=7).fit(
-        df_train, target_cols="value", met_cols=["ws", "blh", "t2m"]
-    )
-    scores = jepa.anomaly_scores(df_test)
-    assert len(scores) == n_test
-    assert np.all(np.isfinite(scores))
-
-    met_spike_score = float(scores.iloc[72:108].mean())
-    burst_score = float(scores.iloc[260:310].mean())
-    assert burst_score > 3.5
-    assert burst_score > 2.0 * max(met_spike_score, 0.5)
-
-    events = detect_jepa_events(
-        df_test,
-        target_cols="value",
-        met_cols=["ws", "blh", "t2m"],
-        jepa=jepa,
-        threshold=3.0,
-        min_length=6,
-    )
-    assert not events.empty
-    assert any(row["start"] <= idx[n_train + 290] <= row["end"] for _, row in events.iterrows())
-
-    # Also verify external ChronosEmbedder-compatible duck-typed `.embed_patches` encoder
-    class _StubPatchEncoder:
-        def embed_patches(self, series: np.ndarray, context_length: int = 2048) -> np.ndarray:
-            arr = np.asarray(series, dtype=float)[-context_length:]
-            n_p = max(8, len(arr) // 12)
-            chunks = np.array_split(arr, n_p)
-            return np.stack([[np.mean(c), np.std(c), c[-1] - c[0]] for c in chunks], axis=0)
-
-    jepa_ext = LatentJEPA(latent_dim=3, encoder=_StubPatchEncoder(), seed=7).fit(
-        df_train, target_cols="value", met_cols=["ws", "blh", "t2m"]
-    )
-    ext_scores = jepa_ext.anomaly_scores(df_test)
-    assert float(ext_scores.iloc[260:310].mean()) > float(ext_scores.iloc[72:108].mean())
-
-
-def test_jepa_select_donors_beats_raw_under_weather_confounding() -> None:
-    """JEPA donor matching ranks emission-matched twin above weather-confounded decoy."""
+def test_select_donors_beats_raw_under_weather_confounding() -> None:
+    """Removing weather ranks the emission twin above a decoy that shares the weather."""
     rng = np.random.default_rng(202)
     n_pre = 24 * 30
     n_post = 24 * 10
@@ -145,7 +68,7 @@ def test_jepa_select_donors_beats_raw_under_weather_confounding() -> None:
         ignore_index=True,
     )
 
-    ranked = jepa_select_donors(
+    ranked = nm.select_donors(
         panel,
         date_col="date",
         unit_col="ID",
@@ -153,12 +76,11 @@ def test_jepa_select_donors_beats_raw_under_weather_confounding() -> None:
         met_cols=["ws"],
         treated_unit="Treated",
         cutoff_date=cutoff,
-        patch_length=6,
-        stride=6,
         top_k=2,
-        return_weights=True,
     )
     assert ranked.iloc[0]["unit"] == "TrueDonor"
+    raw = nm.select_donors(panel, treated_unit="Treated", cutoff_date=cutoff)
+    np.testing.assert_allclose(raw["similarity"], raw["raw_similarity"])
     true_row = ranked.loc[ranked["unit"] == "TrueDonor"].iloc[0]
     decoy_row = ranked.loc[ranked["unit"] == "DecoyDonor"].iloc[0]
     assert true_row["similarity"] > decoy_row["similarity"]
@@ -449,62 +371,6 @@ def test_rollout_bootstrap_uq_operating_window_and_persistence(tmp_path) -> None
     )
 
 
-def test_jepa_scm_recovers_policy_effect_under_weather_confounding() -> None:
-    """jepa_scm selects true donors under local weather mismatch and recovers ATT accurately."""
-    rng = np.random.default_rng(55)
-    n_pre = 24 * 35
-    n_post = 24 * 12
-    n = n_pre + n_post
-    idx = pd.date_range("2024-05-01", periods=n, freq="h")
-    t_h = np.arange(n, dtype=float)
-    cutoff = idx[n_pre]
-
-    e_shared = (
-        40.0
-        + 10.0 * np.sin(2.0 * np.pi * t_h / (24.0 * 7.0))
-        + 4.0 * np.sin(2.0 * np.pi * t_h / 24.0)
-    )
-    e_decoy = 40.0 - 11.0 * np.sin(2.0 * np.pi * t_h / (24.0 * 7.0))
-
-    w_tr = np.clip(
-        4.0 + 2.0 * np.sin(2.0 * np.pi * t_h / 60.0) + rng.normal(0.0, 0.3, n), 0.6, 12.0
-    )
-    w_don = np.clip(
-        4.0 - 2.0 * np.sin(2.0 * np.pi * t_h / 60.0) + rng.normal(0.0, 0.3, n), 0.6, 12.0
-    )
-    w_dec = w_tr + rng.normal(0.0, 0.1, n)
-
-    y_tr = np.maximum(1.0, e_shared + 26.0 * np.exp(-w_tr / 2.4) + rng.normal(0.0, 0.4, n))
-    y_don = np.maximum(1.0, e_shared + 26.0 * np.exp(-w_don / 2.4) + rng.normal(0.0, 0.4, n))
-    y_dec = np.maximum(1.0, e_decoy + 26.0 * np.exp(-w_dec / 2.4) + rng.normal(0.0, 0.4, n))
-
-    # Policy reduces treated emissions by -12.0 post-cutoff
-    y_tr[n_pre:] = np.maximum(1.0, y_tr[n_pre:] - 12.0)
-
-    panel = pd.concat(
-        [
-            pd.DataFrame({"date": idx, "ID": "Treated", "value": y_tr, "ws": w_tr}),
-            pd.DataFrame({"date": idx, "ID": "TrueDonor", "value": y_don, "ws": w_don}),
-            pd.DataFrame({"date": idx, "ID": "DecoyDonor", "value": y_dec, "ws": w_dec}),
-        ],
-        ignore_index=True,
-    )
-    res = nm.jepa_scm(
-        panel,
-        met_cols=["ws"],
-        treated_unit="Treated",
-        cutoff_date=cutoff,
-        met_head="gam",
-        patch_length=6,
-        top_k=1,
-    )
-    assert isinstance(res, nm.JEPASCMResult)
-    assert res.donor_table.iloc[0]["unit"] == "TrueDonor"
-    assert res.pre_rmspe < 2.0
-    assert -14.5 < res.att < -9.5
-    assert np.isfinite(res.att_hac_se)
-
-
 def test_multisite_world_model_separates_regional_plume_from_local_spike() -> None:
     """MultisiteWorldModel filters shared regional transport and flags only the local emitter spike."""
     rng = np.random.default_rng(88)
@@ -559,10 +425,9 @@ def test_world_model_diagnostic_plots_smoke() -> None:
     )
     fig2, _ = nm.plot_rollout(roll)
 
-    jepa = LatentJEPA(patch_length=6, stride=6, seed=11).fit(bm.df, bm.target, bm.met_covariates)
-    sc = jepa.anomaly_scores(bm.df)
-    ev = detect_jepa_events(bm.df, bm.target, bm.met_covariates, jepa=jepa, threshold=2.5)
-    fig3, _ = nm.plot_jepa_anomalies(bm.df, sc, value_col=bm.target, events=ev)
+    sc = nm.anomaly_scores(bm.df, value_col=bm.target)
+    ev = nm.detect_events(bm.df, value_col=bm.target, k=2.5)
+    fig3, _ = nm.plot_anomaly_scores(bm.df, sc, value_col=bm.target, events=ev)
     for fig in (fig1, fig2, fig3):
         plt.close(fig)
 
@@ -639,122 +504,3 @@ def test_separable_world_model_calendar_basis_pinned_across_window_spans(tmp_pat
     assert len(legacy_norm.df) == len(ep)
     legacy_roll = legacy.counterfactual_rollout(ep, start=idx[24 * 40], end=idx[24 * 45 - 1])
     assert len(legacy_roll.counterfactual) == len(ep)
-
-
-def test_jepa_scm_survives_pre_and_full_crossing_calendar_thresholds() -> None:
-    """F2: jepa_scm handles pre-cutoff (<90d) and full record (>=180d) crossing calendar buckets."""
-    rng = np.random.default_rng(5)
-    n_pre, n_post = 24 * 40, 24 * 150  # 40d pre (7 cal cols) vs 190d full (12 cal cols)
-    n = n_pre + n_post
-    idx = pd.date_range("2024-01-01", periods=n, freq="h")
-    t_h = np.arange(n, dtype=float)
-    cutoff = idx[n_pre]
-
-    e = (
-        40.0
-        + 10.0 * np.sin(2.0 * np.pi * t_h / (24.0 * 7.0))
-        + 4.0 * np.sin(2.0 * np.pi * t_h / 24.0)
-    )
-    w_tr = np.clip(
-        4.0 + 2.0 * np.sin(2.0 * np.pi * t_h / 60.0) + rng.normal(0.0, 0.3, n), 0.6, 12.0
-    )
-    w_don = np.clip(
-        4.0 - 2.0 * np.sin(2.0 * np.pi * t_h / 60.0) + rng.normal(0.0, 0.3, n), 0.6, 12.0
-    )
-    y_tr = np.maximum(1.0, e + 26.0 * np.exp(-w_tr / 2.4) + rng.normal(0.0, 0.4, n))
-    y_don = np.maximum(1.0, e + 26.0 * np.exp(-w_don / 2.4) + rng.normal(0.0, 0.4, n))
-    y_tr[n_pre:] = np.maximum(1.0, y_tr[n_pre:] - 12.0)
-
-    panel = pd.concat(
-        [
-            pd.DataFrame({"date": idx, "ID": "Treated", "value": y_tr, "ws": w_tr}),
-            pd.DataFrame({"date": idx, "ID": "Donor", "value": y_don, "ws": w_don}),
-        ],
-        ignore_index=True,
-    )
-    res = nm.jepa_scm(panel, met_cols=["ws"], treated_unit="Treated", cutoff_date=cutoff, top_k=1)
-    assert res.pre_rmspe < 1.5
-    assert -13.5 < res.att < -10.5
-
-
-def test_jepa_anomaly_scores_cover_tail_remainder_when_not_stride_multiple() -> None:
-    """F3: AC-JEPA detects a burst in the final (n - L) % stride timestamps and pins calendar basis."""
-    rng = np.random.default_rng(101)
-    n_train = 24 * 35
-    n_tail = 245  # (245 - 6) % 6 == 5 != 0 -> last rows sit past stride grid
-    n_tot = n_train + n_tail
-    idx = pd.date_range("2024-01-01", periods=n_tot, freq="h")
-    t_h = np.arange(n_tot, dtype=float)
-    ws = np.clip(
-        4.0 + 1.2 * np.sin(2.0 * np.pi * t_h / 24.0) + rng.normal(0.0, 0.5, n_tot), 0.4, 14.0
-    )
-    blh = np.clip(
-        500.0 + 250.0 * np.sin(2.0 * np.pi * (t_h - 6.0) / 24.0) + rng.normal(0.0, 35.0, n_tot),
-        90.0,
-        1800.0,
-    )
-    y = np.maximum(
-        1.0,
-        30.0
-        + 5.0 * np.sin(2.0 * np.pi * (t_h - 6.0) / 24.0)
-        + 22.0 * np.exp(-ws / 2.8)
-        + 10.0 * (300.0 / blh)
-        + rng.normal(0.0, 0.6, n_tot),
-    )
-    df = pd.DataFrame({"value": y, "ws": ws, "blh": blh}, index=idx)
-
-    jepa = LatentJEPA(patch_length=6, stride=6, latent_dim=6, met_degree=2, seed=7).fit(
-        df.iloc[:n_train], "value", ["ws", "blh"]
-    )
-    frame = df.iloc[n_train:]
-    base_tail = jepa.anomaly_scores(frame).iloc[-4:]
-
-    burst = frame.copy()
-    burst.iloc[-4:, burst.columns.get_loc("value")] += 45.0
-    burst_scores = jepa.anomaly_scores(burst)
-    assert float(burst_scores.iloc[-4:].min()) > max(10.0, float(base_tail.max()) * 2.0)
-
-    events = detect_jepa_events(
-        burst, "value", ["ws", "blh"], jepa=jepa, threshold=3.0, min_length=4
-    )
-    assert not events.empty
-    assert events.iloc[0]["end"] == frame.index[-1]
-
-
-def test_jepa_scm_result_feeds_the_scm_dashboard() -> None:
-    """The latent SCM's output is shaped like every other backend's.
-
-    The SCM Studio hands whatever a backend returns straight to `scm_diagnostics`
-    and `scm_dashboard`; a latent estimator whose frames differed in column or
-    index would fail there, not here, which is why this is pinned.
-    """
-    from normet.causal import scm_diagnostics
-    from normet.world_model import jepa_scm
-
-    rng = np.random.default_rng(2)
-    n = 24 * 70
-    idx = pd.date_range("2023-01-01", periods=n, freq="h")
-    t = np.arange(n, dtype=float)
-    ws = np.clip(3 + np.sin(2 * np.pi * t / 24) + rng.normal(0, 0.4, n), 0.3, 11.0)
-    blh = np.clip(600 + 200 * np.sin(2 * np.pi * (t - 6) / 24) + rng.normal(0, 30, n), 100, 1700)
-    dilution = 25 * np.exp(-ws / 3)
-    rows = []
-    for i, site in enumerate(["A", "B", "C", "D"]):
-        y = np.maximum(1.0, 20 + 3 * i + 0.6 * dilution + rng.normal(0, 0.6, n))
-        if site == "A":
-            y[-24 * 20 :] *= 0.72
-        rows.append(pd.DataFrame({"date": idx, "ID": site, "value": y, "ws": ws, "blh": blh}))
-    panel = pd.concat(rows, ignore_index=True)
-    cutoff = idx[-24 * 20]
-
-    res = jepa_scm(panel, met_cols=["ws", "blh"], treated_unit="A", cutoff_date=cutoff)
-    payload = {
-        "synthetic": res.synthetic,
-        "weights": res.weights,
-        "att": res.att,
-        "att_se_total": res.att_hac_se,
-    }
-    diag = scm_diagnostics(payload, cutoff_date=cutoff)
-    assert {"pre_n", "pre_rmse", "att", "post_n"} <= set(diag)
-    assert set(res.synthetic.columns) >= {"observed", "synthetic"}
-    assert isinstance(res.synthetic.index, pd.DatetimeIndex)

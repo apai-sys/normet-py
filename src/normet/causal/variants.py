@@ -1,9 +1,8 @@
 # src/normet/causal/variants.py
-"""Alternative synthetic-control estimators: Abadie SCM, DiD, MC-NNM, and Robust SCM."""
+"""Alternative synthetic-control estimators: DiD, MC-NNM, and Robust SCM."""
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Sequence
 from typing import Any
 
@@ -17,12 +16,11 @@ from ._common import (
     _holdout_blocks,
     _parse_and_pivot,
     pivot_panel,
-    solve_simplex_weights,
 )
 
 log = get_logger(__name__)
 
-__all__ = ["scm_abadie", "did_baseline", "scm_mcnnm", "scm_robust"]
+__all__ = ["did_baseline", "scm_mcnnm", "scm_robust"]
 
 
 def _pivot_panel(
@@ -42,71 +40,6 @@ def _pivot_panel(
         treated_unit=treated_unit,
         donors=donors,
     )
-
-
-def scm_abadie(
-    df: pd.DataFrame,
-    date_col: str = "date",
-    unit_col: str = "code",
-    outcome_col: str = "poll",
-    treated_unit: str | None = None,
-    cutoff_date: str | None = None,
-    donors: list[str] | None = None,
-    allow_negative_weights: bool = False,
-    *,
-    demean: bool = False,
-    l2_penalty: float = 0.0,
-    l1_penalty: float = 0.0,
-    sum_to_one: bool = True,
-) -> dict[str, Any]:
-    """Classic / Demeaned / Elastic-Net Abadie SCM returning ``synthetic``, ``weights``, and ``intercept``.
-
-    .. deprecated:: 0.4
-        Classical simplex SCM is the ``ridge_lambda=np.inf, demean=False`` boundary case
-        of :func:`normet.causal.scm_ascm` (``scm_backend="ascm"``).
-    """
-    warnings.warn(
-        "scm_abadie() (scm_backend='abadie') is deprecated and will be removed in 1.0.0; "
-        "classical simplex SCM is the "
-        "exact ridge_lambda=np.inf, demean=False limit of scm_ascm() (scm_backend='ascm').",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    _, panel, donors, cutoff_ts = _parse_and_pivot(
-        df, date_col, unit_col, outcome_col, treated_unit, cutoff_date, donors
-    )
-    assert treated_unit is not None
-
-    pre = panel[panel.index < cutoff_ts][donors + [treated_unit]].dropna(how="any")
-    if pre.shape[0] < 2:
-        raise ValueError("Not enough complete pre-treatment rows.")
-
-    X_pre, y_pre = pre[donors].to_numpy(dtype=float), pre[treated_unit].to_numpy(dtype=float)
-    if demean:
-        y_mu, X_mu = float(np.mean(y_pre)), np.mean(X_pre, axis=0)
-        X_fit, y_fit = X_pre - X_mu[None, :], y_pre - y_mu
-    else:
-        y_mu, X_mu, X_fit, y_fit = 0.0, np.zeros(len(donors), dtype=float), X_pre, y_pre
-
-    w = solve_simplex_weights(
-        X_fit,
-        y_fit,
-        allow_negative=allow_negative_weights,
-        l2_penalty=l2_penalty,
-        l1_penalty=l1_penalty,
-        sum_to_one=sum_to_one,
-    )
-    intercept = float(y_mu - np.dot(X_mu, w)) if demean else 0.0
-    out = _build_synthetic_df(
-        panel.index,
-        panel[treated_unit].to_numpy(dtype=float),
-        intercept + panel[donors].to_numpy(dtype=float) @ w,
-    )
-    return {
-        "synthetic": out,
-        "weights": pd.Series(w, index=donors, name="weight"),
-        "intercept": intercept,
-    }
 
 
 def did_baseline(

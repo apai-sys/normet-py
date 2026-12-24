@@ -25,10 +25,10 @@ properties decide most cases:
 - **The context carries the weather effect.** A zero-shot model learns how
   the weather moves the target from the (target, meteorology) pairs in its
   context. `deweather` therefore redraws only the forecast block's own
-  meteorology and leaves the context as observed (`intervene="future_only"`).
+  meteorology and leaves the context as observed.
 
   Redrawing the context's meteorology as well, which was the behaviour before
-  2026-12 and survives as `"past_future"`, hides the effect. On a synthetic
+  2026-12, hides the effect. On a synthetic
   series with a known answer it left a correlation of 0.58 with the driver,
   against 0.04.
 
@@ -500,37 +500,18 @@ leakage, supply a `VintageForecastTable` via `vintage_df=` (or `--vintage-data`
 on `normet backtest`) and tag the meteorological provenance with
 `weather_source="operational_forecast"` vs `"era5_reanalysis"`.
 
-## Paired event recovery & mean-only control variates
+## Frozen policy baselines
 
-For policy evaluation and research benchmarking, `normet.foundation` provides a
-two-stage **select → lock → holdout** protocol and explicit guardrails:
-
-- **Pre-intervention freeze invariance & placebo falsification**: `ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)`
-  freezes all target history at `freeze_at`, verifiable bit-for-bit with
-  `nm.verify_pre_intervention_freeze_invariance(...)`. Pair with
-  `nm.run_pre_intervention_placebo_audit(...)` and
-  `nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode pre_intervention_frozen --freeze-at ... --placebo-audit`)
-  for rolling pre-intervention placebo falsification, Newey-West HAC / moving-block
-  bootstrap intervals (variation within the window only), placebo t and
-  finite-sample conformal policy intervals, SHA-256-provenanced
-  JSON/Markdown falsification certificates, and two-panel publication figures via
-  `nm.plot_policy_placebo_audit(...)` / `summary.plot(...)` (walkthrough on real
-  2020 London MY1 lockdown data in {doc}`case_study_my1_lockdown`).
-- **Mean-only control variates**: `nm.apply_control_variate_mean`,
-  `nm.exact_surrogate_expectation` (using Safe-Rust exact tree integration when
-  available), and `nm.estimate_control_variate_beta` reduce ICN weather-resampling
-  variance strictly for **conditional means** (`quantity="mean"`). Linear
-  control-variate shifts are explicitly forbidden on quantile curves.
-- **Locked pilot → holdout comparison**: split a series with
-  `nm.split_benchmark_pre_holdout` (or pass separate pilot benchmarks) into
-  `nm.select_experiment_config` to obtain an immutable, SHA-256-fingerprinted
-  `LockedExperimentConfig` (persisted via `.save()` / `.load()`), then evaluate
-  `icn_level`, `icn_paired`, `icn_control_variate`, `icn_residual_corrected`,
-  `tree_exact_integration`, and `dml` on identical reference pools and timestamps
-  with `nm.run_unified_icn_experiment`. Stress scenarios covering 6–72 h
-  meteorological memory, 6–336 h emission pulses, zero-intervention null controls,
-  station missingness, and non-stationary weather drift are built via
-  `nm.make_pr3_benchmark_suite`.
+`ICNDesign(task_mode="pre_intervention_frozen", freeze_at=...)` freezes all target
+history at `freeze_at`: observations after it cannot change the no-policy baseline.
+Pair it with `nm.run_pre_intervention_placebo_audit(...)` and
+`nm.frozen_policy_effect_interval(...)` (or `normet deweather --task-mode
+pre_intervention_frozen --freeze-at ... --placebo-audit`) for rolling
+pre-intervention placebo falsification, placebo t and finite-sample conformal
+intervals, Newey-West HAC / moving-block bootstrap intervals (variation within the
+window only), JSON/Markdown certificates, and two-panel figures via
+`nm.plot_policy_placebo_audit(...)` / `summary.plot(...)` (walkthrough on the 2020
+London MY1 lockdown in {doc}`case_study_my1_lockdown`).
 
 For guidance on when to choose Chronos-3 vs Safe-Rust exact tree integration,
 DML, or world models — including real 2025 UK AURN operational NWP vintage

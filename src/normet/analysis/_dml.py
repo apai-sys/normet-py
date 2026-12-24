@@ -71,7 +71,7 @@ class DMLNormaliseResult:
     log_transform: bool
     back_transform: str
     smearing_factors: list[float] = field(default_factory=list)
-    partialling: str = "robinson"
+    partialling: str = "robinson"  # "time" when the record is too short to cross-fit
     effective_cutoff_days: float | None = None
 
 
@@ -484,7 +484,6 @@ def dml_normalise(
     cutoff_days: float = 30.0,
     n_harmonics: int | None = None,
     ridge_alpha: float = 10.0,
-    partialling: str = "robinson",
     n_splits: int = 5,
     embargo: int = _CROSSFIT_DEFAULT_EMBARGO,
     paired: bool | str = "log_ratio",
@@ -531,17 +530,6 @@ def dml_normalise(
         raise ConfigError(f"`cutoff_days` must be positive, got {cutoff_days!r}.")
     if float(ridge_alpha) < 0.0:
         raise ConfigError(f"`ridge_alpha` must be non-negative, got {ridge_alpha!r}.")
-    if partialling not in ("robinson", "time"):
-        raise ConfigError(f"`partialling` must be 'robinson' or 'time', got {partialling!r}.")
-    if partialling == "time":
-        warnings.warn(
-            "partialling='time' in dml_normalise() is deprecated and will be removed in 1.0.0 because "
-            "single-pass time "
-            "regression absorbs seasonal weather confounding (violating Robinson 1988 "
-            "orthogonalization); use partialling='robinson' (the default).",
-            DeprecationWarning,
-            stacklevel=2,
-        )
 
     cov_list = list(covariates)
     tree_covs = [c for c in cov_list if c not in _DML_SLOW_TIME_COVARIATES]
@@ -565,7 +553,7 @@ def dml_normalise(
         else [c for c in tree_covs if not _is_time_feature(c)]
     )
     robinson_covs = [c for c in tree_covs if c not in _DML_ANNUAL_CALENDAR_COVARIATES]
-    if partialling == "robinson" and not robinson_covs:
+    if not robinson_covs:
         raise ConfigError("Robinson partialling needs at least one non-annual covariate.")
 
     phi_all, k_harm_used = _build_dml_basis(
@@ -617,9 +605,7 @@ def dml_normalise(
             data, ridge_alpha=ridge_alpha, pen_diag=pen_diag, seed=seed, n_jobs=n_cores_eff
         )
 
-    theta_rob = fit_robinson(np.arange(len(df_base))) if partialling == "robinson" else None
-    if theta_rob is None:
-        partialling = "time"
+    theta_rob = fit_robinson(np.arange(len(df_base)))
 
     def time_trend(phi_tr: np.ndarray, y_tr: np.ndarray) -> np.ndarray:
         if ridge_alpha == 0:
@@ -893,7 +879,7 @@ def dml_normalise(
         log_transform=bool(log_transform),
         back_transform=str(back_transform),
         smearing_factors=smearing_factors,
-        partialling=partialling,
+        partialling="time" if theta_rob is None else "robinson",
     )
 
 

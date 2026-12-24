@@ -394,12 +394,6 @@ _KNOWN: dict[str, tuple[str, str, str, str]] = {
                 "around normet.fuse_latent_blh (zero-sonde RTS Kalman BLH fusion).",
             ),
             (
-                "jepa_events_call",
-                "Events (latent)",
-                "scores, events",
-                "around normet.world_model.LatentJEPA; the scores are in-sample latent innovations, so a burst that dominates the fit is under-stated.",
-            ),
-            (
                 "icn_decompose_frame",
                 "Decompose (ICN)",
                 "decomposition, icn_summary",

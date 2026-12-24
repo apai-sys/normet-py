@@ -731,10 +731,9 @@ struct RunSettingsTests {
         let model = model()
         model.table = try numericTable(["timestamp", "NO2", "ws", "temp"])
         #expect(model.tableDateColumn == "timestamp")
-        model.eventsMethod = "jepa"
-        let events = try #require(model.eventsRequest())
-        let date = try #require(events.firstIndex(of: "--date-col"))
-        #expect(events[date + 1] == "timestamp")
+        let detected = try #require(model.lagRequest())
+        let date = try #require(detected.firstIndex(of: "--date-col"))
+        #expect(detected[date + 1] == "timestamp")
 
         // An explicit choice wins over the detected name.
         model.dateColumn = "time"
@@ -750,6 +749,7 @@ struct RunSettingsTests {
         #expect(!plain.contains("--date-col"))
 
         // A config is appended only where the CLI reads one.
+        let events = ["events", "/tmp/result.csv", "--out", "events"]
         model.configPath = " /tmp/run.yaml "
         let withConfig = model.optionsForRun(events)
         #expect(withConfig.suffix(2) == ["--config", "/tmp/run.yaml"])
@@ -1153,39 +1153,13 @@ struct RunSettingsTests {
         command = try #require(model.scmRequest())
         #expect(command.contains("--model-path") && command.contains("/tmp/adapted"))
 
-        // The JEPA backend has no default meteorology: the covariates flag
-        // carries the columns for the fit, and the checks send them as
-        // met_cols until the field names at least one.
-        model.scmBackend = "jepa"
+        // The deweathered checks refit with the covariates the fit used.
+        model.scmBackend = "deweathered"
         model.scmCovariates = "ws, temp"
-        command = try #require(model.scmRequest())
-        #expect(command.contains("--covariates") && command.contains("ws, temp"))
-        let jepa = try #require(model.scmPlaceboParams())
-        #expect(jepa["backend"] == .string("jepa"))
-        #expect(jepa["met_cols"] == .array([.string("ws"), .string("temp")]))
-        model.scmCovariates = ""
-        #expect(model.scmPlaceboParams() == nil)
-
-        // mlscm's AutoML dials reach the job and its refits. A zero budget
-        // sends nothing, so an unconfigured fit keeps the engine's defaults;
-        // the FLAML budget rides as the model config, while LightGBM takes
-        // its own config keys and gets only the backend switch.
-        model.scmBackend = "mlscm"
-        command = try #require(model.scmRequest())
-        #expect(!command.contains("--ml-backend") && !command.contains("--model-config"))
-        model.scmMLBackend = "lightgbm"
-        model.scmMLBudget = 80
-        command = try #require(model.scmRequest())
-        let mlBackend = try #require(command.firstIndex(of: "--ml-backend"))
-        #expect(command[mlBackend + 1] == "lightgbm")
-        #expect(!command.contains("--model-config"))
-        model.scmMLBackend = "flaml"
-        command = try #require(model.scmRequest())
-        let config = try #require(command.firstIndex(of: "--model-config"))
-        #expect(command[config + 1].contains("\"max_iter\": 80"))
-        let ml = try #require(model.scmPlaceboParams())
-        #expect(ml["ml_backend"] == .string("flaml"))
-        #expect(ml["ml_budget"] == .int(80))
+        let checks = try #require(model.scmPlaceboParams())
+        #expect(checks["met_cols"] == .array([.string("ws"), .string("temp")]))
+        model.scmBackend = "ascm"
+        #expect(try #require(model.scmPlaceboParams())["met_cols"] == nil)
 
         // The Bayesian fit's draws ride on its own backend; the default
         // 1000 sends nothing. Its refit checks stay off — each one would
@@ -1666,7 +1640,7 @@ struct RunSettingsTests {
         let conformal = try #require(model.scmConformalParams())
         #expect(conformal["path"] == .string("/tmp/scm_fit.csv"))
         #expect(conformal["cutoff"] == .string("2023-04-01"))
-        #expect(conformal["n_perm"] == .int(1000))
+        #expect(conformal["n_perm"] == nil)
         #expect(conformal["refit"] == nil)
 
         // The refitting variant reads the panel and the shared schema and
@@ -1747,17 +1721,18 @@ struct RunSettingsTests {
         model.treatedUnit = "A"
         model.cutoff = "2023-04-01"
 
-        // The embedding ranking reads the panel alone; switching to the JEPA
-        // latent dynamics makes the meteorological columns a precondition.
+        // Correlation is the default; naming the weather columns removes their
+        // effect first. The embedding ranking reads the panel alone.
+        let raw = try #require(model.scmSimilarityParams())
+        #expect(raw["method"] == .string("correlation"))
+        #expect(raw["met_cols"] == nil)
+        model.scmCovariates = "t2m, blh"
+        let deweathered = try #require(model.scmSimilarityParams())
+        #expect(deweathered["met_cols"] == .array([.string("t2m"), .string("blh")]))
+        model.scmSimilarityMethod = "embedding"
         let embedding = try #require(model.scmSimilarityParams())
         #expect(embedding["method"] == .string("embedding"))
         #expect(embedding["met_cols"] == nil)
-        model.scmSimilarityMethod = "jepa"
-        #expect(model.scmSimilarityParams() == nil)
-        model.scmCovariates = "t2m, blh"
-        let jepa = try #require(model.scmSimilarityParams())
-        #expect(jepa["method"] == .string("jepa"))
-        #expect(jepa["met_cols"] == .array([.string("t2m"), .string("blh")]))
 
         // The donut refits need the coordinates and a classic engine; the
         // radii line takes the CLI's comma-separated kilometres.
@@ -2163,26 +2138,6 @@ struct RunSettingsTests {
         #expect(command[context + 1] == "512")
         let prediction = try #require(command.firstIndex(of: "--prediction-length"))
         #expect(command[prediction + 1] == "24")
-
-        // JEPA reads the working table against the ticked meteorology: its
-        // command exists only once a table, a target and covariates are set.
-        model.eventsMethod = "jepa"
-        model.normalisedPath = nil
-        model.tablePath = nil
-        #expect(model.eventsRequest() == nil)
-        model.tablePath = "/data/table.csv"
-        model.target = ""
-        #expect(model.eventsRequest() == nil)
-        model.target = "pm25"
-        model.covariates = []
-        #expect(model.eventsRequest() == nil)
-        model.covariates = ["ws", "temp"]
-        command = try #require(model.eventsRequest())
-        #expect(command.prefix(2) == ["events", "/data/table.csv"])
-        #expect(command.contains("--value-col") && command.contains("pm25"))
-        let covariates = try #require(command.firstIndex(of: "--covariates"))
-        #expect(command[covariates + 1] == "temp,ws")
-        #expect(!command.contains("--direction"))
         #expect(command.contains("--seed"))
     }
 
@@ -2631,7 +2586,7 @@ struct RunSettingsTests {
             model.availableFigureKinds
                 == [
                     "scm", "scm-event-study", "scm-placebo", "scm-uncertainty",
-                    "jepa-anomalies", "polar", "roses", "series",
+                    "anomalies", "polar", "roses", "series",
                 ])
 
         // The three causal figures mark the intervention: no cutoff, no
@@ -2660,7 +2615,7 @@ struct RunSettingsTests {
 
         // The strip is scored on the record on screen, against the target
         // the events run used; its score file and episodes are the gate.
-        model.figureKind = "jepa-anomalies"
+        model.figureKind = "anomalies"
         #expect(model.canFigure)
         request = try #require(model.figureRequest())
         #expect(request[1] == model.tablePath)

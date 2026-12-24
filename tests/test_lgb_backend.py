@@ -141,15 +141,6 @@ class TestTrainLgbValidation:
         with pytest.raises(ValueError, match="Columns not found"):
             train_lgb(sample_df, covariates=["nonexistent"])
 
-    def test_deprecated_variables(self, sample_df: pd.DataFrame) -> None:
-        exc = ImportError("mock no lightgbm")
-        with (
-            patch("normet.backends.lgb_backend._import_lightgbm", side_effect=exc),
-            pytest.warns(DeprecationWarning, match="`variables` is deprecated"),
-            pytest.raises(ImportError),
-        ):
-            train_lgb(sample_df, variables=["x1"])
-
 
 # ---------------------------------------------------------------------------
 # train_lgb — integration (needs lightgbm installed)
@@ -303,24 +294,6 @@ class TestLgbBackendWrapper:
         assert hasattr(be, "train")
         assert hasattr(be, "save")
         assert hasattr(be, "load")
-
-    @needs_lgb
-    def test_train_with_variables_deprecated(self, sample_df: pd.DataFrame) -> None:
-        be = _LgbBackend()
-        with pytest.warns(DeprecationWarning, match="variables"):
-            model = be.train(
-                sample_df,
-                target="value",
-                variables=["x1", "x2"],
-                model_config={
-                    "n_trials": 1,
-                    "cv_folds": 2,
-                    "nrounds": 5,
-                    "early_stopping_rounds": 0,
-                },
-                seed=42,
-            )
-        assert isinstance(model, LgbModel)
 
     def test_save_delegates(self, stub_booster: _StubBooster, tmp_path) -> None:
         be = _LgbBackend()

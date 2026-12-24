@@ -1,4 +1,4 @@
-"""Tests for first-principles fixes: W fallback, JEPA alignment, missing exposure."""
+"""Tests for first-principles fixes: W fallback, missing exposure."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pandas as pd
 import pytest
 
 from normet.causal.deweathered import transport_adjusted_scm
-from normet.world_model.jepa import jepa_select_donors
 from normet.world_model.latent_wm import SeparableWorldModel
 
 
@@ -81,61 +80,6 @@ def test_separable_world_model_ill_conditioned_mixing_matrix_fallback(
 
     # W should be fallback identity
     np.testing.assert_array_equal(model._W, np.eye(2))
-
-
-def test_jepa_select_donors_calendar_alignment_fallback() -> None:
-    rng = np.random.default_rng(202)
-    dates_t = pd.date_range("2024-03-01", periods=100, freq="h")
-    # donor D1 overlaps exactly
-    dates_d1 = pd.date_range("2024-03-01", periods=100, freq="h")
-    # donor D2 has no overlap
-    dates_d2 = pd.date_range("2023-03-01", periods=100, freq="h")
-
-    panel = pd.concat(
-        [
-            pd.DataFrame(
-                {
-                    "date": dates_t,
-                    "ID": "T",
-                    "y": rng.normal(30, 5, 100),
-                    "ws": rng.normal(3, 1, 100),
-                }
-            ),
-            pd.DataFrame(
-                {
-                    "date": dates_d1,
-                    "ID": "D1",
-                    "y": rng.normal(30, 5, 100),
-                    "ws": rng.normal(3, 1, 100),
-                }
-            ),
-            pd.DataFrame(
-                {
-                    "date": dates_d2,
-                    "ID": "D2",
-                    "y": rng.normal(30, 5, 100),
-                    "ws": rng.normal(3, 1, 100),
-                }
-            ),
-        ],
-        ignore_index=True,
-    )
-
-    ranked = jepa_select_donors(
-        panel,
-        date_col="date",
-        unit_col="ID",
-        outcome_col="y",
-        met_cols=["ws"],
-        treated_unit="T",
-        cutoff_date="2024-03-04",
-        patch_length=6,
-        stride=6,
-        return_weights=True,
-    )
-    assert len(ranked) == 2
-    assert set(ranked["unit"]) == {"D1", "D2"}
-    assert float(ranked["weight"].sum()) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_calibration_single_long_block_falls_back_to_constant() -> None:

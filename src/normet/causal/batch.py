@@ -43,9 +43,8 @@ def scm_all(
     units = sorted(pd.unique(df[unit_col]))
     is_chronos, run_kw = _resolve_chronos_scm_kwargs(scm_backend, kwargs)
     log.info(
-        "scm_all: scm_backend=%s | ml_backend=%s | cutoff=%s | units=%d | n_cores=%d",
+        "scm_all: scm_backend=%s | cutoff=%s | units=%d | n_cores=%d",
         scm_backend,
-        kwargs.get("backend") if scm_backend == "mlscm" else None,
         cutoff_date,
         len(units),
         resolve_workers(n_cores),

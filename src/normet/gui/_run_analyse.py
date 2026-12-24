@@ -442,32 +442,6 @@ def diurnal_eiv_audit_call(
     )
 
 
-def jepa_events_call(
-    frame: pd.DataFrame,
-    target: str,
-    met_cols: Sequence[str],
-    *,
-    k: float = 3.0,
-    min_length: int = 1,
-    seed: int = 7_654_321,
-) -> tuple[pd.Series, pd.DataFrame]:
-    from normet.world_model import LatentJEPA, detect_jepa_events
-
-    work = frame.copy()
-    if "date" in work.columns:
-        work = work.set_index(pd.to_datetime(work.pop("date")))
-    work = work[[target, *[c for c in met_cols if c in work.columns]]].dropna()
-    if len(work) < 30:
-        raise ValueError("the record is too short for the latent model: 30 rows at least")
-    model = LatentJEPA(seed=seed)
-    model.fit(work, [target], list(met_cols))
-    scores = model.anomaly_scores(work)
-    scores.name = "score"
-    return scores, detect_jepa_events(
-        work, [target], list(met_cols), threshold=float(k), min_length=int(min_length), jepa=model
-    )
-
-
 def _event_stamp(value: Any, fmt: str) -> str:
     try:
         return pd.Timestamp(value).strftime(fmt)
@@ -1444,26 +1418,6 @@ class AnalyseRunMixin(QMainWindow):
         )
         k, min_len = self.events_k.value(), self.events_min_len.value()
         self._events_spec = (method, k, min_len, name)
-        if method == "jepa":
-            if not (met_cols := self._met_features()):
-                self.notify(
-                    "The latent (JEPA) method needs the meteorological covariates: tick them on the Model page and train once.",
-                    key="jepa-needs-covariates",
-                )
-                return
-            self.runner.submit(
-                "events (jepa)",
-                jepa_events_call,
-                self._events_done,
-                self._show_error,
-                self.df_prep,
-                self.target_combo.currentText(),
-                met_cols,
-                k=k,
-                min_length=min_len,
-                seed=self.seed_spin.value(),
-            )
-            return
         self.runner.submit(
             f"events ({method})",
             events_call,

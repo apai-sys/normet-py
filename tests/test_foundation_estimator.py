@@ -631,21 +631,6 @@ def test_deweather_keeps_the_context_meteorology_paired_with_the_target():
         np.testing.assert_array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
         assert not np.array_equal(future["ws"].to_numpy(), df.loc[future.index, "ws"].to_numpy())
 
-    est, stub = _recording_estimator()
-    est.deweather(
-        df,
-        "value",
-        met_features=["ws"],
-        n_samples=3,
-        random_state=0,
-        head="nan",
-        intervene="past_future",
-    )
-    assert any(
-        not np.array_equal(past["ws"].to_numpy(), df.loc[past.index, "ws"].to_numpy())
-        for _, past, _ in stub.calls
-    )
-
 
 def test_deweather_backcasts_the_head_instead_of_copying_it():
     df = _met_frame()
@@ -764,7 +749,7 @@ def test_deweather_min_context_projects_the_early_rows_forwards():
 def test_deweather_rejects_unknown_options():
     df = _met_frame()
     est, _ = _recording_estimator()
-    for kw in ({"intervene": "past"}, {"head": "copy"}, {"point_estimate": "mode"}):
+    for kw in ({"head": "copy"}, {"point_estimate": "mode"}):
         with pytest.raises(ValueError):
             est.deweather(df, "value", met_features=["ws"], n_samples=2, **kw)
 

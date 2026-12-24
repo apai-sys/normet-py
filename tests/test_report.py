@@ -39,9 +39,9 @@ def test_generate_html_minimal(tmp_path):
 
 
 def test_generate_html_for_scm(scm_panel, tmp_path):
-    from normet.causal.scm import scm
+    from normet.causal.ascm import scm_ascm
 
-    res = scm(
+    res = scm_ascm(
         df=scm_panel,
         date_col="date",
         unit_col="ID",
@@ -54,7 +54,7 @@ def test_generate_html_for_scm(scm_panel, tmp_path):
         result=res["synthetic"],
         kind="scm",
         seed=42,
-        config={"cutoff_date": "2023-05-01", "scm_backend": "scm"},
+        config={"cutoff_date": "2023-05-01", "scm_backend": "ascm"},
     )
     out = generate_html(run, tmp_path / "scm_report.html", title="SCM toy report")
     assert out.exists()

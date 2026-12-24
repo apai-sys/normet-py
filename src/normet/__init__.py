@@ -6,9 +6,9 @@ from importlib import import_module as _import_module
 from typing import Any as _Any
 
 # Curated first-class public API surfaced in ``__all__``, ``dir(normet)``, star-imports,
-# and assistant ``api_help('')``. Secondary, experimental, low-level, and deprecated
-# symbols remain lazily accessible via ``_COMPAT_MODULES`` below without cluttering
-# the primary top-level namespace.
+# and assistant ``api_help('')``. Secondary, experimental and low-level symbols are
+# lazily accessible via ``_SECONDARY_MODULES`` below without cluttering the primary
+# top-level namespace.
 _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
     ".analysis": (
         "CrossFitNormaliseResult",
@@ -112,11 +112,10 @@ _PRIMARY_MODULES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Second-tier, subpackage-level, experimental, and deprecated symbols kept for 100%
-# backwards-compatible lazy ``normet.<name>`` resolution. Prefer importing these from
-# their canonical subpackages (``normet.causal``, ``normet.foundation``, ``normet.io``,
+# Second-tier, subpackage-level and experimental symbols, resolved lazily as
+# ``normet.<name>``. Prefer importing these from their canonical subpackages (``normet.causal``, ``normet.foundation``, ``normet.io``,
 # ``normet.viz``, ``normet.world_model``, ``normet.utils``, ``normet.eval``).
-_COMPAT_MODULES: dict[str, tuple[str, ...]] = {
+_SECONDARY_MODULES: dict[str, tuple[str, ...]] = {
     ".analysis": (
         "ConservedOxResult",
         "DieboldMarianoResult",
@@ -173,7 +172,6 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "HarmonicCounterfactual",
         "HarmonicCounterfactualResult",
         "HonestDiDResult",
-        "JEPASCMResult",
         "TransportSCMResult",
         "bayesian_scm",
         "bearing",
@@ -184,10 +182,7 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "effect_bands_time",
         "haversine",
         "honest_did_bounds",
-        "jepa_scm",
-        "jepa_select_donors",
         "loo_weight_stability",
-        "mlscm",
         "placebo_in_time",
         "plot_effect_with_bands",
         "plot_event_study",
@@ -195,49 +190,37 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "pre_trend_test",
         "prepare_panel",
         "rmspe_ratio_test",
-        "scm",
-        "scm_abadie",
         "scm_all",
         "scm_diagnostics",
         "scm_robust",
         "screen_donors",
         "spatial_summary",
     ),
-    ".core.exceptions": (
-        "CalibrationWarning",
-        "ExperimentalWarning",
-    ),
+    ".core.exceptions": ("CalibrationWarning",),
     ".eval.benchmarks": (
         "SyntheticBenchmark",
         "benchmark_interaction_diagnostics",
         "evaluate_benchmark",
-        "make_pr3_benchmark_suite",
         "make_synthetic_benchmark",
     ),
     ".foundation": (
         "AdaptiveConformalCalibrator",
         "CalibratedEstimator",
         "Chronos2Estimator",
-        "Chronos2ICLPipeline",
-        "Chronos2MultivariateICLPipeline",
         "ChronosEmbedder",
         "ChronosICLPipeline",
         "ChronosMultivariateICLPipeline",
-        "ControlVariateEstimate",
         "CounterfactualResult",
         "CovariateSensitivityCallback",
         "ICNDrawBank",
         "InsufficientContextError",
         "IrregularIndexError",
-        "LockedExperimentConfig",
         "PlaceboAuditResult",
         "PolicyEffectSummary",
         "QuantileCalibration",
         "ResolvedVintageWindow",
         "VintageForecastTable",
         "add_calendar_covariates",
-        "allocate_cv_draw_budget",
-        "apply_control_variate_mean",
         "brier_score",
         "build_icn_draw_bank",
         "build_vintage_table_from_frame",
@@ -252,10 +235,7 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "decompose_icn_uncertainty",
         "detect_chronos_events",
         "embedding_projection",
-        "estimate_control_variate_beta",
         "evaluate_aggregate_forecast",
-        "exact_surrogate_expectation",
-        "exact_trajectory_surrogate_expectation",
         "exceedance_probability",
         "fit_aggregate_conformal_calibration",
         "frozen_policy_effect_interval",
@@ -264,20 +244,13 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "normalise_in_context_multivariate",
         "plot_embedding_diagnostics",
         "resolve_device",
-        "run_control_variate_acceptance_cases",
         "run_pre_intervention_placebo_audit",
-        "run_unified_icn_experiment",
-        "select_experiment_config",
         "select_donors_by_embedding",
         "silhouette_curve",
-        "split_benchmark_pre_holdout",
         "stratified_forecast_metrics",
-        "summarize_applicability_and_failures",
         "to_indexed_frame",
         "to_normet_frame",
         "to_regular_index",
-        "verify_control_variate_unbiasedness",
-        "verify_pre_intervention_freeze_invariance",
     ),
     ".io": (
         "ALL_DIAGNOSTICS",
@@ -308,16 +281,12 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "trajectory_endpoint_weights",
         "trajectory_features",
     ),
-    ".model": (
-        "load_model_metadata",
-        "ml_predict_dask",
-    ),
+    ".model": ("load_model_metadata",),
     ".pipeline": (
         "SingleConfig",
         "UncConfig",
         "decompose_multisite",
         "embed_multisite",
-        "run_workflow",
     ),
     ".reporting.report": ("report_to_markdown",),
     ".utils": (
@@ -348,6 +317,7 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "cycle_profiles",
         "pdp_grid",
         "plot_attention_attribution",
+        "plot_anomaly_scores",
         "plot_bayesian_scm",
         "plot_footprint_inversion",
         "plot_honest_did",
@@ -362,19 +332,13 @@ _COMPAT_MODULES: dict[str, tuple[str, ...]] = {
         "wind_rose",
     ),
     ".world_model": (
-        "JEPAResult",
-        "LatentJEPA",
         "MultisiteDecompositionResult",
         "MultisiteWorldModel",
         "TrajectoryRolloutResult",
         "WorldModelNormaliseResult",
         "benchmark_interaction_sweep",
         "benchmark_world_models",
-        "detect_jepa_events",
-        "fit_latent_jepa",
         "fit_multisite_world_model",
-        "jepa_anomaly_scores",
-        "plot_jepa_anomalies",
         "plot_rollout",
         "plot_separability_landscape",
         "regional_contribution_from_inversion",
@@ -396,23 +360,22 @@ _SUBPACKAGES: tuple[str, ...] = (
     "viz",
     "world_model",
 )
-_LEGACY_SUBPACKAGES: tuple[str, ...] = ("counterfactual",)
 
 _PRIMARY_EXPORTS: dict[str, tuple[str, str | None]] = {
     "datasets": (".data.datasets", None),
     "generate_html_report": (".reporting.report", "generate_html"),
     **{sym: (mod, sym) for mod, syms in _PRIMARY_MODULES.items() for sym in syms},
 }
-_COMPAT_EXPORTS: dict[str, tuple[str, str | None]] = {
+_SECONDARY_EXPORTS: dict[str, tuple[str, str | None]] = {
     sym: (mod, sym)
-    for mod, syms in _COMPAT_MODULES.items()
+    for mod, syms in _SECONDARY_MODULES.items()
     for sym in syms
     if sym not in _PRIMARY_EXPORTS
 }
-_EXPORTS: dict[str, tuple[str, str | None]] = {**_PRIMARY_EXPORTS, **_COMPAT_EXPORTS}
+_EXPORTS: dict[str, tuple[str, str | None]] = {**_PRIMARY_EXPORTS, **_SECONDARY_EXPORTS}
 _MODULES: dict[str, tuple[str, ...]] = {
-    mod: tuple(dict.fromkeys((*_PRIMARY_MODULES.get(mod, ()), *_COMPAT_MODULES.get(mod, ()))))
-    for mod in dict.fromkeys((*_PRIMARY_MODULES, *_COMPAT_MODULES))
+    mod: tuple(dict.fromkeys((*_PRIMARY_MODULES.get(mod, ()), *_SECONDARY_MODULES.get(mod, ()))))
+    for mod in dict.fromkeys((*_PRIMARY_MODULES, *_SECONDARY_MODULES))
 }
 
 __all__ = ["__version__", *_PRIMARY_EXPORTS]
@@ -437,7 +400,7 @@ def __getattr__(name: str) -> _Any:
             val = False
         globals()["_HAS_IO"] = val
         return val
-    if name in _SUBPACKAGES or name in _LEGACY_SUBPACKAGES:
+    if name in _SUBPACKAGES:
         val = _import_module(f".{name}", __name__)
         globals()[name] = val
         return val
@@ -452,4 +415,4 @@ def __getattr__(name: str) -> _Any:
 
 
 def __dir__() -> list[str]:
-    return sorted((set(globals()) | set(__all__) | set(_SUBPACKAGES)) - set(_LEGACY_SUBPACKAGES))
+    return sorted(set(globals()) | set(__all__) | set(_SUBPACKAGES))

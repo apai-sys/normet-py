@@ -9,7 +9,7 @@
 | `mcnnm`  | Matrix Completion (Athey et al. 2021)             | Highly unbalanced panels; missing observations; staggered adoption |
 | `did`    | Difference-in-differences baseline                | Zero-DOF sanity check against parallel-trends assumption           |
 
-Two-stage atmospheric wrappers (`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `jepa`, `bayes`, `robust`) are also available through `run_scm`; legacy `scm`, `abadie`, and `mlscm` are deprecated.
+Two-stage atmospheric wrappers (`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `bayes`, `robust`) are also available through `run_scm`.
 
 ```python
 out = nm.run_scm(
@@ -160,16 +160,16 @@ The effect-path calculation does not refit donor weights.
 Coverage of a zero effect at nominal 95 %, on null panels with AR(1) noise
 (phi = 0.7), persistent common factors and 20 donors (100 panels per backend):
 
-| interval | `scm` | `ascm` | `sdid` |
-|---|---|---|---|
-| `conformal_inference` (300 panels per backend) | 0.97 | 0.96 | 0.95 |
-| `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.945 / 0.94 | 0.965 / 0.93 | 0.96 / 0.97 |
-| the same by jackknife, before: in-sample level term | 0.925 | 0.94 | 0.95 |
-| `conformal_effect_interval` on `ub["treated"]` (held-out effects) | 0.90 | 0.87 | 0.82 |
-| `conformal_effect_interval` on the fit | 0.87 | 0.86 | 0.83 |
-| the same, before (Newey-West, post period only) | 0.68 | 0.62 | 0.59 |
-| `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.95 / 0.95 | 0.97 / 0.96 |
-| the same without the out-of-sample term (`out_of_sample=False`) | 0.61 / 0.55 | 0.56 / 0.52 | 0.48 / 0.42 |
+| interval | `ascm` | `sdid` |
+|---|---|---|
+| `conformal_inference` (300 panels per backend) | 0.96 | 0.95 |
+| `uncertainty_bands` ATT (`att_low`, `att_high`), jackknife / bootstrap | 0.965 / 0.93 | 0.96 / 0.97 |
+| the same by jackknife, before: in-sample level term | 0.94 | 0.95 |
+| `conformal_effect_interval` on `ub["treated"]` (held-out effects) | 0.87 | 0.82 |
+| `conformal_effect_interval` on the fit | 0.86 | 0.83 |
+| the same, before (Newey-West, post period only) | 0.62 | 0.59 |
+| `uncertainty_bands` pointwise, jackknife / bootstrap | 0.95 / 0.95 | 0.97 / 0.96 |
+| the same without the out-of-sample term (`out_of_sample=False`) | 0.56 / 0.52 | 0.48 / 0.42 |
 
 The `uncertainty_bands` ATT rows rest on 200 panels per backend by jackknife and 100
 by bootstrap; `conformal_effect_interval` on `ub["treated"]` on 200.
@@ -178,11 +178,11 @@ On real data: the bundled NO2 panel, each non-London site in turn a placebo unit
 (cutoff 2019-04, 27 pre-cutoff and 11 post-cutoff months, true effect zero). Coverage
 and median width of the 95 % ATT interval:
 
-| interval | `scm`, deweathered (102) | `scm`, observed (78) | `ascm`, deweathered | `ascm`, observed |
-|---|---|---|---|---|
-| `uncertainty_bands`, jackknife | 0.971 / 7.1 | 0.987 / 7.7 | 0.980 / 7.0 | 0.974 / 8.8 |
-| `conformal_inference` | 0.931 / 5.9 | 0.923 / 8.3 | 0.980 / 10.8 | 0.949 / 12.5 |
-| `conformal_effect_interval` | 0.853 / 10.1 | 0.923 / 13.1 | 0.853 / 12.9 | 0.885 / 16.6 |
+| interval | `ascm`, deweathered (102) | `ascm`, observed (78) |
+|---|---|---|
+| `uncertainty_bands`, jackknife | 0.980 / 7.0 | 0.974 / 8.8 |
+| `conformal_inference` | 0.980 / 10.8 | 0.949 / 12.5 |
+| `conformal_effect_interval` | 0.853 / 12.9 | 0.885 / 16.6 |
 
 With 11 post-cutoff months the effect-path interval's post-period variance rests on
 one cosine, so it is both wide and short of its level. On a design this short,
@@ -195,40 +195,31 @@ period. An in-sample fit absorbs the persistent part of the error, the weights' 
 times the donors' drift, and the jackknife misses it where the weights are sparse.
 The held-out effects see it. The refits cost one fit per block, about
 `n_pre / n_post` of them; `pre_holdout=False` skips them. On the other backends the
-jackknife ATT interval covered 0.94 on `robust` (0.92 before), 0.967 on `abadie`
-(0.933, 60 panels) and 0.84 on `did` (0.77), whose parallel trends do not hold here.
-The pointwise bands keep the in-sample term on these backends: the refits' spread
-carries the error's profile over time, which a flat held-out term would lose (on
-`abadie`, held-out effects alone covered 0.935 pointwise, against 0.961).
+jackknife ATT interval covered 0.94 on `robust` (0.92 before) and 0.84 on `did`
+(0.77), whose parallel trends do not hold here. The pointwise bands keep the in-sample
+term on these backends: the refits' spread carries the error's profile over time, which
+a flat held-out term would lose.
 
-`mcnnm` and `mlscm` fit the treated unit's observed pre-period outcomes, so their
-in-sample residuals understate their error:
-
-| backend | pre-period RMSE (in sample) | post-period RMSE |
-|---|---|---|
-| `mcnnm` (low-rank term) | 0.71 | 1.12 |
-| `mlscm` (learner on what its linear base leaves) | 0.63 | 1.16 |
-
-For these two, `uncertainty_bands` takes the out-of-sample term from pre-period
+`mcnnm` fits the treated unit's observed pre-period outcomes, so its in-sample
+residuals understate its error: the pre-period RMSE is 0.71 in sample, the post-period
+RMSE 1.12. For it, `uncertainty_bands` takes the out-of-sample term from pre-period
 effects predicted with their own block hidden (`pre_holdout=True`). Those errors are
 out of sample as the post period's are: they hold the fit's own error at a new time
 as well as the treated unit's shock. The pointwise half-width is therefore that term
 alone; adding the refits' spread would count the fit's error twice.
 
-| pointwise bands | `mcnnm` | `mlscm` |
-|---|---|---|
-| held-out term alone (either method) | 0.97 | 0.944 |
-| refit spread plus the in-sample term (jackknife) | 0.82 | 0.926 |
+| pointwise bands | `mcnnm` |
+|---|---|
+| held-out term alone (either method) | 0.97 |
+| refit spread plus the in-sample term (jackknife) | 0.82 |
 
-`conformal_effect_interval` uses the held-out effects when the result has them. On
-`mlscm` its ATT interval covered 0.88, against 0.80 with the in-sample effects.
+`conformal_effect_interval` uses the held-out effects when the result has them.
 
 `mcnnm`'s ATT error is mostly the loadings' error carried over the post period.
 Bootstrap subsets of the donors move the loadings enough to see it, and the ATT
 interval covers 0.97. Leaving out one donor at a time does not, and the jackknife
 ATT interval covers 0.78. For `mcnnm`'s ATT, use the bootstrap or
-`conformal_inference` (0.96). `mlscm`'s learner moves a lot when one donor is
-dropped: its jackknife ATT interval covers 0.967, its bootstrap one 0.933.
+`conformal_inference` (0.96).
 
 For `sdid`, `conformal_inference` refits an intercept plus simplex unit weights
 without sdid's ridge. The ridge serves the ATT estimate, and the time weights then
@@ -254,8 +245,6 @@ On the same panels, the test at the true effect rejected at these rates (nominal
 | backend | rejection rate |
 |---|---|
 | `robust` | 0.037 |
-| `mlscm` (120 panels) | 0.05 |
-| `abadie` (400 panels) | 0.048 |
 | `did` | 0.11 |
 
 `did` assumes parallel trends, and these panels' units load differently on the

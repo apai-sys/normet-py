@@ -13,7 +13,7 @@ from ._common import (
     _build_synthetic_df,
     _parse_and_pivot,
     _permutation_pvalue,
-    solve_simplex_weights_fast,
+    solve_simplex_weights,
 )
 
 log = get_logger(__name__)
@@ -43,7 +43,7 @@ def _sdid_core(
     z_omega = float(zeta_omega) if zeta_omega is not None else float((T_post**0.25) * sigma)
     z_lam = float(zeta_lambda) if zeta_lambda is not None else float(1e-6 * sigma)
 
-    omega = solve_simplex_weights_fast(
+    omega = solve_simplex_weights(
         Y_co_pre - Y_co_pre.mean(axis=0, keepdims=True),
         y_tr_pre - float(np.mean(y_tr_pre)),
         l2_penalty=float(T_pre) * (z_omega**2),
@@ -57,7 +57,7 @@ def _sdid_core(
         )
 
     X_t = Y_co_pre.T
-    lam = solve_simplex_weights_fast(
+    lam = solve_simplex_weights(
         X_t - X_t.mean(axis=0, keepdims=True),
         y_co_post_mean - float(np.mean(y_co_post_mean)),
         l2_penalty=float(J) * (z_lam**2),

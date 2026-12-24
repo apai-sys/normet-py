@@ -3,8 +3,8 @@
 import numpy as np
 import pandas as pd
 
+from normet.causal.ascm import scm_ascm
 from normet.causal.diagnostics import _pre_period_fit, loo_weight_stability, scm_diagnostics
-from normet.causal.scm import scm
 
 
 def test_pre_mape_ignores_exact_zero_observations():
@@ -22,7 +22,7 @@ def test_pre_mape_ignores_exact_zero_observations():
 
 
 def test_scm_diagnostics_keys_and_signs(scm_panel):
-    out = scm(
+    out = scm_ascm(
         df=scm_panel,
         date_col="date",
         unit_col="ID",
@@ -106,18 +106,17 @@ def _pre_r2(fit, panel: pd.DataFrame) -> float:
     return scm_diagnostics(out, cutoff_date="2021-01-01")["pre_r2"]
 
 
-def test_augmented_scm_fits_noise_once_donors_outnumber_the_pre_period():
+def test_an_unpenalised_augmented_scm_fits_noise_once_donors_outnumber_the_pre_period():
     # Why the SCM Studio checks a fit against a shuffled series before reading its
-    # pre-period R²: fitted in sample, the augmented estimator's ridge features are
-    # the units' pre-period values, the treated unit's own among them. With more
-    # donors than pre-period dates it reproduces a treated unit that is pure noise;
-    # with few it cannot. Its default held-out pre-period fit does not.
+    # pre-period R²: with more donors than pre-period dates and next to no ridge
+    # penalty, the augmented estimator reproduces a treated unit that is pure noise;
+    # with few donors it cannot. The cross-validated penalty does not let it.
     many = _noise_panel(n_donors=40)  # 40 donors, 12 pre-period months
     few = _noise_panel(n_donors=4)
 
-    def in_sample(**kw):
-        return scm(**kw, pre_fit="in_sample")
+    def unpenalised(**kw):
+        return scm_ascm(**kw, ridge_lambda=1e-6)
 
-    assert _pre_r2(in_sample, many) > 0.9
-    assert _pre_r2(in_sample, few) < 0.5
-    assert _pre_r2(scm, many) < 0.5
+    assert _pre_r2(unpenalised, many) > 0.9
+    assert _pre_r2(unpenalised, few) < 0.5
+    assert _pre_r2(scm_ascm, many) < 0.5

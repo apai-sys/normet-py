@@ -1,8 +1,7 @@
-"""Model prediction helpers: :func:`ml_predict` and :func:`ml_predict_dask`."""
+"""Model prediction helpers: :func:`ml_predict`."""
 
 from __future__ import annotations
 
-import warnings
 from typing import Any
 
 import numpy as np
@@ -10,7 +9,6 @@ import pandas as pd
 
 from ..backends import backend_registry
 from ..core.exceptions import DataError
-from ..utils._lazy import require
 from ..utils.features import model_feature_names
 from ..utils.logging import get_logger
 
@@ -134,40 +132,3 @@ def ml_predict(
     except Exception:
         log.exception("Prediction failed.")
         raise
-
-
-def ml_predict_dask(
-    model: Any,
-    ddf: Any,
-    *,
-    chunk_size: int | None = None,
-    strict_features: bool = True,
-) -> Any:
-    """Predict lazily over a Dask DataFrame by forwarding each partition to :func:`ml_predict`.
-
-    .. deprecated:: 0.4
-        Use :func:`ml_predict` (which already performs memory-bounded chunked inference
-        and Safe-Rust batch tree evaluation) or :func:`~normet.multisite_apply`.
-
-    ``strict_features`` is passed on: by default a missing model feature raises
-    :class:`~normet.core.exceptions.DataError` (see :func:`ml_predict`).
-    """
-    warnings.warn(
-        "ml_predict_dask() is deprecated and will be removed in 1.0.0; "
-        "use ml_predict() (chunked + Safe-Rust accelerated) or multisite_apply() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    require("dask.dataframe", hint="pip install dask[dataframe]")
-    require("dask.array", hint="pip install dask[array]")
-
-    def _one(part: pd.DataFrame) -> np.ndarray:
-        return (
-            np.empty(0, dtype=float)
-            if len(part) == 0
-            else ml_predict(model, part, chunk_size=chunk_size, strict_features=strict_features)
-        )
-
-    return ddf.map_partitions(
-        lambda p: pd.Series(_one(p), index=p.index), meta=("yhat", "f8")
-    ).to_dask_array(lengths=True)

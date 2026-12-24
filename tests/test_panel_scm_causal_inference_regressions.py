@@ -35,7 +35,7 @@ from normet.causal import (
     scm_mcnnm,
     spatial_summary,
 )
-from normet.causal._common import solve_simplex_weights, solve_simplex_weights_fast
+from normet.causal._common import solve_simplex_weights
 
 
 def _make_panel(
@@ -203,8 +203,8 @@ def test_s2_intraday_cutoffs_preserved_in_placebo_and_staggered() -> None:
     assert len(pt["placebo_stats"]) == expected_runs
 
 
-def test_s3_simplex_tangent_fista_accuracy_and_fast_routing() -> None:
-    """S3: Dominant regional common mode must not stall FISTA, and solve_simplex_weights routes fast."""
+def test_s3_simplex_tangent_fista_accuracy() -> None:
+    """S3: Dominant regional common mode must not stall FISTA."""
     rng = np.random.default_rng(77)
     T_pre, J = 25, 85
     base_f = rng.normal(0.0, 100.0, size=(T_pre, 3))
@@ -212,15 +212,8 @@ def test_s3_simplex_tangent_fista_accuracy_and_fast_routing() -> None:
     X = base_f @ load + rng.normal(0.0, 1e-3, size=(T_pre, J))
     y = X[:, 0].copy()
 
-    w_fast = solve_simplex_weights_fast(X, y)
-    w_std = solve_simplex_weights(X, y)
-    assert float(np.mean((X @ w_fast - y) ** 2)) < 1e-5
-    np.testing.assert_allclose(w_fast, w_std, atol=1e-9)
-
-    # Closed-form affine hyperplane {1^T w = 1} minimum-norm exact fit on J > T_pre
-    w_aff = solve_simplex_weights(X, y, allow_negative=True, sum_to_one=True, l2_penalty=0.0)
-    assert abs(float(w_aff.sum()) - 1.0) < 1e-12
-    assert float(np.mean((X @ w_aff - y) ** 2)) < 1e-18
+    w = solve_simplex_weights(X, y)
+    assert float(np.mean((X @ w - y) ** 2)) < 1e-5
 
 
 def test_s4_deweathered_scm_balanced_zero_mc_and_pre_intercept_variance() -> None:

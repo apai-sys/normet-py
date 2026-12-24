@@ -262,7 +262,6 @@ def train_lgb(
     df: pd.DataFrame,
     target: str = "value",
     covariates: list[str] | None = None,
-    variables: list[str] | None = None,
     model_config: dict[str, Any] | None = None,
     seed: int = DEFAULT_SEED,
     verbose: bool = False,
@@ -271,9 +270,7 @@ def train_lgb(
     sample_weight: str | np.ndarray | pd.Series | None = None,
 ) -> LgbModel:
     """Train a LightGBM model with CV random hyperparameter search."""
-    covariates, df_sub, df_train, train_mask = prepare_training_frame(
-        df, target, covariates, variables
-    )
+    covariates, df_sub, df_train, train_mask = prepare_training_frame(df, target, covariates)
     n, n_feat = len(df_train), len(covariates)
     cfg = dict(_DEFAULT_CONFIG)
     if model_config:
@@ -528,7 +525,6 @@ class _LgbBackend:
         df: pd.DataFrame,
         target: str = "value",
         covariates: list[str] | None = None,
-        variables: list[str] | None = None,
         model_config: dict[str, Any] | None = None,
         seed: int = DEFAULT_SEED,
         verbose: bool = False,
@@ -540,7 +536,6 @@ class _LgbBackend:
             df,
             target=target,
             covariates=covariates,
-            variables=variables,
             model_config=model_config,
             seed=seed,
             verbose=verbose,

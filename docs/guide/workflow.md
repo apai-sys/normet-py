@@ -169,8 +169,8 @@ Primary panel backends (`normet.causal.PRIMARY_BACKENDS`): `ascm` (Ben-Michael e
 2021 de-meaned ridge ASCM; default, includes classical simplex SCM as
 `ridge_lambda=np.inf, demean=False`), `sdid` (Synthetic DiD), `mcnnm` (nuclear-norm
 matrix completion), and `did` (parallel-trends baseline). Two-stage physical wrappers
-(`deweathered`, `transport`) and optional/experimental extensions (`chronos`, `jepa`,
-`bayes`, `robust`) are also accepted (`scm`, `abadie`, and `mlscm` are deprecated).
+(`deweathered`, `transport`) and optional/experimental extensions (`chronos`,
+`bayes`, `robust`) are also accepted.
 
 ### Placebo tests
 

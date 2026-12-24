@@ -147,9 +147,6 @@ class MainWindow(
         )
         return panel
 
-    def _show_panel_index(self, i: int) -> None:
-        self.param_panel.show_index(i)
-
     def show_panel_page(self, name: str) -> None:
         self.param_panel.show_page(name)
 

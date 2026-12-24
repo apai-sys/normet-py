@@ -18,9 +18,8 @@ def _interval(pre, post, **kwargs):
     )
 
 
-@pytest.mark.parametrize("n_perm", [1, 20, 1000])
-def test_noiseless_null_is_never_significant(n_perm):
-    r = _interval(np.zeros(70), np.zeros(30), n_perm=n_perm)
+def test_noiseless_null_is_never_significant():
+    r = _interval(np.zeros(70), np.zeros(30))
     assert r["p_value"] == 1
     assert r["low"] == r["high"] == r["att"] == 0
 

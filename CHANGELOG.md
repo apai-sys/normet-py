@@ -49,8 +49,6 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   and all of 2025 (221 test origins instead of 44). Chronos-3 has 16-26% lower RMSE than
   LightGBM with 7-30 days of history and 8% lower with 90; the guide no longer says that
   LightGBM draws level at 90 days.
-- **Deprecated entry points now name the release that removes them: 1.0.0.** Their
-  warnings first ship in this release. `docs/roadmap.md` lists each with its replacement.
 - **`effect_exceeds_placebo` is now a rank test at level `alpha`.** It is `True` when
   `placebo_p_value <= alpha` and the placebo windows are disjoint and match the policy
   window's length and start. `placebo_band_halfwidth` is the matching critical value, and
@@ -66,6 +64,31 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   methods as Python. Qt uses the unpaired pipeline default for world models.
   Qt and macOS retain the chosen anchor count. DML and cross-fitting now
   respect explicit `paired=False` while keeping the omitted-option default.
+
+### Removed
+
+These have no deprecation period: before 1.0 the public API may change in any release.
+
+- **SCM backends `scm`, `abadie` and `mlscm`**, with `scm_abadie` and `mlscm()`. The default
+  is now `ascm`; `scm_ascm(ridge_lambda=np.inf, demean=False)` is the classical simplex
+  synthetic control and equals `scm_abadie` bit for bit on 20 panels.
+- **The JEPA latent model** (`LatentJEPA`, `fit_latent_jepa`, `jepa_anomaly_scores`,
+  `detect_jepa_events`, `jepa_select_donors`, `jepa_scm`). `select_donors(met_cols=...)`
+  ranks donors on the correlation left after each site's own weather response is removed.
+  On synthetic panels with decoys that share only the weather it chose the right four donors
+  in 96-100% of cases, against 11-56% for JEPA.
+- **The Chronos control-variate experiment and `crossfit_ensemble`**, whose nominal
+  intervals covered 25-52% in simulation.
+- **Old module paths**: `normet.plotting`, `style`, `figstyle` (now under `normet.viz`),
+  `exceptions`, `i18n` (`normet.core`), `report` (`normet.reporting.report`), `benchmarks`
+  (`normet.eval.benchmarks`), `counterfactual` (`normet.causal.harmonic`) and
+  `import normet.datasets` (`normet.data.datasets`, or `nm.datasets`).
+- **`ml_predict_dask` and the `dask` extra.** Use `ml_predict` or `multisite_apply`.
+- **Parameters**: `dml_normalise(partialling=)`, `variables=` in the training backends
+  (use `covariates=`), `intervene=` and `legacy_spec=` for Chronos, `aggregate="quantile_mean"`
+  in `ICNDesign` (use `"trimmed"`), and `n_perm`, `circular` and `random_state` of
+  `conformal_effect_interval`, which did not affect its interval. A saved draw bank built
+  with the default `intervene="future_only"` still loads.
 
 ### Fixed
 
@@ -89,11 +112,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Weather scenarios.** A `weather_scenario` that overlaps the window but misses an hour
   stays aligned by time, with NaN and a warning for that hour. It was read from its first
   row, so a full-year scenario supplied January weather.
-- **Integer station ids.** `MultisiteWorldModel.fit`, `jepa_select_donors` and `jepa_scm`
-  accept them; they reported too few observations. `MultisiteWorldModel(config=..., **kwargs)`
+- **Integer station ids.** `MultisiteWorldModel.fit` accepts them; it reported too few observations. `MultisiteWorldModel(config=..., **kwargs)`
   applies the keyword overrides it used to ignore.
-- **JEPA scores of unsorted frames.** `jepa_anomaly_scores` returns each score on its own
-  row, and `detect_jepa_events` works in time order.
 - **`normalise` and `decompose` with gaps in `resample_df` or `resample_pools`.** Pool rows
   that lack a variable which `df` always has are no longer drawn. A tree model fitted to
   complete (or imputed) weather sends a missing value down a default branch, so a pool with
@@ -160,8 +180,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   complete rows unchanged. It used to test the correction on the rows it was fitted to,
   so it always applied one, which raised the error with and without a weather signal.
 - **Weather trajectories.** A block drawn from a pool with time gaps, such as several
-  summers, no longer runs across a gap (28% of 30-day blocks did). The control-variate
-  path already excluded these. Pools without gaps give the same draws.
+  summers, no longer runs across a gap (28% of 30-day blocks did). Pools without gaps give the same draws.
 - **Hourly replay input.** `evaluate_aggregate_forecast` rejects a record that is not
   hourly or has gaps in its index. It counted rows as hours, so `history_days=7` on
   3-hourly data meant 21 days.
@@ -172,8 +191,7 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Chronos/ICN contract and scientific correctness (PR 1).**
   - Unified `do_all(..., chronos_mode="icn")` and `model_config={"method": "icn"}`
     (and `do_all_multisite`) onto a single ICN path honouring `resample_df`,
-    `estimate` (`level` vs `paired`), `log_transform`, and `factual` output
-    (retaining `legacy_spec="stack_v0"` as an explicit deprecated opt-in).
+    `estimate` (`level` vs `paired`), `log_transform`, and `factual` output.
   - Rejected target columns passed as explicit known-future covariates or
     `met_features` across `predict_quantiles`, `predict_quantiles_multivariate`,
     `counterfactual`, and ICN.

@@ -201,9 +201,6 @@ def _do_all_multisite_chronos(
         estimator.device,
     )
 
-    legacy_log_expm1 = bool(log_transform) and (
-        spec.method == "deweather" or spec.legacy_spec == "stack_v0"
-    )
     failed: dict[Any, str] = {}
     empty: list[Any] = []
     prepared: list[tuple[Any, pd.DataFrame]] = []
@@ -218,7 +215,7 @@ def _do_all_multisite_chronos(
                 train_fraction=float(do_all_kwargs.get("train_fraction", 0.75)),
                 seed=seed,
             )
-            if legacy_log_expm1:
+            if log_transform and spec.method == "deweather":  # ICN transforms inside its design
                 df_prep = log1p_target(df_prep)
             indexed = to_indexed_frame(df_prep)
             estimator._check_index(indexed.index)
@@ -246,7 +243,7 @@ def _do_all_multisite_chronos(
     calendar_added = False
     site_diags: dict[str, Any] = {}
     if spec.method == "icn":
-        calendar_added = bool(spec.use_calendar and spec.legacy_spec != "stack_v0")
+        calendar_added = bool(spec.use_calendar)
         pool_arg: MetPool | None = None
         if pool_obj is not None:
             if isinstance(pool_obj, MetPool):
@@ -294,7 +291,6 @@ def _do_all_multisite_chronos(
                         icn_r,
                         estimate=spec.estimate,
                         indexed=site_frames[key],
-                        legacy_log_expm1=bool(log_transform and spec.legacy_spec == "stack_v0"),
                     )
                     if hasattr(icn_r, "level") and hasattr(icn_r, "spread_by_source")
                     else icn_r.to_normet_frame(estimate=spec.estimate)
@@ -316,7 +312,6 @@ def _do_all_multisite_chronos(
                     quantiles=spec.quantiles or (0.1, 0.5, 0.9),
                     random_state=spec.seed,
                     schema="normet",
-                    intervene=spec.intervene,
                     head=spec.head,
                     point_estimate=spec.point_estimate,
                     burn_in=spec.burn_in,

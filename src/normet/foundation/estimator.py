@@ -869,27 +869,6 @@ class ChronosEstimator:
             blocks.append(np.maximum.accumulate(arr[0, :, 0] * scale))
         return np.stack(blocks, axis=0)
 
-    def _forecast_aggregate_block(
-        self,
-        target_hist: np.ndarray,
-        past: pd.DataFrame,
-        future: pd.DataFrame,
-        cols: Sequence[str],
-        *,
-        past_only_cols: Sequence[str] = (),
-        aggregation: str = "max",
-        aggregation_indices: Sequence[int] | None = None,
-    ) -> np.ndarray:
-        """Single-item native aggregate forecast returning shape ``(n_quantiles,)``."""
-        return self._forecast_aggregate_blocks(
-            [(target_hist, past, future)],
-            cols,
-            len(future),
-            past_only_cols=past_only_cols,
-            aggregation=aggregation,
-            aggregation_indices=aggregation_indices,
-        )[0]
-
     def _predict_single_mv(
         self,
         stacked: np.ndarray,
@@ -1567,7 +1546,6 @@ class ChronosEstimator:
         random_state: int | None = None,
         schema: str = "chronos",
         *,
-        intervene: str = "future_only",
         head: str = "backcast",
         point_estimate: str = "mean",
         burn_in: int | None = None,
@@ -1580,20 +1558,11 @@ class ChronosEstimator:
         ``prediction_length`` rows. Chronos is conditioned on each block's
         observed context, which carries the target and its real meteorology. The
         block's own meteorology is then redrawn ``n_samples`` times, hour by hour,
-        from the record.
+        from the record. The context keeps its real ``(y, met)`` pairs, and those
+        pairs are where a zero-shot Chronos learns the met effect.
 
         Parameters
         ----------
-        intervene
-            ``"future_only"`` (the default) redraws only the block's meteorology.
-            The context keeps its real ``(y, met)`` pairs, and those pairs are
-            where a zero-shot Chronos learns the met effect.
-
-            ``"past_future"`` also redraws the context's meteorology. That hides
-            the effect from the model, which then extrapolates the observed
-            history. On an additive synthetic series this left a correlation of
-            0.58 with the driver, against 0.04 for ``"future_only"``. It was the
-            behaviour before 2026-12, and is kept only for comparison.
         burn_in
             Hours before each block that are also given the redrawn weather, then
             discarded; the context ends that many hours early. ``None`` (the
@@ -1662,17 +1631,6 @@ class ChronosEstimator:
         """
         if schema not in ("chronos", "normet"):
             raise ValueError(f"schema must be 'chronos' or 'normet', got {schema!r}")
-        if intervene not in ("future_only", "past_future"):
-            raise ValueError(f"intervene must be 'future_only' or 'past_future', got {intervene!r}")
-        if intervene == "past_future":
-            warnings.warn(
-                "intervene='past_future' in ChronosEstimator.deweather() is deprecated and will "
-                "be removed in 1.0.0 because "
-                "resampling historical context meteorology destroys in-context weather conditioning; "
-                "use intervene='future_only' (the default) or normalise_in_context().",
-                DeprecationWarning,
-                stacklevel=2,
-            )
         if head not in ("backcast", "observed", "nan"):
             raise ValueError(f"head must be 'backcast', 'observed' or 'nan', got {head!r}")
         if burn_in is None:
@@ -1769,17 +1727,9 @@ class ChronosEstimator:
                         if met_vals is None:
                             items.append((hist, past, future))
                             continue
-                        sp, sf = past, future.copy()
-                        if intervene == "past_future":
-                            idx = rng.integers(0, n, size=len(past) + len(future))
-                            sp = past.copy()
-                            sp[met], sf[met] = (
-                                met_vals[idx[: len(past)]],
-                                met_vals[idx[len(past) :]],
-                            )
-                        else:
-                            sf[met] = met_vals[rng.integers(0, n, size=len(future))]
-                        items.append((hist, sp, sf))
+                        sf = future.copy()
+                        sf[met] = met_vals[rng.integers(0, n, size=len(future))]
+                        items.append((hist, past, sf))
                     draws.append(self._forecast_blocks(items, cols, e - cut))
                 # (K, levels, h); the burn-in hours are dropped
                 burn_eff = s - cut

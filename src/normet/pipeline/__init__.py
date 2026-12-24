@@ -10,7 +10,6 @@ from .do_all import (
     do_all_unc,
     is_chronos_backend,
 )
-from .interface import run_workflow
 from .multisite import decompose_multisite, do_all_multisite, embed_multisite, multisite_apply
 
 __all__ = [
@@ -19,7 +18,6 @@ __all__ = [
     "is_chronos_backend",
     "do_all",
     "do_all_unc",
-    "run_workflow",
     "multisite_apply",
     "do_all_multisite",
     "decompose_multisite",

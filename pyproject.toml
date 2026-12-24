@@ -61,7 +61,6 @@ dependencies = [
 flaml = ["flaml[automl]>=2.1"]
 lgb = ["lightgbm>=4.0"]
 
-dask = ["dask[dataframe]>=2023.1"]
 # requests: the HTTP adapters; cdsapi: ERA5; rdata: the .RData readers;
 # pyarrow: the EEA download service answers in Parquet.
 data = ["requests>=2.31", "cdsapi>=0.6", "rdata>=0.9", "pyarrow>=10.0.1"]
@@ -107,7 +106,6 @@ dev = [
 all = [
     "flaml[automl]>=2.1",
     "lightgbm>=4.0",
-    "dask[dataframe]>=2023.1",
     "requests>=2.31",
     "cdsapi>=0.6",
     "rdata>=0.9",
@@ -270,7 +268,7 @@ warn_unused_ignores = false
 # Optional deps are lazy-imported; tell mypy not to choke if they're absent.
 [[tool.mypy.overrides]]
 module = [
-    "flaml.*", "dask.*",
+    "flaml.*",
     "lightgbm.*", "xgboost.*", "matplotlib.*", "scipy.*",
     "sklearn.*", "joblib.*", "yaml.*", "click.*", "cdsapi.*", "pymc.*", "shapely.*", "shapefile.*",
     "mcp.*",

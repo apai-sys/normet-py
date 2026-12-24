@@ -78,7 +78,6 @@ __all__ = [
     "pivot_panel",
     "project_simplex",
     "solve_simplex_weights",
-    "solve_simplex_weights_fast",
 ]
 
 
@@ -269,10 +268,6 @@ def _extract_synthetic_df(
 
 def _resolve_std_backend(name: str) -> Callable[..., dict[str, Any]] | None:
     """Lazy-resolve standard dict-returning SCM backends by lowercase name."""
-    if name == "scm":
-        from .scm import scm
-
-        return scm
     if name == "ascm":
         from .ascm import scm_ascm
 
@@ -281,11 +276,10 @@ def _resolve_std_backend(name: str) -> Callable[..., dict[str, Any]] | None:
         from .sdid import sdid
 
         return sdid
-    if name in {"abadie", "did", "mcnnm", "robust"}:
-        from .variants import did_baseline, scm_abadie, scm_mcnnm, scm_robust
+    if name in {"did", "mcnnm", "robust"}:
+        from .variants import did_baseline, scm_mcnnm, scm_robust
 
         return {
-            "abadie": scm_abadie,
             "did": did_baseline,
             "mcnnm": scm_mcnnm,
             "robust": scm_robust,
@@ -353,7 +347,7 @@ def project_simplex(v: np.ndarray) -> np.ndarray:
     return w / s if s > 0.0 else np.full(n, 1.0 / n, dtype=float)
 
 
-def solve_simplex_weights_fast(
+def solve_simplex_weights(
     X: np.ndarray,
     y: np.ndarray,
     *,
@@ -432,175 +426,3 @@ def solve_simplex_weights_fast(
     w = np.maximum(w, 0.0)
     s = float(w.sum())
     return w / s if s > 0.0 else np.full(J, 1.0 / J, dtype=float)
-
-
-def solve_simplex_weights(
-    X: np.ndarray,
-    y: np.ndarray,
-    *,
-    allow_negative: bool = False,
-    l2_penalty: float = 0.0,
-    l1_penalty: float = 0.0,
-    sum_to_one: bool = True,
-) -> np.ndarray:
-    """Solve regularised least squares with optional simplex / sum-to-one constraints."""
-    import warnings
-
-    lam2, lam1 = float(l2_penalty), float(l1_penalty)
-    if lam2 < 0.0 or lam1 < 0.0:
-        raise ValueError("l2_penalty and l1_penalty must be non-negative.")
-
-    X_arr, y_arr = np.asarray(X, dtype=float), np.asarray(y, dtype=float).ravel()
-    J = X_arr.shape[1]
-    if J == 0:
-        raise ValueError("Design matrix X has zero columns.")
-    if J == 1 and sum_to_one:
-        return np.array([1.0], dtype=float)
-
-    # Standard simplex case: route directly to tangent-centered adaptive-restart FISTA.
-    if not allow_negative and sum_to_one and lam1 == 0.0:
-        return solve_simplex_weights_fast(X_arr, y_arr, l2_penalty=lam2)
-
-    if allow_negative and not sum_to_one and lam1 == 0.0:
-        if lam2 > 0.0:
-            gram, rhs = X_arr.T @ X_arr + lam2 * np.eye(J, dtype=float), X_arr.T @ y_arr
-            try:
-                return np.linalg.solve(gram, rhs).astype(float)
-            except np.linalg.LinAlgError:
-                return np.linalg.lstsq(gram, rhs, rcond=None)[0].astype(float)
-        return np.linalg.lstsq(X_arr, y_arr, rcond=None)[0].astype(float)
-
-    w0 = np.full(J, 1.0 / J, dtype=float)
-
-    # Exact closed-form affine hyperplane {1^T w = 1} least squares / ridge (lam1 == 0).
-    # Parameterising w = w0 + d with 1^T d = 0 and X_c = X - xbar 1^T gives X_c 1 = 0,
-    # so every active right singular vector v_k of X_c automatically satisfies 1^T v_k = 0
-    # and ||w0 + d||^2 = 1/J + ||d||^2.
-    if allow_negative and sum_to_one and lam1 == 0.0:
-        x_row_mean = X_arr.mean(axis=1, keepdims=True)
-        X_c = X_arr - x_row_mean
-        y_c = y_arr - x_row_mean.ravel()
-        U, s_vals, Vt = np.linalg.svd(X_c, full_matrices=False)
-        if s_vals.size == 0 or float(s_vals[0]) == 0.0:
-            return w0
-        tol_s = max(X_c.shape) * np.finfo(float).eps * float(s_vals[0])
-        if lam2 > 0.0:
-            filt = s_vals / (s_vals**2 + lam2)
-        else:
-            filt = np.where(s_vals > tol_s, 1.0 / np.maximum(s_vals, tol_s), 0.0)
-        d = Vt.T @ (filt * (U.T @ y_c))
-        w_aff = w0 + d
-        return (w_aff - (float(w_aff.sum()) - 1.0) / float(J)).astype(float)
-
-    from scipy.optimize import Bounds, LinearConstraint, minimize
-
-    if allow_negative and lam1 > 0.0:
-        init_w = (
-            w0
-            if sum_to_one
-            else solve_simplex_weights(
-                X_arr, y_arr, allow_negative=True, l2_penalty=lam2, l1_penalty=0.0, sum_to_one=False
-            )
-        )
-        u0 = np.r_[np.maximum(init_w, 0.0), np.maximum(-init_w, 0.0)]
-
-        def obj_en(u: np.ndarray) -> float:
-            w = u[:J] - u[J:]
-            r = y_arr - X_arr @ w
-            return float(np.dot(r, r) + lam2 * np.dot(w, w) + lam1 * np.sum(u))
-
-        def grad_en(u: np.ndarray) -> np.ndarray:
-            w = u[:J] - u[J:]
-            gw = 2.0 * (X_arr.T @ (X_arr @ w - y_arr) + lam2 * w)
-            return np.r_[gw + lam1, -gw + lam1].astype(float)
-
-        aeq = np.r_[np.ones(J, dtype=float), -np.ones(J, dtype=float)]
-        kw_en: dict[str, Any] = {
-            "jac": grad_en,
-            "bounds": [(0.0, None)] * (2 * J),
-            "options": {"ftol": 1e-10, "maxiter": 1000},
-            "method": "SLSQP" if sum_to_one else "L-BFGS-B",
-        }
-        if sum_to_one:
-            kw_en["constraints"] = [
-                {
-                    "type": "eq",
-                    "fun": lambda u: float(np.sum(u[:J] - u[J:]) - 1.0),
-                    "jac": lambda _u: aeq,
-                }
-            ]
-        res = minimize(obj_en, u0, **kw_en)
-        w_cand = (res.x[:J] - res.x[J:]).astype(float)
-        if sum_to_one and np.all(np.isfinite(w_cand)):
-            w_cand = w_cand - (float(w_cand.sum()) - 1.0) / float(J)
-        u_cand = np.r_[np.maximum(w_cand, 0.0), np.maximum(-w_cand, 0.0)]
-        if np.all(np.isfinite(w_cand)) and obj_en(u_cand) <= obj_en(u0):
-            if not res.success:
-                warnings.warn(
-                    f"solve_simplex_weights ({kw_en['method']}) did not report full convergence "
-                    f"({res.message}); retaining improved feasible iterate.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-            return w_cand
-        if not res.success:
-            warnings.warn(
-                f"solve_simplex_weights ({kw_en['method']}) failed to improve initial weights "
-                f"({res.message}); returning initial feasible weights.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-        return init_w.astype(float)
-
-    add_l1 = lam1 > 0.0 and not allow_negative and not sum_to_one
-
-    def obj(w: np.ndarray) -> float:
-        r = y_arr - X_arr @ w
-        val = float(np.dot(r, r)) + (lam2 * float(np.dot(w, w)) if lam2 > 0.0 else 0.0)
-        return val + (lam1 * float(np.sum(w)) if add_l1 else 0.0)
-
-    def grad(w: np.ndarray) -> np.ndarray:
-        g = 2.0 * X_arr.T @ (X_arr @ w - y_arr) + (2.0 * lam2 * w if lam2 > 0.0 else 0.0)
-        return (g + lam1 if add_l1 else g).astype(float)
-
-    if sum_to_one:
-        lo = [-np.inf] * J if allow_negative else [0.0] * J
-        hi = [np.inf] * J if allow_negative else [1.0] * J
-        cons: list[Any] = [
-            LinearConstraint(np.ones((1, J), dtype=float), np.array([1.0]), np.array([1.0]))
-        ]
-        res = minimize(
-            obj, w0, jac=grad, method="trust-constr", bounds=Bounds(lo, hi), constraints=cons
-        )
-    else:
-        res = minimize(
-            obj,
-            w0,
-            jac=grad,
-            method="L-BFGS-B",
-            bounds=[(0.0, None)] * J,
-            options={"ftol": 1e-12, "maxiter": 1000},
-        )
-
-    def _project_feasible(v: np.ndarray) -> np.ndarray:
-        out = np.asarray(v, dtype=float).copy()
-        if not allow_negative:
-            out = np.maximum(out, 0.0)
-            if sum_to_one:
-                s = float(out.sum())
-                out = out / s if s > 0.0 else w0
-        elif sum_to_one and abs(float(out.sum()) - 1.0) > 1e-6:
-            out = out - (float(out.sum()) - 1.0) / float(J)
-        return out
-
-    w_cand = _project_feasible(res.x) if np.all(np.isfinite(res.x)) else w0
-    if np.all(np.isfinite(w_cand)) and obj(w_cand) <= obj(w0):
-        if not res.success:
-            warnings.warn(
-                f"solve_simplex_weights ({'trust-constr' if sum_to_one else 'L-BFGS-B'}) did not "
-                f"report full convergence ({res.message}); retaining improved feasible iterate.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-        return w_cand.astype(float)
-    return w0.astype(float)

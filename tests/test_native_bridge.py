@@ -1360,7 +1360,7 @@ def test_the_placebo_refits_each_donor_and_returns_its_band(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-04-01",
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1390,7 +1390,7 @@ def test_the_time_placebo_bands_the_post_period_by_event_lag(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-09-01",
-            "backend": "scm",
+            "backend": "ascm",
             "place": "time",
             "placebo_every": 14,
             "n_cores": 1,
@@ -1419,7 +1419,7 @@ def test_all_units_fits_every_unit_and_ranks_the_true_one(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-08-01",
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1441,102 +1441,17 @@ def test_all_units_fits_every_unit_and_ranks_the_true_one(bridge, tmp_path):
     assert {"observed", "synthetic", "effect"} <= set(long.columns)
 
 
-def _jepa_met_panel(tmp_path):
-    """A four-unit panel with meteorology: the shape a jepa fit needs."""
-    rng = np.random.default_rng(31)
-    dates = pd.date_range("2023-01-01", "2024-01-01", freq="D")
-    t = np.arange(len(dates))
-    rows = []
-    for j, unit in enumerate(("A", "B", "C", "D")):
-        temp = 2.0 * np.sin(2 * np.pi * t / 365.0 + j)
-        values = 20.0 + 1.5 * temp + rng.normal(0.0, 0.4, len(dates))
-        if unit == "A":
-            values[len(values) // 2 :] -= 3.0
-        rows.append(
-            pd.DataFrame(
-                {
-                    "date": dates,
-                    "ID": unit,
-                    "value": values,
-                    "temp": temp,
-                    "ws": 3.0 + 0.5 * np.cos(t / 30.0 + j),
-                }
-            )
-        )
-    path = tmp_path / "jepa_panel.csv"
-    pd.concat(rows).to_csv(path, index=False)
-    return path
+def test_the_deweathered_checks_adjust_for_the_pages_weather_columns(bridge):
+    """Placebo, All units and Uncertainty refit with the covariates the fit used."""
+    params = {"path": "p.csv", "cutoff": "2023-04-01", "treated": "A", "met_cols": ["temp", "ws"]}
+    assert bridge._scm_common_kw(params, "deweathered")["covariates"] == ["temp", "ws"]
+    assert "covariates" not in bridge._scm_common_kw(params, "ascm")
 
 
-def test_a_jepa_backend_runs_every_scm_check_with_its_met_columns(bridge, tmp_path):
-    """Placebo, All units and Uncertainty forward met_cols to a jepa refit.
+def test_the_placebo_opens_the_band(bridge, monkeypatch, tmp_path):
+    """The placebo table carries the pivotal-inversion band.
 
-    The three checks call run_scm through their own helpers; without met_cols
-    they fail with "Unsupported scm_backend: jepa" even after a successful
-    fit. The columns ride the same params the page sends for the fit.
-    """
-    path = _jepa_met_panel(tmp_path)
-    common = {
-        "path": str(path),
-        "date_col": "date",
-        "unit_col": "ID",
-        "outcome_col": "value",
-        "treated": "A",
-        "cutoff": "2023-04-01",
-        "backend": "jepa",
-        "met_cols": ["temp", "ws"],
-        "n_cores": 1,
-    }
-    placebo = bridge._scm_placebo(dict(common))
-    assert placebo["n_placebos"] == 3
-    assert 0.0 <= placebo["p_value"] <= 1.0
-    assert placebo["series"]["path"].endswith("scm_placebo_space.csv")
-
-    all_units = bridge._scm_all(dict(common, cutoff="2023-08-01"))
-    assert all_units["n_units"] == 4
-    assert all_units["treated_in_batch"] is True
-    assert Path(all_units["path"]).name == "scm_all_units.csv"
-
-    bands = bridge._scm_uncertainty(dict(common, method="jackknife"))
-    assert bands["series"] is not None
-    assert bands["n_post"] > 0
-    assert Path(bands["path"]).name == "scm_uncertainty_jackknife.csv"
-
-    with pytest.raises(ValueError, match="meteorological"):
-        bridge._scm_all({k: v for k, v in common.items() if k != "met_cols"})
-
-
-def test_the_mlscm_refits_reuse_the_pages_automl_settings(bridge):
-    """The mlscm backend and budget become build_model's own keywords."""
-    assert bridge._scm_ml_kwargs({}) == {}
-    assert bridge._scm_ml_kwargs({"ml_backend": "lightgbm"}) == {"backend": "lightgbm"}
-
-    budgeted = bridge._scm_ml_kwargs({"ml_backend": "flaml", "ml_budget": 50})
-    assert budgeted["backend"] == "flaml"
-    config = budgeted["model_config"]
-    # Qt's budget row pairs the iteration cap with the estimator and task
-    # build_model expects; the refits must not invent a different search.
-    assert config == {
-        "max_iter": 50,
-        "metric": "r2",
-        "estimator_list": ["lgbm"],
-        "task": "regression",
-    }
-
-    override = bridge._scm_ml_kwargs({"ml_model_config": '{"max_iter": 9}', "ml_budget": 50})
-    assert override["model_config"]["max_iter"] == 9
-    assert override["model_config"]["metric"] == "r2"
-    with pytest.raises(ValueError, match="JSON"):
-        bridge._scm_ml_kwargs({"ml_model_config": "{"})
-
-
-def test_the_placebo_carries_the_automl_settings_and_the_bands(bridge, monkeypatch, tmp_path):
-    """An mlscm placebo refit takes the page's AutoML keys and opens the band.
-
-    The handler imports the engine functions at call time, so patching the
-    module attribute is what an mlscm refit receives. The returned table also
-    carries the pivotal-inversion band; with no surviving placebos it is NaN,
-    which the series encodes as missing values.
+    With no surviving placebos it is NaN, which the series encodes as missing values.
     """
     from normet.causal import placebo as placebo_module
 
@@ -1569,14 +1484,10 @@ def test_the_placebo_carries_the_automl_settings_and_the_bands(bridge, monkeypat
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2024-01-02",
-            "backend": "mlscm",
-            "ml_backend": "lightgbm",
-            "ml_budget": 25,
+            "backend": "sdid",
         }
     )
-    assert seen["scm_backend"] == "mlscm"
-    assert seen["backend"] == "lightgbm"
-    assert seen["model_config"]["max_iter"] == 25
+    assert seen["scm_backend"] == "sdid"
     columns = reply["series"]["columns"]
     assert "lower" in columns and "upper" in columns
     assert columns["lower"] == [None, None]
@@ -1609,7 +1520,7 @@ def test_the_time_placebo_sends_its_minimum_pre_period(bridge, monkeypatch, tmp_
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2024-01-02",
-            "backend": "scm",
+            "backend": "ascm",
             "place": "time",
             "placebo_every": 7,
             "min_pre_period": 45,
@@ -1670,7 +1581,7 @@ def test_the_conformal_interval_can_refit_at_each_null(bridge, tmp_path):
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-08-01",
-            "backend": "scm",
+            "backend": "ascm",
             "refit": True,
             "n_perm": 50,
         }
@@ -1954,7 +1865,7 @@ def test_leave_one_donor_out_reports_the_weight_drift(bridge, tmp_path):
             "treated": "A",
             "cutoff": "2023-08-01",
             "donors": ["B", "C", "D"],
-            "backend": "scm",
+            "backend": "ascm",
             "n_cores": 1,
         }
     )
@@ -1976,7 +1887,7 @@ def test_the_uncertainty_bands_come_from_donor_refits(bridge, tmp_path):
             "treated": "A",
             "cutoff": "2023-08-01",
             "donors": ["B", "C", "D"],
-            "backend": "scm",
+            "backend": "ascm",
             "method": "jackknife",
             "n_cores": 1,
         }
@@ -2034,6 +1945,7 @@ def test_the_similarity_ranking_runs_the_pre_period_embedder(bridge, tmp_path, m
             "outcome_col": "value",
             "treated": "A",
             "cutoff": "2023-08-01",
+            "method": "embedding",
             "donors": ["B", "C", "D"],
         }
     )
@@ -2042,13 +1954,11 @@ def test_the_similarity_ranking_runs_the_pre_period_embedder(bridge, tmp_path, m
     assert Path(reply["path"]).name == "scm_donor_similarity.csv"
 
 
-def test_the_similarity_ranking_can_read_jepa_latent_dynamics(bridge, tmp_path, monkeypatch):
-    """The jepa method ranks donors by deweathered latent dynamics.
+def test_the_similarity_ranking_removes_the_named_weather(bridge, tmp_path, monkeypatch):
+    """The correlation ranking takes the page's weather columns when there are any.
 
     The estimator names its unit column "unit"; the reply keeps the panel's
-    own name so the card's donor list still lines up with the table. The
-    meteorological columns are required: the latent model and the
-    deweathering both read them.
+    own name so the card's donor list still lines up with the table.
     """
     import normet
 
@@ -2068,7 +1978,7 @@ def test_the_similarity_ranking_can_read_jepa_latent_dynamics(bridge, tmp_path, 
             }
         )
 
-    monkeypatch.setattr(normet, "jepa_select_donors", fake_select)
+    monkeypatch.setattr(normet, "select_donors", fake_select)
     params = {
         "path": str(path),
         "date_col": "date",
@@ -2077,7 +1987,7 @@ def test_the_similarity_ranking_can_read_jepa_latent_dynamics(bridge, tmp_path, 
         "treated": "A",
         "cutoff": "2023-08-01",
         "donors": ["B", "C", "D"],
-        "method": "jepa",
+        "method": "correlation",
         "met_cols": ["temp", "ws"],
     }
     reply = bridge._scm_similarity(params)
@@ -2086,12 +1996,12 @@ def test_the_similarity_ranking_can_read_jepa_latent_dynamics(bridge, tmp_path, 
     assert str(seen["cutoff_date"]) == "2023-08-01"
     assert reply["units"] == ["D", "C", "B"]
     assert reply["table"]["preview"][0]["ID"] == "D"
-    assert reply["method"] == "jepa"
-    assert Path(reply["path"]).name == "scm_donor_similarity_jepa.csv"
+    assert reply["method"] == "correlation"
+    assert Path(reply["path"]).name == "scm_donor_similarity_correlation.csv"
 
     del params["met_cols"]
-    with pytest.raises(ValueError, match="met_cols"):
-        bridge._scm_similarity(params)
+    bridge._scm_similarity(params)
+    assert seen["met_cols"] is None
 
 
 def test_the_donut_refits_drop_near_donors_and_keep_the_atts(bridge, tmp_path, monkeypatch):

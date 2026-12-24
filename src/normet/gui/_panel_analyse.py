@@ -708,7 +708,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
             tip="Which series to score. The decomposition's parts need a decomposition first; the observed target only the model.\nAnomalies of the emission part are departures from the meteorologically normal -- events the weather did not cause.",
         )
         self.events_method = make_combo(
-            ("iqr", "isolation", "stl_residual", "jepa"),
+            ("iqr", "isolation", "stl_residual"),
             on_change=self._events_method_changed,
             tip="iqr: |value - median| / IQR, the robust univariate score; the threshold below is in multiples of it.\nisolation: an IsolationForest over the value and its lags, which catches shapes a univariate score cannot -- a spike train, a level shift. It scores against its own boundary: the threshold row does not apply.\nstl_residual: the score of the seasonal-decomposition residual -- what stands out against the record's own cycle, not against its whole distribution.",
         )

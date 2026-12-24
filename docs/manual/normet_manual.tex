@@ -176,9 +176,9 @@ it.
         (ICN) turns the model's own forecast error into a paired de-weathering
         estimate, with an optional surprise gate and a draw bank that stores the raw
         draws for re-aggregation without the GPU.
-  \item Synthetic control on panel data: augmented SCM, classic Abadie SCM,
+  \item Synthetic control on panel data: augmented SCM (classic SCM is a special case),
         synthetic difference-in-differences, difference-in-differences, matrix
-        completion, robust SCM, ML-SCM and Bayesian SCM, with placebo-in-space and
+        completion, robust SCM and Bayesian SCM, with placebo-in-space and
         placebo-in-time tests, jackknife and bootstrap bands, and an all-units batch.
         A de-weathered backend removes the weather before the donors are fitted, and
         a transport backend adjusts for downwind plume spillover.
@@ -281,7 +281,6 @@ Extra & What it adds \\
 \code{finetune}   & \code{foundation} plus \code{accelerate} and \code{peft}, to fine-tune a Chronos-2 checkpoint \\
 \code{bayes}      & PyMC and ArviZ, for the Bayesian SCM \\
 \code{mcp}        & The MCP server \code{normet-mcp}, for AI assistants \\
-\code{dask}       & Dask, for large data sets \\
 \code{all}        & Everything above \\
 \bottomrule
 \end{tabular}
@@ -474,11 +473,11 @@ model is fitted on each block's complement and predicts the block out of fold. T
 calendar terms (\code{date\_unix}, \code{year}, \code{day\_julian}) are kept out of
 the tree's split space and enter only through a ridge-penalised Fourier baseline whose
 bandwidth \code{cutoff\_days} (30 days) sets the highest slow frequency. The baseline's
-coefficients are found by partialling (\code{partialling="robinson"}, the default):
+coefficients are found by partialling (Robinson 1988):
 both the target and the Fourier columns are residualised on the meteorology, cross-fitted,
 and residual is regressed on residual, so the baseline is identified only by what the
 weather cannot predict and cannot absorb the seasonal mean of the weather effect. Fitting
-the baseline to the target on time alone (\code{"time"}, the former scheme) left 30--65\,\%
+the baseline to the target on time alone, the former scheme, left 30--65\,\%
 of the monthly weather effect in the normalised series of seasonal synthetic records;
 partialling leaves 28--36\,\%. The normalised series is that slow baseline plus the weather
 effect averaged over resampled meteorology on the out-of-fold predictions, so no row's
@@ -665,8 +664,8 @@ decide whether it is the right tool:
   \item \textbf{The context carries the weather effect.} A zero-shot model learns how the
         weather moves the target from the (target, meteorology) pairs in its context, so
         \code{deweather} redraws only the forecast block's own meteorology and leaves the
-        context as observed (\code{intervene="future\_only"}). Redrawing the context's
-        meteorology too, which survives as \code{"past\_future"}, hides the effect: on a
+        context as observed. Redrawing the context's
+        meteorology too hides the effect: on a
         synthetic record with a known answer it left a correlation of 0.58 with the
         driver, against 0.04. Rows after the first week (\code{min\_context}, 168 by
         default) are projected forwards from whatever history they have; only the first
@@ -718,10 +717,6 @@ one: the observed value moved by the anchor's counterfactual-minus-factual respo
 which keeps an emission event at its observed size instead of shrinking it with the
 weather response. The design axes:
 \begin{description}\nosep
-  \item[intervene] \code{future\_only} (the default; only the forecast block's
-        weather changes) or \code{past\_future} (history and future both, which was
-        \code{deweather}'s marginalisation before 2026-12; on a model that learns
-        the weather response from its context this collapses that response).
   \item[pool] \code{record\_pointwise} (each hour drawn independently),
         \code{record\_trajectory} (the default; a contiguous block, so the joint
         structure of the weather is kept) or \code{climatology} (a block starting
@@ -803,28 +798,18 @@ input: the weather is then not part of what the donors must reproduce.
 
 \subsection{Estimators}
 \begin{description}\nosep
-  \item[\code{scm}] Augmented SCM (the default). At each date a ridge regression across
-        the donors predicts the outcome from each unit's pre-cutoff trajectory; the
-        synthetic value is the treated unit's ridge prediction plus a weighted sum of the
-        donors' ridge residuals, the weights summing to one (non-negative unless allowed
-        otherwise). Before the cutoff, each block of dates (about a quarter of the
-        post-cutoff period long) is predicted from the other blocks' dates, as the
-        post-cutoff dates are predicted from dates they are not among. Otherwise a date's
-        own value is one of its features, and the ridge copies it
-        (\code{pre\_fit="in\_sample"} predicts every date from all of them). The ridge
-        penalties scale with the data and stop short of least squares.
-  \item[\code{ascm}] Ridge ASCM (Ben-Michael, Feller and Rothstein, 2021): the ridge
+  \item[\code{ascm}] Ridge ASCM, the default (Ben-Michael, Feller and Rothstein, 2021): the ridge
         outcome model and the simplex weights are fitted with time-blocked
         cross-validation, so the adjustment is not fitted on the rows it corrects. Each
         unit's path is taken about its own pre-cutoff mean, and the treated unit's level
         is carried as an intercept (\code{demean=True}, the default), so a level above
-        every donor's is within reach.
+        every donor's is within reach. With \code{ridge\_lambda=np.inf} and
+        \code{demean=False} it is classic SCM: non-negative donor weights summing to one,
+        fitted to the treated unit's pre-cutoff path. Interpretable, but it cannot reach a
+        treated unit that lies outside the range of its donors.
   \item[\code{sdid}] Synthetic difference-in-differences (Arkhangelsky et al., 2021):
         unit weights and time weights are estimated jointly, which removes the
         parallel-trends assumption in favour of a weighted two-way fit.
-  \item[\code{abadie}] Classic SCM: non-negative donor weights summing to one, fitted to
-        the treated unit's pre-cutoff path. Interpretable, but it cannot reach a treated
-        unit that lies outside the range of its donors.
   \item[\code{did}] Difference-in-differences: a two-way fixed-effects baseline that
         assumes parallel trends.
   \item[\code{mcnnm}] Matrix completion with nuclear-norm minimisation (Athey et~al.,
@@ -832,14 +817,6 @@ input: the weather is then not part of what the donors must reproduce.
         low-rank fit of the panel.
   \item[\code{robust}] Robust SCM (Amjad, Shah and Shen, 2018): the donor matrix is
         de-noised by singular-value thresholding before the weights are fitted.
-  \item[\code{mlscm}] ML-augmented SCM (\emph{experimental}): an intercept plus simplex donor
-        weights, and an AutoML model of what they leave, from the donors' outcomes in
-        the pre-period (\code{base="simplex"}). A tree learner cannot extrapolate where
-        the donors leave their pre-cutoff range, so the base carries the path there: on
-        linear null panels the ATT's RMSE was 0.31, against 0.63 for the learner alone
-        (\code{base=None}), which did better (0.37 against 0.55) only where the treated
-        unit was a strongly nonlinear function of the donors. It lacks the causal
-        guarantees of the others and warns so.
   \item[\code{bayesian}] Bayesian simplex SCM (PyMC): a Dirichlet prior on the weights,
         giving posterior credible bands directly.
   \item[\code{deweathered}] Two-stage SCM (\emph{experimental}): every unit ---
@@ -871,21 +848,16 @@ donors with their share.
 
 \caution{A good pre-cutoff fit is evidence only if the estimator could not have fitted
 any series as well. Every estimator that weights donors to match the pre-period overfits
-when the donors are many for the pre-cutoff dates. The former fit of augmented SCM
-(\code{scm} in sample, with ridge penalties of 0.1 to 10) was the extreme case. Its
-ridge features are the units' pre-cutoff outcomes, so at a pre-cutoff date the treated
-unit's own value at that date is one of the features it is predicted from. With as many
-donors as dates and a penalty near least squares, it reproduces almost any pre-period.
-On the ULEZ panel of Chapter~\ref{ch:scm} (27 pre-cutoff months), a treated series
-replaced by random noise was fitted with a median $R^2$ of 0.08 from 5 donors, 0.77 from
-20 and 1.00 from 53 (10 draws each). The default held-out fit gives $-0.22$, $-0.10$
-and $-0.07$. Classic SCM, with 40
+when the donors are many for the pre-cutoff dates. \code{ascm} with next to no ridge
+penalty (\code{ridge\_lambda=1e-6}) is the extreme case: with as many donors as dates it
+reproduces almost any pre-period. On the ULEZ panel of Chapter~\ref{ch:scm} (27
+pre-cutoff months), a treated series replaced by random noise was fitted with a median
+$R^2$ of 0.03 from 5 donors, 0.66 from 20 and 1.00 from 53 (10 draws each). The default,
+cross-validated penalty gives $-0.02$, 0.05 and 0.01. Classic SCM, with 40
 random-walk donors over 12 months, fits a shuffled series with 0.60. So the SCM Studio
 refits each design with the treated unit's pre-cutoff values shuffled in time, and reads
 the pre-cutoff $R^2$ only when that shuffled series cannot also reach 0.5
-(Section~\ref{sec:scmfit}). The \code{scm} estimator's donor weights balance only the
-ridge residuals, so their concentration does not describe which donors the synthetic unit
-is made of.}
+(Section~\ref{sec:scmfit}).}
 
 \subsection{Inference}\label{sec:scminference}
 \begin{description}
@@ -915,33 +887,28 @@ is made of.}
         corrected for the degrees of freedom of the fit, plus the error of the level
         calibrated on the pre-cutoff period. It enters each half-width in quadrature. On
         null panels with AR(1) noise ($\phi = 0.7$) and persistent common factors, the
-        95\,\% jackknife bands covered 0.48--0.61 of the post-cutoff points without it and
-        0.95--0.97 with it; the bootstrap bands 0.42--0.55 and 0.95--0.96 (\code{scm},
-        \code{ascm}, \code{sdid}). The same call returns the ATT with \code{att\_low},
+        95\,\% jackknife bands covered 0.48--0.56 of the post-cutoff points without it and
+        0.95--0.97 with it; the bootstrap bands 0.42--0.52 and 0.95--0.96 (\code{ascm},
+        \code{sdid}). The same call returns the ATT with \code{att\_low},
         \code{att\_high} and \code{att\_p\_value}: the refits' spread of the ATT plus its
-        noise variance, against Student $t$ with Welch--Satterthwaite degrees of freedom
+        noise variance, against Student $t$ with Welch--Satterthwaite degrees of freedom.
         The level-calibration part comes from held-out pre-cutoff effects: each block of
         the treated unit's pre-cutoff record, about as long as the post period, is dropped
         and the backend refitted without it (\code{pre\_holdout=False} skips these
         refits). An in-sample fit absorbs the weights' error times the donors' drift, and
         the jackknife misses it where the weights are sparse. With the held-out term the
-        jackknife ATT interval covered 0.945 / 0.965 / 0.96 on \code{scm} /
-        \code{ascm} / \code{sdid} (0.925 / 0.94 / 0.95 before, 200 panels each), and
-        0.94 / 0.93 / 0.97 by bootstrap. The pointwise bands of these backends keep the
-        in-sample term, whose refit spread follows the error over time. \code{mcnnm} and \code{mlscm} fit the treated unit's observed
-        pre-cutoff outcomes, \code{mcnnm} through its low-rank term and \code{mlscm}
-        through a learner trained on what its linear base leaves, so their in-sample
-        residuals understate their error (RMSE 0.71 and 0.63, against 1.12 and 1.16
-        after the cutoff). Their
+        jackknife ATT interval covered 0.965 / 0.96 on \code{ascm} / \code{sdid} (0.94 /
+        0.95 before, 200 panels each), and 0.93 / 0.97 by bootstrap. The pointwise bands of these backends keep the
+        in-sample term, whose refit spread follows the error over time. \code{mcnnm} fits the treated
+        unit's observed pre-cutoff outcomes through its low-rank term, so its in-sample
+        residuals understate its error (RMSE 0.71, against 1.12 after the cutoff). Its
         out-of-sample term is taken from pre-cutoff effects predicted with their own
         block hidden (\code{pre\_holdout=True}). Those errors are out of sample, as the
         post period's are, and hold the fit's own error as well as the treated unit's
         shock. So the pointwise half-width is that term alone; the refits' spread would
-        count the fit's error twice. The pointwise bands then cover 0.97 on
-        \code{mcnnm} and 0.944 on \code{mlscm}, by either method, against 0.82 and
-        0.926 by jackknife with the in-sample term. \code{conformal\_effect\_interval}
-        uses the held-out effects too: on \code{mlscm} its ATT interval covered 0.88,
-        against 0.80.
+        count the fit's error twice. The pointwise bands then cover 0.97 by either
+        method, against 0.82 by jackknife with the in-sample term.
+        \code{conformal\_effect\_interval} uses the held-out effects too.
         \code{mcnnm}'s ATT error
         is mostly the loadings' error carried over the post period. Bootstrap subsets of
         the donors move the loadings enough to see it (ATT coverage 0.97), but leaving out
@@ -951,12 +918,12 @@ is made of.}
         cannot see the weights' error. Its variance has two parts: the post-cutoff noise
         and the level calibration. Each is an equal-weighted cosine long-run variance
         (Lazarus, Lewis, Stock and Watson 2018), referred to $t$ with
-        Welch--Satterthwaite degrees of freedom. It covered 0.83--0.87 on those panels,
-        against 0.59--0.68 for the former Newey--West interval on the post period alone.
+        Welch--Satterthwaite degrees of freedom. It covered 0.83--0.86 on those panels,
+        against 0.59--0.62 for the former Newey--West interval on the post period alone.
         \code{conformal\_inference} runs the refitting conformal inference of
         Chernozhukov, W\"uthrich and Zhu (2021), which redoes the fit under each null
         effect tested. It returns the hull of the accepted set (\code{ci\_connected} flags
-        gaps), which covered 0.95--0.97 for \code{scm}, \code{ascm}, \code{sdid} and
+        gaps), which covered 0.95--0.96 for \code{ascm}, \code{sdid} and
         \code{mcnnm} (300 panels per backend). For \code{sdid} the refit is an intercept
         plus simplex unit weights, without sdid's ridge. The ridge grows with the record
         and left part of the factor path in the permuted residuals (coverage 0.91 with
@@ -974,9 +941,9 @@ is made of.}
         (\code{ascm} / \code{sdid}), and on the standard panels it moved by 0.003.
         The GUI's \emph{Conformal interval} runs it. On the bundled NO2 panel, with each
         non-London site a placebo unit (27 pre-cutoff and 11 post-cutoff months, true
-        effect zero), the jackknife ATT interval covered 0.97--0.99 for \code{scm} and
-        \code{ascm} and \code{conformal\_inference} 0.92--0.98. \code{conformal\_effect\_interval}
-        covered 0.85--0.92 and was wider: with 11 post-cutoff months its post-period
+        effect zero), the jackknife ATT interval of \code{ascm} covered 0.97--0.98 and
+        \code{conformal\_inference} 0.95--0.98. \code{conformal\_effect\_interval}
+        covered 0.85--0.89 and was wider: with 11 post-cutoff months its post-period
         variance rests on one cosine. On a design that short, report a refitting
         interval.
         \code{rmspe\_ratio\_test} gives Abadie's post/pre RMSPE-ratio test, and
@@ -1014,7 +981,7 @@ real effect inside its new ``pre-period'', while one given an earlier cutoff has
 by the true effect, and with few treated units the test degenerates — with two there is
 one non-identity permutation, and it is contaminated. A donor-only reference is the clean
 null: a donor never intervened on draws from the null distribution. Each placebo fit
-needs a pool of its own, and with the default \code{scm} backend that is at least three
+needs a pool of its own, and with the default \code{ascm} backend that is at least three
 donors; with a smaller pool the $p$-values come back NaN while the effects are still
 read.
 
@@ -1130,32 +1097,10 @@ that its correction is unbiased.
 
 \section{The world model}\label{sec:worldmodeltheory}
 The models in \code{normet.world\_model} treat de-weathering as a latent state
-problem rather than a regression on observed concentrations. Three pieces are
-exposed, and they share one requirement: the fit sees only the pre-intervention
+problem rather than a regression on observed concentrations. Two pieces are
+exposed, the separable model and its multi-station form, and they share one requirement: the fit sees only the pre-intervention
 record, so a post-intervention weather difference cannot be absorbed as if it
 were part of the weather response.
-
-\paragraph{Action-conditioned JEPA.} \code{LatentJEPA} is a linear latent
-state-space model named after the joint-embedding predictive idea; nothing in it is
-learned end to end. It cuts a target series into patches and summarises each with
-fixed spectral and lag statistics (or a Chronos \code{embed\_patches} encoder),
-projects the summaries onto principal components, and predicts the next patch's
-latent from the last one and the meteorological patch with a ridge VARX. What the weather does not explain remains
-in the innovation; \code{detect\_jepa\_events} turns a threshold on that
-innovation into episodes. A stagnation window is reproduced by the model and
-therefore scores low, while an emission burst under ordinary weather scores
-high --- the two are separated in latent space, not in concentration space.
-\code{jepa\_select\_donors} uses the same latents to rank synthetic-control
-donors before the cutoff. \code{jepa\_scm} fits a per-station GAM weather response on
-the pre-cutoff window only, then fits the donor weights, with an intercept, to the
-treated site's de-weathered pre-cutoff outcome: the latents choose the donors, the
-outcome weighs them. Missing hours stay missing, and \code{placebo\_p\_value} ranks the
-treated site's post/pre RMSPE ratio among the donors run as if treated. The interval to
-quote is the refitting conformal one (\code{att\_ci\_low}, \code{att\_ci\_high},
-\code{att\_p\_value}; Chernozhukov, W\"uthrich and Zhu 2021), which re-estimates the whole
-pipeline under each null effect. \code{att\_hac\_se} treats the weights and the
-de-weathering as known, and on a null panel with persistent errors its 95\,\% interval
-covered 80\,\%, against 87\,\% for the conformal one.
 
 \paragraph{Separable latent world model.} \code{SeparableWorldModel} splits the
 latent state into a slowly varying emission coordinate and a meteorological
@@ -1214,13 +1159,9 @@ fitting and \code{audit(..., nonlinear=True)} uses 24\,h block folds with a 6-ho
 embargo gap to prevent autoregressive leakage across fold edges, while
 \code{fit\_metadata\_} records \code{base\_met\_collinearity\_r2} and
 \code{counterfactual\_rollout} tracks \code{decode\_clamp\_fraction}; ill-conditioned
-mixing matrices ($\kappa > 10^6$) fall back to the identity with a warning, and
-\code{jepa\_select\_donors} matches candidate donors on overlapping calendar patch
-timestamps before computing similarity and weights. A negative reduction means the split
+mixing matrices ($\kappa > 10^6$) fall back to the identity with a warning. A negative reduction means the split
 did not separate emission from weather better than raw chemistry on that record, and a
-trend read from it inherits that. The same caution applies to \code{jepa\_scm}: a large
-\code{pre\_rmspe} says the donor pool does not track the treated site, and the ATT
-should not be quoted.
+trend read from it inherits that.
 
 % ============================ 4. GETTING STARTED ==============================
 \chapter{Getting started}\label{ch:start}
@@ -2106,8 +2047,8 @@ monthly de-weathered \NOtwo{}, January~2017 to February~2020. MY1 is the highest
 them throughout.}{fig:scmpanel}
 
 \section{Fitting}\label{sec:scmfit}
-\emph{Backend} chooses the estimator (Section~\ref{sec:scmtheory}); \emph{ML backend} and
-\emph{Search trials} apply to \code{mlscm}, \emph{Draws} (1000) to \code{bayesian}.
+\emph{Backend} chooses the estimator (Section~\ref{sec:scmtheory}); \emph{Draws} (1000)
+applies to \code{bayesian}.
 Two rows appear for the two staged backends: \emph{Covariates (deweathered)} lists the
 meteorological columns \code{deweathered} de-weathers the panel with, and
 \emph{Deweather method} is \code{dml}, \code{crossfit} or \code{standard};
@@ -2120,8 +2061,7 @@ effect, the largest donor weights, and the diagnostics table --- for
 parts, for \code{transport} with the naive and debiased effects and the estimated
 spillover coefficient.
 
-For the donor-weighting backends (\code{scm}, \code{ascm}, \code{sdid}, \code{abadie},
-\code{did}, \code{mcnnm}, \code{robust}) the fit is followed by one more, of the same
+For the donor-weighting backends (\code{ascm}, \code{sdid}, \code{did}, \code{mcnnm}, \code{robust}) the fit is followed by one more, of the same
 design with the treated unit's pre-cutoff values shuffled in time: a series with the
 treated unit's level and spread but no relation to the donors
 (Section~\ref{sec:scmdiag}). Its pre-cutoff $R^2$ is the table's
@@ -2133,23 +2073,19 @@ treated unit's level and spread but no relation to the donors
   \item Otherwise the verdict is read from the pre-cutoff $R^2$: green at 0.8 or above,
         amber from 0.5, red below; it gives the ATT.
 \end{itemize}
-\code{mlscm}, \code{bayesian}, \code{chronos}, \code{deweathered} and \code{transport}
-are too slow to fit twice; their verdict is read from the pre-cutoff $R^2$ alone (and
-the staged backends' Fit tab shows their own uncertainty columns). An \code{scm} fit
-adds a line saying its weights balance the ridge residuals only.
+\code{bayesian}, \code{chronos}, \code{deweathered} and \code{transport} are too slow to fit twice; their verdict is read from the pre-cutoff $R^2$ alone (and
+the staged backends' Fit tab shows their own uncertainty columns).
 
-\screenshot{ui_scm_fit.png}{The augmented SCM (\code{scm}) fit for MY1: ATT $=
--12.37$~\ugm{} over the 11 post-cutoff months. Its pre-cutoff $R^2$ is $-0.01$, and
-$-0.49$ with MY1's pre-cutoff values shuffled: MY1 is above every donor, and the
-synthetic does not track it. The verdict is red. The pre-trend line finds neither a
-trend nor a fit that worsens toward the cutoff: the synthetic misses MY1 throughout the
-pre-period, not increasingly.}{fig:scmfit}
+\screenshot{ui_scm_fit.png}{The augmented SCM (\code{ascm}) fit for MY1: ATT $=
+-21.25$~\ugm{} over the 11 post-cutoff months. Its pre-cutoff $R^2$ is 0.13, and 0.09 with
+MY1's pre-cutoff values shuffled: MY1 is above the donors, and the synthetic follows its
+level but not its course. The verdict is red. The pre-trend line finds neither a trend nor
+a fit that worsens toward the cutoff: the synthetic misses MY1 throughout the pre-period,
+not increasingly.}{fig:scmfit}
 
-With 53 donors for 27 pre-cutoff months, the former fit of augmented SCM (in sample,
-penalties of 0.1 to 10) fits anything on this design. It gives $R^2 = 0.999$, and 0.9998
-for the shuffled series, with an ATT of $-18.14$~\ugm{}, the figure of the paper's case
-study. The held-out fit shows what that hid. Nearly all its weight is on WSMR, but the
-weights only balance the ridge model's residuals.
+The paper's case study reported $-18.14$~\ugm{} from the ridge augmentation of
+normet~0.3.0, since removed. With 53 donors for 27 pre-cutoff months that fit reproduced
+anything on this design: $R^2 = 0.999$, and 0.9998 for the shuffled series.
 
 The estimators do not agree on this design. Run on the same panel, cutoff and donors:
 \begin{center}\small
@@ -2157,27 +2093,24 @@ The estimators do not agree on this design. Run on the same panel, cutoff and do
 \toprule
 Backend & pre-cutoff $R^2$ & shuffled $R^2$ & pre-cutoff RMSE & ATT (\ugm{}) \\
 \midrule
-\code{scm}, former fit & 0.999  & 1.000   & 0.16  & $-18.14$ \\
-\code{scm}    & $-0.01$ & $-0.49$ & 6.67  & $-12.37$ \\
 \code{ascm}   & 0.13    & 0.09    & 6.20  & $-21.25$ \\
 \code{sdid}   & $-0.02$ & 0.01    & 6.70  & $-18.30$ \\
-\code{abadie} & $-2.94$ & $-3.33$ & 13.20 & $-6.83$ \\
+classic SCM   & $-2.94$ & $-3.33$ & 13.20 & $-6.83$ \\
 \code{robust} & 0.37   & 0.16    & 5.27  & $-9.48$ \\
 \code{did}    & $-0.23$ & $-0.09$ & 7.36  & $-20.67$ \\
 \bottomrule
 \end{tabular}
 \end{center}
-The shuffled column is the baseline the \tab{Fit} tab computes: only for the former
-\code{scm} fit does a series unrelated to the donors fit as well as MY1. Classic SCM
+The classic SCM row is \code{ascm} with \code{ridge\_lambda=np.inf} and
+\code{demean=False}. The shuffled column is the baseline the \tab{Fit} tab computes. Classic SCM
 cannot fit MY1 at all: its weights are non-negative and sum to one, so the synthetic unit
-cannot exceed the highest donor, and MY1 is above every donor. The ridge of \code{scm}
-has to extrapolate from the donors to MY1. \code{ascm} and \code{sdid} carry MY1's level
+cannot exceed the highest donor, and MY1 is above every donor. \code{ascm} and \code{sdid} carry MY1's level
 as an intercept, and robust SCM regresses on the donors without constraint; all of them
 fit MY1 only loosely. The estimates agree on the sign and differ threefold in size.
 That is a finding about the design, not a fault of the software: a treated unit outside
 its donors' range is the case synthetic control handles worst, and an analysis of it
 should report the spread, not one number. On the same panel, placebo sites scaled by two
-to sit above their donors as MY1 does gave \code{scm}, \code{ascm} and \code{sdid} ATT
+to sit above their donors as MY1 does gave \code{ascm} and \code{sdid} ATT
 errors twice their usual size, as the doubled noise implies, with biases of at most
 1.1~\ugm{} (\code{did}: about $-3$).
 
@@ -2224,17 +2157,17 @@ errors twice their usual size, as the doubled noise implies, with biases of at m
 placebo effect comes near MY1's, so $p = 1/54 = 0.019$, the smallest 53 placebos allow.
 Every placebo is fitted by the same estimator, so the effect comparison is fair even
 where the pre-period fit is poor. But MY1's pre-cutoff effect also swings from $-13$ to
-$+10$, far outside the placebos'. The screenshot's second line reports Abadie's
-RMSPE-ratio test, which reads exactly this: the treated post/pre RMSPE ratio is 1.92,
-rank 39 of 54 ($p = 0.722$), so MY1's post-cutoff gap is not large for its pre-cutoff
+$+11$, far outside the placebos'. The screenshot's second line reports Abadie's
+RMSPE-ratio test, which reads exactly this: the treated post/pre RMSPE ratio is 3.47,
+rank 24 of 54 ($p = 0.444$), so MY1's post-cutoff gap is not large for its pre-cutoff
 one. The verdict reads the placebo-effect comparison, not this
 line.}{fig:scmplacebo}
 
 \screenshot{ui_scm_bands.png}{Jackknife bands: the effect is recomputed 53 times, leaving
-out one donor each time. The mean post-cutoff effect is $-12.37$~\ugm{}, with a 95\,\%
-interval of $-26.58$ to $+1.84$ ($p = 0.080$). The interval's level term comes from
+out one donor each time. The mean post-cutoff effect is $-21.25$~\ugm{}, with a 95\,\%
+interval of $-35.77$ to $-6.74$ ($p = 0.016$). The interval's level term comes from
 held-out pre-cutoff effects, and MY1's are large. The pointwise band excludes zero on
-none of the post-cutoff dates (the verdict says ``days''; the panel is
+82\,\% of the post-cutoff dates (the verdict says ``days''; the panel is
 monthly).}{fig:scmbands}
 
 % ============================ 12. DATA ========================================
@@ -2792,7 +2725,7 @@ Command & Does \\
 \code{deweather} & zero-shot Chronos de-weathering; \code{--method icn}, \code{--estimate}, \code{--surprise-tau}, \code{--save-bank}/\code{--bank} \\
 \code{normalise-ox}, \code{normalise-regime} & conserved O\textsubscript{x} and precursor-regime de-weathering \\
 \code{decompose}, \code{icn-decompose}, \code{shapley-interactions} & emission/met, in-context group Shapley, and second-order interaction decompositions \\
-\code{scm} & synthetic control; backends \code{scm}, \code{ascm}, \code{sdid}, \code{mlscm}, \code{abadie}, \code{did}, \code{mcnnm}, \code{robust}, \code{deweathered}, \code{transport}, \code{chronos} \\
+\code{scm} & synthetic control; backends \code{ascm}, \code{sdid}, \code{did}, \code{mcnnm}, \code{robust}, \code{deweathered}, \code{transport}, \code{chronos} \\
 \code{cv} & walk-forward cross-validation \\
 \code{impute}, \code{backtest}, \code{events} & Chronos gap imputation, probabilistic backtesting, event detection \\
 \code{benchmark} & generate an F1--F6 record and score a normalised series against it \\

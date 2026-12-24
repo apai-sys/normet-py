@@ -69,10 +69,10 @@ def test_decomposition_stack_minimal():
 
 
 def test_scm_dashboard_minimal(scm_panel):
+    from normet.causal.ascm import scm_ascm
     from normet.causal.diagnostics import scm_diagnostics
-    from normet.causal.scm import scm
 
-    res = scm(
+    res = scm_ascm(
         df=scm_panel,
         date_col="date",
         unit_col="ID",

@@ -1016,12 +1016,10 @@ def _wind_view(params: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------- synthetic control (SCM)
-def _scm_jepa_kwargs(params: dict[str, Any], backend: str, msg: str = "the jepa backend needs the panel's meteorological columns") -> dict[str, Any]:
-    if backend != "jepa":
-        return {}
-    if not (met_cols := _opt_csv(params.get("met_cols"))):
-        raise ValueError(msg)
-    return {"met_cols": met_cols}
+def _scm_met_kwargs(params: dict[str, Any], backend: str) -> dict[str, Any]:
+    """Give the deweathered backend the weather columns it should adjust for."""
+    met_cols = _opt_csv(params.get("met_cols"))
+    return {"covariates": met_cols} if backend == "deweathered" and met_cols else {}
 
 
 def _scm_latlon(params: dict[str, Any], msg: str) -> tuple[str, str]:
@@ -1029,17 +1027,6 @@ def _scm_latlon(params: dict[str, Any], msg: str) -> tuple[str, str]:
     if not lat_col or not lon_col:
         raise ValueError(msg)
     return lat_col, lon_col
-
-
-def _scm_ml_kwargs(params: dict[str, Any]) -> dict[str, Any]:
-    """Extract AutoML backend and model_config kwargs for mlscm refits."""
-    out: dict[str, Any] = {"backend": b} if (b := _opt_str(params, "ml_backend")) else {}
-    config = _parse_json_param(params.get("ml_model_config"), "ml_model_config")
-    if (budget := params.get("ml_budget")) is not None and int(budget) > 0:
-        config = {"max_iter": int(budget), "metric": "r2", "estimator_list": ["lgbm"], "task": "regression", **(config if isinstance(config, dict) else {})}
-    if isinstance(config, dict) and config:
-        out["model_config"] = config
-    return out
 
 
 def _scm_panel(params: dict[str, Any]) -> tuple[str, Any, str, str, str, list[str], str, str]:
@@ -1055,7 +1042,7 @@ def _scm_common_kw(params: dict[str, Any], backend: str, *, donors: list[str] | 
         "outcome_col": str(params.get("outcome_col") or "value"), "cutoff_date": str(params["cutoff"]),
         "donors": donors if donors is not None else (_opt_csv(params.get("donors")) or None),
         "scm_backend": backend, **({"treated_unit": str(params["treated"])} if include_treated else {}),
-        **_scm_jepa_kwargs(params, backend), **_scm_ml_kwargs(params),
+        **_scm_met_kwargs(params, backend),
     }
 
 
@@ -1127,7 +1114,7 @@ def _scm_staggered(params: dict[str, Any]) -> dict[str, Any]:
     if not cutoffs:
         raise ValueError("name each treated unit's cutoff first")
     backend = str(params.get("backend") or "ascm")
-    kw = {**_scm_jepa_kwargs(params, backend, "the jepa engine needs the meteorological covariates"), **({"backend": str(params["ml_backend"])} if backend == "mlscm" and params.get("ml_backend") else {})}
+    kw = _scm_met_kwargs(params, backend)
     summary = causal.run_scm_staggered(
         _read_table(path), treated_units=treated, cutoff_dates=cutoffs,
         date_col=str(params.get("date_col") or "date"), unit_col=str(params.get("unit_col") or "ID"),
@@ -1166,15 +1153,15 @@ def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
 def _scm_conformal(params: dict[str, Any]) -> dict[str, Any]:
     """Compute conformal ATT confidence interval (fixed weights or full refit)."""
     pd, causal = _mods("pandas", "normet.causal")
-    refit, n_perm = bool(params.get("refit")), int(params.get("n_perm") or 1000)
+    refit = bool(params.get("refit"))
     if refit:
-        out = causal.conformal_inference(_read_table(str(params.get("panel") or params["path"])), n_perm=n_perm, **_scm_common_kw(params, str(params.get("backend") or "ascm")))
+        out = causal.conformal_inference(_read_table(str(params.get("panel") or params["path"])), n_perm=int(params.get("n_perm") or 1000), **_scm_common_kw(params, str(params.get("backend") or "ascm")))
     else:
         frame, dc = _read_table(str(params["path"])), str(params.get("date_col") or "date")
         if dc in frame.columns:
             frame = frame.assign(**{dc: pd.to_datetime(frame[dc], errors="coerce")}).set_index(dc)
-        out = causal.conformal_effect_interval({"synthetic": frame}, str(params["cutoff"]), n_perm=n_perm)
-    return {**{k: float(out[k]) for k in ("att", "low", "high", "p_value")}, "n_post": int(out["n_post"]), "n_perm": int(out["n_perm"]), "refit": refit}
+        out = causal.conformal_effect_interval({"synthetic": frame}, str(params["cutoff"]))
+    return {**{k: float(out[k]) for k in ("att", "low", "high", "p_value")}, "n_post": int(out["n_post"]), **({"n_perm": int(out["n_perm"])} if refit else {}), "refit": refit}
 
 
 def _scm_event_study(params: dict[str, Any]) -> dict[str, Any]:
@@ -1218,14 +1205,12 @@ def _scm_uncertainty(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scm_similarity(params: dict[str, Any]) -> dict[str, Any]:
-    """Rank donor units by pre-cutoff Chronos embedding or JEPA latent similarity."""
-    method, (path, frame, dc, uc, oc, donors, cutoff, _) = str(params.get("method") or "embedding"), _scm_panel(params)
-    if method == "jepa":
-        if not (met_cols := [str(c) for c in (params.get("met_cols") or [])]):
-            raise ValueError("the JEPA ranking needs met_cols (the meteorological columns)")
-        table = _mod("normet").jepa_select_donors(frame, date_col=dc, unit_col=uc, outcome_col=oc, met_cols=met_cols, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors)
-        table = table.rename(columns={"unit": uc}) if uc != "unit" and "unit" in table.columns else table
-        return _csv_table(path, "scm_donor_similarity_jepa.csv", table, units=[str(u) for u in table[uc].tolist()], method=method)
+    """Rank donor units by pre-cutoff correlation (weather removed when named) or Chronos embedding."""
+    method, (path, frame, dc, uc, oc, donors, cutoff, _) = str(params.get("method") or "correlation"), _scm_panel(params)
+    if method == "correlation":
+        table = _mod("normet").select_donors(frame, date_col=dc, unit_col=uc, outcome_col=oc, met_cols=_opt_csv(params.get("met_cols")) or None, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors)
+        table = table.rename(columns={"unit": uc}) if uc != "unit" else table
+        return _csv_table(path, "scm_donor_similarity_correlation.csv", table, units=[str(u) for u in table[uc].tolist()], method=method)
     table = _mod("normet.gui._chronos").donor_similarity(frame, dc, uc, oc, str(params["treated"]), cutoff, device=params.get("device") or None)
     return _csv_table(path, "scm_donor_similarity.csv", table, units=[str(u) for u in table[uc].tolist()])
 
@@ -1235,7 +1220,7 @@ def _scm_donut(params: dict[str, Any]) -> dict[str, Any]:
     pd, (path, frame, dc, uc, oc, donors, cutoff, backend) = _mod("pandas"), _scm_panel(params)
     lat_col, lon_col = _scm_latlon(params, "the donut-hole refits need the panel's latitude and longitude columns")
     radii = [float(r) for r in (params.get("radii_km") or params.get("radii") or [0.0, 25.0, 50.0, 100.0])]
-    table = _mod("normet").donut_hole_sensitivity(frame, date_col=dc, unit_col=uc, outcome_col=oc, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors, lat_col=lat_col, lon_col=lon_col, radii_km=radii, min_donors=int(params.get("min_donors") or 3), scm_backend=backend or "ascm", **_scm_ml_kwargs(params))
+    table = _mod("normet").donut_hole_sensitivity(frame, date_col=dc, unit_col=uc, outcome_col=oc, treated_unit=str(params["treated"]), cutoff_date=cutoff, donors=donors, lat_col=lat_col, lon_col=lon_col, radii_km=radii, min_donors=int(params.get("min_donors") or 3), scm_backend=backend or "ascm")
     points = [{"spec": str(r.get("spec", "")), "radius_km": float(r.get("radius_km", 0.0)), "att": None if (att := r.get("att")) is None or pd.isna(att) else float(att), "n_donors": int(r.get("n_donors", 0)), "n_dropped": int(r.get("n_dropped", 0))} for _, r in table.iterrows()]
     return _csv_table(path, "scm_donut_sensitivity.csv", table, points=points, n_specs=int(len(points)))
 
@@ -2007,7 +1992,7 @@ def _print_figure(params: dict[str, Any]) -> dict[str, Any]:
     elif kind in {
         "normalise", "decomposition", "imputation", "world-rollout",
         "scm", "scm-event-study", "scm-placebo", "scm-uncertainty",
-        "jepa-anomalies", "polar", "roses", "cycles", "series",
+        "anomalies", "polar", "roses", "cycles", "series",
     } and (dc := _time_column(df)) is not None:
         parsed_dt = pd.to_datetime(df[dc], errors="coerce")
         if parsed_dt.notna().mean() > 0.5:
