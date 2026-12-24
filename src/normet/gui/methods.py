@@ -126,7 +126,13 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
     ran: dict[str, dict[str, Any]] = info.get("ran") or {}
     zh, code = lang == "zh", "zh" if lang == "zh" else "en"
     chemistry = "normalise_ox_frame" in ran or "normalise_regime_frame" in ran
-    if "build_model" not in ran and "load_estimator" not in ran and not chemistry:
+    # Engines that need no trained model: what they did is said where the series is.
+    alone = any(
+        k in ran
+        for k in ("normalise_tracer_frame", "normalise_path_frame", "simex_deweather_frame")
+    )
+    chronos = "load_estimator" in ran or "load_saved_session" in ran
+    if not ("build_model" in ran or chronos or chemistry or alone):
         return None
     target, out, cites, test = info.get("target", "the target"), [], [], info.get("test") or {}
     world = (ran.get("build_model") or {}).get("backend") == "world_model"
@@ -244,18 +250,40 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
                     else "."
                 )
             )
-    else:
-        call = ran["load_estimator"]
-        args = call.get("args") or []
-        met, pct = (list(args[3]) if len(args) > 3 else []), info.get("chronos_pct")
+    elif chronos:
+        saved = "load_estimator" not in ran
+        call = ran["load_saved_session" if saved else "load_estimator"]
+        args, at = call.get("args") or [], 2 if saved else 3
+        met, pct = (
+            [m for m in (args[at] or []) if m not in CALENDAR] if len(args) > at else [],
+            info.get("chronos_pct"),
+        )
+        tuned = "finetune" in ran
+        # A checkpoint loaded from disk may have been tuned on anything: say where it came from.
+        how_z, how_e = (
+            (
+                "在本记录上微调了预训练时间序列基础模型 Chronos",
+                "The pretrained Chronos time-series foundation model was fine-tuned on this record",
+            )
+            if tuned
+            else (
+                "使用了从已保存的检查点载入的时间序列基础模型 Chronos（本次未再训练）",
+                "The Chronos time-series foundation model was loaded from a saved checkpoint and not trained further",
+            )
+            if saved
+            else (
+                "未训练模型，而是以预训练时间序列基础模型 Chronos 零样本使用",
+                "No model was trained: the pretrained Chronos time-series foundation model was used zero-shot",
+            )
+        )
         say(
-            f"未训练模型，而是以预训练时间序列基础模型 Chronos 零样本使用，气象变量（{_names(met, 'zh')}）经其协变量通道输入"
+            f"{how_z}，气象变量（{_names(met, 'zh')}）经其协变量通道输入"
             + (
                 f"；打乱未来天气使预测中位数平均偏移预测值的 {_fmt_small_pct(pct)}。"
                 if pct
                 else "。"
             ),
-            f"No model was trained: the pretrained Chronos time-series foundation model was used zero-shot, the meteorology ({_names(met, 'en')}) entering through its covariate channel"
+            f"{how_e}, the meteorology ({_names(met, 'en')}) entering through its covariate channel"
             + (
                 f"; shuffling the future weather moved its median forecast by {_fmt_small_pct(pct)} of the prediction."
                 if pct
@@ -408,6 +436,56 @@ def methods_paragraph(info: dict[str, Any], lang: str = "en") -> str | None:
             + (f"重采样变量取自{pool}。" if pool else ""),
             f"The normalised series was the temporally blocked, embargoed out-of-fold normalisation: each of {splits} contiguous blocks was predicted by a model fitted outside it (with an embargo of {embargo} rows on each side), {f'over {n} draws' if sampled else 'the weather averaged deterministically, without random draws'}."
             + (f" The resampled variables were drawn from {pool}." if pool else ""),
+        )
+
+    elif "normalise_tracer_frame" in ran:
+        call = ran["normalise_tracer_frame"]
+        args, disp = call.get("args") or [], _met(call.get("dispersion_vars"))
+        tracer = str(args[2]) if len(args) > 2 else "the tracer"
+        bg = str(call.get("bg_mode") or "quantile")
+        bg_z = "不扣除背景" if bg == "0.0" else f"背景按 {bg} 方法估计并扣除"
+        bg_e = (
+            "without subtracting a background"
+            if bg == "0.0"
+            else f"after subtracting a background estimated by the {bg} method"
+        )
+        say(
+            f"归一化序列来自示踪物比值法（normet.normalise_tracer_ratio）：以保守示踪物 {tracer} 的稀释代表扩散，{bg_z}"
+            + (f"，扩散变量为 {_names(disp, 'zh')}。" if disp else "。"),
+            f"The normalised series came from the tracer-ratio method (normet.normalise_tracer_ratio): the dilution of the conservative tracer {tracer} stood for dispersion, {bg_e}"
+            + (f", with the dispersion variables {_names(disp, 'en')}." if disp else "."),
+        )
+    elif "normalise_path_frame" in ran:
+        call = ran["normalise_path_frame"]
+        args, n = call.get("args") or [], call.get("n_samples")
+        disp, thermal = (
+            [str(c) for c in (args[2] if len(args) > 2 else [])],
+            [str(c) for c in (args[3] if len(args) > 3 else [])],
+        )
+        backend = str(call.get("backend", "lightgbm"))
+        cites.append(REFERENCES["flaml" if backend == "flaml" else "lightgbm"])
+        logged = call.get("log_transform", True)
+        say(
+            f"归一化序列来自路径条件归一化（normet.normalise_path_conditional）：用 {backend} 在{'对数' if logged else '原始'}尺度上拟合，只对扩散变量（{_names(disp, 'zh')}）取平均，热力变量（{_names(thermal, 'zh')}）保持观测值，因为它们也影响排放（n_samples = {n}）。",
+            f"The normalised series came from path-conditional normalisation (normet.normalise_path_conditional): a {backend} model fitted on the {'log' if logged else 'original'} scale was averaged over the dispersion variables only ({_names(disp, 'en')}), while the thermal ones ({_names(thermal, 'en')}), which also act on emissions, kept their observed values (n_samples = {n}).",
+        )
+    elif "simex_deweather_frame" in ran:
+        call = ran["simex_deweather_frame"]
+        args = call.get("args") or []
+        met = [str(c) for c in (args[2] if len(args) > 2 else [])]
+        noisy, sd = (
+            str(args[3]) if len(args) > 3 else "one covariate",
+            _fmt_param(args[4]) if len(args) > 4 else "?",
+        )
+        mode, ext, n_sim = (
+            str(call.get("noise_mode", "multiplicative")),
+            str(call.get("extrapolant", "quadratic")),
+            call.get("n_sim", 8),
+        )
+        mode_z = {"multiplicative": "乘性", "additive": "加性"}.get(mode, mode)
+        say(
+            f"归一化序列来自 SIMEX 误差校正去气象化（normet.simex_deweather）：以潜空间世界模型在 {_names(met, 'zh')} 上去气象化，{noisy} 带有标准差 {sd} 的{mode_z}误差；逐级加入更多误差（每级 {n_sim} 次），再以 {ext} 形式外推到无误差。",
+            f"The normalised series came from SIMEX, which corrects for error in a covariate (normet.simex_deweather): the latent world model was fitted on {_names(met, 'en')}, with {noisy} taken to carry a {mode} error of standard deviation {sd}; more error was added in steps ({n_sim} replicates each) and the series extrapolated to none with the {ext} form.",
         )
 
     if "icn_decompose_frame" in ran:

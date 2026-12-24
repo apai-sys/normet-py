@@ -125,6 +125,25 @@ def excluded_mask(
     return out
 
 
+def put_back(whole: pd.DataFrame, kept: pd.DataFrame, left_out: np.ndarray) -> pd.DataFrame:
+    """*whole* with the columns *kept* has made or changed.
+
+    *kept* is *whole* without the rows of *left_out*, in the same order. Those rows took no
+    part in what was made, so they hold missing values in its columns.
+    """
+    stay = np.flatnonzero(~np.asarray(left_out, dtype=bool))
+    if len(kept) != len(stay):
+        raise ValueError(f"{len(kept)} rows were made from {len(stay)}: they cannot be put back")
+    out = whole.copy()
+    for col in kept.columns:
+        if col in whole.columns:
+            before = whole[col].iloc[stay].reset_index(drop=True)
+            if before.equals(kept[col].reset_index(drop=True)):
+                continue
+        out[col] = kept[col].set_axis(stay).reindex(range(len(whole))).to_numpy()
+    return out
+
+
 def _subtract(
     spans: list[tuple[pd.Timestamp, pd.Timestamp]], cut: tuple[pd.Timestamp, pd.Timestamp]
 ) -> list[tuple[pd.Timestamp, pd.Timestamp]]:

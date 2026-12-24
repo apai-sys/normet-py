@@ -189,11 +189,14 @@ class NetworkWindow(Qw.QMainWindow):
         make_form(t_box).addRow(hbox((self.path_edit, 1), self.load_btn))
         c_box = Qw.QGroupBox("Columns")
         cf = make_form(c_box)
-        self.date_col, self.unit_col, self.value_col = make_combo(), make_combo(), make_combo()
+        self.date_col, self.unit_col, self.value_col = (
+            make_combo(on_change=self._sync_enabled) for _ in range(3)
+        )
         self.met_list = make_checklist(
             max_h=150,
             tip="The meteorological covariates the latent action is fitted on.\nEvery site is fitted with the same columns.",
         )
+        self.met_list.itemChanged.connect(self._sync_enabled)
         for lbl, w in (("Date", self.date_col), ("Site", self.unit_col), ("Value", self.value_col)):
             cf.addRow(lbl, w)
         cf.addRow(Qw.QLabel("Meteorology"))
@@ -257,7 +260,8 @@ class NetworkWindow(Qw.QMainWindow):
         self._ingest(df, path)
 
     def _ingest(self, df: pd.DataFrame, label: str) -> None:
-        self.df = df
+        self.df, self.dec = df, None
+        self.export_btn.setEnabled(False)
         self.path_edit.setText(label)
         cols = [str(c) for c in df.columns]
         for combo in (self.date_col, self.unit_col, self.value_col):
@@ -293,13 +297,20 @@ class NetworkWindow(Qw.QMainWindow):
             f"{len(df):,} rows, {int(df[unit].nunique()) if unit else 0} sites. Check the meteorology, then fit the network."
         )
 
-    def _sync_enabled(self) -> None:
+    def _met_columns(self) -> list[str]:
+        """The ticked columns, without those mapped to the date, the site or the value."""
+        mapped = {c.currentText() for c in (self.date_col, self.unit_col, self.value_col)}
+        return [c for c in _checked_items(self.met_list) if c not in mapped]
+
+    def _sync_enabled(self, *_: Any) -> None:
+        if not hasattr(self, "run_btn"):  # the panel is still being built
+            return
         self.run_btn.setEnabled(
             bool(
                 self.df is not None
                 and self.unit_col.currentText()
                 and self.value_col.currentText()
-                and _checked_items(self.met_list)
+                and self._met_columns()
             )
             and not self.runner.busy
         )
@@ -307,7 +318,7 @@ class NetworkWindow(Qw.QMainWindow):
     def _run_fit(self) -> None:
         if self.df is None:
             return
-        if not (met := _checked_items(self.met_list)):
+        if not (met := self._met_columns()):
             Qw.QMessageBox.information(
                 self, "Meteorology", "Tick at least one meteorological column to fit against."
             )

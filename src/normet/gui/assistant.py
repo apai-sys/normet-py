@@ -783,7 +783,7 @@ class WindowTools:
     def _fit_now(self) -> str:
         return (
             chronos_reading(self.win)
-            if self.win._is_chronos()
+            if self.win._model_is_chronos()
             else readings.model_reading(self.win.df_prep, self.win.model)
         )
 
@@ -827,6 +827,8 @@ class WindowTools:
         def start() -> None:
             if names := (resample_vars or self.dock.pending_resample):
                 _set_checked(self.win.norm_vars, list(names))
+                # The proposal sets the first run up; after it the panel is the analyst's.
+                self.dock.pending_resample = []
             if n_samples is not None:
                 self.win.norm_samples.setValue(int(n_samples))
             if quantiles is not None:
@@ -843,7 +845,7 @@ class WindowTools:
         """Decompose with method 'emission' or 'meteorology'; returns the reading."""
         if method not in ("emission", "meteorology"):
             raise ValueError("method is 'emission' or 'meteorology'")
-        if method == "emission" and self._gui(self.win._is_chronos):
+        if method == "emission" and self._gui(self.win._steps_use_chronos):
             raise ValueError(
                 "the emission decomposition is not available on chronos: it reads the calendar off the target's own history, so the time-scale components would come back near zero. Use method='meteorology', or train with flaml or lightgbm."
             )
@@ -866,7 +868,7 @@ class WindowTools:
             raise ValueError("series is 'emission', 'met' or 'observed'")
         if seasonal not in ("auto", "none", "24", "7", "12"):
             raise ValueError("seasonal is 'auto', 'none', '24', '7' or '12'")
-        if series == "emission" and self._gui(self.win._is_chronos):
+        if series == "emission" and self._gui(self.win._steps_use_chronos):
             raise ValueError(
                 "the emission part does not exist on chronos: its decomposition cannot make it. Take series='observed' instead, or 'met' once the meteorological decomposition has run."
             )
@@ -893,7 +895,7 @@ class WindowTools:
             raise ValueError("series is 'long-term' (the default), 'emission', 'met' or 'observed'")
         if not 2 <= int(segments) <= 4:
             raise ValueError("segments is 2 to 4")
-        if series in ("emission", "long-term") and self._gui(self.win._is_chronos):
+        if series in ("emission", "long-term") and self._gui(self.win._steps_use_chronos):
             raise ValueError(
                 "the emission part and its separated long-term trend do not exist on chronos: its decomposition cannot make them. Take series='observed' instead, or 'met' once the meteorological decomposition has run."
             )
@@ -920,7 +922,7 @@ class WindowTools:
         n_samples: int | None = None,
     ) -> str:
         """Run rolling normalisation across moving windows; returns the reading."""
-        if self._gui(self.win._is_chronos):
+        if self._gui(self.win._steps_use_chronos):
             raise ValueError(
                 "rolling normalisation is not available on chronos: it needs a fitted model's response to the calendar variables, which Chronos reads off the target's own history. Train with flaml or lightgbm."
             )
@@ -948,7 +950,7 @@ class WindowTools:
         slow_days: int | None = None,
     ) -> str:
         """Run multi-scale rolling band decomposition; returns the tab reading."""
-        if self._gui(self.win._is_chronos):
+        if self._gui(self.win._steps_use_chronos):
             raise ValueError(
                 "the multi-scale decomposition is not available on chronos: it runs rolling normalisations, which need a fitted model's response to the calendar variables. Train with flaml or lightgbm."
             )
@@ -1094,11 +1096,19 @@ class WindowTools:
             start, lambda: getattr(w, "result", None), lambda: _scm_fit_reading(w), window=w
         )
 
+    @staticmethod
+    def _not_bayes(w: Any) -> None:
+        if w.backend_combo.currentText() == "bayesian":
+            raise ValueError(
+                "placebo tests and donor-resampling bands are not available for the bayesian backend: it gives its own posterior credible bands. Choose another backend and fit again."
+            )
+
     def scm_placebo(self, kind: str = "space") -> str:
         """Run space or time placebo tests in the SCM Studio."""
         if kind not in ("space", "time"):
             raise ValueError("kind is 'space' or 'time'")
         w = self._gui(self._scm)
+        self._gui(lambda: self._not_bayes(w))
         tab = w.tab_pspace if kind == "space" else w.tab_ptime
         return self._step(
             w._run_placebo_space if kind == "space" else w._run_placebo_time,
@@ -1110,6 +1120,7 @@ class WindowTools:
     def scm_bands(self, method: str | None = None) -> str:
         """Compute SCM uncertainty bands with optional *method* override."""
         w = self._gui(self._scm)
+        self._gui(lambda: self._not_bayes(w))
 
         def start() -> None:
             if method is not None:

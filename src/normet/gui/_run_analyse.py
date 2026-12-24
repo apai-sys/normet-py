@@ -18,6 +18,14 @@ from ._constants import TIME_VARS
 from ._lists import _checked_items
 from ._widgets import show_text_dialog
 
+# Columns that say how the air dilutes and moves, for the thermal mediation audit.
+_DISPERSION = frozenset(
+    (
+        *("ws", "wd", "wind_speed", "wind_direction", "u10", "v10", "u_wind", "v_wind"),
+        *("blh", "pblh", "ventilation_coef", "tp", "precip", "rain", "sp", "pressure"),
+    )
+)
+
 log = logging.getLogger(__name__)
 
 
@@ -527,7 +535,36 @@ def events_figure(
     return fig
 
 
+def _norm_detail(result: pd.DataFrame, n_samples: int) -> str:
+    """How the weather was averaged, for the run history."""
+    integ = result.attrs.get("normalise_integration")
+    route = integ.get("route") if isinstance(integ, dict) else None
+    return f"n_samples={n_samples}" if route in (None, "monte_carlo") else str(route)
+
+
 class AnalyseRunMixin(QMainWindow):
+    def _clear_results(self) -> None:
+        """Forget every result: they were made with the table or the model before.
+
+        A result kept across a new training would be read beside the new model's -- the
+        multi-scale bands subtract the normalisation from the model's rolling ones.
+        """
+        from ._shell import _RESULT_TABS
+
+        self.results.clear()
+        self._multiscale_raw = self._unc_raw = self.chronos_check = None
+        self._trend_raw = self._trend_table = self._trend_series = None
+        self._decom_model = self._interaction_summary = self._holdout_r2 = self.cv_folds = None
+        self._decom_views, self._model_views, self._normalised_with = {}, {}, {}
+        self._trend_name, self._trend_note, self._trend_wanted = "", "", False
+        for attr, _title, _placeholder in _RESULT_TABS:
+            getattr(self, attr).reset()
+
+    def _fit_backend(self) -> str:
+        """The AutoML backend for an engine that fits its own models: the trained model's."""
+        backend = str(self._trained_with.get("backend") or self.backend_combo.currentText())
+        return "lightgbm" if backend == _chronos.BACKEND else backend
+
     def _met_features(self, *, fallback_selected: bool = False) -> list[str]:
         return [
             f
@@ -560,9 +597,9 @@ class AnalyseRunMixin(QMainWindow):
                 key="need-resample-vars",
             )
             return
-        if engine in ("ox_invariant", "regime_conditioned") and self._is_chronos():
+        if engine in ("ox_invariant", "regime_conditioned", "dml") and self._model_is_chronos():
             self.notify(
-                "The chemistry engines build an AutoML model; choose flaml or lightgbm.",
+                "The Double-ML and chemistry engines fit flaml or lightgbm models; train with one of them, or choose the standard engine.",
                 key="chem-needs-automl",
             )
             return
@@ -586,7 +623,7 @@ class AnalyseRunMixin(QMainWindow):
                 self._normalise_done,
                 self._show_error,
                 self.df_raw,
-                self.target_combo.currentText(),
+                self._model_target(),
                 met_covs,
                 background=None if wm_bg == "none" else wm_bg,
                 n_samples=self.norm_samples.value(),
@@ -598,7 +635,7 @@ class AnalyseRunMixin(QMainWindow):
                 else None,
             )
             return
-        if self._is_chronos():
+        if self._model_is_chronos():
             self._run_normalise_chronos(resample_vars)
             return
         from normet import normalise
@@ -623,7 +660,7 @@ class AnalyseRunMixin(QMainWindow):
             seed=self.seed_spin.value(),
         )
         dml_opts = dict(
-            backend=self.backend_combo.currentText(),
+            backend=self._fit_backend(),
             cutoff_days=float(self.norm_dml_cutoff.value()),
             n_splits=int(self.norm_dml_splits.value()),
         )
@@ -655,7 +692,9 @@ class AnalyseRunMixin(QMainWindow):
                 **common,
             )
         elif engine == "regime_conditioned":
-            if not (precursors := _checked_items(self.regime_precursors)):
+            target = self._model_target()
+            precursors = [c for c in _checked_items(self.regime_precursors) if c != target]
+            if not precursors:
                 self.notify(
                     "Tick at least one precursor under Normalise → Engine regime_conditioned.",
                     key="regime-needs-precursors",
@@ -667,7 +706,7 @@ class AnalyseRunMixin(QMainWindow):
                 self._normalise_done,
                 self._show_error,
                 self.df_raw,
-                self.target_combo.currentText(),
+                target,
                 precursors,
                 covariates=met_covs,
                 method="dml",
@@ -791,7 +830,7 @@ class AnalyseRunMixin(QMainWindow):
                 disp,
                 thermal,
                 method="standard",
-                backend="lightgbm" if self._is_chronos() else self.backend_combo.currentText(),
+                backend=self._fit_backend(),
                 conditional_k=int(self.path_k_spin.value()) or None,
                 n_samples=self.norm_samples.value(),
                 log_transform=self.path_log_chk.isChecked(),
@@ -832,7 +871,7 @@ class AnalyseRunMixin(QMainWindow):
         )
         bank = self.chronos_norm_bank.text().strip() if hasattr(self, "chronos_norm_bank") else ""
         use_bank = bool(bank) and getattr(self, "_icn_bank_load", False)
-        self.runner.submit(
+        started = self.runner.submit(
             f"ICN ({estimate}, chronos)",
             _chronos.deweather,
             self._normalise_done,
@@ -856,25 +895,30 @@ class AnalyseRunMixin(QMainWindow):
                 hasattr(self, "chronos_norm_debias") and self.chronos_norm_debias.isChecked()
             ),
         )
-        self._icn_bank_load = False
+        if started and use_bank:
+            # A path left in the box is the next run's Save target: clear it, or that run
+            # writes over the bank just loaded.
+            self.chronos_norm_bank.clear()
+            self._icn_bank_load = False
 
     def _normalise_done(self, result: pd.DataFrame) -> None:
         from normet import normalise_plot
         from normet.viz.plotting import profile_axes, usable_cycles
 
-        self.results["normalise"] = result
+        self.results["normalise"], asked = result, self._asked()
+        self._normalised_with = dict(asked)
+        engine = asked.get("norm_engine", "standard")
         qcols = sorted(c for c in result.columns if c.startswith("q") and c[1:].isdigit())
-        target = self.target_combo.currentText()
-        is_icn = (
-            self._is_chronos()
-            and hasattr(self, "chronos_norm_method")
-            and self.chronos_norm_method.currentText() == "icn"
+        target = (
+            asked.get("ox_o3") or "O3"
+            if engine == "ox_invariant"
+            else asked["target"]
+            if engine in ("tracer_ratio", "simex_eiv", "path_conditional")
+            else self._model_target()
         )
-        seeded = (
-            min(int(result.attrs.get("seeded_rows", 0)), len(result))
-            if (self._is_chronos() and not is_icn)
-            else 0
-        )
+        n_samples = int(asked.get("norm_samples", self.norm_samples.value()))
+        # Only the rolling Chronos route seeds rows, and it says so on the result.
+        seeded = min(int(result.attrs.get("seeded_rows", 0)), len(result))
         projected = result.iloc[seeded:]
         cycles = usable_cycles(projected.index) if len(projected) > 2 else []
 
@@ -920,7 +964,7 @@ class AnalyseRunMixin(QMainWindow):
             return fig
 
         lines = [
-            normalise_headline(result, self.norm_samples.value(), len(self._selected_norm_vars()))
+            normalise_headline(result, n_samples, len(asked.get("norm_vars") or []))
             + (
                 f"   |   mean(normalised − observed) = {projected['normalised'].mean() - projected['observed'].mean():+.2f}"
                 if len(projected)
@@ -942,7 +986,7 @@ class AnalyseRunMixin(QMainWindow):
             self.tab_norm,
             "Normalisation done — the meteorologically normalised series is on the Normalise tab.",
             "normalise",
-            f"n_samples={self.norm_samples.value()}",
+            _norm_detail(result, n_samples),
             f"Normalisation finished ({len(result)} rows)",
         )
 
@@ -951,7 +995,7 @@ class AnalyseRunMixin(QMainWindow):
             return
         from normet import decompose
 
-        self._interaction_summary = None
+        chronos = self._model_is_chronos()
         method, engine, options, met = (
             self.decom_method.currentText(),
             self.decom_engine.currentText(),
@@ -970,7 +1014,7 @@ class AnalyseRunMixin(QMainWindow):
                 options["attribution"] = self.decom_attribution.currentText()
         interactions = self.decom_interactions.isChecked()
         if engine == "icn":
-            if not self._is_chronos():
+            if not chronos:
                 self.notify(
                     "The ICN decomposition needs the chronos backend and a loaded estimator.",
                     key="icn-decompose-needs-chronos",
@@ -989,7 +1033,7 @@ class AnalyseRunMixin(QMainWindow):
                 return_interactions=interactions,
             )
             return
-        if interactions and not self._is_chronos() and method == "meteorology":
+        if interactions and not chronos and method == "meteorology":
             self.runner.submit(
                 "decompose (shapley interactions)",
                 shapley_interactions_frame,
@@ -1003,23 +1047,27 @@ class AnalyseRunMixin(QMainWindow):
                 **{k: v for k, v in options.items() if k != "attribution"},
             )
             return
-        if self._is_chronos():
+        if chronos:
             options.update(target="value", backend=_chronos.BACKEND)
         self.runner.submit(
             f"decompose ({method})",
             decompose,
-            self._decompose_done,
+            self._decompose_plain,
             self._show_error,
             self.df_prep,
             self.model,
             method=method,
-            covariates=met if self._is_chronos() else self.trained_features + list(TIME_VARS),
+            covariates=met if chronos else self.trained_features + list(TIME_VARS),
             # A trained model's decomposition averages the weather deterministically;
             # only chronos draws, and only there is the (visible) Samples passed.
-            **({"n_samples": self.decom_samples.value()} if self._is_chronos() else {}),
+            **({"n_samples": self.decom_samples.value()} if chronos else {}),
             seed=self.seed_spin.value(),
             **options,
         )
+
+    def _decompose_plain(self, frame: pd.DataFrame) -> None:
+        self._interaction_summary = None
+        self._decompose_done(frame)
 
     def _decompose_with_summary(self, result: tuple[pd.DataFrame, dict[str, Any] | None]) -> None:
         frame, self._interaction_summary = result
@@ -1028,10 +1076,10 @@ class AnalyseRunMixin(QMainWindow):
     def _decompose_done(self, result: pd.DataFrame) -> None:
         from . import _decomp_plots as DP
 
-        self.results["decompose"] = result
+        self.results["decompose"], asked = result, self._asked()
         method, target = (
             ("meteorology" if "met_total" in result.columns else "emission"),
-            self.target_combo.currentText(),
+            self._model_target(),
         )
         try:
             d = DP.indexed_result(result)
@@ -1046,8 +1094,8 @@ class AnalyseRunMixin(QMainWindow):
                 render = functools.partial(DP.meteorology_figure, target=target, cycles_from=result)
                 contribs = DP.met_contribution_columns(d)
                 dominant = max(contribs, key=lambda c: d[c].std()) if contribs else "n/a"
-                grouped = bool(self.decom_groups.text().strip())
-                how = self.decom_attribution.currentText()
+                grouped = bool(str(asked.get("decom_groups") or "").strip())
+                how = asked.get("decom_attribution", "auto")
                 how = ("shapley" if grouped else "sequential") if how == "auto" else how
                 lines = [
                     f"met_total = observed − normalised, split across {len(contribs)} {'groups' if grouped else 'meteorological variables'} ({how} attribution) — strongest: {dominant}."
@@ -1103,7 +1151,7 @@ class AnalyseRunMixin(QMainWindow):
             column = (
                 "value"
                 if isinstance(frame, pd.DataFrame) and "value" in frame.columns
-                else self.target_combo.currentText()
+                else self._model_target()
             )
         elif choice.startswith("long-term"):
             if (res := self.results.get("decompose")) is None or _long_term_columns(res) is None:
@@ -1163,7 +1211,7 @@ class AnalyseRunMixin(QMainWindow):
         if (got := self._resolve_series(choice, for_events=False)) is None:
             return None
         frame, column = got
-        target = self.target_combo.currentText()
+        target, aggregate = self._model_target(), self.tre_aggregate.currentText()
         name = (
             f"{target} (observed)"
             if choice.startswith("observed")
@@ -1176,6 +1224,14 @@ class AnalyseRunMixin(QMainWindow):
         if (segment := self.tre_segments.value()) > 1:
             name += f", {segment} segments"
         period, note, choice_s = None, "", self.tre_seasonal.currentText()
+        if aggregate == "monthly":
+            name += ", monthly means"
+            if choice_s not in ("auto", "none", "12"):
+                self.notify(
+                    f"On monthly means a {choice_s}-step cycle is {choice_s} months long: choose auto, 12 or none, or turn the aggregation off.",
+                    key="trend-period-monthly",
+                )
+                return None
         # The separated long-term trend carries no calendar cycle: under auto the break
         # search takes it as it is rather than spend a slot per step of a cycle.
         if choice_s == "auto" and segment > 1 and column == "long-term":
@@ -1183,8 +1239,11 @@ class AnalyseRunMixin(QMainWindow):
         elif choice_s == "auto":
             from . import _trend
 
-            if (index := _trend._datetime_index(frame)) is not None:
-                n_obs = int(frame["date_unix" if column == "long-term" else column].notna().sum())
+            # The cycle is the tested series' own: monthly means of an hourly record have a
+            # year of 12 steps, not a day of 24.
+            tested, _ = _trend.prepared_series(frame, column, aggregate)
+            if isinstance(index := tested.index, pd.DatetimeIndex):
+                n_obs = int(tested.notna().sum())
                 period, note = _trend.auto_seasonal(index, n_obs)
                 # The break search needs two whole cycles; the single-slope test falls
                 # back to the classical one by itself.
@@ -1204,13 +1263,8 @@ class AnalyseRunMixin(QMainWindow):
         from . import _trend
 
         frame, column, name, period, note = got
-        self._trend_note, self._trend_name, self._trend_table, self._trend_segmented = (
-            note,
-            name,
-            (frame, column),
-            self.tre_segments.value() > 1,
-        )
-        if self._trend_segmented:
+        segmented, aggregate = self.tre_segments.value() > 1, self.tre_aggregate.currentText()
+        if segmented:
             ok = self.runner.submit(
                 "trend (segmented)",
                 _trend.trend_breaks_call,
@@ -1223,6 +1277,7 @@ class AnalyseRunMixin(QMainWindow):
                 max_segments=self.tre_segments.value(),
                 n_bootstrap=self.tre_n_bootstrap.value(),
                 seed=self.seed_spin.value(),
+                aggregate=aggregate,
             )
         else:
             ok = self.runner.submit(
@@ -1236,13 +1291,14 @@ class AnalyseRunMixin(QMainWindow):
                 seasonal_period=period,
                 n_bootstrap=self.tre_n_bootstrap.value(),
                 seed=self.seed_spin.value(),
-                aggregate=self.tre_aggregate.currentText(),
+                aggregate=aggregate,
                 block_length=self.tre_block.value() or None,
                 bootstrap_scheme=self.tre_bootstrap.currentText(),
                 replicate_estimator=self.tre_estimator.currentText(),
             )
-        if not ok:
-            self._trend_note = ""
+        if ok:
+            self._trend_note, self._trend_name, self._trend_segmented = note, name, segmented
+            self._trend_table = (frame, column, aggregate)
 
     def _finish_trend(self, result: Any, *, segmented: bool) -> None:
         from . import _trend
@@ -1250,19 +1306,14 @@ class AnalyseRunMixin(QMainWindow):
         self._trend_wanted = False
         summary = result.summary()
         self.results["trend"] = summary
-        frame, column = self._trend_table or (None, "")
-        try:
-            series = (
-                None
-                if frame is None
-                else (
-                    _trend.long_term_series(frame)
-                    if (segmented and column == "long-term")
-                    else _trend.trend_series(frame, column)
-                )
-            )
-        except ValueError:
-            series = None
+        # Sessions saved before the aggregation was kept hold the table and the column only.
+        frame, column, aggregate = (*(self._trend_table or (None, "")), "none")[:3]
+        thin, series = "", None
+        if frame is not None:
+            try:
+                series, thin = _trend.prepared_series(frame, column, aggregate)
+            except ValueError:
+                log.debug("the trend's series could not be made again", exc_info=True)
         self._trend_series, self._trend_raw = series, result
         self.tab_trend.show_result(
             (_trend.trend_breaks_fig if segmented else _trend.trend_fig)(series, result)
@@ -1271,7 +1322,7 @@ class AnalyseRunMixin(QMainWindow):
             verdict=(_trend.trend_breaks_verdict if segmented else _trend.trend_verdict)(
                 result, self._trend_name or column
             ),
-            lines=([self._trend_note] if self._trend_note else []) + list(result.notes),
+            lines=[n for n in (self._trend_note, thin) if n] + list(result.notes),
             header=list(summary.columns) if segmented else ["metric", "value"],
             rows=[list(r) for r in summary.itertuples(index=False, name=None)],
         )
@@ -1349,10 +1400,7 @@ class AnalyseRunMixin(QMainWindow):
             )
             return
         disp = [
-            c
-            for c in numeric
-            if c.lower() in ("ws", "wd", "blh", "tp", "ventilation_coef", "u_wind", "v_wind")
-            and c != target
+            c for c in numeric if c.lower().removesuffix("_era5") in _DISPERSION and c != target
         ]
         self.runner.submit(
             "thermal mediation audit",
@@ -1414,11 +1462,10 @@ class AnalyseRunMixin(QMainWindow):
             if choice.startswith("emission")
             else "met_total"
             if choice.startswith("meteorology")
-            else S.formula(self.target_combo.currentText())
+            else S.formula(self._model_target())
         )
         k, min_len = self.events_k.value(), self.events_min_len.value()
-        self._events_spec = (method, k, min_len, name)
-        self.runner.submit(
+        if self.runner.submit(
             f"events ({method})",
             events_call,
             self._events_done,
@@ -1429,7 +1476,8 @@ class AnalyseRunMixin(QMainWindow):
             k=k,
             min_length=min_len,
             seed=self.seed_spin.value(),
-        )
+        ):
+            self._events_spec = (method, k, min_len, name)
 
     def _events_done(self, got: tuple[pd.Series, pd.DataFrame]) -> None:
         scores, events = got
@@ -1460,7 +1508,7 @@ class AnalyseRunMixin(QMainWindow):
     def _run_unc(self) -> None:
         if not self._check_model():
             return
-        if self._is_chronos():
+        if self._model_is_chronos():
             self.notify(
                 "Not available for chronos: its zero-shot forecasts carry no model form to vary, and the attribution needs several members each fitted to the record. Train with flaml or lightgbm.",
                 key="need-model",
@@ -1475,7 +1523,7 @@ class AnalyseRunMixin(QMainWindow):
             self._unc_done,
             self._show_error,
             self.df_raw,
-            self.target_combo.currentText(),
+            self._model_target(),
             backend=backend,
             covariates=self.trained_features + list(TIME_VARS),
             variables_resample=self._selected_norm_vars() or None,
@@ -1507,14 +1555,14 @@ class AnalyseRunMixin(QMainWindow):
             self.tab_unc,
             "Uncertainty decomposition done.",
             "uncertainty",
-            f"n_models={self.unc_models.value()}",
+            f"n_models={result.n_models}",
             f"Uncertainty decomposition finished ({result})",
         )
 
     def _run_rolling(self) -> None:
         if not self._check_model():
             return
-        if self._is_chronos():
+        if self._model_is_chronos():
             self.notify(
                 "Not available for chronos — rolling normalisation needs a fitted flaml or lightgbm model (Chronos reads the calendar off the target's own history).",
                 key="need-model",
@@ -1540,11 +1588,11 @@ class AnalyseRunMixin(QMainWindow):
     def _rolling_done(self, result: pd.DataFrame) -> None:
         from normet import window_columns
 
-        self.results["rolling"] = result
+        self.results["rolling"], asked = result, self._asked()
         rolling_cols, window, step = (
             window_columns(result),
-            self.roll_window.value(),
-            self.roll_step.value(),
+            asked["roll_window"],
+            asked["roll_step"],
         )
         self.tab_roll.show_timeseries(
             lambda d: self._rolling_figure(d, rolling_cols, window, step), result
@@ -1610,7 +1658,7 @@ class AnalyseRunMixin(QMainWindow):
     def _run_multiscale(self) -> None:
         if not self._check_model():
             return
-        if self._is_chronos():
+        if self._model_is_chronos():
             self.notify(
                 "Not available for chronos — the multi-scale decomposition runs rolling normalisations, which need a fitted flaml or lightgbm model.",
                 key="need-model",
@@ -1625,6 +1673,13 @@ class AnalyseRunMixin(QMainWindow):
             return
         from normet.gui._multiscale import compute_multiscale
 
+        # Y_inf stands beside this model's rolling normalisations, so it has to be the same
+        # estimate over the whole record: the standard engine, the same variables averaged
+        # out. Any other normalisation on the tab is left alone and Y_inf made here.
+        resampled, was = self._selected_norm_vars(), self._normalised_with
+        same = was.get("norm_engine", "standard") == "standard" and set(
+            was.get("norm_vars") or []
+        ) == set(resampled)
         self.runner.submit(
             "multi-scale decomposition",
             compute_multiscale,
@@ -1633,8 +1688,8 @@ class AnalyseRunMixin(QMainWindow):
             df_prep=self.df_prep,
             model=self.model,
             covariates=self.trained_features + list(TIME_VARS),
-            variables_resample=self._selected_norm_vars() or None,
-            y_inf=self.results["normalise"]["normalised"],
+            variables_resample=resampled or None,
+            y_inf=self.results["normalise"]["normalised"] if same else None,
             fast_days=self.ms_fast.value(),
             meso_days=self.ms_meso.value(),
             slow_days=self.ms_slow.value(),
@@ -1647,7 +1702,7 @@ class AnalyseRunMixin(QMainWindow):
 
         self._multiscale_raw = result
         target, series = (
-            self.target_combo.currentText(),
+            self._model_target(),
             {k: v for k, v in result.items() if isinstance(v, pd.Series)},
         )
         bands, lines = available_bands(result), list(result.get("notes") or [])
@@ -1696,7 +1751,7 @@ class AnalyseRunMixin(QMainWindow):
             return
         from normet import pdp
 
-        if self._is_chronos():
+        if self._model_is_chronos():
             if not (met_vars := [v for v in variables if v not in TIME_VARS]):
                 self.notify(
                     "Chronos PDP varies meteorological covariates only — tick at least one meteorological variable.",
@@ -1731,7 +1786,7 @@ class AnalyseRunMixin(QMainWindow):
         from normet import pdp_grid as _pdp_grid
 
         self.results["pdp"] = result
-        target = S.formula(self.target_combo.currentText())
+        target = S.formula(self._model_target())
         self.tab_pdp.show_result(
             _pdp_grid(
                 result,

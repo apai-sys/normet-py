@@ -73,7 +73,7 @@ pub fn soft_threshold_gram(
         .rev()
         .filter_map(|k| {
             let s = w[k].max(0.0).sqrt();
-            (s > lam).then(|| (k, (s - lam) / s))
+            (s > lam).then_some((k, (s - lam) / s))
         })
         .collect();
     let rank = kept.len();

@@ -114,6 +114,9 @@ class InputsMixin(Qw.QMainWindow):
         )
         self._data_path: str | None = None
         self._met_attachments: list[tuple[str, list[str]]] = []
+        # Columns made in the window, and the clock the open table's times are on.
+        self._derived_columns: list[str] = []
+        self._table_zone = self._zone()
         return box
 
     def _zone(self) -> str:
@@ -121,11 +124,98 @@ class InputsMixin(Qw.QMainWindow):
 
     def _zone_changed(self, _index: int) -> None:
         Qc.QSettings("apai-sys", "normet-gui").setValue(ZONE_PREF, self._zone())
-        if self._data_path is not None and self.df_raw is not None:
-            attachments = list(self._met_attachments)
-            self.load_csv(self._data_path)
-            for path, _cols in attachments:
-                self.attach_met(path, record=True)
+        if self.df_loaded is None or self._zone() == self._table_zone:
+            return
+        if self._data_path is None:
+            # A table made in memory has no file to read again: put its times on the new clock.
+            from normet.io.tables import clock_to_utc, utc_to_clock
+
+            moved = self.df_loaded.copy()
+            moved["date"] = utc_to_clock(
+                clock_to_utc(moved["date"], self._table_zone), self._zone()
+            )
+            self._extend_table(moved, self.file_label.text().split("\n")[0])
+            return
+        attachments, derived = list(self._met_attachments), list(self._derived_columns)
+        kept = self._table_choices()
+        path = self._data_path
+        self.load_csv(path)
+        if self._data_path != path or self._table_zone != self._zone():
+            return
+        for met_path, _cols in attachments:
+            self.attach_met(met_path, record=True)
+        self._restore_choices(kept)
+        if kept["exclusions"]:
+            self._log_command(commandlog.exclude(kept["exclusions"]))
+        if derived:
+            self.notify(
+                f"The table was read again on the new clock, without the columns made in this window: {', '.join(derived)}. Make them again if the model needs them.",
+                key="derived-dropped",
+                kind="warn",
+            )
+
+    def _table_choices(self) -> dict[str, Any]:
+        """The target, the ticked features and the rows left out."""
+        return {
+            "target": self.target_combo.currentText(),
+            "features": set(self._selected_features()),
+            "exclusions": list(self.exclusions),
+        }
+
+    def _restore_choices(self, choices: dict[str, Any], ticked: Any = ()) -> None:
+        """Put *choices* back on the open table, with *ticked* columns ticked as well."""
+        if choices["target"] and self.target_combo.findText(choices["target"]) >= 0:
+            self.target_combo.setCurrentText(choices["target"])
+        available = [self.feature_list.item(i).text() for i in range(self.feature_list.count())]
+        _fill_checklist(
+            self.feature_list,
+            available,
+            (choices["features"] | set(ticked)) - {self.target_combo.currentText()},
+        )
+        if choices["exclusions"]:
+            from ._data_tab import excluded_mask, parse_exclusions
+
+            mask = excluded_mask(self.df_loaded["date"], parse_exclusions(choices["exclusions"]))
+            self.exclusions = list(choices["exclusions"])
+            self.df_raw = (
+                self.df_loaded[~mask].reset_index(drop=True) if mask.any() else self.df_loaded
+            )
+            self._say_rows()
+            self._draw_data_preview()
+        self._sync_enabled()
+
+    def _extend_table(
+        self, df: pd.DataFrame, label: str, *, ticked: Any = (), derived: Any = ()
+    ) -> None:
+        """Take *df*, the whole open table with columns added or changed.
+
+        The target, the ticked features and the rows left out stay as they were, and so
+        does the record of what was attached and made.
+        """
+        choices, attached = self._table_choices(), list(self._met_attachments)
+        made = list(dict.fromkeys([*self._derived_columns, *derived]))
+        self._ingest(df, label)
+        self._restore_choices(choices, ticked)
+        self._met_attachments, self._derived_columns = attached, made
+
+    def _derive(
+        self, made: pd.DataFrame, entry: commandlog.Entry, what: str, *, whole: bool = False
+    ) -> None:
+        """Take the columns *made* from the kept rows (or the *whole* table) into the table."""
+        from ._data_tab import excluded_mask, parse_exclusions, put_back
+
+        table = self.df_loaded
+        if not whole:
+            left_out = excluded_mask(table["date"], parse_exclusions(self.exclusions))
+            made = put_back(table, made, left_out)
+        added = [c for c in made.columns if c not in table.columns or not made[c].equals(table[c])]
+        self._extend_table(
+            made,
+            f"{self.file_label.text().splitlines()[0]} + {what}",
+            ticked=[c for c in added if is_met(c)],
+            derived=added,
+        )
+        self._log_command(entry)
 
     def _build_columns_box(self) -> Qw.QGroupBox:
         box = Qw.QGroupBox("Columns")
@@ -198,36 +288,18 @@ class InputsMixin(Qw.QMainWindow):
                 f"Every column of {os.path.basename(path)} is already in the table ({', '.join(skipped)}). The table's own values are kept.",
             )
             return
-        old_exclusions, old_target, old_features = (
-            list(self.exclusions),
-            self.target_combo.currentText(),
-            set(self._selected_features()),
-        )
-        base_label = os.path.basename(self._data_path) if self._data_path else "table"
+        old_exclusions, base_label = list(self.exclusions), self.file_label.text().split("\n")[0]
         merged = base.merge(
             met[new_cols].reset_index(), on="date", how="left", validate="many_to_one"
         )
         merged.attrs = dict(base.attrs)
         matched = int(merged["date"].isin(met.index).sum())
-        self._ingest(merged, f"{base_label} + {os.path.basename(path)}")
-        self._show_dates(merged)
-        if old_target and self.target_combo.findText(old_target) >= 0:
-            self.target_combo.setCurrentText(old_target)
-        available = [self.feature_list.item(i).text() for i in range(self.feature_list.count())]
-        _fill_checklist(
-            self.feature_list,
-            available,
-            (old_features | {c for c in new_cols if is_met(c)}) - {self.target_combo.currentText()},
+        self._extend_table(
+            merged,
+            f"{base_label} + {os.path.basename(path)}",
+            ticked=[c for c in new_cols if is_met(c)],
         )
-        if old_exclusions:
-            from ._data_tab import excluded_mask, parse_exclusions
-
-            mask = excluded_mask(self.df_loaded["date"], parse_exclusions(old_exclusions))
-            self.exclusions = old_exclusions
-            self.df_raw = (
-                self.df_loaded[~mask].reset_index(drop=True) if mask.any() else self.df_loaded
-            )
-            self._say_rows()
+        self._show_dates(merged)
         self._met_attachments.append((os.path.abspath(path), new_cols))
         if record:
             self._log_command(
@@ -399,7 +471,7 @@ class InputsMixin(Qw.QMainWindow):
                 self, "No data", "Load a table first; physics features are derived from it."
             )
             return
-        has_site = "site" in self.df_raw.columns
+        has_site = "site" in self.df_loaded.columns
         mem_chk = make_check("Causal ODE memory (stagnation, photochemical dose, wet scavenging)")
         stab_chk = make_check(
             "Nocturnal stability & thermal proxies (cooling rate, DTR, shear proxy, HDD/CDD)",
@@ -413,13 +485,15 @@ class InputsMixin(Qw.QMainWindow):
             + (" per site:" if has_site else ":"),
         ):
             return
-        enriched = add_met_physics_features(
-            self.df_raw,
-            include_memory=mem_chk.isChecked(),
-            include_stability=stab_chk.isChecked(),
-            group_col="site" if has_site else None,
-        )
-        added = [c for c in enriched.columns if c not in self.df_raw.columns]
+        # Over every row, those left out too: the weather of a bad pollutant reading is
+        # good, and the memory terms need it unbroken.
+        opts: dict[str, Any] = {
+            "include_memory": mem_chk.isChecked(),
+            "include_stability": stab_chk.isChecked(),
+            "group_col": "site" if has_site else None,
+        }
+        enriched = add_met_physics_features(self.df_loaded, **opts)
+        added = [c for c in enriched.columns if c not in self.df_loaded.columns]
         if not added:
             QMessageBox.information(
                 self,
@@ -427,7 +501,18 @@ class InputsMixin(Qw.QMainWindow):
                 "The table lacks the conventional meteorology columns (ws/wd/blh/t2m/rh/d2m/ssrd/tp), so no feature could be computed.",
             )
             return
-        self._ingest(enriched, f"physics features (+{len(added)})")
+        self._derive(
+            enriched,
+            commandlog.derive(
+                "Add physics features",
+                "add_met_physics_features",
+                list(opts.items()),
+                exclude_lines=self.exclusions,
+                whole=True,
+            ),
+            f"physics features ({len(added)})",
+            whole=True,
+        )
         self.statusBar().showMessage(f"Added physics features: {', '.join(added)}.")
 
     def _numeric_cols_or_warn(self, empty_msg: str, short_msg: str) -> list[str] | None:
@@ -484,19 +569,29 @@ class InputsMixin(Qw.QMainWindow):
             for c in numeric
             if c not in (met_col, ref_col) and c != self.target_combo.currentText()
         ]
+        opts: dict[str, Any] = {
+            "met_col": met_col,
+            "reference_col": ref_col,
+            "conditioning_cols": cond[:8],
+            "log_positive": log_chk.isChecked(),
+            "replace": rep_chk.isChecked(),
+        }
         try:
-            res = calibrate_met_errors(
-                self.df_raw,
-                met_col=met_col,
-                reference_col=ref_col,
-                conditioning_cols=cond[:8],
-                log_positive=log_chk.isChecked(),
-                replace=rep_chk.isChecked(),
-            )
+            res = calibrate_met_errors(self.df_raw, **opts)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Calibration failed", str(exc))
             return
-        self._ingest(res.df, f"calibrated {res.output_col}")
+        self._derive(
+            res.df,
+            commandlog.derive(
+                f"Calibrate {met_col}",
+                "calibrate_met_errors",
+                list(opts.items()),
+                exclude_lines=self.exclusions,
+                result_df=True,
+            ),
+            f"calibrated {res.output_col}",
+        )
         QMessageBox.information(self, "Calibration summary", res.summary())
         self.statusBar().showMessage(f"Calibrated {met_col} -> {res.output_col}.")
 
@@ -538,20 +633,30 @@ class InputsMixin(Qw.QMainWindow):
         ):
             return
         blh_col = blh_combo.currentText()
+        opts: dict[str, Any] = {
+            "blh_col": blh_col,
+            "ws_col": ws_combo.currentText(),
+            "temp_col": temp_combo.currentText(),
+            "model_type": model_combo.currentText(),
+            "kalman_tau_hours": float(tau_spin.value()),
+            "replace": rep_chk.isChecked(),
+        }
         try:
-            res = fuse_latent_blh(
-                self.df_raw,
-                blh_col=blh_col,
-                ws_col=ws_combo.currentText(),
-                temp_col=temp_combo.currentText(),
-                model_type=model_combo.currentText(),
-                kalman_tau_hours=float(tau_spin.value()),
-                replace=rep_chk.isChecked(),
-            )
+            res = fuse_latent_blh(self.df_raw, **opts)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "BLH fusion failed", str(exc))
             return
-        self._ingest(res.df, f"fused {res.output_col}")
+        self._derive(
+            res.df,
+            commandlog.derive(
+                f"Fuse {blh_col}",
+                "fuse_latent_blh",
+                list(opts.items()),
+                exclude_lines=self.exclusions,
+                result_df=True,
+            ),
+            f"fused {res.output_col}",
+        )
         QMessageBox.information(self, "Latent BLH fusion summary", res.summary())
         self.statusBar().showMessage(f"Fused {blh_col} -> {res.output_col}.")
 
@@ -598,11 +703,10 @@ class InputsMixin(Qw.QMainWindow):
         self.df_raw = self.df_loaded = df
         self._refresh_title()
         self.exclusions, self._met_attachments, self.trained_features = [], [], []
-        self._benchmark = self.df_prep = self.model = self.chronos_check = self._multiscale_raw = (
-            None
-        )
-        self.results.clear()
-        self.tab_model.show_message("Train a model to see its quality here.")
+        self._derived_columns, self._table_zone = [], self._zone()
+        self._benchmark = self.df_prep = self.model = None
+        self._trained_with, self._ran = {}, {}
+        self._clear_results()
         cfg(
             self.file_label,
             text=f"{label}\n{len(df):,} rows × {df.shape[1]} columns",

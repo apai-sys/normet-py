@@ -115,8 +115,18 @@ def cv_table(folds: pd.DataFrame) -> tuple[list[str], list[list[str]]]:
     ]
 
 
-def cv_verdict(folds: pd.DataFrame, holdout_r2: float | None) -> tuple[tuple[str, str], list[str]]:
-    """Walk-forward CV verdict comparing fold median R² against the random split."""
+_SPLIT_WORDS = {
+    "random": "random split",
+    "ts": "end-of-record split",
+    "month_ts": "monthly-block split",
+    "season_ts": "seasonal-block split",
+}
+
+
+def cv_verdict(
+    folds: pd.DataFrame, holdout_r2: float | None, split: str = "random"
+) -> tuple[tuple[str, str], list[str]]:
+    """Walk-forward CV verdict comparing fold median R² against the model's own holdout."""
     import numpy as np
 
     r2 = (
@@ -128,11 +138,11 @@ def cv_verdict(folds: pd.DataFrame, holdout_r2: float | None) -> tuple[tuple[str
         return ("warn", "Walk-forward CV produced no scorable folds — try fewer folds."), []
     med = float(r2.median())
     lines = [f"Across {len(r2)} folds R² ranged {float(r2.min()):.2f} to {float(r2.max()):.2f}."]
-    split = None if holdout_r2 is None else float(holdout_r2)
-    if split is not None and np.isfinite(split) and split - med > 0.1:
+    held = None if holdout_r2 is None else float(holdout_r2)
+    if held is not None and np.isfinite(held) and held - med > 0.1:
         return (
             "warn",
-            f"Walk-forward CV — median fold R² = {med:.2f} against the random split's {split:.2f}: the split flatters the model, trust the folds.",
+            f"Walk-forward CV — median fold R² = {med:.2f} against the {_SPLIT_WORDS.get(split, split)}'s {held:.2f}: the split flatters the model, trust the folds.",
         ), lines
     if med >= 0.7:
         return (
@@ -151,8 +161,8 @@ def cv_verdict(folds: pd.DataFrame, holdout_r2: float | None) -> tuple[tuple[str
 
 
 @S.styled
-def cv_figure(folds: pd.DataFrame, holdout_r2: float | None) -> Any:
-    """Bar chart of per-fold R² with CV median and random-split reference lines."""
+def cv_figure(folds: pd.DataFrame, holdout_r2: float | None, split: str = "random") -> Any:
+    """Bar chart of per-fold R² with CV median and holdout-split reference lines."""
     import matplotlib.pyplot as plt
     import numpy as np
 
@@ -166,7 +176,12 @@ def cv_figure(folds: pd.DataFrame, holdout_r2: float | None) -> Any:
             float(r2.dropna().median()), color=S.INK, lw=0.8, ls=(0, (4, 3)), label="CV median"
         )
     if holdout_r2 is not None and np.isfinite(float(holdout_r2)):
-        ax.axhline(float(holdout_r2), color=S.TERTIARY, lw=1.2, label="Random split")
+        ax.axhline(
+            float(holdout_r2),
+            color=S.TERTIARY,
+            lw=1.2,
+            label=_SPLIT_WORDS.get(split, split).capitalize(),
+        )
     ax.set_xticks(x)
     ax.set_xticklabels(
         [_fold_day(v) for v in starts], fontsize=S.SMALL_SIZE, rotation=0 if len(folds) <= 6 else 30
@@ -192,8 +207,7 @@ class TrainRunMixin(Qw.QMainWindow):
         if backend == _chronos.BACKEND:
             self._run_load_chronos(target, features)
             return
-        self._pending_features = features
-        self.runner.submit(
+        if not self.runner.submit(
             f"train ({backend})",
             build_model,
             self._train_done,
@@ -208,7 +222,9 @@ class TrainRunMixin(Qw.QMainWindow):
             seed=self.seed_spin.value(),
             n_cores=self._n_cores(self.train_cores),
             verbose=True,
-        )
+        ):
+            return
+        self._pending_features = features
         if backend == "flaml":
             self.task_clock.expect(flaml_search_seconds(self.budget_spin.value(), len(self.df_raw)))
 
@@ -222,9 +238,7 @@ class TrainRunMixin(Qw.QMainWindow):
                 actions=(("Met only", self._check_met_only),),
             )
             return
-        self._pending_features = features
-        self.statusBar().showMessage("Loading Chronos — first run downloads the checkpoint…")
-        self.runner.submit(
+        if self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_estimator,
             self._train_done,
@@ -234,7 +248,9 @@ class TrainRunMixin(Qw.QMainWindow):
             features,
             met,
             self._selected_device(),
-        )
+        ):
+            self._pending_features = features
+            self.statusBar().showMessage("Loading Chronos — first run downloads the checkpoint…")
 
     def _render_chronos_model_tab(self) -> None:
         import matplotlib.pyplot as plt
@@ -281,8 +297,22 @@ class TrainRunMixin(Qw.QMainWindow):
         self.tab_model.show_result(fig, verdict=verdict, lines=lines, header=header, rows=rows)
         self._log_history("load", f"chronos on {est.device}")
 
+    def _model_is_chronos(self) -> bool:
+        """Whether the model the window holds is a Chronos estimator, whatever the panel says."""
+        return _chronos.is_chronos_model(self.model)
+
+    def _steps_use_chronos(self) -> bool:
+        """Whether the steps after training run on Chronos: the model decides once there is one."""
+        return self._is_chronos() if self.model is None else self._model_is_chronos()
+
+    def _model_target(self) -> str:
+        """The target the model was trained on; the panel's choice before there is a model."""
+        return str(self._trained_with.get("target") or self.target_combo.currentText())
+
     def _train_done(self, result: tuple[pd.DataFrame, object]) -> None:
+        self._clear_results()
         self.df_prep, self.model = result
+        self._trained_with = dict(self._asked())
         self.trained_features = list(self._pending_features)
         all_cols = self.trained_features + list(TIME_VARS)
         _fill_checklist(self.pdp_vars, all_cols, set(self.trained_features[:4]))
@@ -294,7 +324,7 @@ class TrainRunMixin(Qw.QMainWindow):
             all_cols,
             {f for f in self.trained_features if is_met(f)} or set(self.trained_features),
         )
-        self._render_chronos_model_tab() if self._is_chronos() else self._render_model_tab()
+        self._render_chronos_model_tab() if self._model_is_chronos() else self._render_model_tab()
         self._sync_enabled()
         self.tabs.setCurrentWidget(self.tab_model)
         self.statusBar().showMessage("Model trained — check its quality, then normalise.")
@@ -319,14 +349,19 @@ class TrainRunMixin(Qw.QMainWindow):
         except Exception:
             log.exception("modStats failed")
 
-        name = S.formula(self.target_combo.currentText())
+        name = S.formula(self._model_target())
         test = (
             self.df_prep[self.df_prep["set"] == "testing"]
             if "set" in self.df_prep.columns
-            else self.df_prep
+            else self.df_prep.iloc[:0]
         )
-        test = self.df_prep if len(test) == 0 else test
-        obs, pred = test["value"].to_numpy(), np.asarray(ml_predict(self.model, test))
+        held_out = len(test) > 0
+        test = test if held_out else self.df_prep
+        which = "test" if held_out else "in-sample"
+        obs = pd.to_numeric(test["value"], errors="coerce").to_numpy(dtype=float)
+        pred = np.asarray(ml_predict(self.model, test), dtype=float)
+        scored = np.isfinite(obs) & np.isfinite(pred)
+        obs, pred = obs[scored], pred[scored]
         ss_tot = float(((obs - obs.mean()) ** 2).sum())
         r2 = 1.0 - float(((obs - pred) ** 2).sum()) / ss_tot if ss_tot > 0 else float("nan")
         rmse = float(np.sqrt(((obs - pred) ** 2).mean()))
@@ -376,7 +411,7 @@ class TrainRunMixin(Qw.QMainWindow):
             ax1.set_xlim(lims)
             ax1.set_ylim(lims)
             ax1.set_aspect("equal", adjustable="box")
-            ax1.set_xlabel(f"Observed {name} (test set)")
+            ax1.set_xlabel(f"Observed {name} ({'test set' if held_out else 'training rows'})")
             ax1.set_ylabel(f"Predicted {name}")
             ax1.set_title(f"Parity — R²={r2:.3f}, RMSE={rmse:.2f}")
             S.grid(ax1)
@@ -409,16 +444,26 @@ class TrainRunMixin(Qw.QMainWindow):
             return fig
 
         verdict = (
-            ("ok", f"Good fit — test R² = {r2:.2f}. The normalisation results should be reliable.")
+            (
+                "warn",
+                "No held-out rows: the scores below are of the rows the model was trained on, so they say nothing of its skill. Train with a train fraction below 1.",
+            )
+            if not held_out
+            else ("warn", "The held-out rows do not vary, so R² is not defined for them.")
+            if not np.isfinite(r2)
+            else (
+                "ok",
+                f"Good fit — {which} R² = {r2:.2f}. The normalisation results should be reliable.",
+            )
             if r2 >= 0.7
             else (
                 "warn",
-                f"Moderate fit — test R² = {r2:.2f}. Consider more features or more search trials.",
+                f"Moderate fit — {which} R² = {r2:.2f}. Consider more features or more search trials.",
             )
             if r2 >= 0.5
             else (
                 "error",
-                f"Poor fit — test R² = {r2:.2f}. Normalised results will be noisy; revisit features/target.",
+                f"Poor fit — {which} R² = {r2:.2f}. Normalised results will be noisy; revisit features/target.",
             )
         )
         lines = [
@@ -428,7 +473,7 @@ class TrainRunMixin(Qw.QMainWindow):
             lines.append(
                 f"The point forecast's CRPS reference: {ref:.2f} — a spread forecast must beat this to be worth its spread."
             )
-        self._holdout_r2 = float(r2)
+        self._holdout_r2 = float(r2) if held_out else None
         self._model_views = {
             "Holdout": (
                 _holdout_figure,
@@ -454,11 +499,15 @@ class TrainRunMixin(Qw.QMainWindow):
             self.tab_model.show_result(render(data), **kwargs)
 
     def _run_cv(self) -> None:
-        if self.model is None or self._is_chronos() or not self._check_data():
+        if self.model is None or self._model_is_chronos():
             return
         from normet import cv_score
 
-        backend = self.backend_combo.currentText()
+        # The folds score the model that was trained: its backend, its search and its
+        # covariates (the calendar among them), not what the panel has been set to since.
+        backend = str(self._trained_with.get("backend") or self.backend_combo.currentText())
+        config = self._trained_with.get("model_config")
+        config = dict(config) if config else self._model_config(backend)
         self.runner.submit(
             f"walk-forward CV ({backend})",
             cv_score,
@@ -467,17 +516,18 @@ class TrainRunMixin(Qw.QMainWindow):
             self.df_prep,
             "value",
             backend=backend,
-            covariates=list(self.trained_features),
+            covariates=list(self.trained_features) + list(TIME_VARS),
             n_splits=self.cv_folds_spin.value(),
-            model_config=self._model_config(backend),
-            seed=self.seed_spin.value(),
+            model_config=config,
+            seed=int(self._trained_with.get("seed", self.seed_spin.value())),
             n_cores=self._n_cores(self.train_cores),
             verbose=True,
         )
         if backend == "flaml":
             self.task_clock.expect(
                 flaml_search_seconds(
-                    self.budget_spin.value() * self.cv_folds_spin.value(), len(self.df_prep)
+                    int(config.get("max_iter", 30)) * self.cv_folds_spin.value(),
+                    len(self.df_prep),
                 )
             )
 
@@ -491,10 +541,11 @@ class TrainRunMixin(Qw.QMainWindow):
             return
         self.cv_folds, holdout = folds, getattr(self, "_holdout_r2", None)
         header, rows = cv_table(folds)
-        verdict, lines = cv_verdict(folds, holdout)
+        split = str(self._trained_with.get("split_method") or "random")
+        verdict, lines = cv_verdict(folds, holdout, split)
         views: dict = getattr(self, "_model_views", {})
         views["Walk-forward CV"] = (
-            lambda _df=None: cv_figure(folds, holdout),
+            lambda _df=None: cv_figure(folds, holdout, split),
             folds,
             {"verdict": verdict, "lines": lines, "header": header, "rows": rows, "own_words": True},
         )
@@ -523,11 +574,11 @@ class TrainRunMixin(Qw.QMainWindow):
                 if len(fn) == len(fi):
                     return fn, list(fi)
         except Exception:
-            pass
+            log.debug("no feature importance from this model", exc_info=True)
         return None
 
     def _run_finetune(self) -> None:
-        if not self._check_model() or not self._is_chronos():
+        if not self._check_model() or not self._model_is_chronos():
             return
         self.runner.submit(
             f"fine-tune ({self.ft_mode.currentText()}, {self.ft_steps.value()} steps)",
@@ -542,9 +593,8 @@ class TrainRunMixin(Qw.QMainWindow):
         )
 
     def _finetune_done(self, estimator: object) -> None:
+        self._clear_results()
         self.model = estimator
-        self.results.pop("normalise", None)
-        self.results.pop("decompose", None)
         self._render_chronos_model_tab()
         self._sync_enabled()
         self.tabs.setCurrentWidget(self.tab_model)
@@ -561,7 +611,7 @@ class TrainRunMixin(Qw.QMainWindow):
     def _save_chronos_checkpoint(self, folder: str | bool | None = None) -> None:
         if (
             self._check_model()
-            and self._is_chronos()
+            and self._model_is_chronos()
             and (chosen := self._pick_ckpt_dir(folder, "Save Chronos checkpoint folder"))
         ):
             self.runner.submit(
@@ -585,16 +635,17 @@ class TrainRunMixin(Qw.QMainWindow):
             or not (chosen := self._pick_ckpt_dir(folder, "Load Chronos checkpoint folder"))
         ):
             return
-        self._pending_features = self._selected_features()
-        self.statusBar().showMessage(f"Loading Chronos checkpoint from {chosen}…")
-        self.runner.submit(
+        features = self._selected_features()
+        if self.runner.submit(
             f"load ({_chronos.BACKEND})",
             _chronos.load_saved_session,
             self._train_done,
             self._show_error,
             self.df_raw,
             self.target_combo.currentText(),
-            self._pending_features,
+            features,
             chosen,
             self._selected_device(),
-        )
+        ):
+            self._pending_features = features
+            self.statusBar().showMessage(f"Loading Chronos checkpoint from {chosen}…")
