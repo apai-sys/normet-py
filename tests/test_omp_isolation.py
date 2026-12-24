@@ -61,3 +61,36 @@ print(round(float(bst.predict(df[["a", "b"]].iloc[:1])[0]), 3))
     )
     assert out.returncode == 0, f"child died (rc={out.returncode}): {out.stderr[-800:]}"
     assert out.stdout.strip(), "the child trained but printed no prediction"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the duplicate runtime is macOS-only")
+@pytest.mark.parametrize("first", ["torch", "lightgbm"])
+def test_an_explicit_thread_count_survives_beside_torch(first: str) -> None:
+    """``n_cores=2`` overrides OMP_NUM_THREADS, and used to end the process or hang it."""
+    pytest.importorskip("torch")
+    pytest.importorskip("lightgbm")
+    script = f"""
+import {first}
+import torch
+torch.randn(400, 400) @ torch.randn(400, 400)
+import numpy as np, pandas as pd
+from normet.backends.lgb_backend import train_lgb
+rng = np.random.default_rng(0)
+n, cols = 3000, list("abcdef")
+df = pd.DataFrame({{c: rng.normal(size=n) for c in cols}}).assign(value=rng.normal(size=n))
+for _ in range(3):
+    model = train_lgb(
+        df, covariates=cols, model_config=dict(n_trials=2, cv_folds=3, nrounds=60), n_cores=2
+    )
+    for threads in (2, None):
+        model.predict(df[cols], num_threads=threads)
+        model.predict_contrib(df[cols], num_threads=threads)
+print("done")
+"""
+    env = {k: v for k, v in os.environ.items() if k != "OMP_NUM_THREADS"}
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=120
+    )
+    assert out.returncode == 0, f"child died (rc={out.returncode}): {out.stderr[-800:]}"
+    assert out.stdout.strip() == "done"
