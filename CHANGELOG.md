@@ -40,8 +40,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and DML
   routes already did (`paired=False` leaves it out). Read an event from it: on twelve simulated
   records with a 45-day event of -30%, the mean absolute error of the estimated change was 0.20
-  in `normalised` against 0.04 in `paired` for the world model, and 0.11 against 0.07 for
-  LightGBM on blocked folds. The GUI's paired world-model option is now on by default.
+  in `normalised` against 0.04 in `paired` for the world model. For LightGBM
+  the two are close on the default folds (0.08) and 0.12 against 0.08 on blocked ones. The GUI's paired world-model option is now on by default.
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
   nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after
