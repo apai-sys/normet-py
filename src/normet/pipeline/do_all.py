@@ -864,7 +864,6 @@ def do_all_unc(
       not apply.
     * ``"legacy"``: each repeats :func:`do_all` with another seed. The members share most of
       their rows, so the band shows little more than tuning and split noise.
-    * ``"crossfit_ensemble"``: each is a cross-fitted normalisation.
     * ``"auto"`` (default): ``"block_bootstrap"``, or ``"legacy"`` where that is unavailable
       (Chronos and world-model backends, ``normalise_method="dml"``, ``cross_fit=True``,
       several targets, or no ``covariates``).
@@ -887,10 +886,8 @@ def do_all_unc(
     if weighted_method not in {"r2", "rmse", "inv_mse", "uniform"}:
         raise ValueError("`weighted_method` must be 'r2', 'rmse', 'inv_mse', or 'uniform'.")
     unc_mode = str(_cfg.unc_method or "auto").lower()
-    if unc_mode not in {"auto", "legacy", "block_bootstrap", "crossfit_ensemble"}:
-        raise ValueError(
-            "`unc_method` must be 'auto', 'block_bootstrap', 'legacy', or 'crossfit_ensemble'."
-        )
+    if unc_mode not in {"auto", "legacy", "block_bootstrap"}:
+        raise ValueError("`unc_method` must be 'auto', 'block_bootstrap', or 'legacy'.")
     if unc_mode == "auto":
         can_bootstrap = (
             bool(_cfg.covariates)
@@ -1026,25 +1023,6 @@ def do_all_unc(
             except Exception as e:
                 log.warning("Failed to compute OOB metrics for seed %d: %s", s, e)
 
-    elif unc_mode == "crossfit_ensemble":
-        if not _cfg.covariates:
-            raise ValueError("covariates must be provided for `unc_method='crossfit_ensemble'`.")
-        for i, s in enumerate(seeds, start=1):
-            (log.info if _cfg.verbose else log.debug)(
-                "do_all_unc [crossfit_ensemble]: member %d/%d (seed=%d) %s",
-                i,
-                _cfg.n_models,
-                s,
-                _progress_str(i, _cfg.n_models, t0),
-            )
-            cf_i = crossfit_normalise(
-                df,
-                **_cf_dml_kwargs(
-                    _cfg, seed=int(s), verbose=_cfg.verbose and i == 1, include_outputs=False
-                ),
-            )
-            _record(cf_i.normalised, int(s))
-            _append_cf_stats(cf_i, int(s))
     else:
         is_chronos = is_chronos_backend(_cfg.backend)
         shared_chronos: object | None = None

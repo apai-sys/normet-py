@@ -402,10 +402,6 @@ def _inv_shifted_power_checked(s: np.ndarray, gamma: float) -> tuple[np.ndarray,
     )
 
 
-def _inv_shifted_power(s: np.ndarray, gamma: float) -> np.ndarray:
-    return _inv_shifted_power_checked(s, gamma)[0]
-
-
 def _fast_oof_separability(
     S: np.ndarray,
     X_met: np.ndarray,

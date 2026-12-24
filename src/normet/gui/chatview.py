@@ -378,13 +378,6 @@ def _parts(md: str, k: Look) -> list[tuple[bool, str]]:
     ]
 
 
-def _blocks(md: str, k: Look, view: ChatView | None = None) -> list[Qw.QWidget]:
-    return [
-        _Wide(p, k, view) if wide else _label(p, k, rich=True, keep=True, view=view)
-        for wide, p in _parts(md, k)
-    ]
-
-
 class _Reply(Qw.QWidget):
     def __init__(self, md: str, k: Look, view: ChatView | None = None) -> None:
         super().__init__()

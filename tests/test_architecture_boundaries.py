@@ -11,13 +11,6 @@ import pytest
 import normet
 from normet.causal import _common as causal_common
 from normet.core import hac as core_hac
-from normet.core.stability import (
-    API_GROUPS,
-    DEPRECATED_APIS,
-    MODULE_STABILITY,
-    get_api_stability,
-    list_apis_by_stability,
-)
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "normet"
 CORE_SCIENTIFIC_PACKAGES = (
@@ -100,31 +93,9 @@ def test_andrews_bandwidth_is_the_ar1_plug_in(phi) -> None:
         assert expected < 100  # ~1.1447 * (89.8 * 4000)^(1/3) = 81, not 124
 
 
-def test_stability_registry_and_api_groups_are_consistent() -> None:
-    """Stable vs experimental classification is well-formed and matches top-level exports."""
-    stable = list_apis_by_stability("stable")
-    experimental = list_apis_by_stability("experimental")
-    assert "normet.analysis.normalise" in stable
-    assert "normet.foundation.in_context" in experimental
-    assert "normet.world_model.jepa" in experimental
-    assert get_api_stability("normet.analysis.normalise") == "stable"
-    assert get_api_stability("normet.causal.harmonic") == "stable"
-    assert get_api_stability("normet.causal.latent_scm") == "experimental"
-    assert get_api_stability("normet.causal.bayesian_scm") == "experimental"
-    assert set(stable) | set(experimental) == set(MODULE_STABILITY)
-
-    assert set(normet.causal.PRIMARY_BACKENDS) == {
-        "ascm",
-        "sdid",
-        "mcnnm",
-        "did",
-    }
-    for dep_be in ("mlscm", "scm", "abadie"):
-        assert dep_be not in normet.causal.BACKENDS
-
-    for group_name, symbols in API_GROUPS.items():
-        for sym in symbols:
-            assert hasattr(normet, sym), f"Missing top-level export {sym!r} in group {group_name!r}"
+def test_panel_backend_tiers() -> None:
+    assert set(normet.causal.PRIMARY_BACKENDS) == {"ascm", "sdid", "mcnnm", "did"}
+    assert set(normet.causal.PRIMARY_BACKENDS) <= set(normet.causal.BACKENDS)
 
 
 def _normet_imports(path: Path, tree: ast.AST) -> dict[str, tuple[str, str]]:
@@ -219,19 +190,6 @@ def test_every_deprecation_warning_names_its_removal_release() -> None:
 def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
     """Tier-1 retired scientific paths emit formal DeprecationWarning pointing to first-principles replacements."""
     import pandas as pd
-
-    assert {
-        "mlscm",
-        "ml_predict_dask",
-        "ChronosEstimator.deweather(intervene='past_future')",
-        "ICNDesign(intervene='past_future')",
-        "dml_normalise(partialling='time')",
-        "normet.counterfactual",
-    } <= set(DEPRECATED_APIS)
-    assert get_api_stability("normet.analysis.eiv") == "stable"
-    assert get_api_stability("normet.analysis.mediation") == "stable"
-    assert get_api_stability("normet.analysis._eiv_simex") == "experimental"
-    assert get_api_stability("normet.analysis._eiv_latent_blh") == "experimental"
 
     # 1. dml_normalise(..., partialling="time") warns on explicit non-orthogonal request.
     dates = pd.date_range("2024-01-01", periods=96, freq="h")

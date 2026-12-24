@@ -869,27 +869,6 @@ class ChronosEstimator:
             blocks.append(np.maximum.accumulate(arr[0, :, 0] * scale))
         return np.stack(blocks, axis=0)
 
-    def _forecast_aggregate_block(
-        self,
-        target_hist: np.ndarray,
-        past: pd.DataFrame,
-        future: pd.DataFrame,
-        cols: Sequence[str],
-        *,
-        past_only_cols: Sequence[str] = (),
-        aggregation: str = "max",
-        aggregation_indices: Sequence[int] | None = None,
-    ) -> np.ndarray:
-        """Single-item native aggregate forecast returning shape ``(n_quantiles,)``."""
-        return self._forecast_aggregate_blocks(
-            [(target_hist, past, future)],
-            cols,
-            len(future),
-            past_only_cols=past_only_cols,
-            aggregation=aggregation,
-            aggregation_indices=aggregation_indices,
-        )[0]
-
     def _predict_single_mv(
         self,
         stacked: np.ndarray,

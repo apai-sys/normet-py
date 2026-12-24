@@ -27,8 +27,6 @@ __all__ = [
     "ICNDrawBank",
     "ChronosICLPipeline",
     "ChronosMultivariateICLPipeline",
-    "Chronos2ICLPipeline",
-    "Chronos2MultivariateICLPipeline",
     "build_icn_draw_bank",
     "debias_icn_residuals",
     "decompose_icn_uncertainty",
@@ -1302,10 +1300,6 @@ class ChronosMultivariateICLPipeline:
         return blocks[:, :, [self.estimator._q_index(float(q)) for q in quantiles], :].astype(
             np.float64
         )
-
-
-Chronos2ICLPipeline = ChronosICLPipeline
-Chronos2MultivariateICLPipeline = ChronosMultivariateICLPipeline
 
 
 def _draw_weights(

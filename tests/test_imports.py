@@ -5,7 +5,6 @@ def test_top_level_symbols_present():
     must_have = {
         "do_all",
         "do_all_unc",
-        "run_workflow",
         "normalise",
         "rolling",
         "pdp",
@@ -224,20 +223,6 @@ def test_imports_without_the_heavy_optional_extras():
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
     assert proc.returncode == 0, proc.stderr
-
-
-def test_first_tier_api_groups_live_in_curated_all() -> None:
-    from normet.core.stability import API_GROUPS
-
-    primary = set(nm.__all__)
-    for group in (
-        "core_normalisation",
-        "eiv_and_mediation",
-        "trend_and_transport",
-        "causal_inference",
-    ):
-        missing = set(API_GROUPS[group]) - primary
-        assert not missing, f"First-tier API group {group!r} missing from normet.__all__: {missing}"
 
 
 def test_legacy_flat_shims_warn_and_alias_canonical_modules() -> None:

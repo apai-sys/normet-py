@@ -12,7 +12,6 @@ import pandas as pd
 __all__ = [
     "SyntheticBenchmark",
     "make_synthetic_benchmark",
-    "make_pr3_benchmark_suite",
     "benchmark_interaction_diagnostics",
     "evaluate_benchmark",
 ]
@@ -471,115 +470,6 @@ def make_synthetic_benchmark(
         event_end=ev_end,
         metadata=meta,
     )
-
-
-def make_pr3_benchmark_suite(
-    *,
-    n_days: int = 35,
-    seed: int = 42,
-    event_start_day: int | None = None,
-    event_reduction_pct: float = -30.0,
-) -> dict[str, SyntheticBenchmark]:
-    """Generate the canonical PR 3 synthetic research stress suite.
-
-    Covers:
-    * Atmospheric memory horizons: ``6h``, ``24h``, ``72h`` (``memory_6h``, ``memory_24h``, ``memory_72h``)
-    * Emission pulse durations from hours to weeks: ``pulse_6h``, ``pulse_24h``, ``pulse_72h``, ``pulse_336h``
-    * Matched zero-intervention control: ``null_control`` (same weather & noise as ``pulse_72h``)
-    * Station missingness stress case: ``station_missing_20pct``
-    * Non-stationary weather regime shift: ``nonstationary_weather``
-    """
-    ev_day = int(event_start_day) if event_start_day is not None else max(10, int(n_days) // 2)
-    pulse_long_days = max(int(n_days), ev_day + 16)
-    return {
-        "memory_6h": make_synthetic_benchmark(
-            "F1_additive",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            met_memory_hours=6.0,
-            seed=seed,
-        ),
-        "memory_24h": make_synthetic_benchmark(
-            "F1_additive",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            met_memory_hours=24.0,
-            seed=seed,
-        ),
-        "memory_72h": make_synthetic_benchmark(
-            "F1_additive",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            met_memory_hours=72.0,
-            seed=seed,
-        ),
-        "pulse_6h": make_synthetic_benchmark(
-            "F2_multiplicative",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=6,
-            event_reduction_pct=event_reduction_pct,
-            seed=seed + 1,
-        ),
-        "pulse_24h": make_synthetic_benchmark(
-            "F2_multiplicative",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=24,
-            event_reduction_pct=event_reduction_pct,
-            seed=seed + 1,
-        ),
-        "pulse_72h": make_synthetic_benchmark(
-            "F2_multiplicative",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            seed=seed + 1,
-        ),
-        "pulse_336h": make_synthetic_benchmark(
-            "F2_multiplicative",
-            n_days=pulse_long_days,
-            event_start_day=ev_day,
-            event_duration_hours=336,
-            event_reduction_pct=event_reduction_pct,
-            seed=seed + 1,
-        ),
-        "null_control": make_synthetic_benchmark(
-            "F2_multiplicative",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            null_control=True,
-            seed=seed + 1,
-        ),
-        "station_missing_20pct": make_synthetic_benchmark(
-            "F1_additive",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            missing_frac=0.20,
-            missing_block_hours=12,
-            seed=seed + 2,
-        ),
-        "nonstationary_weather": make_synthetic_benchmark(
-            "F4_nonstationary",
-            n_days=n_days,
-            event_start_day=ev_day,
-            event_duration_hours=72,
-            event_reduction_pct=event_reduction_pct,
-            met_memory_hours=24.0,
-            nonstationary_weather_drift=1.0,
-            seed=seed + 3,
-        ),
-    }
 
 
 def _linear_r2(X: np.ndarray, y: np.ndarray) -> float:

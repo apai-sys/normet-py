@@ -1407,12 +1407,6 @@ class _ChatThread(Qc.QThread):
     def _left(self) -> list[str]:
         return list(self.box._gui(lambda: chain_left(self.box.win, self.box.called)))
 
-    def _again(self, failures: int, wait: float) -> bool:
-        if not self.auto or failures > AUTO_RETRIES:
-            return False
-        self.box.stop.wait(wait)
-        return not self.box.stop.is_set()
-
     def _mend(self) -> None:
         for m in self.messages:
             if (

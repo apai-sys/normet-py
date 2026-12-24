@@ -1136,13 +1136,13 @@ def test_do_all_cross_fit_embargo_default_and_explicit_zero():
         nt_zero = int(cf_zero.oof_metrics.iloc[0]["n_train"])
         assert nt_default < nt_zero
 
-        # do_all_unc's crossfit_ensemble path must use the same default.
+        # a cross-fitted do_all_unc must use the same default.
         unc_common = dict(
             target="pm",
             backend="mock_emb",
             covariates=["w"],
             variables_resample=["w"],
-            unc_method="crossfit_ensemble",
+            cross_fit=True,
             cv_folds=3,
             n_models=1,
             n_samples=2,
@@ -1461,7 +1461,7 @@ def test_block_hours_contiguous_trajectories_and_path_parity():
 
 @needs_lgb
 def test_do_all_unc_methods(synthetic_aq):
-    """do_all_unc supports block_bootstrap, crossfit_ensemble, student_t CI, inv_mse & uniform."""
+    """do_all_unc supports block_bootstrap, cross-fitted members, student_t CI, inv_mse & uniform."""
     df = synthetic_aq.iloc[:150].copy()
     feats = ["t2m", "blh", "u10", "v10"]
 
@@ -1491,7 +1491,7 @@ def test_do_all_unc_methods(synthetic_aq):
         backend="lightgbm",
         covariates=feats,
         model_config=FAST_LGB,
-        unc_method="crossfit_ensemble",
+        cross_fit=True,
         weighted_method="uniform",
         cv_folds=3,
         embargo=4,

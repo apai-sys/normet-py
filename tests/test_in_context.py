@@ -21,8 +21,6 @@ import pandas as pd
 import pytest
 
 from normet.foundation import (
-    Chronos2ICLPipeline,
-    Chronos2MultivariateICLPipeline,
     ChronosEstimator,
     ChronosICLPipeline,
     ChronosMultivariateICLPipeline,
@@ -235,8 +233,6 @@ def test_deweather_untouched() -> None:
     # the new method is additive; the existing de-weathering entry point remains
     assert hasattr(ChronosEstimator, "deweather")
     assert hasattr(ChronosEstimator, "normalise_in_context")
-    assert Chronos2ICLPipeline is ChronosICLPipeline
-    assert Chronos2MultivariateICLPipeline is ChronosMultivariateICLPipeline
 
 
 def test_d4_multi_anchor_overlap() -> None:
