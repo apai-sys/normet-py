@@ -37,11 +37,15 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   is now always the level with the weather averaged out, as for trees, and `paired=True` adds a
   `paired` column with each hour's own residual put back. `qNNN` belong to `normalised` and
   `paired_qNNN` to `paired`. An hour without its own weather keeps `normalised`.
-- **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and DML
-  routes already did (`paired=False` leaves it out). Read an event from it: on twelve simulated
-  records with a 45-day event of -30%, the mean absolute error of the estimated change was 0.20
-  in `normalised` against 0.04 in `paired` for the world model. For LightGBM
-  the two are close on the default folds (0.08) and 0.12 against 0.08 on blocked ones. The GUI's paired world-model option is now on by default.
+- **`do_all` returns `paired` by default** for tree and world models, as the cross-fitted and
+  DML routes already did (`paired=False` leaves it out). Read an event from it: on twelve
+  simulated records with a 45-day event of -30%, the mean absolute error of the estimated change
+  was 0.20 in `normalised` against 0.04 in `paired` for the world model. For LightGBM the two
+  are close on the default folds (0.08) and 0.12 against 0.08 on blocked ones. The GUI's paired
+  world-model option is now on by default.
+- **CRPS scores are computed on whole arrays.** `crps_from_quantiles` and `crps_from_samples`
+  scored row by row; 20,000 rows of 11 quantiles took 1.24 s and now take about 0.02 s. The
+  integral is unchanged: scores agree with the former ones to rounding (about 1e-15).
 - **`debias_icn_residuals` leaves short records alone.** On a year of Chronos residuals at
   three UK stations, a correction fitted on less than about 45 days predicted the residuals of
   nearby days worse than none: their variance grew 25% after a week, 8% after two and 3% after
@@ -92,6 +96,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Removed
 
+- **The `backend` argument of `crps_from_quantiles` and `crps_from_samples`**, and the Rust
+  kernel behind `backend="rust"`. The array version is faster than the kernel was.
 These have no deprecation period: before 1.0 the public API may change in any release.
 
 - **SCM backends `scm`, `abadie` and `mlscm`**, with `scm_abadie` and `mlscm()`. The default

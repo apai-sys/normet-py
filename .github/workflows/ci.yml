@@ -141,5 +141,5 @@ jobs:
           tests/test_rust_reduce.py
           tests/test_trend_rust.py
           tests/test_transport_rust.py
-          tests/test_verification_rust.py
+          tests/test_verification_crps.py
           tests/test_fast_pivot.py
