@@ -121,6 +121,12 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
+- **macOS: LightGBM no longer crashes or hangs in a process that has loaded PyTorch.** Each
+  brings its own OpenMP runtime, and a second LightGBM thread (`n_cores=2` after a Chronos run,
+  say) ended the process. Tree models now use one thread there, and say so in the log.
+- **macOS: LightGBM no longer crashes or hangs in a process that has loaded PyTorch.** Each
+  brings its own OpenMP runtime, and a second LightGBM thread (`n_cores=2` after a Chronos run,
+  say) ended the process. Tree models now use one thread there, and say so in the log.
 - **GUI: the trained model decides what later steps run on.** Normalisation, uncertainty,
   decomposition and cross-validation followed the backend box, so changing it after training
   ran a tree model through the Chronos steps or the reverse.

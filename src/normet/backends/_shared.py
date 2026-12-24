@@ -17,6 +17,7 @@ import pandas as pd
 
 from ..utils._config import available_cores
 from ..utils._lazy import require
+from ..utils._omp import tree_threads
 
 
 @lru_cache(maxsize=1)
@@ -86,6 +87,8 @@ def auto_train_threads(
     (``LightGBM``), small-to-medium records (< 25k rows) on macOS suffer barrier and
     multi-``libomp`` contention, so 1 thread is faster.
     """
+    if tree_threads(None) == 1:
+        return 1
     if n_cores is not None and int(n_cores) > 0:
         return int(n_cores)
     coarse = _coarse_parallel_threads(None)

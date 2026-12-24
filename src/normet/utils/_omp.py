@@ -1,4 +1,4 @@
-"""macOS multi-OpenMP runtime guard for PyTorch intra-op threading."""
+"""macOS guard for processes that hold PyTorch's OpenMP runtime and another one."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from .logging import get_logger
 log = get_logger(__name__)
 THREADS_ENV = "NORMET_TORCH_THREADS"
 _CAPPED = False
+_TREE_CAP_LOGGED = False
 
 
 def _on_macos() -> bool:
@@ -72,6 +73,28 @@ def _cap_torch_threads(torch: Any, foreign: list[str]) -> bool:
         THREADS_ENV,
     )
     return True
+
+
+def tree_threads(requested: int | None) -> int | None:
+    """``requested``, or 1 where a tree learner's second thread could crash the process.
+
+    On macOS torch and LightGBM each bring their own ``libomp``. With both loaded, LightGBM
+    crashes or hangs as soon as it starts a second thread, whichever was imported first.
+    ``OMP_NUM_THREADS`` does not help: an explicit thread count overrides it.
+    """
+    global _TREE_CAP_LOGGED
+    if requested == 1 or not _on_macos() or "torch" not in sys.modules:
+        return requested
+    from_torch = [_is_torch_runtime(p) for p in openmp_runtime_images()]
+    if all(from_torch) or not any(from_torch):
+        return requested
+    if not _TREE_CAP_LOGGED:
+        _TREE_CAP_LOGGED = True
+        log.info(
+            "PyTorch and another OpenMP runtime are both loaded on macOS: tree models run on "
+            "one thread in this process. Train them in a process without PyTorch to use more."
+        )
+    return 1
 
 
 def import_torch() -> Any:
