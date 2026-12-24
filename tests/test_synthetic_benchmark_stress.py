@@ -173,7 +173,7 @@ def test_debias_zero_skill_gating_and_cli_agent_benchmark_stress_flags(tmp_path:
         observed=obs,
         factual=fact,
     )
-    deb = debias_icn_residuals(base, met_df, method="ridge", n_splits=3, min_rc_score=0.0, seed=1)
+    deb = debias_icn_residuals(base, met_df, min_rc_score=0.0, min_days=0, seed=1)
     assert deb.diagnostics["residual_debias"]["applied"] is False
     pd.testing.assert_series_equal(deb.paired, base.paired)
 

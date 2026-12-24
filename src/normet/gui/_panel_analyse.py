@@ -315,7 +315,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
         )
         self.chronos_norm_debias = make_check(
             "Debias residual (out-of-fold)",
-            tip="For ICN: fit an out-of-fold residual corrector on the factual\nresiduals and shift level/paired/factual by the action contrast.\nCosts a second pass over the record on CPU; the correction is\ngated, so a record whose residuals carry no meteorological\nstructure is left as it is.",
+            tip="For ICN: fit an out-of-fold residual corrector on the factual\nresiduals and shift level/paired/factual by the action contrast.\nCosts a second pass over the record on CPU; the correction is\ngated, so a record whose residuals carry no meteorological\nstructure, or that spans less than 45 days, is left as it is.",
         )
         self.chronos_norm_bank = cfg(
             Qw.QLineEdit(),

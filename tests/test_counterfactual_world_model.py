@@ -377,7 +377,7 @@ def test_icn_factual_debias_and_draw_bank_roundtrip(tmp_path: Path) -> None:
     assert res_biased.factual is not None
     assert res_biased.factual.notna().any()
 
-    debiased = debias_icn_residuals(res_biased, df[["w"]], met_cols=["w"], method="ridge", seed=9)
+    debiased = debias_icn_residuals(res_biased, df[["w"]], met_cols=["w"], min_days=0, seed=9)
     info = debiased.diagnostics["residual_debias"]
     assert info["applied"] is True
     assert info["rc_score_before"] > 0.5
@@ -398,7 +398,9 @@ def test_icn_factual_debias_and_draw_bank_roundtrip(tmp_path: Path) -> None:
         ),
         pipeline=_RidgeICLPipeline(),
     )
-    gated = debias_icn_residuals(res_unbiased, df[["w"]], met_cols=["w"], min_rc_score=0.10)
+    gated = debias_icn_residuals(
+        res_unbiased, df[["w"]], met_cols=["w"], min_rc_score=0.10, min_days=0
+    )
     assert gated.diagnostics["residual_debias"]["applied"] is False
 
     # DrawBank save/load round-trips factual, paired_mode, and point_estimate bit-identically
