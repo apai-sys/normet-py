@@ -70,6 +70,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   40% of its wind missing gave 43.8 instead of 35.8 (truth 35.7). The default pool (the
   record itself) is unchanged: where `df` has gaps the model may have learnt them. With
   `replace=False` the rows stay if the pool would otherwise be too small, with a warning.
+- **Failed refits in `uncertainty_bands` and `placebo_in_time`** are now always reported.
+  They were logged only at debug level unless more than half failed (bands), or not counted
+  at all (placebo cutoffs), although the interval or p-value rested on fewer runs.
 - **Nearest-neighbour ties.** `conditional_k` on a discrete column such as hour
   now draws its tied neighbours from the whole pool. They were the first rows
   of the pool, so a year matched on hour used only January weather. Results
@@ -77,6 +80,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - **Open-Meteo forecast vintages.** `issue_time` is `valid_time - 24 h * d`, as
   Open-Meteo defines `previous_day{d}`. It was 00:00 UTC, which offered values
   up to 17 h before they existed. A 24 h window needs `lead_days=(1, 2)`.
+- **Jackknife ATT error.** A missing post-intervention day no longer drops the
+  donor term from `att_se`. Without any spread estimate the ATT interval is NaN
+  instead of zero-width.
 - **Refitted models.** A scikit-learn, LightGBM or XGBoost estimator fitted again in
   place is recompiled for the Rust kernels. The compiled trees were cached by object
   identity, so `normalise` with a refitted random forest silently returned the result of
@@ -85,6 +91,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   value in a feature, the Rust kernels now send a missing one down the branch LightGBM
   uses (it reads it as 0). Models trained with `zero_as_missing` use LightGBM's own
   predictions.
+- **Difference-in-differences baseline.** A donor missing on some days no longer
+  shifts the counterfactual by its level: with 15 of 40 post days missing at one
+  donor, a zero effect was estimated as 5.6. Complete panels are unchanged.
 - **Chronos/ICN contract and scientific correctness (PR 1).**
   - Unified `do_all(..., chronos_mode="icn")` and `model_config={"method": "icn"}`
     (and `do_all_multisite`) onto a single ICN path honouring `resample_df`,

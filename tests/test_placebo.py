@@ -199,3 +199,32 @@ def test_placebo_chronos_single_checkpoint_in_process(monkeypatch, scm_panel):
     )
     assert load_count == 2
     assert len(out_time["placebos"]) >= 1
+
+
+def test_failed_placebo_cutoffs_are_reported(scm_panel, monkeypatch, caplog):
+    import importlib
+    import logging
+
+    placebo_mod = importlib.import_module("normet.causal.placebo")
+    real, calls = placebo_mod.run_scm, []
+
+    def flaky(*args, **kwargs):
+        calls.append(kwargs["cutoff_date"])
+        if len(calls) == 2:  # the first placebo cutoff, after the fit of the treated unit
+            raise RuntimeError("no convergence")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(placebo_mod, "run_scm", flaky)
+    with caplog.at_level(logging.WARNING, logger="normet"):
+        out = placebo_in_time(
+            df=scm_panel,
+            date_col="date",
+            unit_col="ID",
+            outcome_col="value",
+            treated_unit="T",
+            cutoff_date=CUTOFF,
+            scm_backend="scm",
+            n_cores=1,
+        )
+    assert len(out["placebo_stats"]) == len(calls) - 2
+    assert f"1/{len(calls) - 1} placebo cutoffs failed" in caplog.text
