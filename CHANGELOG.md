@@ -105,10 +105,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Removed
 
-- **The `backend` argument of `crps_from_quantiles` and `crps_from_samples`**, and the Rust
-  kernel behind `backend="rust"`. The array version is faster than the kernel was.
 These have no deprecation period: before 1.0 the public API may change in any release.
 
+- **The `backend` argument of `crps_from_quantiles` and `crps_from_samples`**, and the Rust
+  kernel behind `backend="rust"`. The array version is faster than the kernel was.
 - **SCM backends `scm`, `abadie` and `mlscm`**, with `scm_abadie` and `mlscm()`. The default
   is now `ascm`; `scm_ascm(ridge_lambda=np.inf, demean=False)` is the classical simplex
   synthetic control and equals `scm_abadie` bit for bit on 20 panels.
@@ -141,9 +141,6 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
-- **macOS: LightGBM no longer crashes or hangs in a process that has loaded PyTorch.** Each
-  brings its own OpenMP runtime, and a second LightGBM thread (`n_cores=2` after a Chronos run,
-  say) ended the process. Tree models now use one thread there, and say so in the log.
 - **macOS: LightGBM no longer crashes or hangs in a process that has loaded PyTorch.** Each
   brings its own OpenMP runtime, and a second LightGBM thread (`n_cores=2` after a Chronos run,
   say) ended the process. Tree models now use one thread there, and say so in the log.
