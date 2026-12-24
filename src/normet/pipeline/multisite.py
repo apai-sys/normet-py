@@ -16,6 +16,7 @@ import pandas as pd
 from ..foundation.estimator import CHRONOS_BACKEND, is_chronos_backend
 from ..utils._atomic import atomic_output
 from ..utils._config import dispatch_batch_size, resolve_workers
+from ..utils.cache import load_cloudpickle
 from ..utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -345,9 +346,7 @@ def _do_all_multisite_chronos(
 
 def _checkpoint_key(*parts: Any) -> str:
     # Include full index, values, dtypes and model settings, never truncated reprs.
-    from joblib.externals import cloudpickle
-
-    return hashlib.sha256(cloudpickle.dumps(parts)).hexdigest()
+    return hashlib.sha256(load_cloudpickle().dumps(parts)).hexdigest()
 
 
 def do_all_multisite(
