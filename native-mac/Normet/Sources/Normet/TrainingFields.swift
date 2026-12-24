@@ -31,9 +31,9 @@ struct LightGBMFields: View {
                         }
                     }
                     SegmentRow(label: L.text("Folds", "折划分"),
-                               help: L.text("Blocked folds are contiguous in time, so neighbouring hours do not sit on both sides.", "时间分块的各折在时间上连续，相邻时刻不会同时出现在训练与验证两侧。"),
+                               help: L.text("Blocked folds are contiguous in time, so neighbouring hours do not sit on both sides. Auto uses them when the rows carry dates.", "时间分块的各折在时间上连续，相邻时刻不会同时出现在训练与验证两侧。数据带日期时，自动即为时间分块。"),
                                selection: $model.lightgbm.folding,
-                               options: [("random", L.text("Random", "随机")), ("blocked", L.text("Blocked in time", "时间分块"))])
+                               options: [("auto", L.text("Auto", "自动")), ("random", L.text("Random", "随机")), ("blocked", L.text("Blocked in time", "时间分块"))])
                 }.padding(.top, 10)
             }
         }

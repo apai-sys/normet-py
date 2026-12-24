@@ -30,8 +30,8 @@ __all__ = ["train_lgb", "save_lgb", "load_lgb", "LgbModel"]
 _DEFAULT_CONFIG: dict[str, Any] = {
     "n_trials": 50,
     "cv_folds": 5,
-    "cv_strategy": "random",
-    "cv_embargo": 0,
+    "cv_strategy": "auto",
+    "cv_embargo": None,
     "nrounds": 1000,
     "early_stopping_rounds": 20,
     "learning_rate_min": 0.01,
@@ -260,6 +260,50 @@ def load_lgb(path: str | Path = ".", filename: str | None = None) -> LgbModel:
     return model
 
 
+def _row_dates(df: pd.DataFrame) -> pd.DatetimeIndex | None:
+    """Time stamps of the rows, or None if the frame has no complete set."""
+    if "date" in df.columns and pd.api.types.is_datetime64_any_dtype(df["date"]):
+        dates = pd.DatetimeIndex(df["date"])
+    elif isinstance(df.index, pd.DatetimeIndex):
+        dates = df.index
+    else:
+        return None
+    if dates.hasnans:
+        return None
+    return dates if dates.tz is None else dates.tz_convert("UTC").tz_localize(None)
+
+
+def _day_embargo(dates: pd.DatetimeIndex, n_splits: int) -> int:
+    """Time steps in one day, at most a quarter of a fold so that short records keep their data."""
+    stamps = np.unique(dates.to_numpy())
+    if len(stamps) < 2:
+        return 0
+    steps = round(float(np.timedelta64(1, "D") / np.median(np.diff(stamps))))
+    return min(steps, len(stamps) // (4 * n_splits))
+
+
+def _tuning_folds(
+    df: pd.DataFrame, strategy: str, n_splits: int, embargo: int | None
+) -> list[tuple[np.ndarray, np.ndarray]] | None:
+    """Contiguous folds for the hyperparameter search, or None for random ones.
+
+    Neighbouring hours are nearly copies of each other. Random folds put them on both sides,
+    so the search rewards trees that memorise the hour and stops boosting late.
+    """
+    from ..utils.cv import blocked_time_cv
+
+    if strategy == "random":
+        return None
+    dates = _row_dates(df)
+    if strategy == "auto" and (dates is None or dates.nunique() < n_splits):
+        return None
+    if dates is None:  # asked for blocks: take the rows as ordered in time
+        dates = pd.date_range("2000-01-01", periods=len(df), freq="h")
+    if embargo is None:
+        embargo = _day_embargo(dates, n_splits)
+    return list(blocked_time_cv(pd.DataFrame({"date": dates}), n_splits=n_splits, embargo=embargo))
+
+
 def train_lgb(
     df: pd.DataFrame,
     target: str = "value",
@@ -271,7 +315,13 @@ def train_lgb(
     native_nan: bool = False,
     sample_weight: str | np.ndarray | pd.Series | None = None,
 ) -> LgbModel:
-    """Train a LightGBM model with CV random hyperparameter search."""
+    """Train a LightGBM model with CV random hyperparameter search.
+
+    ``model_config["cv_strategy"]`` sets the folds that score a trial. ``"auto"`` (default) uses
+    ``"blocked"``, contiguous in time, where the rows carry dates and ``"random"`` otherwise.
+    ``cv_embargo`` is the number of time steps left out on each side of a blocked fold; by
+    default one day, at most a quarter of a fold.
+    """
     covariates, df_sub, df_train, train_mask = prepare_training_frame(df, target, covariates)
     n, n_feat = len(df_train), len(covariates)
     cfg = dict(_DEFAULT_CONFIG)
@@ -311,12 +361,12 @@ def train_lgb(
                 f"`monotone_constraints` entries must be in {{-1, 0, 1}}, got {mono_list}."
             )
     native_nan = bool(cfg.get("native_nan", native_nan))
-    cv_strategy = str(cfg.get("cv_strategy", "random")).lower()
-    if cv_strategy not in ("random", "blocked"):
+    cv_strategy = str(cfg["cv_strategy"]).lower()
+    if cv_strategy not in ("auto", "random", "blocked"):
         raise ValueError(
-            f"Unknown LightGBM `cv_strategy` {cv_strategy!r}; expected 'random' or 'blocked'."
+            f"Unknown LightGBM `cv_strategy` {cv_strategy!r}; expected 'auto', 'random' or 'blocked'."
         )
-    cv_embargo = int(cfg.get("cv_embargo", 0))
+    cv_embargo = None if cfg["cv_embargo"] is None else int(cfg["cv_embargo"])
     obj_req = str(cfg.get("objective", "regression")).lower()
     if obj_req not in _OBJECTIVE_DEFAULT_METRIC:
         raise ValueError(
@@ -382,22 +432,7 @@ def train_lgb(
         ds_kwargs["categorical_feature"] = [covariates.index(c) for c in cat_cols]
     dtrain = lgb.Dataset(x_mat, **ds_kwargs)
 
-    cv_folds_list: list[tuple[np.ndarray, np.ndarray]] | None = None
-    if cv_strategy == "blocked":
-        from ..utils.cv import blocked_time_cv
-
-        dates: Any
-        if "date" in df_sub.columns and pd.api.types.is_datetime64_any_dtype(df_sub["date"]):
-            dates = df_sub["date"].to_numpy()
-        elif isinstance(df_sub.index, pd.DatetimeIndex):
-            dates = df_sub.index.to_numpy()
-        else:
-            dates = pd.date_range("2000-01-01", periods=n, freq="h")
-        cv_folds_list = list(
-            blocked_time_cv(
-                pd.DataFrame({"date": dates}), n_splits=int(cfg["cv_folds"]), embargo=cv_embargo
-            )
-        )
+    cv_folds_list = _tuning_folds(df_sub, cv_strategy, int(cfg["cv_folds"]), cv_embargo)
     n_folds = int(cfg["cv_folds"])
     if cv_folds_list is None and n < n_folds:
         raise ValueError(
@@ -412,7 +447,7 @@ def train_lgb(
         "LightGBM random search: %d trials, %d-fold %s CV, objective=%s, %d predictors (%d cat), %d rows",
         cfg["n_trials"],
         cfg["cv_folds"],
-        cv_strategy,
+        "random" if cv_folds_list is None else "blocked",
         lgb_objective,
         n_feat,
         len(cat_cols),

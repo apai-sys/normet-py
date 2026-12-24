@@ -5,7 +5,7 @@ struct LightGBMSettings: Sendable, Equatable, Codable {
     var trials = 50, folds = 5, rounds = 1000, earlyStopping = 20
     var learningRateMin = 0.01, learningRateMax = 0.3
     var leavesMin: Int?, leavesMax: Int?
-    var folding = "random"
+    var folding = "auto"
 
     var modelConfig: [String: JSONValue] {
         var c: [String: JSONValue] = [
