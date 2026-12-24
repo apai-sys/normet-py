@@ -898,6 +898,11 @@ class CanvasTab(Qw.QWidget):
             plt.close(self.canvas.figure)
         self.canvas = self._series = self._views = self._verdict = self._verdict_level = None
 
+    def reset(self) -> None:
+        """Back to the empty tab, with the words that say what fills it."""
+        self.clear()
+        self._show_placeholder()
+
     def show_message(self, *lines: str) -> None:
         self.clear()
         for text in lines:

@@ -157,10 +157,16 @@ def test_the_box_greys_while_there_is_no_model(win, qapp):
 
 
 def test_the_button_greys_for_a_chronos_model(win, qapp):
+    from types import SimpleNamespace
+
     from normet.gui import _chronos
 
     _prepared(win)
-    win.backend_combo.setCurrentText(_chronos.BACKEND)  # _is_chronos looks the combo up
+    # What the next training would make changes nothing for the model there is.
+    win.backend_combo.setCurrentText(_chronos.BACKEND)
+    win._sync_enabled()
+    assert win.unc_button.isEnabled()
+    win.model = SimpleNamespace(context_length=512)
     win._sync_enabled()
     assert not win.unc_button.isEnabled()
     assert "chronos" in win.unc_button.toolTip()

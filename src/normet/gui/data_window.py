@@ -81,6 +81,9 @@ class DataWindow(Qw.QMainWindow):
         self.setWindowTitle("Normet — Data Studio (AQ + met)")
         self.resize(1240, 820)
         self._main, self.stations, self.merged = parent, None, None
+        # The (provider, source, country) the running search and the table's stations are of.
+        self._asked_of: tuple[str, str | None, str] | None = None
+        self._stations_from: tuple[str, str | None, str] | None = None
         self.runner = cfg(
             TaskRunner(self), on={"started": self._task_started, "finished": self._task_finished}
         )
@@ -310,7 +313,7 @@ class DataWindow(Qw.QMainWindow):
             self.openaq_hint.setText("")
 
     def _network_changed(self) -> None:
-        self.stations = None
+        self.stations = self._stations_from = None
         self.station_table.clearContents()
         self.station_table.setRowCount(0)
         self.station_map.set_stations(None)
@@ -341,7 +344,7 @@ class DataWindow(Qw.QMainWindow):
                 "OpenAQ needs a free API key — paste one above or set OPENAQ_API_KEY. Register at https://explore.openaq.org/register.",
             )
             return
-        self.runner.submit(
+        if self.runner.submit(
             "find stations",
             _find_stations,
             self._stations_done,
@@ -351,10 +354,11 @@ class DataWindow(Qw.QMainWindow):
             country,
             pollutants,
             key,
-        )
+        ):
+            self._asked_of = (prov, src, country)
 
     def _stations_done(self, df: pd.DataFrame) -> None:
-        self.stations = df
+        self.stations, self._stations_from = df, self._asked_of
         self._fill_station_table(df)
         self.tabs.setCurrentIndex(0)
         self.statusBar().showMessage(
@@ -497,7 +501,9 @@ class DataWindow(Qw.QMainWindow):
         if pd.Timestamp(d_from) >= pd.Timestamp(d_to):
             self.notices.notify("bad-range", "'From' must be before 'To'.")
             return
-        prov, src, country = self._provider()
+        # The stations in the table are the network's they were asked of, whatever the
+        # country box says now.
+        prov, src, country = self._stations_from or self._provider()
         name = sites[0]["site"] if len(sites) == 1 else f"{len(sites)} stations"
         self.runner.submit(
             f"fetch {name}",
@@ -625,8 +631,11 @@ class DataWindow(Qw.QMainWindow):
     def _send_to_main(self) -> None:
         if self.merged is None or self._main is None:
             return
+        sites = [str(s) for s in self.merged["site"].dropna().unique()]
         self._main.ingest_dataframe(
-            self.merged.copy(), f"Data Studio: {self.merged['site'].iloc[0]}"
+            self.merged.copy(),
+            f"Data Studio: {', '.join(sites[:3])}"
+            + (f" and {len(sites) - 3} more" if len(sites) > 3 else ""),
         )
         self._main.raise_()
         self._main.activateWindow()

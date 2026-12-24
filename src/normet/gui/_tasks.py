@@ -19,7 +19,8 @@ class TaskMixin(Qw.QMainWindow):
             self.model is not None,
             "normalise" in self.results,
         )
-        chronos = self._is_chronos()
+        chronos = has_model and self._model_is_chronos()
+        self._sync_step_backend()
         self.train_button.setEnabled(not busy and has_data)
         if (hint := getattr(self, "train_hint", None)) is not None:
             hint.setText(
@@ -48,7 +49,7 @@ class TaskMixin(Qw.QMainWindow):
         )
         cfg(
             self.ft_load_button,
-            enabled=not busy and has_data and chronos,
+            enabled=not busy and has_data and self._is_chronos(),
             tool_tip="Load a previously saved Chronos checkpoint or LoRA adapter folder."
             if has_data
             else "Open or load data first.",
@@ -129,6 +130,7 @@ class TaskMixin(Qw.QMainWindow):
         self.cancel_btn.setEnabled(True)
 
     def _task_finished(self) -> None:
+        self._submitted = None
         self._sync_enabled()
         self._notify_done()
         if getattr(self, "_trend_wanted", False):

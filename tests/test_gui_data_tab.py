@@ -254,15 +254,22 @@ def test_the_exclude_box_stands_level_with_the_buttons(qapp):
         win.close()
 
 
-def test_the_overview_is_picked_with_the_mouse_and_read_under_it(qapp):
+def test_the_overview_is_picked_with_the_mouse_and_read_under_it(qapp, monkeypatch):
     """The overview's controls on its Resolution row, the pick and the readout at its
     lower left; a drag picks a span, a click the row under it, Shift adds, and the cursor
     is read: its time, the variable and the value."""
     from matplotlib import dates as mdates
     from matplotlib.backend_bases import MouseEvent
+    from PySide6 import QtCore, QtWidgets
 
     from normet.gui.main_window import MainWindow
 
+    # Offscreen, the application keeps the modifiers of the last key event another test sent.
+    monkeypatch.setattr(
+        QtWidgets.QApplication,
+        "keyboardModifiers",
+        staticmethod(lambda: QtCore.Qt.KeyboardModifier.NoModifier),
+    )
     win = MainWindow()
     try:
         win.load_example("my1")

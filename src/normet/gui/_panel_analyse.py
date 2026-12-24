@@ -323,6 +323,8 @@ class AnalysePanelMixin(Qw.QMainWindow):
             tool_tip="ICN draws can outlive the GPU run: Save writes them, Load turns a\nsaved bank into a normalised series on CPU (no model pass). A path\ntyped here without Load… is treated as the Save target.",
         )
         self._icn_bank_load = False
+        # A path the analyst types is a Save target, also after Load… filled the box.
+        self.chronos_norm_bank.textEdited.connect(lambda _t: setattr(self, "_icn_bank_load", False))
         self.icn_bank_save_btn = make_btn(
             "Save…", self._choose_icn_bank_save, tip="Write this run's raw ICN draw bank."
         )
@@ -413,7 +415,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
         """
         if self.norm_engine.currentText() == "world_model":
             return self.norm_method.currentText() == "mc"
-        if self._is_chronos() or self.norm_engine.currentText() != "standard":
+        if self._steps_use_chronos() or self.norm_engine.currentText() != "standard":
             return True
         return (
             self.norm_method.currentText() == "mc"
@@ -446,7 +448,7 @@ class AnalysePanelMixin(Qw.QMainWindow):
         if hasattr(self, "decom_samples"):
             self._decom_form.setRowVisible(
                 self.decom_samples,
-                self._is_chronos() and self.decom_engine.currentText() == "standard",
+                self._steps_use_chronos() and self.decom_engine.currentText() == "standard",
             )
 
     def _refresh_chem_columns(self, numeric: list[str]) -> None:

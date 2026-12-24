@@ -67,13 +67,22 @@ class MainWindow(
         self.model: object | None = None
         self.exclusions: list[str] = []
         self.trained_features: list[str] = []
+        self._pending_features: list[str] = []
+        # The panel as it stood when the running task was started, when the model was
+        # trained and when the normalisation the window holds was run.
+        self._submitted: dict | None = None
+        self._trained_with: dict = {}
+        self._normalised_with: dict = {}
         self.results: dict[str, pd.DataFrame] = {}
         self._decom_views: dict[str, tuple] = {}
         self._ran: dict[str, dict] = {}
         self._pending_script: tuple[dict, str] = ({}, "")
+        self._model_views: dict[str, tuple] = {}
         self._multiscale_raw = self._decom_model = self.chronos_check = self._trend_raw = (
             self._trend_table
-        ) = self._trend_series = self._unc_raw = None
+        ) = self._trend_series = self._unc_raw = self._interaction_summary = None
+        self._holdout_r2: float | None = None
+        self.cv_folds: pd.DataFrame | None = None
         self._scm_window = self._network_window = self._data_window = self._transport_window = (
             self._polar_window
         ) = None
@@ -173,7 +182,13 @@ class MainWindow(
         if (assistant := getattr(self, "assistant", None)) is not None:
             assistant.shutdown()
         self.runner.shutdown()
-        for win in (self._scm_window, self._data_window, self._transport_window):
+        for win in (
+            self._scm_window,
+            self._network_window,
+            self._data_window,
+            self._transport_window,
+            self._polar_window,
+        ):
             if win is not None:
                 win.close()
         super().closeEvent(event)

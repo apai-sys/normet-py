@@ -6,7 +6,6 @@ import logging
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMainWindow, QMessageBox
 
 from normet.utils._time import to_datetime_coerced
@@ -78,7 +77,7 @@ class StudiosMixin(QMainWindow):
             from normet.io.tables import clock_to_utc
 
             offer = self.df_raw.copy()
-            offer["date"] = clock_to_utc(offer["date"], self._zone())
+            offer["date"] = clock_to_utc(offer["date"], self._table_zone)
         self._open_studio("_transport_window", TrajectoryWindow, offer)
 
     def merge_trajectory_features(self, features: pd.DataFrame) -> int:
@@ -96,17 +95,18 @@ class StudiosMixin(QMainWindow):
         features = features.copy()
         features.index = pd.DatetimeIndex(utc_to_clock(features.index.to_series(), self._zone()))
         try:
-            merged = join_trajectory_features(self.df_raw, features)
+            merged = join_trajectory_features(self.df_loaded, features)
         except (KeyError, ValueError) as exc:
             QMessageBox.warning(self, "Transport features not joined", str(exc).strip("'\""))
             return 0
         traj_cols = [c for c in features.columns if c != "site"]
-        by_site = "site" in features.columns and "site" in self.df_raw.columns
+        table = self.df_loaded
+        by_site = "site" in features.columns and "site" in table.columns
         feat_sites = sorted(features["site"].astype(str).unique()) if by_site else []
         in_scope = (
-            self.df_raw["site"].astype(str).isin(feat_sites)
+            table["site"].astype(str).isin(feat_sites)
             if by_site
-            else pd.Series(True, index=self.df_raw.index)
+            else pd.Series(True, index=table.index)
         )
         n_scope, n_hit = (
             int(in_scope.sum()),
@@ -114,21 +114,26 @@ class StudiosMixin(QMainWindow):
         )
         if not n_hit:
             if by_site and not n_scope:
-                ms = sorted(self.df_raw["site"].astype(str).unique())
+                ms = sorted(table["site"].astype(str).unique())
                 why = f"The features are for site(s) {', '.join(feat_sites)}, but the data's 'site' column holds {', '.join(ms[:8])}{', ...' if len(ms) > 8 else ''}.\n\nName the site as the data does (Transport Studio, 'Site name' or the receptor's name) and send it again."
             else:
                 dates = pd.to_datetime(features.index)
-                why = f"No row of the data falls within a release interval after a trajectory: the trajectories arrive {dates.min():%Y-%m-%d %H:%M} → {dates.max():%Y-%m-%d %H:%M}, the data spans {self.df_raw['date'].min():%Y-%m-%d} → {self.df_raw['date'].max():%Y-%m-%d}."
+                why = f"No row of the data falls within a release interval after a trajectory: the trajectories arrive {dates.min():%Y-%m-%d %H:%M} → {dates.max():%Y-%m-%d %H:%M}, the data spans {table['date'].min():%Y-%m-%d} → {table['date'].max():%Y-%m-%d}."
             QMessageBox.warning(self, "Transport features not joined", why)
             log.warning("Transport features not joined: no row took a trajectory")
             return 0
         self._data_path = None
         self._show_dates(None)
-        self._ingest(merged, f"{self.file_label.text().splitlines()[0]} + transport features")
-        for i in range(self.feature_list.count()):
-            item = self.feature_list.item(i)
-            if item.text() in traj_cols and not is_trajectory_qc_column(item.text()):
-                item.setCheckState(Qt.CheckState.Checked)
+        exclusions = list(self.exclusions)
+        self._extend_table(
+            merged,
+            f"{self.file_label.text().splitlines()[0]} + transport features",
+            ticked=[c for c in traj_cols if not is_trajectory_qc_column(c)],
+            derived=traj_cols,
+        )
+        self._log_command(commandlog.from_memory("the Transport Studio's trajectory features"))
+        if exclusions:
+            self._log_command(commandlog.exclude(exclusions))
         log.info(
             "Joined %d transport feature column(s) onto the dataset: %d of %d row(s) took a trajectory%s",
             len(traj_cols),

@@ -72,6 +72,9 @@ _FIT_WORDS = {
 }
 
 
+_NO_BAYES = "Placebo / batch inference is not available for the bayesian backend\n— it provides its own posterior credible bands."
+
+
 def _design_kw(design: dict, *, include_treated: bool = True) -> dict[str, Any]:
     kw = {k: design[k] for k in ("date_col", "unit_col", "outcome_col", "cutoff_date")}
     return (
@@ -218,6 +221,9 @@ class SCMWindow(Qw.QMainWindow):
         super().__init__(parent)
         self.setWindowTitle("Normet — Synthetic Control Studio")
         self.resize(1340, 880)
+        self._fit_design: dict | None = None  # the design and backend of self.result
+        self._similarity_for, self._spatial_for = ("", ""), ""
+        self._own_tips: dict[Any, str] = {}
         self.df = self._main_df = self.result = self.diagnostics = self._last_design = (
             self._similarity
         ) = None
@@ -634,7 +640,10 @@ class SCMWindow(Qw.QMainWindow):
 
     def _ingest(self, df: pd.DataFrame, label: str) -> None:
         self.df, self.result, self.diagnostics, self._updating = df, None, None, True
+        self._last_design = self._fit_design = self._similarity = None
         self._tab_data.clear()
+        for i in range(self.tabs.count()):  # what they show was made from the table before
+            self.tabs.widget(i).reset()
         date_cols = [
             c for c in df.columns if c.lower() in ("date", "datetime", "time", "timestamp")
         ]
@@ -681,7 +690,7 @@ class SCMWindow(Qw.QMainWindow):
     def _columns_changed(self, _text: str = "") -> None:
         if self._updating or self.df is None:
             return
-        self._updating = True
+        self._updating, self._similarity = True, None
         try:
             unit_col, date_col, outcome_col = (
                 self.unit_combo.currentText(),
@@ -722,7 +731,9 @@ class SCMWindow(Qw.QMainWindow):
 
     def _treated_changed(self, _text: str = "") -> None:
         if not self._updating:
+            self._similarity = None
             self._rebuild_donors()
+            self._sync_enabled()
             self._redraw_panel_tab()
 
     def _rebuild_donors(self) -> None:
@@ -744,10 +755,8 @@ class SCMWindow(Qw.QMainWindow):
             w.setEnabled(on)
         for b in (self.placebo_space_btn, self.placebo_time_btn, self.unc_btn, self.all_btn):
             b.setEnabled(not is_bayes and self.df is not None and not self.runner.busy)
-            if is_bayes:
-                b.setToolTip(
-                    "Placebo / batch inference is not available for the bayesian backend\n— it provides its own posterior credible bands."
-                )
+            tip = self._own_tips.setdefault(b, b.toolTip())
+            b.setToolTip(_NO_BAYES if is_bayes else tip)
 
     def _redraw_panel_tab(self, *_args) -> None:
         if self._updating or self.df is None:
@@ -854,7 +863,29 @@ class SCMWindow(Qw.QMainWindow):
         return _checked(self.scm_covariates)
 
     def _infer_kwargs(self) -> dict:
-        return {"scm_backend": self.backend_combo.currentText()}
+        """The backend and what it needs, so an inference refits what 'Run' fitted."""
+        backend = self.backend_combo.currentText()
+        kwargs: dict[str, Any] = {"scm_backend": backend}
+        if backend == "transport":
+            kwargs["spillover_exposure"] = self.spillover_combo.currentText()
+        elif backend == "deweathered":
+            kwargs["covariates"] = self._scm_covariates()
+            kwargs["deweather_method"] = self.deweather_method_combo.currentText()
+        return kwargs
+
+    def _submit(self, design: dict, name: str, job: Any, done: Any) -> bool:
+        """Start *job* on *design*; its result is read with that design, not the panel's."""
+        if not self.runner.submit(name, job, done, self._show_error):
+            return False
+        self._last_design = design
+        return True
+
+    def _refit_design(self) -> dict | None:
+        """The panel's design for an inference that refits donors, or None with a notice."""
+        if self.backend_combo.currentText() == "bayesian":
+            Qw.QMessageBox.information(self, "Not on the bayesian backend", _NO_BAYES)
+            return None
+        return self._design()
 
     def _sync_enabled(self) -> None:
         busy, has_df, is_bayes = (
@@ -996,8 +1027,8 @@ class SCMWindow(Qw.QMainWindow):
                 shuffled = None
             return result, shuffled
 
-        self._last_design = design
-        self.runner.submit(f"synthetic control ({backend})", job, self._fit_done, self._show_error)
+        design["fit"] = self._infer_kwargs()
+        self._submit(design, f"synthetic control ({backend})", job, self._fit_done)
 
     def _fit_done(self, payload: tuple[dict, float | None]) -> None:
         from normet import scm_dashboard
@@ -1005,7 +1036,8 @@ class SCMWindow(Qw.QMainWindow):
 
         result, shuffled_r2 = payload
         self.result, design = result, self._last_design
-        cutoff, backend = design["cutoff_date"], self.backend_combo.currentText()
+        self._fit_design = design
+        cutoff, backend = design["cutoff_date"], design["fit"]["scm_backend"]
         try:
             self.diagnostics = scm_diagnostics(result, cutoff_date=cutoff)
         except Exception:
@@ -1062,7 +1094,7 @@ class SCMWindow(Qw.QMainWindow):
         )
 
     def _run_placebo_space(self) -> None:
-        if (design := self._design()) is None:
+        if (design := self._refit_design()) is None:
             return
         kwargs = self._infer_kwargs()
 
@@ -1078,8 +1110,7 @@ class SCMWindow(Qw.QMainWindow):
                 rmspe = None
             return out, bands, rmspe
 
-        self._last_design = design
-        self.runner.submit("placebo in space", job, self._placebo_space_done, self._show_error)
+        self._submit(design, "placebo in space", job, self._placebo_space_done)
 
     def _placebo_space_done(self, payload) -> None:
         import matplotlib.pyplot as plt
@@ -1144,14 +1175,14 @@ class SCMWindow(Qw.QMainWindow):
         )
 
     def _fit_or_none(self) -> dict | None:
-        if self.result is None or self._last_design is None:
+        if self.result is None or self._fit_design is None:
             Qw.QMessageBox.information(
                 self,
                 "No fit yet",
                 "Run the synthetic control first — these checks read its effect.",
             )
             return None
-        return self._last_design
+        return self._fit_design
 
     def _run_pretrend(self) -> None:
         if (design := self._fit_or_none()) is None:
@@ -1165,7 +1196,7 @@ class SCMWindow(Qw.QMainWindow):
         )
 
     def _pretrend_done(self, pre: Any) -> None:
-        if (design := self._last_design) is None or self.result is None:
+        if (design := self._fit_design) is None or self.result is None:
             return
         fig: Any = None
         try:
@@ -1210,7 +1241,7 @@ class SCMWindow(Qw.QMainWindow):
     def _run_conformal(self) -> None:
         if (design := self._fit_or_none()) is None:
             return
-        n_perm, result, kwargs = self.conf_perm.value(), self.result, self._infer_kwargs()
+        n_perm, result, kwargs = self.conf_perm.value(), self.result, design["fit"]
 
         def job():
             # The refitting interval of Chernozhukov, Wuthrich & Zhu (2021) redoes the
@@ -1277,15 +1308,27 @@ class SCMWindow(Qw.QMainWindow):
     def _run_loo(self) -> None:
         if (design := self._design()) is None:
             return
+        from normet.causal import BACKENDS
+
+        asked = self.backend_combo.currentText()
+        # Only the estimators that weigh the donors can say how the weights drift.
+        design["loo_backend"] = backend = asked if asked in BACKENDS else "ascm"
+        design["loo_asked"] = asked
 
         def job():
             from normet.causal import loo_weight_stability
 
-            return loo_weight_stability(design["df"], **_design_kw(design))
+            return loo_weight_stability(design["df"], **_design_kw(design), scm_backend=backend)
 
-        self.runner.submit("leave-one-donor-out", job, self._loo_done, self._show_error)
+        self._submit(design, "leave-one-donor-out", job, self._loo_done)
 
     def _loo_done(self, table: pd.DataFrame) -> None:
+        used, asked = self._last_design["loo_backend"], self._last_design["loo_asked"]
+        lines = [f"Refitted with {used}."] + (
+            [f"The {asked} backend gives no donor weights to compare, so {used} stands in for it."]
+            if asked != used
+            else []
+        )
         if table is not None and not table.empty:
             import matplotlib.pyplot as plt
 
@@ -1328,6 +1371,7 @@ class SCMWindow(Qw.QMainWindow):
                 data=table,
                 status="Leave-one-donor-out done.",
                 verdict=loo_banner(table),
+                lines=lines,
                 header=["Donor left out", "Mean |Δw|", "Max |Δw|", "Effect shift (ATT)"],
                 rows=rows,
                 own_words=True,
@@ -1338,7 +1382,7 @@ class SCMWindow(Qw.QMainWindow):
             )
 
     def _run_placebo_time(self) -> None:
-        if (design := self._design()) is None:
+        if (design := self._refit_design()) is None:
             return
         kwargs, min_pre, every = (
             self._infer_kwargs(),
@@ -1362,8 +1406,8 @@ class SCMWindow(Qw.QMainWindow):
                 else None
             )
 
-        self._last_design = design
-        self.runner.submit("placebo in time", job, self._placebo_time_done, self._show_error)
+        design["min_pre"] = min_pre
+        self._submit(design, "placebo in time", job, self._placebo_time_done)
 
     def _placebo_time_done(self, payload) -> None:
         out, bands_dict = payload
@@ -1376,7 +1420,7 @@ class SCMWindow(Qw.QMainWindow):
                 status="Placebo-in-time: no valid fake cutoffs for this design.",
                 verdict=(
                     "warn",
-                    f"No valid fake cutoffs: the {n_post}-step post-period must fit entirely before the true cutoff (with ≥ {self.pt_min_pre.value()} pre steps).",
+                    f"No valid fake cutoffs: the {n_post}-step post-period must fit entirely before the true cutoff (with ≥ {self._last_design['min_pre']} pre steps).",
                 ),
                 lines=[
                     "Reduce 'Min pre-period', or use placebo-in-time only when the cutoff lies in the later part of the sample. Placebo-in-space (above) does not have this constraint."
@@ -1430,7 +1474,7 @@ class SCMWindow(Qw.QMainWindow):
         )
 
     def _run_uncertainty(self) -> None:
-        if (design := self._design()) is None:
+        if (design := self._refit_design()) is None:
             return
         kwargs, method, n_b = (
             self._infer_kwargs(),
@@ -1445,13 +1489,12 @@ class SCMWindow(Qw.QMainWindow):
                 design["df"], **_design_kw(design), method=method, B=n_b, **kwargs
             )
 
-        self._last_design = design
-        self.runner.submit(
-            f"uncertainty bands ({method})", job, self._uncertainty_done, self._show_error
-        )
+        design["bands"] = method
+        self._submit(design, f"uncertainty bands ({method})", job, self._uncertainty_done)
 
     def _uncertainty_done(self, out: dict) -> None:
-        design, method = self._last_design, self.unc_method.currentText()
+        design = self._last_design
+        method = design["bands"]
         if out.get("low") is None:
             self._finish_tab(
                 self.tab_unc,
@@ -1501,7 +1544,8 @@ class SCMWindow(Qw.QMainWindow):
         if not (treated := self.treated_combo.currentText()):
             Qw.QMessageBox.information(self, "No treated unit", "Pick the treated unit.")
             return
-        self.runner.submit(
+        cutoff = self.cutoff_edit.date().toString("yyyy-MM-dd")
+        if self.runner.submit(
             "donor similarity (chronos)",
             _chronos.donor_similarity,
             self._similarity_done,
@@ -1511,19 +1555,20 @@ class SCMWindow(Qw.QMainWindow):
             self.unit_combo.currentText(),
             self.outcome_combo.currentText(),
             treated,
-            self.cutoff_edit.date().toString("yyyy-MM-dd"),
-        )
+            cutoff,
+        ):
+            self._similarity_for = (treated, cutoff)
 
     def _similarity_done(self, sim: pd.DataFrame) -> None:
         import matplotlib.pyplot as plt
 
-        self._similarity = sim
+        treated, cutoff = self._similarity_for
+        # The ranking is about one treated unit: another one picked since needs its own.
+        self._similarity = sim if treated == self.treated_combo.currentText() else None
         unit_col, top = sim.columns[0], sim.head(25).iloc[::-1]
         fig, ax = plt.subplots(figsize=(6, max(3.0, 0.2 * len(top))))
         ax.barh(top[unit_col].astype(str), top["similarity"], color=S.COMPONENT, height=0.65)
-        ax.set_xlabel(
-            f"Similarity to {self.treated_combo.currentText()} before the cutoff (cosine)"
-        )
+        ax.set_xlabel(f"Similarity to {treated} before the cutoff (cosine)")
         ax.set_title("Units ranked by Chronos embedding similarity")
         S.grid(ax, axis="x")
         ax.tick_params(axis="y", length=0)
@@ -1534,7 +1579,7 @@ class SCMWindow(Qw.QMainWindow):
             fig,
             data=sim,
             lines=[
-                f"{len(sim)} units compared on the record before {self.cutoff_edit.date().toString('yyyy-MM-dd')} only. Similar dynamics, not levels: the synthetic control still sets each donor's weight."
+                f"{len(sim)} units compared on the record before {cutoff} only. Similar dynamics, not levels: the synthetic control still sets each donor's weight."
             ],
             header=[str(unit_col), "Similarity"],
             rows=[[u, f"{v:.3f}"] for u, v in sim.head(15).itertuples(index=False)],
@@ -1568,8 +1613,14 @@ class SCMWindow(Qw.QMainWindow):
         if not (donors := _checked(self.donor_list)):
             Qw.QMessageBox.information(self, "No donors", "Tick at least one donor in the pool.")
             return
-        weights = self.result.get("weights") if isinstance(self.result, dict) else None
-        self.runner.submit(
+        # The fit's weights belong to its own treated unit and donors.
+        fitted = self._fit_design
+        same = fitted is not None and (fitted["treated_unit"], set(fitted["donors"])) == (
+            treated,
+            set(donors),
+        )
+        weights = self.result.get("weights") if same and isinstance(self.result, dict) else None
+        if self.runner.submit(
             "donor spatial layout",
             donor_layout,
             self._spatial_done,
@@ -1581,13 +1632,14 @@ class SCMWindow(Qw.QMainWindow):
             lat_col,
             lon_col,
             weights,
-        )
+        ):
+            self._spatial_for = treated
 
     def _spatial_done(self, payload: tuple[pd.DataFrame, dict]) -> None:
         import matplotlib.pyplot as plt
 
         table, s = payload
-        treated = self.treated_combo.currentText()
+        treated = self._spatial_for
         rad, d = (
             np.deg2rad(table["bearing_deg"].to_numpy(dtype=float)),
             table["distance_km"].to_numpy(dtype=float),
@@ -1685,7 +1737,7 @@ class SCMWindow(Qw.QMainWindow):
         self._sync_enabled()
 
     def _run_all_units(self) -> None:
-        if (design := self._design()) is None:
+        if (design := self._refit_design()) is None:
             return
         kwargs = self._infer_kwargs()
 
@@ -1696,8 +1748,7 @@ class SCMWindow(Qw.QMainWindow):
                 design["df"], **_design_kw(design, include_treated=False), donors=None, **kwargs
             )
 
-        self._last_design = design
-        self.runner.submit("all units (batch)", job, self._all_units_done, self._show_error)
+        self._submit(design, "all units (batch)", job, self._all_units_done)
 
     def _all_units_done(self, df_all: pd.DataFrame) -> None:
         import matplotlib.pyplot as plt

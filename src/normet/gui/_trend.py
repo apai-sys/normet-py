@@ -7,8 +7,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-MIN_ROWS = 15
-
 
 def _datetime_index(frame: pd.DataFrame) -> pd.DatetimeIndex | None:
     return (
@@ -36,6 +34,38 @@ def auto_seasonal(index: pd.DatetimeIndex, n: int) -> tuple[int | None, str]:
     return infer_seasonal_period(index, n), ""
 
 
+MONTH_COVER = 0.5  # of a month's steps; a mean of fewer stands for those days, not the month
+
+
+def prepared_series(
+    frame: pd.DataFrame, column: str, aggregate: str = "none"
+) -> tuple[pd.Series, str]:
+    """The series a trend is tested on, and a note where monthly means were left out.
+
+    Months stay on a complete grid -- one without a mean is missing, not dropped -- so
+    every value keeps its own month of the year.
+    """
+    series = long_term_series(frame) if column == "long-term" else trend_series(frame, column)
+    if aggregate != "monthly":
+        return series, ""
+    if not isinstance(series.index, pd.DatetimeIndex):
+        raise ValueError("monthly aggregation needs a datetime index (or a 'date' column)")
+    series = series[series.index.notna()].sort_index()
+    step = pd.Series(series.index.unique()).diff().median()
+    grouped = series.resample("ME")
+    monthly, counts = grouped.mean(), grouped.count()
+    if pd.isna(step) or step >= pd.Timedelta(days=28):
+        return monthly, ""
+    expected = monthly.index.days_in_month * (pd.Timedelta(days=1) / step)
+    thin = (counts > 0) & (counts.to_numpy() < MONTH_COVER * expected)
+    note = (
+        f"{int(thin.sum())} month(s) with fewer than half of their values were left out of the monthly means."
+        if thin.any()
+        else ""
+    )
+    return monthly.mask(thin), note
+
+
 def trend_call(
     frame: pd.DataFrame,
     column: str,
@@ -52,11 +82,7 @@ def trend_call(
     """Run :func:`normet.trend` on a column (or ``"long-term"``) of *frame*."""
     from normet import trend
 
-    series = long_term_series(frame) if column == "long-term" else trend_series(frame, column)
-    if aggregate == "monthly":
-        if not isinstance(series.index, pd.DatetimeIndex):
-            raise ValueError("monthly aggregation needs a datetime index (or a 'date' column)")
-        series = series.resample("ME").mean().dropna()
+    series, _ = prepared_series(frame, column, aggregate)
     return trend(
         series,
         name=series_name or (None if series.name is None else str(series.name)),
@@ -91,6 +117,7 @@ def trend_breaks_call(
     n_bootstrap: int = 500,
     seed: int = 7_654_321,
     alpha: float = 0.05,
+    aggregate: str = "none",
 ) -> Any:
     """Run :func:`normet.detect_trend_breaks` on a column (or ``"long-term"``) of *frame*.
 
@@ -99,7 +126,7 @@ def trend_breaks_call(
     """
     from normet import detect_trend_breaks
 
-    series = long_term_series(frame) if column == "long-term" else trend_series(frame, column)
+    series, _ = prepared_series(frame, column, aggregate)
     return detect_trend_breaks(
         series,
         name=series_name or (None if series.name is None else str(series.name)),
@@ -309,7 +336,7 @@ def trend_fig(series: pd.Series, res: Any) -> Any:
             alpha=0.55,
             label="series",
         )
-        if len(series) >= 2 and series.dropna().size >= MIN_ROWS:
+        if series.dropna().size >= 2:
             d, slope = _time_days(series.index), float(res.slope.slope)
             per = "per day" if res.slope.time_unit == "day" else "per step"
             S.line(

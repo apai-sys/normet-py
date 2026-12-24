@@ -60,7 +60,7 @@ class SavedResultsMixin(QMainWindow):
     """Save/restore whole analysis sessions and replay saved session scripts."""
 
     def session_bundle(self) -> dict[str, Any]:
-        chronos = self._is_chronos()
+        chronos = self._model_is_chronos()
         return {
             "version": VERSION,
             "saved": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -69,8 +69,10 @@ class SavedResultsMixin(QMainWindow):
             "config": self.get_config(),
             "df_prep": self.df_prep,
             "model": None if chronos else self.model,
-            "chronos": chronos and self.model is not None,
+            "chronos": chronos,
             "trained_features": list(self.trained_features),
+            "trained_with": dict(self._trained_with),
+            "normalised_with": dict(self._normalised_with),
             "results": {k: v for k, v in self.results.items() if k in _STEPS},
             "multiscale": getattr(self, "_multiscale_raw", None),
             "trend": (self._trend_raw, self._trend_name, self._trend_note, self._trend_table)
@@ -98,9 +100,7 @@ class SavedResultsMixin(QMainWindow):
             return
         path = path if path.endswith(SUFFIX) else path + SUFFIX
         try:
-            import joblib
-
-            joblib.dump(self.session_bundle(), path, compress=3)
+            _write_session(self.session_bundle(), path)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Save failed", str(exc))
             return
@@ -184,15 +184,15 @@ class SavedResultsMixin(QMainWindow):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        self._pending_script = (calls, os.path.basename(path))
-        self.runner.submit(
+        if self.runner.submit(
             "session script",
             _script.run_script,
             self._script_result,
             self._show_error,
             text,
             os.path.dirname(os.path.abspath(path)),
-        )
+        ):
+            self._pending_script = (calls, os.path.basename(path))
 
     def _script_result(self, made: dict[str, Any]) -> None:
         self._script_done(made, *self._pending_script)
@@ -228,7 +228,7 @@ class SavedResultsMixin(QMainWindow):
     def restore_session(self, bundle: dict[str, Any]) -> None:
         if (df := bundle["df_raw"]) is None:
             return
-        self._restoring = True
+        self._restoring, self._submitted = True, None
         try:
             self._data_path = None
             self._show_dates(None)
@@ -237,7 +237,9 @@ class SavedResultsMixin(QMainWindow):
             self.apply_config(config)
             if model is not None and bundle.get("df_prep") is not None:
                 self._pending_features = list(bundle.get("trained_features") or [])
+                self._submitted = bundle.get("trained_with") or None
                 self._train_done((bundle["df_prep"], model))
+                self._submitted = None
                 self.apply_config(config)
             results = bundle.get("results") or {}
             if model is not None:
@@ -252,7 +254,10 @@ class SavedResultsMixin(QMainWindow):
                             if other != method:
                                 self._decompose_done(earlier)
                         self.decom_method.setCurrentText(method)
+                    if step == "normalise":
+                        self._submitted = bundle.get("normalised_with") or None
                     getattr(self, f"_{step}_done")(res)
+                    self._submitted = None
                 if bundle.get("multiscale") is not None:
                     self._multiscale_done(bundle["multiscale"])
                 if (kept := bundle.get("trend")) is not None:
@@ -277,7 +282,7 @@ class SavedResultsMixin(QMainWindow):
             )
             self._refresh_command_log()
         finally:
-            self._restoring = False
+            self._restoring, self._submitted = False, None
         self._sync_enabled()
         when = bundle.get("saved", "")
         if bundle.get("chronos"):

@@ -219,6 +219,8 @@ def test_run_cv_scores_folds_and_shows_them(qapp, monkeypatch):
 
 
 def test_run_cv_needs_a_model_and_chronos_has_its_own_check(qapp, monkeypatch):
+    from types import SimpleNamespace
+
     w = _model_win(monkeypatch)
     try:
         w.cv_button.setEnabled(True)  # the test asks the handler, not the button
@@ -226,7 +228,7 @@ def test_run_cv_needs_a_model_and_chronos_has_its_own_check(qapp, monkeypatch):
         w._run_cv()  # no model: nothing runs, nothing raises
         if hasattr(w, "_is_chronos"):  # the R window has neither chronos nor this branch
             w.backend_combo.setCurrentText("chronos")
-            w.model = object()
+            w.model = SimpleNamespace(context_length=512)
             w._sync_enabled()
             assert not w.cv_button.isEnabled()
             assert "chronos" in w.cv_button.toolTip()

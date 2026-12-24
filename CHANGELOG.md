@@ -109,6 +109,35 @@ These have no deprecation period: before 1.0 the public API may change in any re
 
 ### Fixed
 
+- **GUI: the trained model decides what later steps run on.** Normalisation, uncertainty,
+  decomposition and cross-validation followed the backend box, so changing it after training
+  ran a tree model through the Chronos steps or the reverse.
+- **GUI: walk-forward validation scores the model that was trained**: its backend, model
+  configuration and seed, with the calendar features among the covariates. They were missing,
+  which made the folds look worse than the model. The verdict names the split it compares with.
+- **GUI: results stay with the settings that made them.** Training or fine-tuning clears the
+  results of the previous model. Titles, reports and methods text use the target and settings
+  a run was submitted with, not the panel as it stands when the run ends. A refused run
+  changes nothing.
+- **GUI: a model without held-out rows** is scored as in-sample, with a warning, instead of as
+  a test score.
+- **GUI trends on monthly means** keep months without data in place and take a 12-month cycle;
+  dropping those months shifted every later one in the seasonal cycle. Months with under half
+  of their values are left out, with a note.
+- **GUI multiscale decomposition** reuses the normalised series only if the standard engine made
+  it with the same resampled variables; otherwise it computes its own.
+- **GUI draw banks.** A Chronos draw bank made from another record is refused, and a loaded
+  bank is used once instead of silently for every later run.
+- **GUI: adding columns** (attached meteorology, calibration, fusion, physics features,
+  trajectory features) keeps the excluded rows, target and ticked features. Changing the time
+  zone re-attaches the attached files on the new clock.
+- **GUI sessions** save and restore the settings of every normalisation engine.
+- **GUI Synthetic Control Studio.** Placebo tests, bands and leave-one-out refit the design of
+  the fit on screen, with the arguments its backend needs. Leave-one-out used `ascm` whatever
+  the backend; it now does so only for backends without donor weights, and says so. Loading
+  another panel clears the earlier results.
+- **GUI Network and Data Studios.** The value column can no longer be ticked as its own
+  covariate, and a multi-station download is labelled with all its stations.
 - **Resumable `do_all_multisite` works with joblib 1.6**, which no longer carries its own copy
   of cloudpickle. Checkpoint keys may change, in which case finished sites are run once more.
 - **Normalisation cache.** With `conditional_k`, the cache key now covers
