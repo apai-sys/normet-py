@@ -11,9 +11,7 @@
 //! memory is no longer O(pairs): a deterministic pilot window plus an exact
 //! radix fallback keep three-year hourly records at ~90 MB instead of the
 //! old 2.76 GB key array, with bit-identical results (2026-11-27).
-//! The second is the exact CRPS of quantile/ensemble rows, where the Python
-//! scorer's per-row loop dominates a normalise run's scoring pass.
-//! The third is the Sirois-Bottenheim pair loop behind
+//! The second is the Sirois-Bottenheim pair loop behind
 //! `cluster_trajectories(metric="angle")`.
 //!
 //! The synthetic-control kernels ([`scm`]) reduce tall-skinny panel algebra to
@@ -29,8 +27,8 @@
 
 pub mod angles;
 pub mod blas;
-pub mod crps;
 pub mod fast_ops;
+pub mod pairwise;
 pub mod perm;
 pub mod ridge;
 pub mod scm;
@@ -40,14 +38,11 @@ pub mod trend;
 
 pub use angles::{angle_distance_matrix, angle_distance_matrix_chunked, AngleError};
 pub use blas::{blas_backend, dgemm};
-pub use crps::{
-    crps_rows, crps_rows_chunked, crps_rows_vec_chunked, CrpsError, CrpsScratch,
-    NUMPY1_REDUCE_CHUNK,
-};
 pub use fast_ops::{
     block_bootstrap_ols_moving, block_bootstrap_ols_residual, knn_l2_indices, mann_kendall_s,
     rts_kalman_1d,
 };
+pub use pairwise::NUMPY1_REDUCE_CHUNK;
 pub use perm::{circular_perm_stats, gathered_perm_stats};
 pub use ridge::{ridge_batch, RidgeBatch};
 pub use scm::{

@@ -11,6 +11,7 @@ import pandas as pd
 
 from ..core.exceptions import ConfigError, DataError, ModelError
 from ..foundation.estimator import is_chronos_backend, resolve_n_samples
+from ..utils._omp import tree_threads
 from ..utils.features import extract_features, model_feature_names
 from ..utils.prepare import log1p_target, process_date
 from ._decompose_core import (
@@ -258,10 +259,12 @@ def _predict_tree_contrib(
             or model
         )
         booster = getattr(inner, "booster_", None)
+        cap = tree_threads(None)
+        threads = {} if cap is None else {"num_threads": cap}
         if inner.__class__.__name__.startswith("LGBM") and callable(
             inner_pred := getattr(inner, "predict", None)
         ):
-            arr = np.asarray(inner_pred(X, pred_contrib=True), dtype=float)
+            arr = np.asarray(inner_pred(X, pred_contrib=True, **threads), dtype=float)
         elif hasattr(inner, "get_booster"):
             import xgboost as xgb
 
@@ -272,10 +275,11 @@ def _predict_tree_contrib(
             arr = np.asarray(inner.get_booster().predict(dmat, pred_contribs=True), dtype=float)
         elif booster is not None and callable(getattr(booster, "predict", None)):
             try:
-                arr = np.asarray(booster.predict(X, pred_contrib=True), dtype=float)
+                arr = np.asarray(booster.predict(X, pred_contrib=True, **threads), dtype=float)
             except (TypeError, ValueError):
                 arr = np.asarray(
-                    booster.predict(X.to_numpy(dtype=float), pred_contrib=True), dtype=float
+                    booster.predict(X.to_numpy(dtype=float), pred_contrib=True, **threads),
+                    dtype=float,
                 )
         else:
             raise ModelError(

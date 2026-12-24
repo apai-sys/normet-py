@@ -1,8 +1,7 @@
 //! PyO3 bindings for `normet-core`, imported by Python as `normet_rust`.
 //!
 //! The module is optional and opt-in: `import normet` never imports it, and
-//! `theil_sen(..., backend="rust")` / `crps_from_*(..., backend="rust")`
-//! ask for it explicitly. Arrays must be contiguous float64; the Python
+//! `theil_sen(..., backend="rust")` asks for it explicitly. Arrays must be contiguous float64; the Python
 //! wrapper does the conversion and keeps the scipy quantile constant in the
 //! host, where the package's other constants live.
 
@@ -13,8 +12,6 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use normet_core::angle_distance_matrix_chunked as core_angle_matrix;
-use normet_core::crps_rows_chunked as core_crps_rows;
-use normet_core::crps_rows_vec_chunked as core_crps_rows_vec;
 use normet_core::theil_sen_interval as core_theil_sen;
 use normet_core::theil_sen_interval_with_config as core_theil_sen_cfg;
 use normet_core::{
@@ -125,74 +122,14 @@ fn theil_sen_interval_cfg(
     Ok((res.slope, res.low, res.high, res.n_pairs, res.degenerate))
 }
 
-/// Mean exact CRPS over a `(rows, levels)` block of quantile or ensemble
-/// forecasts, one observation per row.
-///
-/// The Python wrapper masks non-finite rows and converts to contiguous
-/// float64 before calling; `levels` are the host's own floats, so the
-/// interval weights match the pure-Python scorer bit for bit. `reduce_chunk`
-/// is the host numpy's reduction chunk for each row's segment sum (8192 on
-/// numpy 1.x, `0` for numpy 2.4's single tree); the wrapper probes it.
-#[pyfunction]
-#[pyo3(signature = (values, levels, obs, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
-fn crps_rows(
-    py: Python<'_>,
-    values: PyReadonlyArray2<'_, f64>,
-    levels: PyReadonlyArray1<'_, f64>,
-    obs: PyReadonlyArray1<'_, f64>,
-    reduce_chunk: usize,
-) -> PyResult<f64> {
-    let shape = values.shape();
-    let (n_rows, n_levels) = (shape[0], shape[1]);
-    let vals = values
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("values must be contiguous: {e}")))?;
-    let lev = levels
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("levels must be contiguous: {e}")))?;
-    let ob = obs
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("obs must be contiguous: {e}")))?;
-    py.detach(|| core_crps_rows(vals, n_rows, n_levels, lev, ob, reduce_chunk))
-        .map_err(|e| PyValueError::new_err(e.to_string()))
-}
-
-/// Per-row exact CRPS vector over a `(rows, levels)` block of quantile or
-/// ensemble forecasts, returning one score per row.
-#[pyfunction]
-#[pyo3(signature = (values, levels, obs, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
-fn crps_rows_vec<'py>(
-    py: Python<'py>,
-    values: PyReadonlyArray2<'py, f64>,
-    levels: PyReadonlyArray1<'py, f64>,
-    obs: PyReadonlyArray1<'py, f64>,
-    reduce_chunk: usize,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let shape = values.shape();
-    let (n_rows, n_levels) = (shape[0], shape[1]);
-    let vals = values
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("values must be contiguous: {e}")))?;
-    let lev = levels
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("levels must be contiguous: {e}")))?;
-    let ob = obs
-        .as_slice()
-        .map_err(|e| PyValueError::new_err(format!("obs must be contiguous: {e}")))?;
-    let out = py
-        .detach(|| core_crps_rows_vec(vals, n_rows, n_levels, lev, ob, reduce_chunk))
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(PyArray1::from_vec(py, out))
-}
-
 /// Sirois-Bottenheim mean directional-angle distances for trajectory pairs.
 ///
 /// `vx`, `vy` and `norms` are `(n_traj, n_steps)` contiguous float64
 /// blocks; the host computes the norms with `np.hypot`, so both backends
 /// share the same bits. Returns the flat row-major `(n_traj, n_traj)`
 /// symmetric matrix with a zero diagonal; the Python wrapper reshapes it.
-/// `reduce_chunk` is the host numpy's reduction chunk for each pair's mean,
-/// as for `crps_rows`.
+/// `reduce_chunk` is the host numpy's reduction chunk for each pair's mean
+/// (8192 on numpy 1.x, `0` for numpy 2.4's single tree); the wrapper probes it.
 #[pyfunction]
 #[pyo3(signature = (vx, vy, norms, reduce_chunk = NUMPY1_REDUCE_CHUNK))]
 fn angle_distances<'py>(
@@ -1152,8 +1089,6 @@ fn gram_eigh<'py>(
 fn normet_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(theil_sen_interval, m)?)?;
     m.add_function(wrap_pyfunction!(theil_sen_interval_cfg, m)?)?;
-    m.add_function(wrap_pyfunction!(crps_rows, m)?)?;
-    m.add_function(wrap_pyfunction!(crps_rows_vec, m)?)?;
     m.add_function(wrap_pyfunction!(angle_distances, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_normalise, m)?)?;
     m.add_function(wrap_pyfunction!(exact_tree_normalise_stratified, m)?)?;

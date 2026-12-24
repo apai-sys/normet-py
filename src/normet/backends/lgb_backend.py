@@ -12,6 +12,7 @@ import pandas as pd
 from ..utils import progress
 from ..utils._config import DEFAULT_SEED
 from ..utils._lazy import require
+from ..utils._omp import tree_threads
 from ..utils.logging import get_logger
 from ._shared import (
     auto_train_threads,
@@ -217,6 +218,7 @@ class LgbModel:
     def predict(self, X: np.ndarray | pd.DataFrame, num_threads: int | None = None) -> np.ndarray:
         """Predict on ``X`` using the model's stored missing-value policy."""
         X_arr = self._prepare_array(X)
+        num_threads = tree_threads(num_threads)
         kwargs = {} if num_threads is None else {"num_threads": max(1, int(num_threads))}
         return np.asarray(self._booster.predict(X_arr, **kwargs), dtype=float).reshape(-1)
 
@@ -226,7 +228,7 @@ class LgbModel:
         """Return TreeSHAP feature contributions of shape ``(n_rows, n_features + 1)``."""
         X_arr = self._prepare_array(X)
         kwargs: dict[str, Any] = {"pred_contrib": True}
-        if num_threads is not None:
+        if (num_threads := tree_threads(num_threads)) is not None:
             kwargs["num_threads"] = max(1, int(num_threads))
         return np.asarray(self._booster.predict(X_arr, **kwargs), dtype=float).reshape(
             len(X_arr), len(self.feature_names) + 1

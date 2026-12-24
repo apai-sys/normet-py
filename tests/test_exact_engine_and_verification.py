@@ -92,21 +92,14 @@ def test_conditional_k_without_match_cols_warns(fitted):
         )
 
 
-@pytest.mark.parametrize("backend", ["python", pytest.param("rust", marks=needs_rust)])
-def test_crps_rows_vector_matches_mean(backend):
+def test_crps_rows_vector_matches_mean():
     rng = np.random.default_rng(1)
     q = np.sort(rng.normal(size=(50, 5)), axis=1)
     y = rng.normal(size=50)
     lev = [0.1, 0.3, 0.5, 0.7, 0.9]
-    rows = nm.crps_from_quantiles(q, y, lev, backend=backend, return_rows=True)
+    rows = nm.crps_from_quantiles(q, y, lev, return_rows=True)
     assert rows.shape == (50,)
     assert abs(rows.mean() - nm.crps_from_quantiles(q, y, lev)) < 1e-12
-    if backend == "rust":
-        np.testing.assert_allclose(
-            rows,
-            nm.crps_from_quantiles(q, y, lev, backend="python", return_rows=True),
-            atol=1e-12,
-        )
 
 
 def test_diebold_mariano_detects_better_model():

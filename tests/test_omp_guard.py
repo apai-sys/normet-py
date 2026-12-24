@@ -155,3 +155,19 @@ def test_import_torch_returns_the_module(monkeypatch):
 
     torch = _omp.import_torch()
     assert getattr(torch, "__name__", "") == "torch"
+
+
+def test_tree_threads_are_capped_only_beside_torchs_own_runtime(monkeypatch):
+    foreign, own = "/x/libomp.dylib", "/y/torch/lib/libomp.dylib"
+    monkeypatch.setattr(_omp, "_on_macos", lambda: True)
+    monkeypatch.setitem(sys.modules, "torch", object())
+    for images, capped in (([foreign, own], True), ([own], False), ([foreign, foreign], False)):
+        monkeypatch.setattr(_omp, "openmp_runtime_images", lambda images=images: images)
+        assert _omp.tree_threads(4) == (1 if capped else 4)
+        assert _omp.tree_threads(None) == (1 if capped else None)
+    monkeypatch.setattr(_omp, "openmp_runtime_images", lambda: [foreign, own])
+    monkeypatch.setattr(_omp, "_on_macos", lambda: False)
+    assert _omp.tree_threads(4) == 4
+    monkeypatch.setattr(_omp, "_on_macos", lambda: True)
+    monkeypatch.delitem(sys.modules, "torch")
+    assert _omp.tree_threads(4) == 4
