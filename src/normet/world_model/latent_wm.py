@@ -2205,10 +2205,8 @@ class SeparableWorldModel:
                     *self._build_met_features(df_pre, fit_state=False),
                 )
                 r_tail = self.encode(Y_pre) - (b_pre + m_pre)
-                r0, steps = (
-                    np.mean(r_tail[-min(6, len(r_tail)) :], axis=0),
-                    np.arange(1, n_ep + 1, dtype=float),
-                )
+                r0 = np.mean(r_tail[-min(6, len(r_tail)) :], axis=0)
+                steps: np.ndarray = np.arange(1, n_ep + 1, dtype=float)
                 if (step := _record_step(idx)) is not None:
                     # Steps since the last observed disturbance, gaps counted.
                     steps = np.asarray((df_ep.index - df_pre.index[-1]) / step, dtype=float)

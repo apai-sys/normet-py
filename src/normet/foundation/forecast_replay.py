@@ -592,8 +592,8 @@ def exceedance_probability(
     Uses piecewise-linear CDF inversion between knots and matches the exponential
     outer-tail model of :mod:`normet.foundation._quantile_math`.
     """
-    qv = np.asarray(q_vals, dtype=float).ravel()
-    ql = np.asarray(q_levels, dtype=float).ravel()
+    qv: np.ndarray = np.asarray(q_vals, dtype=float).ravel()
+    ql: np.ndarray = np.asarray(q_levels, dtype=float).ravel()
     tau = float(threshold)
     if qv.size != ql.size or qv.size == 0:
         raise ValueError("q_vals and q_levels must be non-empty arrays of equal length")

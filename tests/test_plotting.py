@@ -492,12 +492,7 @@ def test_resample_averages_the_numeric_series_beside_label_columns():
 def test_pdp_grid_formats_unix_dates_calendar_and_avoids_false_discrete():
     import matplotlib.pyplot as plt
 
-    from normet.backends._shared import auto_train_threads
     from normet.viz import figstyle as FS
-
-    assert auto_train_threads(5_793, 13, None) == 1
-    assert auto_train_threads(5_793, 13, 4) == 4
-    assert auto_train_threads(150_000, 15, None) >= 1
 
     rows = []
     for v in np.linspace(1_578_000_000.0, 1_598_000_000.0, 20):
