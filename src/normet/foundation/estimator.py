@@ -201,10 +201,22 @@ class IrregularIndexError(ValueError):
 
 
 def to_regular_index(df: pd.DataFrame, freq: str = "h") -> pd.DataFrame:
-    """Reindex onto a gap-free grid, leaving missing rows as NaN."""
+    """Reindex onto a gap-free grid, leaving missing rows as NaN.
+
+    The grid starts at the first timestamp. Rows whose stamps fall between its
+    points are dropped, with a warning that counts them.
+    """
     if not isinstance(df.index, pd.DatetimeIndex):
         raise TypeError("to_regular_index requires a DatetimeIndex")
     out = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq=freq))
+    n_off = int((~df.index.isin(out.index) & ~pd.isna(df.index)).sum())
+    if n_off:
+        warnings.warn(
+            f"{n_off} of {len(df)} rows are not on the {freq!r} grid that starts at "
+            f"{df.index.min()} and were dropped; round or resample the timestamps first.",
+            UserWarning,
+            stacklevel=2,
+        )
     out.index.name = df.index.name
     return out
 
@@ -1114,19 +1126,16 @@ class ChronosEstimator:
             aggregation=agg,
             aggregation_indices=agg_indices,
         )
-        if calibration is not None:
-            raw_blocks = np.stack(
-                [
-                    np.maximum.accumulate(
-                        calibration.rescale_block(blk[:, None], self._q_index)[:, 0]
-                    )
-                    for blk in raw_blocks
-                ],
-                axis=0,
-            )
 
         q_out = np.asarray([float(q) for q in quantiles], dtype=float)
         native_levels = np.asarray(self.quantile_levels, dtype=float)
+
+        def _read_out(vec: np.ndarray) -> np.ndarray:
+            blk = np.asarray(vec, dtype=float)[:, None]
+            if calibration is not None:
+                blk = np.maximum.accumulate(calibration.rescale_block(blk, self._q_index), axis=0)
+            return np.asarray(eval_quantile_function(blk, native_levels, q_out)[:, 0])
+
         step_h = _index_step_hours(df.index)
         lead_start_h = float((target_win.index[0] - origin_ts).total_seconds() / 3600.0)
         lead_end_h = lead_start_h + float(h) * step_h
@@ -1152,15 +1161,19 @@ class ChronosEstimator:
 
         rows: list[dict[str, Any]] = []
         if len(member_items) == 1:
-            q_vals = eval_quantile_function(raw_blocks[0][:, None], native_levels, q_out)[:, 0]
-            rows.append(_row_dict(str(member_items[0][0]), 1, q_vals))
+            rows.append(_row_dict(str(member_items[0][0]), 1, _read_out(raw_blocks[0])))
         else:
-            mix_q = mixture_quantiles(raw_blocks[:, :, None], native_levels, q_out)[:, 0]
+            # The backtest fits its thresholds to the pooled law, whose width includes the
+            # spread between members, so pool first and rescale the pool.
+            if calibration is None:
+                mix_q = mixture_quantiles(raw_blocks[:, :, None], native_levels, q_out)[:, 0]
+            else:
+                pooled = mixture_quantiles(raw_blocks[:, :, None], native_levels, native_levels)
+                mix_q = _read_out(pooled[:, 0])
             rows.append(_row_dict("ensemble_mixture", len(member_items), mix_q))
             if return_members:
                 for (mem_id, _), blk in zip(member_items, raw_blocks, strict=True):
-                    q_vals = eval_quantile_function(blk[:, None], native_levels, q_out)[:, 0]
-                    rows.append(_row_dict(str(mem_id), 1, q_vals))
+                    rows.append(_row_dict(str(mem_id), 1, _read_out(blk)))
         return pd.DataFrame(rows)
 
     def predict_quantiles_multivariate(

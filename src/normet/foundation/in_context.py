@@ -160,6 +160,14 @@ class ICNDesign:
                 )
         if self.task_mode == "pre_intervention_frozen" and self.freeze_at is None:
             raise ValueError("ICNDesign(task_mode='pre_intervention_frozen') requires freeze_at")
+        if self.freeze_at is not None and self.task_mode != "pre_intervention_frozen":
+            warnings.warn(
+                f"freeze_at={self.freeze_at!r} has no effect with task_mode={self.task_mode!r}: "
+                "contexts still include observations after it. Set "
+                "task_mode='pre_intervention_frozen' to stop them at freeze_at.",
+                UserWarning,
+                stacklevel=3,
+            )
         if self.min_context is not None and self.min_context <= 0:
             raise ValueError(f"min_context must be positive or None, got {self.min_context}")
         if not 0.0 <= self.support_min_frac <= 1.0:
@@ -224,6 +232,12 @@ class MetPool:
     _knn_cache: dict[tuple[Any, ...], Any] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    _start_cache: dict[int, np.ndarray | None] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _missing_cache: tuple[np.ndarray, np.ndarray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def from_frame(cls, df: pd.DataFrame, met_cols: Sequence[str] | None = None) -> MetPool:
@@ -247,11 +261,33 @@ class MetPool:
         """Return a time-reversed copy for reverse-direction ICN passes."""
         return MetPool(df=_reverse_frame(self.df), met_cols=list(self.met_cols))
 
+    def _missing_rows(self) -> tuple[np.ndarray, np.ndarray]:
+        """Row masks ``(some weather missing, all weather missing)``.
+
+        Putting a pool of separate seasons on an hourly grid fills the months between
+        them with empty rows, and a row without weather is not a draw of the weather.
+        Columns that are missing throughout do not count.
+        """
+        if self._missing_cache is None:
+            present = [c for c in self.met_cols if c in self.df.columns]
+            na: np.ndarray = self.df[present].isna().to_numpy()
+            na = na[:, ~na.all(axis=0)] if len(na) else na
+            some = np.asarray(na.any(axis=1), dtype=bool)
+            empty = np.asarray(na.all(axis=1), dtype=bool) & some
+            self._missing_cache = (some, empty)
+        return self._missing_cache
+
     def sample_pointwise(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
-        """Independent per-hour draws (breaks temporal joint structure)."""
+        """Independent per-hour draws of complete weather rows (breaks temporal joint structure)."""
         if len(self.df) == 0:
             raise ValueError("MetPool is empty; cannot sample pointwise weather")
-        chosen = rng.integers(0, len(self.df), size=length)
+        some, empty = self._missing_rows()
+        lacking = empty if some.all() else some
+        if lacking.any():
+            usable = np.flatnonzero(~lacking)
+            chosen = usable[rng.integers(0, len(usable), size=length)]
+        else:
+            chosen = rng.integers(0, len(self.df), size=length)
         src_dates = [str(self.df.index[int(i)]) for i in chosen]
         out = (
             self.df.iloc[chosen]
@@ -262,11 +298,62 @@ class MetPool:
         out.attrs["sample_mode"] = "record_pointwise"
         return out
 
+    def _contiguous_starts(self, length: int) -> np.ndarray | None:
+        """Starts of usable ``length``-row blocks, or ``None`` if every start is one.
+
+        A usable block has no time gap: a pool of selected seasons, or one with rows
+        dropped, has neighbouring rows that are months apart, and a block across them is
+        not weather that happened. It also lacks weather in at most a tenth of its rows.
+        """
+        if length in self._start_cache:
+            return self._start_cache[length]
+        starts: np.ndarray | None = None
+        if length > 1 and isinstance(self.df.index, pd.DatetimeIndex):
+            step = np.diff(self.df.index.to_numpy("datetime64[ns]").astype("int64"))
+            typical = float(np.median(step))
+            # half a step of slack keeps calendar steps (months of 28 to 31 days) contiguous
+            gap = np.abs(step - typical) > 0.5 * abs(typical)
+            if typical != 0.0 and bool(gap.any()):
+                before = np.concatenate([[0], np.cumsum(gap)])
+                starts = np.flatnonzero(before[length - 1 :] == before[: len(before) - length + 1])
+                if starts.size == 0:
+                    warnings.warn(
+                        f"no gap-free run of {length} rows in the weather pool; "
+                        "trajectory draws will join weather across time gaps",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+                    starts = None
+        some, empty = self._missing_rows()
+        if some.any():
+            allowed = np.arange(len(self.df) - length + 1) if starts is None else starts
+            # Prefer blocks of complete rows; else blocks whose rows at least hold some weather.
+            for lacking in (some, empty):
+                before = np.concatenate([[0], np.cumsum(lacking)])
+                usable = allowed[before[allowed + length] - before[allowed] <= 0.1 * length]
+                if usable.size:
+                    break
+            if usable.size:
+                starts = None if usable.size == len(self.df) - length + 1 else usable
+            else:
+                warnings.warn(
+                    f"every {length}-row block of the weather pool lacks weather in more than a "
+                    "tenth of its rows; trajectory draws will include hours without weather",
+                    UserWarning,
+                    stacklevel=3,
+                )
+        self._start_cache[length] = starts
+        return starts
+
     def sample_trajectory(self, length: int, rng: np.random.Generator) -> pd.DataFrame:
         """One contiguous block drawn from the record (preserves joint weather)."""
         if length > len(self.df):
             raise ValueError(f"pool length {len(self.df)} < requested {length}")
-        start = int(rng.integers(0, len(self.df) - length + 1))
+        starts = self._contiguous_starts(length)
+        if starts is None:
+            start = int(rng.integers(0, len(self.df) - length + 1))
+        else:
+            start = int(starts[rng.integers(0, len(starts))])
         out = self.df.iloc[start : start + length].copy()
         if len(out):
             out.attrs["source_dates"] = (str(out.index[0]), str(out.index[-1]))
@@ -293,6 +380,9 @@ class MetPool:
         diff = np.abs(rec_doy - doy)
         circ = np.minimum(diff, 366 - diff)
         candidates = positions[circ <= int(window_days)]
+        starts = self._contiguous_starts(length)
+        if starts is not None:
+            candidates = np.intersect1d(candidates, starts, assume_unique=True)
         if len(candidates) == 0:
             if on_empty == "raise":
                 raise ValueError(
@@ -2010,6 +2100,10 @@ def _iter_anchor_windows(
         if design.min_context is None
         else max(1, min(design.min_context, n - 1))
     )
+    if freeze_idx is not None and first < freeze_idx <= n - design.block_h:
+        # Start one window exactly at the freeze. Off the grid, the hours after it would be
+        # forecast from a context that ends up to a stride earlier.
+        first += (freeze_idx - first) % design.stride
     for s in range(first, max(first, n - design.block_h) + 1, design.stride):
         e = min(s + design.block_h, n)
         if (horizon := e - s) <= 0:
@@ -3482,7 +3576,13 @@ def debias_icn_residuals(
     min_rc_score: float = 0.0,
     seed: int = 0,
 ) -> ICNResult:
-    """Out-of-fold semiparametric residual debiasing for zero-shot ICN outputs."""
+    """Out-of-fold semiparametric residual debiasing for zero-shot ICN outputs.
+
+    The correction is applied only if it predicts held-out residuals. With fewer than 15
+    complete rows there are no folds to test that on, and the result is returned unchanged.
+    Hourly residuals are autocorrelated: in simulations a week of data was too short for the
+    correction to help, and a month or more with a real weather signal was enough.
+    """
     from ..analysis.diagnostics import _align_by_date
     from ..analysis.normalise import _is_time_feature
     from ..utils.cv import blocked_time_cv
@@ -3522,7 +3622,7 @@ def debias_icn_residuals(
     X_arr = met_al[use_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
     ok = np.isfinite(obs_arr) & np.isfinite(fact_arr) & np.all(np.isfinite(X_arr), axis=1)
     n_ok = int(ok.sum())
-    if n_ok < 10:
+    if n_ok < 15:
         return replace(
             result,
             diagnostics={
@@ -3569,10 +3669,8 @@ def debias_icn_residuals(
 
     X_ok, r_ok = X_arr[ok], obs_arr[ok] - fact_arr[ok]
     eff_splits = min(max(2, int(n_splits)), max(2, n_ok // 5))
-    folds = (
-        list(blocked_time_cv(pd.DataFrame({"date": obs_idx[ok]}), n_splits=eff_splits, embargo=0))
-        if (n_ok >= 15 and eff_splits >= 2)
-        else [(np.arange(n_ok), np.arange(n_ok))]
+    folds = list(
+        blocked_time_cv(pd.DataFrame({"date": obs_idx[ok]}), n_splits=eff_splits, embargo=0)
     )
 
     def _fit_predict_folds(
@@ -3626,7 +3724,6 @@ def debias_icn_residuals(
                     "rc_score_before": rc_before,
                     "rc_score_after": rc_before,
                     "method": method,
-                    "in_sample_fallback": bool(n_ok < 15),
                 },
             },
         )
@@ -3696,7 +3793,6 @@ def debias_icn_residuals(
                 "mean_abs_adjustment": float(np.mean(np.abs(delta_ok[fin]))),
                 "mean_pool_shift": float(np.mean(c_pl_ok[fin])),
                 "method": method,
-                "in_sample_fallback": bool(n_ok < 15),
             },
         },
     )

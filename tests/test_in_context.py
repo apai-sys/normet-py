@@ -786,3 +786,112 @@ def test_icn_draw_bank_decompose_uncertainty_exact_identity():
     for h in np.flatnonzero(finite):
         pooled = np.asarray([v for v, _ in merged.level_draws[int(h)]], dtype=float)
         assert unc.var_total[int(h)] == pytest.approx(float(np.var(pooled)), rel=1e-12, abs=1e-12)
+
+
+def test_trajectory_draws_do_not_cross_a_gap_in_the_pool() -> None:
+    """A summers-only pool puts 31 August next to 1 June of the following year."""
+    idx = pd.date_range("2020-01-01", "2022-12-31 23:00", freq="h")
+    idx = idx[idx.month.isin([6, 7, 8])]
+    pool = MetPool.from_frame(pd.DataFrame({"w": np.arange(len(idx), dtype=float)}, index=idx))
+    rng, length = np.random.default_rng(0), 720
+    span = pd.Timedelta(hours=length - 1)
+    for _ in range(200):
+        for block in (
+            pool.sample_trajectory(length, rng),
+            pool.sample_climatology(pd.Timestamp("2024-07-20"), length, rng),
+        ):
+            assert block.index[-1] - block.index[0] == span
+    # no block starting near 20 August can stay inside the pool
+    late = pd.Timestamp("2024-08-20")
+    assert pool.sample_climatology(late, length, rng, on_empty="skip") is None
+    with pytest.warns(UserWarning, match="no gap-free run"):
+        pool.sample_trajectory(24 * 100, rng)
+
+    whole = pd.date_range("2020-01-01", periods=500, freq="h")
+    regular = MetPool.from_frame(pd.DataFrame({"w": np.arange(500.0)}, index=whole))
+    for p in (regular, regular.reversed()):
+        want = int(np.random.default_rng(3).integers(0, 500 - 48 + 1))
+        got = p.sample_trajectory(48, np.random.default_rng(3))
+        assert got["w"].iloc[0] == p.df["w"].iloc[want]
+
+
+def test_debias_needs_enough_rows_to_test_the_correction() -> None:
+    """Twelve rows were fitted and scored in sample, so noise always looked like a weather signal."""
+    from normet.foundation import debias_icn_residuals
+    from normet.foundation.in_context import ICNResult
+
+    idx = pd.date_range("2024-01-01", periods=12, freq="h")
+    rng = np.random.default_rng(0)
+    met = pd.DataFrame(rng.normal(size=(12, 4)), index=idx, columns=list("abcd"))
+    flat = pd.Series(40.0, index=idx)
+    noise = pd.Series(rng.normal(size=12), index=idx)
+    res = ICNResult(
+        level=flat,
+        paired=flat + noise,
+        weather_effect=flat * 0.0,
+        spread_by_source=pd.DataFrame(index=idx),
+        hour_contrib=flat * 0.0,
+        observed=flat + noise,
+        factual=flat,
+    )
+    out = debias_icn_residuals(res, met)
+    assert out.diagnostics["residual_debias"]["applied"] is False
+    pd.testing.assert_series_equal(out.paired, res.paired)
+    pd.testing.assert_series_equal(out.level, res.level)
+
+
+def test_gridded_seasonal_pool_draws_only_hours_with_weather() -> None:
+    """Winters put on one hourly grid leave empty summers, which are not weather to draw."""
+    from normet.foundation import to_indexed_frame
+
+    idx = pd.date_range("2020-01-01", "2021-12-31 23:00", freq="h")
+    rng = np.random.default_rng(0)
+    full = pd.DataFrame({"ws": rng.gamma(2.0, 2.0, len(idx))}, index=idx)
+    winter = full[full.index.month.isin([1, 2])]
+    pool = MetPool.from_frame(to_indexed_frame(winter), ["ws"])
+    assert pool.df["ws"].isna().mean() > 0.6
+    for _ in range(50):
+        assert pool.sample_pointwise(24, rng)["ws"].notna().all()
+        block = pool.sample_trajectory(48, rng)
+        assert block["ws"].isna().mean() <= 0.1
+        clim = pool.sample_climatology(pd.Timestamp("2021-02-10"), 24, rng)
+        assert clim is not None and clim["ws"].isna().mean() <= 0.1
+
+
+def test_complete_pool_draws_are_unchanged_by_the_missing_row_filter() -> None:
+    idx = pd.date_range("2020-01-01", periods=500, freq="h")
+    df = pd.DataFrame({"ws": np.arange(500.0), "blank": np.nan}, index=idx)
+    pool = MetPool.from_frame(df, ["ws", "blank"])
+    want = np.random.default_rng(3).integers(0, 500, size=24)
+    got = pool.sample_pointwise(24, np.random.default_rng(3))["ws"].to_numpy()
+    np.testing.assert_array_equal(got, want)
+    assert pool._contiguous_starts(24) is None
+
+
+def test_pool_without_a_mostly_observed_block_is_announced() -> None:
+    idx = pd.date_range("2020-01-01", periods=400, freq="h")
+    ws = np.arange(400.0)
+    ws[::3] = np.nan
+    pool = MetPool.from_frame(pd.DataFrame({"ws": ws}, index=idx), ["ws"])
+    with pytest.warns(UserWarning, match="lacks weather"):
+        pool.sample_trajectory(48, np.random.default_rng(0))
+
+
+def test_options_without_effect_are_announced() -> None:
+    from normet.foundation.run_spec import resolve_chronos_run_spec
+
+    with pytest.warns(UserWarning, match="freeze_at.*no effect"):
+        ICNDesign(freeze_at="2021-01-01")
+    with pytest.warns(UserWarning, match="n_samples=7 is ignored"):
+        resolve_chronos_run_spec(
+            default_method="icn",
+            model_config={"icn_design": ICNDesign(n_resamples=3)},
+            covariates=["ws"],
+            n_samples=7,
+        )
+    with pytest.warns(UserWarning, match="no effect with method='deweather'"):
+        resolve_chronos_run_spec(
+            default_method="deweather",
+            model_config={"freeze_at": "2021-01-01"},
+            covariates=["ws"],
+        )

@@ -32,6 +32,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Changed
 
+- **Aggregate replay speed.** `evaluate_aggregate_forecast` reuses training windows between
+  origins, and no longer traces Python allocations by default: tracing slowed the tree models
+  up to 2.7 times and counted towards their reported latency. `peak_tracemalloc_mb` is NaN
+  unless `trace_memory=True`; `peak_rss_mb` is still reported.
 - **Normalisation interfaces.** CLI, Qt and MCP accept the same integration
   methods as Python. Qt uses the unpaired pipeline default for world models.
   Qt and macOS retain the chosen anchor count. DML and cross-fitting now
@@ -70,9 +74,22 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   40% of its wind missing gave 43.8 instead of 35.8 (truth 35.7). The default pool (the
   record itself) is unchanged: where `df` has gaps the model may have learnt them. With
   `replace=False` the rows stay if the pool would otherwise be too small, with a warning.
+- **Chronos options that were ignored without a word.** `freeze_at` without
+  `task_mode="pre_intervention_frozen"`, and `n_samples` next to an `ICNDesign` with another
+  `n_resamples`, now warn. Without the task mode the contexts include observations made
+  after the intervention.
 - **Failed refits in `uncertainty_bands` and `placebo_in_time`** are now always reported.
   They were logged only at debug level unless more than half failed (bands), or not counted
   at all (placebo cutoffs), although the interval or p-value rested on fewer runs.
+- **Chronos weather pools with gaps.** Draws come from hours that have weather, and
+  trajectories lack it in at most a tenth of their hours. `do_all`, `do_all_multisite`,
+  `decompose` and the GUI put `resample_df` on an hourly grid, so a pool of three winters was
+  70% empty rows and those were drawn too: a July record normalised to winter weather came
+  out at 42.6 instead of 32.1 (observed 46.7). Results change for pools with separate seasons
+  or missing weather; complete pools give the same draws.
+- **Silent row loss and false alarms in Chronos.** Rows off the hourly grid are still
+  dropped but now with a count: a first stamp of 00:01 discarded every other row unannounced.
+  `detect_chronos_events` warns when `alpha` is finer than the checkpoint's outermost quantiles.
 - **Nearest-neighbour ties.** `conditional_k` on a discrete column such as hour
   now draws its tied neighbours from the whole pool. They were the first rows
   of the pool, so a year matched on hour used only January weather. Results
@@ -91,9 +108,33 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
   value in a feature, the Rust kernels now send a missing one down the branch LightGBM
   uses (it reads it as 0). Models trained with `zero_as_missing` use LightGBM's own
   predictions.
+- **Calibrated ensemble aggregates.** `predict_aggregate_quantiles` pools weather
+  members before applying a calibration, as the backtest that fits it does.
+  Rescaling each member first left the pooled band 25% too wide in a four-member
+  check. Single-member and uncalibrated forecasts are unchanged.
+- **Chronos run specification.** `freeze_at` or `task_mode` given both as an argument
+  and inside `icn_design` must agree. Before, the design's date was used silently, the
+  manifest could record the other one, and a frozen design passed as a mapping skipped
+  the ban on `debias=True`. The manifest also records the design's own draw count and
+  seed.
 - **Difference-in-differences baseline.** A donor missing on some days no longer
   shifts the counterfactual by its level: with 15 of 40 post days missing at one
   donor, a zero effect was estimated as 5.6. Complete panels are unchanged.
+- **Frozen baselines.** A window starts exactly at `freeze_at` when it lies off
+  the stride grid. The hours after it used a context ending up to a stride early.
+- **Residual debiasing.** `debias_icn_residuals` leaves a record with fewer than 15
+  complete rows unchanged. It used to test the correction on the rows it was fitted to,
+  so it always applied one, which raised the error with and without a weather signal.
+- **Weather trajectories.** A block drawn from a pool with time gaps, such as several
+  summers, no longer runs across a gap (28% of 30-day blocks did). The control-variate
+  path already excluded these. Pools without gaps give the same draws.
+- **Hourly replay input.** `evaluate_aggregate_forecast` rejects a record that is not
+  hourly or has gaps in its index. It counted rows as hours, so `history_days=7` on
+  3-hourly data meant 21 days.
+- **Aggregate forecast replay.** A `site` column in `vintage_df` is matched to
+  the sites of `data`; one site's weather could serve another. A blank newer
+  cycle falls back to a complete older one, and calibration origins are never
+  scored as test origins. The foundation models import on Windows again.
 - **Chronos/ICN contract and scientific correctness (PR 1).**
   - Unified `do_all(..., chronos_mode="icn")` and `model_config={"method": "icn"}`
     (and `do_all_multisite`) onto a single ICN path honouring `resample_df`,

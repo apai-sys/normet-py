@@ -22,7 +22,6 @@ Implements PR 2 operational replay primitives for next-day pollutant peak / mean
 
 from __future__ import annotations
 
-import resource
 import sys
 import time
 import tracemalloc
@@ -156,18 +155,32 @@ def format_threshold_tag(threshold: float) -> str:
 
 
 def _rss_mb() -> float:
-    """Current process peak RSS in MiB (macOS reports bytes, Linux reports KiB)."""
+    """Current process peak RSS in MiB (macOS reports bytes, Linux reports KiB).
+
+    NaN on Windows, whose Python has no ``resource`` module.
+    """
+    try:
+        import resource
+    except ImportError:
+        return float("nan")
     ru = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     return ru / (1024.0 * 1024.0) if sys.platform == "darwin" else ru / 1024.0
 
 
 @contextmanager
-def measure_resources() -> Iterator[dict[str, float]]:
-    """Measure wall-clock latency (seconds) and peak Python/process memory (MiB)."""
+def measure_resources(*, trace_memory: bool = True) -> Iterator[dict[str, float]]:
+    """Measure wall-clock latency (seconds) and peak Python/process memory (MiB).
+
+    Tracing Python allocations slows allocation-heavy code by up to about 2x, and that time is in
+    ``latency_s``. Pass ``trace_memory=False`` for an undisturbed latency; ``peak_tracemalloc_mb``
+    is then NaN.
+    """
     stats: dict[str, float] = {}
     cur0 = 0
     was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
+    if not trace_memory:
+        pass
+    elif not was_tracing:
         tracemalloc.start()
     else:
         cur0, _ = tracemalloc.get_traced_memory()
@@ -178,7 +191,9 @@ def measure_resources() -> Iterator[dict[str, float]]:
     finally:
         elapsed = time.perf_counter() - t0
         rss1 = _rss_mb()
-        if not was_tracing:
+        if not trace_memory:
+            peak_tm_mb = float("nan")
+        elif not was_tracing:
             _, peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
             peak_tm_mb = peak_bytes / (1024.0 * 1024.0)
@@ -188,7 +203,7 @@ def measure_resources() -> Iterator[dict[str, float]]:
         stats["latency_s"] = float(elapsed)
         stats["peak_tracemalloc_mb"] = float(peak_tm_mb)
         stats["peak_rss_mb"] = float(rss1)
-        stats["rss_delta_mb"] = float(max(0.0, rss1 - rss0))
+        stats["rss_delta_mb"] = float(np.maximum(0.0, rss1 - rss0))
 
 
 def _check_tz_compatible(
@@ -275,7 +290,7 @@ class VintageForecastTable:
                 if len(uniq_sites) > 1:
                     raise ValueError(
                         f"vintage_df contains multiple sites ({uniq_sites[:5]}); "
-                        "pass site=... or filter to a single site before constructing VintageForecastTable."
+                        "pass site=... to VintageForecastTable or filter to a single site."
                     )
         for col in ("issue_time", "available_time", "valid_time"):
             work[col] = pd.to_datetime(work[col])
@@ -467,6 +482,15 @@ class VintageForecastTable:
             return None
 
         sub = self.df.iloc[cand_idx[matched]].copy()
+        if require_complete_window:
+            # A step the newest vintage leaves blank falls back to the newest one that has it
+            usable = sub[list(req_covs)].notna().all(axis=1).to_numpy()
+            for col in req_covs:
+                if pd.api.types.is_numeric_dtype(sub[col]):
+                    usable &= np.isfinite(sub[col].to_numpy(dtype=float, na_value=np.nan))
+            # A member with no usable row stays, so that it is counted as dropped
+            has_usable = set(sub.loc[usable, "member"])
+            sub = sub[usable | ~sub["member"].isin(has_usable).to_numpy()]
         # Latest forecast issue_time wins, tie-broken by latest available_time (all <= origin)
         sub = sub.sort_values(["issue_time", "available_time"], kind="mergesort")
         latest = sub.drop_duplicates(subset=["member", "valid_time"], keep="last")
@@ -1225,6 +1249,22 @@ def _historical_agg_volatility(
     return max(float(fallback), 1.0)
 
 
+def _check_hourly(index: pd.Index, site: str) -> None:
+    """Reject a record on which history days, lags and lead hours would not mean what they say."""
+    from .estimator import IrregularIndexError
+
+    if not isinstance(index, pd.DatetimeIndex) or len(index) < 2:
+        return
+    steps = np.diff(index.to_numpy("datetime64[ns]").astype("int64"))
+    n_off = int((steps != 3_600_000_000_000).sum())
+    if n_off:
+        raise IrregularIndexError(
+            f"site {site!r}: {n_off} of {len(steps)} time steps are not one hour; "
+            "history_days, lags and lead hours count rows as hours here. Resample to hourly, "
+            "or fill gaps with normet.foundation.estimator.to_regular_index first."
+        )
+
+
 def _index_step_hours(index: pd.Index) -> float:
     if len(index) < 2:
         return 1.0
@@ -1281,7 +1321,10 @@ def _calibrate_and_package_origin_records(
             rescaled = cal_obj.rescale_block(raw_q[i][:, None], _q_idx)[:, 0]
             cal_q[i] = np.maximum.accumulate(rescaled)
 
-    eval_mask = test_mask if bool(test_mask.any()) else np.ones(len(preds_df), dtype=bool)
+    # Without test origins, score what calibration did not use: never the calibration rows
+    eval_mask = test_mask if bool(test_mask.any()) else ~cal_mask
+    if not bool(eval_mask.any()):
+        raise DataError("No test origins are left to score after the calibration split.")
     raw_summary = score_quantile_predictions(
         obs[eval_mask], raw_q[eval_mask], q_levels, intervals=intervals, thresholds=thresholds
     )
@@ -1400,15 +1443,27 @@ def _collect_window_training_rows(
     horizon: int,
     step: int,
     aggregation: str,
+    row_cache: dict[int, tuple[dict[str, float], float] | None] | None = None,
 ) -> tuple[pd.DataFrame, np.ndarray]:
-    """Build strictly causal historical window training set for direct aggregate tree."""
+    """Build strictly causal historical window training set for direct aggregate tree.
+
+    A window's row depends only on its start, not on the origin that trains on it. ``row_cache``
+    keeps the rows of one ``(df, target, met_cols, horizon, aggregation)`` between calls.
+    """
     x_rows: list[dict[str, float]] = []
     y_rows: list[float] = []
     s0 = max(int(start_idx), horizon)
     for s in range(s0, int(end_idx) - horizon + 1, max(1, int(step))):
+        if row_cache is not None and s in row_cache:
+            if (hit := row_cache[s]) is not None:
+                x_rows.append(hit[0])
+                y_rows.append(hit[1])
+            continue
         y_win = df[target].iloc[s : s + horizon].to_numpy(dtype=float)
         y_agg = _window_agg_value(y_win, aggregation)
         if not np.isfinite(y_agg):
+            if row_cache is not None:
+                row_cache[s] = None
             continue
         origin = pd.Timestamp(df.index[s])
         v_idx = df.index[s : s + horizon]
@@ -1426,6 +1481,8 @@ def _collect_window_training_rows(
             )
         )
         y_rows.append(float(y_agg))
+        if row_cache is not None:
+            row_cache[s] = (x_rows[-1], y_rows[-1])
     if not x_rows:
         return pd.DataFrame(), np.array([], dtype=float)
     return pd.DataFrame(x_rows), np.asarray(y_rows, dtype=float)
@@ -1464,6 +1521,7 @@ def evaluate_aggregate_forecast(
     stratify_by: Sequence[str] = ("site", "season", "lead", "pollution_level"),
     pollution_bins: Sequence[float] | None = None,
     seed: int = 42,
+    trace_memory: bool = False,
 ) -> dict[str, Any]:
     """Run PR 2 aggregate forecast acceptance benchmark with common-sample alignment.
 
@@ -1478,6 +1536,11 @@ def evaluate_aggregate_forecast(
     * Independent historical holdout conformal calibration (zero leakage).
     * Stratified reporting (site, season, lead, pollution level), latency, peak
       memory, and an explicit ``promotion_readiness`` gate.
+
+    ``vintage_df`` with a ``site`` column is matched to the sites of ``data`` by name when
+    ``data`` holds several. ``trace_memory=True`` also traces Python allocations for
+    ``peak_tracemalloc_mb`` (NaN otherwise); it can more than double the tree models' run time,
+    and that time counts towards their reported latency.
     """
     agg = validate_aggregate_target(target_aggregation, require_complete_window=True)
     w_source = normalize_weather_source(weather_source)
@@ -1517,6 +1580,9 @@ def evaluate_aggregate_forecast(
     if split_mode == "leave_site_out" and len(site_frames) < 2:
         raise ValueError("split_mode='leave_site_out' requires at least 2 sites in data")
 
+    for name, frame in site_frames.items():
+        _check_hourly(frame.index, name)
+
     # Resolve vintage tables per site
     vintage_tables: dict[str, VintageForecastTable] | None = None
     if vintage_df is not None:
@@ -1528,10 +1594,22 @@ def evaluate_aggregate_forecast(
                 for k, v in vintage_df.items()
             }
         else:
-            single_vt = VintageForecastTable.coerce(
-                vintage_df, weather_source=None if w_source == "unknown" else w_source
-            )
-            vintage_tables = {k: single_vt for k in site_frames}
+            vt_source = None if w_source == "unknown" else w_source
+            raw_vt = vintage_df.df if isinstance(vintage_df, VintageForecastTable) else vintage_df
+            if "site" in raw_vt.columns and len(site_frames) > 1:
+                named = set(raw_vt["site"].astype(str))
+                if absent := sorted(set(site_frames) - named):
+                    raise ValueError(
+                        f"vintage_df has no forecasts for site(s) {absent}; its `site` column "
+                        f"holds {sorted(named)[:5]}. One site's weather is not used for another."
+                    )
+                vintage_tables = {
+                    k: VintageForecastTable.coerce(raw_vt, weather_source=vt_source, site=k)
+                    for k in site_frames
+                }
+            else:
+                single_vt = VintageForecastTable.coerce(vintage_df, weather_source=vt_source)
+                vintage_tables = {k: single_vt for k in site_frames}
         if w_source == "unknown":
             srcs = {vt.weather_source for vt in vintage_tables.values()}
             if len(srcs) == 1:
@@ -1611,6 +1689,8 @@ def evaluate_aggregate_forecast(
     strat_frames: list[pd.DataFrame] = []
     resource_rows: list[dict[str, Any]] = []
     common_keys_summary: dict[str, int] = {}
+    # Training windows recur across origins, history lengths and splits of the same site
+    window_rows: dict[str, dict[int, tuple[dict[str, float], float] | None]] = {}
 
     for sp in splits:
         split_name = str(sp["split"])
@@ -1779,7 +1859,7 @@ def evaluate_aggregate_forecast(
                     else _BASELINE_Q_LEVELS
                 )
 
-                with measure_resources() as res_stats:
+                with measure_resources(trace_memory=trace_memory) as res_stats:
                     if model_name == "persistence":
                         for o in run_origins:
                             df_s = eval_map[o["site"]]
@@ -2114,6 +2194,7 @@ def evaluate_aggregate_forecast(
                                     horizon=int(horizon),
                                     step=int(horizon),
                                     aggregation=agg,
+                                    row_cache=window_rows.setdefault(o["site"], {}),
                                 )
                                 if len(y_dw) >= 6:
                                     feat_cols = list(X_dw.columns)

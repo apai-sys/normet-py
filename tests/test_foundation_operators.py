@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -478,6 +479,11 @@ def test_chronos_anomaly_scores_and_detect_events() -> None:
         est, df, "value", covariates=["stag"], alpha=0.05, min_length=3, direction="high"
     )
     assert len(only_high) == 1 and only_high.iloc[0]["direction"] == "high"
+
+    # An alpha the outermost quantiles cannot resolve is announced
+    floor = 2.0 * float(est.quantile_levels[0])
+    with pytest.warns(UserWarning, match="finer than the checkpoint"):
+        est.detect_events(df, "value", covariates=["stag"], alpha=floor / 4.0)
 
     # Calibration widening scales down z-score and raises tail_p
     wide_est = calibrate_quantiles(est, df.iloc[:144], "value", df.index[144], covariates=["stag"])
@@ -1126,3 +1132,16 @@ def test_covariate_sensitivity_callback_detects_collapse_and_stops(caplog) -> No
     assert "covariate sensitivity dropped" in caplog.text
     assert cb.on_train_end(None, state, control) is control
     assert nm.CovariateSensitivityCallback is CovariateSensitivityCallback
+
+
+def test_rows_off_the_regular_grid_are_counted() -> None:
+    from normet.foundation.estimator import to_regular_index
+
+    idx = pd.date_range("2024-01-01", periods=10, freq="h")
+    late = idx[:-1].append(idx[-1:] + pd.Timedelta("30min"))
+    with pytest.warns(UserWarning, match="1 of 10 rows"):
+        to_regular_index(pd.DataFrame({"v": 1.0}, index=late))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = to_regular_index(pd.DataFrame({"v": 1.0}, index=idx.delete(4)))
+    assert int(out["v"].isna().sum()) == 1

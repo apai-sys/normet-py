@@ -329,6 +329,25 @@ def test_pre_intervention_frozen_is_invariant_to_post_freeze_target_mutation() -
     assert res_a.diagnostics["freeze_at"] == freeze_ts.isoformat()
 
 
+def test_a_window_starts_exactly_at_an_off_grid_freeze() -> None:
+    """Off the stride grid, the hours after the freeze lost up to a stride of known history."""
+    from normet.foundation.in_context import _iter_anchor_windows
+
+    idx = pd.date_range("2020-01-01", periods=400, freq="h")
+    df = pd.DataFrame({"value": np.arange(400.0)}, index=idx)
+    design = ICNDesign(context_length=48, block_h=24, stride=24, direction="forward")
+
+    def windows(freeze_idx):
+        rows = _iter_anchor_windows(df, df["value"].to_numpy(), design, freeze_idx=freeze_idx)
+        return [(s, e, len(past), gap) for s, e, _, gap, past, *_ in rows]
+
+    after = [w for w in windows(202) if w[1] > 202]
+    assert after[0] == (202, 226, 48, 0)
+    assert [w[3] for w in after] == [24 * i for i in range(len(after))]
+    # on the grid, without a freeze, or with no room for a block after it: the usual grid
+    assert windows(192)[0][0] == windows(None)[0][0] == windows(390)[0][0] == 48
+
+
 # ------------------------------------------------------------------ Issue 02
 
 
@@ -1206,3 +1225,24 @@ def test_audit_regressions_deweather_guards_debias_freeze_operating_window_and_c
     est._quantiles = pipe.quantiles
     with pytest.raises(ValueError, match="cannot be in met_features"):
         est.deweather(df.set_index("date")[["value", "ws"]], "value", met_features=["value"])
+
+
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_a_freeze_date_in_the_design_cannot_silently_replace_the_requested_one(as_mapping):
+    fields = {
+        "task_mode": "pre_intervention_frozen",
+        "freeze_at": "2024-03-01",
+        "direction": "forward",
+    }
+    design = fields if as_mapping else ICNDesign.v1(**fields)
+    kw = dict(method="icn", covariates=["ws"], model_config={"icn_design": design})
+
+    with pytest.raises(ConfigError, match="freeze_at"):
+        resolve_chronos_run_spec(freeze_at="2024-06-01", **kw)
+    # a frozen design is frozen for the guards and the manifest too, however it was passed
+    with pytest.raises(ConfigError, match="debias"):
+        resolve_chronos_run_spec(debias=True, **kw)
+    spec, _ = resolve_chronos_run_spec(freeze_at="2024-03-01", n_samples=50, **kw)
+    assert spec.task_mode == spec.design.task_mode == "pre_intervention_frozen"
+    assert pd.Timestamp(spec.freeze_at) == pd.Timestamp(spec.design.freeze_at)
+    assert spec.to_manifest_dict()["sampling"]["n_samples"] == spec.design.n_resamples
