@@ -185,6 +185,8 @@ def test_the_events_box_and_tab_are_wired(qapp):
 
 
 def test_events_button_gating(qapp):
+    from types import SimpleNamespace
+
     w, _target, _idx = _events_win(qapp)
     try:
         w.model = None
@@ -193,7 +195,7 @@ def test_events_button_gating(qapp):
         assert "model" in w.events_button.toolTip().lower()
         if hasattr(w, "_is_chronos"):  # the R window has neither chronos nor this branch
             w.backend_combo.setCurrentText("chronos")
-            w.model = object()
+            w.model = SimpleNamespace(context_length=512)
             w.events_series.setCurrentText("emission part (emi_total)")
             w._sync_enabled()
             # Like the trend button: it stays runnable (the observed target is

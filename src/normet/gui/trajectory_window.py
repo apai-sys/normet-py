@@ -188,6 +188,7 @@ class TrajectoryWindow(Qw.QMainWindow):
         self._main, self.features, self._hysplit_stop = parent, None, None
         self._tdump_paths: list[str] = []
         self._last_tdump_paths: list[str] = []
+        self._run_min_h: int | None = None  # the shortest trajectory the last run kept
         self._work_dirs: list[Path] = []
         self._gdas_paths: list[str] = []
         self.runner = cfg(
@@ -664,6 +665,10 @@ class TrajectoryWindow(Qw.QMainWindow):
         return list(self._tdump_paths) or list(self._last_tdump_paths)
 
     def _min_h(self) -> int | None:
+        """The shortest trajectory to read: the Build page's for files added there, the
+        run's own for the files HYSPLIT has just written."""
+        if not self._tdump_paths and self._last_tdump_paths:
+            return self._run_min_h
         return self.build_min_spin.value() if self.build_min_check.isChecked() else None
 
     def _phys_no_h(self) -> dict[str, Any]:
@@ -994,6 +999,7 @@ class TrajectoryWindow(Qw.QMainWindow):
                     res.insert(0, "site", name)
                     frames.append(res)
             self._last_tdump_paths = sorted(str(p) for p in run_work.rglob("tdump_*"))
+            self._run_min_h = min_hours
             return (
                 (pd.concat(frames) if len(frames) > 1 else frames[0]) if frames else pd.DataFrame()
             )
@@ -1437,4 +1443,6 @@ class TrajectoryWindow(Qw.QMainWindow):
         self.runner.shutdown(wait_ms=5000)
         for wd in getattr(self, "_work_dirs", []):
             shutil.rmtree(wd, ignore_errors=True)
+        # The window opens again with its state: its files are gone.
+        self._work_dirs, self._last_tdump_paths, self._run_min_h = [], [], None
         super().closeEvent(event)

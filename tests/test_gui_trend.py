@@ -180,7 +180,7 @@ def test_trend_fig_without_enough_values_is_only_the_series():
     import matplotlib.pyplot as plt
 
     idx = pd.date_range("2024-01-01", periods=5, freq="h")
-    s = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0], index=idx)
+    s = pd.Series([1.0, np.nan, np.nan, np.nan, np.nan], index=idx)
     fig = T.trend_fig(s, _mk(100, 0.001, None, False))
     try:
         assert len(fig.axes[0].get_lines()) == 1

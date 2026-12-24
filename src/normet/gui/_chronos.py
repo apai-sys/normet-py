@@ -45,6 +45,11 @@ def to_indexed_frame(df_prep: pd.DataFrame) -> pd.DataFrame:
     return _to_indexed_frame(df_prep)
 
 
+def is_chronos_model(model: Any) -> bool:
+    """Whether *model* is a Chronos estimator rather than a fitted flaml or lightgbm model."""
+    return hasattr(model, "context_length")
+
+
 def load_estimator(
     df_raw: pd.DataFrame,
     target: str,
@@ -86,6 +91,24 @@ def sensitivity(estimator: Any, df_prep: pd.DataFrame, met_features: list[str]) 
         met_features=met_features,
         random_state=0,
     )
+
+
+def _check_bank(bank: Any, observed: pd.Series, path: str | Path) -> None:
+    """Refuse a draw bank made from another record than the one the window holds."""
+    import numpy as np
+
+    same = len(bank.index) == len(observed) and bool(
+        (pd.DatetimeIndex(bank.index) == pd.DatetimeIndex(observed.index)).all()
+    )
+    if not same or not np.allclose(
+        np.asarray(bank.observed, dtype=float),
+        observed.to_numpy(dtype=float),
+        rtol=1e-6,
+        equal_nan=True,
+    ):
+        raise ValueError(
+            f"the draw bank {Path(path).name} was made from another record (its times or its target's values differ from the table's): load the table it was made from, or run the normalisation again"
+        )
 
 
 def deweather(
@@ -161,9 +184,9 @@ def deweather(
             from normet.foundation import ICNDrawBank
 
             tau = float(surprise_tau)
-            res = ICNDrawBank.load(bank_path).aggregate(
-                schema="normet", surprise_tau=tau if tau > 0.0 else None
-            )
+            bank = ICNDrawBank.load(bank_path)
+            _check_bank(bank, indexed["value"], bank_path)
+            res = bank.aggregate(schema="normet", surprise_tau=tau if tau > 0.0 else None)
         elif save_bank is not None and str(save_bank):
             from normet.foundation import build_icn_draw_bank
 

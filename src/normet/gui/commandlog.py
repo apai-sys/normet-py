@@ -181,6 +181,36 @@ def load_example(example: Any = None) -> Entry:
     )
 
 
+def derive(
+    title: str,
+    fn: str,
+    keywords: Sequence[tuple[str, Any]],
+    *,
+    exclude_lines: Sequence[str] = (),
+    result_df: bool = False,
+    whole: bool = False,
+) -> Entry:
+    """An Entry for columns ``normet.<fn>`` adds to the open table.
+
+    *whole* functions read every row; the others read the rows kept, and what they make
+    is put back beside the rows left out.
+    """
+    tail = ".df" if result_df else ""
+    kept = bool(exclude_lines) and not whole
+    c = call("made", fn, ["df_kept" if kept else "df"], [(k, literal(v)) for k, v in keywords])
+    c += f"\ndf = put_back(df, made{tail}, left_out)" if kept else f"\ndf = made{tail}"
+    if exclude_lines:
+        c += "\n" + exclude(exclude_lines).code
+    return Entry(
+        title,
+        c,
+        imports=(
+            f"from normet import {fn}",
+            *(("from normet.gui._data_tab import put_back",) if kept else ()),
+        ),
+    )
+
+
 def exclude(lines: Sequence[str]) -> Entry:
     if not lines:
         return Entry("Keep every row", "df_kept = df", notes=("The Exclude box was cleared.",))

@@ -246,25 +246,8 @@ class TrainPanelMixin(Qw.QMainWindow):
             w.setVisible(not is_chronos)
         for w in (self._chronos_hint, self._ft_box, self._device_label, self.device_combo):
             w.setVisible(is_chronos)
-        if hasattr(self, "_chronos_norm_box"):
-            self._chronos_norm_box.setVisible(is_chronos)
         self.train_button.setText("▶  Load Chronos" if is_chronos else "▶  Train model")
-        if is_chronos != self._norm_samples_is_chronos:
-            self._norm_samples_parked, r1 = self.norm_samples.value(), self._norm_samples_parked
-            self.norm_samples.setValue(r1)
-            self._decom_samples_parked, r2 = self.decom_samples.value(), self._decom_samples_parked
-            self.decom_samples.setValue(r2)
-            self._norm_samples_is_chronos = is_chronos
-        self._sync_samples()
-        cfg(
-            self.decom_method.model().item(0),
-            enabled=not is_chronos,
-            tool_tip="Not on chronos: it reads the calendar off the target's own history."
-            if is_chronos
-            else "",
-        )
-        if is_chronos:
-            self.decom_method.setCurrentText("meteorology")
+        self._sync_step_backend()
         for w in (
             self._lgb_rounds_label,
             self.lgb_rounds,
@@ -290,6 +273,33 @@ class TrainPanelMixin(Qw.QMainWindow):
         )
         self._estimator_label.setVisible(backend == "flaml")
         self.estimator_list.setVisible(backend == "flaml")
+
+    def _sync_step_backend(self) -> None:
+        """Set the pages after training for the backend their steps run on.
+
+        That is the model's once there is one: choosing another backend on the Model
+        page changes what the next training makes, not what the window holds.
+        """
+        if not hasattr(self, "decom_samples") or not hasattr(self, "_chronos_norm_box"):
+            return
+        chronos = self._steps_use_chronos()
+        self._chronos_norm_box.setVisible(chronos)
+        if chronos != self._norm_samples_is_chronos:
+            self._norm_samples_parked, r1 = self.norm_samples.value(), self._norm_samples_parked
+            self.norm_samples.setValue(r1)
+            self._decom_samples_parked, r2 = self.decom_samples.value(), self._decom_samples_parked
+            self.decom_samples.setValue(r2)
+            self._norm_samples_is_chronos = chronos
+        self._sync_samples()
+        cfg(
+            self.decom_method.model().item(0),
+            enabled=not chronos,
+            tool_tip="Not on chronos: it reads the calendar off the target's own history."
+            if chronos
+            else "",
+        )
+        if chronos:
+            self.decom_method.setCurrentText("meteorology")
 
     def _selected_estimators(self) -> list[str]:
         return _checked_items(self.estimator_list)

@@ -60,7 +60,7 @@ def compute_multiscale(
     model: object,
     covariates: list[str],
     variables_resample: list[str] | None,
-    y_inf: pd.Series,
+    y_inf: pd.Series | None = None,
     fast_days: int = 14,
     meso_days: int = 90,
     slow_days: int = 365,
@@ -68,8 +68,27 @@ def compute_multiscale(
     n_cores: int | None = None,
     seed: int = DEFAULT_SEED,
 ) -> dict:
-    """Compute fast/meso/slow scale-space series and their adjacent detail bands."""
+    """Compute fast/meso/slow scale-space series and their adjacent detail bands.
+
+    ``y_inf`` is the same model's normalisation over the whole record, with the same
+    variables averaged out; it is computed here when not given.
+    """
     scales, notes = {}, []
+    if y_inf is None:
+        from normet import normalise
+
+        y_inf = normalise(
+            df_prep,
+            model,
+            covariates=covariates,
+            variables_resample=variables_resample,
+            n_samples=n_samples,
+            n_cores=n_cores,
+            seed=seed,
+        )["normalised"]
+        notes.append(
+            "Y_∞ was computed for this decomposition: the normalisation on its tab used another engine or other resampled variables."
+        )
     for idx, (key, days) in enumerate(
         (("fast", fast_days), ("meso", meso_days), ("slow", slow_days))
     ):

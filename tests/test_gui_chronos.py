@@ -123,7 +123,11 @@ def test_step3_on_chronos(chronos_win, qapp, monkeypatch):
     w._run_decompose()
     assert "rain not among" in seen["warned"]
 
+    # Another backend on the Model page is for the next training; the steps follow the model.
     w.backend_combo.setCurrentText("lightgbm")
+    assert not w.decom_method.model().item(0).isEnabled() and w.decom_samples.value() == 8
+    w.model = object()
+    w._sync_enabled()
     assert w.decom_method.model().item(0).isEnabled() and w.decom_samples.value() == 300
 
 
@@ -285,10 +289,17 @@ def test_multiscale_is_disabled_on_chronos_like_rolling(chronos_win, qapp, monke
     with pytest.raises(ValueError, match="not available on chronos"):
         w.assistant.tools.multiscale()
 
+    estimator = w.model
     w.backend_combo.setCurrentText("flaml")
+    w._sync_enabled()
+    assert not w.ms_button.isEnabled()  # the model in the window is still a Chronos one
+    w.model = object()
     w._sync_enabled()
     assert w.ms_button.isEnabled()
     w.backend_combo.setCurrentText(_chronos.BACKEND)
+    w._sync_enabled()
+    assert w.ms_button.isEnabled()
+    w.model = estimator
     w._sync_enabled()
     assert not w.ms_button.isEnabled()
 
@@ -458,12 +469,17 @@ def test_chronos_gui_pdp_normalise_icn_checkpoint_and_scm_backend(
     assert seen_norm["debias"] is True
     w.chronos_norm_debias.setChecked(False)
 
-    # Reset back to default deweather, switch backend away & back -> box toggles cleanly
+    # Reset back to default deweather; the box follows the model, or the panel without one
     w.chronos_norm_method.setCurrentText("deweather")
+    estimator, w.model = w.model, None  # before there is a model the panel's choice decides
     w.backend_combo.setCurrentText("flaml")
     assert w._chronos_norm_box.isHidden()
     w.backend_combo.setCurrentText("chronos")
     assert not w._chronos_norm_box.isHidden()
+    w.model = estimator
+    w.backend_combo.setCurrentText("flaml")
+    assert not w._chronos_norm_box.isHidden()  # Normalise runs on the Chronos model still
+    w.backend_combo.setCurrentText("chronos")
 
     # 3. Checkpoint save & load buttons inside _ft_box
     assert w.ft_save_button.isEnabled() and w.ft_load_button.isEnabled()
@@ -545,6 +561,9 @@ def test_gui_bank_reaggregation_passes_surprise_tau(monkeypatch, tmp_path):
     seen: dict = {}
 
     class _Bank:
+        index = pd.DatetimeIndex(df["date"])
+        observed = df["value"].to_numpy()
+
         def aggregate(self, **kwargs: object) -> object:
             seen.update(kwargs)
             index = pd.DatetimeIndex(["2024-01-03"])
@@ -562,3 +581,13 @@ def test_gui_bank_reaggregation_passes_surprise_tau(monkeypatch, tmp_path):
     # 0 is the spin's default, not an instruction to drop the bank's stored tau.
     _chronos.deweather(est, df, ["ws"], False, method="icn", bank_path=tmp_path / "b.gz")
     assert seen == {"schema": "normet", "surprise_tau": None}
+    # A bank of another record is refused, not shown under this table's name.
+    with pytest.raises(ValueError, match="another record"):
+        _chronos.deweather(
+            est,
+            df.assign(value=df["value"] + 5.0),
+            ["ws"],
+            False,
+            method="icn",
+            bank_path=tmp_path / "b.gz",
+        )
