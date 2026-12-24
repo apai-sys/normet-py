@@ -809,6 +809,59 @@ def test_debias_needs_enough_rows_to_test_the_correction() -> None:
     pd.testing.assert_series_equal(out.level, res.level)
 
 
+def _residual_record(days: int, slope: float, offset: float = 0.0, seed: int = 0):
+    """A result whose residual is an AR(1) (24 h) plus *slope* times one of four weather series."""
+    from normet.foundation.in_context import ICNResult
+
+    n, rng, keep = 24 * days, np.random.default_rng(seed), np.exp(-1 / 24)
+    path = rng.normal(size=(n, 5)) * np.sqrt(1 - keep**2)
+    for i in range(1, n):
+        path[i] += keep * path[i - 1]
+    idx = pd.date_range("2024-01-01", periods=n, freq="h")
+    met = pd.DataFrame(path[:, :4], index=idx, columns=list("abcd"))
+    level = pd.Series(40.0, index=idx)
+    noise = pd.Series(path[:, 4] + offset, index=idx)
+    res = ICNResult(
+        level=level,
+        paired=level + noise + slope * met["a"],
+        weather_effect=level * 0.0,
+        spread_by_source=pd.DataFrame(index=idx),
+        hour_contrib=level * 0.0,
+        observed=level + noise + slope * met["a"],
+        factual=level,
+    )
+    return res, met, level + noise
+
+
+def test_debias_leaves_a_record_of_a_few_weeks_alone() -> None:
+    """Real Chronos residuals: under about 45 days the correction did not carry to nearby days."""
+    from normet.foundation import debias_icn_residuals
+
+    res, met, truth = _residual_record(days=30, slope=2.0)
+    with pytest.warns(UserWarning, match="min_days is 45"):
+        short = debias_icn_residuals(res, met)
+    assert short.diagnostics["residual_debias"]["applied"] is False
+    pd.testing.assert_series_equal(short.paired, res.paired)
+    res, met, truth = _residual_record(days=90, slope=2.0)
+    out = debias_icn_residuals(res, met)
+    assert out.diagnostics["residual_debias"]["applied"] is True
+    before, after = (float(((r.paired - truth) ** 2).mean()) for r in (res, out))
+    assert after < 0.2 * before
+
+
+def test_debias_is_not_let_in_by_a_constant_offset() -> None:
+    """The gate asks what weather explains: an offset alone used to pass any slopes along with it."""
+    from normet.foundation import debias_icn_residuals
+
+    applied = 0
+    for seed in range(8):
+        res, met, _ = _residual_record(days=60, slope=0.0, offset=5.0, seed=seed)
+        info = debias_icn_residuals(res, met).diagnostics["residual_debias"]
+        applied += info["applied"]
+        assert info["rc_score_before"] < 0.2
+    assert applied <= 2
+
+
 def test_gridded_seasonal_pool_draws_only_hours_with_weather() -> None:
     """Winters put on one hourly grid leave empty summers, which are not weather to draw."""
     from normet.foundation import to_indexed_frame

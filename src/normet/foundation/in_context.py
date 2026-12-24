@@ -3523,12 +3523,16 @@ def icn_decompose(
     )
 
 
-def _rc_score(r: np.ndarray, pred: np.ndarray, mask: np.ndarray) -> float:
-    if not np.any(mask):
+# Ridge penalties per training row, on standardised weather; the folds choose among them.
+_DEBIAS_PENALTIES = (1e-4, 0.3, 1.0, 3.0)
+
+
+def _weather_score(r: np.ndarray, pred: np.ndarray, ref: np.ndarray) -> float:
+    """Share of the held-out squared residual that weather explains beyond the folds' means."""
+    fin = np.isfinite(pred) & np.isfinite(ref)
+    if not np.any(fin) or (e0 := float(np.mean((r[fin] - ref[fin]) ** 2))) <= 1e-12:
         return 0.0
-    if (e0 := float(np.mean(r[mask] ** 2))) <= 1e-12:
-        return 0.0
-    return float(max(0.0, (e0 - float(np.mean((r[mask] - pred[mask]) ** 2))) / max(e0, 1e-12)))
+    return float(max(0.0, 1.0 - float(np.mean((r[fin] - pred[fin]) ** 2)) / e0))
 
 
 def _named_series(series: pd.Series, name: Any) -> pd.Series:
@@ -3545,15 +3549,21 @@ def debias_icn_residuals(
     pool_weights: Sequence[float] | np.ndarray | None = None,
     method: str = "ridge",
     n_splits: int = 3,
-    min_rc_score: float = 0.0,
+    min_rc_score: float = 0.02,
+    min_days: float = 45.0,
     seed: int = 0,
 ) -> ICNResult:
     """Out-of-fold semiparametric residual debiasing for zero-shot ICN outputs.
 
-    The correction is applied only if it predicts held-out residuals. With fewer than 15
-    complete rows there are no folds to test that on, and the result is returned unchanged.
-    Hourly residuals are autocorrelated: in simulations a week of data was too short for the
-    correction to help, and a month or more with a real weather signal was enough.
+    The correction is applied only if weather explains more than *min_rc_score* of the
+    held-out squared residual beyond the residual's mean, and the record spans at least
+    *min_days*. Otherwise the result is returned unchanged and
+    ``diagnostics["residual_debias"]["reason"]`` says why.
+
+    Hourly residuals are autocorrelated, so a short record holds few independent hours. On a
+    year of Chronos residuals at three UK stations, corrections fitted on less than about 45
+    days predicted the residuals of nearby days worse than no correction. ``method="ridge"``
+    chooses its penalty on the same folds; ``"extratrees"`` needed about 60 days.
     """
     from ..analysis.diagnostics import _align_by_date
     from ..analysis.normalise import _is_time_feature
@@ -3594,19 +3604,26 @@ def debias_icn_residuals(
     X_arr = met_al[use_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
     ok = np.isfinite(obs_arr) & np.isfinite(fact_arr) & np.all(np.isfinite(X_arr), axis=1)
     n_ok = int(ok.sum())
+    ok_times = obs_idx[ok]
+    span_days = (ok_times.max() - ok_times.min()) / pd.Timedelta(days=1) if n_ok else 0.0
+
+    def _unchanged(reason: str, score: float = float("nan")) -> ICNResult:
+        info = {
+            "applied": False,
+            "reason": reason,
+            "rc_score_before": score,
+            "rc_score_after": score,
+            "method": method,
+            "record_days": float(span_days),
+        }
+        return replace(result, diagnostics={**result.diagnostics, "residual_debias": info})
+
     if n_ok < 15:
-        return replace(
-            result,
-            diagnostics={
-                **result.diagnostics,
-                "residual_debias": {
-                    "applied": False,
-                    "rc_score_before": float("nan"),
-                    "rc_score_after": float("nan"),
-                    "method": method,
-                },
-            },
-        )
+        return _unchanged(f"{n_ok} complete rows; 15 are needed")
+    if span_days < float(min_days):
+        reason = f"the record spans {span_days:.1f} days; min_days is {min_days:g}"
+        warnings.warn(f"The residual correction was not applied: {reason}.", stacklevel=2)
+        return _unchanged(reason)
 
     if pool is None:
         pool_df = met_al.loc[met_al.index[ok], use_cols]
@@ -3646,25 +3663,21 @@ def debias_icn_residuals(
     )
 
     def _fit_predict_folds(
-        X_mat: np.ndarray, target_r: np.ndarray, X_p: np.ndarray
+        target_r: np.ndarray, penalty: float
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        c_oof_a = np.full(len(target_r), np.nan)
-        c_pl_a = np.full(len(target_r), np.nan)
-        delta_a = np.full(len(target_r), np.nan)
+        """Held-out predictions, the same fold's pool mean, and its mean training residual."""
+        c_oof_a, c_pl_a, ref_a = (np.full(len(target_r), np.nan) for _ in range(3))
         for f_i, (tr_idx, te_idx) in enumerate(folds):
+            x_tr, r_tr = X_ok[tr_idx], target_r[tr_idx]
             if method == "ridge":
-                x_tr = X_mat[tr_idx]
-                mu, sd = (
-                    x_tr.mean(axis=0),
-                    np.where(x_tr.std(axis=0) > 1e-12, x_tr.std(axis=0), 1.0),
-                )
-                d_tr = np.column_stack([np.ones(len(tr_idx)), (x_tr - mu) / sd])
-                d_te = np.column_stack([np.ones(len(te_idx)), (X_mat[te_idx] - mu) / sd])
-                d_pl = np.column_stack([np.ones(len(X_p)), (X_p - mu) / sd])
-                reg = np.eye(d_tr.shape[1]) * 1e-4
-                reg[0, 0] = 0.0
-                coef = np.linalg.solve(d_tr.T @ d_tr + reg, d_tr.T @ target_r[tr_idx])
-                c_te, c_pl = d_te @ coef, float(np.sum(w_pool * (d_pl @ coef)))
+                mu, sd = x_tr.mean(axis=0), x_tr.std(axis=0)
+                sd = np.where(sd > 1e-12, sd, 1.0)
+                z = (x_tr - mu) / sd
+                r_mean = float(r_tr.mean())
+                gram = z.T @ z + penalty * len(tr_idx) * np.eye(z.shape[1])
+                coef = np.linalg.solve(gram, z.T @ (r_tr - r_mean))
+                c_te = r_mean + (X_ok[te_idx] - mu) / sd @ coef
+                c_pool = r_mean + (X_pool - mu) / sd @ coef
             else:
                 from sklearn.ensemble import ExtraTreesRegressor
 
@@ -3675,34 +3688,25 @@ def debias_icn_residuals(
                     random_state=int(seed) + f_i,
                     n_jobs=1,
                 )
-                reg_et.fit(X_mat[tr_idx], target_r[tr_idx])
-                c_te, c_pl = (
-                    reg_et.predict(X_mat[te_idx]),
-                    float(np.sum(w_pool * reg_et.predict(X_p))),
-                )
-            c_oof_a[te_idx], c_pl_a[te_idx], delta_a[te_idx] = c_te, c_pl, c_pl - c_te
-        return c_oof_a, c_pl_a, delta_a
+                reg_et.fit(x_tr, r_tr)
+                c_te, c_pool = reg_et.predict(X_ok[te_idx]), reg_et.predict(X_pool)
+            c_oof_a[te_idx], c_pl_a[te_idx] = c_te, float(np.sum(w_pool * c_pool))
+            ref_a[te_idx] = r_tr.mean()
+        return c_oof_a, c_pl_a, ref_a
 
-    c_oof, c_pl_ok, delta_ok = _fit_predict_folds(X_ok, r_ok, X_pool)
-    fin = np.isfinite(c_oof) & np.isfinite(c_pl_ok) & np.isfinite(delta_ok)
-    rc_before = _rc_score(r_ok, c_oof, fin)
+    penalties = _DEBIAS_PENALTIES if method == "ridge" else (0.0,)
+    fits = [(pen, *_fit_predict_folds(r_ok, pen)) for pen in penalties]
+    scores = [_weather_score(r_ok, c, ref) for _, c, _, ref in fits]
+    best = int(np.argmax(scores))
+    rc_before, (penalty, c_oof, c_pl_ok, _) = scores[best], fits[best]
+    delta_ok = c_pl_ok - c_oof
+    fin = np.isfinite(delta_ok)
     if rc_before <= max(0.0, float(min_rc_score)) or not np.any(fin):
-        return replace(
-            result,
-            diagnostics={
-                **result.diagnostics,
-                "residual_debias": {
-                    "applied": False,
-                    "rc_score_before": rc_before,
-                    "rc_score_after": rc_before,
-                    "method": method,
-                },
-            },
-        )
+        return _unchanged("weather does not predict the held-out residuals", rc_before)
 
     r_after = r_ok - np.where(np.isfinite(c_oof), c_oof, 0.0)
-    c_after_oof, _, _ = _fit_predict_folds(X_ok, r_after, X_pool)
-    rc_after = _rc_score(r_after, c_after_oof, np.isfinite(c_after_oof))
+    c_after, _, ref_after = _fit_predict_folds(r_after, penalty)
+    rc_after = _weather_score(r_after, c_after, ref_after)
 
     c_full = np.zeros(len(obs_idx))
     c_pl_full = np.zeros(len(obs_idx))
@@ -3760,11 +3764,14 @@ def debias_icn_residuals(
             **result.diagnostics,
             "residual_debias": {
                 "applied": True,
+                "reason": "",
                 "rc_score_before": rc_before,
                 "rc_score_after": rc_after,
                 "mean_abs_adjustment": float(np.mean(np.abs(delta_ok[fin]))),
                 "mean_pool_shift": float(np.mean(c_pl_ok[fin])),
                 "method": method,
+                "penalty": float(penalty),
+                "record_days": float(span_days),
             },
         },
     )

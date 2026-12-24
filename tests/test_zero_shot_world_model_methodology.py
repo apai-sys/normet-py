@@ -352,9 +352,10 @@ def test_debias_icn_residuals_keeps_unbiased_level_and_fixes_paired():
         observed=y,
         factual=base,
     )
-    adj = debias_icn_residuals(res, x.to_frame("x"))
-    assert float(np.sqrt(np.mean((adj.level - 30.0) ** 2))) < 1e-4
-    assert float(np.sqrt(np.mean((adj.paired - 30.0) ** 2))) < 1e-4
+    adj = debias_icn_residuals(res, x.to_frame("x"), min_days=0)
+    # The smallest penalty is 1e-4 of the slope of 4.
+    assert float(np.sqrt(np.mean((adj.level - 30.0) ** 2))) < 1e-3
+    assert float(np.sqrt(np.mean((adj.paired - 30.0) ** 2))) < 1e-3
 
 
 def test_counterfactual_summary_aligns_missing_observations():
