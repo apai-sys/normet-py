@@ -66,7 +66,7 @@ pub fn angle_distance_matrix(
         norms,
         n_traj,
         n_steps,
-        crate::crps::NUMPY1_REDUCE_CHUNK,
+        crate::pairwise::NUMPY1_REDUCE_CHUNK,
         out,
     )
 }
@@ -115,7 +115,7 @@ pub fn angle_distance_matrix_chunked(
             let d = if angles.is_empty() {
                 0.0
             } else {
-                crate::crps::pairwise_sum_chunked(&angles, reduce_chunk) / angles.len() as f64
+                crate::pairwise::pairwise_sum_chunked(&angles, reduce_chunk) / angles.len() as f64
             };
             out[i * n_traj + j] = d;
             out[j * n_traj + i] = d;
