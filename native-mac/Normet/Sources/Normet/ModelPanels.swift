@@ -766,9 +766,9 @@ struct SCMPanel: View {
 
     private var inferenceCard: some View {
         Card(L.text("Inference", "推断"), subtitle: L.text("The effect's own interval, and how far the bands move when the donor pool is resampled.", "效应自身的区间，以及重采样供体池时区间带的移动幅度。")) {
-            FormRow(L.text("HAC interval", "HAC 区间"), help: L.text("The average post-cutoff effect with a Newey-West standard error. The permutation count sets only the p-value floor.", "截断后平均效应，并用 Newey-West 标准误。置换次数只决定 p 值的下限。")) {
+            FormRow(L.text("Effect interval", "效应区间"), help: L.text("The average post-cutoff effect with a Student-t interval that allows for autocorrelation. Refitting uses circular shifts instead.", "截断后平均效应，以及考虑自相关的 Student-t 区间。重拟合时改用循环平移。")) {
                 HStack(spacing: 10) {
-                    NumberStepper(label: L.text("Permutations", "置换次数"), value: $model.scmConformalPerm, range: 100...100_000, step: 100); Caption(L.text("permutations", "次"))
+                    if model.scmConformalRefit { NumberStepper(label: L.text("Permutations", "置换次数"), value: $model.scmConformalPerm, range: 100...100_000, step: 100); Caption(L.text("permutations", "次")) }
                     ToggleChip(L.text("Refit at each null", "逐零效应重拟合"), isOn: $model.scmConformalRefit, help: L.text("Re-estimate the synthetic control at every candidate null effect (the full conformal method) instead of holding the fitted weights. Slower, and needs the panel.", "对每个候选零效应重新估计合成控制（完整共形方法），而不是沿用已拟合权重。更慢，且需要面板。"))
                 }
             }

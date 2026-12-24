@@ -1224,8 +1224,7 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
 
     Under the unified ChronosRunSpec path, log_transform is executed inside ICN
     so spreads are computed directly on expm1-restored draws rather than via a
-    log-scale delta approximation; the explicit deprecated ``legacy_spec='stack_v0'``
-    opt-in still reproduces the historical delta-method rescaling.
+    log-scale delta approximation.
     """
     from normet.foundation import add_calendar_covariates, to_indexed_frame
     from normet.foundation.in_context import ICNDesign
@@ -1284,31 +1283,6 @@ def test_icn_spread_columns_follow_level_units_under_log_transform():
     # Spreads are in original concentration units (not log1p units) and stay below the level.
     assert np.nanmedian(out_log["mc_spread"]) > 1.0
     assert np.nanmedian(out_log["mc_spread"]) < np.nanmedian(out_log["normalised"])
-
-    # Deprecated stack_v0 opt-in preserves the historical delta-method rescaling with a warning.
-    legacy_cfg = {**common["model_config"], "legacy_spec": "stack_v0"}
-    with pytest.warns(DeprecationWarning, match="stack_v0"):
-        out_legacy, est_leg, prep_leg = do_all(
-            df,
-            log_transform=True,
-            **{**common, "model_config": legacy_cfg},
-        )
-    idx_leg = to_indexed_frame(prep_leg)
-    icn_leg = est_leg.normalise_in_context(
-        idx_leg,
-        "value",
-        design=ICNDesign(n_resamples=4, seed=2, context_length=48, **design_kw),
-        pipeline=_FakeICLPipeline(),
-        met_features=["w"],
-        schema="normet",
-    )
-    factor = 1.0 + out_legacy["normalised"].to_numpy(dtype=float)
-    np.testing.assert_allclose(
-        out_legacy["mc_spread"].to_numpy(dtype=float),
-        factor * icn_leg.spread_by_source["mc"].to_numpy(dtype=float),
-        rtol=1e-12,
-        equal_nan=True,
-    )
 
 
 # ===========================================================================

@@ -281,7 +281,6 @@ Extra & What it adds \\
 \code{finetune}   & \code{foundation} plus \code{accelerate} and \code{peft}, to fine-tune a Chronos-2 checkpoint \\
 \code{bayes}      & PyMC and ArviZ, for the Bayesian SCM \\
 \code{mcp}        & The MCP server \code{normet-mcp}, for AI assistants \\
-\code{dask}       & Dask, for large data sets \\
 \code{all}        & Everything above \\
 \bottomrule
 \end{tabular}
@@ -474,11 +473,11 @@ model is fitted on each block's complement and predicts the block out of fold. T
 calendar terms (\code{date\_unix}, \code{year}, \code{day\_julian}) are kept out of
 the tree's split space and enter only through a ridge-penalised Fourier baseline whose
 bandwidth \code{cutoff\_days} (30 days) sets the highest slow frequency. The baseline's
-coefficients are found by partialling (\code{partialling="robinson"}, the default):
+coefficients are found by partialling (Robinson 1988):
 both the target and the Fourier columns are residualised on the meteorology, cross-fitted,
 and residual is regressed on residual, so the baseline is identified only by what the
 weather cannot predict and cannot absorb the seasonal mean of the weather effect. Fitting
-the baseline to the target on time alone (\code{"time"}, the former scheme) left 30--65\,\%
+the baseline to the target on time alone, the former scheme, left 30--65\,\%
 of the monthly weather effect in the normalised series of seasonal synthetic records;
 partialling leaves 28--36\,\%. The normalised series is that slow baseline plus the weather
 effect averaged over resampled meteorology on the out-of-fold predictions, so no row's
@@ -665,8 +664,8 @@ decide whether it is the right tool:
   \item \textbf{The context carries the weather effect.} A zero-shot model learns how the
         weather moves the target from the (target, meteorology) pairs in its context, so
         \code{deweather} redraws only the forecast block's own meteorology and leaves the
-        context as observed (\code{intervene="future\_only"}). Redrawing the context's
-        meteorology too, which survives as \code{"past\_future"}, hides the effect: on a
+        context as observed. Redrawing the context's
+        meteorology too hides the effect: on a
         synthetic record with a known answer it left a correlation of 0.58 with the
         driver, against 0.04. Rows after the first week (\code{min\_context}, 168 by
         default) are projected forwards from whatever history they have; only the first
@@ -718,10 +717,6 @@ one: the observed value moved by the anchor's counterfactual-minus-factual respo
 which keeps an emission event at its observed size instead of shrinking it with the
 weather response. The design axes:
 \begin{description}\nosep
-  \item[intervene] \code{future\_only} (the default; only the forecast block's
-        weather changes) or \code{past\_future} (history and future both, which was
-        \code{deweather}'s marginalisation before 2026-12; on a model that learns
-        the weather response from its context this collapses that response).
   \item[pool] \code{record\_pointwise} (each hour drawn independently),
         \code{record\_trajectory} (the default; a contiguous block, so the joint
         structure of the weather is kept) or \code{climatology} (a block starting

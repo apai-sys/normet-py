@@ -25,7 +25,6 @@ __all__ = [
     "CHRONOS_METHODS",
     "CHRONOS_ESTIMATES",
     "CHRONOS_TASK_MODES",
-    "CHRONOS_LEGACY_SPECS",
     "ChronosRunSpec",
     "resolve_chronos_run_spec",
     "resolve_model_revision",
@@ -35,11 +34,9 @@ __all__ = [
 CHRONOS_METHODS = ("deweather", "icn")
 CHRONOS_ESTIMATES = ("level", "paired")
 CHRONOS_TASK_MODES = ("historical_deweather", "origin_forecast", "pre_intervention_frozen")
-CHRONOS_LEGACY_SPECS = ("stack_v0",)
 
 _ICN_DESIGN_OVERRIDE_KEYS = frozenset(
     {
-        "intervene",
         "pool",
         "gap_h",
         "block_h",
@@ -194,7 +191,6 @@ class ChronosRunSpec:
     pool_source: str = "self"
     pool_mode: str = "record_trajectory"
     direction: str = "bidirectional"
-    intervene: str = "future_only"
     burn_in: int | None = None
     head: str = "backcast"
     min_context: int | None = None
@@ -202,7 +198,6 @@ class ChronosRunSpec:
     freeze_at: str | None = None
     cross_learning: bool = True
     debias: bool = False
-    legacy_spec: str | None = None
     design: Any = None
     estimator_kwargs: dict[str, Any] = field(default_factory=dict)
 
@@ -226,7 +221,6 @@ class ChronosRunSpec:
             "method": self.method,
             "task_mode": self.task_mode,
             "estimate": self.estimate,
-            "legacy_spec": self.legacy_spec,
             **identity,
             "device": getattr(estimator, "device", self.device),
             "context_length": int(getattr(estimator, "context_length", self.context_length)),
@@ -241,12 +235,9 @@ class ChronosRunSpec:
                 "use_calendar": bool(self.use_calendar),
                 "calendar_added": bool(calendar_added)
                 if calendar_added is not None
-                else bool(
-                    self.use_calendar and self.method == "icn" and self.legacy_spec != "stack_v0"
-                ),
+                else bool(self.use_calendar and self.method == "icn"),
             },
             "direction": self.direction,
-            "intervene": self.intervene,
             "burn_in": self.burn_in,
             "head": self.head if self.method == "deweather" else None,
             "min_context": self.min_context,
@@ -316,7 +307,6 @@ def resolve_chronos_run_spec(
     pool: Any = None,
     estimator: Any = None,
     freeze_at: str | pd.Timestamp | None = None,
-    legacy_spec: str | None = None,
     debias: bool | None = None,
     cross_learning: bool | None = None,
 ) -> tuple[ChronosRunSpec, dict[str, Any]]:
@@ -334,7 +324,6 @@ def resolve_chronos_run_spec(
     mc_estimate = mc.pop("estimate", None)
     mc_task_mode = mc.pop("task_mode", None)
     mc_freeze_at = mc.pop("freeze_at", None)
-    mc_legacy = mc.pop("legacy_spec", None)
     mc_model_path = mc.pop("model_path", None)
     mc_estimator = mc.pop("estimator", None)
     mc_pipeline = mc.pop("pipeline", None)
@@ -410,21 +399,7 @@ def resolve_chronos_run_spec(
     if resolved_task_mode == "pre_intervention_frozen" and resolved_freeze is None:
         raise ConfigError("task_mode='pre_intervention_frozen' requires `freeze_at` timestamp.")
 
-    # 3. Resolve legacy_spec
-    if legacy_spec is not None and mc_legacy is not None and str(legacy_spec) != str(mc_legacy):
-        raise ConfigError(f"Conflicting legacy_spec values: {legacy_spec!r} vs {mc_legacy!r}.")
-    raw_legacy = legacy_spec if legacy_spec is not None else mc_legacy
-    resolved_legacy: str | None = None
-    if raw_legacy is not None:
-        resolved_legacy = _norm_choice(raw_legacy, CHRONOS_LEGACY_SPECS, "legacy_spec")
-        warnings.warn(
-            f"ChronosRunSpec(legacy_spec={resolved_legacy!r}) selects deprecated pre-unification "
-            "stack_dialect behaviour and will be removed in 1.0.0.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-
-    # 4. Resolve estimate and detect conflicts
+    # 3. Resolve estimate and detect conflicts
     est_sources: list[tuple[str, str]] = []
     if estimate is not None:
         est_sources.append(("estimate", _norm_choice(estimate, CHRONOS_ESTIMATES, "estimate")))
@@ -442,7 +417,7 @@ def resolve_chronos_run_spec(
     if resolved_method == "deweather" and resolved_estimate != "level":
         raise ConfigError("estimate='paired' requires method='icn', not method='deweather'.")
 
-    # 5. Resolve live estimator and pool
+    # 4. Resolve live estimator and pool
     est_obj = estimator if estimator is not None else mc_estimator
     if estimator is not None and mc_estimator is not None and estimator is not mc_estimator:
         raise ConfigError("Conflicting estimator objects provided via estimator and model_config.")
@@ -472,7 +447,7 @@ def resolve_chronos_run_spec(
     else:
         pool_source = "external_frame"
 
-    # 6. Resolve covariates / met / past_only
+    # 5. Resolve covariates / met / past_only
     cov_list = list(dict.fromkeys(str(c) for c in (covariates or ())))
     met_list = (
         list(dict.fromkeys(str(c) for c in variables_resample))
@@ -496,7 +471,7 @@ def resolve_chronos_run_spec(
     raw_po = past_only_covariates if past_only_covariates is not None else mc_past_only
     po_tuple = tuple(dict.fromkeys(str(c) for c in (raw_po or ())))
 
-    # 7. Resolve n_samples, cross_learning, debias, quantiles
+    # 6. Resolve n_samples, cross_learning, debias, quantiles
     eff_samples = int(resolve_n_samples(n_samples, CHRONOS_BACKEND))
     eff_cross = (
         bool(cross_learning)
@@ -523,7 +498,7 @@ def resolve_chronos_run_spec(
     else:
         resolved_quantiles = None
 
-    # 8. Separate ICN design overrides vs ChronosEstimator kwargs
+    # 7. Separate ICN design overrides vs ChronosEstimator kwargs
     design_kw: dict[str, Any] = {}
     if resolved_method == "icn":
         for k in list(mc):
@@ -575,7 +550,7 @@ def resolve_chronos_run_spec(
     )
     est_use_cal = bool(mc.get("use_calendar", getattr(est_obj, "use_calendar", True)))
 
-    # 9. Resolve ICNDesign or deweather parameters + enforce task_mode temporal boundaries
+    # 8. Resolve ICNDesign or deweather parameters + enforce task_mode temporal boundaries
     resolved_design: Any = None
     if resolved_method == "icn":
         if isinstance(mc_icn_design, ICNDesign):
@@ -587,7 +562,7 @@ def resolve_chronos_run_spec(
                     raise ConfigError(
                         f"Conflicting ICN design fields between icn_design and model_config: {conflict_keys}."
                     )
-            if log_transform and not mc_icn_design.log_transform and resolved_legacy != "stack_v0":
+            if log_transform and not mc_icn_design.log_transform:
                 raise ConfigError(
                     "Conflicting log_transform: log_transform=True disagrees with icn_design.log_transform=False."
                 )
@@ -622,80 +597,61 @@ def resolve_chronos_run_spec(
                 )
             log_transform = bool(resolved_design.log_transform)
         else:
-            if resolved_legacy == "stack_v0":
-                overrides: dict[str, Any] = {
-                    "context_length": est_context,
-                    "n_resamples": eff_samples,
-                    "seed": int(seed),
-                }
-                if isinstance(mc_icn_design, Mapping):
-                    overrides.update(mc_icn_design)
-                overrides.update(design_kw)
-                overrides["log_transform"] = False  # stack_v0 pre-transforms df_prep externally
-                resolved_design = ICNDesign(**overrides)
-            else:
-                overrides = {
-                    "context_length": est_context,
-                    "n_resamples": eff_samples,
-                    "seed": int(seed),
-                    "log_transform": bool(log_transform),
-                    "task_mode": resolved_task_mode,
-                    "freeze_at": resolved_freeze,
-                }
-                if resolved_task_mode in ("origin_forecast", "pre_intervention_frozen"):
-                    overrides["direction"] = "forward"
-                if "prediction_length" in mc:
-                    bh = int(mc["prediction_length"])
-                    overrides.update({"block_h": bh, "stride": max(1, bh // 2)})
-                if isinstance(mc_icn_design, Mapping):
-                    overrides.update(mc_icn_design)
-                overrides.update(design_kw)
-                if log_transform and not overrides.get("log_transform", False):
-                    raise ConfigError(
-                        "Conflicting log_transform: argument is True while icn_design specifies False."
-                    )
-                log_transform = bool(overrides.get("log_transform", False))
-                eff_dir = overrides.get("direction", "bidirectional")
-                eff_int = overrides.get("intervene", "future_only")
-                if resolved_task_mode in ("origin_forecast", "pre_intervention_frozen"):
-                    if eff_dir != "forward":
-                        raise ConfigError(
-                            f"task_mode={resolved_task_mode!r} forbids direction={eff_dir!r}; "
-                            "only direction='forward' is causally valid."
-                        )
-                    if eff_int == "past_future":
-                        raise ConfigError(
-                            f"task_mode={resolved_task_mode!r} forbids intervene='past_future'."
-                        )
-                try:
-                    resolved_design = ICNDesign.v1(**overrides)
-                except ValueError as exc:
-                    raise ConfigError(str(exc)) from exc
-
-        if resolved_task_mode in ("origin_forecast", "pre_intervention_frozen"):
-            if resolved_design.direction != "forward":
+            overrides: dict[str, Any] = {
+                "context_length": est_context,
+                "n_resamples": eff_samples,
+                "seed": int(seed),
+                "log_transform": bool(log_transform),
+                "task_mode": resolved_task_mode,
+                "freeze_at": resolved_freeze,
+            }
+            if resolved_task_mode in ("origin_forecast", "pre_intervention_frozen"):
+                overrides["direction"] = "forward"
+            if "prediction_length" in mc:
+                bh = int(mc["prediction_length"])
+                overrides.update({"block_h": bh, "stride": max(1, bh // 2)})
+            if isinstance(mc_icn_design, Mapping):
+                overrides.update(mc_icn_design)
+            overrides.update(design_kw)
+            if log_transform and not overrides.get("log_transform", False):
                 raise ConfigError(
-                    f"task_mode={resolved_task_mode!r} forbids direction={resolved_design.direction!r}; "
+                    "Conflicting log_transform: argument is True while icn_design specifies False."
+                )
+            log_transform = bool(overrides.get("log_transform", False))
+            eff_dir = overrides.get("direction", "bidirectional")
+            if (
+                resolved_task_mode in ("origin_forecast", "pre_intervention_frozen")
+                and eff_dir != "forward"
+            ):
+                raise ConfigError(
+                    f"task_mode={resolved_task_mode!r} forbids direction={eff_dir!r}; "
                     "only direction='forward' is causally valid."
                 )
-            if resolved_design.intervene == "past_future":
-                raise ConfigError(
-                    f"task_mode={resolved_task_mode!r} forbids intervene='past_future'."
-                )
+            try:
+                resolved_design = ICNDesign.v1(**overrides)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+
+        if (
+            resolved_task_mode in ("origin_forecast", "pre_intervention_frozen")
+            and resolved_design.direction != "forward"
+        ):
+            raise ConfigError(
+                f"task_mode={resolved_task_mode!r} forbids direction={resolved_design.direction!r}; "
+                "only direction='forward' is causally valid."
+            )
         if resolved_task_mode == "pre_intervention_frozen" and eff_debias:
             raise ConfigError(
                 "debias=True is forbidden under task_mode='pre_intervention_frozen' because "
                 "out-of-fold residual debiasing reads post-freeze target observations."
             )
         resolved_direction = resolved_design.direction
-        resolved_intervene = resolved_design.intervene
         resolved_pool_mode = resolved_design.pool
         resolved_point_est = resolved_design.point_estimate
         resolved_min_ctx = resolved_design.min_context
         resolved_burn_in = None
         resolved_head = "backcast"
     else:
-        resolved_intervene = str(mc.pop("intervene", "future_only"))
         resolved_head = str(
             mc_head
             if mc_head is not None
@@ -708,15 +664,13 @@ def resolve_chronos_run_spec(
         resolved_burn_in = None if mc_burn_in is None else int(mc_burn_in)
         resolved_min_ctx = None if mc.get("min_context") is None else int(mc.pop("min_context"))
         resolved_point_est = str(mc.pop("point_estimate", "mean"))
-        if resolved_task_mode in ("origin_forecast", "pre_intervention_frozen"):
-            if resolved_head == "backcast":
-                raise ConfigError(
-                    f"task_mode={resolved_task_mode!r} forbids head='backcast' (uses future observations)."
-                )
-            if resolved_intervene == "past_future":
-                raise ConfigError(
-                    f"task_mode={resolved_task_mode!r} forbids intervene='past_future'."
-                )
+        if (
+            resolved_task_mode in ("origin_forecast", "pre_intervention_frozen")
+            and resolved_head == "backcast"
+        ):
+            raise ConfigError(
+                f"task_mode={resolved_task_mode!r} forbids head='backcast' (uses future observations)."
+            )
         resolved_direction = "forward" if resolved_head != "backcast" else "bidirectional"
         resolved_pool_mode = "record_pointwise"
 
@@ -742,7 +696,6 @@ def resolve_chronos_run_spec(
         pool_source=pool_source,
         pool_mode=resolved_pool_mode,
         direction=resolved_direction,
-        intervene=resolved_intervene,
         burn_in=resolved_burn_in,
         head=resolved_head,
         min_context=resolved_min_ctx,
@@ -750,7 +703,6 @@ def resolve_chronos_run_spec(
         freeze_at=resolved_freeze,
         cross_learning=eff_cross,
         debias=eff_debias,
-        legacy_spec=resolved_legacy,
         design=resolved_design,
         estimator_kwargs=dict(mc),
     )

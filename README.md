@@ -99,7 +99,6 @@ come as extras, which combine (`pip install "normet[gui,flaml]"`):
 | Extra | For |
 |---|---|
 | `flaml` / `lgb` | AutoML (FLAML, recommended) or the lightweight LightGBM tuner |
-| `dask` | Dask-backed prediction for large datasets |
 | `data` | ERA5 / EEA / OpenAQ / Open-Meteo / UK air quality (ukaq) data adapters |
 | `geo` | Shapely/pyshp polygon and shapefile source regions for the trajectory features |
 | `stats` | `statsmodels`-based features: STL event detection and the AR/ADF lag diagnostics |

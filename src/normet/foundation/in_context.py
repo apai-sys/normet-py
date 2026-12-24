@@ -82,9 +82,8 @@ class MultivariateICLPipeline(Protocol):
 
 @dataclass
 class ICNDesign:
-    """In-context normalisation design axes (intervention, pool, windowing, aggregation, pairing)."""
+    """In-context normalisation design axes (pool, windowing, aggregation, pairing)."""
 
-    intervene: str = "future_only"
     pool: str = "record_trajectory"
     gap_h: int = 0
     block_h: int = 168
@@ -108,14 +107,13 @@ class ICNDesign:
 
     def __post_init__(self) -> None:
         checks = (
-            ("intervene", ("future_only", "past_future"), "future_only|past_future"),
             (
                 "pool",
                 ("record_pointwise", "record_trajectory", "climatology"),
                 "record_pointwise|record_trajectory|climatology",
             ),
             ("direction", ("forward", "reverse", "bidirectional"), "forward|reverse|bidirectional"),
-            ("aggregate", ("mean", "median", "trimmed", "quantile_mean"), "mean|median|trimmed"),
+            ("aggregate", ("mean", "median", "trimmed"), "mean|median|trimmed"),
             (
                 "paired_mode",
                 ("auto", "additive", "ratio", "log_ratio", "rank"),
@@ -139,24 +137,13 @@ class ICNDesign:
             pos_val = getattr(self, pos_attr)
             if isinstance(pos_val, bool) or int(pos_val) <= 0:
                 raise ValueError(f"{pos_attr} must be a positive integer, got {pos_val!r}")
-        if self.intervene == "past_future":
-            warnings.warn(
-                "ICNDesign(intervene='past_future') is deprecated and will be removed in 1.0.0 "
-                "because resampling past context "
-                "meteorology destroys in-context weather conditioning; use intervene='future_only' "
-                "(the default).",
-                DeprecationWarning,
-                stacklevel=2,
+        if (
+            self.task_mode in ("origin_forecast", "pre_intervention_frozen")
+            and self.direction != "forward"
+        ):
+            raise ValueError(
+                f"ICNDesign(task_mode={self.task_mode!r}) requires direction='forward', got {self.direction!r}"
             )
-        if self.task_mode in ("origin_forecast", "pre_intervention_frozen"):
-            if self.direction != "forward":
-                raise ValueError(
-                    f"ICNDesign(task_mode={self.task_mode!r}) requires direction='forward', got {self.direction!r}"
-                )
-            if self.intervene == "past_future":
-                raise ValueError(
-                    f"ICNDesign(task_mode={self.task_mode!r}) forbids intervene='past_future'"
-                )
         if self.task_mode == "pre_intervention_frozen" and self.freeze_at is None:
             raise ValueError("ICNDesign(task_mode='pre_intervention_frozen') requires freeze_at")
         if self.freeze_at is not None and self.task_mode != "pre_intervention_frozen":
@@ -178,7 +165,6 @@ class ICNDesign:
     def v1(cls, **overrides: Any) -> ICNDesign:
         """Frozen ICN-v1 preset (2026-11-16), with optional field overrides."""
         params: dict[str, Any] = {
-            "intervene": "future_only",
             "pool": "record_trajectory",
             "gap_h": 0,
             "block_h": 336,
@@ -759,7 +745,7 @@ class ICNDrawBank:
         tau_eff = float(lead_tau) if lead_tau is not None else self.design.lead_tau
         surp_eff = float(surprise_tau) if surprise_tau is not None else self.design.surprise_tau
         schema_eff = schema if schema is not None else self.schema
-        if agg_eff not in ("mean", "median", "trimmed", "quantile_mean"):
+        if agg_eff not in ("mean", "median", "trimmed"):
             raise ValueError(f"aggregate must be mean|median|trimmed, got {agg_eff!r}")
         if surp_eff < 0.0:
             raise ValueError(f"surprise_tau must be >= 0, got {surp_eff!r}")
@@ -1010,7 +996,7 @@ class ICNDrawBank:
             index=idx,
             observed=np.asarray([_restore_float(v) for v in payload["observed"]], dtype=np.float64),
             target=str(payload["target"]),
-            design=ICNDesign(**dict(payload["design"])),
+            design=_design_from_json(payload["design"]),
             forward=_dir_from_json(payload["forward"])
             if payload.get("forward") is not None
             else None,
@@ -1024,6 +1010,14 @@ class ICNDrawBank:
             schema=str(payload.get("schema", "chronos")),
             past_only_cols=tuple(str(c) for c in payload.get("past_only_cols", ())),
         )
+
+
+def _design_from_json(raw: Mapping[str, Any]) -> ICNDesign:
+    """Rebuild a saved design; banks written before 2027 also name ``intervene``."""
+    design = dict(raw)
+    if (intervene := design.pop("intervene", "future_only")) != "future_only":
+        raise ValueError(f"This draw bank was built with intervene={intervene!r}, since removed.")
+    return ICNDesign(**design)
 
 
 def _sanitise_float(v: float) -> float | None:
@@ -2130,21 +2124,6 @@ def _iter_anchor_windows(
         )
 
 
-def _apply_past_intervention(
-    past: pd.DataFrame,
-    pool: MetPool,
-    met_cols: list[str],
-    design: ICNDesign,
-    rng: np.random.Generator,
-) -> pd.DataFrame:
-    if design.intervene != "past_future":
-        return past
-    past_cf = past.copy()
-    if met_cols:
-        past_cf[met_cols] = pool.sample_trajectory(len(past), rng)[met_cols].to_numpy()
-    return past_cf
-
-
 def _draw_pool_futures(
     pool: MetPool, future_index: pd.Index, horizon: int, design: ICNDesign, rng: np.random.Generator
 ) -> list[pd.DataFrame] | None:
@@ -2186,8 +2165,7 @@ def _sample_cf_futures(
     observed_support_scores: list[dict[str, Any]] | None = None,
     sampled_draws_meta: list[dict[str, Any]] | None = None,
 ) -> list[tuple[np.ndarray, pd.DataFrame, pd.DataFrame]] | None:
-    """Apply past intervention + joint A2 gate and sample counterfactual futures."""
-    past_cf = _apply_past_intervention(past, pool, met_cols, design, rng)
+    """Apply the joint A2 gate and sample counterfactual futures."""
     if met_cols:
         audit = pool.support_audit(factual_target[met_cols])
         support = float(audit["support_score"])
@@ -2219,11 +2197,11 @@ def _sample_cf_futures(
     draw_dates: list[Any] = []
     fallbacks: list[str] = []
     n_disc = 0
-    ctx_tail = past_cf.iloc[-1:] if len(past_cf) > 0 else None
+    ctx_tail = past.iloc[-1:] if len(past) > 0 else None
     for fm in sampled:
         ff = factual_full.copy()
         ff[met_cols] = fm[met_cols].to_numpy()
-        cf_items.append((hist, past_cf, ff[cols]))
+        cf_items.append((hist, past, ff[cols]))
         if fm.attrs.get("source_dates") is not None:
             draw_dates.append(fm.attrs["source_dates"])
         if fm.attrs.get("climatology_fallback"):
@@ -3288,7 +3266,6 @@ def _eval_icn_coalitions_dir(
             and pool.support_check(factual_target[met_cols])[0] < design.support_min_frac
         ):
             continue
-        past_cf = _apply_past_intervention(past, pool, met_cols, design, rng)
         cf_future_mets = (
             _draw_pool_futures(pool, df.index[s - gap_eff : e], full_horizon, design, rng)
             if met_cols
@@ -3300,14 +3277,14 @@ def _eval_icn_coalitions_dir(
         for c, res_c in coal_res_cols:
             if not met_cols or not res_c:
                 c_items = (
-                    [(hist, past_cf, factual_full[cols])] * design.n_resamples if met_cols else []
+                    [(hist, past, factual_full[cols])] * design.n_resamples if met_cols else []
                 )
             else:
                 c_items = []
                 for fm in cf_future_mets:
                     ff = factual_full.copy()
                     ff[res_c] = fm[res_c].to_numpy()
-                    c_items.append((hist, past_cf, ff[cols]))
+                    c_items.append((hist, past, ff[cols]))
             coal_blocks.append((c, c_items))
             entry_items += len(c_items)
         if pending and (

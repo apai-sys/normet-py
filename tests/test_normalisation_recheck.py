@@ -15,7 +15,7 @@ from normet.core.rust_accel import extract_tree_ensemble, rust_exact_normalise
 nm = import_module("normet.analysis.normalise")
 
 
-def held_out_prediction(mode, shift):
+def held_out_prediction(shift):
     rng = np.random.default_rng(17)
     df = pd.DataFrame(
         dict(
@@ -39,7 +39,6 @@ def held_out_prediction(mode, shift):
             covariates=["w"],
             n_splits=4,
             embargo=2,
-            partialling=mode,
             n_harmonics=6,
             n_cores=1,
             seed=13,
@@ -48,11 +47,10 @@ def held_out_prediction(mode, shift):
     return preds[0]
 
 
-@pytest.mark.parametrize("mode", ["time", "robinson"])
-def test_outer_fold_label_invariance(mode):
+def test_outer_fold_label_invariance():
     pytest.importorskip("lightgbm")
     np.testing.assert_allclose(
-        held_out_prediction(mode, 0.0), held_out_prediction(mode, 10.0), atol=1e-12, rtol=0
+        held_out_prediction(0.0), held_out_prediction(10.0), atol=1e-12, rtol=0
     )
 
 
@@ -324,7 +322,6 @@ def test_dml_duplicate_dates_arithmetic_and_effective_cutoff():
     res = nm.dml_normalise(
         df,
         covariates=["w"],
-        partialling="time",
         n_splits=3,
         embargo=2,
         n_harmonics=2,

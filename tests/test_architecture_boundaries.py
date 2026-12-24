@@ -19,7 +19,6 @@ CORE_SCIENTIFIC_PACKAGES = (
     "causal",
     "world_model",
     "foundation",
-    "counterfactual",
     "physics",
     "utils",
 )
@@ -174,60 +173,11 @@ def test_every_call_to_a_normet_function_binds_to_its_signature() -> None:
     assert not problems, "\n".join(problems)
 
 
-def test_every_deprecation_warning_names_its_removal_release() -> None:
-    found = 0
-    for path in Path(normet.__file__).parent.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not (isinstance(node, ast.Call) and node.args[1:]):
-                continue
-            category = node.args[1]
-            if isinstance(category, ast.Name) and category.id == "DeprecationWarning":
-                found += 1
-                assert "removed in 1.0.0" in ast.unparse(node.args[0]), f"{path}:{node.lineno}"
-    assert found >= 15
-
-
-def test_tier1_scientific_deprecations_emit_deprecation_warnings() -> None:
-    """Tier-1 retired scientific paths emit formal DeprecationWarning pointing to first-principles replacements."""
+def test_select_donors_ranks_with_and_without_weather_removal() -> None:
     import pandas as pd
 
-    # 1. dml_normalise(..., partialling="time") warns on explicit non-orthogonal request.
     dates = pd.date_range("2024-01-01", periods=96, freq="h")
     rng = np.random.default_rng(7)
-    df = pd.DataFrame(
-        {"date": dates, "pm": 20.0 + rng.normal(size=96), "ws": rng.uniform(1, 5, 96)}
-    )
-    with pytest.warns(DeprecationWarning, match="partialling='time'"):
-        normet.dml_normalise(
-            df,
-            target="pm",
-            covariates=["ws"],
-            partialling="time",
-            n_splits=2,
-            embargo=2,
-            model_config={"n_trials": 1, "cv_folds": 2, "nrounds": 10},
-            compute_oof_metrics=False,
-        )
-
-    # 2. ml_predict_dask warns immediately before touching Dask partitions.
-    class _DummyDdf:
-        def map_partitions(self, fn, meta=None):
-            return self
-
-        def to_dask_array(self, lengths=True):
-            return "ok"
-
-    pytest.importorskip("dask.dataframe")
-    with pytest.warns(DeprecationWarning, match="ml_predict_dask"):
-        normet.ml_predict_dask(object(), _DummyDdf())
-
-    # 3. ICNDesign(intervene="past_future") warns on construction.
-    from normet.foundation import ICNDesign
-
-    with pytest.warns(DeprecationWarning, match="past_future"):
-        ICNDesign(intervene="past_future")
-
-    # 4. Unified normet.causal.select_donors ranks with and without weather removal.
     panel_rows = []
     for unit, scale, offset in (("T", 1.0, 20.0), ("D1", 1.0, 19.5), ("D2", -0.8, 30.0)):
         ws_u = rng.uniform(1.0, 6.0, 96)

@@ -14,7 +14,7 @@ it will commit the project to API stability for downstream users.
   `normet.subpkg.module.private_helper`) are explicitly *not* part of the
   contract.
 - **Optional dependencies** stay optional; importing `normet` itself will never
-  require any of `flaml`, `lightgbm`, `dask`, `click`, `pyyaml`, `cdsapi`,
+  require any of `flaml`, `lightgbm`, `click`, `pyyaml`, `cdsapi`,
   `pymc`, `torch`, `chronos-forecasting`, `PySide6`.
 
 ## Shipped
@@ -76,8 +76,9 @@ call, not a feature to be shipped.
 
 ## Deprecation policy
 
-In force. It covers the public API as defined under *What 1.0 means* above --
-anything exported from the top-level `normet` package -- and nothing else.
+In force from 1.0.0. It covers the public API as defined under *What 1.0 means* above --
+anything exported from the top-level `normet` package -- and nothing else. Until then the
+API may change in any release; `CHANGELOG.md` lists each removal with its replacement.
 
 - A symbol marked for removal will:
   1. Emit a `DeprecationWarning` for at least one minor release.
@@ -89,24 +90,6 @@ anything exported from the top-level `normet` package -- and nothing else.
   warning cycle would protect nobody and would ship the mistake instead of
   fixing it. `cluster_multisite` was withdrawn on those grounds before it ever
   reached a release.
-
-The first deprecations ship in the release after 0.3.0 and are removed in **1.0.0**,
-so every one of them warns for at least one minor release:
-
-| Deprecated | Use instead |
-|---|---|
-| `normet.plotting`, `normet.style`, `normet.figstyle` | the same module under `normet.viz` |
-| `normet.exceptions`, `normet.i18n` | the same module under `normet.core` |
-| `normet.report`, `normet.benchmarks` | `normet.reporting.report`, `normet.eval.benchmarks` |
-| `import normet.datasets` as a submodule | `normet.data.datasets`, or `nm.datasets` after `import normet as nm` |
-| `normet.counterfactual` | `normet.causal.harmonic` |
-| `scm`, `scm_abadie` | `scm_ascm` (`ridge_lambda=np.inf, demean=False` for the simplex case) |
-| `mlscm` | `deweathered_scm`, `scm_ascm`, `sdid` or `scm_mcnnm` |
-| `ml_predict_dask` | `ml_predict` or `multisite_apply` |
-| `dml_normalise(partialling="time")` | `partialling="robinson"` |
-| `intervene="past_future"` (Chronos) | `intervene="future_only"` |
-| `ChronosRunSpec(legacy_spec=...)` | the unified defaults |
-| `variables=` in the training backends | `covariates=` |
 
 ## Out of scope
 

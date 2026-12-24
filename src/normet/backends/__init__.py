@@ -20,7 +20,6 @@ class Backend(Protocol):
         df: pd.DataFrame,
         target: str = "value",
         covariates: list[str] | None = None,
-        variables: list[str] | None = None,
         model_config: dict[str, Any] | None = None,
         seed: int = DEFAULT_SEED,
         verbose: bool = False,

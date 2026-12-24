@@ -1640,7 +1640,7 @@ struct RunSettingsTests {
         let conformal = try #require(model.scmConformalParams())
         #expect(conformal["path"] == .string("/tmp/scm_fit.csv"))
         #expect(conformal["cutoff"] == .string("2023-04-01"))
-        #expect(conformal["n_perm"] == .int(1000))
+        #expect(conformal["n_perm"] == nil)
         #expect(conformal["refit"] == nil)
 
         // The refitting variant reads the panel and the shared schema and

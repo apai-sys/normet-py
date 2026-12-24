@@ -1153,15 +1153,15 @@ def _scm_all(params: dict[str, Any]) -> dict[str, Any]:
 def _scm_conformal(params: dict[str, Any]) -> dict[str, Any]:
     """Compute conformal ATT confidence interval (fixed weights or full refit)."""
     pd, causal = _mods("pandas", "normet.causal")
-    refit, n_perm = bool(params.get("refit")), int(params.get("n_perm") or 1000)
+    refit = bool(params.get("refit"))
     if refit:
-        out = causal.conformal_inference(_read_table(str(params.get("panel") or params["path"])), n_perm=n_perm, **_scm_common_kw(params, str(params.get("backend") or "ascm")))
+        out = causal.conformal_inference(_read_table(str(params.get("panel") or params["path"])), n_perm=int(params.get("n_perm") or 1000), **_scm_common_kw(params, str(params.get("backend") or "ascm")))
     else:
         frame, dc = _read_table(str(params["path"])), str(params.get("date_col") or "date")
         if dc in frame.columns:
             frame = frame.assign(**{dc: pd.to_datetime(frame[dc], errors="coerce")}).set_index(dc)
-        out = causal.conformal_effect_interval({"synthetic": frame}, str(params["cutoff"]), n_perm=n_perm)
-    return {**{k: float(out[k]) for k in ("att", "low", "high", "p_value")}, "n_post": int(out["n_post"]), "n_perm": int(out["n_perm"]), "refit": refit}
+        out = causal.conformal_effect_interval({"synthetic": frame}, str(params["cutoff"]))
+    return {**{k: float(out[k]) for k in ("att", "low", "high", "p_value")}, "n_post": int(out["n_post"]), **({"n_perm": int(out["n_perm"])} if refit else {}), "refit": refit}
 
 
 def _scm_event_study(params: dict[str, Any]) -> dict[str, Any]:

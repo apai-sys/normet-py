@@ -242,7 +242,6 @@ normet-gui                           # or: normet-gui mydata.csv
 \code{finetune}   & \code{foundation} 加 \code{accelerate} 和 \code{peft}，用于微调 Chronos \\
 \code{bayes}      & PyMC 和 ArviZ，用于贝叶斯 SCM \\
 \code{mcp}        & MCP 服务器 \code{normet-mcp}，供 AI 助手使用 \\
-\code{dask}       & Dask，用于大数据集 \\
 \code{all}        & 以上全部 \\
 \bottomrule
 \end{tabular}
@@ -389,9 +388,9 @@ $0.04\,\%$ 以内；在 MY1 上（FLAML 选出的 LightGBM，九个气象变量�
 一天的禁带（embargo）；在每块的补集上拟合模型，再对这块做折外预测。慢日历项
 （\code{date\_unix}、\code{year}、\code{day\_julian}）不进入树的分裂空间，只通过一个
 岭惩罚的傅里叶基线进入，\code{cutoff\_days}（30 天）设定这条基线的最高频率。基线系数由
-偏出法求得（\code{partialling="robinson"}，默认）：目标与各傅里叶列都先对气象做交叉拟合的
+偏出法（Robinson 1988）求得：目标与各傅里叶列都先对气象做交叉拟合的
 残差化，再以残差回归残差，因此基线只由天气无法预测的那部分时间变化识别，吞不掉天气效应的
-季节均值；只用时间拟合目标（\code{"time"}，原方案）会在季节性合成记录的归一化序列里留下
+季节均值；只用时间拟合目标（原方案）会在季节性合成记录的归一化序列里留下
 月均天气效应的 30--65\,\%，偏出后为 28--36\,\%。归一化序列
 就是这条慢基线加上气象重采样平均出的天气效应，全部算在折外预测上，所以任何一行的天气
 响应都不是从同一过程内部的行学来的。\code{paired="log\_ratio"}（默认）还保留观测距平，
@@ -535,9 +534,8 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
 它合不合用：
 \begin{itemize}\nosep
   \item \textbf{气象效应来自上下文。}零样本模型靠上下文里（目标，气象）的对应关系学到天气
-        如何影响目标，所以 \code{deweather} 只重抽预报区块自己的气象，上下文保持观测原样
-        （\code{intervene="future\_only"}）。连上下文的气象一起重抽（保留为
-        \code{"past\_future"}）会让模型看不到这层效应：在一条已知答案的合成记录上，结果与
+        如何影响目标，所以 \code{deweather} 只重抽预报区块自己的气象，上下文保持观测
+        原样。连上下文的气象一起重抽会让模型看不到这层效应：在一条已知答案的合成记录上，结果与
         气象驱动的相关仍有 0.58，只重抽区块时为 0.04。第一周之后的行（\code{min\_context}，默认
         168）用已有的历史正向外推；只有历史太短的第一周在时间反转的记录上、由其后的行反向预测
         （\code{head="backcast"}），\code{head="observed"} 则改为直接用观测值填，这时这些行不算
@@ -574,9 +572,6 @@ Chronos 是预训练的时间序列基础模型。\nm{} 直接拿来用，不经
 接近零时是加性的，量级大时近似比值——排放事件因此保持观测到的幅度，不随天气响应一起
 缩水。设计轴如下：
 \begin{description}\nosep
-  \item[intervene] \code{future\_only}（默认；只改预报区块的气象）或
-        \code{past\_future}（历史与未来一起改，即 2026 年 12 月之前 \code{deweather}
-        的边缘化；对靠上下文学天气响应的模型，这会压掉这层响应）。
   \item[pool] \code{record\_pointwise}（逐时独立抽）、\code{record\_trajectory}（默认；
         连续块，保住气象的联合结构）或 \code{climatology}（起点落在预报日序前后 15 天
         内的块，适合季节循环强、记录又短的站点）。

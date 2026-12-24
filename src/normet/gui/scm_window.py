@@ -171,7 +171,7 @@ def conformal_banner(out: dict[str, Any]) -> tuple[str, str]:
             "warn",
             "Inference unavailable. The effect path does not support a significance test.",
         )
-    kind = "conformal" if out.get("refit") else "HAC"
+    kind = "conformal" if out.get("refit") else "Student-t"
     return (
         ("ok" if p <= 0.05 else "warn"),
         f"The average post-cutoff effect is {'significant' if p <= 0.05 else 'not significant'} (p {_fmt_p(p)}): 95 % {kind} interval {_fmt_signed(out['low'])} to {_fmt_signed(out['high'])} (ATT = {_fmt_signed(out['att'])}).",
@@ -1215,11 +1215,11 @@ class SCMWindow(Qw.QMainWindow):
         def job():
             # The refitting interval of Chernozhukov, Wuthrich & Zhu (2021) redoes the
             # fit under each null effect tested. The Bayesian fit is too slow to refit,
-            # so it gets the HAC interval of its effect path, labelled as such.
+            # so it gets the autocorrelation-robust Student-t interval of its effect path.
             if kwargs.get("scm_backend") == "bayesian":
                 from normet.causal import conformal_effect_interval
 
-                return conformal_effect_interval(result, design["cutoff_date"], n_perm=n_perm)
+                return conformal_effect_interval(result, design["cutoff_date"])
             from normet.causal import conformal_inference
 
             return conformal_inference(
@@ -1232,7 +1232,7 @@ class SCMWindow(Qw.QMainWindow):
         import matplotlib.pyplot as plt
 
         att, low, high, p = out["att"], out["low"], out["high"], out["p_value"]
-        kind = "conformal" if out.get("refit") else "HAC (effect path only)"
+        kind = "conformal" if out.get("refit") else "Student-t (effect path only)"
         fig, ax = plt.subplots(figsize=(8, 2.2), layout="constrained")
         ax.plot([low, high], [0.5, 0.5], color=S.MODELLED, lw=4, solid_capstyle="round")
         ax.plot(att, 0.5, marker="o", ms=8, color=S.INK)
@@ -1254,12 +1254,13 @@ class SCMWindow(Qw.QMainWindow):
             ],
             ["p-value (H0: effect = 0)", _fmt_p_val(p) if np.isfinite(p) else "Unavailable"],
             ["Post-cutoff points", out["n_post"]],
-            ["Circular shifts" if out.get("refit") else "p-value floor (draws)", out["n_perm"]],
         ]
+        if out.get("refit"):
+            rows.append(["Circular shifts", out["n_perm"]])
         data = pd.DataFrame(
             {
-                "statistic": ["att", "low", "high", "p_value", "n_post", "n_perm"],
-                "value": [att, low, high, p, out["n_post"], out["n_perm"]],
+                "statistic": ["att", "low", "high", "p_value", "n_post"],
+                "value": [att, low, high, p, out["n_post"]],
             }
         )
         self._finish_tab(

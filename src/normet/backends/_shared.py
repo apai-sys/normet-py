@@ -152,17 +152,8 @@ def prepare_training_frame(
     df: pd.DataFrame,
     target: str,
     covariates: list[str] | None,
-    variables: list[str] | None,
 ) -> tuple[list[str], pd.DataFrame, pd.DataFrame, np.ndarray]:
     """Validate covariates/target and extract the training subset and boolean mask."""
-    if variables is not None:
-        warnings.warn(
-            "`variables` is deprecated and will be removed in 1.0.0; use `covariates` instead.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        if covariates is None:
-            covariates = variables
     if not covariates:
         raise ValueError("`covariates` must be a non-empty list.")
     if len(covariates) != len(set(covariates)):

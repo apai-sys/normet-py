@@ -1839,12 +1839,12 @@ private extension Dictionary where Key == String, Value == JSONValue {
     }
     func scmAllParams() -> [String: JSONValue]? { scmBackend == "bayes" ? nil : scmCheckParams() }
     func scmConformalParams() -> [String: JSONValue]? {
-        guard var base = scmFitBaseParams() else { return nil }
+        guard let base = scmFitBaseParams() else { return nil }
         if scmConformalRefit {
             guard scmBackend != "bayes", var p = scmCheckParams(), let panel = panelPath else { return nil }
             p["panel"] = .string(panel); p["refit"] = .bool(true); p["n_perm"] = .int(scmConformalPerm); return p
         }
-        base["n_perm"] = .int(scmConformalPerm); return base
+        return base
     }
     func scmEventStudyParams() -> [String: JSONValue]? { scmFitBaseParams() }
     func scmPretrendParams() -> [String: JSONValue]? { scmFitBaseParams().map { var p = $0; p["alpha"] = .double(min(max(scmPretrendAlpha, 0.001), 0.5)); return p } }

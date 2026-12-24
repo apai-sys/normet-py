@@ -25,7 +25,7 @@ from normet.backends.flaml_backend import train_flaml
 from normet.backends.lgb_backend import LgbModel, train_lgb
 from normet.core.exceptions import DataError
 from normet.model.io import load_model, load_model_metadata, save_model
-from normet.model.predict import ml_predict, ml_predict_dask
+from normet.model.predict import ml_predict
 from normet.model.train import build_model, train_model
 from normet.utils.cv import cv_score
 from normet.utils.featureeng import (
@@ -458,24 +458,6 @@ def test_model_feature_names_ml_predict_strict_and_permutation_importance() -> N
     assert (imp_r2["metric"] == "R2").all()
 
 
-def test_ml_predict_dask_forwards_strict_features() -> None:
-    dd = pytest.importorskip("dask.dataframe")
-    df = _make_hourly_df(24)
-    model = _SimpleLinearModel(["ws", "temp"], np.array([1.0, 0.5]))
-
-    ddf = dd.from_pandas(df, npartitions=2)
-    preds = ml_predict_dask(model, ddf, strict_features=True).compute()
-    assert preds.shape == (24,)
-    assert np.isfinite(preds).all()
-
-    with pytest.raises(DataError):
-        ml_predict_dask(
-            model,
-            dd.from_pandas(df.drop(columns=["temp"]), npartitions=2),
-            strict_features=True,
-        ).compute()
-
-
 def test_ml_predict_refuses_a_missing_feature_by_default() -> None:
     df = _make_hourly_df(24)
     model = _SimpleLinearModel(["ws", "temp"], np.array([1.0, 0.5]))
@@ -507,14 +489,6 @@ def test_lightgbm_without_a_feature_refuses_unless_told_and_then_reads_it_as_zer
     assert "not the model's conditional mean" in caplog.text
     assert np.allclose(loose, ml_predict(model, df.assign(temp=0.0)))
     assert not np.allclose(loose, ml_predict(model, df))
-
-
-def test_ml_predict_dask_refuses_a_missing_feature_by_default() -> None:
-    dd = pytest.importorskip("dask.dataframe")
-    df = _make_hourly_df(24)
-    model = _SimpleLinearModel(["ws", "temp"], np.array([1.0, 0.5]))
-    with pytest.raises(DataError):
-        ml_predict_dask(model, dd.from_pandas(df.drop(columns=["temp"]), npartitions=2)).compute()
 
 
 def test_lgb_backend_categoricals_objectives_deterministic_warning_and_weights(

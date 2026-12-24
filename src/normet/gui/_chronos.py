@@ -223,7 +223,6 @@ def deweather(
             quantiles=spec.quantiles or quantiles,
             random_state=0,
             schema="normet",
-            intervene=spec.intervene,
             head=spec.head,
             point_estimate=spec.point_estimate,
             burn_in=spec.burn_in,

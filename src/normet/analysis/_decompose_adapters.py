@@ -300,7 +300,6 @@ def _decom_met_zero_shot(
                 quantiles=(0.5,),
                 random_state=spec.seed,
                 schema="normet",
-                intervene=spec.intervene,
                 head=spec.head,
                 point_estimate=spec.point_estimate,
                 burn_in=spec.burn_in,

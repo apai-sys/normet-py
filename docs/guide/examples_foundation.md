@@ -25,10 +25,10 @@ properties decide most cases:
 - **The context carries the weather effect.** A zero-shot model learns how
   the weather moves the target from the (target, meteorology) pairs in its
   context. `deweather` therefore redraws only the forecast block's own
-  meteorology and leaves the context as observed (`intervene="future_only"`).
+  meteorology and leaves the context as observed.
 
   Redrawing the context's meteorology as well, which was the behaviour before
-  2026-12 and survives as `"past_future"`, hides the effect. On a synthetic
+  2026-12, hides the effect. On a synthetic
   series with a known answer it left a correlation of 0.58 with the driver,
   against 0.04.
 

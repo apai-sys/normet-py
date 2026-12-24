@@ -60,7 +60,7 @@ def test_conformal_banner_reads_the_p_value():
     assert W.conformal_banner(out)[0] == "warn"
     # an interval read off the effect path alone is not called conformal
     del out["refit"]
-    assert "95 % HAC interval" in W.conformal_banner(out)[1]
+    assert "95 % Student-t interval" in W.conformal_banner(out)[1]
     # tiny p-values never print p = 0.000, and small-scale ATTs keep significant figures
     tiny = {"att": -0.00421, "low": -0.00612, "high": -0.00231, "p_value": 0.0001, "refit": True}
     lvl, msg = W.conformal_banner(tiny)

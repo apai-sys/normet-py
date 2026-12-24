@@ -980,7 +980,6 @@ def test_cli_deweather_icn_method_and_help(monkeypatch, tmp_path):
     assert res.exit_code == 0, res.output
     assert len(seen_designs) == 1
     design, cols, qs = seen_designs[0]
-    assert design.intervene == "future_only"
     assert design.direction == "bidirectional"
     assert design.context_length == 48
     assert design.block_h == 24

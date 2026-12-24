@@ -43,9 +43,6 @@ pip install "normet[flaml]"
 # Lightweight LightGBM tuner
 pip install "normet[lgb]"
 
-# Dask support for large datasets
-pip install "normet[dask]"
-
 # ERA5 / EEA / OpenAQ / UK air quality (ukaq) data adapters
 pip install "normet[data]"
 
@@ -68,7 +65,6 @@ The full list, as declared in `pyproject.toml`:
 |---|---|---|
 | `flaml` | `flaml[automl]` | AutoML backend (`backend="flaml"`) |
 | `lgb` | `lightgbm` | LightGBM backend (`backend="lightgbm"`) |
-| `dask` | `dask[dataframe]` | Large datasets |
 | `data` | `requests`, `cdsapi`, `rdata`, `pyarrow` | The `normet.io` data adapters (ERA5, EEA, OpenAQ, Open-Meteo, UK networks) |
 | `cli` | `click`, `pyyaml` | The `normet` command-line tool |
 | `gui` | `PySide6-Essentials`, `pyarrow`, `openpyxl`, `xlrd` | The desktop app (`normet-gui`) |
@@ -131,7 +127,6 @@ normet info
 | Core | `numpy`, `pandas`, `scipy`, `scikit-learn`, `joblib`, `matplotlib` |
 | AutoML | `flaml` (recommended) or `lightgbm` |
 | I/O (data adapters) | `requests`, `cdsapi`, `rdata`, `pyarrow` |
-| Parallel/large data | `dask` |
 | CLI | `click`, `pyyaml` |
 | GUI | `PySide6-Essentials`, `pyarrow`, `openpyxl`, `xlrd` |
 | Geo (trajectory regions) | `shapely`, `pyshp` |

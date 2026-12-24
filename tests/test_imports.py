@@ -149,8 +149,7 @@ def test_top_level_symbols_present():
 
     primary = set(nm.__all__)
     assert 50 <= len(primary) <= 95, f"Expected curated __all__ (50..95), got {len(primary)}"
-    demoted_or_deprecated = {
-        "ml_predict_dask",
+    second_tier = {
         "normalise_auto",
         "Chronos2Estimator",
         "ARL_GDAS1_BASE_URL",
@@ -161,9 +160,7 @@ def test_top_level_symbols_present():
         "simex_deweather",
         "fuse_latent_blh",
     }
-    assert not (primary & demoted_or_deprecated), (
-        f"Deprecated or second-tier symbols leaked into primary __all__: {primary & demoted_or_deprecated}"
-    )
+    assert not (primary & second_tier), f"Second-tier symbols in __all__: {primary & second_tier}"
 
 
 def test_all_is_actually_importable():
@@ -209,46 +206,3 @@ def test_imports_without_the_heavy_optional_extras():
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
     assert proc.returncode == 0, proc.stderr
-
-
-def test_legacy_flat_shims_warn_and_alias_canonical_modules() -> None:
-    import importlib
-    import sys
-    import warnings
-
-    import pytest
-
-    # Attribute access ``nm.datasets`` resolves directly without triggering shim deprecation.
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", DeprecationWarning)
-        ds = nm.datasets
-        assert hasattr(ds, "load_my1_pm25")
-    assert not [w for w in caught if "normet.datasets" in str(w.message)]
-
-    pairs = (
-        ("normet.exceptions", "normet.core.exceptions"),
-        ("normet.benchmarks", "normet.eval.benchmarks"),
-        ("normet.i18n", "normet.core.i18n"),
-        ("normet.report", "normet.reporting.report"),
-        ("normet.style", "normet.viz.style"),
-        ("normet.figstyle", "normet.viz.figstyle"),
-        ("normet.plotting", "normet.viz.plotting"),
-    )
-    for shim_name, canonical_name in pairs:
-        sys.modules.pop(shim_name, None)
-        with pytest.warns(DeprecationWarning, match=shim_name):
-            mod = importlib.import_module(shim_name)
-        assert mod is importlib.import_module(canonical_name)
-
-    # Deprecated normet.counterfactual subpackage shim warns and aliases normet.causal.harmonic.
-    assert "counterfactual" not in nm._SUBPACKAGES
-    assert "counterfactual" not in dir(nm)
-    for mod_name in ("normet.counterfactual", "normet.counterfactual.harmonic"):
-        sys.modules.pop(mod_name, None)
-    with pytest.warns(DeprecationWarning, match="normet.counterfactual"):
-        cf_pkg = importlib.import_module("normet.counterfactual")
-    assert cf_pkg.HarmonicCounterfactual is nm.causal.HarmonicCounterfactual
-    with pytest.warns(DeprecationWarning, match="normet.counterfactual.harmonic"):
-        cf_mod = importlib.import_module("normet.counterfactual.harmonic")
-    assert cf_mod is importlib.import_module("normet.causal.harmonic")
-    assert "counterfactual" not in dir(nm)

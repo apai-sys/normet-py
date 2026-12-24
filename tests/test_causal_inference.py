@@ -1319,7 +1319,7 @@ def test_conformal_effect_interval_is_calibrated_on_iid_null_panels():
         widths = []
         for i in range(reps):
             frame, cutoff = _iid_effect_frame(int(rng.integers(2**31)), n_pre, n_post)
-            out = conformal_effect_interval({"synthetic": frame}, cutoff, n_perm=1000)
+            out = conformal_effect_interval({"synthetic": frame}, cutoff)
             covered += int(out["low"] <= 0.0 <= out["high"])
             accepted += int(out["p_value"] > 0.05)
             widths.append(out["high"] - out["low"])
@@ -1342,7 +1342,7 @@ def test_conformal_effect_interval_width_does_not_depend_on_the_effect_tested():
     # A noiseless step carries no noise at all: the interval must collapse.
     idx = pd.date_range("2023-01-01", periods=200, freq="D")
     step = pd.DataFrame({"effect": np.r_[np.zeros(100), np.full(100, 10.0)]}, index=idx)
-    out = conformal_effect_interval(step, cutoff_date="2023-04-11", n_perm=200)
+    out = conformal_effect_interval(step, cutoff_date="2023-04-11")
     assert out["att"] == pytest.approx(10.0)
     assert out["low"] == pytest.approx(10.0)
     assert out["high"] == pytest.approx(10.0)
@@ -1361,9 +1361,7 @@ def test_conformal_effect_interval_width_does_not_depend_on_the_effect_tested():
             eff = rng.normal(0.0, 1.0, n_pre + n_post)
             eff[n_pre:] += tau
             frame = pd.DataFrame({"effect": eff}, index=idx)
-            ci = conformal_effect_interval(
-                frame, cutoff_date=idx[n_pre].strftime("%Y-%m-%d"), n_perm=1000
-            )
+            ci = conformal_effect_interval(frame, cutoff_date=idx[n_pre].strftime("%Y-%m-%d"))
             w.append(ci["high"] - ci["low"])
             if tau:
                 assert ci["p_value"] < 0.01
@@ -1477,7 +1475,7 @@ def test_conformal_effect_interval_survives_serially_correlated_effect_paths():
             frame = pd.DataFrame(
                 {"observed": np.zeros(n), "synthetic": -eff, "effect": eff}, index=idx
             )
-            out = conformal_effect_interval({"synthetic": frame}, cutoff, n_perm=1000)
+            out = conformal_effect_interval({"synthetic": frame}, cutoff)
             covered += int(out["low"] <= 0.0 <= out["high"])
         assert covered / reps >= floor, (n_pre, n_post, covered / reps)
 

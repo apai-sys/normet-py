@@ -28,10 +28,7 @@ def conformal_effect_interval(
     scm_result: Any,
     cutoff_date: str,
     *,
-    n_perm: int = 1000,
     ci_level: float = 0.95,
-    circular: bool = True,
-    random_state: int = 7_654_321,
 ) -> dict[str, float]:
     """Student-t interval and two-sided p-value for the post-period ATT from the effect path.
 
@@ -68,9 +65,8 @@ def conformal_effect_interval(
     * :func:`uncertainty_bands` (``att_low`` / ``att_high``), which adds the
       jackknife or bootstrap spread of the ATT (0.91 / 0.92-0.94).
 
-    ``n_perm``, ``circular`` and ``random_state`` are kept for compatibility.
-    Only a noiseless, nonzero step retains the historical finite p-value
-    floor. A point mass at zero has two-sided tail probability one.
+    A noiseless, nonzero step has p = 1 / (n + 1) over the record's n dates, not
+    zero. A point mass at zero has two-sided tail probability one.
     Unestimable noise returns NaN bounds and p-value, never a point interval.
     """
     if not 0 < ci_level < 1:
@@ -97,7 +93,7 @@ def conformal_effect_interval(
         held = held[np.isfinite(held)]
         if held.size >= 4:
             pre_vals = held
-    att, n_positions = float(post_vals.mean()), max(1, min(int(n_perm), len(all_vals)))
+    att = float(post_vals.mean())
     v1, v0, _lrv0, nu1, nu0 = _att_noise_variance(post_vals, pre_vals)
     # A short post period can borrow pre-period noise in _att_noise_variance.
     # Without level calibration or with an unresolved spectral variance,
@@ -115,14 +111,13 @@ def conformal_effect_interval(
                 p_two_sided = float(_stats.t.sf(abs(att) / se, dof)) * 2.0
         elif se == 0 and n_post >= 4 and np.ptp(pre_vals) == 0 and np.ptp(post_vals) == 0:
             q = 0.0
-            p_two_sided = 1.0 if att == 0 else 1.0 / (n_positions + 1.0)
+            p_two_sided = 1.0 if att == 0 else 1.0 / (len(all_vals) + 1.0)
     return {
         "att": att,
         "low": att - q,
         "high": att + q,
         "p_value": p_two_sided,
         "n_post": n_post,
-        "n_perm": n_positions,
     }
 
 

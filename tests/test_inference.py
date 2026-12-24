@@ -23,7 +23,7 @@ def test_conformal_effect_interval_recovers_shock(scm_panel):
         donors=["D1", "D2", "D3", "D4", "D5", "D6"],
         scm_backend="ascm",
     )
-    ci = conformal_effect_interval(out, cutoff_date="2023-05-01", n_perm=400, ci_level=0.95)
+    ci = conformal_effect_interval(out, cutoff_date="2023-05-01", ci_level=0.95)
     # Observed shock is +10; the CI should bracket something near it.
     assert ci["att"] > 5.0
     assert ci["low"] < ci["att"] < ci["high"]
@@ -44,7 +44,7 @@ def test_conformal_interval_builds_the_null_from_the_raw_effect():
     effect = np.r_[np.zeros(100), np.full(100, 10.0)]
     scm_out = pd.DataFrame({"effect": effect}, index=idx)
 
-    ci = conformal_effect_interval(scm_out, cutoff_date="2023-04-11", n_perm=200)
+    ci = conformal_effect_interval(scm_out, cutoff_date="2023-04-11")
 
     assert ci["att"] == pytest.approx(10.0)
     assert ci["low"] == pytest.approx(10.0)

@@ -115,7 +115,6 @@ def train_flaml(
     df: pd.DataFrame,
     target: str = "value",
     covariates: list[str] | None = None,
-    variables: list[str] | None = None,
     model_config: dict[str, Any] | None = None,
     seed: int = DEFAULT_SEED,
     verbose: bool = False,
@@ -123,9 +122,7 @@ def train_flaml(
     sample_weight: str | np.ndarray | pd.Series | None = None,
 ) -> object:
     """Train a model with FLAML AutoML and tag it with ``backend='flaml'``."""
-    covariates, df_sub, df_train, train_mask = prepare_training_frame(
-        df, target, covariates, variables
-    )
+    covariates, df_sub, df_train, train_mask = prepare_training_frame(df, target, covariates)
     weights_vec = resolve_sample_weight(sample_weight, df, df_sub, train_mask)
     default_cfg: dict[str, Any] = {
         "max_iter": 30,
@@ -260,7 +257,6 @@ class _FlamlBackend:
         df: pd.DataFrame,
         target: str = "value",
         covariates: list[str] | None = None,
-        variables: list[str] | None = None,
         model_config: dict[str, Any] | None = None,
         seed: int = DEFAULT_SEED,
         verbose: bool = False,
@@ -271,7 +267,6 @@ class _FlamlBackend:
             df,
             target=target,
             covariates=covariates,
-            variables=variables,
             model_config=model_config,
             seed=seed,
             verbose=verbose,

@@ -91,7 +91,6 @@ from .policy_audit import (
 )
 from .run_spec import (
     CHRONOS_ESTIMATES,
-    CHRONOS_LEGACY_SPECS,
     CHRONOS_METHODS,
     CHRONOS_TASK_MODES,
     ChronosRunSpec,
@@ -105,7 +104,6 @@ __all__ = [
     "CHRONOS_BACKEND_ALIASES",
     "CHRONOS_DEFAULT_SAMPLES",
     "CHRONOS_ESTIMATES",
-    "CHRONOS_LEGACY_SPECS",
     "CHRONOS_METHODS",
     "CHRONOS_TASK_MODES",
     "ChronosRunSpec",

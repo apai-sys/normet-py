@@ -49,18 +49,6 @@ def test_robinson_recovers_the_time_coefficients_the_naive_fit_biases():
     assert err_naive > 2 * err_rob
 
 
-def test_dml_normalise_rejects_an_unknown_partialling():
-    import pandas as pd
-
-    import normet as nm
-
-    df = pd.DataFrame(
-        {"date": pd.date_range("2024-01-01", periods=48, freq="h"), "pm": 1.0, "ws": 1.0}
-    )
-    with pytest.raises(ConfigError, match="partialling"):
-        nm.dml_normalise(df, target="pm", covariates=["ws"], partialling="both")
-
-
 def test_dml_compute_oof_metrics_false_preserves_normalised_bit_identically():
     import pandas as pd
 
@@ -82,7 +70,6 @@ def test_dml_compute_oof_metrics_false_preserves_normalised_bit_identically():
         covariates=["ws", "temp"],
         backend="lightgbm",
         model_config={"n_trials": 1, "cv_folds": 2},
-        partialling="robinson",
         n_splits=3,
         embargo=4,
         n_samples=30,
