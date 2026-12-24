@@ -52,7 +52,8 @@ def dependency_versions() -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-def _cloudpickle() -> Any:
+def load_cloudpickle() -> Any:
+    """Return cloudpickle; joblib carried its own copy before 1.6 and depends on it since."""
     try:
         import cloudpickle
 
@@ -66,7 +67,7 @@ def _cloudpickle() -> Any:
 def callable_hash(fn: Any) -> str:
     """Return a cross-process SHA-1 fingerprint of a callable and its captured state."""
     try:
-        blob = _cloudpickle().dumps(fn)
+        blob = load_cloudpickle().dumps(fn)
     except Exception:
         return config_hash("repr", repr(fn))
     try:

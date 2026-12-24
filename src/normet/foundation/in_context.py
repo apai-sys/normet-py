@@ -270,7 +270,8 @@ class MetPool:
         Columns that are missing throughout do not count.
         """
         if self._missing_cache is None:
-            na = self.df[[c for c in self.met_cols if c in self.df.columns]].isna().to_numpy()
+            present = [c for c in self.met_cols if c in self.df.columns]
+            na: np.ndarray = self.df[present].isna().to_numpy()
             na = na[:, ~na.all(axis=0)] if len(na) else na
             some = np.asarray(na.any(axis=1), dtype=bool)
             empty = np.asarray(na.all(axis=1), dtype=bool) & some

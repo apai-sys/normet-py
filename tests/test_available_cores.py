@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 from normet.utils import available_cores, default_workers
 from normet.utils._config import resolve_workers
 
@@ -38,3 +40,18 @@ def test_explicit_worker_count_wins(monkeypatch) -> None:
     # A nonsense explicit value is clamped, not propagated.
     assert resolve_workers(0) == 1
     assert resolve_workers(None) == default_workers()
+
+
+@pytest.mark.parametrize(
+    ("platform", "small", "large"),
+    [("darwin", 1, 7), ("linux", 2, 7), ("linux", 1, 1)],
+)
+def test_auto_train_threads_by_platform_and_record_size(monkeypatch, platform, small, large):
+    """Small records train on one thread on macOS and on at most two elsewhere."""
+    from normet.backends import _shared
+
+    monkeypatch.setattr(_shared.sys, "platform", platform)
+    monkeypatch.setattr(_shared, "_coarse_parallel_threads", lambda n: large)
+    assert _shared.auto_train_threads(5_793, 13, None) == small
+    assert _shared.auto_train_threads(150_000, 15, None) == large
+    assert _shared.auto_train_threads(5_793, 13, 4) == 4
